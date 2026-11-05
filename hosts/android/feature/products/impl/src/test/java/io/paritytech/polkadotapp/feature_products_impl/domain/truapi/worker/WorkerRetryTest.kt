@@ -16,7 +16,7 @@ class WorkerRetryTest {
             throw IllegalStateException("renderer gone")
         }
 
-        val result = runCatching { failing.reopenAfterFailure("face", reopens = 2).toList() }
+        val result = runCatching { failing.reopenAfterFailure("face") { failures -> failures < 2 }.toList() }
 
         assertTrue(result.exceptionOrNull() is IllegalStateException)
         assertEquals(3, opened)

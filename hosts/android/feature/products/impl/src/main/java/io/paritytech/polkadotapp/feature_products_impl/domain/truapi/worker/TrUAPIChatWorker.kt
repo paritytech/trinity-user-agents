@@ -140,9 +140,10 @@ class TrUAPIChatWorker(
             var drewAny = false
             val streams = chatRender(context, payload, label)
                 .onEach { drewAny = true }
-                .reopenAfterFailure("TrUAPI chat render for $label", reopens = RENDER_STREAMS - 1)
-                // Past the last stream a cell that drew keeps its face; one that never did reads the failure.
-                .catch { cause -> if (!drewAny) emit(Result.failure(cause)) }
+                // A cell that drew keeps reopening so its face stays live; one that never did reads the failure
+                // after RENDER_STREAMS streams, as on iOS.
+                .reopenAfterFailure("TrUAPI chat render for $label") { failures -> drewAny || failures < RENDER_STREAMS - 1 }
+                .catch { cause -> emit(Result.failure(cause)) }
             emitAll(streams)
         }
 
@@ -182,7 +183,7 @@ class TrUAPIChatWorker(
         const val NATIVE_PEER = "native"
         val MATERIALS_REPORT_TIMEOUT = 1.seconds
 
-        // Streams opened for one message on one execution before its failure is reported, as on iOS.
+        // Streams opened for a message that has drawn nothing before its failure is reported, as on iOS.
         const val RENDER_STREAMS = 3L
     }
 }
