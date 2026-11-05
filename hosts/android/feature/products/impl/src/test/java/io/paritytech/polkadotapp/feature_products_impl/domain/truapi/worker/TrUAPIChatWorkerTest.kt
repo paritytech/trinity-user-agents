@@ -160,7 +160,7 @@ class TrUAPIChatWorkerTest {
     }
 
     @Test
-    fun `a stream that keeps failing is reopened for as long as the cell is collected`() = runTest {
+    fun `a stream that keeps failing after drawing is reopened twice and then left with its face`() = runTest {
         val execution: WorkerExecution = mock()
         var opened = 0
         execution.renders({
@@ -176,9 +176,74 @@ class TrUAPIChatWorkerTest {
         }
         advanceTimeBy(5.minutes)
 
-        // Gaps of 1, 2, 4, 8, 16 and then 30 seconds: five minutes hold 14 openings, past any bounded attempt count.
-        assertEquals(14, opened)
-        assertTrue("a node that drew must not be replaced by an error", results.all { it.isSuccess })
+        assertEquals(3, opened)
+        assertEquals("one tree per stream, and no error after the last", List(3) { Result.success(JsWidget.Spacer()) }, results)
+        collector.cancel()
+    }
+
+    @Test
+    fun `a cell that drew on an earlier stream keeps its face when the later streams fail without drawing`() = runTest {
+        val execution: WorkerExecution = mock()
+        execution.renders({
+            onUpdate(RendererNode.Nil)
+            onError("boom")
+        }, { onError("boom") })
+        val worker = worker(runtime = runningRuntime(execution))
+
+        val results = mutableListOf<Result<JsWidget>>()
+        val collector = launch {
+            worker.renderMessage(roomId, messageId, messageType, messageData).collect { results += it }
+        }
+        advanceTimeBy(5.minutes)
+
+        verify(execution, times(3)).render(any(), any())
+        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
+        collector.cancel()
+    }
+
+    @Test
+    fun `a stream that never draws reports its failure after the third stream, and a replacement execution still draws`() = runTest {
+        val execution: WorkerExecution = mock()
+        val replacement: WorkerExecution = mock()
+        execution.renders({ onError("boom") })
+        replacement.renders({ drawOnce() })
+        val states = MutableStateFlow<WorkerState>(WorkerState.Running(execution))
+        val runtime: TrUAPIHostRuntime = mock()
+        whenever(runtime.workerExecutionState(productId)).thenReturn(states)
+        val worker = worker(runtime = runtime)
+
+        val results = mutableListOf<Result<JsWidget>>()
+        val collector = launch {
+            worker.renderMessage(roomId, messageId, messageType, messageData).collect { results += it }
+        }
+        advanceTimeBy(5.minutes)
+
+        verify(execution, times(3)).render(any(), any())
+        assertTrue("the failure is reported once", results.single().isFailure)
+        assertTrue("the cell must still be collected for a replacement execution", collector.isActive)
+
+        states.value = WorkerState.Running(replacement)
+        advanceUntilIdle()
+
+        assertEquals(Result.success(JsWidget.Spacer()), results.last())
+        collector.cancel()
+    }
+
+    // Nothing asks for a footer again once it failed, so its stream is never given up on.
+    @Test
+    fun `a footer that never draws is reopened for as long as it is collected`() = runTest {
+        val execution: WorkerExecution = mock()
+        execution.renders({ onError("boom") })
+        val worker = worker(runtime = runningRuntime(execution))
+
+        val results = mutableListOf<Result<JsWidget>>()
+        val collector = launch {
+            worker.renderRoomFooter(roomId, "register", DataByteArray.empty()).collect { results += it }
+        }
+        advanceTimeBy(5.minutes)
+
+        verify(execution, times(14)).render(any(), any())
+        assertTrue(results.isEmpty())
         collector.cancel()
     }
 

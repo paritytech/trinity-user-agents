@@ -2,8 +2,10 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductMessageRenderObserver
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkerFactory
@@ -21,6 +23,8 @@ class ProductBotFactory @Inject constructor(
     private val imageResolver: ProductImageResolver,
     private val resolveProduct: ResolveProductUseCase,
     private val roomFooterStorage: ProductRoomFooterStorage,
+    private val dispatchers: CoroutineDispatchers,
+    private val renderObservers: Set<@JvmSuppressWildcards ProductMessageRenderObserver>,
 ) {
     fun create(product: Product, origin: ProductChatExtensionOrigin): ProductChatExtension {
         return ProductChatExtension(
@@ -31,6 +35,8 @@ class ProductBotFactory @Inject constructor(
             imageResolver = imageResolver,
             resolveProduct = resolveProduct,
             roomFooterStorage = roomFooterStorage,
+            dispatchers = dispatchers,
+            renderObservers = renderObservers,
             origin = origin,
         )
     }

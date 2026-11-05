@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
 import android.content.Context
+import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.invokeOnCompletion
 import io.paritytech.polkadotapp.common.utils.logFailure
@@ -26,6 +27,8 @@ import io.paritytech.polkadotapp.feature_products_api.model.productRoomId
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
 import io.paritytech.polkadotapp.feature_products_api.model.toChatId
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductMessageRenderObserver
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductMessageRenders
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductsMessageRenderer
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
@@ -73,6 +76,8 @@ class ProductChatExtension(
     imageResolver: ProductImageResolver,
     resolveProduct: ResolveProductUseCase,
     private val roomFooterStorage: ProductRoomFooterStorage,
+    dispatchers: CoroutineDispatchers,
+    renderObservers: Set<ProductMessageRenderObserver>,
     val origin: ProductChatExtensionOrigin = ProductChatExtensionOrigin.InstalledByUser,
 ) : ExternalExtension() {
     override val id = product.id.toChatExtensionId()
@@ -82,7 +87,8 @@ class ProductChatExtension(
     override val defaultRoomMetadata: DefaultRoomMetadata = DefaultRoomMetadata(product.name, icon = product.id.productIconUri())
 
     private val runningWorker = DeferredProductWorker()
-    private val messageRenderer = ProductsMessageRenderer(appContext, product, runningWorker, imageResolver, resolveProduct)
+    private val messageRenders = ProductMessageRenders(product, runningWorker, dispatchers.computation, renderObservers)
+    private val messageRenderer = ProductsMessageRenderer(appContext, product, messageRenders, imageResolver, resolveProduct)
 
     private class Disposed : Exception("the product's chat extension was disposed")
 
@@ -154,6 +160,7 @@ class ProductChatExtension(
     override suspend fun dispose() {
         botScope?.cancel()
         botScope = null
+        messageRenders.close()
         Timber.d("Disposed product bot: ${product.name}")
     }
 

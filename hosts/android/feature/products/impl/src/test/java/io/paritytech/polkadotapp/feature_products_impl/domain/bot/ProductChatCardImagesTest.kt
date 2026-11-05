@@ -16,7 +16,9 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.Produc
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.FakePinnedPocketCards
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductWorkerArchive
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.RealProductImageResolver
+import io.paritytech.polkadotapp.test_shared.TestCoroutineDispatchers
 import io.paritytech.polkadotapp.tools_ipfs_api.IpfsContentLookup
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -77,6 +79,8 @@ class ProductChatCardImagesTest {
             imageResolver = RealProductImageResolver(archive, ipfsContentLookup, FakePinnedPocketCards(emptyList())),
             resolveProduct = mockk(),
             roomFooterStorage = mockk<ProductRoomFooterStorage> { every { read(any()) } returns emptyMap() },
+            dispatchers = TestCoroutineDispatchers(Dispatchers.Unconfined),
+            renderObservers = emptySet(),
         )
         val extension = factory.create(product, ProductChatExtensionOrigin.InstalledByUser)
         val renderer = extension.customMessageRenderers().single() as ProductsMessageRenderer
