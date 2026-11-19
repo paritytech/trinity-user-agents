@@ -118,6 +118,15 @@ impl PlatformRef for SubxtPlatform {
 		result
 	}
 
+	fn can_connect_now(&self, connection_type: ConnectionType) -> bool {
+		match connection_type {
+			ConnectionType::WebRtcIpv4 | ConnectionType::WebRtcIpv6 => {
+				self.webrtc.as_ref().is_some_and(|webrtc| webrtc.can_dial())
+			},
+			_ => true,
+		}
+	}
+
 	fn connect_stream(&self, multiaddr: Address) -> Self::StreamConnectFuture {
 		tracing::trace!(target: LOG_TARGET, "Connect stream to multiaddr={:?}", multiaddr);
 

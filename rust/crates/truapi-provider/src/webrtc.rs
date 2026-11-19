@@ -147,6 +147,11 @@ impl WebRtcDialing {
 		WebRtcDialing { dialer, next_connection_id: AtomicU32::new(0) }
 	}
 
+	/// Whether the dialer can dial now, that is whether it has a certificate.
+	pub fn can_dial(&self) -> bool {
+		self.dialer.local_certificate_sha256().is_some()
+	}
+
 	/// Start a connection to `target`, and return it with the SHA-256 of the local certificate.
 	///
 	/// When the dialer cannot dial, the connection is returned already reset, so the light

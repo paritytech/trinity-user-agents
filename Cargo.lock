@@ -5085,8 +5085,6 @@ dependencies = [
 [[package]]
 name = "smoldot"
 version = "7.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5132f7a54063e1ca8b5fa64c17f01e7add28c1c2b127dcd07c0abfe6eb9c531c"
 dependencies = [
  "ark-bls12-381 0.6.0",
  "ark-ec 0.6.0",
@@ -5175,8 +5173,6 @@ dependencies = [
 [[package]]
 name = "smoldot-light"
 version = "5.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "318a7945d3557ed282195da6ffdff004d6d6bc0cf99ea541f9544210efebdd8c"
 dependencies = [
  "async-channel",
  "async-lock",

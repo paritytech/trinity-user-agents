@@ -136,6 +136,19 @@ fn a_dial_while_the_host_cannot_dial_ends_at_once_without_reaching_the_host() {
 }
 
 #[test]
+fn the_light_client_can_dial_only_while_the_host_has_a_certificate() {
+	// Given
+	let with_certificate = WebRtcDialing::new(FakeDialer::with_certificate());
+	let without_certificate = WebRtcDialing::new(Arc::new(FakeDialer::default()));
+
+	// When
+	let dialable = (with_certificate.can_dial(), without_certificate.can_dial());
+
+	// Then
+	assert_eq!(dialable, (true, false));
+}
+
+#[test]
 fn a_substream_the_host_opens_is_yielded_once_with_its_direction() {
 	// Given
 	let dialer = FakeDialer::with_certificate();

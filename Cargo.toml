@@ -155,3 +155,8 @@ codegen-units = 16
 # Most core edits touch one crate, so reusing the previous compilation is the
 # largest remaining win on this path.
 incremental = true
+
+# Local smoldot with `PlatformRef::can_connect_now`, until a smoldot-light release has it.
+[patch.crates-io]
+smoldot = { path = "../smoldot_leader_tab/lib" }
+smoldot-light = { path = "../smoldot_leader_tab/light-base" }
