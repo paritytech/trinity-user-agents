@@ -34,6 +34,9 @@ pub struct EmbeddedChainProviderBuilder {
 	/// The peer connections the browser light client opens.
 	#[cfg(feature = "smoldot")]
 	connection_types: crate::connection_types::ConnectionTypes,
+	/// Set by [`webrtc_dialer`](Self::webrtc_dialer).
+	#[cfg(all(feature = "smoldot", target_arch = "wasm32"))]
+	webrtc_dialer: Option<std::sync::Arc<dyn crate::WebRtcDialer>>,
 	/// Set by [`keep_chains_running`](Self::keep_chains_running).
 	#[cfg(feature = "smoldot")]
 	keep_chains_running: bool,
@@ -57,6 +60,8 @@ impl core::fmt::Debug for EmbeddedChainProviderBuilder {
 			.field("connection_types", &self.connection_types)
 			.field("keep_chains_running", &self.keep_chains_running)
 			.field("stack", &self.stack);
+		#[cfg(all(feature = "smoldot", target_arch = "wasm32"))]
+		builder.field("webrtc_dialer", &self.webrtc_dialer.is_some());
 		#[cfg(feature = "networks")]
 		builder.field("catalog", &self.catalog);
 		builder.finish()
@@ -120,6 +125,14 @@ impl EmbeddedChainProviderBuilder {
 		self
 	}
 
+	/// Dial WebRTC peers through `dialer`. Without one, the browser light client
+	/// dials no WebRTC peer.
+	#[cfg(all(feature = "smoldot", target_arch = "wasm32"))]
+	pub fn webrtc_dialer(mut self, dialer: std::sync::Arc<dyn crate::WebRtcDialer>) -> Self {
+		self.webrtc_dialer = Some(dialer);
+		self
+	}
+
 	/// Keep each light-client chain running from its first connect until the
 	/// provider is dropped, so it keeps its sync and peers between connections.
 	#[cfg(feature = "smoldot")]
@@ -167,7 +180,12 @@ impl EmbeddedChainProviderBuilder {
 			#[cfg(feature = "smoldot")]
 			saving_stopped: core::sync::atomic::AtomicBool::new(false),
 			#[cfg(feature = "smoldot")]
-			light: crate::light::LightState::new(self.connection_types, self.keep_chains_running),
+			light: crate::light::LightState::new(
+				self.connection_types,
+				#[cfg(target_arch = "wasm32")]
+				self.webrtc_dialer,
+				self.keep_chains_running,
+			),
 			#[cfg(feature = "networks")]
 			catalog: self.catalog,
 			#[cfg(feature = "smoldot")]

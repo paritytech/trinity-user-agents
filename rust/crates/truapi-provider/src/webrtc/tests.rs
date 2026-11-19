@@ -1,0 +1,328 @@
+use super::*;
+
+use core::net::Ipv4Addr;
+use futures::task::noop_waker_ref;
+
+/// What the light client asked of the host, in order.
+#[derive(Debug, PartialEq, Eq)]
+enum Call {
+	Dial(u32, WebRtcTarget),
+	OpenOutSubstream(u32),
+	Send(u32, u32, Vec<u8>),
+	CloseSubstream(u32, u32),
+	Close(u32),
+}
+
+/// A host that records each call and keeps the events of the last dial.
+#[derive(Default)]
+struct FakeDialer {
+	certificate: Option<[u8; 32]>,
+	calls: Mutex<Vec<Call>>,
+	events: Mutex<Option<WebRtcConnectionEvents>>,
+}
+
+impl FakeDialer {
+	fn with_certificate() -> Arc<Self> {
+		Arc::new(FakeDialer { certificate: Some(CERTIFICATE), ..FakeDialer::default() })
+	}
+
+	fn take_calls(&self) -> Vec<Call> {
+		std::mem::take(&mut *lock(&self.calls))
+	}
+
+	fn events(&self) -> WebRtcConnectionEvents {
+		lock(&self.events).clone().expect("a dial reported its events")
+	}
+}
+
+impl WebRtcDialer for FakeDialer {
+	fn local_certificate_sha256(&self) -> Option<[u8; 32]> {
+		self.certificate
+	}
+
+	fn dial(&self, connection_id: u32, target: WebRtcTarget, events: WebRtcConnectionEvents) {
+		lock(&self.calls).push(Call::Dial(connection_id, target));
+		*lock(&self.events) = Some(events);
+	}
+
+	fn open_out_substream(&self, connection_id: u32) {
+		lock(&self.calls).push(Call::OpenOutSubstream(connection_id));
+	}
+
+	fn send(&self, connection_id: u32, substream_id: u32, data: Vec<u8>) {
+		lock(&self.calls).push(Call::Send(connection_id, substream_id, data));
+	}
+
+	fn close_substream(&self, connection_id: u32, substream_id: u32) {
+		lock(&self.calls).push(Call::CloseSubstream(connection_id, substream_id));
+	}
+
+	fn close(&self, connection_id: u32) {
+		lock(&self.calls).push(Call::Close(connection_id));
+	}
+}
+
+const CERTIFICATE: [u8; 32] = [7; 32];
+
+fn target() -> WebRtcTarget {
+	WebRtcTarget {
+		ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+		port: 30333,
+		remote_certificate_sha256: [9; 32],
+	}
+}
+
+fn connect(dialer: &Arc<FakeDialer>) -> WebRtcConnection {
+	let dialing = WebRtcDialing::new(Arc::clone(dialer) as Arc<dyn WebRtcDialer>);
+	let (connection, certificate) = dialing.connect(target());
+	assert_eq!(certificate, CERTIFICATE);
+	connection
+}
+
+fn next_substream(
+	connection: &WebRtcConnection,
+) -> Poll<Option<(WebRtcSubstream, SubstreamDirection)>> {
+	connection.poll_next_substream(&mut Context::from_waker(noop_waker_ref()))
+}
+
+fn opened_substream(
+	connection: &WebRtcConnection,
+	events: &WebRtcConnectionEvents,
+) -> WebRtcSubstream {
+	events.substream_opened(4, SubstreamDirection::Outbound);
+	let Poll::Ready(Some((substream, _))) = next_substream(connection) else {
+		panic!("the opened substream is yielded");
+	};
+	substream
+}
+
+fn read(substream: &mut WebRtcSubstream) -> Poll<io::Result<Vec<u8>>> {
+	let mut buffer = [0; 64];
+	Pin::new(substream)
+		.poll_read(&mut Context::from_waker(noop_waker_ref()), &mut buffer)
+		.map_ok(|count| buffer[..count].to_vec())
+}
+
+fn write(substream: &mut WebRtcSubstream, bytes: &[u8]) -> Poll<io::Result<usize>> {
+	Pin::new(substream).poll_write(&mut Context::from_waker(noop_waker_ref()), bytes)
+}
+
+#[test]
+fn a_dial_hands_the_host_the_target_and_reports_the_host_certificate() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+
+	// When
+	let _connection = connect(&dialer);
+
+	// Then
+	assert_eq!(dialer.take_calls(), vec![Call::Dial(0, target())]);
+}
+
+#[test]
+fn a_dial_while_the_host_cannot_dial_ends_at_once_without_reaching_the_host() {
+	// Given
+	let dialer = Arc::new(FakeDialer::default());
+	let dialing = WebRtcDialing::new(Arc::clone(&dialer) as Arc<dyn WebRtcDialer>);
+
+	// When
+	let (connection, _) = dialing.connect(target());
+	let next = next_substream(&connection);
+	drop(connection);
+
+	// Then
+	assert!(matches!(next, Poll::Ready(None)));
+	assert_eq!(dialer.take_calls(), vec![]);
+}
+
+#[test]
+fn a_substream_the_host_opens_is_yielded_once_with_its_direction() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	assert!(next_substream(&connection).is_pending());
+
+	// When
+	dialer.events().substream_opened(3, SubstreamDirection::Inbound);
+
+	// Then
+	assert!(matches!(
+		next_substream(&connection),
+		Poll::Ready(Some((_, SubstreamDirection::Inbound)))
+	));
+	assert!(next_substream(&connection).is_pending());
+}
+
+#[test]
+fn bytes_the_host_receives_are_read_in_order() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let mut substream = opened_substream(&connection, &events);
+
+	// When
+	events.data(4, b"ab");
+	events.data(4, b"cd");
+
+	// Then
+	assert_eq!(read(&mut substream).map(Result::unwrap), Poll::Ready(b"abcd".to_vec()));
+	assert!(read(&mut substream).is_pending());
+}
+
+#[test]
+fn a_write_waits_until_the_host_gives_the_substream_room() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let mut substream = opened_substream(&connection, &events);
+	assert!(write(&mut substream, &[1, 0xaa]).is_pending());
+
+	// When
+	events.writable(4, 2);
+	let written = write(&mut substream, &[1, 0xaa]);
+
+	// Then
+	assert!(matches!(written, Poll::Ready(Ok(2))));
+	assert!(write(&mut substream, &[1, 0xbb]).is_pending());
+}
+
+#[test]
+fn each_whole_frame_goes_out_as_one_message_and_a_partial_one_waits_for_its_rest() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let mut substream = opened_substream(&connection, &events);
+	events.writable(4, 1024);
+	dialer.take_calls();
+
+	// When
+	let first = write(&mut substream, &[1, 0xaa, 2, 0xbb, 0xcc, 3, 0xdd]);
+	let calls_after_first = dialer.take_calls();
+	let second = write(&mut substream, &[0xee, 0xff]);
+
+	// Then
+	assert!(matches!((first, second), (Poll::Ready(Ok(7)), Poll::Ready(Ok(2)))));
+	assert_eq!(
+		calls_after_first,
+		vec![Call::Send(0, 4, vec![1, 0xaa]), Call::Send(0, 4, vec![2, 0xbb, 0xcc])]
+	);
+	assert_eq!(dialer.take_calls(), vec![Call::Send(0, 4, vec![3, 0xdd, 0xee, 0xff])]);
+}
+
+#[test]
+fn a_frame_with_a_multi_byte_length_goes_out_whole() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let mut substream = opened_substream(&connection, &events);
+	events.writable(4, 1024);
+	dialer.take_calls();
+	let frame = [&[0x80, 0x01][..], &[0x55; 128]].concat();
+
+	// When
+	let written = write(&mut substream, &frame);
+
+	// Then
+	assert!(matches!(written, Poll::Ready(Ok(130))));
+	assert_eq!(dialer.take_calls(), vec![Call::Send(0, 4, frame)]);
+}
+
+#[test]
+fn a_substream_reset_by_the_host_fails_reads_and_writes_and_is_not_closed_again() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let mut substream = opened_substream(&connection, &events);
+	events.writable(4, 1024);
+	dialer.take_calls();
+
+	// When
+	events.substream_reset(4);
+	let read_result = read(&mut substream);
+	let write_result = write(&mut substream, &[1, 0xaa]);
+	drop(substream);
+
+	// Then
+	assert!(matches!(read_result, Poll::Ready(Err(_))));
+	assert!(matches!(write_result, Poll::Ready(Err(_))));
+	assert_eq!(dialer.take_calls(), vec![]);
+}
+
+#[test]
+fn a_connection_reset_by_the_host_ends_its_substreams_and_is_not_closed_again() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let mut substream = opened_substream(&connection, &events);
+	dialer.take_calls();
+
+	// When
+	events.connection_reset();
+	let next = next_substream(&connection);
+	let read_result = read(&mut substream);
+	drop(substream);
+	drop(connection);
+
+	// Then
+	assert!(matches!(next, Poll::Ready(None)));
+	assert!(matches!(read_result, Poll::Ready(Err(_))));
+	assert_eq!(dialer.take_calls(), vec![]);
+}
+
+#[test]
+fn the_light_client_closes_what_it_drops_and_asks_for_outbound_substreams() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let substream = opened_substream(&connection, &events);
+	dialer.take_calls();
+
+	// When
+	connection.open_out_substream();
+	drop(substream);
+	drop(connection);
+
+	// Then
+	assert_eq!(
+		dialer.take_calls(),
+		vec![Call::OpenOutSubstream(0), Call::CloseSubstream(0, 4), Call::Close(0)]
+	);
+}
+
+#[test]
+fn events_after_the_light_client_dropped_the_connection_are_ignored() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	drop(connection);
+
+	// When
+	events.substream_opened(1, SubstreamDirection::Inbound);
+	events.data(1, b"late");
+	events.connection_reset();
+
+	// Then
+	assert_eq!(dialer.take_calls(), vec![Call::Dial(0, target()), Call::Close(0)]);
+}
+
+#[test]
+fn each_connection_gets_its_own_id() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let dialing = WebRtcDialing::new(Arc::clone(&dialer) as Arc<dyn WebRtcDialer>);
+
+	// When
+	let _first = dialing.connect(target());
+	let _second = dialing.connect(target());
+
+	// Then
+	assert_eq!(dialer.take_calls(), vec![Call::Dial(0, target()), Call::Dial(1, target())]);
+}

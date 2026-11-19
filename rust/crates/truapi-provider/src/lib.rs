@@ -71,6 +71,8 @@ mod test_specs;
 mod test_stack;
 #[cfg(all(any(feature = "ws", feature = "smoldot"), not(target_arch = "wasm32")))]
 mod tls;
+#[cfg(all(feature = "smoldot", any(target_arch = "wasm32", test)))]
+mod webrtc;
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
 mod ws;
 #[cfg(all(feature = "ws", target_arch = "wasm32"))]
@@ -96,6 +98,8 @@ pub use provider::{EmbeddedChainProvider, EmbeddedChainProviderBuilder};
 pub use stack::{LightSpecSource, LightStack};
 #[cfg(feature = "smoldot")]
 pub use storage::{StorageClient, StorageClientError};
+#[cfg(all(feature = "smoldot", target_arch = "wasm32"))]
+pub use webrtc::{WebRtcConnectionEvents, WebRtcDialer, WebRtcTarget};
 
 #[cfg(all(feature = "uniffi", not(target_arch = "wasm32")))]
 uniffi::setup_scaffolding!();
