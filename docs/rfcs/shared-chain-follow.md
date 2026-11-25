@@ -10,23 +10,20 @@ status: draft
 
 dotNS lookups in the core share one `chainHead_v1_follow` per chain and borrow a pinned block from it, instead of
 reading over legacy JSON-RPC. That follow sits beside the Subxt follow that transactions and block reads use, so the
-core holds at most two follows per chain. Products are unchanged.
+core holds at most two follows per chain and reads every chain over the specified JSON-RPC API. Products are unchanged.
 
 ## Motivation
 
-dotNS lookups (manifests, identities, public profiles) read Asset Hub over legacy JSON-RPC at the best block, so they
-open no follow. On a full node this is fast, and it is what iOS and Android use. On the light client, which the browser
-host uses and the CLI uses when asked, each lookup reads at a fresh best block hash, and smoldot downloads the runtime
-code, about 2.8 MB on Asset Hub, for each new hash before legacy `state_call` can run. Asset Hub on Paseo Next makes a
-block about every 2 s, so almost every lookup lands on a new hash. On a warm native light client a lookup took about
-3.5 s on legacy reads against about 2 to 2.5 s on chainHead, and a burst of 20 about 4 s against 3.5 s. A chainHead
-follow keeps its runtime across blocks, so lookups on it skip that download. In the browser host this is the identity
-lookup for each session and the first open of a product each day.
+dotNS lookups (manifests, identities, public profiles) read Asset Hub over legacy JSON-RPC at the best block. Every
+other read in the core, transactions and block reads through Subxt, already goes through `chainHead_v1_follow`. The
+legacy methods sit outside the JSON-RPC interface spec, which names `chainHead_v1_call` as their replacement, so dotNS
+is the one part of the core still tied to an API we want to leave.
 
-A follow per lookup is not the answer either. Where the core owns the connection, it allows 4 follows on a full node
-and 2 on smoldot, and a burst of lookups fills that and fails the rest, which phones have seen in the field.
+dotNS cannot move to chainHead with a follow per lookup. The spec guarantees only 2 follows per connection. Full nodes
+allow 4 and smoldot allows 2, and a burst of lookups fills that and fails the rest, which phones saw in the field until
+dotNS moved to legacy reads to avoid it.
 
-The core needs dotNS lookups on the light client to skip that download, without spending a follow per lookup.
+The core needs dotNS on chainHead without spending a follow per lookup.
 
 ### Requirements
 
@@ -34,7 +31,7 @@ The core needs dotNS lookups on the light client to skip that download, without 
 2. **Consistency.** Every read in a lookup sees the same block.
 3. **Single.** The core's dotNS reads take one code path on every host.
 4. **Additive.** Products see nothing new.
-5. **Fast.** A dotNS lookup on the light client does not wait for the runtime of each new block.
+5. **Specified.** dotNS reads use only methods in the JSON-RPC interface spec.
 
 ## Approach
 
@@ -74,19 +71,14 @@ follow. The change adds no trait and no dependency.
   follow, so lookups fail there until finality catches up, as transactions already do.
 - **Phones give up parallel reads.** A full node runs at most 16 operations per follow, so a large burst on iOS and
   Android queues where legacy reads ran side by side. The core does not know which backend a host uses, and telling it
-  would need a new signal through every host bridge and a second dotNS path, so phones take the light client path too.
+  would need a new signal through every host bridge and a second dotNS path, so phones take the chainHead path too.
 - **Two follows, not one.** dotNS on the Subxt follow would save one, but Subxt puts no limit on its own operations,
   gives up on `LimitReached` after ten instant retries, and never ends a read the node reports as failed or
   inaccessible, so a lookup burst would fail transaction reads.
 - **Dropped: a separate core connection for the hub.** It gets its own follow cap, so other core code could still
   follow, but every host pays another socket per chain, including phones where full nodes already allow 4 follows.
-- **Dropped: keep legacy reads.** Fine on full nodes, slower on the light client.
-- **Dropped: hold one best hash for a short window.** smoldot keeps the runtime of a hash it has seen, so lookups inside
-  the window skip the download, but each new window pays it again and reads lag by up to the window, while a follow pays
-  it once.
+- **Dropped: keep legacy reads.** They open no follow and, since smoldot-light 4, are as fast as chainHead on the light
+  client, but they leave dotNS on methods outside the spec.
 - **Dropped: one follow shared with products.** Products have their own connections and budgets, and pooling them lets
   one product's leak stop the follow for everyone.
-- **Later: reuse the tracked runtime in smoldot's legacy `state_call`.** A small smoldot change would make legacy reads
-  as fast as chainHead with no follow. Every host runs the workspace's smoldot, so it would reach all of them, but it
-  means carrying a patched smoldot until an upstream release has it.
 - **Not covered.** Product connections that use up their follow budget again by re-following after a reconnect.
