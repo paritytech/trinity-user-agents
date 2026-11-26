@@ -99,7 +99,7 @@ pub use stack::{LightSpecSource, LightStack};
 #[cfg(feature = "smoldot")]
 pub use storage::{StorageClient, StorageClientError};
 #[cfg(all(feature = "smoldot", target_arch = "wasm32"))]
-pub use webrtc::{WebRtcConnectionEvents, WebRtcDialer, WebRtcTarget};
+pub use webrtc::{WebRtcConnectionEvents, WebRtcDialer, WebRtcDialerError, WebRtcTarget};
 
 #[cfg(all(feature = "uniffi", not(target_arch = "wasm32")))]
 uniffi::setup_scaffolding!();

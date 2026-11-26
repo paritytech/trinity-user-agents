@@ -3,7 +3,7 @@
 use smoldot_light::platform::SubstreamDirection;
 use wasm_bindgen::prelude::*;
 
-use crate::{WebRtcConnectionEvents, WebRtcDialer, WebRtcTarget};
+use crate::{WebRtcConnectionEvents, WebRtcDialer, WebRtcDialerError, WebRtcTarget};
 
 #[wasm_bindgen(typescript_custom_section)]
 const WEB_RTC_DIALER_TS: &str = r#"
@@ -18,7 +18,8 @@ export interface WebRtcDialer {
   /**
    * Starts a connection to `ip` and UDP `port` that expects the peer's certificate to hash to
    * `remoteCertificateSha256`, using the certificate `localCertificateSha256` just returned. A
-   * failure is reported with `events.connectionReset()`.
+   * failure is reported with `events.connectionReset()`. Throwing ends the connection, and the
+   * light client then calls `close`.
    */
   dial(
     connectionId: number,
@@ -27,9 +28,15 @@ export interface WebRtcDialer {
     remoteCertificateSha256: Uint8Array,
     events: WebRtcConnectionEvents,
   ): void;
-  /** Opens one outbound data channel, the negotiated channel 0 first, and reports it opened. */
+  /**
+   * Opens one outbound data channel, the negotiated channel 0 first, and reports it opened.
+   * Throwing ends the connection.
+   */
   openOutSubstream(connectionId: number): void;
-  /** Sends `data` as one data channel message. */
+  /**
+   * Sends `data` as one data channel message. `data` is a view into the provider's memory that is
+   * valid only during the call, so copy it to keep it. Throwing ends the connection.
+   */
   send(connectionId: number, substreamId: number, data: Uint8Array): void;
   /** Closes a data channel the light client no longer uses. */
   closeSubstream(connectionId: number, substreamId: number): void;
@@ -121,26 +128,34 @@ impl WebRtcDialer for HostWebRtcDialer {
 		}
 	}
 
-	fn dial(&self, connection_id: u32, target: WebRtcTarget, events: WebRtcConnectionEvents) {
-		let result = self.dialer.dial(
-			connection_id,
-			target.ip.to_string(),
-			target.port,
-			&target.remote_certificate_sha256,
-			ConnectionEvents { events: events.clone() },
-		);
-		if result.is_err() {
-			events.connection_reset();
-		}
-		Self::report("dial", result);
+	fn dial(
+		&self,
+		connection_id: u32,
+		target: WebRtcTarget,
+		events: WebRtcConnectionEvents,
+	) -> Result<(), WebRtcDialerError> {
+		self.dialer
+			.dial(
+				connection_id,
+				target.ip.to_string(),
+				target.port,
+				&target.remote_certificate_sha256,
+				ConnectionEvents { events },
+			)
+			.map_err(thrown)
 	}
 
-	fn open_out_substream(&self, connection_id: u32) {
-		Self::report("openOutSubstream", self.dialer.open_out_substream(connection_id));
+	fn open_out_substream(&self, connection_id: u32) -> Result<(), WebRtcDialerError> {
+		self.dialer.open_out_substream(connection_id).map_err(thrown)
 	}
 
-	fn send(&self, connection_id: u32, substream_id: u32, data: Vec<u8>) {
-		Self::report("send", self.dialer.send(connection_id, substream_id, &data));
+	fn send(
+		&self,
+		connection_id: u32,
+		substream_id: u32,
+		data: Vec<u8>,
+	) -> Result<(), WebRtcDialerError> {
+		self.dialer.send(connection_id, substream_id, &data).map_err(thrown)
 	}
 
 	fn close_substream(&self, connection_id: u32, substream_id: u32) {
@@ -150,6 +165,11 @@ impl WebRtcDialer for HostWebRtcDialer {
 	fn close(&self, connection_id: u32) {
 		Self::report("close", self.dialer.close(connection_id));
 	}
+}
+
+/// What a dialer method threw, as a [`WebRtcDialerError`].
+fn thrown(error: JsValue) -> WebRtcDialerError {
+	WebRtcDialerError::new(format!("the WebRTC dialer threw: {}", super::describe_js(&error)))
 }
 
 /// What the dialer reports about one connection. Calls after the light client let go of the

@@ -17,6 +17,8 @@ enum Call {
 #[derive(Default)]
 struct FakeDialer {
 	certificate: Option<[u8; 32]>,
+	/// The dialer methods that fail, by name.
+	failing: Vec<&'static str>,
 	calls: Mutex<Vec<Call>>,
 	events: Mutex<Option<WebRtcConnectionEvents>>,
 }
@@ -33,6 +35,22 @@ impl FakeDialer {
 	fn events(&self) -> WebRtcConnectionEvents {
 		lock(&self.events).clone().expect("a dial reported its events")
 	}
+
+	fn failing(method: &'static str) -> Arc<Self> {
+		Arc::new(FakeDialer {
+			certificate: Some(CERTIFICATE),
+			failing: vec![method],
+			..FakeDialer::default()
+		})
+	}
+
+	fn outcome(&self, method: &str) -> Result<(), WebRtcDialerError> {
+		if self.failing.contains(&method) {
+			Err(WebRtcDialerError::new(format!("{method} threw")))
+		} else {
+			Ok(())
+		}
+	}
 }
 
 impl WebRtcDialer for FakeDialer {
@@ -40,17 +58,30 @@ impl WebRtcDialer for FakeDialer {
 		self.certificate
 	}
 
-	fn dial(&self, connection_id: u32, target: WebRtcTarget, events: WebRtcConnectionEvents) {
+	fn dial(
+		&self,
+		connection_id: u32,
+		target: WebRtcTarget,
+		events: WebRtcConnectionEvents,
+	) -> Result<(), WebRtcDialerError> {
 		lock(&self.calls).push(Call::Dial(connection_id, target));
 		*lock(&self.events) = Some(events);
+		self.outcome("dial")
 	}
 
-	fn open_out_substream(&self, connection_id: u32) {
+	fn open_out_substream(&self, connection_id: u32) -> Result<(), WebRtcDialerError> {
 		lock(&self.calls).push(Call::OpenOutSubstream(connection_id));
+		self.outcome("open_out_substream")
 	}
 
-	fn send(&self, connection_id: u32, substream_id: u32, data: Vec<u8>) {
+	fn send(
+		&self,
+		connection_id: u32,
+		substream_id: u32,
+		data: Vec<u8>,
+	) -> Result<(), WebRtcDialerError> {
 		lock(&self.calls).push(Call::Send(connection_id, substream_id, data));
+		self.outcome("send")
 	}
 
 	fn close_substream(&self, connection_id: u32, substream_id: u32) {
@@ -338,4 +369,76 @@ fn each_connection_gets_its_own_id() {
 
 	// Then
 	assert_eq!(dialer.take_calls(), vec![Call::Dial(0, target()), Call::Dial(1, target())]);
+}
+
+#[test]
+fn bytes_that_arrived_before_a_reset_are_read_before_the_reset_is_reported() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let mut substream = opened_substream(&connection, &events);
+	events.data(4, b"last");
+	events.substream_reset(4);
+
+	// When
+	let first = read(&mut substream);
+	let second = read(&mut substream);
+
+	// Then
+	assert_eq!(first.map(Result::unwrap), Poll::Ready(b"last".to_vec()));
+	assert!(matches!(second, Poll::Ready(Err(_))));
+}
+
+#[test]
+fn a_dial_the_host_fails_to_start_ends_the_connection_and_is_closed() {
+	// Given
+	let dialer = FakeDialer::failing("dial");
+	let dialing = WebRtcDialing::new(Arc::clone(&dialer) as Arc<dyn WebRtcDialer>);
+
+	// When
+	let (connection, _) = dialing.connect(target());
+	let next = next_substream(&connection);
+	drop(connection);
+
+	// Then
+	assert!(matches!(next, Poll::Ready(None)));
+	assert_eq!(dialer.take_calls(), vec![Call::Dial(0, target()), Call::Close(0)]);
+}
+
+#[test]
+fn an_outbound_substream_the_host_fails_to_open_ends_the_connection_and_is_closed() {
+	// Given
+	let dialer = FakeDialer::failing("open_out_substream");
+	let connection = connect(&dialer);
+	dialer.take_calls();
+
+	// When
+	connection.open_out_substream();
+	let next = next_substream(&connection);
+	drop(connection);
+
+	// Then
+	assert!(matches!(next, Poll::Ready(None)));
+	assert_eq!(dialer.take_calls(), vec![Call::OpenOutSubstream(0), Call::Close(0)]);
+}
+
+#[test]
+fn a_frame_the_host_fails_to_send_fails_the_write_and_ends_the_connection() {
+	// Given
+	let dialer = FakeDialer::failing("send");
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let mut substream = opened_substream(&connection, &events);
+	events.writable(4, 1024);
+	dialer.take_calls();
+
+	// When
+	let written = write(&mut substream, &[1, 0xaa]);
+	let next = next_substream(&connection);
+
+	// Then
+	assert!(matches!(written, Poll::Ready(Err(_))));
+	assert!(matches!(next, Poll::Ready(None)));
+	assert_eq!(dialer.take_calls(), vec![Call::Send(0, 4, vec![1, 0xaa]), Call::Close(0)]);
 }

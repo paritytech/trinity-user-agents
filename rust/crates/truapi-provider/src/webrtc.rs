@@ -39,22 +39,55 @@ pub trait WebRtcDialer: Send + Sync + core::panic::RefUnwindSafe {
 	/// this call. A connection that cannot be opened is reported with
 	/// [`WebRtcConnectionEvents::connection_reset`].
 	///
+	/// Fails when the dial cannot even start. The light client then ends the connection and
+	/// calls [`close`](Self::close).
+	///
 	/// [`local_certificate_sha256`]: Self::local_certificate_sha256
-	fn dial(&self, connection_id: u32, target: WebRtcTarget, events: WebRtcConnectionEvents);
+	fn dial(
+		&self,
+		connection_id: u32,
+		target: WebRtcTarget,
+		events: WebRtcConnectionEvents,
+	) -> Result<(), WebRtcDialerError>;
 
 	/// Open one outbound data channel. Its opening is reported with
 	/// [`WebRtcConnectionEvents::substream_opened`]. The first one on a connection is the
 	/// negotiated channel with id 0 that the libp2p handshake runs on.
-	fn open_out_substream(&self, connection_id: u32);
+	///
+	/// Fails when the data channel cannot be opened. The light client then ends the connection
+	/// and calls [`close`](Self::close).
+	fn open_out_substream(&self, connection_id: u32) -> Result<(), WebRtcDialerError>;
 
 	/// Send `data` as one data channel message.
-	fn send(&self, connection_id: u32, substream_id: u32, data: Vec<u8>);
+	///
+	/// Fails when the message cannot be sent. The light client then ends the connection and
+	/// calls [`close`](Self::close).
+	fn send(
+		&self,
+		connection_id: u32,
+		substream_id: u32,
+		data: Vec<u8>,
+	) -> Result<(), WebRtcDialerError>;
 
 	/// Close a data channel the light client no longer uses.
 	fn close_substream(&self, connection_id: u32, substream_id: u32);
 
 	/// Close a connection the light client no longer uses, with all its data channels.
 	fn close(&self, connection_id: u32);
+}
+
+/// A [`WebRtcDialer`] call failed, such as the host's WebRTC API throwing.
+#[derive(Debug, derive_more::Display, derive_more::Error)]
+#[display("{reason}")]
+pub struct WebRtcDialerError {
+	reason: String,
+}
+
+impl WebRtcDialerError {
+	/// A failure described by `reason`.
+	pub fn new(reason: impl Into<String>) -> Self {
+		WebRtcDialerError { reason: reason.into() }
+	}
 }
 
 /// A peer to dial over WebRTC.
@@ -166,7 +199,9 @@ impl WebRtcDialing {
 			return (connection, [0; 32]);
 		};
 		let events = WebRtcConnectionEvents { shared: Arc::downgrade(&shared) };
-		self.dialer.dial(id, target, events);
+		if let Err(error) = self.dialer.dial(id, target, events) {
+			end_failed_connection(&shared, &*self.dialer, id, "dial", &error);
+		}
 		(connection, certificate)
 	}
 }
@@ -183,8 +218,11 @@ impl WebRtcConnection {
 	///
 	/// [`poll_next_substream`]: Self::poll_next_substream
 	pub fn open_out_substream(&self) {
-		if !lock(&self.shared).reset {
-			self.dialer.open_out_substream(self.id);
+		if lock(&self.shared).reset {
+			return;
+		}
+		if let Err(error) = self.dialer.open_out_substream(self.id) {
+			end_failed_connection(&self.shared, &*self.dialer, self.id, "openOutSubstream", &error);
 		}
 	}
 
@@ -240,19 +278,19 @@ pub struct WebRtcSubstream {
 }
 
 impl WebRtcSubstream {
-	/// Runs `read` on this substream's state, or fails when the substream or its connection
+	/// Runs `check` on this substream's state, or fails when the substream or its connection
 	/// was reset.
 	fn with_state<T>(
 		&self,
 		cx: &mut Context<'_>,
-		read: impl FnOnce(&mut SubstreamState) -> Poll<T>,
+		check: impl FnOnce(&mut SubstreamState) -> Poll<T>,
 	) -> Poll<io::Result<T>> {
 		let mut state = lock(&self.shared);
 		let substream = match state.substreams.get_mut(&self.substream_id) {
 			Some(substream) if !substream.reset => substream,
 			_ => return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into())),
 		};
-		match read(substream) {
+		match check(substream) {
 			Poll::Ready(value) => Poll::Ready(Ok(value)),
 			Poll::Pending => {
 				substream.waker = Some(cx.waker().clone());
@@ -263,21 +301,28 @@ impl WebRtcSubstream {
 }
 
 impl AsyncRead for WebRtcSubstream {
+	/// Bytes that arrived before a reset are still read, and the reset is reported after them.
 	fn poll_read(
 		self: Pin<&mut Self>,
 		cx: &mut Context<'_>,
 		buffer: &mut [u8],
 	) -> Poll<io::Result<usize>> {
-		self.with_state(cx, |substream| {
-			if substream.incoming.is_empty() {
-				return Poll::Pending;
-			}
+		let mut state = lock(&self.shared);
+		let Some(substream) = state.substreams.get_mut(&self.substream_id) else {
+			return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+		};
+		if !substream.incoming.is_empty() {
 			let count = substream.incoming.len().min(buffer.len());
 			for (slot, byte) in buffer.iter_mut().zip(substream.incoming.drain(..count)) {
 				*slot = byte;
 			}
-			Poll::Ready(count)
-		})
+			return Poll::Ready(Ok(count));
+		}
+		if substream.reset {
+			return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+		}
+		substream.waker = Some(cx.waker().clone());
+		Poll::Pending
 	}
 }
 
@@ -319,7 +364,16 @@ impl AsyncWrite for WebRtcSubstream {
 		}
 		// The dialer is called with no lock held, as a host may report events from inside it.
 		for frame in frames {
-			self.dialer.send(self.connection_id, self.substream_id, frame);
+			if let Err(error) = self.dialer.send(self.connection_id, self.substream_id, frame) {
+				end_failed_connection(
+					&self.shared,
+					&*self.dialer,
+					self.connection_id,
+					"send",
+					&error,
+				);
+				return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+			}
 		}
 		Poll::Ready(Ok(written))
 	}
@@ -376,6 +430,20 @@ struct SubstreamState {
 	credit: i64,
 	reset: bool,
 	waker: Option<Waker>,
+}
+
+/// Ends connection `connection_id` after the dialer failed `call`, and tells the dialer to close
+/// whatever it opened for it. Called with no lock held.
+fn end_failed_connection(
+	shared: &Mutex<ConnectionState>,
+	dialer: &dyn WebRtcDialer,
+	connection_id: u32,
+	call: &str,
+	error: &WebRtcDialerError,
+) {
+	tracing::warn!("WebRTC dialer `{call}` failed, ending the connection: {error}");
+	lock(shared).reset();
+	dialer.close(connection_id);
 }
 
 fn wake(waker: &mut Option<Waker>) {
