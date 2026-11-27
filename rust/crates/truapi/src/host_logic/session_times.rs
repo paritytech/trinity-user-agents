@@ -1,4 +1,4 @@
-//! When a pairing host's paired session began.
+//! When a pairing host's paired session began and when its keys last changed.
 //!
 //! The times live in their own core storage slot, [`CoreStorageKey::SessionTimes`],
 //! and not in the session blob: a core that cannot decode the blob deletes
@@ -18,6 +18,9 @@ use crate::host_logic::session::SsoSessionInfo;
 /// Seconds after pairing at which a session ends.
 pub const SESSION_LIFETIME_SECS: u64 = 30 * 24 * 60 * 60;
 
+/// Seconds after which a session's keys are due to change.
+pub const KEY_ROTATION_INTERVAL_SECS: u64 = 24 * 60 * 60;
+
 /// Times of the paired session whose statement-store key is `session_key`.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct SessionTimes {
@@ -26,6 +29,9 @@ pub struct SessionTimes {
 	/// Unix seconds when the session was paired, or first seen by a core that
 	/// keeps these times.
 	paired_at: u64,
+	/// Unix seconds when the session's keys last changed, `None` when no core
+	/// recorded it.
+	last_rotated_at: Option<u64>,
 }
 
 /// The stored form of [`SessionTimes`], so a later layout is a new version
@@ -53,10 +59,25 @@ pub enum StoredSessionTimes {
 }
 
 impl SessionTimes {
-	/// Times of `session`, paired at `paired_at`, or first seen then by a core
-	/// that keeps these times.
-	pub fn new(session: &SsoSessionInfo, paired_at: u64) -> Self {
-		Self { session_key: session.ss_public_key, paired_at }
+	/// Times of a session paired at `now`, whose keys are new.
+	pub fn paired(session: &SsoSessionInfo, now: u64) -> Self {
+		Self { session_key: session.ss_public_key, paired_at: now, last_rotated_at: Some(now) }
+	}
+
+	/// Times of a session first seen at `now` without any, so paired before
+	/// this core kept them.
+	pub fn first_seen(session: &SsoSessionInfo, now: u64) -> Self {
+		Self { session_key: session.ss_public_key, paired_at: now, last_rotated_at: None }
+	}
+
+	/// Times of `session`, which these times' session became when its keys
+	/// changed at `now`. Its lifetime still runs from the original pairing.
+	pub fn rotated(&self, session: &SsoSessionInfo, now: u64) -> Self {
+		Self {
+			session_key: session.ss_public_key,
+			paired_at: self.paired_at,
+			last_rotated_at: Some(now),
+		}
 	}
 
 	/// What `stored`, the slot's value, holds for `session`.
@@ -84,6 +105,12 @@ impl SessionTimes {
 	/// Whether the session has outlived [`SESSION_LIFETIME_SECS`] at `now`.
 	pub fn is_expired(&self, now: u64) -> bool {
 		now.saturating_sub(self.paired_at) >= SESSION_LIFETIME_SECS
+	}
+
+	/// Whether the session's keys are due to change at `now`.
+	pub fn is_rotation_due(&self, now: u64) -> bool {
+		self.last_rotated_at
+			.is_none_or(|rotated_at| now.saturating_sub(rotated_at) > KEY_ROTATION_INTERVAL_SECS)
 	}
 }
 
