@@ -18,7 +18,10 @@ import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingScreen
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingSheetViewModel
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingAmountViewModel
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingCancelConfirmViewModel
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingCancelOfferViewModel
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingCountryViewModel
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingDepositViewModel
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingFeesViewModel
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingNetworkViewModel
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingProvidersViewModel
@@ -118,6 +121,51 @@ fun FundingSheetScreen(sheet: FundingSheetViewModel) {
                 state?.let {
                     FundingTokenScreen(modifier = contentModifier, state = it, onBack = sheet::onBack, onToken = viewModel::onTokenChosen)
                 } ?: FundingSkeleton(contentModifier)
+            }
+
+            FundingScreen.DEPOSIT -> {
+                val viewModel = hiltViewModel<FundingDepositViewModel, FundingDepositViewModel.Factory>(key = key) { it.create(sheet) }
+                val state by viewModel.state.collectAsStateWithLifecycle()
+                state?.let {
+                    FundingDepositScreen(
+                        modifier = contentModifier,
+                        state = it,
+                        onBack = sheet::onBack,
+                        onCopy = viewModel::onCopy,
+                        onCancel = viewModel::onCancel,
+                        onReviewOffer = viewModel::onReviewOffer,
+                        onClose = viewModel::onClose,
+                    )
+                } ?: FundingSkeleton(contentModifier)
+            }
+
+            FundingScreen.CANCEL_CONFIRM -> {
+                val viewModel = hiltViewModel<FundingCancelConfirmViewModel, FundingCancelConfirmViewModel.Factory>(key = key) {
+                    it.create(sheet)
+                }
+                val state by viewModel.state.collectAsStateWithLifecycle()
+                state?.let {
+                    FundingCancelConfirmScreen(modifier = contentModifier, state = it, onBack = sheet::onBack, onConfirm = viewModel::onConfirm)
+                } ?: FundingSkeleton(contentModifier)
+            }
+
+            FundingScreen.CANCEL_OFFER -> {
+                val viewModel = hiltViewModel<FundingCancelOfferViewModel, FundingCancelOfferViewModel.Factory>(key = key) {
+                    it.create(sheet)
+                }
+                val state by viewModel.state.collectAsStateWithLifecycle()
+                state?.let {
+                    FundingCancelOfferScreen(
+                        modifier = contentModifier,
+                        offer = it.offer,
+                        withdraw = it.withdraw,
+                        isAnswering = it.isAnswering,
+                        now = it.now,
+                        onBack = sheet::onBack,
+                        onAccept = viewModel::onAccept,
+                        onDecline = viewModel::onDecline,
+                    )
+                }
             }
         }
     }

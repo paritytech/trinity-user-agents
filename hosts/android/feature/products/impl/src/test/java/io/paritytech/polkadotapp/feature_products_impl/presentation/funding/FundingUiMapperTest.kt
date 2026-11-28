@@ -3,8 +3,10 @@ package io.paritytech.polkadotapp.feature_products_impl.presentation.funding
 import io.paritytech.polkadotapp.chains.network.binding.intoBalance
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import uniffi.truapi.FundingAmountLimits
+import uniffi.truapi.FundingBand
 import uniffi.truapi.FundingCandidate
 import uniffi.truapi.FundingDirection
 import uniffi.truapi.FundingNetworkLimits
@@ -18,6 +20,7 @@ import uniffi.truapi.FundingRoute
 import uniffi.truapi.ProductId
 import java.util.Locale
 import kotlin.time.Instant
+import io.paritytech.polkadotapp.common.R as RCommon
 
 class FundingUiMapperTest {
     private val providerA = ProductId.parse("a.dot").getOrThrow()
@@ -79,6 +82,19 @@ class FundingUiMapperTest {
 
         assertEquals(FundingCountdown.Refreshing, providers.countdown)
         assertEquals(FundingProviderPrice.Updating(forAmount = "$50 CASH"), providers.rows[0].price)
+    }
+
+    @Test
+    fun `the band line follows the rail, and retrying or delay reads as a warning`() {
+        val bank = flow().copy(rail = FundingRail.BANK)
+        val crypto = flow().copy(rail = FundingRail.CRYPTO)
+
+        assertEquals(FundingBandUi(RCommon.string.funding_band_waiting_bank, null, warning = false), bank.bandLine(FundingBand.AWAITING_PAYMENT, null))
+        assertEquals(FundingBandUi(RCommon.string.funding_band_retrying_bank, null, warning = true), bank.bandLine(FundingBand.RETRYING, null))
+        assertEquals(FundingBandUi(RCommon.string.funding_band_confirming_deposit, "USDC", warning = false), crypto.bandLine(FundingBand.CHECKING_PAYMENT, "USDC"))
+        assertEquals(FundingBandUi(RCommon.string.funding_band_adding, "$50 CASH", warning = false), bank.bandLine(FundingBand.ADDING, null))
+        assertEquals(FundingBandUi(RCommon.string.funding_band_delayed, null, warning = true), bank.bandLine(FundingBand.DELAYED, null))
+        assertNull(bank.bandLine(FundingBand.ENDED, null))
     }
 
     @Test
@@ -217,5 +233,15 @@ class FundingUiMapperTest {
     fun `a fee rounds up to the cent`() {
         assertEquals("$0.01 CASH", testCashFormat().cost(flow().cashAmount(9000.intoBalance())))
         assertEquals("$1,000.26 CASH", testCashFormat().cost(flow().cashAmount(1_000_250_001.intoBalance())))
+    }
+
+    @Test
+    fun `a cancel offer counts down to its deadline and stops at zero`() {
+        val offer = FundingCancelUiState.Offered(fee = "$1 CASH", refund = "$99 CASH", expiresAt = Instant.fromEpochMilliseconds(10_000))
+
+        assertEquals(9L, offer.secondsLeft(now = Instant.fromEpochMilliseconds(1_000)))
+        assertEquals(0L, offer.secondsLeft(now = Instant.fromEpochMilliseconds(12_000)))
+        val open = FundingCancelUiState.Offered(fee = "$1 CASH", refund = "$99 CASH", expiresAt = null)
+        assertEquals(null, open.secondsLeft(now = Instant.fromEpochMilliseconds(0)))
     }
 }

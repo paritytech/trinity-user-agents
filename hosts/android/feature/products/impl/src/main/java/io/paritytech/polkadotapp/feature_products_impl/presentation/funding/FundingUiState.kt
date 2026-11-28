@@ -1,9 +1,12 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.funding
 
+import androidx.annotation.StringRes
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingFailureReason
 import io.paritytech.polkadotapp.feature_products_api.presentation.funding.FundingReasonText
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingProviderBrand
 import kotlinx.collections.immutable.ImmutableList
+import uniffi.truapi.FundingCancelAvailability
+import uniffi.truapi.FundingDetail
 import uniffi.truapi.FundingRail
 import java.math.BigDecimal
 import kotlin.time.Instant
@@ -16,6 +19,9 @@ enum class FundingScreen {
     PROVIDERS,
     NETWORK,
     TOKEN,
+    DEPOSIT,
+    CANCEL_CONFIRM,
+    CANCEL_OFFER,
 }
 
 data class FundingAmountUiState(
@@ -204,3 +210,75 @@ data class FundingTokensUiState(
     val networkIcon: FundingCryptoIcon?,
     val rows: ImmutableList<FundingTokenRow>,
 )
+
+data class FundingDepositUiState(
+    val rail: FundingRail,
+    val withdraw: Boolean,
+    val started: Boolean,
+    val failed: Boolean,
+    val isCancelling: Boolean,
+    val cancel: FundingCancelUiState?,
+    val moneyMoved: Boolean,
+    val cancelAvailability: FundingCancelAvailability,
+    val figure: String,
+    val progress: FundingLiveProgressUi?,
+    val content: FundingDepositContent,
+    val now: Instant,
+) {
+    val canCancel: Boolean
+        get() = started && !failed && cancelAvailability != FundingCancelAvailability.UNAVAILABLE
+
+    val isSecondCancel: Boolean
+        get() = cancelAvailability == FundingCancelAvailability.AVAILABLE_AGAIN
+}
+
+data class FundingLiveProgressUi(
+    val timeline: FundingTimelineUi,
+    val band: FundingBandUi?,
+    val lastHeardAt: Instant?,
+    val detail: FundingDetail?,
+)
+
+data class FundingBandUi(
+    @param:StringRes val text: Int,
+    val arg: String?,
+    val warning: Boolean,
+)
+
+sealed interface FundingCancelUiState {
+    data object Requested : FundingCancelUiState
+
+    data class Refused(val reason: String) : FundingCancelUiState
+
+    data class Offered(val fee: String, val refund: String, val expiresAt: Instant?) : FundingCancelUiState {
+        fun secondsLeft(now: Instant): Long? = expiresAt?.let { (it - now).inWholeSeconds.coerceAtLeast(0) }
+    }
+
+    data object Cancelling : FundingCancelUiState
+}
+
+sealed interface FundingDepositContent {
+    data class Crypto(
+        val qrPayload: String,
+        val amount: String,
+        val exact: Boolean,
+        val address: String,
+        val networkName: String,
+        val networkIcon: FundingCryptoIcon,
+    ) : FundingDepositContent
+
+    data class Bank(
+        val amount: String,
+        val beneficiary: String?,
+        val account: String?,
+        val bankCode: String?,
+        val reference: String,
+    ) : FundingDepositContent
+
+    data class Problem(val problem: FundingSummaryProblem) : FundingDepositContent
+
+    // The provider takes the payment in its own screen, has not reported the address yet, or already has the funds.
+    data object ProgressOnly : FundingDepositContent
+
+    data class Waiting(val preparing: Boolean, val card: Boolean) : FundingDepositContent
+}

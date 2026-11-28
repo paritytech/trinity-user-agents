@@ -12,12 +12,18 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import uniffi.truapi.FundingAmountIssue
+import uniffi.truapi.FundingBand
+import uniffi.truapi.FundingCancel
+import uniffi.truapi.FundingCancelAvailability
+import uniffi.truapi.FundingDeposit
 import uniffi.truapi.FundingDirection
+import uniffi.truapi.FundingProgress
 import uniffi.truapi.FundingQuote
 import uniffi.truapi.FundingQuoteRefusal
 import uniffi.truapi.FundingQuoteState
 import uniffi.truapi.FundingQuoteUnavailable
 import uniffi.truapi.FundingRail
+import uniffi.truapi.FundingStep
 import uniffi.truapi.ProductId
 import uniffi.truapi.U128
 import uniffi.truapi.fundingNetworkName
@@ -282,6 +288,121 @@ fun FundingFlowState.toTokensUiState(): FundingTokensUiState {
         networkIcon = network?.let { fundingNetworkIcon(it, networkIconProvider(it)) },
         rows = tokens.map { FundingTokenRow(it.symbol, fundingTokenIcon(it.symbol, tokenIconProvider(it.symbol))) }.toImmutableList(),
     )
+}
+
+fun FundingFlowState.toDepositUiState(
+    progress: FundingProgress?,
+    session: FundingSessionFacts,
+    isCancelling: Boolean,
+    now: Instant,
+): FundingDepositUiState {
+    val content = when (val deposit = progress?.deposit) {
+        // Only the app's own network reports an address; a provider serving another one takes the payment in its own
+        // screen. Once the provider has the funds the address is no longer somewhere to send to.
+        is FundingDeposit.Crypto -> when {
+            progress?.hasReceived() == true -> FundingDepositContent.ProgressOnly
+            else -> FundingDepositContent.Crypto(
+                qrPayload = deposit.uri ?: deposit.address,
+                amount = FundingAssetUnit.of(deposit.asset, deposit.decimals.toInt()).format(deposit.amount.balance()),
+                exact = deposit.exact,
+                address = deposit.address,
+                networkName = fundingNetworkName(deposit.network),
+                networkIcon = fundingNetworkIcon(deposit.network, session.providerId ?: selectedProviderId),
+            )
+        }
+
+        is FundingDeposit.Bank -> FundingDepositContent.Bank(
+            amount = FundingAssetUnit.of(deposit.currency, deposit.decimals.toInt()).format(deposit.amount.balance()),
+            beneficiary = deposit.beneficiary,
+            account = deposit.account,
+            bankCode = deposit.bankCode,
+            reference = deposit.reference,
+        )
+
+        null -> when {
+            noProviderQuoted && !session.started -> FundingDepositContent.Problem(noProviderProblem())
+            session.started && rail == FundingRail.CRYPTO -> FundingDepositContent.ProgressOnly
+            else -> FundingDepositContent.Waiting(preparing = session.started, card = rail == FundingRail.CARD)
+        }
+    }
+
+    return FundingDepositUiState(
+        rail = rail,
+        withdraw = direction == FundingDirection.OUT,
+        started = session.started,
+        failed = session.failure != null,
+        isCancelling = isCancelling,
+        cancel = session.cancel?.let(::cancelUi),
+        moneyMoved = progress?.moneyMoved == true,
+        cancelAvailability = progress?.cancel ?: FundingCancelAvailability.UNAVAILABLE,
+        figure = format.label(amount),
+        progress = progress?.takeIf { session.started }?.let { live ->
+            FundingLiveProgressUi(
+                timeline = FundingTimeline.live(live.steps, live.band, direction, failed = session.failure != null),
+                band = bandLine(live.band, (live.deposit as? FundingDeposit.Crypto)?.asset ?: asset),
+                lastHeardAt = live.lastHeardAtMs?.let { Instant.fromEpochMilliseconds(it.toLong()) },
+                detail = live.detail,
+            )
+        },
+        content = session.failure?.let { FundingDepositContent.Problem(FundingSummaryProblem.Failed(it)) } ?: content,
+        now = now,
+    )
+}
+
+private fun FundingProgress.hasReceived(): Boolean = steps.any { it.reachedAtMs != null && it.step != FundingStep.STARTED }
+
+fun FundingFlowState.bandLine(band: FundingBand, asset: String?): FundingBandUi? {
+    val crypto = rail == FundingRail.CRYPTO
+    val inbound = direction == FundingDirection.IN
+    val coin = asset.orEmpty()
+    fun line(text: Int, arg: String? = null) = FundingBandUi(text, arg, warning = false)
+    fun warning(text: Int) = FundingBandUi(text, null, warning = true)
+    return when (band) {
+        FundingBand.AWAITING_PAYMENT -> when (rail) {
+            FundingRail.CARD -> line(RCommon.string.funding_band_waiting_payment)
+            FundingRail.BANK -> line(RCommon.string.funding_band_waiting_bank)
+            FundingRail.CRYPTO -> line(RCommon.string.funding_band_waiting_deposit)
+        }
+        FundingBand.CHECKING_PAYMENT ->
+            if (crypto) line(RCommon.string.funding_band_confirming_deposit, coin) else line(RCommon.string.funding_band_checking)
+        FundingBand.ON_ITS_WAY -> line(RCommon.string.funding_band_on_its_way)
+        FundingBand.ADDING -> line(RCommon.string.funding_band_adding, format.label(amount))
+        FundingBand.ADDED -> line(RCommon.string.funding_band_added, format.label(amount))
+        FundingBand.CONVERTING -> line(RCommon.string.funding_band_converting)
+        FundingBand.PREPARING_PAYOUT ->
+            if (crypto) line(RCommon.string.funding_band_exchanging, coin) else line(RCommon.string.funding_band_preparing_payout)
+        FundingBand.SENDING -> when (rail) {
+            FundingRail.CARD -> line(RCommon.string.funding_band_sending_card)
+            FundingRail.BANK -> line(RCommon.string.funding_band_sending_bank)
+            FundingRail.CRYPTO -> line(RCommon.string.funding_band_sending_asset, coin)
+        }
+        FundingBand.SENT -> when (rail) {
+            FundingRail.CARD -> line(RCommon.string.funding_band_sent_card)
+            FundingRail.BANK -> line(RCommon.string.funding_band_sent_bank)
+            FundingRail.CRYPTO -> line(RCommon.string.funding_band_sent_asset, coin)
+        }
+        FundingBand.RETRYING -> warning(
+            when {
+                !inbound -> RCommon.string.funding_band_retrying_payout
+                rail == FundingRail.BANK -> RCommon.string.funding_band_retrying_bank
+                else -> RCommon.string.funding_band_retrying
+            },
+        )
+        FundingBand.DELAYED -> warning(if (inbound) RCommon.string.funding_band_delayed else RCommon.string.funding_band_delayed_out)
+        FundingBand.CANCEL, FundingBand.ENDED -> null
+    }
+}
+
+private fun FundingFlowState.cancelUi(cancel: FundingCancel): FundingCancelUiState? = when (cancel) {
+    FundingCancel.Requested -> FundingCancelUiState.Requested
+    is FundingCancel.Refused -> FundingCancelUiState.Refused(cancel.reason)
+    is FundingCancel.Offered -> FundingCancelUiState.Offered(
+        fee = format.cost(cashAmount(cancel.fee.balance())),
+        refund = cashLabel(cancel.refund),
+        expiresAt = cancel.expiresAt?.let { Instant.fromEpochMilliseconds(it.toLong()) },
+    )
+    is FundingCancel.Accepted -> FundingCancelUiState.Cancelling
+    FundingCancel.Declined, is FundingCancel.Overtaken -> null
 }
 
 private fun FundingFlowState.cashLabel(units: U128): String = format.label(cashAmount(units.balance()))

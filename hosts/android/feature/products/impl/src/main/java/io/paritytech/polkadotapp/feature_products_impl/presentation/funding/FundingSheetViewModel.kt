@@ -30,10 +30,14 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import uniffi.truapi.FundingCancel
+import uniffi.truapi.FundingRail
+import uniffi.truapi.FundingStatus
 import uniffi.truapi.ProductId
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import io.paritytech.polkadotapp.common.R as RCommon
 
 @HiltViewModel
 class FundingSheetViewModel @Inject constructor(
@@ -115,7 +119,8 @@ class FundingSheetViewModel @Inject constructor(
     }
 
     fun onBack() {
-        if (stack.value.size <= 1) close() else pop()
+        val leavesStartedDeposit = entry.value?.hasStarted == true && top() == FundingScreen.DEPOSIT
+        if (stack.value.size <= 1 || leavesStartedDeposit) close() else pop()
     }
 
     private fun pop() {
@@ -140,11 +145,17 @@ class FundingSheetViewModel @Inject constructor(
     }
 
     private fun onEntry(previous: FundingEntry?, entry: FundingEntry) {
-        if (previous == null) push(FundingScreen.AMOUNT)
+        if (previous == null) push(if (entry.hasStarted) FundingScreen.DEPOSIT else FundingScreen.AMOUNT)
+        followCancel(previous?.session?.cancel, entry.session?.cancel)
 
-        // The provider takes it from here.
-        if (previous != null && previous.phase == FundingPhase.SELECTING && entry.phase == FundingPhase.RUNNING) close()
-        if (previous?.hasStarted == true && entry.hasEnded && entry.failure == null) close()
+        if (previous != null && previous.phase == FundingPhase.SELECTING && entry.phase == FundingPhase.RUNNING) {
+            entry.session?.choice?.rail?.let(::started)
+        }
+        if (previous?.hasStarted == true && entry.hasEnded && entry.failure == null) {
+            // The user accepted a cancel, but the payout had already gone through, so the withdrawal stands.
+            if (entry.progress?.status == FundingStatus.PaidOutAfterCancel) showMessage(RCommon.string.funding_cancel_came_too_late)
+            close()
+        }
     }
 
     // The options freeze once the session started; a resumed session shows the rail, asset and provider it started with.
@@ -172,6 +183,24 @@ class FundingSheetViewModel @Inject constructor(
             picked.copy(rows = it.rows, staleQuotes = it.staleQuotes, askedAmount = it.askedAmount, list = it.list, quotesFailed = it.quotesFailed)
         }
         return (shown ?: picked).withQuotes(entry.quotes, entry.askedAmount, entry.quotesFailed)
+    }
+
+    // Card top-ups are paid in the provider's own screen. A crypto provider on another network reports no address to send to.
+    private fun started(rail: FundingRail) {
+        when (rail) {
+            FundingRail.CARD -> close()
+            FundingRail.BANK, FundingRail.CRYPTO -> if (top() != FundingScreen.DEPOSIT) push(FundingScreen.DEPOSIT)
+        }
+    }
+
+    private fun followCancel(previous: FundingCancel?, cancel: FundingCancel?) {
+        if (cancel == previous) return
+
+        val onOffer = top() == FundingScreen.CANCEL_OFFER
+        when {
+            cancel is FundingCancel.Offered && !onOffer -> push(FundingScreen.CANCEL_OFFER)
+            cancel !is FundingCancel.Offered && onOffer -> pop()
+        }
     }
 
     private fun reportSelection() {
