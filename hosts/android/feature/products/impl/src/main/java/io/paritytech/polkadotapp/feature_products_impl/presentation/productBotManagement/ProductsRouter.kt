@@ -40,6 +40,10 @@ interface ProductsRouter : ReturnableRouter, SigningRouter, TabRouter {
     // Also takes down its provider screen on top of it; anything else on top, and the sheet under it, stays.
     suspend fun closeFundingOverlay(intentId: FundingIntentId)
 
+    suspend fun openFundingEnded(intentId: FundingIntentId)
+
+    suspend fun closeFundingEnded(intentId: FundingIntentId)
+
     // Also while under its own provider screen.
     suspend fun isFundingOverlayShown(intentId: FundingIntentId): Boolean
 

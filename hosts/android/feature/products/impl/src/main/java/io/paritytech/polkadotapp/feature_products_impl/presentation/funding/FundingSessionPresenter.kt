@@ -5,6 +5,7 @@ import io.paritytech.polkadotapp.common.presentation.notification.AppNotificatio
 import io.paritytech.polkadotapp.common.presentation.notification.AppNotifier
 import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
+import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingFlowInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingFrameEvent
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingFrameRequest
@@ -17,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import uniffi.truapi.FundingDirection
 import uniffi.truapi.ProductId
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -47,7 +49,10 @@ class FundingSessionPresenter @Inject constructor(
 
     suspend fun show(intentId: FundingIntentId) {
         val entry = sessions.entryState(intentId).firstOrNull()
-        if (entry == null || entry.hasEnded) return
+        if (entry == null || entry.hasEnded) {
+            router.openFundingEnded(intentId)
+            return
+        }
 
         if (!router.isFundingOverlayShown(intentId)) router.openFundingOverlay(intentId)
         val presented = frames.waiting(intentId)
@@ -55,6 +60,10 @@ class FundingSessionPresenter @Inject constructor(
             presented == null -> providerFrames.open(intentId)
             !presented.isShown -> router.openFundingProviderFrame(presented.request)
         }
+    }
+
+    fun startOver(direction: FundingDirection) {
+        scope.launch(dispatchers.main) { sessions.open(direction, null).logFailure("Funding could not start over") }
     }
 
     private suspend fun on(event: FundingFrameEvent) {

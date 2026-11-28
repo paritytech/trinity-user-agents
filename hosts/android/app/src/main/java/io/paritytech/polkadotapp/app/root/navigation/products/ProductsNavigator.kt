@@ -16,6 +16,7 @@ import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserPay
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingFrameRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingIntentId
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingBottomSheet
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.ended.FundingEndedBottomSheet
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.frame.FundingProviderFrameBottomSheet
 import io.paritytech.polkadotapp.feature_products_impl.presentation.permissionPrompt.PermissionPromptBottomSheet
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
@@ -118,6 +119,17 @@ class ProductsNavigator @Inject constructor(
 
     override suspend fun closeFundingOverlay(intentId: FundingIntentId) = withContext(dispatchers.main) {
         popSession(R.id.fundingBottomSheet, FundingBottomSheet.SESSION_ID, intentId)
+    }
+
+    override suspend fun openFundingEnded(intentId: FundingIntentId) = withContext(dispatchers.main) {
+        performNavigation(
+            R.id.action_global_to_fundingEndedBottomSheet,
+            bundleOf(FundingEndedBottomSheet.SESSION_ID to intentId.value),
+        )
+    }
+
+    override suspend fun closeFundingEnded(intentId: FundingIntentId) = withContext(dispatchers.main) {
+        popIfOnTop(R.id.fundingEndedBottomSheet, FundingEndedBottomSheet.SESSION_ID, intentId.value)
     }
 
     override suspend fun isFundingOverlayShown(intentId: FundingIntentId): Boolean = withContext(dispatchers.main) {
