@@ -12,6 +12,8 @@ import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
 import io.paritytech.polkadotapp.feature_products_api.presentation.PocketAddCardPayload
 import io.paritytech.polkadotapp.feature_products_api.presentation.ProductSettingsPayload
 import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserPayload
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingIntentId
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingBottomSheet
 import io.paritytech.polkadotapp.feature_products_impl.presentation.permissionPrompt.PermissionPromptBottomSheet
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.withContext
@@ -102,6 +104,25 @@ class ProductsNavigator @Inject constructor(
 
     override suspend fun openTrUAPIContactPick() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiContactPickBottomSheet)
+    }
+
+    override suspend fun openFundingOverlay(intentId: FundingIntentId) = withContext(dispatchers.main) {
+        performNavigation(
+            R.id.action_global_to_fundingBottomSheet,
+            bundleOf(FundingBottomSheet.SESSION_ID to intentId.value),
+        )
+    }
+
+    override suspend fun closeFundingOverlay(intentId: FundingIntentId) = withContext(dispatchers.main) {
+        popIfOnTop(R.id.fundingBottomSheet, FundingBottomSheet.SESSION_ID, intentId.value)
+    }
+
+    private fun popIfOnTop(destinationId: Int, argument: String, value: String) {
+        val controller = navigationHolder.navController
+        val entry = controller?.currentBackStackEntry
+        if (entry?.destination?.id == destinationId && entry.arguments?.getString(argument) == value) {
+            controller.popBackStack()
+        }
     }
 
     override suspend fun closeTrUAPIContactPick() = closeIfShowing(R.id.truapiContactPickBottomSheet)

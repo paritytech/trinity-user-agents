@@ -1072,6 +1072,17 @@
     <string name="debug_report_capture_failed">Could not capture the app screen. Please try another screenshot.</string>
     <string name="debug_report_unavailable">Issue reporting is not configured for this build yet.</string>
     <string name="debug_report_too_large">The screenshot or logs are too large to send.</string>
+    <string name="funding_amount_add_title">Add funds</string>
+    <string name="funding_amount_available">Available %1$s</string>
+    <string name="funding_amount_minimum">Minimum %1$s</string>
+    <string name="funding_amount_withdraw_minimum">Withdrawal minimum %1$s</string>
+    <string name="funding_amount_withdraw_title">Move money out</string>
+    <string name="funding_error_maximum">Maximum %1$s</string>
+    <string name="funding_error_minimum">Minimum %1$s</string>
+    <string name="funding_error_not_enough">Not enough %1$s</string>
+    <string name="funding_rail_bank">Bank</string>
+    <string name="funding_rail_card">Card</string>
+    <string name="funding_rail_crypto">Crypto</string>
 
     <string name="funding_failure_above_maximum">Above the maximum</string>
     <string name="funding_failure_below_minimum">Below the minimum</string>
