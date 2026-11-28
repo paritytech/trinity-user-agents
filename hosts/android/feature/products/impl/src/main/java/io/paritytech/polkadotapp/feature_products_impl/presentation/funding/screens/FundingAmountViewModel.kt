@@ -10,6 +10,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingSes
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingAmountUiState
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingFlowState
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingKey
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingScreen
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingSheet
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.WhileOnScreen
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.applying
@@ -72,11 +73,15 @@ class FundingAmountViewModel @AssistedInject constructor(
     fun onContinue() {
         val current = checked.value?.takeIf { it.canContinue } ?: return
 
-        if (current.rail == FundingRail.CRYPTO) return
-
-        val pending = quoteJob?.isActive == true
-        quoteJob?.cancel()
-        if (pending || current.quotesFailed || (!current.quoting && current.askedAmount != current.askAmount)) sheet.requote()
+        when (current.rail) {
+            FundingRail.CRYPTO -> sheet.push(FundingScreen.NETWORK)
+            FundingRail.CARD, FundingRail.BANK -> {
+                val pending = quoteJob?.isActive == true
+                quoteJob?.cancel()
+                if (pending || current.quotesFailed || (!current.quoting && current.askedAmount != current.askAmount)) sheet.requote()
+                sheet.push(FundingScreen.SUMMARY)
+            }
+        }
     }
 
     fun onClose() = sheet.close()

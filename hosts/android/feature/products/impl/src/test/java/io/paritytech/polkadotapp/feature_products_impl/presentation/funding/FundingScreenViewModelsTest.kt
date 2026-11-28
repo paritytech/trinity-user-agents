@@ -1,8 +1,15 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.funding
 
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FakeFundingCore
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingStartError
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toBalanceOrNull
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingFixtures.entry
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingFixtures.flow
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingFixtures.ramp
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingAmountViewModel
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingCountryViewModel
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingSummaryViewModel
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.screens.FundingTokenViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -14,8 +21,12 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import uniffi.truapi.FundingDirection
+import uniffi.truapi.FundingQuoteState
 import uniffi.truapi.FundingRail
 
 class FundingScreenViewModelsTest {
@@ -47,7 +58,7 @@ class FundingScreenViewModelsTest {
     }
 
     @Test
-    fun `continuing with a quote still waiting asks it at once`() = runTest(testDispatcher) {
+    fun `continuing with a quote still waiting asks it at once and shows the summary`() = runTest(testDispatcher) {
         val sheet = FakeFundingSheet(flow(), entry())
         val model = FundingAmountViewModel(sheet, service, service)
         model.state.launchIn(backgroundScope)
@@ -57,7 +68,7 @@ class FundingScreenViewModelsTest {
         model.onContinue()
         advanceUntilIdle()
 
-        assertEquals(listOf("requote"), sheet.actions)
+        assertEquals(listOf("requote", "push SUMMARY"), sheet.actions)
     }
 
     @Test
@@ -70,4 +81,54 @@ class FundingScreenViewModelsTest {
         assertEquals(listOf("quote null"), service.calls)
         assertEquals(FundingRail.BANK, sheet.flow.value?.rail)
     }
+
+    // The amount screen's state is all a view model on it builds; the country list waits for its own screen.
+    @Test
+    fun `only the screen on the sheet builds its state`() = runTest(testDispatcher) {
+        val sheet = FakeFundingSheet(flow(), entry())
+        val country = FundingCountryViewModel(sheet)
+        advanceUntilIdle()
+        assertNull(country.state.value)
+
+        country.state.launchIn(backgroundScope)
+        runCurrent()
+        assertEquals("", country.state.value?.query)
+    }
+
+    @Test
+    fun `starting hands the session to the quoted provider, and a refusal lets the user try again`() = runTest(testDispatcher) {
+        val sheet = FakeFundingSheet(quotedByRamp().let { flow().withQuotes(it, it.amount.toBalanceOrNull(), failed = false) }, entry())
+        val model = FundingSummaryViewModel(sheet, service)
+        model.state.launchIn(backgroundScope)
+        service.startResult = Result.failure(FundingStartError.NotSelected(null))
+
+        model.onStart()
+        advanceUntilIdle()
+
+        assertEquals("start ramp.dot", service.calls.last())
+        assertEquals(FundingSummaryProblem.StartFailed, model.state.value?.problem)
+        assertTrue(model.state.value?.canStart == true)
+
+        service.startResult = Result.success(Unit)
+        model.onStart()
+        advanceUntilIdle()
+        assertEquals(false, model.state.value?.canStart)
+    }
+
+    @Test
+    fun `a crypto top-up or withdrawal goes to its summary, and starts only from there`() = runTest(testDispatcher) {
+        val topUp = FakeFundingSheet(flow(), entry())
+        FundingTokenViewModel(topUp).onTokenChosen("USDC")
+        advanceUntilIdle()
+
+        assertEquals(listOf("requote", "push SUMMARY"), topUp.actions)
+        assertEquals(emptyList<String>(), service.calls)
+        assertEquals("USDC", topUp.flow.value?.asset)
+
+        val withdrawal = FakeFundingSheet(flow().copy(direction = FundingDirection.OUT), entry())
+        FundingTokenViewModel(withdrawal).onTokenChosen("USDC")
+        assertEquals(listOf("requote", "push SUMMARY"), withdrawal.actions)
+    }
+
+    private fun quotedByRamp() = FakeFundingCore.list(1uL, "50000000", ramp to FundingQuoteState.Quoted(FakeFundingCore.quote("q-1")))
 }
