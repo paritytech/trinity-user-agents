@@ -347,8 +347,8 @@ impl RuntimeServices {
 		&self.stack
 	}
 
-	/// Whether `product_id` gets every `RemotePermission` without a prompt,
-	/// under an id the stack serves: a privileged product, or a funding
+	/// Whether `product_id` gets every `RemotePermission` without a prompt:
+	/// a privileged product under an id the stack serves, or a funding
 	/// provider the host lists, for as long as it lists it. Stored decisions
 	/// don't change this.
 	///
@@ -356,8 +356,7 @@ impl RuntimeServices {
 	/// product with, such as consent and the `Context` manifest scope, follows
 	/// [`Stack::trusts`].
 	pub fn has_trusted_remote_permissions(&self, product_id: &ProductId) -> bool {
-		self.stack.trusts(product_id) ||
-			self.stack.serves(product_id) && self.funding_providers.lists(product_id)
+		self.stack.trusts(product_id) || self.funding_providers.lists(product_id)
 	}
 
 	/// The Asset Hub dotNS reads run against.

@@ -70,8 +70,7 @@ transaction's signing payload.
 
 A funding provider the host lists (`RuntimeServices::funding_providers`) gets
 every `RemotePermission` without a prompt or a recorded decision, while it is
-listed and under an id the stack serves
-(`RuntimeServices::has_trusted_remote_permissions`). It is otherwise an
+listed (`RuntimeServices::has_trusted_remote_permissions`). It is otherwise an
 ordinary product: device permissions, account access, signing and the `Context`
 manifest scope follow `Stack::trusts`, which covers privileged products only.
 
