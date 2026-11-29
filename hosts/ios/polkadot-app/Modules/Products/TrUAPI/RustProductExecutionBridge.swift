@@ -241,26 +241,51 @@ extension RustProductExecutionBridge: TrUAPIChainEventHandling {
 // MARK: - Game reminders
 
 extension RustProductExecutionBridge: GameHostBridge {
-    func scheduleReminder(startsAt: UInt64) async throws {
-        let asker = dependencies.reminderPermissionAsker
-        let ringAlarm: Bool
-        if await asker.askAlarm() {
-            ringAlarm = true
-        } else if await asker.askNotifications() {
-            ringAlarm = false
-        } else {
-            throw HostRejection.Rejected(reason: "alarms and notifications are both turned off")
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
+        let startDate = Date(timeIntervalSince1970: startsAt.millisecondsToSeconds())
+        let reply: HostRemindNextGameResponse
+        do {
+            reply = try await askReminderPermissions(dependencies.reminderPermissionAsker)
+        } catch {
+            await dependencies.gameReminders?.refuse(productId: dependencies.productId, startsAt: startDate)
+            throw error
         }
         await dependencies.gameReminders?.schedule(
             productId: dependencies.productId,
-            startsAt: Date(timeIntervalSince1970: startsAt.millisecondsToSeconds()),
-            ringAlarm: ringAlarm,
+            startsAt: startDate,
+            ringAlarm: reply.alarm == .granted,
             addCalendarEvent: true
         )
+        return reply
     }
 
     func cancelReminder() async throws {
         await dependencies.gameReminders?.cancel(productId: dependencies.productId)
+    }
+}
+
+private extension RustProductExecutionBridge {
+    /// The alarm delivers the reminder where AlarmKit exists, and notifications below iOS 26.1. The
+    /// calendar is asked once delivery is allowed.
+    func askReminderPermissions(_ asker: ReminderPermissionAsking) async throws -> HostRemindNextGameResponse {
+        let alarmIsAvailable = asker.alarmIsAvailable()
+        if alarmIsAvailable {
+            guard await asker.askAlarm() else {
+                throw HostRejection.Rejected(reason: "alarms are turned off")
+            }
+        } else {
+            guard await asker.askNotifications() else {
+                throw HostRejection.Rejected(reason: "notifications are not allowed")
+            }
+        }
+        guard await asker.askCalendar() else {
+            throw HostRejection.Rejected(reason: "calendar access is turned off")
+        }
+        return HostRemindNextGameResponse(
+            alarm: alarmIsAvailable ? .granted : .notAsked,
+            notifications: alarmIsAvailable ? .notAsked : .granted,
+            calendar: .granted
+        )
     }
 }
 

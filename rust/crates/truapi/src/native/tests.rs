@@ -858,11 +858,21 @@ struct RecordingGameCallbacks {
 	calls: Mutex<Vec<Option<u64>>>,
 }
 
+const NOTIFIED_AND_ON_CALENDAR: truapi::latest::HostRemindNextGameResponse =
+	truapi::latest::HostRemindNextGameResponse {
+		alarm: truapi::latest::GameReminderPermission::NotAsked,
+		notifications: truapi::latest::GameReminderPermission::Granted,
+		calendar: truapi::latest::GameReminderPermission::Granted,
+	};
+
 #[async_trait::async_trait]
 impl NativeGameCallbacks for RecordingGameCallbacks {
-	async fn schedule_reminder(&self, starts_at: u64) -> Result<(), HostRejection> {
+	async fn schedule_reminder(
+		&self,
+		starts_at: u64,
+	) -> Result<truapi::latest::HostRemindNextGameResponse, HostRejection> {
 		self.calls.lock().expect("game calls mutex poisoned").push(Some(starts_at));
-		Ok(())
+		Ok(NOTIFIED_AND_ON_CALENDAR)
 	}
 
 	async fn cancel_reminder(&self) -> Result<(), HostRejection> {
@@ -871,22 +881,28 @@ impl NativeGameCallbacks for RecordingGameCallbacks {
 	}
 }
 
+/// The answer of the host is what the product reads about its prompts, so the
+/// platform passes it on untouched.
 #[test]
 fn game_callbacks_receive_the_start_time_and_the_cancel() {
 	let callbacks = Arc::new(RecordingGameCallbacks::default());
 	let platform = GameCallbackPlatform { game: callbacks.clone() };
 	let product = ProductContext::new(ProductId::for_test("dim2.dot"));
 
-	futures::executor::block_on(async {
-		crate::platform::GamePlatform::schedule_game_reminder(&platform, &product, 42)
+	let reply = futures::executor::block_on(async {
+		let reply = crate::platform::GamePlatform::schedule_game_reminder(&platform, &product, 42)
 			.await
 			.expect("schedule succeeds");
 		crate::platform::GamePlatform::cancel_game_reminder(&platform, &product)
 			.await
 			.expect("cancel succeeds");
+		reply
 	});
 
-	assert_eq!(*callbacks.calls.lock().expect("game calls mutex poisoned"), vec![Some(42), None]);
+	assert_eq!(
+		(reply, callbacks.calls.lock().expect("game calls mutex poisoned").clone()),
+		(NOTIFIED_AND_ON_CALENDAR, vec![Some(42), None])
+	);
 }
 
 /// A host hands over the device key it announced to contacts before the core
