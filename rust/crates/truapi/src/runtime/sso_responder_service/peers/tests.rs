@@ -326,3 +326,28 @@ fn keys_a_change_made_cannot_change_again_too_soon() {
 		[Err(RotationRefusal::TooSoon), Ok(RotationCheck::New), Ok(RotationCheck::Recorded)]
 	);
 }
+
+/// Looking up which change made a session's keys answers only for the
+/// pairing that change moved, and never records keys it does not know, so
+/// another wallet's transport cannot plant a pairing in these records.
+#[test]
+fn the_change_that_made_keys_is_found_without_recording_unknown_keys() {
+	let mut records = PeerRecords::new(PAIRED_AT);
+	records.paired(peer(1), PAIRED_AT);
+	records.rotate(peer(1), peer(2), "rotate-1", PAIRED_AT + DAY).unwrap();
+
+	assert_eq!(
+		(
+			records.replacement(peer(2), PAIRED_AT + DAY).cloned(),
+			records.replacement(peer(2), PAIRED_AT + SESSION_LIFETIME_SECS).cloned(),
+			records.replacement(peer(9), PAIRED_AT + DAY).cloned(),
+			records.is_live(peer(9)),
+		),
+		(
+			Some(Replacement { peer: peer(1), request_id: "rotate-1".to_string(), at: PAIRED_AT + DAY }),
+			None,
+			None,
+			false,
+		)
+	);
+}

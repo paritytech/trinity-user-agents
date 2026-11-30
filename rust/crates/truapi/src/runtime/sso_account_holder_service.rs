@@ -84,6 +84,12 @@ impl SsoAccountHolderService {
 		operation(invocation).await
 	}
 
+	/// The wallet activation this service was opened for, which authenticated
+	/// its peers' transport.
+	pub fn wallet_session(&self) -> &AuthoritySession {
+		&self.session
+	}
+
 	/// Require the activation that authenticated this peer.
 	pub fn require_current_session(&self) -> Result<(), AuthorityError> {
 		self.wallet.require_current_session(&self.session).map(drop)

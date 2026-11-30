@@ -17,7 +17,10 @@ use parity_scale_codec::{Decode, DecodeAll, Encode};
 use truapi::latest::GenericError;
 
 use super::PairedSsoPeer;
-use crate::host_logic::session_times::{KEY_ROTATION_INTERVAL_SECS, SESSION_LIFETIME_SECS};
+use crate::{
+	host_internal::sso_messages::RotateSessionRequest,
+	host_logic::session_times::{KEY_ROTATION_INTERVAL_SECS, SESSION_LIFETIME_SECS},
+};
 
 /// Least time between two changes of one pairing's keys. Each change
 /// registers a statement allowance for its new keys, so this bounds what a
@@ -67,6 +70,22 @@ pub struct Replacement {
 	pub request_id: String,
 	/// Unix seconds when the change was served.
 	pub at: u64,
+}
+
+/// Whether the change sent under `request_id`, asking for `request`, is the
+/// one sent under `change_request_id` that made `current`'s keys. A key
+/// change's request id is its message id, which a pairing host also sends it
+/// under as the statement request id, so both transports name it the same
+/// way.
+pub fn is_same_change(
+	change_request_id: &str,
+	current: PairedSsoPeer,
+	request_id: &str,
+	request: &RotateSessionRequest,
+) -> bool {
+	request_id == change_request_id &&
+		request.statement_account_id == current.statement_account_id &&
+		request.encryption_public_key == current.encryption_public_key
 }
 
 /// Keys a wallet no longer serves.
@@ -329,6 +348,15 @@ impl PeerRecords {
 			replaced: Some(Replacement { peer: old, request_id: request_id.to_string(), at: now }),
 		});
 		Ok(RotationCheck::New)
+	}
+
+	/// The change that moved a pairing still served at `now` onto `peer`'s
+	/// keys, without recording `peer` when these records do not know it.
+	pub fn replacement(&self, peer: PairedSsoPeer, now: u64) -> Option<&Replacement> {
+		self.live
+			.iter()
+			.find(|live| live.peer == peer && !live.is_expired(now))
+			.and_then(LivePeer::replaced)
 	}
 
 	/// Whether any live pairing is on `peer`'s keys.

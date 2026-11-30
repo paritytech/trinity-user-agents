@@ -1405,3 +1405,141 @@ fn a_session_key_change_is_refused_as_unsupported() {
 		})
 	);
 }
+
+use crate::{
+	host_internal::sso_messages::{
+		Response, RotateSessionResponse, SsoSessionStatement, decode_sso_session_statement,
+	},
+	host_logic::{
+		pending_session_rotation::PendingSessionRotation,
+		sso::pairing::{create_pairing_bootstrap_from_identity, establish_sso_session_info},
+	},
+	runtime::sso_remote::fresh_statement_expiry,
+	test_support::{finish, runtime_config},
+};
+use futures::executor::block_on;
+
+/// A signing host whose rotated devices get their allowance as `allowance`
+/// says, with a pairing host paired to it: the pairing host's own session and
+/// the signing host's side of it, under a pairing that began `paired_ago`
+/// seconds ago.
+pub struct Pairing {
+	pub platform: Arc<StubPlatform>,
+	pub signing_host: Arc<SigningHost>,
+	pub observer: Arc<RecordingPairingObserver>,
+	pub wallet_session: AuthoritySession,
+	pub peer: PairedSsoPeer,
+	pub live: LivePeer,
+	pub host: SsoSessionInfo,
+	pub responder: SsoSessionInfo,
+}
+
+impl Pairing {
+	pub fn new(allowance: Result<(), String>, paired_ago: u64) -> Self {
+		let platform = Arc::new(StubPlatform {
+			rpc_method_responses: submit_answers("new", 16),
+			..StubPlatform::default()
+		});
+		let (services, signing_host) = signing_fixture(platform.clone());
+		let observer = Arc::new(RecordingPairingObserver::default());
+		assert!(services.install_device_pairing_observer(observer.clone()));
+		let sso_responder = signing_host.sso_responder();
+		*sso_responder.rotation_allowance_for_tests.lock().unwrap() = Some(allowance);
+		let wallet_session = sso_responder.wallet_session().unwrap();
+		let identity = generate_pairing_device_identity().unwrap();
+		let peer = PairedSsoPeer {
+			statement_account_id: identity.statement_store_public_key,
+			encryption_public_key: identity.encryption_public_key,
+		};
+		let responder = sso_responder.wallet.sso_session(&wallet_session, peer).unwrap();
+		let bootstrap =
+			create_pairing_bootstrap_from_identity(&runtime_config("rotation.dot").0, identity)
+				.unwrap();
+		let host = establish_sso_session_info(
+			&bootstrap,
+			responder.ss_public_key,
+			X25519PrivateKey::from(responder.enc_secret).public_key().0,
+		)
+		.unwrap();
+		let live =
+			block_on(sso_responder.update_peers(&wallet_session, |records, now| {
+				records.paired(peer, now - paired_ago)
+			}))
+			.unwrap();
+		Self { platform, signing_host, observer, wallet_session, peer, live, host, responder }
+	}
+
+	/// Deliver `messages`, sent by the pairing host on `host` under
+	/// `request_id`, to the signing host serving this pairing.
+	pub fn deliver(
+		&self,
+		request_id: &str,
+		messages: Vec<RemoteMessage>,
+	) -> Result<Option<ResponderExit>, String> {
+		let statement = build_outgoing_request_statement(
+			&self.host,
+			request_id.to_string(),
+			messages,
+			fresh_statement_expiry(),
+		)
+		.unwrap();
+		let incoming = decode_incoming_sso_request(&self.responder, &statement).unwrap().unwrap();
+		let sso_responder = self.signing_host.sso_responder();
+		let pairing =
+			ServedPairing::new(sso_responder, &self.wallet_session, &self.responder, &self.live);
+		block_on(serve_statement(
+			sso_responder,
+			&sso_service(&self.signing_host),
+			&self.responder,
+			self.peer.replay_scope(self.wallet_session.public_key),
+			&pairing,
+			incoming,
+		))
+	}
+
+	/// The statements the signing host published, as the pairing host reads
+	/// them while waiting on `request_id`.
+	pub fn published(&self, request_id: &str) -> Vec<SsoSessionStatement> {
+		self.published_statements()
+			.iter()
+			.filter_map(|statement| {
+				decode_sso_session_statement(&self.host, statement, request_id).unwrap()
+			})
+			.collect()
+	}
+
+	pub fn published_statements(&self) -> Vec<Vec<u8>> {
+		self.platform
+			.sent_rpc
+			.lock()
+			.unwrap()
+			.iter()
+			.map(|request| serde_json::from_str::<serde_json::Value>(request).unwrap())
+			.filter(|request| request["method"] == SUBMIT_STATEMENT_METHOD)
+			.map(|request| {
+				let statement_hex = request["params"][0].as_str().unwrap();
+				hex::decode(statement_hex.trim_start_matches("0x")).unwrap()
+			})
+			.collect()
+	}
+
+	/// Resume `peer`, failing the test if it is served instead of refused.
+	pub fn resume(&self, peer: PairedSsoPeer) -> Result<ResponderExit, String> {
+		finish(Duration::from_secs(5), self.signing_host.sso_responder().resume_pairing(peer))
+			.map_err(|error| error.to_string())
+	}
+}
+
+pub fn change_request(pending: &PendingSessionRotation) -> Vec<RemoteMessage> {
+	vec![RemoteMessage::request(pending.message_id().to_string(), pending.request())]
+}
+
+pub fn rotation_reply(responding_to: &str, payload: RotateSessionResponse) -> SsoSessionStatement {
+	SsoSessionStatement::RemoteMessages(vec![Ok(v1::RemoteMessage::RotateSessionResponse(
+		Response { responding_to: responding_to.to_string(), payload },
+	))])
+}
+
+pub fn disconnected() -> SsoSessionStatement {
+	SsoSessionStatement::RemoteMessages(vec![Ok(v1::RemoteMessage::Disconnected)])
+}

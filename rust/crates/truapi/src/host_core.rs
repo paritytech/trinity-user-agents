@@ -44,9 +44,9 @@ use crate::{
 	runtime::{
 		AccountHolder, ActionChannel, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		DevicePairingObserver, FundingProviderLink, HostAccounts, HostRole, HostSession,
-		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
-		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
-		SsoAccountHolderService,
+		LocalActivation, PairedAnswer, PairedSsoPeer, PairingHost, ProductConnection,
+		ProductRuntimeAdmin, ProductRuntimeHost, ResponderExit, ResumePairingError,
+		RuntimeServices, SigningHost, SsoAccountHolderService,
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
@@ -1442,6 +1442,47 @@ impl HostRuntime<SigningHost> {
 		peer: PairedSsoPeer,
 	) -> Result<(), v01::GenericError> {
 		self.role.sso_responder().disconnect_paired_host(peer).await.map_err(Into::into)
+	}
+
+	/// What a paired host's `message`, read from the host's own transport,
+	/// gets, with the pairing limits and key changes [`Self::resume_pairing`]
+	/// applies on the core's transport. `service` answers ordinary requests.
+	pub async fn answer_paired_message(
+		&self,
+		service: &SsoAccountHolderService,
+		peer: PairedSsoPeer,
+		message: crate::host_internal::sso_messages::RemoteMessage,
+	) -> Result<PairedAnswer, v01::GenericError> {
+		self.role
+			.sso_responder()
+			.answer_paired_message(service, peer, message)
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })
+	}
+
+	/// What `message`, read on keys `peer`'s pairing replaced, gets.
+	pub async fn answer_on_replaced_keys(
+		&self,
+		peer: PairedSsoPeer,
+		message: crate::host_internal::sso_messages::RemoteMessage,
+	) -> Result<Vec<crate::host_internal::sso_messages::RemoteMessage>, v01::GenericError> {
+		self.role
+			.sso_responder()
+			.answer_on_replaced_keys(peer, message)
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })
+	}
+
+	/// Every key `peer`'s pairing moved away from, newest first.
+	pub async fn replaced_peers(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Vec<PairedSsoPeer>, v01::GenericError> {
+		self.role
+			.sso_responder()
+			.replaced_peers(peer)
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}
 
 	/// Bind an external SSO transport to the wallet matching both of its keys.

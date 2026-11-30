@@ -74,7 +74,7 @@ pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
 	NativeWorkerClaim,
 };
-pub use sso::SsoRequestOutcome;
+pub use sso::{PairedSsoOutcome, SsoRequestOutcome};
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
 
 use std::sync::Arc;

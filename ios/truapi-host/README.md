@@ -267,12 +267,42 @@ keys: store `device` in place of the peer and resume it, as
 `HostBridge.deviceRekeyed(old:new:at:)` also reports. The host persists the
 peer between answering and serving, which is why those are separate calls.
 
-Only `resumePairing` enforces those limits and answers key changes. A host
-that serves a peer on its own transport, through `handleSsoRequest`, gets none
-of them, and that transport answers a key change with `Unsupported`.
-`peerStanding(peer:)` knows when a pairing began only for one answered through
-`establishPairing(deeplink:)`, so it reads any other pairing as expired 30 days
-after the core's records began.
+A host that serves a peer on its own transport gets the same limits and key
+changes through three calls, which throw `HostRejection` like `handleSsoRequest`;
+`NativePairingError` stays with `resumePairing`, `peerStanding` and
+`disconnectPairedHost`:
+
+1. Pass each message from a current peer through
+   `handlePairedSsoRequest(service:peer:message:)` instead of
+   `handleSsoRequest`. It answers ordinary requests the same way, under the
+   wallet `service` was opened for, and throws when that wallet is no longer
+   active.
+2. On `.ended(exit:messages:)`, post `messages` through the peer's transport,
+   stop serving the peer and handle `exit` as above.
+3. On `.rekeyed(messages:device:)`, post `messages` through the peer's current
+   transport, in order and in one statement where the transport allows, then
+   store `device` in place of the peer, open its transport, and move the old
+   keys to the replaced set. The core has already registered `device`'s
+   statement allowance and stopped renewing the old account.
+   `HostBridge.deviceRekeyed(old:new:at:)` reports the same change; act on one
+   and keep the other idempotent.
+4. Keep a transport open on every key `replacedPeers(peer:)` lists, pass what
+   arrives there to `answerOnReplacedKeys(peer:message:)` and post exactly what
+   it returns, and keep a `prepareDisconnectRequest()` message posted on each,
+   so a pairing host that was away learns its keys were replaced.
+5. Filter already-handled message ids, except for a key change: when
+   `isSessionKeyChange(message:)` says so, pass every delivery to the core,
+   since a pairing host whose answer was lost sends the same change again under
+   the same message id. The core bounds what it answers.
+6. To end a pairing, call `disconnectPairedHost(peer:)`, which retires the keys
+   and posts the notice; posting `prepareDisconnectRequest()` alone leaves the
+   keys served.
+
+`handleSsoRequest` alone enforces none of this and answers a key change with
+`Unsupported`. The core knows when a pairing began only for one answered
+through `establishPairing(deeplink:)`, so `peerStanding(peer:)` and
+`handlePairedSsoRequest` read any other pairing as expired 30 days after the
+core's records began.
 
 Two steps around them are the host's. `establishPairing` signs its answer with
 this host's own SSO statement identity, so `.walletSso` has to be allocated
