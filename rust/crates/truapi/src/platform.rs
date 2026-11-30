@@ -358,23 +358,24 @@ pub fn validate_chat_message_content(
 		Content::ReactionRemoved(reaction) => {
 			Content::ReactionRemoved(validate_chat_reaction(reaction)?)
 		},
-		Content::Custom(custom) => Content::Custom(validate_chat_custom_message(custom)?),
-	})
-}
-
-/// Screen a product-drawn custom message, wherever a host renders it.
-pub fn validate_chat_custom_message(
-	custom: ChatCustomMessage,
-) -> Result<ChatCustomMessage, ChatFieldError> {
-	Ok(ChatCustomMessage {
-		message_type: validate_chat_custom_type(&custom.message_type, &custom.payload)?,
-		..custom
+		Content::Custom(custom) => Content::Custom(ChatCustomMessage {
+			message_type: validate_chat_custom_type(&custom.message_type, &custom.payload)?,
+			..custom
+		}),
 	})
 }
 
 /// Validate the type and payload of a message that the product draws through
 /// `Renderer::render`, and answer the normalized type.
-fn validate_chat_custom_type(message_type: &str, payload: &[u8]) -> Result<String, ChatFieldError> {
+///
+/// Such a message is a `Custom` message content, a footer card or a v2
+/// `Custom` message body. A payload over [`CHAT_CUSTOM_PAYLOAD_MAX_BYTES`]
+/// fails as `payload`, and a type that [`normalize_chat_identifier`] refuses
+/// fails as `messageType`.
+pub fn validate_chat_custom_type(
+	message_type: &str,
+	payload: &[u8],
+) -> Result<String, ChatFieldError> {
 	if payload.len() > CHAT_CUSTOM_PAYLOAD_MAX_BYTES {
 		return Err(ChatFieldError::TooLong {
 			field: "payload",
