@@ -151,10 +151,10 @@ Debug, DevCI, Nightly and Safetynet keep the stacks they run now.
 Release has no default on purpose. Right now Release runs `polkadot` with reserved values allowed, and we don't want a
 build to end up with that just because nobody set a config. So a release build with an empty setting fails.
 
-Parity's own Release builds keep running `polkadot`. They get `stacks/release.build.json`, which names `polkadot` with
-`allowed: true` and carries the link `known-stacks.json` has for it. The release TestFlight builds and Android's release
-unit tests in CI pass its path through the setting. The Profile and Archive actions of the Xcode schemes also build
-Release, so they fail until whoever runs them sets it.
+Parity's own Release builds keep running `polkadot`. Their config is `stacks/release.build.json`, which names
+`polkadot` with `allowed: true` and has the same link as `known-stacks.json`. The release TestFlight builds and
+Android's release unit tests in CI pass that file's path in the setting. The Profile and Archive actions of the Xcode
+schemes build Release too, so they fail until the person running them sets the path.
 
 PCF would not have to change any host code. It keeps its own `production.build.json` outside this repository, with
 `polkadot.json` next to it, and passes the config's path through the same setting. It refreshes `polkadot.json` in its
