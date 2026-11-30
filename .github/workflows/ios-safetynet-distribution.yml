@@ -2,8 +2,8 @@ name: Safetynet Distribution
 
 # On-demand Safetynet build from an arbitrary branch.
 #
-# Safetynet is what Release ships — release feature set — running against the nightly
-# environment, under its own bundle id so it installs alongside the real app. See
+# Safetynet is the Nightly feature set running against the Polkadot mainnet fork,
+# under its own bundle id so it installs alongside the real app. See
 # Configs/base.safetynet.xcconfig.
 #
 # This is the only workflow here that builds Safetynet: the leg in

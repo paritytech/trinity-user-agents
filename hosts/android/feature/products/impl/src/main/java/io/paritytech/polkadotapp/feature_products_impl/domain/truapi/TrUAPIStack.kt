@@ -22,7 +22,10 @@ enum class TrUAPIStack(
 ) {
     PREVIEWNET(asset = "stacks/previewnet", allowsReservedValues = false),
     PASEO_NEXT_V2(asset = "stacks/paseo-next-v2", allowsReservedValues = false),
-    POLKADOT(asset = "stacks/polkadot", allowsReservedValues = true);
+    POLKADOT(asset = "stacks/polkadot", allowsReservedValues = true),
+
+    // The Polkadot mainnet fork keeps Polkadot's genesis hashes and `dot` TLD.
+    POLKADOT_TEST(asset = "stacks/polkadot-test", allowsReservedValues = true);
 
     fun bundled(context: Context): BundledStack {
         fun read(extension: String) = context.assets.open("$asset.$extension").use { it.readBytes() }
@@ -42,6 +45,7 @@ enum class TrUAPIStack(
         fun of(environment: TestnetEnvironment): TrUAPIStack = when (environment) {
             TestnetEnvironment.TESTNET -> PREVIEWNET
             TestnetEnvironment.NIGHTLY -> PASEO_NEXT_V2
+            TestnetEnvironment.MAINNET_FORK -> POLKADOT_TEST
             TestnetEnvironment.PRODUCTION -> POLKADOT
         }
     }

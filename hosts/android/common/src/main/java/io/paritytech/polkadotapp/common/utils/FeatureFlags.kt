@@ -46,8 +46,7 @@ enum class FeatureOption {
     TAB_BAR_CONNECTIVITY_INDICATOR,
 
     // The "Debug features" card under the balance card: the holdings breakdown, the faucet top-up and
-    // log sharing. Off on release alone — hence its own BuildConfig field rather than SAFETY_MODE, which
-    // is also set on safetynet builds, where the card is wanted.
+    // log sharing. Off on release alone.
     COINAGE_DEBUG_FEATURES,
 
     // The coinage card's test-data and coin-set switches. Debug builds only: COINAGE_DEBUG_FEATURES is also on

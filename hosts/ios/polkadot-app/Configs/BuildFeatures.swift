@@ -4,7 +4,7 @@
 // FEATURE_PRIZES     — prize branding and the game reveal webview   (none).
 // FEATURE_PRODUCTS   — the browse tab                            (Debug).
 // FEATURE_SIGN_IN    — sign in with Polkadot: the `pair` deeplink
-//                      and the linked-devices settings row       (Debug, DevCI, Nightly).
+//                      and the linked-devices settings row       (Debug, DevCI, Nightly, Safetynet).
 //
 // Release sets none of them: no environment flag, no feature flag.
 //

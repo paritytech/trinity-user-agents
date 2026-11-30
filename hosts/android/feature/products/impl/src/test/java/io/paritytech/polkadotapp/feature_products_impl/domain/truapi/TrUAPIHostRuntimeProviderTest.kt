@@ -54,7 +54,7 @@ class TrUAPIHostRuntimeProviderTest {
     }
 
     // The core derives the wallet's identities under the stack's TLD, so a build on another
-    // network's stack mints keys for that network. Only the Polkadot build may use its reserved values.
+    // network's stack mints keys for that network. Only the Polkadot and mainnet fork builds may use its reserved values.
     @Test
     fun `starts the core on the stack its chain environment bundles`() = runTest {
         val started = TestnetEnvironment.entries.associateWith { environment ->
@@ -66,6 +66,7 @@ class TrUAPIHostRuntimeProviderTest {
             mapOf(
                 TestnetEnvironment.TESTNET to StartedStack(tld = "testnet", allowsReservedValues = false),
                 TestnetEnvironment.NIGHTLY to StartedStack(tld = "paseo", allowsReservedValues = false),
+                TestnetEnvironment.MAINNET_FORK to StartedStack(tld = "dot", allowsReservedValues = true),
                 TestnetEnvironment.PRODUCTION to StartedStack(tld = "dot", allowsReservedValues = true),
             ),
             started,

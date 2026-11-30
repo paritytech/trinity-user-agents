@@ -202,7 +202,7 @@ People chain exposes the native asset at `0` and the app's main asset at `1`
 | `Debug` / `DevCI` | `…​.develop` | `UNSTABLE` | Unstable preview backend |
 | `Nightly` | production id | `NIGHTLY` | Stable testnet, full feature set — TestFlight internal testers |
 | `Release` | production id | — | Mainnet — TestFlight internal testers |
-| `Safetynet` | `…​.safety` | `NIGHTLY` | Nightly chains, Release feature set — the release build proven before release; separate app, installs alongside production |
+| `Safetynet` | `…​.safety` | `SAFETYNET` | Polkadot mainnet fork, Nightly feature set; separate app, installs alongside production |
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
