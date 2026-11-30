@@ -14,7 +14,8 @@ import StatementStore
 protocol MessageExchangeCoordinatorMaking {
     func makeChatCoordinator() throws -> MessageExchangeChatCoordinating
     func makeTrUAPIHostCoordinator(
-        runtimeProvider: TrUAPIHostRuntimeProviding
+        runtimeProvider: TrUAPIHostRuntimeProviding,
+        sssManager: any AllowanceManaging<StatementStoreAllowanceHolder>
     ) throws -> MessageExchangeSignInHostCoordinating
 }
 
@@ -110,7 +111,8 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
     }
 
     func makeTrUAPIHostCoordinator(
-        runtimeProvider: TrUAPIHostRuntimeProviding
+        runtimeProvider: TrUAPIHostRuntimeProviding,
+        sssManager: any AllowanceManaging<StatementStoreAllowanceHolder>
     ) throws -> MessageExchangeSignInHostCoordinating {
         let ownKeyId = try Chat.Contact.Own.sso()
         let signer = try ChatSignerManager(entropyManager: entropyManager)
@@ -137,7 +139,8 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
                     ownStatementAccountId: signer.accountId,
                     ownEncryptionPublicKey: encryptor.localPublicKey
                 )
-            }
+            },
+            rekeyApplier: SSORekeyApplier(sssManager: sssManager)
         )
     }
 }

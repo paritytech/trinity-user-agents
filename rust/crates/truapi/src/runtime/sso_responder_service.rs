@@ -577,9 +577,9 @@ impl SsoResponderService {
 	/// Whether `peer`'s keys are still served: `None` when they are, or the
 	/// exit [`Self::resume_pairing`] would return for them when their pairing
 	/// ended. It knows when a pairing began only for one answered through
-	/// [`Self::establish_pairing`] or [`Self::respond_to_pairing`]: any other
-	/// counts as beginning when these records did, so this reads it as
-	/// expired 30 days after them.
+	/// [`Self::establish_pairing`] or [`Self::respond_to_pairing`], or recorded
+	/// through [`Self::record_pairing`]: any other counts as beginning when
+	/// these records did, so this reads it as expired 30 days after them.
 	///
 	/// Fails when the peer records cannot be read or stored, which leaves
 	/// the peer's standing unknown. [`ResumePairingError::Interrupted`] may
@@ -600,6 +600,25 @@ impl SsoResponderService {
 			Standing::Serve(_) => None,
 			Standing::Ended(ended) => Some(ended.into()),
 		})
+	}
+
+	/// Record that `peer` pairs now through a handshake the host runs itself:
+	/// `None` when its keys are served from now until the pairing's lifetime
+	/// ends, or the exit [`Self::resume_pairing`] would return when these
+	/// keys' pairing already ended. Keys already served keep the pairing they
+	/// have, so a repeated call changes nothing.
+	pub async fn record_pairing(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Option<ResponderExit>, ResumePairingError> {
+		let wallet_session = self
+			.wallet_session()
+			.map_err(|reason| ResumePairingError::CannotServe { reason })?;
+		let recorded = self
+			.update_peers(&wallet_session, |records, now| records.recorded(peer, now))
+			.await
+			.map_err(ResumePairingError::from)?;
+		Ok(recorded.map(ResponderExit::from))
 	}
 
 	/// End a paired host's SSO session: its keys, or the keys a key change

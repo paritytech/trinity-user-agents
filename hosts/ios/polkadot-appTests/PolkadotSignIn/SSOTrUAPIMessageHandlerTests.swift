@@ -63,15 +63,15 @@ private actor SpyRequestHandler: SSORequestHandling {
     }
 }
 
-private final class StubAccountHolderService: SsoAccountHolderServiceProtocol, @unchecked Sendable {
+private final class StubPairedSession: SSOPairedSessionServing, @unchecked Sendable {
     var control: (Data) throws -> SsoRequestOutcome? = { _ in nil }
-    var request: (Data) async throws -> SsoRequestOutcome = { _ in .ignored }
+    var request: (Data) async throws -> PairedSsoOutcome = { _ in .ignored }
 
-    func handleSsoControl(message: Data) throws -> SsoRequestOutcome? {
+    func handleControl(_ message: Data) throws -> SsoRequestOutcome? {
         try control(message)
     }
 
-    func handleSsoRequest(message: Data) async throws -> SsoRequestOutcome {
+    func answer(_ message: Data) async throws -> PairedSsoOutcome {
         try await request(message)
     }
 }
@@ -90,9 +90,43 @@ private actor RawMessageSender: PolkadotHostMessageSending {
     func cancelPendingMessages(excluding _: Set<String>) async {}
 }
 
+private actor FailingMessageSender: PolkadotHostMessageSending {
+    func setExchangeService(_: AnyMessageExchangeService<OpaqueSSORawHostMessage>) async {}
+
+    func postMessage(_: SSORawHostMessage, to _: PolkadotSignInHost) async throws {
+        throw PolkadotHostMessageError.submissionFailed
+    }
+
+    func handleDidPostMessages(_: [SSORawHostMessage], withError _: Error?) async {}
+
+    func cancelPendingMessages(excluding _: Set<String>) async {}
+}
+
 private struct UnexpectedDisconnectApplier: SSORemoteDisconnectApplying {
     func applyDisconnect(from _: PolkadotSignInHost) async {
         Issue.record("The request must not disconnect its peer")
+    }
+}
+
+private actor RecordingDisconnectApplier: SSORemoteDisconnectApplying {
+    private(set) var disconnected: [Data] = []
+
+    func applyDisconnect(from host: PolkadotSignInHost) async {
+        disconnected.append(host.accountId)
+    }
+}
+
+private struct UnexpectedRekeyApplier: SSORekeyApplying {
+    func applyRekey(from _: PolkadotSignInHost, to _: PairedSsoPeer) async {
+        Issue.record("The request must not move its peer to new keys")
+    }
+}
+
+private actor RecordingRekeyApplier: SSORekeyApplying {
+    private(set) var rekeyed: [PairedSsoPeer] = []
+
+    func applyRekey(from _: PolkadotSignInHost, to device: PairedSsoPeer) async {
+        rekeyed.append(device)
     }
 }
 
@@ -117,7 +151,8 @@ private func makeRawMessage(messageId: String, body: [UInt8] = [0xAA]) throws ->
 
 private func makeMessageHandler(
     spy: SpyRequestHandler,
-    repositoryFactory: InMemoryHandledRequestRepositoryFactory
+    repositoryFactory: InMemoryHandledRequestRepositoryFactory,
+    isKeyChange: @escaping (Data) -> Bool = { _ in false }
 ) -> SSOTrUAPIMessageHandler {
     let context = SSORequestProcessingContext<SSOTrUAPIRequest>(
         handlers: [spy],
@@ -126,6 +161,20 @@ private func makeMessageHandler(
     return SSOTrUAPIMessageHandler(
         processingContext: context,
         handledRequestRepositoryFactory: repositoryFactory,
+        isKeyChange: isKeyChange,
+        logger: MockLogger()
+    )
+}
+
+private func makeRequestHandler(
+    sender: any PolkadotHostMessageSending<SSORawHostMessage>,
+    disconnectApplier: SSORemoteDisconnectApplying = UnexpectedDisconnectApplier(),
+    rekeyApplier: SSORekeyApplying = UnexpectedRekeyApplier()
+) -> SSOTrUAPIRequestHandler {
+    SSOTrUAPIRequestHandler(
+        sender: sender,
+        disconnectApplier: disconnectApplier,
+        rekeyApplier: rekeyApplier,
         logger: MockLogger()
     )
 }
@@ -143,7 +192,7 @@ struct SSOTrUAPIMessageHandlerTests {
         let first = try makeRawMessage(messageId: "fresh-1")
         let second = try makeRawMessage(messageId: "fresh-2")
 
-        await handler.handleMessages([first, second], from: makeHost(), service: StubAccountHolderService())
+        await handler.handleMessages([first, second], from: makeHost(), session: StubPairedSession())
         await spy.waitForHandled(count: 2)
 
         let handledIds = await spy.handledIds
@@ -164,7 +213,7 @@ struct SSOTrUAPIMessageHandlerTests {
         let duplicate = try makeRawMessage(messageId: "dup")
         let fresh = try makeRawMessage(messageId: "fresh")
 
-        await handler.handleMessages([duplicate, fresh], from: makeHost(), service: StubAccountHolderService())
+        await handler.handleMessages([duplicate, fresh], from: makeHost(), session: StubPairedSession())
         await spy.waitForHandled(count: 1)
 
         let handledIds = await spy.handledIds
@@ -178,8 +227,8 @@ struct SSOTrUAPIMessageHandlerTests {
     func cancellationBypassesTheSharedQueue() async throws {
         let events = SpyRequestHandler()
         let sender = RawMessageSender()
-        let firstService = StubAccountHolderService()
-        let secondService = StubAccountHolderService()
+        let firstService = StubPairedSession()
+        let secondService = StubPairedSession()
         let cancellation = AsyncStream.makeStream(of: Void.self)
         var cancelWasHandled = false
         firstService.control = { message in
@@ -206,11 +255,7 @@ struct SSOTrUAPIMessageHandlerTests {
             await events.record("second-peer:\(id)")
             return .ignored
         }
-        let requestHandler = SSOTrUAPIRequestHandler(
-            sender: sender,
-            disconnectApplier: UnexpectedDisconnectApplier(),
-            logger: MockLogger()
-        )
+        let requestHandler = makeRequestHandler(sender: sender)
         let repository = InMemoryHandledRequestRepositoryFactory()
         let handler = SSOTrUAPIMessageHandler(
             processingContext: SSORequestProcessingContext(handlers: [requestHandler], logger: MockLogger()),
@@ -220,18 +265,18 @@ struct SSOTrUAPIMessageHandlerTests {
         try await handler.handleMessages(
             [makeRawMessage(messageId: "first")],
             from: makeHost(),
-            service: firstService
+            session: firstService
         )
         await events.waitForHandled(count: 1)
         try await handler.handleMessages(
             [makeRawMessage(messageId: "second")],
             from: makeHost(accountId: Data(repeating: 3, count: 32)),
-            service: secondService
+            session: secondService
         )
         try await handler.handleMessages(
             [makeRawMessage(messageId: "third"), makeRawMessage(messageId: "cancel")],
             from: makeHost(),
-            service: firstService
+            session: firstService
         )
         #expect(cancelWasHandled)
         if !cancelWasHandled { cancellation.continuation.finish() }
@@ -248,18 +293,104 @@ struct SSOTrUAPIMessageHandlerTests {
 
     @Test("Wallet results, including not-connected replies, reach the peer")
     func walletResponseIsPosted() async throws {
-        let service = StubAccountHolderService()
+        let session = StubPairedSession()
         let message = try makeRawMessage(messageId: "response")
-        service.request = { _ in .response(message: message.rawBytes) }
+        session.request = { _ in .respond(messages: [message.rawBytes]) }
         let sender = RawMessageSender()
-        let handler = SSOTrUAPIRequestHandler(
-            sender: sender,
-            disconnectApplier: UnexpectedDisconnectApplier(),
-            logger: MockLogger()
-        )
+        let handler = makeRequestHandler(sender: sender)
 
-        await handler.handle(message: SSOTrUAPIRequest(message: message, service: service), from: makeHost())
+        await handler.handle(message: SSOTrUAPIRequest(message: message, session: session), from: makeHost())
 
         #expect(await sender.postedMessages == [message])
+    }
+
+    /// A pairing host whose answer to a key change was lost sends the same change again under the
+    /// same message id, so a key change must reach the core on every delivery.
+    @Test("A key change reaches the context even under a handled message id")
+    func keyChangeBypassesHandledFilter() async throws {
+        let spy = SpyRequestHandler()
+        let repositoryFactory = InMemoryHandledRequestRepositoryFactory()
+        try await repositoryFactory.seed(messageId: "rotate")
+        try await repositoryFactory.seed(messageId: "dup")
+        let keyChange = try makeRawMessage(messageId: "rotate", body: [0xBB])
+        let handler = makeMessageHandler(
+            spy: spy,
+            repositoryFactory: repositoryFactory,
+            isKeyChange: { $0 == keyChange.rawBytes }
+        )
+
+        try await handler.handleMessages(
+            [keyChange, makeRawMessage(messageId: "dup")],
+            from: makeHost(),
+            session: StubPairedSession()
+        )
+        await spy.waitForHandled(count: 1)
+
+        #expect(await spy.handledIds == ["rotate"])
+    }
+
+    /// The pairing host learns of the change on its old keys before the app moves to the new ones.
+    @Test("A served key change posts its answer, then moves the host to the new keys")
+    func keyChangePostsThenRekeys() async throws {
+        let answer = try makeRawMessage(messageId: "answer")
+        let disconnect = try makeRawMessage(messageId: "disconnect")
+        let device = PairedSsoPeer(
+            statementAccountId: Data(repeating: 0x05, count: 32),
+            encryptionPublicKey: Data(repeating: 0x06, count: 32)
+        )
+        let session = StubPairedSession()
+        session.request = { _ in .rekeyed(messages: [answer.rawBytes, disconnect.rawBytes], device: device) }
+        let sender = RawMessageSender()
+        let rekeyApplier = RecordingRekeyApplier()
+        let handler = makeRequestHandler(sender: sender, rekeyApplier: rekeyApplier)
+
+        try await handler.handle(
+            message: SSOTrUAPIRequest(message: makeRawMessage(messageId: "rotate"), session: session),
+            from: makeHost()
+        )
+
+        #expect(await sender.postedMessages == [answer, disconnect])
+        #expect(await rekeyApplier.rekeyed == [device])
+    }
+
+    /// The core recorded the change before answering, so a host left on its old keys would never be served
+    /// again; the pairing host sends the change again on the old keys if it missed the answer.
+    @Test("A served key change moves the host even when posting its answer fails")
+    func keyChangeRekeysWhenPostFails() async throws {
+        let device = PairedSsoPeer(
+            statementAccountId: Data(repeating: 0x05, count: 32),
+            encryptionPublicKey: Data(repeating: 0x06, count: 32)
+        )
+        let session = StubPairedSession()
+        session.request = { _ in .rekeyed(messages: [Data([0x00])], device: device) }
+        let rekeyApplier = RecordingRekeyApplier()
+        let handler = makeRequestHandler(sender: FailingMessageSender(), rekeyApplier: rekeyApplier)
+
+        try await handler.handle(
+            message: SSOTrUAPIRequest(message: makeRawMessage(messageId: "rotate"), session: session),
+            from: makeHost()
+        )
+
+        #expect(await rekeyApplier.rekeyed == [device])
+    }
+
+    /// An expired pairing is told so, then torn down, as the core's own transport does.
+    @Test("An ended pairing posts what the core returns, then tears the host down")
+    func endedPairingPostsThenTearsDown() async throws {
+        let disconnect = try makeRawMessage(messageId: "disconnect")
+        let session = StubPairedSession()
+        session.request = { _ in .ended(exit: .expired, messages: [disconnect.rawBytes]) }
+        let sender = RawMessageSender()
+        let disconnectApplier = RecordingDisconnectApplier()
+        let host = makeHost()
+        let handler = makeRequestHandler(sender: sender, disconnectApplier: disconnectApplier)
+
+        try await handler.handle(
+            message: SSOTrUAPIRequest(message: makeRawMessage(messageId: "request"), session: session),
+            from: host
+        )
+
+        #expect(await sender.postedMessages == [disconnect])
+        #expect(await disconnectApplier.disconnected == [host.accountId])
     }
 }
