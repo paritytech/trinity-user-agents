@@ -12,7 +12,7 @@ final class FundingDepositPresenter: FundingScreenPresenter {
     private var requestedQRPayload: String?
 
     init(
-        context: FundingFlowContext,
+        flowState: FundingFlowState,
         interactor: FundingDepositInteractor,
         wireframe: FundingDepositWireframeProtocol,
         viewModelFactory: FundingViewModelFactoryProtocol
@@ -20,11 +20,11 @@ final class FundingDepositPresenter: FundingScreenPresenter {
         self.interactor = interactor
         self.wireframe = wireframe
         self.viewModelFactory = viewModelFactory
-        super.init(context: context, interactor: interactor)
+        super.init(flowState: flowState, interactor: interactor)
     }
 
     override func render() {
-        let viewModel = viewModelFactory.makeDepositViewModel(for: state)
+        let viewModel = viewModelFactory.makeDepositViewModel(for: model)
         guard case let .crypto(deposit) = viewModel.content else {
             view?.didReceive(viewModel: viewModel, qrCode: nil)
             return
