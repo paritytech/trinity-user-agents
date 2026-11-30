@@ -19,6 +19,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,7 +37,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
+import coil.decode.ImageDecoderDecoder
+import coil.drawable.MovieDrawable
 import coil.request.ImageRequest
+import coil.request.repeatCount
 import coil.size.Precision
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
@@ -142,14 +146,24 @@ private fun JsImageRenderer(
                 // A picture drawn at its natural size is loaded whole, not at the size of the space around it.
                 val drawsNaturalSize = widget.fit == JsImageFit.NONE || sizedSides == 0
                 val metrics = LocalContext.current.resources.displayMetrics
+                val animates = LocalJsImageAnimates.current
                 AsyncImage(
-                    model = if (drawsNaturalSize) {
-                        // shortcut: a None picture larger than the screen is cropped from a smaller copy, so it shows
-                        // more of the picture than iOS; read the file's own size if a face ever needs that.
+                    model = if (drawsNaturalSize || animates) {
                         ImageRequest.Builder(LocalContext.current)
                             .data(current.model)
-                            .size(maxOf(metrics.widthPixels, metrics.heightPixels))
-                            .precision(Precision.INEXACT)
+                            .apply {
+                                if (drawsNaturalSize) {
+                                    // shortcut: a None picture larger than the screen is cropped from a smaller copy, so it shows
+                                    // more of the picture than iOS; read the file's own size if a face ever needs that.
+                                    size(maxOf(metrics.widthPixels, metrics.heightPixels))
+                                    precision(Precision.INEXACT)
+                                }
+                                if (animates) {
+                                    decoderFactory(ImageDecoderDecoder.Factory())
+                                    // The repeat count also keeps animated and still copies apart in the memory cache.
+                                    repeatCount(MovieDrawable.REPEAT_INFINITE)
+                                }
+                            }
                             .build()
                     } else {
                         current.model
@@ -188,11 +202,24 @@ private fun JsImageRenderer(
 }
 
 /** One picture pixel to a dp, as iOS draws one to a point. */
-private class DpPainter(private val picture: Painter, private val density: Float) : Painter() {
+private class DpPainter(private val picture: Painter, private val density: Float) : Painter(), RememberObserver {
     override val intrinsicSize: Size
         get() = picture.intrinsicSize.let { if (it.isSpecified) it * density else it }
 
     override fun DrawScope.onDraw() = with(picture) { draw(size) }
+
+    /** These calls start and stop an animated picture. */
+    override fun onRemembered() {
+        (picture as? RememberObserver)?.onRemembered()
+    }
+
+    override fun onForgotten() {
+        (picture as? RememberObserver)?.onForgotten()
+    }
+
+    override fun onAbandoned() {
+        (picture as? RememberObserver)?.onAbandoned()
+    }
 }
 
 @Composable
