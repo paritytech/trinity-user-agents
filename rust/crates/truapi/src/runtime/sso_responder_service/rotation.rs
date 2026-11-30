@@ -11,7 +11,6 @@
 //! learns its keys were replaced.
 
 use core::{convert::Infallible, time::Duration};
-use std::collections::HashSet;
 
 use futures::{FutureExt, StreamExt, future::join};
 use schnorrkel::{PublicKey, Signature};
@@ -24,7 +23,9 @@ use super::{
 		LivePeer, PairingEnd, PeerRecordsError, Replacement, RotationCheck, RotationRefusal,
 		Standing,
 	},
-	publish_answer, publish_disconnected, statement_pages,
+	publish_answer, publish_disconnected,
+	replaced_key_answers::ReplacedKeyAnswers,
+	statement_pages,
 };
 use crate::{
 	host_internal::sso_messages::{
@@ -40,11 +41,6 @@ use crate::{
 /// How often the `Disconnected` of replaced keys is published again: well
 /// before the last one expires.
 pub const REPLACED_KEYS_RETOLD_AFTER_SECS: u64 = DEFAULT_SSO_STATEMENT_EXPIRY_SECS / 2;
-
-/// Most changes of replaced keys refused per serve loop, so a copy cannot
-/// make the signing host spend its allowance without bound. The change that
-/// made the served keys is always answered.
-const MAX_ANSWERED_CHANGES: usize = 64;
 
 /// One served pairing's standing, key changes and replaced keys, for its
 /// serve loop.
@@ -112,7 +108,10 @@ impl<'serve> ServedPairing<'serve> {
 			statement_account_id: request.statement_account_id,
 			encryption_public_key: request.encryption_public_key,
 		};
-		let answer = self.move_to(device, request, request_id).await;
+		let answer = self
+			.responder
+			.answer_key_change(self.wallet_session, self.peer.peer(), device, request, request_id)
+			.await;
 		let served = answer.is_ok();
 		let services = &self.responder.services;
 		publish_answer(services, self.session, &rotation_answer(message_id, answer)).await?;
@@ -125,60 +124,6 @@ impl<'serve> ServedPairing<'serve> {
 		}
 		self.responder.forget_device_allowance(self.peer.peer()).await;
 		Ok(Some(ResponderExit::Rekeyed { device }))
-	}
-
-	/// Move the pairing to `device`, as `request` asks, once the new keys can
-	/// post statements, and tell the host. The same change recorded before
-	/// is answered again without being made again.
-	async fn move_to(
-		&self,
-		device: PairedSsoPeer,
-		request: &RotateSessionRequest,
-		request_id: &str,
-	) -> RotateSessionResponse {
-		let old = self.peer.peer();
-		if !signed_by_new_keys(old, request) {
-			return Err(RotateSessionError::Rejected {
-				reason: "the request is not signed by its new keys".to_string(),
-			});
-		}
-		let check = self
-			.responder
-			.update_peers(self.wallet_session, |records, now| {
-				records.check_rotation(old, device, request_id, now)
-			})
-			.await
-			.map_err(|error| RotateSessionError::Rejected { reason: error.to_string() })?
-			.map_err(refusal_answer)?;
-		if check == RotationCheck::Recorded {
-			return Ok(());
-		}
-		self.responder
-			.allow_device(self.wallet_session, device)
-			.await
-			.map_err(|reason| RotateSessionError::Rejected { reason })?;
-		let rotated = self
-			.responder
-			.update_peers(self.wallet_session, |records, now| {
-				let rotated = records.rotate(old, device, request_id, now);
-				(rotated, records.is_live(device))
-			})
-			.await;
-		let refusal = match rotated {
-			Ok((Ok(_), _)) => None,
-			Ok((Err(refusal), device_live)) => Some((refusal_answer(refusal), device_live)),
-			Err(error) => Some((RotateSessionError::Rejected { reason: error.to_string() }, false)),
-		};
-		if let Some((refusal, device_live)) = refusal {
-			if !device_live {
-				self.responder.forget_device_allowance(device).await;
-			}
-			return Err(refusal);
-		}
-		if let Some(observer) = self.responder.services.device_pairing_observer() {
-			observer.device_rekeyed(old, device, current_unix_secs());
-		}
-		Ok(())
 	}
 
 	/// For as long as the serve loop runs, keep the keys this pairing
@@ -244,7 +189,7 @@ impl<'serve> ServedPairing<'serve> {
 			.sso_session(self.wallet_session, replacement.peer)
 			.map_err(|error| error.to_string())?;
 		let mut pages = Box::pin(statement_pages(services, rpc_client, &replaced).await?);
-		let mut answered = HashSet::new();
+		let mut answered = ReplacedKeyAnswers::default();
 		while let Some(page) = pages.next().await {
 			for incoming in page? {
 				self.answer_replaced(&replaced, replacement, &mut answered, incoming).await?;
@@ -254,28 +199,25 @@ impl<'serve> ServedPairing<'serve> {
 	}
 
 	/// Answer `incoming`, sent on the `replaced` keys `replacement` replaced,
-	/// once per request and answer: the same change to the same keys gets the
-	/// same answer, any other change is refused as replaced, even under the
-	/// same request id, and anything else gets no answer.
+	/// as `answered` allows: the same change to the same keys gets the same
+	/// answer, any other change is refused as replaced, even under the same
+	/// request id, and anything else gets no answer.
 	pub async fn answer_replaced(
 		&self,
 		replaced: &SsoSessionInfo,
 		replacement: &Replacement,
-		answered: &mut HashSet<(String, bool)>,
+		answered: &mut ReplacedKeyAnswers,
 		incoming: IncomingSsoRequest,
 	) -> Result<(), String> {
 		let Some((message_id, request)) = requested_rotation(&incoming) else {
 			return Ok(());
 		};
-		let peer = self.peer.peer();
-		let same_change = incoming.request_id == replacement.request_id &&
-			request.statement_account_id == peer.statement_account_id &&
-			request.encryption_public_key == peer.encryption_public_key;
-		let capped = !same_change && answered.len() >= MAX_ANSWERED_CHANGES;
-		if capped || !answered.insert((incoming.request_id.clone(), same_change)) {
+		let same_change =
+			replacement.is_same_change(self.peer.peer(), &incoming.request_id, &request);
+		let Some(answer) = answered.answer(&incoming.request_id, same_change, current_unix_secs())
+		else {
 			return Ok(());
-		}
-		let answer = if same_change { Ok(()) } else { Err(RotateSessionError::Replaced) };
+		};
 		let services = &self.responder.services;
 		acknowledge_request(
 			services,
@@ -294,6 +236,59 @@ impl<'serve> ServedPairing<'serve> {
 }
 
 impl SsoResponderService {
+	/// Move the pairing on `old` to `device`, as `request` sent under
+	/// `request_id` asks, once the new keys can post statements, and tell the
+	/// host. The same change recorded before is answered again without being
+	/// made again.
+	pub async fn answer_key_change(
+		&self,
+		wallet_session: &AuthoritySession,
+		old: PairedSsoPeer,
+		device: PairedSsoPeer,
+		request: &RotateSessionRequest,
+		request_id: &str,
+	) -> RotateSessionResponse {
+		if !signed_by_new_keys(old, request) {
+			return Err(RotateSessionError::Rejected {
+				reason: "the request is not signed by its new keys".to_string(),
+			});
+		}
+		let check = self
+			.update_peers(wallet_session, |records, now| {
+				records.check_rotation(old, device, request_id, now)
+			})
+			.await
+			.map_err(|error| RotateSessionError::Rejected { reason: error.to_string() })?
+			.map_err(refusal_answer)?;
+		if check == RotationCheck::Recorded {
+			return Ok(());
+		}
+		self.allow_device(wallet_session, device)
+			.await
+			.map_err(|reason| RotateSessionError::Rejected { reason })?;
+		let rotated = self
+			.update_peers(wallet_session, |records, now| {
+				let rotated = records.rotate(old, device, request_id, now);
+				(rotated, records.is_live(device))
+			})
+			.await;
+		let refusal = match rotated {
+			Ok((Ok(_), _)) => None,
+			Ok((Err(refusal), device_live)) => Some((refusal_answer(refusal), device_live)),
+			Err(error) => Some((RotateSessionError::Rejected { reason: error.to_string() }, false)),
+		};
+		if let Some((refusal, device_live)) = refusal {
+			if !device_live {
+				self.forget_device_allowance(device).await;
+			}
+			return Err(refusal);
+		}
+		if let Some(observer) = self.services.device_pairing_observer() {
+			observer.device_rekeyed(old, device, current_unix_secs());
+		}
+		Ok(())
+	}
+
 	/// Let `device` post statements under this wallet's allowance before its
 	/// pairing host is told it may: it is renewed from now on and registered
 	/// for the current period. A browser signing host registers no
@@ -362,12 +357,19 @@ impl SsoResponderService {
 /// The key change `incoming` asks for, with its message id. A statement
 /// carrying a key change is answered as that change alone.
 pub fn requested_rotation(incoming: &IncomingSsoRequest) -> Option<(String, RotateSessionRequest)> {
-	incoming.messages.iter().find_map(|message| match &message.data {
+	incoming.messages.iter().find_map(|message| {
+		requested_rotation_message(message).map(|request| (message.message_id.clone(), request))
+	})
+}
+
+/// The key change `message` asks for.
+pub fn requested_rotation_message(message: &RemoteMessage) -> Option<RotateSessionRequest> {
+	match &message.data {
 		RemoteMessageData::V1(v1::RemoteMessage::RotateSessionRequest(request)) => {
-			Some((message.message_id.clone(), request.clone()))
+			Some(request.clone())
 		},
 		_ => None,
-	})
+	}
 }
 
 /// The answer to a change the records refuse.
@@ -397,7 +399,7 @@ fn signed_by_new_keys(old: PairedSsoPeer, request: &RotateSessionRequest) -> boo
 }
 
 /// The answer to the change sent as `message_id`.
-fn rotation_answer(message_id: &str, payload: RotateSessionResponse) -> RemoteMessage {
+pub fn rotation_answer(message_id: &str, payload: RotateSessionResponse) -> RemoteMessage {
 	RemoteMessage {
 		message_id: format!("{message_id}:response"),
 		data: RemoteMessageData::V1(v1::RemoteMessage::RotateSessionResponse(Response {
