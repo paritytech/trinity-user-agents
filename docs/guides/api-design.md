@@ -79,3 +79,9 @@ recovery. The operation id therefore comes from one of these sources:
   passed.
 - A separate endpoint lists the product's operations with their ids.
 
+
+### Make errors exhaustive
+
+The `Other` and `Unknown` error variants are only for unexpected host failures.
+Every validation failure, rejection or other failure that the endpoint expects
+has its own error variant, so a product can match on it.
