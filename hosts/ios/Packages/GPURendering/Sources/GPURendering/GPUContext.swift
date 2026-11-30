@@ -49,6 +49,7 @@ public enum GPUContextError: Error, Equatable {
     case functionMissing(String)
     case pipelineFailed(reason: String)
     case bitmapUnavailable
+    case unpremultiplyFailed(code: vImage_Error)
     case byteCountMismatch(expected: Int, actual: Int)
 }
 
@@ -67,7 +68,7 @@ public protocol GPUContextProtocol: AnyObject, Sendable {
     /// Compiles off the main thread, once per description for the session.
     func pipeline(_ description: GPUPipelineDescription) async throws -> MTLRenderPipelineState
 
-    /// An 8-bit BGRA texture, drawn through an 8-bit sRGB bitmap first.
+    /// An 8-bit BGRA texture holding straight (unpremultiplied) alpha, drawn through an 8-bit sRGB bitmap first.
     func texture(from image: CGImage) throws -> MTLTexture
 
     /// A single-channel 8-bit texture holding `bytes`, row after row.
@@ -140,14 +141,17 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
         else { throw GPUContextError.bitmapUnavailable }
         bitmap.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        let texture = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
-        texture.replace(
-            region: MTLRegionMake2D(0, 0, width, height),
-            mipmapLevel: 0,
-            withBytes: pixels,
-            bytesPerRow: bytesPerRow
-        )
-        return texture
+        return try withExtendedLifetime(bitmap) {
+            try Self.unpremultiply(pixels, width: width, height: height, bytesPerRow: bytesPerRow)
+            let texture = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
+            texture.replace(
+                region: MTLRegionMake2D(0, 0, width, height),
+                mipmapLevel: 0,
+                withBytes: pixels,
+                bytesPerRow: bytesPerRow
+            )
+            return texture
+        }
     }
 
     public func texture(r8 bytes: Data, width: Int, height: Int) throws -> MTLTexture {
@@ -303,6 +307,24 @@ private extension GPUContext {
             values.append(contentsOf: UnsafeBufferPointer(start: start, count: rowValues))
         }
         return values
+    }
+
+    /// The BGRA variant is a C macro that Swift cannot call; the RGBA variant also reads alpha from byte 3,
+    /// so it unpremultiplies BGRA the same way.
+    static func unpremultiply(
+        _ pixels: UnsafeMutableRawPointer,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int
+    ) throws {
+        var buffer = vImage_Buffer(
+            data: pixels,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: bytesPerRow
+        )
+        let status = vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, vImage_Flags(kvImageNoFlags))
+        guard status == kvImageNoError else { throw GPUContextError.unpremultiplyFailed(code: status) }
     }
 
     func makeTexture(pixelFormat: MTLPixelFormat, width: Int, height: Int) throws -> MTLTexture {

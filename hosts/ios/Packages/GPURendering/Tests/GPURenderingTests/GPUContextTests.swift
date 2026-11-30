@@ -59,6 +59,21 @@ struct GPUContextTests {
         #expect(TextureShape(texture) == TextureShape(pixelFormat: .rg32Float, width: 2, height: 1))
         #expect(zip(readBack, [1, 0, 0, 0.4]).allSatisfy { abs($0 - $1) < 0.002 })
     }
+
+    /// A Material reads the Base as straight alpha. Premultiplied, a half-transparent red would read as dark red.
+    @Test func baseUploadHoldsStraightAlpha() throws {
+        let context = try GPUContext()
+        let image = try Self.image(rgba: [255, 0, 0, 128], width: 1, height: 1)
+
+        let texture = try context.texture(from: image)
+
+        var readBack = [UInt8](repeating: 0, count: 4)
+        readBack.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            texture.getBytes(base, bytesPerRow: 4, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+        }
+        #expect(readBack == [0, 0, 255, 128])
+    }
 }
 
 private extension GPUContextTests {
