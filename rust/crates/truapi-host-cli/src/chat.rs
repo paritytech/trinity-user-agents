@@ -210,14 +210,16 @@ impl ChatPlatform for CliChatHost {
 		&self,
 		_product: &ProductContext,
 		room_id: String,
-	) -> Result<Option<ChatRoomState>, GenericError> {
-		// `create_chat_room` refuses every configuration but the default, so
-		// each room this host keeps has it.
-		let participating_as = self.lock().rooms.get(&room_id).copied();
-		Ok(participating_as.map(|participating_as| ChatRoomState {
-			participating_as,
-			config: ChatRoomConfig::default(),
-		}))
+	) -> Result<ChatRoomState, GenericError> {
+		Ok(match self.lock().rooms.get(&room_id) {
+			None => ChatRoomState::Unknown,
+			Some(ChatRoomParticipation::Bot) => ChatRoomState::Bot,
+			// `create_chat_room` refuses every configuration but the default,
+			// so each room this host keeps has it.
+			Some(ChatRoomParticipation::RoomHost) => {
+				ChatRoomState::Hosted { config: ChatRoomConfig::default() }
+			},
+		})
 	}
 }
 

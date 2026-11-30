@@ -24,6 +24,7 @@ import uniffi.truapi.ChatRoomChangeOutcome
 import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomMetadata
+import uniffi.truapi.ChatRoomParticipation
 import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.ChatRoomState
@@ -81,14 +82,15 @@ class ProductChatHostBridge(
     override suspend fun listRooms(): List<ChatRoom> =
         chatMessaging.subscribeChatRooms().firstOrNull()?.map { it.toCoreChatRoom() } ?: emptyList()
 
-    // The core reads null as a room that the product never created, so a room that is gone by the time its
-    // declarations are read answers null too, never an error.
-    override suspend fun room(roomId: String): ChatRoomState? {
-        val room = listRooms().firstOrNull { it.roomId == roomId } ?: return null
+    // The core reads Unknown as a room that the product never created, so a room that is gone by the time its
+    // declarations are read answers Unknown too, never an error. A bot room has no configuration to read.
+    override suspend fun room(roomId: String): ChatRoomState {
+        val room = listRooms().firstOrNull { it.roomId == roomId } ?: return ChatRoomState.Unknown
+        if (room.participatingAs == ChatRoomParticipation.BOT) return ChatRoomState.Bot
         val declarations = chatMessaging.roomDeclarations(ProductChatIdParameter(roomId))
-        if (declarations.exceptionOrNull() is UnknownChatRoomException) return null
+        if (declarations.exceptionOrNull() is UnknownChatRoomException) return ChatRoomState.Unknown
         val config = declarations.orReject()?.config?.toCore() ?: HOST_DEFAULT_CHAT_ROOM_CONFIG
-        return ChatRoomState(room.participatingAs, config)
+        return ChatRoomState.Hosted(config)
     }
 
     override suspend fun setRoomMetadata(roomId: String, metadata: ChatRoomMetadata): ChatRoomChangeOutcome {

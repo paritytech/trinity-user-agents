@@ -32,9 +32,7 @@ struct ChatExtensionV2RoomScenarioTests {
         var defaults = ChatRoomPolicy.defaults
         defaults.configGeneration = 1
         #expect(chat.roomPolicy == defaults)
-        #expect(
-            try await bridge.room(roomId: "lobby") == ChatRoomState(participatingAs: .roomHost, config: .hostDefault)
-        )
+        #expect(try await bridge.room(roomId: "lobby") == .hosted(config: .hostDefault))
         #expect(try await bridge.listRooms() == [ChatRoom(roomId: "lobby", participatingAs: .roomHost)])
     }
 
@@ -57,7 +55,7 @@ struct ChatExtensionV2RoomScenarioTests {
         #expect(chat.roomDeclarations?.config == Chat.RoomConfig(config))
         #expect(chat.roomDeclarations?.preview == Chat.RoomPreview(preview))
         #expect(chat.roomPolicy?.reportsSeen == true)
-        #expect(try await bridge.room(roomId: "lobby") == ChatRoomState(participatingAs: .roomHost, config: config))
+        #expect(try await bridge.room(roomId: "lobby") == .hosted(config: config))
     }
 
     /// `set_room_metadata` reaches the chat-list row and the room screen. The native chat draws no
@@ -156,7 +154,7 @@ struct ChatExtensionV2RoomScenarioTests {
         #expect(try await fixture.messages("lobby").isEmpty)
         #expect(try await reactionCount() == 0)
         #expect(try await bridge.listRooms().isEmpty)
-        #expect(try await bridge.room(roomId: "lobby") == nil)
+        #expect(try await bridge.room(roomId: "lobby") == .unknown)
     }
 
     /// The chat list draws a product room from what the store holds, and the bot of the product asks for
