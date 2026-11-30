@@ -168,7 +168,7 @@ impl ClaimsHarness {
 	/// Takes claim `id`, whose attempt reports on `events`, to a best block
 	/// once it is submitted.
 	pub fn take_to_best_block(&self, id: DurableTxId, events: &UnboundedSender<WatchEvent>) {
-		self.wait_for(id, DurableTxStatus::Pending);
+		wait_until(|| !self.chain.state().submitted.is_empty(), "the claim is submitted");
 		let submitted =
 			self.chain.state().submitted.last().expect("the claim was submitted").hash();
 		self.chain.include(135, submitted, DispatchOutcome::Succeeded);
