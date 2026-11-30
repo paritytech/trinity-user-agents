@@ -1178,12 +1178,16 @@ impl ChatPlatform for CliChatHost {
 		&self,
 		product: &ProductContext,
 		room_id: String,
-	) -> Result<Option<ChatRoomState>, GenericError> {
+	) -> Result<ChatRoomState, GenericError> {
 		let key = RoomKey::new(&product.product_id, &room_id);
-		Ok(self.lock().rooms.get(&key).map(|room| ChatRoomState {
-			participating_as: room.participating_as,
-			config: room.config.clone(),
-		}))
+		let state = self.lock();
+		let Some(room) = state.rooms.get(&key) else { return Ok(ChatRoomState::Unknown) };
+		Ok(match room.participating_as {
+			ChatRoomParticipation::Bot => ChatRoomState::Bot,
+			ChatRoomParticipation::RoomHost => {
+				ChatRoomState::Hosted { config: room.config.clone() }
+			},
+		})
 	}
 
 	async fn set_chat_room_metadata(

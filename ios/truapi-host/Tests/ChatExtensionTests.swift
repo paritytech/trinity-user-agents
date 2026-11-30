@@ -19,9 +19,19 @@ struct ChatHostBridgeDefaultsTests {
 
         #expect(status == .new)
         #expect(bridge.createdRooms == ["room"])
-        let hosted = ChatRoomState(participatingAs: .roomHost, config: .hostDefault)
-        #expect(try await bridge.room(roomId: "room") == hosted)
-        #expect(try await bridge.room(roomId: "other") == nil)
+        #expect(try await bridge.room(roomId: "room") == .hosted(config: .hostDefault))
+        #expect(try await bridge.room(roomId: "other") == .unknown)
+    }
+
+    /// The core refuses a change to a room that the product reaches as a bot,
+    /// so the default must not read a bot room in the room list as a room
+    /// that the product hosts.
+    @Test
+    func defaultsReadABotRoomAsABotRoom() async throws {
+        let bridge = FirstVersionChatHostBridge()
+        bridge.botRooms = ["lobby"]
+
+        #expect(try await bridge.room(roomId: "lobby") == .bot)
     }
 
     /// A declaration that the host cannot serve must fail, not disappear. A
@@ -75,8 +85,7 @@ struct ChatHostBridgeDefaultsTests {
 
         #expect(status == .new)
         #expect(declaring.configs == ["room": config])
-        let hosted = ChatRoomState(participatingAs: .roomHost, config: config)
-        #expect(try await bridge.room(roomId: "room") == hosted)
+        #expect(try await bridge.room(roomId: "room") == .hosted(config: config))
     }
 
     /// A host that keeps configurations implements only the four-argument
@@ -114,8 +123,8 @@ private final class DeclaringChatHostBridge: ChatHostBridge, @unchecked Sendable
         return .new
     }
 
-    func room(roomId: String) async throws -> ChatRoomState? {
-        configs[roomId].map { ChatRoomState(participatingAs: .roomHost, config: $0) }
+    func room(roomId: String) async throws -> ChatRoomState {
+        configs[roomId].map { .hosted(config: $0) } ?? .unknown
     }
 
     func registerBot(
@@ -269,6 +278,7 @@ struct ChatQueryTests {
 /// A host that implements only the requests of the first chat version.
 private final class FirstVersionChatHostBridge: ChatHostBridge, @unchecked Sendable {
     private(set) var createdRooms: [String] = []
+    var botRooms: [String] = []
 
     func createRoom(
         roomId: String,
@@ -293,6 +303,7 @@ private final class FirstVersionChatHostBridge: ChatHostBridge, @unchecked Senda
 
     func listRooms() async throws -> [ChatRoom] {
         createdRooms.map { ChatRoom(roomId: $0, participatingAs: .roomHost) }
+            + botRooms.map { ChatRoom(roomId: $0, participatingAs: .bot) }
     }
 }
 

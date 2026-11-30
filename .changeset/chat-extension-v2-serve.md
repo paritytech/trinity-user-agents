@@ -35,21 +35,21 @@ is not affected.
 
 Breaking for a web host that serves chat: its `chat` callbacks must now also implement `chatRoom`,
 `setChatRoomMetadata`, `setChatRoomPreview`, `deleteChatRoom` and `updateChatFeed`, and its `createChatRoom` keeps
-`request.config` with the room. `chatRoom` answers how the product takes part in a room and the configuration of the
-room, or `undefined` for a room the product never created, and the core calls it once before each change to a room.
-`setChatRoomMetadata`, `setChatRoomPreview`, `deleteChatRoom` and `updateChatFeed` answer `"Applied"`, or
-`"Unsupported"` for a request the host does not serve. A typed host that leaves out a callback does not compile, and a
-raw callback set without one serves no chat at all. A callback that throws fails the request with `HostFailure`, with
-two exceptions: a throwing `createChatRoom` fails `createRoom` with `Unknown`, and a throwing `chatRoom` fails
-`setRoomFooter` with `Unknown`.
+`request.config` with the room. `chatRoom` answers how the product takes part in a room: the tag `Unknown` for a room
+the product never created, `Bot` for a room it takes part in as a bot, or `Hosted` with the configuration of a room it
+hosts, and the core calls it once before each change to a room. `setChatRoomMetadata`, `setChatRoomPreview`,
+`deleteChatRoom` and `updateChatFeed` answer `"Applied"`, or `"Unsupported"` for a request the host does not serve. A
+typed host that leaves out a callback does not compile, and a raw callback set without one serves no chat at all. A
+callback that throws fails the request with `HostFailure`, with two exceptions: a throwing `createChatRoom` fails
+`createRoom` with `Unknown`, and a throwing `chatRoom` fails `setRoomFooter` with `Unknown`.
 
 Breaking for a Rust `ChatPlatform` host: `create_chat_room` keeps `request.config` with the room, or refuses it before
 it creates anything. It has no default, so a host that keeps only the default configuration refuses any other itself.
-`ChatPlatform` has a required `chat_room`, which answers a `ChatRoomState`, how the product takes part in the room and
-the configuration of the room, or `None` for a room the product never created; the core calls it once before each
-change to a room, and a host that cannot read its rooms returns an error. `ChatPlatform` also has
-`set_chat_room_metadata`, `set_chat_room_preview`, `delete_chat_room` and `update_chat_feed`. Each answers a
-`ChatRoomChangeOutcome`, and each has a default that answers `Unsupported`.
+`ChatPlatform` has a required `chat_room`, which answers a `ChatRoomState`, how the product takes part in the room:
+`Unknown` for a room the product never created, `Bot` for a room it takes part in as a bot, or `Hosted` with the
+configuration of a room it hosts. The core calls it once before each change to a room, and a host that cannot read its
+rooms returns an error. `ChatPlatform` also has `set_chat_room_metadata`, `set_chat_room_preview`, `delete_chat_room`
+and `update_chat_feed`. Each answers a `ChatRoomChangeOutcome`, and each has a default that answers `Unsupported`.
 
 The chat host of the `truapi-host` CLI keeps only the default configuration and refuses any other, and it answers
 `Unsupported` to `setRoomMetadata`, `setRoomPreview`, `deleteRoom` and `updateFeed`.

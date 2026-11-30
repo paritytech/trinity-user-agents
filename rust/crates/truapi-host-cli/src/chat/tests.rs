@@ -296,7 +296,7 @@ fn a_room_that_changes_its_store_discards_its_messages() {
 
 // The core reads the room to learn whether the host stores its messages, so
 // a room reads back with the configuration of its last `create_room`. A room
-// this host never created reads as `None`.
+// this host never created reads as unknown.
 #[test]
 fn a_room_reads_back_with_its_configuration() {
 	let host = host_with_rooms(None);
@@ -304,11 +304,10 @@ fn a_room_reads_back_with_its_configuration() {
 		futures::executor::block_on(host.chat_room(&product(), room_id.to_string()))
 			.expect("the host reads its rooms")
 	};
-	let hosted =
-		|config| Some(ChatRoomState { participating_as: ChatRoomParticipation::RoomHost, config });
+	let hosted = |config| ChatRoomState::Hosted { config };
 	assert_eq!(read("kept"), hosted(source_config()));
 	assert_eq!(read("support"), hosted(ChatRoomConfig::default()));
-	assert_eq!(read("never-created"), None);
+	assert_eq!(read("never-created"), ChatRoomState::Unknown);
 }
 
 // A metadata without an icon keeps the icon the room has.
@@ -912,9 +911,11 @@ fn a_body_is_shown_with_every_field_the_product_sent() {
 	);
 }
 
-// The core reads the room before each change to a room. A read through the
-// subscription would leave one subscriber for each read, so the room is read
-// without one.
+// The core reads the room before each change to a room, and learns from it
+// whether the product hosts the room and whether the host stores the messages.
+// A room the product takes part in as a bot reads as a bot room, and a room it
+// never created reads as unknown. A read through the subscription would leave
+// one subscriber for each read, so the room is read without one.
 #[test]
 fn a_room_read_answers_the_room_and_leaves_no_subscriber() {
 	let host = CliChatHost::new(None);
@@ -924,21 +925,20 @@ fn a_room_read_answers_the_room_and_leaves_no_subscriber() {
 		room("support"),
 	))
 	.expect("a new room is created");
+	host.lock().rooms.insert(
+		RoomKey::new(&product_id(), "lobby"),
+		RoomRecord::new(ChatRoomParticipation::Bot, "Lobby".to_string(), String::new()),
+	);
 	let read = |room_id: &str| {
 		futures::executor::block_on(host.chat_room(&product(), room_id.to_string()))
 			.expect("the host reads its rooms")
 	};
 
 	for _ in 0..3 {
-		assert_eq!(
-			read("support"),
-			Some(ChatRoomState {
-				participating_as: ChatRoomParticipation::RoomHost,
-				config: ChatRoomConfig::default(),
-			})
-		);
+		assert_eq!(read("support"), ChatRoomState::Hosted { config: ChatRoomConfig::default() });
 	}
-	assert_eq!(read("missing"), None);
+	assert_eq!(read("lobby"), ChatRoomState::Bot);
+	assert_eq!(read("missing"), ChatRoomState::Unknown);
 	assert!(
 		host.lock().subscribers.is_empty(),
 		"a read that subscribes would leave one subscriber behind for each room change"
@@ -986,8 +986,7 @@ fn two_products_keep_their_rooms_of_one_id_apart() {
 		futures::executor::block_on(host.chat_room(product, "main".to_string()))
 			.expect("the host reads its rooms")
 	};
-	let hosted =
-		|config| Some(ChatRoomState { participating_as: ChatRoomParticipation::RoomHost, config });
+	let hosted = |config| ChatRoomState::Hosted { config };
 
 	assert_eq!(
 		[
@@ -1038,7 +1037,10 @@ fn two_products_keep_their_rooms_of_one_id_apart() {
 		first_view,
 		"a change by the second product must not reach the room of the first"
 	);
-	assert_eq!((read(&first), read(&second)), (hosted(ChatRoomConfig::default()), None));
+	assert_eq!(
+		(read(&first), read(&second)),
+		(hosted(ChatRoomConfig::default()), ChatRoomState::Unknown)
+	);
 	assert_eq!(lists(&mut first_lists), [vec![], vec!["main"]]);
 	assert_eq!(lists(&mut second_lists), [vec![], vec!["main"], vec![]]);
 }
@@ -1058,7 +1060,7 @@ fn a_room_of_another_product_is_an_unknown_room() {
 
 	assert_eq!(
 		futures::executor::block_on(host.chat_room(&other, "support".to_string())),
-		Ok(None)
+		Ok(ChatRoomState::Unknown)
 	);
 	assert_eq!(
 		futures::executor::block_on(host.post_chat_message(
