@@ -125,6 +125,7 @@ private extension MaterialStackRenderer {
             floatFilterable: context.device.supports32BitFloatFiltering
         )
         let textures = try imageTextures(for: binding, layer: index, context: context)
+        let isLastLayer = index == layers.count - 1
         let pipeline = try await context.pipeline(
             GPUPipelineDescription(
                 vertexSource: layer.shader.vertex,
@@ -132,8 +133,9 @@ private extension MaterialStackRenderer {
                 fragmentSource: layer.shader.fragment,
                 fragmentFunction: "material_fragment",
                 // Intermediate layers keep 32-bit float; only the last one writes the 8-bit surface.
-                pixelFormat: index == layers.count - 1 ? .bgra8Unorm : .rgba32Float,
-                vertexLayout: .float2Position
+                pixelFormat: isLastLayer ? .bgra8Unorm : .rgba32Float,
+                vertexLayout: .float2Position,
+                blending: isLastLayer ? .sourceOver : .none
             )
         )
         return CompiledLayer(binding: binding, pipeline: pipeline, images: textures)
@@ -163,7 +165,8 @@ private extension MaterialStackRenderer {
     ) {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = output
-        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
 

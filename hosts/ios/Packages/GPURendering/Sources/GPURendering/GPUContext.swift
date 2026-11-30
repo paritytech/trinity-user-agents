@@ -16,6 +16,14 @@ public enum GPUVertexLayout: Hashable, Sendable {
     case float2Position
 }
 
+/// How a colour attachment combines what a pipeline writes with what the target already holds.
+public enum GPUBlending: Hashable, Sendable {
+    /// Writes replace what the target holds.
+    case none
+    /// Straight-alpha source over the target. Over a cleared target it stores premultiplied colour.
+    case sourceOver
+}
+
 /// What a render pipeline is built from. Pipelines are cached for the session by this whole value.
 public struct GPUPipelineDescription: Hashable, Sendable {
     public let vertexSource: String
@@ -24,6 +32,7 @@ public struct GPUPipelineDescription: Hashable, Sendable {
     public let fragmentFunction: String
     public let pixelFormat: MTLPixelFormat
     public let vertexLayout: GPUVertexLayout
+    public let blending: GPUBlending
 
     public init(
         vertexSource: String,
@@ -31,7 +40,8 @@ public struct GPUPipelineDescription: Hashable, Sendable {
         fragmentSource: String,
         fragmentFunction: String,
         pixelFormat: MTLPixelFormat,
-        vertexLayout: GPUVertexLayout
+        vertexLayout: GPUVertexLayout,
+        blending: GPUBlending = .none
     ) {
         self.vertexSource = vertexSource
         self.vertexFunction = vertexFunction
@@ -39,6 +49,7 @@ public struct GPUPipelineDescription: Hashable, Sendable {
         self.fragmentFunction = fragmentFunction
         self.pixelFormat = pixelFormat
         self.vertexLayout = vertexLayout
+        self.blending = blending
     }
 }
 
@@ -211,11 +222,23 @@ private extension GPUContext {
         )
         pipeline.vertexDescriptor = vertexDescriptor(description.vertexLayout)
         pipeline.colorAttachments[0].pixelFormat = description.pixelFormat
+        configureBlending(description.blending, of: pipeline.colorAttachments[0])
         do {
             return try await Pipeline(state: device.makeRenderPipelineState(descriptor: pipeline))
         } catch {
             throw GPUContextError.pipelineFailed(reason: "\(error)")
         }
+    }
+
+    static func configureBlending(_ blending: GPUBlending, of attachment: MTLRenderPipelineColorAttachmentDescriptor) {
+        guard blending == .sourceOver else { return }
+        attachment.isBlendingEnabled = true
+        attachment.sourceRGBBlendFactor = .sourceAlpha
+        attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        attachment.rgbBlendOperation = .add
+        attachment.sourceAlphaBlendFactor = .one
+        attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        attachment.alphaBlendOperation = .add
     }
 
     static func function(_ name: String, source: String, device: MTLDevice) async throws -> MTLFunction {

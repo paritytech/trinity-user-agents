@@ -11,10 +11,21 @@ struct GPUContextTests {
     @Test func sameSourcesReturnTheCachedPipeline() async throws {
         let context = try GPUContext()
 
-        let first = try await context.pipeline(Self.description)
-        let second = try await context.pipeline(Self.description)
+        let first = try await context.pipeline(Self.description())
+        let second = try await context.pipeline(Self.description())
 
         #expect(first === second)
+    }
+
+    @Test func blendingIsPartOfThePipelineCacheKey() async throws {
+        let context = try GPUContext()
+
+        let opaque = try await context.pipeline(Self.description())
+        let sourceOver = try await context.pipeline(Self.description(blending: .sourceOver))
+        let sourceOverAgain = try await context.pipeline(Self.description(blending: .sourceOver))
+
+        #expect(opaque !== sourceOver)
+        #expect(sourceOver === sourceOverAgain)
     }
 
     @MainActor
@@ -115,14 +126,17 @@ private extension GPUContextTests {
     }
     """
 
-    static let description = GPUPipelineDescription(
-        vertexSource: source,
-        vertexFunction: "material_vertex",
-        fragmentSource: source,
-        fragmentFunction: "material_fragment",
-        pixelFormat: .bgra8Unorm,
-        vertexLayout: .float2Position
-    )
+    static func description(blending: GPUBlending = .none) -> GPUPipelineDescription {
+        GPUPipelineDescription(
+            vertexSource: source,
+            vertexFunction: "material_vertex",
+            fragmentSource: source,
+            fragmentFunction: "material_fragment",
+            pixelFormat: .bgra8Unorm,
+            vertexLayout: .float2Position,
+            blending: blending
+        )
+    }
 }
 
 private struct TextureShape: Equatable {

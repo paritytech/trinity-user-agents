@@ -56,6 +56,7 @@ struct MaterialsNodeView: View {
 
     var body: some View {
         children
+            .opacity(isSurfaceDrawing ? 0 : 1)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .overlay { surface }
             .task(id: currentBaseKey) { snapshotBase() }
@@ -78,9 +79,13 @@ private extension MaterialsNodeView {
         BaseKey(treeRevision: face.treeRevision, size: size, renderer: renderer.map(ObjectIdentifier.init))
     }
 
+    var isSurfaceDrawing: Bool {
+        renderer != nil && baseKey == currentBaseKey
+    }
+
     @ViewBuilder
     var surface: some View {
-        if let renderer, baseKey == currentBaseKey {
+        if let renderer, isSurfaceDrawing {
             GPUSurface(
                 renderable: renderer,
                 context: face.gpuContext,
