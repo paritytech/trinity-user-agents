@@ -54,7 +54,7 @@ final class MaterialsFace {
             let resolution = try runtimeProvider.sharedRuntime().resolveMaterials(
                 tree: tree,
                 context: context,
-                floatFilterable: false
+                floatFilterable: gpuContext.device.supports32BitFloatFiltering
             )
             follow(resolution)
         } catch {

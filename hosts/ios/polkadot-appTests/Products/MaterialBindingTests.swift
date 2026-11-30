@@ -116,23 +116,33 @@ struct MaterialBindingTests {
         #expect(binding.slots == [.base, .input, .noise, .noise, .image(argument: 2)])
     }
 
-    /// Image arguments are 32-bit floats the GPU is told it cannot filter, so their shader filters them itself when
-    /// its sampling mode says so. Every other slot holds a texture the GPU filters.
-    @Test func onlyImageArgumentSlotsSampleInTheShader() {
-        let binding = MaterialBinding(
-            layer: layer(
-                uniforms: [
-                    uniform(.samplingMode(0), kind: .int, stage: .fragment, offset: 0),
-                    uniform(.samplingMode(1), kind: .int, stage: .fragment, offset: 4),
-                    uniform(.samplingMode(2), kind: .int, stage: .fragment, offset: 8)
-                ],
-                fragmentBlockSize: 16,
-                textures: [.input, .argument(0), .argument(1)],
-                args: [.samplerVec2(.source(.bulletin("cid"))), .samplerFloat(.noise)]
-            )
-        )
+    /// Float slots the device can filter are sampled by the GPU, mode 0.
+    @Test func floatSlotsAreGPUFilteredWhenTheDeviceCanFilterFloats() {
+        let binding = MaterialBinding(layer: samplingLayer(), inputIsFloat: true, floatFilterable: true)
 
-        #expect(binding.uniformWords(stage: .fragment, inputs: Self.inputs) == [0, 1, 0, 0])
+        #expect(binding.uniformWords(stage: .fragment, inputs: Self.inputs) == [0, 0, 0, 0])
+    }
+
+    /// A float input the device cannot filter is filtered by its shader from nearest samples, mode 1. The base and
+    /// noise are 8-bit or nearest and keep the GPU's sampling.
+    @Test func floatInputIsShaderFilteredWhenTheDeviceCannotFilterFloats() {
+        let binding = MaterialBinding(layer: samplingLayer(), inputIsFloat: true, floatFilterable: false)
+
+        #expect(binding.uniformWords(stage: .fragment, inputs: Self.inputs) == [0, 1, 1, 0])
+    }
+
+    /// The first layer reads the 8-bit base, so its input is never shader filtered.
+    @Test func firstLayerInputIsNotShaderFilteredEvenWithoutFloatFiltering() {
+        let binding = MaterialBinding(layer: samplingLayer(), inputIsFloat: false, floatFilterable: false)
+
+        #expect(binding.uniformWords(stage: .fragment, inputs: Self.inputs) == [0, 0, 1, 0])
+    }
+}
+
+private extension MaterialBinding {
+    /// For checks that do not depend on how slots are sampled.
+    init(layer: ReadyLayer) {
+        self.init(layer: layer, inputIsFloat: false, floatFilterable: true)
     }
 }
 
@@ -142,6 +152,20 @@ private func floats(_ values: [Float]) -> [UInt32] {
 
 private func uniform(_ role: UniformRole, kind: UniformKind, stage: Stage, offset: UInt32) -> Uniform {
     Uniform(name: "u\(offset)", kind: kind, stage: stage, offset: offset, role: role)
+}
+
+private func samplingLayer() -> ReadyLayer {
+    layer(
+        uniforms: [
+            uniform(.samplingMode(0), kind: .int, stage: .fragment, offset: 0),
+            uniform(.samplingMode(1), kind: .int, stage: .fragment, offset: 4),
+            uniform(.samplingMode(2), kind: .int, stage: .fragment, offset: 8),
+            uniform(.samplingMode(3), kind: .int, stage: .fragment, offset: 12)
+        ],
+        fragmentBlockSize: 16,
+        textures: [.base, .input, .argument(0), .noise],
+        args: [.samplerVec2(.source(.bulletin("cid")))]
+    )
 }
 
 private func layer(

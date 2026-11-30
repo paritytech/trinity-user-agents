@@ -27,11 +27,17 @@ struct MaterialBinding {
     let layer: ReadyLayer
     /// In slot order.
     let slots: [MaterialSlotSource]
+    /// In slot order. True where the shader filters a float texture the device cannot filter.
+    let shaderFiltered: [Bool]
 
-    init(layer: ReadyLayer) {
+    /// `inputIsFloat`: the `input` slot is a 32-bit float texture, true after the first layer.
+    init(layer: ReadyLayer, inputIsFloat: Bool, floatFilterable: Bool) {
         self.layer = layer
         slots = layer.shader.textures.map { texture in
             Self.slotSource(texture.role, layer: layer)
+        }
+        shaderFiltered = slots.map { source in
+            !floatFilterable && Self.isFloat(source, inputIsFloat: inputIsFloat)
         }
     }
 
@@ -64,6 +70,18 @@ private extension MaterialBinding {
         }
     }
 
+    static func isFloat(_ source: MaterialSlotSource, inputIsFloat: Bool) -> Bool {
+        switch source {
+        case .base,
+             .noise:
+            false
+        case .input:
+            inputIsFloat
+        case .image:
+            true
+        }
+    }
+
     static func imageArgument(of layer: ReadyLayer, at position: UInt32) -> ImageRef? {
         guard layer.args.indices.contains(Int(position)) else { return nil }
         return layer.args[Int(position)].sampledImage?.image
@@ -90,10 +108,9 @@ private extension MaterialBinding {
         }
     }
 
-    /// Image arguments are 32-bit floats, which the GPU is told it cannot filter, so their shader filters them.
     func samplingMode(ofSlot slot: UInt32) -> UInt32 {
-        guard slots.indices.contains(Int(slot)), case .image = slots[Int(slot)] else { return 0 }
-        return 1
+        guard shaderFiltered.indices.contains(Int(slot)) else { return 0 }
+        return shaderFiltered[Int(slot)] ? 1 : 0
     }
 
     func argumentWords(at position: UInt32) -> [UInt32] {

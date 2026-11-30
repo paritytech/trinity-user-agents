@@ -90,16 +90,18 @@ final class MaterialStackRenderer: GPURenderableProtocol {
         var input = base
         for (index, compiledLayer) in compiled.enumerated() {
             let output = index == compiled.count - 1 ? target : pingPong[index % 2]
-            let textures = compiledLayer.binding.slots.compactMap { source -> (MTLTexture, MTLSamplerState)? in
+            let binding = compiledLayer.binding
+            let floatSamplers = binding.shaderFiltered.map { $0 ? context.nearestClamp : context.linearClamp }
+            let textures = binding.slots.enumerated().compactMap { slot, source -> (MTLTexture, MTLSamplerState)? in
                 switch source {
                 case .base:
                     (base, context.linearClamp)
                 case .input:
-                    (input, context.linearClamp)
+                    (input, floatSamplers[slot])
                 case .noise:
                     (noise, context.nearestRepeat)
                 case let .image(argument):
-                    compiledLayer.images[argument].map { ($0, context.nearestClamp) }
+                    compiledLayer.images[argument].map { ($0, floatSamplers[slot]) }
                 }
             }
             encode(compiledLayer, into: commandBuffer, output: output, textures: textures, inputs: inputs)
@@ -117,7 +119,11 @@ private struct CompiledLayer {
 
 private extension MaterialStackRenderer {
     func compile(_ layer: ReadyLayer, index: Int, context: GPUContextProtocol) async throws -> CompiledLayer {
-        let binding = MaterialBinding(layer: layer)
+        let binding = MaterialBinding(
+            layer: layer,
+            inputIsFloat: index > 0,
+            floatFilterable: context.device.supports32BitFloatFiltering
+        )
         let textures = try imageTextures(for: binding, layer: index, context: context)
         let pipeline = try await context.pipeline(
             GPUPipelineDescription(
@@ -125,7 +131,8 @@ private extension MaterialStackRenderer {
                 vertexFunction: "material_vertex",
                 fragmentSource: layer.shader.fragment,
                 fragmentFunction: "material_fragment",
-                pixelFormat: .bgra8Unorm,
+                // Intermediate layers keep 32-bit float; only the last one writes the 8-bit surface.
+                pixelFormat: index == layers.count - 1 ? .bgra8Unorm : .rgba32Float,
                 vertexLayout: .float2Position
             )
         )
@@ -195,7 +202,7 @@ private extension MaterialStackRenderer {
         }
         guard let device = context?.device else { return nil }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
+            pixelFormat: .rgba32Float,
             width: target.width,
             height: target.height,
             mipmapped: false
