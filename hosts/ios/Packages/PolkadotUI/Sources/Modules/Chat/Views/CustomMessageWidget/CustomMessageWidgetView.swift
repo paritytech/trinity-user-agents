@@ -146,8 +146,8 @@ private struct NodeImageView: View {
             placeholder(ProgressView())
         case let .loaded(image):
             if animatesImages, let frames = image.images, frames.count > 1 {
-                TimelineView(.animation) { timeline in
-                    let frameDuration = image.duration / Double(frames.count)
+                let frameDuration = image.duration / Double(frames.count)
+                TimelineView(.animation(minimumInterval: frameDuration)) { timeline in
                     let index = Int(timeline.date.timeIntervalSinceReferenceDate / frameDuration) % frames.count
                     sized(frames[index])
                 }
