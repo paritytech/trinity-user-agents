@@ -269,6 +269,7 @@ extension ServiceCoordinator {
             let signInHostCoordinator = createSignInHostCoordinator(
                 factory: chatCoordinatorFactory,
                 runtimeProvider: truapiRuntimeProvider,
+                sssManager: allowanceManagerFacade.sssManager,
                 logger: logger
             ),
             let chatCoordinator = createChatCoordinator(factory: chatCoordinatorFactory, logger: logger),
@@ -406,7 +407,8 @@ extension ServiceCoordinator {
                 identityWallet: mainWallet,
                 chatEncryptorFactory: mainChatEncryptorFactory,
                 ssoEncryptorFactory: ssoEncryptorFactory,
-                sssManager: allowanceManagerFacade.sssManager
+                sssManager: allowanceManagerFacade.sssManager,
+                pairingRecorder: TrUAPIPairingRecorder(runtimeProvider: truapiRuntimeProvider)
             ),
             signInHostCoordinator: signInHostCoordinator,
             chatExtensionsRegistry: chatExtensionsRegistry,
@@ -455,10 +457,11 @@ private extension ServiceCoordinator {
     static func createSignInHostCoordinator(
         factory: MessageExchangeCoordinatorMaking,
         runtimeProvider: TrUAPIHostRuntimeProviding,
+        sssManager: any AllowanceManaging<StatementStoreAllowanceHolder>,
         logger: LoggerProtocol
     ) -> MessageExchangeSignInHostCoordinating? {
         do {
-            return try factory.makeTrUAPIHostCoordinator(runtimeProvider: runtimeProvider)
+            return try factory.makeTrUAPIHostCoordinator(runtimeProvider: runtimeProvider, sssManager: sssManager)
         } catch {
             logger.error("Message exchange sign in host coordinator error: \(error)")
             return nil

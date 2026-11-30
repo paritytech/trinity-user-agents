@@ -863,15 +863,36 @@ impl NativeTrUApiHostRuntime {
 	/// Whether a paired host's keys are still served: `None` when they are,
 	/// or the exit [`Self::resume_pairing`] would return when its pairing
 	/// ended. It knows when a pairing began only for one answered through
-	/// [`Self::establish_pairing`]: any other counts as beginning when the
-	/// core's records did, so this reads it as expired 30 days after them. A
-	/// failure leaves the peer's standing unknown.
+	/// [`Self::establish_pairing`] or recorded through
+	/// [`Self::record_pairing`]: any other counts as beginning when the core's
+	/// records did, so this reads it as expired 30 days after them. A failure
+	/// leaves the peer's standing unknown.
 	pub async fn peer_standing(
 		&self,
 		peer: PairedSsoPeer,
 	) -> Result<Option<ResponderExit>, NativePairingError> {
 		self.runtime
 			.peer_standing(peer)
+			.await
+			.map_err(|error| NativePairingError::Rejected { reason: error.to_string() })
+	}
+
+	/// Record that `peer` is pairing through a handshake this host runs
+	/// itself, rather than through [`Self::establish_pairing`]. Call it
+	/// before the answer is sent, since the pairing host may send as soon as
+	/// it reads it, and keys the core has no record of are refused once its
+	/// records are older than a pairing's lifetime.
+	///
+	/// Returns `None` once the keys are served for the pairing's lifetime, or
+	/// the exit [`Self::resume_pairing`] would return when these keys'
+	/// pairing already ended, which fails the handshake. Keys already served
+	/// keep the pairing they have.
+	pub async fn record_pairing(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Option<ResponderExit>, NativePairingError> {
+		self.runtime
+			.record_pairing(peer)
 			.await
 			.map_err(|error| NativePairingError::Rejected { reason: error.to_string() })
 	}

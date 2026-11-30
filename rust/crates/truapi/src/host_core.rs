@@ -1421,16 +1421,28 @@ impl HostRuntime<SigningHost> {
 	/// Whether a paired host's keys are still served: `None` when they are,
 	/// or the exit [`Self::resume_pairing`] would return when its pairing
 	/// ended. It knows when a pairing began only for one answered through
-	/// [`Self::establish_pairing`] or [`Self::respond_to_pairing`]: any other
-	/// counts as beginning when the core's records did, so this reads it as
-	/// expired 30 days after them. A failure leaves the peer's standing
-	/// unknown.
+	/// [`Self::establish_pairing`] or [`Self::respond_to_pairing`], or recorded
+	/// through [`Self::record_pairing`]: any other counts as beginning when the
+	/// core's records did, so this reads it as expired 30 days after them. A
+	/// failure leaves the peer's standing unknown.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.peer_standing"))]
 	pub async fn peer_standing(
 		&self,
 		peer: PairedSsoPeer,
 	) -> Result<Option<ResponderExit>, ResumePairingError> {
 		self.role.sso_responder().peer_standing(peer).await
+	}
+
+	/// Record that `peer` is pairing through a handshake the host runs itself,
+	/// before its answer is sent, so its keys are served for the pairing's
+	/// lifetime: `None` once they are, or the exit [`Self::resume_pairing`]
+	/// would return when these keys' pairing already ended.
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.record_pairing"))]
+	pub async fn record_pairing(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Option<ResponderExit>, ResumePairingError> {
+		self.role.sso_responder().record_pairing(peer).await
 	}
 
 	/// Notify a paired host that this signing host is ending their SSO session.

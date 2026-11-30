@@ -1479,11 +1479,22 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// Whether a paired host's keys are still served: `nil` when they are,
     /// or the exit ``resumePairing(peer:)`` would return when its pairing
     /// ended. It knows when a pairing began only for one answered through
-    /// ``establishPairing(deeplink:)``: any other counts as beginning when the
-    /// core's records did, so this reads it as expired 30 days after them.
+    /// ``establishPairing(deeplink:)`` or recorded through
+    /// ``recordPairing(peer:)``: any other counts as beginning when the core's
+    /// records did, so this reads it as expired 30 days after them.
     /// When this throws, the peer's standing is unknown.
     public func peerStanding(peer: PairedSsoPeer) async throws -> ResponderExit? {
         try await inner.peerStanding(peer: peer)
+    }
+
+    /// Record that `peer` is pairing through a handshake this host runs
+    /// itself, before its answer is sent, so its keys are served for the
+    /// pairing's lifetime: `nil` once they are, or the exit
+    /// ``resumePairing(peer:)`` would return when these keys' pairing already
+    /// ended, which fails the handshake. Keys the core has no record of are
+    /// refused once its records are older than that lifetime.
+    public func recordPairing(peer: PairedSsoPeer) async throws -> ResponderExit? {
+        try await inner.recordPairing(peer: peer)
     }
 
     /// Tell a paired host this signing host is ending their SSO session.

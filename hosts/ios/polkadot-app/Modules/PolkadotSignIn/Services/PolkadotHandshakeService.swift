@@ -36,6 +36,7 @@ final class PolkadotHandshakeService {
     private let sender: PolkadotHandshakeSending
     private let metadataFactory: PolkadotHandshakeMetadataMaking
     private let persistence: PolkadotHandshakePersisting
+    private let pairingRecorder: SSOPairingRecording
     private let logger: LoggerProtocol
 
     init(
@@ -44,6 +45,7 @@ final class PolkadotHandshakeService {
         chatEncryptorFactory: MessageExchangeEncryptionMaking,
         ssoEncryptorFactory: MessageExchangeEncryptionMaking,
         sssManager: any AllowanceManaging<StatementStoreAllowanceHolder>,
+        pairingRecorder: SSOPairingRecording,
         deviceEncryptionKeyManager: DeviceEncryptionKeyManaging = DeviceEncryptionKeyManager.shared,
         rootEntropySourceDeriver: any RootEntropySourceDeriving = RootEntropySourceDeriver(
             entropyManager: RootEntropyManager.shared
@@ -59,6 +61,7 @@ final class PolkadotHandshakeService {
         self.identityWallet = identityWallet
         self.metadataFactory = metadataFactory
         self.persistence = persistence
+        self.pairingRecorder = pairingRecorder
         self.logger = logger
 
         sender = PolkadotHandshakeSender(
@@ -86,6 +89,11 @@ extension PolkadotHandshakeService: PolkadotHandshakeServicing {
     }
 
     func sendHandshake(with input: HandshakeInput) async throws -> Chat.LocalDevice {
+        let deviceData = input.hostData.deviceData
+        try await pairingRecorder.recordPairing(
+            statementAccountId: deviceData.statementAccountId,
+            encryptionPublicKey: deviceData.encryptionPublicKey
+        )
         try await sender.sendResponse(for: input)
         return try await persistLocally(input: input)
     }
