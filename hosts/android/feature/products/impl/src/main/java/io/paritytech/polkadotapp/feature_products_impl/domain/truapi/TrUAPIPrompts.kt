@@ -48,7 +48,7 @@ abstract class TrUAPIPrompts<Q, A>(private val unanswered: A, private val notSho
     var current: TrUAPIPrompt<Q, A>? = null
         private set
 
-    protected abstract suspend fun open()
+    protected abstract suspend fun open(): Boolean
 
     protected abstract suspend fun close()
 
@@ -59,9 +59,8 @@ abstract class TrUAPIPrompts<Q, A>(private val unanswered: A, private val notSho
         if (!canShow(question)) return@withLock notShown
         val prompt = TrUAPIPrompt(question, unanswered).also { current = it }
         try {
-            open()
-            // Navigation can fail silently, and then no screen would ever answer.
-            check(prompt.awaitShown(SHOWN_TIMEOUT_MS)) { "the host screen did not appear" }
+            // A screen that did not open, or opened without taking the prompt, would never answer.
+            check(open() && prompt.awaitShown(SHOWN_TIMEOUT_MS)) { "the host screen did not appear" }
             prompt.await()
         } catch (failure: Throwable) {
             prompt.dismiss()

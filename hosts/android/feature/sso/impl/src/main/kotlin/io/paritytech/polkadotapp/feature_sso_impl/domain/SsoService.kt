@@ -153,7 +153,7 @@ class SsoService @Inject constructor(
         )
 
         signingContextHolder.set(signingContext)
-        signingRouter.openSignTransaction()
+        if (!signingRouter.openSignTransaction()) signingContext.deliverRejection()
     }
 
     private suspend fun handleAliasRequest(

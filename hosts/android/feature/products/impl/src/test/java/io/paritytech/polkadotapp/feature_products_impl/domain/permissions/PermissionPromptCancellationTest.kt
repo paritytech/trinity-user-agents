@@ -105,6 +105,24 @@ class PermissionPromptCancellationTest {
     }
 
     @Test
+    fun `a prompt that cannot open denies at once and the next one still opens`() = runBlocking<Unit> {
+        router.navigable = false
+        val refused = requestPermission()
+        yield()
+
+        assertEquals(listOf(PermissionDecision.Deny, null), listOf(refused.await(), holder.get()))
+        router.navigable = true
+        val next = requestPermission()
+        yield()
+        val nextId = requireNotNull(holder.get()).id
+        prompt(nextId).onAllowOnceClicked()
+        yield()
+
+        assertEquals(PermissionDecision.AllowOnce, next.await())
+        assertEquals(listOf("open:$nextId"), router.events.filter { it.startsWith("open:") })
+    }
+
+    @Test
     fun `cancelled cleanup completes before the next prompt starts`() = verifyCleanup(cancel = true)
 
     @Test
@@ -178,13 +196,17 @@ class PermissionPromptCancellationTest {
         var currentId: String? = null
         var closeGate: CompletableDeferred<Unit>? = null
         var stateSaved = false
+        var navigable = true
         val events = mutableListOf<String>()
 
         override fun back() = error("Permission prompts must close by request ID")
 
         override suspend fun openPermissionPrompt(requestId: String) = withContext(Dispatchers.Main) {
-            currentId = requestId
-            events += "open:$requestId"
+            if (navigable) {
+                currentId = requestId
+                events += "open:$requestId"
+            }
+            navigable
         }
 
         override suspend fun closePermissionPrompt(requestId: String?) = withContext(Dispatchers.Main) {

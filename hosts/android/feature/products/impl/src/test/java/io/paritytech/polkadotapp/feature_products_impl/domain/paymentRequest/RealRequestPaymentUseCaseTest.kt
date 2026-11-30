@@ -91,6 +91,17 @@ class RealRequestPaymentUseCaseTest {
         assertEquals(listOf(listOf(PaymentRequestStep.Confirm)), shownSteps)
     }
 
+    @Test
+    fun `a confirmation that cannot open rejects the payment`() = runBlocking<Unit> {
+        givenProduct(whitelisted = false, strategy = RecyclingStrategyType.MIN_PRIVACY)
+        coEvery { router.openPaymentRequestPrompt() } returns false
+
+        val result = useCase.requestPayment(product, id, planks(10), destination)
+
+        assertTrue(result.exceptionOrNull() is PaymentRequestError.Rejected)
+        coVerify(exactly = 0) { externalPaymentService.initiatePayment(any(), any(), any()) }
+    }
+
     /** MIN_PRIVACY holds nothing back, so there is no privacy to lose by spending more than the private part. */
     @Test
     fun `no privacy warning under the minimum privacy strategy`() = runBlocking<Unit> {
@@ -235,6 +246,7 @@ class RealRequestPaymentUseCaseTest {
             shownSteps += context.steps
 
             if (approve) context.deliverApproved() else context.deliverRejected()
+            true
         }
     }
 

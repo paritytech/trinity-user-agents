@@ -30,7 +30,7 @@ class ProductSigningScreenLauncher @Inject constructor(
         )
 
         signingContextHolder.set(context)
-        productsRouter.openSignTransaction()
+        if (!productsRouter.openSignTransaction()) context.deliverRejection()
 
         return context.awaitResult()
     }

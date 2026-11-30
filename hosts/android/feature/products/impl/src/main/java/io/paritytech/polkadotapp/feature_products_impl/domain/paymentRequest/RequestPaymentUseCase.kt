@@ -120,7 +120,7 @@ class RealRequestPaymentUseCase @Inject constructor(
 
         val context = PaymentRequestContext(productId = productId, amount = amount, steps = steps)
         paymentRequestContextHolder.set(context)
-        productsRouter.openPaymentRequestPrompt()
+        if (!productsRouter.openPaymentRequestPrompt()) context.deliverRejected()
 
         return when (context.awaitDecision()) {
             PaymentRequestContext.Decision.Approved -> Result.success(Unit)

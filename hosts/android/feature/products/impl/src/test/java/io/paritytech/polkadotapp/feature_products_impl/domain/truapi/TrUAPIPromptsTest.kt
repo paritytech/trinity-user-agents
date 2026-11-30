@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -14,8 +15,10 @@ class TrUAPIPromptsTest {
     /** Records what the prompt asked the navigation to do. */
     private class RecordingPrompts : TrUAPIPrompts<String, String>(unanswered = "dismissed") {
         val events = mutableListOf<String>()
-        override suspend fun open() {
+        var opens = true
+        override suspend fun open(): Boolean {
             events += "open"
+            return opens
         }
         override suspend fun close() {
             events += "close"
@@ -43,6 +46,21 @@ class TrUAPIPromptsTest {
 
         assertTrue(runCatching { prompts.ask("question") }.isFailure)
         assertEquals(listOf("open", "close"), prompts.events)
+    }
+
+    @Test
+    fun `a screen that cannot open fails the call at once and the next one still opens`() = runTest {
+        val prompts = RecordingPrompts().apply { opens = false }
+
+        assertTrue(runCatching { prompts.ask("first") }.isFailure)
+        assertEquals(0L, currentTime)
+
+        prompts.opens = true
+        val next = async(start = CoroutineStart.UNDISPATCHED) { prompts.ask("second") }
+        prompts.shown().answer("picked")
+
+        assertEquals("picked", next.await())
+        assertEquals(listOf("open", "close", "open"), prompts.events)
     }
 
     @Test

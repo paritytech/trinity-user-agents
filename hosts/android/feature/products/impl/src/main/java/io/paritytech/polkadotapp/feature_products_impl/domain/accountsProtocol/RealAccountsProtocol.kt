@@ -246,7 +246,7 @@ class RealAccountsProtocol @Inject constructor(
             message = message.toDataByteArray(),
         )
         crossProductProofContextHolder.set(proofContext)
-        productsRouter.openCrossProductProofPrompt()
+        if (!productsRouter.openCrossProductProofPrompt()) proofContext.deliverRejected()
         return proofContext.awaitDecision() is CrossProductProofContext.Decision.Approved
     }
 
@@ -344,7 +344,7 @@ class RealAccountsProtocol @Inject constructor(
             onExisting = onExisting,
         )
         contextHolder.set(context)
-        productsRouter.openResourceAllocationRequestPrompt()
+        if (!productsRouter.openResourceAllocationRequestPrompt()) context.deliverAll(ApAllocationOutcome.NotAvailable)
 
         return context.awaitOutcomes()
     }

@@ -29,7 +29,6 @@ class TopUpAcknowledgementPresenter @Inject constructor(
 
         val context = TopUpRequestContext(acknowledgement)
         contextHolder.set(context)
-        productsRouter.openTopUpRequestPrompt()
-        context.awaitDismissed()
+        if (productsRouter.openTopUpRequestPrompt()) context.awaitDismissed()
     }
 }

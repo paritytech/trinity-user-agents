@@ -15,22 +15,25 @@ interface ProductsRouter : ReturnableRouter, SigningRouter, TabRouter {
     fun leaveBrowser()
     fun openProductChat(productId: ProductId)
     fun openChat(chatId: ChatId)
-    suspend fun openPermissionPrompt(requestId: String)
+
+    // Each prompt opener returns whether the prompt opened. One that did not will never answer,
+    // so its caller has to answer the product itself.
+    suspend fun openPermissionPrompt(requestId: String): Boolean
     suspend fun closePermissionPrompt(requestId: String?)
-    suspend fun openPaymentRequestPrompt()
-    suspend fun openTopUpRequestPrompt()
-    suspend fun openResourceAllocationRequestPrompt()
-    suspend fun openCrossProductProofPrompt()
+    suspend fun openPaymentRequestPrompt(): Boolean
+    suspend fun openTopUpRequestPrompt(): Boolean
+    suspend fun openResourceAllocationRequestPrompt(): Boolean
+    suspend fun openCrossProductProofPrompt(): Boolean
 
     /** Confirmation prompt for an action the TrUAPI Rust core is about to take. */
-    suspend fun openTrUAPIConfirmation()
+    suspend fun openTrUAPIConfirmation(): Boolean
 
     /** Picker for the one contact a product asked the user to name. */
-    suspend fun openTrUAPIContactPick()
+    suspend fun openTrUAPIContactPick(): Boolean
     suspend fun closeTrUAPIContactPick()
 
     /** Viewfinder for the one code a product asked the user to scan. */
-    suspend fun openTrUAPIProductScan()
+    suspend fun openTrUAPIProductScan(): Boolean
     suspend fun closeTrUAPIProductScan()
 
     fun openProductSettings(productId: ProductId)

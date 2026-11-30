@@ -39,7 +39,7 @@ class RealProductPermissionRequester @Inject constructor(
         val context = ProductPermissionContext(productId, permissions)
         try {
             permissionContextHolder.set(context)
-            productsRouter.openPermissionPrompt(context.id)
+            if (!productsRouter.openPermissionPrompt(context.id)) context.deliver(PermissionDecision.Deny)
             context.awaitDecision()
         } finally {
             withContext(NonCancellable) {

@@ -68,7 +68,7 @@ class TrUAPIConfirmationLauncher @Inject constructor(
 ) {
     // The core fires confirmUserAction concurrently and the holder carries one
     // context, so an overlapping request would overwrite it and strand the
-    // first caller. Released even if the sheet is dismissed: onCleared rejects.
+    // first caller. Released even if the sheet is dismissed (onCleared rejects) or never opens.
     private val oneAtATime = Mutex()
 
     suspend fun awaitDecision(confirmation: TrUAPIConfirmation): Boolean = oneAtATime.withLock {
@@ -87,14 +87,14 @@ class TrUAPIConfirmationLauncher @Inject constructor(
             signingAccount = confirmation.account,
         )
         signingContextHolder.set(context)
-        productsRouter.openSignTransaction()
+        if (!productsRouter.openSignTransaction()) context.onAbandoned()
         return context.await()
     }
 
     private suspend fun awaitPromptDecision(confirmation: TrUAPIConfirmation.Prompt): Boolean {
         val context = TrUAPIConfirmationContext(confirmation)
         holder.set(context)
-        productsRouter.openTrUAPIConfirmation()
+        if (!productsRouter.openTrUAPIConfirmation()) context.reject()
         return context.await()
     }
 }
