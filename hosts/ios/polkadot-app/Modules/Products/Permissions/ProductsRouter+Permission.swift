@@ -3,10 +3,12 @@ import UIKitExt
 
 /// Presents ``ProductPermissionPrompt`` as a bottom sheet above the host
 /// product view controller; delivers a denial when it cannot be shown.
-extension ProductsRouter: @retroactive ProductPermissionRouting {
-    public func showPrompt(context: ProductPermissionContext) {
+public extension ProductsRouting {
+    func showPrompt(context: ProductPermissionContext) {
         let promptView = ProductPermissionPromptViewFactory.createView(context: context)
 
         present(view: promptView) { context.deliver(.deny) }
     }
 }
+
+extension ProductsRouter: @retroactive ProductPermissionRouting {}

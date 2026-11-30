@@ -76,7 +76,7 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
             await withCheckedContinuation { continuation in
                 let context = ContactPickContext(productId: productId)
                 context.setContinuation(continuation)
-                pending.screen = routerFacade.productsRouter.showContactPick(context: context)
+                pending.presenting(on: routerFacade.productsRouter).showContactPick(context: context)
             }
         }
 
