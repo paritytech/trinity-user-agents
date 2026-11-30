@@ -12,7 +12,6 @@ use truapi::{
 	api::Chat,
 	latest,
 	versioned::{
-		IntoLatest,
 		chat::{
 			HostChatActionSubscribeError, HostChatActionSubscribeItem,
 			HostChatActionSubscribeRequest, HostChatCreateRoomError, HostChatCreateRoomRequest,
@@ -164,19 +163,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		_cx: &CallContext,
 		request: HostChatActionSubscribeRequest,
 	) -> Subscription<HostChatActionSubscribeItem, CallError<HostChatActionSubscribeError>> {
-		version(request)
-			.exec(|()| async move {
-				if let Err(error) = self.connection.chat_platform::<latest::GenericError>() {
-					return Subscription::interrupted(error);
-				}
-				Subscription::new(
-					self.connection
-						.chat
-						.subscribe(self.connection.core_instance)
-						.map(|item| item.map(IntoLatest::into_latest)),
-				)
-			})
-			.await
+		version(request).exec(|()| async move { self.connection.subscribe_chat_actions() }).await
 	}
 
 	/// The footer error has no bot variant: a room the product does not host

@@ -4,7 +4,7 @@ use std::{
 };
 
 use futures::{executor::block_on, stream::BoxStream};
-use truapi::v01;
+use truapi::{v01, versioned::IntoLatest};
 
 use super::*;
 use crate::{
@@ -207,9 +207,18 @@ impl ChatPlatform for RecordingHost {
 }
 
 fn chat_runtime(chat: Arc<RecordingHost>) -> ProductRuntimeHost<RemoteAccountHolder> {
+	product_runtime(ExecutableKind::Worker, Some(chat))
+}
+
+/// A runtime of a product of `execution_kind` with a session, on a host that
+/// serves chat through `chat`, if any.
+fn product_runtime(
+	execution_kind: ExecutableKind,
+	chat: Option<Arc<dyn ChatPlatform>>,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, _) = runtime_config("chat.dot");
 	let product =
-		ProductContext::new_with_execution(ProductId::for_test("chat.dot"), ExecutableKind::Worker);
+		ProductContext::new_with_execution(ProductId::for_test("chat.dot"), execution_kind);
 	let services = RuntimeServices::new(
 		stub_platform(),
 		host_config.host.host_info.clone(),
@@ -218,7 +227,7 @@ fn chat_runtime(chat: Arc<RecordingHost>) -> ProductRuntimeHost<RemoteAccountHol
 	);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
-	adapters.chat_platform = Some(chat);
+	adapters.chat_platform = chat;
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
@@ -336,6 +345,16 @@ fn set_preview(
 			room_id: room_id.to_string(),
 			preview,
 		}),
+	))
+}
+
+fn subscribe_actions(
+	runtime: &ProductRuntimeHost<RemoteAccountHolder>,
+) -> Subscription<HostChatActionSubscribeItem, CallError<HostChatActionSubscribeError>> {
+	block_on(Chat::action_subscribe(
+		runtime,
+		&CallContext::default(),
+		HostChatActionSubscribeRequest::V1,
 	))
 }
 
@@ -1184,4 +1203,54 @@ fn a_v2_room_takes_a_resource_as_its_icon() {
 	create(&format!(" {cid} ")).expect("a preimage CID is accepted");
 	create("").expect("no icon is accepted");
 	assert_eq!(*chat.icons.lock().unwrap(), [inline.to_string(), cid, String::new()]);
+}
+
+// The user can press a button before the product listens, so the connection
+// keeps the action until the product subscribes, and the product hears it in
+// the version it asked for.
+#[test]
+fn a_product_hears_the_actions_published_before_it_subscribed() {
+	use futures::FutureExt;
+
+	let runtime = chat_runtime(RecordingHost::with_rooms(&[hosted("support")]));
+	let action = latest::HostChatActionSubscribeItem {
+		room_id: "support".to_string(),
+		peer: "alice".to_string(),
+		payload: v01::ChatActionPayload::ActionTriggered(v01::ActionTrigger {
+			message_id: "m1".to_string(),
+			action_id: "approve".to_string(),
+			payload: None,
+		}),
+	};
+
+	runtime
+		.connection
+		.publish_chat_action(HostChatActionSubscribeItem::V1(action.clone()))
+		.expect("the connection keeps the action until the product subscribes");
+	let mut actions = subscribe_actions(&runtime);
+
+	assert_eq!(
+		actions.next().now_or_never(),
+		Some(Some(Ok(HostChatActionSubscribeItem::V1(action))))
+	);
+}
+
+// Chat serves a Worker on a host that serves chat. Any other product hears no
+// action and reads why: chat is denied to an App, and a host without chat does
+// not support it.
+#[test]
+fn a_product_without_chat_hears_no_actions() {
+	use futures::FutureExt;
+
+	let app = product_runtime(ExecutableKind::App, Some(RecordingHost::with_rooms(&[])));
+	let without_chat = product_runtime(ExecutableKind::Worker, None);
+
+	assert_eq!(
+		subscribe_actions(&app).next().now_or_never(),
+		Some(Some(Err(CallError::Denied)))
+	);
+	assert_eq!(
+		subscribe_actions(&without_chat).next().now_or_never(),
+		Some(Some(Err(CallError::Unsupported)))
+	);
 }

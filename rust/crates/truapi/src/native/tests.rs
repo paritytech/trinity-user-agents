@@ -1712,26 +1712,21 @@ fn a_posted_action_set_round_trips_to_the_product_that_posted_it() {
 
 	let mut actions = connection.subscribe::<truapi::latest::GenericError>(1);
 	connection
-		.publish(truapi::versioned::chat::HostChatActionSubscribeItem::V1(
-			v01::HostChatActionSubscribeItem {
-				room_id: "support".to_string(),
-				peer: "alice".to_string(),
-				payload: v01::ChatActionPayload::ActionTriggered(v01::ActionTrigger {
-					message_id: posted.message_id.clone(),
-					action_id: "approve".to_string(),
-					payload: None,
-				}),
-			},
-		))
+		.publish(v01::HostChatActionSubscribeItem {
+			room_id: "support".to_string(),
+			peer: "alice".to_string(),
+			payload: v01::ChatActionPayload::ActionTriggered(v01::ActionTrigger {
+				message_id: posted.message_id.clone(),
+				action_id: "approve".to_string(),
+				payload: None,
+			}),
+		})
 		.expect("a trigger on a live subscription must be delivered");
 
 	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
 	let delivered = match actions.poll_next_unpin(&mut cx) {
-		core::task::Poll::Ready(Some(item)) => item,
+		core::task::Poll::Ready(Some(Ok(item))) => item,
 		other => panic!("a published trigger must be ready, got {other:?}"),
-	};
-	let Ok(truapi::versioned::chat::HostChatActionSubscribeItem::V1(delivered)) = delivered else {
-		panic!("expected a chat action item")
 	};
 	let v01::ChatActionPayload::ActionTriggered(trigger) = delivered.payload else {
 		panic!("expected an ActionTriggered payload, got {:?}", delivered.payload);
