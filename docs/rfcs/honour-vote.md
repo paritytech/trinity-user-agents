@@ -63,12 +63,14 @@ Votes cast the way this RFC describes, with the `verifiable` revision the core p
 ## Approach
 
 ```ts
-const result = await truapi.honour.vote({ subject: { DotNs: "chess.dot" }, direction: "Up" }); // or "Down"
+const result = await truapi.honour.vote({ subject: [{ Product: "chess.dot" }], direction: "Up" }); // or "Down"
 // "Voted" | "Declined" | "AlreadyVoted" | "ChangeTooSoon" | "NoPointAvailable" | "NotEligible"
 // | { Failed: "Unreachable" | "Rejected" | "Expired" }
 ```
 
-- `subject` is a typed value. The subject id on chain is `blake2_256` of its SCALE encoding, so every product that means the same subject gets the same id. It has one variant, `DotNs(name)`: the Host lower-cases the name, accepts only a valid dotNS name and shows it on the sheet. A new variant gets a new index, so existing subject ids don't change. Nested subjects, such as a player inside a game, are left out until it is decided who a nested subject's honour belongs to.
+- `subject` is a path of typed parts, `Subject(Vec<SubjectPart>)`. The subject id on chain is `blake2_256` of its SCALE encoding, so every product that means the same subject gets the same id.
+- The path follows what a subject belongs to, such as a player inside a game. It doesn't contain the product that requests the vote or a category, because each of those would split one subject's score into several.
+- The Host accepts only `[Product(name)]` for now. It lower-cases the name, accepts only a valid dotNS name and shows it on the sheet. A new kind of part gets a new index, so existing subject ids don't change.
 - The Host on the device that holds the personhood key derives the subject alias and the 256 point aliases (the point aliases can be cached), and reads `Votes` and `Points` with them.
 - It shows a sheet with the subject and the direction. If the user has a vote on the subject in the other direction, the sheet offers to change it, and the Host moves that vote's point. If no point is free, the sheet preselects the movable point used longest ago, states the vote that point removes, and lets the user pick another.
 - It builds `bestow`, proves over both contexts, submits the transaction and waits for finalization. It doesn't pick a point that another of the user's votes in progress uses, because the chain would reject the second vote after the user confirmed it.
@@ -94,6 +96,7 @@ Scores are public chain state. Products read `Honour.Tally` by subject id throug
 - If the Host submitted votes in batches or after a random delay, the time of a vote would no longer point to its transaction. That needs `Voted` to be returned when the user confirms, not at finalization, and is outside this RFC.
 - A change of direction depends on a fix in the pallet. The pallet allows it, but its `VoterAuth` extension rejects any second vote on a subject, through the same point too. Until the fix ships, the Host returns `AlreadyVoted` for a vote in either direction.
 - A change of direction waits until the vote's point is 24 hours old, because it moves that point.
+- The pallet stores only the subject id, so it can't tell what a subject is, who owns it or which subjects are under a product. Nested subjects, honour that a subject's owner can claim and listing subjects by product need the pallet to take `Subject` in `bestow` and key `Tally` by path. That is a runtime change outside this RFC. If the pallet hashes the same type, subject ids from this RFC stay valid.
 - Rejected: designs A and B from PR 1206, for problems 1 to 4 above.
 
 ## Alternatives
