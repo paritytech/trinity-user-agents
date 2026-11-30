@@ -39,6 +39,7 @@
 		A5C0DE022FDB2A5C00000002 /* Revive in Frameworks */ = {isa = PBXBuildFile; productRef = A5C0DE012FDB2A5C00000001 /* Revive */; };
 		A5F553C33066BB820077443B /* IssueMonitoring in Frameworks */ = {isa = PBXBuildFile; productRef = A5F553C23066BB820077443B /* IssueMonitoring */; };
 		A5FB979E2F855E9D001A2D6A /* FoundationExt in Frameworks */ = {isa = PBXBuildFile; productRef = A5FB979D2F855E9D001A2D6A /* FoundationExt */; };
+		A5FC5F3830BDB24300A128ED /* GPURendering in Frameworks */ = {isa = PBXBuildFile; productRef = A5FC5F3730BDB24300A128ED /* GPURendering */; };
 		B10000022F7C000000000AAA /* Products in Frameworks */ = {isa = PBXBuildFile; productRef = B10000012F7C000000000AAA /* Products */; };
 		B10000042F7C000000000BBB /* BulletinChain in Frameworks */ = {isa = PBXBuildFile; productRef = B10000032F7C000000000BBB /* BulletinChain */; };
 		B1A2C3D42F8A000000000001 /* BlurHash in Frameworks */ = {isa = PBXBuildFile; productRef = B1A2C3D42F8A000000000002 /* BlurHash */; };
@@ -363,6 +364,7 @@
 				0C4C2FB62FB056C60038B9C6 /* UIKitExt in Frameworks */,
 				CC0CC0102FBA000100CCAA01 /* ChainRegistry in Frameworks */,
 				CC0CC0502FBA000100CCAA05 /* EventCenter in Frameworks */,
+				A5FC5F3830BDB24300A128ED /* GPURendering in Frameworks */,
 				2D0A51D72FFE94810095ECAE /* BackgroundExecution in Frameworks */,
 				5DE11A012FF0000000000001 /* StatementDelivery in Frameworks */,
 				B1A2C3D42F8A000000000001 /* BlurHash in Frameworks */,
@@ -524,6 +526,7 @@
 				5DE11A022FF0000000000002 /* StatementDelivery */,
 				B1A2C3D42F8A000000000002 /* BlurHash */,
 				A5F553C23066BB820077443B /* IssueMonitoring */,
+				A5FC5F3730BDB24300A128ED /* GPURendering */,
 			);
 			productName = "polkadot-app";
 			productReference = A5EDAAD52E93ECAF005DDA62 /* polkadot-app.app */;
@@ -1941,6 +1944,10 @@
 		A5FB979D2F855E9D001A2D6A /* FoundationExt */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FoundationExt;
+		};
+		A5FC5F3730BDB24300A128ED /* GPURendering */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GPURendering;
 		};
 		B10000012F7C000000000AAA /* Products */ = {
 			isa = XCSwiftPackageProductDependency;

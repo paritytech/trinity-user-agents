@@ -1,0 +1,162 @@
+import Foundation
+import simd
+import Testing
+import TrUAPIHost
+
+@testable import polkadot_app
+
+/// The core hands each layer its uniforms by role at std140 offsets. A word in the wrong place reads as a wrong
+/// colour or a frozen highlight with nothing to report it, so the packing is pinned here.
+@Suite("Material binding")
+struct MaterialBindingTests {
+    private static let inputs = MaterialFrameInputs(
+        time: 2.5,
+        tilt: SIMD2(0.25, -0.5),
+        orientation: SIMD3(10, 20, 30),
+        rotation: simd_float3x3(SIMD3(1, 2, 3), SIMD3(4, 5, 6), SIMD3(7, 8, 9)),
+        resolution: SIMD2(300, 200)
+    )
+
+    @Test func everyRoleLandsAtItsOffsetInItsStage() throws {
+        let floatArgument: UInt32 = 0x3F80_0000
+        let vectorArgument: [UInt32] = [0x4000_0000, 0x4040_0000, 0x4080_0000]
+        let binding = try MaterialBinding(
+            layer: layer(
+                uniforms: [
+                    uniform(.targetFlip, kind: .float, stage: .vertex, offset: 0),
+                    uniform(.resolution, kind: .vec2, stage: .vertex, offset: 8),
+                    uniform(.time, kind: .float, stage: .fragment, offset: 0),
+                    uniform(.tilt, kind: .vec2, stage: .fragment, offset: 8),
+                    uniform(.orientation, kind: .vec3, stage: .fragment, offset: 16),
+                    uniform(.argument(0), kind: .float, stage: .fragment, offset: 28),
+                    uniform(.argument(1), kind: .vec3, stage: .fragment, offset: 32),
+                    uniform(.samplingMode(0), kind: .int, stage: .fragment, offset: 44)
+                ],
+                vertexBlockSize: 16,
+                fragmentBlockSize: 48,
+                args: [.float(floatArgument), .vec3(vectorArgument)]
+            ),
+            index: 0
+        )
+
+        let blocks = [
+            binding.uniformWords(stage: .vertex, inputs: Self.inputs),
+            binding.uniformWords(stage: .fragment, inputs: Self.inputs)
+        ]
+
+        #expect(blocks == [
+            floats([-1, 0, 300, 200]),
+            floats([2.5, 0, 0.25, -0.5, 10, 20, 30]) + [floatArgument] + vectorArgument + [0]
+        ])
+    }
+
+    @Test func rotationPadsEachColumnToFourWords() throws {
+        let binding = try MaterialBinding(
+            layer: layer(
+                uniforms: [uniform(.rotation, kind: .mat3, stage: .fragment, offset: 16)],
+                fragmentBlockSize: 64
+            ),
+            index: 0
+        )
+
+        let block = binding.uniformWords(stage: .fragment, inputs: Self.inputs)
+
+        #expect(block == floats([0, 0, 0, 0, 1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0]))
+    }
+
+    @Test func floatArgumentsKeepTheirExactBitPatterns() throws {
+        let quietNaNWithPayload: UInt32 = 0x7FC0_1234
+        let negativeZero: UInt32 = 0x8000_0000
+        let binding = try MaterialBinding(
+            layer: layer(
+                uniforms: [
+                    uniform(.argument(0), kind: .float, stage: .fragment, offset: 0),
+                    uniform(.argument(1), kind: .vec2, stage: .fragment, offset: 8)
+                ],
+                fragmentBlockSize: 16,
+                args: [.float(quietNaNWithPayload), .vec2([negativeZero, 1])]
+            ),
+            index: 0
+        )
+
+        let block = binding.uniformWords(stage: .fragment, inputs: Self.inputs)
+
+        #expect(block == [quietNaNWithPayload, 0, negativeZero, 1])
+    }
+
+    @Test func unknownOrAbsentValuesWriteZeros() throws {
+        let binding = try MaterialBinding(
+            layer: layer(
+                uniforms: [
+                    uniform(.argument(7), kind: .vec4, stage: .fragment, offset: 0),
+                    uniform(.argument(0), kind: .float, stage: .fragment, offset: 16),
+                    uniform(.time, kind: .float, stage: .fragment, offset: 64)
+                ],
+                fragmentBlockSize: 32,
+                args: [.samplerFloat(.noise)]
+            ),
+            index: 0
+        )
+
+        let block = binding.uniformWords(stage: .fragment, inputs: Self.inputs)
+
+        #expect(block == [UInt32](repeating: 0, count: 8))
+    }
+
+    @Test func emptyBlockStillTakesSixteenBytes() throws {
+        let binding = try MaterialBinding(layer: layer(), index: 0)
+
+        #expect(binding.uniformWords(stage: .vertex, inputs: Self.inputs) == [0, 0, 0, 0])
+    }
+
+    @Test func eachTextureSlotGetsItsSource() throws {
+        let binding = try MaterialBinding(
+            layer: layer(
+                textures: [.base, .input, .noise, .argument(1)],
+                args: [.float(0), .samplerVec4(.noise)]
+            ),
+            index: 0
+        )
+
+        #expect(binding.slots == [.base, .input, .noise, .noise])
+    }
+
+    @Test func imageArgumentOtherThanNoiseIsRefusedNamingTheLayer() {
+        let grain = layer(textures: [.argument(0)], args: [.samplerFloat(.source(.archive("grain.png")))])
+
+        #expect(throws: MaterialBindingError.unsupportedImageArgument(layer: 3, argument: 0)) {
+            try MaterialBinding(layer: grain, index: 3)
+        }
+    }
+}
+
+private func floats(_ values: [Float]) -> [UInt32] {
+    values.map(\.bitPattern)
+}
+
+private func uniform(_ role: UniformRole, kind: UniformKind, stage: Stage, offset: UInt32) -> Uniform {
+    Uniform(name: "u\(offset)", kind: kind, stage: stage, offset: offset, role: role)
+}
+
+private func layer(
+    uniforms: [Uniform] = [],
+    vertexBlockSize: UInt32 = 0,
+    fragmentBlockSize: UInt32 = 0,
+    textures: [TextureRole] = [],
+    args: [Parameter] = []
+) -> ReadyLayer {
+    ReadyLayer(
+        material: Data(repeating: 0, count: 32),
+        shader: MaterialShader(
+            vertex: "",
+            fragment: "",
+            uniforms: uniforms,
+            vertexBlockSize: vertexBlockSize,
+            fragmentBlockSize: fragmentBlockSize,
+            textures: textures.enumerated().map { Texture(name: "r_\($0.offset)", role: $0.element) },
+            readsTime: false,
+            readsMotion: false
+        ),
+        args: args
+    )
+}

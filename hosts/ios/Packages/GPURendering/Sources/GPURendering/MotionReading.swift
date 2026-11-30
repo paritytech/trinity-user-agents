@@ -10,20 +10,6 @@ public struct MotionReading: Sendable {
     public let pitch: Double
     public let roll: Double
     public let rotationMatrix: CMRotationMatrix
-
-    init(
-        gravity: CMAcceleration,
-        yaw: Double,
-        pitch: Double,
-        roll: Double,
-        rotationMatrix: CMRotationMatrix
-    ) {
-        self.gravity = gravity
-        self.yaw = yaw
-        self.pitch = pitch
-        self.roll = roll
-        self.rotationMatrix = rotationMatrix
-    }
 }
 
 extension MotionReading {
