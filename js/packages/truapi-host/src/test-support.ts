@@ -104,7 +104,7 @@ export function makeHostCallbacks(
             setChatRoomFooter: async () => {},
             async *subscribeChatRooms() {},
             // No room exists until a fixture overrides this.
-            chatRoom: async () => undefined,
+            chatRoom: async () => ({ tag: "Unknown" }),
             setChatRoomMetadata: async () => "Applied",
             setChatRoomPreview: async () => "Applied",
             deleteChatRoom: async () => "Applied",

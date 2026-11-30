@@ -1506,12 +1506,15 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
       async chatRoom(_product, roomId) {
         if (faults.chatError) throw new Error(faults.chatError);
         const room = chatRooms.get(roomId);
-        if (!room) return undefined;
+        if (!room) return { tag: "Unknown" };
+        if (room.participatingAs === "Bot") return { tag: "Bot" };
         return {
-          participatingAs: room.participatingAs,
-          config: structuredClone(chatDeclarations.get(roomId)?.config) ?? {
-            productSource: false,
-            reactionDetails: false,
+          tag: "Hosted",
+          value: {
+            config: structuredClone(chatDeclarations.get(roomId)?.config) ?? {
+              productSource: false,
+              reactionDetails: false,
+            },
           },
         };
       },

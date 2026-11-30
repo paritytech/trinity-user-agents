@@ -561,22 +561,23 @@ impl NativeChatCallbacks for EventCallbacks {
 			.collect())
 	}
 
-	async fn room(
-		&self,
-		room_id: String,
-	) -> Result<Option<crate::platform::ChatRoomState>, HostRejection> {
+	async fn room(&self, room_id: String) -> Result<crate::platform::ChatRoomState, HostRejection> {
 		let rooms = self.list_rooms().await?;
 		let Some(room) = rooms.into_iter().find(|room| room.room_id == room_id) else {
-			return Ok(None);
+			return Ok(crate::platform::ChatRoomState::Unknown);
 		};
-		let config = self
-			.chat_room_configs
-			.lock()
-			.expect("room configs mutex poisoned")
-			.get(&room_id)
-			.cloned()
-			.unwrap_or_default();
-		Ok(Some(crate::platform::ChatRoomState { participating_as: room.participating_as, config }))
+		Ok(match room.participating_as {
+			v01::ChatRoomParticipation::Bot => crate::platform::ChatRoomState::Bot,
+			v01::ChatRoomParticipation::RoomHost => crate::platform::ChatRoomState::Hosted {
+				config: self
+					.chat_room_configs
+					.lock()
+					.expect("room configs mutex poisoned")
+					.get(&room_id)
+					.cloned()
+					.unwrap_or_default(),
+			},
+		})
 	}
 
 	async fn set_room_metadata(
@@ -1985,13 +1986,10 @@ fn native_chat_adapter_creates_a_room_with_its_configuration() {
 		))
 	};
 	let hosted = |config: truapi::latest::ChatRoomConfig| {
-		Ok(Some(crate::platform::ChatRoomState {
-			participating_as: truapi::latest::ChatRoomParticipation::RoomHost,
-			config,
-		}))
+		Ok(crate::platform::ChatRoomState::Hosted { config })
 	};
 
-	assert_eq!(read(), Ok(None));
+	assert_eq!(read(), Ok(crate::platform::ChatRoomState::Unknown));
 	create(room_config()).unwrap();
 	assert_eq!(read(), hosted(room_config()));
 	*callbacks.chat_room_status.lock().expect("room status mutex poisoned") =
