@@ -23,6 +23,11 @@ Put a responsibility on the host only when one of these holds:
 - Leaving the endpoint out significantly degrades the developer or user
   experience.
 
+Shape a host endpoint and assign its ownership so that a good developer and
+user experience stays possible on top of it. Adapters and other developer
+experience improvements belong in product-side SDKs, such as product-sdk, not
+in the host.
+
 ## Failure and recovery
 
 ### Handle chain failures
