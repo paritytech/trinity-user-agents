@@ -51,6 +51,7 @@ private extension ChatRoomReadinessTests {
             chatId: .chatExtension("product.dot", roomId: "room"),
             engine: engine,
             reactionRepository: reactions,
+            reclaimCoinsService: StubReclaimCoinsService(),
             usernameStorage: StubUsernameStorage(),
             foregroundVisibilityReporter: nil,
             notificationsCleaner: StubPushNotificationsCleaner()
