@@ -90,19 +90,25 @@ genesis hashes, TLD and contracts. The config does not list them, because the co
 descriptor when it starts. It already does this for the TLD, and
 [#2202](https://github.com/paritytech/trinity-user-agents/pull/2202) adds the rest.
 
-The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) would have these configs:
+The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899), and Parity's Release build,
+would have these configs:
 
 | Build               | `name`          | `allowed` |
 | ------------------- | --------------- | --------- |
 | Parity nightly      | `paseo-next-v2` | `false`   |
 | Parity preview      | `previewnet`    | `false`   |
+| Parity release      | `polkadot`      | `true`    |
 | Parity mainnet fork | `polkadot-test` | `true`    |
 | PCF production      | `polkadot`      | `true`    |
 
+Parity's Release build is not in #1899's list. It runs `polkadot` today, so its config gives the reserved-values
+permission to PCF's key, as the code does now.
+
 The links for paseo-next-v2, previewnet and polkadot are in `rust/crates/trinity-stack/known-stacks.json`, the list of
-stack names and links that the `trinity-stack` crate ships. Nobody publishes a polkadot-test stack yet, so the
-mainnet-fork config can only be added later. It needs the stack's key and URL. The stack also needs an entry in
-`known-stacks.json`, because the daily refresh only handles the stacks in that list.
+stack names and links that the `trinity-stack` crate ships. That list also has `pcf-devnet`, which the CLI bundles and
+no config here names. Nobody publishes a polkadot-test stack yet, so the mainnet-fork config can only be added later. It
+needs the stack's key and URL. The stack also needs an entry in `known-stacks.json`, because the daily refresh only
+handles the stacks in that list.
 
 ## Where the descriptor comes from
 
@@ -156,6 +162,10 @@ Parity's own Release builds keep running `polkadot`. Their config is `stacks/rel
 Android's release unit tests in CI pass that file's path in the setting. The Profile and Archive actions of the Xcode
 schemes build Release too, so they fail until the person running them sets the path.
 
+The config selects only the core's stack. Other parts of the mobile apps still choose their chains by build
+configuration, iOS in `KnownChains.swift` and `SupportedAssets.swift` and Android in `KnownChains.kt`. A build's config
+therefore has to name the stack its build configuration already runs, as the defaults above do.
+
 PCF would not have to change any host code. It keeps its own `production.build.json` outside this repository, with
 `polkadot.json` next to it, and passes the config's path through the same setting. It refreshes `polkadot.json` in its
 own pipeline with `truapi-host stack bundle`, as `scripts/update-stacks.sh` does here. Whether that refresh goes through
@@ -177,11 +187,12 @@ build type. It would get one task per build type, each copying that build type's
 a stack.
 
 **Web.** `@parity/truapi-host` runs in the browser and cannot read files, so the page keeps passing the stack to it in
-`ProductRuntimeConfig.stack`. The package only adds the TypeScript type of the config. In dotli, the bundler would read
-`TRINITY_STACK_BUILD_CONFIG` and import that config and its descriptor, and the page would build the stack from them.
-Today dotli takes the link from `.trinity/stacks.json` and the reserved-values flag from a table in `loadStack.ts`. Both
-would come from the config. Its descriptor copies are already committed in `.trinity/`, and someone refreshes them by
-hand with `npm run stacks:update`.
+`ProductRuntimeConfig.stack`. The package only adds the TypeScript type of the config. For a dotli deployment that
+offers one network, the bundler would read `TRINITY_STACK_BUILD_CONFIG` and import that config and its descriptor, and
+the page would build the stack from them. Today dotli takes the link from `.trinity/stacks.json` and the reserved-values
+flag from a table in `loadStack.ts`. Both would come from the config. Its descriptor copies are already committed in
+`.trinity/`, and someone refreshes them by hand with `npm run stacks:update`. What a deployment that offers several
+networks does is up to dotli.
 
 polkadot-desktop is not covered here, because [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899)
 only names iOS, Android and web.
@@ -190,8 +201,8 @@ An app update can ship a different config while the device still has a descripto
 already handles the three cases:
 
 - If the key changed, the stack id is different, so the old stored record is never read.
-- If the policy became stricter and the stored copy breaks it, the core ignores the stored copy and runs the bundled
-  one.
+- If the stored copy breaks the new config's policy, or its TLD differs from the new bundled copy's, the core ignores
+  the stored copy and runs the bundled one.
 - If only the URL changed, the stored record is still read, because the stack id is the publisher's key and that did not
   change. The core starts from whichever of the stored and bundled copies has the higher `sequence`, and fetches from
   the new URL from then on.
@@ -200,8 +211,8 @@ already handles the three cases:
 
 `truapi-host stack bundle` stays as it is. The refresh already uses it, and it needs nothing from the config.
 
-`truapi-host stack verify` gets a `--config <file>` option. With it the command reads the config and the descriptor next
-to it and checks them together, without using the network:
+`truapi-host stack verify` gets a `--config <file>` option, given in place of its stack argument. With it the command
+reads the config and the descriptor next to it and checks them together, without using the network:
 
 - The config is well formed: the name pattern, a link with a key, no unknown fields, and `$v`.
 - The descriptor verifies under the key in the config's link and has not expired.
@@ -229,16 +240,24 @@ merge.
 
 The hosts have tests of their own today. An iOS test starts the core on each of the three bundled stacks, and an Android
 test checks each one's TLD and reserved-values flag. With one stack per build, each of those tests would cover the
-config its build selected. That also covers a config outside this repository, because the build that uses it tests it.
+config its build selected. Host tests run in Debug on iOS, and in Debug plus one module's release tests on Android, so
+the other configs in `stacks/` are covered by the CLI test above. A config outside this repository is covered when its
+publisher runs `stack verify --config`.
+
+Three tests open a stack their build would no longer bundle. On iOS, `WebDeeplinkNormalizerTests` and
+`PocketDeeplinkParserTests` open paseo-next-v2 in a Debug build. On Android, `DeeplinkWebHostNormalizerTest` opens all
+three stacks from the synced assets. These tests would read their descriptors from `stacks/` as test resources.
 
 `test_stack_copy_signatures` in the `trinity-stack` crate treats every `stacks/*.json` as a descriptor, so it has to
-skip `*.build.json`. `scripts/write-refresh-changeset.sh` should skip them too, although the refresh never changes a
-config. `scripts/update-stacks.sh` needs no change. It writes the `.link` and `.json` of each signed known stack and
+skip `*.build.json`. `scripts/write-refresh-changeset.sh` and the step in `update-stacks.yml` that defers refreshes of
+light specs alone use the same glob and should skip them too, although the refresh never changes a config.
+`scripts/update-stacks.sh` needs no change. It writes the `.link` and `.json` of each signed known stack and
 deletes that pair for any other `.link` it finds, so it never touches a `*.build.json`.
 
 `.github/CODEOWNERS` lets the refresh be approved without either team, through a rule for `/stacks/*.json`. That rule
-would match the configs too, and a config is where a build gets `allowed: true` and its publisher key. So the rule has
-to leave out `*.build.json`, and a config change is approved by the teams like any other code.
+would match the configs too, and a config is where a build gets `allowed: true` and its publisher key. CODEOWNERS
+cannot exclude a pattern and its later entries win, so a later rule for `/stacks/*.build.json` names only the two teams.
+A config change is then approved by the teams like any other code.
 
 ## Alternatives we rejected
 
