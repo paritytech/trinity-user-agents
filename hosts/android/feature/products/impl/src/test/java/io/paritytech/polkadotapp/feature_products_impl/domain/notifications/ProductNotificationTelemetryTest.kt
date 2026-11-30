@@ -43,6 +43,7 @@ class ProductNotificationTelemetryTest {
         val notification = ScheduledProductNotification(
             productId = product,
             notificationId = booking,
+            title = null,
             text = "hello",
             deeplink = "polkadot://secret",
             scheduledAt = Instant.fromEpochMilliseconds(DUE),

@@ -54,7 +54,7 @@ class RealProductNotificationScheduler @Inject constructor(
         deeplink: String?,
         scheduledAt: Instant,
     ): Result<NotificationId> =
-        book(productId, text, deeplink, scheduledAt)
+        book(productId, title, text, deeplink, scheduledAt)
             .onFailure { error ->
                 if (error is ProductPushNotificationException) {
                     telemetry.notScheduled(productId, error.notificationId, error.reason, error.cause ?: error)
@@ -86,6 +86,7 @@ class RealProductNotificationScheduler @Inject constructor(
 
     private suspend fun book(
         productId: ProductId,
+        title: String?,
         text: String,
         deeplink: String?,
         scheduledAt: Instant,

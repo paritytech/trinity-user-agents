@@ -88,7 +88,7 @@ class RealProductNotificationSchedulerTelemetryTest {
     @Test
     fun `an accepted booking records scheduled with its id and due time`() = runBlocking {
         // When
-        val id = scheduler.schedule(productId, "hello", deeplink = "polkadot://secret", scheduledAt).getOrThrow()
+        val id = scheduler.schedule(productId, title = null, "hello", deeplink = "polkadot://secret", scheduledAt).getOrThrow()
 
         // Then
         assertEquals(
@@ -112,7 +112,7 @@ class RealProductNotificationSchedulerTelemetryTest {
         coEvery { repository.countAll() } returns 64
 
         // When
-        val result = scheduler.schedule(productId, "hello", deeplink = null, scheduledAt)
+        val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
 
         // Then
         assertSame(ProductPushNotificationException.ScheduleLimitReached, result.exceptionOrNull())
@@ -127,7 +127,7 @@ class RealProductNotificationSchedulerTelemetryTest {
         coEvery { repository.exists(productId, capture(ids)) } returns true
 
         // When
-        val result = scheduler.schedule(productId, "hello", deeplink = null, scheduledAt)
+        val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
 
         // Then
         val collision = checkNotNull(result.exceptionOrNull())
@@ -144,7 +144,7 @@ class RealProductNotificationSchedulerTelemetryTest {
         coEvery { repository.exists(productId, capture(ids)) } returns false
 
         // When
-        val result = scheduler.schedule(productId, "hello", deeplink = null, scheduledAt)
+        val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
 
         // Then
         assertSame(refusal, result.exceptionOrNull()?.cause)
@@ -161,7 +161,7 @@ class RealProductNotificationSchedulerTelemetryTest {
         coEvery { repository.exists(productId, capture(ids)) } returns false
 
         // When
-        val result = scheduler.schedule(productId, "hello", deeplink = null, scheduledAt)
+        val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
 
         // Then
         assertSame(storeError, result.exceptionOrNull()?.cause)
@@ -178,7 +178,7 @@ class RealProductNotificationSchedulerTelemetryTest {
             coEvery { repository.countAll() } throws readError
 
             // When
-            val result = scheduler.schedule(productId, "hello", deeplink = null, scheduledAt)
+            val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
 
             // Then
             assertSame(readError, result.exceptionOrNull()?.cause)
@@ -206,7 +206,7 @@ class RealProductNotificationSchedulerTelemetryTest {
         coEvery { repository.exists(any(), any()) } throws readError
 
         // When
-        val result = scheduler.schedule(productId, "hello", deeplink = null, scheduledAt)
+        val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
 
         // Then
         assertSame(readError, result.exceptionOrNull()?.cause)
@@ -221,7 +221,7 @@ class RealProductNotificationSchedulerTelemetryTest {
         coEvery { repository.countAll() } throws cancellation
 
         // When
-        val thrown = runCatching { scheduler.schedule(productId, "hello", deeplink = null, scheduledAt) }
+        val thrown = runCatching { scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt) }
 
         // Then
         assertSame(cancellation, thrown.exceptionOrNull())
@@ -236,7 +236,7 @@ class RealProductNotificationSchedulerTelemetryTest {
         coEvery { repository.insert(any()) } throws cancellation
 
         // When
-        val thrown = runCatching { scheduler.schedule(productId, "hello", deeplink = null, scheduledAt) }
+        val thrown = runCatching { scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt) }
 
         // Then
         assertSame(cancellation, thrown.exceptionOrNull())
@@ -328,6 +328,7 @@ class RealProductNotificationSchedulerTelemetryTest {
     private fun stored(product: ProductId, id: Int) = ScheduledProductNotification(
         productId = product,
         notificationId = NotificationId(id),
+        title = null,
         text = "hello",
         deeplink = null,
         scheduledAt = scheduledAt,
