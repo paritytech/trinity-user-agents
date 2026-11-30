@@ -7,13 +7,14 @@ import Products
 @testable import struct PolkadotUI.TitleDetailsSheetViewModel
 @testable import polkadot_app
 
+@Suite(.timeLimit(.minutes(1)))
 @MainActor
 struct ProductsRouterTests {
     private final class StubView: UIViewController, ControllerBackedProtocol {}
 
     @MainActor
-    private final class Counter {
-        var value = 0
+    private final class Drops {
+        var count = 0
     }
 
     @Test
@@ -29,50 +30,143 @@ struct ProductsRouterTests {
     }
 
     @Test
-    func presentReturnsFalseWhenNoPresentationView() {
-        let router = ProductsRouter()
+    func dropsAtOnceWhenNothingIsAnchored() {
+        let drops = Drops()
 
-        #expect(!router.present(view: StubView()))
-    }
+        ProductsRouter().present(view: StubView()) { drops.count += 1 }
+        ProductsRouter(fallback: { nil }).present(view: StubView()) { drops.count += 1 }
 
-    @Test
-    func presentReturnsTrueWhenAnchored() {
-        let anchor = StubView()
-        let router = ProductsRouter()
-        router.setPresentationView(anchor)
-
-        #expect(router.present(view: StubView()))
+        #expect(drops.count == 2)
     }
 
     /// A worker running headless has no screen of its own, so its prompts
     /// present from the fallback until a view is anchored.
     @Test
-    func presentsFromTheFallbackUntilAViewIsAnchored() {
+    func presentsFromTheFallbackUntilAViewIsAnchored() async throws {
         let fallback = StubView()
+        let fallbackWindow = try makeTestWindow(root: fallback)
         let anchor = StubView()
-        let fallbackReads = Counter()
-        let router = ProductsRouter(fallback: {
-            fallbackReads.value += 1
-            return fallback
-        })
+        let anchorWindow = try makeTestWindow(root: anchor)
+        let router = ProductsRouter(fallback: { fallback })
+        let drops = Drops()
 
         #expect(router.isReady)
-        #expect(router.present(view: StubView()))
-        #expect(fallbackReads.value == 2)
+        let first = StubView()
+        router.present(view: first) { drops.count += 1 }
+        try await waitUntil { fallback.presentedViewController === first }
 
+        first.dismiss(animated: false)
         router.setPresentationView(anchor)
+        let second = StubView()
+        router.present(view: second) { drops.count += 1 }
+        try await waitUntil { anchor.presentedViewController === second }
 
-        #expect(router.isReady)
-        #expect(router.present(view: StubView()))
-        #expect(fallbackReads.value == 2)
+        #expect(drops.count == .zero)
+        withExtendedLifetime((fallbackWindow, anchorWindow)) {}
     }
 
     @Test
-    func notReadyWhenTheFallbackHasNoView() {
-        let router = ProductsRouter(fallback: { nil })
+    func backToBackPromptsShowOneAfterTheOther() async throws {
+        let page = StubView()
+        let window = try makeTestWindow(root: page)
+        let router = ProductsRouter()
+        router.setPresentationView(page)
+        let first = StubView()
+        let second = StubView()
+        let drops = Drops()
 
-        #expect(!router.isReady)
-        #expect(!router.present(view: StubView()))
+        router.present(view: first) { drops.count += 1 }
+        router.present(view: second) { drops.count += 1 }
+        try await waitUntil { page.presentedViewController === first && !first.isBeingPresented }
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(first.presentedViewController == nil)
+
+        first.dismiss(animated: true)
+        try await waitUntil { page.presentedViewController === second }
+
+        #expect(second.presentedViewController == nil)
+        #expect(drops.count == .zero)
+        withExtendedLifetime(window) {}
+    }
+
+    @Test
+    func promptAskedForWhileAScreenClosesShowsOnceItIsGone() async throws {
+        let page = StubView()
+        let window = try makeTestWindow(root: page)
+        let router = ProductsRouter()
+        router.setPresentationView(page)
+        let closing = StubView()
+        await present(closing, over: page)
+        let prompt = StubView()
+        let drops = Drops()
+
+        closing.dismiss(animated: true)
+        #expect(closing.isBeingDismissed)
+        router.present(view: prompt) { drops.count += 1 }
+        try await waitUntil { page.presentedViewController === prompt }
+
+        #expect(drops.count == .zero)
+        withExtendedLifetime(window) {}
+    }
+
+    @Test
+    func tearingDownTheRouterDropsTheQueuedPrompts() async throws {
+        let page = StubView()
+        let window = try makeTestWindow(root: page)
+        var router: ProductsRouter? = ProductsRouter()
+        router?.setPresentationView(page)
+        let shown = StubView()
+        let drops = Drops()
+        var shownDropped = false
+
+        router?.present(view: shown) { shownDropped = true }
+        router?.present(view: StubView()) { drops.count += 1 }
+        router?.present(view: StubView()) { drops.count += 1 }
+        try await waitUntil { page.presentedViewController === shown }
+        router = nil
+        try await waitUntil { drops.count == 2 }
+
+        #expect(!shownDropped)
+        withExtendedLifetime(window) {}
+    }
+
+    @Test
+    func promptsWaitingForAClosedProductAreDropped() async throws {
+        let root = StubView()
+        let window = try makeTestWindow(root: root)
+        let page = StubView()
+        await present(page, over: root)
+        let router = ProductsRouter()
+        router.setPresentationView(page)
+        let shown = StubView()
+        let waiting = StubView()
+        let drops = Drops()
+
+        router.present(view: shown) {}
+        router.present(view: waiting) { drops.count += 1 }
+        try await waitUntil { page.presentedViewController === shown && !shown.isBeingPresented }
+        root.dismiss(animated: true)
+        try await waitUntil { drops.count == 1 }
+
+        #expect(waiting.presentingViewController == nil)
+        withExtendedLifetime(window) {}
+    }
+
+    @Test
+    func aStackingRouterPresentsOverTheViewBefore() async throws {
+        let page = StubView()
+        let window = try makeTestWindow(root: page)
+        let router = ProductsRouter(stacksViews: true)
+        router.setPresentationView(page)
+        let first = StubView()
+        let second = StubView()
+
+        router.present(view: first) {}
+        router.present(view: second) {}
+        try await waitUntil { first.presentedViewController === second }
+
+        withExtendedLifetime(window) {}
     }
 
     @Test

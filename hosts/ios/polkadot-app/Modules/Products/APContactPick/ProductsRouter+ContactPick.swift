@@ -2,8 +2,8 @@ import Products
 import UIKit
 import UIKitExt
 
-/// Presents the contact picker and returns it; delivers a dismissal when no
-/// view is attached.
+/// Presents the contact picker and returns it; delivers a dismissal when it
+/// cannot be shown.
 ///
 /// The same screen the user adds a chat contact from, so choosing a person for
 /// a product looks like choosing one anywhere else in the app, and the names
@@ -19,10 +19,7 @@ extension ProductsRouting {
         view.controller.modalPresentationStyle = .fullScreen
         view.controller.modalTransitionStyle = .crossDissolve
 
-        guard present(view: view) else {
-            context.deliver(nil)
-            return nil
-        }
+        present(view: view) { context.deliver(nil) }
         return view.controller
     }
 }

@@ -44,7 +44,7 @@ final class AppScannerHostBridge: ScannerHostBridge, @unchecked Sendable {
                     continuation.resume(returning: presented ? scan : .notVisible)
                 }
                 pending.screen = scanner.controller
-                presented = routerFacade.productsRouter.present(view: scanner)
+                routerFacade.productsRouter.present(view: scanner) { presented = false }
             }
         }
     }

@@ -60,6 +60,8 @@ extension UIView {
 final class FundingEndedSheetController: FundingSheetHostingController<FundingEndedSheetView> {
     var onStartOver: (() -> Void)?
     var onCopy: (() -> Void)?
+    /// Runs once, when the sheet first appears.
+    var onShown: (() -> Void)?
 
     convenience init(ended: FundingEndedSession, viewModel: FundingEndedViewModel, branding: FundingProviderBranding) {
         self.init(rootView: FundingEndedSheetView(ended: ended, viewModel: viewModel, branding: branding))
@@ -67,6 +69,12 @@ final class FundingEndedSheetController: FundingSheetHostingController<FundingEn
         rootView.onClose = { [weak self] in self?.dismiss(animated: true) }
         rootView.onStartOver = { [weak self] in self?.onStartOver?() }
         rootView.onCopy = { [weak self] in self?.onCopy?() }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        onShown?()
+        onShown = nil
     }
 }
 

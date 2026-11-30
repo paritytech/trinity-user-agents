@@ -32,7 +32,7 @@ final class TransactionSigningHandler: TransactionSigningHandling {
     }
 
     /// Sponsors pGas if needed, then presents the signing UI.
-    /// Throws `TransactionSigningHandlerError.signingUnavailable` if UI presentation fails.
+    /// Throws `TransactionSigningHandlerError.signingUnavailable` if the signing UI cannot be built.
     func sponsorAndPresent(
         model: PolkadotHostSigningModel,
         context: PolkadotSigningContextProtocol
