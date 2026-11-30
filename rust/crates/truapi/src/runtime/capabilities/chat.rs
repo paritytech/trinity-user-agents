@@ -32,7 +32,7 @@ use truapi::{
 use crate::{
 	platform::{
 		ChatFeedOutcome, ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState,
-		normalize_chat_identifier, validate_chat_custom_message, validate_chat_feed_update,
+		normalize_chat_identifier, validate_chat_custom_type, validate_chat_feed_update,
 		validate_chat_icon, validate_chat_message_content, validate_chat_name,
 		validate_chat_resource, validate_chat_room_metadata, validate_chat_room_preview,
 	},
@@ -181,7 +181,10 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
 				if let latest::ChatRoomFooter::Card(card) = request.footer {
-					request.footer = latest::ChatRoomFooter::Card(validate_chat_custom_message(card)?);
+					request.footer = latest::ChatRoomFooter::Card(latest::ChatCustomMessage {
+						message_type: validate_chat_custom_type(&card.message_type, &card.payload)?,
+						..card
+					});
 				}
 				request.room_id = normalize_chat_identifier("roomId", &request.room_id)?;
 				let unknown = |error: latest::GenericError| {
