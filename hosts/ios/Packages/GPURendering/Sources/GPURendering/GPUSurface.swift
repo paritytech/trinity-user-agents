@@ -78,7 +78,7 @@ public struct GPUSurface: UIViewRepresentable {
         private var decision = GPUFramePolicyInputs().decision
         private var hasReportedPlain = false
         private var systemStateToken: ObservationToken?
-        private var startedAt: CFTimeInterval?
+        private var clock = GPUSurfaceClock()
         private var motionToken: ObservationToken?
         private var latestMotion: MotionReading?
         private var recentMilliseconds: [Double] = []
@@ -152,6 +152,7 @@ private extension GPUSurface.Coordinator {
         guard let view, let renderable else { return }
         let inputs = systemState.policyInputs(isVisible: isVisible, budgetLevel: budgetLevel)
         decision = inputs.decision
+        if !decision.isRunning { clock.pause(at: CACurrentMediaTime()) }
         observesMotion(renderable.wantsMotion && decision.motionEnabled)
         view.preferredFramesPerSecond = decision.framesPerSecond
         resizeDrawable()
@@ -165,11 +166,8 @@ private extension GPUSurface.Coordinator {
     }
 
     func nextFrame() -> GPUFrame {
-        guard !decision.timeFrozen else { return GPUFrame(time: 0, motion: nil) }
-        let now = CACurrentMediaTime()
-        let startedAt = startedAt ?? now
-        self.startedAt = startedAt
-        return GPUFrame(time: now - startedAt, motion: latestMotion)
+        let time = clock.frameTime(at: CACurrentMediaTime(), frozen: decision.timeFrozen)
+        return GPUFrame(time: time, motion: decision.timeFrozen ? nil : latestMotion)
     }
 
     func reportPlainOnce() {

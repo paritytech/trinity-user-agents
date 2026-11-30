@@ -1,8 +1,6 @@
-import GPURendering
 import PolkadotUI
 import Products
 import SwiftUI
-import TrUAPIHost
 
 /// One card as the collection draws it: the face the host holds, replaced by
 /// every face its product draws while the card is on screen.
@@ -54,7 +52,11 @@ struct PocketCollectionCardView: View {
     }
 
     private func draw() async {
-        materialsFace = Self.materialsFace(for: card, pocket: pocket)
+        materialsFace = MaterialsFace.pocketCard(
+            cardId: card.key.cardId.value,
+            images: pocket?.images(of: card.key.productId),
+            privileged: card.privileged
+        )
         if let tree = card.tree {
             materialsFace?.show(tree)
         }
@@ -64,23 +66,6 @@ struct PocketCollectionCardView: View {
             streamed = face.toWidgetNode(resolver: resolver)
             materialsFace?.show(face)
         }
-    }
-
-    /// Nil where Materials cannot draw, which leaves every Materials node Plain.
-    private static func materialsFace(for card: PocketCardViewModel, pocket: ProductPocketService?) -> MaterialsFace? {
-        guard let runtimeProvider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency(),
-              let gpuContext = GPUContext.shared
-        else { return nil }
-        return MaterialsFace(
-            context: .pocketCard(cardId: card.key.cardId.value),
-            runtimeProvider: runtimeProvider,
-            gpuContext: gpuContext,
-            imageLoader: PocketMaterialImageLoader(
-                runtimeProvider: runtimeProvider,
-                images: pocket?.images(of: card.key.productId),
-                privileged: card.privileged
-            )
-        )
     }
 
     /// A press carries no payload; a text edit carries the new value as UTF-8,

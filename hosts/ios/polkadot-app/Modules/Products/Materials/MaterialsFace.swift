@@ -84,6 +84,25 @@ final class MaterialsFace {
     }
 }
 
+extension MaterialsFace {
+    /// A Pocket card's face, or nil where Materials cannot draw, which leaves every Materials node Plain.
+    static func pocketCard(cardId: String, images: ProductImageResolver?, privileged: Bool) -> MaterialsFace? {
+        guard let runtimeProvider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency(),
+              let gpuContext = GPUContext.shared
+        else { return nil }
+        return MaterialsFace(
+            context: .pocketCard(cardId: cardId),
+            runtimeProvider: runtimeProvider,
+            gpuContext: gpuContext,
+            imageLoader: PocketMaterialImageLoader(
+                runtimeProvider: runtimeProvider,
+                images: images,
+                privileged: privileged
+            )
+        )
+    }
+}
+
 /// One node's layers and how far compiling them got.
 private struct PreparedNode {
     let layers: [ReadyLayer]

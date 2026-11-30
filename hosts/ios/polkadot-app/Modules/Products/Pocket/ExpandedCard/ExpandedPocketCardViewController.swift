@@ -245,6 +245,7 @@ private extension ExpandedPocketCardViewController {
 
     func setFaceCovered(_ covered: Bool) {
         rootView.isFaceCovered = covered
+        face.rootView = PocketOpenedCardView(card: card, isCovered: covered)
         pullDown.isEnabled = !covered
     }
 
