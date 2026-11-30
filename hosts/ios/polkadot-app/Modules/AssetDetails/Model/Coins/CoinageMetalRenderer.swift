@@ -8,7 +8,10 @@ import MetalKit
 ///
 /// One instanced draw per (geometry, level of detail) in use, which is five to ten in practice and
 /// twenty-eight at worst. Everything else is a single pass.
-final class CoinageMetalRenderer {
+///
+/// Unchecked: the loader builds it once off the main thread and hands it over, and from then on only
+/// the main thread draws with it.
+final class CoinageMetalRenderer: @unchecked Sendable {
     /// What one coin hands the GPU: four `float4`, interleaved, 64 bytes.
     struct Instance {
         /// World x, world y (up, so the caller negates screen y), lift z, height. All in points.
@@ -60,12 +63,12 @@ final class CoinageMetalRenderer {
     /// the draw call, and nothing before it would say so.
     private(set) var sampleCount = 1
 
-    init(context: GPUContextProtocol, bundle: Bundle = .main) throws {
+    init(context: GPUContextProtocol, bundle: Bundle = .main) async throws {
         let device = context.device
 
         self.device = device
         queue = context.queue(for: .coinage)
-        store = try CoinageAssetStore(context: context, bundle: bundle)
+        store = try await CoinageAssetStore(context: context, bundle: bundle)
 
         guard let library = try? context.defaultLibrary(bundle: bundle),
               let vertex = library.makeFunction(name: "coinVertex"),

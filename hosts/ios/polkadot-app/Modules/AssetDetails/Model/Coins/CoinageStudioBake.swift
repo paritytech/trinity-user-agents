@@ -78,7 +78,7 @@ enum CoinageStudioBake {
         queue: MTLCommandQueue,
         size: Int = size,
         levels: Int = levels
-    ) throws -> MTLTexture {
+    ) async throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.textureCubeDescriptor(
             pixelFormat: .rgba16Float,
             size: size,
@@ -135,12 +135,7 @@ enum CoinageStudioBake {
             )
             encoder.endEncoding()
 
-            commands.commit()
-            commands.waitUntilCompleted()
-
-            if let error = commands.error {
-                throw Failure.deviceRefused("studio level \(level): \(error.localizedDescription)")
-            }
+            try await commitAndWait(commands, level: level)
         }
 
         return texture
@@ -154,6 +149,23 @@ private extension CoinageStudioBake {
         var roomHigh: Float
         var lampCount: UInt32
         var sampleCount: UInt32
+    }
+
+    /// Suspends rather than blocking a thread on the GPU. The handler is registered before the commit
+    /// so it cannot miss a buffer that finishes straight away.
+    static func commitAndWait(_ commands: MTLCommandBuffer, level: Int) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            commands.addCompletedHandler { finished in
+                guard finished.status == .error else {
+                    continuation.resume()
+                    return
+                }
+
+                let reason = finished.error?.localizedDescription ?? "unknown error"
+                continuation.resume(throwing: Failure.deviceRefused("studio level \(level): \(reason)"))
+            }
+            commands.commit()
+        }
     }
 
     static func buffer(_ floats: [Float], device: MTLDevice) throws -> MTLBuffer {

@@ -22,7 +22,7 @@ private final class StubMotionInput: MotionInputProtocol, @unchecked Sendable {
     }
 
     func push(_ gravity: CMAcceleration, times: Int = 1) {
-        let reading = MotionReading(gravity: gravity, yaw: 0, pitch: 0, roll: 0, rotationMatrix: CMRotationMatrix())
+        let reading = MotionReading(gravity: gravity, rotationMatrix: CMRotationMatrix())
         for _ in 0 ..< times {
             for receive in receivers.values {
                 receive(reading)

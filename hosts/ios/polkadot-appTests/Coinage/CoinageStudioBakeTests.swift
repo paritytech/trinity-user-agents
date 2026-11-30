@@ -18,11 +18,11 @@ struct CoinageStudioBakeTests {
         return try JSONDecoder().decode(CoinageStudioBake.Studio.self, from: Data(contentsOf: url))
     }
 
-    private func bake(size: Int, levels: Int) throws -> MTLTexture {
+    private func bake(size: Int, levels: Int) async throws -> MTLTexture {
         let context = try #require(GPUContext.shared)
         let library = try context.defaultLibrary(bundle: .main)
 
-        return try CoinageStudioBake.bake(
+        return try await CoinageStudioBake.bake(
             studio(),
             device: context.device,
             library: library,
@@ -89,9 +89,9 @@ struct CoinageStudioBakeTests {
     }
 
     @Test("The sharp level is the studio: every face texel matches the lamps evaluated on the CPU")
-    func sharpLevelMatchesTheLamps() throws {
+    func sharpLevelMatchesTheLamps() async throws {
         let studio = try studio()
-        let texture = try bake(size: 64, levels: 3)
+        let texture = try await bake(size: 64, levels: 3)
         let directions: [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)] = [
             (SIMD3(1, 0, 0), SIMD3(0, 0, -1), SIMD3(0, -1, 0)),
             (SIMD3(-1, 0, 0), SIMD3(0, 0, 1), SIMD3(0, -1, 0)),
@@ -128,8 +128,8 @@ struct CoinageStudioBakeTests {
     }
 
     @Test("Each rougher level is smoother than the one before, and keeps the studio's brightness")
-    func rougherLevelsAreSmoother() throws {
-        let texture = try bake(size: 64, levels: 4)
+    func rougherLevelsAreSmoother() async throws {
+        let texture = try await bake(size: 64, levels: 4)
         var previous: (spread: Float, mean: Float)?
 
         for level in 0 ..< 4 {

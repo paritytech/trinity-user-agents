@@ -18,13 +18,13 @@ struct CoinageReliefAtlasTests {
         return try [UInt8](Data(contentsOf: url))
     }
 
-    private func store() throws -> CoinageAssetStore {
-        try CoinageAssetStore(context: #require(GPUContext.shared))
+    private func store() async throws -> CoinageAssetStore {
+        try await CoinageAssetStore(context: #require(GPUContext.shared))
     }
 
     @Test("The atlas holds a whole number of tiles at the size the shader is told")
-    func tilesFitTheAtlas() throws {
-        let store = try store()
+    func tilesFitTheAtlas() async throws {
+        let store = try await store()
         let side = store.reliefAtlas.width
 
         #expect(store.reliefAtlas.height == side)
@@ -54,9 +54,9 @@ struct CoinageReliefAtlasTests {
     }
 
     @Test("A face's flat field reads as pointing straight out of the coin")
-    func theFieldPointsOutward() throws {
+    func theFieldPointsOutward() async throws {
         let bytes = try atlasBytes()
-        let side = try store().reliefAtlas.width
+        let side = try await store().reliefAtlas.width
         // Just inside the first tile's edge, which is field rather than struck figure.
         let texel = (side / 32) * side + side / 32
         let normal = (0 ..< 3).map { Double(bytes[texel * 4 + $0]) / 255 * 2 - 1 }
