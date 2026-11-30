@@ -115,10 +115,7 @@ We read that step as the scheduled refresh that writes the committed copy. If th
 be kept from one run to the next, and the command's own help says it writes the copy a host build ships. It is also how
 the command is used today: `scripts/update-stacks.sh` runs it for every signed stack in `known-stacks.json`, and a daily
 workflow puts the result into a pull request. An app build then takes the copy that is in the tree and downloads
-nothing.
-
-This departs from the wording of #1899, which asks for a bundling step in the iOS, Android and web builds that uses
-`truapi-host stack bundle`. RFC 2 is still in review, so its author can tell us if we read it wrong.
+nothing. RFC 2 is still in review, so its author can tell us if we read it wrong.
 
 With this reading, an app build needs no network and no `truapi-host` binary, so it still works when a descriptor's
 server is down. A new descriptor also reaches a release only through a pull request, where CI can check it before it is
@@ -127,8 +124,8 @@ merged.
 There are two downsides. The pull request shows a descriptor copy as one line of base64, so whoever approves it cannot
 see what changed inside. That includes a change to the contracts of a stack that may use reserved values. And nothing in
 an app build checks `expiresAt`. The refresh refuses an expired descriptor, and the core reports a stack as expired when
-it starts from one, but a copy that expires after the last refresh still gets bundled. RFC 2 asks the build step to
-refuse an expired copy, so here we do less than it says.
+it starts from one, but a copy that expires after the last refresh still gets bundled. RFC 2 has the step refuse an
+expired copy when it fetches one, which the refresh does, and says nothing about a copy that expires afterwards.
 
 During the build, each mobile host copies the config and its descriptor into the place where it keeps its stack files
 today. The config gets the fixed name `stack.build.json` so that the app can find it. A `name` cannot contain a dot, so
@@ -243,9 +240,8 @@ to leave out `*.build.json`, and a config change is approved by the teams like a
 
 ## Alternatives we rejected
 
-- **Downloading the descriptor during every app build.** This is what #1899 asks for as written. Every build would then
-  need the `truapi-host` binary and network access, and a new descriptor would reach a release without going through a
-  pull request.
+- **Downloading the descriptor during every app build.** Every build would then need the `truapi-host` binary and
+  network access, and a new descriptor would reach a release without going through a pull request.
 - **Several stacks in one config.** #1899 and RFC 2 speak of a build's stacks in the plural, but RFC 2 also says that
   each build still runs one stack, and every build in its table has one. Among the hosts covered here, the only ones
   that offer more are one development deployment of dotli and its Docker image. Whether those take one config per
