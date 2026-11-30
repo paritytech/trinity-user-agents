@@ -26,3 +26,20 @@ async fn a_record_that_cannot_be_read_names_its_path() {
 
 	assert!(error.reason.starts_with(&state.path().join(RECORD_FILE).display().to_string()));
 }
+
+/// The record sits beside the session directories in the stack's state, which
+/// hold mnemonics, so a write that creates the stack's directory makes it and
+/// the record owner-only, as every other state write does.
+#[cfg(unix)]
+#[test]
+fn a_record_and_the_directory_it_creates_are_owner_only() {
+	use crate::file_access::mode;
+
+	let state = tempfile::tempdir().expect("temporary directory");
+	let directory = state.path().join("stack-new");
+	let records = StackRecordFile::new(directory.clone());
+
+	records.replace(b"record").expect("the record is written");
+
+	assert_eq!((mode(&directory), mode(&directory.join(RECORD_FILE))), (0o700, 0o600));
+}

@@ -1730,8 +1730,8 @@ cached-signer lookup.
 
 The account store, the signing host's cleartext storage, product, core and
 device storage, session metadata, paired-host records, the current-user and
-current-session pointers, the saved log level and kept light specs are all
-written the same way:
+current-session pointers, the saved log level, kept light specs and stack
+records (`stack-record.json`) are all written the same way:
 
 - create missing parent directories, `0700` on Unix;
 - write a new temporary file beside the target, created `0600` on Unix;

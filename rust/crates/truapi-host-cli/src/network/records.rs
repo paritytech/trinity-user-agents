@@ -2,12 +2,14 @@
 //! the next command does not go back to the bundled copy or wait on the
 //! descriptor's server.
 
-use std::{fs, io, io::Write, path::PathBuf};
+use std::{fs, io, path::PathBuf};
 
 use truapi::{
 	latest::GenericError,
 	platform::{ReplaceCheck, StackRecords},
 };
+
+use crate::file_access::{self, FileAccess};
 
 /// The file a stack's record is kept in, in its state directory.
 pub const RECORD_FILE: &str = "stack-record.json";
@@ -31,16 +33,11 @@ impl StackRecordFile {
 		}
 	}
 
-	/// Writes `record` to a temporary file beside the record and renames it
-	/// over the record, so a reader never sees half of one.
-	fn replace(&self, record: &[u8]) -> io::Result<()> {
-		let directory = self.path.parent().expect("a record file is in a directory");
-		fs::create_dir_all(directory)?;
-		let mut file = tempfile::NamedTempFile::new_in(directory)?;
-		file.write_all(record)?;
-		file.as_file().sync_all()?;
-		file.persist(&self.path)?;
-		Ok(())
+	/// Replaces the record whole and owner-only, creating the stack's
+	/// directory when it is missing.
+	fn replace(&self, record: &[u8]) -> Result<(), GenericError> {
+		file_access::write_atomically(&self.path, record, FileAccess::Private)
+			.map_err(|error| format!("{:#}", anyhow::Error::new(error)).into())
 	}
 }
 
@@ -63,7 +60,7 @@ impl StackRecords for StackRecordFile {
 		if stored.is_some_and(|stored| !check.replaces(&stored)) {
 			return Ok(());
 		}
-		self.replace(&record).map_err(|error| failed(&self.path, error))
+		self.replace(&record)
 	}
 }
 
