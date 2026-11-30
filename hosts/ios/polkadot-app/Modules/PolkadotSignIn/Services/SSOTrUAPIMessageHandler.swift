@@ -5,15 +5,20 @@ import TrUAPIHost
 final class SSOTrUAPIMessageHandler {
     private let processingContext: SSORequestProcessingContext<SSOTrUAPIRequest>
     private let handledRequestRepository: AnyDataProviderRepository<SSOHandledRequest>
+    private let isKeyChange: (Data) -> Bool
     private let logger: LoggerProtocol
 
+    /// `isKeyChange` names the messages passed on every delivery: a pairing host whose answer to a
+    /// key change was lost sends the same change again under the same message id.
     init(
         processingContext: SSORequestProcessingContext<SSOTrUAPIRequest>,
         handledRequestRepositoryFactory: SSOHandledRequestRepositoryMaking = SSOHandledRequestRepositoryFactory(),
+        isKeyChange: @escaping (Data) -> Bool = { isSessionKeyChange(message: $0) },
         logger: LoggerProtocol = Logger.shared
     ) {
         self.processingContext = processingContext
         handledRequestRepository = handledRequestRepositoryFactory.createRepository()
+        self.isKeyChange = isKeyChange
         self.logger = logger
     }
 }
@@ -22,7 +27,7 @@ extension SSOTrUAPIMessageHandler {
     func handleMessages(
         _ messages: [SSORawHostMessage],
         from host: PolkadotSignInHost,
-        service: any SsoAccountHolderServiceProtocol
+        session: any SSOPairedSessionServing
     ) async {
         let newMessages = await filterAlreadyHandled(messages)
 
@@ -30,9 +35,9 @@ extension SSOTrUAPIMessageHandler {
 
         for message in newMessages {
             do {
-                guard try service.handleSsoControl(message: message.rawBytes) == nil else { continue }
+                guard try session.handleControl(message.rawBytes) == nil else { continue }
                 await processingContext.enqueue(
-                    message: SSOTrUAPIRequest(message: message, service: service),
+                    message: SSOTrUAPIRequest(message: message, session: session),
                     from: host
                 )
             } catch {
@@ -53,6 +58,10 @@ private extension SSOTrUAPIMessageHandler {
         var result = [SSORawHostMessage]()
 
         for message in messages {
+            if isKeyChange(message.rawBytes) {
+                result.append(message)
+                continue
+            }
             do {
                 let existing = try await handledRequestRepository
                     .fetchOperation(
