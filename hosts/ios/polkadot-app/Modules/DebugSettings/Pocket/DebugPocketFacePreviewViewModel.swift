@@ -47,6 +47,7 @@ final class DebugPocketFacePreviewViewModel {
     private let resolver: any WidgetDesignTokenResolving
     private let runtimeProvider: TrUAPIHostRuntimeProviding?
     private let gpuContext: GPUContextProtocol?
+    private let noiseCache: MaterialNoiseCache?
 
     init(
         // The face is edited between draws, so the app's HTTP cache must not answer for the server.
@@ -58,12 +59,14 @@ final class DebugPocketFacePreviewViewModel {
         },
         resolver: any WidgetDesignTokenResolving = WidgetDesignTokenResolver(),
         runtimeProvider: TrUAPIHostRuntimeProviding? = RootDependencyLocator.getDependency(),
-        gpuContext: GPUContextProtocol? = GPUContext.shared
+        gpuContext: GPUContextProtocol? = GPUContext.shared,
+        noiseCache: MaterialNoiseCache? = MaterialNoiseCache.shared
     ) {
         self.fetch = fetch
         self.resolver = resolver
         self.runtimeProvider = runtimeProvider
         self.gpuContext = gpuContext
+        self.noiseCache = noiseCache
     }
 
     func stop() {
@@ -129,7 +132,7 @@ private extension DebugPocketFacePreviewViewModel {
     }
 
     func drawMaterials(of tree: RendererNode, faceURL: URL) {
-        guard let runtimeProvider, let gpuContext else {
+        guard let runtimeProvider, let gpuContext, let noiseCache else {
             keepLog.append("materials: no runtime or no Metal device")
             return
         }
@@ -138,6 +141,7 @@ private extension DebugPocketFacePreviewViewModel {
             runtimeProvider: runtimeProvider,
             gpuContext: gpuContext,
             imageLoader: DebugPocketFacePreviewMaterialImages(faceURL: faceURL, fetch: fetch),
+            noiseCache: noiseCache,
             recorder: IssueMonitoringFactory.createHostEventRecorder()
         )
         materialsFace.show(tree)

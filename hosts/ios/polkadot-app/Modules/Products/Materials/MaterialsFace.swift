@@ -21,6 +21,7 @@ final class MaterialsFace {
     private let context: RenderContext
     private let runtimeProvider: TrUAPIHostRuntimeProviding
     private let imageLoader: MaterialImageLoaderProtocol
+    private let noiseCache: MaterialNoiseCache
     private let recorder: any HostEventRecording
     @ObservationIgnored private var resolution: MaterialsResolution?
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
@@ -32,12 +33,14 @@ final class MaterialsFace {
         runtimeProvider: TrUAPIHostRuntimeProviding,
         gpuContext: GPUContextProtocol,
         imageLoader: MaterialImageLoaderProtocol,
+        noiseCache: MaterialNoiseCache,
         recorder: any HostEventRecording = NoopHostEventRecorder()
     ) {
         self.context = context
         self.runtimeProvider = runtimeProvider
         self.gpuContext = gpuContext
         self.imageLoader = imageLoader
+        self.noiseCache = noiseCache
         self.recorder = recorder
     }
 
@@ -100,7 +103,8 @@ extension MaterialsFace {
     /// A Pocket card's face, or nil where Materials cannot draw, which leaves every Materials node Plain.
     static func pocketCard(cardId: String, images: ProductImageResolver?, privileged: Bool) -> MaterialsFace? {
         guard let runtimeProvider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency(),
-              let gpuContext = GPUContext.shared
+              let gpuContext = GPUContext.shared,
+              let noiseCache = MaterialNoiseCache.shared
         else { return nil }
         return MaterialsFace(
             context: .pocketCard(cardId: cardId),
@@ -111,6 +115,7 @@ extension MaterialsFace {
                 images: images,
                 privileged: privileged
             ),
+            noiseCache: noiseCache,
             recorder: IssueMonitoringFactory.createHostEventRecorder()
         )
     }
@@ -177,7 +182,12 @@ private extension MaterialsFace {
         var renderer: MaterialStackRenderer?
         do {
             let images = try await MaterialImageArguments.load(layers, loader: imageLoader)
-            let stack = MaterialStackRenderer(layers: layers, noiseSeed: noiseSeed, images: images)
+            let stack = MaterialStackRenderer(
+                layers: layers,
+                noiseSeed: noiseSeed,
+                images: images,
+                noiseCache: noiseCache
+            )
             try await stack.prepare(context: gpuContext)
             renderer = stack
             compile = .ready

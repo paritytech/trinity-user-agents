@@ -31,12 +31,12 @@ final class MaterialStackRenderer: GPURenderableProtocol {
     /// How long each layer's pipeline took to get, in milliseconds. A cached pipeline takes next to none.
     private(set) var compileMilliseconds: [Double] = []
 
-    private static let noiseSide = 1_024
     private static let quadCorners: [SIMD2<Float>] = [SIMD2(-1, -1), SIMD2(1, -1), SIMD2(-1, 1), SIMD2(1, 1)]
 
     private let layers: [ReadyLayer]
     private let noiseSeed: UInt32
     private let images: MaterialImages
+    private let noiseCache: MaterialNoiseCache
     private var context: GPUContextProtocol?
     private var compiled: [CompiledLayer] = []
     private var noise: MTLTexture?
@@ -44,10 +44,11 @@ final class MaterialStackRenderer: GPURenderableProtocol {
     private var scratch: [MTLTexture] = []
 
     /// `images` holds every image argument of `layers`, loaded and checked.
-    init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages) {
+    init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages, noiseCache: MaterialNoiseCache) {
         self.layers = layers
         self.noiseSeed = noiseSeed
         self.images = images
+        self.noiseCache = noiseCache
         wantsContinuousFrames = layers.contains { $0.shader.readsTime || $0.shader.readsMotion }
         wantsMotion = layers.contains { $0.shader.readsMotion }
     }
@@ -65,11 +66,7 @@ final class MaterialStackRenderer: GPURenderableProtocol {
             try Task.checkCancellation()
             milliseconds.append(Date().timeIntervalSince(started) * 1_000)
         }
-        noise = try context.texture(
-            r8: materialNoise(seed: noiseSeed),
-            width: Self.noiseSide,
-            height: Self.noiseSide
-        )
+        noise = try await noiseCache.texture(seed: noiseSeed)
         compiled = compiledLayers
         compileMilliseconds = milliseconds
         self.context = context
