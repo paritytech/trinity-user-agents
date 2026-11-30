@@ -246,6 +246,15 @@ pub enum StackError {
 		/// that the answer broke.
 		reason: String,
 	},
+	/// The record store did not say whether it holds a copy of a stack its
+	/// build ships no copy of. The core does not fetch one then: a stored copy
+	/// pins the stack, and a fetched one would replace it.
+	#[display("stored stack descriptor could not be read: {reason}")]
+	RecordNotRead {
+		/// Why the record was not read: the store's error, or how long the
+		/// core waited for an answer.
+		reason: String,
+	},
 	/// The descriptor breaks a rule or does not verify under the pointer's
 	/// key.
 	#[display("stack descriptor refused ({}): {_0}", _0.code())]

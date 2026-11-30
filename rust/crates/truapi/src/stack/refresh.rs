@@ -43,7 +43,7 @@ const STORE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long building a runtime waits for the stored record. A host whose
 /// storage never answers would otherwise keep the runtime from starting, so
 /// past this the core starts from the bundled copy, or for an imported stack
-/// fetches the descriptor.
+/// fails with [`StackError::RecordNotRead`].
 const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a host does for the stack the core runs: fetch its descriptor, and
@@ -142,7 +142,12 @@ impl StackRefresh {
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
 		let pointer = signed_pointer(pointer)?;
-		let stored = read_record(records.as_ref(), &pointer.stack_id(), timer.as_ref()).await;
+		let stored = read_record(records.as_ref(), &pointer.stack_id(), timer.as_ref())
+			.await
+			.unwrap_or_else(|reason| {
+				tracing::warn!("stored stack descriptor could not be read: {reason}");
+				None
+			});
 		let source = StackSource::load(
 			pointer,
 			bundled,
@@ -162,7 +167,9 @@ impl StackRefresh {
 	///
 	/// Fails with [`StackError::Unreachable`] when there is no stored copy and
 	/// the fetch fails, and with the rule a copy breaks when the core cannot
-	/// run it.
+	/// run it. Fails with [`StackError::RecordNotRead`] when `records` cannot
+	/// tell whether it holds a copy, because a fetched copy would then pin the
+	/// stack a second time.
 	pub async fn import(
 		pointer: &str,
 		reserved_values: ReservedValuesPolicy,
@@ -174,7 +181,9 @@ impl StackRefresh {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
 		let pointer = Pointer::from_link(pointer).map_err(StackError::Pointer)?;
 		let stack_id = pointer.stack_id();
-		let stored = read_record(records.as_ref(), &stack_id, timer.as_ref()).await;
+		let stored = read_record(records.as_ref(), &stack_id, timer.as_ref())
+			.await
+			.map_err(|reason| StackError::RecordNotRead { reason })?;
 		let now = unix_now(clock.as_ref());
 		let source = match StackSource::import(&pointer, stored.as_deref(), &reserved_values, now) {
 			Some(source) => source,
@@ -421,30 +430,21 @@ impl Shared {
 	}
 }
 
-/// The record `records` holds for `stack_id`, or `None` when there is none,
-/// it cannot be read, or it is not read within [`RECORD_READ_TIMEOUT`].
+/// The record `records` holds for `stack_id`, or `None` when there is none.
+/// Fails with the reason when it cannot be read or is not read within
+/// [`RECORD_READ_TIMEOUT`].
 async fn read_record(
 	records: &dyn StackRecords,
 	stack_id: &str,
 	timer: &dyn Timer,
-) -> Option<Vec<u8>> {
+) -> Result<Option<Vec<u8>>, String> {
 	let read = records.read_stack_record(stack_id);
 	// Started only if the read is still out, so a read that answers at once
 	// leaves no wait behind.
 	let read_timeout = Box::pin(async { timer.sleep(RECORD_READ_TIMEOUT).await });
 	match select(read, read_timeout).await {
-		Either::Left((Ok(stored), _)) => stored,
-		Either::Left((Err(error), _)) => {
-			tracing::warn!("stored stack descriptor could not be read: {error}");
-			None
-		},
-		Either::Right(_) => {
-			tracing::warn!(
-				"stored stack descriptor not read within {}s, starting without it",
-				RECORD_READ_TIMEOUT.as_secs()
-			);
-			None
-		},
+		Either::Left((stored, _)) => stored.map_err(|error| error.reason),
+		Either::Right(_) => Err(format!("no answer within {}s", RECORD_READ_TIMEOUT.as_secs())),
 	}
 }
 

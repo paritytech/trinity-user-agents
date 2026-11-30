@@ -77,6 +77,8 @@ struct MemoryRecords {
 	stuck: AtomicBool,
 	/// Whether a read never finishes.
 	read_stuck: AtomicBool,
+	/// Whether a read fails, as a locked database makes it.
+	read_fails: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -84,6 +86,9 @@ impl StackRecords for Arc<MemoryRecords> {
 	async fn read_stack_record(&self, stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {
 		if self.read_stuck.load(Ordering::SeqCst) {
 			return futures::future::pending().await;
+		}
+		if self.read_fails.load(Ordering::SeqCst) {
+			return Err("database is locked".to_string().into());
 		}
 		Ok(self.records.lock().expect("records mutex poisoned").get(stack_id).cloned())
 	}
@@ -1394,6 +1399,63 @@ fn the_first_imported_copy_pins_the_tld() {
 	let status = futures::executor::block_on(refresh.fetch_now(&moved));
 
 	assert_eq!(status.last_refresh, refused_for_its_tld());
+}
+
+/// The stored copy is all that pins an imported stack. If a record that
+/// cannot be read counted as none, the copy served that day would become the
+/// first one and replace it, and the stack's accounts would move to its TLD.
+#[test]
+fn an_imported_stack_whose_record_cannot_be_read_is_refused_and_keeps_its_record() {
+	let pinned = stored_test_record(&bundled(), START as i64);
+	let records = holding(pinned.clone());
+	records.read_fails.store(true, Ordering::SeqCst);
+	let (moved, fetches) =
+		fetching_host(vec![published(&on_testnet(published_test_descriptor_at(2)))]);
+	let (link, _) = sign_test_descriptor(&bundled());
+
+	let refused = import(&link, records.clone(), &moved).err();
+
+	assert_eq!(
+		(refused, fetches.load(Ordering::SeqCst), stored(&records)),
+		(
+			Some(StackError::RecordNotRead { reason: "database is locked".to_string() }),
+			0,
+			Some(pinned)
+		)
+	);
+}
+
+/// A read that never answers says as little about a stored copy as one that
+/// fails, so the import ends there too once the wait is over.
+#[test]
+fn an_imported_stack_whose_record_read_never_finishes_is_refused() {
+	let records = Arc::<MemoryRecords>::default();
+	records.read_stuck.store(true, Ordering::SeqCst);
+	let timer = Arc::new(ManualTimer::default());
+	let (host, fetches) = fetching_host(vec![published(&bundled())]);
+	let (link, _) = sign_test_descriptor(&bundled());
+	let mut import = Box::pin(StackRefresh::import(
+		&link,
+		ReservedValuesPolicy::default(),
+		Box::new(records),
+		&host,
+		timer.clone(),
+		Box::new(manual_clock()),
+	));
+
+	assert!(import.as_mut().now_or_never().is_none(), "the import waits on the read");
+	timer.advance(RECORD_READ_TIMEOUT);
+	let refused = import.now_or_never().expect("the import ends once the wait is over").err();
+
+	assert_eq!(
+		(refused, fetches.load(Ordering::SeqCst)),
+		(
+			Some(StackError::RecordNotRead {
+				reason: format!("no answer within {}s", RECORD_READ_TIMEOUT.as_secs())
+			}),
+			0
+		)
+	);
 }
 
 /// A chain that answers with another genesis hash may have restarted, so the
