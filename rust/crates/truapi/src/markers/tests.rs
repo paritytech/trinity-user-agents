@@ -77,3 +77,66 @@ fn native_callbacks_stay_on_the_device() {
 		assert_eq!(marker.class, MarkerClass::Local, "{} would be exported", marker.target);
 	}
 }
+
+/// An exported marker raised through a `tracing` macro sends whatever the
+/// macro formatted, which is a sentence rather than the attributes a query
+/// filters on. [`crate::logging::CoreEvent`] is the only way one leaves, so a
+/// `target:` naming an exported marker is the mistake this catches.
+///
+/// Read off the source, because the mistake is a call site rather than a
+/// value, and nothing the table holds can tell that a call was made.
+#[test]
+fn no_exported_marker_is_raised_through_a_tracing_macro() {
+	let mut offenders = Vec::new();
+	for (path, source) in crate_sources() {
+		for raised in source.split("target: ").skip(1) {
+			let Some(name) = raised.split(".target").next() else { continue };
+			let Some(name) = name.rsplit("markers::").next().filter(|name| name == &name.trim())
+			else {
+				continue;
+			};
+			if MARKERS
+				.iter()
+				.any(|marker| exported_constant(marker, name) && marker.class != MarkerClass::Local)
+			{
+				offenders.push(format!("{path}: {name}"));
+			}
+		}
+	}
+	assert!(
+		offenders.is_empty(),
+		"these raise an exported marker as a tracing line rather than a CoreEvent: {offenders:?}"
+	);
+}
+
+/// Whether `name` is the constant of `marker`, matched on the target's own
+/// spelling so the test needs no second list to drift from.
+fn exported_constant(marker: &Marker, name: &str) -> bool {
+	marker.target.trim_start_matches("truapi.").replace('.', "_").to_uppercase() == name
+}
+
+/// Every `.rs` file in this crate, with its path, tests excluded.
+fn crate_sources() -> Vec<(String, String)> {
+	fn walk(at: &std::path::Path, into: &mut Vec<(String, String)>) {
+		let Ok(entries) = std::fs::read_dir(at) else { return };
+		for entry in entries.flatten() {
+			let path = entry.path();
+			if path.is_dir() {
+				walk(&path, into);
+				continue;
+			}
+			if !path.extension().is_some_and(|extension| extension == "rs") ||
+				path.ends_with("tests.rs")
+			{
+				continue;
+			}
+			if let Ok(source) = std::fs::read_to_string(&path) {
+				into.push((path.display().to_string(), source));
+			}
+		}
+	}
+	let mut sources = Vec::new();
+	walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut sources);
+	assert!(!sources.is_empty(), "no sources found to read");
+	sources
+}

@@ -106,8 +106,13 @@ markers! {
 	/// The core finished starting. Detail carries its version string.
 	CORE_STARTED = "truapi.core.started" => Local;
 
-	/// A chain refused another follow because the node's budget is spent. Detail
-	/// names the chain and the budget, never an account or a call.
+	/// A chain refused another follow because the node's budget is spent.
+	/// Carries `chain`, `held` and `budget`, then counts over the follows
+	/// holding a slot: `oldest_open_s`, `idlest_call_s`, `never_called`,
+	/// `dropped` and `calls`. A lost receiver is the fault among them and an
+	/// idle slot the suspicion, because every live follow sees the node's
+	/// blocks whether anyone reads it or not. Never an account, a call or a
+	/// product: the follows themselves are named only on the device.
 	CHAIN_FOLLOW_BUDGET_REACHED = "truapi.chain.follow_budget_reached" => Export(Warn);
 
 	/// A chain call failed. Carries `kind`, the failure's own label, `method`,

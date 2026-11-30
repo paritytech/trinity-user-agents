@@ -1891,27 +1891,26 @@ impl ChainConnection {
 		// says so once rather than on every follow that renews the condition.
 		let already_reported = self.budget_reported.swap(at_budget, Ordering::Relaxed);
 		let report = at_budget && !already_reported;
-		let line = report.then(|| {
-			Self::budget_line(
-				&encode_hex(&self.genesis_hash),
-				&holding,
-				&follows,
-				SystemTime::now(),
-			)
+		let reported = report.then(|| {
+			let now = SystemTime::now();
+			let chain = encode_hex(&self.genesis_hash);
+			let line = Self::budget_line(&chain, &holding, &follows, now);
+			(chain, line, BudgetFacts::of(&holding, &follows, now))
 		});
 		drop(follows);
-		if let Some(line) = line {
+		if let Some((chain, line, facts)) = reported {
 			// The refusal this predicts surfaces far from here, on whichever
 			// call happens to open the next follow, and says nothing about
-			// follows when it does. The target addresses it to the host, so it
-			// arrives whatever the level is, and hosts run at `ERROR`.
-			warn!(target: crate::markers::CHAIN_FOLLOW_BUDGET_REACHED.target, "{line}");
+			// follows when it does. The line names each follow and stays on the
+			// device for it; what leaves is the counts a query can filter.
+			warn!("{line}");
+			facts.emit(&chain);
 		}
 		true
 	}
 
-	/// What the budget marker carries: the chain, how many follows hold a slot,
-	/// and each of those follows with its activity.
+	/// What the device log says when the budget is reached: the chain, how many
+	/// follows hold a slot, and each of those follows with its activity.
 	///
 	/// Every follow is named, because a leak shows as one follow open far longer
 	/// than the rest, and a line that named only some of them could leave that
@@ -2079,6 +2078,71 @@ impl ChainConnection {
 			.unwrap()
 			.get(local_follow_id)
 			.map(|follow| follow.sender.clone())
+	}
+}
+
+/// What the budget marker carries off the device: counts over the follows
+/// holding a slot, in place of the follows the line names.
+///
+/// A lost receiver is the one certain fault among them, because the cleanup
+/// that should have ended the follow missed this connection. Calls are the
+/// suspicion beside it: the node sends new blocks to every live follow, so a
+/// recent event says only that the follow is alive, while a slot held for
+/// minutes with no call is one nobody is reading.
+struct BudgetFacts {
+	/// Follows holding a slot, which is the budget itself at the moment this
+	/// is raised.
+	held: u64,
+	/// How long the longest-standing of them has held its slot.
+	oldest_open_s: u64,
+	/// The longest any of them has gone without a call, counted from when it
+	/// opened where it has never had one.
+	idlest_call_s: u64,
+	/// How many have never had a call.
+	never_called: u64,
+	/// How many have lost their receiver.
+	dropped: u64,
+	/// The calls they have taken between them.
+	calls: u64,
+}
+
+impl BudgetFacts {
+	/// Read off the follows `holding` names, which are the ones occupying the
+	/// node's budget.
+	fn of(holding: &[String], follows: &HashMap<String, FollowState>, now: SystemTime) -> Self {
+		let mut facts = Self {
+			held: holding.len() as u64,
+			oldest_open_s: 0,
+			idlest_call_s: 0,
+			never_called: 0,
+			dropped: 0,
+			calls: 0,
+		};
+		let elapsed = |at: &SystemTime| now.duration_since(*at).unwrap_or_default().as_secs();
+		for follow in holding.iter().filter_map(|follow_id| follows.get(follow_id)) {
+			let FollowActivity { opened_at, calls, last_call_at, .. } = &follow.activity;
+			let open = elapsed(opened_at);
+			facts.oldest_open_s = facts.oldest_open_s.max(open);
+			facts.idlest_call_s = facts.idlest_call_s.max(last_call_at.as_ref().map_or(open, elapsed));
+			facts.never_called += u64::from(last_call_at.is_none());
+			facts.dropped += u64::from(follow.sender.is_closed());
+			facts.calls += calls;
+		}
+		facts
+	}
+
+	/// Send these as the budget marker, under `chain`.
+	fn emit(&self, chain: &str) {
+		crate::logging::CoreEvent::new(crate::markers::CHAIN_FOLLOW_BUDGET_REACHED)
+			.text("chain", chain)
+			.count("held", self.held)
+			.count("budget", FOLLOWS_A_NODE_BUDGETS as u64)
+			.count("oldest_open_s", self.oldest_open_s)
+			.count("idlest_call_s", self.idlest_call_s)
+			.count("never_called", self.never_called)
+			.count("dropped", self.dropped)
+			.count("calls", self.calls)
+			.emit();
 	}
 }
 
