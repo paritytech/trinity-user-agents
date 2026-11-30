@@ -133,18 +133,18 @@ defaults for a host that does not serve them yet:
 `createRoom(roomId:name:icon:config:)` creates the room only with
 `ChatRoomConfig.hostDefault`, through `createRoom(roomId:name:icon:)`, and
 refuses any other configuration before it creates anything, `room(roomId:)`
-finds the room in `listRooms()` and pairs it with `ChatRoomConfig.hostDefault`,
-`setRoomMetadata`, `setRoomPreview` and `deleteRoom` answer
-`ChatRoomChangeOutcome.unsupported`, and `updateFeed` answers
-`ChatFeedOutcome.unsupported`, which the product receives as `Unsupported`. A
-host that serves one of them answers `.applied`. A room the product declares
-nothing for is a room the host stores, with the name and icon of `createRoom`
-and the text input.
+finds the room in `listRooms()` and pairs a room that the product hosts with
+`ChatRoomConfig.hostDefault`, `setRoomMetadata`, `setRoomPreview` and
+`deleteRoom` answer `ChatRoomChangeOutcome.unsupported`, and `updateFeed`
+answers `ChatFeedOutcome.unsupported`, which the product receives as
+`Unsupported`. A host that serves one of them answers `.applied`. A room the
+product declares nothing for is a room the host stores, with the name and icon
+of `createRoom` and the text input.
 
 | Request | What the host does |
 | --- | --- |
 | `createRoom(roomId:name:icon:config:)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is empty, the CID of a Bulletin preimage, an `https` URL, or a `data:` URL with an image type. Only a product built against the earlier client sends an `https` URL, and the core has not checked the payload of its `data:` URL; the `data:` URL of any other product has a Base64 payload that the core decoded. Throw `HostChatCreateRoomError.UnsupportedConfig` for a configuration the host cannot keep, before it creates anything |
-| `room(roomId:)` | Answers whether the product hosts the room or takes part as a bot, and the configuration of the last `createRoom` of the room, or `nil` for a room the product never created. The host looks the room up among the rooms of the product only. The core reads it once before each change to a room, before each query of the room and before each posted message |
+| `room(roomId:)` | Answers how the product takes part in the room: `.unknown` for a room the product never created, `.bot` for a room it takes part in as a bot, or `.hosted(config:)` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room, before each query of the room and before each posted message |
 | `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and the icon when the metadata names one; and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
 | `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
 | `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores. Answers `ChatFeedOutcome.applied`, or the outcome that names why it did not apply the change |
@@ -155,7 +155,8 @@ these, except `createRoom`, `room(roomId:)` and `deleteRoom`, and bounds and
 screens every field. It calls `deleteRoom` for every room except one that the
 product takes part in as a bot, so a room that does not exist is not an error.
 Before a posted message, the core reads `room(roomId:)` for the room that the
-product names, so a room the host does not know answers `nil`, not an error.
+product names, so a room the host does not know answers `.unknown`, not an
+error.
 
 ```swift
 // Called from a shared dispatch pool, so the backing store must be
@@ -194,8 +195,9 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
 
     func listRooms() throws -> [ChatRoom] { store.rooms() }
 
-    // The room and its configuration in one read.
-    func room(roomId: String) throws -> ChatRoomState? { store.room(roomId) }
+    // How the product takes part in the room, and its configuration, in one
+    // read: `.unknown`, `.bot` or `.hosted(config:)`.
+    func room(roomId: String) throws -> ChatRoomState { store.room(roomId) }
 
     func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) throws -> ChatFeedOutcome {
         store.apply(update, to: roomId, persist: persist) ? .applied : .unknownMessage

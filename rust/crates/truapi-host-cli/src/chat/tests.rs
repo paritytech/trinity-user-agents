@@ -105,10 +105,11 @@ fn a_room_appears_in_the_list_a_subscriber_already_holds() {
 }
 
 // The core reads the room before each change to a room, and learns from it
-// whether the host stores the messages. This host keeps only the default
-// configuration, and a room it never created reads as `None`. A read through
-// the subscription would leave one subscriber for each read, so the room is
-// read without one.
+// whether the product hosts the room and whether the host stores the messages.
+// This host keeps only the default configuration, a room it takes part in as
+// a bot reads as a bot room, and a room it never created reads as unknown. A
+// read through the subscription would leave one subscriber for each read, so
+// the room is read without one.
 #[test]
 fn a_room_read_answers_the_room_and_leaves_no_subscriber() {
 	let host = CliChatHost::new(Transcript::new(None, "chat"));
@@ -118,21 +119,17 @@ fn a_room_read_answers_the_room_and_leaves_no_subscriber() {
 		room("support"),
 	))
 	.expect("a new room is created");
+	host.lock().rooms.insert("lobby".to_string(), ChatRoomParticipation::Bot);
 	let read = |room_id: &str| {
 		futures::executor::block_on(host.chat_room(&product(), room_id.to_string()))
 			.expect("the host reads its rooms")
 	};
 
 	for _ in 0..3 {
-		assert_eq!(
-			read("support"),
-			Some(ChatRoomState {
-				participating_as: ChatRoomParticipation::RoomHost,
-				config: ChatRoomConfig::default(),
-			})
-		);
+		assert_eq!(read("support"), ChatRoomState::Hosted { config: ChatRoomConfig::default() });
 	}
-	assert_eq!(read("missing"), None);
+	assert_eq!(read("lobby"), ChatRoomState::Bot);
+	assert_eq!(read("missing"), ChatRoomState::Unknown);
 	assert!(
 		host.lock().subscribers.is_empty(),
 		"a read that subscribes would leave one subscriber behind for each room change"

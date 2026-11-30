@@ -2138,11 +2138,11 @@ impl ChatPlatform for ConfiguredChat {
 		&self,
 		_product: &ProductContext,
 		_room_id: String,
-	) -> Result<Option<crate::platform::ChatRoomState>, v01::GenericError> {
-		Ok(self.config.clone().map(|config| crate::platform::ChatRoomState {
-			participating_as: truapi::latest::ChatRoomParticipation::RoomHost,
-			config,
-		}))
+	) -> Result<crate::platform::ChatRoomState, v01::GenericError> {
+		Ok(match self.config.clone() {
+			Some(config) => crate::platform::ChatRoomState::Hosted { config },
+			None => crate::platform::ChatRoomState::Unknown,
+		})
 	}
 }
 

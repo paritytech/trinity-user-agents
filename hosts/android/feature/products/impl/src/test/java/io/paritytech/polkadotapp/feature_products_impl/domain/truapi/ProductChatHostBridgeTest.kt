@@ -222,39 +222,47 @@ class ProductChatHostBridgeTest {
         coEvery { messaging.roomDeclarations(ProductChatIdParameter(ROOM)) } returns Result.success(null)
 
         assertEquals(
-            ChatRoomState(ChatRoomParticipation.ROOM_HOST, HOST_DEFAULT_CHAT_ROOM_CONFIG),
+            ChatRoomState.Hosted(HOST_DEFAULT_CHAT_ROOM_CONFIG),
             ProductChatHostBridge(productId, messaging).room(ROOM),
         )
     }
 
     @Test
-    fun `a declared config is answered as declared, with the participation of the room`() = runTest {
+    fun `a declared config is answered as declared`() = runTest {
         val messaging = mockk<ProductChatMessaging>()
         val declared = ChatRoomConfigModel.HOST_DEFAULT.copy(productSource = true, reactionDetails = true)
-        every { messaging.subscribeChatRooms() } returns flowOf(listOf(ProductChatRoom(ROOM, RoomParticipation.BOT)))
+        every { messaging.subscribeChatRooms() } returns flowOf(listOf(ProductChatRoom(ROOM, RoomParticipation.ROOM_HOST)))
         coEvery { messaging.roomDeclarations(ProductChatIdParameter(ROOM)) } returns
             Result.success(ChatRoomDeclarations.EMPTY.copy(config = declared))
 
         assertEquals(
-            ChatRoomState(
-                ChatRoomParticipation.BOT,
-                HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(productSource = true, reactionDetails = true),
-            ),
+            ChatRoomState.Hosted(HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(productSource = true, reactionDetails = true)),
             ProductChatHostBridge(productId, messaging).room(ROOM),
         )
     }
 
-    // The core reads null as a room that the product never created. A room that is not listed, or that is gone by the
-    // time its declarations are read, must answer null and not a host failure.
+    // The core refuses a change to a room that the product reaches as a bot with NotRoomHost. A bot room has no
+    // configuration, so the bridge answers Bot without reading one.
     @Test
-    fun `a room that does not exist answers null`() = runTest {
+    fun `a bot room answers Bot`() = runTest {
+        val messaging = mockk<ProductChatMessaging>()
+        every { messaging.subscribeChatRooms() } returns flowOf(listOf(ProductChatRoom(ROOM, RoomParticipation.BOT)))
+
+        assertEquals(ChatRoomState.Bot, ProductChatHostBridge(productId, messaging).room(ROOM))
+        coVerify(exactly = 0) { messaging.roomDeclarations(any()) }
+    }
+
+    // The core reads Unknown as a room that the product never created. A room that is not listed, or that is gone by
+    // the time its declarations are read, must answer Unknown and not a host failure.
+    @Test
+    fun `a room that does not exist answers Unknown`() = runTest {
         val messaging = mockk<ProductChatMessaging>()
         every { messaging.subscribeChatRooms() } returns flowOf(listOf(ProductChatRoom("gone", RoomParticipation.ROOM_HOST)))
         coEvery { messaging.roomDeclarations(ProductChatIdParameter("gone")) } returns Result.failure(UnknownChatRoomException())
         val bridge = ProductChatHostBridge(productId, messaging)
 
-        assertEquals(null, bridge.room(ROOM))
-        assertEquals(null, bridge.room("gone"))
+        assertEquals(ChatRoomState.Unknown, bridge.room(ROOM))
+        assertEquals(ChatRoomState.Unknown, bridge.room("gone"))
     }
 
     @Test
