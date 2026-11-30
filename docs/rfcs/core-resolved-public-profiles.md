@@ -83,8 +83,9 @@ Reader rules:
 - Avatar bytes must pass the shared [image policy](image-loader.md#approach), including the record's declared format.
 
 A writer keeps every entry it does not understand, with one exception: removing the avatar removes every `Avatar` entry,
-understood or not. Who may write the record and who pays is out of scope. Keeping the avatar on Bulletin past its 14 day
-retention is the publisher's job.
+understood or not. A writer recognizes one by the entry's first byte, the `ProfileEntry` index 0, without decoding the
+payload. Who may write the record and who pays is out of scope. Keeping the avatar on Bulletin past its 14 day retention
+is the publisher's job.
 
 ### The host calls
 
