@@ -74,13 +74,13 @@ To add a stack to the list, open a pull request that:
 Users get the stack with the next release of `@parity/trinity-stack` and the crate.
 
 A host build that sets `reservedValues.allowed`, as a Polkadot build does, pins its stack to the copy it bundles and
-runs that copy's relay light spec; `ReservedValuesPolicy` in [`truapi`](../truapi/src/stack.rs) lists the pinned fields.
-Refresh the stack's copy in `stacks/` with `scripts/update-stacks.sh` before such a build is released, so the copy it
-bundles has the published values of those fields and a fresh relay checkpoint. Run the script with a `truapi-host`
-built from the same tree, `TRUAPI_HOST=target/debug/truapi-host` after `cargo build -p truapi-host-cli`. The script and
-the daily `update-chain-specs.yml` otherwise run the installed release, which can be older than the tree and keep a
-copy whose only change is to a pinned field. Keep serving each relay light spec a released build bundles at its URL,
-since such a build runs it whatever a newer descriptor names.
+runs that copy's relay light spec. `ReservedValuesPolicy` in [`truapi`](../truapi/src/stack.rs) lists the pinned fields.
+Before releasing such a build, refresh the stack's copy in `stacks/` with `scripts/update-stacks.sh`, so the build
+bundles the published values of those fields and a fresh relay checkpoint. Run the script with a `truapi-host` built
+from the same tree: `cargo build -p truapi-host-cli`, then `TRUAPI_HOST=target/debug/truapi-host`. Otherwise the
+script, and the daily `update-stacks.yml` that runs it, use the installed release. That release can be older than the
+tree and leave the old copy in place when the published one changes only a pinned field. Keep serving each relay
+light spec a released build bundles at its URL, because the build runs that spec whatever a newer descriptor names.
 
 ## What else is here
 
