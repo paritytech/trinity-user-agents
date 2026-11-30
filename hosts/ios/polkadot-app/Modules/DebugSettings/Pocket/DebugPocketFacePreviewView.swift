@@ -9,41 +9,37 @@ struct DebugPocketFacePreviewView: View {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        VStack(spacing: 16) {
-            TextField("Face URL", text: $viewModel.url)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .textFieldStyle(.roundedBorder)
+        ScrollView {
+            VStack(spacing: 16) {
+                TextField("Face URL", text: $viewModel.url)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder)
 
-            Button("Draw") { Task { await viewModel.load() } }
-                .buttonStyle(.borderedProminent)
-                .disabled(viewModel.isLoading)
+                Button("Draw") { Task { await viewModel.load() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.isLoading)
 
-            // Drawn in the real card frame, so what is seen here is what the
-            // Pocket will show.
-            previewCard
+                // Drawn in the real card frame, so what is seen here is what the
+                // Pocket will show.
+                previewCard
 
-            if let refusal = viewModel.refusal {
-                ScrollView {
+                if let refusal = viewModel.refusal {
                     Text(refusal)
                         .textStyle(.body14Regular())
                         .foregroundStyle(Color(.fgError))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
-            }
 
-            if !materialLines.isEmpty {
-                ScrollView {
+                if !materialLines.isEmpty {
                     Text(materialLines.joined(separator: "\n"))
                         .font(.caption.monospaced())
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
             }
-
-            Spacer()
         }
         .padding(PocketCardSize.sideMargin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
