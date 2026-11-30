@@ -613,3 +613,19 @@ fn a_version_the_runtime_does_not_accept_is_refused() {
 		matches!(error, ExtrinsicBuildError::UnsupportedVersion { supported, .. } if supported == [4])
 	);
 }
+
+/// A node checks a V4 signature against the implication itself up to 256
+/// bytes and against its Blake2-256 hash beyond that. Both the core's builder
+/// and the signing host's pre-encoded payloads sign what this returns, so a
+/// boundary off by one fails every signature of exactly that length.
+#[test]
+fn a_v4_signer_payload_is_hashed_only_past_256_bytes() {
+	let at_limit = vec![7; 256];
+	let past_limit = vec![7; 257];
+
+	let signer_payloads = [&at_limit, &past_limit].map(|encoded| {
+		InheritedImplication::new(encoded.clone(), ExtrinsicVersion::V4).signer_payload()
+	});
+
+	assert_eq!(signer_payloads, [at_limit, blake2_256(&past_limit).to_vec()]);
+}
