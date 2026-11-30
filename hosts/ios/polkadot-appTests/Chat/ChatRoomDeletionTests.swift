@@ -202,6 +202,7 @@ private extension ChatInteractorRoomRemovalTests {
             reactionRepository: ChatReactionRepository(
                 repository: AnyDataProviderRepository(InMemoryDataProviderRepository<Chat.MessageReaction>())
             ),
+            reclaimCoinsService: StubReclaimCoinsService(),
             usernameStorage: StubUsernameStorage(),
             foregroundVisibilityReporter: nil,
             notificationsCleaner: StubPushNotificationsCleaner()
