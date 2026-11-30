@@ -138,7 +138,7 @@ private extension DebugPocketFacePreviewViewModel {
         }
         let materialsFace = MaterialsFace(
             context: .pocketCard(cardId: "preview"),
-            runtimeProvider: runtimeProvider,
+            resolver: CoreMaterialsResolver(runtimeProvider: runtimeProvider),
             gpuContext: gpuContext,
             imageLoader: DebugPocketFacePreviewMaterialImages(faceURL: faceURL, fetch: fetch),
             noiseCache: noiseCache,

@@ -19,25 +19,25 @@ final class MaterialsFace {
     private(set) var gpuStats: [Int: GPUFrameStats] = [:]
 
     private let context: RenderContext
-    private let runtimeProvider: TrUAPIHostRuntimeProviding
+    private let resolver: MaterialsResolving
     private let imageLoader: MaterialImageLoaderProtocol
     private let noiseCache: MaterialNoiseCache
     private let recorder: any HostEventRecording
-    @ObservationIgnored private var resolution: MaterialsResolution?
+    @ObservationIgnored private var resolution: (any MaterialsResolutionProtocol)?
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []
 
     init(
         context: RenderContext,
-        runtimeProvider: TrUAPIHostRuntimeProviding,
+        resolver: MaterialsResolving,
         gpuContext: GPUContextProtocol,
         imageLoader: MaterialImageLoaderProtocol,
         noiseCache: MaterialNoiseCache,
         recorder: any HostEventRecording = NoopHostEventRecorder()
     ) {
         self.context = context
-        self.runtimeProvider = runtimeProvider
+        self.resolver = resolver
         self.gpuContext = gpuContext
         self.imageLoader = imageLoader
         self.noiseCache = noiseCache
@@ -54,7 +54,7 @@ final class MaterialsFace {
     func show(_ tree: RendererNode) {
         let replaced = resolution
         do {
-            let resolution = try runtimeProvider.sharedRuntime().resolveMaterials(
+            let resolution = try resolver.resolveMaterials(
                 tree: tree,
                 context: context,
                 floatFilterable: gpuContext.device.supports32BitFloatFiltering
@@ -108,7 +108,7 @@ extension MaterialsFace {
         else { return nil }
         return MaterialsFace(
             context: .pocketCard(cardId: cardId),
-            runtimeProvider: runtimeProvider,
+            resolver: CoreMaterialsResolver(runtimeProvider: runtimeProvider),
             gpuContext: gpuContext,
             imageLoader: PocketMaterialImageLoader(
                 runtimeProvider: runtimeProvider,
@@ -131,7 +131,7 @@ private struct PreparedNode {
 }
 
 private extension MaterialsFace {
-    func follow(_ resolution: MaterialsResolution) {
+    func follow(_ resolution: any MaterialsResolutionProtocol) {
         resolutionTask?.cancel()
         self.resolution = resolution
         reportedNodes = []

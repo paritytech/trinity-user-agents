@@ -1,6 +1,8 @@
 import CoreGraphics
 import Foundation
 import Metal
+import StructuredConcurrency
+import StructuredConcurrencyTestSupport
 import Testing
 import TrUAPIHost
 @testable import GPURendering
@@ -8,16 +10,16 @@ import TrUAPIHost
 
 /// The renderer drives the core's own orientation Material on the simulator's GPU. The Base decides each row, so the
 /// colours at the top and bottom of the target show which way the Base was drawn.
-@Suite("Material stack renderer on the GPU")
+@Suite("Material stack renderer on the GPU", .timeLimit(.minutes(1)))
 struct MaterialStackRendererTests {
     @Test func theCoreWrittenShaderBuildsAPipeline() async throws {
-        let renderer = try makeRenderer(fragment: shaderSource("orientation.fragment"))
+        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
 
         try await renderer.prepare(context: #require(GPUContext.shared))
     }
 
     @Test func aBrokenFragmentFailsToPrepare() async throws {
-        let fragment = try shaderSource("orientation.fragment")
+        let fragment = try OrientationLayerFixture.source("orientation.fragment")
             .replacingOccurrences(of: "metal::float4", with: "float5")
         let renderer = try makeRenderer(fragment: fragment)
         let gpu = try #require(GPUContext.shared)
@@ -29,14 +31,14 @@ struct MaterialStackRendererTests {
 
     @Test func theTopRowOfTheBaseDrawsAtTheTop() async throws {
         let gpu = try #require(GPUContext.shared)
-        let renderer = try makeRenderer(fragment: shaderSource("orientation.fragment"))
+        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
         try await renderer.prepare(context: gpu)
         try renderer.setBase(twoRowBase())
         let target = try makeTarget(on: gpu)
         let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
 
         renderer.encode(frame: GPUFrame(time: 0, motion: nil), into: commandBuffer, target: target)
-        await completed(commandBuffer)
+        try await completed(commandBuffer)
 
         let top = blueAndRed(of: target, row: 0)
         let bottom = blueAndRed(of: target, row: 1)
@@ -58,72 +60,25 @@ struct MaterialStackRendererTests {
     }
 }
 
-private final class MaterialStackFixtures {}
-
 private extension MaterialStackRendererTests {
     func makeRenderer(fragment: String) throws -> MaterialStackRenderer {
-        let layer = try orientationLayer(vertex: shaderSource("orientation.vertex"), fragment: fragment)
-        return try MaterialStackRenderer(
-            layers: [layer],
+        try MaterialStackRenderer(
+            layers: [OrientationLayerFixture.layer(material: 0, fragment: fragment)],
             noiseSeed: 0,
             images: [:],
             noiseCache: #require(MaterialNoiseCache.shared)
         )
     }
 
-    func shaderSource(_ name: String) throws -> String {
-        let url = try #require(
-            Bundle(for: MaterialStackFixtures.self).url(forResource: name, withExtension: "msl"),
-            "missing fixture \(name).msl"
-        )
-        return try String(contentsOf: url, encoding: .utf8)
-    }
-
     func pipelineDescription(pixelFormat: MTLPixelFormat, blending: GPUBlending) throws -> GPUPipelineDescription {
         try GPUPipelineDescription(
-            vertexSource: shaderSource("orientation.vertex"),
+            vertexSource: OrientationLayerFixture.source("orientation.vertex"),
             vertexFunction: "material_vertex",
-            fragmentSource: shaderSource("orientation.fragment"),
+            fragmentSource: OrientationLayerFixture.source("orientation.fragment"),
             fragmentFunction: "material_fragment",
             pixelFormat: pixelFormat,
             vertexLayout: .float2Position,
             blending: blending
-        )
-    }
-
-    /// The uniforms and texture slots the core wrote for the orientation Material.
-    func orientationLayer(vertex: String, fragment: String) -> ReadyLayer {
-        ReadyLayer(
-            material: Data(repeating: 0, count: 32),
-            shader: MaterialShader(
-                vertex: vertex,
-                fragment: fragment,
-                uniforms: [
-                    Uniform(name: "_shaderlab_target_flip", kind: .float, stage: .vertex, offset: 0, role: .targetFlip),
-                    Uniform(name: "sl_time", kind: .float, stage: .fragment, offset: 0, role: .time),
-                    Uniform(name: "sl_tilt", kind: .vec2, stage: .fragment, offset: 8, role: .tilt),
-                    Uniform(name: "sl_resolution", kind: .vec2, stage: .fragment, offset: 16, role: .resolution),
-                    Uniform(name: "sl_orientation", kind: .vec3, stage: .fragment, offset: 32, role: .orientation),
-                    Uniform(name: "sl_rotation", kind: .mat3, stage: .fragment, offset: 48, role: .rotation),
-                    Uniform(
-                        name: "_shaderlab_sampling_r_input",
-                        kind: .int,
-                        stage: .fragment,
-                        offset: 96,
-                        role: .samplingMode(1)
-                    )
-                ],
-                vertexBlockSize: 16,
-                fragmentBlockSize: 112,
-                textures: [
-                    Texture(name: "r_base", role: .base),
-                    Texture(name: "r_input", role: .input),
-                    Texture(name: "r_noise", role: .noise)
-                ],
-                readsTime: false,
-                readsMotion: false
-            ),
-            args: []
         )
     }
 
@@ -158,10 +113,16 @@ private extension MaterialStackRendererTests {
         return try #require(gpu.device.makeTexture(descriptor: descriptor))
     }
 
-    func completed(_ commandBuffer: MTLCommandBuffer) async {
-        await withCheckedContinuation { continuation in
-            commandBuffer.addCompletedHandler { _ in continuation.resume() }
-            commandBuffer.commit()
+    /// Commits `commandBuffer`, then returns once the GPU completes it. Fails instead of hanging if it never does.
+    func completed(_ commandBuffer: MTLCommandBuffer) async throws {
+        let (completions, signal) = AsyncStream.makeStream(of: Void.self)
+        commandBuffer.addCompletedHandler { _ in signal.yield() }
+        commandBuffer.commit()
+        try await withTimeout(.hangGuard) {
+            for await _ in completions {
+                return
+            }
+            throw CancellationError()
         }
     }
 
