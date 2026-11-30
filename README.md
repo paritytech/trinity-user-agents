@@ -21,6 +21,7 @@ TrUAPI (Triangle User-Agent Programming Interface) is the API surface that hosts
 - [Moving an e2e suite to the TrUAPI test host](docs/migration/test-host.md)
 - [Funding modality](docs/design/funding-modality.md)
 - [Building a funding provider](docs/guides/funding-provider.md)
+- [TrUAPI API design guidelines](docs/guides/api-design.md)
 
 <!-- TODO: Add hero screenshot of the playground showing methods + a live call/response. Capture with a screenshot tool, save to `assets/screenshots/playground.png`, then place it here. -->
 
