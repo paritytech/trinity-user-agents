@@ -298,24 +298,19 @@ impl crate::platform::ChatPlatform for WasmPlatform {
         &self,
         product: &crate::platform::ProductContext,
         room_id: String,
-    ) -> Result<Option<crate::platform::ChatRoomState>, latest::GenericError> {
-        let bytes = invoke_optional_bytes_return(
+    ) -> Result<crate::platform::ChatRoomState, latest::GenericError> {
+        let bytes = invoke_bytes_return(
             &self.bridge.chat_room,
             vec![
                 Uint8Array::from(product.encode().as_slice()).into(),
                 JsValue::from_str(&room_id),
             ],
-            "chatRoom must resolve to Uint8Array, null or undefined",
         )
         .await?;
-        Ok(bytes
-            .map(|bytes| {
-                decode_bytes::<crate::platform::ChatRoomState>(
-                    bytes,
-                    "chatRoom response did not decode",
-                )
-            })
-            .transpose()?)
+        Ok(decode_bytes::<crate::platform::ChatRoomState>(
+            bytes,
+            "chatRoom response did not decode",
+        )?)
     }
 
     async fn set_chat_room_metadata(

@@ -32,7 +32,7 @@ use truapi::{
 
 use crate::{
 	platform::{
-		ChatFeedOutcome, ChatFieldError, ChatPlatform, ChatRoomChangeOutcome,
+		ChatFeedOutcome, ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState,
 		normalize_chat_identifier, validate_chat_custom_message, validate_chat_feed_update,
 		validate_chat_icon, validate_chat_message_content, validate_chat_name,
 		validate_chat_resource, validate_chat_room_metadata, validate_chat_room_preview,
@@ -193,6 +193,11 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 			.await
 	}
 
+	/// The footer error has no bot variant: a room the product does not host
+	/// is, for the footer, a room it did not create. It has no variant for a
+	/// room id that fails the screen or a room the host cannot read either,
+	/// so both answer `Unknown` with the reason, and the footer reads the room
+	/// itself.
 	#[instrument(skip_all, fields(runtime.method = "chat.set_room_footer"))]
 	async fn set_room_footer(
 		&self,
@@ -202,27 +207,31 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
+				let unknown = |reason: String| {
+					CallError::Domain(latest::HostChatSetRoomFooterError::Unknown { reason })
+				};
 				if let latest::ChatRoomFooter::Card(card) = request.footer {
 					request.footer = latest::ChatRoomFooter::Card(
-						validate_chat_custom_message(card).map_err(|error| {
-							CallError::Domain(latest::HostChatSetRoomFooterError::Unknown {
-								reason: error.to_string(),
-							})
-						})?,
+						validate_chat_custom_message(card)
+							.map_err(|error| unknown(error.to_string()))?,
 					);
 				}
-				request.room_id = self
-					.hosted_room(&*platform, &request.room_id)
+				request.room_id = normalize_chat_identifier("roomId", &request.room_id)
+					.map_err(|error| unknown(error.to_string()))?;
+				let room = platform
+					.chat_room(&self.connection.product, request.room_id.clone())
 					.await
-					.map_err(footer_refusal)?
-					.room_id;
-				platform.set_chat_room_footer(&self.connection.product, request).await.map_err(
-					|error| {
-						CallError::Domain(latest::HostChatSetRoomFooterError::Unknown {
-							reason: error.reason,
-						})
+					.map_err(|error| unknown(error.reason))?;
+				match room {
+					ChatRoomState::Hosted { .. } => {},
+					ChatRoomState::Unknown | ChatRoomState::Bot => {
+						return Err(CallError::Domain(latest::HostChatSetRoomFooterError::UnknownRoom));
 					},
-				)
+				}
+				platform
+					.set_chat_room_footer(&self.connection.product, request)
+					.await
+					.map_err(|error| unknown(error.reason))
 			})
 			.await
 	}
@@ -238,7 +247,21 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				let platform = self.connection.chat_platform()?;
 				request.metadata =
 					validate_chat_room_metadata(request.metadata).map_err(room_field_error)?;
-				request.room_id = self.hosted_room(&*platform, &request.room_id).await?.room_id;
+				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
+				request.room_id = room_id;
+				match room {
+					ChatRoomState::Hosted { .. } => {},
+					ChatRoomState::Unknown => {
+						return Err(CallError::Domain(
+							latest::HostChatSetRoomMetadataError::UnknownRoom,
+						));
+					},
+					ChatRoomState::Bot => {
+						return Err(CallError::Domain(
+							latest::HostChatSetRoomMetadataError::NotRoomHost,
+						));
+					},
+				}
 				room_change(
 					platform.set_chat_room_metadata(&self.connection.product, request).await,
 				)
@@ -257,11 +280,24 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				let platform = self.connection.chat_platform()?;
 				request.preview =
 					validate_chat_room_preview(request.preview).map_err(room_field_error)?;
-				let room = self.hosted_room(&*platform, &request.room_id).await?;
-				request.room_id = room.room_id;
+				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
+				request.room_id = room_id;
+				let config = match room {
+					ChatRoomState::Hosted { config } => config,
+					ChatRoomState::Unknown => {
+						return Err(CallError::Domain(
+							latest::HostChatSetRoomPreviewError::UnknownRoom,
+						));
+					},
+					ChatRoomState::Bot => {
+						return Err(CallError::Domain(
+							latest::HostChatSetRoomPreviewError::NotRoomHost,
+						));
+					},
+				};
 				// In a room that the host stores, the host shows the messages and
 				// reactions of the user from its own store.
-				if !room.config.product_source && preview_shows_the_user(&request.preview) {
+				if !config.product_source && preview_shows_the_user(&request.preview) {
 					return Err(CallError::Domain(latest::HostChatSetRoomPreviewError::NotOwner));
 				}
 				room_change(platform.set_chat_room_preview(&self.connection.product, request).await)
@@ -278,25 +314,20 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				request.room_id = match self.hosted_room(&*platform, &request.room_id).await {
-					Ok(room) => room.room_id,
+				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
+				request.room_id = room_id;
+				match room {
 					// The host deletes a room that does not exist without an
 					// error, so a product can send a delete again when it lost
 					// the answer. A room that a stale list leaves out is still
 					// deleted.
-					Err(RoomRefusal::UnknownRoom(room_id)) => room_id,
-					Err(RoomRefusal::NotRoomHost) => {
+					ChatRoomState::Hosted { .. } | ChatRoomState::Unknown => {},
+					ChatRoomState::Bot => {
 						return Err(CallError::Domain(
 							latest::HostChatDeleteRoomError::NotRoomHost,
 						));
 					},
-					Err(RoomRefusal::Malformed(reason)) => {
-						return Err(CallError::MalformedFrame { reason });
-					},
-					Err(RoomRefusal::HostFailure(reason)) => {
-						return Err(CallError::HostFailure { reason });
-					},
-				};
+				}
 				room_change(platform.delete_chat_room(&self.connection.product, request).await)
 			})
 			.await
@@ -313,9 +344,18 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				let platform = self.connection.chat_platform()?;
 				request.update =
 					validate_chat_feed_update(request.update).map_err(feed_field_error)?;
-				let room = self.hosted_room(&*platform, &request.room_id).await?;
-				request.room_id = room.room_id;
-				let persist = !room.config.product_source;
+				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
+				request.room_id = room_id;
+				let config = match room {
+					ChatRoomState::Hosted { config } => config,
+					ChatRoomState::Unknown => {
+						return Err(CallError::Domain(latest::HostChatUpdateFeedError::UnknownRoom));
+					},
+					ChatRoomState::Bot => {
+						return Err(CallError::Domain(latest::HostChatUpdateFeedError::NotRoomHost));
+					},
+				};
+				let persist = !config.product_source;
 				// In a room that the host stores, the user writes and reacts
 				// only through the host. A product cannot write or react as the
 				// user.
@@ -346,75 +386,6 @@ fn feed_outcome(
 		ChatFeedOutcome::Unsupported => return Err(CallError::Unsupported),
 	};
 	Err(CallError::Domain(refusal))
-}
-
-/// Why the core refuses a room-changing call before the host sees it.
-#[must_use]
-enum RoomRefusal {
-	/// The product created no room with this normalized id.
-	UnknownRoom(String),
-	/// The product takes part in the room as a bot.
-	NotRoomHost,
-	/// The room id did not pass the core's checks.
-	Malformed(String),
-	/// The host could not read the room.
-	HostFailure(String),
-}
-
-/// A room that the product hosts, as the host keeps it.
-struct HostedRoom {
-	/// The normalized id of the room.
-	room_id: String,
-	/// The configuration of the last `create_room` of the room.
-	config: latest::ChatRoomConfig,
-}
-
-/// The error of a room-changing call that names a room the product does not
-/// host.
-trait RoomCallError {
-	/// This product created no room with this id.
-	const UNKNOWN_ROOM: Self;
-	/// The product takes part in the room as a bot, not as its host.
-	const NOT_ROOM_HOST: Self;
-}
-
-impl RoomCallError for latest::HostChatSetRoomMetadataError {
-	const UNKNOWN_ROOM: Self = Self::UnknownRoom;
-	const NOT_ROOM_HOST: Self = Self::NotRoomHost;
-}
-
-impl RoomCallError for latest::HostChatSetRoomPreviewError {
-	const UNKNOWN_ROOM: Self = Self::UnknownRoom;
-	const NOT_ROOM_HOST: Self = Self::NotRoomHost;
-}
-
-impl RoomCallError for latest::HostChatUpdateFeedError {
-	const UNKNOWN_ROOM: Self = Self::UnknownRoom;
-	const NOT_ROOM_HOST: Self = Self::NotRoomHost;
-}
-
-impl<E: RoomCallError> From<RoomRefusal> for CallError<E> {
-	fn from(refusal: RoomRefusal) -> Self {
-		match refusal {
-			RoomRefusal::UnknownRoom(_) => CallError::Domain(E::UNKNOWN_ROOM),
-			RoomRefusal::NotRoomHost => CallError::Domain(E::NOT_ROOM_HOST),
-			RoomRefusal::Malformed(reason) => CallError::MalformedFrame { reason },
-			RoomRefusal::HostFailure(reason) => CallError::HostFailure { reason },
-		}
-	}
-}
-
-/// The footer error has no bot variant: a room the product does not host is,
-/// for the footer, a room it did not create.
-fn footer_refusal(refusal: RoomRefusal) -> CallError<latest::HostChatSetRoomFooterError> {
-	CallError::Domain(match refusal {
-		RoomRefusal::UnknownRoom(_) | RoomRefusal::NotRoomHost => {
-			latest::HostChatSetRoomFooterError::UnknownRoom
-		},
-		RoomRefusal::Malformed(reason) | RoomRefusal::HostFailure(reason) => {
-			latest::HostChatSetRoomFooterError::Unknown { reason }
-		},
-	})
 }
 
 /// Whether `update` names the host's user as the author of a message, of the
@@ -511,8 +482,9 @@ impl ProductConnection {
 	/// Whether the declarations the host keeps for `room_id` declare `handler`.
 	///
 	/// The core asks a product a query only when they do. A room the product
-	/// never created declares no handler. Fails with the reason when this
-	/// connection has no chat platform or the host cannot read its rooms.
+	/// never created, or takes part in as a bot, declares no handler. Fails
+	/// with the reason when this connection has no chat platform or the host
+	/// cannot read its rooms.
 	pub async fn chat_handler_declared(
 		&self,
 		room_id: String,
@@ -525,41 +497,32 @@ impl ProductConnection {
 		};
 		let room =
 			platform.chat_room(&self.product, room_id).await.map_err(|error| error.reason)?;
-		Ok(room.is_some_and(|room| declared(&room.config)))
+		Ok(match room {
+			ChatRoomState::Hosted { config } => declared(&config),
+			ChatRoomState::Unknown | ChatRoomState::Bot => false,
+		})
 	}
 }
 
-/// The normalized id of the room that a room-changing call names. The
-/// normalization of `create_room`, so each spelling of a room id finds the
-/// stored room.
-fn normalized_room_id(room_id: &str) -> Result<String, RoomRefusal> {
-	normalize_chat_identifier("roomId", room_id)
-		.map_err(|error| RoomRefusal::Malformed(error.to_string()))
-}
-
 impl<H: AccountHolder> ProductRuntimeHost<H> {
-	/// A room this product hosts, with its normalized id and configuration.
+	/// The normalized id of a room that a call changes, and how the product
+	/// takes part in it.
 	///
-	/// The core reads the room from the host once for each call, so every host
-	/// answers a room the product never created, or joined only as a bot, the
-	/// same way.
-	async fn hosted_room(
+	/// The id gets the normalization of `create_room`, so each spelling of a
+	/// room id finds the stored room. The core reads the room from the host
+	/// once for each call, so every host answers a room the product never
+	/// created, or joined only as a bot, the same way.
+	async fn room<E>(
 		&self,
 		platform: &dyn ChatPlatform,
 		room_id: &str,
-	) -> Result<HostedRoom, RoomRefusal> {
-		let room_id = normalized_room_id(room_id)?;
+	) -> Result<(String, ChatRoomState), CallError<E>> {
+		let room_id = normalize_chat_identifier("roomId", room_id).map_err(room_field_error)?;
 		let room = platform
 			.chat_room(&self.connection.product, room_id.clone())
 			.await
-			.map_err(|error| RoomRefusal::HostFailure(error.reason))?;
-		match room {
-			None => Err(RoomRefusal::UnknownRoom(room_id)),
-			Some(room) if room.participating_as != latest::ChatRoomParticipation::RoomHost => {
-				Err(RoomRefusal::NotRoomHost)
-			},
-			Some(room) => Ok(HostedRoom { room_id, config: room.config }),
-		}
+			.map_err(room_host_error)?;
+		Ok((room_id, room))
 	}
 }
 

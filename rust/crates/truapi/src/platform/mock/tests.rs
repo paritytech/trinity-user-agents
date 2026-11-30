@@ -989,26 +989,29 @@ fn reset_clears_recordings_and_restores_policy_fallback() {
 }
 
 // The core reads the room of each call that changes a room. The mock answers
-// a room it keeps with its configuration and a room it never created with
-// `None`, as the TS mock does. A read through a subscription would keep one
-// sender for each call, so the mock reads without one.
+// a room it hosts with its configuration, a room it reaches as a bot as a bot
+// room, and a room it never created as unknown, as the TS mock does. A read
+// through a subscription would keep one sender for each call, so the mock
+// reads without one.
 #[test]
 fn a_room_read_answers_the_room_without_a_subscriber() {
 	let p = MockPlatform::new();
 	let product = mock_product();
 	create_room(&p, "lobby");
+	p.chat_rooms.lock().expect("chat rooms poisoned").insert(
+		"guest".to_string(),
+		latest::ChatRoom {
+			room_id: "guest".to_string(),
+			participating_as: latest::ChatRoomParticipation::Bot,
+		},
+	);
 	let read = |room_id: &str| {
 		block_on(p.chat_room(&product, room_id.to_string())).expect("the mock reads its rooms")
 	};
 
-	assert_eq!(
-		read("lobby"),
-		Some(ChatRoomState {
-			participating_as: latest::ChatRoomParticipation::RoomHost,
-			config: latest::ChatRoomConfig::default(),
-		})
-	);
-	assert_eq!(read("missing"), None);
+	assert_eq!(read("lobby"), ChatRoomState::Hosted { config: latest::ChatRoomConfig::default() });
+	assert_eq!(read("guest"), ChatRoomState::Bot);
+	assert_eq!(read("missing"), ChatRoomState::Unknown);
 	assert!(
 		p.chat_room_subscribers.lock().expect("chat subscribers poisoned").is_empty(),
 		"a read that subscribes would leave one sender behind for each room change"
@@ -1074,10 +1077,7 @@ fn chat_room_declarations_are_recorded_until_the_room_is_deleted() {
 
 	assert_eq!(
 		block_on(p.chat_room(&product, room())),
-		Ok(Some(ChatRoomState {
-			participating_as: latest::ChatRoomParticipation::RoomHost,
-			config: config.clone(),
-		}))
+		Ok(ChatRoomState::Hosted { config: config.clone() })
 	);
 	assert_eq!(
 		p.chat_room_declarations("lobby"),
