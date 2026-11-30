@@ -154,7 +154,7 @@ struct ChatExtensionV2RoomScenarioTests {
         #expect(try await fixture.messages("lobby").isEmpty)
         #expect(try await reactionCount() == 0)
         #expect(try await bridge.listRooms().isEmpty)
-        #expect(try await bridge.room(roomId: "lobby") == nil)
+        #expect(try await bridge.room(roomId: "lobby") == .unknown)
     }
 
     /// The chat list draws a product room from what the store holds, and the bot of the product asks for
