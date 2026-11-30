@@ -1521,6 +1521,14 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         }
     }
 
+    /// Keeps `text` on the device as a material and returns its 32-byte ID, for
+    /// resolutions started afterwards to draw without Bulletin. Keep it before
+    /// anything resolves the material: a resolution already waiting on Bulletin
+    /// for it does not get the kept text. Throws `KeepMaterialError`.
+    public func keepMaterial(text: Data) async throws -> Bytes32 {
+        try await inner.keepMaterial(text: text)
+    }
+
     /// The materials of `tree`, a saved face or a preview, in `context`: for each
     /// `Materials` node, whether it loads, draws its layers or draws plain.
     /// Unless `floatFilterable`, the shaders filter 32-bit float images
