@@ -316,7 +316,7 @@ pub struct ButtonProps {
 }
 
 /// Where image bytes come from: a place the host fetches them from, or the tree itself. The tree carries no URL.
-/// Fetched bytes are PNG, JPEG, WebP or SVG; inline bytes leave out SVG.
+/// Fetched bytes are PNG, JPEG, GIF, WebP or SVG; inline bytes leave out SVG.
 pub enum ImageSource {
     /// A Bulletin chain blob, addressed by its CID.
     Bulletin(String),
@@ -423,6 +423,9 @@ The host draws every node from its own design system.
 An `ImageSource` is fetched from the Bulletin IPFS gateway or the product's executable archive, or carried `Inline` in
 the tree, for a picture the product makes at run time. An image that cannot be fetched draws as empty space. A tree
 nested deeper than the host's bound is a decode failure of the stream.
+
+A fetched GIF or WebP can hold more than one frame. A host can play such an image in a chat message, and draws its
+first frame elsewhere.
 
 An `Inline` image is PNG, JPEG or WebP, recognised by its first bytes, and at most 64 KiB. SVG is refused: an SVG can
 load outside addresses, a network request the person never sees, and can exhaust memory through its XML. A host decodes
