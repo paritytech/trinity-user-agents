@@ -157,7 +157,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             secret: secret,
             liteUsername: settingsManager.string(for: .username),
             databaseDirectory: Self.coreDatabaseDirectory(),
-            deviceEncryptionKey: handedOverKey
+            deviceEncryptionKey: handedOverKey,
+            materialsEnabled: appliedConfig()?.materialsEnabled ?? true
         )
 
         let chainConnections = TrUAPIV2SpecConnectionPool(
@@ -224,11 +225,14 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 extension TrUAPIHostRuntimeProvider {
     /// Assemble the immutable host-wide config. Every chain fact the core uses
     /// comes from the stack this build bundles, ``TrUAPIBundledStack/current``.
+    /// `materialsEnabled` holds for the whole launch: with false the core draws
+    /// every Materials node Plain.
     static func makeRuntimeConfig(
         secret: Data,
         liteUsername: String?,
         databaseDirectory: String,
-        deviceEncryptionKey: Data?
+        deviceEncryptionKey: Data?,
+        materialsEnabled: Bool
     ) throws -> HostRuntimeConfig {
         let bundle = Bundle.main
         let version = bundle.appVersion.map { version in
@@ -242,7 +246,7 @@ extension TrUAPIHostRuntimeProvider {
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.current.load(),
             databaseDirectory: databaseDirectory,
-            materialsEnabled: drawsMaterials,
+            materialsEnabled: materialsEnabled,
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,
             deviceEncryptionKey: deviceEncryptionKey
@@ -265,12 +269,6 @@ extension TrUAPIHostRuntimeProvider {
 }
 
 private extension TrUAPIHostRuntimeProvider {
-    #if F_DEV
-        static let drawsMaterials = true
-    #else
-        static let drawsMaterials = false
-    #endif
-
     /// List the providers `funding_config` names once per launch: the config
     /// already applied, or else the first one remote config delivers, as it
     /// usually lands after the runtime is built. Later refreshes are not
