@@ -1,5 +1,5 @@
-//! Public profile reads, and publication of the active identity's avatar through the
-//! TrUAPI calls its Humanity product makes.
+//! Public profile reads, and publication and removal of the active identity's avatar through
+//! the TrUAPI calls its Humanity product makes.
 
 mod chain;
 
@@ -52,6 +52,21 @@ pub async fn upload(
 	Ok(format!("Profile published\n{}", format_profile(username, &published)))
 }
 
+/// Removes the avatar of the identity that owns `username`.
+///
+/// Fails before any allowance is requested when the record holds no avatar entry. Ownership
+/// and publication failures return errors.
+pub async fn remove(
+	runtime: &HostRuntime<SigningHost>,
+	network: &Stack,
+	username: &str,
+) -> Result<String> {
+	let mut profile = chain::ChainProfile::connect(runtime, network, username).await?;
+	remove_avatar(&mut profile.backend()).await?;
+	let published = PublicProfile { avatar: None };
+	Ok(format!("Profile published\n{}", format_profile(username, &published)))
+}
+
 fn format_profile(username: &str, profile: &PublicProfile) -> String {
 	match &profile.avatar {
 		Some(avatar) => format!("{username}\nAvatar: {} ({:?})", avatar.cid, avatar.format),
@@ -85,27 +100,53 @@ async fn publish_avatar(
 	backend: &mut impl ProfileBackend,
 	(format, bytes): (ImageFormat, Vec<u8>),
 ) -> Result<ProfileRecord> {
-	let original = backend.read().await?;
-	let mut record = match original.as_deref() {
-		Some(text) => ProfileRecord::from_text(text)
-			.context("existing profile record is malformed; refusing to overwrite it")?,
-		None => ProfileRecord::default(),
-	};
+	let (original, mut record) = read_record(backend).await?;
 	let key = preimage_key(&bytes);
 	record.set_avatar(ProfileAvatar { cid: key.into(), format });
 	let text = record.to_text().context("profile record is too large for readers to decode")?;
 	let prepared = backend.prepare(&text).await?;
 	ensure!(backend.upload(bytes).await? == key, "uploaded avatar key does not match its bytes");
+	publish_if_unchanged(backend, original, prepared, &text).await?;
+	Ok(record)
+}
+
+async fn remove_avatar(backend: &mut impl ProfileBackend) -> Result<()> {
+	let (original, mut record) = read_record(backend).await?;
+	ensure!(record.remove_avatar(), "the profile has no avatar to remove");
+	let text = record.to_text().context("profile record is too large for readers to decode")?;
+	let prepared = backend.prepare(&text).await?;
+	publish_if_unchanged(backend, original, prepared, &text).await
+}
+
+/// Reads the record and the text it was decoded from. A missing record reads as empty.
+async fn read_record(backend: &mut impl ProfileBackend) -> Result<(Option<String>, ProfileRecord)> {
+	let original = backend.read().await?;
+	let record = match original.as_deref() {
+		Some(text) => ProfileRecord::from_text(text)
+			.context("existing profile record is malformed; refusing to overwrite it")?,
+		None => ProfileRecord::default(),
+	};
+	Ok((original, record))
+}
+
+/// Publishes `prepared` unless the record changed since `original` was read, then confirms the
+/// chain holds `text`.
+async fn publish_if_unchanged<B: ProfileBackend>(
+	backend: &mut B,
+	original: Option<String>,
+	prepared: B::Prepared,
+	text: &str,
+) -> Result<()> {
 	ensure!(
 		backend.read().await? == original,
-		"profile changed during the upload; retry to preserve the new record"
+		"profile changed since it was read; retry to preserve the new record"
 	);
 	backend.publish(prepared).await?;
 	ensure!(
-		backend.read().await?.as_deref() == Some(text.as_str()),
+		backend.read().await?.as_deref() == Some(text),
 		"published profile does not match the submitted record"
 	);
-	Ok(record)
+	Ok(())
 }
 
 #[cfg(test)]

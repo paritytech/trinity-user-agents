@@ -28,6 +28,8 @@ pub enum ProfileCommand {
 	Get(String),
 	/// Publish an image as the active identity's avatar.
 	Upload(PathBuf),
+	/// Remove the active identity's avatar.
+	Remove,
 }
 
 /// Operation selected through `/devices`.
@@ -236,10 +238,11 @@ pub fn parse_command(input: &str) -> Result<ShellCommand, CommandParseError> {
 				[operation, path] if operation == "upload" && !path.is_empty() => {
 					ProfileCommand::Upload(PathBuf::from(path))
 				},
+				[operation] if operation == "remove" => ProfileCommand::Remove,
 				[username] if username != "upload" && !username.is_empty() => {
 					ProfileCommand::Get(username.clone())
 				},
-				_ => return Err("usage: /profile [<username> | upload <image>]".into()),
+				_ => return Err("usage: /profile [<username> | upload <image> | remove]".into()),
 			};
 			Ok(ShellCommand::Profile(command))
 		},
@@ -419,7 +422,7 @@ const SIGNING_COMMANDS: &[(&str, &str)] = &[
 	("/product", "show or switch the active product"),
 	("/session", "show, switch, or clear sessions"),
 	("/renew", "renew statement-store allowances now"),
-	("/profile", "read a public profile or upload your avatar"),
+	("/profile", "read a public profile, or upload or remove your avatar"),
 	("/search", "list usernames starting with a prefix"),
 	("/help", "show commands and keyboard shortcuts"),
 	("/clear", "clear the visible transcript"),
@@ -485,7 +488,7 @@ fn completions_for_scope(
 		return fixed_argument_completions(
 			"/profile",
 			argument,
-			&[("upload", "publish an image as your avatar")],
+			&[("upload", "publish an image as your avatar"), ("remove", "remove your avatar")],
 		);
 	}
 	if let Some(path) = input.strip_prefix("/script ") {
@@ -913,6 +916,7 @@ pub const HELP_TEXT: &str = "\
 /profile                show the active identity's public ProfileRecord
 /profile <username>     show a username's public ProfileRecord
 /profile upload <image> upload an image and publish it as your avatar
+/profile remove         remove your avatar
 /search <prefix>        list usernames under a prefix with their backend and Asset Hub records
 /session                show the current session and path
 /session <name>         restore or provision a session; retry unfinished setup

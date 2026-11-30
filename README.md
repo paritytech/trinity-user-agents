@@ -560,7 +560,7 @@ when their view is reused or released.
 The [CLI](rust/crates/truapi-host-cli/README.md#interactive-terminal-ui) resolves
 avatar metadata with `/profile [username]`. `/profile upload <image>` publishes an
 avatar as the identity's Humanity product, calling the core's TrUAPI resource
-allocation and preimage methods directly.
+allocation and preimage methods directly. `/profile remove` removes it.
 
 ### Trinity stack descriptors
 

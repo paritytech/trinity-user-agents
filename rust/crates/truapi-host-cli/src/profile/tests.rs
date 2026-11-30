@@ -80,8 +80,44 @@ async fn a_record_changed_during_the_upload_is_not_overwritten() {
 	assert_eq!(
 		(error.to_string(), backend.operations.last()),
 		(
-			"profile changed during the upload; retry to preserve the new record".to_string(),
+			"profile changed since it was read; retry to preserve the new record".to_string(),
 			Some(&Operation::Read)
 		)
+	);
+}
+
+#[tokio::test]
+async fn removing_the_avatar_publishes_the_record_without_it_and_uploads_nothing() {
+	let mut with_avatar = ProfileRecord::default();
+	with_avatar
+		.set_avatar(ProfileAvatar { cid: preimage_key(&IMAGE).into(), format: ImageFormat::Png });
+	let original = with_avatar.to_text();
+	let mut backend =
+		Backend { records: [original.clone(), original].into(), ..Default::default() };
+
+	remove_avatar(&mut backend).await.unwrap();
+
+	let text = ProfileRecord::default().to_text().unwrap();
+	assert_eq!(
+		backend.operations,
+		vec![
+			Operation::Read,
+			Operation::Prepare(text.clone()),
+			Operation::Read,
+			Operation::Publish(text),
+			Operation::Read,
+		]
+	);
+}
+
+#[tokio::test]
+async fn a_profile_without_an_avatar_is_left_unwritten() {
+	let mut backend = Backend { records: [None].into(), ..Default::default() };
+
+	let error = remove_avatar(&mut backend).await.unwrap_err();
+
+	assert_eq!(
+		(error.to_string(), backend.operations),
+		("the profile has no avatar to remove".to_string(), vec![Operation::Read])
 	);
 }

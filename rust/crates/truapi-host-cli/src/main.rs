@@ -4002,6 +4002,10 @@ async fn run_profile_command(session: &SigningHostSession, command: ProfileComma
 			let username = profile_identity(session)?;
 			profile::upload(&session.runtime, &session.network, username, &path).await?
 		},
+		ProfileCommand::Remove => {
+			let username = profile_identity(session)?;
+			profile::remove(&session.runtime, &session.network, username).await?
+		},
 	};
 	terminal_ui::output_info(output);
 	Ok(())
