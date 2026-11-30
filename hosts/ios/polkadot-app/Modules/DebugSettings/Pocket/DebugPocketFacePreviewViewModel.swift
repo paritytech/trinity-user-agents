@@ -32,6 +32,7 @@ final class DebugPocketFacePreviewViewModel {
     private(set) var materialRenderer: MaterialStackRenderer?
     private(set) var baseImage: CGImage?
     var gpuStats = ""
+    private(set) var isOverGPUBudget = false
     let gpuContext: GPUContextProtocol? = GPUContext.shared
 
     private var drawnURL: URL?
@@ -80,6 +81,11 @@ final class DebugPocketFacePreviewViewModel {
         cancelResolution()
     }
 
+    func goPlainOverBudget() {
+        isOverGPUBudget = true
+        log("over GPU budget: plain")
+    }
+
     /// The plain card, as the base the layers draw over.
     func useBase(_ image: CGImage?) {
         baseImage = image
@@ -105,6 +111,7 @@ final class DebugPocketFacePreviewViewModel {
             face = tree.toWidgetNode(resolver: resolver)
             drawnURL = address
             draws += 1
+            isOverGPUBudget = false
             refusal = nil
             await keepMaterials(of: tree, faceURL: address)
             resolveMaterials(of: tree)

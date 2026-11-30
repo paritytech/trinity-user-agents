@@ -63,9 +63,14 @@ private extension DebugPocketFacePreviewView {
     var previewCard: some View {
         Group {
             if let renderer = viewModel.materialRenderer, let context = viewModel.gpuContext,
-               viewModel.baseImage != nil {
-                GPUSurface(renderable: renderer, context: context) { viewModel.gpuStats = Self.describe($0) }
-                    .clipShape(RoundedRectangle(cornerRadius: PocketCardSize.cornerRadius))
+               viewModel.baseImage != nil, !viewModel.isOverGPUBudget {
+                GPUSurface(
+                    renderable: renderer,
+                    context: context,
+                    onStats: { viewModel.gpuStats = Self.describe($0) },
+                    onPlain: { viewModel.goPlainOverBudget() }
+                )
+                .clipShape(RoundedRectangle(cornerRadius: PocketCardSize.cornerRadius))
             } else {
                 plainCard
             }
@@ -98,6 +103,7 @@ private extension DebugPocketFacePreviewView {
     static func describe(_ stats: GPUFrameStats) -> String {
         let format: (Double) -> String = { $0.formatted(.number.precision(.fractionLength(2))) }
         return "GPU ms over \(stats.frames) frames: min \(format(stats.minimum)), "
-            + "median \(format(stats.median)), max \(format(stats.maximum))"
+            + "median \(format(stats.median)), max \(format(stats.maximum)); "
+            + "cap \(stats.framesPerSecond) fps, scale \(stats.resolutionScale.formatted())"
     }
 }

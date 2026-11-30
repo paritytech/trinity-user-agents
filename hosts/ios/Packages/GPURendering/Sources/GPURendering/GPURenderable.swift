@@ -23,19 +23,23 @@ public protocol GPURenderableProtocol: AnyObject {
     func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture)
 }
 
-/// GPU milliseconds per frame over the recent frames.
+/// GPU milliseconds per frame over the recent frames, and the frame rate cap and resolution scale drawn at.
 public struct GPUFrameStats: Equatable, Sendable {
     public let frames: Int
     public let minimum: Double
     public let median: Double
     public let maximum: Double
+    public let framesPerSecond: Int
+    public let resolutionScale: Double
 
-    init?(milliseconds: [Double]) {
+    init?(milliseconds: [Double], decision: GPUFrameDecision) {
         let sorted = milliseconds.sorted()
         guard let minimum = sorted.first, let maximum = sorted.last else { return nil }
         frames = sorted.count
         self.minimum = minimum
         median = sorted[sorted.count / 2]
         self.maximum = maximum
+        framesPerSecond = decision.framesPerSecond
+        resolutionScale = decision.resolutionScale
     }
 }
