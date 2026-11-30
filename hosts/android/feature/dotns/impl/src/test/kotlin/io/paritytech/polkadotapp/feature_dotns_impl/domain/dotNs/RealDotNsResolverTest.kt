@@ -1,20 +1,29 @@
 package io.paritytech.polkadotapp.feature_dotns_impl.domain.dotNs
 
+import android.net.Uri
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
 import io.paritytech.polkadotapp.feature_dotns_impl.data.contract.DotNsContractApi
 import io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs.CarFetcher
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHashOverrides
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentStorage
+import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
+import java.io.File
+import java.io.IOException
 
 class RealDotNsResolverTest {
     private val contractApi: DotNsContractApi = mock()
@@ -63,6 +72,49 @@ class RealDotNsResolverTest {
         resolver.resolveToLocalUri(domain)
 
         verify(contractApi, times(2)).resolveContentHash(domain)
+    }
+
+    // A gateway can reset the stream of a large archive midway while the next download completes.
+    // Answered from the first attempt, the page that asked for the content shows Not Found.
+    @Test
+    fun `a download that breaks midway is retried before the domain fails`() = runTest {
+        withUnpackedContentAfterDownload()
+        whenever(carFetcher.fetchCarToFile(any(), any())).thenReturn(
+            Result.failure(IOException("stream was reset: INTERNAL_ERROR")),
+            Result.success(File.createTempFile("dotns_car", ".car")),
+        )
+
+        val result = resolver().resolveToLocalUri(domain)
+
+        assertTrue(result.isSuccess)
+        verify(carFetcher, times(2)).fetchCarToFile(any(), any())
+    }
+
+    @Test
+    fun `a download that keeps failing reports failure after the last attempt`() = runTest {
+        withUnpackedContentAfterDownload()
+        whenever(carFetcher.fetchCarToFile(any(), any()))
+            .thenReturn(Result.failure(IOException("stream was reset: INTERNAL_ERROR")))
+        val resolver = resolver()
+
+        val result = resolver.resolveToLocalUri(domain)
+
+        assertTrue(result.isFailure)
+        assertTrue(resolver.getProgressByDomain(domain).first() is DotNsLoadProgress.Failed)
+        verify(carFetcher, times(3)).fetchCarToFile(any(), any())
+    }
+
+    @After
+    fun tearDown() {
+        unmockkStatic(Uri::class)
+    }
+
+    private suspend fun withUnpackedContentAfterDownload() {
+        whenever(contentHashOverrides.getContentHashOverride(domain)).thenReturn(null)
+        whenever(contractApi.resolveContentHash(domain)).thenReturn(Result.success(byteArrayOf(1, 2, 3)))
+        whenever(contentStorage.getContentDirectory(any())).thenReturn(null, File("unpacked"))
+        mockkStatic(Uri::class)
+        every { Uri.fromFile(any()) } returns mockk()
     }
 
     private fun TestScope.resolver() = RealDotNsResolver(

@@ -19,12 +19,17 @@ import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentSto
 import io.paritytech.polkadotapp.tools_car_parser.CarParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.io.File
 import javax.inject.Inject
 
 private typealias DomainName = String
+
+private const val CAR_DOWNLOAD_ATTEMPTS = 3
+private const val CAR_RETRY_DELAY_MS = 1_000L
 
 @OptIn(ExperimentalStdlibApi::class)
 internal class RealDotNsResolver @Inject constructor(
@@ -83,10 +88,7 @@ internal class RealDotNsResolver @Inject constructor(
 
         Timber.d("content $contentHashHex not cached — fetching CAR for $dotNsName")
         progressRegistry.markResolving(dotNsName)
-        return carFetcher.fetchCarToFile(
-            contentHash = contentHash,
-            onProgress = { downloaded, total -> progressRegistry.markDownloadProgress(dotNsName, downloaded, total) }
-        )
+        return fetchCarWithRetries(dotNsName, contentHash)
             .mapCatching { carFile ->
                 progressRegistry.markUnpacking(dotNsName)
                 try {
@@ -102,6 +104,22 @@ internal class RealDotNsResolver @Inject constructor(
             .onSuccess { progressRegistry.markCompleted(dotNsName) }
             .onFailure { progressRegistry.markFailed(dotNsName, it) }
             .logFailure("failed to parse CAR for $contentHashHex")
+    }
+
+    // A gateway can reset the stream of a large archive midway, and the next download usually
+    // completes. Without a retry the page that asked for the content gets a Not Found.
+    private suspend fun fetchCarWithRetries(dotNsName: String, contentHash: ByteArray): Result<File> {
+        var attempt = 1
+        while (true) {
+            val result = carFetcher.fetchCarToFile(
+                contentHash = contentHash,
+                onProgress = { downloaded, total -> progressRegistry.markDownloadProgress(dotNsName, downloaded, total) }
+            )
+            if (result.isSuccess || attempt == CAR_DOWNLOAD_ATTEMPTS) return result
+            Timber.w(result.exceptionOrNull(), "CAR download for $dotNsName failed on attempt $attempt, retrying")
+            delay(CAR_RETRY_DELAY_MS * attempt)
+            attempt++
+        }
     }
 
     override fun getProgressByDomain(dotNsName: String): Flow<DotNsLoadProgress> {
