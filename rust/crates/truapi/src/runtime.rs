@@ -426,8 +426,8 @@ pub struct ProductConnection {
 	/// product makes those budgets collide.
 	chain: crate::chain_runtime::ChainRuntime,
 	chat: Arc<ActionChannel<latest::HostChatActionSubscribeItem>>,
-	renderer: Arc<ActionChannel<HostRendererActionSubscribeItem>>,
-	renderer_failures: Arc<ActionChannel<HostRendererFailureSubscribeItem>>,
+	renderer: Arc<ActionChannel<latest::HostRendererActionSubscribeItem>>,
+	renderer_failures: Arc<ActionChannel<latest::HostRendererFailureSubscribeItem>>,
 	pocket_platform: Option<Arc<dyn crate::platform::PocketPlatform>>,
 	game_platform: Option<Arc<dyn crate::platform::GamePlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -727,7 +727,23 @@ impl ProductConnection {
 		&self,
 		item: HostRendererFailureSubscribeItem,
 	) -> Result<(), crate::host_core::ProductRuntimeError> {
-		self.renderer_failures.publish(item)
+		self.renderer_failures.publish(item.into_latest())
+	}
+
+	/// Open one more stream of the `Materials` nodes that fell back for this
+	/// connection's product.
+	///
+	/// The stream first hears the reports buffered while none was open. A
+	/// product that [`renderer_access_for`] refuses reads `Denied` as the
+	/// interrupt, and a channel the execution closed interrupts with
+	/// `HostFailure`.
+	pub fn subscribe_renderer_failures<E: Send + 'static>(
+		&self,
+	) -> Subscription<latest::HostRendererFailureSubscribeItem, CallError<E>> {
+		if self.renderer_access().is_err() {
+			return Subscription::interrupted(CallError::Denied);
+		}
+		self.renderer_failures.subscribe(self.core_instance)
 	}
 
 	/// Buffer one renderer action for this connection's product.
@@ -736,7 +752,26 @@ impl ProductConnection {
 		item: HostRendererActionSubscribeItem,
 	) -> Result<(), crate::host_core::ProductRuntimeError> {
 		self.renderer_access()?;
-		self.renderer.publish(item)
+		self.renderer.publish(item.into_latest())
+	}
+
+	/// Open one more renderer action stream for this connection's product.
+	///
+	/// The stream first hears the actions buffered while none was open, and
+	/// never a press on the back of a card this connection has not drawn. A
+	/// product that [`renderer_access_for`] refuses reads `Denied` as the
+	/// interrupt, and a channel the execution closed interrupts with
+	/// `HostFailure`.
+	pub fn subscribe_renderer_actions<E: Send + 'static>(
+		self: &Arc<Self>,
+	) -> Subscription<latest::HostRendererActionSubscribeItem, CallError<E>> {
+		if self.renderer_access().is_err() {
+			return Subscription::interrupted(CallError::Denied);
+		}
+		let connection = self.clone();
+		Subscription::new(self.renderer.subscribe(self.core_instance).filter(move |item| {
+			core::future::ready(item.as_ref().map_or(true, |item| connection.delivers(item)))
+		}))
 	}
 
 	/// Records that this connection's product drew the back of `card_id`, so
@@ -1443,23 +1478,7 @@ impl<H: AccountHolder> Renderer for ProductRuntimeHost<H> {
 	) -> Subscription<HostRendererActionSubscribeItem, CallError<HostRendererActionSubscribeError>>
 	{
 		version(request)
-			.exec(|()| async move {
-				if self.connection.renderer_access().is_err() {
-					return Subscription::interrupted(CallError::Denied);
-				}
-				let connection = self.connection.clone();
-				Subscription::new(
-					self.connection
-						.renderer
-						.subscribe(self.connection.core_instance)
-						.map(|item| item.map(IntoLatest::into_latest))
-						.filter(move |item| {
-							core::future::ready(
-								item.as_ref().map_or(true, |item| connection.delivers(item)),
-							)
-						}),
-				)
-			})
+			.exec(|()| async move { self.connection.subscribe_renderer_actions() })
 			.await
 	}
 
@@ -1471,17 +1490,7 @@ impl<H: AccountHolder> Renderer for ProductRuntimeHost<H> {
 	) -> Subscription<HostRendererFailureSubscribeItem, CallError<HostRendererFailureSubscribeError>>
 	{
 		version(request)
-			.exec(|()| async move {
-				if self.connection.renderer_access().is_err() {
-					return Subscription::interrupted(CallError::Denied);
-				}
-				Subscription::new(
-					self.connection
-						.renderer_failures
-						.subscribe(self.connection.core_instance)
-						.map(|item| item.map(IntoLatest::into_latest)),
-				)
-			})
+			.exec(|()| async move { self.connection.subscribe_renderer_failures() })
 			.await
 	}
 }
