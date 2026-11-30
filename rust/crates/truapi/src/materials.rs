@@ -61,8 +61,7 @@ pub fn draws(enabled: bool, version: u32, features: &[String]) -> bool {
 }
 
 /// Why a material was not kept.
-#[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi(flat_error)]
+#[derive(Debug, thiserror::Error)]
 pub enum KeepMaterialError {
 	/// The core cannot read the material, or the host draws no materials.
 	#[error("refused: {0:?}")]
