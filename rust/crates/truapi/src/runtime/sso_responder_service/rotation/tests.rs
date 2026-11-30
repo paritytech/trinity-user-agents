@@ -1,15 +1,11 @@
-use std::{sync::Arc, time::Duration};
-
 use futures::executor::block_on;
 
 use super::{
 	super::{
 		ServedPairing,
 		peers::Standing,
-		serve_statement,
-		tests::{
-			RecordingPairingObserver, freshly_paired, signing_fixture, sso_service, submit_answers,
-		},
+		replaced_key_answers::ReplacedKeyAnswers,
+		tests::{Pairing, change_request, disconnected, freshly_paired, rotation_reply},
 	},
 	*,
 };
@@ -21,148 +17,11 @@ use crate::{
 	host_logic::{
 		pending_session_rotation::PendingSessionRotation,
 		session_times::SESSION_LIFETIME_SECS,
-		sso::pairing::{
-			SsoStatementData, create_pairing_bootstrap_from_identity,
-			decrypt_session_statement_data, establish_sso_session_info,
-			generate_pairing_device_identity,
-		},
-		statement_store::{SUBMIT_STATEMENT_METHOD, decode_verified_statement_data},
-		x25519_seal::X25519PrivateKey,
+		sso::pairing::{SsoStatementData, decrypt_session_statement_data},
+		statement_store::decode_verified_statement_data,
 	},
-	runtime::{signing_host::SigningHost, sso_remote::fresh_statement_expiry},
-	test_support::{StubPlatform, finish, runtime_config},
+	runtime::sso_remote::fresh_statement_expiry,
 };
-
-/// A signing host whose rotated devices get their allowance as `allowance`
-/// says, with a pairing host paired to it: the pairing host's own session and
-/// the signing host's side of it, under a pairing that began `paired_ago`
-/// seconds ago.
-struct Pairing {
-	platform: Arc<StubPlatform>,
-	signing_host: Arc<SigningHost>,
-	observer: Arc<RecordingPairingObserver>,
-	wallet_session: AuthoritySession,
-	peer: PairedSsoPeer,
-	live: LivePeer,
-	host: SsoSessionInfo,
-	responder: SsoSessionInfo,
-}
-
-impl Pairing {
-	fn new(allowance: Result<(), String>, paired_ago: u64) -> Self {
-		let platform = Arc::new(StubPlatform {
-			rpc_method_responses: submit_answers("new", 16),
-			..StubPlatform::default()
-		});
-		let (services, signing_host) = signing_fixture(platform.clone());
-		let observer = Arc::new(RecordingPairingObserver::default());
-		assert!(services.install_device_pairing_observer(observer.clone()));
-		let sso_responder = signing_host.sso_responder();
-		*sso_responder.rotation_allowance_for_tests.lock().unwrap() = Some(allowance);
-		let wallet_session = sso_responder.wallet_session().unwrap();
-		let identity = generate_pairing_device_identity().unwrap();
-		let peer = PairedSsoPeer {
-			statement_account_id: identity.statement_store_public_key,
-			encryption_public_key: identity.encryption_public_key,
-		};
-		let responder = sso_responder.wallet.sso_session(&wallet_session, peer).unwrap();
-		let bootstrap =
-			create_pairing_bootstrap_from_identity(&runtime_config("rotation.dot").0, identity)
-				.unwrap();
-		let host = establish_sso_session_info(
-			&bootstrap,
-			responder.ss_public_key,
-			X25519PrivateKey::from(responder.enc_secret).public_key().0,
-		)
-		.unwrap();
-		let live =
-			block_on(sso_responder.update_peers(&wallet_session, |records, now| {
-				records.paired(peer, now - paired_ago)
-			}))
-			.unwrap();
-		Self { platform, signing_host, observer, wallet_session, peer, live, host, responder }
-	}
-
-	/// Deliver `messages`, sent by the pairing host on `host` under
-	/// `request_id`, to the signing host serving this pairing.
-	fn deliver(
-		&self,
-		request_id: &str,
-		messages: Vec<RemoteMessage>,
-	) -> Result<Option<ResponderExit>, String> {
-		let statement = build_outgoing_request_statement(
-			&self.host,
-			request_id.to_string(),
-			messages,
-			fresh_statement_expiry(),
-		)
-		.unwrap();
-		let incoming = decode_incoming_sso_request(&self.responder, &statement).unwrap().unwrap();
-		let sso_responder = self.signing_host.sso_responder();
-		let pairing =
-			ServedPairing::new(sso_responder, &self.wallet_session, &self.responder, &self.live);
-		block_on(serve_statement(
-			sso_responder,
-			&sso_service(&self.signing_host),
-			&self.responder,
-			self.peer.replay_scope(self.wallet_session.public_key),
-			&pairing,
-			incoming,
-		))
-	}
-
-	/// The statements the signing host published, as the pairing host reads
-	/// them while waiting on `request_id`.
-	fn published(&self, request_id: &str) -> Vec<SsoSessionStatement> {
-		self.published_statements()
-			.iter()
-			.filter_map(|statement| {
-				decode_sso_session_statement(&self.host, statement, request_id).unwrap()
-			})
-			.collect()
-	}
-
-	fn published_statements(&self) -> Vec<Vec<u8>> {
-		self.platform
-			.sent_rpc
-			.lock()
-			.unwrap()
-			.iter()
-			.map(|request| serde_json::from_str::<serde_json::Value>(request).unwrap())
-			.filter(|request| request["method"] == SUBMIT_STATEMENT_METHOD)
-			.map(|request| {
-				let statement_hex = request["params"][0].as_str().unwrap();
-				hex::decode(statement_hex.trim_start_matches("0x")).unwrap()
-			})
-			.collect()
-	}
-
-	/// Resume `peer`, failing the test if it is served instead of refused.
-	fn resume(&self, peer: PairedSsoPeer) -> Result<ResponderExit, String> {
-		finish(Duration::from_secs(5), self.signing_host.sso_responder().resume_pairing(peer))
-			.map_err(|error| error.to_string())
-	}
-}
-
-/// The change `rotate-1` of `peer`'s keys. Answering on replaced keys reads
-/// only which keys and request it was, not when it was served.
-fn first_change_of(peer: PairedSsoPeer) -> Replacement {
-	Replacement { peer, request_id: "rotate-1".to_string(), at: 0 }
-}
-
-fn change_request(pending: &PendingSessionRotation) -> Vec<RemoteMessage> {
-	vec![RemoteMessage::request(pending.message_id().to_string(), pending.request())]
-}
-
-fn answer(responding_to: &str, payload: RotateSessionResponse) -> SsoSessionStatement {
-	SsoSessionStatement::RemoteMessages(vec![Ok(v1::RemoteMessage::RotateSessionResponse(
-		Response { responding_to: responding_to.to_string(), payload },
-	))])
-}
-
-fn disconnected() -> SsoSessionStatement {
-	SsoSessionStatement::RemoteMessages(vec![Ok(v1::RemoteMessage::Disconnected)])
-}
 
 /// The pairing host's change, as its own core builds it, reaches the signing
 /// host, which serves it; the pairing host reads the answer and the
@@ -196,7 +55,11 @@ fn a_key_change_runs_end_to_end_between_the_pairing_host_and_the_signing_host() 
 		),
 		(
 			Ok(Some(ResponderExit::Rekeyed { device })),
-			vec![SsoSessionStatement::RequestAccepted, answer("rotate-1", Ok(())), disconnected(),],
+			vec![
+				SsoSessionStatement::RequestAccepted,
+				rotation_reply("rotate-1", Ok(())),
+				disconnected(),
+			],
 			vec![(pairing.peer, device)],
 			(rotated_responder.session_id_peer, rotated_responder.session_id_own),
 			Ok(ResponderExit::Rekeyed { device }),
@@ -219,7 +82,7 @@ fn a_change_not_signed_by_its_new_keys_is_refused() {
 		(exit, pairing.published("rotate-1").pop(), pairing.original_keys_served()),
 		(
 			Ok(None),
-			Some(answer(
+			Some(rotation_reply(
 				"rotate-1",
 				Err(RotateSessionError::Rejected {
 					reason: "the request is not signed by its new keys".to_string(),
@@ -244,7 +107,7 @@ fn a_change_whose_keys_get_no_allowance_is_refused() {
 		(exit, pairing.published("rotate-1").pop(), pairing.observer.rekeyed()),
 		(
 			Ok(None),
-			Some(answer(
+			Some(rotation_reply(
 				"rotate-1",
 				Err(RotateSessionError::Rejected { reason: NO_ALLOWANCE.to_string() }),
 			)),
@@ -254,8 +117,8 @@ fn a_change_whose_keys_get_no_allowance_is_refused() {
 }
 
 /// The pairing host lost the answer and asks again on its old keys: it gets
-/// the same answer, once, even after a copy of the session sent its own keys
-/// under the same request id. A copy asking for a change of its own, as a
+/// the same answer on each resend, even after a copy of the session sent its
+/// own keys under the same request id. A copy asking for a change of its own, as a
 /// thief that changed keys second would, is refused as replaced, and anything
 /// else on those keys gets no answer.
 #[test]
@@ -264,7 +127,7 @@ fn replaced_keys_get_only_the_same_answer_again() {
 	let pending = PendingSessionRotation::start(&pairing.host, "rotate-1".to_string()).unwrap();
 	pairing.deliver("rotate-1", change_request(&pending)).unwrap();
 	let copy = PendingSessionRotation::start(&pairing.host, "rotate-copy".to_string()).unwrap();
-	let replacement = first_change_of(pairing.peer);
+	let replacement = Replacement { peer: pairing.peer, request_id: "rotate-1".to_string(), at: 0 };
 	let device = pending.request();
 	let new_live = freshly_paired(PairedSsoPeer {
 		statement_account_id: device.statement_account_id,
@@ -285,7 +148,7 @@ fn replaced_keys_get_only_the_same_answer_again() {
 	};
 	let sent_before = pairing.published_statements().len();
 
-	let mut answered = std::collections::HashSet::new();
+	let mut answered = ReplacedKeyAnswers::default();
 	let forged = vec![RemoteMessage::request(pending.message_id().to_string(), copy.request())];
 	for (request_id, messages) in [
 		("rotate-1", forged),
@@ -340,6 +203,15 @@ fn replaced_keys_get_only_the_same_answer_again() {
 					payload: Err(RotateSessionError::Replaced)
 				})
 			),
+			"ack rotate-1".to_string(),
+			format!(
+				"{:?}",
+				v1::RemoteMessage::RotateSessionResponse(Response {
+					responding_to: "rotate-1".to_string(),
+					payload: Ok(())
+				})
+			),
+			format!("{:?}", v1::RemoteMessage::Disconnected),
 			"ack rotate-1".to_string(),
 			format!(
 				"{:?}",
@@ -525,52 +397,6 @@ fn replaced_keys_are_told_again_once_per_interval() {
 	);
 }
 
-/// Refusing copies is capped, but the real host's resend is always answered,
-/// however many changes a copy sent first.
-#[test]
-fn the_real_resend_is_answered_past_the_refusal_cap() {
-	let pairing = Pairing::new(Ok(()), 0);
-	let pending = PendingSessionRotation::start(&pairing.host, "rotate-1".to_string()).unwrap();
-	pairing.deliver("rotate-1", change_request(&pending)).unwrap();
-	let request = pending.request();
-	let new_live = freshly_paired(PairedSsoPeer {
-		statement_account_id: request.statement_account_id,
-		encryption_public_key: request.encryption_public_key,
-	});
-	let sso_responder = pairing.signing_host.sso_responder();
-	let serving_new_keys =
-		ServedPairing::new(sso_responder, &pairing.wallet_session, &pairing.responder, &new_live);
-	let mut answered: std::collections::HashSet<AnsweredChange> = (0..MAX_ANSWERED_CHANGES)
-		.map(|copy| AnsweredChange {
-			request_id: format!("copy-{copy}"),
-			expires_at: None,
-			same_change: false,
-		})
-		.collect();
-	let statement = build_outgoing_request_statement(
-		&pairing.host,
-		"rotate-1".to_string(),
-		change_request(&pending),
-		fresh_statement_expiry(),
-	)
-	.unwrap();
-	let resend = decode_incoming_sso_request(&pairing.responder, &statement).unwrap().unwrap();
-	let before = pairing.published("rotate-1").len();
-
-	block_on(serving_new_keys.answer_replaced(
-		&pairing.responder,
-		&first_change_of(pairing.peer),
-		&mut answered,
-		resend,
-	))
-	.unwrap();
-
-	assert_eq!(
-		pairing.published("rotate-1")[before..].to_vec(),
-		vec![SsoSessionStatement::RequestAccepted, answer("rotate-1", Ok(())), disconnected()]
-	);
-}
-
 /// The pairing host gives a refused change up and stays on its keys, so the
 /// same request delivered again once the new keys could get an allowance is
 /// refused again, rather than moving the pairing to keys nobody holds.
@@ -593,7 +419,7 @@ fn a_refused_change_is_refused_again_when_delivered_again() {
 		),
 		(
 			Ok(None),
-			Some(answer(
+			Some(rotation_reply(
 				"rotate-1",
 				Err(RotateSessionError::Rejected {
 					reason: RotationRefusal::RefusedBefore.to_string(),
@@ -602,56 +428,6 @@ fn a_refused_change_is_refused_again_when_delivered_again() {
 			Vec::new(),
 			true,
 		)
-	);
-}
-
-/// A pairing host that was away when its change was answered sees only the
-/// `Disconnected` that followed the answer, and sends the change again in a
-/// new statement: it is answered again, while the same statement delivered
-/// twice is answered once.
-#[test]
-fn a_change_sent_again_later_is_answered_again() {
-	let pairing = Pairing::new(Ok(()), 0);
-	let pending = PendingSessionRotation::start(&pairing.host, "rotate-1".to_string()).unwrap();
-	pairing.deliver("rotate-1", change_request(&pending)).unwrap();
-	let request = pending.request();
-	let new_live = freshly_paired(PairedSsoPeer {
-		statement_account_id: request.statement_account_id,
-		encryption_public_key: request.encryption_public_key,
-	});
-	let sso_responder = pairing.signing_host.sso_responder();
-	let serving_new_keys =
-		ServedPairing::new(sso_responder, &pairing.wallet_session, &pairing.responder, &new_live);
-	let sent_with_expiry = |expiry| {
-		let statement = build_outgoing_request_statement(
-			&pairing.host,
-			"rotate-1".to_string(),
-			change_request(&pending),
-			expiry,
-		)
-		.unwrap();
-		decode_incoming_sso_request(&pairing.responder, &statement).unwrap().unwrap()
-	};
-	let first = fresh_statement_expiry();
-	let a_minute_later = first + (60 << 32);
-	let before = pairing.published("rotate-1").len();
-
-	let mut answered = std::collections::HashSet::new();
-	for expiry in [first, first, a_minute_later] {
-		block_on(serving_new_keys.answer_replaced(
-			&pairing.responder,
-			&first_change_of(pairing.peer),
-			&mut answered,
-			sent_with_expiry(expiry),
-		))
-		.unwrap();
-	}
-
-	let answered_once =
-		vec![SsoSessionStatement::RequestAccepted, answer("rotate-1", Ok(())), disconnected()];
-	assert_eq!(
-		pairing.published("rotate-1")[before..].to_vec(),
-		[answered_once.clone(), answered_once].concat()
 	);
 }
 
