@@ -463,6 +463,41 @@ fn a_footer_answers_a_room_id_it_cannot_screen_or_read_with_the_reason() {
 	);
 }
 
+// The footer error has no variant for a malformed frame in the second chat
+// version either, so a product reads a card that fails the screen as
+// `Unknown` with the reason, and the host docks no card.
+#[test]
+fn a_footer_answers_a_card_it_cannot_screen_with_the_reason() {
+	let chat = RecordingHost::with_rooms(&[hosted("support")]);
+	let runtime = chat_runtime(chat.clone());
+	let card = latest::ChatCustomMessage {
+		message_type: "card\u{202e}".to_string(),
+		payload: vec![1],
+	};
+
+	let docked = block_on(Chat::set_room_footer(
+		&runtime,
+		&CallContext::default(),
+		HostChatSetRoomFooterRequest::V2(latest::HostChatSetRoomFooterRequest {
+			room_id: "support".to_string(),
+			footer: latest::ChatRoomFooter::Card(card),
+		}),
+	));
+
+	assert_eq!(
+		docked,
+		Err(CallError::Domain(HostChatSetRoomFooterError::V2(
+			latest::HostChatSetRoomFooterError::Unknown {
+				reason: ChatFieldError::UnsafeCharacter { field: "messageType" }.to_string(),
+			}
+		)))
+	);
+	assert!(
+		chat.calls().is_empty(),
+		"a host that docked the card would show a message type that the core refused"
+	);
+}
+
 // A field that fails the screen never reaches the host, and the product reads
 // which field failed and why.
 #[test]
