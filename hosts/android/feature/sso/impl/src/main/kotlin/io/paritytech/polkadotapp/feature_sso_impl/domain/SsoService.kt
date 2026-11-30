@@ -59,8 +59,11 @@ class SsoService @Inject constructor(
 
     // CommunicationSession may re-deliver requests that the other side never cleaned up, so we
     // de-duplicate by request id (persisted across restarts) and process each one at most once.
+    // A session key change is the exception: the pairing host resends one it got no answer to under
+    // the same id, and the answer changes nothing here.
     private suspend fun handleRequest(request: SsoSessionRequest) {
-        if (ssoHandledRequestRepository.wasHandled(request)) {
+        val isKeyChange = request.content is SsoSessionRequest.Content.SessionKeyChange
+        if (!isKeyChange && ssoHandledRequestRepository.wasHandled(request)) {
             Timber.d("Skipping already handled SSO request ${request.requestId}")
             return
         }
@@ -87,6 +90,7 @@ class SsoService @Inject constructor(
             is SsoSessionRequest.Content.SignVrfRequest -> handleSignVrfRequest(request, content, sessionName)
             is SsoSessionRequest.Content.ResourceAllocationRequest -> handleResourceAllocationRequest(request, content, sessionName)
             is SsoSessionRequest.Content.ProductSubtreeRequest -> handleProductSubtreeRequest(request, content, sessionName)
+            SsoSessionRequest.Content.SessionKeyChange -> handleSessionKeyChange(request, sessionName)
         }
 
         ssoHandledRequestRepository.markHandled(request)
@@ -289,6 +293,13 @@ class SsoService @Inject constructor(
         )
 
         val response = request.responseWith(responseContent)
+        sendResponse(response)
+    }
+
+    private suspend fun handleSessionKeyChange(request: SsoSessionRequest, sessionName: String) {
+        Timber.d("Session key change received from $sessionName; this signing host keeps the paired keys")
+
+        val response = request.responseWith(SsoSessionResponse.Content.SessionKeyChangeUnsupported)
         sendResponse(response)
     }
 

@@ -169,6 +169,8 @@ private fun SsoMessageContent.toRequestContent(tld: DotNsTld): SsoSessionRequest
             message = message.value,
         )
         is SsoMessageContent.RingVrfSignResponse -> error("RingVrfSignResponse is a response-only message type")
+        is SsoMessageContent.RotateSessionRequest -> SsoSessionRequest.Content.SessionKeyChange
+        is SsoMessageContent.RotateSessionResponse -> error("RotateSessionResponse is a response-only message type")
     }
 }
 
@@ -225,6 +227,7 @@ private fun SsoSessionRequest.Content.toMessageContent(): SsoMessageContent {
             keyHandle = keyHandle.toScale(),
             message = message.toDataByteArray(),
         )
+        SsoSessionRequest.Content.SessionKeyChange -> error("Only the pairing host sends a session key change")
     }
 }
 
@@ -269,6 +272,10 @@ private fun SsoSessionResponse.Content.toMessageContent(respondingTo: SsoSession
         is SsoSessionResponse.Content.FailedToGetProductSubtree -> SsoMessageContent.ProductSubtreeResponse(
             respondingTo = respondingTo,
             productPublicKey = BSResult.Err(error),
+        )
+        SsoSessionResponse.Content.SessionKeyChangeUnsupported -> SsoMessageContent.RotateSessionResponse(
+            respondingTo = respondingTo,
+            payload = SsoRotateSessionResultScale.Err(SsoRotateSessionErrorScale.Unsupported),
         )
     }
 }
