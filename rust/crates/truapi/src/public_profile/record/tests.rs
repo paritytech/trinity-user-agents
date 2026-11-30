@@ -94,6 +94,28 @@ fn a_new_avatar_replaces_the_one_readers_show_and_keeps_other_entries() {
 }
 
 #[test]
+fn removing_the_avatar_removes_undecodable_avatars_too_and_keeps_other_entries() {
+	let unknown = WrapperKeepOpaque::from_encoded(vec![7, 1, 2]);
+	let empty = WrapperKeepOpaque::from_encoded(vec![]);
+	let mut record = ProfileRecord {
+		entries: vec![
+			WrapperKeepOpaque::from_value(ProfileEntry::Avatar(avatar(CID))),
+			unknown.clone(),
+			WrapperKeepOpaque::from_encoded(vec![0, 0xaa]),
+			empty.clone(),
+		],
+	};
+
+	let removed = record.remove_avatar();
+	let removed_again = record.remove_avatar();
+
+	assert_eq!(
+		(removed, removed_again, record),
+		(true, false, ProfileRecord { entries: vec![unknown, empty] })
+	);
+}
+
+#[test]
 fn the_first_avatar_wins() {
 	let record = ProfileRecord {
 		entries: vec![
