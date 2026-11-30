@@ -769,13 +769,13 @@ describe("createMockHost TestHostAPI parity", () => {
     // room that the subscription lists, and no other.
     for (const roomId of ["alpha", "mike", "zulu"]) {
       expect(await host.callbacks.chat!.chatRoom(product, roomId)).toEqual({
-        participatingAs: "RoomHost",
-        config: { productSource: false, reactionDetails: false },
+        tag: "Hosted",
+        value: { config: { productSource: false, reactionDetails: false } },
       });
     }
-    expect(
-      await host.callbacks.chat!.chatRoom(product, "missing"),
-    ).toBeUndefined();
+    expect(await host.callbacks.chat!.chatRoom(product, "missing")).toEqual({
+      tag: "Unknown",
+    });
   });
 
   it("keeps the declarations of each chat room until the room is deleted", async () => {
@@ -813,8 +813,8 @@ describe("createMockHost TestHostAPI parity", () => {
     });
     expect(host.chatRoomDeclarations("other")).toBeUndefined();
     expect(await host.callbacks.chat!.chatRoom(product, "main")).toEqual({
-      participatingAs: "RoomHost",
-      config,
+      tag: "Hosted",
+      value: { config },
     });
 
     await host.callbacks.chat!.deleteChatRoom(product, { roomId: "main" });
@@ -934,10 +934,14 @@ describe("createMockHost TestHostAPI parity", () => {
     // Neither an object that a test passed in nor one that the mock answered
     // changes what the mock keeps.
     config.reactionDetails = true;
-    (await chat.chatRoom(product, "main"))!.config.productSource = true;
+    const answered = await chat.chatRoom(product, "main");
+    if (answered.tag !== "Hosted") {
+      throw new Error(`a created room is hosted, got ${answered.tag}`);
+    }
+    answered.value.config.productSource = true;
     expect(await chat.chatRoom(product, "main")).toEqual({
-      participatingAs: "RoomHost",
-      config: { productSource: false, reactionDetails: false },
+      tag: "Hosted",
+      value: { config: { productSource: false, reactionDetails: false } },
     });
     const metadata = {
       name: "Main",

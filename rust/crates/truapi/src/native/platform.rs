@@ -756,7 +756,7 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		&self,
 		_product: &ProductContext,
 		room_id: String,
-	) -> Result<Option<crate::platform::ChatRoomState>, truapi::latest::GenericError> {
+	) -> Result<crate::platform::ChatRoomState, truapi::latest::GenericError> {
 		self.chat.room(room_id).await.map_err(truapi::latest::GenericError::from)
 	}
 

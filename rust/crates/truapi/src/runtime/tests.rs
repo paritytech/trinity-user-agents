@@ -1820,23 +1820,21 @@ impl crate::platform::ChatPlatform for RecordingChatPlatform {
 		&self,
 		_product: &ProductContext,
 		room_id: String,
-	) -> Result<Option<crate::platform::ChatRoomState>, truapi::latest::GenericError> {
+	) -> Result<crate::platform::ChatRoomState, truapi::latest::GenericError> {
 		let created = self
 			.created_rooms
 			.lock()
 			.expect("created rooms mutex poisoned")
 			.contains(&room_id);
-		let participating_as = if created {
-			truapi::latest::ChatRoomParticipation::RoomHost
+		Ok(if created {
+			crate::platform::ChatRoomState::Hosted {
+				config: truapi::latest::ChatRoomConfig::default(),
+			}
 		} else if self.bot_rooms.contains(&room_id) {
-			truapi::latest::ChatRoomParticipation::Bot
+			crate::platform::ChatRoomState::Bot
 		} else {
-			return Ok(None);
-		};
-		Ok(Some(crate::platform::ChatRoomState {
-			participating_as,
-			config: truapi::latest::ChatRoomConfig::default(),
-		}))
+			crate::platform::ChatRoomState::Unknown
+		})
 	}
 }
 

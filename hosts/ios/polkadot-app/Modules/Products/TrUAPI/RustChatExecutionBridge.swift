@@ -109,15 +109,16 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
 
     // MARK: - Chat Extension v2
 
-    /// The core reads `nil` as a room that the product never created, so a room that is gone by the time its
-    /// configuration is read answers `nil` too, never an error.
-    func room(roomId: String) async throws -> ChatRoomState? {
-        guard let room = try await listRooms().first(where: { $0.roomId == roomId }) else { return nil }
+    /// The core reads `.unknown` as a room that the product never created, so a room that is gone by the time its
+    /// configuration is read answers `.unknown` too, never an error. A bot room has no configuration to read.
+    func room(roomId: String) async throws -> ChatRoomState {
+        guard let room = try await listRooms().first(where: { $0.roomId == roomId }) else { return .unknown }
+        if room.participatingAs == .bot { return .bot }
         do {
             let config = try await chatMessaging.roomDeclarations(roomId: roomId).effectiveConfig.wireValue
-            return ChatRoomState(participatingAs: room.participatingAs, config: config)
+            return .hosted(config: config)
         } catch ChatRoomError.unknownRoom {
-            return nil
+            return .unknown
         }
     }
 

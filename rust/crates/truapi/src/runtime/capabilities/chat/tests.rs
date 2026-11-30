@@ -8,7 +8,7 @@ use truapi::v01;
 
 use super::*;
 use crate::{
-	platform::{ChatRoomState, ExecutableKind, ProductContext, ProductId},
+	platform::{ExecutableKind, ProductContext, ProductId},
 	runtime::{
 		HostRole, PairingHost, RemoteAccountHolder, RuntimeServices, tests::install_pairing_session,
 	},
@@ -144,16 +144,19 @@ impl ChatPlatform for RecordingHost {
 		&self,
 		_product: &ProductContext,
 		room_id: String,
-	) -> Result<Option<ChatRoomState>, latest::GenericError> {
+	) -> Result<ChatRoomState, latest::GenericError> {
 		*self.room_reads.lock().unwrap() += 1;
 		if let Some(reason) = self.room_failure.lock().unwrap().clone() {
 			return Err(latest::GenericError { reason });
 		}
-		let Some(participating_as) = self.rooms.lock().unwrap().get(&room_id).copied() else {
-			return Ok(None);
-		};
-		let config = self.configs.lock().unwrap().get(&room_id).cloned().unwrap_or_default();
-		Ok(Some(ChatRoomState { participating_as, config }))
+		let participating_as = self.rooms.lock().unwrap().get(&room_id).copied();
+		Ok(match participating_as {
+			None => ChatRoomState::Unknown,
+			Some(latest::ChatRoomParticipation::Bot) => ChatRoomState::Bot,
+			Some(latest::ChatRoomParticipation::RoomHost) => ChatRoomState::Hosted {
+				config: self.configs.lock().unwrap().get(&room_id).cloned().unwrap_or_default(),
+			},
+		})
 	}
 
 	async fn set_chat_room_metadata(
@@ -291,6 +294,22 @@ fn delete_room(
 	))
 }
 
+/// Sets the text input as the footer of `room_id`, as a product built against
+/// the first chat version does.
+fn set_footer(
+	runtime: &ProductRuntimeHost<RemoteAccountHolder>,
+	room_id: &str,
+) -> Result<HostChatSetRoomFooterResponse, CallError<HostChatSetRoomFooterError>> {
+	block_on(Chat::set_room_footer(
+		runtime,
+		&CallContext::default(),
+		HostChatSetRoomFooterRequest::V1(v01::HostChatSetRoomFooterRequest {
+			room_id: room_id.to_string(),
+			footer: v01::ChatRoomFooter::TextInput,
+		}),
+	))
+}
+
 fn empty_preview() -> latest::ChatRoomPreview {
 	latest::ChatRoomPreview {
 		timestamp: None,
@@ -390,6 +409,56 @@ fn metadata_and_feed_changes_need_a_room_the_product_hosts() {
 	assert_eq!(metadata(" support "), Ok(HostChatSetRoomMetadataResponse::V2));
 	assert_eq!(chat.calls(), ["metadata support"]);
 	assert!(chat.feed.lock().unwrap().is_empty(), "a refused update must not reach the host");
+}
+
+// The footer error of the first chat version has no bot variant, and a product
+// built against it reads `UnknownRoom` for every room it does not host, also
+// for one it reaches as a bot.
+#[test]
+fn a_footer_answers_a_room_the_product_does_not_host_as_an_unknown_room() {
+	let chat = RecordingHost::with_rooms(&[
+		hosted("support"),
+		("lobby", latest::ChatRoomParticipation::Bot),
+	]);
+	let runtime = chat_runtime(chat.clone());
+	let unknown_room = Err(CallError::Domain(HostChatSetRoomFooterError::V1(
+		v01::HostChatSetRoomFooterError::UnknownRoom,
+	)));
+
+	assert_eq!(set_footer(&runtime, "missing"), unknown_room);
+	assert_eq!(set_footer(&runtime, "lobby"), unknown_room);
+	assert_eq!(set_footer(&runtime, " support "), Ok(HostChatSetRoomFooterResponse::V1));
+	assert_eq!(chat.calls(), ["footer support"]);
+}
+
+// The footer error of the first chat version has no variant for a malformed
+// frame or a host failure, so a product built against it reads both as
+// `Unknown` with the reason, and the host sets no footer.
+#[test]
+fn a_footer_answers_a_room_id_it_cannot_screen_or_read_with_the_reason() {
+	let chat = RecordingHost::with_rooms(&[hosted("support")]);
+	let runtime = chat_runtime(chat.clone());
+	let unknown = |reason: String| {
+		Err(CallError::Domain(HostChatSetRoomFooterError::V1(
+			v01::HostChatSetRoomFooterError::Unknown { reason },
+		)))
+	};
+
+	assert_eq!(
+		set_footer(&runtime, "sup\u{202e}port"),
+		unknown(ChatFieldError::UnsafeCharacter { field: "roomId" }.to_string())
+	);
+	assert_eq!(
+		*chat.room_reads.lock().unwrap(),
+		0,
+		"a read would hand the host an id that the core did not screen"
+	);
+	*chat.room_failure.lock().unwrap() = Some("store locked".to_string());
+	assert_eq!(set_footer(&runtime, "support"), unknown("store locked".to_string()));
+	assert!(
+		chat.calls().is_empty(),
+		"the core did not check that the product hosts the room, so the host must not style it"
+	);
 }
 
 // A field that fails the screen never reaches the host, and the product reads

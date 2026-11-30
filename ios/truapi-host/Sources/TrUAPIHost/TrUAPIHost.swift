@@ -342,17 +342,18 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// the core answer `UnknownRoom` for a room that exists.
     func listRooms() async throws -> [ChatRoom]
 
-    /// Return what the host keeps for one room of the product: whether the
-    /// product hosts it or takes part as a bot, and the configuration of its
-    /// last `createRoom`. The core reads it once before each change to a room.
-    /// The host looks the room up among the rooms of the product only. Answer
-    /// `nil` for a room that the product never created, and throw when the
-    /// host cannot read its rooms. The default finds the room in
-    /// ``listRooms()`` and pairs it with ``ChatRoomConfig/hostDefault``. A host
-    /// that serves a Chat Extension v2 request implements `room` with a read of
-    /// one room, because the default reads the whole room list for each change
-    /// to a room.
-    func room(roomId: String) async throws -> ChatRoomState?
+    /// Return how the product takes part in one room: ``ChatRoomState/unknown``
+    /// for a room that the product never created, ``ChatRoomState/bot`` for a
+    /// room that it takes part in as a bot, or ``ChatRoomState/hosted(config:)``
+    /// with the configuration of the last `createRoom` of a room that it hosts.
+    /// The core reads it once before each change to a room. The host looks the
+    /// room up among the rooms of the product only, and throws when it cannot
+    /// read its rooms. The default finds the room in ``listRooms()`` and pairs
+    /// a room that the product hosts with ``ChatRoomConfig/hostDefault``. A
+    /// host that serves a Chat Extension v2 request implements `room` with a
+    /// read of one room, because the default reads the whole room list for
+    /// each change to a room.
+    func room(roomId: String) async throws -> ChatRoomState
 
     /// Replace the name, description, icon and empty-room text of a room, and
     /// answer ``ChatRoomChangeOutcome/applied``. An icon of `nil` keeps the
@@ -403,10 +404,16 @@ public extension ChatHostBridge {
         return try await createRoom(roomId: roomId, name: name, icon: icon)
     }
 
-    func room(roomId: String) async throws -> ChatRoomState? {
-        try await listRooms()
-            .first { $0.roomId == roomId }
-            .map { ChatRoomState(participatingAs: $0.participatingAs, config: .hostDefault) }
+    func room(roomId: String) async throws -> ChatRoomState {
+        guard let room = try await listRooms().first(where: { $0.roomId == roomId }) else {
+            return .unknown
+        }
+        switch room.participatingAs {
+        case .roomHost:
+            return .hosted(config: .hostDefault)
+        case .bot:
+            return .bot
+        }
     }
 
     func setRoomMetadata(roomId _: String, metadata _: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
@@ -746,7 +753,7 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
         try await withHostRejection { try await bridge.listRooms() }
     }
 
-    func room(roomId: String) async throws -> ChatRoomState? {
+    func room(roomId: String) async throws -> ChatRoomState {
         try await withHostRejection { try await bridge.room(roomId: roomId) }
     }
 

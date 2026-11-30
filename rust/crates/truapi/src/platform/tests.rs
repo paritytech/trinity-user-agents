@@ -1362,7 +1362,7 @@ impl ChatPlatform for ChatHostWithoutDeclarations {
 		&self,
 		_product: &ProductContext,
 		_room_id: String,
-	) -> Result<Option<ChatRoomState>, GenericError> {
+	) -> Result<ChatRoomState, GenericError> {
 		unimplemented!("not used by this test")
 	}
 }

@@ -11,21 +11,31 @@ struct RustChatExecutionBridgeRoomTests {
     @Test func theConfigurationOfARoomIsTheStoredOneOrTheDefault() async throws {
         let bridge = await makeBridge()
         api.roomsToReturn = [roomInfo("r")]
-        #expect(try await bridge.room(roomId: "r") == ChatRoomState(participatingAs: .roomHost, config: .hostDefault))
+        #expect(try await bridge.room(roomId: "r") == .hosted(config: .hostDefault))
 
         api.declarations = declarations(config: config)
-        #expect(try await bridge.room(roomId: "r") == ChatRoomState(participatingAs: .roomHost, config: wireConfig))
+        #expect(try await bridge.room(roomId: "r") == .hosted(config: wireConfig))
     }
 
-    /// The core reads `nil` as a room that the product never created. A room that is not in the store, or that is
-    /// gone by the time its configuration is read, must answer `nil` and not a host failure.
-    @Test func aRoomThatDoesNotExistIsNil() async throws {
+    /// The core reads `.unknown` as a room that the product never created. A room that is not in the store, or that
+    /// is gone by the time its configuration is read, must answer `.unknown` and not a host failure.
+    @Test func aRoomThatDoesNotExistIsUnknown() async throws {
         let bridge = await makeBridge()
         api.roomsToReturn = [roomInfo("gone")]
         api.unknownRooms = ["gone"]
 
-        #expect(try await bridge.room(roomId: "r") == nil)
-        #expect(try await bridge.room(roomId: "gone") == nil)
+        #expect(try await bridge.room(roomId: "r") == .unknown)
+        #expect(try await bridge.room(roomId: "gone") == .unknown)
+    }
+
+    /// The core refuses a change to a room that the product reaches as a bot with `NotRoomHost`. A bot room has no
+    /// configuration, so the bridge answers `.bot` without reading one, also when the store keeps none for it.
+    @Test func aBotRoomIsABotRoom() async throws {
+        let bridge = await makeBridge()
+        api.roomsToReturn = [RoomInfo(roomId: "lobby", name: nil, icon: nil, participation: .bot)]
+        api.unknownRooms = ["lobby"]
+
+        #expect(try await bridge.room(roomId: "lobby") == .bot)
     }
 
     /// The configuration arrives with the room, in one call, so the room never has a configuration that the

@@ -401,7 +401,7 @@ final class StubChatHostBridge: ChatHostBridge {
 
     func listRooms() async throws -> [ChatRoom] { [] }
 
-    func room(roomId _: String) async throws -> ChatRoomState? { nil }
+    func room(roomId _: String) async throws -> ChatRoomState { .unknown }
 
     func setRoomMetadata(roomId _: String, metadata _: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
         .applied
