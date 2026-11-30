@@ -624,12 +624,17 @@ later run draws them without the files or Bulletin.
 
 Accepted product identifiers are:
 
-- a name ending in a dotNS TLD (`.dot`, `.paseo` or `.testnet`);
+- a name ending in `.dot` or in the TLD of the stack the host runs;
 - `localhost`; or
 - a string beginning with `localhost:`.
 
 Identifiers are trimmed, Unicode-NFC normalized, and lowercased. For example,
 `" Dotli.DOT "` becomes `dotli.dot`.
+
+On a stack whose TLD is not `dot`, a name ending in `.dot` selects the same
+name under the stack's TLD, because the stack's own dotNS registry resolves it:
+on `paseo`, `dotli.dot` is the product `dotli.paseo`. The host shows that id,
+and it is the id that scopes everything below.
 
 Other identifiers, including an ordinary `example.com`, are rejected.
 
@@ -1619,8 +1624,8 @@ Records are returned and written in stable statement-account order. `/pair`
 uses read-modify-write upsert semantics, so it updates the matching statement
 account without replacing unrelated peers. Removal deletes exactly one matching
 statement account. Both operations hold an exclusive
-`paired-hosts.json.lock`. Changes are written to a process-specific temporary
-file and renamed over the store.
+`paired-hosts.json.lock`. Changes are written to a temporary file and renamed
+over the store (§13.8).
 
 ### 13.5 Product storage
 
@@ -1686,23 +1691,40 @@ state, and other role-owned runtime data.
 - attested state; and
 - exhausted Statement Store periods.
 
-Account mutations hold an exclusive `accounts.json.lock`. Secret-file writes
-use a temporary file, flush, atomic rename, and `0600` permissions on Unix.
-The lock file can be created during a read-only cached-signer lookup.
+Account mutations hold an exclusive `accounts.json.lock`, and `accounts.json`
+is written as §13.8 describes. The lock file can be created during a read-only
+cached-signer lookup.
 
 ### 13.8 Write and corruption behavior
 
-Product and core storage writes:
+The account store, the signing host's cleartext storage, product, core and
+device storage, session metadata, paired-host records, the current-user and
+current-session pointers, the saved log level and kept light specs are all
+written the same way:
 
-- create parent directories;
-- write a process/id-specific temporary file;
+- create missing parent directories, `0700` on Unix;
+- write a new temporary file beside the target, created `0600` on Unix;
 - flush file data;
-- atomically rename;
+- atomically rename it over the target;
 - and sync the parent directory on Unix.
 
-Session metadata, paired-host records, and current-user/session pointers use
-temporary-file rename but do not apply the account file's explicit secret
-permissions. The saved log level also uses temporary-file rename.
+A failed write names the step that failed and the paths it was working on, and
+leaves the target as it was. Once the rename is done the write counts as
+complete: a directory that cannot be synced is logged as a warning.
+
+The other state directories, from the base path down to the network, session,
+pairing-user and materials directories and the script project root, are also
+created `0700` on Unix. The core database (`core.sqlite3` and the `-wal` and `-shm` files
+SQLite adds) and the lock files get the umask's permissions and rely on those
+directories. `installation` is created once, `0600`, and never replaced.
+
+A replaced file does not keep its mode, so a state file readable by other users
+becomes owner-only on its next write. A file written only once, such as
+`device-storage.json`, and directories that already exist keep their
+permissions, so an install made by an older version keeps them until
+`chmod -R go-rwx` is run on the base path. Files written for other programs,
+such as `stack publish` and `stack bundle` output, take the umask's
+permissions.
 
 Malformed account, session, or paired-host JSON is a startup or command error
 when that data is loaded. Malformed core JSON is warned about and loaded as
@@ -1750,9 +1772,9 @@ rotates with every fresh checkpoint, and the light client fetches the one the
 descriptor names itself.
 
 A descriptor that lacks one of the three roles, gives two of them the same
-genesis hash (the host routes each role by its genesis), has a `tld` the core
-does not serve (`dot`, `paseo`, `testnet`), has the id `polkadot`, or has no
-`dub` service or no `dotns.popController` is an error for every command. The
+genesis hash (the host routes each role by its genesis), has a `tld` that is not a
+lowercase DNS label, has the id `polkadot`, or has no `dub` service or no
+`dotns.popController` is an error for every command. The
 CLI's own username reads (`register-name`, `identity-check`, `attest`) go
 through that controller without looking it up on chain; the signing host's
 core still discovers its controller on chain.
@@ -1812,8 +1834,8 @@ the relay, People, Asset Hub or Bulletin; a newer published copy that runs over
 RPC but names no such `lightSpec` is that error too, rather than a fall back to
 the shipped copy, whose chains may have restarted since.
 `scripts/update-stacks.sh` refreshes the
-shipped copies, and the daily chain-spec workflow carries the refresh in one PR
-with its changeset. `truapi-host stack bundle` refuses a copy that changes the
+shipped copies, and the daily `update-stacks.yml` workflow opens a PR with the
+refresh and its changeset. `truapi-host stack bundle` refuses a copy that changes the
 `tld` of the copy at `--out`, and a built-in network's copy the CLI cannot run
 on over either chain backend.
 

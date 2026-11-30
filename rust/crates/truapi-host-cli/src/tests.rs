@@ -16,7 +16,16 @@ async fn unfinished_session(base_path: &Path, name: &str) -> Result<SigningHostS
 	let network = Network::default().bundled_stack(ChainBackend::Rpc);
 	let catalog = SessionCatalog::new(base_path.to_path_buf(), network.namespace())?;
 	catalog.set_current(name)?;
-	start_signing_host(&SigningHostArgs::default(), catalog, name.to_string(), network, None).await
+	let core_stack = network.core_stack()?;
+	start_signing_host(
+		&SigningHostArgs::default(),
+		catalog,
+		name.to_string(),
+		network,
+		core_stack,
+		None,
+	)
+	.await
 }
 
 fn finish_session_account(session: &SigningHostSession) -> Result<Vec<u8>> {
@@ -106,9 +115,13 @@ async fn session_selection_activates_a_finished_account_without_reprovisioning()
 #[tokio::test]
 async fn session_selection_preserves_the_active_profile_when_promotion_cannot_commit() -> Result<()>
 {
-	for (name, slash_command) in
-		[(DEFAULT_SESSION_NAME, false), ("pending", true), ("pending", false)]
-	{
+	// The blocked pointer cannot be read, so the catalog falls back to the provisioned sessions,
+	// which never include the default profile.
+	for (name, slash_command, unpointed) in [
+		(DEFAULT_SESSION_NAME, false, CurrentSession::Fresh),
+		("pending", true, CurrentSession::Recovered("pending".to_string())),
+		("pending", false, CurrentSession::Recovered("pending".to_string())),
+	] {
 		let temporary = tempfile::tempdir()?;
 		let mut session = unfinished_session(temporary.path(), name).await?;
 		let profile = session.profile.clone().unwrap();
@@ -127,8 +140,8 @@ async fn session_selection_preserves_the_active_profile_when_promotion_cannot_co
 			std::fs::write(path, bytes)?;
 		}
 		let role = session.catalog.profile(DEFAULT_SESSION_NAME)?;
-		let blocked_pointer =
-			role.path.join(format!(".current-session.{}.tmp", std::process::id()));
+		let blocked_pointer = role.path.join("current-session");
+		std::fs::remove_file(&blocked_pointer)?;
 		std::fs::create_dir(&blocked_pointer)?;
 		let runtime = session.runtime.clone();
 		let resets = session.runtime_factory.connection_reset().unwrap();
@@ -149,13 +162,7 @@ async fn session_selection_preserves_the_active_profile_when_promotion_cannot_co
 				resets.has_changed()?,
 				std::fs::read(profile.account_base_path.join("accounts.json"))?,
 			),
-			(
-				true,
-				Some(&profile),
-				CurrentSession::Pointed(name.to_string()),
-				false,
-				accounts.clone(),
-			)
+			(true, Some(&profile), unpointed, false, accounts.clone())
 		);
 		for (path, bytes) in &contents {
 			assert_eq!(
@@ -166,7 +173,8 @@ async fn session_selection_preserves_the_active_profile_when_promotion_cannot_co
 			);
 		}
 
-		std::fs::remove_dir(blocked_pointer)?;
+		std::fs::remove_dir(&blocked_pointer)?;
+		std::fs::write(&blocked_pointer, format!("{name}\n"))?;
 		if slash_command {
 			switch_session(&mut session, "pending".to_string()).await?;
 		} else {
@@ -245,6 +253,16 @@ async fn session_selection_failure_keeps_the_working_identity_and_responders() -
 	Ok(())
 }
 
+/// A session kept in `path`, with its product storage under `storage`.
+fn session_profile_at(path: &Path) -> SessionProfile {
+	SessionProfile {
+		name: "test".to_string(),
+		path: path.to_path_buf(),
+		product_storage_dir: path.join("storage"),
+		account_base_path: path.to_path_buf(),
+	}
+}
+
 /// Without a local session every restart fails the same way, so `/pair`
 /// has to end with the failure instead of restarting forever.
 #[tokio::test]
@@ -252,8 +270,11 @@ async fn a_responder_without_a_local_session_stops_instead_of_restarting() {
 	let profile = tempfile::tempdir().unwrap();
 	let (runtime, _platform) = build_signing_runtime(
 		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
-		profile.path().to_path_buf(),
-		profile.path().join("storage"),
+		crate::network::Network::PaseoNextV2
+			.bundled_stack(ChainBackend::Rpc)
+			.core_stack()
+			.unwrap(),
+		&session_profile_at(profile.path()),
 		ApprovalPolicy::AutoAccept,
 		None,
 		None,
@@ -277,8 +298,11 @@ async fn the_signing_runtime_keeps_its_core_database_in_the_profile_directory() 
 	let profile = tempfile::tempdir().unwrap();
 	let (runtime, _platform) = build_signing_runtime(
 		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
-		profile.path().to_path_buf(),
-		profile.path().join("storage"),
+		crate::network::Network::PaseoNextV2
+			.bundled_stack(ChainBackend::Rpc)
+			.core_stack()
+			.unwrap(),
+		&session_profile_at(profile.path()),
 		ApprovalPolicy::AutoAccept,
 		None,
 		None,
@@ -311,8 +335,11 @@ async fn a_core_database_this_build_cannot_open_asks_for_cleanup() {
 	let build = || {
 		build_signing_runtime(
 			&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
-			profile.clone(),
-			profile.join("storage"),
+			crate::network::Network::PaseoNextV2
+				.bundled_stack(ChainBackend::Rpc)
+				.core_stack()
+				.unwrap(),
+			&session_profile_at(&profile),
 			ApprovalPolicy::AutoAccept,
 			None,
 			None,
@@ -650,9 +677,10 @@ async fn script_completion_removes_the_private_frame_socket_before_returning() -
 		let directory = socket.parent().context("socket has no directory")?;
 		assert!(socket.exists());
 		let product = frame_server::ProductSelection::new(
-			ProductId::for_test("script-cleanup.testnet"),
+			ProductId::for_test("script-cleanup.dot"),
 			ExecutableKind::App,
-		);
+			&network::Network::default().bundled_stack(ChainBackend::Rpc).core_stack()?,
+		)?;
 		let result = with_frame_server(
 			Arc::new(UnusedRuntimeFactory),
 			product,
