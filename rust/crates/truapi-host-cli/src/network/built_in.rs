@@ -18,7 +18,7 @@ use trinity_stack::{Accepted, Descriptor, Fetched, Pointer, Status, accept};
 use super::{Network, Stack};
 use crate::{
 	chain::ChainAccess,
-	platform::atomic_write,
+	file_access::{self, FileAccess},
 	stack_descriptor::{
 		FetchError, MAX_FETCH_BYTES, describe_pin_change, fetch, light_client_chains, pointer_of,
 		reads_same, refused, unix_now,
@@ -383,7 +383,7 @@ fn replace_older_copy(
 ) -> Result<()> {
 	let lock_path = path.with_extension("json.lock");
 	if let Some(directory) = lock_path.parent() {
-		fs::create_dir_all(directory)
+		file_access::create_dir_all(directory, FileAccess::Private)
 			.with_context(|| format!("could not create {}", directory.display()))?;
 	}
 	let lock = fs::OpenOptions::new()
@@ -405,7 +405,7 @@ fn replace_older_copy(
 	let newer = accept(pointer, kept.as_deref(), Fetched::Document(published), now_unix_seconds)
 		.is_ok_and(|taken| taken.status == Status::Updated);
 	if newer {
-		atomic_write(path, published)?;
+		file_access::write_atomically(path, published, FileAccess::Private)?;
 	}
 	Ok(())
 }

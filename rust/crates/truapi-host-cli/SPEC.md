@@ -1708,8 +1708,8 @@ cached-signer lookup.
 
 The account store, the signing host's cleartext storage, product, core and
 device storage, session metadata, paired-host records, the current-user and
-current-session pointers, the saved log level and kept light specs are all
-written the same way:
+current-session pointers, the saved log level, kept light specs and the stack
+descriptors a host kept are all written the same way:
 
 - create missing parent directories, `0700` on Unix;
 - write a new temporary file beside the target, created `0600` on Unix;
@@ -1721,9 +1721,9 @@ A failed write names the step that failed and the paths it was working on, and
 leaves the target as it was. Once the rename is done the write counts as
 complete: a directory that cannot be synced is logged as a warning.
 
-The other state directories, from the base path down to the network, session,
-pairing-user and materials directories and the script project root, are also
-created `0700` on Unix. The core database (`core.sqlite3` and the `-wal` and `-shm` files
+The other state directories, from the base path down to the `stacks`, network,
+session, pairing-user and materials directories and the script project root,
+are also created `0700` on Unix. The core database (`core.sqlite3` and the `-wal` and `-shm` files
 SQLite adds) and the lock files get the umask's permissions and rely on those
 directories. `installation` is created once, `0600`, and never replaced.
 
