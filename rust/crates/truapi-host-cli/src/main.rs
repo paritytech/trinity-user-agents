@@ -20,6 +20,7 @@ mod chat;
 mod cleartext_storage;
 mod contacts;
 mod dotns_read;
+mod file_access;
 mod frame_server;
 #[cfg(feature = "test-host")]
 mod funding_host;
@@ -43,6 +44,7 @@ mod stack_descriptor;
 mod terminal_ui;
 mod transcript;
 mod update;
+mod username_search;
 
 use std::{
 	collections::HashMap,
@@ -87,6 +89,7 @@ use truapi::{
 use crate::{
 	accounts::{ResolveSignerConfig, ResolvedSigner, SignerAccount},
 	chain::{ChainAccess, ChainBackend},
+	file_access::FileAccess,
 	network::{Network, NetworkSource, STACK_ENV, Stack, StackArg},
 	platform::{ApprovalPolicy, CliPlatform, CliStoragePaths},
 	sessions::{
@@ -221,8 +224,8 @@ fn load_log_level(base_path: &Path) -> Result<Option<LogLevel>> {
 
 fn store_log_level(base_path: &Path, level: LogLevel) -> Result<()> {
 	let path = base_path.join(LOG_LEVEL_FILE);
-	platform::atomic_write(&path, format!("{level}\n").as_bytes())
-		.with_context(|| format!("persist saved log level {}", path.display()))
+	file_access::write_atomically(&path, format!("{level}\n").as_bytes(), FileAccess::Private)
+		.context("persist saved log level")
 }
 
 #[derive(Clone)]
@@ -1822,7 +1825,7 @@ fn build_signing_runtime(
 	pocket: Option<Arc<pocket::CliPocketHost>>,
 ) -> Result<(Arc<HostRuntime<SigningHost>>, Arc<CliPlatform>)> {
 	let storage_path = profile.path.clone();
-	std::fs::create_dir_all(&storage_path)
+	file_access::create_dir_all(&storage_path, FileAccess::Private)
 		.with_context(|| format!("creating state directory {}", storage_path.display()))?;
 	let core_db = futures::executor::block_on(truapi::store::Db::open(
 		truapi::store::core_db_config(&storage_path),
@@ -3426,6 +3429,7 @@ async fn pairing_interactive_loop(
 			ShellCommand::Approval(_) |
 			ShellCommand::Session(_) |
 			ShellCommand::Profile(_) |
+			ShellCommand::Search(_) |
 			ShellCommand::Renew => {
 				ui.error("command is only available on the signing host");
 			},
@@ -3841,6 +3845,7 @@ async fn execute_interactive_operation(
 		},
 		ShellCommand::Renew => run_renew(session).await?,
 		ShellCommand::Profile(command) => run_profile_command(session, command).await?,
+		ShellCommand::Search(prefix) => run_search(session, &prefix).await?,
 		ShellCommand::Login => bail!("/login is only available on the pairing host"),
 		ShellCommand::Logout => bail!("/logout is only available on the pairing host"),
 		ShellCommand::Product(_) | ShellCommand::Devices(_) | ShellCommand::Approval(_) => {
@@ -3982,6 +3987,7 @@ async fn execute_non_interactive_command(
 		},
 		ShellCommand::Renew => run_renew(session).await?,
 		ShellCommand::Profile(command) => run_profile_command(session, command).await?,
+		ShellCommand::Search(prefix) => run_search(session, &prefix).await?,
 	}
 	Ok(None)
 }
@@ -3998,6 +4004,11 @@ async fn run_profile_command(session: &SigningHostSession, command: ProfileComma
 		},
 	};
 	terminal_ui::output_info(output);
+	Ok(())
+}
+
+async fn run_search(session: &SigningHostSession, prefix: &str) -> Result<()> {
+	terminal_ui::output_info(username_search::search(&session.network, prefix).await?);
 	Ok(())
 }
 
