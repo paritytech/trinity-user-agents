@@ -56,6 +56,7 @@ private extension ChatInteractorPagingTests {
             chatId: chatId,
             engine: engine,
             reactionRepository: reactions,
+            reclaimCoinsService: StubReclaimCoinsService(),
             usernameStorage: StubUsernameStorage(),
             foregroundVisibilityReporter: nil,
             notificationsCleaner: StubPushNotificationsCleaner()
