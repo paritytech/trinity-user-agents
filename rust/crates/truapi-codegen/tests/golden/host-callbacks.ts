@@ -10,7 +10,6 @@ import {
   AllocatableResource,
   Bytes32,
   ChatRoomConfig,
-  ChatRoomParticipation,
   CodeFormat,
   ExecutableKind,
   FundingDirection,
@@ -180,22 +179,24 @@ export type ChatFeedOutcome =
 export type ChatRoomChangeOutcome = "Applied" | "Unsupported";
 
 /**
- * What the host keeps for one room of a product.
+ * How the product takes part in one room, as the host keeps it.
  *
  * `ChatPlatform::chat_room` answers it, so the core reads the room and its
  * configuration in one host call.
  */
-export interface ChatRoomState {
+export type ChatRoomState =
   /**
-   * Whether the product hosts the room or takes part in it as a bot.
+   * The product never created the room.
    */
-  participatingAs: ChatRoomParticipation;
-
+  | { tag: "Unknown"; value?: undefined }
   /**
-   * The configuration of the last `create_chat_room` of the room.
+   * The product takes part in the room as a bot.
    */
-  config: ChatRoomConfig;
-}
+  | { tag: "Bot"; value?: undefined }
+  /**
+   * The product hosts the room.
+   */
+  | { tag: "Hosted"; value: { config: ChatRoomConfig } };
 
 /**
  * Core-owned host-private storage slots. Products never address these slots;
@@ -1161,17 +1162,20 @@ export const ChatRoomChangeOutcome: S.Codec<ChatRoomChangeOutcome> = S.lazy(
 );
 
 /**
- * What the host keeps for one room of a product.
+ * How the product takes part in one room, as the host keeps it.
  *
  * `ChatPlatform::chat_room` answers it, so the core reads the room and its
  * configuration in one host call.
  */
 export const ChatRoomState: S.Codec<ChatRoomState> = S.lazy(
   (): S.Codec<ChatRoomState> =>
-    S.Struct({
-      participatingAs: ChatRoomParticipation,
-      config: ChatRoomConfig,
-    }) as S.Codec<ChatRoomState>,
+    S.TaggedUnion({
+      Unknown: S._void,
+      Bot: S._void,
+      Hosted: S.Struct({ config: ChatRoomConfig }) as S.Codec<{
+        config: ChatRoomConfig;
+      }>,
+    }),
 );
 
 /**
@@ -1929,20 +1933,16 @@ export interface ChatPlatform {
   ): AsyncIterable<Result<HostChatListSubscribeItem, GenericError>>;
 
   /**
-   * What the host keeps for one room of the product, read one time.
+   * How the product takes part in one room, read one time.
    *
    * The core calls it once before each change to a room: to check that the
    * product hosts the room, and to read whether the host stores its
    * messages. It calls it once before each query it asks the product, to
    * read which queries the product answers. The host looks the room up
-   * among the rooms of the product only. ``undefined`` is a room that the product
-   * never created. A host that cannot read its rooms returns an error, not
-   * ``undefined``.
+   * among the rooms of the product only. A host that cannot read its rooms
+   * returns an error, not `ChatRoomState::Unknown`.
    */
-  chatRoom(
-    product: ProductContext,
-    roomId: string,
-  ): Promise<ChatRoomState | undefined>;
+  chatRoom(product: ProductContext, roomId: string): Promise<ChatRoomState>;
 
   /**
    * Replace the name, description, icon and empty-room text of a room.
