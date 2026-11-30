@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import GPURendering
 import Metal
+import Observation
 import simd
 import TrUAPIHost
 
@@ -23,13 +24,18 @@ enum MaterialStackRendererError: Error {
 }
 
 /// Draws one node's ready layers in order over its base, each layer reading the output of the one before it.
+@Observable
 final class MaterialStackRenderer: GPURenderableProtocol {
     let family: GPURendererFamily = .materials
     let wantsContinuousFrames: Bool
     let wantsMotion: Bool
 
     /// How long each layer's pipeline took to get, in milliseconds. A cached pipeline takes next to none.
-    private(set) var compileMilliseconds: [Double] = []
+    @ObservationIgnored private(set) var compileMilliseconds: [Double] = []
+    /// Counts the Bases uploaded. Views observe it to redraw once the first Base is in.
+    private(set) var baseRevision = 0
+    /// Whether a Base has been uploaded. Until then the renderer draws nothing over its node.
+    var hasBase: Bool { baseRevision > 0 }
 
     private static let quadCorners: [SIMD2<Float>] = [SIMD2(-1, -1), SIMD2(1, -1), SIMD2(-1, 1), SIMD2(1, 1)]
 
@@ -37,11 +43,11 @@ final class MaterialStackRenderer: GPURenderableProtocol {
     private let noiseSeed: UInt32
     private let images: MaterialImages
     private let noiseCache: MaterialNoiseCache
-    private var context: GPUContextProtocol?
-    private var compiled: [CompiledLayer] = []
-    private var noise: MTLTexture?
-    private var base: MTLTexture?
-    private var scratch: [MTLTexture] = []
+    @ObservationIgnored private var context: GPUContextProtocol?
+    @ObservationIgnored private var compiled: [CompiledLayer] = []
+    @ObservationIgnored private var noise: MTLTexture?
+    @ObservationIgnored private var base: MTLTexture?
+    @ObservationIgnored private var scratch: [MTLTexture] = []
 
     /// `images` holds every image argument of `layers`, loaded and checked.
     init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages, noiseCache: MaterialNoiseCache) {
@@ -75,6 +81,7 @@ final class MaterialStackRenderer: GPURenderableProtocol {
     func setBase(_ image: CGImage) throws {
         guard let context else { throw MaterialStackRendererError.notPrepared }
         base = try context.texture(from: image)
+        baseRevision += 1
     }
 
     func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture) {

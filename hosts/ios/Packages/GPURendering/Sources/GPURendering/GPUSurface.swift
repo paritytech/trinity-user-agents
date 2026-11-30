@@ -9,6 +9,8 @@ public struct GPUSurface: UIViewRepresentable {
     let context: GPUContextProtocol
     let systemState: GPUSystemState
     let isVisible: Bool
+    /// Changing it asks for one redraw, for content the renderable changed in place.
+    let contentRevision: Int
     let onStats: @MainActor (GPUFrameStats) -> Void
     let onPlain: @MainActor () -> Void
 
@@ -18,6 +20,7 @@ public struct GPUSurface: UIViewRepresentable {
         context: GPUContextProtocol,
         systemState: GPUSystemState,
         isVisible: Bool = true,
+        contentRevision: Int = 0,
         onStats: @escaping @MainActor (GPUFrameStats) -> Void = { _ in },
         onPlain: @escaping @MainActor () -> Void = {}
     ) {
@@ -25,6 +28,7 @@ public struct GPUSurface: UIViewRepresentable {
         self.context = context
         self.systemState = systemState
         self.isVisible = isVisible
+        self.contentRevision = contentRevision
         self.onStats = onStats
         self.onPlain = onPlain
     }
@@ -51,6 +55,7 @@ public struct GPUSurface: UIViewRepresentable {
         coordinator.onStats = onStats
         coordinator.onPlain = onPlain
         coordinator.update(view: view, isVisible: isVisible)
+        coordinator.update(contentRevision: contentRevision)
     }
 
     public static func dismantleUIView(_ view: GPUSurfaceView, coordinator: Coordinator) {
@@ -83,6 +88,7 @@ public struct GPUSurface: UIViewRepresentable {
         private var latestMotion: MotionReading?
         private var recentMilliseconds: [Double] = []
         private var lastReport: CFTimeInterval = 0
+        private var contentRevision = 0
 
         init(context: GPUContextProtocol, systemState: GPUSystemState) {
             self.context = context
@@ -138,6 +144,13 @@ extension GPUSurface.Coordinator {
         guard view.drawableSize != size else { return }
         view.drawableSize = size
         if view.enableSetNeedsDisplay { view.setNeedsDisplay() }
+    }
+
+    func update(contentRevision revision: Int) {
+        guard revision != contentRevision else { return }
+        contentRevision = revision
+        guard let view, view.enableSetNeedsDisplay else { return }
+        view.setNeedsDisplay()
     }
 
     func stop() {

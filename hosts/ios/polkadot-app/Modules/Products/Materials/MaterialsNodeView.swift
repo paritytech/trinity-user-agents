@@ -50,7 +50,6 @@ struct MaterialsNodeView: View {
     let face: MaterialsFace
 
     @State private var size: CGSize = .zero
-    @State private var baseKey: BaseKey?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.materialsVisible) private var isVisible
 
@@ -80,7 +79,7 @@ private extension MaterialsNodeView {
     }
 
     var isSurfaceDrawing: Bool {
-        renderer != nil && baseKey == currentBaseKey
+        renderer?.hasBase == true
     }
 
     @ViewBuilder
@@ -91,6 +90,7 @@ private extension MaterialsNodeView {
                 context: face.gpuContext,
                 systemState: .shared,
                 isVisible: isVisible,
+                contentRevision: renderer.baseRevision,
                 onStats: { [index, face] stats in face.record(stats, at: index) },
                 onPlain: { [index, face] in face.fallBackOverBudget(at: index) }
             )
@@ -101,11 +101,7 @@ private extension MaterialsNodeView {
 
     /// The Base is the children as the card draws them, so it carries the environment the card gives them.
     func snapshotBase() {
-        let key = currentBaseKey
-        guard let renderer, size.width > 0, size.height > 0 else {
-            baseKey = nil
-            return
-        }
+        guard let renderer, size.width > 0, size.height > 0 else { return }
         let snapshot = ImageRenderer(
             content: children
                 .frame(width: size.width, height: size.height)
@@ -113,15 +109,7 @@ private extension MaterialsNodeView {
                 .environment(\.colorScheme, .dark)
         )
         snapshot.scale = displayScale
-        guard let image = snapshot.cgImage else {
-            baseKey = nil
-            return
-        }
-        do {
-            try renderer.setBase(image)
-            baseKey = key
-        } catch {
-            baseKey = nil
-        }
+        guard let image = snapshot.cgImage else { return }
+        try? renderer.setBase(image)
     }
 }
