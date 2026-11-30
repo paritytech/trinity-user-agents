@@ -110,13 +110,104 @@ markers! {
 	/// names the chain and the budget, never an account or a call.
 	CHAIN_FOLLOW_BUDGET_REACHED = "truapi.chain.follow_budget_reached" => Export(Warn);
 
+	/// A chain call failed. Carries `kind`, the failure's own label, `method`,
+	/// the call's own tag, `seen`, how many times that pair has failed in a row,
+	/// and `chain`, the genesis hash it was made against, where the failure was
+	/// raised against one.
+	CHAIN_CALL_FAILED = "truapi.chain.call_failed" => Export(Warn);
+
+	/// A chain follow ended before it was asked to, and is torn down rather
+	/// than resumed, so a caller holding its id has to open a new one. Carries
+	/// `chain`, the genesis hash it followed, and `loss`, which of the three
+	/// ways it ended.
+	CHAIN_FOLLOW_INTERRUPTED = "truapi.chain.follow_interrupted" => Export(Warn);
+
 	/// A `tracing` warning raised anywhere in the crate. Detail is the event's own
-	/// message, which is written for operators and names no person.
-	TRACING_WARN = "truapi.tracing.warn" => Export(Warn);
+	/// message, written for whoever reads a device, so it stays on the device. A
+	/// warning worth exporting carries a marker of its own.
+	TRACING_WARN = "truapi.tracing.warn" => Local;
 
 	/// A `tracing` error raised anywhere in the crate. Detail is the event's own
-	/// message, which is written for operators and names no person.
-	TRACING_ERROR = "truapi.tracing.error" => Export(Error);
+	/// message, written for whoever reads a device, so it stays on the device. An
+	/// error worth exporting carries a marker of its own.
+	TRACING_ERROR = "truapi.tracing.error" => Local;
+
+	// --------------------------------------------------------- wire dispatch
+	//
+	// A frame the core could not act on. Every value is a count: a trait or
+	// method id, a message type, a protocol version, or a frame's length. None
+	// of them carries a payload, so what a product sent stays on the device.
+
+	/// A product frame did not decode, so the product waits for a response that
+	/// never comes. Carries `frame_len`.
+	WIRE_UNDECODABLE_FRAME = "truapi.wire.undecodable_frame" => Export(Error);
+
+	/// A request arrived in a protocol version this core does not know. Carries
+	/// `trait_id`, `method_id`, `version` and `newest_version`.
+	WIRE_VERSION_REFUSED = "truapi.wire.version_refused" => Export(Error);
+
+	/// A request method was handed a message type it cannot receive. Carries
+	/// `trait_id`, `method_id` and `message_type`.
+	WIRE_REQUEST_MESSAGE_TYPE = "truapi.wire.request_message_type" => Export(Error);
+
+	/// A subscription was handed a message type it cannot receive. Carries
+	/// `trait_id`, `method_id` and `message_type`.
+	WIRE_SUBSCRIPTION_MESSAGE_TYPE = "truapi.wire.subscription_message_type" => Export(Error);
+
+	/// A request arrived under an id already in flight, so it was dropped rather
+	/// than leaving two calls sharing one id. Carries `trait_id` and `method_id`.
+	WIRE_REQUEST_ID_IN_FLIGHT = "truapi.wire.request_id_in_flight" => Export(Error);
+
+	/// A frame named a trait and method pair this core does not implement.
+	/// Carries `trait_id` and `method_id`.
+	WIRE_UNKNOWN_DISCRIMINANT = "truapi.wire.unknown_discriminant" => Export(Error);
+
+	// --------------------------------------------------------------- durable
+
+	/// A durable failure named a domain the registry does not list, so nothing
+	/// decides whether it is built again. Carries `id` alone. The domain's own
+	/// label stays on the device, because the condition this marker fires on is
+	/// that no set the core holds contains it, which leaves nothing to gate it
+	/// against.
+	DURABLE_DOMAIN_NOT_REGISTERED = "truapi.durable.domain_not_registered" => Export(Error);
+
+	/// The stream of waiting durable submissions ended, so none is observed
+	/// again until the runtime is built afresh. Carries nothing.
+	DURABLE_SUBMISSIONS_UNOBSERVABLE = "truapi.durable.submissions_unobservable" => Export(Error);
+
+	// ---------------------------------------------------------- funding store
+	//
+	// What funding keeps between runs, rather than what one session did. These
+	// carry no session labels and no `funding.ref`, so they sit outside the
+	// `truapi.funding.` contract below. A record the core cannot read is left
+	// in place rather than dropped, so a later build can still read it.
+	// `table` is a table name written in this crate.
+
+	/// Stored funding records are of an older format than this build reads, and
+	/// were left in place. Raised once a table, carrying `table`, `records`,
+	/// how many there were, `stored`, the oldest format among them, and
+	/// `format`, the one this build reads.
+	FUNDING_STORE_RECORD_OLDER_FORMAT = "truapi.funding_store.record_older_format" => Export(Error);
+
+	/// Stored funding records did not decode, and were left in place. Raised
+	/// once a table, carrying `table` and `records`, how many there were.
+	FUNDING_STORE_RECORD_UNDECODABLE = "truapi.funding_store.record_undecodable" => Export(Error);
+
+	/// The funding resume marker could not be left in place or could not be
+	/// cleared, so the next launch starts funding when it should not, or does
+	/// not when it should. Carries `op`, either `write` or `remove`, and
+	/// `cause`, the io error's own kind.
+	FUNDING_STORE_RESUME_MARKER_UNWRITTEN = "truapi.funding_store.resume_marker_unwritten" => Export(Error);
+
+	// ------------------------------------------------------- funding provider
+	//
+	// What a provider sent that this core cannot act on, as opposed to how a
+	// session went.
+
+	/// A provider's answer to a cancel does not fit the session it answers, so
+	/// the cancel is recorded as refused and the user may ask again. Carries
+	/// `kind`, the answer's own variant name.
+	FUNDING_PROVIDER_CANCEL_ANSWER_UNFIT = "truapi.funding_provider.cancel_answer_unfit" => Export(Warn);
 
 	// ------------------------------------------------------- funding facts
 	//
@@ -298,10 +389,13 @@ markers! {
 
 	// ------------------------------------------------------------ ws bridge
 	//
-	// The local WebSocket bridge a product's web view talks to. Details carry
-	// ports, counts and socket errors, never product payloads. None of these is
-	// an error: the bridge recovers from every one of them, by rebinding, by
-	// retrying, or by dropping the one connection that failed.
+	// The local WebSocket bridge a product's web view talks to. Every detail
+	// that leaves the device carries a port, a count or the kind of error,
+	// never a peer's address, a product payload, or a sentence an error wrote
+	// about either. The two that record a connection opening and closing name
+	// the peer, and stay on the device for it. None of these is an error: the
+	// bridge recovers from every one of them, by rebinding, by retrying, or by
+	// dropping the one connection that failed.
 
 	/// The bridge's listener came up. Detail carries the port and runtime id.
 	WS_BRIDGE_STARTED = "truapi.ws_bridge.started" => Local;
@@ -324,43 +418,55 @@ markers! {
 	/// A text frame was dropped because the bridge speaks binary.
 	WS_BRIDGE_TEXT_FRAME_IGNORED = "truapi.ws_bridge.text_frame_ignored" => Export(Warn);
 
-	/// One execution reached its connection limit.
+	/// One execution reached its connection limit. Detail carries the refused
+	/// connection's port.
 	WS_BRIDGE_CONNECTION_LIMIT_EXECUTION = "truapi.ws_bridge.connection_limit_execution" => Export(Warn);
 
-	/// The bridge reached its total connection limit across executions.
+	/// The bridge reached its total connection limit across executions. Detail
+	/// carries the refused connection's port.
 	WS_BRIDGE_CONNECTION_LIMIT_TOTAL = "truapi.ws_bridge.connection_limit_total" => Export(Warn);
 
-	/// A half-finished handshake was evicted to make room.
+	/// A half-finished handshake was evicted to make room. Detail carries the
+	/// port of the connection admitted in its place, because the evicted one is
+	/// a task whose address the backlog does not keep.
 	WS_BRIDGE_HANDSHAKE_BACKLOG_EVICTED = "truapi.ws_bridge.handshake_backlog_evicted" => Export(Warn);
 
-	/// A handshake ran out of time.
+	/// A handshake ran out of time. Detail carries the connection's port.
 	WS_BRIDGE_HANDSHAKE_TIMEOUT = "truapi.ws_bridge.handshake_timeout" => Export(Warn);
 
-	/// A connection was refused because its token did not match.
+	/// A connection was refused because its token did not match. Detail carries
+	/// the refused connection's port.
 	WS_BRIDGE_REJECT_UNAUTHORIZED = "truapi.ws_bridge.reject_unauthorized" => Export(Warn);
 
-	/// An execution was revoked while one of its connections was still setting up.
+	/// An execution was revoked while one of its connections was still setting
+	/// up. Detail carries the connection's port.
 	WS_BRIDGE_CONNECTION_REVOKED_DURING_SETUP = "truapi.ws_bridge.connection_revoked_during_setup" => Export(Warn);
 
-	/// The listener could not accept. Detail carries the socket error.
+	/// The listener could not accept. Detail carries the socket error's kind.
 	WS_BRIDGE_ACCEPT_ERROR = "truapi.ws_bridge.accept_error" => Export(Warn);
 
-	/// A frame could not be decoded. Detail carries the protocol error.
+	/// A frame the product sent could not be handled. Detail names which error
+	/// the runtime gave, never a decoder's reason or the frame's own bytes.
 	WS_BRIDGE_FRAME_ERROR = "truapi.ws_bridge.frame_error" => Export(Warn);
 
-	/// A handshake failed. Detail carries the reason.
+	/// A handshake failed. Detail names which error, never a status line or a
+	/// close reason the peer wrote.
 	WS_BRIDGE_HANDSHAKE_ERROR = "truapi.ws_bridge.handshake_error" => Export(Warn);
 
-	/// A read failed. Detail carries the socket error.
+	/// A read failed. Detail names which error, with the socket kind behind an
+	/// I/O one.
 	WS_BRIDGE_READ_ERROR = "truapi.ws_bridge.read_error" => Export(Warn);
 
-	/// A send failed. Detail carries the socket error.
+	/// A send failed. Detail names which error, with the socket kind behind an
+	/// I/O one.
 	WS_BRIDGE_SEND_ERROR = "truapi.ws_bridge.send_error" => Export(Warn);
 
-	/// The listener was lost and the socket was dropped to free its port.
+	/// The listener was lost and the socket was dropped to free its port. Detail
+	/// carries the socket error's kind.
 	WS_BRIDGE_LISTENER_LOST = "truapi.ws_bridge.listener_lost" => Export(Warn);
 
-	/// The listener could not be rebound. Detail carries the reason.
+	/// The listener could not be rebound. Detail carries the socket error's
+	/// kind.
 	WS_BRIDGE_RELISTEN_FAILED = "truapi.ws_bridge.relisten_failed" => Export(Warn);
 }
 

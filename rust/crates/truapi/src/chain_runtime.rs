@@ -476,6 +476,17 @@ enum FollowLoss {
 }
 
 impl FollowLoss {
+	/// The label this loss leaves the device under, a closed set so a reader
+	/// can tell a connection closing under a follow from a follow that failed
+	/// on a connection still up.
+	fn label(self) -> &'static str {
+		match self {
+			Self::ConnectionClosed => "connection_closed",
+			Self::StoppedByNode => "stopped_by_node",
+			Self::Failed => "failed",
+		}
+	}
+
 	/// The clause naming this loss in the failure the caller reads.
 	fn clause(self) -> &'static str {
 		match self {
@@ -2017,6 +2028,15 @@ impl ChainConnection {
 	/// as why. Cleanup never aborts, same as [`Self::deliver_follow_event`].
 	fn interrupt_follow(&self, local_follow_id: &str, failure: RuntimeFailure, loss: FollowLoss) {
 		warn!(%failure, follow = local_follow_id, "chain follow interrupted");
+		// The line above keeps the failure and the follow id on the device. What
+		// leaves names the chain and which of the three ways the follow ended,
+		// since a follow id is this run's own label and the failure is a
+		// message. Without the loss a phone changing network reads the same as
+		// a protocol fault.
+		crate::logging::CoreEvent::new(crate::markers::CHAIN_FOLLOW_INTERRUPTED)
+			.text("chain", hex::encode(&self.genesis_hash))
+			.text("loss", loss.label())
+			.emit();
 		// Recorded before the follow is forgotten, so the runtime can still
 		// tell a caller why the id it holds stopped working.
 		self.remember_lost_follow(local_follow_id, loss);
