@@ -43,9 +43,45 @@ struct GPUContextTests {
         #expect(TextureShape(texture) == TextureShape(pixelFormat: .r8Unorm, width: 4, height: 3))
         #expect(Data(readBack) == bytes)
     }
+
+    /// A Material reads an image argument's channels as floats from 0 to 1, in the image's own order.
+    @Test func imageArgumentUploadsAsFloatsWithTheChannelsTheShaderReads() throws {
+        let context = try GPUContext()
+        let image = try Self.image(rgba: [255, 0, 51, 255, 0, 102, 255, 255], width: 2, height: 1)
+
+        let texture = try context.texture(floatChannels: 2, from: image)
+
+        var readBack = [Float](repeating: -1, count: 4)
+        readBack.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            texture.getBytes(base, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 2, 1), mipmapLevel: 0)
+        }
+        #expect(TextureShape(texture) == TextureShape(pixelFormat: .rg32Float, width: 2, height: 1))
+        #expect(zip(readBack, [1, 0, 0, 0.4]).allSatisfy { abs($0 - $1) < 0.002 })
+    }
 }
 
 private extension GPUContextTests {
+    static func image(rgba bytes: [UInt8], width: Int, height: Int) throws -> CGImage {
+        let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let provider = try #require(CGDataProvider(data: Data(bytes) as CFData))
+        return try #require(
+            CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            )
+        )
+    }
+
     static let source = """
     #include <metal_stdlib>
     using namespace metal;

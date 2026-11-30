@@ -18,18 +18,8 @@ enum MaterialSlotSource: Equatable {
     case base
     case input
     case noise
-}
-
-enum MaterialBindingError: Error, Equatable, CustomStringConvertible {
-    /// Only the noise image can be an image argument for now.
-    case unsupportedImageArgument(layer: Int, argument: UInt32)
-
-    var description: String {
-        switch self {
-        case let .unsupportedImageArgument(layer, argument):
-            "layer \(layer): argument \(argument) is an image other than the noise image"
-        }
-    }
+    /// The image the layer's argument at this index names.
+    case image(argument: UInt32)
 }
 
 /// How one layer is fed: its uniform blocks by role at the core's std140 offsets, and the source of each texture slot.
@@ -38,10 +28,10 @@ struct MaterialBinding {
     /// In slot order.
     let slots: [MaterialSlotSource]
 
-    init(layer: ReadyLayer, index: Int) throws {
+    init(layer: ReadyLayer) {
         self.layer = layer
-        slots = try layer.shader.textures.map { texture in
-            try Self.slotSource(texture.role, layer: layer, index: index)
+        slots = layer.shader.textures.map { texture in
+            Self.slotSource(texture.role, layer: layer)
         }
     }
 
@@ -61,36 +51,22 @@ struct MaterialBinding {
 }
 
 private extension MaterialBinding {
-    static func slotSource(_ role: TextureRole, layer: ReadyLayer, index: Int) throws -> MaterialSlotSource {
+    static func slotSource(_ role: TextureRole, layer: ReadyLayer) -> MaterialSlotSource {
         switch role {
         case .base:
-            return .base
+            .base
         case .input:
-            return .input
+            .input
         case .noise:
-            return .noise
+            .noise
         case let .argument(position):
-            guard imageArgument(of: layer, at: position) == .noise else {
-                throw MaterialBindingError.unsupportedImageArgument(layer: index, argument: position)
-            }
-            return .noise
+            imageArgument(of: layer, at: position) == .noise ? .noise : .image(argument: position)
         }
     }
 
     static func imageArgument(of layer: ReadyLayer, at position: UInt32) -> ImageRef? {
         guard layer.args.indices.contains(Int(position)) else { return nil }
-        switch layer.args[Int(position)] {
-        case let .samplerFloat(image),
-             let .samplerVec2(image),
-             let .samplerVec3(image),
-             let .samplerVec4(image):
-            return image
-        case .float,
-             .vec2,
-             .vec3,
-             .vec4:
-            return nil
-        }
+        return layer.args[Int(position)].sampledImage?.image
     }
 
     func words(for role: UniformRole, inputs: MaterialFrameInputs) -> [UInt32] {
@@ -107,11 +83,17 @@ private extension MaterialBinding {
             Self.floatWords([inputs.resolution.x, inputs.resolution.y])
         case let .argument(position):
             argumentWords(at: position)
-        case .samplingMode:
-            [0]
+        case let .samplingMode(slot):
+            [samplingMode(ofSlot: slot)]
         case .targetFlip:
             Self.floatWords([-1])
         }
+    }
+
+    /// Image arguments are 32-bit floats, which the GPU is told it cannot filter, so their shader filters them.
+    func samplingMode(ofSlot slot: UInt32) -> UInt32 {
+        guard slots.indices.contains(Int(slot)), case .image = slots[Int(slot)] else { return 0 }
+        return 1
     }
 
     func argumentWords(at position: UInt32) -> [UInt32] {

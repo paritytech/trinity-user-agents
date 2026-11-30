@@ -19,15 +19,22 @@ final class MaterialsFace {
 
     private let context: RenderContext
     private let runtimeProvider: TrUAPIHostRuntimeProviding
+    private let imageLoader: MaterialImageLoaderProtocol
     @ObservationIgnored private var resolution: MaterialsResolution?
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []
 
-    init(context: RenderContext, runtimeProvider: TrUAPIHostRuntimeProviding, gpuContext: GPUContextProtocol) {
+    init(
+        context: RenderContext,
+        runtimeProvider: TrUAPIHostRuntimeProviding,
+        gpuContext: GPUContextProtocol,
+        imageLoader: MaterialImageLoaderProtocol
+    ) {
         self.context = context
         self.runtimeProvider = runtimeProvider
         self.gpuContext = gpuContext
+        self.imageLoader = imageLoader
     }
 
     isolated deinit {
@@ -55,18 +62,20 @@ final class MaterialsFace {
         treeRevision += 1
     }
 
-    func model(at index: Int) -> MaterialsNodeModel {
+    func model(at index: Int, childImagesLoaded: Bool) -> MaterialsNodeModel {
         let nodes = materials?.nodes ?? []
         return MaterialsNodeModel(
             node: nodes.indices.contains(index) ? nodes[index] : nil,
             context: context,
-            compile: prepared[index]?.compile ?? .notStarted
+            compile: prepared[index]?.compile ?? .notStarted,
+            childImagesLoaded: childImagesLoaded
         )
     }
 
-    /// The renderer for node `index`, once its layers compiled and only while the node draws them.
-    func renderer(at index: Int) -> MaterialStackRenderer? {
-        guard case .layers = model(at: index).draw else { return nil }
+    /// The renderer for node `index`, once its image arguments loaded and its layers compiled, and only while the
+    /// node draws them.
+    func renderer(at index: Int, childImagesLoaded: Bool) -> MaterialStackRenderer? {
+        guard case .layers = model(at: index, childImagesLoaded: childImagesLoaded).draw else { return nil }
         return prepared[index]?.renderer
     }
 
@@ -132,22 +141,32 @@ private extension MaterialsFace {
     }
 
     func prepare(layers: [ReadyLayer], noiseSeed: UInt32, at index: Int) async {
-        let renderer = MaterialStackRenderer(layers: layers, noiseSeed: noiseSeed)
         let compile: MaterialsCompileState
+        var renderer: MaterialStackRenderer?
         do {
-            try await renderer.prepare(context: gpuContext)
+            let images = try await MaterialImageArguments.load(layers, loader: imageLoader)
+            let stack = MaterialStackRenderer(layers: layers, noiseSeed: noiseSeed, images: images)
+            try await stack.prepare(context: gpuContext)
+            renderer = stack
             compile = .ready
         } catch is CancellationError {
             return
         } catch {
             appendLog("node \(index) compile: \(error)")
-            compile = .failed(layer: (error as? MaterialLayerFailure)?.layer ?? 0)
+            compile = Self.compileState(failingWith: error)
         }
         guard prepared[index]?.layers == layers, prepared[index]?.noiseSeed == noiseSeed else { return }
         prepared[index]?.compile = compile
-        prepared[index]?.renderer = compile == .ready ? renderer : nil
+        prepared[index]?.renderer = renderer
         prepared[index]?.task = nil
         reportFailures()
+    }
+
+    static func compileState(failingWith error: Error) -> MaterialsCompileState {
+        if let image = error as? MaterialImageFailure {
+            return .imageFailed(layer: image.layer, reason: image.reason)
+        }
+        return .failed(layer: (error as? MaterialLayerFailure)?.layer ?? 0)
     }
 
     func appendLog(_ line: String) {
@@ -163,7 +182,8 @@ private extension MaterialsFace {
     func reportFailures() {
         guard let resolution, let nodeCount = materials?.nodes.count else { return }
         for index in 0 ..< nodeCount where !reportedNodes.contains(index) {
-            guard let report = model(at: index).report else { continue }
+            // A report never waits for images, so whether they loaded does not change it.
+            guard let report = model(at: index, childImagesLoaded: false).report else { continue }
             reportedNodes.insert(index)
             resolution.report(node: UInt32(index), material: report.material, reason: report.reason)
         }

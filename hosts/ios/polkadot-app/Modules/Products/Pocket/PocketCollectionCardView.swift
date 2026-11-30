@@ -54,7 +54,7 @@ struct PocketCollectionCardView: View {
     }
 
     private func draw() async {
-        materialsFace = Self.materialsFace(for: card.key)
+        materialsFace = Self.materialsFace(for: card, pocket: pocket)
         if let tree = card.tree {
             materialsFace?.show(tree)
         }
@@ -67,14 +67,19 @@ struct PocketCollectionCardView: View {
     }
 
     /// Nil where Materials cannot draw, which leaves every Materials node Plain.
-    private static func materialsFace(for key: PocketCardKey) -> MaterialsFace? {
+    private static func materialsFace(for card: PocketCardViewModel, pocket: ProductPocketService?) -> MaterialsFace? {
         guard let runtimeProvider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency(),
               let gpuContext = GPUContext.shared
         else { return nil }
         return MaterialsFace(
-            context: .pocketCard(cardId: key.cardId.value),
+            context: .pocketCard(cardId: card.key.cardId.value),
             runtimeProvider: runtimeProvider,
-            gpuContext: gpuContext
+            gpuContext: gpuContext,
+            imageLoader: PocketMaterialImageLoader(
+                runtimeProvider: runtimeProvider,
+                images: pocket?.images(of: card.key.productId),
+                privileged: card.privileged
+            )
         )
     }
 

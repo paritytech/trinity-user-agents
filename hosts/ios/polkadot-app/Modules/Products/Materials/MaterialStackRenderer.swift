@@ -19,6 +19,8 @@ struct MaterialLayerFailure: Error, CustomStringConvertible {
 enum MaterialStackRendererError: Error {
     case notPrepared
     case scratchUnavailable
+    /// A texture slot names an argument that holds no loaded image.
+    case imageMissing(argument: UInt32)
 }
 
 /// Draws one node's ready layers in order over its base, each layer reading the output of the one before it.
@@ -35,15 +37,18 @@ final class MaterialStackRenderer: GPURenderableProtocol {
 
     private let layers: [ReadyLayer]
     private let noiseSeed: UInt32
+    private let images: MaterialImages
     private var context: GPUContextProtocol?
     private var compiled: [CompiledLayer] = []
     private var noise: MTLTexture?
     private var base: MTLTexture?
     private var scratch: [MTLTexture] = []
 
-    init(layers: [ReadyLayer], noiseSeed: UInt32) {
+    /// `images` holds every image argument of `layers`, loaded and checked.
+    init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages) {
         self.layers = layers
         self.noiseSeed = noiseSeed
+        self.images = images
         wantsContinuousFrames = layers.contains { $0.shader.readsTime || $0.shader.readsMotion }
         wantsMotion = layers.contains { $0.shader.readsMotion }
     }
@@ -85,7 +90,7 @@ final class MaterialStackRenderer: GPURenderableProtocol {
         var input = base
         for (index, compiledLayer) in compiled.enumerated() {
             let output = index == compiled.count - 1 ? target : pingPong[index % 2]
-            let textures = compiledLayer.binding.slots.map { source -> (MTLTexture, MTLSamplerState) in
+            let textures = compiledLayer.binding.slots.compactMap { source -> (MTLTexture, MTLSamplerState)? in
                 switch source {
                 case .base:
                     (base, context.linearClamp)
@@ -93,6 +98,8 @@ final class MaterialStackRenderer: GPURenderableProtocol {
                     (input, context.linearClamp)
                 case .noise:
                     (noise, context.nearestRepeat)
+                case let .image(argument):
+                    compiledLayer.images[argument].map { ($0, context.nearestClamp) }
                 }
             }
             encode(compiledLayer, into: commandBuffer, output: output, textures: textures, inputs: inputs)
@@ -104,11 +111,14 @@ final class MaterialStackRenderer: GPURenderableProtocol {
 private struct CompiledLayer {
     let binding: MaterialBinding
     let pipeline: MTLRenderPipelineState
+    /// By argument index. `prepare` checks every image slot has one.
+    let images: [UInt32: MTLTexture]
 }
 
 private extension MaterialStackRenderer {
     func compile(_ layer: ReadyLayer, index: Int, context: GPUContextProtocol) async throws -> CompiledLayer {
-        let binding = try MaterialBinding(layer: layer, index: index)
+        let binding = MaterialBinding(layer: layer)
+        let textures = try imageTextures(for: binding, layer: index, context: context)
         let pipeline = try await context.pipeline(
             GPUPipelineDescription(
                 vertexSource: layer.shader.vertex,
@@ -119,7 +129,22 @@ private extension MaterialStackRenderer {
                 vertexLayout: .float2Position
             )
         )
-        return CompiledLayer(binding: binding, pipeline: pipeline)
+        return CompiledLayer(binding: binding, pipeline: pipeline, images: textures)
+    }
+
+    func imageTextures(
+        for binding: MaterialBinding,
+        layer: Int,
+        context: GPUContextProtocol
+    ) throws -> [UInt32: MTLTexture] {
+        var textures: [UInt32: MTLTexture] = [:]
+        for case let .image(argument) in binding.slots where textures[argument] == nil {
+            guard let image = images[layer]?[argument] else {
+                throw MaterialStackRendererError.imageMissing(argument: argument)
+            }
+            textures[argument] = try context.texture(floatChannels: image.channels, from: image.image)
+        }
+        return textures
     }
 
     func encode(

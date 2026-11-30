@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import Foundation
 import Metal
@@ -58,6 +59,8 @@ public protocol GPUContextProtocol: AnyObject, Sendable {
     var linearClamp: MTLSamplerState { get }
     /// Nearest filtering, repeated.
     var nearestRepeat: MTLSamplerState { get }
+    /// Nearest filtering with clamped edges, for textures the shader filters itself.
+    var nearestClamp: MTLSamplerState { get }
 
     func queue(for family: GPURendererFamily) -> MTLCommandQueue
 
@@ -69,6 +72,10 @@ public protocol GPUContextProtocol: AnyObject, Sendable {
 
     /// A single-channel 8-bit texture holding `bytes`, row after row.
     func texture(r8 bytes: Data, width: Int, height: Int) throws -> MTLTexture
+
+    /// A 32-bit float texture of `r32Float`, `rg32Float` or `rgba32Float`, the smallest holding `channels`, with the
+    /// image's own RGBA values from 0 to 1, alpha not premultiplied.
+    func texture(floatChannels channels: Int, from image: CGImage) throws -> MTLTexture
 }
 
 public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
@@ -78,6 +85,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     public let device: MTLDevice
     public let linearClamp: MTLSamplerState
     public let nearestRepeat: MTLSamplerState
+    public let nearestClamp: MTLSamplerState
 
     private let materialsQueue: MTLCommandQueue
     private let coinageQueue: MTLCommandQueue
@@ -88,6 +96,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
         self.device = device
         linearClamp = try Self.makeSampler(device: device, filter: .linear, address: .clampToEdge)
         nearestRepeat = try Self.makeSampler(device: device, filter: .nearest, address: .repeat)
+        nearestClamp = try Self.makeSampler(device: device, filter: .nearest, address: .clampToEdge)
         materialsQueue = try Self.makeQueue(device: device)
         coinageQueue = try Self.makeQueue(device: device)
     }
@@ -153,6 +162,25 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
                 mipmapLevel: 0,
                 withBytes: base,
                 bytesPerRow: width
+            )
+        }
+        return texture
+    }
+
+    public func texture(floatChannels channels: Int, from image: CGImage) throws -> MTLTexture {
+        let (pixelFormat, kept) = Self.floatFormat(channels: channels)
+        let rgba = try Self.floatRGBA(of: image)
+        let values = kept == 4 ? rgba : (0 ..< image.width * image.height).flatMap { pixel in
+            rgba[pixel * 4 ..< pixel * 4 + kept]
+        }
+        let texture = try makeTexture(pixelFormat: pixelFormat, width: image.width, height: image.height)
+        values.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            texture.replace(
+                region: MTLRegionMake2D(0, 0, image.width, image.height),
+                mipmapLevel: 0,
+                withBytes: base,
+                bytesPerRow: image.width * kept * MemoryLayout<Float>.stride
             )
         }
         return texture
@@ -234,6 +262,47 @@ private extension GPUContext {
             throw GPUContextError.resourceUnavailable("sampler")
         }
         return sampler
+    }
+
+    /// The format and the channels it keeps of each RGBA pixel.
+    static func floatFormat(channels: Int) -> (MTLPixelFormat, Int) {
+        switch channels {
+        case ...1:
+            (.r32Float, 1)
+        case 2:
+            (.rg32Float, 2)
+        default:
+            (.rgba32Float, 4)
+        }
+    }
+
+    /// Four floats a pixel, row after row with no padding.
+    static func floatRGBA(of image: CGImage) throws -> [Float] {
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
+            .union(.floatComponents)
+            .union(.byteOrder32Little)
+        guard
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+            var format = vImage_CGImageFormat(
+                bitsPerComponent: 32,
+                bitsPerPixel: 128,
+                colorSpace: colorSpace,
+                bitmapInfo: bitmapInfo
+            )
+        else { throw GPUContextError.bitmapUnavailable }
+        var buffer = vImage_Buffer()
+        guard vImageBuffer_InitWithCGImage(&buffer, &format, nil, image, vImage_Flags(kvImageNoFlags)) == kvImageNoError
+        else { throw GPUContextError.bitmapUnavailable }
+        defer { free(buffer.data) }
+
+        let rowValues = image.width * 4
+        var values: [Float] = []
+        values.reserveCapacity(rowValues * image.height)
+        for row in 0 ..< image.height {
+            let start = buffer.data.advanced(by: row * buffer.rowBytes).assumingMemoryBound(to: Float.self)
+            values.append(contentsOf: UnsafeBufferPointer(start: start, count: rowValues))
+        }
+        return values
     }
 
     func makeTexture(pixelFormat: MTLPixelFormat, width: Int, height: Int) throws -> MTLTexture {

@@ -91,7 +91,7 @@ final class DebugPocketFacePreviewViewModel {
             draws += 1
             refusal = nil
             await keepMaterials(of: tree, faceURL: address)
-            drawMaterials(of: tree)
+            drawMaterials(of: tree, faceURL: address)
         } catch {
             show(refusal: "\(error)")
         }
@@ -127,7 +127,7 @@ private extension DebugPocketFacePreviewViewModel {
         }
     }
 
-    func drawMaterials(of tree: RendererNode) {
+    func drawMaterials(of tree: RendererNode, faceURL: URL) {
         guard let runtimeProvider, let gpuContext else {
             keepLog.append("materials: no runtime or no Metal device")
             return
@@ -135,7 +135,8 @@ private extension DebugPocketFacePreviewViewModel {
         let materialsFace = MaterialsFace(
             context: .pocketCard(cardId: "preview"),
             runtimeProvider: runtimeProvider,
-            gpuContext: gpuContext
+            gpuContext: gpuContext,
+            imageLoader: DebugPocketFacePreviewMaterialImages(faceURL: faceURL, fetch: fetch)
         )
         materialsFace.show(tree)
         self.materialsFace = materialsFace
@@ -144,7 +145,7 @@ private extension DebugPocketFacePreviewViewModel {
     static func lines(forNode index: Int, of face: MaterialsFace) -> [String] {
         guard let node = face.materials?.nodes[index] else { return [] }
         var lines = ["node \(index): \(describe(node))"]
-        let milliseconds = face.renderer(at: index)?.compileMilliseconds ?? []
+        let milliseconds = face.renderer(at: index, childImagesLoaded: true)?.compileMilliseconds ?? []
         for (layer, duration) in milliseconds.enumerated() {
             lines.append("node \(index) compile layer \(layer): \(format(duration, digits: 1)) ms")
         }
@@ -245,6 +246,31 @@ enum DebugPocketFacePreviewImages {
     private static func encoded(_ segment: String) -> String {
         let literal = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
         return segment.addingPercentEncoding(withAllowedCharacters: literal) ?? segment
+    }
+}
+
+/// A previewed face's image arguments, read from where its image nodes are read.
+struct DebugPocketFacePreviewMaterialImages: MaterialImageLoaderProtocol {
+    /// A 2048 pixel square image, uncompressed.
+    private static let maxBytes = 16 * 1_024 * 1_024
+
+    let faceURL: URL
+    let fetch: @Sendable (URL, Int) async throws -> Data
+
+    func bytes(for source: ImageSource) async throws -> Data {
+        let widgetSource: CustomMessageWidgetNode.ImageSource
+        switch source {
+        case let .bulletin(cid):
+            widgetSource = .bulletin(cid: cid)
+        case let .archive(path):
+            widgetSource = .archive(path: path)
+        case let .inline(bytes):
+            return bytes
+        }
+        let gateway = HexToCIDConverter()
+        let url = DebugPocketFacePreviewImages.url(for: widgetSource, faceURL: faceURL) { gateway.ipfsURL(cid: $0) }
+        guard let url else { throw MaterialImageLoaderError.notReachable(source) }
+        return try await fetch(url, Self.maxBytes)
     }
 }
 
