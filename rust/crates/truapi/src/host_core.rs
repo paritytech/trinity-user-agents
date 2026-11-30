@@ -1683,7 +1683,7 @@ pub struct ConnectionAdapters {
 	pub permission_status: Option<Arc<dyn PermissionStatusHost>>,
 	/// SDK and internal network connections must share an execution's one-use grants.
 	pub permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
-	pub chat: Arc<ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
+	pub chat: Arc<ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
 	pub renderer: Arc<ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>>,
 	pub renderer_failures:
 		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,

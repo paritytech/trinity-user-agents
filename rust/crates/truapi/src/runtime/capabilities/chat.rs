@@ -12,7 +12,6 @@ use truapi::{
 	api::Chat,
 	latest,
 	versioned::{
-		IntoLatest,
 		chat::{
 			HostChatActionSubscribeError, HostChatActionSubscribeItem,
 			HostChatActionSubscribeRequest, HostChatCreateRoomError, HostChatCreateRoomRequest,
@@ -65,20 +64,14 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				let field_error = |error: ChatFieldError| {
-					CallError::Domain(latest::HostChatCreateRoomError::Unknown {
-						reason: error.to_string(),
-					})
-				};
 				let field = if product_names_room { "roomId" } else { "roomIdSource" };
-				request.room_id_source = normalize_chat_identifier(field, &request.room_id_source)
-					.map_err(field_error)?;
-				request.name = validate_chat_name("name", &request.name).map_err(field_error)?;
+				request.room_id_source = normalize_chat_identifier(field, &request.room_id_source)?;
+				request.name = validate_chat_name("name", &request.name)?;
 				// RFC 0002 makes the icon of a v0.2 room a resource. A v0.1
 				// product keeps the icon rules it was built against.
 				let validate_icon =
 					if product_names_room { validate_chat_icon } else { validate_chat_resource };
-				request.icon = validate_icon("icon", &request.icon).map_err(field_error)?;
+				request.icon = validate_icon("icon", &request.icon)?;
 				let room_id = if product_names_room {
 					request.room_id_source.clone()
 				} else {
@@ -102,15 +95,9 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				let field_error = |error: ChatFieldError| {
-					CallError::Domain(latest::HostChatRegisterBotError::Unknown {
-						reason: error.to_string(),
-					})
-				};
-				request.bot_id =
-					normalize_chat_identifier("botId", &request.bot_id).map_err(field_error)?;
-				request.name = validate_chat_name("name", &request.name).map_err(field_error)?;
-				request.icon = validate_chat_icon("icon", &request.icon).map_err(field_error)?;
+				request.bot_id = normalize_chat_identifier("botId", &request.bot_id)?;
+				request.name = validate_chat_name("name", &request.name)?;
+				request.icon = validate_chat_icon("icon", &request.icon)?;
 				platform
 					.register_chat_bot(&self.connection.product, request)
 					.await
@@ -154,17 +141,14 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				let platform = self.connection.chat_platform()?;
 				// Apply the normalization of `create_room`, so each spelling of
 				// a room id finds the stored room.
-				request.room_id = normalize_chat_identifier("roomId", &request.room_id)
-					.map_err(post_field_error)?;
+				request.room_id = normalize_chat_identifier("roomId", &request.room_id)?;
 				// The product writes the content and the host shows it. Thus
 				// the core screens the content as it screens the room fields.
-				request.payload =
-					validate_chat_message_content(request.payload).map_err(post_field_error)?;
+				request.payload = validate_chat_message_content(request.payload)?;
 				request.alt = request
 					.alt
 					.map(|alt| validate_chat_name("alt", &alt))
-					.transpose()
-					.map_err(post_field_error)?
+					.transpose()?
 					.filter(|alt| !alt.is_empty())
 					.filter(|_| matches!(request.payload, latest::ChatMessageContent::Custom(_)));
 				let room = platform
@@ -190,19 +174,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		_cx: &CallContext,
 		request: HostChatActionSubscribeRequest,
 	) -> Subscription<HostChatActionSubscribeItem, CallError<HostChatActionSubscribeError>> {
-		version(request)
-			.exec(|()| async move {
-				if let Err(error) = self.connection.chat_platform::<latest::GenericError>() {
-					return Subscription::interrupted(error);
-				}
-				Subscription::new(
-					self.connection
-						.chat
-						.subscribe(self.connection.core_instance)
-						.map(|item| item.map(IntoLatest::into_latest)),
-				)
-			})
-			.await
+		version(request).exec(|()| async move { self.connection.subscribe_chat_actions() }).await
 	}
 
 	/// The footer error has no bot variant: a room the product does not host
@@ -219,21 +191,19 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				let unknown = |reason: String| {
-					CallError::Domain(latest::HostChatSetRoomFooterError::Unknown { reason })
-				};
 				if let latest::ChatRoomFooter::Card(card) = request.footer {
-					request.footer = latest::ChatRoomFooter::Card(
-						validate_chat_custom_message(card)
-							.map_err(|error| unknown(error.to_string()))?,
-					);
+					request.footer = latest::ChatRoomFooter::Card(validate_chat_custom_message(card)?);
 				}
-				request.room_id = normalize_chat_identifier("roomId", &request.room_id)
-					.map_err(|error| unknown(error.to_string()))?;
+				request.room_id = normalize_chat_identifier("roomId", &request.room_id)?;
+				let unknown = |error: latest::GenericError| {
+					CallError::Domain(latest::HostChatSetRoomFooterError::Unknown {
+						reason: error.reason,
+					})
+				};
 				let room = platform
 					.chat_room(&self.connection.product, request.room_id.clone())
 					.await
-					.map_err(|error| unknown(error.reason))?;
+					.map_err(unknown)?;
 				match room {
 					ChatRoomState::Hosted { .. } => {},
 					ChatRoomState::Unknown | ChatRoomState::Bot => {
@@ -243,7 +213,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				platform
 					.set_chat_room_footer(&self.connection.product, request)
 					.await
-					.map_err(|error| unknown(error.reason))
+					.map_err(unknown)
 			})
 			.await
 	}
@@ -257,8 +227,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				request.metadata =
-					validate_chat_room_metadata(request.metadata).map_err(room_field_error)?;
+				request.metadata = validate_chat_room_metadata(request.metadata)?;
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
 				request.room_id = room_id;
 				match room {
@@ -290,8 +259,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				request.preview =
-					validate_chat_room_preview(request.preview).map_err(room_field_error)?;
+				request.preview = validate_chat_room_preview(request.preview)?;
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
 				request.room_id = room_id;
 				let config = match room {
@@ -354,8 +322,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				request.update =
-					validate_chat_feed_update(request.update).map_err(feed_field_error)?;
+				request.update = validate_chat_feed_update(request.update)?;
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
 				request.room_id = room_id;
 				let config = match room {
@@ -442,11 +409,6 @@ fn preview_shows_the_user(preview: &latest::ChatRoomPreview) -> bool {
 	last_message || last_reaction
 }
 
-/// Report a rejected field of a room-changing call.
-fn room_field_error<E>(error: ChatFieldError) -> CallError<E> {
-	CallError::MalformedFrame { reason: error.to_string() }
-}
-
 /// Report a host failure of a room-changing call.
 fn room_host_error<E>(error: latest::GenericError) -> CallError<E> {
 	CallError::HostFailure { reason: error.reason }
@@ -465,29 +427,76 @@ fn room_change<E>(
 	}
 }
 
-/// Report a rejected feed field, a size rejection of the content as the size
-/// variant the protocol declares for it.
-fn feed_field_error(error: ChatFieldError) -> CallError<latest::HostChatUpdateFeedError> {
-	match error {
-		ChatFieldError::TooLong { field, .. } if CHAT_SIZED_CONTENT_FIELDS.contains(&field) => {
-			CallError::Domain(latest::HostChatUpdateFeedError::MessageTooLarge)
-		},
-		error => room_field_error(error),
+/// A rejected field of `create_room` is `Unknown`, whose reason names the field.
+impl From<ChatFieldError> for CallError<latest::HostChatCreateRoomError> {
+	fn from(error: ChatFieldError) -> Self {
+		CallError::Domain(latest::HostChatCreateRoomError::Unknown { reason: error.to_string() })
 	}
 }
 
-/// Report a rejected `post_message` field, a size rejection of the content as
-/// the size variant the protocol declares for it.
-fn post_field_error(error: ChatFieldError) -> CallError<latest::HostChatPostMessageError> {
-	CallError::Domain(match error {
-		// `MessageTooLarge` names no field. Thus the core uses it only for the
-		// content that a product can make smaller. Each other rejection uses
-		// `Unknown`, and its reason names the field and its limit.
-		ChatFieldError::TooLong { field, .. } if CHAT_SIZED_CONTENT_FIELDS.contains(&field) => {
-			latest::HostChatPostMessageError::MessageTooLarge
-		},
-		error => latest::HostChatPostMessageError::Unknown { reason: error.to_string() },
-	})
+/// A rejected field of `register_bot` is `Unknown`, whose reason names the field.
+impl From<ChatFieldError> for CallError<latest::HostChatRegisterBotError> {
+	fn from(error: ChatFieldError) -> Self {
+		CallError::Domain(latest::HostChatRegisterBotError::Unknown { reason: error.to_string() })
+	}
+}
+
+/// A rejected field of `post_message` is `Unknown`, and a size rejection of the
+/// content is the size variant the protocol declares for it.
+impl From<ChatFieldError> for CallError<latest::HostChatPostMessageError> {
+	fn from(error: ChatFieldError) -> Self {
+		CallError::Domain(match error {
+			// `MessageTooLarge` names no field. Thus the core uses it only for the
+			// content that a product can make smaller. Each other rejection uses
+			// `Unknown`, and its reason names the field and its limit.
+			ChatFieldError::TooLong { field, .. } if CHAT_SIZED_CONTENT_FIELDS.contains(&field) => {
+				latest::HostChatPostMessageError::MessageTooLarge
+			},
+			error => latest::HostChatPostMessageError::Unknown { reason: error.to_string() },
+		})
+	}
+}
+
+/// A rejected field of `set_room_footer` is `Unknown`, whose reason names the
+/// field.
+impl From<ChatFieldError> for CallError<latest::HostChatSetRoomFooterError> {
+	fn from(error: ChatFieldError) -> Self {
+		CallError::Domain(latest::HostChatSetRoomFooterError::Unknown { reason: error.to_string() })
+	}
+}
+
+/// A rejected field of a room change is a malformed frame.
+impl From<ChatFieldError> for CallError<latest::HostChatSetRoomMetadataError> {
+	fn from(error: ChatFieldError) -> Self {
+		CallError::MalformedFrame { reason: error.to_string() }
+	}
+}
+
+/// A rejected field of a room change is a malformed frame.
+impl From<ChatFieldError> for CallError<latest::HostChatSetRoomPreviewError> {
+	fn from(error: ChatFieldError) -> Self {
+		CallError::MalformedFrame { reason: error.to_string() }
+	}
+}
+
+/// A rejected field of a room change is a malformed frame.
+impl From<ChatFieldError> for CallError<latest::HostChatDeleteRoomError> {
+	fn from(error: ChatFieldError) -> Self {
+		CallError::MalformedFrame { reason: error.to_string() }
+	}
+}
+
+/// A rejected field of a room change is a malformed frame, and a size rejection
+/// of the content is the size variant the protocol declares for it.
+impl From<ChatFieldError> for CallError<latest::HostChatUpdateFeedError> {
+	fn from(error: ChatFieldError) -> Self {
+		match error {
+			ChatFieldError::TooLong { field, .. } if CHAT_SIZED_CONTENT_FIELDS.contains(&field) => {
+				CallError::Domain(latest::HostChatUpdateFeedError::MessageTooLarge)
+			},
+			error => CallError::MalformedFrame { reason: error.to_string() },
+		}
+	}
 }
 
 impl ProductConnection {
@@ -528,8 +537,11 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		&self,
 		platform: &dyn ChatPlatform,
 		room_id: &str,
-	) -> Result<(String, ChatRoomState), CallError<E>> {
-		let room_id = normalize_chat_identifier("roomId", room_id).map_err(room_field_error)?;
+	) -> Result<(String, ChatRoomState), CallError<E>>
+	where
+		CallError<E>: From<ChatFieldError>,
+	{
+		let room_id = normalize_chat_identifier("roomId", room_id)?;
 		let room = platform
 			.chat_room(&self.connection.product, room_id.clone())
 			.await

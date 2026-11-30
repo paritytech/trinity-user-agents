@@ -276,7 +276,7 @@ const ALLOWED_ICON_DATA_TYPES: [&str; 5] =
 /// variation selectors, soft hyphens and non-ASCII spaces — which would
 /// otherwise let two distinct ids render identically.
 pub fn normalize_chat_identifier(field: &'static str, id: &str) -> Result<String, ChatFieldError> {
-	let normalized = normalize_chat_text(field, id)?;
+	let normalized = validate_chat_name(field, id)?;
 	if normalized.is_empty() {
 		return Err(ChatFieldError::Empty { field });
 	}
@@ -286,17 +286,14 @@ pub fn normalize_chat_identifier(field: &'static str, id: &str) -> Result<String
 	Ok(normalized)
 }
 
-/// Validate a product-supplied chat display name.
-pub fn validate_chat_name(field: &'static str, name: &str) -> Result<String, ChatFieldError> {
-	normalize_chat_text(field, name)
-}
-
-/// Trim, NFC-normalize and screen one product-supplied chat string.
+/// Trim, NFC-normalize and screen a product-supplied chat display name.
 ///
 /// The byte budget applies to the normalized value, which is what a host
-/// receives: NFC can expand the input.
-fn normalize_chat_text(field: &'static str, value: &str) -> Result<String, ChatFieldError> {
-	let normalized = value.trim().nfc().collect::<String>();
+/// receives: NFC can expand the input. A value past [`CHAT_FIELD_MAX_BYTES`]
+/// is `TooLong`, and one with a character that lets two names render alike is
+/// `UnsafeCharacter`.
+pub fn validate_chat_name(field: &'static str, name: &str) -> Result<String, ChatFieldError> {
+	let normalized = name.trim().nfc().collect::<String>();
 	if normalized.len() > CHAT_FIELD_MAX_BYTES {
 		return Err(ChatFieldError::TooLong { field, limit: CHAT_FIELD_MAX_BYTES });
 	}
