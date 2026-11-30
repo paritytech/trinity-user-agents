@@ -651,6 +651,69 @@ fn dev_runs_a_bare_host_when_no_command_is_wrapped() {
 	assert!(args.command.is_empty());
 }
 
+/// `dev` takes the product id as a person types it, and the product's chat
+/// keeps its rooms under the id the host serves. On the default `paseo` stack
+/// those differ for a `dot` name, and a page that watched the typed id would
+/// show none of the product's rooms.
+#[tokio::test]
+async fn the_dev_chat_page_shows_the_rooms_of_the_served_product() -> Result<()> {
+	use futures_util::StreamExt;
+	use tokio_tungstenite::{
+		WebSocketStream,
+		tungstenite::{Message, protocol::Role},
+	};
+	use truapi::latest::HostChatCreateRoomRequest;
+
+	let stack = Network::default().bundled_stack(ChainBackend::Rpc).core_stack()?;
+	let chat_host = chat::CliChatHost::new(None);
+	let args = SigningHostArgs {
+		product_id: ProductId::for_test("dim2.dot"),
+		dev_chat: Some(DevChat { chat: chat_host.clone(), worker_bundle: None }),
+		..Default::default()
+	};
+	let product = frame_server::ProductSelection::new(
+		args.product_id.clone(),
+		args.execution_kind.context(),
+		&stack,
+	)?;
+	let surface = args.dev_surface(&product).context("dev configures a chat page")?;
+	chat_host
+		.create_chat_room(
+			&ProductContext::new(product.current()),
+			"daily".to_string(),
+			HostChatCreateRoomRequest {
+				room_id_source: "daily".to_string(),
+				name: "Daily".to_string(),
+				icon: String::new(),
+				config: Default::default(),
+			},
+		)
+		.await
+		.expect("the product creates its room");
+
+	let (page_end, host_end) = tokio::io::duplex(1 << 16);
+	let server = tokio::spawn(async move {
+		let ws = WebSocketStream::from_raw_socket(host_end, Role::Server, None).await;
+		surface.serve_ws(ws).await
+	});
+	let mut page = WebSocketStream::from_raw_socket(page_end, Role::Client, None).await;
+	let Some(Ok(Message::Text(snapshot))) = page.next().await else {
+		panic!("the surface sends its snapshot first");
+	};
+	let snapshot: serde_json::Value = serde_json::from_str(&snapshot)?;
+	let room_names: Vec<&str> = snapshot["rooms"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.filter_map(|room| room["name"].as_str())
+		.collect();
+	assert_eq!((snapshot["productId"].as_str(), room_names), (Some("dim2.paseo"), vec!["Daily"]));
+
+	page.close(None).await?;
+	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn script_completion_removes_the_private_frame_socket_before_returning() -> Result<()> {

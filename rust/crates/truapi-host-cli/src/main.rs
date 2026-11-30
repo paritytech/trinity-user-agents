@@ -516,11 +516,41 @@ struct SigningHostArgs {
 	/// Execute one slash command without starting the terminal UI.
 	#[command(subcommand)]
 	action: Option<SigningHostAction>,
-	/// Development chat surface set by `dev`. It carries the chat host this
-	/// signing host installs whatever the default execution kind, and adds
-	/// the worker and chat routes to the frame endpoint.
+	/// What `dev` builds its chat page from. It carries the chat host this
+	/// signing host installs whatever the default execution kind, and the page
+	/// adds the worker and chat routes to the frame endpoint.
 	#[arg(skip)]
-	dev_surface: Option<Arc<chat_surface::ChatSurface>>,
+	dev_chat: Option<DevChat>,
+}
+
+/// The chat host and the worker bundle of the `dev` chat page.
+/// `SigningHostArgs::dev_surface` builds the page once the host has resolved
+/// the id it serves the product under.
+struct DevChat {
+	/// The chat host the worker's product runtimes and the page share.
+	chat: Arc<chat::CliChatHost>,
+	/// The worker bundle the page boots, if one was configured.
+	worker_bundle: Option<PathBuf>,
+}
+
+impl SigningHostArgs {
+	/// The chat page `dev` asked for, over the rooms of the product `product`
+	/// selects.
+	///
+	/// The page watches the id the host serves the product under, which is
+	/// the id the product's chat keeps its rooms under, and not `product_id`
+	/// as typed.
+	fn dev_surface(
+		&self,
+		product: &frame_server::ProductSelection,
+	) -> Option<Arc<chat_surface::ChatSurface>> {
+		let dev = self.dev_chat.as_ref()?;
+		Some(chat_surface::ChatSurface::new(
+			dev.chat.clone(),
+			dev.worker_bundle.clone(),
+			product.current(),
+		))
+	}
 }
 
 impl Default for SigningHostArgs {
@@ -540,7 +570,7 @@ impl Default for SigningHostArgs {
 			serve: false,
 			product_config: Vec::new(),
 			action: None,
-			dev_surface: None,
+			dev_chat: None,
 		}
 	}
 }
@@ -1439,7 +1469,7 @@ async fn run_signing_host(
 	if let Some(url) = bootstrap::bridge_url(&frame_url) {
 		terminal_ui::output_event(SystemEvent::BridgeReady { url });
 	}
-	let dev_surface = args.dev_surface.clone();
+	let dev_surface = args.dev_surface(&product);
 	if let Some(surface) = &dev_surface &&
 		let Some(url) = chat_surface::page_url(&frame_url)
 	{
@@ -1786,8 +1816,8 @@ async fn start_signing_host(
 	}
 	// A dev surface serves its worker beside the default-kind app, so Chat is
 	// installed for it; the core still denies Chat to an `App`.
-	let chat = match &args.dev_surface {
-		Some(surface) => Some(surface.chat().clone()),
+	let chat = match &args.dev_chat {
+		Some(dev) => Some(dev.chat.clone()),
 		None => args.execution_kind.chat_host(),
 	};
 	let pocket = args.execution_kind.pocket_host();
@@ -2248,11 +2278,6 @@ async fn run_dev(
 			.parse()
 			.expect("localhost with a u16 port is a valid product id; qed"),
 	};
-	let surface = chat_surface::ChatSurface::new(
-		chat::CliChatHost::from_env(),
-		args.worker_bundle,
-		product_id.clone(),
-	);
 	let signing = SigningHostArgs {
 		product_id,
 		session: args.session,
@@ -2264,7 +2289,10 @@ async fn run_dev(
 		// confirmation.
 		serve: true,
 		auto_accept: true,
-		dev_surface: Some(surface),
+		dev_chat: Some(DevChat {
+			chat: chat::CliChatHost::from_env(),
+			worker_bundle: args.worker_bundle,
+		}),
 		..Default::default()
 	};
 	let command = (!args.command.is_empty()).then_some(args.command);

@@ -318,6 +318,7 @@ impl ChatSurface {
 	}
 
 	/// The chat host the worker's product runtimes are built with.
+	#[cfg(test)]
 	pub fn chat(&self) -> &Arc<CliChatHost> {
 		&self.chat
 	}
