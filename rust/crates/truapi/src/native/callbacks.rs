@@ -360,18 +360,17 @@ pub trait NativeChatCallbacks: Send + Sync {
 	/// Return the current product-scoped native Chat room list.
 	async fn list_rooms(&self) -> Result<Vec<latest::ChatRoom>, HostRejection>;
 
-	/// Return what the host keeps for one room of the product.
+	/// Return how the product takes part in one room.
 	///
-	/// That is whether the product hosts the room or takes part as a bot, and
-	/// the configuration of its last `create_room`. The core reads it once
-	/// before each change to a room. The host looks the room up among the
-	/// rooms of this product only. `None` is a room that the product never
-	/// created; a host that cannot read its rooms returns a rejection, not
-	/// `None`.
-	async fn room(
-		&self,
-		room_id: String,
-	) -> Result<Option<crate::platform::ChatRoomState>, HostRejection>;
+	/// That is a room that the product never created, a room that it takes
+	/// part in as a bot, or a room that it hosts with the configuration of its
+	/// last `create_room`. The core reads it once before each change to a
+	/// room. The host looks the room up among the rooms of this product only.
+	/// A host that cannot read its rooms returns a rejection, not
+	/// [`ChatRoomState::Unknown`].
+	///
+	/// [`ChatRoomState::Unknown`]: crate::platform::ChatRoomState::Unknown
+	async fn room(&self, room_id: String) -> Result<crate::platform::ChatRoomState, HostRejection>;
 
 	/// Replace the name, description, icon and empty-room text of a room. An
 	/// icon of `None` keeps the icon, and an empty icon removes it. A host that

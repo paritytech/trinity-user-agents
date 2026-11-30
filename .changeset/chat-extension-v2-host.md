@@ -7,9 +7,11 @@ Native hosts serve Chat Extension v2 through the Swift and Kotlin packages. `Cha
 the room and keeps it with the room in one step: `createRoom(roomId:name:icon:config:)` in Swift, and a four-argument
 `createRoom` in Kotlin.
 
-`room` answers how the product takes part in a room and the configuration of the room, or `nil` (`null` in Kotlin) for
-a room the product never created, and the core calls it once before each change to a room. Its default finds the room
-in `listRooms` and pairs it with the default configuration, so a host that keeps other configurations overrides it.
+`room` answers a `ChatRoomState`, how the product takes part in a room: `.unknown` (`Unknown` in Kotlin) for a room the
+product never created, `.bot` (`Bot`) for a room it takes part in as a bot, or `.hosted(config:)` (`Hosted`) with the
+configuration of a room it hosts, and the core calls it once before each change to a room. Its default finds the room in
+`listRooms` and pairs a room the product hosts with the default configuration, so a host that keeps other configurations
+overrides it.
 
 A host that does not implement the new requests yet keeps serving products as before. The three-argument `createRoom`,
 `postMessage` and `setRoomFooter` keep their shapes. The four-argument `createRoom` creates a room with the default
