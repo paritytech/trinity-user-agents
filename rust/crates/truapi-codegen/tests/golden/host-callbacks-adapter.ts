@@ -80,10 +80,7 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
-  chatRoom?(
-    product: Uint8Array,
-    roomId: string,
-  ): Promise<Uint8Array | null | undefined>;
+  chatRoom?(product: Uint8Array, roomId: string): Promise<Uint8Array>;
   setChatRoomMetadata?(
     product: Uint8Array,
     request: Uint8Array,
@@ -205,13 +202,10 @@ export function createWasmRawCallbacks(
               (item) => sendItem(HostChatListSubscribeItem.enc(item)),
               sendError,
             ),
-          chatRoom: async (product, roomId) => {
-            const value = await chat.chatRoom(
-              ProductContext.dec(product),
-              roomId,
-            );
-            return value == null ? undefined : ChatRoomState.enc(value);
-          },
+          chatRoom: async (product, roomId) =>
+            ChatRoomState.enc(
+              await chat.chatRoom(ProductContext.dec(product), roomId),
+            ),
           setChatRoomMetadata: async (product, request) =>
             ChatRoomChangeOutcome.enc(
               await chat.setChatRoomMetadata(
