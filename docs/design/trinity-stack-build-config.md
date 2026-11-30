@@ -115,7 +115,7 @@ We read that step as the scheduled refresh that writes the committed copy. If th
 be kept from one run to the next, and the command's own help says it writes the copy a host build ships. It is also how
 the command is used today: `scripts/update-stacks.sh` runs it for every signed stack in `known-stacks.json`, and a daily
 workflow puts the result into a pull request. An app build then takes the copy that is in the tree and downloads
-nothing. RFC 2 is still in review, so its author can tell us if we read it wrong.
+nothing.
 
 With this reading, an app build needs no network and no `truapi-host` binary, so it still works when a descriptor's
 server is down. A new descriptor also reaches a release only through a pull request, where CI can check it before it is
