@@ -1,5 +1,4 @@
 import BulletinChain
-import CoreGraphics
 import Foundation
 import GPURendering
 import Kingfisher
@@ -13,7 +12,8 @@ import TrUAPIHost
 ///
 /// This is the loop for working on a face: no worker, no manifest, no product.
 /// A face that is refused shows the decoder's own message, because that message
-/// is the one that says what is wrong with the file.
+/// is the one that says what is wrong with the file. Its Materials draw as a
+/// Pocket card's do.
 @Observable
 @MainActor
 final class DebugPocketFacePreviewViewModel {
@@ -23,38 +23,29 @@ final class DebugPocketFacePreviewViewModel {
     private(set) var isLoading = false
     // Counts draws, so drawing an unchanged face again still reloads its images.
     private(set) var draws = 0
-    private(set) var materials: ResolvedMaterials? {
-        didSet { materialsDidChange() }
-    }
-
-    private(set) var materialLog: [String] = []
-    /// Set once its layers are compiled.
-    private(set) var materialRenderer: MaterialStackRenderer?
-    private(set) var baseImage: CGImage?
-    var gpuStats = ""
-    private(set) var isOverGPUBudget = false
-    let gpuContext: GPUContextProtocol? = GPUContext.shared
+    private(set) var materialsFace: MaterialsFace?
+    private(set) var keepLog: [String] = []
 
     private var drawnURL: URL?
-    private var resolution: MaterialsResolution?
-    private var resolutionTask: Task<Void, Never>?
-    private var preparedLayers: [ReadyLayer] = []
-    private var preparationTask: Task<Void, Never>?
 
     /// Resolves images against the face that was drawn, not the address being typed.
     var imageResolver: WidgetImageResolver? {
         drawnURL.map(DebugPocketFacePreviewImages.resolver(faceURL:))
     }
 
-    var materialStates: [String] {
-        guard let materials else { return [] }
-        let nodeStates = materials.nodes.enumerated().map { index, node in "node \(index): \(Self.describe(node))" }
-        return nodeStates + ["noise seed: \(materials.noiseSeed)"]
+    /// The kept materials, then each node's state, compile times and GPU times.
+    var materialLines: [String] {
+        guard let materialsFace else { return keepLog }
+        let nodes = materialsFace.materials?.nodes ?? []
+        let nodeLines = nodes.indices.flatMap { Self.lines(forNode: $0, of: materialsFace) }
+        let seed = materialsFace.materials.map { ["noise seed: \($0.noiseSeed)"] } ?? []
+        return keepLog + nodeLines + seed + materialsFace.log
     }
 
     private let fetch: @Sendable (URL, Int) async throws -> Data
     private let resolver: any WidgetDesignTokenResolving
-    private let runtime: @Sendable () throws -> TrUAPIHostRuntime
+    private let runtimeProvider: TrUAPIHostRuntimeProviding?
+    private let gpuContext: GPUContextProtocol?
 
     init(
         // The face is edited between draws, so the app's HTTP cache must not answer for the server.
@@ -65,31 +56,17 @@ final class DebugPocketFacePreviewViewModel {
             )
         },
         resolver: any WidgetDesignTokenResolving = WidgetDesignTokenResolver(),
-        runtime: @escaping @Sendable () throws -> TrUAPIHostRuntime = {
-            guard let provider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency() else {
-                throw DebugPocketFacePreviewError.noRuntime
-            }
-            return try provider.sharedRuntime()
-        }
+        runtimeProvider: TrUAPIHostRuntimeProviding? = RootDependencyLocator.getDependency(),
+        gpuContext: GPUContextProtocol? = GPUContext.shared
     ) {
         self.fetch = fetch
         self.resolver = resolver
-        self.runtime = runtime
+        self.runtimeProvider = runtimeProvider
+        self.gpuContext = gpuContext
     }
 
     func stop() {
-        cancelResolution()
-    }
-
-    func goPlainOverBudget() {
-        isOverGPUBudget = true
-        log("over GPU budget: plain")
-    }
-
-    /// The plain card, as the base the layers draw over.
-    func useBase(_ image: CGImage?) {
-        baseImage = image
-        applyBase()
+        materialsFace = nil
     }
 
     func load() async {
@@ -100,7 +77,8 @@ final class DebugPocketFacePreviewViewModel {
 
         isLoading = true
         defer { isLoading = false }
-        dropResolution()
+        materialsFace = nil
+        keepLog = []
 
         do {
             let data = try await fetch(address, PocketPreviewLoader.maxBytes)
@@ -111,10 +89,9 @@ final class DebugPocketFacePreviewViewModel {
             face = tree.toWidgetNode(resolver: resolver)
             drawnURL = address
             draws += 1
-            isOverGPUBudget = false
             refusal = nil
             await keepMaterials(of: tree, faceURL: address)
-            resolveMaterials(of: tree)
+            drawMaterials(of: tree)
         } catch {
             show(refusal: "\(error)")
         }
@@ -129,116 +106,52 @@ final class DebugPocketFacePreviewViewModel {
 private extension DebugPocketFacePreviewViewModel {
     static let maxMaterialBytes = 64 * 1_024
 
-    func log(_ line: String) {
-        materialLog.append(line)
-    }
-
-    func dropResolution() {
-        cancelResolution()
-        materialLog = []
-    }
-
-    /// Clearing `materials` also drops the renderer.
-    func cancelResolution() {
-        resolutionTask?.cancel()
-        resolutionTask = nil
-        resolution = nil
-        materials = nil
-    }
-
     /// Keeps each material the face uses from the face's own `materials` folder. A material the server does not
     /// have is skipped, and the core then falls back to Bulletin for it.
     func keepMaterials(of tree: RendererNode, faceURL: URL) async {
+        guard let runtimeProvider else {
+            keepLog.append("keep: \(DebugPocketFacePreviewError.noRuntime)")
+            return
+        }
         for material in Self.materialIDs(in: tree) {
             let hex = material.toHex()
             let materialURL = faceURL.deletingLastPathComponent()
                 .appendingPathComponent("materials/\(hex).material")
             guard let text = try? await fetch(materialURL, Self.maxMaterialBytes) else { continue }
             do {
-                _ = try await runtime().keepMaterial(text: text)
-                log("kept \(hex.prefix(8))")
+                _ = try await runtimeProvider.sharedRuntime().keepMaterial(text: text)
+                keepLog.append("kept \(hex.prefix(8))")
             } catch {
-                log("keep \(hex.prefix(8)): \(error)")
+                keepLog.append("keep \(hex.prefix(8)): \(error)")
             }
         }
     }
 
-    func resolveMaterials(of tree: RendererNode) {
-        do {
-            let resolution = try runtime().resolveMaterials(
-                tree: tree,
-                context: .pocketCard(cardId: "preview"),
-                floatFilterable: false
-            )
-            self.resolution = resolution
-            resolutionTask = Task { [resolved = resolution.resolved, weak self] in
-                for await resolvedMaterials in resolved {
-                    self?.materials = resolvedMaterials
-                }
-            }
-        } catch {
-            log("resolve: \(error)")
-        }
-    }
-
-    /// Prepares a renderer when node 0 becomes ready with layers not yet prepared. Any other state drops it.
-    func materialsDidChange() {
-        guard let materials, case let .ready(layers)? = materials.nodes.first, !layers.isEmpty else {
-            dropRenderer()
+    func drawMaterials(of tree: RendererNode) {
+        guard let runtimeProvider, let gpuContext else {
+            keepLog.append("materials: no runtime or no Metal device")
             return
         }
-        logIgnoredNodes(materials.nodes)
-        guard layers != preparedLayers else { return }
-        preparedLayers = layers
-        materialRenderer = nil
-        preparationTask?.cancel()
-        let noiseSeed = materials.noiseSeed
-        preparationTask = Task { await prepareRenderer(layers: layers, noiseSeed: noiseSeed) }
+        let materialsFace = MaterialsFace(
+            context: .pocketCard(cardId: "preview"),
+            runtimeProvider: runtimeProvider,
+            gpuContext: gpuContext
+        )
+        materialsFace.show(tree)
+        self.materialsFace = materialsFace
     }
 
-    func dropRenderer() {
-        preparedLayers = []
-        preparationTask?.cancel()
-        materialRenderer = nil
-    }
-
-    func logIgnoredNodes(_ nodes: [NodeMaterials]) {
-        for index in nodes.indices.dropFirst() {
-            let line = "node \(index): not drawn in the preview"
-            if !materialLog.contains(line) { log(line) }
+    static func lines(forNode index: Int, of face: MaterialsFace) -> [String] {
+        guard let node = face.materials?.nodes[index] else { return [] }
+        var lines = ["node \(index): \(describe(node))"]
+        let milliseconds = face.renderer(at: index)?.compileMilliseconds ?? []
+        for (layer, duration) in milliseconds.enumerated() {
+            lines.append("node \(index) compile layer \(layer): \(format(duration, digits: 1)) ms")
         }
-    }
-
-    func prepareRenderer(layers: [ReadyLayer], noiseSeed: UInt32) async {
-        guard let gpuContext else {
-            log("compile: no Metal device")
-            return
+        if let stats = face.gpuStats[index] {
+            lines.append("node \(index) \(describe(stats))")
         }
-        let renderer = MaterialStackRenderer(layers: layers, noiseSeed: noiseSeed)
-        do {
-            try await renderer.prepare(context: gpuContext)
-            guard layers == preparedLayers else { return }
-            for (index, duration) in renderer.compileMilliseconds.enumerated() {
-                log("compile layer \(index): \(duration.formatted(.number.precision(.fractionLength(1)))) ms")
-            }
-            materialRenderer = renderer
-            applyBase()
-        } catch {
-            guard layers == preparedLayers else { return }
-            log("compile: \(error)")
-            guard let failure = error as? MaterialLayerFailure, layers.indices.contains(failure.layer) else { return }
-            resolution?.report(node: 0, material: layers[failure.layer].material, reason: .unsupported)
-        }
-    }
-
-    func applyBase() {
-        guard let materialRenderer, let baseImage else { return }
-        do {
-            try materialRenderer.setBase(baseImage)
-        } catch {
-            log("base: \(error)")
-            self.baseImage = nil
-        }
+        return lines
     }
 
     static func materialIDs(in node: RendererNode) -> [Bytes32] {
@@ -265,6 +178,16 @@ private extension DebugPocketFacePreviewViewModel {
         case let .plain(reason):
             "plain, \(reason)"
         }
+    }
+
+    static func describe(_ stats: GPUFrameStats) -> String {
+        "GPU ms over \(stats.frames) frames: min \(format(stats.minimum, digits: 2)), "
+            + "median \(format(stats.median, digits: 2)), max \(format(stats.maximum, digits: 2)); "
+            + "cap \(stats.framesPerSecond) fps, scale \(stats.resolutionScale.formatted())"
+    }
+
+    static func format(_ value: Double, digits: Int) -> String {
+        value.formatted(.number.precision(.fractionLength(digits)))
     }
 }
 

@@ -1,6 +1,8 @@
+import GPURendering
 import PolkadotUI
 import Products
 import SwiftUI
+import TrUAPIHost
 
 /// One card as the collection draws it: the face the host holds, replaced by
 /// every face its product draws while the card is on screen.
@@ -14,6 +16,7 @@ struct PocketCollectionCardView: View {
     }
 
     @State private var streamed: CustomMessageWidgetNode?
+    @State private var materialsFace: MaterialsFace?
 
     private let resolver = WidgetDesignTokenResolver()
 
@@ -30,12 +33,17 @@ struct PocketCollectionCardView: View {
                     return await images.resolve(source)
                 }
             },
-            onAction: { action, value in send(action, value) }
+            onAction: { action, value in send(action, value) },
+            materialsDrawer: materialsFace?.drawer
         )
         // Keyed on the Pocket as well as the card: a session that installed a
         // new one ended the stream this card was drawing, and a key of its own
         // id alone would never start another.
         .task(id: DrawingKey(cardId: card.id, installation: pocket?.installation ?? 0)) { await draw() }
+        .onChange(of: card.tree) { _, tree in
+            guard streamed == nil, let tree else { return }
+            materialsFace?.show(tree)
+        }
     }
 
     /// What a card's drawing task is keyed on: the card, and the Pocket it is
@@ -46,11 +54,28 @@ struct PocketCollectionCardView: View {
     }
 
     private func draw() async {
+        materialsFace = Self.materialsFace(for: card.key)
+        if let tree = card.tree {
+            materialsFace?.show(tree)
+        }
         guard let pocket else { return }
 
         for await face in pocket.faces(for: card.key) {
             streamed = face.toWidgetNode(resolver: resolver)
+            materialsFace?.show(face)
         }
+    }
+
+    /// Nil where Materials cannot draw, which leaves every Materials node Plain.
+    private static func materialsFace(for key: PocketCardKey) -> MaterialsFace? {
+        guard let runtimeProvider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency(),
+              let gpuContext = GPUContext.shared
+        else { return nil }
+        return MaterialsFace(
+            context: .pocketCard(cardId: key.cardId.value),
+            runtimeProvider: runtimeProvider,
+            gpuContext: gpuContext
+        )
     }
 
     /// A press carries no payload; a text edit carries the new value as UTF-8,

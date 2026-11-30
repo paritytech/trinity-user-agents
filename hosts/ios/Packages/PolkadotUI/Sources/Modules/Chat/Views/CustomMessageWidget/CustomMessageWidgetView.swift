@@ -35,6 +35,25 @@ private struct WidgetImageResolverKey: EnvironmentKey {
     static let defaultValue: WidgetImageResolver? = nil
 }
 
+/// Draws a Materials node in place of its children. It is handed the node's index in the face and its children
+/// laid out as they draw on their own, which is also how the node draws without a drawer.
+public struct WidgetMaterialsDrawer: Sendable {
+    private let draw: @MainActor @Sendable (_ index: Int, _ children: AnyView) -> AnyView
+
+    public init(_ draw: @escaping @MainActor @Sendable (_ index: Int, _ children: AnyView) -> AnyView) {
+        self.draw = draw
+    }
+
+    @MainActor
+    public func callAsFunction(_ index: Int, _ children: AnyView) -> AnyView {
+        draw(index, children)
+    }
+}
+
+private struct WidgetMaterialsDrawerKey: EnvironmentKey {
+    static let defaultValue: WidgetMaterialsDrawer? = nil
+}
+
 extension EnvironmentValues {
     var widgetActionHandler: WidgetActionHandler? {
         get { self[WidgetActionHandlerKey.self] }
@@ -45,6 +64,11 @@ extension EnvironmentValues {
         get { self[WidgetImageResolverKey.self] }
         set { self[WidgetImageResolverKey.self] = newValue }
     }
+
+    var widgetMaterialsDrawer: WidgetMaterialsDrawer? {
+        get { self[WidgetMaterialsDrawerKey.self] }
+        set { self[WidgetMaterialsDrawerKey.self] = newValue }
+    }
 }
 
 // MARK: - Public Entry Point
@@ -53,21 +77,26 @@ public struct CustomMessageWidgetView: View {
     let node: CustomMessageWidgetNode
     var onAction: WidgetActionHandler?
     var resolveImage: WidgetImageResolver?
+    var materialsDrawer: WidgetMaterialsDrawer?
 
+    /// Without a `materialsDrawer`, every Materials node draws as its children alone.
     public init(
         node: CustomMessageWidgetNode,
         onAction: WidgetActionHandler? = nil,
-        resolveImage: WidgetImageResolver?
+        resolveImage: WidgetImageResolver?,
+        materialsDrawer: WidgetMaterialsDrawer? = nil
     ) {
         self.node = node
         self.onAction = onAction
         self.resolveImage = resolveImage
+        self.materialsDrawer = materialsDrawer
     }
 
     public var body: some View {
         WidgetNodeContent(node: node)
             .environment(\.widgetActionHandler, onAction)
             .environment(\.widgetImageResolver, resolveImage)
+            .environment(\.widgetMaterialsDrawer, materialsDrawer)
     }
 }
 
@@ -95,7 +124,32 @@ private struct WidgetNodeContent: View {
             NodeTextFieldView(props: props, modifiers: node.modifiers)
         case let .image(props):
             NodeImageView(props: props, modifiers: node.modifiers)
+        case let .materials(index, children):
+            NodeMaterialsView(index: index, children: children)
         }
+    }
+}
+
+// MARK: - Materials
+
+private struct NodeMaterialsView: View {
+    let index: Int
+    let children: [CustomMessageWidgetNode]
+    @Environment(\.widgetMaterialsDrawer) private var drawer
+    @Environment(\.widgetImageResolver) private var resolveImage
+
+    var body: some View {
+        if let drawer {
+            // Carried on the children themselves, so a drawer that renders them away from this
+            // hierarchy still loads their images.
+            drawer(index, AnyView(childrenBox.environment(\.widgetImageResolver, resolveImage)))
+        } else {
+            childrenBox
+        }
+    }
+
+    private var childrenBox: some View {
+        NodeBoxView(props: .init(), children: children, modifiers: .empty)
     }
 }
 
