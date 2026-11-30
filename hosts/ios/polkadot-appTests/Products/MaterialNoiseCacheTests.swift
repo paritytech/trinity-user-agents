@@ -6,7 +6,7 @@ import Testing
 
 /// A noise image is the costly part of a node's preparation, so a seed makes it once while the cache holds it. Nodes
 /// and cards drawn with the same seed then share one texture, and the cache keeps only the few seeds in recent use.
-@Suite("Material noise cache")
+@Suite("Material noise cache", .timeLimit(.minutes(2)))
 struct MaterialNoiseCacheTests {
     @Test func concurrentRequestsForOneSeedGenerateOnceAndShareTheTexture() async throws {
         let generations = GenerationLog()

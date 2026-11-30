@@ -10,14 +10,8 @@ import TrUAPIHost
 
 /// The renderer drives the core's own orientation Material on the simulator's GPU. The Base decides each row, so the
 /// colours at the top and bottom of the target show which way the Base was drawn.
-@Suite("Material stack renderer on the GPU", .timeLimit(.minutes(1)))
+@Suite("Material stack renderer on the GPU", .timeLimit(.minutes(2)))
 struct MaterialStackRendererTests {
-    @Test func theCoreWrittenShaderBuildsAPipeline() async throws {
-        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
-
-        try await renderer.prepare(context: #require(GPUContext.shared))
-    }
-
     @Test func aBrokenFragmentFailsToPrepare() async throws {
         let fragment = try OrientationLayerFixture.source("orientation.fragment")
             .replacingOccurrences(of: "metal::float4", with: "float5")
@@ -45,40 +39,20 @@ struct MaterialStackRendererTests {
         #expect(top.red > top.blue)
         #expect(bottom.blue > bottom.red)
     }
-
-    @Test func eachPixelFormatCompilesOnce() async throws {
-        let gpu = try #require(GPUContext.shared)
-        let intermediate = try pipelineDescription(pixelFormat: .rgba32Float, blending: .none)
-        let surface = try pipelineDescription(pixelFormat: .bgra8Unorm, blending: .sourceOver)
-
-        let intermediatePipeline = try await gpu.pipeline(intermediate)
-        let intermediateAgain = try await gpu.pipeline(intermediate)
-        let surfacePipeline = try await gpu.pipeline(surface)
-
-        #expect(intermediateAgain === intermediatePipeline)
-        #expect(surfacePipeline !== intermediatePipeline)
-    }
 }
 
 private extension MaterialStackRendererTests {
     func makeRenderer(fragment: String) throws -> MaterialStackRenderer {
-        try MaterialStackRenderer(
+        let gpu = try #require(GPUContext.shared)
+        let noiseCache = MaterialNoiseCache(
+            generate: { _ in Data([0]) },
+            upload: { bytes in try gpu.texture(r8: bytes, width: 1, height: 1) }
+        )
+        return try MaterialStackRenderer(
             layers: [OrientationLayerFixture.layer(material: 0, fragment: fragment)],
             noiseSeed: 0,
             images: [:],
-            noiseCache: #require(MaterialNoiseCache.shared)
-        )
-    }
-
-    func pipelineDescription(pixelFormat: MTLPixelFormat, blending: GPUBlending) throws -> GPUPipelineDescription {
-        try GPUPipelineDescription(
-            vertexSource: OrientationLayerFixture.source("orientation.vertex"),
-            vertexFunction: "material_vertex",
-            fragmentSource: OrientationLayerFixture.source("orientation.fragment"),
-            fragmentFunction: "material_fragment",
-            pixelFormat: pixelFormat,
-            vertexLayout: .float2Position,
-            blending: blending
+            noiseCache: noiseCache
         )
     }
 

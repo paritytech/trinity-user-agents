@@ -3,23 +3,13 @@ import Testing
 @testable import GPURendering
 
 struct MotionInputTests {
-    @Test func firstWatcherStartsSensor() {
-        let sensor = StubMotionSensor()
-        let input = MotionInput(sensor: sensor)
-
-        let tokens = [input.observe { _ in }]
-
-        #expect(sensor.startCount == 1)
-        withExtendedLifetime(tokens) {}
-    }
-
-    @Test func secondWatcherDoesNotRestartSensor() {
+    @Test func watchersShareOneSensorStartedAtFortyHertz() {
         let sensor = StubMotionSensor()
         let input = MotionInput(sensor: sensor)
 
         let tokens = [input.observe { _ in }, input.observe { _ in }]
 
-        #expect(sensor.startCount == 1)
+        #expect(sensor.starts == [1.0 / 40])
         withExtendedLifetime(tokens) {}
     }
 
@@ -50,16 +40,6 @@ struct MotionInputTests {
         #expect([firstYaws, secondYaws] == [[42], [42]])
         withExtendedLifetime(tokens) {}
     }
-
-    @Test func sensorRunsAtFortyHertz() {
-        let sensor = StubMotionSensor()
-        let input = MotionInput(sensor: sensor)
-
-        let tokens = [input.observe { _ in }]
-
-        #expect(sensor.startedInterval == 1.0 / 40)
-        withExtendedLifetime(tokens) {}
-    }
 }
 
 private func reading(yaw: Double) -> MotionReading {
@@ -74,14 +54,12 @@ private func reading(yaw: Double) -> MotionReading {
 
 private final class StubMotionSensor: MotionSensorProtocol {
     let isAvailable = true
-    private(set) var startCount = 0
+    private(set) var starts: [TimeInterval] = []
     private(set) var stopCount = 0
-    private(set) var startedInterval: TimeInterval?
     private var handler: ((MotionReading) -> Void)?
 
     func start(interval: TimeInterval, handler: @escaping (MotionReading) -> Void) {
-        startCount += 1
-        startedInterval = interval
+        starts.append(interval)
         self.handler = handler
     }
 

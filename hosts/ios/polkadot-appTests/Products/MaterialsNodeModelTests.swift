@@ -13,32 +13,17 @@ struct MaterialsNodeModelTests {
     private static let pocket = RenderContext.pocketCard(cardId: "humanity")
     private static let layers = [layer(material: 1), layer(material: 2)]
 
-    @Test func loadingDrawsPlain() {
+    @Test(arguments: PlainCase.all)
+    private func aNodeThatCannotDrawItsLayersDrawsPlainWithItsReport(_ plainCase: PlainCase) {
         let model = MaterialsNodeModel(
-            node: .loading,
-            context: Self.pocket,
-            compile: .notStarted,
-            childImagesLoaded: true
+            node: plainCase.node,
+            context: plainCase.context,
+            compile: plainCase.compile,
+            childImagesLoaded: plainCase.childImagesLoaded
         )
 
-        expectPlainWithoutReport(model)
-    }
-
-    @Test func aNodeTheCoreHasNotNamedDrawsPlain() {
-        let model = MaterialsNodeModel(node: nil, context: Self.pocket, compile: .notStarted, childImagesLoaded: true)
-
-        expectPlainWithoutReport(model)
-    }
-
-    @Test func readyLayersDrawPlainUntilTheyCompile() {
-        let model = MaterialsNodeModel(
-            node: .ready(layers: Self.layers),
-            context: Self.pocket,
-            compile: .notStarted,
-            childImagesLoaded: true
-        )
-
-        expectPlainWithoutReport(model)
+        #expect(model.draw == .plain)
+        #expect(model.report == plainCase.report)
     }
 
     @Test func readyLayersThatCompiledDraw() {
@@ -53,114 +38,120 @@ struct MaterialsNodeModelTests {
         #expect(model.report == nil)
     }
 
-    @Test func aLayerThatDoesNotCompileDrawsPlainAndReportsItsMaterialUnsupported() {
-        let model = MaterialsNodeModel(
-            node: .ready(layers: Self.layers),
-            context: Self.pocket,
-            compile: .failed(layer: 1),
-            childImagesLoaded: true
-        )
+    private struct PlainCase: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let node: NodeMaterials?
+        let context: RenderContext
+        let compile: MaterialsCompileState
+        let childImagesLoaded: Bool
+        let report: MaterialsNodeModel.Report?
 
-        #expect(model.draw == .plain)
-        #expect(model.report == MaterialsNodeModel.Report(material: Self.layers[1].material, reason: .unsupported))
-    }
-
-    @Test func readyLayersDrawPlainWithoutReportWhileAChildImageIsLoading() {
-        let model = MaterialsNodeModel(
-            node: .ready(layers: Self.layers),
-            context: Self.pocket,
-            compile: .ready,
-            childImagesLoaded: false
-        )
-
-        expectPlainWithoutReport(model)
-    }
-
-    @Test func readyLayersDrawPlainWithoutReportWhileImageArgumentsAreLoading() {
-        let model = MaterialsNodeModel(
-            node: .ready(layers: Self.layers),
-            context: Self.pocket,
-            compile: .notStarted,
-            childImagesLoaded: true
-        )
-
-        expectPlainWithoutReport(model)
-    }
-
-    @Test func aMissingImageArgumentDrawsPlainAndReportsItsMaterialNotFound() {
-        let model = MaterialsNodeModel(
-            node: .ready(layers: Self.layers),
-            context: Self.pocket,
-            compile: .imageFailed(layer: 1, reason: .notFound),
-            childImagesLoaded: false
-        )
-
-        #expect(model.draw == .plain)
-        #expect(model.report == MaterialsNodeModel.Report(material: Self.layers[1].material, reason: .notFound))
-    }
-
-    @Test func anImageArgumentFailingItsCheckDrawsPlainAndReportsTheCheckReason() {
-        let model = MaterialsNodeModel(
-            node: .ready(layers: Self.layers),
-            context: Self.pocket,
-            compile: .imageFailed(layer: 0, reason: .limitExceeded),
-            childImagesLoaded: true
-        )
-
-        #expect(model.draw == .plain)
-        #expect(model.report == MaterialsNodeModel.Report(material: Self.layers[0].material, reason: .limitExceeded))
-    }
-
-    @Test func layersOverTheGPUBudgetDrawPlainAndReportTheNodeLimitExceeded() {
-        let model = MaterialsNodeModel(
-            node: .ready(layers: Self.layers),
-            context: Self.pocket,
-            compile: .overBudget,
-            childImagesLoaded: true
-        )
-
-        #expect(model.draw == .plain)
-        #expect(model.report == MaterialsNodeModel.Report(material: nil, reason: .limitExceeded))
-    }
-
-    @Test func theCoresPlainAfterTheBudgetFallbackReportsNothingMore() {
-        let model = MaterialsNodeModel(
-            node: .plain(reason: .limitExceeded),
-            context: Self.pocket,
-            compile: .overBudget,
-            childImagesLoaded: true
-        )
-
-        expectPlainWithoutReport(model)
-    }
-
-    @Test func theCoresPlainPassesThroughWithoutASecondReport() {
-        let model = MaterialsNodeModel(
-            node: .plain(reason: .unsupported),
-            context: Self.pocket,
-            compile: .failed(layer: 0),
-            childImagesLoaded: true
-        )
-
-        expectPlainWithoutReport(model)
-    }
-
-    @Test func aFaceOutsideThePocketDrawsPlainEvenWhenReady() {
-        let chat = RenderContext.chatMessage(roomId: "room", messageId: "message", messageType: "widget")
-
-        let model = MaterialsNodeModel(
-            node: .ready(layers: Self.layers),
-            context: chat,
-            compile: .ready,
-            childImagesLoaded: true
-        )
-
-        expectPlainWithoutReport(model)
-    }
-
-    private func expectPlainWithoutReport(_ model: MaterialsNodeModel) {
-        #expect(model.draw == .plain)
-        #expect(model.report == nil)
+        static let all: [PlainCase] = [
+            PlainCase(
+                testDescription: "loading node",
+                node: .loading,
+                context: pocket,
+                compile: .notStarted,
+                childImagesLoaded: true,
+                report: nil
+            ),
+            PlainCase(
+                testDescription: "node the core has not named",
+                node: nil,
+                context: pocket,
+                compile: .notStarted,
+                childImagesLoaded: true,
+                report: nil
+            ),
+            PlainCase(
+                testDescription: "ready layers not yet compiled",
+                node: .ready(layers: layers),
+                context: pocket,
+                compile: .notStarted,
+                childImagesLoaded: true,
+                report: nil
+            ),
+            PlainCase(
+                testDescription: "layer that does not compile is reported unsupported",
+                node: .ready(layers: layers),
+                context: pocket,
+                compile: .failed(layer: 1),
+                childImagesLoaded: true,
+                report: MaterialsNodeModel.Report(material: layers[1].material, reason: .unsupported)
+            ),
+            PlainCase(
+                testDescription: "child image still loading",
+                node: .ready(layers: layers),
+                context: pocket,
+                compile: .ready,
+                childImagesLoaded: false,
+                report: nil
+            ),
+            PlainCase(
+                testDescription: "missing image argument is reported not found",
+                node: .ready(layers: layers),
+                context: pocket,
+                compile: .imageFailed(layer: 1, reason: .notFound),
+                childImagesLoaded: false,
+                report: MaterialsNodeModel.Report(material: layers[1].material, reason: .notFound)
+            ),
+            PlainCase(
+                testDescription: "image argument failing its check is reported with that reason",
+                node: .ready(layers: layers),
+                context: pocket,
+                compile: .imageFailed(layer: 0, reason: .limitExceeded),
+                childImagesLoaded: true,
+                report: MaterialsNodeModel.Report(material: layers[0].material, reason: .limitExceeded)
+            ),
+            PlainCase(
+                testDescription: "layers over the GPU budget are reported limit exceeded without a material",
+                node: .ready(layers: layers),
+                context: pocket,
+                compile: .overBudget,
+                childImagesLoaded: true,
+                report: MaterialsNodeModel.Report(material: nil, reason: .limitExceeded)
+            ),
+            PlainCase(
+                testDescription: "core plain after the budget fallback reports nothing more",
+                node: .plain(reason: .limitExceeded),
+                context: pocket,
+                compile: .overBudget,
+                childImagesLoaded: true,
+                report: nil
+            ),
+            PlainCase(
+                testDescription: "core plain passes through without a second report",
+                node: .plain(reason: .unsupported),
+                context: pocket,
+                compile: .failed(layer: 0),
+                childImagesLoaded: true,
+                report: nil
+            ),
+            PlainCase(
+                testDescription: "face outside the Pocket draws plain even when ready",
+                node: .ready(layers: layers),
+                context: .chatMessage(roomId: "room", messageId: "message", messageType: "widget"),
+                compile: .ready,
+                childImagesLoaded: true,
+                report: nil
+            ),
+            PlainCase(
+                testDescription: "ready node with no layers draws plain without a report",
+                node: .ready(layers: []),
+                context: pocket,
+                compile: .ready,
+                childImagesLoaded: true,
+                report: nil
+            ),
+            PlainCase(
+                testDescription: "failed layer index past the last layer is reported without a material",
+                node: .ready(layers: layers),
+                context: pocket,
+                compile: .failed(layer: 5),
+                childImagesLoaded: true,
+                report: MaterialsNodeModel.Report(material: nil, reason: .unsupported)
+            )
+        ]
     }
 }
 

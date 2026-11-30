@@ -116,26 +116,45 @@ struct MaterialBindingTests {
         #expect(binding.slots == [.base, .input, .noise, .noise, .image(argument: 2)])
     }
 
-    /// Float slots the device can filter are sampled by the GPU, mode 0.
-    @Test func floatSlotsAreGPUFilteredWhenTheDeviceCanFilterFloats() {
-        let binding = MaterialBinding(layer: samplingLayer(), inputIsFloat: true, floatFilterable: true)
+    /// Mode 0 is the GPU's sampling and mode 1 is shader filtering from nearest samples. The first layer reads the
+    /// 8-bit base, so its input is never shader filtered.
+    @Test(arguments: SamplingCase.all)
+    private func samplingModeFollowsWhetherTheDeviceCanFilterFloats(_ testCase: SamplingCase) {
+        let binding = MaterialBinding(
+            layer: samplingLayer(),
+            inputIsFloat: testCase.inputIsFloat,
+            floatFilterable: testCase.floatFilterable
+        )
 
-        #expect(binding.uniformWords(stage: .fragment, inputs: Self.inputs) == [0, 0, 0, 0])
+        #expect(binding.uniformWords(stage: .fragment, inputs: Self.inputs) == testCase.expectedWords)
     }
 
-    /// A float input the device cannot filter is filtered by its shader from nearest samples, mode 1. The base and
-    /// noise are 8-bit or nearest and keep the GPU's sampling.
-    @Test func floatInputIsShaderFilteredWhenTheDeviceCannotFilterFloats() {
-        let binding = MaterialBinding(layer: samplingLayer(), inputIsFloat: true, floatFilterable: false)
+    private struct SamplingCase: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let inputIsFloat: Bool
+        let floatFilterable: Bool
+        let expectedWords: [UInt32]
 
-        #expect(binding.uniformWords(stage: .fragment, inputs: Self.inputs) == [0, 1, 1, 0])
-    }
-
-    /// The first layer reads the 8-bit base, so its input is never shader filtered.
-    @Test func firstLayerInputIsNotShaderFilteredEvenWithoutFloatFiltering() {
-        let binding = MaterialBinding(layer: samplingLayer(), inputIsFloat: false, floatFilterable: false)
-
-        #expect(binding.uniformWords(stage: .fragment, inputs: Self.inputs) == [0, 0, 1, 0])
+        static let all: [SamplingCase] = [
+            SamplingCase(
+                testDescription: "device filters floats: GPU samples every slot",
+                inputIsFloat: true,
+                floatFilterable: true,
+                expectedWords: [0, 0, 0, 0]
+            ),
+            SamplingCase(
+                testDescription: "no float filtering: float input and image are shader filtered",
+                inputIsFloat: true,
+                floatFilterable: false,
+                expectedWords: [0, 1, 1, 0]
+            ),
+            SamplingCase(
+                testDescription: "first layer reads the 8-bit base: input keeps GPU sampling",
+                inputIsFloat: false,
+                floatFilterable: false,
+                expectedWords: [0, 0, 1, 0]
+            )
+        ]
     }
 }
 

@@ -6,26 +6,23 @@ import Testing
 
 /// Runs on the real GPU. A Material drawn on several cards must compile once, and the base and noise
 /// textures must hold exactly what the renderer was given.
-@Suite("GPU context")
+@Suite("GPU context", .timeLimit(.minutes(2)))
 struct GPUContextTests {
-    @Test func sameSourcesReturnTheCachedPipeline() async throws {
-        let context = try GPUContext()
-
-        let first = try await context.pipeline(Self.description())
-        let second = try await context.pipeline(Self.description())
-
-        #expect(first === second)
-    }
-
-    @Test func blendingIsPartOfThePipelineCacheKey() async throws {
+    @Test func pipelinesAreCachedByTheirWholeDescription() async throws {
         let context = try GPUContext()
 
         let opaque = try await context.pipeline(Self.description())
+        let opaqueAgain = try await context.pipeline(Self.description())
         let sourceOver = try await context.pipeline(Self.description(blending: .sourceOver))
-        let sourceOverAgain = try await context.pipeline(Self.description(blending: .sourceOver))
+        let float = try await context.pipeline(Self.description(pixelFormat: .rgba32Float))
+        let floatSourceOver = try await context.pipeline(
+            Self.description(pixelFormat: .rgba32Float, blending: .sourceOver)
+        )
 
+        #expect(opaque === opaqueAgain)
         #expect(opaque !== sourceOver)
-        #expect(sourceOver === sourceOverAgain)
+        #expect(opaque !== float)
+        #expect(float !== floatSourceOver)
     }
 
     @MainActor
@@ -126,13 +123,16 @@ private extension GPUContextTests {
     }
     """
 
-    static func description(blending: GPUBlending = .none) -> GPUPipelineDescription {
+    static func description(
+        pixelFormat: MTLPixelFormat = .bgra8Unorm,
+        blending: GPUBlending = .none
+    ) -> GPUPipelineDescription {
         GPUPipelineDescription(
             vertexSource: source,
             vertexFunction: "material_vertex",
             fragmentSource: source,
             fragmentFunction: "material_fragment",
-            pixelFormat: .bgra8Unorm,
+            pixelFormat: pixelFormat,
             vertexLayout: .float2Position,
             blending: blending
         )

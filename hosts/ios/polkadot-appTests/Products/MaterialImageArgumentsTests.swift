@@ -7,7 +7,7 @@ import UIKit
 
 /// An image argument reaches its Material only as bytes that loaded and passed the core's image check. One that did
 /// not names its layer and the reason the core is told, so the node goes Plain for the right cause.
-@Suite("Material image arguments")
+@Suite("Material image arguments", .timeLimit(.minutes(2)))
 struct MaterialImageArgumentsTests {
     private static let mask = ImageSource.archive("mask.png")
 
