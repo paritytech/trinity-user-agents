@@ -1684,9 +1684,8 @@ pub struct ConnectionAdapters {
 	/// SDK and internal network connections must share an execution's one-use grants.
 	pub permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
 	pub chat: Arc<ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
-	pub renderer: Arc<ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>>,
-	pub renderer_failures:
-		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
+	pub renderer: Arc<ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
+	pub renderer_failures: Arc<ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
