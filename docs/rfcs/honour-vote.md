@@ -18,7 +18,8 @@ Honour (pallet `Honour` on People) gives every subject one public score that all
 
 - Only full people vote. A vote is a `bestow` transaction without a signer, authorized by one ring proof from the personhood key over two contexts: the subject context and the point context.
 - A person has one vote per subject. `Votes` is keyed by the person's subject alias.
-- A person has 256 points, so at most 256 active votes. A point used less than 24 hours ago can't move to another subject.
+- A person has 256 points, so at most 256 active votes. A point used less than 24 hours ago can't move.
+- A person changes the direction of a vote by moving its point to the same subject in the other direction.
 - `Points` is keyed by the person's point alias and stores the subject and the direction of the vote that uses it, in clear.
 
 Aliases depend only on the person's key and the context. Honour's contexts are the same for every product: that is how one vote per subject holds across all of them.
@@ -62,33 +63,37 @@ Votes cast the way this RFC describes, with the `verifiable` revision the core p
 ## Approach
 
 ```ts
-const result = await truapi.honour.vote({ subject: "dotns:chess.dot", direction: "Up" }); // or "Down"
-// "Voted" | "Declined" | "AlreadyVoted" | "NoPointAvailable" | "NotEligible" | "Failed"
+const result = await truapi.honour.vote({ subject: { DotNs: "chess.dot" }, direction: "Up" }); // or "Down"
+// "Voted" | "Declined" | "AlreadyVoted" | "ChangeTooSoon" | "NoPointAvailable" | "NotEligible"
+// | { Failed: "Unreachable" | "Rejected" | "Expired" }
 ```
 
-- `subject` is a string of at most 128 bytes, as shown to the user. The subject id on chain is `blake2_256(subject)`. The Host hashes the string as given and doesn't normalise case or Unicode form, so products that mean the same subject must send the same string.
+- `subject` is a typed value. The subject id on chain is `blake2_256` of its SCALE encoding, so every product that means the same subject gets the same id. It has one variant, `DotNs(name)`: the Host lower-cases the name, accepts only a valid dotNS name and shows it on the sheet. A new variant gets a new index, so existing subject ids don't change. Nested subjects, such as a player inside a game, are left out until it is decided who a nested subject's honour belongs to.
 - The Host on the device that holds the personhood key derives the subject alias and the 256 point aliases (the point aliases can be cached), and reads `Votes` and `Points` with them.
-- It shows a sheet with the subject and the direction. If no point is free, the sheet lists the user's votes whose points can move, and the user picks one.
-- It builds `bestow`, proves over both contexts, submits the transaction and waits for finalization. It runs one vote at a time per person, so two products can't take the same free point.
+- It shows a sheet with the subject and the direction. If the user has a vote on the subject in the other direction, the sheet offers to change it, and the Host moves that vote's point. If no point is free, the sheet preselects the movable point used longest ago, states the vote that point removes, and lets the user pick another.
+- It builds `bestow`, proves over both contexts, submits the transaction and waits for finalization. It doesn't pick a point that another of the user's votes in progress uses, because the chain would reject the second vote after the user confirmed it.
 - The product receives:
-  - `Voted` once the vote is finalized;
+  - `Voted` once the vote, or the change of direction, is finalized;
   - `Declined` if the user declines;
-  - `AlreadyVoted` if the user has an active vote on the subject;
+  - `AlreadyVoted` if the user has an active vote on the subject in the same direction;
+  - `ChangeTooSoon` if the user has a vote on the subject in the other direction and its point was used in the last 24 hours;
   - `NoPointAvailable` if every point was used in the last 24 hours;
   - `NotEligible` if the user isn't a full person. Lite people can't vote;
-  - `Failed` if the chain didn't include the vote, for example because the ring changed or the node was unreachable.
+  - `Failed` if the chain didn't include the vote: `Unreachable` if the Host couldn't reach a People node, `Rejected` if the chain rejected the transaction, for example because the ring changed, and `Expired` if the vote wasn't included within the 5 minutes the call is valid. The Host logs the details.
 - Every outcome comes after the user has seen the sheet, which states it, so a product can't probe the user's votes or personhood by calling `vote` repeatedly.
 - A paired Host forwards the request to the device with the key, the same way it forwards `resourceAllocation.request`. A Host without the key, or without Honour on its People chain, fails with `Unsupported`.
 
-Scores are public chain state. Products read `Honour.Tally` by subject id through the chain API. A missing entry means a score of -1, the pallet's default. The product SDK gains a reader that fetches a page of subjects in one request, instead of one request per subject.
+Scores are public chain state. Products read `Honour.Tally` by subject id through the chain API. A missing entry means a score of -1, the pallet's default. The product SDK gains a function that computes the subject id from a subject, and a reader that fetches a page of subjects in one request, instead of one request per subject.
 
 ## Trade-offs
 
 - The core reads Honour storage and builds Honour transactions, so a breaking pallet change needs a Host release. PGAS and statement-store allowances have the same dependency.
 - Products can't build their own vote flow, such as voting on several subjects in one action. Each vote needs one confirmation.
-- `AlreadyVoted` tells the product that the user has voted on that subject, possibly in another product. The user sees this on the sheet first.
+- `AlreadyVoted` tells the product that the user has voted on that subject in that direction, possibly in another product. The user sees this on the sheet first. Returning `Declined` instead would hide it, but then the product can't show that the user voted.
 - A product that requested a vote knows its subject and its time. It can find the transaction and the point alias that the transaction wrote. When that point later moves to another subject, the product can link the two votes. Anyone watching `Points` can link the votes that reuse a point, without knowing whose they are. Closing this needs a pallet change.
-- A user can't change direction on a subject in one step, because the pallet rejects a second vote on a subject the user has an active vote on. Changing that is a runtime decision outside this RFC.
+- If the Host submitted votes in batches or after a random delay, the time of a vote would no longer point to its transaction. That needs `Voted` to be returned when the user confirms, not at finalization, and is outside this RFC.
+- A change of direction depends on a fix in the pallet. The pallet allows it, but its `VoterAuth` extension rejects any second vote on a subject, through the same point too. Until the fix ships, the Host returns `AlreadyVoted` for a vote in either direction.
+- A change of direction waits until the vote's point is 24 hours old, because it moves that point.
 - Rejected: designs A and B from PR 1206, for problems 1 to 4 above.
 
 ## Alternatives
