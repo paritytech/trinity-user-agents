@@ -117,7 +117,6 @@ use truapi::{
 	latest, v01,
 	versioned::{
 		IntoLatest,
-		chat::HostChatActionSubscribeItem,
 		contacts::{
 			HostContactsPickError, HostContactsPickRequest, HostContactsPickResponse,
 			HostContactsUsernamesError, HostContactsUsernamesRequest,
@@ -426,7 +425,7 @@ pub struct ProductConnection {
 	/// concurrent operations per connection, so a connection shared with another
 	/// product makes those budgets collide.
 	chain: crate::chain_runtime::ChainRuntime,
-	chat: Arc<ActionChannel<HostChatActionSubscribeItem>>,
+	chat: Arc<ActionChannel<latest::HostChatActionSubscribeItem>>,
 	renderer: Arc<ActionChannel<HostRendererActionSubscribeItem>>,
 	renderer_failures: Arc<ActionChannel<HostRendererFailureSubscribeItem>>,
 	pocket_platform: Option<Arc<dyn crate::platform::PocketPlatform>>,
@@ -692,7 +691,22 @@ impl ProductConnection {
 		action: truapi::versioned::chat::HostChatActionSubscribeItem,
 	) -> Result<(), crate::host_core::ProductRuntimeError> {
 		self.native_chat_platform()?;
-		self.chat.publish(action)
+		self.chat.publish(action.into_latest())
+	}
+
+	/// Open one more Chat action stream for this connection's product.
+	///
+	/// The stream first hears the actions buffered while none was open. A
+	/// product that [`chat_platform_for`] refuses reads `Denied` or
+	/// `Unsupported` as the interrupt, and a channel the execution closed
+	/// interrupts with `HostFailure`.
+	pub fn subscribe_chat_actions<E: Send + 'static>(
+		&self,
+	) -> Subscription<latest::HostChatActionSubscribeItem, CallError<E>> {
+		match self.chat_platform::<E>() {
+			Ok(_) => self.chat.subscribe(self.core_instance),
+			Err(error) => Subscription::interrupted(error),
+		}
 	}
 
 	/// Hold this connection's product worker until the hold is dropped.
