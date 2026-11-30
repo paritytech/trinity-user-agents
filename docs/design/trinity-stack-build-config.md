@@ -90,8 +90,7 @@ genesis hashes, TLD and contracts. The config does not list them, because the co
 descriptor when it starts. It already does this for the TLD, and
 [#2202](https://github.com/paritytech/trinity-user-agents/pull/2202) adds the rest.
 
-The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899), and Parity's Release build,
-would have these configs:
+The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) would have these configs:
 
 | Build               | `name`          | `allowed` |
 | ------------------- | --------------- | --------- |
@@ -101,8 +100,8 @@ would have these configs:
 | Parity mainnet fork | `polkadot-test` | `true`    |
 | PCF production      | `polkadot`      | `true`    |
 
-Parity's Release build is not in #1899's list. It runs `polkadot` today, so its config gives the reserved-values
-permission to PCF's key, as the code does now.
+Parity's Release build runs `polkadot` today, so its config gives the reserved-values permission to PCF's key, as the
+code does now.
 
 The links for paseo-next-v2, previewnet and polkadot are in `rust/crates/trinity-stack/known-stacks.json`, the list of
 stack names and links that the `trinity-stack` crate ships. That list also has `pcf-devnet`, which the CLI bundles and
