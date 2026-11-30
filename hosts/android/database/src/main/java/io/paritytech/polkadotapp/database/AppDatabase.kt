@@ -152,7 +152,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainNodeLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
 
 @Database(
-    version = 77,
+    version = 78,
     entities = [
         ProductFundingOperationLocal::class,
         ChainLocal::class,
@@ -305,8 +305,10 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         AutoMigration(from = 74, to = 75),
         // Add statement_store_slot_allocations.signerDerivationPath for slot eviction
         AutoMigration(from = 75, to = 76),
-        // Add chat_room_declarations (what products declare for their rooms, Chat Extension v2)
+        // Add scheduled_product_notifications.title (the title a trusted product names)
         AutoMigration(from = 76, to = 77),
+        // Add chat_room_declarations (what products declare for their rooms, Chat Extension v2)
+        AutoMigration(from = 77, to = 78),
     ]
 )
 @TypeConverters(
