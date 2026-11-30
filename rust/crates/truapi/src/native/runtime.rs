@@ -1177,7 +1177,7 @@ pub struct NativeProductExecution {
 	/// Single Chat action buffer shared with every product connection this
 	/// execution opens; survives bridge restarts until [`Self::shutdown`].
 	chat_connection:
-		Arc<crate::runtime::ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
+		Arc<crate::runtime::ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
 	/// Single renderer action buffer shared with every product connection this
 	/// execution opens; survives bridge restarts until [`Self::shutdown`].
 	renderer_connection: Arc<
@@ -1416,7 +1416,7 @@ impl NativeProductExecution {
 		action: v01::HostChatActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_chat()?;
-		self.chat_connection.publish(action.into())
+		self.chat_connection.publish(action)
 	}
 
 	/// Ask the product to draw one body, delivering each replacement tree to
