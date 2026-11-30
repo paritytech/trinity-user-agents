@@ -1834,8 +1834,8 @@ the relay, People, Asset Hub or Bulletin; a newer published copy that runs over
 RPC but names no such `lightSpec` is that error too, rather than a fall back to
 the shipped copy, whose chains may have restarted since.
 `scripts/update-stacks.sh` refreshes the
-shipped copies, and the daily chain-spec workflow carries the refresh in one PR
-with its changeset. `truapi-host stack bundle` refuses a copy that changes the
+shipped copies, and the daily `update-stacks.yml` workflow opens a PR with the
+refresh and its changeset. `truapi-host stack bundle` refuses a copy that changes the
 `tld` of the copy at `--out`, and a built-in network's copy the CLI cannot run
 on over either chain backend.
 
