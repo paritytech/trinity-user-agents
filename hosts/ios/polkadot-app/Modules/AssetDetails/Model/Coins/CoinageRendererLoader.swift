@@ -1,4 +1,5 @@
 import Foundation_iOS
+import GPURendering
 import Metal
 import os
 
@@ -38,11 +39,13 @@ final class CoinageRendererLoader: CoinageRendererLoading, @unchecked Sendable {
     }
 
     private let logger: LoggerProtocol
+    private let context: GPUContextProtocol?
     private let state = OSAllocatedUnfairLock(initialState: State.idle)
     private let waiting = OSAllocatedUnfairLock(initialState: [(CoinageMetalRenderer?) -> Void]())
 
-    init(logger: LoggerProtocol = Logger.shared) {
+    init(logger: LoggerProtocol = Logger.shared, context: GPUContextProtocol? = GPUContext.shared) {
         self.logger = logger
+        self.context = context
     }
 
     func sampleCount(for device: MTLDevice?) -> Int {
@@ -95,7 +98,9 @@ private extension CoinageRendererLoader {
     /// did not ship, a shader that did not compile) are all things we would want to know about.
     func makeRenderer() -> CoinageMetalRenderer? {
         do {
-            return try CoinageMetalRenderer()
+            guard let context else { throw GPUContextError.noDevice }
+
+            return try CoinageMetalRenderer(context: context)
         } catch {
             logger.error("Coin renderer unavailable, drawing no coins: \(error)")
 

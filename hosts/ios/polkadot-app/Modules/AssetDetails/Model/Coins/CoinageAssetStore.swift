@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GPURendering
 import Metal
 
 /// Loads everything the coin renderer draws with: the meshes, the struck-relief atlas, the studio
@@ -64,7 +65,8 @@ final class CoinageAssetStore {
 
     private let meshes: [String: Mesh]
 
-    init(device: MTLDevice, bundle: Bundle = .main) throws {
+    init(context: GPUContextProtocol, bundle: Bundle = .main) throws {
+        let device = context.device
         let manifest: Manifest = try Self.decode("manifest", in: bundle)
         let raw: RawParams = try Self.decode("params", in: bundle)
         let metals: [RawMetal] = try Self.decode("metals", in: bundle)
@@ -82,7 +84,7 @@ final class CoinageAssetStore {
         }
 
         reliefAtlas = try Self.loadReliefAtlas(device: device, bundle: bundle, atlas: atlas)
-        environment = try Self.bakeStudio(device: device, bundle: bundle)
+        environment = try Self.bakeStudio(context: context, bundle: bundle)
     }
 
     /// Every mesh, already loaded. A lookup, never a read.
@@ -368,13 +370,18 @@ private extension CoinageAssetStore {
     }
 
     /// The studio's lamps and room from `params.json`, baked into its cube on the GPU.
-    static func bakeStudio(device: MTLDevice, bundle: Bundle) throws -> MTLTexture {
+    static func bakeStudio(context: GPUContextProtocol, bundle: Bundle) throws -> MTLTexture {
         let studio: CoinageStudioBake.Studio = try decode("params", in: bundle)
 
-        guard let library = try? device.makeDefaultLibrary(bundle: bundle) else {
+        guard let library = try? context.defaultLibrary(bundle: bundle) else {
             throw Failure.deviceRefused("shader library")
         }
 
-        return try CoinageStudioBake.bake(studio, device: device, library: library)
+        return try CoinageStudioBake.bake(
+            studio,
+            device: context.device,
+            library: library,
+            queue: context.queue(for: .coinage)
+        )
     }
 }

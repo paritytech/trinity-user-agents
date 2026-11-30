@@ -25,6 +25,16 @@ struct GPUContextTests {
         #expect(float !== floatSourceOver)
     }
 
+    /// Only the failure is checked: the package has no shader library to load, so the identity of a
+    /// cached library cannot be asserted here.
+    @Test func bundleWithoutADefaultLibraryThrows() throws {
+        let context = try GPUContext()
+
+        #expect(throws: GPUContextError.resourceUnavailable("default library")) {
+            try context.defaultLibrary(bundle: Bundle(for: TestBundleMarker.self))
+        }
+    }
+
     @MainActor
     @Test func imageRendererOutputUploadsAsBGRA8OfItsSize() throws {
         let context = try GPUContext()
@@ -138,6 +148,8 @@ private extension GPUContextTests {
         )
     }
 }
+
+private final class TestBundleMarker {}
 
 private struct TextureShape: Equatable {
     let pixelFormat: MTLPixelFormat

@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import GPURendering
 import Testing
 
 @testable import polkadot_app
@@ -11,10 +12,6 @@ import Testing
 struct CoinageStudioBakeTests {
     private static let faces = 6
 
-    private func device() throws -> MTLDevice {
-        try #require(MTLCreateSystemDefaultDevice())
-    }
-
     private func studio() throws -> CoinageStudioBake.Studio {
         let url = try #require(Bundle.main.url(forResource: "params", withExtension: "json"))
 
@@ -22,10 +19,17 @@ struct CoinageStudioBakeTests {
     }
 
     private func bake(size: Int, levels: Int) throws -> MTLTexture {
-        let device = try device()
-        let library = try #require(try? device.makeDefaultLibrary(bundle: .main))
+        let context = try #require(GPUContext.shared)
+        let library = try context.defaultLibrary(bundle: .main)
 
-        return try CoinageStudioBake.bake(studio(), device: device, library: library, size: size, levels: levels)
+        return try CoinageStudioBake.bake(
+            studio(),
+            device: context.device,
+            library: library,
+            queue: context.queue(for: .coinage),
+            size: size,
+            levels: levels
+        )
     }
 
     /// One face of one level, as floats, four per texel.

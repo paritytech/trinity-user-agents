@@ -75,6 +75,7 @@ enum CoinageStudioBake {
         _ studio: Studio,
         device: MTLDevice,
         library: MTLLibrary,
+        queue: MTLCommandQueue,
         size: Int = size,
         levels: Int = levels
     ) throws -> MTLTexture {
@@ -89,9 +90,6 @@ enum CoinageStudioBake {
 
         guard let texture = device.makeTexture(descriptor: descriptor) else {
             throw Failure.deviceRefused("studio cube")
-        }
-        guard let queue = device.makeCommandQueue() else {
-            throw Failure.deviceRefused("studio bake queue")
         }
 
         let sharp = try pipeline("studioSharp", device: device, library: library)

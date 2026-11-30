@@ -1,5 +1,5 @@
 import Foundation
-import Metal
+import GPURendering
 import Testing
 
 @testable import polkadot_app
@@ -19,7 +19,7 @@ struct CoinageReliefAtlasTests {
     }
 
     private func store() throws -> CoinageAssetStore {
-        try CoinageAssetStore(device: #require(MTLCreateSystemDefaultDevice()))
+        try CoinageAssetStore(context: #require(GPUContext.shared))
     }
 
     @Test("The atlas holds a whole number of tiles at the size the shader is told")

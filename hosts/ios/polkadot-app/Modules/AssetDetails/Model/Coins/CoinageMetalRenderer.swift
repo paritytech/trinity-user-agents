@@ -1,3 +1,4 @@
+import GPURendering
 import Metal
 import MetalKit
 
@@ -29,7 +30,6 @@ final class CoinageMetalRenderer {
     }
 
     enum Failure: Error {
-        case noDevice
         case shaderMissing(String)
     }
 
@@ -60,16 +60,14 @@ final class CoinageMetalRenderer {
     /// the draw call, and nothing before it would say so.
     private(set) var sampleCount = 1
 
-    init(bundle: Bundle = .main) throws {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
-            throw Failure.noDevice
-        }
+    init(context: GPUContextProtocol, bundle: Bundle = .main) throws {
+        let device = context.device
 
         self.device = device
-        self.queue = queue
-        store = try CoinageAssetStore(device: device, bundle: bundle)
+        queue = context.queue(for: .coinage)
+        store = try CoinageAssetStore(context: context, bundle: bundle)
 
-        guard let library = try? device.makeDefaultLibrary(bundle: bundle),
+        guard let library = try? context.defaultLibrary(bundle: bundle),
               let vertex = library.makeFunction(name: "coinVertex"),
               let fragment = library.makeFunction(name: "coinFragment")
         else {

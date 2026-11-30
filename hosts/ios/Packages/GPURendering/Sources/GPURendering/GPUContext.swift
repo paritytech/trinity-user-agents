@@ -93,6 +93,9 @@ public protocol GPUContextProtocol: AnyObject, Sendable {
 
     func queue(for family: GPURendererFamily) -> MTLCommandQueue
 
+    /// The bundle's default Metal library, loaded once per bundle for the session.
+    func defaultLibrary(bundle: Bundle) throws -> MTLLibrary
+
     /// Compiles off the main thread, once per description for the session.
     func pipeline(_ description: GPUPipelineDescription) async throws -> MTLRenderPipelineState
 
@@ -119,6 +122,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     private let materialsQueue: MTLCommandQueue
     private let coinageQueue: MTLCommandQueue
     private let pipelines = OSAllocatedUnfairLock(initialState: [GPUPipelineDescription: Task<Pipeline, Error>]())
+    private let libraries = OSAllocatedUnfairLock(uncheckedState: [Bundle: MTLLibrary]())
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw GPUContextError.noDevice }
@@ -136,6 +140,18 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
             materialsQueue
         case .coinage:
             coinageQueue
+        }
+    }
+
+    public func defaultLibrary(bundle: Bundle) throws -> MTLLibrary {
+        try libraries.withLockUnchecked { libraries in
+            if let cached = libraries[bundle] { return cached }
+            guard let library = try? device.makeDefaultLibrary(bundle: bundle) else {
+                throw GPUContextError.resourceUnavailable("default library")
+            }
+
+            libraries[bundle] = library
+            return library
         }
     }
 
