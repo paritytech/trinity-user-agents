@@ -4,9 +4,9 @@ import TrUAPIHost
 /// The per-frame values the uniform roles read.
 struct MaterialFrameInputs: Equatable {
     let time: Float
-    /// Roll over 90 and pitch over 90.
+    /// Gamma over 90 and beta over 90.
     let tilt: SIMD2<Float>
-    /// Yaw, pitch and roll in degrees.
+    /// Alpha, beta and gamma in degrees.
     let orientation: SIMD3<Float>
     let rotation: simd_float3x3
     /// The target's size in pixels.

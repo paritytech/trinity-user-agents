@@ -1,5 +1,4 @@
 import CoreGraphics
-import CoreMotion
 import Foundation
 import GPURendering
 import Metal
@@ -219,24 +218,22 @@ private extension MaterialStackRenderer {
     }
 
     static func frameInputs(_ frame: GPUFrame, target: MTLTexture) -> MaterialFrameInputs {
-        let yaw = Float(frame.motion?.yaw ?? 0)
-        let pitch = Float(frame.motion?.pitch ?? 0)
-        let roll = Float(frame.motion?.roll ?? 0)
+        let motion = frame.motion.map { MaterialMotion(deviceToWorld: $0.rotationMatrix.deviceToWorldRows) } ?? .still
         return MaterialFrameInputs(
             time: Float(frame.time),
-            tilt: SIMD2(roll / 90, pitch / 90),
-            orientation: SIMD3(yaw, pitch, roll),
-            rotation: frame.motion.map { rotation(of: $0.rotationMatrix) } ?? matrix_identity_float3x3,
+            tilt: motion.tilt,
+            orientation: motion.orientation,
+            rotation: columns(of: motion.rotation),
             resolution: SIMD2(Float(target.width), Float(target.height))
         )
     }
 
-    /// The matrix's columns, as `simd_float3x3` reads them.
-    static func rotation(of matrix: CMRotationMatrix) -> simd_float3x3 {
+    /// `values` holds the matrix column after column, as `MaterialMotion.rotation` does.
+    static func columns(of values: [Float]) -> simd_float3x3 {
         simd_float3x3(
-            SIMD3(Float(matrix.m11), Float(matrix.m21), Float(matrix.m31)),
-            SIMD3(Float(matrix.m12), Float(matrix.m22), Float(matrix.m32)),
-            SIMD3(Float(matrix.m13), Float(matrix.m23), Float(matrix.m33))
+            SIMD3(values[0], values[1], values[2]),
+            SIMD3(values[3], values[4], values[5]),
+            SIMD3(values[6], values[7], values[8])
         )
     }
 }
