@@ -32,18 +32,22 @@ final class TransactionSigningHandler: TransactionSigningHandling {
     }
 
     /// Sponsors pGas if needed, then presents the signing UI.
-    /// Throws `TransactionSigningHandlerError.signingUnavailable` if the signing UI cannot be built.
+    /// Throws `TransactionSigningHandlerError.signingUnavailable` if the signing UI cannot be built;
+    /// a sheet that is built but never shown rejects the request.
     func sponsorAndPresent(
         model: PolkadotHostSigningModel,
         context: PolkadotSigningContextProtocol
     ) async throws {
         try await tryPGasSponsoring(for: model)
 
-        let presented = await MainActor.run {
-            router.showSigning(with: context)
+        let isBuilt = await MainActor.run { [router, logger] in
+            router.showSigning(with: context) {
+                logger.error("Signing sheet could not be shown")
+                Task { try? await context.rejectRequest() }
+            }
         }
 
-        guard presented else {
+        guard isBuilt else {
             throw TransactionSigningHandlerError.signingUnavailable
         }
     }
