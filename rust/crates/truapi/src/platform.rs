@@ -1301,6 +1301,13 @@ pub enum CoreStorageKey {
 	/// finds it finishes the same change.
 	#[codec(index = 19)]
 	PendingSessionRotation,
+	/// When each pairing host of one wallet paired, and which of its keys the
+	/// signing host no longer serves.
+	#[codec(index = 20)]
+	PairedPeers {
+		/// Root public key of the wallet the pairing hosts paired with.
+		root_public_key: [u8; 32],
+	},
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1422,6 +1429,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
 		CoreStorageKey::SessionTimes => ("SessionTimes", None),
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
+		CoreStorageKey::PairedPeers { .. } => ("PairedPeers", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }

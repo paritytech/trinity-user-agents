@@ -750,3 +750,46 @@ fn a_served_change_is_stored_when_the_old_times_cannot_be_read() {
 		])
 	);
 }
+
+/// A signing host that served a change whose answer was lost serves the new
+/// keys, so signing out tells it on those keys too.
+#[test]
+fn signing_out_with_a_pending_change_disconnects_its_new_keys_too() {
+	let (pending, stored) = stored_pending_change();
+	let storage = storage_with(stored);
+	let (platform, host) = pairing_host(storage, Wallet::Silent);
+	block_on(host.set_connected_session_for_tests(sso_session_info()));
+	let rotated = pending.rotated(sso_session_info().sso.as_ref().unwrap()).unwrap();
+
+	block_on(crate::runtime::HostSession::disconnect(&*host));
+
+	let disconnects_on_new_keys = || {
+		platform
+			.sent_rpc
+			.lock()
+			.unwrap()
+			.iter()
+			.filter(|request| request.contains(SUBMIT_STATEMENT_METHOD))
+			.filter_map(|submit| {
+				let call: Value = serde_json::from_str(submit).unwrap();
+				let statement =
+					hex::decode(call["params"][0].as_str()?.trim_start_matches("0x")).ok()?;
+				let data =
+					crate::host_logic::statement_store::decode_statement_data(&statement).ok()?;
+				crate::host_logic::sso::pairing::decrypt_session_statement_data(&rotated, &data)
+					.ok()
+			})
+			.filter(|data| {
+				matches!(data, SsoStatementData::Request { data, .. }
+				if data.iter().any(|message| {
+					crate::host_internal::sso_messages::decode_remote_message(message)
+						.is_ok_and(|message| {
+							message.data ==
+								RemoteMessageData::V1(v1::RemoteMessage::Disconnected)
+						})
+				}))
+			})
+			.count()
+	};
+	wait_until(|| disconnects_on_new_keys() == 1, "the new keys are disconnected");
+}

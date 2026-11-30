@@ -271,7 +271,8 @@ async fn session_selection_failure_keeps_the_working_identity_and_responders() -
 	let resets = session.runtime_factory.connection_reset().unwrap();
 	let responder = tokio::spawn(std::future::pending::<()>());
 	let responder_abort = responder.abort_handle();
-	session.responders.insert([7; 32], responder);
+	let served = session.responders.serving.register([7; 32]).unwrap();
+	session.responders.insert(served.id, responder);
 	session.network = session.network.with_dub("http://127.0.0.1:1/");
 
 	session.catalog.ensure_profile("workbench.99")?;
@@ -301,6 +302,7 @@ async fn session_selection_failure_keeps_the_working_identity_and_responders() -
 				session.catalog.current_session()?,
 				resets.has_changed()?,
 				session.responders.tasks.keys().copied().collect::<Vec<_>>(),
+				session.responders.serving.supervisor_of(&[7; 32]),
 				responder_abort.is_finished(),
 				session.catalog.exists(name),
 			),
@@ -310,7 +312,8 @@ async fn session_selection_failure_keeps_the_working_identity_and_responders() -
 				Some(owner),
 				CurrentSession::Pointed("pending.01".to_string()),
 				false,
-				vec![[7; 32]],
+				vec![served.id],
+				Some(served.id),
 				false,
 				matches!(name, "workbench.99" | "another"),
 			)
@@ -345,10 +348,13 @@ async fn a_responder_without_a_local_session_stops_instead_of_restarting() {
 	.unwrap();
 	let host = PairedHost::new([0x31; 32], [0x42; 32], PairedHostMetadata::default());
 
-	let served =
-		tokio::time::timeout(Duration::from_secs(5), supervise_responder(runtime, host, None))
-			.await
-			.expect("the responder stops instead of restarting");
+	let device = ServedDevices::default().register(host.statement_account_id()).unwrap();
+	let served = tokio::time::timeout(
+		Duration::from_secs(5),
+		supervise_responder(runtime, host, None, device),
+	)
+	.await
+	.expect("the responder stops instead of restarting");
 
 	std::assert_matches!(served, Err(ResumePairingError::CannotServe { .. }), "{served:?}");
 }
@@ -451,30 +457,6 @@ fn pairing_deeplink_becomes_a_public_persistable_host_record() {
 	);
 }
 
-#[tokio::test]
-async fn responder_manager_keeps_unrelated_peers_and_replaces_only_the_same_peer() {
-	let mut manager = ResponderManager::default();
-	let first = tokio::spawn(std::future::pending::<()>());
-	let first_abort = first.abort_handle();
-	let second = tokio::spawn(std::future::pending::<()>());
-	let second_abort = second.abort_handle();
-	manager.insert([1; 32], first);
-	manager.insert([2; 32], second);
-
-	let replacement = tokio::spawn(std::future::pending::<()>());
-	manager.insert([1; 32], replacement);
-	tokio::task::yield_now().await;
-
-	assert_eq!(
-		(
-			manager.tasks.keys().copied().collect::<std::collections::HashSet<_>>(),
-			first_abort.is_finished(),
-			second_abort.is_finished(),
-		),
-		([[1; 32], [2; 32]].into_iter().collect(), true, false,)
-	);
-}
-
 /// The light client drops a PGAS claim, so a submit there would only wait
 /// out its timeout. It is refused before a key is derived or a chain dialed.
 #[tokio::test]
@@ -495,12 +477,14 @@ async fn pgas_check_refuses_to_submit_on_the_light_client() {
 #[tokio::test]
 async fn responder_manager_removes_only_the_selected_peer() {
 	let mut manager = ResponderManager::default();
+	let first_device = manager.serving.register([1; 32]).unwrap();
+	let second_device = manager.serving.register([2; 32]).unwrap();
 	let first = tokio::spawn(std::future::pending::<()>());
 	let first_abort = first.abort_handle();
 	let second = tokio::spawn(std::future::pending::<()>());
 	let second_abort = second.abort_handle();
-	manager.insert([1; 32], first);
-	manager.insert([2; 32], second);
+	manager.insert(first_device.id, first);
+	manager.insert(second_device.id, second);
 
 	assert!(manager.remove(&[1; 32]));
 	tokio::task::yield_now().await;
@@ -511,7 +495,7 @@ async fn responder_manager_removes_only_the_selected_peer() {
 			first_abort.is_finished(),
 			second_abort.is_finished(),
 		),
-		(vec![[2; 32]], true, false)
+		(vec![second_device.id], true, false)
 	);
 }
 
@@ -1185,4 +1169,29 @@ fn the_tap_wraps_the_factory_exactly_when_a_sink_was_opened() {
 	let untapped = tap_for_debugger(factory.clone(), None);
 
 	assert_eq!((Arc::ptr_eq(&factory, &tapped), Arc::ptr_eq(&factory, &untapped)), (false, true));
+}
+
+/// A supervisor that followed its device to new keys is found by them, so
+/// disconnecting the device stops it, and a second supervisor for keys
+/// already served is not started.
+#[test]
+fn a_supervisor_is_found_by_the_keys_its_device_moved_to() {
+	let devices = ServedDevices::default();
+	let first = devices.register([1; 32]).unwrap();
+	let second = devices.register([2; 32]).unwrap();
+
+	let moved = first.follow([3; 32]);
+	let duplicate = devices.register([3; 32]).is_none();
+	let onto_served_keys = second.follow([3; 32]);
+
+	assert_eq!(
+		(
+			moved,
+			duplicate,
+			onto_served_keys,
+			devices.supervisor_of(&[3; 32]),
+			devices.supervisor_of(&[1; 32]),
+		),
+		(true, true, false, Some(first.id), None)
+	);
 }

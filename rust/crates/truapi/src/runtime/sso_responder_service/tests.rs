@@ -84,7 +84,7 @@ const ENTROPY: [u8; 16] = [0xab; 16];
 /// whose runtime carries the `paseo` network suffix.
 const NETWORK_SUFFIX: &str = "paseo";
 
-fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
+pub fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
 	let platform: Arc<dyn Platform> = platform;
 	let config = SigningHostConfig::new(
 		HostInfo {
@@ -214,19 +214,32 @@ fn pairing_deeplink(peer: PairedSsoPeer) -> String {
 }
 
 #[derive(Default)]
-struct RecordingPairingObserver {
+pub struct RecordingPairingObserver {
 	paired: std::sync::Mutex<Vec<PairedSsoPeer>>,
+	rekeyed: std::sync::Mutex<Vec<(PairedSsoPeer, PairedSsoPeer)>>,
 }
 
 impl RecordingPairingObserver {
 	fn paired(&self) -> Vec<PairedSsoPeer> {
 		self.paired.lock().expect("paired device list mutex poisoned").clone()
 	}
+
+	/// Every key change reported, oldest first.
+	pub fn rekeyed(&self) -> Vec<(PairedSsoPeer, PairedSsoPeer)> {
+		self.rekeyed.lock().expect("rekeyed device list mutex poisoned").clone()
+	}
 }
 
 impl DevicePairingObserver for RecordingPairingObserver {
 	fn device_paired(&self, device: PairedSsoPeer) {
 		self.paired.lock().expect("paired device list mutex poisoned").push(device);
+	}
+
+	fn device_rekeyed(&self, old: PairedSsoPeer, new: PairedSsoPeer, _at: u64) {
+		self.rekeyed
+			.lock()
+			.expect("rekeyed device list mutex poisoned")
+			.push((old, new));
 	}
 }
 
@@ -426,7 +439,7 @@ fn replayed_disconnect_still_terminates_the_peer() {
 }
 
 /// The service a paired host reaches, bound to `signing_host`'s wallet from `ENTROPY`.
-fn sso_service(signing_host: &SigningHost) -> SsoAccountHolderService {
+pub fn sso_service(signing_host: &SigningHost) -> SsoAccountHolderService {
 	let entropy = RootEntropy::new(ENTROPY);
 	let statement = entropy.derive_identity_keypair(NETWORK_SUFFIX).unwrap();
 	let (_, encryption) = entropy.derive_x25519_keypair(b"sso");
@@ -901,6 +914,9 @@ fn deliver_subtree_request(
 	let session = paired_session(&signing_host);
 	let service = sso_service(&signing_host);
 	let responder = signing_host.sso_responder();
+	let wallet_session = responder.wallet_session().unwrap();
+	let live = freshly_paired(peer);
+	let pairing = ServedPairing::new(responder, &wallet_session, &session, &live);
 	(0..deliveries)
 		.map(|_| {
 			futures::executor::block_on(serve_statement(
@@ -908,10 +924,17 @@ fn deliver_subtree_request(
 				&service,
 				&session,
 				replay_scope,
+				&pairing,
 				subtree_request(),
 			))
 		})
 		.collect()
+}
+
+/// `peer` as a pairing that began now.
+pub fn freshly_paired(peer: PairedSsoPeer) -> LivePeer {
+	let now = statement_current_unix_secs();
+	PeerRecords::new(now).paired(peer, now)
 }
 
 /// The statement data the responder published on `platform`, oldest first.
@@ -940,7 +963,7 @@ fn paired_session(signing_host: &SigningHost) -> SsoSessionInfo {
 	wallet.sso_session(&wallet.current_session().unwrap(), paired_peer()).unwrap()
 }
 
-fn submit_answers(status: &str, count: usize) -> Vec<(&'static str, String)> {
+pub fn submit_answers(status: &str, count: usize) -> Vec<(&'static str, String)> {
 	vec![(SUBMIT_STATEMENT_METHOD, format!(r#"{{"status":"{status}"}}"#)); count]
 }
 
@@ -1080,12 +1103,16 @@ fn a_replaced_activation_leaves_the_request_to_the_next_loop() {
 		.unwrap();
 	let current = sso_service(&signing_host);
 	let responder = signing_host.sso_responder();
+	let wallet_session = responder.wallet_session().unwrap();
+	let live = freshly_paired(paired_peer());
+	let pairing = ServedPairing::new(responder, &wallet_session, &session, &live);
 	let serve = |service| {
 		futures::executor::block_on(serve_statement(
 			responder,
 			service,
 			&session,
 			replay_scope,
+			&pairing,
 			subtree_request(),
 		))
 	};
