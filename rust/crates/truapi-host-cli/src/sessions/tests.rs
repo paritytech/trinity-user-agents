@@ -376,8 +376,11 @@ fn a_clear_an_account_store_lock_refuses_leaves_everything_in_place() -> Result<
 /// first, the record whose lite username is the session's name would stay with
 /// no session to clear, and the default session would be promoted into that
 /// name again.
+#[cfg(unix)]
 #[test]
 fn a_clear_that_cannot_remove_the_records_keeps_the_session() -> Result<()> {
+	use std::os::unix::fs::PermissionsExt;
+
 	let temporary = tempdir()?;
 	let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
 	let default_store = catalog.profile(DEFAULT_SESSION_NAME)?.account_base_path;
@@ -385,11 +388,13 @@ fn a_clear_that_cannot_remove_the_records_keeps_the_session() -> Result<()> {
 	fs::write(alice.path.join("state"), "alice")?;
 	let stored = r#"{"version":1,"accounts":[{"name":"auto-1","network":"testnet","mnemonic":"m","lite_username":"alice","public_key_hex":"0x00","address":"a","created_at_unix":1}]}"#;
 	fs::write(default_store.join("accounts.json"), stored)?;
-	// The store is saved through this temporary file, so a directory in its
-	// place makes the save fail, for root as well.
-	fs::create_dir(default_store.join(format!(".accounts.json.{}.tmp", std::process::id())))?;
+	// The lock file exists, so a store that cannot take a new file fails at the
+	// save and not at the lock.
+	fs::write(default_store.join("accounts.json.lock"), "")?;
+	fs::set_permissions(&default_store, fs::Permissions::from_mode(0o500))?;
 
 	let cleared = clear(&catalog, SessionClearTarget::Named("alice".to_string()));
+	fs::set_permissions(&default_store, fs::Permissions::from_mode(0o700))?;
 
 	assert_eq!(
 		(
