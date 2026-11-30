@@ -1476,20 +1476,24 @@ impl ChatPlatform for MockPlatform {
 		&self,
 		_product: &ProductContext,
 		room_id: String,
-	) -> Result<Option<ChatRoomState>, latest::GenericError> {
+	) -> Result<ChatRoomState, latest::GenericError> {
 		if let Some(reason) = &self.config.faults.chat_error {
 			return Err(latest::GenericError { reason: reason.clone() });
 		}
 		let Some(room) =
 			self.chat_rooms.lock().expect("chat rooms poisoned").get(&room_id).cloned()
 		else {
-			return Ok(None);
+			return Ok(ChatRoomState::Unknown);
 		};
-		let config = self
-			.chat_room_declarations(&room_id)
-			.and_then(|declarations| declarations.config)
-			.unwrap_or_default();
-		Ok(Some(ChatRoomState { participating_as: room.participating_as, config }))
+		Ok(match room.participating_as {
+			latest::ChatRoomParticipation::Bot => ChatRoomState::Bot,
+			latest::ChatRoomParticipation::RoomHost => ChatRoomState::Hosted {
+				config: self
+					.chat_room_declarations(&room_id)
+					.and_then(|declarations| declarations.config)
+					.unwrap_or_default(),
+			},
+		})
 	}
 
 	async fn set_chat_room_metadata(

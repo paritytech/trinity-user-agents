@@ -49,6 +49,7 @@ import uniffi.truapi.ChatRoomChangeOutcome
 import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomMetadata
+import uniffi.truapi.ChatRoomParticipation
 import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.ChatRoomState
 import uniffi.truapi.HostChatActionSubscribeItem
@@ -590,22 +591,25 @@ interface ChatHostBridge {
     // other before it creates anything.
 
     /**
-     * Return what the host keeps for one room of the product: whether the
-     * product hosts it or takes part as a bot, and the configuration of its
-     * last `createRoom`. The core reads it once before each change to a room.
-     * The host looks the room up among the rooms of the product only. Answer
-     * `null` for a room that the product never created, and throw when the
-     * host cannot read its rooms. The default finds the room in [listRooms]
-     * and pairs it with [HOST_DEFAULT_CHAT_ROOM_CONFIG]. A host that serves a
-     * Chat Extension v2 request implements [room] with a read of one room,
-     * because the default reads the whole room list for each change to a
-     * room.
+     * Return how the product takes part in one room: [ChatRoomState.Unknown]
+     * for a room that the product never created, [ChatRoomState.Bot] for a
+     * room that it takes part in as a bot, or [ChatRoomState.Hosted] with the
+     * configuration of the last `createRoom` of a room that it hosts. The core
+     * reads it once before each change to a room. The host looks the room up
+     * among the rooms of the product only, and throws when it cannot read its
+     * rooms. The default finds the room in [listRooms] and pairs a room that
+     * the product hosts with [HOST_DEFAULT_CHAT_ROOM_CONFIG]. A host that
+     * serves a Chat Extension v2 request implements [room] with a read of one
+     * room, because the default reads the whole room list for each change to
+     * a room.
      */
     @Throws(HostRejection::class)
-    suspend fun room(roomId: String): ChatRoomState? =
-        listRooms()
-            .firstOrNull { it.roomId == roomId }
-            ?.let { ChatRoomState(it.participatingAs, HOST_DEFAULT_CHAT_ROOM_CONFIG) }
+    suspend fun room(roomId: String): ChatRoomState =
+        when (listRooms().firstOrNull { it.roomId == roomId }?.participatingAs) {
+            null -> ChatRoomState.Unknown
+            ChatRoomParticipation.BOT -> ChatRoomState.Bot
+            ChatRoomParticipation.ROOM_HOST -> ChatRoomState.Hosted(HOST_DEFAULT_CHAT_ROOM_CONFIG)
+        }
 
     /**
      * Replace the name, description, icon and empty-room text of a room, and
@@ -928,7 +932,7 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
 
     override suspend fun listRooms(): List<ChatRoom> = withHostRejection { bridge.listRooms() }
 
-    override suspend fun room(roomId: String): ChatRoomState? = withHostRejection { bridge.room(roomId) }
+    override suspend fun room(roomId: String): ChatRoomState = withHostRejection { bridge.room(roomId) }
 
     override suspend fun setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) =
         withHostRejection { bridge.setRoomMetadata(roomId, metadata) }

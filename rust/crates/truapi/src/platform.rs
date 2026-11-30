@@ -48,7 +48,7 @@ use truapi::{
 		ChatMessageBody, ChatMessageContent, ChatMessageOrigin, ChatPreviewMessage,
 		ChatPreviewReaction, ChatReaction, ChatReactionSummary, ChatReply, ChatReplyPreview,
 		ChatResource, ChatRichText, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
-		ChatRoomMetadata, ChatRoomParticipation, ChatRoomPreview, ChatRoomRegistrationStatus,
+		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus,
 		CodeFormat, FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError,
 		HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatDeleteRoomRequest,
 		HostChatListSubscribeItem, HostChatPostMessageError, HostChatPostMessageRequest,
@@ -2435,18 +2435,18 @@ pub trait ChatPlatform: Send + Sync {
 		product: &ProductContext,
 	) -> BoxStream<'static, Result<HostChatListSubscribeItem, GenericError>>;
 
-	/// What the host keeps for one room of the product, read one time.
+	/// How the product takes part in one room, read one time.
 	///
 	/// The core calls it once before each change to a room: to check that the
 	/// product hosts the room, and to read whether the host stores its
 	/// messages. The host looks the room up among the rooms of the product
-	/// only. `None` is a room that the product never created. A host that
-	/// cannot read its rooms returns an error, not `None`.
+	/// only. A host that cannot read its rooms returns an error, not
+	/// [`ChatRoomState::Unknown`].
 	async fn chat_room(
 		&self,
 		product: &ProductContext,
 		room_id: String,
-	) -> Result<Option<ChatRoomState>, GenericError>;
+	) -> Result<ChatRoomState, GenericError>;
 
 	/// Replace the name, description, icon and empty-room text of a room.
 	///
@@ -2513,17 +2513,22 @@ pub trait ChatPlatform: Send + Sync {
 	}
 }
 
-/// What the host keeps for one room of a product.
+/// How the product takes part in one room, as the host keeps it.
 ///
 /// [`ChatPlatform::chat_room`] answers it, so the core reads the room and its
 /// configuration in one host call.
 #[derive(Debug, PartialEq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct ChatRoomState {
-	/// Whether the product hosts the room or takes part in it as a bot.
-	pub participating_as: ChatRoomParticipation,
-	/// The configuration of the last `create_chat_room` of the room.
-	pub config: ChatRoomConfig,
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatRoomState {
+	/// The product never created the room.
+	Unknown,
+	/// The product takes part in the room as a bot.
+	Bot,
+	/// The product hosts the room.
+	Hosted {
+		/// The configuration of the last `create_chat_room` of the room.
+		config: ChatRoomConfig,
+	},
 }
 
 /// What the host did with a change to a room: a metadata change, a preview, a
