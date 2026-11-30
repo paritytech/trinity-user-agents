@@ -40,8 +40,8 @@ it.
 
 ## Proposal
 
-A build config is a small JSON file that names one stack. Each build is pointed at one config. The build copies the
-config and the committed copy of that stack's descriptor into the app, and the app starts the core from the two.
+A build config is a small JSON file that names one stack. Each build points at one config. The build copies the config
+and the committed copy of that stack's descriptor into the app, and the app starts the core from the two.
 
 Descriptor copies keep getting into the repository the way they do now: a scheduled job downloads each one, verifies it
 and opens a pull request. A build only ships what is committed.
@@ -86,12 +86,11 @@ flowchart LR
 - The CLI refuses a config with an unknown field, or with a `$v` other than 1.
 
 For a stack that may use reserved values, RFC 2 says a refresh at run time must not change some fields, such as its
-genesis hashes, TLD and contracts. The config does not list them. The core takes them from the bundled descriptor when
-it starts. It already does this for the TLD, and [#2202](https://github.com/paritytech/trinity-user-agents/pull/2202)
-adds the rest.
+genesis hashes, TLD and contracts. The config does not list them, because the core takes them from the bundled
+descriptor when it starts. It already does this for the TLD, and
+[#2202](https://github.com/paritytech/trinity-user-agents/pull/2202) adds the rest.
 
-These are the builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) and the config
-each one would have:
+The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) would have these configs:
 
 | Build               | `name`          | `allowed` |
 | ------------------- | --------------- | --------- |
@@ -107,8 +106,7 @@ mainnet-fork config can only be added later. It needs the stack's key and URL. T
 
 ## Where the descriptor comes from
 
-The config does not contain the descriptor. The descriptor is the file `<name>.json` in the same directory as the
-config, and it is committed like the config itself.
+The descriptor is a separate file, `<name>.json`, in the same directory as the config and committed like it.
 
 RFC 2 says the build step fetches the descriptor, verifies it and bundles the copy, as `truapi-host stack bundle` does.
 It also says the step never lowers `sequence` below the copy it replaces.
