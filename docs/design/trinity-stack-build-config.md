@@ -133,9 +133,10 @@ no descriptor can end up with that file name.
 
 ## Selecting a config
 
-Parity's configs would live in `stacks/` next to the descriptor copies: `nightly.build.json`, `preview.build.json` and
-later `mainnet-fork.build.json`. Every config there has to name a signed stack from `known-stacks.json`, because the
-refresh takes its links from that list and would never update the copy of any other stack.
+Parity's configs would live in `stacks/` next to the descriptor copies: `nightly.build.json`, `preview.build.json`,
+`release.build.json` and later `mainnet-fork.build.json`. Every config there has to name a signed stack from
+`known-stacks.json`, because the refresh takes its links from that list and would never update the copy of any other
+stack.
 
 Each build system gets one setting that holds the path to a config:
 
@@ -150,9 +151,10 @@ Debug, DevCI, Nightly and Safetynet keep the stacks they run now.
 Release has no default on purpose. Right now Release runs `polkadot` with reserved values allowed, and we don't want a
 build to end up with that just because nobody set a config. So a release build with an empty setting fails.
 
-This means Parity's own Release builds need a config before the change can land: the release TestFlight builds, the
-Profile and Archive actions of the Xcode schemes, and Android's release unit tests in CI. Which config they get is for
-the iOS and Android owners to decide when they move their builds to configs.
+Parity's own Release builds keep running `polkadot`. They get `stacks/release.build.json`, which names `polkadot` with
+`allowed: true` and carries the link `known-stacks.json` has for it. The release TestFlight builds and Android's release
+unit tests in CI pass its path through the setting. The Profile and Archive actions of the Xcode schemes also build
+Release, so they fail until whoever runs them sets it.
 
 PCF would not have to change any host code. It keeps its own `production.build.json` outside this repository, with
 `polkadot.json` next to it, and passes the config's path through the same setting. It refreshes `polkadot.json` in its
