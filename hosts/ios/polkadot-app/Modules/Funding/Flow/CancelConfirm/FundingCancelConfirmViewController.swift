@@ -16,6 +16,15 @@ final class FundingCancelConfirmViewController: FundingScreenController<FundingC
 
 extension FundingCancelConfirmViewController: FundingCancelConfirmViewProtocol {
     func didReceive(viewModel: FundingCancelConfirmViewModel) {
-        rootView = FundingCancelConfirmView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingCancelConfirmView(viewModel: viewModel, actions: actions)
+    }
+}
+
+private extension FundingCancelConfirmViewController {
+    var actions: FundingCancelConfirmView.Actions {
+        FundingCancelConfirmView.Actions(
+            back: presenter.back,
+            requestCancel: presenter.requestCancel
+        )
     }
 }

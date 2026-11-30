@@ -3,15 +3,23 @@ import PolkadotUI
 import SwiftUI
 import TrUAPIHost
 
+/// What a session list's rows and buttons do.
+struct FundingActivityActions {
+    let open: (FundingActivityItem) -> Void
+    let showHistory: () -> Void
+    let startNew: () -> Void
+    let back: () -> Void
+}
+
 /// Top-ups and withdrawals on one screen: those in flight under In progress,
 /// the ended ones under Completed, newest first. A row opens its session.
 struct FundingHistoryView: View {
     let model: FundingActivityViewModel
-    let presenter: FundingActivityPresenterProtocol
+    let actions: FundingActivityActions
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: String(localized: .Funding.historyTitle), onBack: presenter.back)
+            FundingScreenHeader(title: String(localized: .Funding.historyTitle), onBack: actions.back)
 
             if model.state.inFlight.isEmpty, model.state.history.isEmpty {
                 Text(.Funding.historyEmpty)
@@ -43,7 +51,7 @@ struct FundingHistoryView: View {
                     if let content = model.state.rows[item.id] {
                         FundingActivityRow(content: content, arrives: model.state.arriving.contains(item.id))
                             .contentShape(Rectangle())
-                            .onTapGesture { presenter.open(item) }
+                            .onTapGesture { actions.open(item) }
                     }
                 }
             }
@@ -57,7 +65,7 @@ struct FundingHistoryView: View {
 struct FundingPendingView: View {
     let direction: FundingDirection
     let model: FundingActivityViewModel
-    let presenter: FundingActivityPresenterProtocol
+    let actions: FundingActivityActions
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
@@ -66,7 +74,7 @@ struct FundingPendingView: View {
                     .typography(.bodyLargeEmphasized)
                     .foregroundStyle(.fgPrimary)
                 Spacer()
-                Button(action: presenter.showHistory) {
+                Button(action: actions.showHistory) {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.system(size: 16, weight: .semibold))
                 }
@@ -80,13 +88,13 @@ struct FundingPendingView: View {
                         if let content = model.state.rows[item.id] {
                             FundingActivityRow(content: content)
                                 .contentShape(Rectangle())
-                                .onTapGesture { presenter.open(item) }
+                                .onTapGesture { actions.open(item) }
                         }
                     }
                 }
             }
 
-            DSButton(buttonTitle, expands: true, action: presenter.startNew)
+            DSButton(buttonTitle, expands: true, action: actions.startNew)
         }
     }
 

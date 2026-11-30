@@ -16,6 +16,15 @@ final class FundingCountryViewController: FundingScreenController<FundingCountry
 
 extension FundingCountryViewController: FundingCountryViewProtocol {
     func didReceive(viewModel: FundingCountryViewModel) {
-        rootView = FundingCountryView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingCountryView(viewModel: viewModel, actions: actions)
+    }
+}
+
+private extension FundingCountryViewController {
+    var actions: FundingCountryView.Actions {
+        FundingCountryView.Actions(
+            back: presenter.back,
+            chooseCountry: presenter.chooseCountry
+        )
     }
 }

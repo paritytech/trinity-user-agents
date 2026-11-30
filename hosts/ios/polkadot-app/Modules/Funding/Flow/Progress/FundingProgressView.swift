@@ -9,8 +9,18 @@ import TrUAPIHost
 /// its direction and rail, and what the user may still need, such as the bank
 /// details to pay to. Once the session ends it shows the ended screen.
 struct FundingProgressView: View {
+    struct Actions {
+        let showFees: () -> Void
+        let showDeposit: () -> Void
+        let confirmCancel: () -> Void
+        let answerCancelOffer: (CancelTerms?) -> Void
+        let didCopy: () -> Void
+        let startOver: () -> Void
+        let close: () -> Void
+    }
+
     let viewModel: FundingProgressViewModel
-    let presenter: FundingProgressPresenterProtocol
+    let actions: Actions
     let branding: FundingProviderBranding
 
     var body: some View {
@@ -20,10 +30,10 @@ struct FundingProgressView: View {
                     ended: ended.session,
                     viewModel: ended.viewModel,
                     branding: branding,
-                    onFees: presenter.showFees,
-                    onCopy: presenter.didCopy,
-                    onClose: presenter.close,
-                    onStartOver: presenter.startOver
+                    onFees: actions.showFees,
+                    onCopy: actions.didCopy,
+                    onClose: actions.close,
+                    onStartOver: actions.startOver
                 )
             } else {
                 inProgress
@@ -31,9 +41,13 @@ struct FundingProgressView: View {
         }
         .sheet(isPresented: offerShown) {
             if let offer = viewModel.cancelOffer {
-                FundingCancelOfferView(offer: offer, isAnswering: viewModel.isAnsweringOffer, presenter: presenter)
-                    .presentationDetents([.medium])
-                    .interactiveDismissDisabled()
+                FundingCancelOfferView(
+                    offer: offer,
+                    isAnswering: viewModel.isAnsweringOffer,
+                    onAnswer: actions.answerCancelOffer
+                )
+                .presentationDetents([.medium])
+                .interactiveDismissDisabled()
             }
         }
         .fundingScreen()
@@ -50,7 +64,7 @@ private extension FundingProgressView {
 
     var inProgress: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: "", onBack: presenter.close)
+            FundingScreenHeader(title: "", onBack: actions.close)
 
             ScrollView {
                 VStack(spacing: DSSpacings.medium) {
@@ -61,7 +75,7 @@ private extension FundingProgressView {
             }
 
             if let cancelTitle = viewModel.cancelTitle {
-                DSButton(cancelTitle, style: .destructive, expands: true, action: presenter.confirmCancel)
+                DSButton(cancelTitle, style: .destructive, expands: true, action: actions.confirmCancel)
             }
         }
     }
@@ -77,7 +91,7 @@ private extension FundingProgressView {
                 DSAmount(
                     amount: figure,
                     symbol: viewModel.symbol,
-                    typography: .fundingFigure(digits: figure.filter(\.isNumber).count)
+                    typography: .amountFigure(digits: figure.filter(\.isNumber).count)
                 )
                 .foregroundStyle(.fgPrimary)
                 .lineLimit(1)
@@ -146,7 +160,7 @@ private extension FundingProgressView {
         case .preparing:
             pending(.Funding.depositPreparing)
         case let .deposit(title, amount):
-            FundingValueRow(title: title, action: presenter.showDeposit) {
+            ValueRow(title: title, action: actions.showDeposit) {
                 amount.map { value($0) }
             }
         }
@@ -157,7 +171,7 @@ private extension FundingProgressView {
     var arrivesRow: some View {
         if let arrival = viewModel.arrival {
             VStack(alignment: .trailing, spacing: DSSpacings.extraTiny) {
-                FundingValueRow(title: String(localized: .Funding.summaryArrives)) {
+                ValueRow(title: String(localized: .Funding.summaryArrives)) {
                     value(arrival.eta)
                 }
                 if let rateNote = arrival.rateNote {
@@ -174,18 +188,18 @@ private extension FundingProgressView {
 
 private extension FundingProgressView {
     func feesRow(_ title: String, _ amount: String?) -> some View {
-        let showFees: (() -> Void)? = viewModel.hasFees ? { presenter.showFees() } : nil
-        return FundingValueRow(title: title, action: showFees) {
+        let showFees: (() -> Void)? = viewModel.hasFees ? { actions.showFees() } : nil
+        return ValueRow(title: title, action: showFees) {
             if let amount {
                 value(amount)
             } else {
-                FundingSkeleton()
+                SkeletonBar()
             }
         }
     }
 
     func copyRow(_ title: String, _ text: String) -> some View {
-        FundingCopyRow(title: title, text: text, onCopy: presenter.didCopy)
+        CopyValueRow(title: title, text: text, onCopy: actions.didCopy)
     }
 
     func value(_ text: String) -> some View {
@@ -332,7 +346,7 @@ struct FundingLiveLine: View {
 struct FundingCancelOfferView: View {
     let offer: FundingProgressViewModel.CancelOffer
     let isAnswering: Bool
-    let presenter: FundingProgressPresenterProtocol
+    let onAnswer: (CancelTerms?) -> Void
 
     var body: some View {
         VStack(spacing: DSSpacings.medium) {
@@ -354,10 +368,10 @@ struct FundingCancelOfferView: View {
             Spacer(minLength: 0)
 
             DSButton(.Funding.offerAccept, style: .destructive, expands: true, isLoading: isAnswering) {
-                presenter.answerCancelOffer(accepting: offer.terms)
+                onAnswer(offer.terms)
             }
             DSButton(.Funding.offerKeepGoing, expands: true) {
-                presenter.answerCancelOffer(accepting: nil)
+                onAnswer(nil)
             }
         }
         .padding(DSSpacings.medium)

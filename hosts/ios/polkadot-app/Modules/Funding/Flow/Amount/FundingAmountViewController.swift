@@ -16,6 +16,17 @@ final class FundingAmountViewController: FundingScreenController<FundingAmountVi
 
 extension FundingAmountViewController: FundingAmountViewProtocol {
     func didReceive(viewModel: FundingAmountViewModel) {
-        rootView = FundingAmountView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingAmountView(viewModel: viewModel, actions: actions)
+    }
+}
+
+private extension FundingAmountViewController {
+    var actions: FundingAmountView.Actions {
+        FundingAmountView.Actions(
+            selectRail: presenter.selectRail,
+            changeAmount: presenter.amountTextChanged,
+            proceed: presenter.continueFromAmount,
+            showHistory: presenter.showHistory
+        )
     }
 }

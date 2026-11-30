@@ -1,24 +1,38 @@
 import DesignSystem
 import SwiftUI
 
-/// Digits, a decimal point and delete, editing a dollar amount of at most two
-/// decimals.
-struct FundingKeypad: View {
-    @Binding var text: String
-    var maximumIntegerDigits = 7
+/// Digits, a decimal point and delete, editing an amount typed as text with
+/// at most `maximumIntegerDigits` before the point and
+/// `maximumFractionDigits` after it.
+public struct AmountKeypad: View {
+    public enum Key: Hashable {
+        case digit(String)
+        case point
+        case delete
+    }
 
-    private let keys: [[Key]] = [
+    @Binding private var text: String
+    private let maximumIntegerDigits: Int
+    private let maximumFractionDigits: Int
+
+    private static let keys: [[Key]] = [
         [.digit("1"), .digit("2"), .digit("3")],
         [.digit("4"), .digit("5"), .digit("6")],
         [.digit("7"), .digit("8"), .digit("9")],
         [.point, .digit("0"), .delete]
     ]
 
-    var body: some View {
+    public init(text: Binding<String>, maximumIntegerDigits: Int = 7, maximumFractionDigits: Int = 2) {
+        _text = text
+        self.maximumIntegerDigits = maximumIntegerDigits
+        self.maximumFractionDigits = maximumFractionDigits
+    }
+
+    public var body: some View {
         VStack(spacing: DSSpacings.small) {
-            ForEach(keys.indices, id: \.self) { row in
+            ForEach(Self.keys.indices, id: \.self) { row in
                 HStack(spacing: DSSpacings.small) {
-                    ForEach(keys[row], id: \.self) { key in
+                    ForEach(Self.keys[row], id: \.self) { key in
                         keyButton(key)
                     }
                 }
@@ -26,23 +40,22 @@ struct FundingKeypad: View {
         }
     }
 
-    enum Key: Hashable {
-        case digit(String)
-        case point
-        case delete
-    }
-
-    static func apply(_ key: Key, to text: String, maximumIntegerDigits: Int = 7) -> String {
+    public static func apply(
+        _ key: Key,
+        to text: String,
+        maximumIntegerDigits: Int = 7,
+        maximumFractionDigits: Int = 2
+    ) -> String {
         switch key {
         case .delete:
             return String(text.dropLast())
         case .point:
-            guard !text.contains(".") else { return text }
+            guard !text.contains("."), maximumFractionDigits > 0 else { return text }
             return (text.isEmpty ? "0" : text) + "."
         case let .digit(digit):
             let parts = text.split(separator: ".", omittingEmptySubsequences: false)
             if parts.count == 2 {
-                return parts[1].count < 2 ? text + digit : text
+                return parts[1].count < maximumFractionDigits ? text + digit : text
             }
             if text == "0" { return digit }
             return text.count < maximumIntegerDigits ? text + digit : text
@@ -50,10 +63,15 @@ struct FundingKeypad: View {
     }
 }
 
-private extension FundingKeypad {
+private extension AmountKeypad {
     func keyButton(_ key: Key) -> some View {
         Button {
-            text = Self.apply(key, to: text, maximumIntegerDigits: maximumIntegerDigits)
+            text = Self.apply(
+                key,
+                to: text,
+                maximumIntegerDigits: maximumIntegerDigits,
+                maximumFractionDigits: maximumFractionDigits
+            )
         } label: {
             label(for: key)
                 .frame(maxWidth: .infinity)

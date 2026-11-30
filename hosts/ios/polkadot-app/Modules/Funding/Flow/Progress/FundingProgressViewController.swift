@@ -18,6 +18,20 @@ final class FundingProgressViewController: FundingScreenController<FundingProgre
 
 extension FundingProgressViewController: FundingProgressViewProtocol {
     func didReceive(viewModel: FundingProgressViewModel) {
-        rootView = FundingProgressView(viewModel: viewModel, presenter: presenter, branding: branding)
+        rootView = FundingProgressView(viewModel: viewModel, actions: actions, branding: branding)
+    }
+}
+
+private extension FundingProgressViewController {
+    var actions: FundingProgressView.Actions {
+        FundingProgressView.Actions(
+            showFees: presenter.showFees,
+            showDeposit: presenter.showDeposit,
+            confirmCancel: presenter.confirmCancel,
+            answerCancelOffer: presenter.answerCancelOffer,
+            didCopy: presenter.didCopy,
+            startOver: presenter.startOver,
+            close: presenter.close
+        )
     }
 }

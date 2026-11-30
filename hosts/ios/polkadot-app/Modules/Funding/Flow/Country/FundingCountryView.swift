@@ -5,8 +5,13 @@ import SwiftUI
 /// which countries a provider serves, with the smallest amount it takes
 /// there, and which none does: those cannot be picked.
 struct FundingCountryView: View {
+    struct Actions {
+        let back: () -> Void
+        let chooseCountry: (PaymentCountry) -> Void
+    }
+
     let viewModel: FundingCountryViewModel
-    let presenter: FundingCountryPresenterProtocol
+    let actions: Actions
 
     @State private var query = ""
     private let countries = FundingCountries.all()
@@ -16,7 +21,7 @@ struct FundingCountryView: View {
             FundingScreenHeader(
                 title: String(localized: .Funding.countryTitle),
                 leadingTitle: true,
-                onBack: presenter.back
+                onBack: actions.back
             )
             searchField
 
@@ -102,7 +107,7 @@ private extension FundingCountryView {
         let isSelected = country == viewModel.selected
 
         return Button {
-            presenter.chooseCountry(country)
+            actions.chooseCountry(country)
         } label: {
             HStack(spacing: DSSpacings.smallIncreased) {
                 Text(verbatim: country.flag)

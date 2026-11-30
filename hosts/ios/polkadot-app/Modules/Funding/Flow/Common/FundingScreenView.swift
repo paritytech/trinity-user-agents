@@ -1,4 +1,5 @@
 import DesignSystem
+import PolkadotUI
 import SwiftUI
 import UIKit
 
@@ -40,5 +41,46 @@ extension View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color.bgSurfaceContainer.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+    }
+}
+
+/// The title row every funding screen opens with: a round back button, the
+/// title centred over the sheet, and room for one trailing control.
+struct FundingScreenHeader<Trailing: View>: View {
+    let title: String
+    var leadingTitle = false
+    var onBack: (() -> Void)?
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        ZStack {
+            Text(title)
+                .typography(leadingTitle ? .titleSmall : .titleMedium)
+                .foregroundStyle(.fgPrimary)
+                .frame(maxWidth: .infinity, alignment: leadingTitle ? .leading : .center)
+                .padding(.horizontal, onBack == nil ? 0 : 48)
+
+            HStack {
+                if let onBack {
+                    Button(action: onBack) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .buttonStyle(.dsIcon(style: .secondary, shape: .pill, size: .medium))
+                }
+                Spacer()
+                trailing()
+            }
+        }
+        .frame(height: 44)
+    }
+}
+
+extension FundingScreenHeader where Trailing == EmptyView {
+    init(title: String, leadingTitle: Bool = false, onBack: (() -> Void)?) {
+        self.title = title
+        self.leadingTitle = leadingTitle
+        self.onBack = onBack
+        trailing = { EmptyView() }
     }
 }

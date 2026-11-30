@@ -6,12 +6,16 @@ import TrUAPIHost
 
 /// How the chosen quote's charge breaks down.
 struct FundingFeesView: View {
+    struct Actions {
+        let back: () -> Void
+    }
+
     let viewModel: FundingFeesViewModel
-    let presenter: FundingFeesPresenterProtocol
+    let actions: Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: String(localized: .Funding.feesTitle), onBack: presenter.back)
+            FundingScreenHeader(title: String(localized: .Funding.feesTitle), onBack: actions.back)
 
             if let fees = viewModel.breakdown {
                 breakdown(fees)
@@ -19,7 +23,7 @@ struct FundingFeesView: View {
 
             Spacer(minLength: 0)
 
-            DSButton(.Common.back, style: .secondary, expands: true, action: presenter.back)
+            DSButton(.Common.back, style: .secondary, expands: true, action: actions.back)
         }
         .fundingScreen()
     }

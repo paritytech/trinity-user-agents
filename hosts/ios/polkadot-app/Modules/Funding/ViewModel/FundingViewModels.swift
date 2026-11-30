@@ -1,4 +1,6 @@
+import DesignSystem
 import Foundation
+import PolkadotUI
 import TrUAPIHost
 import UIKit
 
@@ -99,6 +101,10 @@ struct FundingAssetMarkViewModel: Equatable, Identifiable {
     let name: String
     let monogram: String
     let icon: UIImage?
+
+    var avatar: AvatarViewModel {
+        icon.map(AvatarViewModel.image) ?? .monogram(monogram, background: .fgTertiary, textColor: .fgStaticWhite)
+    }
 }
 
 struct FundingNetworkViewModel: Equatable {

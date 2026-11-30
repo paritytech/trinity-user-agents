@@ -16,6 +16,15 @@ final class FundingTokenViewController: FundingScreenController<FundingTokenView
 
 extension FundingTokenViewController: FundingTokenViewProtocol {
     func didReceive(viewModel: FundingTokenViewModel) {
-        rootView = FundingTokenView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingTokenView(viewModel: viewModel, actions: actions)
+    }
+}
+
+private extension FundingTokenViewController {
+    var actions: FundingTokenView.Actions {
+        FundingTokenView.Actions(
+            back: presenter.back,
+            chooseToken: presenter.chooseToken
+        )
     }
 }

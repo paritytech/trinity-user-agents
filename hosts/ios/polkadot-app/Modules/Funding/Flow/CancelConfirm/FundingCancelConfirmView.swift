@@ -5,12 +5,17 @@ import SwiftUI
 /// Asks before cancelling: a deposit the user may already have paid, or a
 /// session the provider is working on.
 struct FundingCancelConfirmView: View {
+    struct Actions {
+        let back: () -> Void
+        let requestCancel: () -> Void
+    }
+
     let viewModel: FundingCancelConfirmViewModel
-    let presenter: FundingCancelConfirmPresenterProtocol
+    let actions: Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.medium) {
-            FundingScreenHeader(title: "", onBack: presenter.back)
+            FundingScreenHeader(title: "", onBack: actions.back)
 
             Text(viewModel.title)
                 .typography(.headlineMedium)
@@ -27,9 +32,9 @@ struct FundingCancelConfirmView: View {
                 style: .destructive,
                 expands: true,
                 isLoading: viewModel.isCancelling,
-                action: presenter.requestCancel
+                action: actions.requestCancel
             )
-            DSButton(.Funding.cancelKeep, expands: true, action: presenter.back)
+            DSButton(.Funding.cancelKeep, expands: true, action: actions.back)
         }
         .fundingScreen()
     }

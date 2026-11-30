@@ -16,6 +16,18 @@ final class FundingSummaryViewController: FundingScreenController<FundingSummary
 
 extension FundingSummaryViewController: FundingSummaryViewProtocol {
     func didReceive(viewModel: FundingSummaryViewModel) {
-        rootView = FundingSummaryView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingSummaryView(viewModel: viewModel, actions: actions)
+    }
+}
+
+private extension FundingSummaryViewController {
+    var actions: FundingSummaryView.Actions {
+        FundingSummaryView.Actions(
+            back: presenter.back,
+            start: presenter.start,
+            showFees: presenter.showFees,
+            showCountry: presenter.showCountry,
+            showProviders: presenter.showProviders
+        )
     }
 }

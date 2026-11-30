@@ -19,18 +19,7 @@ enum FundingActivityViewFactory {
         )
         interactor.presenter = presenter
 
-        let model = FundingActivityViewModel()
-        let content =
-            switch mode {
-            case .history:
-                AnyView(FundingHistoryView(model: model, presenter: presenter).fundingScreen())
-            case let .pending(direction):
-                AnyView(
-                    FundingPendingView(direction: direction, model: model, presenter: presenter)
-                        .fundingScreen()
-                )
-            }
-        let view = FundingActivitySheetController(model: model, content: content, onLoad: presenter.setup)
+        let view = FundingActivitySheetController(mode: mode, presenter: presenter)
         presenter.view = view
         wireframe.sheet = view
         return view
@@ -42,10 +31,11 @@ final class FundingActivitySheetController: FundingSheetHostingController<AnyVie
     private let model: FundingActivityViewModel
     private let onLoad: () -> Void
 
-    init(model: FundingActivityViewModel, content: AnyView, onLoad: @escaping () -> Void) {
+    init(mode: FundingActivityMode, presenter: FundingActivityPresenterProtocol) {
+        let model = FundingActivityViewModel()
         self.model = model
-        self.onLoad = onLoad
-        super.init(rootView: content)
+        onLoad = presenter.setup
+        super.init(rootView: Self.content(mode: mode, model: model, actions: Self.actions(presenter)))
     }
 
     @available(*, unavailable)
@@ -60,5 +50,26 @@ final class FundingActivitySheetController: FundingSheetHostingController<AnyVie
 
     func didReceive(state: FundingActivityState) {
         model.state = state
+    }
+}
+
+private extension FundingActivitySheetController {
+    static func actions(_ presenter: FundingActivityPresenterProtocol) -> FundingActivityActions {
+        FundingActivityActions(
+            open: presenter.open,
+            showHistory: presenter.showHistory,
+            startNew: presenter.startNew,
+            back: presenter.back
+        )
+    }
+
+    static func content(mode: FundingActivityMode, model: FundingActivityViewModel, actions: FundingActivityActions)
+        -> AnyView {
+        switch mode {
+        case .history:
+            AnyView(FundingHistoryView(model: model, actions: actions).fundingScreen())
+        case let .pending(direction):
+            AnyView(FundingPendingView(direction: direction, model: model, actions: actions).fundingScreen())
+        }
     }
 }

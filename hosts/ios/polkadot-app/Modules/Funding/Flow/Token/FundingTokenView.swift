@@ -4,12 +4,17 @@ import SwiftUI
 
 /// The tokens the providers take on the chosen network.
 struct FundingTokenView: View {
+    struct Actions {
+        let back: () -> Void
+        let chooseToken: (String) -> Void
+    }
+
     let viewModel: FundingTokenViewModel
-    let presenter: FundingTokenPresenterProtocol
+    let actions: Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.medium) {
-            FundingScreenHeader(title: String(localized: .Funding.tokenTitle), onBack: presenter.back)
+            FundingScreenHeader(title: String(localized: .Funding.tokenTitle), onBack: actions.back)
 
             if let network = viewModel.network {
                 HStack {
@@ -20,7 +25,7 @@ struct FundingTokenView: View {
                     Text(verbatim: network.name)
                         .typography(.captionMedium)
                         .foregroundStyle(.fgPrimary)
-                    FundingAssetMark(icon: network.icon, letter: network.monogram, size: .s20)
+                    DSAvatar(viewModel: network.avatar, size: .s20)
                 }
                 .padding(.horizontal, DSSpacings.smallIncreased)
                 .frame(height: 32)
@@ -31,9 +36,9 @@ struct FundingTokenView: View {
                 VStack(spacing: DSSpacings.small) {
                     ForEach(viewModel.tokens) { token in
                         DisclosureListRow(title: token.name) {
-                            FundingAssetMark(icon: token.icon, letter: token.monogram)
+                            DSAvatar(viewModel: token.avatar, size: .s40)
                         } onTap: {
-                            presenter.chooseToken(token.id)
+                            actions.chooseToken(token.id)
                         }
                         .fundingTile(isEnabled: true)
                     }

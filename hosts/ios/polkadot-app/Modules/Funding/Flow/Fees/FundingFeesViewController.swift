@@ -16,6 +16,14 @@ final class FundingFeesViewController: FundingScreenController<FundingFeesView> 
 
 extension FundingFeesViewController: FundingFeesViewProtocol {
     func didReceive(viewModel: FundingFeesViewModel) {
-        rootView = FundingFeesView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingFeesView(viewModel: viewModel, actions: actions)
+    }
+}
+
+private extension FundingFeesViewController {
+    var actions: FundingFeesView.Actions {
+        FundingFeesView.Actions(
+            back: presenter.back
+        )
     }
 }

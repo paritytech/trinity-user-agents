@@ -5,12 +5,17 @@ import SwiftUI
 /// The networks the providers' crypto routes name, each closed to amounts
 /// below the lowest minimum a provider has refused with there.
 struct FundingNetworkView: View {
+    struct Actions {
+        let back: () -> Void
+        let chooseNetwork: (String) -> Void
+    }
+
     let viewModel: FundingNetworkViewModel
-    let presenter: FundingNetworkPresenterProtocol
+    let actions: Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.medium) {
-            FundingScreenHeader(title: String(localized: .Funding.networkTitle), onBack: presenter.back)
+            FundingScreenHeader(title: String(localized: .Funding.networkTitle), onBack: actions.back)
 
             if viewModel.rows.isEmpty {
                 Text(.Funding.errorNoProvider)
@@ -34,30 +39,11 @@ struct FundingNetworkView: View {
         let minimum = network.minimum
 
         return DisclosureListRow(title: network.mark.name, subtitle: minimum, isEnabled: minimum == nil) {
-            FundingAssetMark(icon: network.mark.icon, letter: network.mark.monogram)
+            DSAvatar(viewModel: network.mark.avatar, size: .s40)
         } onTap: {
-            presenter.chooseNetwork(network.id)
+            actions.chooseNetwork(network.id)
         }
         .fundingTile(isEnabled: minimum == nil)
-    }
-}
-
-/// A network's or token's icon, or its first letter while there is none.
-struct FundingAssetMark: View {
-    let icon: UIImage?
-    let letter: String
-    var size: DSLetterAvatar.Size = .s40
-
-    var body: some View {
-        if let icon {
-            Image(uiImage: icon)
-                .resizable()
-                .scaledToFit()
-                .frame(width: size.dimension, height: size.dimension)
-                .clipShape(Circle())
-        } else {
-            DSLetterAvatar(letter: letter, background: .fgTertiary, foreground: .fgStaticWhite, size: size)
-        }
     }
 }
 

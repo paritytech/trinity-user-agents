@@ -17,6 +17,12 @@ public struct AvatarViewModel: Hashable {
         )
     }
 
+    /// `text` on a background of a set colour, for marks that are not tied
+    /// to a person.
+    public static func monogram(_ text: String, background: UIColor, textColor: UIColor) -> AvatarViewModel {
+        AvatarViewModel(backgroundColor: background, image: nil, textColor: textColor, text: text)
+    }
+
     public static func image(_ image: UIImage) -> AvatarViewModel {
         AvatarViewModel(
             backgroundColor: nil,

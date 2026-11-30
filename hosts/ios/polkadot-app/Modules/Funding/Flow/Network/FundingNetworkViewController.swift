@@ -16,6 +16,15 @@ final class FundingNetworkViewController: FundingScreenController<FundingNetwork
 
 extension FundingNetworkViewController: FundingNetworkViewProtocol {
     func didReceive(viewModel: FundingNetworkViewModel) {
-        rootView = FundingNetworkView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingNetworkView(viewModel: viewModel, actions: actions)
+    }
+}
+
+private extension FundingNetworkViewController {
+    var actions: FundingNetworkView.Actions {
+        FundingNetworkView.Actions(
+            back: presenter.back,
+            chooseNetwork: presenter.chooseNetwork
+        )
     }
 }
