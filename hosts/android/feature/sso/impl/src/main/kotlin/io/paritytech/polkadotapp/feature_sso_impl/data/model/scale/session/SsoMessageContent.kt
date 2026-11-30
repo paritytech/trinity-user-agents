@@ -3,6 +3,7 @@
 package io.paritytech.polkadotapp.feature_sso_impl.data.model.scale.session
 
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.annotations.EnumIndex
+import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.annotations.FixedLength
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.annotations.WithLength32
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.types.BSResult
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
@@ -183,5 +184,23 @@ sealed class SsoMessageContent {
     class RingVrfSignResponse(
         val respondingTo: SsoSessionRequestId,
         val payload: BSResult<DataByteArray, SsoRingVrfErrorScale>,
+    ) : SsoMessageContent()
+
+    @Serializable
+    @EnumIndex(25)
+    class RotateSessionRequest(
+        @FixedLength(32)
+        val statementAccountId: ByteArray,
+        @FixedLength(32)
+        val encryptionPublicKey: ByteArray,
+        @FixedLength(64)
+        val signature: ByteArray,
+    ) : SsoMessageContent()
+
+    @Serializable
+    @EnumIndex(26)
+    class RotateSessionResponse(
+        val respondingTo: SsoSessionRequestId,
+        val payload: SsoRotateSessionResultScale,
     ) : SsoMessageContent()
 }

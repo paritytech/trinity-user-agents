@@ -76,5 +76,7 @@ class SsoSessionRequest(
         ) : Content()
 
         class ProductSubtreeRequest(val productId: ProductId) : Content()
+
+        data object SessionKeyChange : Content()
     }
 }
