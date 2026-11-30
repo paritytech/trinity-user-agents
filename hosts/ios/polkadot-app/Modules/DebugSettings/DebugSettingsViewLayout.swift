@@ -94,18 +94,10 @@ final class DebugSettingsViewLayout: UIView {
         }
     #endif
 
-    let truApiRuntimeSwitch = UISwitch()
-
-    private let truApiRuntimeLabel: Label = .create { (view: Label) in
+    private let truApiVersionLabel: Label = .create { (view: Label) in
         view.typography = .bodyMedium
         view.textColor = .fgPrimary
-        view.text = "TrUAPI Runtime (\(truapiHostVersion()))"
-    }
-
-    private let truApiRuntimeRow: UIStackView = .create { stack in
-        stack.axis = .horizontal
-        stack.alignment = .center
-        stack.distribution = .equalSpacing
+        view.text = "TrUAPI core \(truapiHostVersion())"
     }
 
     let hostPlacedSwitch = UISwitch()
@@ -167,7 +159,6 @@ final class DebugSettingsViewLayout: UIView {
         }
 
         strategyDebugRow.addArrangedSubviews([strategyDebugLabel, strategyDebugSwitch])
-        truApiRuntimeRow.addArrangedSubviews([truApiRuntimeLabel, truApiRuntimeSwitch])
         hostPlacedRow.addArrangedSubviews([hostPlacedLabel, hostPlacedSwitch])
 
         var rows: [UIView] = [
@@ -193,7 +184,7 @@ final class DebugSettingsViewLayout: UIView {
             ])
         #endif
 
-        rows.append(contentsOf: [strategyDebugRow, truApiRuntimeRow, hostPlacedRow])
+        rows.append(contentsOf: [strategyDebugRow, truApiVersionLabel, hostPlacedRow])
 
         stackView.addArrangedSubviews(rows)
 

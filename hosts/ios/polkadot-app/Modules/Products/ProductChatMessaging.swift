@@ -3,9 +3,8 @@ import os
 import Products
 import AsyncExtensions
 
-/// The chat calls a product's bot can make. All the rust chat bridge needs from
-/// the native surface: `ChatHostBridge`'s fourth callback, `registerBot`, is
-/// rejected outright.
+/// The chat calls a product's bot can make. All the core's chat bridge needs:
+/// `ChatHostBridge`'s fourth callback, `registerBot`, is rejected outright.
 protocol ProductChatMessaging: Sendable {
     func sendMessage(_ message: ProductBotMessage, roomId: String?) async throws -> String
     func createRoom(_ request: CreateRoomRequest) async throws -> CreateRoomResult
@@ -13,21 +12,15 @@ protocol ProductChatMessaging: Sendable {
     func subscribeRooms() async throws -> AnyAsyncSequence<[RoomInfo]>
 }
 
-/// Serves those calls from a chat binding. Conformers differ only in where the
-/// binding lives — the shared worker's native api holds one for its whole
-/// lifetime, the rust runtime holds its own.
+/// Serves those calls from a chat binding.
 protocol BoundProductChatMessaging: ProductChatMessaging {
-    var currentMessaging: ProductsNativeApi.MessagingSupport? { get }
+    var currentMessaging: ProductChatBinding? { get }
 
-    /// Pacing applied before the write. The shared worker keeps the native bot's
-    /// typing affordance; the rust path opts out because its callbacks are
-    /// synchronous and hold a core dispatch thread for the whole delay.
+    /// Pacing applied before the write.
     var messageDeliveryDelay: MessageDeliveryDelay { get }
 }
 
 extension BoundProductChatMessaging {
-    var messageDeliveryDelay: MessageDeliveryDelay { .humanInteraction }
-
     func sendMessage(_ message: ProductBotMessage, roomId: String?) async throws -> String {
         let (context, bot) = try requireMessaging()
         let content = message.toChatMessageContent()
@@ -86,30 +79,30 @@ private extension BoundProductChatMessaging {
     }
 }
 
-/// Holds the chat binding for a runtime that serves the core directly instead
-/// of going through the shared worker's native api. Bound while the chat
-/// surface is alive and cleared on dispose, matching
-/// ``ProductsNativeApi/bindMessaging(_:)``.
+/// Holds the chat binding a product's runtime serves the core from. Bound while
+/// the chat surface is alive and cleared on dispose.
 /// The surface is one product's, and a product outlives any one runtime bound
 /// to it: every emission of the product list builds fresh runtimes, and the one
 /// that is kept is not always the one that was just built. A binding therefore
 /// names its owner, and only that owner can clear it, so a runtime dropped
 /// without ever starting cannot take the live one's chat down with it.
 final class ProductChatSurface: BoundProductChatMessaging, @unchecked Sendable {
+    /// No typing delay: the core's chat callbacks are synchronous and would hold a
+    /// core dispatch thread for the whole delay.
     let messageDeliveryDelay: MessageDeliveryDelay = .immediate
 
     private struct Binding {
-        let support: ProductsNativeApi.MessagingSupport
+        let support: ProductChatBinding
         let owner: ObjectIdentifier
     }
 
     private let bound = OSAllocatedUnfairLock<Binding?>(initialState: nil)
 
-    var currentMessaging: ProductsNativeApi.MessagingSupport? {
+    var currentMessaging: ProductChatBinding? {
         bound.withLock { $0?.support }
     }
 
-    func bind(_ support: ProductsNativeApi.MessagingSupport, owner: AnyObject) {
+    func bind(_ support: ProductChatBinding, owner: AnyObject) {
         bound.withLock { $0 = Binding(support: support, owner: ObjectIdentifier(owner)) }
     }
 
@@ -121,6 +114,24 @@ final class ProductChatSurface: BoundProductChatMessaging, @unchecked Sendable {
             guard binding?.owner == owner else { return }
 
             binding = nil
+        }
+    }
+}
+
+extension ProductBotMessage {
+    func toChatMessageContent() -> Chat.LocalMessage.Content {
+        switch self {
+        case let .text(text):
+            .text(text)
+        case let .custom(messageType, data, alt):
+            .customRendered(
+                Chat.LocalMessage.Content.CustomRenderedData(
+                    decoderId: MessageDecoderIdentifier.product.rawValue,
+                    data: data,
+                    identifier: messageType,
+                    alt: alt
+                )
+            )
         }
     }
 }

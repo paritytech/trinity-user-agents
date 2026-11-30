@@ -125,9 +125,6 @@ private extension ProductWidgetViewModel {
 
                 let resolved: CustomMessageWidgetNode? =
                     switch output {
-                    case let .scaleEncoded(hexString):
-                        try ScaleWidget.decode(from: hexString)
-                            .toWidgetNode(resolver: tokenResolver)
                     case let .native(node):
                         node.toWidgetNode(resolver: tokenResolver)
                     }

@@ -83,8 +83,7 @@ let package = Package(
                 "Revive",
                 "BackgroundExecution",
                 "IssueMonitoring"
-            ],
-            resources: [.process("Resources")]
+            ]
         ),
         .testTarget(
             name: "ProductsTests",
