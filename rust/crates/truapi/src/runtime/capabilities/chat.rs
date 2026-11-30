@@ -185,7 +185,10 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 					return Subscription::interrupted(error);
 				}
 				Subscription::new(
-					self.connection.chat.subscribe().map(|item| item.map(IntoLatest::into_latest)),
+					self.connection
+						.chat
+						.subscribe(self.connection.core_instance)
+						.map(|item| item.map(IntoLatest::into_latest)),
 				)
 			})
 			.await
