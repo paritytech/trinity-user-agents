@@ -1073,12 +1073,18 @@ impl HostSession for SsoRequestService {
 	async fn disconnect(&self) {
 		self.cancel_login();
 		let session = self.session_state.current();
+		let pending_keys = match &session {
+			Some(session) => self.session_on_pending_keys(session).await,
+			None => None,
+		};
 		self.clear_disconnected_session(true, None).await;
 		if let Some(session) = session {
 			let weak_self = self.weak_self.clone();
 			self.spawner.spawn(async move {
 				if let Some(host) = weak_self.upgrade() {
-					let _ = channel::submit_disconnected_message(&host, &session).await;
+					for session in [Some(session), pending_keys].into_iter().flatten() {
+						let _ = channel::submit_disconnected_message(&host, &session).await;
+					}
 				}
 			});
 		}

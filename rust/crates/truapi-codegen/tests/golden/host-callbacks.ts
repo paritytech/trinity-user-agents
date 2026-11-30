@@ -279,7 +279,12 @@ export type CoreStorageKey =
    * `Self::AuthSession` and shared the same way, so whichever instance
    * finds it finishes the same change.
    */
-  | { tag: "PendingSessionRotation"; value?: undefined };
+  | { tag: "PendingSessionRotation"; value?: undefined }
+  /**
+   * When each pairing host of one wallet paired, and which of its keys the
+   * signing host no longer serves.
+   */
+  | { tag: "PairedPeers"; value: { rootPublicKey: Uint8Array } };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -1134,6 +1139,12 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       ] as const,
       SessionTimes: [18, S._void] as const,
       PendingSessionRotation: [19, S._void] as const,
+      PairedPeers: [
+        20,
+        S.Struct({ rootPublicKey: S.Bytes(32) }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+        }>,
+      ] as const,
     }),
 );
 
