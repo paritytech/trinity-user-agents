@@ -51,7 +51,6 @@ struct MaterialsNodeView: View {
 
     @State private var size: CGSize = .zero
     @State private var baseKey: BaseKey?
-    @State private var isOverBudget = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.materialsVisible) private var isVisible
 
@@ -81,14 +80,14 @@ private extension MaterialsNodeView {
 
     @ViewBuilder
     var surface: some View {
-        if let renderer, !isOverBudget, baseKey == currentBaseKey {
+        if let renderer, baseKey == currentBaseKey {
             GPUSurface(
                 renderable: renderer,
                 context: face.gpuContext,
                 systemState: .shared,
                 isVisible: isVisible,
                 onStats: { [index, face] stats in face.record(stats, at: index) },
-                onPlain: { isOverBudget = true }
+                onPlain: { [index, face] in face.fallBackOverBudget(at: index) }
             )
             .allowsHitTesting(false)
             .accessibilityHidden(true)

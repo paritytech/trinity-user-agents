@@ -111,6 +111,29 @@ struct MaterialsNodeModelTests {
         #expect(model.report == MaterialsNodeModel.Report(material: Self.layers[0].material, reason: .limitExceeded))
     }
 
+    @Test func layersOverTheGPUBudgetDrawPlainAndReportTheNodeLimitExceeded() {
+        let model = MaterialsNodeModel(
+            node: .ready(layers: Self.layers),
+            context: Self.pocket,
+            compile: .overBudget,
+            childImagesLoaded: true
+        )
+
+        #expect(model.draw == .plain)
+        #expect(model.report == MaterialsNodeModel.Report(material: nil, reason: .limitExceeded))
+    }
+
+    @Test func theCoresPlainAfterTheBudgetFallbackReportsNothingMore() {
+        let model = MaterialsNodeModel(
+            node: .plain(reason: .limitExceeded),
+            context: Self.pocket,
+            compile: .overBudget,
+            childImagesLoaded: true
+        )
+
+        expectPlainWithoutReport(model)
+    }
+
     @Test func theCoresPlainPassesThroughWithoutASecondReport() {
         let model = MaterialsNodeModel(
             node: .plain(reason: .unsupported),

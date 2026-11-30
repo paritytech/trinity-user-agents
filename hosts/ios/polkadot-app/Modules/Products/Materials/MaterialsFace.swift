@@ -1,5 +1,6 @@
 import Foundation
 import GPURendering
+import IssueMonitoring
 import Observation
 import TrUAPIHost
 
@@ -20,6 +21,7 @@ final class MaterialsFace {
     private let context: RenderContext
     private let runtimeProvider: TrUAPIHostRuntimeProviding
     private let imageLoader: MaterialImageLoaderProtocol
+    private let recorder: any HostEventRecording
     @ObservationIgnored private var resolution: MaterialsResolution?
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
@@ -29,12 +31,14 @@ final class MaterialsFace {
         context: RenderContext,
         runtimeProvider: TrUAPIHostRuntimeProviding,
         gpuContext: GPUContextProtocol,
-        imageLoader: MaterialImageLoaderProtocol
+        imageLoader: MaterialImageLoaderProtocol,
+        recorder: any HostEventRecording = NoopHostEventRecorder()
     ) {
         self.context = context
         self.runtimeProvider = runtimeProvider
         self.gpuContext = gpuContext
         self.imageLoader = imageLoader
+        self.recorder = recorder
     }
 
     isolated deinit {
@@ -82,6 +86,14 @@ final class MaterialsFace {
     func record(_ stats: GPUFrameStats, at index: Int) {
         gpuStats[index] = stats
     }
+
+    /// Draws node `index` Plain while it keeps these layers, because its surface stayed over the GPU budget.
+    func fallBackOverBudget(at index: Int) {
+        guard prepared[index]?.compile == .ready else { return }
+        prepared[index]?.compile = .overBudget
+        prepared[index]?.renderer = nil
+        reportFailures()
+    }
 }
 
 extension MaterialsFace {
@@ -98,7 +110,8 @@ extension MaterialsFace {
                 runtimeProvider: runtimeProvider,
                 images: images,
                 privileged: privileged
-            )
+            ),
+            recorder: IssueMonitoringFactory.createHostEventRecorder()
         )
     }
 }
@@ -205,6 +218,14 @@ private extension MaterialsFace {
             guard let report = model(at: index, childImagesLoaded: false).report else { continue }
             reportedNodes.insert(index)
             resolution.report(node: UInt32(index), material: report.material, reason: report.reason)
+            recordPlain(report)
         }
+    }
+
+    func recordPlain(_ report: MaterialsNodeModel.Report) {
+        recorder.record(
+            MaterialsNodePlainEvent(reason: report.reason, context: context, material: report.material)
+                .hostEvent(origin: .current, monotonicMilliseconds: HostEventClock.monotonicMilliseconds())
+        )
     }
 }

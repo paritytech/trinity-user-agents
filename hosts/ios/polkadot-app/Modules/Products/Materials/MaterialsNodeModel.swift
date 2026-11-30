@@ -9,6 +9,8 @@ enum MaterialsCompileState: Equatable {
     case failed(layer: Int)
     /// An image argument of `layer` could not be fetched, `notFound`, or failed the core's image check.
     case imageFailed(layer: Int, reason: MaterialFailure)
+    /// Its layers drew, but stayed over the GPU budget at the cheapest step.
+    case overBudget
 }
 
 /// What one Materials node draws, and what the app reports to the core about it.
@@ -44,6 +46,8 @@ struct MaterialsNodeModel: Equatable {
             self.init(draw: .plain, report: Report(layers: layers, failedLayer: layer, reason: .unsupported))
         case let .imageFailed(layer, reason):
             self.init(draw: .plain, report: Report(layers: layers, failedLayer: layer, reason: reason))
+        case .overBudget:
+            self.init(draw: .plain, report: Report(material: nil, reason: .limitExceeded))
         }
     }
 

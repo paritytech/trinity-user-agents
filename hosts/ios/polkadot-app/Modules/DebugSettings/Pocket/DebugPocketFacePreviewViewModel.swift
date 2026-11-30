@@ -1,6 +1,7 @@
 import BulletinChain
 import Foundation
 import GPURendering
+import IssueMonitoring
 import Kingfisher
 import Observation
 import PolkadotUI
@@ -136,7 +137,8 @@ private extension DebugPocketFacePreviewViewModel {
             context: .pocketCard(cardId: "preview"),
             runtimeProvider: runtimeProvider,
             gpuContext: gpuContext,
-            imageLoader: DebugPocketFacePreviewMaterialImages(faceURL: faceURL, fetch: fetch)
+            imageLoader: DebugPocketFacePreviewMaterialImages(faceURL: faceURL, fetch: fetch),
+            recorder: IssueMonitoringFactory.createHostEventRecorder()
         )
         materialsFace.show(tree)
         self.materialsFace = materialsFace
