@@ -2,7 +2,6 @@ package io.parity.truapi
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.ChatBotRegistrationStatus
@@ -36,9 +35,19 @@ class ChatHostBridgeDefaultsTest {
 
         assertEquals(ChatRoomRegistrationStatus.NEW, status)
         assertEquals(listOf("room"), bridge.createdRooms)
-        val hosted = ChatRoomState(ChatRoomParticipation.ROOM_HOST, HOST_DEFAULT_CHAT_ROOM_CONFIG)
-        assertEquals(hosted, bridge.room("room"))
-        assertNull(bridge.room("other"))
+        assertEquals(ChatRoomState.Hosted(HOST_DEFAULT_CHAT_ROOM_CONFIG), bridge.room("room"))
+        assertEquals(ChatRoomState.Unknown, bridge.room("other"))
+    }
+
+    // The core refuses a change to a room that the product reaches as a bot,
+    // so the default must not read a bot room in the room list as a room that
+    // the product hosts.
+    @Test
+    fun `the defaults read a bot room as a bot room`() = runBlocking<Unit> {
+        val bridge = FirstVersionChatHostBridge()
+        bridge.botRooms += "lobby"
+
+        assertEquals(ChatRoomState.Bot, bridge.room("lobby"))
     }
 
     // A declaration that the host cannot serve must fail, not disappear. A
@@ -90,7 +99,7 @@ class ChatHostBridgeDefaultsTest {
 
         assertEquals(ChatRoomRegistrationStatus.NEW, status)
         assertEquals(mapOf("room" to sourced), declaring.configs)
-        assertEquals(ChatRoomState(ChatRoomParticipation.ROOM_HOST, sourced), bridge.room("room"))
+        assertEquals(ChatRoomState.Hosted(sourced), bridge.room("room"))
     }
 
     // A host that keeps configurations implements only the four-argument
@@ -129,8 +138,8 @@ private class DeclaringChatHostBridge : ChatHostBridge {
         return ChatRoomRegistrationStatus.NEW
     }
 
-    override suspend fun room(roomId: String): ChatRoomState? =
-        configs[roomId]?.let { ChatRoomState(ChatRoomParticipation.ROOM_HOST, it) }
+    override suspend fun room(roomId: String): ChatRoomState =
+        configs[roomId]?.let { ChatRoomState.Hosted(it) } ?: ChatRoomState.Unknown
 
     override suspend fun registerBot(botId: String, name: String, icon: String) = ChatBotRegistrationStatus.NEW
 
@@ -144,6 +153,7 @@ private class DeclaringChatHostBridge : ChatHostBridge {
 // A host that implements only the requests of the first chat version.
 private class FirstVersionChatHostBridge : ChatHostBridge {
     val createdRooms = mutableListOf<String>()
+    val botRooms = mutableListOf<String>()
 
     override suspend fun createRoom(roomId: String, name: String, icon: String): ChatRoomRegistrationStatus {
         createdRooms += roomId
@@ -157,7 +167,8 @@ private class FirstVersionChatHostBridge : ChatHostBridge {
     override suspend fun setRoomFooter(roomId: String, footer: ChatRoomFooter) = Unit
 
     override suspend fun listRooms(): List<ChatRoom> =
-        createdRooms.map { ChatRoom(it, ChatRoomParticipation.ROOM_HOST) }
+        createdRooms.map { ChatRoom(it, ChatRoomParticipation.ROOM_HOST) } +
+            botRooms.map { ChatRoom(it, ChatRoomParticipation.BOT) }
 }
 
 // A host that creates no rooms: it implements neither `createRoom`.
