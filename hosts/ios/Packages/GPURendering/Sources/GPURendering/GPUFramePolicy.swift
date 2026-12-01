@@ -98,11 +98,11 @@ private extension GPUFramePolicyInputs {
 /// Steps a surface down when its frames keep going over the GPU budget, and back up after a calm period.
 /// Going plain lasts for the life of the tracker.
 public struct GPUBudgetTracker: Equatable, Sendable {
-    public static let overBudgetMilliseconds = 30.0
+    private static let overBudgetMilliseconds = 30.0
     /// A few slow frames are a hitch, not a trend.
-    public static let overBudgetFrames = 10
-    public static let calmMilliseconds = 15.0
-    public static let calmPeriod: TimeInterval = 5
+    static let overBudgetFrames = 10
+    private static let calmMilliseconds = 15.0
+    static let calmPeriod: TimeInterval = 5
 
     public private(set) var level: GPUBudgetLevel = .full
 
