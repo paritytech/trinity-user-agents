@@ -7,9 +7,10 @@ use crate::native::runtime::NativeWorkerExecution;
 /// Availability of the product's session-owned worker.
 #[derive(Clone, uniffi::Enum)]
 pub enum NativeWorkerExecutionState {
-	/// The session has no demand for the product, or a reload is replacing its worker.
+	/// The session has no demand for the product.
 	Idle,
-	/// The worker is starting, reconnecting, or waiting for its next start after a failure.
+	/// The worker is starting, reloading, reconnecting, or waiting for its next start after a
+	/// failure.
 	Pending,
 	/// The module started and a live connection can accept host calls.
 	Running {

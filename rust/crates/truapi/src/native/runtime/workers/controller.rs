@@ -2,7 +2,11 @@
 
 use std::sync::{Arc, Weak};
 
-use super::{attempt::StartedAttempt, session::Session};
+use super::{
+	attempt::StartedAttempt,
+	registry::{Registry, Removed},
+	session::Session,
+};
 use crate::{
 	host_logic::worker::WorkerController, native::runtime::NativeTrUApiHostRuntime,
 	platform::ProductId,
@@ -23,6 +27,21 @@ pub fn install_controller(runtime: &Arc<NativeTrUApiHostRuntime>) {
 			.worker_ledger()
 			.install_worker_controller(Arc::new(Controller(Arc::downgrade(runtime))))
 	);
+}
+
+impl Controller {
+	fn stop_attempt(
+		&self,
+		product_id: &ProductId,
+		remove: fn(&mut Registry, &ProductId) -> Option<Removed>,
+	) {
+		let Some(runtime) = self.0.upgrade() else { return };
+		let removed = Session::lock(&runtime)
+			.and_then(|mut session| remove(&mut session.registry, product_id));
+		if let Some(removed) = removed {
+			removed.stop();
+		}
+	}
 }
 
 impl WorkerController for Controller {
@@ -50,13 +69,12 @@ impl WorkerController for Controller {
 		started.start();
 	}
 
+	fn prepare_reload(&self, product_id: &ProductId) {
+		self.stop_attempt(product_id, Registry::prepare_restart);
+	}
+
 	fn stop_worker(&self, product_id: &ProductId) {
-		let Some(runtime) = self.0.upgrade() else { return };
-		let removed =
-			Session::lock(&runtime).and_then(|mut session| session.registry.end(product_id));
-		if let Some(removed) = removed {
-			removed.stop();
-		}
+		self.stop_attempt(product_id, Registry::end);
 	}
 
 	fn worker_crashing(&self, product_id: &ProductId, crashes: u32) {

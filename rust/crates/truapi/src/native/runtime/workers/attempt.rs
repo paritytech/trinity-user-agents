@@ -66,7 +66,7 @@ impl NativeWorkerAttempt {
 	/// Revoke this attempt after its start failed or its worker was lost, applying the ledger's
 	/// retry policy.
 	pub fn failed(&self, reason: String) {
-		self.fail(&reason, Registry::fail);
+		self.fail(&reason, Registry::prepare_restart);
 	}
 }
 

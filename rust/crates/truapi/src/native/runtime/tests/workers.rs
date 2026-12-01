@@ -198,6 +198,7 @@ async fn a_stale_attempt_cannot_open_publish_or_stop_a_replacement() {
 	let old = views.latest();
 	let _old_owner = open(&old).unwrap();
 	old_claim.release();
+	assert!(!old.module_started(), "releasing the last claim cancels the unfinished boot");
 	let _new_claim = runtime.claim_worker(product.clone());
 	let current = views.latest();
 	assert!(open(&old).is_err());
@@ -327,25 +328,35 @@ async fn ending_a_session_stops_its_attempts_unlocked_and_never_one_still_starti
 }
 
 #[tokio::test]
-async fn reloading_replaces_only_a_referenced_product_and_a_final_release_cancels_its_boot() {
+async fn a_claimed_worker_stays_pending_until_its_replacement_runs() {
+	use NativeWorkerExecutionState::{Idle, Pending, Running};
+
 	let (runtime, views, product) = setup();
 	runtime.reload_worker(product.clone());
 	assert!(views.starts.lock().unwrap().is_empty());
 	let claim = runtime.claim_worker(product.clone());
 	let old = views.latest();
 	let owner = open(&old).unwrap();
-	let _socket = connect(&owner).await;
+	let (send, receive) = mpsc::channel();
+	let _observer = runtime.observe_worker_execution(product.clone(), Arc::new(Observer(send)));
+	let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+	assert!(matches!(next(), Pending));
 	assert!(old.module_started());
+	let _socket = connect(&owner).await;
+	assert!(matches!(next(), Running { .. }));
 	runtime.reload_worker(product.clone());
 	let update = views.latest();
-	assert!(running(&runtime, &product).is_none());
+	assert!(matches!(next(), Pending), "reload keeps the existing claim");
 	assert!(matches!(
 		owner.publish_chat_action(text_chat_action("old")),
 		Err(crate::ProductRuntimeError::Closed)
 	));
-	let _new_owner = open(&update).unwrap();
+	let new_owner = open(&update).unwrap();
+	assert!(update.module_started());
+	let _new_socket = connect(&new_owner).await;
+	assert!(matches!(next(), Running { .. }));
 	claim.release();
-	assert!(!update.module_started());
+	assert!(matches!(next(), Idle));
 	old.failed("stale during reload".into());
 	runtime.reload_worker(product);
 	assert_eq!(
