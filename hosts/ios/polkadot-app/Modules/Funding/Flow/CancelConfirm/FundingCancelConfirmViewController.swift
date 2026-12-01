@@ -2,6 +2,10 @@ import UIKit
 
 final class FundingCancelConfirmViewController: FundingScreenController<FundingCancelConfirmView> {
     private let presenter: FundingCancelConfirmPresenterProtocol
+    private lazy var actions = FundingCancelConfirmView.Actions(
+        back: presenter.back,
+        requestCancel: presenter.requestCancel
+    )
 
     init(presenter: FundingCancelConfirmPresenterProtocol) {
         self.presenter = presenter
@@ -17,14 +21,5 @@ final class FundingCancelConfirmViewController: FundingScreenController<FundingC
 extension FundingCancelConfirmViewController: FundingCancelConfirmViewProtocol {
     func didReceive(viewModel: FundingCancelConfirmViewModel) {
         rootView = FundingCancelConfirmView(viewModel: viewModel, actions: actions)
-    }
-}
-
-private extension FundingCancelConfirmViewController {
-    var actions: FundingCancelConfirmView.Actions {
-        FundingCancelConfirmView.Actions(
-            back: presenter.back,
-            requestCancel: presenter.requestCancel
-        )
     }
 }

@@ -3,13 +3,20 @@ import SwiftUI
 
 /// Digits, a decimal point and delete, editing an amount typed as text with
 /// at most `maximumIntegerDigits` before the point and
-/// `maximumFractionDigits` after it.
+/// `maximumFractionDigits` after it. With no fraction digits the point key
+/// is left out.
+///
+/// The text always takes "." as its decimal point, so callers parse it
+/// without a locale; only the key shows the locale's separator.
 public struct AmountKeypad: View {
     public enum Key: Hashable {
         case digit(String)
         case point
         case delete
     }
+
+    public static let defaultMaximumIntegerDigits = 7
+    public static let defaultMaximumFractionDigits = 2
 
     @Binding private var text: String
     private let maximumIntegerDigits: Int
@@ -22,7 +29,11 @@ public struct AmountKeypad: View {
         [.point, .digit("0"), .delete]
     ]
 
-    public init(text: Binding<String>, maximumIntegerDigits: Int = 7, maximumFractionDigits: Int = 2) {
+    public init(
+        text: Binding<String>,
+        maximumIntegerDigits: Int = defaultMaximumIntegerDigits,
+        maximumFractionDigits: Int = defaultMaximumFractionDigits
+    ) {
         _text = text
         self.maximumIntegerDigits = maximumIntegerDigits
         self.maximumFractionDigits = maximumFractionDigits
@@ -33,7 +44,11 @@ public struct AmountKeypad: View {
             ForEach(Self.keys.indices, id: \.self) { row in
                 HStack(spacing: DSSpacings.small) {
                     ForEach(Self.keys[row], id: \.self) { key in
-                        keyButton(key)
+                        if key == .point, maximumFractionDigits == 0 {
+                            Color.clear.frame(maxWidth: .infinity, maxHeight: Self.keyHeight)
+                        } else {
+                            keyButton(key)
+                        }
                     }
                 }
             }
@@ -43,8 +58,8 @@ public struct AmountKeypad: View {
     public static func apply(
         _ key: Key,
         to text: String,
-        maximumIntegerDigits: Int = 7,
-        maximumFractionDigits: Int = 2
+        maximumIntegerDigits: Int = defaultMaximumIntegerDigits,
+        maximumFractionDigits: Int = defaultMaximumFractionDigits
     ) -> String {
         switch key {
         case .delete:
@@ -64,6 +79,8 @@ public struct AmountKeypad: View {
 }
 
 private extension AmountKeypad {
+    static let keyHeight: CGFloat = 48
+
     func keyButton(_ key: Key) -> some View {
         Button {
             text = Self.apply(
@@ -75,7 +92,7 @@ private extension AmountKeypad {
         } label: {
             label(for: key)
                 .frame(maxWidth: .infinity)
-                .frame(height: 48)
+                .frame(height: Self.keyHeight)
                 .background(.bgSurfaceContainer, in: Capsule())
         }
         .buttonStyle(.plain)
@@ -89,7 +106,7 @@ private extension AmountKeypad {
                 .typography(.titleLarge)
                 .foregroundStyle(.fgPrimary)
         case .point:
-            Text(verbatim: ".")
+            Text(verbatim: Locale.current.decimalSeparator ?? ".")
                 .typography(.titleLarge)
                 .foregroundStyle(.fgPrimary)
         case .delete:

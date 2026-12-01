@@ -3,18 +3,18 @@ import PolkadotUI
 import SwiftUI
 import TrUAPIHost
 
-/// What a session list's rows and buttons do.
-struct FundingActivityActions {
-    let open: (FundingActivityItem) -> Void
-    let showHistory: () -> Void
-    let startNew: () -> Void
-}
-
 /// Top-ups and withdrawals on one screen: those in flight under In progress,
 /// the ended ones under Completed, newest first. A row opens its session.
 struct FundingHistoryView: View {
+    /// What a session list's rows and buttons do, the pending list's too.
+    struct Actions {
+        let open: (FundingActivityItem) -> Void
+        let showHistory: () -> Void
+        let startNew: () -> Void
+    }
+
     let model: FundingActivityViewModel
-    let actions: FundingActivityActions
+    let actions: Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
@@ -63,7 +63,7 @@ struct FundingHistoryView: View {
 struct FundingPendingView: View {
     let direction: FundingDirection
     let model: FundingActivityViewModel
-    let actions: FundingActivityActions
+    let actions: FundingHistoryView.Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {

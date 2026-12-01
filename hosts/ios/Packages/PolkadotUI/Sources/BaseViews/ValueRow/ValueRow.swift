@@ -15,26 +15,33 @@ public struct ValueRow<Value: View>: View {
     }
 
     public var body: some View {
-        Button {
-            action?()
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: DSSpacings.small) {
-                Text(title)
-                    .typography(.bodyLarge)
-                    .foregroundStyle(.fgSecondary)
-                Spacer(minLength: DSSpacings.small)
-                value
-                if action != nil {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.fgPrimary)
-                }
+        if let action {
+            Button(action: action) {
+                row(showsChevron: true)
             }
-            .padding(.vertical, DSSpacings.small)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+        } else {
+            row(showsChevron: false)
         }
-        .buttonStyle(.plain)
-        .disabled(action == nil)
+    }
+}
+
+private extension ValueRow {
+    func row(showsChevron: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: DSSpacings.small) {
+            Text(title)
+                .typography(.bodyLarge)
+                .foregroundStyle(.fgSecondary)
+            Spacer(minLength: DSSpacings.small)
+            value
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.fgPrimary)
+            }
+        }
+        .padding(.vertical, DSSpacings.small)
+        .contentShape(Rectangle())
     }
 }
 

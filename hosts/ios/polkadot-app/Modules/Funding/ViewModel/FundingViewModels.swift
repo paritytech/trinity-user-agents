@@ -96,24 +96,24 @@ struct FundingProvidersViewModel: Equatable {
 
 /// A network's or token's row: its name, its icon once read, else its
 /// first letter.
-struct FundingAssetMarkViewModel: Equatable, Identifiable {
+struct FundingAssetViewModel: Equatable, Identifiable {
     let id: String
     let name: String
     let monogram: String
     let icon: UIImage?
 
     var avatar: AvatarViewModel {
-        icon.map(AvatarViewModel.image) ?? .monogram(monogram, background: .fgTertiary, textColor: .fgStaticWhite)
+        .iconOrMonogram(icon, monogram: monogram, background: .fgTertiary, textColor: .fgStaticWhite)
     }
 }
 
 struct FundingNetworkViewModel: Equatable {
     struct Row: Equatable, Identifiable {
-        let mark: FundingAssetMarkViewModel
+        let asset: FundingAssetViewModel
         /// The minimum line of a network closed to the typed amount.
         let minimum: String?
 
-        var id: String { mark.id }
+        var id: String { asset.id }
     }
 
     let rows: [Row]
@@ -121,8 +121,8 @@ struct FundingNetworkViewModel: Equatable {
 
 struct FundingTokenViewModel: Equatable {
     /// The network the user picked.
-    let network: FundingAssetMarkViewModel?
-    let tokens: [FundingAssetMarkViewModel]
+    let network: FundingAssetViewModel?
+    let tokens: [FundingAssetViewModel]
 }
 
 struct FundingCountryViewModel: Equatable {

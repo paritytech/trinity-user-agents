@@ -56,15 +56,15 @@ final class FundingActivityViewController: UIHostingController<AnyView>, Funding
 }
 
 private extension FundingActivityViewController {
-    static func actions(_ presenter: FundingActivityPresenterProtocol) -> FundingActivityActions {
-        FundingActivityActions(
+    static func actions(_ presenter: FundingActivityPresenterProtocol) -> FundingHistoryView.Actions {
+        FundingHistoryView.Actions(
             open: presenter.open,
             showHistory: presenter.showHistory,
             startNew: presenter.startNew
         )
     }
 
-    static func content(mode: FundingActivityMode, model: FundingActivityViewModel, actions: FundingActivityActions)
+    static func content(mode: FundingActivityMode, model: FundingActivityViewModel, actions: FundingHistoryView.Actions)
         -> AnyView {
         switch mode {
         case .history:

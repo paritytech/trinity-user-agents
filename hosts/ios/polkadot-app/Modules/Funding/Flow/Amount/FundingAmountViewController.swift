@@ -2,6 +2,12 @@ import UIKit
 
 final class FundingAmountViewController: FundingScreenController<FundingAmountView> {
     private let presenter: FundingAmountPresenterProtocol
+    private lazy var actions = FundingAmountView.Actions(
+        selectRail: presenter.selectRail,
+        changeAmount: presenter.amountTextChanged,
+        proceed: presenter.continueFromAmount,
+        showHistory: presenter.showHistory
+    )
 
     init(presenter: FundingAmountPresenterProtocol) {
         self.presenter = presenter
@@ -17,16 +23,5 @@ final class FundingAmountViewController: FundingScreenController<FundingAmountVi
 extension FundingAmountViewController: FundingAmountViewProtocol {
     func didReceive(viewModel: FundingAmountViewModel) {
         rootView = FundingAmountView(viewModel: viewModel, actions: actions)
-    }
-}
-
-private extension FundingAmountViewController {
-    var actions: FundingAmountView.Actions {
-        FundingAmountView.Actions(
-            selectRail: presenter.selectRail,
-            changeAmount: presenter.amountTextChanged,
-            proceed: presenter.continueFromAmount,
-            showHistory: presenter.showHistory
-        )
     }
 }

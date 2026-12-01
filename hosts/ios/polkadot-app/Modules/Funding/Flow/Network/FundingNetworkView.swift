@@ -36,8 +36,8 @@ struct FundingNetworkView: View {
     private func row(_ network: FundingNetworkViewModel.Row) -> some View {
         let minimum = network.minimum
 
-        return DisclosureListRow(title: network.mark.name, subtitle: minimum, isEnabled: minimum == nil) {
-            DSAvatar(viewModel: network.mark.avatar, size: .s40)
+        return DisclosureListRow(title: network.asset.name, subtitle: minimum, isEnabled: minimum == nil) {
+            DSAvatar(viewModel: network.asset.avatar, size: .s40, contentMode: .fit)
         } onTap: {
             actions.chooseNetwork(network.id)
         }

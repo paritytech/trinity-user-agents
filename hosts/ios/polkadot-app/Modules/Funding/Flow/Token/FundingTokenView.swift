@@ -22,7 +22,7 @@ struct FundingTokenView: View {
                     Text(verbatim: network.name)
                         .typography(.captionMedium)
                         .foregroundStyle(.fgPrimary)
-                    DSAvatar(viewModel: network.avatar, size: .s20)
+                    DSAvatar(viewModel: network.avatar, size: .s20, contentMode: .fit)
                 }
                 .padding(.horizontal, DSSpacings.smallIncreased)
                 .frame(height: 32)
@@ -33,7 +33,7 @@ struct FundingTokenView: View {
                 VStack(spacing: DSSpacings.small) {
                     ForEach(viewModel.tokens) { token in
                         DisclosureListRow(title: token.name) {
-                            DSAvatar(viewModel: token.avatar, size: .s40)
+                            DSAvatar(viewModel: token.avatar, size: .s40, contentMode: .fit)
                         } onTap: {
                             actions.chooseToken(token.id)
                         }

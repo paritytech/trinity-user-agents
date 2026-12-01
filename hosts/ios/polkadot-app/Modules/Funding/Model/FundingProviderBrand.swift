@@ -11,8 +11,12 @@ struct FundingProviderBrand: Equatable {
 
     /// The provider's icon, or its first letter.
     var avatar: AvatarViewModel {
-        icon.map(AvatarViewModel.image)
-            ?? .monogram(String(name.prefix(1)).uppercased(), background: .bgSurfaceNested, textColor: .fgPrimary)
+        .iconOrMonogram(
+            icon,
+            monogram: String(name.prefix(1)).uppercased(),
+            background: .bgSurfaceNested,
+            textColor: .fgPrimary
+        )
     }
 
     static func placeholder(for providerId: ProductId) -> FundingProviderBrand {
