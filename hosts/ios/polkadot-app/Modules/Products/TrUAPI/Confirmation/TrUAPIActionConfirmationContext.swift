@@ -25,7 +25,7 @@ enum TrUAPIActionConfirmationRequest: Equatable, Sendable {
 
 /// What a Honour request does.
 enum HonourActionState: Equatable, Sendable {
-    case vote(up: Bool)
+    case vote(isUp: Bool)
     case clear
 }
 
@@ -36,7 +36,7 @@ enum HonourSheetState: Equatable, Sendable {
     /// The request removes the user's vote: on this subject for a change of
     /// direction or a clear, or on another subject whose point a new vote
     /// moves.
-    case removeVote(up: Bool, votedAt: UInt64)
+    case removeVote(isUp: Bool, votedAt: UInt64)
     case alreadyVoted
     case changeTooSoon(availableAt: UInt64)
     case noPointAvailable(availableAt: UInt64)

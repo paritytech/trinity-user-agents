@@ -40,15 +40,23 @@ enum TrUAPIActionPromptViewFactory {
         case let .honour(productId, subject, action, sheet):
             let request: String
             switch action {
-            case let .vote(up):
+            case let .vote(isUp):
                 title = String(localized: .Products.actionHonourVoteTitle)
-                request = up
-                    ? String(localized: .Products.actionHonourVoteUpBody(productId: productId.rawValue, subject: subject))
-                    : String(localized: .Products.actionHonourVoteDownBody(productId: productId.rawValue, subject: subject))
-                iconName = up ? "hand.thumbsup" : "hand.thumbsdown"
+                let product = productId.rawValue
+                if isUp {
+                    request = String(localized: .Products.actionHonourVoteUpBody(productId: product, subject: subject))
+                    iconName = "hand.thumbsup"
+                } else {
+                    request = String(
+                        localized: .Products.actionHonourVoteDownBody(productId: product, subject: subject)
+                    )
+                    iconName = "hand.thumbsdown"
+                }
             case .clear:
                 title = String(localized: .Products.actionHonourClearTitle)
-                request = String(localized: .Products.actionHonourClearBody(productId: productId.rawValue, subject: subject))
+                request = String(
+                    localized: .Products.actionHonourClearBody(productId: productId.rawValue, subject: subject)
+                )
                 iconName = "hand.raised.slash"
             }
             body = request + "\n\n" + makeHonourStateLine(sheet)
@@ -87,14 +95,17 @@ enum TrUAPIActionPromptViewFactory {
         }
         return switch state {
         case .newVote: String(localized: .Products.actionHonourVoteStateNew)
-        case let .removeVote(up, votedAt):
-            up
-                ? String(localized: .Products.actionHonourVoteStateReplaceUp(date: date(votedAt)))
-                : String(localized: .Products.actionHonourVoteStateReplaceDown(date: date(votedAt)))
+        case let .removeVote(isUp, votedAt):
+            if isUp {
+                String(localized: .Products.actionHonourVoteStateReplaceUp(date: date(votedAt)))
+            } else {
+                String(localized: .Products.actionHonourVoteStateReplaceDown(date: date(votedAt)))
+            }
         case .alreadyVoted: String(localized: .Products.actionHonourVoteStateAlready)
         case let .changeTooSoon(availableAt):
             String(localized: .Products.actionHonourVoteStateChangeTooSoon(date: date(availableAt)))
-        case let .noPointAvailable(availableAt): String(localized: .Products.actionHonourVoteStateNoPoint(date: date(availableAt)))
+        case let .noPointAvailable(availableAt):
+            String(localized: .Products.actionHonourVoteStateNoPoint(date: date(availableAt)))
         case .notVoted: String(localized: .Products.actionHonourVoteStateNotVoted)
         case let .clearTooSoon(availableAt):
             String(localized: .Products.actionHonourVoteStateClearTooSoon(date: date(availableAt)))

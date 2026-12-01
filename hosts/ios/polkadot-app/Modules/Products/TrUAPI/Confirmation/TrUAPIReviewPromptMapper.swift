@@ -81,27 +81,18 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
             }
         let action: HonourActionState =
             switch review.action {
-            case let .vote(direction): .vote(up: direction == .up)
+            case let .vote(direction): .vote(isUp: direction == .up)
             case .clear: .clear
             }
         let sheet: HonourSheetState =
             switch review.sheet {
             case let .confirm(removed):
                 if let removed {
-                    .removeVote(up: removed.direction == .up, votedAt: removed.votedAt)
+                    .removeVote(isUp: removed.direction == .up, votedAt: removed.votedAt)
                 } else {
                     .newVote
                 }
-            case let .notice(reason):
-                switch reason {
-                case .alreadyVoted: .alreadyVoted
-                case let .changeTooSoon(availableAt): .changeTooSoon(availableAt: availableAt)
-                case let .noPointAvailable(availableAt): .noPointAvailable(availableAt: availableAt)
-                case .notVoted: .notVoted
-                case let .clearTooSoon(availableAt): .clearTooSoon(availableAt: availableAt)
-                case .inProgress: .inProgress
-                case .notEligible: .notEligible
-                }
+            case let .notice(reason): Self.makeHonourNoticeState(reason)
             }
         return .honour(
             productId: review.callingProductId,
@@ -109,6 +100,18 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
             action: action,
             sheet: sheet
         )
+    }
+
+    private static func makeHonourNoticeState(_ notice: HonourNotice) -> HonourSheetState {
+        switch notice {
+        case .alreadyVoted: .alreadyVoted
+        case let .changeTooSoon(availableAt): .changeTooSoon(availableAt: availableAt)
+        case let .noPointAvailable(availableAt): .noPointAvailable(availableAt: availableAt)
+        case .notVoted: .notVoted
+        case let .clearTooSoon(availableAt): .clearTooSoon(availableAt: availableAt)
+        case .inProgress: .inProgress
+        case .notEligible: .notEligible
+        }
     }
 
     /// An alias is derived within the context product's ring, so it is presented
