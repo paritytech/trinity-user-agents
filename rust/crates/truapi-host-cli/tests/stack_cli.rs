@@ -538,15 +538,25 @@ fn test_network_check_polkadot_values() {
 	});
 	let fork_file = write_descriptor(dir.path(), &polkadot_fork);
 	let refused = network_check(&fork_file, &[]);
-	assert!(stderr(&refused).contains("pass --allow-reserved-values"));
+	assert!(
+		stderr(&refused).contains("pass --allow-reserved-values"),
+		"the refusal names the flag that lets the fork run"
+	);
 	let output = network_check(&fork_file, &["--allow-reserved-values"]);
 	let routing: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
 	assert_eq!(routing["network"], "polkadot-fork");
-	let from_env = host_with_env(
-		&["--stack", &fork_file, "network-check"],
-		&[("HOST_CLI_ALLOW_RESERVED_VALUES", "1")],
-	);
+	let with_env = |value| {
+		host_with_env(
+			&["--stack", &fork_file, "network-check"],
+			&[("HOST_CLI_ALLOW_RESERVED_VALUES", value)],
+		)
+	};
+	let from_env = with_env("1");
 	assert!(from_env.status.success(), "{}", stderr(&from_env));
+	assert!(
+		stderr(&with_env("0")).contains("pass --allow-reserved-values"),
+		"`0` leaves the flag unset, so the fork is refused"
+	);
 }
 
 /// `--network` picks a built-in network and a stack any other one, and the error names where
@@ -615,6 +625,7 @@ fn host_with_env(args: &[&str], env: &[(&str, &str)]) -> Output {
 		.args(args)
 		.env("TRUAPI_HOST_NO_UPDATE", "1")
 		.env("XDG_STATE_HOME", state.path())
-		.env_remove("HOST_CLI_STACK");
+		.env_remove("HOST_CLI_STACK")
+		.env_remove("HOST_CLI_ALLOW_RESERVED_VALUES");
 	command.envs(env.iter().copied()).output().expect("truapi-host did not start")
 }

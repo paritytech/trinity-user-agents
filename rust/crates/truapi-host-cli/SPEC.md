@@ -353,7 +353,7 @@ value when the flag is absent, and a blank value is unset. The option is global.
 `dot` TLD, as a fork of Polkadot does (§14.1). `HOST_CLI_ALLOW_RESERVED_VALUES`
 sets it when the flag is absent. It is refused without a stack, for a `--stack`
 that is a built-in network, which has its own policy, and for a stack that
-names neither.
+names neither. The error names the flag or the variable, whichever set it.
 
 ### 4.5 Global network option
 
@@ -1835,7 +1835,8 @@ when it is allowed reserved values: pcf-devnet, the one built-in network that
 is, or a `--stack` given with `--allow-reserved-values` (§4.4). The core pins
 such a stack to its first copy, the shipped one or the first one it fetched, as
 `ReservedValuesPolicy` in the truapi crate describes: a newer copy that changes
-a chain's genesis hash, the assets or the contracts is refused. Before a
+a chain's genesis hash, the assets or the contracts is refused, and the light
+client runs the light specs of the copy the command started from. Before a
 command runs, every endpoint the network routes whose genesis is one of the
 shipped copy's, from a built-in or a `--stack`, is compared with real Polkadot,
 in parallel with the other

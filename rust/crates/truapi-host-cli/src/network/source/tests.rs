@@ -5,7 +5,7 @@ use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
 
 use super::{
 	super::{
-		Network, STACK_ENV, StackArg,
+		ALLOW_RESERVED_VALUES_ENV, Network, STACK_ENV, StackArg,
 		testing::{edit_descriptor, serve_light_specs, serve_stack_and_light_specs, test_access},
 	},
 	*,
@@ -24,21 +24,22 @@ fn stack_source(
 	chain_backend: ChainBackend,
 	state: &std::path::Path,
 ) -> NetworkSource {
-	reserving_stack_source(value, chain_backend, false, state)
+	let stack = StackArg { value: value.to_string(), source: "--stack" };
+	NetworkSource::new(test_access(chain_backend), None, Some(stack), None, state.to_path_buf())
+		.expect("a stack alone is a source")
 }
 
-/// [`stack_source`], with `--allow-reserved-values` when
-/// `allow_reserved_values` is set.
-fn reserving_stack_source(
-	value: &str,
-	chain_backend: ChainBackend,
-	allow_reserved_values: bool,
-	state: &std::path::Path,
-) -> NetworkSource {
+/// `--allow-reserved-values`, set by the flag.
+fn flag() -> Option<AllowReservedValues> {
+	Some(AllowReservedValues { source: "--allow-reserved-values" })
+}
+
+/// The source of `--stack value --allow-reserved-values` over RPC, keeping
+/// its state in `state`.
+fn allowed_stack_source(value: &str, state: &std::path::Path) -> NetworkSource {
 	let stack = StackArg { value: value.to_string(), source: "--stack" };
-	let access = test_access(chain_backend);
-	NetworkSource::new(access, None, Some(stack), allow_reserved_values, state.to_path_buf())
-		.expect("a stack alone is a source")
+	NetworkSource::new(ChainAccess::Rpc, None, Some(stack), flag(), state.to_path_buf())
+		.expect("a stack with the flag is a source")
 }
 
 /// `--network` picks a built-in network and a stack any other one, and the
@@ -52,7 +53,7 @@ fn test_network_with_stack_error() {
 			ChainAccess::Rpc,
 			network,
 			stack_arg(source),
-			false,
+			None,
 			state.path().into(),
 		);
 		let Err(error) = given else {
@@ -65,17 +66,20 @@ fn test_network_with_stack_error() {
 /// A built-in network has its own policy on reserved values, and a stack
 /// allowed them is pinned to its first copy, so `--allow-reserved-values`
 /// names a stack the build ships no copy of that uses them. On a testnet it
-/// would only stop the stack from following a wipe.
+/// would only stop the stack from following a wipe. The variable that sets
+/// it may stay exported after the fork it was set for, so the error names
+/// where the flag came from.
 #[tokio::test]
 async fn allow_reserved_values_is_refused_where_it_allows_nothing() {
 	let state = tempfile::tempdir().expect("temporary directory");
-	let built_in = NetworkSource::new(ChainAccess::Rpc, None, None, true, state.path().into());
+	let from_env = Some(AllowReservedValues { source: ALLOW_RESERVED_VALUES_ENV });
+	let built_in = NetworkSource::new(ChainAccess::Rpc, None, None, from_env, state.path().into());
 	let link = Network::PaseoNextV2.pointer().to_link(DEFAULT_LINK_BASE);
-	let by_link = reserving_stack_source(&link, ChainBackend::Rpc, true, state.path());
+	let by_link = allowed_stack_source(&link, state.path());
 	let testnet = tempfile::NamedTempFile::new().expect("temporary file");
 	std::fs::write(testnet.path(), edit_descriptor(|_| {})).expect("write the descriptor");
 	let testnet = testnet.path().display().to_string();
-	let on_testnet = reserving_stack_source(&testnet, ChainBackend::Rpc, true, state.path());
+	let on_testnet = allowed_stack_source(&testnet, state.path());
 
 	assert_eq!(
 		[
@@ -85,17 +89,17 @@ async fn allow_reserved_values_is_refused_where_it_allows_nothing() {
 		],
 		[
 			Some(
-				"--allow-reserved-values applies only to a --stack; a built-in network has its \
-				 own policy"
+				"HOST_CLI_ALLOW_RESERVED_VALUES applies only to a --stack; a built-in network \
+				 has its own policy"
 					.to_string()
 			),
 			Some(format!(
 				"--stack: {link} is the built-in network paseo-next-v2, which has its own policy \
-				 on reserved values; drop --allow-reserved-values"
+				 on reserved values; run it without --allow-reserved-values"
 			)),
 			Some(format!(
-				"--stack: {testnet} names none of Polkadot's genesis hashes or the dot TLD; drop \
-				 --allow-reserved-values, which would pin it to its first copy"
+				"--stack: {testnet} names none of Polkadot's genesis hashes or the dot TLD; run \
+				 it without --allow-reserved-values, which would pin it to its first copy"
 			)),
 		]
 	);
@@ -112,11 +116,9 @@ async fn a_stack_on_reserved_values_runs_only_with_the_flag() {
 		.expect("write the descriptor");
 	let path = file.path().display().to_string();
 	let state = tempfile::tempdir().expect("temporary directory");
-	let resolved = |allow_reserved_values| {
-		reserving_stack_source(&path, ChainBackend::Rpc, allow_reserved_values, state.path())
-	};
 
-	let (refused, allowed) = (resolved(false).resolve().await, resolved(true).resolve().await);
+	let refused = stack_source(&path, ChainBackend::Rpc, state.path()).resolve().await;
+	let allowed = allowed_stack_source(&path, state.path()).resolve().await;
 
 	assert_eq!(
 		(
@@ -222,7 +224,7 @@ async fn a_built_in_network_runs_the_stack_an_app_bundling_it_runs() {
 		let state = tempfile::tempdir().expect("temporary directory");
 		keep_shipped_copy(state.path(), *network);
 		let source =
-			NetworkSource::new(ChainAccess::Rpc, Some(*network), None, false, state.path().into())
+			NetworkSource::new(ChainAccess::Rpc, Some(*network), None, None, state.path().into())
 				.expect("a built-in network is a source");
 		let link = network.pointer().to_link(DEFAULT_LINK_BASE);
 		let app =
@@ -308,7 +310,7 @@ async fn a_light_spec_that_no_longer_matches_is_fixed_by_a_newer_copy() {
 	let light_client = ChainAccess::LightClient { spec_directory: specs.path().to_path_buf() };
 	let stack = StackArg { value: format!("{server}/stack.json"), source: "--stack" };
 	let source =
-		NetworkSource::new(light_client, None, Some(stack), false, state.path().into()).unwrap();
+		NetworkSource::new(light_client, None, Some(stack), None, state.path().into()).unwrap();
 
 	let stack = source.resolve_checked().await.expect("the newer copy names the right specs");
 

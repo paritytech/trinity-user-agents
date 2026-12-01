@@ -2,9 +2,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use clap::ValueEnum;
 use trinity_stack::Descriptor;
-use truapi::platform::{
-	ChainExtensionVersion, ExtensionVersionMap, ReservedValuesPolicy, StackRefresh,
-};
+use truapi::platform::{ChainExtensionVersion, ExtensionVersionMap, StackRefresh};
 
 use crate::{
 	chain::{ChainAccess, ChainBackend, StackLightClient},
@@ -96,9 +94,9 @@ pub struct NetworkSource {
 enum NetworkChoice {
 	/// `--network`, or paseo-next-v2 when no stack is given.
 	BuiltIn(Network),
-	/// `--stack` or [`STACK_ENV`], with the policy on reserved values
-	/// `--allow-reserved-values` sets for a stack this build ships no copy of.
-	Stack { stack: StackArg, reserved_values: ReservedValuesPolicy },
+	/// `--stack` or [`STACK_ENV`], allowed reserved values when
+	/// `--allow-reserved-values` was set for it.
+	Stack { stack: StackArg, allow_reserved_values: Option<AllowReservedValues> },
 }
 
 /// A `--stack` value and where it came from, for error messages.
@@ -107,6 +105,18 @@ pub struct StackArg {
 	/// A descriptor URL, a stack link or a local descriptor file.
 	pub value: String,
 	/// `--stack` or [`STACK_ENV`].
+	pub source: &'static str,
+}
+
+/// Env var that sets `--allow-reserved-values` when the flag is absent.
+///
+/// A blank value and a spelling of "no", such as `0` or `false`, leave it
+/// unset.
+pub const ALLOW_RESERVED_VALUES_ENV: &str = "HOST_CLI_ALLOW_RESERVED_VALUES";
+
+/// `--allow-reserved-values` as set, with its source for error messages.
+pub struct AllowReservedValues {
+	/// `--allow-reserved-values` or [`ALLOW_RESERVED_VALUES_ENV`].
 	pub source: &'static str,
 }
 

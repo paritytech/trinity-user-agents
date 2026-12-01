@@ -1164,7 +1164,7 @@ A command reaches its chains in one of two ways:
   pcf-devnet runs on `dot`, so it is the one built-in network allowed Polkadot's
   reserved values, and the core pins it to the shipped copy: a published copy that
   changes a chain's genesis hash, the assets or the contracts is not kept until a
-  release ships it.
+  release ships it, and the light client runs the shipped copy's light specs.
   Each is reported with a warning. A copy past `expiresAt` is kept: the stack has
   shut down, and commands fail until its operator publishes a newer one.
 - **Any other Trinity stack** (`--stack <descriptor URL | stack link | file>` or
@@ -1186,7 +1186,8 @@ stack runs only with `--allow-reserved-values` (or `HOST_CLI_ALLOW_RESERVED_VALU
 which is refused for a stack that names neither. The core then pins the stack to the
 first copy it fetched: a newer copy that changes a chain's genesis hash, the assets or
 the contracts is refused, and the CLI takes it only once the stack's
-`stack-record.json` is removed from its state directory. Any endpoint
+`stack-record.json` is removed from its state directory. A newer copy's light specs
+are not run either: each command runs those of the copy it started from. Any endpoint
 with one of Polkadot's genesis hashes, from a built-in or a stack, is compared with real
 Polkadot, whose signed descriptor the binary ships as a reference, with every node the
 reference lists for that chain contacted at once. At the lower of the endpoint's and

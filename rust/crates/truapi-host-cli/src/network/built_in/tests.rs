@@ -18,13 +18,12 @@ fn reserved_values_are_allowed_only_on_a_network_that_names_one() {
 		truapi::platform::Stack::local(network.name().to_owned(), &descriptor, &unreserved).is_ok()
 	};
 
-	assert_eq!(
-		Network::value_variants()
-			.iter()
-			.map(|network| (network.reserved_values().allowed, starts_without_them(network)))
-			.collect::<Vec<_>>(),
-		[(false, true), (false, true), (true, false)]
-	);
+	let allowed_and_starts_without: Vec<(bool, bool)> = Network::value_variants()
+		.iter()
+		.map(|network| (network.reserved_values().allowed, starts_without_them(network)))
+		.collect();
+
+	assert_eq!(allowed_and_starts_without, [(false, true), (false, true), (true, false)]);
 }
 
 /// A bundled copy that no longer opens with its pointer would leave the

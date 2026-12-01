@@ -150,10 +150,12 @@ impl Network {
 		self.built_in_stack().bundle
 	}
 
-	/// The network's policy on reserved values, set as a host build sets it
-	/// for each stack it ships: allowed only on pcf-devnet, which runs on
-	/// `dot`. The core pins a stack allowed them to its bundled copy, so a
-	/// testnet allowed them would no longer follow a wipe.
+	/// The network's policy on reserved values.
+	///
+	/// Set as a host build sets it for each stack it ships: allowed only on
+	/// pcf-devnet, which runs on `dot`. The core pins a stack allowed them to
+	/// its bundled copy, so a testnet allowed them would no longer follow a
+	/// wipe.
 	pub fn reserved_values(self) -> ReservedValuesPolicy {
 		match self {
 			Self::PcfDevnet => ReservedValuesPolicy::ALLOWED,
