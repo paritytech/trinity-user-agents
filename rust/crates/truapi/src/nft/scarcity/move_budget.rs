@@ -30,9 +30,12 @@ impl MoveBudget {
 		moves >= self.maximum_moves
 	}
 
-	/// How an NFT that used `moves` fee-less moves goes to `destination`:
-	/// paid once it has no fee-less move left, or for a cheque key once it
-	/// would arrive with none left.
+	/// How an NFT that used `moves` fee-less moves goes to `destination`.
+	///
+	/// A move to a holder is paid once the NFT has no fee-less move left.
+	/// A move to a cheque key is paid already when it would use the last
+	/// fee-less move, because the reclaim out of the cheque key needs one.
+	/// A paid move resets the count.
 	pub fn transfer_mode(&self, moves: u16, destination: DestinationKind) -> TransferMode {
 		let moves_on_arrival = match destination {
 			DestinationKind::Holder => moves,
@@ -47,7 +50,11 @@ impl MoveBudget {
 pub enum DestinationKind {
 	/// Its holder pays for later moves itself.
 	Holder,
-	/// The sender reclaims from it, so the NFT must arrive with a fee-less
+	/// A cheque key, whose secret both the sender and the recipient know.
+	///
+	/// A return brings the NFT back to it, and the sender then reclaims it
+	/// into a fresh key the recipient does not know. That reclaim is always
+	/// fee-less, so the NFT must arrive at the cheque key with a fee-less
 	/// move left.
 	ChequeKey,
 }

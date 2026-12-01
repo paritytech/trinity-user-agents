@@ -57,8 +57,7 @@ pub struct TransferParams {
 	/// still waits is given up. Fixed at registration, so a restart never
 	/// extends it.
 	pub give_up_after: u64,
-	/// How the NFT moves, decided at registration. It must stay the last
-	/// field: schema version 20 appended it to the params already stored.
+	/// How the NFT moves, decided at registration.
 	pub mode: TransferMode,
 }
 
