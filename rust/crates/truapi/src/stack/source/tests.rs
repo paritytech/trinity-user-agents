@@ -784,7 +784,7 @@ fn a_signed_copy_that_changes_a_pin_is_logged_as_a_warning() {
 	assert_eq!(
 		lines,
 		["truapi.tracing.warn truapi::stack::source: refused a copy signed with the stack's key: \
-		  stack descriptor changes a chain's genesisHash, which the bundled copy pins; if its \
+		  stack descriptor changes a chain's genesisHash, which its first copy pins; if its \
 		  operator did not publish it, the key is compromised"]
 	);
 }

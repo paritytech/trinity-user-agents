@@ -141,3 +141,33 @@ fn a_record_that_changes_a_reserved_pin_keeps_no_copy_out() {
 
 	assert_eq!(existing.map(|existing| check.replaces(&existing)), [false, true]);
 }
+
+/// A stack without a key has no rollback protection, so its publisher may
+/// lower `sequence`. Unless that copy replaced the stored one, the core would
+/// never store the publisher's copy again.
+#[test]
+fn a_lower_unsigned_sequence_replaces_a_higher_one() {
+	let unsigned = |sequence: u32| {
+		let bytes = serde_json::to_vec(&published_test_descriptor_at(sequence)).unwrap();
+		let pointer =
+			trinity_stack::Pointer::from_link(&crate::test_support::test_stack_link(None)).unwrap();
+		let served = trinity_stack::Served::Document { bytes: &bytes, etag: None };
+		let record = trinity_stack::StackReader::new(trinity_stack::Refresh::Never)
+			.fetched(&pointer, served, 0)
+			.expect("the copy passes the descriptor rules")
+			.stored
+			.expect("a first copy is stored");
+		(pointer, bytes, record)
+	};
+	let (pointer, first, older) = unsigned(5);
+	let descriptor = trinity_stack::open(&first, &pointer)
+		.expect("an unsigned copy opens")
+		.descriptor;
+	let rules = CopyRules::pinned_to(pointer, &descriptor, ReservedValuesPolicy::default());
+	let (_, _, newer) = unsigned(6);
+
+	assert!(
+		ReplaceCheck::new(rules, &older).replaces(&newer),
+		"a keyless record the sequence rule kept out would block every copy the publisher lowers"
+	);
+}

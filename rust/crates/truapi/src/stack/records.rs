@@ -18,7 +18,8 @@ pub trait StackRecords: Send + Sync {
 
 	/// Stores `record` for `stack_id`, unless `check` keeps the record already
 	/// there. Two runtimes can refresh at once while a host rebuilds its
-	/// runtime, and the slower one must not put an older copy back. A store
+	/// runtime, and the slower one must not put an older copy back, except
+	/// for a stack without a key, whose record is always replaced. A store
 	/// checks and writes in one transaction where it can.
 	///
 	/// `check` judges the stored record under the writing build's rules. Two
@@ -44,6 +45,8 @@ pub trait StackRecords: Send + Sync {
 /// lower `sequence`. A record that only drops the `ETag` of the copy the core
 /// held replaces no record the core ignores: that record may be one another
 /// build sharing the store takes.
+/// A stack without a key has no rollback protection (RFC 1), so its record
+/// is always replaced.
 pub struct ReplaceCheck {
 	rules: CopyRules,
 	sequence: Option<u32>,
@@ -67,6 +70,9 @@ impl ReplaceCheck {
 	/// Whether the record may replace `existing`.
 	#[must_use]
 	pub fn replaces(&self, existing: &[u8]) -> bool {
+		if self.rules.pointer().key().is_none() {
+			return true;
+		}
 		match passing_sequence(&self.rules, existing) {
 			Some(existing) => Some(existing) <= self.sequence,
 			None => self.replaces_ignored,

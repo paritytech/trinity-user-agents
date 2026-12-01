@@ -562,7 +562,7 @@ pub fn refused_for_its_tld() -> Option<crate::platform::StackRefreshOutcome> {
 /// copy pins.
 pub fn refused_for_pinned(field: &str) -> Option<crate::platform::StackRefreshOutcome> {
 	Some(crate::platform::StackRefreshOutcome::Refused {
-		reason: format!("stack descriptor changes {field}, which the bundled copy pins"),
+		reason: format!("stack descriptor changes {field}, which its first copy pins"),
 	})
 }
 

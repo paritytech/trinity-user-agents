@@ -210,7 +210,7 @@ fn publish(
 }
 
 async fn verify(stack: &str, key: Option<&str>) -> Result<()> {
-	let (pointer, bytes, _) = read_stack(stack, key).await?;
+	let (pointer, bytes) = read_stack(stack, key).await?;
 	let bytes = bytes.as_slice();
 	let accepted =
 		accept(&pointer, None, Fetched::Document(bytes), unix_now() as i64).map_err(refused)?;

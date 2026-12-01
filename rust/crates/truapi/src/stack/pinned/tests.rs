@@ -95,7 +95,7 @@ fn a_copy_passes_only_on_the_bundled_tld() {
 	let wiped = published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE);
 	let mut on_another_tld = wiped.clone();
 	on_another_tld["tld"] = "testnet".into();
-	let pinned = Pinned::new(descriptor(&bundled));
+	let pinned = Pinned::new(&descriptor(&bundled));
 	let unreserved = ReservedValuesPolicy::default();
 
 	assert_eq!(
@@ -112,7 +112,7 @@ fn a_copy_passes_only_on_the_bundled_tld() {
 /// and names it.
 #[test]
 fn a_stack_allowed_reserved_values_pins_its_chains_assets_and_contracts() {
-	let pinned = Pinned::new(descriptor(&reserved_test_descriptor(1)));
+	let pinned = Pinned::new(&descriptor(&reserved_test_descriptor(1)));
 	let allowed = ReservedValuesPolicy::ALLOWED;
 
 	assert_eq!(
@@ -143,13 +143,10 @@ fn a_stack_allowed_reserved_values_keeps_its_bundled_relay_light_spec() {
 		descriptor(&copy)
 	};
 	let held = |bundled: &Option<serde_json::Value>, fetched: &Option<serde_json::Value>| {
-		let pinned = Pinned::new(with_relay_spec(1, bundled));
+		let pinned = Pinned::new(&with_relay_spec(1, bundled));
 		let copy = with_relay_spec(2, fetched);
 		let allowed = ReservedValuesPolicy::ALLOWED;
-		(
-			pinned.refuse_change(&copy, &allowed),
-			pinned.keep_bundled_relay_light_spec(copy, &allowed),
-		)
+		(pinned.refuse_change(&copy, &allowed), pinned.keep_first_relay_light_spec(copy, &allowed))
 	};
 	let (bundled_spec, fresher_spec) = (Some(bundled_spec), Some(fresher_spec));
 
@@ -171,13 +168,12 @@ fn a_stack_allowed_reserved_values_keeps_its_bundled_relay_light_spec() {
 /// follows a fresher checkpoint without a new build.
 #[test]
 fn a_stack_without_reserved_values_runs_the_copys_relay_light_spec() {
-	let pinned = Pinned::new(descriptor(&reserved_test_descriptor(1)));
+	let pinned = Pinned::new(&descriptor(&reserved_test_descriptor(1)));
 	let mut fresher = reserved_test_descriptor(2);
 	test_chain(&mut fresher, "Relay")["lightSpec"] = test_light_spec(0xee);
 
 	assert_eq!(
-		pinned
-			.keep_bundled_relay_light_spec(descriptor(&fresher), &ReservedValuesPolicy::default()),
+		pinned.keep_first_relay_light_spec(descriptor(&fresher), &ReservedValuesPolicy::default()),
 		descriptor(&fresher)
 	);
 }
@@ -187,7 +183,7 @@ fn a_stack_without_reserved_values_runs_the_copys_relay_light_spec() {
 /// stays.
 #[test]
 fn a_stack_without_reserved_values_pins_only_its_tld() {
-	let pinned = Pinned::new(descriptor(&reserved_test_descriptor(1)));
+	let pinned = Pinned::new(&descriptor(&reserved_test_descriptor(1)));
 	let unreserved = ReservedValuesPolicy::default();
 
 	assert_eq!(
@@ -206,7 +202,7 @@ fn a_stack_without_reserved_values_pins_only_its_tld() {
 /// none.
 #[test]
 fn a_stack_allowed_reserved_values_follows_every_other_change() {
-	let pinned = Pinned::new(descriptor(&reserved_test_descriptor(1)));
+	let pinned = Pinned::new(&descriptor(&reserved_test_descriptor(1)));
 	let allowed = ReservedValuesPolicy::ALLOWED;
 	let unpinned_changes: [fn(&mut serde_json::Value); 11] = [
 		|_unchanged| {},
@@ -246,7 +242,7 @@ fn an_empty_list_or_map_pins_the_same_as_one_left_out() {
 	written_empty["dotns"] = serde_json::json!({});
 	let allowed = ReservedValuesPolicy::ALLOWED;
 	let refusal = |bundled: &serde_json::Value, copy: &serde_json::Value| {
-		Pinned::new(descriptor(bundled)).refuse_change(&descriptor(copy), &allowed)
+		Pinned::new(&descriptor(bundled)).refuse_change(&descriptor(copy), &allowed)
 	};
 
 	assert_eq!(
@@ -277,7 +273,7 @@ fn a_field_the_bundled_copy_leaves_out_or_empties_stays_empty() {
 	let refusal = |empty: fn(&mut serde_json::Value)| {
 		let mut bundled = reserved_test_descriptor(1);
 		empty(&mut bundled);
-		Pinned::new(descriptor(&bundled)).refuse_change(&filled, &ReservedValuesPolicy::ALLOWED)
+		Pinned::new(&descriptor(&bundled)).refuse_change(&filled, &ReservedValuesPolicy::ALLOWED)
 	};
 
 	assert_eq!(
