@@ -5,9 +5,8 @@
 
 A build that sets `reservedValues.allowed` pins its stack to the descriptor it bundles. The core refuses a fetched copy
 that gives a chain role a different genesis hash, adds or drops a chain role, or changes `assets`, `contracts`, `dotns`
-or `coinage`. It keeps the copy it holds, reports `lastRefresh` as `refused` and logs a warning, since such a signed
-copy can mean a stolen key. If a stored copy changes one of those fields, the core ignores it and starts from the
-bundled copy.
+or `coinage`. It keeps the copy it holds, reports `lastRefresh` as `refused` and logs a warning once for each such
+copy, since a signed copy like that can mean a stolen key. A stored copy that changes one of those fields is ignored.
 
 Breaking: a host that sets `allowed` no longer follows an operator who wipes the stack's chains, redeploys its
 contracts or changes its assets. Each of those needs a new build that bundles the new descriptor, so a build sets

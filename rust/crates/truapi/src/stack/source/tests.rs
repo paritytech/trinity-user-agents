@@ -789,6 +789,36 @@ fn a_signed_copy_that_changes_a_pin_is_logged_as_a_warning() {
 	);
 }
 
+/// After a wipe of a pinned stack its server keeps serving the new copy, and
+/// the core refuses it on every hourly fetch until a new build ships it.
+/// Warning each time would send every host the same line once an hour, so
+/// the core warns once per copy, and again for another copy that changes a
+/// pin, such as one a stolen key signs later.
+#[test]
+fn a_refused_copy_is_warned_about_once() {
+	let bundled = reserved_test_descriptor(1);
+	let mut wiped = reserved_test_descriptor(2);
+	test_chain(&mut wiped, "People")["genesisHash"] =
+		format!("0x{}", hex::encode(TEST_STACK_WIPED_PEOPLE)).into();
+	let redeployed = redeployed_reserved_test_descriptor(3);
+	let mut source = load_reserving(&bundled, None, ReservedValuesPolicy::ALLOWED);
+	let warning = |field: &str| {
+		format!(
+			"truapi.tracing.warn truapi::stack::source: refused a copy signed with the stack's \
+			 key: stack descriptor changes {field}, which its first copy pins; if its operator \
+			 did not publish it, the key is compromised"
+		)
+	};
+
+	let lines = crate::logging::testing::host_sink_lines(|| {
+		for (copy, now) in [(&wiped, START), (&wiped, START + 3600), (&redeployed, START + 7200)] {
+			let _ = serve(&mut source, copy, now);
+		}
+	});
+
+	assert_eq!(lines, [warning("a chain's genesisHash"), warning("dotns")]);
+}
+
 /// Every connection to a wiped chain gets a wrong answer, the core's services
 /// retry their connections, and a broken endpoint may give a new hash each
 /// time. None of that reaches the descriptor's server more than once in

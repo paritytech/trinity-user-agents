@@ -211,6 +211,10 @@ pub struct StackSource {
 	/// Whether the last copy the server gave changes a pinned field. Only a
 	/// new build takes such a copy, so fetching it sooner brings nothing.
 	needs_a_new_build: bool,
+	/// The `sequence` of the last copy refused for changing a pinned field.
+	/// The server keeps serving such a copy, and every hourly fetch refuses it
+	/// again, so the core warns about each copy once.
+	warned_of_pinned_change: Option<u32>,
 }
 
 impl StackSource {
@@ -333,6 +337,7 @@ impl StackSource {
 			before_store: None,
 			record_drops_etag: false,
 			needs_a_new_build: false,
+			warned_of_pinned_change: None,
 		}
 	}
 
@@ -501,15 +506,18 @@ impl StackSource {
 			Ok(served) => {
 				let refusal = self.refusal(served);
 				self.needs_a_new_build =
-					matches!(refusal, Some(StackError::PinnedFieldChanged { .. }));
-				if let Some(error @ StackError::PinnedFieldChanged { .. }) = &refusal {
+					matches!(refusal, Some((StackError::PinnedFieldChanged { .. }, _)));
+				if let Some((error @ StackError::PinnedFieldChanged { .. }, sequence)) = &refusal &&
+					self.warned_of_pinned_change != Some(*sequence)
+				{
+					self.warned_of_pinned_change = Some(*sequence);
 					tracing::warn!(
 						"refused a copy signed with the stack's key: {error}; if its operator did \
 						 not publish it, the key is compromised"
 					);
 				}
 				match refusal {
-					Some(error) => {
+					Some((error, _)) => {
 						let reason = error.to_string();
 						(Served::Unreachable, Some(StackRefreshOutcome::Refused { reason }))
 					},
@@ -602,11 +610,13 @@ impl StackSource {
 	}
 
 	/// Why the core refuses a served document that verifies under the
-	/// pointer. `None` when the core takes it or the reader refuses it.
-	fn refusal(&self, served: Served) -> Option<StackError> {
+	/// pointer, with the document's `sequence`. `None` when the core takes it
+	/// or the reader refuses it.
+	fn refusal(&self, served: Served) -> Option<(StackError, u32)> {
 		let Served::Document { bytes, .. } = served else { return None };
 		let verified = open(bytes, self.rules.pointer()).ok()?;
-		self.rules.hold(verified).err()
+		let sequence = verified.descriptor.sequence;
+		self.rules.hold(verified).err().map(|error| (error, sequence))
 	}
 }
 
