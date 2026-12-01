@@ -15,6 +15,7 @@ final class MockGameReminderScheduler: ProductGameReminderScheduling {
     struct Refusal: Equatable {
         let productId: ProductId
         let startsAt: Date
+        let reason: GameReminderEvent.SkipReason
     }
 
     private(set) var scheduled: [Call] = []
@@ -36,7 +37,7 @@ final class MockGameReminderScheduler: ProductGameReminderScheduling {
         cancelled.append(productId)
     }
 
-    func refuse(productId: ProductId, startsAt: Date) {
-        refused.append(Refusal(productId: productId, startsAt: startsAt))
+    func refuse(productId: ProductId, startsAt: Date, reason: GameReminderEvent.SkipReason) {
+        refused.append(Refusal(productId: productId, startsAt: startsAt, reason: reason))
     }
 }

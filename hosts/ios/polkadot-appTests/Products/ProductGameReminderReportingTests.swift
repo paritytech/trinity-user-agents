@@ -46,13 +46,13 @@ struct ProductGameReminderReportingTests {
         )
     }
 
-    @Test("A refused schedule drops the held reminder and is reported as not authorized, never as a cancel")
+    @Test("A refused schedule drops the held reminder and is reported with its refusal, never as a cancel")
     func reportsRefusalWithoutCancel() async {
         let (center, fakes) = makeSUT(now: startsAt.addingTimeInterval(-3_600))
         await center.schedule(productId: productId, startsAt: startsAt, addCalendarEvent: false)
         let refusedStart = startsAt.addingTimeInterval(600)
 
-        center.refuse(productId: productId, startsAt: refusedStart)
+        center.refuse(productId: productId, startsAt: refusedStart, reason: .calendarRefused)
 
         #expect(center.slots.isEmpty)
         #expect(fakes.alarm(for: productId).cancelCount == 1)
@@ -63,7 +63,7 @@ struct ProductGameReminderReportingTests {
                     productId: productId,
                     startsAt: refusedStart,
                     occurredAt: startsAt.addingTimeInterval(-3_600),
-                    tags: ["reminder.skip_reason": "not_authorized"]
+                    tags: ["reminder.skip_reason": "calendar_refused"]
                 )
             ]
         )

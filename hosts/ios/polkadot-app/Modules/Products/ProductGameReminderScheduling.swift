@@ -17,9 +17,9 @@ protocol ProductGameReminderScheduling: AnyObject {
 
     func cancel(productId: ProductId)
 
-    /// Drops the reminder the product holds, because its schedule for `startsAt` was refused, and
+    /// Drops the reminder the product holds, because `reason` refused its schedule for `startsAt`, and
     /// records that nothing was scheduled. It records no cancel, since the product asked for none.
-    func refuse(productId: ProductId, startsAt: Date)
+    func refuse(productId: ProductId, startsAt: Date, reason: GameReminderEvent.SkipReason)
 }
 
 /// The countdown a product's reminder asks the UI to show in the last minutes before its game.

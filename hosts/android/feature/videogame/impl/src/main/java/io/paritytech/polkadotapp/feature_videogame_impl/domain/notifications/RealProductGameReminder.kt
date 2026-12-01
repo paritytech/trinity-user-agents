@@ -62,17 +62,16 @@ class RealProductGameReminder @Inject constructor(
         requestLock.withLock {
             osAccess.requestNotifications()
                 .flatMap { osAccess.requestExactAlarms() }
-                .flatMap { refusedUnless(osAccess.requestCalendar(), "calendar access is turned off") }
+                .flatMap { osAccess.requestCalendar() }
                 .map {
                     lock.withLock { add(ScheduledProductGame(productId, startsAtMillis)) }
                     calendar.addGame(startsAtMillis)
                     EVERY_PERMISSION_GRANTED
                 }
-                .onFailure {
+                .onFailure { failure ->
                     lock.withLock { scheduledFor(productId)?.also(::remove) }
-                    telemetry.report(
-                        GameReminderEvent.NotScheduled(productId, startsAtMillis, GameReminderSkipReason.NOT_AUTHORIZED),
-                    )
+                    val reason = (failure as? ReminderPermissionRefused)?.skipReason ?: GameReminderSkipReason.FAILED
+                    telemetry.report(GameReminderEvent.NotScheduled(productId, startsAtMillis, reason))
                 }
         }
 
@@ -122,9 +121,6 @@ class RealProductGameReminder @Inject constructor(
         preferences.setScheduledProductGames(games.sortedBy { it.startsAtMillis })
 
     private fun now() = timeProvider.now().toEpochMilliseconds()
-
-    private fun refusedUnless(allowed: Boolean, reason: String): Result<Unit> =
-        if (allowed) Result.success(Unit) else Result.failure(IllegalStateException(reason))
 
     private companion object {
         val EVERY_PERMISSION_GRANTED = HostRemindNextGameResponse(

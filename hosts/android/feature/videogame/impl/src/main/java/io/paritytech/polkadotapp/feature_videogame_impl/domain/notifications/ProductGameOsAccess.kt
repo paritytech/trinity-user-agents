@@ -8,5 +8,14 @@ interface ProductGameOsAccess {
 
     suspend fun requestExactAlarms(): Result<Unit>
 
-    suspend fun requestCalendar(): Boolean
+    suspend fun requestCalendar(): Result<Unit>
 }
+
+// The message is the reason the product receives, and skipReason is what telemetry reports.
+class ReminderPermissionRefused(
+    val skipReason: GameReminderSkipReason,
+    message: String,
+) : IllegalStateException(message)
+
+fun reminderPermissionRefused(skipReason: GameReminderSkipReason, message: String): Result<Unit> =
+    Result.failure(ReminderPermissionRefused(skipReason, message))

@@ -146,8 +146,8 @@ final class ProductGameReminderCenter: ProductGameReminderScheduling, ProductGam
         refresh()
     }
 
-    func refuse(productId: ProductId, startsAt: Date) {
-        diagnostics.notScheduled(productId: productId, startsAt: startsAt, reason: .notAuthorized)
+    func refuse(productId: ProductId, startsAt: Date, reason: GameReminderEvent.SkipReason) {
+        diagnostics.notScheduled(productId: productId, startsAt: startsAt, reason: reason)
         guard slot(for: productId) != nil else {
             return
         }

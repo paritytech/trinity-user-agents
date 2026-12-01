@@ -40,12 +40,14 @@ class RealProductGameReminderTest {
         coEvery { requestNotifications() } coAnswers {
             val pending = pendingNotificationsAnswer.also { pendingNotificationsAnswer = null }
             val allowed = pending?.await() ?: notificationsAllowed
-            if (allowed) Result.success(Unit) else Result.failure(IllegalStateException("refused"))
+            grantedOr(allowed, GameReminderSkipReason.NOTIFICATIONS_REFUSED, "notifications are not allowed")
         }
         coEvery { requestExactAlarms() } answers {
-            if (exactAlarmsAllowed) Result.success(Unit) else Result.failure(IllegalStateException("alarms are turned off"))
+            grantedOr(exactAlarmsAllowed, GameReminderSkipReason.ALARMS_REFUSED, "alarms are turned off")
         }
-        coEvery { requestCalendar() } answers { calendarAllowed }
+        coEvery { requestCalendar() } answers {
+            grantedOr(calendarAllowed, GameReminderSkipReason.CALENDAR_REFUSED, "calendar access is turned off")
+        }
     }
 
     private val reminder = RealProductGameReminder(
@@ -82,7 +84,7 @@ class RealProductGameReminderTest {
         assertTrue(result.isFailure)
         assertTrue(reminder.currentlyScheduled().isEmpty())
         coVerifySequence { osAccess.requestNotifications() }
-        verifyReported(GameReminderEvent.NotScheduled(game, START, GameReminderSkipReason.NOT_AUTHORIZED))
+        verifyReported(GameReminderEvent.NotScheduled(game, START, GameReminderSkipReason.NOTIFICATIONS_REFUSED))
         verify(exactly = 0) { scheduler.scheduleProductGameStart(game, START) }
         coVerify(exactly = 0) { calendar.addGame(any()) }
     }
@@ -136,7 +138,7 @@ class RealProductGameReminderTest {
 
         assertEquals("calendar access is turned off", result.exceptionOrNull()?.message)
         assertTrue(reminder.currentlyScheduled().isEmpty())
-        verifyReported(GameReminderEvent.NotScheduled(game, SHORT_LEAD_START, GameReminderSkipReason.NOT_AUTHORIZED))
+        verifyReported(GameReminderEvent.NotScheduled(game, SHORT_LEAD_START, GameReminderSkipReason.CALENDAR_REFUSED))
         verify(exactly = 0) { scheduler.scheduleProductGameStart(any(), any()) }
         coVerify(exactly = 0) { calendar.addGame(any()) }
     }
@@ -153,7 +155,7 @@ class RealProductGameReminderTest {
             osAccess.requestNotifications()
             osAccess.requestExactAlarms()
         }
-        verifyReported(GameReminderEvent.NotScheduled(game, START, GameReminderSkipReason.NOT_AUTHORIZED))
+        verifyReported(GameReminderEvent.NotScheduled(game, START, GameReminderSkipReason.ALARMS_REFUSED))
         verify(exactly = 0) { scheduler.scheduleProductGameStart(any(), any()) }
         coVerify(exactly = 0) { calendar.addGame(any()) }
     }
@@ -302,6 +304,9 @@ class RealProductGameReminderTest {
         exactAlarmsAllowed = exactAlarms
         calendarAllowed = calendar
     }
+
+    private fun grantedOr(allowed: Boolean, skipReason: GameReminderSkipReason, message: String) =
+        if (allowed) Result.success(Unit) else reminderPermissionRefused(skipReason, message)
 
     private fun withPendingNotificationsPrompt() =
         CompletableDeferred<Boolean>().also { pendingNotificationsAnswer = it }
