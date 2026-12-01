@@ -349,6 +349,10 @@ value when the flag is absent, and a blank value is unset. The option is global.
 `stack` and `update` do not run against it, but still refuse it next to
 `--network`.
 
+`--allow-reserved-values` lets that stack name Polkadot's genesis hashes or the
+`dot` TLD, as a fork of Polkadot does (§14.1). It is refused without a stack,
+and for a `--stack` that is a built-in network, which has its own policy.
+
 ### 4.5 Global network option
 
 `--network <paseo-next-v2|previewnet|pcf-devnet>` selects the built-in network
@@ -1824,7 +1828,12 @@ the RPC nodes that tell a fork of Polkadot from Polkadot itself:
 
 Only the shipped copy is read, without a fetch; `scripts/update-stacks.sh`
 refreshes it with the built-ins. A fork of Polkadot keeps Polkadot's genesis
-hashes and may use the `dot` TLD, and runs like any other network. Before a
+hashes and may use the `dot` TLD. The core runs a stack that names either only
+when it is allowed reserved values: pcf-devnet, the one built-in network that
+is, or a `--stack` given with `--allow-reserved-values` (§4.4). The core pins
+such a stack to its first copy, the shipped one or the first one it fetched, as
+`ReservedValuesPolicy` in the truapi crate describes: a newer copy that moves
+its chains, assets or contracts is refused. Before a
 command runs, every endpoint the network routes whose genesis is one of the
 shipped copy's, from a built-in or a `--stack`, is compared with real Polkadot,
 in parallel with the other
@@ -1858,7 +1867,8 @@ not answer stops nothing. Each command also refreshes the descriptor in the
 background while it runs, and a host that runs logs when a newer copy changes a
 chain, the network or the `generation` and needs a restart, and when one moves
 an RPC URL, the `dub` service or `dotns.popController`, which the host reads only
-when it starts. A copy that changes the `tld`, or that the CLI cannot run on (for
+when it starts. A copy that changes the `tld`, one that changes a field the core
+pins on a stack allowed reserved values, or one that the CLI cannot run on (for
 instance one without a `dub` service, `dotns.popController` or People, Asset
 Hub or Bulletin, or on the light client one without those light specs), is refused
 with a warning and the copy in use stays. A copy past `expiresAt` is kept, and

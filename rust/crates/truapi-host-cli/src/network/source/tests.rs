@@ -24,8 +24,20 @@ fn stack_source(
 	chain_backend: ChainBackend,
 	state: &std::path::Path,
 ) -> NetworkSource {
+	reserving_stack_source(value, chain_backend, false, state)
+}
+
+/// [`stack_source`], with `--allow-reserved-values` when
+/// `allow_reserved_values` is set.
+fn reserving_stack_source(
+	value: &str,
+	chain_backend: ChainBackend,
+	allow_reserved_values: bool,
+	state: &std::path::Path,
+) -> NetworkSource {
 	let stack = StackArg { value: value.to_string(), source: "--stack" };
-	NetworkSource::new(test_access(chain_backend), None, Some(stack), state.to_path_buf())
+	let access = test_access(chain_backend);
+	NetworkSource::new(access, None, Some(stack), allow_reserved_values, state.to_path_buf())
 		.expect("a stack alone is a source")
 }
 
@@ -36,13 +48,79 @@ fn test_network_with_stack_error() {
 	let state = tempfile::tempdir().expect("temporary directory");
 	for source in ["--stack", STACK_ENV] {
 		let network = Some(Network::Previewnet);
-		let given =
-			NetworkSource::new(ChainAccess::Rpc, network, stack_arg(source), state.path().into());
+		let given = NetworkSource::new(
+			ChainAccess::Rpc,
+			network,
+			stack_arg(source),
+			false,
+			state.path().into(),
+		);
 		let Err(error) = given else {
 			panic!("--network accepted with {source}");
 		};
 		assert!(error.to_string().contains(source));
 	}
+}
+
+/// A built-in network has its own policy on reserved values, so
+/// `--allow-reserved-values` names a stack the build ships no copy of.
+#[tokio::test]
+async fn allow_reserved_values_needs_a_stack_the_build_does_not_ship() {
+	let state = tempfile::tempdir().expect("temporary directory");
+	let built_in = NetworkSource::new(ChainAccess::Rpc, None, None, true, state.path().into());
+	let link = Network::PaseoNextV2.pointer().to_link(DEFAULT_LINK_BASE);
+	let by_link = reserving_stack_source(&link, ChainBackend::Rpc, true, state.path());
+
+	assert_eq!(
+		[
+			built_in.err().map(|error| error.to_string()),
+			by_link.resolve().await.err().map(|error| error.to_string())
+		],
+		[
+			Some(
+				"--allow-reserved-values applies only to a --stack; a built-in network has its \
+				 own policy"
+					.to_string()
+			),
+			Some(format!(
+				"--stack: {link} is the built-in network paseo-next-v2, which has its own policy \
+				 on reserved values; drop --allow-reserved-values"
+			)),
+		]
+	);
+}
+
+/// A stack on `dot` presents itself as Polkadot, which only a fork of
+/// Polkadot may do, and RFC 2 lets only a stack its build marks run so. On
+/// the CLI the person running it marks the stack with
+/// `--allow-reserved-values`, and the error without it names the flag.
+#[tokio::test]
+async fn a_stack_on_reserved_values_runs_only_with_the_flag() {
+	let file = tempfile::NamedTempFile::new().expect("temporary file");
+	std::fs::write(file.path(), edit_descriptor(|descriptor| descriptor["tld"] = "dot".into()))
+		.expect("write the descriptor");
+	let path = file.path().display().to_string();
+	let state = tempfile::tempdir().expect("temporary directory");
+	let resolved = |allow_reserved_values| {
+		reserving_stack_source(&path, ChainBackend::Rpc, allow_reserved_values, state.path())
+	};
+
+	let (refused, allowed) = (resolved(false).resolve().await, resolved(true).resolve().await);
+
+	assert_eq!(
+		(
+			refused.err().map(|error| error.to_string()),
+			allowed.map(|stack| stack.tld().to_owned()).ok()
+		),
+		(
+			Some(
+				"--stack: stack uses the reserved tld dot, which this build does not allow; pass \
+				 --allow-reserved-values to run a fork of Polkadot"
+					.to_string()
+			),
+			Some("dot".to_string())
+		)
+	);
 }
 
 /// The light client takes its chain specs from the stack's descriptor, so a
@@ -133,12 +211,12 @@ async fn a_built_in_network_runs_the_stack_an_app_bundling_it_runs() {
 		let state = tempfile::tempdir().expect("temporary directory");
 		keep_shipped_copy(state.path(), *network);
 		let source =
-			NetworkSource::new(ChainAccess::Rpc, Some(*network), None, state.path().into())
+			NetworkSource::new(ChainAccess::Rpc, Some(*network), None, false, state.path().into())
 				.expect("a built-in network is a source");
 		let link = network.pointer().to_link(DEFAULT_LINK_BASE);
-		let allowed = truapi::platform::ReservedValuesPolicy::ALLOWED;
-		let app = truapi::platform::Stack::bundled(&link, network.bundle(), &allowed)
-			.expect("the bundled copy starts an app");
+		let app =
+			truapi::platform::Stack::bundled(&link, network.bundle(), &network.reserved_values())
+				.expect("the bundled copy starts an app");
 
 		let stack = source.resolve().await.expect("the bundled copy runs");
 
@@ -218,7 +296,8 @@ async fn a_light_spec_that_no_longer_matches_is_fixed_by_a_newer_copy() {
 	// and the one the wrong URL serves never fetched.
 	let light_client = ChainAccess::LightClient { spec_directory: specs.path().to_path_buf() };
 	let stack = StackArg { value: format!("{server}/stack.json"), source: "--stack" };
-	let source = NetworkSource::new(light_client, None, Some(stack), state.path().into()).unwrap();
+	let source =
+		NetworkSource::new(light_client, None, Some(stack), false, state.path().into()).unwrap();
 
 	let stack = source.resolve_checked().await.expect("the newer copy names the right specs");
 

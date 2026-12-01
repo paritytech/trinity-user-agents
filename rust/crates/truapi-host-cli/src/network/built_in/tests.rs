@@ -6,6 +6,27 @@ use super::{
 };
 use crate::chain::ChainBackend;
 
+/// RFC 2 lets a build allow reserved values only on a stack that uses them,
+/// and the core pins a stack allowed them to its bundled copy. A testnet
+/// allowed them would refuse every copy its operator publishes after a wipe,
+/// and a stack on `dot` not allowed them would not start.
+#[test]
+fn reserved_values_are_allowed_only_on_a_network_that_names_one() {
+	let starts_without_them = |network: &Network| {
+		let descriptor = network.built_in_stack().open_bundled();
+		let unreserved = ReservedValuesPolicy::default();
+		truapi::platform::Stack::local(network.name().to_owned(), &descriptor, &unreserved).is_ok()
+	};
+
+	assert_eq!(
+		Network::value_variants()
+			.iter()
+			.map(|network| (network.reserved_values().allowed, starts_without_them(network)))
+			.collect::<Vec<_>>(),
+		[(false, true), (false, true), (true, false)]
+	);
+}
+
 /// A bundled copy that no longer opens with its pointer would leave the
 /// built-in network, or the check that tells a Polkadot fork from Polkadot,
 /// with nothing to start from when the published copy is unreachable. A

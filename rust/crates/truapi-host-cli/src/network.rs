@@ -2,7 +2,9 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use clap::ValueEnum;
 use trinity_stack::Descriptor;
-use truapi::platform::{ChainExtensionVersion, ExtensionVersionMap, StackRefresh};
+use truapi::platform::{
+	ChainExtensionVersion, ExtensionVersionMap, ReservedValuesPolicy, StackRefresh,
+};
 
 use crate::{
 	chain::{ChainAccess, ChainBackend, StackLightClient},
@@ -94,8 +96,9 @@ pub struct NetworkSource {
 enum NetworkChoice {
 	/// `--network`, or paseo-next-v2 when no stack is given.
 	BuiltIn(Network),
-	/// `--stack` or [`STACK_ENV`].
-	Stack(StackArg),
+	/// `--stack` or [`STACK_ENV`], with the policy on reserved values
+	/// `--allow-reserved-values` sets for a stack this build ships no copy of.
+	Stack { stack: StackArg, reserved_values: ReservedValuesPolicy },
 }
 
 /// A `--stack` value and where it came from, for error messages.
@@ -240,8 +243,9 @@ impl Stack {
 
 	/// The stack the core runs on, without the relay the CLI does not serve.
 	///
-	/// It allows Polkadot's reserved values, which the CLI checks itself, so
-	/// use it only on a stack from [`NetworkSource::resolve_checked`].
+	/// A stack allowed Polkadot's reserved values may be Polkadot itself until
+	/// the CLI's own checks tell it is a fork, so use it only on a stack from
+	/// [`NetworkSource::resolve_checked`].
 	pub fn core_stack(&self) -> truapi::platform::Stack {
 		self.core.clone()
 	}

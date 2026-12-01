@@ -108,10 +108,12 @@ impl<D> From<UnservedProduct> for CallError<D> {
 ///
 /// The core reserves Polkadot's genesis hashes and the `dot` TLD, and a build
 /// can reserve more. A stack that names a reserved value starts only with
-/// `allowed`. With it, the stack is pinned to its first copy, the bundled one
-/// or for an imported stack the first one the core held: a newer copy that
-/// changes its chain roles, genesis hashes, `assets`, `contracts`, `dotns` or
-/// `coinage` is refused, and the first copy's relay `lightSpec` is kept. RPC
+/// `allowed`, so a build sets it only on such a stack. With it, the stack is
+/// pinned to its first copy, the bundled one or for an imported stack the
+/// first one the core held: a newer copy that changes its chain roles,
+/// genesis hashes, `assets`, `contracts`, `dotns` or `coinage` is refused.
+/// The core also keeps the relay `lightSpec` of the bundled copy, or of the
+/// copy an imported stack started from. RPC
 /// endpoints, `services`, `paraId` and parachain light specs are not pinned,
 /// so reads are protected only if the host starts its light client from the
 /// bundled descriptor.

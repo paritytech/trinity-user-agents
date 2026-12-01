@@ -6,6 +6,7 @@ use std::{collections::HashMap, sync::LazyLock};
 use anyhow::{Result, bail};
 use clap::ValueEnum;
 use trinity_stack::{Descriptor, Pointer};
+use truapi::platform::ReservedValuesPolicy;
 
 use super::{
 	Network,
@@ -147,6 +148,17 @@ impl Network {
 	/// The signed copy of the network's descriptor this build ships.
 	pub fn bundle(self) -> &'static [u8] {
 		self.built_in_stack().bundle
+	}
+
+	/// The network's policy on reserved values, set as a host build sets it
+	/// for each stack it ships: allowed only on pcf-devnet, which runs on
+	/// `dot`. The core pins a stack allowed them to its bundled copy, so a
+	/// testnet allowed them would no longer follow a wipe.
+	pub fn reserved_values(self) -> ReservedValuesPolicy {
+		match self {
+			Self::PcfDevnet => ReservedValuesPolicy::ALLOWED,
+			Self::PaseoNextV2 | Self::Previewnet => ReservedValuesPolicy::default(),
+		}
 	}
 
 	/// The built-in network whose stack has `stack_id`, or `None` for any

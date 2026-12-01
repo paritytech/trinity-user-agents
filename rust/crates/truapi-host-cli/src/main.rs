@@ -153,6 +153,12 @@ struct Cli {
 	/// `HOST_CLI_STACK` when that is not blank.
 	#[arg(long, global = true, value_name = "STACK")]
 	stack: Option<String>,
+	/// Let the `--stack` name Polkadot's genesis hashes or the `dot` TLD, as a
+	/// fork of Polkadot does. The core then pins the stack to the first copy
+	/// it holds: a copy that moves its chains, assets or contracts is refused.
+	/// A built-in network has its own policy: only pcf-devnet allows them.
+	#[arg(long, global = true)]
+	allow_reserved_values: bool,
 	#[command(subcommand)]
 	command: Command,
 }
@@ -622,7 +628,8 @@ async fn main() -> Result<()> {
 			ChainAccess::LightClient { spec_directory: default_base_path().join("light-specs") }
 		},
 	};
-	let source = NetworkSource::new(chain_access, cli.network, stack, base_path)?;
+	let source =
+		NetworkSource::new(chain_access, cli.network, stack, cli.allow_reserved_values, base_path)?;
 
 	// A background check runs alongside the command rather than delaying it, and
 	// reports through `tracing`, which the terminal UI renders in its transcript

@@ -1161,6 +1161,9 @@ A command reaches its chains in one of two ways:
   account derives under the TLD, and neither is one the CLI cannot run on, for
   instance one without a `dub` service, `dotns.popController` or one of the chains
   it serves, or on the light client one without a light spec for a chain it runs.
+  pcf-devnet runs on `dot`, so it is the one built-in network allowed Polkadot's
+  reserved values, and the core pins it to the shipped copy: a published copy that
+  moves its chains, assets or contracts is not kept until a release ships it.
   Each is reported with a warning. A copy past `expiresAt` is kept: the stack has
   shut down, and commands fail until its operator publishes a newer one.
 - **Any other Trinity stack** (`--stack <descriptor URL | stack link | file>` or
@@ -1177,7 +1180,10 @@ was published, so the CLI fetches the descriptor once more and repeats the check
 the copy that brings; without one it is an error. An endpoint that does not answer
 within 3 seconds is logged and left to fail on first use. On the light client the
 light specs are checked instead, and the `NetworkSuffix` is not.
-A fork of Polkadot may keep Polkadot's genesis hashes and use the `dot` TLD. Any endpoint
+A fork of Polkadot may keep Polkadot's genesis hashes and use the `dot` TLD. Such a
+stack runs only with `--allow-reserved-values`, and the core then pins it to the
+first copy it fetched: a newer copy that moves its chains, assets or contracts is
+refused. Any endpoint
 with one of Polkadot's genesis hashes, from a built-in or a stack, is compared with real
 Polkadot, whose signed descriptor the binary ships as a reference, with every node the
 reference lists for that chain contacted at once. At the lower of the endpoint's and
