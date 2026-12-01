@@ -1072,7 +1072,7 @@ fn chat_room_declarations_are_recorded_until_the_room_is_deleted() {
 			latest::HostChatUpdateFeedRequest { room_id: room(), update: update.clone() },
 			true,
 		)),
-		Ok(ChatRoomChangeOutcome::Applied)
+		Ok(ChatFeedOutcome::Applied)
 	);
 
 	assert_eq!(
