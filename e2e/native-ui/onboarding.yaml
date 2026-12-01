@@ -7,11 +7,20 @@ name: Onboarding restore
     clearKeychain: true
     permissions:
       notifications: allow
-# The app connects to its chains before the first onboarding screen.
-- extendedWaitUntil:
-    visible:
-      id: onboarding_theme_continue_button
-    timeout: 180000
+# The app connects to its chains before the first onboarding screen. iOS gives up after a
+# deadline and waits for Try again.
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow:
+          when:
+            visible: Try again
+          commands:
+            - tapOn: Try again
+      - extendedWaitUntil:
+          visible:
+            id: onboarding_theme_continue_button
+          timeout: 100000
 - tapOn:
     id: onboarding_theme_continue_button
 - extendedWaitUntil:
@@ -33,7 +42,10 @@ name: Onboarding restore
     timeout: 30000
 - tapOn:
     id: recovery_phrase_input
-- inputText: ${MNEMONIC}
+# The label stands in for the text in Maestro's own log lines.
+- inputText:
+    text: ${MAESTRO_MNEMONIC}
+    label: Type the recovery phrase
 - tapOn:
     id: recovery_phrase_submit_button
 # The app finds the account's username on chain and opens Chats.

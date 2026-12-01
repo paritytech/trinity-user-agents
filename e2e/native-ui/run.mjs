@@ -5,8 +5,20 @@
 //     --mnemonic-file <path> --out <dir> [--device <id>]
 
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { selectSimulator } from "../../scripts/lib/ios-simulator.mjs";
@@ -14,12 +26,15 @@ import { selectSimulator } from "../../scripts/lib/ios-simulator.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 // In this order: the smoke flow uses the account host-playground signed in, and onboarding
 // then clears the app and restores the same account through its own screens.
+// A passing flow takes a few minutes. The timeout stops a hung device from holding the job and
+// sits above the flow's own waits, so a slow failure still reports its failing step. Screenshots
+// are kept only where the recovery phrase is never on screen.
 const FLOWS = [
-  { file: "smoke.yaml", name: "Settings and wallet smoke" },
-  { file: "onboarding.yaml", name: "Onboarding restore" },
+  { file: "smoke.yaml", name: "Settings and wallet smoke", timeoutMinutes: 10, screenshots: true },
+  { file: "onboarding.yaml", name: "Onboarding restore", timeoutMinutes: 15, screenshots: false },
 ];
-// A passing flow takes a few minutes; this stops a hung device from holding the job.
-const FLOW_TIMEOUT_MS = 10 * 60_000;
+// Maestro keeps a zip of each run's log here as well as in the debug output.
+const MAESTRO_LOGS = join(homedir(), "Library", "Logs", "maestro");
 
 const { values: args } = parseArgs({
   options: {
@@ -57,19 +72,32 @@ const adb = sdk ? join(sdk, "platform-tools", "adb") : "adb";
 // Streamed to the host while the flow runs, so the log survives a device that stops answering.
 const logcat = args.platform === "android" ? streamLogcat() : undefined;
 
-const results = FLOWS.map(runFlow);
-logcat?.kill();
-scrubMnemonic(out);
+// Maestro writes outside --out, which CI uploads, and only scrubbed copies reach --out. A job
+// cancelled midway leaves nothing with the phrase in it to upload.
+const work = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "native-ui-"));
+const maestroLogsBefore = new Set(listDir(MAESTRO_LOGS));
+let results;
+try {
+  results = FLOWS.map(runFlow);
+} finally {
+  logcat?.kill();
+  rmSync(work, { recursive: true, force: true });
+  for (const name of listDir(MAESTRO_LOGS)) {
+    if (!maestroLogsBefore.has(name)) rmSync(join(MAESTRO_LOGS, name), { force: true });
+  }
+}
 const passed = results.every((r) => r.passed);
-if (!passed && args.platform === "android") saveAndroidDiagnostics();
+// A screenshot of the device could show the phrase field if onboarding stopped on it.
+if (!passed && args.platform === "android") saveAndroidDiagnostics({ screenshot: results[1].passed });
 writeFileSync(
   join(out, "report.md"),
   `### Native UI (${args.platform})\n\n${results.map(summary).join("\n")}\n`,
 );
 process.exit(passed ? 0 : 1);
 
-function runFlow({ file, name }) {
+function runFlow({ file, name, timeoutMinutes, screenshots }) {
   const stem = file.replace(/\.yaml$/, "");
+  const raw = join(work, stem);
   const result = spawnSync(
     "maestro",
     [
@@ -77,40 +105,64 @@ function runFlow({ file, name }) {
       "test",
       "-e", `APP_ID=${args["app-id"]}`,
       "-e", `USERNAME=${args.username}`,
-      "-e", `MNEMONIC=${mnemonic}`,
       "--format", "junit",
-      "--output", join(out, `${stem}.junit.xml`),
-      "--debug-output", join(out, "debug", stem),
+      "--output", join(raw, `${stem}.junit.xml`),
+      "--debug-output", join(raw, "debug"),
       "--flatten-debug-output",
       join(HERE, file),
     ],
-    { stdio: "inherit", timeout: FLOW_TIMEOUT_MS, killSignal: "SIGKILL" },
+    {
+      stdio: "inherit",
+      timeout: timeoutMinutes * 60_000,
+      killSignal: "SIGKILL",
+      // Through the environment, which Maestro reads for MAESTRO_ names, to keep it off the command line.
+      env: { ...process.env, MAESTRO_MNEMONIC: mnemonic },
+    },
   );
-  return { name, passed: result.status === 0, timedOut: result.error?.code === "ETIMEDOUT" };
+  copyScrubbed(raw, join(out, stem), screenshots);
+  return {
+    name,
+    timeoutMinutes,
+    passed: result.status === 0,
+    timedOut: result.error?.code === "ETIMEDOUT",
+  };
 }
 
-function summary({ name, passed, timedOut }) {
+function summary({ name, timeoutMinutes, passed, timedOut }) {
   if (passed) return `- ${name} passed.`;
-  if (timedOut) return `- ${name} timed out after ${FLOW_TIMEOUT_MS / 60_000} minutes.`;
-  return `- ${name} failed. Its debug output in the uploaded results has a screenshot and the view hierarchy.`;
+  if (timedOut) return `- ${name} timed out after ${timeoutMinutes} minutes.`;
+  return `- ${name} failed. Its debug output in the uploaded results has the view hierarchy and Maestro's log.`;
 }
 
 /**
- * Maestro and the iOS test runner log what they type, the runner a few characters at a time,
- * so every line that holds two words of the phrase in a row, or reports typing, is replaced.
+ * Copies Maestro's text output with every line that could hold the phrase replaced: Maestro and
+ * the iOS test runner log what they type, the runner a few characters at a time, so that is every
+ * line holding two words of the phrase in a row, or reporting typing. Other files are left out.
  */
-function scrubMnemonic(dir) {
+function copyScrubbed(from, to, screenshots) {
   const words = mnemonic.split(" ");
   const pairs = words.slice(1).map((word, i) => `${words[i]} ${word}`);
   const typing = /remaining text:|Typing |type text event/;
   const leaks = (line) => typing.test(line) || pairs.some((pair) => line.includes(pair));
-  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || !/\.(json|log|txt|xml)$/.test(entry.name)) continue;
-    const path = join(entry.parentPath, entry.name);
-    const lines = readFileSync(path, "utf8").split("\n");
-    if (!lines.some(leaks)) continue;
-    writeFileSync(path, lines.map((line) => (leaks(line) ? "<removed: typed text>" : line)).join("\n"));
+  if (!existsSync(from)) return;
+  for (const entry of readdirSync(from, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const source = join(entry.parentPath ?? entry.path, entry.name);
+    const target = join(to, relative(from, source));
+    const text = /\.(json|log|txt|xml)$/.test(entry.name);
+    if (!text && !(screenshots && entry.name.endsWith(".png"))) continue;
+    mkdirSync(dirname(target), { recursive: true });
+    if (!text) {
+      copyFileSync(source, target);
+      continue;
+    }
+    const lines = readFileSync(source, "utf8").split("\n");
+    writeFileSync(target, lines.map((line) => (leaks(line) ? "<removed: typed text>" : line)).join("\n"));
   }
+}
+
+function listDir(dir) {
+  return existsSync(dir) ? readdirSync(dir) : [];
 }
 
 function streamLogcat() {
@@ -122,13 +174,13 @@ function streamLogcat() {
 }
 
 /** Keeps what the device saw, since a Maestro driver failure leaves no screenshot of its own. */
-function saveAndroidDiagnostics() {
+function saveAndroidDiagnostics({ screenshot }) {
   // Bounded, since adb waits forever on a device that has gone offline.
   const save = (name, command, encoding = "utf8") => {
     const { stdout } = spawnSync(adb, command, { encoding, maxBuffer: 256 * 1024 * 1024, timeout: 20_000 });
     if (stdout?.length) writeFileSync(join(out, name), stdout);
   };
-  save("screen.png", ["exec-out", "screencap", "-p"], "buffer");
+  if (screenshot) save("screen.png", ["exec-out", "screencap", "-p"], "buffer");
   save("meminfo.txt", ["shell", "dumpsys", "meminfo"]);
   save("gfxinfo.txt", ["shell", "dumpsys", "gfxinfo", args["app-id"]]);
 }
