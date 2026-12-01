@@ -766,6 +766,29 @@ fn a_wiped_pinned_stack_is_asked_about_hourly_once_its_new_copy_is_refused() {
 	);
 }
 
+/// A copy signed with the stack's key that changes a pin is either a wipe the
+/// build cannot follow or a stolen key. The status shows it only to a host
+/// that reads it, so the refusal also reaches the host's log sink.
+#[test]
+fn a_signed_copy_that_changes_a_pin_is_logged_as_a_warning() {
+	let bundled = reserved_test_descriptor(1);
+	let mut wiped = reserved_test_descriptor(2);
+	test_chain(&mut wiped, "People")["genesisHash"] =
+		format!("0x{}", hex::encode(TEST_STACK_WIPED_PEOPLE)).into();
+	let mut source = load_reserving(&bundled, None, ReservedValuesPolicy::ALLOWED);
+
+	let lines = crate::logging::testing::host_sink_lines(|| {
+		let _ = serve(&mut source, &wiped, START);
+	});
+
+	assert_eq!(
+		lines,
+		["truapi.tracing.warn truapi::stack::source: refused a copy signed with the stack's key: \
+		  stack descriptor changes a chain's genesisHash, which the bundled copy pins; if its \
+		  operator did not publish it, the key is compromised"]
+	);
+}
+
 /// Every connection to a wiped chain gets a wrong answer, the core's services
 /// retry their connections, and a broken endpoint may give a new hash each
 /// time. None of that reaches the descriptor's server more than once in

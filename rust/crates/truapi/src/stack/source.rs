@@ -419,6 +419,12 @@ impl StackSource {
 				let refusal = self.refusal(served);
 				self.needs_a_new_build =
 					matches!(refusal, Some(StackError::PinnedFieldChanged { .. }));
+				if let Some(error @ StackError::PinnedFieldChanged { .. }) = &refusal {
+					tracing::warn!(
+						"refused a copy signed with the stack's key: {error}; if its operator did \
+						 not publish it, the key is compromised"
+					);
+				}
 				match refusal {
 					Some(error) => {
 						let reason = error.to_string();
