@@ -82,8 +82,8 @@ while [ $# -gt 0 ]; do
     # Pocket is its own phase for the same reason: it needs a Worker-execution
     # connection with a seeded card set, which no other phase opens.
     --pocket-host) RUN_SIGNING=0; RUN_PAIRING=0; RUN_POCKET=1 ;;
-    # Funding is its own phase: it needs a host built with the test hooks
-    # and a scripted overlay, which no other phase uses.
+    # Funding is its own phase: it offers a provider and runs its worker,
+    # which no other phase does.
     --funding-host) RUN_SIGNING=0; RUN_PAIRING=0; RUN_FUNDING=1 ;;
     --release) CARGO_ARGS+=(--release); PROFILE_DIR="release" ;;
     --product-id)
@@ -257,27 +257,23 @@ pocket_phase() {
 funding_phase() {
   local log="$LOG_DIR/funding-host-cli.log"
   echo "battery: funding phase (host transcripts $LOG_DIR/funding-host-transcript*.jsonl)"
-  # Overlay requests and session changes as the host saw them. The cases read
-  # it so a pass cannot rest on the product's word alone.
+  # What the host saw, which the cases read.
   export TRUAPI_FUNDING_LOG="$ROOT/$LOG_DIR/funding-host-transcript.jsonl"
-  # The overlay offers one provider published on dotNS, whose manifest the core
-  # reads from dotNS. The host runs the battery's scripted worker for it in
-  # place of the published one, launched when the core asks for it.
+  # Offer fundtest-provider from dotNS, with the battery's worker in place of
+  # its published one.
   export TRUAPI_FUNDING_PROVIDER_NAMES="$FUNDING_PROVIDER_NAME"
   export TRUAPI_FUNDING_WORKERS="$FUNDING_PROVIDER_ID=$ROOT/$FUNDING_WORKER_SCRIPT"
-  # The route every overlay picks, which the scripted worker serves, rather
-  # than the first one the published manifest lists.
-  export TRUAPI_FUNDING_SELECT="crypto:polkadot:USDT"
-  # What the worker was asked and did, across every process the host runs it in.
+  # What the worker did, across every process it runs in.
   export TRUAPI_FUNDING_WORKER_LOG="$ROOT/$LOG_DIR/funding-worker-journal.jsonl"
-  # The ledger top-up and payment engines' record, kept across the restart.
+  # Top-ups and payments, kept across the restart.
   export TRUAPI_FUNDING_LEDGER="$ROOT/$LOG_DIR/funding-host-ledger.jsonl"
   export TRUAPI_FUNDING_STATE="$ROOT/$LOG_DIR/funding-battery-state.json"
   rm -f "$TRUAPI_FUNDING_LOG" "$TRUAPI_FUNDING_WORKER_LOG" "$TRUAPI_FUNDING_LEDGER" "$TRUAPI_FUNDING_STATE"
+  # USDT on Polkadot rather than the default route (DOT), whose withdrawal
+  # ends at release, before the payout the worker reports.
+  export TRUAPI_FUNDING_SELECT="polkadot:USDT"
   # Run the product, then once more on the same storage, as a restarted host.
-  local rc=0
-  funding_run start "$log" || rc=$?
-  [ "$rc" = 0 ] || return "$rc"
+  funding_run start "$log" || return
   export TRUAPI_FUNDING_LOG="$ROOT/$LOG_DIR/funding-host-transcript-resumed.jsonl"
   rm -f "$TRUAPI_FUNDING_LOG"
   funding_run resume "$LOG_DIR/funding-host-cli-resumed.log"
