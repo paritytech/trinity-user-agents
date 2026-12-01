@@ -21,7 +21,8 @@ use crate::{
 	host_internal::bulletin::preimage_key,
 	host_logic::worker::WorkerTransition,
 	markers::{
-		MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION, Severity, TRACING_ERROR, TRACING_WARN,
+		CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION, Severity,
+		WIRE_UNKNOWN_DISCRIMINANT,
 	},
 };
 
@@ -3874,11 +3875,11 @@ fn the_exported_map_holds_every_entry_and_nothing_else() {
 fn the_exported_map_keeps_severity_the_hosts_cannot_see_today() {
 	let exported = core_markers();
 	assert_eq!(
-		exported.get(TRACING_ERROR.target),
+		exported.get(WIRE_UNKNOWN_DISCRIMINANT.target),
 		Some(&MarkerClass::Export { severity: Severity::Error })
 	);
 	assert_eq!(
-		exported.get(TRACING_WARN.target),
+		exported.get(CHAIN_FOLLOW_BUDGET_REACHED.target),
 		Some(&MarkerClass::Export { severity: Severity::Warn })
 	);
 	assert_eq!(exported.get(NATIVE_PUSH_NOTIFICATION.target), Some(&MarkerClass::Local));
