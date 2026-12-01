@@ -37,11 +37,14 @@ oomctl > "$dir/oomctl-stop.txt" 2>&1
 sudo journalctl -u systemd-oomd --no-pager > "$dir/journal-oomd.txt" 2>&1
 sudo journalctl -k --no-pager --since "-3h" > "$dir/journal-kernel.txt" 2>&1
 sudo journalctl --no-pager --since "-3h" | grep -iE 'oom|kill|qemu|emulator|memory pressure|segfault' > "$dir/journal-matches.txt" 2>&1
+coredumpctl info --no-pager > "$dir/coredumps.txt" 2>&1
 find /tmp "${HOME}/.android" -path '*emu-crash*' -type f 2>/dev/null | head -50 > "$dir/crash-files.txt"
 echo "== fatal signals and emulator exits"
 grep -vE '^#' "$dir/signal-trace.txt" | tail -40
 echo "== oomd"
 tail -20 "$dir/journal-oomd.txt"
+echo "== coredumps"
+grep -E "Signal:|Executable:|^ +#[0-9]+ " "$dir/coredumps.txt" | head -40
 echo "== journal matches"
 tail -20 "$dir/journal-matches.txt"
 exit 0
