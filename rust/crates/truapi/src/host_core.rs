@@ -22,7 +22,8 @@ use crate::platform::{
 	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
 	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
-	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, TopUpPlatform,
+	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, Stack,
+	TopUpPlatform,
 };
 use futures::{
 	StreamExt,
@@ -312,6 +313,18 @@ impl<Role> HostRuntime<Role> {
 		self.services.contact_handle_cache.clear();
 	}
 
+	/// The stack this host runs.
+	pub fn stack(&self) -> &Stack {
+		self.services.stack()
+	}
+
+	/// Whether `product_id` gets every `RemotePermission` without a prompt:
+	/// a privileged product under an id the stack serves, or a funding
+	/// provider the host lists, for as long as it lists it.
+	pub fn has_trusted_remote_permissions(&self, product_id: &ProductId) -> bool {
+		self.services.has_trusted_remote_permissions(product_id)
+	}
+
 	/// Reference counts per product worker, shared by every connection of
 	/// this host.
 	pub fn worker_ledger(&self) -> &WorkerLedger {
@@ -321,8 +334,12 @@ impl<Role> HostRuntime<Role> {
 	/// Hold the product's worker until this reference is dropped.
 	///
 	/// The first reference requests startup and the last release requests a stop.
-	pub fn hold_worker(&self, product_id: &ProductId) -> crate::WorkerHold {
+	/// A product the stack does not serve is logged and gets no hold, since its
+	/// worker can never open.
+	pub fn hold_worker(&self, product_id: &ProductId) -> Option<crate::WorkerHold> {
 		crate::WorkerHold::acquire(&self.services, product_id)
+			.inspect_err(|error| tracing::warn!(%error, "worker reference for an unserved product"))
+			.ok()
 	}
 
 	/// Report that the product's worker stopped without being asked to:
@@ -436,6 +453,10 @@ impl<Role: HostRole> HostRuntime<Role> {
 	/// A device capability also resolves the host application's OS gate, so an
 	/// OS refusal reads as `Denied` whatever is stored. Remote,
 	/// identity-disclosure and account-access decisions have no OS gate.
+	///
+	/// Fails for a `dot` name on a stack with another TLD, as the product or
+	/// in the request, as the two calls below do: the stack keeps that
+	/// product's statuses under its own id.
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.permission_authorization_status", product_id = %product_id))]
 	pub async fn permission_authorization_status(
 		&self,
@@ -543,8 +564,10 @@ impl HostRuntime<PairingHost> {
 	/// product storage, while preserving the active session and unrelated
 	/// products.
 	///
-	/// Stop the product's executions first: a value a running execution
-	/// writes after the clear is kept.
+	/// Clears what is kept under exactly `product_id`, whether or not the
+	/// stack serves it, so a host can drop what an id it no longer runs left
+	/// behind. Stop the product's executions first: a value a running
+	/// execution writes after the clear is kept.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.clear_product_state", %product_id))]
 	pub async fn clear_product_state(
 		&self,
@@ -585,6 +608,9 @@ impl HostRuntime<PairingHost> {
 
 	/// Resolve `product_id`'s hard-subtree public key from the cache, the
 	/// persisted slot, or the Account Holder. `timeout_ms` bounds that wait.
+	///
+	/// `None` while signed out, answered before any other check. Fails for a
+	/// product the stack does not serve, whatever subtree was kept for it.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.product_subtree_public_key"))]
 	pub async fn product_subtree_public_key(
 		&self,
@@ -686,7 +712,8 @@ impl HostRuntime<SigningHost> {
 	}
 
 	/// The product's hard-subtree public key, derived from the active session
-	/// root, or `None` while no session is active.
+	/// root, or `None` while no session is active, answered before any other
+	/// check. Fails for a product the stack does not serve.
 	///
 	/// A signing host holds the root, so it answers this locally where a
 	/// pairing host has to ask the Account Holder.
@@ -1284,8 +1311,9 @@ impl HostRuntime<SigningHost> {
 	/// clear the values it wrote to product storage, while preserving
 	/// unrelated products.
 	///
-	/// Stop the product's executions first: a value a running execution
-	/// writes after the clear is kept.
+	/// Clears what is kept under exactly `product_id`, whether or not the
+	/// stack serves it. Stop the product's executions first: a value a
+	/// running execution writes after the clear is kept.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.clear_product_state", %product_id))]
 	pub async fn clear_product_state(
 		&self,
@@ -1876,6 +1904,10 @@ pub struct ProductRuntime {
 	disposed: Arc<AtomicBool>,
 	in_flight: Mutex<HashMap<u64, AbortHandle>>,
 	next_dispatch_id: AtomicU64,
+	/// Whether a frame this connection could not decode has been reported
+	/// already. One report says the product's framing is wrong, which is the
+	/// whole of what a second one would say.
+	reported_undecodable_frame: AtomicBool,
 }
 
 /// Host-facing control handle for pushing native events into one concrete
@@ -1893,6 +1925,11 @@ pub struct ProductRuntimeControl {
 const RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES: u8 = 1;
 
 impl ProductRuntimeControl {
+	/// Whether the product connection behind this control has ended.
+	pub fn is_disposed(&self) -> bool {
+		self.disposed.load(Ordering::Acquire)
+	}
+
 	fn connection(&self) -> Result<&ProductConnection, ProductRuntimeError> {
 		if self.disposed.load(Ordering::Acquire) {
 			return Err(ProductRuntimeError::Closed);
@@ -2208,6 +2245,7 @@ impl ProductRuntime {
 			disposed,
 			in_flight: Mutex::new(HashMap::new()),
 			next_dispatch_id: AtomicU64::new(0),
+			reported_undecodable_frame: AtomicBool::new(false),
 		}
 	}
 
@@ -2230,8 +2268,18 @@ impl ProductRuntime {
 			);
 		}
 
-		let message = ProtocolMessage::decode(&mut frame.as_slice())
-			.map_err(|err| ProductRuntimeError::InvalidFrame { reason: err.to_string() })?;
+		let message = ProtocolMessage::decode(&mut frame.as_slice()).map_err(|err| {
+			// The reason goes back to the caller, which is where a device reads
+			// it. What leaves is the length alone, once per connection, so a
+			// product framing every call wrongly costs one event rather than
+			// one per call.
+			if !self.reported_undecodable_frame.swap(true, Ordering::Relaxed) {
+				crate::logging::CoreEvent::new(crate::markers::WIRE_UNDECODABLE_FRAME)
+					.count("frame_len", frame.len() as u64)
+					.emit();
+			}
+			ProductRuntimeError::InvalidFrame { reason: err.to_string() }
+		})?;
 		let Some(message) = self.host_subscriptions.handle_message(message) else {
 			return Ok(());
 		};

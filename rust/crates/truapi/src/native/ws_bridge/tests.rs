@@ -26,7 +26,7 @@ fn runtime_factory_for(platform: Arc<StubPlatform>) -> Arc<dyn WsProductRuntimeF
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		crate::test_support::paseo_test_stack(),
+		crate::test_support::dot_test_stack(),
 	)
 	.expect("test signing host config is valid");
 	let runtime = Arc::new(HostRuntime::<SigningHost>::new(platform, config, Spawner::for_test()));
@@ -1044,4 +1044,78 @@ fn three_tokens_route_to_their_own_factory_only() {
 	assert_eq!(calls[2].load(Ordering::SeqCst), 0, "a sibling's factory must not be invoked");
 
 	drop(bridge);
+}
+
+/// The bridge's details are the one place the design doc singles out, because
+/// the detail differs every time. These three hold the labels themselves, and
+/// `no_bridge_marker_is_logged_with_an_errors_own_text` below holds the call
+/// sites that reach for them.
+#[test]
+fn a_socket_error_leaves_as_its_kind_and_not_its_sentence() {
+	let err = io::Error::new(io::ErrorKind::ConnectionReset, "connection reset by peer at /tmp/x");
+	let label = socket_label(&err);
+
+	assert_eq!(label, "kind=ConnectionReset");
+	assert!(!label.contains("/tmp/x"), "{label} carries the error's own sentence");
+}
+
+#[test]
+fn a_websocket_error_leaves_as_its_variant_and_not_what_the_peer_wrote() {
+	let closed = ws_label(&WsError::ConnectionClosed);
+	assert_eq!(closed, "kind=connection_closed");
+
+	let io_err = io::Error::new(io::ErrorKind::BrokenPipe, "a path the peer named");
+	let behind_io = ws_label(&WsError::Io(io_err));
+
+	assert_eq!(behind_io, "kind=io io=BrokenPipe");
+	assert!(!behind_io.contains("a path the peer named"), "{behind_io} carries the io sentence");
+}
+
+#[test]
+fn an_undecodable_frame_leaves_without_the_decoders_reason() {
+	let err = crate::ProductRuntimeError::InvalidFrame {
+		reason: "expected one of 7 variants, found 240 at offset 3".to_owned(),
+	};
+
+	assert_eq!(runtime_label(&err), "kind=invalid_frame");
+}
+
+/// Holds the call sites rather than the labels. A detail built from an error's
+/// own `Display` compiles, passes every other test here, and ships a peer's
+/// close reason or an operating system sentence to Sentry, so the one thing
+/// worth asserting is that no bridge marker is logged with one. Reading the
+/// source is the only way to assert about a call site that no test drives.
+#[test]
+fn no_bridge_marker_is_logged_with_an_errors_own_text() {
+	let source = include_str!("../ws_bridge.rs");
+	let mut offenders = Vec::new();
+	let mut rest = source;
+	while let Some(at) = rest.find("markers::WS_BRIDGE_") {
+		let tail = &rest[at..];
+		// Walk to the closing paren of the call this marker sits in, so the
+		// statement after it cannot be mistaken for part of it.
+		let mut depth = 0i32;
+		let mut end = tail.len();
+		for (index, character) in tail.char_indices() {
+			match character {
+				'(' => depth += 1,
+				')' if depth == 0 => {
+					end = index;
+					break;
+				},
+				')' => depth -= 1,
+				_ => {},
+			}
+		}
+		let call = &tail[..end];
+		if call.contains("to_string()") {
+			offenders.push(call.lines().next().unwrap_or(call).trim().to_owned());
+		}
+		rest = &tail[1..];
+	}
+
+	assert!(
+		offenders.is_empty(),
+		"a bridge detail carries an error's own text rather than a typed label: {offenders:#?}"
+	);
 }
