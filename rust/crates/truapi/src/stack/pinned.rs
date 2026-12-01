@@ -24,14 +24,14 @@ use super::{ReservedValuesPolicy, StackError};
 /// copy's relay light spec, as [`ReservedValuesPolicy`] describes.
 #[derive(Clone)]
 pub struct Pinned {
-	first: Descriptor,
+	first_copy: Descriptor,
 }
 
 impl Pinned {
-	/// What `first` pins: the copy the build ships, or the first copy the core
-	/// held of a stack the build ships no copy of.
-	pub fn new(first: &Descriptor) -> Self {
-		Self { first: first.clone() }
+	/// What `first_copy` pins: the copy the build ships, or the first copy the
+	/// core held of a stack the build ships no copy of.
+	pub fn new(first_copy: &Descriptor) -> Self {
+		Self { first_copy: first_copy.clone() }
 	}
 
 	/// Checks that `copy` leaves every pinned field as the first copy has
@@ -45,7 +45,7 @@ impl Pinned {
 		copy: &Descriptor,
 		reserved_values: &ReservedValuesPolicy,
 	) -> Result<(), StackError> {
-		if copy.tld != self.first.tld {
+		if copy.tld != self.first_copy.tld {
 			return Err(StackError::PinnedFieldChanged { field: "tld" });
 		}
 		if !reserved_values.allowed {
@@ -73,7 +73,7 @@ impl Pinned {
 		if !reserved_values.allowed {
 			return copy;
 		}
-		let Some(first_relay) = self.first.relay() else { return copy };
+		let Some(first_relay) = self.first_copy.relay() else { return copy };
 		if let Some(relay) = copy.chains.iter_mut().find(|chain| chain.role == first_relay.role) {
 			relay.light_spec = first_relay.light_spec.clone();
 		}
@@ -83,32 +83,32 @@ impl Pinned {
 	/// The first field a stack allowed reserved values pins besides its TLD
 	/// that `copy` changes, or `None` when it changes none.
 	fn changed_reserved_field(&self, copy: &Descriptor) -> Option<&'static str> {
-		let first = &self.first;
+		let first_copy = &self.first_copy;
 		[
-			("the chain roles", !has_same_roles(first, copy)),
-			("a chain's genesisHash", !has_same_genesis_hashes(first, copy)),
-			("assets", assets_by_role(first) != assets_by_role(copy)),
-			("contracts", non_empty(&first.contracts) != non_empty(&copy.contracts)),
-			("dotns", non_empty(&first.dotns) != non_empty(&copy.dotns)),
-			("coinage", first.coinage != copy.coinage),
+			("the chain roles", !has_same_roles(first_copy, copy)),
+			("a chain's genesisHash", !has_same_genesis_hashes(first_copy, copy)),
+			("assets", assets_by_role(first_copy) != assets_by_role(copy)),
+			("contracts", non_empty(&first_copy.contracts) != non_empty(&copy.contracts)),
+			("dotns", non_empty(&first_copy.dotns) != non_empty(&copy.dotns)),
+			("coinage", first_copy.coinage != copy.coinage),
 		]
 		.into_iter()
 		.find_map(|(field, changed)| changed.then_some(field))
 	}
 }
 
-/// Whether `copy` names the chain roles `first` names, no more and no
-/// fewer. A descriptor names each role once.
-fn has_same_roles(first: &Descriptor, copy: &Descriptor) -> bool {
-	first.chains.len() == copy.chains.len() &&
-		first.chains.iter().all(|chain| copy.chain(&chain.role).is_some())
+/// Whether `copy` names the chain roles `first_copy` names, no more and
+/// no fewer. A descriptor names each role once.
+fn has_same_roles(first_copy: &Descriptor, copy: &Descriptor) -> bool {
+	first_copy.chains.len() == copy.chains.len() &&
+		first_copy.chains.iter().all(|chain| copy.chain(&chain.role).is_some())
 }
 
 /// Whether every role both copies name has the same genesis hash in both. A
 /// descriptor writes a hash in one way, as lowercase hex, so equal hashes
 /// are equal strings.
-fn has_same_genesis_hashes(first: &Descriptor, copy: &Descriptor) -> bool {
-	first.chains.iter().all(|chain| {
+fn has_same_genesis_hashes(first_copy: &Descriptor, copy: &Descriptor) -> bool {
+	first_copy.chains.iter().all(|chain| {
 		copy.chain(&chain.role)
 			.is_none_or(|other| other.genesis_hash == chain.genesis_hash)
 	})
