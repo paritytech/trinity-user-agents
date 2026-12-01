@@ -302,7 +302,7 @@ markers! {
 	/// not when it should. Carries `op`, either `write` or `remove`, and
 	/// `cause`, the io error's own kind.
 	FUNDING_STORE_RESUME_MARKER_UNWRITTEN = "truapi.funding_store.resume_marker_unwritten" => Export(Error)
-		carries { "op": Label, "cause": Text };
+		carries { "op": Label, "cause": Label };
 
 	// ------------------------------------------------------- funding provider
 	//
@@ -567,7 +567,7 @@ markers! {
 	/// The listener could not accept. Carries `kind` and `io`, the socket
 	/// kind behind it.
 	WS_BRIDGE_ACCEPT_ERROR = "truapi.ws_bridge.accept_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// A frame the product sent could not be handled. Carries `kind`, which
 	/// error the runtime gave, never a decoder's reason or the frame's own bytes.
@@ -578,27 +578,27 @@ markers! {
 	/// kind behind an I/O one. Never a status line or a close reason the peer
 	/// wrote.
 	WS_BRIDGE_HANDSHAKE_ERROR = "truapi.ws_bridge.handshake_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// A read failed. Carries `kind`, which error, and `io`, the socket kind
 	/// behind an I/O one.
 	WS_BRIDGE_READ_ERROR = "truapi.ws_bridge.read_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// A send failed. Carries `kind`, which error, and `io`, the socket kind
 	/// behind an I/O one.
 	WS_BRIDGE_SEND_ERROR = "truapi.ws_bridge.send_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// The listener was lost and the socket was dropped to free its port.
 	/// Carries `kind` and `io`, the socket kind behind it.
 	WS_BRIDGE_LISTENER_LOST = "truapi.ws_bridge.listener_lost" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// The listener could not be rebound. Carries `kind` and `io`, the socket
 	/// kind behind it.
 	WS_BRIDGE_RELISTEN_FAILED = "truapi.ws_bridge.relisten_failed" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 }
 
 #[cfg(test)]
