@@ -16,8 +16,8 @@ use crate::{
 use parity_scale_codec::{Decode, Encode};
 use truapi::{
 	api::{
-		Account, Chain, Entropy, ExpandedCard, Game, LocalStorage, Notifications, Permissions,
-		Preimage, ResourceAllocation, Scanner, Signing, StatementStore, System, Theme,
+		Account, Chain, Chat, Entropy, ExpandedCard, Game, LocalStorage, Notifications,
+		Permissions, Preimage, ResourceAllocation, Scanner, Signing, StatementStore, System, Theme,
 	},
 	latest::PocketCardSide,
 	v02,
@@ -36,6 +36,12 @@ use truapi::{
 			RemoteChainInfoError, RemoteChainInfoRequest, RemoteChainInfoResponse,
 			RemoteChainTransactionBroadcastError, RemoteChainTransactionBroadcastRequest,
 			RemoteChainTransactionBroadcastResponse,
+		},
+		chat::{
+			HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatCreateRoomResponse,
+			HostChatPostMessageError, HostChatPostMessageRequest, HostChatRegisterBotError,
+			HostChatRegisterBotRequest, HostChatRegisterBotResponse, HostChatSetRoomFooterError,
+			HostChatSetRoomFooterRequest,
 		},
 		contacts::{
 			HostContactsUsernamesError, HostContactsUsernamesRequest, HostContactsUsernamesResponse,
@@ -1816,6 +1822,27 @@ impl crate::platform::ChatPlatform for RecordingChatPlatform {
 			.chain(bot_rooms)
 			.collect();
 		Box::pin(futures::stream::iter([Ok(truapi::latest::HostChatListSubscribeItem { rooms })]))
+	}
+
+	async fn chat_room(
+		&self,
+		_product: &ProductContext,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomState, truapi::latest::GenericError> {
+		let created = self
+			.created_rooms
+			.lock()
+			.expect("created rooms mutex poisoned")
+			.contains(&room_id);
+		Ok(if created {
+			crate::platform::ChatRoomState::Hosted {
+				config: truapi::latest::ChatRoomConfig::default(),
+			}
+		} else if self.bot_rooms.contains(&room_id) {
+			crate::platform::ChatRoomState::Bot
+		} else {
+			crate::platform::ChatRoomState::Unknown
+		})
 	}
 }
 
@@ -9242,11 +9269,73 @@ fn a_detached_connection_leaves_later_failures_for_the_next_one() {
 	};
 
 	host.connection.detach_renderer();
-	failures.publish(failure.clone().into()).unwrap();
+	failures.publish(failure.clone()).unwrap();
 	let mut second = failures.subscribe::<truapi::latest::GenericError>(host.connection.core_instance);
 
 	let delivered = crate::test_support::next(&mut second).expect("a failure").unwrap();
-	assert_eq!(delivered.into_latest(), failure);
+	assert_eq!(delivered, failure);
+}
+
+#[test]
+fn a_product_that_draws_no_bodies_hears_no_renderer_actions_or_failures() {
+	// Only a Worker draws bodies, so only a Worker hears the presses on them and
+	// the materials that fell back in them. Any other product reads why.
+	let app = scanner_host_for(ExecutableKind::App, None);
+	let mut actions = futures::executor::block_on(truapi::api::Renderer::action_subscribe(
+		&app,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererActionSubscribeRequest::V1,
+	));
+	let mut failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
+		&app,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
+	));
+
+	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	assert_eq!(
+		actions.poll_next_unpin(&mut cx),
+		core::task::Poll::Ready(Some(Err(CallError::Denied)))
+	);
+	assert_eq!(
+		failures.poll_next_unpin(&mut cx),
+		core::task::Poll::Ready(Some(Err(CallError::Denied)))
+	);
+}
+
+#[test]
+fn a_product_hears_the_renderer_actions_and_failures_published_before_it_subscribed() {
+	// The user can tap a card drawn from a cached tree, and a body can fall
+	// back, before the product listens, so the connection keeps both until the
+	// product subscribes.
+	let host = scanner_host_for(ExecutableKind::Worker, None);
+	let failure = truapi::versioned::renderer::HostRendererFailureSubscribeItem::V1(
+		v01::HostRendererFailureSubscribeItem {
+			context: v01::RenderContext::PocketCard { card_id: "receipts".into() },
+			node: 0,
+			material: None,
+			reason: v01::MaterialFailure::NotFound,
+		},
+	);
+
+	// When
+	host.connection.publish_renderer_action(card_tap()).unwrap();
+	host.connection.publish_renderer_failure(failure.clone()).unwrap();
+	let mut actions = futures::executor::block_on(truapi::api::Renderer::action_subscribe(
+		&host,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererActionSubscribeRequest::V1,
+	));
+	let mut failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
+		&host,
+		&CallContext::default(),
+		truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
+	));
+
+	// Then
+	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	assert_eq!(actions.poll_next_unpin(&mut cx), core::task::Poll::Ready(Some(Ok(card_tap()))));
+	assert_eq!(failures.poll_next_unpin(&mut cx), core::task::Poll::Ready(Some(Ok(failure))));
 }
 
 #[test]
