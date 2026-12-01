@@ -662,6 +662,56 @@ async fn another_account_under_the_mounted_username_gets_a_directory_of_its_own(
 	);
 }
 
+/// An account that got a directory of its own for a username keeps it after
+/// the other account left the username's directory, so its storage is not
+/// left behind in a directory it no longer mounts.
+#[tokio::test]
+async fn an_account_keeps_its_own_directory_after_the_other_account_left() {
+	use truapi::platform::AuthPresenter;
+	let temporary = tempdir().expect("create pairing storage root");
+	let network_dir = temporary.path().join("testnet");
+	let own = pairing_storage_name(&format!("bob.dot@{}", hex::encode(ALICE))).into_owned();
+	seed_user_directory(&network_dir, &own, ALICE, 5, b"own");
+	let platform = pairing_platform(&network_dir);
+	platform.auth_state_changed(connected(TARIK, Some("tarik.dot")));
+
+	platform.auth_state_changed(connected(ALICE, Some("bob.dot")));
+
+	assert_eq!(
+		(platform.state_dir(), mounted_values(&platform).await),
+		(Some(pairing_user_directory(&network_dir, &own)), (Some(b"own".to_vec()), Some(vec![5])))
+	);
+}
+
+/// The remembered pairing script is a file in the user's `scripts`
+/// directory, so a rename moves both, and a bare `/script` still opens it
+/// under the new username. The old directory keeps no script for the next
+/// account that gets the username.
+#[tokio::test]
+async fn a_rename_moves_the_remembered_script() {
+	use truapi::platform::AuthPresenter;
+	let temporary = tempdir().expect("create pairing storage root");
+	let network_dir = temporary.path().join("testnet");
+	let platform = pairing_platform(&network_dir);
+	alice_with_storage(&platform).await;
+	let (alice, alice2) =
+		(network_dir.join("alice.dot_pairing_host"), network_dir.join("alice2.dot_pairing_host"));
+	std::fs::create_dir_all(alice.join("scripts")).expect("create scripts");
+	std::fs::write(alice.join("scripts/scratch.ts"), "// scratch").expect("write script");
+	crate::sessions::store_session_last_script(&alice, &alice.join("scripts/scratch.ts"))
+		.expect("remember the script");
+
+	platform.auth_state_changed(connected(ALICE, Some("alice2.dot")));
+
+	assert_eq!(
+		(
+			crate::sessions::session_last_script(&alice2).expect("read the new directory"),
+			crate::sessions::session_last_script(&alice).expect("read the old directory"),
+		),
+		(Some(alice2.join("scripts/scratch.ts")), None)
+	);
+}
+
 #[test]
 fn pairing_storage_switches_with_the_connected_username() {
 	let temporary = tempdir().expect("create pairing storage root");

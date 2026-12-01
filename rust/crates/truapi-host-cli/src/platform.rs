@@ -63,6 +63,9 @@ pub enum StorageError {
 	/// A storage file could not be removed.
 	#[display("remove {}", path.display())]
 	Remove { path: PathBuf, source: std::io::Error },
+	/// A file or directory could not be moved to another user directory.
+	#[display("move {} to {}", from.display(), to.display())]
+	Move { from: PathBuf, to: PathBuf, source: std::io::Error },
 	/// The navigation transcript could not be appended.
 	#[display("could not record navigation in {}", path.display())]
 	RecordNavigation { path: PathBuf, source: std::io::Error },
@@ -75,6 +78,7 @@ impl std::error::Error for StorageError {
 			Self::Write(source) => std::error::Error::source(source),
 			Self::Create { source, .. } |
 			Self::Remove { source, .. } |
+			Self::Move { source, .. } |
 			Self::RecordNavigation { source, .. } => Some(source),
 		}
 	}
@@ -425,8 +429,8 @@ impl CliPlatform {
 	/// current-user pointer are written in full before anything is mounted or
 	/// removed, so a failed write leaves the old user mounted with its storage
 	/// whole. Storage writes wait for the move, so none lands in the old
-	/// directory after it was copied. Emptying the old directory afterwards is
-	/// best effort.
+	/// directory after it was copied. Emptying the old directory and moving
+	/// the scripts afterwards is best effort.
 	fn rename_pairing_user(
 		&self,
 		scope: &PairingStorageScope,
@@ -459,14 +463,15 @@ impl CliPlatform {
 		let moved_products: Vec<ProductId> = products.keys().cloned().collect();
 		let old_core_path = core_path.replace(target_core_path);
 		let old_product_dir = product_dir.replace(target_product_dir);
-		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state);
+		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state.clone());
 
 		let emptied = empty_moved_pairing_user(
 			old_state,
 			old_core_path.as_deref(),
 			old_product_dir.as_deref(),
 			&moved_products,
-		);
+		)
+		.and_then(|()| move_pairing_scripts(old_state, &target_state));
 		if let Err(error) = emptied {
 			tracing::warn!(
 				path = %old_state.display(),
@@ -1351,16 +1356,18 @@ fn pairing_user_directory(network_dir: &Path, name: &str) -> PathBuf {
 
 /// The name of the directory that holds `user_id`'s pairing user for
 /// `account`: the username's own, unless that directory belongs to another
-/// account, as when a wipe gave the username to another account. Then the
-/// name is derived from the username and the account, so neither account's
-/// storage is the other's.
+/// account, as when a wipe gave the username to another account, or the
+/// account already has a directory of its own for the username. That one is
+/// named from the username and the account, so neither account's storage is
+/// the other's, and the account keeps it once the other account has gone.
 fn pairing_directory_name(network_dir: &Path, user_id: &str, account: truapi::Bytes32) -> String {
-	let name = pairing_storage_name(user_id).into_owned();
-	let owner = read_pairing_account(&pairing_user_directory(network_dir, &name));
-	if owner.is_some_and(|owner| owner != account) {
-		pairing_storage_name(&format!("{user_id}@{}", hex::encode(account))).into_owned()
+	let shared = pairing_storage_name(user_id).into_owned();
+	let own = pairing_storage_name(&format!("{user_id}@{}", hex::encode(account))).into_owned();
+	let owner_of = |name: &str| read_pairing_account(&pairing_user_directory(network_dir, name));
+	if owner_of(&own) == Some(account) || owner_of(&shared).is_some_and(|owner| owner != account) {
+		own
 	} else {
-		name
+		shared
 	}
 }
 
@@ -1376,8 +1383,7 @@ fn write_pairing_account(state: &Path, account: truapi::Bytes32) -> Result<(), S
 }
 
 /// Empties the directory a renamed pairing user moved out of: its core
-/// storage, the files of `moved_products` and the account file. The
-/// remembered pairing script stays.
+/// storage, the files of `moved_products` and the account file.
 fn empty_moved_pairing_user(
 	old_state: &Path,
 	core_path: Option<&Path>,
@@ -1393,6 +1399,25 @@ fn empty_moved_pairing_user(
 		}
 	}
 	remove_file_if_present(old_state.join(PAIRING_ACCOUNT_FILE))
+}
+
+/// Moves a renamed pairing user's remembered script and scratch scripts to
+/// `target_state`. Scratch scripts stay where they are when the new directory
+/// already has scripts of its own, which are the user's files too.
+fn move_pairing_scripts(old_state: &Path, target_state: &Path) -> Result<(), StorageError> {
+	let (old_scripts, target_scripts) = (old_state.join("scripts"), target_state.join("scripts"));
+	if old_scripts.is_dir() && !target_scripts.exists() {
+		move_path(old_scripts, target_scripts)?;
+	}
+	let old_info = old_state.join(crate::sessions::SESSION_INFO_FILE);
+	if old_info.is_file() {
+		move_path(old_info, target_state.join(crate::sessions::SESSION_INFO_FILE))?;
+	}
+	Ok(())
+}
+
+fn move_path(from: PathBuf, to: PathBuf) -> Result<(), StorageError> {
+	fs::rename(&from, &to).map_err(|source| StorageError::Move { from, to, source })
 }
 
 fn remove_file_if_present(path: PathBuf) -> Result<(), StorageError> {

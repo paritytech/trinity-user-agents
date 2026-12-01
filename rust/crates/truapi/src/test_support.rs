@@ -377,9 +377,8 @@ pub fn stub_platform() -> Arc<StubPlatform> {
 /// Identity of every [`test_stack`].
 pub const TEST_STACK_ID: &str = "test-stack";
 
-/// A stack on `tld` over these chains, without a relay, read from a
-/// descriptor with `sequence` 0. Reserved values are allowed, so a test may
-/// run on `dot`.
+/// A stack on `tld` over these chains, without a relay. Reserved values are
+/// allowed, so a test may run on `dot`.
 pub fn test_stack(
 	tld: &str,
 	people: [u8; 32],

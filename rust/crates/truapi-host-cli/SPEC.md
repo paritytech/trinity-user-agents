@@ -1624,12 +1624,14 @@ wipe finds another one, renames the user: its core and product storage replace
 what the new username's directory held, so its permissions and product KV stay
 with it. The new directory and `current-user` are written before the old
 directory is emptied, so a failed write leaves the user where it was. The
-remembered pairing script stays in the old directory.
+remembered pairing script and `scripts/` move along afterwards, unless the new
+directory already has scripts of its own.
 
 When the directory of a username names another account in `account`, as when
 a wipe gave the username to another account, the connecting account gets a
 directory of its own instead, named by the hex SHA-256 of
-`<username>@<account>`, so neither account uses the other's storage.
+`<username>@<account>`, so neither account uses the other's storage. The
+account keeps using that directory once the other account has left.
 
 Remembered pairing scripts are scoped to whichever bootstrap/user directory is
 active. Resolving another user loads that directory's `session.json`.
