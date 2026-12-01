@@ -7,7 +7,6 @@ import TrUAPIHost
 /// tagged, with how long until the core asks every provider again.
 struct FundingProviderListView: View {
     struct Actions {
-        let back: () -> Void
         let chooseProvider: (ProductId) -> Void
     }
 
@@ -16,8 +15,6 @@ struct FundingProviderListView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.medium) {
-            FundingScreenHeader(title: String(localized: .Funding.providersTitle), onBack: actions.back)
-
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 countdown(now: context.date)
             }
@@ -31,6 +28,7 @@ struct FundingProviderListView: View {
             Spacer(minLength: 0)
         }
         .fundingScreen()
+        .navigationTitle(String(localized: .Funding.providersTitle))
     }
 }
 

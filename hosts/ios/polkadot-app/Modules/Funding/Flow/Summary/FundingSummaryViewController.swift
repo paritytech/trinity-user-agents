@@ -5,7 +5,7 @@ final class FundingSummaryViewController: FundingScreenController<FundingSummary
 
     init(presenter: FundingSummaryPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .summary, onLoad: presenter.setup)
+        super.init(screen: .summary, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -23,7 +23,6 @@ extension FundingSummaryViewController: FundingSummaryViewProtocol {
 private extension FundingSummaryViewController {
     var actions: FundingSummaryView.Actions {
         FundingSummaryView.Actions(
-            back: presenter.back,
             start: presenter.start,
             showFees: presenter.showFees,
             showCountry: presenter.showCountry,

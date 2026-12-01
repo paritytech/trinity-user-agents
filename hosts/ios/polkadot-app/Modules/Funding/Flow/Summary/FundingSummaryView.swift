@@ -7,7 +7,6 @@ import TrUAPIHost
 /// to it.
 struct FundingSummaryView: View {
     struct Actions {
-        let back: () -> Void
         let start: () -> Void
         let showFees: () -> Void
         let showCountry: () -> Void
@@ -19,8 +18,6 @@ struct FundingSummaryView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: viewModel.title, onBack: actions.back)
-
             VStack(spacing: DSSpacings.small) {
                 headline
                 feesLink
@@ -49,6 +46,7 @@ struct FundingSummaryView: View {
                 .disabled(!viewModel.hasQuote)
         }
         .fundingScreen()
+        .navigationTitle(viewModel.title)
     }
 }
 

@@ -19,15 +19,16 @@ enum FundingActivityViewFactory {
         )
         interactor.presenter = presenter
 
-        let view = FundingActivitySheetController(mode: mode, presenter: presenter)
+        let view = FundingActivityViewController(mode: mode, presenter: presenter)
         presenter.view = view
-        wireframe.sheet = view
-        return view
+        let sheet = AppNavigationController.pageSheet(root: view, background: .bgSurfaceContainer)
+        wireframe.sheet = sheet
+        return sheet
     }
 }
 
-/// A session list, on the same sheet as a funding flow.
-final class FundingActivitySheetController: FundingSheetHostingController<AnyView>, FundingActivityViewProtocol {
+/// A session list, on a sheet like a funding flow's.
+final class FundingActivityViewController: UIHostingController<AnyView>, FundingActivityViewProtocol {
     private let model: FundingActivityViewModel
     private let onLoad: () -> Void
 
@@ -45,6 +46,7 @@ final class FundingActivitySheetController: FundingSheetHostingController<AnyVie
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.backgroundColor = .bgSurfaceContainer
         onLoad()
     }
 
@@ -53,13 +55,12 @@ final class FundingActivitySheetController: FundingSheetHostingController<AnyVie
     }
 }
 
-private extension FundingActivitySheetController {
+private extension FundingActivityViewController {
     static func actions(_ presenter: FundingActivityPresenterProtocol) -> FundingActivityActions {
         FundingActivityActions(
             open: presenter.open,
             showHistory: presenter.showHistory,
-            startNew: presenter.startNew,
-            back: presenter.back
+            startNew: presenter.startNew
         )
     }
 

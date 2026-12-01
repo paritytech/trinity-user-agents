@@ -6,7 +6,6 @@ import SwiftUI
 /// there, and which none does: those cannot be picked.
 struct FundingCountryView: View {
     struct Actions {
-        let back: () -> Void
         let chooseCountry: (PaymentCountry) -> Void
     }
 
@@ -18,11 +17,6 @@ struct FundingCountryView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.medium) {
-            FundingScreenHeader(
-                title: String(localized: .Funding.countryTitle),
-                leadingTitle: true,
-                onBack: actions.back
-            )
             searchField
 
             ScrollView {
@@ -48,6 +42,7 @@ struct FundingCountryView: View {
             .scrollDismissesKeyboard(.immediately)
         }
         .fundingScreen()
+        .navigationTitle(String(localized: .Funding.countryTitle))
     }
 }
 

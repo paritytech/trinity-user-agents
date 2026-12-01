@@ -5,7 +5,7 @@ final class FundingTokenViewController: FundingScreenController<FundingTokenView
 
     init(presenter: FundingTokenPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .token, onLoad: presenter.setup)
+        super.init(screen: .token, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -23,7 +23,6 @@ extension FundingTokenViewController: FundingTokenViewProtocol {
 private extension FundingTokenViewController {
     var actions: FundingTokenView.Actions {
         FundingTokenView.Actions(
-            back: presenter.back,
             chooseToken: presenter.chooseToken
         )
     }

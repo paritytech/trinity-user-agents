@@ -17,12 +17,6 @@ struct FundingAmountView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: viewModel.title, leadingTitle: true, onBack: nil) {
-                if viewModel.history != .hidden {
-                    historyButton
-                }
-            }
-
             FundingRailTabs(
                 selected: viewModel.rail,
                 available: viewModel.availableRails,
@@ -52,6 +46,12 @@ struct FundingAmountView: View {
                 .disabled(!viewModel.canContinue)
         }
         .fundingScreen()
+        .navigationTitle(viewModel.title)
+        .toolbar {
+            if viewModel.history != .hidden {
+                ToolbarItem(placement: .topBarTrailing) { historyButton }
+            }
+        }
     }
 }
 
@@ -61,18 +61,14 @@ private extension FundingAmountView {
     var historyButton: some View {
         Button(action: actions.showHistory) {
             Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 16, weight: .semibold))
-        }
-        .buttonStyle(.dsIcon(style: .secondary, shape: .pill, size: .medium))
-        .overlay(alignment: .bottomTrailing) {
-            if viewModel.history == .running {
-                Circle()
-                    .fill(Color.fgError)
-                    .frame(width: 8, height: 8)
-                    .padding(DSSpacings.extraTiny)
-                    .background(Color.bgSurfaceContainer, in: Circle())
-                    .offset(x: -3, y: -3)
-            }
+                .overlay(alignment: .topTrailing) {
+                    if viewModel.history == .running {
+                        Circle()
+                            .fill(Color.fgError)
+                            .frame(width: 8, height: 8)
+                            .offset(x: 3, y: -3)
+                    }
+                }
         }
         .accessibilityLabel(Text(.Funding.historyTitle))
     }

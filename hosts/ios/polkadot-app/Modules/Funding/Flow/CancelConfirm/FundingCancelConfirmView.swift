@@ -15,8 +15,6 @@ struct FundingCancelConfirmView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.medium) {
-            FundingScreenHeader(title: "", onBack: actions.back)
-
             Text(viewModel.title)
                 .typography(.headlineMedium)
                 .foregroundStyle(.fgPrimary)

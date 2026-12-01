@@ -64,8 +64,6 @@ private extension FundingProgressView {
 
     var inProgress: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: "", onBack: actions.close)
-
             ScrollView {
                 VStack(spacing: DSSpacings.medium) {
                     headline

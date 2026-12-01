@@ -5,7 +5,7 @@ final class FundingCancelConfirmViewController: FundingScreenController<FundingC
 
     init(presenter: FundingCancelConfirmPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .cancelConfirm, onLoad: presenter.setup)
+        super.init(screen: .cancelConfirm, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)

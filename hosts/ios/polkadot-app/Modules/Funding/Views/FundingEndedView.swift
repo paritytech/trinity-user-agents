@@ -19,8 +19,6 @@ struct FundingEndedView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: "", onBack: onClose)
-
             ScrollView {
                 VStack(spacing: DSSpacings.medium) {
                     headline
@@ -374,5 +372,27 @@ private extension FundingEndedView {
     func loadProviderName() async {
         guard let providerId = ended.providerId else { return }
         providerName = await branding.brand(for: providerId).name
+    }
+}
+
+/// An ended session on a sheet of its own, drawn from its history record.
+struct FundingEndedSheetView: View {
+    let ended: FundingEndedSession
+    let viewModel: FundingEndedViewModel
+    let branding: FundingProviderBranding
+    var onClose: () -> Void = {}
+    var onStartOver: () -> Void = {}
+    var onCopy: () -> Void = {}
+
+    var body: some View {
+        FundingEndedView(
+            ended: ended,
+            viewModel: viewModel,
+            branding: branding,
+            onCopy: onCopy,
+            onClose: onClose,
+            onStartOver: onStartOver
+        )
+        .fundingScreen()
     }
 }
