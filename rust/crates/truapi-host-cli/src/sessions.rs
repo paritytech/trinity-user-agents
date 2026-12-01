@@ -11,7 +11,10 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use truapi::host_logic::dotns_gateway::is_lite_label;
 
-use crate::accounts;
+use crate::{
+	accounts,
+	file_access::{self, FileAccess},
+};
 
 pub const DEFAULT_SESSION_NAME: &str = "default";
 const CURRENT_SESSION_FILE: &str = "current-session";
@@ -119,7 +122,7 @@ struct PairedHostStoreLock {
 
 impl PairedHostStoreLock {
 	fn acquire(session_path: &Path) -> Result<Self> {
-		fs::create_dir_all(session_path)
+		file_access::create_dir_all(session_path, FileAccess::Private)
 			.with_context(|| format!("create session {}", session_path.display()))?;
 		let path = session_path.join(PAIRED_HOSTS_LOCK_FILE);
 		let file = OpenOptions::new()
@@ -148,6 +151,23 @@ pub enum SessionClearTarget {
 	Named(String),
 	/// Clear every managed signing-host session for the active network.
 	All,
+}
+
+/// A clear whose account store locks are held, made by
+/// [`SessionCatalog::prepare_clear`] and carried out by
+/// [`SessionCatalog::clear`].
+pub struct PreparedClear {
+	target: SessionClearTarget,
+	names: Vec<String>,
+	default_store: accounts::AccountStoreLock,
+	_session_stores: Vec<accounts::AccountStoreLock>,
+}
+
+impl PreparedClear {
+	/// The target, with a name resolved as session selection resolves it.
+	pub fn target(&self) -> &SessionClearTarget {
+		&self.target
+	}
 }
 
 #[derive(Serialize, Deserialize)]
@@ -229,7 +249,10 @@ impl Drop for SessionPromotion {
 		}
 		let metadata = self.profile.path.join(SESSION_INFO_FILE);
 		let restoration = match &self.original_metadata {
-			Some(contents) => fs::write(&metadata, contents).map_err(anyhow::Error::from),
+			Some(contents) => {
+				file_access::write_atomically(&metadata, contents, FileAccess::Private)
+					.map_err(anyhow::Error::from)
+			},
 			None => remove_file_if_exists(&metadata),
 		};
 		let mut restored = match restoration {
@@ -259,7 +282,6 @@ impl Drop for SessionPromotion {
 /// Persistent session catalog for one network.
 #[derive(Clone)]
 pub struct SessionCatalog {
-	base_path: PathBuf,
 	network_id: String,
 	network_path: PathBuf,
 	role_path: PathBuf,
@@ -267,12 +289,11 @@ pub struct SessionCatalog {
 
 impl SessionCatalog {
 	pub fn new(base_path: PathBuf, network_id: &str) -> Result<Self> {
-		let base_path = absolute_path(base_path)?;
-		let network_path = base_path.join(network_id);
+		let network_path = absolute_path(base_path)?.join(network_id);
 		let role_path = network_path.join("signing-host");
-		fs::create_dir_all(&role_path)
+		file_access::create_dir_all(&role_path, FileAccess::Private)
 			.with_context(|| format!("create session root {}", role_path.display()))?;
-		Ok(Self { base_path, network_id: network_id.to_string(), network_path, role_path })
+		Ok(Self { network_id: network_id.to_string(), network_path, role_path })
 	}
 
 	pub fn profile(&self, name: &str) -> Result<SessionProfile> {
@@ -282,8 +303,7 @@ impl SessionCatalog {
 				name: name.to_string(),
 				path: self.role_path.clone(),
 				product_storage_dir: self.role_path.join("storage").join(name),
-				// Preserve the pre-session account store for compatibility.
-				account_base_path: self.base_path.clone(),
+				account_base_path: self.role_path.clone(),
 			});
 		}
 		let path = self.identity_path(name);
@@ -297,7 +317,7 @@ impl SessionCatalog {
 
 	pub fn ensure_profile(&self, name: &str) -> Result<SessionProfile> {
 		let profile = self.profile(name)?;
-		fs::create_dir_all(&profile.path)
+		file_access::create_dir_all(&profile.path, FileAccess::Private)
 			.with_context(|| format!("create session {}", profile.path.display()))?;
 		Ok(profile)
 	}
@@ -391,14 +411,9 @@ impl SessionCatalog {
 	pub fn set_current(&self, name: &str) -> Result<()> {
 		let profile = self.ensure_profile(name)?;
 		let path = self.role_path.join(CURRENT_SESSION_FILE);
-		let temporary = self
-			.role_path
-			.join(format!(".{CURRENT_SESSION_FILE}.{}.tmp", std::process::id()));
-		fs::write(&temporary, format!("{}\n", profile.name))
-			.with_context(|| format!("write current session {}", temporary.display()))?;
-		fs::rename(&temporary, &path)
-			.with_context(|| format!("persist current session {}", path.display()))?;
-		Ok(())
+		let contents = format!("{}\n", profile.name);
+		file_access::write_atomically(&path, contents.as_bytes(), FileAccess::Private)
+			.context("write current session")
 	}
 
 	pub fn list(&self) -> Result<Vec<String>> {
@@ -424,18 +439,13 @@ impl SessionCatalog {
 		Ok(names)
 	}
 
-	/// Return the network whose signing-host sessions this catalog owns.
-	pub fn network_id(&self) -> &str {
-		&self.network_id
-	}
-
-	/// Check that a clear target currently resolves to managed session data.
-	pub fn validate_clear_target(&self, target: &SessionClearTarget) -> Result<()> {
+	/// Check that a clear target names a listed session as it is given,
+	/// without resolving it.
+	fn validate_clear_target(&self, target: &SessionClearTarget) -> Result<()> {
 		let SessionClearTarget::Named(name) = target else {
 			return Ok(());
 		};
 		validate_selectable_name(name)?;
-		let name = &self.resolve_session_name(name)?;
 		if self.list()?.iter().any(|existing| existing == name) {
 			Ok(())
 		} else {
@@ -443,24 +453,61 @@ impl SessionCatalog {
 		}
 	}
 
-	/// Permanently remove the selected local signing-host session data.
+	/// `target` with its name resolved as session selection resolves it, so a
+	/// name promoted away clears the session it created.
 	///
-	/// Callers must stop an active runtime before clearing its profile. The
-	/// catalog only removes paths it derives from validated, listed names.
-	pub fn clear(&self, target: &SessionClearTarget) -> Result<Vec<String>> {
-		// Resolve once here, so a name promoted away clears the session it
-		// created just as it selects it everywhere else.
-		let resolved;
+	/// Fails when the typed name is not selectable, and as
+	/// [`Self::validate_clear_target`] does for the name it resolves to.
+	pub fn resolve_clear_target(&self, target: &SessionClearTarget) -> Result<SessionClearTarget> {
 		let target = match target {
 			SessionClearTarget::Named(name) => {
-				resolved = SessionClearTarget::Named(self.resolve_session_name(name)?);
-				&resolved
+				validate_selectable_name(name)?;
+				SessionClearTarget::Named(self.resolve_session_name(name)?)
 			},
-			SessionClearTarget::All => target,
+			SessionClearTarget::All => SessionClearTarget::All,
 		};
+		self.validate_clear_target(&target)?;
+		Ok(target)
+	}
+
+	/// Check that `target` is still listed and take the account store locks
+	/// its clear needs, before anything is removed or a host is stopped.
+	///
+	/// `target` is not resolved again, so the clear removes the session the
+	/// user confirmed. The locks stop a host that is picking an account for a
+	/// cleared session from writing it back. A host already running on one can
+	/// still write to its directory. Fails as [`Self::validate_clear_target`]
+	/// does, or when another process holds a lock.
+	pub fn prepare_clear(&self, target: &SessionClearTarget) -> Result<PreparedClear> {
 		self.validate_clear_target(target)?;
-		match target {
+		let target = target.clone();
+		let names = match &target {
+			SessionClearTarget::Named(name) => vec![name.clone()],
+			SessionClearTarget::All => self.list()?,
+		};
+		let default_store = accounts::AccountStoreLock::acquire(
+			&self.profile(DEFAULT_SESSION_NAME)?.account_base_path,
+		)?;
+		let session_stores = names
+			.iter()
+			.map(|name| accounts::AccountStoreLock::acquire(&self.profile(name)?.account_base_path))
+			.collect::<Result<Vec<_>>>()?;
+		Ok(PreparedClear { target, names, default_store, _session_stores: session_stores })
+	}
+
+	/// Permanently remove the sessions `clear` names, under its locks, and
+	/// return their names.
+	///
+	/// Stop a running host on one of these sessions first. Nothing outside
+	/// this stack's directory is removed. The default session's store loses a
+	/// session's accounts before its directory goes, or goes whole and first
+	/// when clearing every session, so a clear that stops halfway can be run
+	/// again.
+	pub fn clear(&self, clear: PreparedClear) -> Result<Vec<String>> {
+		let PreparedClear { target, names, default_store, _session_stores } = clear;
+		match &target {
 			SessionClearTarget::Named(name) => {
+				default_store.remove_managed_accounts(&self.network_id, name)?;
 				let was_current = matches!(
 					self.current_session()?,
 					CurrentSession::Pointed(current) if current == *name
@@ -469,19 +516,15 @@ impl SessionCatalog {
 				if was_current {
 					remove_file_if_exists(&self.role_path.join(CURRENT_SESSION_FILE))?;
 				}
-				accounts::remove_managed_accounts(&self.base_path, &self.network_id, Some(name))?;
-				Ok(vec![name.clone()])
 			},
 			SessionClearTarget::All => {
-				let names = self.list()?;
+				remove_dir_if_exists(&self.role_path)?;
 				for name in &names {
 					self.remove_named_data(name)?;
 				}
-				remove_dir_if_exists(&self.role_path)?;
-				accounts::remove_managed_accounts(&self.base_path, &self.network_id, None)?;
-				Ok(names)
 			},
 		}
+		Ok(names)
 	}
 
 	fn remove_named_data(&self, name: &str) -> Result<()> {
@@ -539,7 +582,7 @@ impl SessionCatalog {
 				},
 			};
 			if profile.path == self.role_path {
-				fs::create_dir(&target_path)
+				file_access::create_dir(&target_path, FileAccess::Private)
 					.with_context(|| format!("create user host {}", target_path.display()))?;
 				promotion.created_target = true;
 				migrate_default_profile(profile, &target_path, &mut promotion)?;
@@ -548,7 +591,7 @@ impl SessionCatalog {
 			}
 		}
 		let promoted = &promotion.profile;
-		fs::create_dir_all(&promoted.path)
+		file_access::create_dir_all(&promoted.path, FileAccess::Private)
 			.with_context(|| format!("create user host {}", promoted.path.display()))?;
 		let mut info = read_session_info(&promoted.path)?;
 		info.user_id = Some(user_id.to_string());
@@ -772,16 +815,10 @@ fn read_session_info(session_path: &Path) -> Result<SessionInfo> {
 }
 
 fn write_session_info(session_path: &Path, info: &SessionInfo) -> Result<()> {
-	fs::create_dir_all(session_path)
-		.with_context(|| format!("create session {}", session_path.display()))?;
 	let path = session_path.join(SESSION_INFO_FILE);
-	let temporary = session_path.join(format!(".{SESSION_INFO_FILE}.{}.tmp", std::process::id()));
 	let text = serde_json::to_string_pretty(info)?;
-	fs::write(&temporary, format!("{text}\n"))
-		.with_context(|| format!("write session metadata {}", temporary.display()))?;
-	fs::rename(&temporary, &path)
-		.with_context(|| format!("persist session metadata {}", path.display()))?;
-	Ok(())
+	file_access::write_atomically(&path, format!("{text}\n").as_bytes(), FileAccess::Private)
+		.context("write session metadata")
 }
 
 fn read_paired_host_store(session_path: &Path) -> Result<PairedHostStore> {
@@ -828,16 +865,10 @@ fn read_paired_host_store(session_path: &Path) -> Result<PairedHostStore> {
 }
 
 fn write_paired_host_store(session_path: &Path, store: &PairedHostStore) -> Result<()> {
-	fs::create_dir_all(session_path)
-		.with_context(|| format!("create session {}", session_path.display()))?;
 	let path = session_path.join(PAIRED_HOSTS_FILE);
-	let temporary = session_path.join(format!(".{PAIRED_HOSTS_FILE}.{}.tmp", std::process::id()));
 	let text = serde_json::to_string_pretty(store)?;
-	fs::write(&temporary, format!("{text}\n"))
-		.with_context(|| format!("write paired hosts {}", temporary.display()))?;
-	fs::rename(&temporary, &path)
-		.with_context(|| format!("persist paired hosts {}", path.display()))?;
-	Ok(())
+	file_access::write_atomically(&path, format!("{text}\n").as_bytes(), FileAccess::Private)
+		.context("write paired hosts")
 }
 
 /// A session name cannot safely identify a user-owned profile.
