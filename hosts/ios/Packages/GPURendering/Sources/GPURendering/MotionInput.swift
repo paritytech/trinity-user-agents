@@ -14,14 +14,14 @@ public final class MotionInput: @unchecked Sendable {
     public let updateInterval: TimeInterval = 1.0 / 40
 
     private let sensor: MotionSensorProtocol
-    private let observers = OSAllocatedUnfairLock(initialState: [UUID: (MotionReading) -> Void]())
+    private let observers = OSAllocatedUnfairLock(initialState: [UUID: @Sendable (MotionReading) -> Void]())
 
     init(sensor: MotionSensorProtocol) {
         self.sensor = sensor
     }
 
     /// Starts the sensor if nobody was watching. Readings arrive on the main queue.
-    public func observe(_ receive: @escaping (MotionReading) -> Void) -> MotionToken {
+    public func observe(_ receive: @escaping @Sendable (MotionReading) -> Void) -> MotionToken {
         let id = UUID()
         let isFirst = observers.withLockUnchecked { observers in
             defer { observers[id] = receive }
