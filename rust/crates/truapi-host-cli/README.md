@@ -132,6 +132,9 @@ sessions, pairings, core and product storage, and log
 preferences. The CLI appends `v2` to both the default base path and a path set
 through `--base-path` or `TRUAPI_HOST_BASE_PATH`. For example,
 `--base-path ./truapi-host-paseo` uses `./truapi-host-paseo/v2`.
+The state holds keys and mnemonics, so on Unix only its owner can read it;
+[SPEC.md](SPEC.md#138-write-and-corruption-behavior) says which files that
+covers and what an install made by an older version keeps.
 New script projects live separately under `<base-path>/scripts` so clearing
 host sessions does not delete them.
 
@@ -225,7 +228,7 @@ client could drive a host that auto-approves confirmations. Unix-socket clients
 and loopback TCP clients that send no `Origin` are treated as local processes.
 
 The product is then detected as hosted and holds the real product account for
-its own `.dot` name, so signing, statements, entropy, permissions and storage
+its own name, so signing, statements, entropy, permissions and storage
 all take their production code paths with no phone involved. `--product-id` is
 not optional: the host derives the product account from it and refuses to _sign_
 for any other product id, and a mismatch only surfaces later, as a
@@ -284,6 +287,7 @@ Commands always start with `/`:
 | `/profile` | Resolve the active identity's public avatar metadata from dotNS (signing host). |
 | `/profile <username>` | Resolve another username's public avatar metadata without provisioning an identity (signing host). |
 | `/profile upload <image>` | Publish a local PNG, JPEG, GIF, or WebP image as the active identity's avatar (signing host). |
+| `/search <prefix>` | List the usernames the network's identity backend holds under a prefix, with what Asset Hub records for each: the `DotnsGateway` pallet's `LiteLabelOwner` and `AccountNames` entries, and the username the dotNS contracts resolve for the account (signing host). Apps only find names whose `AccountNames` entry matches. |
 | `/session` | Show the current session name, path, and user id (signing host). |
 | `/session <name>` | Restore or create an isolated signing-host session, retrying unfinished setup even for the current name. |
 | `/session --mnemonic "<phrase>"` | Import an existing signer as a durable session. |
@@ -741,9 +745,11 @@ try {
 }
 ```
 
-`--product-id` (a dotNS name ending in `.dot`, `.paseo` or `.testnet`, or a
+`--product-id` (a dotNS name ending in `.dot` or in the stack's TLD, or a
 `localhost` identifier; default
-`headless-playground.dot`) sets the initial product. `/product <id>` changes it
+`headless-playground.dot`) sets the initial product. On a stack whose TLD is
+not `dot`, a `.dot` name selects the same name under the stack's TLD, so the
+default is `headless-playground.paseo` on Paseo. `/product <id>` changes it
 for the lifetime of the process. Switching disconnects active product
 WebSockets. Reload browser dev pages to use the new product context. The
 network, pairing relationship, signing-host session, and wallet identity stay active.
@@ -1129,11 +1135,15 @@ truapi-host stack bundle 'polkadotapp://stack?key=0x…&url=…' --out stack.jso
 stack, one whose `tld` or `id` differs from the copy at `--out`, also when that
 copy was signed with another key (every derived account, or the namespace every
 session is stored under, would change; remove the copy to bundle it on purpose),
-and a built-in network's copy the CLI cannot run on.
+and a built-in network's copy the CLI cannot run on over either chain backend.
 With `--skip-same-projection`, which `scripts/update-stacks.sh` passes, a fetched
-copy that differs from the one at `--out` only in fields truapi-host does not read
-leaves it in place and reports it as current. [SPEC.md](SPEC.md#67-top-level-stack)
-has every option.
+copy that differs from the one at `--out` only in fields neither truapi-host nor
+the core reads, and names the same light specs, leaves it in place and reports it
+as current. `--light-specs <file>` also fetches the light specs of the relay,
+People, Asset Hub and Bulletin, checks them against the descriptor and writes
+them to `<file>` by `sha256`; the script passes it for each stack with a
+`stacks/light-specs/<name>.json`, which the binary ships.
+[SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
 ## Statement-store allowance
 
@@ -1233,7 +1243,8 @@ that reports a genesis other than the one it is routed as is an error; for a bui
 it reports that the stack restarted from genesis and which descriptor is in use, after
 fetching the published descriptor once more when it could not be fetched before. A
 `NetworkSuffix` other than the `tld` is an error. An endpoint that does not answer
-within 3 seconds is logged and left to fail on first use.
+within 3 seconds is logged and left to fail on first use. On the light client the
+light specs are checked instead, and the `NetworkSuffix` is not.
 A fork of Polkadot may keep Polkadot's genesis hashes and use the `dot` TLD. Any endpoint
 with one of Polkadot's genesis hashes, from a built-in or a stack, is compared with real
 Polkadot, whose signed descriptor the binary ships as a reference, with every node the
@@ -1260,8 +1271,8 @@ People, Asset Hub and Bulletin chains (first `rpc` and `genesisHash` of each
 role), its `dub` service as the identity backend (the `dub` URL with `/api/v1`
 appended), its `tld` and its `dotns.popController` replace the network's. A
 stack that lacks one of those roles, gives two of them one genesis hash, has a
-`tld` the core does not serve (`dot`, `paseo`, `testnet`), has no `dub` service or
-no `dotns.popController`, is unreachable or is past `expiresAt` is an error for
+`tld` that is not a lowercase DNS label, has no `dub` service or no
+`dotns.popController`, is unreachable or is past `expiresAt` is an error for
 every command. The CLI's own username reads go through that `popController` without
 looking it up on chain; the signing host's core still discovers its controller on
 chain. `get_chain_info` reports the descriptor's `network`. The product
@@ -1288,9 +1299,12 @@ the CLI creates and cleans up a unique temporary Unix socket.
 `--chain-backend light-client` (or `TRUAPI_CHAIN_BACKEND=light-client`) syncs the
 chains with the embedded light client instead of dialing the network's RPC nodes,
 for when public nodes refuse the host, such as a rate-limited CI runner. Every
-command uses the selected backend. The light client is slower than RPC,
-supports only `paseo-next-v2` and `previewnet`, never a `--stack`, and drops PGAS
-claims, so `pgas-check --submit` refuses to run on it (SPEC.md §14.3).
+command uses the selected backend. The light client takes its chain specs from
+the stack's descriptor, so it runs every built-in network and any `--stack`. The
+binary ships the specs of the built-in networks, so they need no spec server; a
+`--stack` naming other specs fetches them once and keeps them under the state
+directory. It is slower than RPC and drops PGAS claims, so `pgas-check --submit` refuses to
+run on it (SPEC.md §14.3).
 
 ## Serving a dev server (one process, no terminal)
 

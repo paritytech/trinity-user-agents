@@ -8,7 +8,7 @@
 
 use std::{
 	collections::HashMap,
-	sync::{Mutex, MutexGuard, PoisonError},
+	sync::{Mutex, MutexGuard},
 };
 
 use trinity_stack::{Chain, Descriptor, Error, Pointer};
@@ -17,6 +17,7 @@ use crate::{ChainSource, ProviderError};
 
 /// Where a chain's light spec is published.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct LightSpecSource {
 	/// The chain's genesis hash.
 	pub genesis_hash: [u8; 32],
@@ -159,7 +160,7 @@ impl LightStack {
 	}
 
 	fn specs(&self) -> MutexGuard<'_, HashMap<[u8; 32], String>> {
-		self.specs.lock().unwrap_or_else(PoisonError::into_inner)
+		self.specs.lock().expect("light specs mutex poisoned")
 	}
 }
 

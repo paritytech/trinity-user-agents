@@ -125,8 +125,7 @@ private extension SPASimplifiedViewController {
     func setupJSEngine() {
         let navigationHandler: SPANavigationDecisionHandling =
             switch configuration.contentSource {
-            case .dotNs,
-                 .bundled:
+            case .dotNs:
                 DotNsNavigationDecisionHandler(
                     baseHost: configuration.page.host,
                     hostProvider: hostProvider
@@ -217,7 +216,8 @@ private extension SPASimplifiedViewController {
         rootView.statusBarTitleButton.bind(viewModel: StatusBarTitleViewModel(
             title: navigationItem.title ?? configuration.page.host.name,
             showsLogo: true,
-            menu: makeStatusBarMenu()
+            menu: makeStatusBarMenu(),
+            backAction: nil
         ))
     }
 

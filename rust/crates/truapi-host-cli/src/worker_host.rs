@@ -218,7 +218,11 @@ async fn run(
 	(script, archive): (PathBuf, Option<PathBuf>),
 	ui: Option<UiHandle>,
 ) -> anyhow::Result<ExitStatus> {
-	let product = frame_server::ProductSelection::new(product_id.clone(), ExecutableKind::Worker);
+	let product = frame_server::ProductSelection::new(
+		product_id.clone(),
+		ExecutableKind::Worker,
+		runtime.stack(),
+	)?;
 	let frames = frame_server::bind(None).await?;
 	let frame_url = frames.endpoint().to_string();
 	tokio::select! {
