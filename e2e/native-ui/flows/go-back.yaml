@@ -1,6 +1,7 @@
 # One step back: the system back on Android. On iOS, an edge swipe on the Pocket items that open
-# without a navigation bar, and the navigation bar's back button everywhere else. The swipe is
-# checked first, so a back button that the tap reveals is never tapped as well.
+# without a navigation bar, and the navigation bar's back button everywhere else. Each branch
+# checks the screen as the one before left it, so it takes two steps only where a swipe lands on
+# a screen with a back button, which no flow does.
 appId: ${APP_ID}
 ---
 - runFlow:
