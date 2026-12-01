@@ -18,7 +18,8 @@ pub trait StackRecords: Send + Sync {
 
 	/// Stores `record` for `stack_id`, unless `check` keeps the record already
 	/// there. Two runtimes can refresh at once while a host rebuilds its
-	/// runtime, and the slower one must not put an older copy back. A store
+	/// runtime, and the slower one must not put an older copy back, except
+	/// for a stack without a key, whose record is always replaced. A store
 	/// checks and writes in one transaction where it can.
 	async fn write_stack_record(
 		&self,
@@ -33,7 +34,8 @@ pub trait StackRecords: Send + Sync {
 /// `sequence`.
 ///
 /// Any other stored record is replaced. The core never starts from one it
-/// ignores, so keeping it would block every lower `sequence`.
+/// ignores, so keeping it would block every lower `sequence`. A stack without
+/// a key has no rollback protection (RFC 1), so its record is always replaced.
 pub struct ReplaceCheck {
 	rules: CopyRules,
 	sequence: Option<u32>,
@@ -49,7 +51,8 @@ impl ReplaceCheck {
 	/// Whether the record may replace `existing`.
 	#[must_use]
 	pub fn replaces(&self, existing: &[u8]) -> bool {
-		passing_sequence(&self.rules, existing) <= self.sequence
+		self.rules.pointer().key().is_none() ||
+			passing_sequence(&self.rules, existing) <= self.sequence
 	}
 }
 
