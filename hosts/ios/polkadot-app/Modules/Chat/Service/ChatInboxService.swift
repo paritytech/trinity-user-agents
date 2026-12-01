@@ -6,10 +6,33 @@ protocol ChatInboxServicing: AnyObject {
     func handleIncomingMessages(
         messages: [Chat.RemoteMessage],
         from contact: Chat.Contact,
+        placement: IncomingMessagePlacement,
         completion: @escaping (MessageExchange.ResponseCode) -> Void
     )
 
     func setupCallCoordinator(_ callCoordinator: CallCoordinating)
+}
+
+enum ChatInboxError: Error {
+    case rejected(MessageExchange.ResponseCode)
+}
+
+extension ChatInboxServicing {
+    func handleIncomingMessages(
+        _ messages: [Chat.RemoteMessage],
+        from contact: Chat.Contact,
+        placement: IncomingMessagePlacement
+    ) async throws {
+        let code = await withCheckedContinuation { continuation in
+            handleIncomingMessages(messages: messages, from: contact, placement: placement) { code in
+                continuation.resume(returning: code)
+            }
+        }
+
+        guard case .success = code else {
+            throw ChatInboxError.rejected(code)
+        }
+    }
 }
 
 final class ChatInboxService {
@@ -44,6 +67,7 @@ extension ChatInboxService: ChatInboxServicing {
     func handleIncomingMessages(
         messages: [Chat.RemoteMessage],
         from contact: Chat.Contact,
+        placement: IncomingMessagePlacement,
         completion: @escaping (MessageExchange.ResponseCode) -> Void
     ) {
         workQueue.async { [weak self] in
@@ -72,11 +96,7 @@ extension ChatInboxService: ChatInboxServicing {
                 )
             }
 
-            if !localMessages.isEmpty {
-                handleLocalMessages(localMessages, completion: completion)
-            } else {
-                completion(.success)
-            }
+            handleLocalMessages(localMessages, placement: placement, completion: completion)
 
             incomingMessageProcessor.process(messages: messages, from: contact)
         }
@@ -98,9 +118,23 @@ private extension ChatInboxService {
 
     func handleLocalMessages(
         _ messages: [Chat.LocalMessage],
+        placement: IncomingMessagePlacement,
         completion: @escaping (MessageExchange.ResponseCode) -> Void
     ) {
-        let operation = messagesStorageService.insertOrUpdate(messages)
+        let operation: BaseOperation<Void>
+
+        switch placement {
+        case .latest:
+            guard !messages.isEmpty else {
+                completion(.success)
+                return
+            }
+
+            operation = messagesStorageService.insertOrUpdate(messages)
+        case let .inPlaceOf(compacted):
+            // An empty batch still has to flag its container as expanded.
+            operation = messagesStorageService.insertExpanded(from: compacted, messages: messages)
+        }
 
         execute(
             operation: operation,
