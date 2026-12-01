@@ -73,7 +73,7 @@ use std::{
 pub use actions::ActionChannel;
 use authority::AuthorityCancelError;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
-pub use chat::chat_platform_for;
+pub use chat::{ChatHandler, chat_platform_for};
 pub use contacts::ContactResolutionError;
 pub use funding::{FundingFeed, FundingProviderLink};
 pub use host_session::HostSession;
@@ -662,7 +662,7 @@ impl ProductConnection {
 	}
 
 	/// Chat access policy for this connection; see [`chat_platform_for`].
-	fn native_chat_platform(
+	pub fn native_chat_platform(
 		&self,
 	) -> Result<Arc<dyn crate::platform::ChatPlatform>, crate::host_core::ProductRuntimeError> {
 		chat_platform_for(
@@ -707,6 +707,18 @@ impl ProductConnection {
 			Ok(_) => self.chat.subscribe(self.core_instance),
 			Err(error) => Subscription::interrupted(error),
 		}
+	}
+
+	/// Hold this connection's product worker until the hold is dropped.
+	///
+	/// The first hold requests the worker's startup and the last release
+	/// requests a stop. Acquiring and dropping it may call into the host, so
+	/// neither should happen under a lock. A product the stack does not serve
+	/// is logged and gets no hold, since its worker can never open.
+	pub fn hold_worker(&self) -> Option<WorkerHold> {
+		WorkerHold::acquire(&self.services, &self.product.product_id)
+			.inspect_err(|error| warn!(%error, "worker reference for an unserved product"))
+			.ok()
 	}
 
 	/// Renderer access policy for this connection; see [`renderer_access_for`].
