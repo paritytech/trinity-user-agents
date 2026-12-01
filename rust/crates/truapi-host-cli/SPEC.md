@@ -1616,15 +1616,15 @@ keys move:
 The previous user's product KV and other core state remain in that user's
 directory. The new user's existing product/core state is loaded.
 
-A username that changes, as when a lookup after a wipe finds a new one, keeps
-the account's directory and its permissions and product KV. Another account
-that gets the username has its own.
+When a lookup after a wipe finds a new username for an account, the account
+keeps its directory, with its permissions and product KV. Another account that
+gets the username has its own directory.
 
-A directory named by username, which older releases wrote, is mounted on the
-first start after the update while `current-user` still names it. When the
-session connects, the transient authentication keys move to the account's
+Older releases named the directory by username. On the first start after the
+update, the CLI mounts that directory while `current-user` still names it. When
+the session connects, the transient authentication keys move to the account's
 directory as on any switch, so the user stays signed in. The permissions and
-product KV stay behind, and the directory is not mounted again.
+product KV stay in the old directory, which the CLI does not mount again.
 
 Remembered pairing scripts are scoped to whichever bootstrap/user directory is
 active. Resolving another user loads that directory's `session.json`.
