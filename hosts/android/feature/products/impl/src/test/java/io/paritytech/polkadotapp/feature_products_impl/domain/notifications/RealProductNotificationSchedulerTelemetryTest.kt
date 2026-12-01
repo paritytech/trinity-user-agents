@@ -275,6 +275,37 @@ class RealProductNotificationSchedulerTelemetryTest {
     }
 
     @Test
+    fun `an alarm refused on restore records not_scheduled add_failed with its id and reports it`() = runBlocking {
+        // Given
+        val refusal = SecurityException("exact alarms are off")
+        every { alarmManager.setAndAllowWhileIdle(any(), any(), any()) } throws refusal
+        coEvery { repository.getAll() } returns listOf(stored(productId, 7))
+
+        // When
+        val result = scheduler.restoreAll()
+
+        // Then
+        assertTrue(result.isSuccess)
+        assertEquals(listOf(notScheduled(7, "add_failed", HostEventLevel.ERROR)), captured)
+        assertEquals(listOf(issue("add-failed", refusal)), issues)
+    }
+
+    @Test
+    fun `a cancelled restore records nothing and stays a cancellation`() = runBlocking {
+        // Given
+        val cancellation = CancellationException("closed")
+        coEvery { repository.getAll() } throws cancellation
+
+        // When
+        val thrown = runCatching { scheduler.restoreAll() }
+
+        // Then
+        assertSame(cancellation, thrown.exceptionOrNull())
+        assertEquals(emptyList<HostEvent>(), captured)
+        assertEquals(emptyList<CriticalIssue>(), issues)
+    }
+
+    @Test
     fun `cancel of a stored booking records cancelled`() = runBlocking {
         // Given
         coEvery { repository.exists(productId, any()) } returns true

@@ -78,11 +78,13 @@ class RealProductNotificationScheduler @Inject constructor(
         pending.forEach { row -> telemetry.cancelled(row.productId, row.notificationId) }
     }
 
-    override suspend fun restoreAll(): Result<Unit> = runCatching {
+    override suspend fun restoreAll(): Result<Unit> = runCancellableCatching {
         repository.getAll().forEach { row ->
-            registerAlarm(row)
+            registerAlarm(row).onFailure { error ->
+                telemetry.notScheduled(row.productId, row.notificationId, ProductNotificationReason.ADD_FAILED, error)
+            }
         }
-    }
+    }.logFailure("Failed to restore product notifications")
 
     private suspend fun book(
         productId: ProductId,
