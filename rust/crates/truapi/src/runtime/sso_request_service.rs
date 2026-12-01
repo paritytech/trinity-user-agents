@@ -21,9 +21,7 @@ use crate::{
 	BackgroundTask, Spawner,
 	chain_runtime::ChainRuntime,
 	host_logic::{
-		session::{
-			SessionInfo, SessionState, encode_persisted_session,
-		},
+		session::{SessionInfo, SessionState, encode_persisted_session},
 		session_store::SessionStoreChangeNotifier,
 	},
 	platform::{CoreStorageKey, PairingHostConfig, Platform, ProductContext, SessionUiInfo},
@@ -76,19 +74,6 @@ pub trait PairedSessionOwner: Send + Sync {
 		previous: Option<&SessionInfo>,
 		next: &SessionInfo,
 	);
-}
-
-/// A username lookup the service started, which stops when this drops.
-struct UsernameLookup {
-	_task: BackgroundTask,
-	/// Reports `Canceled` once the lookup has ended.
-	ended: oneshot::Receiver<()>,
-}
-
-impl UsernameLookup {
-	fn is_running(&mut self) -> bool {
-		matches!(self.ended.try_recv(), Ok(None))
-	}
 }
 
 struct LoginInFlight {
@@ -182,9 +167,10 @@ pub struct SsoRequestService {
 	selection: Mutex<Selection>,
 	owner: Arc<dyn PairedSessionOwner>,
 	session_store_activation: futures::lock::Mutex<()>,
-	/// The username lookups started for installed sessions, which stop when
-	/// the service drops.
-	username_lookups: Mutex<Vec<UsernameLookup>>,
+	/// The username lookup of the session installed last. Replacing it, or
+	/// dropping the service, stops it, and a lookup stopped while it waits on
+	/// dotNS writes nothing.
+	username_lookup: Mutex<Option<BackgroundTask>>,
 	#[cfg(test)]
 	external_session_activation_pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
 	#[cfg(test)]
@@ -199,19 +185,9 @@ impl SsoRequestService {
 	/// still selected, and in the `AuthSession` slot while that still holds
 	/// `stored`, the blob `installed` came from. A failed lookup changes
 	/// nothing, so a device that was offline keeps the stored usernames.
-	///
-	/// Dropping the service stops a lookup still waiting on dotNS, which then
-	/// writes nothing.
 	fn look_up_usernames_in_background(&self, installed: SessionInfo, stored: Option<Vec<u8>>) {
-		let (ending, ended) = oneshot::channel();
-		let lookup = self.look_up_usernames(installed, stored);
-		let task = self.spawner.create_task(async move {
-			lookup.await;
-			drop(ending);
-		});
-		let mut lookups = self.username_lookups.lock().expect("username lookups mutex poisoned");
-		lookups.retain_mut(UsernameLookup::is_running);
-		lookups.push(UsernameLookup { _task: task, ended });
+		let task = self.spawner.create_task(self.look_up_usernames(installed, stored));
+		*self.username_lookup.lock().expect("username lookup mutex poisoned") = Some(task);
 	}
 
 	/// The lookup [`Self::look_up_usernames_in_background`] runs. Until dotNS
@@ -281,7 +257,8 @@ impl SsoRequestService {
 		if blob == stored {
 			return;
 		}
-		if let Err(error) = self.platform.write_core_storage(CoreStorageKey::AuthSession, blob).await
+		if let Err(error) =
+			self.platform.write_core_storage(CoreStorageKey::AuthSession, blob).await
 		{
 			warn!(reason = %error.reason, "storing the session's usernames failed");
 		}
@@ -312,7 +289,7 @@ impl SsoRequestService {
 			selection: Mutex::new(Selection::default()),
 			owner,
 			session_store_activation: futures::lock::Mutex::new(()),
-			username_lookups: Mutex::new(Vec::new()),
+			username_lookup: Mutex::new(None),
 			#[cfg(test)]
 			external_session_activation_pause: Mutex::new(None),
 			#[cfg(test)]
@@ -792,9 +769,7 @@ impl SsoRequestService {
 				selection.login_generation = selection.login_generation.wrapping_add(1);
 			}
 			let previous = self.session_state.current();
-			let replaced =
-				!previous.as_ref().is_some_and(|previous| previous.is_same_session(&session));
-			let detached = replaced.then(|| {
+			let detached = (previous.as_ref() != Some(&session)).then(|| {
 				self.owner.session_ended(previous.as_ref(), false);
 				let monitor = channel::detach_session_channel(self);
 				(previous, monitor)

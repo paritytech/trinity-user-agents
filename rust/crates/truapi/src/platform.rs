@@ -34,8 +34,7 @@ pub use crate::{
 	stack::{
 		CoreStorageRecords, ReplaceCheck, ReservedValuesPolicy, Stack, StackChains, StackError,
 		StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
-		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackStatus,
-		UnservedProduct,
+		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackStatus, UnservedProduct,
 	},
 };
 

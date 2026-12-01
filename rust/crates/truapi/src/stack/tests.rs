@@ -619,13 +619,9 @@ fn stamp_test_chains() -> StackChains {
 	StackChains { relay: None, asset_hub: [0xc3; 32], people: [0xa1; 32], bulletin: [0xb2; 32] }
 }
 
-/// A value stamped in one run is read back in that run only. A new
-/// `generation`, a new Asset Hub, People or Bulletin chain, or another stack,
-/// such as a fork with its source's generation and genesis hashes, is another
-/// run. The relay chain, which the core never reads, is not part of the run,
-/// so a host that starts or stops serving it keeps what the core stored. A
-/// value led by another byte than the stamp's is not read, like a value
-/// stored without a stamp.
+/// What the core read from one run's chains names accounts and blocks another
+/// run does not have, so a value is read back only in the run that stamped it.
+/// The relay chain, which the core never reads, is not part of the run.
 #[test]
 fn a_stamped_value_is_read_back_in_its_own_run_only() {
 	let chains = stamp_test_chains();

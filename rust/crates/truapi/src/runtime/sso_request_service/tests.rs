@@ -4,7 +4,7 @@ use crate::{
 	runtime::{HostRole, ProductRuntimeHost, allowances},
 	test_support::{
 		DOTNS_NAMED_ACCOUNT, StubPlatform, dotns_usernames_frames, dotns_usernames_responder,
-		legacy_asset_hub_frames, sso_session_info, unnamed_sso_session_info, wait_until,
+		legacy_asset_hub_frames, sso_session_info, unnamed_sso_session_info,
 	},
 };
 use futures::{FutureExt, executor::block_on, future::BoxFuture};
@@ -582,7 +582,10 @@ fn a_username_refresh_does_not_store_an_external_session() {
 		..unnamed_sso_session_info()
 	};
 	let epoch = host.advance_session_lifecycle();
-	assert!(host.install_session_if_current(unnamed, epoch, true, None), "the session installs");
+	assert!(
+		host.install_session_if_current(unnamed, epoch, true, None),
+		"nothing advanced the epoch since it was taken, so the external session installs"
+	);
 
 	block_on(host.refresh_current_session_identity());
 
@@ -769,29 +772,6 @@ fn a_lookup_stops_when_its_service_is_dropped() {
 	let read = poll_once(read);
 
 	assert_eq!((dropped, lookup.is_none(), read.is_none()), (true, true, true));
-}
-
-/// The service holds every lookup it started until it learns that one has
-/// ended, so a host that activates its session again and again does not pile
-/// up the lookups of earlier activations.
-#[test]
-fn a_lookup_that_ended_is_let_go() {
-	let storage = Arc::new(CleanupStorage::default());
-	let host = host_with_session(&storage, offline(), &unnamed_sso_session_info());
-	let ended = || {
-		host.username_lookups
-			.lock()
-			.unwrap()
-			.iter_mut()
-			.all(|lookup| !lookup.is_running())
-	};
-
-	for _ in 0..3 {
-		block_on(host.activate_stored_session()).expect("the stored session activates");
-		wait_until(ended, "the lookup of the activation ends");
-	}
-
-	assert_eq!(host.username_lookups.lock().unwrap().len(), 1);
 }
 
 /// Storing the usernames a lookup found can fail. The session stays selected

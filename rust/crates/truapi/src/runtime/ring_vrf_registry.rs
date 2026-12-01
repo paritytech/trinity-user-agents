@@ -175,13 +175,9 @@ impl RegistryUpdate<'_> {
 }
 
 impl RingVrfRegistryStore {
-	/// A registry kept in `platform`'s storage for the host that runs `stack`.
-	///
-	/// A wipe replaces a stack's chains and the rings on them, so a registry
-	/// is stored with the run it was written in. One read in another run
-	/// loses the rings on the chains that run lost, as
-	/// [`StackRun::lost_since`] tells, and keeps every other ring. One stored
-	/// without a run is not read.
+	/// A registry kept in `platform`'s storage for the host that runs `stack`,
+	/// stored with `stack`'s run. See [`StackRun::lost_since`] for what a wipe
+	/// removes from it.
 	pub fn new(platform: Arc<dyn Platform>, stack: &Stack) -> Arc<Self> {
 		Arc::new(Self {
 			platform,

@@ -377,13 +377,15 @@ read again only after that, or when the caller sets `force_fresh`.
 A session is installed with the usernames in its blob, without waiting on
 dotNS, whether it is restored from the slot or passed to
 `activate_external_session`. Installing the session that is already selected
-keeps the usernames it has. Both hosts then look the usernames up on every
-activation. A lookup that fails changes nothing, so after a wipe a device that
-is offline shows the usernames from before it. One that changes them announces
-`Connected` again, to `account.connection_status_subscribe` and as
-`AuthState::Connected`, including one that finds no username and clears them.
-On a pairing host it also rewrites the `AuthSession` slot while the slot still
-holds the blob the session came from.
+keeps the usernames it has. The pairing host then looks the usernames up on
+every activation, as the signing host does. A lookup that fails changes
+nothing, so after a wipe a device that is offline shows the usernames from
+before it. One that changes them, including one that finds no username and
+clears them, announces `Connected` again, to
+`account.connection_status_subscribe` and as `AuthState::Connected`, and
+rewrites the `AuthSession` slot while the slot still holds the blob the
+session came from. A signing host replaces the username its host passed only
+with one dotNS holds, since the host may have it from elsewhere.
 
 ### Core database
 

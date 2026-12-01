@@ -46,13 +46,10 @@ pub async fn resolve_session_identity_with_chain(
 	if session.has_username() {
 		return session;
 	}
-	match lookup_session_identity(reads, chain, asset_hub_chain_genesis_hash, &session).await {
-		LookupOutcome::Found(identity) => {
-			let (lite_username, full_username) = identity.into_usernames();
-			SessionInfo { lite_username, full_username, ..session }
-		},
-		LookupOutcome::NoRecord | LookupOutcome::Failed => session,
-	}
+	lookup_session_identity(reads, chain, asset_hub_chain_genesis_hash, &session)
+		.await
+		.named(&session)
+		.unwrap_or(session)
 }
 
 /// Reads `session`'s usernames from the dotNS contracts on Asset Hub, whatever

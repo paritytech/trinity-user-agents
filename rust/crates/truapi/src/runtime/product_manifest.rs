@@ -178,10 +178,8 @@ pub const MANIFEST_TTL_SECS: u64 = 24 * 60 * 60;
 /// A cached root manifest lookup and when it was made.
 ///
 /// The document is stored verbatim rather than reduced to the grants this core
-/// reads today, so a later consumer needs no cache migration. It is stored
-/// stamped with the run of the stack's chains the lookup was made in, as
-/// [`encode_cached_root_manifest`] does. The core skips an entry from another
-/// run, because the chain it was read from no longer exists.
+/// reads today, so a later consumer needs no cache migration. It is stored as
+/// [`encode_cached_root_manifest`] encodes it.
 #[derive(Clone, Encode, Decode)]
 pub struct CachedManifest {
 	/// Seconds since the Unix epoch at which the lookup was made.
@@ -858,10 +856,9 @@ where
 	// honoured forever. The TTL is documented as the revocation bound, so such
 	// an entry is one a publisher could never withdraw. Treating it as stale
 	// costs one lookup and cannot be worse than that.
-	let stored = platform.read_core_storage(key.clone()).await.ok().flatten();
 	if policy == CachePolicy::UseCache &&
-		let Some(bytes) = &stored &&
-		let Some(entry) = run.read_stamped(bytes) &&
+		let Ok(Some(bytes)) = platform.read_core_storage(key.clone()).await &&
+		let Some(entry) = run.read_stamped(&bytes) &&
 		let Ok(cached) = CachedManifest::decode(&mut &*entry) &&
 		cached.fetched_at_secs <= now &&
 		now - cached.fetched_at_secs < MANIFEST_TTL_SECS
@@ -870,6 +867,8 @@ where
 	}
 
 	let json = fetch().await?;
-	let _ = platform.write_core_storage(key, encode_cached_root_manifest(run, json.as_deref(), now)).await;
+	let _ = platform
+		.write_core_storage(key, encode_cached_root_manifest(run, json.as_deref(), now))
+		.await;
 	Ok((json, DotnsRead::Fetched))
 }

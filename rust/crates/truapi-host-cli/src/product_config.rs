@@ -112,8 +112,7 @@ impl AppliedGrants {
 /// Seed each config's manifest into the core's cache, so its grants resolve for
 /// the life of this run.
 ///
-/// `run` is the `Stack::run` of the stack the host is on. The core skips a
-/// cached manifest that names another.
+/// `run` is the `Stack::run` of the stack the host is on.
 ///
 /// `now_secs` is the time the manifests count as read from. The core honours a
 /// cached manifest for a fixed lifetime and then reads through to the chain, so

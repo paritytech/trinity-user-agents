@@ -127,7 +127,7 @@ fn in_core_lookup_resolves_usernames_at_the_best_block() {
 	);
 }
 
-/// Both hosts take a session's usernames from what the lookup answered. dotNS
+/// A pairing host takes a session's usernames from what the lookup answered. dotNS
 /// holding no username clears the ones the session carried, so a username
 /// read before a wipe does not stay. A failed lookup says nothing about them,
 /// so a device that is offline keeps them.

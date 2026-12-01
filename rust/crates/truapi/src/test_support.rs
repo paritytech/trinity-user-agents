@@ -392,14 +392,8 @@ pub fn test_stack(
 	};
 	let chains = crate::platform::StackChains { relay: None, asset_hub, people, bulletin };
 	let allowed = crate::platform::ReservedValuesPolicy::ALLOWED;
-	crate::platform::Stack::new(
-		identity,
-		"paseo".to_string(),
-		tld.to_string(),
-		chains,
-		&allowed,
-	)
-	.expect("test stack is valid")
+	crate::platform::Stack::new(identity, "paseo".to_string(), tld.to_string(), chains, &allowed)
+		.expect("test stack is valid")
 }
 
 /// The run of a [`test_stack`] over People `[0; 32]`, Bulletin `[0xbb; 32]`

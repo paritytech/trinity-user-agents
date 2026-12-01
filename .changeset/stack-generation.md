@@ -9,9 +9,9 @@ registry loses the rings on chains that are gone. The session and stored permiss
 The core tells a restart by the stack's id, the descriptor's `generation` and the Asset Hub, People and Bulletin genesis
 hashes, so a wipe that changes a hash is caught even when `generation` was left as it was.
 
-A session comes up with the usernames in its blob without waiting on dotNS, and both hosts look them up on every
-activation. A lookup that finds no username clears them on the signing host too. When a lookup changes the usernames,
-`account.connectionStatusSubscribe` reports `Connected` again and the host gets another `AuthState.Connected` with them.
+A pairing host restores a session with the usernames in its blob without waiting on dotNS, and looks them up on every
+activation, as a signing host does. When a lookup changes the usernames, `account.connectionStatusSubscribe` reports
+`Connected` again and the host gets another `AuthState.Connected` with them.
 
 On the first start after the update, with no wipe, nothing the core stored about the chains carries a run yet:
 

@@ -211,15 +211,11 @@ pub struct StackIdentity {
 	pub generation: String,
 }
 
-/// One run of a stack's chains, from one wipe to the next, with the stack's
-/// id.
-///
-/// A run is the descriptor's `generation` and the genesis hashes of the chains
-/// the core reads. A wipe changes `generation`, and the genesis hashes too
-/// unless the chains restart from the same spec. Both are compared, so a wipe
-/// is noticed when the operator changed either. The relay chain is left out:
-/// the core never reads it, so adding or removing it is not a wipe. What
-/// another stack stored is from another run.
+/// One run of a stack's chains, from one wipe to the next: the stack's id, the
+/// descriptor's `generation` and the genesis hashes of the chains the core
+/// reads. Both the generation and the hashes are compared, so a wipe is
+/// noticed when the operator changed either. The relay chain is left out: the
+/// core never reads it, so adding or removing it is not a wipe.
 #[derive(PartialEq, Encode, Decode)]
 pub struct StackRun {
 	stack_id: String,
@@ -232,7 +228,7 @@ pub struct StackRun {
 /// The byte that leads a value [`StackRun::stamp`] wrote, ahead of the run.
 /// A value led by another byte, or too short to hold a run after it, reads as
 /// stored without a run.
-const STAMP_TAG: u8 = 2;
+const STAMP_TAG: u8 = 3;
 
 impl StackRun {
 	/// `value` led by this run, for a value read from the chains that is
@@ -247,7 +243,9 @@ impl StackRun {
 	/// The value [`Self::stamp`] stored in `stamped` in this run, or `None`
 	/// when another run stamped it or nothing did.
 	pub fn read_stamped<'a>(&self, stamped: &'a [u8]) -> Option<&'a [u8]> {
-		Self::split_stamped(stamped).filter(|(run, _)| run == self).map(|(_, value)| value)
+		Self::split_stamped(stamped)
+			.filter(|(run, _)| run == self)
+			.map(|(_, value)| value)
 	}
 
 	/// The run that stamped `stamped` and the value it leads, or `None` when
@@ -264,10 +262,7 @@ impl StackRun {
 
 	/// Whether what `earlier` stored about `chain`, one of its chains, is stale
 	/// in this run: `earlier` ran another stack, the generation changed, which
-	/// restarts every chain, or this run no longer has the chain.
-	///
-	/// [`Self::read_stamped`] gives up a value when anything in the run
-	/// changed. This is for a value that names its chain, so a chain
+	/// restarts every chain, or this run no longer has the chain. A chain
 	/// restarted under the same generation leaves what was stored about the
 	/// others.
 	pub fn lost_since(&self, earlier: &Self, chain: [u8; 32]) -> bool {
