@@ -55,7 +55,7 @@ trait Honour {
 enum HonourVoteError {
     /// `subject` is not a valid dotNS name.
     InvalidSubject,
-    /// A vote or clear on `subject` from this product has no final status yet.
+    /// A vote or clear on `subject`, or on the point that holds its vote, has no final status yet.
     InProgress,
     /// The user declined.
     Declined,
@@ -136,8 +136,8 @@ The Host accepts only a valid dotNS name and shows it on the sheet.
 
 ### Vote and clear
 
-- The Host on the device that holds the personhood key derives the subject alias and the 256 point aliases (the point aliases can be cached), and reads `Votes` and `Points` with them.
-- `InvalidSubject` and `InProgress` come back without a sheet. Every other error comes after the user has seen a sheet that states it, so a product can't probe the user's votes or personhood by calling repeatedly.
+- The Host on the device that holds the personhood key derives the subject alias and the 256 point aliases (the point aliases can be cached), and reads `Points` with them.
+- `InvalidSubject`, `Unreachable`, and `InProgress` for an operation of the same product come back without a sheet. Every other error comes after the user has seen a sheet that states it, so a product can't probe the user's votes or personhood by calling repeatedly.
 - A vote in the other direction moves the point that holds the user's vote, after the sheet offers the change.
 - A new vote takes a free point. If no point is free, the sheet preselects the movable point used longest ago, states the vote that point removes, and lets the user pick another.
 - A clear proves over the context of the point that holds the vote.
@@ -146,7 +146,7 @@ The Host accepts only a valid dotNS name and shows it on the sheet.
 
 ### Status
 
-`statusSubscribe` reports the status the transaction durability engine records for the latest vote or clear on the subject from this product. The status id is the subject, which the product passed, so it finds the operation again after a crash. A vote or clear on a subject with an operation in progress fails with `InProgress`.
+`statusSubscribe` reports the status the transaction durability engine records for the latest vote or clear on the subject from this product, and ends after `Done` or `Failed`. The status id is the subject, which the product passed, so it finds the operation again after a crash. A vote or clear on a subject with an operation in progress fails with `InProgress`.
 
 ### Failure and recovery
 
@@ -157,7 +157,8 @@ The Host accepts only a valid dotNS name and shows it on the sheet.
 ### Permission model
 
 - Any product can call `vote` and `clear`. Each one needs the user's confirmation on a sheet the Host renders from the call it signs. A user who doesn't confirm gives `Declined`.
-- `statusSubscribe` reports only what this product started on this Host.
+- `statusSubscribe` reports only what this product started on this Host, for the signed-in user.
+- Without a signed-in user, all three fail with `CallError::Denied`.
 - A Host without the personhood key forwards all three calls to the paired device that holds it, the same way it forwards `resourceAllocation.request`. A Host without the key and without a paired device, or without Honour on its People chain, fails with `CallError::Unsupported`.
 
 ### Scores
