@@ -1880,7 +1880,7 @@ impl FundingSession {
 				crate::logging::CoreEvent::new(
 					crate::markers::FUNDING_PROVIDER_CANCEL_ANSWER_UNFIT,
 				)
-				.text("kind", kind)
+				.label("kind", kind)
 				.emit();
 				self.cancel = Some(FundingCancel::Refused { reason: String::new() });
 				true

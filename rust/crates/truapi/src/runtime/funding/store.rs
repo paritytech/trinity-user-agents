@@ -182,7 +182,7 @@ fn scan<T: Decode>(
 	// standing in for the rest.
 	if left_behind > 0 {
 		crate::logging::CoreEvent::new(crate::markers::FUNDING_STORE_RECORD_OLDER_FORMAT)
-			.text("table", table.name)
+			.label("table", table.name)
 			.count("records", left_behind)
 			.count("stored", u64::from(oldest.unwrap_or_default()))
 			.count("format", u64::from(table.format))
@@ -190,7 +190,7 @@ fn scan<T: Decode>(
 	}
 	if undecodable > 0 {
 		crate::logging::CoreEvent::new(crate::markers::FUNDING_STORE_RECORD_UNDECODABLE)
-			.text("table", table.name)
+			.label("table", table.name)
 			.count("records", undecodable)
 			.emit();
 	}
