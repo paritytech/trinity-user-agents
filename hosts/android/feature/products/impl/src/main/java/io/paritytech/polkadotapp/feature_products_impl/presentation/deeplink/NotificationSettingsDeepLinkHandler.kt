@@ -7,7 +7,6 @@ import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeepLinkHandler
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeeplinkProcessingOutcome
 import io.paritytech.polkadotapp.common.utils.openAppNotificationSettings
-import timber.log.Timber
 import uniffi.truapi.notificationSettingsUrl
 import javax.inject.Inject
 
@@ -22,9 +21,6 @@ internal class NotificationSettingsDeepLinkHandler @Inject constructor(
 
     context(scope: ComputationalScope)
     override suspend fun handle(data: Uri): Result<DeeplinkProcessingOutcome> = Result.success(
-        DeeplinkProcessingOutcome.Navigate {
-            runCatching { context.openAppNotificationSettings() }
-                .onFailure { Timber.w(it, "Notification settings did not open") }
-        },
+        DeeplinkProcessingOutcome.Navigate { context.openAppNotificationSettings() },
     )
 }

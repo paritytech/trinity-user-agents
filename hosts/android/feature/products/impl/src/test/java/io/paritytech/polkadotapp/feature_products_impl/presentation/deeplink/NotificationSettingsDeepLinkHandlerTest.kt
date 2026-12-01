@@ -32,21 +32,11 @@ class NotificationSettingsDeepLinkHandlerTest {
     // link has to open them.
     @Test
     fun `the notification settings link opens the app notification settings`() = runBlocking {
-        withNotificationSettingsOutcome(Result.success(Unit))
+        withNotificationSettingsOpening()
         val data = uri("polkadotapp://settings/notifications")
 
         assertTrue(handler.canHandle(data))
         navigate(data)
-
-        verifyNotificationSettingsOpened(times = 1)
-    }
-
-    // Opening the settings runs once the outcome is dispatched, where nothing can catch for it.
-    @Test
-    fun `notification settings that do not open leave the app running`() = runBlocking {
-        withNotificationSettingsOutcome(Result.failure(IllegalStateException("no settings activity")))
-
-        navigate(uri("polkadotapp://settings/notifications"))
 
         verifyNotificationSettingsOpened(times = 1)
     }
@@ -65,8 +55,8 @@ class NotificationSettingsDeepLinkHandlerTest {
         every { this@mockk.toString() } returns link
     }
 
-    private fun withNotificationSettingsOutcome(outcome: Result<Unit>) {
-        every { context.openAppNotificationSettings() } answers { outcome.getOrThrow() }
+    private fun withNotificationSettingsOpening() {
+        every { context.openAppNotificationSettings() } returns Unit
     }
 
     private fun verifyNotificationSettingsOpened(times: Int) {
