@@ -1891,6 +1891,10 @@ pub struct ProductRuntime {
 	disposed: Arc<AtomicBool>,
 	in_flight: Mutex<HashMap<u64, AbortHandle>>,
 	next_dispatch_id: AtomicU64,
+	/// Whether a frame this connection could not decode has been reported
+	/// already. One report says the product's framing is wrong, which is the
+	/// whole of what a second one would say.
+	reported_undecodable_frame: AtomicBool,
 }
 
 /// Host-facing control handle for pushing native events into one concrete
@@ -2228,6 +2232,7 @@ impl ProductRuntime {
 			disposed,
 			in_flight: Mutex::new(HashMap::new()),
 			next_dispatch_id: AtomicU64::new(0),
+			reported_undecodable_frame: AtomicBool::new(false),
 		}
 	}
 
@@ -2250,8 +2255,18 @@ impl ProductRuntime {
 			);
 		}
 
-		let message = ProtocolMessage::decode(&mut frame.as_slice())
-			.map_err(|err| ProductRuntimeError::InvalidFrame { reason: err.to_string() })?;
+		let message = ProtocolMessage::decode(&mut frame.as_slice()).map_err(|err| {
+			// The reason goes back to the caller, which is where a device reads
+			// it. What leaves is the length alone, once per connection, so a
+			// product framing every call wrongly costs one event rather than
+			// one per call.
+			if !self.reported_undecodable_frame.swap(true, Ordering::Relaxed) {
+				crate::logging::CoreEvent::new(crate::markers::WIRE_UNDECODABLE_FRAME)
+					.count("frame_len", frame.len() as u64)
+					.emit();
+			}
+			ProductRuntimeError::InvalidFrame { reason: err.to_string() }
+		})?;
 		let Some(message) = self.host_subscriptions.handle_message(message) else {
 			return Ok(());
 		};

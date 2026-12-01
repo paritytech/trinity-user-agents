@@ -2539,6 +2539,64 @@ fn a_follow_holding_a_slot_says_how_long_it_has_been_open_and_when_it_was_last_u
 	);
 }
 
+/// What leaves when the budget is reached, read off four follows that differ
+/// in the ways the marker is there to tell apart: one being read, one nobody
+/// calls, and two the cleanup missed.
+#[test]
+fn the_budget_facts_count_the_slots_nobody_is_reading() {
+	// Opened how long ago, how long since its last call, calls taken, and
+	// whether its receiver is still there.
+	let occupants = [
+		("c10:p:0", 600u64, Some(570u64), 7u64, true),
+		("c11:p:1", 1200, None, 0, true),
+		("c12:p:2", 300, Some(10), 2, false),
+		("c13:p:3", 100, None, 0, false),
+	];
+	let now = SystemTime::now();
+	let mut read_by_someone = Vec::new();
+	let mut follows = HashMap::new();
+	for (follow_id, opened, since_call, calls, kept) in occupants {
+		let (sender, receiver) = mpsc::unbounded();
+		if kept {
+			read_by_someone.push(receiver);
+		}
+		follows.insert(
+			follow_id.to_string(),
+			FollowState {
+				with_runtime: false,
+				client_subscription_id: None,
+				remote_subscription_id: Some("REMOTE".to_string()),
+				abort: None,
+				sender,
+				cancelled: Arc::new(AtomicBool::new(false)),
+				activity: FollowActivity {
+					opened_at: now - Duration::from_secs(opened),
+					// Every live follow sees the node's blocks, so this says
+					// nothing about whether anyone is reading it.
+					last_event_at: Some(now - Duration::from_secs(1)),
+					calls,
+					last_call_at: since_call.map(|since| now - Duration::from_secs(since)),
+				},
+			},
+		);
+	}
+
+	let holding = ChainConnection::follows_holding_a_slot(&follows);
+	let facts = BudgetFacts::of(&holding, &follows, now);
+
+	assert_eq!(holding.len(), FOLLOWS_A_NODE_BUDGETS);
+	assert_eq!(facts.held, 4);
+	assert_eq!(facts.oldest_open_s, 1200);
+	// A follow that never had a call counts from when it opened, which is what
+	// makes the one open twenty minutes idler than the one whose last call was
+	// nine and a half minutes ago.
+	assert_eq!(facts.idlest_call_s, 1200);
+	assert_eq!(facts.never_called, 2);
+	assert_eq!(facts.dropped, 2);
+	assert_eq!(facts.calls, 9);
+	drop(read_by_someone);
+}
+
 /// The host sink cuts a detail at [`crate::logging::HOST_SINK_DETAIL_MAX_CHARS`]
 /// before a host sees it, so the line has to carry four follows inside that. A
 /// leaked follow is one whose receiver went without an unfollow, so that is the
