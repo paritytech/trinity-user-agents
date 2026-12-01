@@ -182,10 +182,8 @@ impl StackRefresh {
 
 	/// The stack the core runs, with the checks of its chains.
 	///
-	/// A newer copy that changes it in anything but the descriptor's
-	/// `sequence` applies at the next start. One that changes only the
-	/// `sequence` applies at once, so this stack's `sequence` can grow while
-	/// the runtime runs, which keeps its run.
+	/// It stays the same for the life of the runtime: a newer copy that
+	/// changes it applies at the next start.
 	pub fn stack(&self) -> Stack {
 		let stack = self.shared.source().stack().clone();
 		Stack { checks: Some(StackChecks { shared: self.shared.clone() }), ..stack }

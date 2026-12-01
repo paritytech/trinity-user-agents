@@ -300,18 +300,6 @@ pub type StorageChangeSender = futures::channel::mpsc::UnboundedSender<
 >;
 
 impl StubPlatform {
-	/// Records that the usernames in [`Self::session_blob`] were read in the
-	/// run of the [`paseo_test_stack`], as the core does once it stores a
-	/// session, so the session is restored as stored.
-	pub fn with_usernames_read_in_this_run(self) -> Self {
-		let blob = self.session_blob.as_deref().expect("the platform stores a session");
-		self.local_storage.lock().expect("local storage mutex poisoned").insert(
-			core_storage_test_key(CoreStorageKey::SessionUsernamesRun),
-			crate::host_logic::session::usernames_record(&paseo_test_stack().run(), blob),
-		);
-		self
-	}
-
 	/// Fail every open subscription on `key`, as a host whose store broke
 	/// mid-stream would.
 	pub fn fail_storage_subscriptions(&self, key: &str, reason: &str) {
@@ -398,17 +386,6 @@ pub fn test_stack(
 	bulletin: [u8; 32],
 	asset_hub: [u8; 32],
 ) -> crate::platform::Stack {
-	test_stack_from(tld, people, bulletin, asset_hub, 0)
-}
-
-/// A [`test_stack`] read from a descriptor with `sequence`.
-pub fn test_stack_from(
-	tld: &str,
-	people: [u8; 32],
-	bulletin: [u8; 32],
-	asset_hub: [u8; 32],
-	sequence: u32,
-) -> crate::platform::Stack {
 	let identity = crate::platform::StackIdentity {
 		id: TEST_STACK_ID.to_string(),
 		generation: "test-generation".to_string(),
@@ -420,7 +397,6 @@ pub fn test_stack_from(
 		"paseo".to_string(),
 		tld.to_string(),
 		chains,
-		sequence,
 		&allowed,
 	)
 	.expect("test stack is valid")
@@ -430,13 +406,6 @@ pub fn test_stack_from(
 /// and `asset_hub`: what a cached manifest must name to be read on it.
 pub fn test_run(asset_hub: [u8; 32]) -> crate::platform::StackRun {
 	test_stack("paseo", [0; 32], [0xbb; 32], asset_hub).run()
-}
-
-/// A [`test_run`] started from a descriptor with `sequence`. Over another
-/// `asset_hub` and with `sequence` above 0, it is a later run than a
-/// [`test_run`], as after a wipe the operator published a new descriptor for.
-pub fn test_run_from(asset_hub: [u8; 32], sequence: u32) -> crate::platform::StackRun {
-	test_stack_from("paseo", [0; 32], [0xbb; 32], asset_hub, sequence).run()
 }
 
 /// A genesis hash no [`StubPlatform`] serves: `connect` to it always fails.

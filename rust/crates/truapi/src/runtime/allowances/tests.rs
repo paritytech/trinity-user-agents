@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::{MemoryCoreStorage, sso_session_info, test_run, test_run_from};
+use crate::test_support::{MemoryCoreStorage, sso_session_info, test_run};
 
 /// The run the chains are in.
 fn this_run() -> StackRun {
@@ -9,12 +9,6 @@ fn this_run() -> StackRun {
 /// The run before a wipe replaced Asset Hub and made it [`this_run`].
 fn earlier_run() -> StackRun {
 	test_run([0x99; 32])
-}
-
-/// A run after [`this_run`]: another wipe replaced Asset Hub, and the
-/// descriptor published for it has a higher `sequence`.
-fn later_run() -> StackRun {
-	test_run_from([0x77; 32], 1)
 }
 
 /// What is stored for `session`, whichever run stored it.
@@ -215,17 +209,14 @@ fn a_key_written_after_a_wipe_replaces_the_keys_stored_before_it() {
 	);
 }
 
-/// Revoking a product removes its key for good. In a list of this run, or of
-/// a later run that a runtime started from an older copy of the descriptor
-/// finds, that leaves the other products' keys under the run that stored
-/// them, so the revoked key does not come back when that run starts again. A
-/// list stored in an earlier run or without one is cleared whole, so the
-/// revoked key cannot come back and no secret stays at rest.
+/// Revoking a product removes its key for good. In a list of this run that
+/// leaves the other products' keys. A list this run does not read, stored in
+/// another run or without one, is cleared whole, so the revoked key cannot
+/// come back when the stack returns to that run, and no secret stays at rest.
 #[test]
-fn revoking_a_product_keeps_only_the_other_keys_of_this_run_or_a_later_one() {
+fn revoking_a_product_keeps_only_the_other_keys_of_this_run() {
 	let storages = [
 		storage_with_two_keys(Some(&this_run())),
-		storage_with_two_keys(Some(&later_run())),
 		storage_with_two_keys(Some(&earlier_run())),
 		storage_with_two_keys(None),
 	];
@@ -241,31 +232,6 @@ fn revoking_a_product_keeps_only_the_other_keys_of_this_run_or_a_later_one() {
 		stored(&storage, &sso_session_info())
 	});
 
-	let only_the_other_key_of =
-		|run: StackRun| Some(run.stamp(&vec![bulletin_entry("other.dot", 2)].encode()));
-	assert_eq!(
-		after_revoke,
-		[only_the_other_key_of(this_run()), only_the_other_key_of(later_run()), None, None]
-	);
-}
-
-/// Runs are ordered by the descriptor's `sequence`. A runtime started from an
-/// older copy of the descriptor, as when the stored copy could not be read,
-/// is in an earlier run than the keys a later runtime stored. It reads none of
-/// them, and a key it writes does not replace them. A later run still
-/// replaces the keys of an earlier one, as after a wipe.
-#[test]
-fn only_keys_an_earlier_run_stored_are_replaced() {
-	let session = sso_session_info();
-	let held_by_later = storage_with_two_keys(Some(&later_run()));
-	let later_keys = stored(&held_by_later, &session);
-	let read_in_earlier = read_bulletin_key(&held_by_later, &this_run(), "dotli.dot");
-	write_bulletin_key(&held_by_later, &this_run(), "other.dot", 3);
-	let held_by_earlier = storage_with_two_keys(Some(&this_run()));
-	write_bulletin_key(&held_by_earlier, &later_run(), "other.dot", 3);
-
-	assert_eq!(
-		(read_in_earlier, stored(&held_by_later, &session), stored(&held_by_earlier, &session)),
-		(None, later_keys, Some(later_run().stamp(&vec![bulletin_entry("other.dot", 3)].encode())))
-	);
+	let only_the_other_key = this_run().stamp(&vec![bulletin_entry("other.dot", 2)].encode());
+	assert_eq!(after_revoke, [Some(only_the_other_key), None, None]);
 }

@@ -4,8 +4,7 @@ use crate::{
 	runtime::{HostRole, ProductRuntimeHost, allowances},
 	test_support::{
 		DOTNS_NAMED_ACCOUNT, StubPlatform, dotns_usernames_frames, dotns_usernames_responder,
-		legacy_asset_hub_frames, paseo_test_stack, sso_session_info, test_run_from,
-		test_stack_from, unnamed_sso_session_info, wait_until,
+		legacy_asset_hub_frames, sso_session_info, unnamed_sso_session_info, wait_until,
 	},
 };
 use futures::{FutureExt, executor::block_on, future::BoxFuture};
@@ -18,26 +17,30 @@ struct CleanupStorage {
 	values: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
 	pause: Mutex<Option<(CoreStorageKey, oneshot::Receiver<()>)>>,
 	failure: Mutex<Option<CoreStorageKey>>,
-	read_failure: Mutex<Option<CoreStorageKey>>,
 	write_failure: Mutex<Option<CoreStorageKey>>,
 	write_pause: Mutex<Option<oneshot::Receiver<()>>>,
 	read_pause: Mutex<Option<ReadPause>>,
 }
 
-/// A read of `key` that reports it has started and answers once resumed.
+/// A read of `key`, after `skip` others, that reports it has started and
+/// answers once resumed.
 struct ReadPause {
 	key: CoreStorageKey,
+	skip: usize,
 	started: oneshot::Sender<()>,
 	resume: oneshot::Receiver<()>,
 }
 
 impl CleanupStorage {
-	/// Holds the next read of `key` until the returned sender fires, and
-	/// reports through the receiver that the read has started.
-	fn pause_read(&self, key: CoreStorageKey) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+	/// Holds an activation between its two reads of the `AuthSession` slot,
+	/// at the second, until the returned sender fires, and reports through the
+	/// receiver that it is held there.
+	fn pause_activation_between_its_reads(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
 		let (started, has_started) = oneshot::channel();
 		let (resume, resumed) = oneshot::channel();
-		*self.read_pause.lock().unwrap() = Some(ReadPause { key, started, resume: resumed });
+		let key = CoreStorageKey::AuthSession;
+		*self.read_pause.lock().unwrap() =
+			Some(ReadPause { key, skip: 1, started, resume: resumed });
 		(has_started, resume)
 	}
 }
@@ -48,13 +51,20 @@ impl CoreStorage for CleanupStorage {
 		&self,
 		key: CoreStorageKey,
 	) -> Result<Option<Vec<u8>>, GenericError> {
-		let pause = self.read_pause.lock().unwrap().take_if(|pause| pause.key == key);
+		let pause = {
+			let mut pause = self.read_pause.lock().unwrap();
+			match pause.as_mut() {
+				Some(held) if held.key == key && held.skip > 0 => {
+					held.skip -= 1;
+					None
+				},
+				Some(held) if held.key == key => pause.take(),
+				_ => None,
+			}
+		};
 		if let Some(pause) = pause {
 			let _ = pause.started.send(());
 			let _ = pause.resume.await;
-		}
-		if self.read_failure.lock().unwrap().as_ref() == Some(&key) {
-			return Err(GenericError { reason: "storage read failed".to_string() });
 		}
 		Ok(self.values.lock().unwrap().get(&key.encode()).cloned())
 	}
@@ -178,7 +188,7 @@ fn clearing_the_old_session_during_login_keeps_the_new_one_connected() {
 	let (release, pause) = oneshot::channel();
 	*storage.pause.lock().unwrap() = Some((CoreStorageKey::AutoSigningKeys, pause));
 	let generation = host.begin_login_attempt();
-	let mut login = Box::pin(host.commit_login_session(&next, generation, LoginLookup::Answered));
+	let mut login = Box::pin(host.commit_login_session(&next, generation));
 	assert!(login.as_mut().now_or_never().is_none());
 	let mut clear = Box::pin(host.clear_disconnected_session(true, None));
 	assert!(clear.as_mut().now_or_never().is_none());
@@ -209,8 +219,7 @@ fn login_store_notifications_follow_the_persisted_value() {
 		let generation = host.begin_login_attempt();
 		let (release, pause) = oneshot::channel();
 		*storage.write_pause.lock().unwrap() = Some(pause);
-		let mut login =
-			Box::pin(host.commit_login_session(&session, generation, LoginLookup::Answered));
+		let mut login = Box::pin(host.commit_login_session(&session, generation));
 		assert!(login.as_mut().now_or_never().is_none());
 		let mut stored = session.clone();
 		if changed {
@@ -228,54 +237,18 @@ fn login_store_notifications_follow_the_persisted_value() {
 			(
 				Ok(!changed),
 				(!changed).then_some(session),
-				// A login that is not installed records no run for the
-				// session another writer stored.
-				BTreeMap::from_iter(
-					[(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&stored))]
-						.into_iter()
-						.chain((!changed).then(|| {
-							(
-								CoreStorageKey::SessionUsernamesRun.encode(),
-								usernames_record(
-									&paseo_test_stack().run(),
-									&encode_persisted_session(&stored),
-								),
-							)
-						})),
-				),
+				BTreeMap::from([(
+					CoreStorageKey::AuthSession.encode(),
+					encode_persisted_session(&stored),
+				)]),
 			),
 		);
 	}
 }
 
-/// A login whose username lookup failed stores a session without the
-/// usernames it may have. A later lookup that finds them renames the selected
-/// session, and when it cannot rewrite the slot, the stored blob still lacks
-/// them. Installing that blob again, as a change to the slot does, must keep
-/// the usernames found, so the login must not vouch for the blob it stored.
-#[test]
-fn reinstalling_a_login_whose_lookup_failed_keeps_the_usernames_found_since() {
-	let storage = Arc::new(CleanupStorage::default());
-	let platform = Arc::new(StubPlatform {
-		core_storage_override: Some(storage.clone()),
-		..Default::default()
-	});
-	let (_, pairing) = ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
-	let host = pairing.session().clone();
-	let session = unnamed_sso_session_info();
-	let generation = host.begin_login_attempt();
-	block_on(host.commit_login_session(&session, generation, LoginLookup::Failed)).unwrap();
-	assert!(host.session_state.replace_session_if_current(&session, named(&session)));
-
-	let reinstalled = block_on(host.reconcile_stored_session(true, true)).is_ok();
-
-	assert_eq!((reinstalled, host.session_state.current()), (true, Some(named(&session))));
-}
-
 /// A device that is offline cannot tell a username from a missing one. The
-/// lookup after a session is installed must then leave the session, the
-/// stored blob and the record as they were, so the username is not erased
-/// and the next start looks again.
+/// lookup after a session is installed must then leave the session and the
+/// stored blob as they were, so the username is not erased.
 #[test]
 fn a_failed_username_lookup_changes_nothing() {
 	let storage = Arc::new(CleanupStorage::default());
@@ -285,15 +258,8 @@ fn a_failed_username_lookup_changes_nothing() {
 
 	block_on(host.look_up_usernames(session.clone(), Some(blob.clone())));
 
-	let read = |key| block_on(storage.read_core_storage(key)).unwrap();
-	assert_eq!(
-		(
-			host.session_state.current(),
-			read(CoreStorageKey::AuthSession),
-			read(CoreStorageKey::SessionUsernamesRun),
-		),
-		(Some(session), Some(blob), None)
-	);
+	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	assert_eq!((host.session_state.current(), stored), (Some(session), Some(blob)));
 }
 
 /// A platform whose chains do not connect, so no username lookup answers.
@@ -332,11 +298,7 @@ fn named(session: &SessionInfo) -> SessionInfo {
 /// An activation reads the session slot twice and gives up on a change between
 /// the reads. The usernames a lookup found are the core's own rewrite of that
 /// slot, which nothing notifies the core of, so they wait for the activation,
-/// and the session comes out of both installed, named and stored with its
-/// record.
-///
-/// The activation is held at its read of the usernames record, the one read
-/// it makes between the two of the slot.
+/// and the session comes out of both installed, named and stored.
 #[test]
 fn naming_a_session_waits_for_an_activation_in_progress() {
 	let storage = Arc::new(CleanupStorage::default());
@@ -344,13 +306,13 @@ fn naming_a_session_waits_for_an_activation_in_progress() {
 	let host = host_with_session(&storage, offline(), &installed);
 	let (blob, named) = (encode_persisted_session(&installed), named(&installed));
 
-	let (between_the_reads, resume) = storage.pause_read(CoreStorageKey::SessionUsernamesRun);
+	let (between_the_reads, resume) = storage.pause_activation_between_its_reads();
 	let activation = std::thread::spawn({
 		let host = host.clone();
 		move || block_on(host.activate_stored_session())
 	});
 	let reading = std::thread::spawn(move || block_on(between_the_reads));
-	finished(reading, "the activation reads the usernames record").expect("it is paused");
+	finished(reading, "the activation reads the slot again").expect("it is paused");
 	let (named_it, naming) = mpsc::channel();
 	let rename = std::thread::spawn({
 		let (host, installed, named) = (host.clone(), installed.clone(), named.clone());
@@ -365,27 +327,16 @@ fn naming_a_session_waits_for_an_activation_in_progress() {
 	let activated = finished(activation, "the activation ends");
 	finished(rename, "the rename ends");
 
-	let named_blob = encode_persisted_session(&named);
-	let read = |key| block_on(storage.read_core_storage(key)).unwrap();
+	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
 	assert_eq!(
-		(
-			activated,
-			host.session_state.current(),
-			read(CoreStorageKey::AuthSession),
-			read(CoreStorageKey::SessionUsernamesRun),
-		),
-		(
-			Ok(()),
-			Some(named),
-			Some(named_blob.clone()),
-			Some(usernames_record(&paseo_test_stack().run(), &named_blob)),
-		)
+		(activated, host.session_state.current(), stored),
+		(Ok(()), Some(named.clone()), Some(encode_persisted_session(&named)))
 	);
 }
 
 /// By the time a lookup answers, another writer may have replaced the stored
 /// session. The usernames still belong to the installed session, but the slot
-/// is the other writer's and is left as it is, with no record.
+/// is the other writer's and is left as it is.
 #[test]
 fn naming_a_session_leaves_a_slot_another_writer_replaced() {
 	let storage = Arc::new(CleanupStorage::default());
@@ -397,24 +348,16 @@ fn naming_a_session_leaves_a_slot_another_writer_replaced() {
 
 	block_on(host.name_session(&installed, named.clone(), Some(blob)));
 
-	let read = |key| block_on(storage.read_core_storage(key)).unwrap();
-	assert_eq!(
-		(
-			host.session_state.current(),
-			read(CoreStorageKey::AuthSession),
-			read(CoreStorageKey::SessionUsernamesRun),
-		),
-		(Some(named), Some(replaced), None)
-	);
+	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	assert_eq!((host.session_state.current(), stored), (Some(named), Some(replaced)));
 }
 
-/// After a wipe the stored blob still carries the usernames read from the old
-/// chains, and the session comes up without them. When a product then asks who
-/// the user is and the lookup answers, what it found is stored over that blob
-/// with its run, so the next start has the username whether or not it is
-/// online.
+/// The slot can hold the selected session under other usernames, as when a
+/// lookup cleared them and could not rewrite the slot. When a product then
+/// asks who the user is and the lookup answers, what it found is stored over
+/// that blob, so the next start has the username whether or not it is online.
 #[test]
-fn usernames_found_for_a_product_replace_the_blob_from_before_a_wipe() {
+fn usernames_found_for_a_product_replace_a_blob_of_the_same_session() {
 	let storage = Arc::new(CleanupStorage::default());
 	let installed = SessionInfo {
 		identity_account_id: Some(DOTNS_NAMED_ACCOUNT),
@@ -425,95 +368,60 @@ fn usernames_found_for_a_product_replace_the_blob_from_before_a_wipe() {
 		..Default::default()
 	};
 	let host = host_with_session(&storage, chains, &installed);
-	let before_the_wipe = encode_persisted_session(&SessionInfo {
+	let other_usernames = encode_persisted_session(&SessionInfo {
 		lite_username: Some("stale.07".to_string()),
 		..installed
 	});
-	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, before_the_wipe)).unwrap();
+	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, other_usernames)).unwrap();
 
 	block_on(host.refresh_current_session_identity());
 
 	let session = host.session_state.current().expect("the session stays installed");
-	let named_blob = encode_persisted_session(&session);
-	let read = |key| block_on(storage.read_core_storage(key)).unwrap();
+	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
 	assert_eq!(
-		(
-			session.lite_username,
-			read(CoreStorageKey::AuthSession),
-			read(CoreStorageKey::SessionUsernamesRun),
-		),
-		(
-			Some("alice.01".to_string()),
-			Some(named_blob.clone()),
-			Some(usernames_record(&paseo_test_stack().run(), &named_blob)),
-		)
+		(session.lite_username.clone(), stored),
+		(Some("alice.01".to_string()), Some(encode_persisted_session(&session)))
 	);
 }
 
 /// A lookup renames the selected session in place, and it stays the same
-/// session. Installing it again must not end it, which would delete its
-/// allowance keys and wake the SSO requests waiting on its channel. A blob
-/// whose usernames the core does not vouch for, such as the host's own copy
-/// with no record or a record of another blob, leaves the usernames the lookup
-/// found. One it vouches for, as after another writer's lookup, brings its
-/// own.
+/// session. Installing it again, from the host or from the slot, must not end
+/// it, which would delete its allowance keys and wake the SSO requests waiting
+/// on its channel, and it keeps the usernames the lookup found rather than the
+/// blob's.
 #[test]
 fn installing_the_selected_session_again_keeps_it() {
 	let installed = unnamed_sso_session_info();
 	let named = named(&installed);
-	let renamed_elsewhere =
-		SessionInfo { lite_username: Some("alice.02".to_string()), ..installed.clone() };
 	let sso = installed.sso.clone().expect("the fixture has an SSO channel");
 	let allowance_keys =
 		CoreStorageKey::AllowanceKeys { session_id: allowances::session_storage_id(&sso) };
-	let reinstalled = |reinstall: &dyn Fn(&SsoRequestService, &CleanupStorage)| {
+	let reinstalled = |reinstall: &dyn Fn(&SsoRequestService)| {
 		let storage = Arc::new(CleanupStorage::default());
 		let host = host_with_session(&storage, offline(), &installed);
 		block_on(host.name_session(&installed, named.clone(), None));
 		block_on(storage.write_core_storage(allowance_keys.clone(), vec![0xAA])).unwrap();
 		let (_waiting, disconnected) = host.session_disconnects.subscribe(&sso);
 
-		reinstall(&host, &storage);
+		reinstall(&host);
 
 		let kept = block_on(storage.read_core_storage(allowance_keys.clone())).unwrap();
 		(host.session_state.current(), kept, disconnected.now_or_never())
 	};
 	let blob = encode_persisted_session(&installed);
-	let vouched = encode_persisted_session(&renamed_elsewhere);
 
 	assert_eq!(
 		[
-			reinstalled(&|host, _| block_on(host.activate_external_session(&blob)).unwrap()),
-			reinstalled(&|host, storage| {
-				let another_blobs = usernames_record(&paseo_test_stack().run(), &vouched);
-				block_on(
-					storage.write_core_storage(CoreStorageKey::SessionUsernamesRun, another_blobs),
-				)
-				.unwrap();
-				block_on(host.activate_external_session(&blob)).unwrap();
-			}),
-			reinstalled(&|host, _| block_on(host.activate_stored_session()).unwrap()),
-			reinstalled(&|host, storage| {
-				let record = usernames_record(&paseo_test_stack().run(), &vouched);
-				block_on(storage.write_core_storage(CoreStorageKey::AuthSession, vouched.clone()))
-					.unwrap();
-				block_on(storage.write_core_storage(CoreStorageKey::SessionUsernamesRun, record))
-					.unwrap();
-				block_on(host.activate_stored_session()).unwrap();
-			}),
+			reinstalled(&|host| block_on(host.activate_external_session(&blob)).unwrap()),
+			reinstalled(&|host| block_on(host.activate_stored_session()).unwrap()),
 		],
-		[
-			(Some(named.clone()), Some(vec![0xAA]), None),
-			(Some(named.clone()), Some(vec![0xAA]), None),
-			(Some(named), Some(vec![0xAA]), None),
-			(Some(renamed_elsewhere), Some(vec![0xAA]), None),
-		]
+		[(Some(named.clone()), Some(vec![0xAA]), None), (Some(named), Some(vec![0xAA]), None)]
 	);
 }
 
 /// A lookup that answers puts what it found in the session and in the stored
-/// blob, and records the run for that blob, so the next start takes the
-/// usernames as they are. One that finds a username names the session. One
+/// blob, so the next start has it. One that finds a username names the
+/// session. One
 /// that finds none, as on an Asset Hub with no dotNS contract, clears a
 /// username stored from other chains.
 #[test]
@@ -542,16 +450,14 @@ fn a_lookup_that_answers_names_the_session_and_the_stored_blob() {
 		(
 			(session.lite_username.clone(), session.full_username.clone()),
 			stored == encode_persisted_session(&session),
-			read(CoreStorageKey::SessionUsernamesRun) ==
-				Some(usernames_record(&paseo_test_stack().run(), &stored)),
 		)
 	};
 
 	assert_eq!(
 		[looked_up(dotns_usernames_frames, unnamed), looked_up(no_dotns, stale)],
 		[
-			((Some("alice.01".to_string()), Some("myproject".to_string())), true, true),
-			((None, None), true, true),
+			((Some("alice.01".to_string()), Some("myproject".to_string())), true),
+			((None, None), true),
 		]
 	);
 }
@@ -590,14 +496,13 @@ fn a_slot_written_during_an_activation_ends_the_selected_session_only_for_anothe
 		write(CoreStorageKey::AutoSigningKeys, vec![0xBB]);
 		write(CoreStorageKey::AuthSession, encode_persisted_session(first));
 
-		let (between_the_reads, resume) = storage.pause_read(CoreStorageKey::SessionUsernamesRun);
+		let (between_the_reads, resume) = storage.pause_activation_between_its_reads();
 		let activation = std::thread::spawn({
 			let host = host.clone();
 			move || block_on(host.activate_stored_session())
 		});
 		let reading = std::thread::spawn(move || block_on(between_the_reads));
-		finished(reading, "the activation reads the usernames record")
-			.expect("the activation is paused");
+		finished(reading, "the activation reads the slot again").expect("the activation is paused");
 		match then {
 			Some(value) => write(CoreStorageKey::AuthSession, value),
 			None => block_on(storage.clear_core_storage(CoreStorageKey::AuthSession)).unwrap(),
@@ -638,7 +543,7 @@ fn a_slot_written_during_an_activation_ends_the_selected_session_only_for_anothe
 /// The lookup after an external activation of the session names it without
 /// storing it, and the lookup started when the session was installed from the
 /// slot, which knows the blob there, can finish after it. In either order the
-/// slot is rewritten with the usernames and recorded.
+/// slot is rewritten with the usernames.
 #[test]
 fn a_lookup_that_finds_its_session_already_named_still_stores_it() {
 	let stored_after = |knows_the_slot_in_turn: [bool; 2]| {
@@ -650,17 +555,14 @@ fn a_lookup_that_finds_its_session_already_named_still_stores_it() {
 			let stored = knows_the_slot.then(|| blob.clone());
 			block_on(host.name_session(&installed, named.clone(), stored));
 		}
-		let read = |key| block_on(storage.read_core_storage(key)).unwrap();
-		let named_blob = encode_persisted_session(&named);
+		let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
 		(
-			host.session_state.current() == Some(named),
-			read(CoreStorageKey::AuthSession) == Some(named_blob.clone()),
-			read(CoreStorageKey::SessionUsernamesRun) ==
-				Some(usernames_record(&paseo_test_stack().run(), &named_blob)),
+			host.session_state.current() == Some(named.clone()),
+			stored == Some(encode_persisted_session(&named)),
 		)
 	};
 
-	assert_eq!([stored_after([false, true]), stored_after([true, false])], [(true, true, true); 2]);
+	assert_eq!([stored_after([false, true]), stored_after([true, false])], [(true, true); 2]);
 }
 
 /// A product asking for the username of a session that has none makes the
@@ -698,31 +600,25 @@ fn session_to_look_up() -> SessionInfo {
 }
 
 /// What an activation and a product's username request leave behind when
-/// [`session_to_look_up`] is selected and the slot holds `slot`, recorded as
-/// read in this run when `recorded`. The request starts while the activation
-/// is between its two reads of the slot.
+/// [`session_to_look_up`] is selected and the slot holds `slot`. The request
+/// starts while the activation is between its two reads of the slot.
 fn refresh_while_an_activation_reads(
 	slot: &SessionInfo,
-	recorded: bool,
 ) -> (Result<(), String>, Option<SessionInfo>, Option<Vec<u8>>) {
 	let storage = Arc::new(CleanupStorage::default());
 	let dotns =
 		StubPlatform { rpc_responder: Some(dotns_usernames_responder()), ..Default::default() };
 	let host = host_with_session(&storage, dotns, &session_to_look_up());
 	let blob = encode_persisted_session(slot);
-	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, blob.clone())).unwrap();
-	if recorded {
-		let record = usernames_record(&paseo_test_stack().run(), &blob);
-		block_on(storage.write_core_storage(CoreStorageKey::SessionUsernamesRun, record)).unwrap();
-	}
+	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, blob)).unwrap();
 
-	let (between_the_reads, resume) = storage.pause_read(CoreStorageKey::SessionUsernamesRun);
+	let (between_the_reads, resume) = storage.pause_activation_between_its_reads();
 	let activation = std::thread::spawn({
 		let host = host.clone();
 		move || block_on(host.activate_stored_session())
 	});
 	let reading = std::thread::spawn(move || block_on(between_the_reads));
-	finished(reading, "the activation reads the usernames record").expect("it is paused");
+	finished(reading, "the activation reads the slot again").expect("it is paused");
 	let (refreshed, refreshing) = std::sync::mpsc::channel();
 	let refresh = std::thread::spawn({
 		let host = host.clone();
@@ -754,7 +650,7 @@ fn a_username_refresh_waits_for_an_activation_in_progress() {
 		..selected.clone()
 	};
 
-	let (activated, current, stored) = refresh_while_an_activation_reads(&selected, false);
+	let (activated, current, stored) = refresh_while_an_activation_reads(&selected);
 
 	assert_eq!(
 		(activated, current, stored),
@@ -776,7 +672,7 @@ fn a_username_refresh_does_not_overwrite_a_sign_in_an_activation_is_reading() {
 		..unnamed_sso_session_info()
 	};
 
-	let (activated, current, stored) = refresh_while_an_activation_reads(&signed_in, true);
+	let (activated, current, stored) = refresh_while_an_activation_reads(&signed_in);
 
 	assert_eq!(
 		(activated, current, stored),
@@ -798,15 +694,8 @@ fn a_lookup_for_a_session_no_longer_selected_stores_nothing() {
 
 	block_on(host.name_session(&installed, named(&installed), Some(blob.clone())));
 
-	let read = |key| block_on(storage.read_core_storage(key)).unwrap();
-	assert_eq!(
-		(
-			host.session_state.current(),
-			read(CoreStorageKey::AuthSession),
-			read(CoreStorageKey::SessionUsernamesRun),
-		),
-		(Some(other_account), Some(blob), None)
-	);
+	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	assert_eq!((host.session_state.current(), stored), (Some(other_account), Some(blob)));
 }
 
 /// Tasks spawned on a [`Spawner`] that runs nothing by itself, in the order
@@ -905,120 +794,20 @@ fn a_lookup_that_ended_is_let_go() {
 	assert_eq!(host.username_lookups.lock().unwrap().len(), 1);
 }
 
-/// Storing the usernames a lookup found takes two writes, the blob and then
-/// its record, and either can fail. The session stays selected under the
-/// usernames found. A failed write of the blob leaves the slot and the record
-/// as they were. A failed write of the record leaves it naming the blob
-/// before, so the next start takes the usernames in the new blob for stale and
-/// looks them up again rather than vouching for them.
+/// Storing the usernames a lookup found can fail. The session stays selected
+/// under the usernames found, and the slot keeps the blob it held, whose
+/// usernames the next start looks up again.
 #[test]
 fn a_failed_write_of_the_named_session_keeps_it_selected() {
 	let installed = unnamed_sso_session_info();
 	let named = named(&installed);
-	let (blob, named_blob) =
-		(encode_persisted_session(&installed), encode_persisted_session(&named));
-	let record = usernames_record(&paseo_test_stack().run(), &blob);
-	let stored_after = |failing: CoreStorageKey| {
-		let storage = Arc::new(CleanupStorage::default());
-		let host = host_with_session(&storage, offline(), &installed);
-		block_on(storage.write_core_storage(CoreStorageKey::SessionUsernamesRun, record.clone()))
-			.unwrap();
-		*storage.write_failure.lock().unwrap() = Some(failing);
-
-		block_on(host.name_session(&installed, named.clone(), Some(blob.clone())));
-
-		let read = |key| block_on(storage.read_core_storage(key)).unwrap();
-		(
-			host.session_state.current(),
-			read(CoreStorageKey::AuthSession),
-			read(CoreStorageKey::SessionUsernamesRun),
-		)
-	};
-
-	assert_eq!(
-		[
-			stored_after(CoreStorageKey::AuthSession),
-			stored_after(CoreStorageKey::SessionUsernamesRun),
-		],
-		[
-			(Some(named.clone()), Some(blob.clone()), Some(record.clone())),
-			(Some(named), Some(named_blob), Some(record)),
-		]
-	);
-}
-
-/// A usernames record that cannot be read does not vouch for the usernames
-/// stored with the session, which may name accounts on chains that are gone.
-/// The session comes up without them, as for a record of another run, and
-/// keeps none while the lookup fails.
-#[test]
-fn a_usernames_record_that_cannot_be_read_drops_the_usernames() {
+	let blob = encode_persisted_session(&installed);
 	let storage = Arc::new(CleanupStorage::default());
-	let host = pairing_host(&storage, offline());
-	let stored = named(&unnamed_sso_session_info());
-	let blob = encode_persisted_session(&stored);
-	let record = usernames_record(&paseo_test_stack().run(), &blob);
-	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, blob)).unwrap();
-	block_on(storage.write_core_storage(CoreStorageKey::SessionUsernamesRun, record)).unwrap();
-	*storage.read_failure.lock().unwrap() = Some(CoreStorageKey::SessionUsernamesRun);
-
-	block_on(host.activate_stored_session()).expect("the stored session activates");
-
-	assert_eq!(
-		host.session_state.current(),
-		Some(SessionInfo { lite_username: None, full_username: None, ..stored })
-	);
-}
-
-/// The usernames record names the run they were read in, whichever descriptor
-/// `sequence` the runtime that read them started from. A runtime in the same
-/// run started from another copy of the descriptor, such as one republished
-/// with new endpoints, still takes them and does not look them up again.
-#[test]
-fn a_record_of_this_run_vouches_whatever_descriptor_wrote_it() {
-	let storage = Arc::new(CleanupStorage::default());
-	let host = pairing_host(&storage, offline());
-	let stored = named(&unnamed_sso_session_info());
-	let blob = encode_persisted_session(&stored);
-	let paseo = paseo_test_stack();
-	let republished = test_stack_from(
-		paseo.tld(),
-		paseo.chains().people,
-		paseo.chains().bulletin,
-		paseo.chains().asset_hub,
-		5,
-	);
-	let record = usernames_record(&republished.run(), &blob);
-	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, blob)).unwrap();
-	block_on(storage.write_core_storage(CoreStorageKey::SessionUsernamesRun, record)).unwrap();
-
-	block_on(host.activate_stored_session()).expect("the stored session activates");
-
-	assert_eq!(host.session_state.current(), Some(stored));
-}
-
-/// A runtime started from an older copy of the descriptor finds usernames a
-/// later run recorded for the stored session. What its own lookup finds goes
-/// into its session, but the slot and the record stay the later run's.
-#[test]
-fn naming_a_session_leaves_a_slot_a_later_run_recorded() {
-	let storage = Arc::new(CleanupStorage::default());
-	let installed = unnamed_sso_session_info();
 	let host = host_with_session(&storage, offline(), &installed);
-	let (blob, named) = (encode_persisted_session(&installed), named(&installed));
-	let record = usernames_record(&test_run_from([0x77; 32], 1), &blob);
-	block_on(storage.write_core_storage(CoreStorageKey::SessionUsernamesRun, record.clone()))
-		.unwrap();
+	*storage.write_failure.lock().unwrap() = Some(CoreStorageKey::AuthSession);
 
 	block_on(host.name_session(&installed, named.clone(), Some(blob.clone())));
 
-	let read = |key| block_on(storage.read_core_storage(key)).unwrap();
-	assert_eq!(
-		(
-			host.session_state.current(),
-			read(CoreStorageKey::AuthSession),
-			read(CoreStorageKey::SessionUsernamesRun),
-		),
-		(Some(named), Some(blob), Some(record))
-	);
+	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	assert_eq!((host.session_state.current(), stored), (Some(named), Some(blob)));
 }

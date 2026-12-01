@@ -11,7 +11,7 @@ use super::{
 	authority::{AuthoritySession, authority_session},
 	connected_session_ui_info, device_enc_public_key,
 	host_grants::GrantBarrier,
-	identity::{LookupOutcome, lookup_session_identity, resolve_session_identity_with_chain},
+	identity::{lookup_session_identity, resolve_session_identity_with_chain},
 	services::{DotnsReads, RuntimeServices},
 	sso_remote::{SSO_PEER_DISCONNECT_REASON, SessionDisconnects, SsoSessionKey},
 	statement_store_rpc::StatementStoreRpc,
@@ -22,8 +22,7 @@ use crate::{
 	chain_runtime::ChainRuntime,
 	host_logic::{
 		session::{
-			SessionInfo, SessionState, encode_persisted_session, usernames_record,
-			usernames_record_vouches_for,
+			SessionInfo, SessionState, encode_persisted_session,
 		},
 		session_store::SessionStoreChangeNotifier,
 	},
@@ -39,57 +38,18 @@ use std::sync::{Arc, Mutex, Weak};
 use tracing::{instrument, warn};
 use truapi::{
 	CallError, latest as api,
-	latest::{GenericError, HostRequestLoginError, HostRequestLoginResponse},
+	latest::{HostRequestLoginError, HostRequestLoginResponse},
 };
 
-/// What [`CoreStorageKey::SessionUsernamesRun`] says about the usernames in a
-/// session blob.
-enum BlobUsernames {
-	/// They were read for this blob in the run the stack's chains are in.
-	Current,
-	/// Nothing is recorded.
-	Unrecorded,
-	/// The record names another run or another blob, or cannot be read.
-	Stale,
-}
-
-impl BlobUsernames {
-	/// The session to install from a blob whose usernames are `self`, while
-	/// `selected` is selected, and whether its usernames are to be looked up
-	/// once it is installed.
-	///
-	/// Nothing waits on dotNS: usernames the core vouches for are installed as
-	/// stored, and looked up only when there are none. Unrecorded ones are kept
-	/// until a lookup answers. Stale ones are dropped, so they are looked up
-	/// on the chains the stack runs now. When `selected` is the same session,
-	/// it keeps its own usernames instead of either, so installing a blob
-	/// again does not undo a lookup.
-	fn session_to_install(
-		self,
-		session: SessionInfo,
-		selected: Option<SessionInfo>,
-	) -> (SessionInfo, bool) {
-		match (self, selected) {
-			(Self::Current, _) => {
-				let look_up = !session.has_username();
-				(session, look_up)
-			},
-			(_, Some(selected)) if selected.is_same_session(&session) => (selected, true),
-			(Self::Unrecorded, _) => (session, true),
-			(Self::Stale, _) => {
-				(SessionInfo { lite_username: None, full_username: None, ..session }, true)
-			},
-		}
+/// The session to install from a stored or host-supplied `session` while
+/// `selected` is selected: `selected` itself when it is the same session, so
+/// installing a blob again does not undo a username lookup, and `session`
+/// otherwise. Its usernames are looked up once it is installed.
+fn session_to_install(session: SessionInfo, selected: Option<SessionInfo>) -> SessionInfo {
+	match selected {
+		Some(selected) if selected.is_same_session(&session) => selected,
+		_ => session,
 	}
-}
-
-/// What the dotNS lookup a login ran before storing its session gave.
-enum LoginLookup {
-	/// dotNS answered, with usernames or with none, in the run the stack's
-	/// chains are in.
-	Answered,
-	/// The lookup failed, so the session may lack usernames it has.
-	Failed,
 }
 
 /// Keeps grants for the paired session and hears when that session changes.
@@ -234,67 +194,14 @@ pub struct SsoRequestService {
 }
 
 impl SsoRequestService {
-	/// What the `SessionUsernamesRun` record says about the usernames in
-	/// `blob`.
-	///
-	/// The core records the run together with a hash of the blob it stored,
-	/// so a blob the host keeps elsewhere, which may be a copy from before a
-	/// wipe, is current only when it is that same blob. A record that cannot
-	/// be read is stale: looking the usernames up again costs a lookup, and
-	/// keeping stale ones would name accounts on chains that are gone.
-	async fn blob_usernames(&self, blob: &[u8]) -> BlobUsernames {
-		match self.platform.read_core_storage(CoreStorageKey::SessionUsernamesRun).await {
-			Ok(None) => BlobUsernames::Unrecorded,
-			Ok(Some(record))
-				if usernames_record_vouches_for(&self.host_config.stack.run(), &record, blob) =>
-			{
-				BlobUsernames::Current
-			},
-			Ok(Some(_)) | Err(_) => BlobUsernames::Stale,
-		}
-	}
-
-	/// Records that the usernames in `blob`, the blob in the `AuthSession`
-	/// slot, were read in the run the stack's chains are in. A failed write
-	/// leaves the earlier record, so they are looked up again on the next
-	/// start.
-	async fn record_usernames(&self, blob: &[u8]) {
-		let record = usernames_record(&self.host_config.stack.run(), blob);
-		let written = self
-			.platform
-			.write_core_storage(CoreStorageKey::SessionUsernamesRun, record)
-			.await;
-		if let Err(error) = written {
-			warn!(reason = %error.reason, "recording the run of the session's usernames failed");
-		}
-	}
-
-	/// Writes `blob` to the `AuthSession` slot. Its usernames were read in
-	/// the run the stack's chains are in, which is recorded once it is
-	/// stored.
-	async fn store_session(&self, blob: Vec<u8>) -> Result<(), GenericError> {
-		self.platform
-			.write_core_storage(CoreStorageKey::AuthSession, blob.clone())
-			.await?;
-		self.record_usernames(&blob).await;
-		Ok(())
-	}
-
 	/// Looks up the usernames of `installed`, a session installed without
 	/// waiting for them, and puts what it finds in the session while it is
-	/// still selected.
+	/// still selected, and in the `AuthSession` slot while that still holds
+	/// `stored`, the blob `installed` came from. A failed lookup changes
+	/// nothing, so a device that was offline keeps the stored usernames.
 	///
-	/// `stored` is the `AuthSession` blob `installed` came from. While the
-	/// slot still holds it, the slot is rewritten with the usernames found
-	/// and their run is recorded. A failed lookup changes nothing, so the
-	/// next start looks again and a stored username is never lost to a
-	/// device that was offline.
-	///
-	/// The service owns the lookup. Dropping the service, which happens once
-	/// every part of the runtime that holds it has dropped, stops a lookup
-	/// still waiting on dotNS, which then writes nothing, and the dotNS read
-	/// stops once no other lookup waits on it. A lookup dotNS has answered
-	/// holds the service until it has stored what it found.
+	/// Dropping the service stops a lookup still waiting on dotNS, which then
+	/// writes nothing.
 	fn look_up_usernames_in_background(&self, installed: SessionInfo, stored: Option<Vec<u8>>) {
 		let (ending, ended) = oneshot::channel();
 		let lookup = self.look_up_usernames(installed, stored);
@@ -320,12 +227,9 @@ impl SsoRequestService {
 		let service = self.weak_self.clone();
 		async move {
 			let outcome = lookup_session_identity(&reads, &chain, asset_hub, &installed).await;
-			let (lite_username, full_username) = match outcome {
-				LookupOutcome::Found(identity) => identity.into_usernames(),
-				LookupOutcome::NoRecord => (None, None),
-				LookupOutcome::Failed => return,
+			let Some(named) = outcome.named(&installed) else {
+				return;
 			};
-			let named = SessionInfo { lite_username, full_username, ..installed.clone() };
 			if let Some(service) = service.upgrade() {
 				service.name_session(&installed, named, stored).await;
 			}
@@ -363,8 +267,7 @@ impl SsoRequestService {
 	}
 
 	/// Rewrites the `AuthSession` slot with `named` while it still holds
-	/// `stored`, and records the run of its usernames. A slot whose usernames
-	/// a later run of the stack recorded is left as it is, with its record.
+	/// `stored`.
 	async fn store_named_session(&self, stored: &[u8], named: &SessionInfo) {
 		match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
 			Ok(Some(latest)) if latest == stored => {},
@@ -374,16 +277,12 @@ impl SsoRequestService {
 				return;
 			},
 		}
-		let record = self.platform.read_core_storage(CoreStorageKey::SessionUsernamesRun).await;
-		if let Ok(Some(record)) = record &&
-			self.host_config.stack.run().later_run_stamped(&record)
-		{
-			return;
-		}
 		let blob = encode_persisted_session(named);
 		if blob == stored {
-			self.record_usernames(&blob).await;
-		} else if let Err(error) = self.store_session(blob).await {
+			return;
+		}
+		if let Err(error) = self.platform.write_core_storage(CoreStorageKey::AuthSession, blob).await
+		{
 			warn!(reason = %error.reason, "storing the session's usernames failed");
 		}
 	}
@@ -516,10 +415,7 @@ impl SsoRequestService {
 	async fn install_external_session(&self, blob: &[u8]) -> Result<(), String> {
 		let _activation = self.session_store_activation.lock().await;
 		let session = crate::host_logic::session::decode_persisted_session(blob)?;
-		let (session, look_up) = self
-			.blob_usernames(blob)
-			.await
-			.session_to_install(session, self.session_state.current());
+		let session = session_to_install(session, self.session_state.current());
 		self.invalidate_login_attempts();
 		let activation_epoch = self.advance_session_lifecycle();
 		#[cfg(test)]
@@ -527,7 +423,7 @@ impl SsoRequestService {
 		let installed = self
 			.set_connected_session_if_current(session.clone(), activation_epoch, true)
 			.await;
-		if installed && look_up {
+		if installed {
 			self.look_up_usernames_in_background(session, None);
 		}
 		Ok(())
@@ -583,10 +479,7 @@ impl SsoRequestService {
 				return Err(StoredSessionActivationError::Invalid(error));
 			},
 		};
-		let (session, look_up) = self
-			.blob_usernames(&blob)
-			.await
-			.session_to_install(session, self.session_state.current());
+		let session = session_to_install(session, self.session_state.current());
 		let barrier = self.owner.write_barrier().await;
 		self.drain_session_deletions(&barrier).await;
 		if self.session_epoch() != activation_epoch {
@@ -595,11 +488,9 @@ impl SsoRequestService {
 		let latest = self.platform.read_core_storage(CoreStorageKey::AuthSession).await;
 		let error = match latest {
 			Ok(latest) if latest.as_deref() == Some(blob.as_slice()) => None,
-			// A slot that now holds the selected session, as another origin
-			// sharing it stores it after its own lookup, or any blob while none
-			// is selected, ends nothing. The change notification for that write
-			// reconciles it. This core's own renames wait for the activation, and
-			// its logins and clears move the epoch checked above.
+			// The selected session stored again, as another origin sharing the
+			// slot does after its own lookup, or any blob while none is
+			// selected, ends nothing: the change notification reconciles it.
 			Ok(Some(latest))
 				if self.session_state.current().is_none_or(|selected| {
 					crate::host_logic::session::decode_persisted_session(&latest)
@@ -626,11 +517,7 @@ impl SsoRequestService {
 		if !self.install_session_if_current(session.clone(), activation_epoch, false, None) {
 			return Err(StoredSessionActivationError::Changed);
 		}
-		// The lookup also rewrites a blob stored in an earlier layout, which
-		// has no record and so is always looked up.
-		if look_up {
-			self.look_up_usernames_in_background(session, Some(blob));
-		}
+		self.look_up_usernames_in_background(session, Some(blob));
 		self.drain_session_deletions(&barrier).await;
 		Ok(())
 	}
@@ -660,15 +547,10 @@ impl SsoRequestService {
 		});
 	}
 
-	/// Stores and installs `session`, the one a login paired. Its usernames'
-	/// run is recorded only when `lookup` answered. A record would vouch for a
-	/// blob that may lack usernames, and installing that blob again would
-	/// replace the ones a later lookup found.
 	async fn commit_login_session(
 		&self,
 		session: &SessionInfo,
 		generation: u64,
-		lookup: LoginLookup,
 	) -> Result<bool, truapi::latest::GenericError> {
 		let barrier = self.owner.write_barrier().await;
 		if !self.is_current_login_attempt(generation) {
@@ -707,9 +589,6 @@ impl SsoRequestService {
 				epoch = latest_epoch;
 			}
 			if self.install_session_if_current(session.clone(), epoch, false, Some(generation)) {
-				if matches!(lookup, LoginLookup::Answered) {
-					self.record_usernames(&blob).await;
-				}
 				return Ok(true);
 			}
 		}

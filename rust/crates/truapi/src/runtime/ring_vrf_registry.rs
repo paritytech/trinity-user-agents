@@ -178,13 +178,10 @@ impl RingVrfRegistryStore {
 	/// A registry kept in `platform`'s storage for the host that runs `stack`.
 	///
 	/// A wipe replaces a stack's chains and the rings on them, so a registry
-	/// is stored with the run it was written in. One read in a later run
+	/// is stored with the run it was written in. One read in another run
 	/// loses the rings on the chains that run lost, as
 	/// [`StackRun::lost_since`] tells, and keeps every other ring. One stored
-	/// without a run is not read. One a later run of the stack stored, which a
-	/// runtime started from an older copy of the descriptor finds, reads as
-	/// empty and is left as it is: updates are kept in this store only, and
-	/// each write checks the stored registry again first.
+	/// without a run is not read.
 	pub fn new(platform: Arc<dyn Platform>, stack: &Stack) -> Arc<Self> {
 		Arc::new(Self {
 			platform,
@@ -351,9 +348,6 @@ impl RingVrfRegistryStore {
 		let key = CoreStorageKey::RingVrfRegistry { root_public_key };
 		let stored = self.platform.read_core_storage(key.clone()).await.map_err(storage_error)?;
 		let snapshot = match stored.as_deref().and_then(StackRun::split_stamped) {
-			Some((stored_in, _)) if stored_in.is_later_than(&self.run) => {
-				RegistrySnapshot::default()
-			},
 			Some((stored_in, value)) => match decode_snapshot(value) {
 				Ok(snapshot) => snapshot.without_rings_lost(&stored_in, &self.run),
 				Err(error) => {
@@ -385,19 +379,13 @@ impl RingVrfRegistryStore {
 		{
 			return Ok(());
 		}
-		let key = CoreStorageKey::RingVrfRegistry { root_public_key };
-		let stored = self.platform.read_core_storage(key.clone()).await.map_err(storage_error)?;
-		if stored.as_deref().is_some_and(|stored| self.run.later_run_stamped(stored)) {
-			tracing::warn!(
-				"a later run of the stack stored the ring-VRF registry; keeping this update in \
-				 memory only"
-			);
-		} else {
-			self.platform
-				.write_core_storage(key, self.run.stamp(&snapshot.encode()))
-				.await
-				.map_err(storage_error)?;
-		}
+		self.platform
+			.write_core_storage(
+				CoreStorageKey::RingVrfRegistry { root_public_key },
+				self.run.stamp(&snapshot.encode()),
+			)
+			.await
+			.map_err(storage_error)?;
 		self.cache
 			.lock()
 			.expect("ring-VRF registry cache mutex poisoned")

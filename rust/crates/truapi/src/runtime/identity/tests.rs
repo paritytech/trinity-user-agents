@@ -127,6 +127,37 @@ fn in_core_lookup_resolves_usernames_at_the_best_block() {
 	);
 }
 
+/// Both hosts take a session's usernames from what the lookup answered. dotNS
+/// holding no username clears the ones the session carried, so a username
+/// read before a wipe does not stay. A failed lookup says nothing about them,
+/// so a device that is offline keeps them.
+#[test]
+fn a_lookup_names_a_session_only_when_dotns_answered() {
+	let chain = ChainRuntime::new(Arc::new(ScriptedAssetHub::new()), Spawner::for_test());
+	let session = SessionInfo {
+		lite_username: Some("stale.07".to_string()),
+		..session_without_usernames([0x11; 32], ACCOUNT)
+	};
+	let found = futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		&session,
+	));
+	let usernames = |outcome: LookupOutcome| {
+		outcome.named(&session).map(|named| (named.lite_username, named.full_username))
+	};
+
+	assert_eq!(
+		[usernames(found), usernames(LookupOutcome::NoRecord), usernames(LookupOutcome::Failed)],
+		[
+			Some((Some("alice.01".to_string()), Some("myproject".to_string()))),
+			Some((None, None)),
+			None
+		]
+	);
+}
+
 /// Labels the controller did not issue are no username, so an identity
 /// account holding only those must not stop the root-key fallback.
 #[test]

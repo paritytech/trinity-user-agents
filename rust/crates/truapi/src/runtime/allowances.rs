@@ -1,6 +1,6 @@
 //! Retained allowance scopes and paired-session storage encoding.
 
-use crate::platform::{CoreStorage, CoreStorageKey, ProductId, StackRun, Stamped};
+use crate::platform::{CoreStorage, CoreStorageKey, ProductId, StackRun};
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::GenericError;
 
@@ -93,11 +93,7 @@ pub async fn read_allowance_key(
 }
 
 /// Persist an allowance key, replacing any prior key for the same
-/// `(product_id, resource)`.
-///
-/// Keys a later run of the stack stored are left as they are, and this key
-/// is not stored: a runtime started from an older copy of the descriptor
-/// must not write over them.
+/// `(product_id, resource)`. Keys another run stored are replaced.
 pub async fn write_allowance_key(
 	storage: &(impl CoreStorage + ?Sized),
 	run: &StackRun,
@@ -106,14 +102,7 @@ pub async fn write_allowance_key(
 	resource: AllowanceResource,
 	slot_account_key: Vec<u8>,
 ) -> Result<(), AuthorityError> {
-	let stored = storage.read_core_storage(storage_key(session)?).await.map_err(storage_error)?;
-	if stored.as_deref().is_some_and(|blob| run.later_run_stamped(blob)) {
-		tracing::warn!(
-			"allowance keys a later run of the stack stored are kept; not storing this one"
-		);
-		return Ok(());
-	}
-	let mut entries = entries_in(run, stored.as_deref())?;
+	let mut entries = read_entries(storage, run, session).await?;
 	entries.retain(|entry| !(&entry.product_id == product_id && entry.resource == resource));
 	entries.push(StoredAllowanceEntry {
 		product_id: product_id.clone(),
@@ -150,12 +139,10 @@ pub async fn remove_allowance_key(
 /// Remove every persisted allowance key for `product_id` in the active SSO
 /// session while preserving entries owned by other products.
 ///
-/// Keys stored in an earlier run, or without a run, are cleared whole rather
+/// Keys stored in another run, or without a run, are cleared whole rather
 /// than sorted by product: the product's key must not come back when the
 /// stack returns to that run, and this run would replace them on its next
-/// write anyway. Keys a later run stored lose the product's entries and keep
-/// that run's stamp, so the key does not come back when the later run starts
-/// again.
+/// write anyway.
 pub async fn clear_product_allowance_keys(
 	storage: &(impl CoreStorage + ?Sized),
 	run: &StackRun,
@@ -166,12 +153,8 @@ pub async fn clear_product_allowance_keys(
 	let Some(blob) = storage.read_core_storage(key.clone()).await.map_err(storage_error)? else {
 		return Ok(());
 	};
-	let (later_run, stored) = match run.read(&blob) {
-		Stamped::ThisRun(value) => (None, Some(value)),
-		Stamped::LaterRun { run, value } => (Some(run), Some(value)),
-		Stamped::Stale => (None, None),
-	};
-	let Some(mut entries) = stored.and_then(|value| decode_entries(value).ok()) else {
+	let Some(mut entries) = run.read_stamped(&blob).and_then(|value| decode_entries(value).ok())
+	else {
 		return storage.clear_core_storage(key).await.map_err(storage_error);
 	};
 	let before = entries.len();
@@ -183,7 +166,7 @@ pub async fn clear_product_allowance_keys(
 		storage.clear_core_storage(key).await.map_err(storage_error)
 	} else {
 		storage
-			.write_core_storage(key, encode_entries(later_run.as_ref().unwrap_or(run), entries))
+			.write_core_storage(key, encode_entries(run, entries))
 			.await
 			.map_err(storage_error)
 	}
@@ -205,15 +188,7 @@ async fn read_entries(
 	session: &SessionInfo,
 ) -> Result<Vec<StoredAllowanceEntry>, AuthorityError> {
 	let stored = storage.read_core_storage(storage_key(session)?).await.map_err(storage_error)?;
-	entries_in(run, stored.as_deref())
-}
-
-/// The keys in `stored`, a value read from storage, that `run` stamped.
-fn entries_in(
-	run: &StackRun,
-	stored: Option<&[u8]>,
-) -> Result<Vec<StoredAllowanceEntry>, AuthorityError> {
-	match stored.and_then(|blob| run.read_stamped(blob)) {
+	match stored.as_deref().and_then(|blob| run.read_stamped(blob)) {
 		Some(blob) => decode_entries(blob),
 		None => Ok(Vec::new()),
 	}

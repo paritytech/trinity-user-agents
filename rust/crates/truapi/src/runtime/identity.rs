@@ -150,6 +150,20 @@ pub enum LookupOutcome {
 	Failed,
 }
 
+impl LookupOutcome {
+	/// `session` with the usernames this lookup answered, none when dotNS
+	/// holds no username for it, or `None` when the lookup failed and says
+	/// nothing about them.
+	pub fn named(self, session: &SessionInfo) -> Option<SessionInfo> {
+		let (lite_username, full_username) = match self {
+			Self::Found(identity) => identity.into_usernames(),
+			Self::NoRecord => (None, None),
+			Self::Failed => return None,
+		};
+		Some(SessionInfo { lite_username, full_username, ..session.clone() })
+	}
+}
+
 /// Looks up `account`'s dotNS identity, retrying transient failures against the
 /// warmed connection.
 async fn lookup_with_retries(

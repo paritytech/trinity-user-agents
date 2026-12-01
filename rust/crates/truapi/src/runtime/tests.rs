@@ -742,7 +742,7 @@ fn host_in_generation(
 	let identity = StackIdentity { id: "stack".to_string(), generation: generation.to_string() };
 	let chains = dot_test_stack().chains().clone();
 	let allowed = crate::platform::ReservedValuesPolicy::ALLOWED;
-	let stack = Stack::new(identity, "paseo".to_string(), "dot".to_string(), chains, 0, &allowed)
+	let stack = Stack::new(identity, "paseo".to_string(), "dot".to_string(), chains, &allowed)
 		.expect("test stack is valid");
 	let product = ProductContext::new(ProductId::for_test("unknown.dot"));
 	ProductRuntimeHost::new_pairing_for_tests(
@@ -8622,13 +8622,10 @@ fn external_session_activation_replaces_and_fences_the_previous_session() {
 #[test]
 fn stored_session_activation_resolves_after_connected_installation() {
 	let stored = sso_session_info();
-	let platform = Arc::new(
-		StubPlatform {
-			session_blob: Some(encode_persisted_session(&stored)),
-			..Default::default()
-		}
-		.with_usernames_read_in_this_run(),
-	);
+	let platform = Arc::new(StubPlatform {
+		session_blob: Some(encode_persisted_session(&stored)),
+		..Default::default()
+	});
 	let (host, pairing_host) =
 		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 

@@ -2,10 +2,10 @@
 
 use crate::{
 	host_logic::{
-		session::{SessionInfo, encode_persisted_session, usernames_record},
+		session::{SessionInfo, encode_persisted_session},
 		statement_store::SUBMIT_STATEMENT_METHOD,
 	},
-	platform::{AuthState, CoreStorage, CoreStorageKey, Stack, StackRun},
+	platform::{AuthState, CoreStorage, CoreStorageKey, Stack},
 	runtime::{
 		ProductRuntimeHost,
 		sso_request_service::SsoRequestService,
@@ -250,13 +250,10 @@ fn idle_peer_disconnect_monitor_clears_session_store_and_broadcasts() {
 #[test]
 fn store_notification_during_external_activation_restores_persisted_session() {
 	let persisted = sso_session_info();
-	let platform = Arc::new(
-		StubPlatform {
-			session_blob: Some(encode_persisted_session(&persisted)),
-			..Default::default()
-		}
-		.with_usernames_read_in_this_run(),
-	);
+	let platform = Arc::new(StubPlatform {
+		session_blob: Some(encode_persisted_session(&persisted)),
+		..Default::default()
+	});
 	let (host, pairing_host) =
 		ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
 	pairing_host.session().clone().start_session_store_sync(Spawner::for_test());
@@ -363,13 +360,10 @@ fn a_product_reset_during_activation_keeps_the_new_session() {
 #[test]
 fn session_store_sync_restores_valid_blob_from_tick() {
 	let stored = sso_session_info();
-	let platform = Arc::new(
-		StubPlatform {
-			session_blob: Some(encode_persisted_session(&stored)),
-			..Default::default()
-		}
-		.with_usernames_read_in_this_run(),
-	);
+	let platform = Arc::new(StubPlatform {
+		session_blob: Some(encode_persisted_session(&stored)),
+		..Default::default()
+	});
 	let (host, pairing_host) =
 		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 
@@ -416,13 +410,10 @@ fn session_store_sync_announces_a_signed_out_boot() {
 #[test]
 fn session_store_sync_announces_a_restored_boot_once() {
 	let stored = sso_session_info();
-	let platform = Arc::new(
-		StubPlatform {
-			session_blob: Some(encode_persisted_session(&stored)),
-			..Default::default()
-		}
-		.with_usernames_read_in_this_run(),
-	);
+	let platform = Arc::new(StubPlatform {
+		session_blob: Some(encode_persisted_session(&stored)),
+		..Default::default()
+	});
 	let (_host, pairing_host) =
 		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 
@@ -443,13 +434,10 @@ fn session_store_sync_announces_a_restored_boot_once() {
 #[test]
 fn session_store_sync_stays_silent_on_an_unchanged_tick() {
 	let stored = sso_session_info();
-	let platform = Arc::new(
-		StubPlatform {
-			session_blob: Some(encode_persisted_session(&stored)),
-			..Default::default()
-		}
-		.with_usernames_read_in_this_run(),
-	);
+	let platform = Arc::new(StubPlatform {
+		session_blob: Some(encode_persisted_session(&stored)),
+		..Default::default()
+	});
 	let (_host, pairing_host) =
 		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 
@@ -478,13 +466,10 @@ fn session_store_sync_replaces_valid_blob_and_broadcasts_connected() {
 	let mut replacement = sso_session_info();
 	replacement.public_key = [0x44; 32];
 	let (host, pairing_host) = ProductRuntimeHost::new_compat_with_pairing(
-		Arc::new(
-			StubPlatform {
-				session_blob: Some(encode_persisted_session(&replacement)),
-				..Default::default()
-			}
-			.with_usernames_read_in_this_run(),
-		),
+		Arc::new(StubPlatform {
+			session_blob: Some(encode_persisted_session(&replacement)),
+			..Default::default()
+		}),
 		Spawner::for_test(),
 	);
 	install_pairing_session(&host, sso_session_info());
@@ -576,13 +561,10 @@ fn session_store_sync_clears_once_on_initial_persistent_read_error() {
 #[test]
 fn disconnect_emits_disconnected_auth_state_after_store_sync_connected() {
 	let stored = sso_session_info();
-	let platform = Arc::new(
-		StubPlatform {
-			session_blob: Some(encode_persisted_session(&stored)),
-			..Default::default()
-		}
-		.with_usernames_read_in_this_run(),
-	);
+	let platform = Arc::new(StubPlatform {
+		session_blob: Some(encode_persisted_session(&stored)),
+		..Default::default()
+	});
 	let (host, pairing_host) =
 		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
 	pairing_host.session().clone().start_session_store_sync(Spawner::for_test());
@@ -659,11 +641,6 @@ fn unserved_stack() -> Stack {
 	test_stack("paseo", [0; 32], [0xbb; 32], UNSERVED_GENESIS)
 }
 
-/// The run of the [`unserved_stack`] before a wipe replaced its Asset Hub.
-fn run_before_the_wipe() -> StackRun {
-	test_run([0x99; 32])
-}
-
 /// A pairing host over `storage` on the [`unserved_stack`].
 fn pairing_host_on_unserved_asset_hub(storage: Arc<MemoryCoreStorage>) -> Arc<PairingHost> {
 	let platform =
@@ -678,21 +655,12 @@ fn pairing_host_on_unserved_asset_hub(storage: Arc<MemoryCoreStorage>) -> Arc<Pa
 	PairingHost::new(services, config)
 }
 
-/// Stores `blob` as the core's session and `record` as what the core recorded
-/// about its usernames.
-fn seed_session(storage: &MemoryCoreStorage, blob: &[u8], record: Option<Vec<u8>>) {
-	futures::executor::block_on(async {
-		storage
-			.write_core_storage(CoreStorageKey::AuthSession, blob.to_vec())
-			.await
-			.expect("memory storage writes");
-		if let Some(record) = record {
-			storage
-				.write_core_storage(CoreStorageKey::SessionUsernamesRun, record)
-				.await
-				.expect("memory storage writes");
-		}
-	});
+/// Stores `blob` as the core's session.
+fn seed_session(storage: &MemoryCoreStorage, blob: &[u8]) {
+	futures::executor::block_on(
+		storage.write_core_storage(CoreStorageKey::AuthSession, blob.to_vec()),
+	)
+	.expect("memory storage writes");
 }
 
 /// The username of the session `pairing_host` has installed.
@@ -704,85 +672,40 @@ fn installed_username(pairing_host: &PairingHost) -> Option<Option<String>> {
 		.map(|session| session.lite_username)
 }
 
-/// After a wipe a stack keeps its id and its chains are new. A username read
-/// from the old chains names an account that may not exist on the new ones,
-/// so the session comes back at once without it, to be looked up again. A
-/// blob with nothing recorded, as when a host keeps the session itself, keeps
-/// its username until a lookup answers, and so does one recorded in this run.
-/// The stored and the external path agree, so a host that starts offline
-/// still shows the username.
+/// A session comes back at once with the usernames in its blob, from the slot
+/// or from the host, and its usernames are looked up afterwards. A host that
+/// starts offline, where that lookup fails, still shows the username.
 #[test]
-fn a_session_comes_back_at_once_with_only_the_usernames_it_may_keep() {
+fn a_session_comes_back_at_once_with_its_stored_usernames() {
 	let blob = encode_persisted_session(&sso_session_info());
-	for (record, kept) in [
-		(Some(usernames_record(&run_before_the_wipe(), &blob)), false),
-		(None, true),
-		(Some(usernames_record(&unserved_stack().run(), &blob)), true),
-	] {
-		let storage = Arc::new(MemoryCoreStorage::default());
-		seed_session(&storage, &blob, record);
-
-		let stored = pairing_host_on_unserved_asset_hub(storage.clone());
-		futures::executor::block_on(stored.session().activate_stored_session())
-			.expect("the stored session activates");
-		let external = pairing_host_on_unserved_asset_hub(storage);
-		futures::executor::block_on(external.session().activate_external_session(&blob))
-			.expect("the external session activates");
-
-		let username = Some(kept.then(|| "alice".to_string()));
-		assert_eq!(
-			(installed_username(&stored), installed_username(&external)),
-			(username.clone(), username),
-			"kept: {kept}"
-		);
-	}
-}
-
-/// A host that keeps the session itself hands the core the same copy on every
-/// start, and the core never rewrites it. The core vouches only for the blob
-/// it stored: once it rewrote its own copy in the new run, a copy kept from
-/// before the wipe still does not bring back the username read from the old
-/// chains, on this start or the next. The blob the core vouches for keeps its
-/// username.
-#[test]
-fn a_session_the_host_keeps_never_brings_back_a_username_from_before_a_wipe() {
-	let run = unserved_stack().run();
-	let kept_copy = encode_persisted_session(&sso_session_info());
-	let rewritten = encode_persisted_session(&unnamed_sso_session_info());
 	let storage = Arc::new(MemoryCoreStorage::default());
-	seed_session(&storage, &rewritten, Some(usernames_record(&run, &rewritten)));
+	seed_session(&storage, &blob);
 
-	let usernames = [(); 2].map(|()| {
-		let pairing_host = pairing_host_on_unserved_asset_hub(storage.clone());
-		futures::executor::block_on(pairing_host.session().activate_external_session(&kept_copy))
-			.expect("the external session activates");
-		installed_username(&pairing_host)
-	});
-
-	let vouched = Arc::new(MemoryCoreStorage::default());
-	seed_session(&vouched, &kept_copy, Some(usernames_record(&run, &kept_copy)));
-	let pairing_host = pairing_host_on_unserved_asset_hub(vouched);
-	futures::executor::block_on(pairing_host.session().activate_external_session(&kept_copy))
+	let stored = pairing_host_on_unserved_asset_hub(storage.clone());
+	futures::executor::block_on(stored.session().activate_stored_session())
+		.expect("the stored session activates");
+	let external = pairing_host_on_unserved_asset_hub(storage);
+	futures::executor::block_on(external.session().activate_external_session(&blob))
 		.expect("the external session activates");
 
+	let alice = Some(Some("alice".to_string()));
 	assert_eq!(
-		(usernames, installed_username(&pairing_host)),
-		([Some(None), Some(None)], Some(Some("alice".to_string())))
+		(installed_username(&stored), installed_username(&external)),
+		(alice.clone(), alice)
 	);
 }
 
 /// A session is installed without waiting for its usernames, which can take
 /// the whole lookup budget on a slow chain. A host that activates a session
 /// only to sign it out, or restores one after an update, must not wait on
-/// dotNS, and neither must a session whose account has no username. Here no
-/// spawned task ever runs, so the lookup each activation starts is never
-/// answered, and a session that needs none starts fewer tasks.
+/// dotNS. Here no spawned task ever runs, so the lookup each activation
+/// starts is never answered.
 #[test]
 fn activating_a_session_does_not_wait_for_its_usernames() {
 	let activate = |session: SessionInfo| {
 		let blob = encode_persisted_session(&session);
 		let storage = Arc::new(MemoryCoreStorage::default());
-		seed_session(&storage, &blob, Some(usernames_record(&paseo_test_stack().run(), &blob)));
+		seed_session(&storage, &blob);
 		let platform = Arc::new(StubPlatform {
 			core_storage_override: Some(storage),
 			..StubPlatform::default()
@@ -809,11 +732,10 @@ fn activating_a_session_does_not_wait_for_its_usernames() {
 		(activated, installed_username(&pairing_host), started)
 	};
 
-	let (activated, installed, started_with_lookups) = activate(unnamed_sso_session_info());
-	let (_, _, started_without_lookups) = activate(sso_session_info());
+	let (activated, installed, started) = activate(sso_session_info());
 
 	assert_eq!(
-		(activated, installed, started_with_lookups > started_without_lookups),
-		(Ok((Ok(()), Ok(()))), Some(None), true)
+		(activated, installed, started > 0),
+		(Ok((Ok(()), Ok(()))), Some(Some("alice".to_string())), true)
 	);
 }

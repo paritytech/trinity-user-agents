@@ -656,8 +656,7 @@ impl HostRuntime<PairingHost> {
 	///
 	/// Success means decoding, replacement fencing, and connected-session
 	/// installation have completed. The session's usernames are looked up
-	/// afterwards when the core does not vouch for the ones in the blob, or
-	/// the blob has none.
+	/// afterwards.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_external_session"))]
 	pub async fn activate_external_session(&self, blob: &[u8]) -> Result<(), v01::GenericError> {
 		self.role.session().activate_external_session(blob).await.map_err(Into::into)
@@ -668,8 +667,7 @@ impl HostRuntime<PairingHost> {
 	/// Success means decoding, stale-read fencing, and connected-session
 	/// installation have completed, so product frames may immediately use the
 	/// restored authority session. The session's usernames are looked up
-	/// afterwards when the core does not vouch for the ones in the blob, or
-	/// the blob has none.
+	/// afterwards.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_stored_session"))]
 	pub async fn activate_stored_session(&self) -> Result<(), v01::GenericError> {
 		self.role.session().activate_stored_session().await.map_err(Into::into)

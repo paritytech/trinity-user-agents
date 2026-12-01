@@ -141,38 +141,16 @@ hashes, and stops using what it read from the old chains:
 
 The session and stored permissions stay.
 
-A runtime that starts on an earlier run than the values in storage, as when
-the stored descriptor could not be read and it started from the bundled copy,
-or when two tabs that share storage start on either side of a refresh, leaves
-what the later run stored as it is. The descriptor's `sequence` tells which
-run of the stack came later. Such a runtime reads none of those values: it
-keeps allowance keys and ring-VRF registry updates in memory but does not
-store them, and it does not cache manifests, until the host builds it again on
-the later run. Revoking a product still removes its allowance keys there, and
-signing out still clears the session's allowance keys in every run.
-
 A session restored from storage or passed to `activateExternalSession` comes up
-at once, and the core looks its usernames up afterwards. If the lookup fails,
-as on an offline device, nothing changes. If it finds no username, the stored
-ones are cleared. If it finds usernames the session did not carry,
+at once with the usernames in its blob, and the core looks them up on every
+activation. If the lookup fails, as on an offline device, nothing changes, so
+after a wipe the old usernames show until a lookup answers. If it changes them,
+including when it finds no username and clears them,
 `account.connectionStatusSubscribe` reports `Connected` again and the host gets
 another `AuthState.Connected` with them.
 
-The core records in the `SessionUsernamesRun` slot which run it read the
-usernames in, with a hash of the `AuthSession` blob. A session whose record
-names another run or another blob, or cannot be read, comes up without
-usernames until a lookup answers, so a start after a wipe on an offline device
-shows no username. With no record at all, as for a blob stored before this
-version or a host that does not keep `SessionUsernamesRun`, the session keeps
-the usernames in its blob until then, also after a wipe. If you keep `AuthSession` under a key of your
-own, such as one shared between origins, keep `SessionUsernamesRun` next to
-it. For a blob passed to `activateExternalSession` that the slot does not
-cover, the core looks the usernames up on every activation.
-
-Activating the session that is already selected keeps it: its permissions and
-the requests waiting on it stay. It keeps the usernames it has and looks them
-up again, unless `SessionUsernamesRun` covers the new blob, whose usernames it
-then takes.
+Activating the session that is already selected keeps it: its permissions, the
+requests waiting on it and its usernames stay.
 
 ## Bundler requirements
 
