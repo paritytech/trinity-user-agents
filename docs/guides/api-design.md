@@ -40,9 +40,9 @@ An endpoint that submits transactions or reads chain state defines its behaviour
 in each of these cases. It does not treat inclusion as final.
 
 The core's [transaction durability engine](../design/transaction-durability-engine.md)
-submits transactions, follows each one to a final status and recovers that
-status after a crash. Build on it rather than tracking transactions in the
-endpoint.
+submits transactions and tracks each one until its status is final. It resumes
+tracking after a crash. An endpoint submits its transactions through the engine
+and does not track them itself.
 
 ### Expect a crash at any point
 
@@ -53,9 +53,9 @@ effect.
 ### Define what happens after account recovery
 
 A user can recover their account on a new device that holds none of the old
-device's local data. If an endpoint stores data locally whose loss affects the
-user, define how the host restores that data. Caches and data the endpoint can
-rebuild need no restoration. Use the first source that applies:
+device's local data. If an endpoint stores local data that the user needs,
+define how the host restores that data. Caches and data the endpoint can rebuild
+need no restoration. Use the first source that applies:
 
 1. Read data that is reflected on chain back from the chain.
 2. Transfer data that exists only locally from the old device.
@@ -79,8 +79,8 @@ When an endpoint lets a product manage a collection of items:
 
 ### Make long operations asynchronous
 
-If an operation can take longer than 500 ms, split it into two calls. One call
-submits the operation, and the other observes its status.
+If an operation can take longer than 500 ms, split it into two calls. The submit
+call starts the operation, and the status call streams its status.
 
 The product must be able to find an operation again after a crash or an account
 recovery. The operation id therefore comes from one of these sources:
@@ -90,11 +90,11 @@ recovery. The operation id therefore comes from one of these sources:
   passed.
 - A separate endpoint lists the product's operations with their ids.
 
-Two calls keep resubmission simple. The submit call rejects an id it already
-holds, and the observe call reports the status for that id. A single call that
-submits the operation and streams its status is an alternative. Use it only when
-a resubmitted id cannot conflict with the operation already stored under it. A
-resubmission whose arguments differ from the stored ones is such a conflict.
+With two calls, the submit call rejects an id that is already in use, and the
+status call reports the status for that id. A single call that submits the
+operation and streams its status is an alternative. Use it only when a
+resubmitted id cannot conflict with the stored operation. A resubmitted id with
+different arguments is such a conflict.
 
 For example, a payment top-up split into two calls with a product-provided id:
 
@@ -113,9 +113,8 @@ enum PaymentTopUpErr { InvalidSource, AlreadyExists, SourceBusy }
 ### Make errors exhaustive
 
 Every method returns `CallError<D>`, where `D` is the method's own error type.
-An unexpected host failure is `CallError::HostFailure`, which every method
-already carries. The method's own error type does not add an `Unknown` or
-`Other` variant for it.
+Every method can return `CallError::HostFailure` for an unexpected host failure,
+so the method's own error type has no `Unknown` or `Other` variant.
 
 Every validation failure, rejection or other failure that the endpoint expects
 has its own variant in the method's error type, so a product can match on it.
