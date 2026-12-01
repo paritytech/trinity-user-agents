@@ -26,7 +26,7 @@ These are the standards for anything that sends telemetry from a host, and `AGEN
 
 **Every captured event sets a fingerprint.** An event that sets none is grouped by the stack trace Sentry attaches, which splits one event name across several groups as its frames drift. One group per event name is the default, and an event supplies its own key only where its grouping is finer than its name, as an issue does on its flow and kind. A log line has no grouping at all, so a signal that leaves as a log is counted by name and its fingerprint never reaches Sentry.
 
-**Severity says whether something broke, and that decides where the signal lands.** A flow that broke carries `error` and a lifecycle step carries `info`. `SentryHostEventRecorder` sends an info event to Sentry Logs and captures anything above it, so a mapping that picks a level is also picking which product its signal is queried in. Android carries a level on `HostEvent` and sends it as the Sentry level of the event, but captures every event whatever its level, so the same lifecycle step arrives as a captured event there.
+**Severity says whether something broke, and that decides where the signal lands.** A flow that broke carries `error` and a lifecycle step carries `info`. `SentryHostEventRecorder` on iOS and `RealHostEventCapture` on Android send an info event to Sentry Logs and capture anything above it, so a mapping that picks a level is also picking which product its signal is queried in.
 
 **The core's marker table decides what may leave the device.** A host matches a target against the table rather than keeping a list of its own, so the question of what is exportable is answered in one reviewable place.
 
@@ -34,11 +34,11 @@ These are the standards for anything that sends telemetry from a host, and `AGEN
 
 ### Adding a signal
 
-**A host event on Android.** The feature takes `HostEventCapture` by constructor injection, and the Hilt binding for it already exists, so there is nothing to wire. It takes `HostEventOriginProvider` as well, and `HostMonotonicTimeProvider` only when the event carries `event.monotonic_ms`, because a wall clock reading is a plain `TimeProvider`. The capture call sits inside `runCatching { ... }.logFailure(...)`, so a telemetry failure cannot reach the feature it is watching. The event is built by an extension that reads `baseTags()` and `baseExtras()` off the origin, either on `HostEventOrigin` or on the feature's own domain event when it has one, as `GameReminderTelemetry.kt` does. It lives beside the feature, and moves to `HostTelemetry.kt` in `:common` only once a second Gradle module raises it.
+**A host event on Android.** The feature takes `HostEventCapture` by constructor injection, and the Hilt binding for it already exists, so there is nothing to wire. It takes `HostEventOriginProvider` as well, and `HostMonotonicTimeProvider` only when the event carries `event.monotonic_ms`, because a wall clock reading is a plain `TimeProvider`. The capture call sits inside `runCatching { ... }.logFailure(...)`, so a telemetry failure cannot reach the feature it is watching. The event is built by an extension that reads `baseTags()` and `baseExtras()` off the origin, either on `HostEventOrigin` or on the feature's own domain event when it has one, as `GameReminderTelemetry.kt` does. `HostEvent` takes its level with no default, so every factory states whether its signal lands in logs or in issues. It lives beside the feature, and moves to `HostTelemetry.kt` in `:common` only once a second Gradle module raises it.
 
 **A host event on iOS.** The feature takes `any HostEventRecording`, defaulted to `NoopHostEventRecorder()`, and the composition point passes `IssueMonitoringFactory.createHostEventRecorder()`. A feature left on the default builds, runs and sends nothing. The feature holds a `HostEventOrigin` and a monotonic clock, and maps its own domain event onto a `HostEvent` through `HostEvent.make`, which adds the shared tags for it. The level on that mapping is the routing decision, since info leaves as a log line and anything above it is captured, so a lifecycle step is looked for in logs. `record` takes an autoclosure, so a build without reporting support never builds the event at all. `GameReminderDiagnostics.swift` and `GameReminderEvent.swift` are the pair to read, one for the recording and one for the mapping. A flow that broke goes out as a `CriticalIssue` through `IssueReporting` instead, which is what carries `error` and groups on flow and kind.
 
-**Naming one, and testing one.** An event is named `host.<area>.<thing>`, and the name is spelled once in the code, as a constant or as the mapping that derives it, so a test can assert it rather than repeat the string. Every signal in the tree carries a unit test over the event it produces, asserting its name, its tags and its extras. An iOS test pins the level along with them, because that is the field deciding which product the signal lands in. The Android ones add a second test proving the event is not built at all while capture is off, which is the whole reason the call is lazy.
+**Naming one, and testing one.** An event is named `host.<area>.<thing>`, and the name is spelled once in the code, as a constant or as the mapping that derives it, so a test can assert it rather than repeat the string. Every signal in the tree carries a unit test over the event it produces, asserting its name, its tags and its extras. The test pins the level along with them, because that is the field deciding which product the signal lands in. The Android ones add a second test proving the event is not built at all while capture is off, which is the whole reason the call is lazy.
 
 **A core log line.** It starts as an entry in the `markers!` table in `rust/crates/truapi/src/markers.rs`, which carries a constant, its dotted target and its class. The call site then names that constant's `target` field.
 
@@ -66,7 +66,7 @@ Three things follow from that.
 
 **Prefix matching exports by default.** Matching `truapi.chain.` and three sibling prefixes exports a marker added under one of them later, with no review and no test change. There are 48 distinct `truapi.*` markers, 45 of them in production.
 
-**Collapsing severity at the boundary loses the alert.** A host that logs every exported marker at info makes `truapi.tracing.error` and `truapi.tracing.warn` arrive identically, so a core error cannot be alerted on. Host-originated lines keep their severity, so two lines under one tag namespace mean different things depending on who raised them.
+**Collapsing severity at the boundary loses the alert.** A host that logs every exported marker at info makes `truapi.wire.undecodable_frame` and `truapi.chain.follow_budget_reached` arrive identically, so a core error cannot be alerted on. Host-originated lines keep their severity, so two lines under one tag namespace mean different things depending on who raised them.
 
 The detail string is also built at the call site, so what a marker may carry is decided there rather than by its type. `logging::Account` and `logging::HostText` cover the two values that must not be written out whole, an account and a string a host handed the core, and both redact under `Display` and `Debug` so either sigil is safe to reach for. A value that holds an account inside it redacts in its own `Debug` for the same reason.
 
@@ -81,6 +81,13 @@ A line travels two stages, and which one governs depends on who raised it.
   truapi.* or WARN+, capped,      (2 strings)      the table gives     HostLogSinkTree /
   unlisted target refused                          the severity        HostLogSinkDestination
                                                                        tag "truapi." + INFO+
+   only a marker the table exports reaches that last column
+
+ an untargeted warn! or error! arrives under truapi.tracing.*, which the table
+   keeps local, so it stops at the device log ---------------------> (device only)
+
+ CoreEvent::emit --> HostSinkLayer --> on_core_event --> the host's own event sink --> logs
+   a marker plus typed attributes, the same table deciding whether it leaves
 
  host-originated lines (truapi.auth, truapi.chain, truapi.payments)
    join at stage 2 and never cross the boundary -----------------------> logs
@@ -110,7 +117,7 @@ The core owns a table of every marker it may address to a host, each saying whet
 
 Exact matching is what makes a marker local by default. A target the table does not hold stays on the device, so a marker added later cannot ship off-device until someone says what it carries. `HostSinkLayer` applies the same rule on the way out, and refuses a host-addressed target the table does not list.
 
-The class is a property of the marker rather than of the line. The case for varying it per line is `truapi.ws_bridge.*`, where the detail differs every time, but the answer there is to type the detail so it cannot carry what we do not want, not to let the class float. A floating class puts the decision back at the call site, which is what the table takes away.
+The class is a property of the marker rather than of the line. `truapi.ws_bridge.*` carries typed attributes the table declares, so its detail cannot hold what we do not want and its class is fixed like every other one. Fixing it in the table is what keeps the decision out of the call site.
 
 The table reaches Desktop and dot.li as a generated TypeScript module, emitted from the same list, because UniFFI cannot reach a host that runs in a browser. Nothing there reads it yet. They still have no core-log channel, and giving them one is separate work that should read this table rather than start a third copy.
 
@@ -203,9 +210,9 @@ The benefit is that the number of places the rule is written stays at one as hos
 
 ## Funding events
 
-Funding's flow facts leave the core as core events under markers the table keeps on the device, so each app's `onCoreEvent` sink writes them to its own log at debug and they go no further. The exception is the fault, which is exported and reaches Sentry through the gates the hosts already have. No host code is written for them beyond that sink. The apps log only their own UI events, named `host.funding.*`, through their own recorders.
+Funding's flow facts leave the core as core events under markers the table keeps on the device, so each app's `onCoreEvent` sink writes them to its own log at debug and they go no further. The exceptions are the faults, which are exported and reach Sentry through the gates the hosts already have. No host code is written for them beyond that sink. The apps log only their own UI events, named `host.funding.*`, through their own recorders.
 
-**The markers.** Each fact is a `truapi.funding.*` entry in the `markers!` table, `Local`, except `truapi.funding.ended_unexpectedly`, which is `Export(Error)` so a fault can be alerted on. The table gates the event path as it does the log path, so a local entry reaches a host's own log and nothing beyond it, and an entry missing from the table reaches no host at all. Each entry's doc comment lists the attributes it carries and the closed set each takes.
+**The markers.** Each fact is a `truapi.funding.*` entry in the `markers!` table, `Local`, except `truapi.funding.ended_unexpectedly`, which is `Export(Error)` so a fault can be alerted on. What the store keeps between runs, and what a provider answered that does not fit, sit under `truapi.funding_store.` and `truapi.funding_provider.` instead, because they carry no session and no reference. The table gates the event path as it does the log path, so a local entry reaches a host's own log and nothing beyond it, and an entry missing from the table reaches no host at all. Each entry declares the attributes it carries, and its doc comment says the closed set each takes.
 
 | Marker | Logged when |
 |---|---|
@@ -224,7 +231,7 @@ Funding's flow facts leave the core as core events under markers the table keeps
 
 Each is emitted once, on a change a commit stored or on the call that made it, never on loading sessions after a restart.
 
-**The attributes.** A fact is a `CoreEvent` carrying its own attributes, then `funding.ref`, a random per-session label, the session's labels (direction, opener, first-party product or `third_party`, rail, listed provider, asset and network when a compiled-in list of known ids names them, amount bucket) and the session's `age_ms`. Labels are text, conditions such as `money_moved` are flags, and counts and durations are counts, left off when unknown rather than sent as zero. The facts are built in `runtime/funding_telemetry.rs` on `CoreEvent`'s own builder; its one addition, `tag`, takes a label only from a closed enum or fixed bucket, so a string a provider, a product or a manifest wrote cannot become one. The runtime-built labels (provider, product, asset, network) pass the gate described under core events or collapse to `other`, `third_party` or `none`. Asset and network are strings a provider's manifest wrote, so they are tagged only when a small list of known ids beside the builder names them (`usdt`, `usdc`, `dot`, `polkadot`, `polkadot-asset-hub`, `paseo` and the like) and are `other` otherwise; the product-sdk asset catalog replaces that list later.
+**The attributes.** A fact is a `CoreEvent` carrying its own attributes, then `funding.ref`, a random per-session label, the session's labels (direction, opener, first-party product or `third_party`, rail, listed provider, asset and network when a compiled-in list of known ids names them, amount bucket) and the session's `age_ms`. Labels are text, conditions such as `money_moved` are flags, and counts and durations are counts, left off when unknown rather than sent as zero. The facts are built in `runtime/funding_telemetry.rs` on `CoreEvent`'s own builder, whose `label` takes a value only from a closed enum or fixed bucket, so a string a provider, a product or a manifest wrote cannot become one. The runtime-built labels (provider, product, asset, network) pass the gate described under core events or collapse to `other`, `third_party` or `none`. Asset and network are strings a provider's manifest wrote, so they are tagged only when a small list of known ids beside the builder names them (`usdt`, `usdc`, `dot`, `polkadot`, `polkadot-asset-hub`, `paseo` and the like) and are `other` otherwise; the product-sdk asset catalog replaces that list later.
 
 ```
 [truapi] INFO truapi.funding.overlay_opened amount_preset=true funding.ref=V1StGXR8_Z5jdHi6 direction=in opener=host product=none rail=none provider=none asset=none network=none amount_bucket=50-100 age_ms=0
@@ -232,7 +239,7 @@ Each is emitted once, on a change a commit stored or on the call that made it, n
 
 That is the core's own console line; a host receives the same as typed attributes.
 
-**Privacy.** No fact carries a session's intent, a quote, transaction or reference id, an address, an exact amount, fee or limit, a provider's own text, or a URL. Amounts are CASH buckets (`<10` to `5k+`), fees basis-point buckets, and a country only its region: `eu`, `uk`, `us`, `other`, or `unset`. The reference is drawn at random per session and kept in memory only, so it joins a session's facts without leading back to the session; a session resumed after a restart draws a new one. Funding's own warnings leave as `truapi.tracing.warn` and name no session either.
+**Privacy.** No fact carries a session's intent, a quote, transaction or reference id, an address, an exact amount, fee or limit, a provider's own text, or a URL. Amounts are CASH buckets (`<10` to `5k+`), fees basis-point buckets, and a country only its region: `eu`, `uk`, `us`, `other`, or `unset`. The reference is drawn at random per session and kept in memory only, so it joins a session's facts without leading back to the session; a session resumed after a restart draws a new one. Funding's own warnings stay on the device, and the store and provider faults that do leave carry no session labels and no reference either.
 
 **Production.** The hosts' Sentry logs send nothing from release builds, and there is no consent screen behind it. Funding telemetry from production needs consent and a policy decision first.
 
@@ -241,7 +248,6 @@ That is the core's own console line; a host receives the same as typed attribute
 1. Does the registry belong beside the logging layer in `truapi`, or in the `truapi::platform` module with the other host-facing contracts?
 2. Do metrics want the same treatment that events have, or is a count on an event enough? Funding's measures are counts on its core events for now.
 3. When Desktop and dot.li get a core-log channel, does it carry the class on each line or read the table the way the native hosts do?
-4. Does Android route an info host event to Sentry Logs the way iOS does, now that `HostEvent` carries a level there?
 
 ## Delivery
 
