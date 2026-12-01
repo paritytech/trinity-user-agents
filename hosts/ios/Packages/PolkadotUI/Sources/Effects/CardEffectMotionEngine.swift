@@ -1,8 +1,9 @@
 import CoreMotion
+import GPURendering
 import SwiftUI
 
 // Shared gyroscope source for the card effects. Gravity comes from
-// `DeviceMotionSource`, the app's single `CMMotionManager` (Apple advises one
+// `MotionInput`, the app's single `CMMotionManager` (Apple advises one
 // per app, and the coins' lighting reads the same one), ref-counted across
 // every `.motionFillingShader` and `.motionShine` in use. Tilt is normalised to
 // -1...1, relative to a reference captured after a short warmup so neutral
@@ -17,8 +18,8 @@ final class CardEffectMotionEngine {
     private(set) var tilt: CGPoint = .zero
     private(set) var delayedTilt: CGPoint = .zero
 
-    private let source: DeviceMotionObservable
-    private var subscription: DeviceMotionToken?
+    private let source: MotionInputProtocol
+    private var subscription: ObservationToken?
     private var reference: CMAcceleration?
     private var warmupFrames = 0
     private var clients = 0
@@ -29,7 +30,7 @@ final class CardEffectMotionEngine {
     private let smoothing = 0.33 // larger = snappier
     private let delaySmoothing = 0.05 // smaller = wordmark trails further
 
-    private init(source: DeviceMotionObservable = DeviceMotionSource.shared) {
+    private init(source: MotionInputProtocol = MotionInput.shared) {
         self.source = source
     }
 
@@ -48,9 +49,9 @@ final class CardEffectMotionEngine {
         warmupFrames = 0
         tilt = .zero
         delayedTilt = .zero
-        subscription = source.observe { [weak self] gravity in
+        subscription = source.observe { [weak self] reading in
             MainActor.assumeIsolated {
-                self?.apply(gravity)
+                self?.apply(reading.gravity)
             }
         }
     }

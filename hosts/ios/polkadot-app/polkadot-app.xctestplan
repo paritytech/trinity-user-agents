@@ -122,6 +122,13 @@
     },
     {
       "target" : {
+        "containerPath" : "container:Packages\/GPURendering",
+        "identifier" : "GPURenderingTests",
+        "name" : "GPURenderingTests"
+      }
+    },
+    {
+      "target" : {
         "containerPath" : "container:Packages\/StatementStore",
         "identifier" : "StatementStoreTests",
         "name" : "StatementStoreTests"
