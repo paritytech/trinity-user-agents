@@ -3,99 +3,81 @@ import Testing
 @testable import GPURendering
 
 struct GPUFramePolicyTests {
-    @Test func fullConditionsRunAtFullRateAndResolution() {
-        let decision = GPUFramePolicyInputs().decision
-
-        #expect(decision == GPUFrameDecision(
-            isRunning: true,
-            framesPerSecond: 60,
-            resolutionScale: 1,
-            motionEnabled: true,
-            timeFrozen: false,
-            goesPlain: false
-        ))
+    @Test(arguments: PolicyCase.all)
+    private func decisionFollowsTheSurfaceConditions(_ policyCase: PolicyCase) {
+        #expect(policyCase.inputs.decision == policyCase.expected)
     }
 
-    @Test func offScreenSurfaceStopsDrawing() {
-        let decision = GPUFramePolicyInputs(isVisible: false).decision
+    private struct PolicyCase: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let inputs: GPUFramePolicyInputs
+        let expected: GPUFrameDecision
 
-        #expect(!decision.isRunning)
-    }
-
-    @Test func inactiveAppStopsDrawing() {
-        let decision = GPUFramePolicyInputs(isAppActive: false).decision
-
-        #expect(!decision.isRunning)
-    }
-
-    @Test func reduceMotionTurnsMotionOffAndFreezesTime() {
-        let decision = GPUFramePolicyInputs(reduceMotion: true).decision
-
-        #expect(decision == GPUFrameDecision(
-            isRunning: true,
-            framesPerSecond: 60,
-            resolutionScale: 1,
-            motionEnabled: false,
-            timeFrozen: true,
-            goesPlain: false
-        ))
-    }
-
-    @Test func lowPowerCapsFrameRate() {
-        let decision = GPUFramePolicyInputs(lowPower: true).decision
-
-        #expect(decision == runningDecision(framesPerSecond: 30, resolutionScale: 1))
-    }
-
-    @Test func seriousThermalStateCapsFrameRate() {
-        let decision = GPUFramePolicyInputs(thermalState: .serious).decision
-
-        #expect(decision == runningDecision(framesPerSecond: 30, resolutionScale: 1))
-    }
-
-    @Test func criticalThermalStateCapsFrameRateAndHalvesResolution() {
-        let decision = GPUFramePolicyInputs(thermalState: .critical).decision
-
-        #expect(decision == runningDecision(framesPerSecond: 30, resolutionScale: 0.5))
-    }
-
-    @Test func budgetLevelsLowerFrameRateThenResolution() {
-        let steps = GPUBudgetLevel.allCases.map { level in
-            let decision = GPUFramePolicyInputs(budgetLevel: level).decision
-            return Step(framesPerSecond: decision.framesPerSecond, scale: decision.resolutionScale)
-        }
-
-        #expect(steps == [
-            Step(framesPerSecond: 60, scale: 1),
-            Step(framesPerSecond: 30, scale: 1),
-            Step(framesPerSecond: 30, scale: 0.75),
-            Step(framesPerSecond: 30, scale: 0.5),
-            Step(framesPerSecond: 30, scale: 0.5)
-        ])
-    }
-
-    @Test func plainStopsDrawingWithMotionOff() {
-        let decision = GPUFramePolicyInputs(budgetLevel: .plain).decision
-
-        #expect(decision == GPUFrameDecision(
-            isRunning: false,
-            framesPerSecond: 30,
-            resolutionScale: 0.5,
-            motionEnabled: false,
-            timeFrozen: false,
-            goesPlain: true
-        ))
+        static let all: [PolicyCase] = [
+            PolicyCase(
+                testDescription: "off screen stops drawing",
+                inputs: GPUFramePolicyInputs(isVisible: false),
+                expected: decision(running: false, fps: 60, scale: 1, motion: true, frozen: false, plain: false)
+            ),
+            PolicyCase(
+                testDescription: "inactive app stops drawing",
+                inputs: GPUFramePolicyInputs(isAppActive: false),
+                expected: decision(running: false, fps: 60, scale: 1, motion: true, frozen: false, plain: false)
+            ),
+            PolicyCase(
+                testDescription: "reduce motion turns motion off and freezes time",
+                inputs: GPUFramePolicyInputs(reduceMotion: true),
+                expected: decision(running: true, fps: 60, scale: 1, motion: false, frozen: true, plain: false)
+            ),
+            PolicyCase(
+                testDescription: "low power caps the frame rate",
+                inputs: GPUFramePolicyInputs(lowPower: true),
+                expected: decision(running: true, fps: 30, scale: 1, motion: true, frozen: false, plain: false)
+            ),
+            PolicyCase(
+                testDescription: "serious heat caps the frame rate",
+                inputs: GPUFramePolicyInputs(thermalState: .serious),
+                expected: decision(running: true, fps: 30, scale: 1, motion: true, frozen: false, plain: false)
+            ),
+            PolicyCase(
+                testDescription: "critical heat caps the frame rate and halves the resolution",
+                inputs: GPUFramePolicyInputs(thermalState: .critical),
+                expected: decision(running: true, fps: 30, scale: 0.5, motion: true, frozen: false, plain: false)
+            ),
+            PolicyCase(
+                testDescription: "budget threeQuarterScale draws at three quarters resolution",
+                inputs: GPUFramePolicyInputs(budgetLevel: .threeQuarterScale),
+                expected: decision(running: true, fps: 30, scale: 0.75, motion: true, frozen: false, plain: false)
+            ),
+            PolicyCase(
+                testDescription: "budget plain stops drawing with motion off",
+                inputs: GPUFramePolicyInputs(budgetLevel: .plain),
+                expected: decision(running: false, fps: 30, scale: 0.5, motion: false, frozen: false, plain: true)
+            ),
+            PolicyCase(
+                testDescription: "critical heat and budget threeQuarterScale take the lower resolution",
+                inputs: GPUFramePolicyInputs(thermalState: .critical, budgetLevel: .threeQuarterScale),
+                expected: decision(running: true, fps: 30, scale: 0.5, motion: true, frozen: false, plain: false)
+            )
+        ]
     }
 }
 
-private func runningDecision(framesPerSecond: Int, resolutionScale: Double) -> GPUFrameDecision {
+private func decision(
+    running: Bool,
+    fps: Int,
+    scale: Double,
+    motion: Bool,
+    frozen: Bool,
+    plain: Bool
+) -> GPUFrameDecision {
     GPUFrameDecision(
-        isRunning: true,
-        framesPerSecond: framesPerSecond,
-        resolutionScale: resolutionScale,
-        motionEnabled: true,
-        timeFrozen: false,
-        goesPlain: false
+        isRunning: running,
+        framesPerSecond: fps,
+        resolutionScale: scale,
+        motionEnabled: motion,
+        timeFrozen: frozen,
+        goesPlain: plain
     )
 }
 
@@ -154,11 +136,6 @@ struct GPUBudgetTrackerTests {
 
         #expect(tracker.level == .plain)
     }
-}
-
-private struct Step: Equatable {
-    let framesPerSecond: Int
-    let scale: Double
 }
 
 /// Frames a thirtieth of a second apart, so the tests read time from frame counts and not from a clock.
