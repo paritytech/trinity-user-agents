@@ -35,6 +35,7 @@ use tokio::{
 use tokio_tungstenite::{
 	WebSocketStream,
 	tungstenite::{
+		Error as WsError,
 		Message as WsMessage,
 		handshake::server::{ErrorResponse, Request, Response},
 		http::{Response as HttpResponse, StatusCode},
@@ -306,7 +307,9 @@ impl SharedWsBridge {
 			Ok(port) => {
 				(self.logger)(markers::WS_BRIDGE_RELISTENED.target, &format!("port={port}"))
 			},
-			Err(err) => (self.logger)(markers::WS_BRIDGE_RELISTEN_FAILED.target, &err.to_string()),
+			Err(err) => {
+				(self.logger)(markers::WS_BRIDGE_RELISTEN_FAILED.target, &socket_label(&err))
+			},
 		}
 	}
 }
@@ -475,6 +478,51 @@ fn join_aborted_connections(handles: Vec<tokio::task::JoinHandle<()>>) {
 // Only these mean the listening socket itself is gone, as when Android destroys
 // it (EINVAL). Any other error fails one pending connection or is a shortage
 // that passes, so the listener keeps its port.
+/// How a socket error leaves the device. `io::ErrorKind` names what went
+/// wrong as a closed set, where the error's own `Display` is the operating
+/// system's sentence and can carry a path or an address with it.
+fn socket_label(err: &io::Error) -> String {
+	format!("kind={:?}", err.kind())
+}
+
+/// How a WebSocket error leaves the device. Tungstenite builds its `Display`
+/// out of what the peer sent, a status line or a close reason among it, so
+/// only the variant travels, with the socket kind behind an I/O one. Matched
+/// rather than defaulted, so a variant added later is a decision here.
+fn ws_label(err: &WsError) -> String {
+	let kind = match err {
+		WsError::Io(error) => return format!("kind=io io={:?}", error.kind()),
+		WsError::ConnectionClosed => "connection_closed",
+		WsError::AlreadyClosed => "already_closed",
+		WsError::Tls(_) => "tls",
+		WsError::Capacity(_) => "capacity",
+		WsError::Protocol(_) => "protocol",
+		WsError::WriteBufferFull(_) => "write_buffer_full",
+		WsError::Utf8 => "utf8",
+		WsError::AttackAttempt => "attack_attempt",
+		WsError::Url(_) => "url",
+		WsError::Http(_) => "http",
+		WsError::HttpFormat(_) => "http_format",
+	};
+	format!("kind={kind}")
+}
+
+/// How a product runtime error leaves the device. Matched rather than
+/// defaulted, so a variant added later is a decision here. Only
+/// `InvalidFrame` carries text, and its reason is a decoder's sentence about
+/// bytes a product sent.
+fn runtime_label(err: &crate::ProductRuntimeError) -> &'static str {
+	use crate::ProductRuntimeError as E;
+	match err {
+		E::NotConnected => "kind=not_connected",
+		E::InvalidFrame { .. } => "kind=invalid_frame",
+		E::Denied => "kind=denied",
+		E::Closed => "kind=closed",
+		E::Unsupported => "kind=unsupported",
+		E::BufferFull => "kind=buffer_full",
+	}
+}
+
 fn is_listener_gone(err: &io::Error) -> bool {
 	matches!(err.raw_os_error(), Some(libc::EINVAL | libc::EBADF | libc::ENOTSOCK))
 }
@@ -514,12 +562,12 @@ async fn accept_loop(
 					Ok(pair) => pair,
 					Err(err) if is_listener_gone(&err) => {
 						// Dropping the socket frees its port for the rebind.
-						logger(markers::WS_BRIDGE_LISTENER_LOST.target, &err.to_string());
+						logger(markers::WS_BRIDGE_LISTENER_LOST.target, &socket_label(&err));
 						listener = None;
 						continue;
 					}
 					Err(err) => {
-						logger(markers::WS_BRIDGE_ACCEPT_ERROR.target, &err.to_string());
+						logger(markers::WS_BRIDGE_ACCEPT_ERROR.target, &socket_label(&err));
 						// A shortage such as EMFILE fails every accept until it passes.
 						tokio::time::sleep(ACCEPT_RETRY_PAUSE).await;
 						continue;
@@ -532,7 +580,7 @@ async fn accept_loop(
 					&& let Some(oldest) = setup_tasks.pop_front()
 				{
 					oldest.abort();
-					logger(markers::WS_BRIDGE_HANDSHAKE_BACKLOG_EVICTED.target, &peer.to_string());
+					logger(markers::WS_BRIDGE_HANDSHAKE_BACKLOG_EVICTED.target, &format!("port={}", peer.port()));
 				}
 				let registry = registry.clone();
 				let logger = logger.clone();
@@ -561,7 +609,7 @@ async fn rebind(port: u16, logger: &BridgeLogger) -> TcpListener {
 			})
 		},
 		|err| {
-			logger(markers::WS_BRIDGE_RELISTEN_FAILED.target, &err.to_string());
+			logger(markers::WS_BRIDGE_RELISTEN_FAILED.target, &socket_label(&err));
 			pauses.next_pause()
 		},
 	)
@@ -582,7 +630,7 @@ async fn connection_setup(
 	let Some((ws, entry, guard)) = (match auth_result {
 		Ok(resolved) => resolved,
 		Err(_) => {
-			logger(markers::WS_BRIDGE_HANDSHAKE_TIMEOUT.target, &peer.to_string());
+			logger(markers::WS_BRIDGE_HANDSHAKE_TIMEOUT.target, &format!("port={}", peer.port()));
 			return;
 		},
 	}) else {
@@ -604,7 +652,7 @@ async fn connection_setup(
 	};
 	// Host callbacks may re-enter revocation, so logging must stay outside the lock.
 	if revoked {
-		logger(markers::WS_BRIDGE_CONNECTION_REVOKED_DURING_SETUP.target, &peer.to_string());
+		logger(markers::WS_BRIDGE_CONNECTION_REVOKED_DURING_SETUP.target, &format!("port={}", peer.port()));
 	}
 }
 
@@ -663,7 +711,7 @@ fn reserve_upgrade(
 ) -> Option<ErrorResponse> {
 	let path_and_query = req.uri().path_and_query().map(|p| p.as_str());
 	let Some(entry) = registry.find_matching(path_and_query) else {
-		logger(markers::WS_BRIDGE_REJECT_UNAUTHORIZED.target, &peer.to_string());
+		logger(markers::WS_BRIDGE_REJECT_UNAUTHORIZED.target, &format!("port={}", peer.port()));
 		let mut err: ErrorResponse = HttpResponse::new(Some("invalid token".to_string()));
 		*err.status_mut() = StatusCode::UNAUTHORIZED;
 		return Some(err);
@@ -671,7 +719,7 @@ fn reserve_upgrade(
 
 	// Reject over-cap connections before acknowledging the HTTP upgrade.
 	if !try_reserve(&entry.connection_count, MAX_WS_CONNECTIONS_PER_EXECUTION) {
-		(entry.logger)(markers::WS_BRIDGE_CONNECTION_LIMIT_EXECUTION.target, &peer.to_string());
+		(entry.logger)(markers::WS_BRIDGE_CONNECTION_LIMIT_EXECUTION.target, &format!("port={}", peer.port()));
 		let mut err: ErrorResponse =
 			HttpResponse::new(Some("execution connection limit reached".to_string()));
 		*err.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
@@ -679,7 +727,7 @@ fn reserve_upgrade(
 	}
 	if !try_reserve(&registry.total_connections, MAX_TOTAL_WS_CONNECTIONS) {
 		entry.connection_count.fetch_sub(1, Ordering::AcqRel);
-		(entry.logger)(markers::WS_BRIDGE_CONNECTION_LIMIT_TOTAL.target, &peer.to_string());
+		(entry.logger)(markers::WS_BRIDGE_CONNECTION_LIMIT_TOTAL.target, &format!("port={}", peer.port()));
 		let mut err: ErrorResponse = HttpResponse::new(Some("listener at capacity".to_string()));
 		*err.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
 		return Some(err);
@@ -729,7 +777,7 @@ async fn authenticate_and_upgrade(
 	{
 		Ok(ws) => ws,
 		Err(err) => {
-			logger(markers::WS_BRIDGE_HANDSHAKE_ERROR.target, &err.to_string());
+			logger(markers::WS_BRIDGE_HANDSHAKE_ERROR.target, &ws_label(&err));
 			return None;
 		},
 	};
@@ -775,7 +823,7 @@ async fn connection_lifecycle(
 		let writer = async {
 			while let Some(bytes) = out_rx.recv().await {
 				if let Err(err) = sink.send(WsMessage::Binary(bytes)).await {
-					logger(markers::WS_BRIDGE_SEND_ERROR.target, &err.to_string());
+					logger(markers::WS_BRIDGE_SEND_ERROR.target, &ws_label(&err));
 					break;
 				}
 			}
@@ -793,7 +841,7 @@ async fn connection_lifecycle(
 					let frame_logger = logger.clone();
 					in_flight.spawn(async move {
 						if let Err(err) = product_runtime.receive_frame(bytes.to_vec()).await {
-							frame_logger(markers::WS_BRIDGE_FRAME_ERROR.target, &err.to_string());
+							frame_logger(markers::WS_BRIDGE_FRAME_ERROR.target, runtime_label(&err));
 						}
 					});
 				},
@@ -803,7 +851,7 @@ async fn connection_lifecycle(
 				None | Some(Ok(WsMessage::Close(_))) => break,
 				Some(Ok(_)) => {},
 				Some(Err(err)) => {
-					logger(markers::WS_BRIDGE_READ_ERROR.target, &err.to_string());
+					logger(markers::WS_BRIDGE_READ_ERROR.target, &ws_label(&err));
 					break;
 				},
 			}

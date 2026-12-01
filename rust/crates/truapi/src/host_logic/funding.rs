@@ -1877,6 +1877,11 @@ impl FundingSession {
 			answer => {
 				let kind: &'static str = (&answer).into();
 				error!(kind, "a provider's cancel answer does not fit");
+				crate::logging::CoreEvent::new(
+					crate::markers::FUNDING_PROVIDER_CANCEL_ANSWER_UNFIT,
+				)
+				.text("kind", kind)
+				.emit();
 				self.cancel = Some(FundingCancel::Refused { reason: String::new() });
 				true
 			},
