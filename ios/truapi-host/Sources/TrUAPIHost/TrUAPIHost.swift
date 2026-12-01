@@ -75,17 +75,15 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Open a URL in the system browser, suspending for any approval on the main actor.
     func navigateTo(url: String) async throws
 
-    /// Uncover (`true`) or cover (`false`) the face under this execution's page. Answers
+    /// Cover (`true`) or uncover (`false`) the card under this execution's page. Answers
     /// `.notPresented` when the product is not under its card and `.userMoving` while the user
     /// moves the card. Defaults to `.unsupported`, so an app without cards says so.
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome
 
-    /// Turn this execution's expanded card so its back (`true`) or its front
-    /// (`false`) is up. Answers `.noBack` when the card has no back to show,
-    /// and the face call's outcomes otherwise, without waiting for the
-    /// animation. Defaults to `.unsupported`, so an app that cannot turn cards
-    /// says so.
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome
+    /// Turn this execution's expanded card so `side` is up. Answers `.noBack` when the card
+    /// has no back to show, and the cover call's outcomes otherwise, without waiting for the
+    /// animation. Defaults to `.unsupported`, so an app that cannot turn cards says so.
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome
 
     /// Deliver a push notification (`HostPushNotificationRequest`)
     /// and return the host-assigned notification id. Run any UI work on the main actor.
@@ -316,20 +314,22 @@ public protocol ChatHostBridge: AnyObject, Sendable {
 /// implementations must be safe to enter concurrently.
 ///
 /// The host holds one reminder per product: a schedule replaces the reminder
-/// the same product already holds. The core asks for no per-product consent;
-/// the host asks the OS for what it needs, rings an alarm where the OS allows
-/// one and delivers a notification otherwise, may add the game to the
-/// calendar, keeps the reminder across app kill and reboot, and drops it once
-/// the game starts.
+/// the same product already holds. The core asks for no per-product consent.
+/// On every schedule the host asks the OS for the permission that delivers
+/// the reminder on that device and then for the calendar, adds the game to
+/// the calendar whatever the lead time, keeps the reminder across app kill
+/// and reboot, and drops it once the game starts.
 ///
 /// Both calls throw ``HostRejection`` (or an error conforming to
 /// `LocalizedError`) to decline. A failed schedule reaches the product as a
 /// host failure carrying its reason, a failed cancel as its generic error.
 public protocol GameHostBridge: AnyObject, Sendable {
     /// Hold `startsAt` (Unix milliseconds, UTC) as this product's reminder,
-    /// replacing any it holds. Throw when the OS allows neither alarms nor
-    /// notifications.
-    func scheduleReminder(startsAt: UInt64) async throws
+    /// replacing any it holds, and return what the OS said about each
+    /// permission the host consulted. When the OS refuses the calendar or the
+    /// permission that delivers the reminder, drop the reminder this product
+    /// held and throw.
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse
 
     /// Drop this product's reminder. Dropping none succeeds.
     func cancelReminder() async throws
@@ -562,10 +562,10 @@ public extension HostBridge {
     }
     func devicePermissionStatus(request: HostDevicePermissionRequest) async throws
         -> DevicePermissionStatus { .notApplicable }
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
         .unsupported
     }
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome {
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome {
         .unsupported
     }
 
@@ -626,7 +626,7 @@ private final class GameCallbackAdapter: NativeGameCallbacks, @unchecked Sendabl
         self.bridge = bridge
     }
 
-    func scheduleReminder(startsAt: UInt64) async throws {
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
         try await withHostRejection { try await bridge.scheduleReminder(startsAt: startsAt) }
     }
 
@@ -909,15 +909,15 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
         try await withHostRejection {
-            try await bridge.setExpandedCardFaceShown(shown: shown)
+            try await bridge.setExpandedCardCovered(covered: covered)
         }
     }
 
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome {
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome {
         try await withHostRejection {
-            try await bridge.setExpandedCardBackShown(shown: shown)
+            try await bridge.turnExpandedCard(side: side)
         }
     }
 
@@ -1397,6 +1397,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     }
 
     /// Take one reference on the worker until this consumer releases its claim.
+    /// A claim under an id the stack does not serve holds nothing.
     public func claimWorker(productId: ProductId) -> NativeWorkerClaim {
         inner.claimWorker(productId: productId)
     }
