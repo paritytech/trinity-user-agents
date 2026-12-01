@@ -457,5 +457,89 @@ pub fn core_markers() -> std::collections::HashMap<String, crate::markers::Marke
 		.collect()
 }
 
+/// One host signal the table admits, as the host should report it.
+///
+/// The marker is the event's name and its grouping key, so one marker stays
+/// one group. The severity is the table's rather than the caller's, which is
+/// what keeps one signal at one level on every platform.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HostEventRecord {
+	/// The dotted marker, spelled as the table spells it.
+	pub marker: String,
+	/// How loud it lands.
+	pub severity: crate::markers::Severity,
+	/// Those of the caller's attributes the table declares for the marker, in
+	/// the order the caller gave them.
+	pub attributes: Vec<crate::logging::CoreAttribute>,
+}
+
+/// The record to send for a host signal, or `None` where the table does not
+/// export the marker.
+///
+/// This is the only thing a host asks before it reports, so neither host keeps
+/// a list of its own and one signal lands at one severity on both. A marker
+/// the table keeps on the device, or does not list at all, answers `None` and
+/// the host reports nothing.
+///
+/// An attribute the table does not declare for that marker is dropped rather
+/// than refused, as the core's own builder drops one, so a host that adds a
+/// field before the table names it loses the field and not the signal. Text is
+/// escaped and bounded the way the core bounds any string a host hands it, and
+/// the record is capped exactly as a core event is, because a value a host
+/// built is worth no more trust than a value a product sent.
+///
+/// The table records what a marker carries rather than which side raises it,
+/// so a host naming one the core raises is answered like any other. No host
+/// names one today, and an owner column is what would settle it.
+///
+/// A key the table declares as a label is dropped too. A label is written in
+/// the core's own source, and everything arriving here was handed to the core,
+/// so nothing crossing this boundary can satisfy one.
+#[uniffi::export]
+pub fn export_host_event(
+	marker: String,
+	attributes: Vec<crate::logging::CoreAttribute>,
+) -> Option<HostEventRecord> {
+	let listed = crate::markers::marker_of(&marker)?;
+	let crate::markers::MarkerClass::Export { severity } = listed.class else {
+		return None;
+	};
+	let attributes = attributes
+		.into_iter()
+		.filter_map(|attribute| admitted_host_attribute(&listed, attribute))
+		.take(crate::logging::CORE_EVENT_MAX_ATTRIBUTES)
+		.collect();
+	Some(HostEventRecord { marker: listed.target.to_string(), severity, attributes })
+}
+
+/// `attribute` as the table declares it on `listed`, or `None` where it
+/// declares no such key under a kind a host can fill.
+///
+/// The kind is read from the value's own shape, never from what the caller
+/// says it is, and text is escaped and bounded on the way through.
+fn admitted_host_attribute(
+	listed: &crate::markers::Marker,
+	attribute: crate::logging::CoreAttribute,
+) -> Option<crate::logging::CoreAttribute> {
+	use crate::logging::{CoreAttribute, CoreAttributeValue, bound_host_text};
+
+	let CoreAttribute { key, value } = attribute;
+	let value = match value {
+		// Bounded and escaped together. Truncating alone would leave a
+		// newline, a control character or a bidirectional override in a value
+		// the host goes on to send, where it can reshape what sits beside it.
+		CoreAttributeValue::Text { value } => {
+			CoreAttributeValue::Text { value: bound_host_text(&value) }
+		},
+		bounded => bounded,
+	};
+	let kind = match value {
+		CoreAttributeValue::Text { .. } => crate::markers::AttributeKind::Text,
+		CoreAttributeValue::Count { .. } => crate::markers::AttributeKind::Count,
+		CoreAttributeValue::Flag { .. } => crate::markers::AttributeKind::Flag,
+	};
+	listed.declares(&key, kind).then_some(CoreAttribute { key, value })
+}
+
 #[cfg(test)]
 mod tests;

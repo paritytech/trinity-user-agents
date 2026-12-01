@@ -140,13 +140,27 @@ pub enum Severity { Warn, Error }
 /// map does not hold stays on the device.
 #[uniffi::export]
 pub fn core_markers() -> HashMap<String, MarkerClass> { /* ... */ }
+
+/// The record to send for a host's own signal, or nothing where the table
+/// does not export that marker. The severity is the table's rather than the
+/// caller's, and an attribute the table does not declare for the marker is
+/// dropped while the signal is kept.
+#[uniffi::export]
+pub fn export_host_event(
+    marker: String,
+    attributes: Vec<CoreAttribute>,
+) -> Option<HostEventRecord> { /* ... */ }
 ```
+
+`core_markers` answers about a marker the core raised and the host is relaying. `export_host_event` answers about a signal the host raised itself, which is why it takes attributes and hands back a record rather than a class: the table decides the severity and which of the offered attributes survive.
+
+A host marker needs a target the table can hold. Every target is `truapi.`-prefixed, and a marker recording that something went normally carries no severity, so a host signal reaches this only once it is named in that space and is a warning or an error.
 
 The map is the lookup itself rather than a list a host has to index, so the bindings carry no mirror of the registry struct: only the two enums cross, as `[String: MarkerClass]` in Swift and `Map<String, MarkerClass>` in Kotlin.
 
 The web hosts read the same table as `CORE_MARKERS`, a `ReadonlyMap<string, MarkerClass>` that `@parity/truapi-host/markers` exports. It is its own entry point so a package that decides what to forward depends on the table alone and not on the host runtime. `truapi-codegen` links against the registry and writes it out, so the UniFFI surface and the TypeScript one are two spellings of one list.
 
-What a marker may carry is prose for reviewers. It stays in the Rust registry as the doc comment on each entry, and does not cross, because nothing on a device reads it.
+What a marker may carry is declared on its entry rather than left to prose. The declaration does not cross to a device: it is read inside the core, by the event builder for the core's own facts and by `export_host_event` for a host's, so both are held to one list. The reasoning behind a declaration stays as the doc comment on the entry, for reviewers.
 
 An unregistered target is caught three times over, in this order:
 
