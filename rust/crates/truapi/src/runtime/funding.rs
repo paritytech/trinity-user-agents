@@ -852,7 +852,7 @@ impl FundingRegistry {
 			sender,
 		));
 		let requested = CoreEvent::new(markers::FUNDING_FRAME_REQUESTED)
-			.tag("target", target)
+			.label("target", target)
 			.flag("replaced", replaced.is_some());
 		if let Some((_, _, replaced)) = replaced {
 			let _ = replaced.send(FrameGate::Answer(FundingFrameOutcome::Dismissed));
@@ -1156,8 +1156,8 @@ impl FundingRegistry {
 				self.telemetry().cancel_asked(intent, now_ms);
 			}
 			let asked = CoreEvent::new(markers::FUNDING_CANCEL_REQUESTED)
-				.tag("result", outcome)
-				.tag("status_at", before.status(now_ms))
+				.label("result", outcome)
+				.label("status_at", before.status(now_ms))
 				.flag("money_moved", before.money_moved());
 			self.report_facts(intent, None, None, vec![asked]);
 		}
@@ -1241,7 +1241,7 @@ impl FundingRegistry {
 			.await?;
 		if self.get(intent).is_some() {
 			let confirmed =
-				CoreEvent::new(markers::FUNDING_CANCEL_CONFIRMED).tag("result", &confirmation);
+				CoreEvent::new(markers::FUNDING_CANCEL_CONFIRMED).label("result", &confirmation);
 			self.report_facts(intent, None, None, vec![confirmed]);
 		}
 		if let Some((provider, call)) = call {
@@ -1571,7 +1571,8 @@ impl FundingRegistry {
 		self.catch_up_links(services, now_ms);
 	}
 
-	/// Every assigned open session holds its provider's worker. The
+	/// Every assigned open session holds its provider's worker, unless the
+	/// stack does not serve the provider, whose worker can never open. The
 	/// reconciler keeps the holds current, and an overlay closing brings them
 	/// in line before it lets its own go. Holds are taken outside every lock
 	/// and kept only if the session still wants them once the lock is back,
@@ -1599,7 +1600,13 @@ impl FundingRegistry {
 		};
 		let taken: Vec<(String, WorkerHold)> = missing
 			.into_iter()
-			.map(|(intent, provider)| (intent, WorkerHold::acquire(services, &provider)))
+			.filter_map(|(intent, provider)| match WorkerHold::acquire(services, &provider) {
+				Ok(hold) => Some((intent, hold)),
+				Err(error) => {
+					tracing::warn!(%intent, %error, "no worker for a funding session's provider");
+					None
+				},
+			})
 			.collect();
 		let unwanted: Vec<WorkerHold> = {
 			let held = self.lock_held();
@@ -2088,6 +2095,7 @@ impl FundingRegistry {
 					.as_ref()
 					.is_some_and(|services| services.funding_providers().is_quote_target(provider))
 			},
+			services.as_ref().map(|services| services.stack()),
 			current_unix_millis(),
 		);
 		for fact in facts {
@@ -2168,7 +2176,7 @@ impl FrameTicket<'_> {
 				let now_ms = current_unix_millis();
 				self.opened_ms = Some(now_ms);
 				let opened = CoreEvent::new(markers::FUNDING_FRAME_OPENED)
-					.tag("target", self.target)
+					.label("target", self.target)
 					.count("wait_ms", now_ms.saturating_sub(self.requested_ms));
 				self.registry.report_facts(&self.intent, None, None, vec![opened]);
 				None
@@ -2190,8 +2198,8 @@ impl Drop for FrameTicket<'_> {
 		};
 		let open_ms = self.opened_ms.map(|opened| current_unix_millis().saturating_sub(opened));
 		let closed = CoreEvent::new(markers::FUNDING_FRAME_CLOSED)
-			.tag("target", self.target)
-			.tag("outcome", outcome)
+			.label("target", self.target)
+			.label("outcome", outcome)
 			.count_if_known("open_ms", open_ms);
 		self.registry.report_facts(&self.intent, None, None, vec![closed]);
 		let dropped_waiting = {
@@ -2891,8 +2899,8 @@ impl RuntimeServices {
 			Err(_) => OverlayOutcome::Failed,
 		};
 		let closed = CoreEvent::new(markers::FUNDING_OVERLAY_CLOSED)
-			.tag("outcome", outcome)
-			.tag("furthest", furthest);
+			.label("outcome", outcome)
+			.label("furthest", furthest);
 		registry.report_facts(intent, None, None, vec![closed]);
 	}
 
@@ -2915,12 +2923,13 @@ impl RuntimeServices {
 		self.refresh_funding_providers();
 		self.send_funding_options(&session.intent);
 		// Every provider's worker starts as the overlay opens, so it is up by
-		// the time the first quote is asked of it.
+		// the time the first quote is asked of it. A provider the stack does
+		// not serve has no worker to start.
 		let warm: Vec<_> = self
 			.funding_providers()
 			.quote_targets()
 			.iter()
-			.map(|provider_id| WorkerHold::acquire(&self, provider_id))
+			.filter_map(|provider_id| WorkerHold::acquire(&self, provider_id).ok())
 			.collect();
 		let present = platform.present_funding(product.as_ref(), presentation);
 		// The cancel is polled first, so one that came before the overlay

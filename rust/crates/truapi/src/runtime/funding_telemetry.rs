@@ -1,5 +1,6 @@
-//! Funding facts for telemetry, emitted as [`CoreEvent`]s under exported
-//! `truapi.funding.*` markers.
+//! Funding facts for telemetry, emitted as [`CoreEvent`]s under
+//! `truapi.funding.*` markers. The table keeps every one of them on the
+//! device bar the fault, which is exported at error.
 //!
 //! A fact is a [`CoreEvent`] carrying closed values only: labels from enum
 //! names and fixed buckets, conditions, and counts or durations. Before it
@@ -16,7 +17,8 @@
 use std::collections::{HashMap, VecDeque};
 
 use truapi::latest::{
-	FundingFailure, FundingFrameOutcome, FundingQuoteAsk, FundingQuoteRefusal, GenericError,
+	FundingDirection, FundingFailure, FundingFrameOutcome, FundingQuoteAsk, FundingQuoteRefusal,
+	FundingRail, GenericError,
 };
 
 use crate::{
@@ -26,6 +28,7 @@ use crate::{
 	logging::CoreEvent,
 	markers,
 	platform::{FundingQuoteList, FundingQuoteState, FundingQuoteUnavailable, ProductId},
+	stack::Stack,
 };
 
 /// Balance units in one CASH.
@@ -195,19 +198,11 @@ enum EndOutcome {
 
 /// What a funding fact adds to [`CoreEvent`]'s own builder.
 pub trait FundingAttributes: Sized {
-	/// With label `key` set to `value`, taken from a closed set, so a fact
-	/// cannot carry a string it was handed.
-	fn tag(self, key: &'static str, value: impl Into<&'static str>) -> Self;
-
 	/// With count `key` set to `value`, when known.
 	fn count_if_known(self, key: &'static str, value: Option<u64>) -> Self;
 }
 
 impl FundingAttributes for CoreEvent {
-	fn tag(self, key: &'static str, value: impl Into<&'static str>) -> Self {
-		self.text(key, value.into())
-	}
-
 	fn count_if_known(self, key: &'static str, value: Option<u64>) -> Self {
 		match value {
 			Some(value) => self.count(key, value),
@@ -216,25 +211,40 @@ impl FundingAttributes for CoreEvent {
 	}
 }
 
+/// One common label, and where its value came from.
+///
+/// A `Chosen` value is written in the core's own source, so it goes out as a
+/// label. A `Built` one is assembled from what a host or a provider named, so
+/// it goes out as text and is bounded rather than closed.
+#[derive(Debug, Clone)]
+enum Tag {
+	/// One of a closed set of names, written in the core's own source.
+	Chosen(&'static str),
+	/// A name built at runtime.
+	Built(String),
+}
+
 /// The labels and the age every fact of one session carries.
 #[derive(Debug, Clone)]
 pub struct Common {
-	tags: Vec<(&'static str, String)>,
+	tags: Vec<(&'static str, Tag)>,
 	age_ms: Option<u64>,
 }
 
 impl Common {
 	/// The common labels of `session`, its route taken from `route` when
-	/// given. `listed` says whether the host lists a provider. A session the
-	/// core no longer holds carries nothing but its absence.
+	/// given. `listed` says whether the host lists a provider, and `stack` is
+	/// the stack the session runs on, `None` once its runtime is gone. A
+	/// session the core no longer holds carries nothing but its absence.
 	pub fn of(
 		session: Option<&FundingSession>,
 		route: Option<&FundingQuoteAsk>,
 		listed: impl Fn(&ProductId) -> bool,
+		stack: Option<&Stack>,
 		now_ms: u64,
 	) -> Self {
 		let Some(session) = session else {
-			return Self { tags: vec![("session", "unknown".to_string())], age_ms: None };
+			return Self { tags: vec![("session", Tag::Chosen("unknown"))], age_ms: None };
 		};
 		let choice = session.choice.as_ref();
 		let rail = route.map(|ask| ask.rail).or(choice.map(|choice| choice.rail));
@@ -243,21 +253,21 @@ impl Common {
 			Some(ask) => ask.network.as_deref(),
 			None => choice.and_then(|choice| choice.network.as_deref()),
 		};
-		let lower = |value: &'static str| value.to_ascii_lowercase();
 		let provider = match &session.provider_id {
 			None => "none".to_string(),
 			Some(provider) if listed(provider) => provider.as_str().to_string(),
 			Some(_) => "other".to_string(),
 		};
+		let opener = if session.owner_product_id.is_some() { "product" } else { "host" };
 		let tags = vec![
-			("direction", lower(session.direction.into())),
-			("opener", if session.owner_product_id.is_some() { "product" } else { "host" }.into()),
-			("product", product_tag(session.owner_product_id.as_ref())),
-			("rail", rail.map_or("none".to_string(), |rail| lower(rail.into()))),
-			("provider", provider),
-			("asset", known_tag(asset, KNOWN_ASSETS).to_string()),
-			("network", known_tag(network, KNOWN_NETWORKS).to_string()),
-			("amount_bucket", amount_bucket(session.amount).to_string()),
+			("direction", Tag::Chosen(direction_tag(session.direction))),
+			("opener", Tag::Chosen(opener)),
+			("product", Tag::Built(product_tag(session.owner_product_id.as_ref(), stack))),
+			("rail", Tag::Chosen(rail.map_or("none", rail_tag))),
+			("provider", Tag::Built(provider)),
+			("asset", Tag::Chosen(known_tag(asset, KNOWN_ASSETS))),
+			("network", Tag::Chosen(known_tag(network, KNOWN_NETWORKS))),
+			("amount_bucket", Tag::Chosen(amount_bucket(session.amount))),
 		];
 		Self { tags, age_ms: Some(now_ms.saturating_sub(session.opened_at_ms)) }
 	}
@@ -266,7 +276,10 @@ impl Common {
 	/// labels and the session's age after its own attributes.
 	pub fn attach(&self, fact: CoreEvent, session_ref: &str) -> CoreEvent {
 		let fact = fact.text("funding.ref", session_ref);
-		let fact = self.tags.iter().fold(fact, |fact, (key, value)| fact.text(key, value.as_str()));
+		let fact = self.tags.iter().fold(fact, |fact, (key, tag)| match tag {
+			Tag::Chosen(value) => fact.label(key, *value),
+			Tag::Built(value) => fact.text(key, value.as_str()),
+		});
 		fact.count_if_known("age_ms", self.age_ms)
 	}
 }
@@ -405,7 +418,7 @@ impl Telemetry {
 		tracked.took = Some(taken);
 		Some(
 			CoreEvent::new(markers::FUNDING_PROVIDER_TOOK)
-				.tag("outcome", if taken { "taken" } else { "not_taken" })
+				.label("outcome", if taken { "taken" } else { "not_taken" })
 				.count_if_known("take_ms", session.assigned_at_ms.map(|at| now_ms.saturating_sub(at))),
 		)
 	}
@@ -417,7 +430,7 @@ impl Telemetry {
 			return None;
 		}
 		flags.push(flag);
-		Some(CoreEvent::new(markers::FUNDING_STATUS_FLAG).tag("flag", flag))
+		Some(CoreEvent::new(markers::FUNDING_STATUS_FLAG).label("flag", flag))
 	}
 
 	/// Session `intent` showed `flag` before this process loaded it, so it
@@ -456,7 +469,7 @@ impl Telemetry {
 			{
 				facts.push(
 					CoreEvent::new(markers::FUNDING_STEP_REACHED)
-						.tag("step", step.step)
+						.label("step", step.step)
 						.count("since_prev_ms", at_ms.saturating_sub(prev_ms)),
 				);
 			}
@@ -529,8 +542,8 @@ impl QuotesSettled {
 		let issue = self.list.issue.as_ref().map_or("none", Into::into);
 		let [pending, quoted, timed_out, country, min, max, unavailable, other] = counts;
 		CoreEvent::new(markers::FUNDING_QUOTES_SETTLED)
-			.tag("region", region)
-			.tag("issue", issue)
+			.label("region", region)
+			.label("issue", issue)
 			.flag("superseded", self.superseded)
 			.count("asked", self.list.rows.len() as u64)
 			.count("quoted", quoted)
@@ -553,8 +566,8 @@ fn cancel_answered(
 	now_ms: u64,
 ) -> CoreEvent {
 	CoreEvent::new(markers::FUNDING_CANCEL_ANSWERED)
-		.tag("answer", answer)
-		.tag("fee_bucket", fee)
+		.label("answer", answer)
+		.label("fee_bucket", fee)
 		.count_if_known("answer_ms", asked_ms.map(|asked| now_ms.saturating_sub(asked)))
 }
 
@@ -587,10 +600,10 @@ fn ended(session: &FundingSession, region: Region, now_ms: u64) -> CoreEvent {
 		.find(|reached| reached.step == FundingStep::Received)
 		.and_then(|reached| reached.reached_at_ms);
 	CoreEvent::new(marker)
-		.tag("outcome", outcome)
-		.tag("reason", reason)
+		.label("outcome", outcome)
+		.label("reason", reason)
 		.flag("money_moved", money_moved)
-		.tag("region", region)
+		.label("region", region)
 		.count_if_known("to_received_ms", received.map(|at| at.saturating_sub(session.opened_at_ms)))
 }
 
@@ -669,14 +682,34 @@ pub fn eta_bucket(eta_secs: Option<u64>) -> &'static str {
 	}
 }
 
-/// The opening product as a tag: its dotNS label when first-party.
-fn product_tag(product: Option<&ProductId>) -> String {
+/// The opening product as a tag: its dotNS label when `stack` trusts it.
+/// Without a stack no product is trusted.
+fn product_tag(product: Option<&ProductId>, stack: Option<&Stack>) -> String {
 	match product {
 		None => "none".to_string(),
-		Some(product) if product.has_trusted_remote_permissions() => {
+		Some(product) if stack.is_some_and(|stack| stack.trusts(product)) => {
 			product.dotns_name().unwrap_or("third_party").to_string()
 		},
 		Some(_) => "third_party".to_string(),
+	}
+}
+
+/// Which way value moves, in the name the host groups by. Matching every
+/// variant keeps a new one from going out under a name nothing lists.
+fn direction_tag(direction: FundingDirection) -> &'static str {
+	match direction {
+		FundingDirection::In => "in",
+		FundingDirection::Out => "out",
+	}
+}
+
+/// How the user pays or is paid, in the name the host groups by. Matching
+/// every variant keeps a new one from going out under a name nothing lists.
+fn rail_tag(rail: FundingRail) -> &'static str {
+	match rail {
+		FundingRail::Card => "card",
+		FundingRail::Bank => "bank",
+		FundingRail::Crypto => "crypto",
 	}
 }
 

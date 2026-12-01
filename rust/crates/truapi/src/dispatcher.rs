@@ -93,11 +93,13 @@ pub struct Dispatcher {
 	/// Trusted executable kind bound to this connection; `None` leaves the
 	/// surface unrestricted for direct dispatcher embeddings.
 	execution: Option<crate::platform::ExecutableKind>,
-	/// `(trait, method)` pairs already reported on this connection. A peer
-	/// whose wire table disagrees with ours is exactly what these reports are
-	/// for, and exactly what would repeat them once per frame, so each pair is
-	/// reported once and then stays quiet.
-	reported_violations: Mutex<HashSet<(u8, u8)>>,
+	/// `(trait, method, marker)` triples already reported on this connection. A
+	/// peer whose wire table disagrees with ours is exactly what these reports
+	/// are for, and exactly what would repeat them once per frame, so each one
+	/// is reported once and then stays quiet. The marker is part of the key
+	/// because a pair can break in more than one way, and the first break must
+	/// not silence the rest.
+	reported_violations: Mutex<HashSet<(u8, u8, &'static str)>>,
 	/// Every request the dispatcher is running, or has been asked to
 	/// withdraw before it arrived.
 	requests: Mutex<RequestRegistry>,
@@ -190,15 +192,16 @@ impl Dispatcher {
 		Self { execution: Some(execution), ..Self::new(spawner) }
 	}
 
-	/// Run `report` only the first time `key` violates the protocol on this
-	/// connection. The lock is released before `report` runs, so a report can
-	/// never be held up by, or hold up, another frame's dispatch.
-	fn report_once(&self, key: (u8, u8), report: impl FnOnce()) {
+	/// Run `report` only the first time `key` breaks the protocol in the way
+	/// `marker` names, on this connection. The lock is released before `report`
+	/// runs, so a report can never be held up by, or hold up, another frame's
+	/// dispatch.
+	fn report_once(&self, key: (u8, u8), marker: &'static str, report: impl FnOnce()) {
 		let first = self
 			.reported_violations
 			.lock()
 			.expect("dispatcher violation set mutex poisoned")
-			.insert(key);
+			.insert((key.0, key.1, marker));
 		if first {
 			report();
 		}
@@ -219,7 +222,7 @@ impl Dispatcher {
 		}
 		// The first byte is all a refusal reads, so a corrupt payload is
 		// refused too. An implausible version tells the two apart.
-		self.report_once((ids.trait_id, ids.method_id), || {
+		self.report_once((ids.trait_id, ids.method_id), crate::markers::WIRE_VERSION_REFUSED.target, || {
 			error!(
 				trait_id = ids.trait_id,
 				method_id = ids.method_id,
@@ -227,6 +230,12 @@ impl Dispatcher {
 				newest_version,
 				"refusing a request in a version this host does not know"
 			);
+			crate::logging::CoreEvent::new(crate::markers::WIRE_VERSION_REFUSED)
+				.count("trait_id", u64::from(ids.trait_id))
+				.count("method_id", u64::from(ids.method_id))
+				.count("version", u64::from(u16::from(index) + 1))
+				.count("newest_version", u64::from(newest_version))
+				.emit();
 		});
 		Some(VersionedProtocolError::V1(ProtocolErrorV1::UnsupportedVersion {
 			trait_id: ids.trait_id,
@@ -339,13 +348,18 @@ impl Dispatcher {
 			// bug on one side or the other.
 			if message.payload.message_type != MESSAGE_TYPE_REQUEST {
 				let message_type = message.payload.message_type;
-				self.report_once(key, || {
+				self.report_once(key, crate::markers::WIRE_REQUEST_MESSAGE_TYPE.target, || {
 					error!(
 						trait_id = key.0,
 						method_id = key.1,
 						message_type,
 						"dropping a frame whose message type a request method cannot receive"
 					);
+					crate::logging::CoreEvent::new(crate::markers::WIRE_REQUEST_MESSAGE_TYPE)
+						.count("trait_id", u64::from(key.0))
+						.count("method_id", u64::from(key.1))
+						.count("message_type", u64::from(message_type))
+						.emit();
 				});
 				return;
 			}
@@ -358,12 +372,16 @@ impl Dispatcher {
 			// addressable.
 			let value = match self.reserve_request(&request_id) {
 				Reservation::Duplicate => {
-					self.report_once(key, || {
+					self.report_once(key, crate::markers::WIRE_REQUEST_ID_IN_FLIGHT.target, || {
 						error!(
 							trait_id = key.0,
 							method_id = key.1,
 							"dropping a request whose id is already in flight"
 						);
+						crate::logging::CoreEvent::new(crate::markers::WIRE_REQUEST_ID_IN_FLIGHT)
+							.count("trait_id", u64::from(key.0))
+							.count("method_id", u64::from(key.1))
+							.emit();
 					});
 					return;
 				},
@@ -413,13 +431,18 @@ impl Dispatcher {
 			// start a subscription off a frame that is not a start.
 			if message.payload.message_type != MESSAGE_TYPE_START {
 				let message_type = message.payload.message_type;
-				self.report_once(key, || {
+				self.report_once(key, crate::markers::WIRE_SUBSCRIPTION_MESSAGE_TYPE.target, || {
 					error!(
 						trait_id = key.0,
 						method_id = key.1,
 						message_type,
 						"dropping a frame whose message type a subscription cannot receive"
 					);
+					crate::logging::CoreEvent::new(crate::markers::WIRE_SUBSCRIPTION_MESSAGE_TYPE)
+						.count("trait_id", u64::from(key.0))
+						.count("method_id", u64::from(key.1))
+						.count("message_type", u64::from(message_type))
+						.emit();
 				});
 				return;
 			}
@@ -472,8 +495,12 @@ impl Dispatcher {
 			// never calls `setLogLevel` still has to learn that its peer is
 			// speaking a wire it does not understand. This is also the string
 			// the local e2e docs tell people to grep for.
-			self.report_once(key, || {
+			self.report_once(key, crate::markers::WIRE_UNKNOWN_DISCRIMINANT.target, || {
 				error!(trait_id, method_id, "unknown wire discriminant pair");
+				crate::logging::CoreEvent::new(crate::markers::WIRE_UNKNOWN_DISCRIMINANT)
+					.count("trait_id", u64::from(trait_id))
+					.count("method_id", u64::from(method_id))
+					.emit();
 			});
 			// A codec 2 peer that asked for something unimplemented can read
 			// the answer, and dropping it would leave the peer waiting forever.
