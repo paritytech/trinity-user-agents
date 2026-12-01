@@ -351,23 +351,25 @@ is built on one run, so the core notices a wipe at its next start.
 
 What the core stores about the chains carries the run it was written in:
 
-- Cached manifests and allowance keys from another run, or stored without a
-  run, are ignored until they are written again. Revoking a product clears
-  such a list of allowance keys whole, so the revoked key cannot come back.
-- The ring-VRF registry is the wallet's own record, so a wipe does not drop
-  it whole. Each ring names its chain, and the registry loses the rings on the
-  chains of its run that restarted: all of them when the stack or its
-  `generation` changed, otherwise those whose genesis hash the stack no longer
-  has. One stored without a run is not read: the registry starts empty and the
-  next update replaces it, so every registration and provider choice in it is
-  lost. A product that holds an auto-signing key then gets `KeyNotRegistered`
-  from `ring_vrf_sign` and the ring-VRF alias calls, on either host. A pairing
-  host fails instead of asking the phone until the product lists its keys,
-  which copies the phone's listing back in, or registers them again. A signing
-  host, whose registry is the only record, fails until the product registers
-  them again.
+- Cached manifests and a pairing host's allowance keys from another run, or
+  stored without a run, are ignored until they are written again. Revoking a
+  product clears such a list of allowance keys whole, so the revoked key cannot
+  come back.
+- The ring-VRF registry is the wallet's own record, so a wipe does not drop it
+  whole. Each ring names its chain. The registry loses all the rings on its
+  run's chains when the stack or its `generation` changed, and otherwise only
+  those on chains whose genesis hash the stack no longer has.
 
 The session and the stored permissions are kept.
+
+A ring-VRF registry stored without a run is not read. The registry starts
+empty and the next update replaces it, so every registration and provider
+choice in it is lost. A product that holds an auto-signing key then gets
+`KeyNotRegistered` from `ring_vrf_sign` and the ring-VRF alias calls, on either
+host. On a pairing host these calls fail without asking the phone until the
+product lists its keys, which copies the phone's listing back in, or registers
+them again. On a signing host, whose registry is the only record, they fail
+until the product registers its keys again.
 
 The public-profile cache of a native host does not carry the run. It is keyed
 by username and serves a stored record first, so after a wipe a profile read
@@ -378,15 +380,16 @@ A session is installed with the usernames in its blob, without waiting on
 dotNS, whether it is restored from the slot or passed to
 `activate_external_session`. Installing the session that is already selected
 keeps it, with the usernames it has, or with the blob's when it has none. The
-pairing host then looks the usernames up on
-every activation, as the signing host does. A lookup that fails changes
-nothing, so after a wipe a device that is offline shows the usernames from
-before it. One that changes them, including one that finds no username and
-clears them, announces `Connected` again, to
-`account.connection_status_subscribe` and as `AuthState::Connected`, and
-rewrites the `AuthSession` slot while the slot still holds the blob the
-session came from. A signing host replaces the username its host passed only
-with one dotNS holds, since the host may have it from elsewhere.
+pairing host then looks the usernames up on every activation, as the signing
+host does.
+
+A lookup that fails changes nothing, so after a wipe a device that is offline
+shows the usernames from before it. A lookup that changes them, including one
+that finds no username and clears them, announces `Connected` again, to
+`account.connection_status_subscribe` and as `AuthState::Connected`. It also
+rewrites the `AuthSession` slot while the slot still holds the blob the session
+came from. A signing host replaces the username its host passed only with one
+dotNS holds, since the host may have it from elsewhere.
 
 ### Core database
 
