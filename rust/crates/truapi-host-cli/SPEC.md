@@ -350,8 +350,10 @@ value when the flag is absent, and a blank value is unset. The option is global.
 `--network`.
 
 `--allow-reserved-values` lets that stack name Polkadot's genesis hashes or the
-`dot` TLD, as a fork of Polkadot does (§14.1). It is refused without a stack,
-and for a `--stack` that is a built-in network, which has its own policy.
+`dot` TLD, as a fork of Polkadot does (§14.1). `HOST_CLI_ALLOW_RESERVED_VALUES`
+sets it when the flag is absent. It is refused without a stack, for a `--stack`
+that is a built-in network, which has its own policy, and for a stack that
+names neither.
 
 ### 4.5 Global network option
 
@@ -1832,8 +1834,8 @@ hashes and may use the `dot` TLD. The core runs a stack that names either only
 when it is allowed reserved values: pcf-devnet, the one built-in network that
 is, or a `--stack` given with `--allow-reserved-values` (§4.4). The core pins
 such a stack to its first copy, the shipped one or the first one it fetched, as
-`ReservedValuesPolicy` in the truapi crate describes: a newer copy that moves
-its chains, assets or contracts is refused. Before a
+`ReservedValuesPolicy` in the truapi crate describes: a newer copy that changes
+a chain's genesis hash, the assets or the contracts is refused. Before a
 command runs, every endpoint the network routes whose genesis is one of the
 shipped copy's, from a built-in or a `--stack`, is compared with real Polkadot,
 in parallel with the other
@@ -2561,6 +2563,7 @@ ended. This preserves the child status but bypasses later Rust destructors.
 | `TRUAPI_HOST_RELEASE_BASE_URL` | Release host for the installer and the updater, for mirrors and tests. |
 | `HOST_CLI_SIGNER_MNEMONIC` | Mnemonic for `dev`, `signing-host`, `identity-check`, `register-name`, `alloc-check`, `pgas-check` and `attest` when `--mnemonic` is omitted. |
 | `HOST_CLI_STACK` | Default `--stack`: a descriptor URL, a stack link or a local descriptor file (§14.1). Blank is unset; combined with `--network`, it is an error. |
+| `HOST_CLI_ALLOW_RESERVED_VALUES` | Sets `--allow-reserved-values` (§4.4) unless blank, `0`, `false`, `no`, `off`, `n` or `f`. |
 | `HOST_CLI_IDENTITY_BACKEND_TOKEN` | Bearer token for the identity backend's username routes. For registration its subject must be the candidate `peopl.<tld>` account. Unset, the CLI mints one itself through the backend's `auth/challenges` → `auth/token` sr25519 handshake with that identity key. |
 | `XDG_STATE_HOME` | Preferred default state parent. |
 | `HOME` | Fallback default state parent. |

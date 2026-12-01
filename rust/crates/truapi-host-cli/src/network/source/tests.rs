@@ -62,19 +62,26 @@ fn test_network_with_stack_error() {
 	}
 }
 
-/// A built-in network has its own policy on reserved values, so
-/// `--allow-reserved-values` names a stack the build ships no copy of.
+/// A built-in network has its own policy on reserved values, and a stack
+/// allowed them is pinned to its first copy, so `--allow-reserved-values`
+/// names a stack the build ships no copy of that uses them. On a testnet it
+/// would only stop the stack from following a wipe.
 #[tokio::test]
-async fn allow_reserved_values_needs_a_stack_the_build_does_not_ship() {
+async fn allow_reserved_values_is_refused_where_it_allows_nothing() {
 	let state = tempfile::tempdir().expect("temporary directory");
 	let built_in = NetworkSource::new(ChainAccess::Rpc, None, None, true, state.path().into());
 	let link = Network::PaseoNextV2.pointer().to_link(DEFAULT_LINK_BASE);
 	let by_link = reserving_stack_source(&link, ChainBackend::Rpc, true, state.path());
+	let testnet = tempfile::NamedTempFile::new().expect("temporary file");
+	std::fs::write(testnet.path(), edit_descriptor(|_| {})).expect("write the descriptor");
+	let testnet = testnet.path().display().to_string();
+	let on_testnet = reserving_stack_source(&testnet, ChainBackend::Rpc, true, state.path());
 
 	assert_eq!(
 		[
 			built_in.err().map(|error| error.to_string()),
-			by_link.resolve().await.err().map(|error| error.to_string())
+			by_link.resolve().await.err().map(|error| error.to_string()),
+			on_testnet.resolve().await.err().map(|error| error.to_string()),
 		],
 		[
 			Some(
@@ -85,6 +92,10 @@ async fn allow_reserved_values_needs_a_stack_the_build_does_not_ship() {
 			Some(format!(
 				"--stack: {link} is the built-in network paseo-next-v2, which has its own policy \
 				 on reserved values; drop --allow-reserved-values"
+			)),
+			Some(format!(
+				"--stack: {testnet} names none of Polkadot's genesis hashes or the dot TLD; drop \
+				 --allow-reserved-values, which would pin it to its first copy"
 			)),
 		]
 	);
@@ -390,7 +401,8 @@ async fn a_built_in_key_with_another_url_is_fetched_from_that_url() {
 
 /// A newer copy that changes the stack, as a wipe does, cannot replace the
 /// one the core started from while it runs, so the CLI loads the stack again
-/// and the command runs on the new chains.
+/// and the command runs on the new chains. A stack not allowed reserved
+/// values pins only its TLD, so it takes the new genesis hashes.
 #[tokio::test]
 async fn a_newer_copy_that_changes_the_stack_is_run_at_once() {
 	let (server, _) = serve_light_specs().await;
@@ -398,6 +410,12 @@ async fn a_newer_copy_that_changes_the_stack_is_run_at_once() {
 	let mut wiped: serde_json::Value =
 		serde_json::from_slice(&served_copy(&server, 2, "relay.json", "people.json")).unwrap();
 	wiped["generation"] = "after-the-wipe".into();
+	let wiped_people = [0x5e; 32];
+	for chain in wiped["chains"].as_array_mut().expect("chains is an array") {
+		if chain["role"] == "People" {
+			chain["genesisHash"] = format!("0x{}", hex::encode(wiped_people)).into();
+		}
+	}
 	let (server, _) = serve_stack_and_light_specs(vec![serde_json::to_vec(&wiped).unwrap()]).await;
 	let url = format!("{server}/stack.json");
 	let state = tempfile::tempdir().expect("temporary directory");
@@ -405,5 +423,6 @@ async fn a_newer_copy_that_changes_the_stack_is_run_at_once() {
 
 	let stack = stack_source(&url, ChainBackend::Rpc, state.path()).resolve().await.unwrap();
 
-	assert_eq!(stack.core_stack().generation(), "after-the-wipe");
+	let core = stack.core_stack();
+	assert_eq!((core.generation(), core.chains().people), ("after-the-wipe", wiped_people));
 }

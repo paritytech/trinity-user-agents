@@ -13,9 +13,9 @@ Breaking: a host that sets `allowed` no longer follows an operator who wipes the
 contracts or changes its assets. Each of those needs a new build that bundles the new descriptor, so a build sets
 `allowed` only on a stack that names a reserved value, as dotli does for pcf-devnet.
 
-Breaking for `truapi-host`: a `--stack` that names Polkadot's genesis hashes or the `dot` TLD, such as a fork of
-Polkadot, runs only with the new `--allow-reserved-values`, and is pinned to the first copy fetched. Among the built-in
-networks only pcf-devnet allows them, so paseo-next-v2 and previewnet still follow a wipe.
+Breaking for the `truapi-host` CLI: a `--stack` that names Polkadot's genesis hashes or the `dot` TLD, such as a fork
+of Polkadot, runs only with the new `--allow-reserved-values`, and the core pins it to the first copy the CLI fetched.
+Among the built-in networks only pcf-devnet allows them, so paseo-next-v2 and previewnet still follow a wipe.
 
 The core also keeps the bundled relay `lightSpec` when it takes a newer copy. A host should open its light client from
 the bundled descriptor, because `StackStatus.descriptor` carries no signature.

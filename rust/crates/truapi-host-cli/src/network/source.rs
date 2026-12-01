@@ -131,22 +131,31 @@ impl NetworkSource {
 		reserved_values: &ReservedValuesPolicy,
 	) -> Result<Stack> {
 		let key = built_in_key(value);
-		let Some(pointer) = pointer_of(value, key.as_deref())? else {
-			return self.local(value, reserved_values).await;
-		};
-		let published = match Network::of_stack(&pointer.stack_id()) {
-			Some(network) => {
-				ensure!(
-					!reserved_values.allowed,
-					"{value} is the built-in network {}, which has its own policy on reserved \
-					 values; drop --allow-reserved-values",
-					network.name()
-				);
-				Published::built_in(network, pointer)
+		let stack = match pointer_of(value, key.as_deref())? {
+			None => self.local(value, reserved_values).await?,
+			Some(pointer) => match Network::of_stack(&pointer.stack_id()) {
+				Some(network) => {
+					ensure!(
+						!reserved_values.allowed,
+						"{value} is the built-in network {}, which has its own policy on \
+						 reserved values; drop --allow-reserved-values",
+						network.name()
+					);
+					return self.open_published(&Published::built_in(network, pointer)).await;
+				},
+				None => {
+					let reserved_values = reserved_values.clone();
+					self.open_published(&Published { pointer, shipped: None, reserved_values })
+						.await?
+				},
 			},
-			None => Published { pointer, shipped: None, reserved_values: reserved_values.clone() },
 		};
-		self.open_published(&published).await
+		ensure!(
+			!reserved_values.allowed || needs_reserved_values(&stack),
+			"{value} names none of Polkadot's genesis hashes or the dot TLD; drop \
+			 --allow-reserved-values, which would pin it to its first copy"
+		);
+		Ok(stack)
 	}
 
 	/// The stack `published` names, run by the core from the copy it holds.
@@ -266,6 +275,15 @@ impl Published {
 			reserved_values: network.reserved_values(),
 		}
 	}
+}
+
+/// Whether the core runs `stack` only when it is allowed reserved values, as
+/// a stack that names Polkadot's genesis hashes or the `dot` TLD is.
+fn needs_reserved_values(stack: &Stack) -> bool {
+	let unreserved = ReservedValuesPolicy::default();
+	let started =
+		truapi::platform::Stack::local(stack.core.id().to_owned(), &stack.descriptor, &unreserved);
+	matches!(started, Err(StackError::ReservedTld { .. } | StackError::ReservedGenesis { .. }))
 }
 
 /// `error`, naming the flag that allows a stack Polkadot's reserved values

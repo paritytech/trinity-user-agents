@@ -519,10 +519,10 @@ fn test_network_check_url_and_link() {
 }
 
 /// A stack never runs under the `polkadot` namespace, so that the CLI presents none as Polkadot.
-/// A Polkadot fork on the `dot` TLD and Polkadot's genesis runs only with
-/// `--allow-reserved-values`, which the error names, and then resolves under its own namespace:
-/// whether its chains are Polkadot itself is checked against the chains before a command runs,
-/// which `network-check` does not contact.
+/// A Polkadot fork on the `dot` TLD and Polkadot's genesis runs only with `--allow-reserved-values`
+/// or `HOST_CLI_ALLOW_RESERVED_VALUES`, which the error names, and then resolves under its own
+/// namespace: whether its chains are Polkadot itself is checked against the chains before a
+/// command runs, which `network-check` does not contact.
 #[test]
 fn test_network_check_polkadot_values() {
 	let dir = tempfile::tempdir().unwrap();
@@ -542,6 +542,11 @@ fn test_network_check_polkadot_values() {
 	let output = network_check(&fork_file, &["--allow-reserved-values"]);
 	let routing: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
 	assert_eq!(routing["network"], "polkadot-fork");
+	let from_env = host_with_env(
+		&["--stack", &fork_file, "network-check"],
+		&[("HOST_CLI_ALLOW_RESERVED_VALUES", "1")],
+	);
+	assert!(from_env.status.success(), "{}", stderr(&from_env));
 }
 
 /// `--network` picks a built-in network and a stack any other one, and the error names where
