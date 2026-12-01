@@ -1,12 +1,21 @@
 import Foundation
 import os
 
+public protocol MotionInputProtocol: AnyObject, Sendable {
+    /// How often readings arrive, for a reader that integrates between them.
+    var updateInterval: TimeInterval { get }
+
+    /// Starts the sensor if nobody was watching, and keeps it running until the returned token
+    /// goes away. Readings arrive on the main queue.
+    func observe(_ receive: @escaping @Sendable (MotionReading) -> Void) -> ObservationToken
+}
+
 /// The app's one motion input. It owns the single `CMMotionManager`, and every reader gets the same
 /// readings, so the sensor pipeline runs once however many readers are on screen.
 ///
 /// Reference counted: the sensor runs while something is watching, and stops when the last token
 /// goes away. Nobody's subscription changes what anybody else receives.
-public final class MotionInput: @unchecked Sendable {
+public final class MotionInput: MotionInputProtocol, @unchecked Sendable {
     public static let shared = MotionInput(sensor: CoreMotionSensor())
 
     /// Fast enough for a specular highlight to track a wrist and for the card shine to feel attached
