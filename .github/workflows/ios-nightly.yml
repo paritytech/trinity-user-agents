@@ -398,6 +398,25 @@ jobs:
             echo "done=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # The page's host is internal, so it comes from a secret. A trailing
+      # slash is dropped, and an unset secret posts a sentence, not a broken link.
+      - name: Link the download page
+        id: page
+        env:
+          PAGES_URL: ${{ secrets.MISSION_CONTROL_PAGES_URL }}
+          PUBLISHED: ${{ needs.adhoc.outputs.published == 'true' }}
+        run: |
+          set -euo pipefail
+          base="${PAGES_URL%/}"
+          if [ "${PUBLISHED}" != "true" ]; then
+            line="No download page for this build: the ad-hoc leg did not publish."
+          elif [ -z "${base}" ]; then
+            line="The build is on the download page, whose address is not configured here."
+          else
+            line="[Download page](${base}/ios/nightly)"
+          fi
+          echo "line=${line}" >> "$GITHUB_OUTPUT"
+
       - name: Send nightly release notification
         if: steps.announced.outputs.done != 'true'
         uses: ./.github/actions/announce-nightly
@@ -422,9 +441,7 @@ jobs:
             ${{ needs.simulator.outputs.download_url != ''
               && format('[Simulator .app]({0})', needs.simulator.outputs.download_url)
               || 'No simulator bundle for this build: that leg did not finish.' }}
-            ${{ needs.adhoc.outputs.published == 'true'
-              && format('[Download page]({0}/ios/nightly)', secrets.MISSION_CONTROL_PAGES_URL)
-              || 'No download page for this build: the ad-hoc leg did not publish.' }}
+            ${{ steps.page.outputs.line }}
           relay_url: ${{ secrets.NOTIFICATION_BOT_URL }}
           relay_token: ${{ secrets.NOTIFICATION_BOT_TOKEN }}
           room_ids: ${{ secrets.CI_MATRIX_ROOM_IDS }}

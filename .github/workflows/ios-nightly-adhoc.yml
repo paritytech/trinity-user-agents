@@ -72,6 +72,19 @@ jobs:
     outputs:
       published: ${{ steps.publish.outcome == 'success' }}
     steps:
+      # Checked before any Mac time is spent, since nothing can be published
+      # without them.
+      - name: Check the download page can be reached
+        env:
+          MC_URL: ${{ secrets.MISSION_CONTROL_URL }}
+          MC_TOKEN: ${{ secrets.MISSION_CONTROL_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MC_URL}" ] || [ -z "${MC_TOKEN}" ]; then
+            echo "::error::MISSION_CONTROL_URL or MISSION_CONTROL_TOKEN is not set"
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
@@ -110,19 +123,25 @@ jobs:
 
       # The lane points the targets at the develop bundle id, but the app group
       # in the entitlements is derived from APP_MAIN_BUNDLE, which Nightly sets
-      # to the production id. The ad-hoc profile only grants the develop group,
-      # so the configuration's own value is moved to match it on this runner.
-      - name: Derive the app group from the develop bundle id
+      # to the production id, and the URL scheme is the TestFlight app's. The
+      # ad-hoc profile only grants the develop group, and two installed apps
+      # claiming one scheme open at random, so both take DevCI's values on this
+      # runner.
+      - name: Take the develop app group and URL scheme
         working-directory: hosts/ios
         run: |
           set -euo pipefail
           config="Configs/base.nightly.xcconfig"
-          # shellcheck disable=SC2016  # $(BRAND_BUNDLE_ROOT) is xcconfig, and must not expand here
-          sed -i '' -E 's/^APP_MAIN_BUNDLE = \$\(BRAND_BUNDLE_ROOT\)$/APP_MAIN_BUNDLE = $(BRAND_BUNDLE_ROOT).develop/' "$config"
+          # shellcheck disable=SC2016  # $(BRAND_...) is xcconfig, and must not expand here
+          sed -i '' -E \
+            -e 's/^APP_MAIN_BUNDLE( +)= \$\(BRAND_BUNDLE_ROOT\)$/APP_MAIN_BUNDLE\1= $(BRAND_BUNDLE_ROOT).develop/' \
+            -e 's/^DEEPLINK( +)= \$\(BRAND_DEEPLINK\)$/DEEPLINK\1= $(BRAND_DEEPLINK)dev/' \
+            "$config"
           # shellcheck disable=SC2016  # the same xcconfig text, matched literally
-          if ! grep -qxF 'APP_MAIN_BUNDLE = $(BRAND_BUNDLE_ROOT).develop' "$config"; then
-            echo "::error::$config no longer sets APP_MAIN_BUNDLE the way this step expects"
-            grep -n APP_MAIN_BUNDLE "$config" || true
+          if ! grep -qE '^APP_MAIN_BUNDLE += \$\(BRAND_BUNDLE_ROOT\)\.develop$' "$config" \
+            || ! grep -qE '^DEEPLINK += \$\(BRAND_DEEPLINK\)dev$' "$config"; then
+            echo "::error::$config no longer sets APP_MAIN_BUNDLE and DEEPLINK the way this step expects"
+            grep -nE '^(APP_MAIN_BUNDLE|DEEPLINK)' "$config" || true
             exit 1
           fi
 

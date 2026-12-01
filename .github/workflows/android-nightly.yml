@@ -582,6 +582,25 @@ jobs:
           url: ${{ secrets.MISSION_CONTROL_URL }}
           token: ${{ secrets.MISSION_CONTROL_TOKEN }}
 
+      # The page's host is internal, so it comes from a secret. A trailing
+      # slash is dropped, and an unset secret posts a sentence, not a broken link.
+      - name: Link the download page
+        id: page
+        env:
+          PAGES_URL: ${{ secrets.MISSION_CONTROL_PAGES_URL }}
+          PUBLISHED: ${{ steps.mission-control.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          base="${PAGES_URL%/}"
+          if [ "${PUBLISHED}" != "true" ]; then
+            line="No download page tonight: publishing to mission-control failed."
+          elif [ -z "${base}" ]; then
+            line="The build is on the download page, whose address is not configured here."
+          else
+            line="[Download page](${base}/android/nightly)"
+          fi
+          echo "line=${line}" >> "$GITHUB_OUTPUT"
+
       - name: Send nightly release notification
         uses: ./.github/actions/announce-nightly
         with:
@@ -601,9 +620,7 @@ jobs:
             ${{ needs.nightly.outputs.vanilla == 'built'
               && format('[Vanilla APK, without Google Play services]({0}/{1}/releases/download/{2}/app-vanilla-nightly.apk)', github.server_url, github.repository, needs.nightly.outputs.tag)
               || 'No vanilla APK tonight: its build failed.' }}
-            ${{ steps.mission-control.outcome == 'success'
-              && format('[Download page]({0}/android/nightly)', secrets.MISSION_CONTROL_PAGES_URL)
-              || 'No download page tonight: publishing to mission-control failed.' }}
+            ${{ steps.page.outputs.line }}
             Also distributed to Firebase App Distribution (${{ vars.ANDROID_FIREBASE_GROUP }}).
           relay_url: ${{ secrets.NOTIFICATION_BOT_URL }}
           relay_token: ${{ secrets.NOTIFICATION_BOT_TOKEN }}

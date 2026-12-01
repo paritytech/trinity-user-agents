@@ -95,15 +95,23 @@ runs:
             ;;
         esac
 
-        # The body is printed only when the call fails, and carries no URL of
-        # the server, only the release it recorded or the validation message.
+        # The server's host is internal and this log is public. GitHub masks
+        # the whole secret but not the bare host, which curl names in its own
+        # error messages, so those are dropped and only the exit code is
+        # reported. The body carries the release it recorded or the
+        # validation message, never the host.
         response="${RUNNER_TEMP}/mission-control-response.json"
-        status="$(curl -sS -o "${response}" -w '%{http_code}' \
+        curl_exit=0
+        status="$(curl -s -o "${response}" -w '%{http_code}' \
           --retry 3 --retry-all-errors --max-time 600 \
           -H "Authorization: Bearer ${MC_TOKEN}" \
           -H "Accept: application/json" \
           "${form[@]}" \
-          "${MC_URL%/}/internal/${PLATFORM}/releases")"
+          "${MC_URL%/}/internal/${PLATFORM}/releases" 2>/dev/null)" || curl_exit=$?
+        if [ "${curl_exit}" -ne 0 ]; then
+          echo "::error::The request did not complete, curl exit ${curl_exit}"
+          exit 1
+        fi
 
         case "${status}" in
           200|201)
