@@ -53,9 +53,9 @@ public struct GPUFrameDecision: Equatable, Sendable {
 
 /// The one rule every surface draws by: when, how often and at what resolution.
 public enum GPUFramePolicy {
-    public static let fullFramesPerSecond = 60
-    public static let reducedFramesPerSecond = 30
-    public static let criticalThermalScale = 0.5
+    private static let fullFramesPerSecond = 60
+    private static let reducedFramesPerSecond = 30
+    private static let criticalThermalScale = 0.5
 
     public static func decision(for inputs: GPUFramePolicyInputs) -> GPUFrameDecision {
         let goesPlain = inputs.budgetLevel == .plain
