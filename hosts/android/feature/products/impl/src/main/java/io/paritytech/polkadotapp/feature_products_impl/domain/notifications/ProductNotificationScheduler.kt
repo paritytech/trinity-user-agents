@@ -63,10 +63,8 @@ class RealProductNotificationScheduler @Inject constructor(
             .logFailure("Failed to schedule product notification")
 
     override suspend fun cancel(productId: ProductId, notificationId: NotificationId): Result<Unit> = runCancellableCatching {
-        val existed = repository.exists(productId, notificationId)
         alarmManager.cancel(buildAlarmPendingIntent(productId, notificationId))
-        repository.delete(productId, notificationId)
-        if (existed) telemetry.cancelled(productId, notificationId)
+        if (repository.delete(productId, notificationId)) telemetry.cancelled(productId, notificationId)
     }
 
     override suspend fun cancelAllForProduct(productId: ProductId): Result<Unit> = runCancellableCatching {

@@ -248,7 +248,6 @@ class RealProductNotificationSchedulerTelemetryTest {
     fun `a cancelled cancel records nothing and stays a cancellation`() = runBlocking {
         // Given
         val cancellation = CancellationException("closed")
-        coEvery { repository.exists(productId, any()) } returns true
         coEvery { repository.delete(any(), any()) } throws cancellation
 
         // When
@@ -308,7 +307,7 @@ class RealProductNotificationSchedulerTelemetryTest {
     @Test
     fun `cancel of a stored booking records cancelled`() = runBlocking {
         // Given
-        coEvery { repository.exists(productId, any()) } returns true
+        coEvery { repository.delete(productId, any()) } returns true
 
         // When
         scheduler.cancel(productId, NotificationId(7))
@@ -319,6 +318,9 @@ class RealProductNotificationSchedulerTelemetryTest {
 
     @Test
     fun `cancel of an unknown id records nothing`() = runBlocking {
+        // Given
+        coEvery { repository.delete(productId, any()) } returns false
+
         // When
         scheduler.cancel(productId, NotificationId(7))
 
@@ -329,7 +331,6 @@ class RealProductNotificationSchedulerTelemetryTest {
     @Test
     fun `a cancel whose delete fails records nothing`() = runBlocking {
         // Given
-        coEvery { repository.exists(productId, any()) } returns true
         coEvery { repository.delete(any(), any()) } throws IllegalStateException("disk full")
 
         // When
