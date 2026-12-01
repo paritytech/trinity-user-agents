@@ -52,7 +52,10 @@ enum class GameReminderDelivery(val value: String) {
 }
 
 enum class GameReminderSkipReason(val value: String) {
-    NOT_AUTHORIZED("not_authorized"),
+    NOTIFICATIONS_REFUSED("notifications_refused"),
+    ALARMS_REFUSED("alarms_refused"),
+    ALARM_PROMPT_UNAVAILABLE("alarm_prompt_unavailable"),
+    CALENDAR_REFUSED("calendar_refused"),
     START_IN_PAST("start_in_past"),
     FAILED("failed"),
 }

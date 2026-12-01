@@ -3104,13 +3104,24 @@ const FUTURE_START: u64 = u64::MAX / 2;
 /// The product the Game API serves.
 const GAME_PRODUCT: &str = "dim2.dot";
 
-/// Records every reminder call, and fails every schedule and cancel with
+/// The reply of a host that rang the alarm and added the calendar event
+/// without consulting notifications.
+const ALARM_AND_CALENDAR: truapi::latest::HostRemindNextGameResponse =
+	truapi::latest::HostRemindNextGameResponse {
+		alarm: truapi::latest::GameReminderPermission::Granted,
+		notifications: truapi::latest::GameReminderPermission::NotAsked,
+		calendar: truapi::latest::GameReminderPermission::Granted,
+	};
+
+/// Records every reminder call, answers every schedule with `reply` (or
+/// [`ALARM_AND_CALENDAR`]), and fails every schedule and cancel with
 /// `failure` when it is set.
 #[derive(Default)]
 struct RecordingGamePlatform {
 	scheduled: Mutex<Vec<(String, u64)>>,
 	cancelled: Mutex<Vec<String>>,
 	failure: Option<&'static str>,
+	reply: Option<truapi::latest::HostRemindNextGameResponse>,
 }
 
 impl RecordingGamePlatform {
@@ -3128,13 +3139,13 @@ impl crate::platform::GamePlatform for RecordingGamePlatform {
 		&self,
 		product: &ProductContext,
 		starts_at: u64,
-	) -> Result<(), truapi::latest::GenericError> {
+	) -> Result<truapi::latest::HostRemindNextGameResponse, truapi::latest::GenericError> {
 		self.check_failure()?;
 		self.scheduled
 			.lock()
 			.expect("scheduled mutex poisoned")
 			.push((product.product_id.to_string(), starts_at));
-		Ok(())
+		Ok(self.reply.unwrap_or(ALARM_AND_CALENDAR))
 	}
 
 	async fn cancel_game_reminder(
@@ -3204,6 +3215,17 @@ fn remind_with(
 		host,
 		cx,
 		HostRemindNextGameRequest::V1(v01::HostRemindNextGameRequest { starts_at }),
+	))
+}
+
+fn remind_v2(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	starts_at: u64,
+) -> Result<HostRemindNextGameResponse, CallError<HostRemindNextGameError>> {
+	futures::executor::block_on(Game::remind_next_game(
+		host,
+		&CallContext::default(),
+		HostRemindNextGameRequest::V2(v01::HostRemindNextGameRequest { starts_at }),
 	))
 }
 
@@ -3286,6 +3308,25 @@ fn remind_next_game_rejects_a_past_start_without_calling_the_host() {
 	);
 }
 
+/// A version 2 caller decodes its domain error under the version 2 tag, so a
+/// past start must not come back tagged as version 1.
+#[test]
+fn remind_next_game_refuses_a_version_2_past_start_under_the_version_2_tag() {
+	let game = Arc::new(RecordingGamePlatform::default());
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+
+	assert_eq!(
+		(remind_v2(&host, 0), scheduled(&game)),
+		(
+			Err(CallError::Domain(HostRemindNextGameError::V2(
+				v01::HostRemindNextGameError::StartsInPast
+			))),
+			vec![],
+		)
+	);
+}
+
 #[test]
 fn remind_next_game_schedules_nothing_for_a_withdrawn_call() {
 	let game = Arc::new(RecordingGamePlatform::default());
@@ -3330,6 +3371,60 @@ fn game_host_failures_reach_the_product_with_their_reason() {
 			}))),
 			vec![],
 		)
+	);
+}
+
+/// A version 2 caller learns which prompts the host consulted for the
+/// reminder it now holds, exactly as the host reported them.
+#[test]
+fn a_version_2_reminder_returns_what_the_host_asked() {
+	let reply = truapi::latest::HostRemindNextGameResponse {
+		alarm: truapi::latest::GameReminderPermission::NotAsked,
+		notifications: truapi::latest::GameReminderPermission::Granted,
+		calendar: truapi::latest::GameReminderPermission::Granted,
+	};
+	let game = Arc::new(RecordingGamePlatform { reply: Some(reply), ..Default::default() });
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+
+	assert_eq!(
+		(remind_v2(&host, FUTURE_START), scheduled(&game)),
+		(
+			Ok(HostRemindNextGameResponse::V2(reply)),
+			vec![(GAME_PRODUCT.to_string(), FUTURE_START)],
+		)
+	);
+}
+
+/// The deployed version 1 worker decodes only an empty success, so it keeps
+/// getting one whatever the host reported.
+#[test]
+fn a_version_1_reminder_still_returns_an_empty_success() {
+	let game = Arc::new(RecordingGamePlatform::default());
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+
+	assert_eq!(
+		(remind(&host, FUTURE_START), remind_v2(&host, FUTURE_START)),
+		(Ok(HostRemindNextGameResponse::V1), Ok(HostRemindNextGameResponse::V2(ALARM_AND_CALENDAR)))
+	);
+}
+
+/// A refused permission stays a host failure with its reason in both versions,
+/// so the version 1 worker is refused as well.
+#[test]
+fn a_refused_reminder_reaches_both_versions_as_a_host_failure() {
+	let game = Arc::new(RecordingGamePlatform {
+		failure: Some("calendar access is turned off"),
+		..Default::default()
+	});
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+	let refused = || CallError::HostFailure { reason: "calendar access is turned off".to_string() };
+
+	assert_eq!(
+		(remind(&host, FUTURE_START), remind_v2(&host, FUTURE_START), scheduled(&game)),
+		(Err(refused()), Err(refused()), vec![])
 	);
 }
 
@@ -5044,6 +5139,37 @@ fn navigate_to_internal_targets_do_not_consume_open_url_permission() {
 			platform.remote_permission_requests.lock().unwrap().clone(),
 		),
 		(vec![], vec![]),
+	);
+}
+
+#[test]
+fn navigate_to_opens_notification_settings_without_an_open_url_grant() {
+	let platform = Arc::new(StubPlatform {
+		remote_permission_denied: true,
+		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+	let cx = CallContext::default();
+
+	let response = futures::executor::block_on(host.navigate_to(
+		&cx,
+		HostNavigateToRequest::V1(v01::HostNavigateToRequest {
+			url: "polkadotapp://settings/notifications".to_string(),
+		}),
+	));
+
+	assert_eq!(
+		(
+			response,
+			platform.navigations.lock().unwrap().clone(),
+			platform.device_permission_requests.lock().unwrap().clone(),
+		),
+		(
+			Ok(HostNavigateToResponse::V1),
+			vec!["polkadotapp://settings/notifications".to_string()],
+			vec![],
+		),
 	);
 }
 
