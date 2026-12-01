@@ -7,6 +7,7 @@ import SwiftUI
 public struct GPUSurface: UIViewRepresentable {
     let renderable: GPURenderableProtocol
     let context: GPUContextProtocol
+    let systemState: GPUSystemState
     let isVisible: Bool
     let onStats: @MainActor (GPUFrameStats) -> Void
     let onPlain: @MainActor () -> Void
@@ -15,19 +16,21 @@ public struct GPUSurface: UIViewRepresentable {
     public init(
         renderable: GPURenderableProtocol,
         context: GPUContextProtocol,
+        systemState: GPUSystemState,
         isVisible: Bool = true,
         onStats: @escaping @MainActor (GPUFrameStats) -> Void = { _ in },
         onPlain: @escaping @MainActor () -> Void = {}
     ) {
         self.renderable = renderable
         self.context = context
+        self.systemState = systemState
         self.isVisible = isVisible
         self.onStats = onStats
         self.onPlain = onPlain
     }
 
     public func makeCoordinator() -> Coordinator {
-        Coordinator(context: context)
+        Coordinator(context: context, systemState: systemState)
     }
 
     public func makeUIView(context: Context) -> GPUSurfaceView {
@@ -67,23 +70,25 @@ public struct GPUSurface: UIViewRepresentable {
         private static let reportInterval: TimeInterval = 0.5
 
         private let context: GPUContextProtocol
+        private let systemState: GPUSystemState
         private weak var view: MTKView?
         private var isVisible = true
         private var budgetLevel = GPUBudgetLevel.full
         private var budget = GPUBudgetTracker()
         private var decision = GPUFramePolicyInputs().decision
         private var hasReportedPlain = false
-        private var systemState: GPUSystemStateToken?
+        private var systemStateToken: GPUSystemStateToken?
         private var startedAt: CFTimeInterval?
         private var motionToken: MotionToken?
         private var latestMotion: MotionReading?
         private var recentMilliseconds: [Double] = []
         private var lastReport: CFTimeInterval = 0
 
-        init(context: GPUContextProtocol) {
+        init(context: GPUContextProtocol, systemState: GPUSystemState) {
             self.context = context
+            self.systemState = systemState
             super.init()
-            systemState = GPUSystemState.shared.observe { [weak self] in self?.apply() }
+            systemStateToken = systemState.observe { [weak self] in self?.apply() }
         }
 
         public func mtkView(_ view: MTKView, drawableSizeWillChange _: CGSize) {
@@ -136,7 +141,7 @@ extension GPUSurface.Coordinator {
     }
 
     func stop() {
-        systemState = nil
+        systemStateToken = nil
         motionToken = nil
         renderable = nil
     }
@@ -145,7 +150,7 @@ extension GPUSurface.Coordinator {
 private extension GPUSurface.Coordinator {
     func apply() {
         guard let view, let renderable else { return }
-        let inputs = GPUSystemState.shared.policyInputs(isVisible: isVisible, budgetLevel: budgetLevel)
+        let inputs = systemState.policyInputs(isVisible: isVisible, budgetLevel: budgetLevel)
         decision = inputs.decision
         observesMotion(renderable.wantsMotion && decision.motionEnabled)
         view.preferredFramesPerSecond = decision.framesPerSecond

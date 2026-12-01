@@ -63,6 +63,7 @@ private extension DebugPocketFacePreviewView {
                 GPUSurface(
                     renderable: renderer,
                     context: context,
+                    systemState: .shared,
                     onStats: { viewModel.gpuStats = Self.describe($0) },
                     onPlain: { viewModel.goPlainOverBudget() }
                 )
