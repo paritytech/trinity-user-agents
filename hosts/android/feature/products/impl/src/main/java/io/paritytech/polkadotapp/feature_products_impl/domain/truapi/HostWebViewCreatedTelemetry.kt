@@ -46,5 +46,4 @@ private fun HostEventOrigin.webViewCreated(
         "host.session_id" to sessionId,
         "event.monotonic_ms" to monotonicMs,
     ),
-    level = HostEventLevel.INFO,
 )
