@@ -10,10 +10,6 @@ import io.paritytech.polkadotapp.common.utils.openAppNotificationSettings
 import uniffi.truapi.notificationSettingsUrl
 import javax.inject.Inject
 
-/**
- * Opens the notification settings the system keeps for the app, from a product's `navigateTo` or
- * from outside the app alike.
- */
 internal class NotificationSettingsDeepLinkHandler @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) : DeepLinkHandler {
