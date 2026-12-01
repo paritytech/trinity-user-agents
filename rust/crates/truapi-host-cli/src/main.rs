@@ -1756,7 +1756,7 @@ async fn start_signing_host(
 	)?;
 	apply_local_product_grants(
 		platform.as_ref(),
-		&network.core_stack().context("invalid stack")?.run(),
+		&network.core_stack().run(),
 		&args.product_config,
 	)
 	.await?;
