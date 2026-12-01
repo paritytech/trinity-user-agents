@@ -27,7 +27,6 @@ actor SPARustRuntime {
     private let productOpening: ProductOpening
     private let schemeHandlerProxy: SchemeHandlerProxy
     private let logger: LoggerProtocol
-    private let hostEventRecorder: HostEventRecording
     private let hostSessionId = UUID()
 
     private var engine: JSEngineProtocol?
@@ -41,15 +40,13 @@ actor SPARustRuntime {
         configuration: SPAConfiguration,
         productOpening: ProductOpening,
         schemeHandlerProxy: SchemeHandlerProxy,
-        logger: LoggerProtocol,
-        hostEventRecorder: HostEventRecording
+        logger: LoggerProtocol
     ) {
         self.executionModel = executionModel
         self.configuration = configuration
         self.productOpening = productOpening
         self.schemeHandlerProxy = schemeHandlerProxy
         self.logger = logger
-        self.hostEventRecorder = hostEventRecorder
     }
 
     deinit {
@@ -103,13 +100,6 @@ extension SPARustRuntime: SPARuntimeProtocol {
         )
 
         try await engine.initialize(with: scriptsFactory.makeScripts() + [.disableZoom])
-
-        hostEventRecorder.record(.webViewCreated(
-            hostSessionID: hostSessionId,
-            origin: .current,
-            truapiHostVersion: truapiHostVersion(),
-            monotonicMilliseconds: HostEventClock.monotonicMilliseconds()
-        ))
 
         // Disposed while initializing: dispose captured nil for the engine,
         // so this start is the only owner left — destroy before bailing.
