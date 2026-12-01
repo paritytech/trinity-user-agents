@@ -155,8 +155,9 @@ including when it finds no username and clears them,
 `account.connectionStatusSubscribe` reports `Connected` again and the host gets
 another `AuthState.Connected` with them.
 
-Activating the session that is already selected keeps it: its permissions, the
-requests waiting on it and its usernames stay.
+Activating the session that is already selected keeps it: its permissions and
+the requests waiting on it stay, and so do its usernames, unless it has none and
+the activated blob has some.
 
 ## Bundler requirements
 

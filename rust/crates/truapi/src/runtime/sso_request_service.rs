@@ -40,12 +40,19 @@ use truapi::{
 };
 
 /// The session to install from a stored or host-supplied `session` while
-/// `selected` is selected: `selected` itself when it is the same session, so
-/// installing a blob again does not undo a username lookup, and `session`
-/// otherwise. Its usernames are looked up once it is installed.
+/// `selected` is selected: `selected` itself when it is the same session and
+/// has a username or `session` has none, so installing a blob again does not
+/// undo a username lookup, and `session` otherwise, so usernames another
+/// origin stored are shown while this core's own lookup has not answered. Its
+/// usernames are looked up once it is installed.
 fn session_to_install(session: SessionInfo, selected: Option<SessionInfo>) -> SessionInfo {
 	match selected {
-		Some(selected) if selected.is_same_session(&session) => selected,
+		Some(selected)
+			if selected.is_same_session(&session) &&
+				(selected.has_username() || !session.has_username()) =>
+		{
+			selected
+		},
 		_ => session,
 	}
 }
@@ -769,7 +776,9 @@ impl SsoRequestService {
 				selection.login_generation = selection.login_generation.wrapping_add(1);
 			}
 			let previous = self.session_state.current();
-			let detached = (previous.as_ref() != Some(&session)).then(|| {
+			let replaced =
+				!previous.as_ref().is_some_and(|previous| previous.is_same_session(&session));
+			let detached = replaced.then(|| {
 				self.owner.session_ended(previous.as_ref(), false);
 				let monitor = channel::detach_session_channel(self);
 				(previous, monitor)

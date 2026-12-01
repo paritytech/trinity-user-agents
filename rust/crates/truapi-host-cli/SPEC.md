@@ -1563,8 +1563,7 @@ The layout may contain compatibility paths as well as identity-owned paths:
       storage/
         <product-file>.json
 
-    <username>_pairing_host/
-      account                         # root public key of the user's account
+    <account>_pairing_host/
       session.json
       core-storage.json
       scripts/
@@ -1598,18 +1597,17 @@ read or write that path's paired-host store.
 Before the first resolved user, pairing state uses
 `<network>/pairing-host`. On connection:
 
-- storage identity prefers the Lite username and falls back to the full
-  username;
+- storage identity is the account: the hex root public key of the session;
 - display identity prefers the full username and falls back to the Lite
   username;
-- the target is `<username>_pairing_host`; and
+- the target is `<account>_pairing_host`; and
 - `pairing-host/current-user` is updated atomically.
 
 For the first bootstrap migration, in-memory bootstrap core and product values
 move into the resolved user's directory.
 
-When switching from one resolved user to another account, only transient
-authentication keys move:
+When switching from one resolved user to another, only transient authentication
+keys move:
 
 - `AuthSession`;
 - `PairingDeviceIdentity`; and
@@ -1618,20 +1616,10 @@ authentication keys move:
 The previous user's product KV and other core state remain in that user's
 directory. The new user's existing product/core state is loaded.
 
-A user directory keeps the root public key of its account in `account`. A new
-username for the account of the directory in use, as when a lookup after a
-wipe finds another one, renames the user: its core and product storage replace
-what the new username's directory held, so its permissions and product KV stay
-with it. The new directory and `current-user` are written before the old
-directory is emptied, so a failed write leaves the user where it was. The
-remembered pairing script and `scripts/` move along afterwards, unless the new
-directory already has scripts of its own.
-
-When the directory of a username names another account in `account`, as when
-a wipe gave the username to another account, the connecting account gets a
-directory of its own instead, named by the hex SHA-256 of
-`<username>@<account>`, so neither account uses the other's storage. The
-account keeps using that directory once the other account has left.
+A username that changes, as when a lookup after a wipe finds a new one, keeps
+the account's directory and its permissions and product KV. Another account
+that gets the username has its own. Directories named by username, which older
+releases wrote, are not read.
 
 Remembered pairing scripts are scoped to whichever bootstrap/user directory is
 active. Resolving another user loads that directory's `session.json`.

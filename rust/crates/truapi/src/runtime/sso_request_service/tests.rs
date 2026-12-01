@@ -417,6 +417,41 @@ fn installing_the_selected_session_again_keeps_it() {
 	);
 }
 
+/// Another origin's lookup can store usernames this core's own lookup has not
+/// found yet, or cannot find while offline. Installing that blob over the
+/// selected copy of the same session without usernames takes them, and still
+/// keeps the session: its allowance keys stay and its SSO channel is not woken.
+#[test]
+fn installing_a_named_copy_of_the_selected_session_takes_its_usernames() {
+	let installed = unnamed_sso_session_info();
+	let named = named(&installed);
+	let named_blob = encode_persisted_session(&named);
+	let sso = installed.sso.clone().expect("the fixture has an SSO channel");
+	let allowance_keys =
+		CoreStorageKey::AllowanceKeys { session_id: allowances::session_storage_id(&sso) };
+	let reinstalled = |reinstall: &dyn Fn(&SsoRequestService)| {
+		let storage = Arc::new(CleanupStorage::default());
+		let host = host_with_session(&storage, offline(), &installed);
+		block_on(storage.write_core_storage(CoreStorageKey::AuthSession, named_blob.clone()))
+			.unwrap();
+		block_on(storage.write_core_storage(allowance_keys.clone(), vec![0xAA])).unwrap();
+		let (_waiting, disconnected) = host.session_disconnects.subscribe(&sso);
+
+		reinstall(&host);
+
+		let kept = block_on(storage.read_core_storage(allowance_keys.clone())).unwrap();
+		(host.session_state.current(), kept, disconnected.now_or_never())
+	};
+
+	assert_eq!(
+		[
+			reinstalled(&|host| block_on(host.activate_external_session(&named_blob)).unwrap()),
+			reinstalled(&|host| block_on(host.activate_stored_session()).unwrap()),
+		],
+		[(Some(named.clone()), Some(vec![0xAA]), None), (Some(named), Some(vec![0xAA]), None)]
+	);
+}
+
 /// A lookup that answers puts what it found in the session and in the stored
 /// blob, so the next start has it. One that finds a username names the
 /// session. One

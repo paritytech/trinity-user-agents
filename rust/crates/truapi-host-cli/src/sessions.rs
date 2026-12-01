@@ -18,7 +18,7 @@ use crate::{
 
 pub const DEFAULT_SESSION_NAME: &str = "default";
 const CURRENT_SESSION_FILE: &str = "current-session";
-pub(crate) const SESSION_INFO_FILE: &str = "session.json";
+const SESSION_INFO_FILE: &str = "session.json";
 const PAIRED_HOSTS_FILE: &str = "paired-hosts.json";
 const PAIRED_HOSTS_LOCK_FILE: &str = "paired-hosts.json.lock";
 const PAIRED_HOST_VERSION: u32 = 1;

@@ -63,9 +63,6 @@ pub enum StorageError {
 	/// A storage file could not be removed.
 	#[display("remove {}", path.display())]
 	Remove { path: PathBuf, source: std::io::Error },
-	/// A file or directory could not be moved to another user directory.
-	#[display("move {} to {}", from.display(), to.display())]
-	Move { from: PathBuf, to: PathBuf, source: std::io::Error },
 	/// The navigation transcript could not be appended.
 	#[display("could not record navigation in {}", path.display())]
 	RecordNavigation { path: PathBuf, source: std::io::Error },
@@ -78,7 +75,6 @@ impl std::error::Error for StorageError {
 			Self::Write(source) => std::error::Error::source(source),
 			Self::Create { source, .. } |
 			Self::Remove { source, .. } |
-			Self::Move { source, .. } |
 			Self::RecordNavigation { source, .. } => Some(source),
 		}
 	}
@@ -295,7 +291,13 @@ impl CliPlatform {
 		else {
 			return Ok(());
 		};
-		remove_file_if_present(product_storage_path(&directory, product_id))
+		let path = product_storage_path(&directory, product_id);
+		match fs::remove_file(&path) {
+			Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+				Err(StorageError::Remove { path, source })
+			},
+			_ => Ok(()),
+		}
 	}
 
 	/// Whether a slot belongs to the install rather than the signed-in user.
@@ -329,44 +331,31 @@ impl CliPlatform {
 		self.state_dir.lock().expect("state path mutex poisoned").clone()
 	}
 
-	/// Mounts the directory of `user_id`, the username of the session of
-	/// `account`, named as [`pairing_directory_name`] says. A new username for
-	/// the account whose directory is mounted renames the user, as
-	/// [`Self::rename_pairing_user`] says. Another account's directory takes
-	/// only the pairing bootstrap along.
-	fn switch_pairing_user_storage(
-		&self,
-		user_id: &str,
-		account: truapi::Bytes32,
-	) -> Result<(), StorageError> {
+	/// Mounts the directory of the pairing user whose account has the root
+	/// public key `account`. The directory is named by the account, so a
+	/// username that changes, as after a stack wipe, keeps its storage, and
+	/// another account that gets the username has its own.
+	fn switch_pairing_user_storage(&self, account: truapi::Bytes32) -> Result<(), StorageError> {
 		let Some(scope) = &self.pairing_scope else {
 			return Ok(());
 		};
-		let user_id = pairing_directory_name(&scope.network_dir, user_id, account);
+		let user_id = hex::encode(account);
 		let user_id = user_id.as_str();
-		let target_state = pairing_user_directory(&scope.network_dir, user_id);
+		let target_state = scope.network_dir.join(format!("{user_id}_pairing_host"));
 		let current_state = self.state_dir.lock().expect("state path mutex poisoned").clone();
 		if current_state.as_ref() == Some(&target_state) {
 			persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
-			if read_pairing_account(&target_state) != Some(account) {
-				write_pairing_account(&target_state, account)?;
-			}
 			return Ok(());
 		}
 
 		file_access::create_dir_all(&target_state, FileAccess::Private)
 			.map_err(|source| StorageError::Create { path: target_state.clone(), source })?;
-		let migrating_bootstrap = current_state.as_ref() == Some(&scope.bootstrap_dir);
-		if let Some(current_state) = current_state &&
-			read_pairing_account(&current_state) == Some(account)
-		{
-			return self.rename_pairing_user(scope, user_id, account, &current_state, target_state);
-		}
 		let target_product_dir = target_state.join("storage");
 		let target_core_path = target_state.join("core-storage.json");
+		let migrating_bootstrap = current_state.as_ref() == Some(&scope.bootstrap_dir);
 
-		// A fresh login writes these values before its username is known.
-		// Carry only that pairing bootstrap across namespaces; permissions,
+		// A fresh login writes these values before its account's directory is
+		// mounted. Carry only that pairing bootstrap across namespaces; permissions,
 		// allowances, and product KV remain isolated to their previous user.
 		let transient_keys = [
 			CoreStorageKey::AuthSession,
@@ -415,71 +404,9 @@ impl CliPlatform {
 		*self.product_storage.lock().expect("product storage mutex poisoned") = target_products;
 		*self.product_storage_dir.lock().expect("product storage path mutex poisoned") =
 			Some(target_product_dir);
-		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state.clone());
+		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state);
 		self.persist_core_storage()?;
-		persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
-		write_pairing_account(&target_state, account)
-	}
-
-	/// Moves the core and product storage of the user mounted at `old_state`
-	/// into `target_state`, the directory of `user_id`, the account's new
-	/// username, and mounts it there.
-	///
-	/// What the new directory held is replaced. The new directory and the
-	/// current-user pointer are written in full before anything is mounted or
-	/// removed, so a failed write leaves the old user mounted with its storage
-	/// whole. Storage writes wait for the move, so none lands in the old
-	/// directory after it was copied. Emptying the old directory and moving
-	/// the scripts afterwards is best effort.
-	fn rename_pairing_user(
-		&self,
-		scope: &PairingStorageScope,
-		user_id: &str,
-		account: truapi::Bytes32,
-		old_state: &Path,
-		target_state: PathBuf,
-	) -> Result<(), StorageError> {
-		let mut core_path =
-			self.core_storage_path.lock().expect("core storage path mutex poisoned");
-		let core = self.core_storage.lock().expect("core storage mutex poisoned");
-		let products = self.product_storage.lock().expect("product storage mutex poisoned");
-		let mut product_dir =
-			self.product_storage_dir.lock().expect("product storage path mutex poisoned");
-
-		let target_core_path = target_state.join("core-storage.json");
-		let target_product_dir = target_state.join("storage");
-		for product_id in load_product_storage(&target_product_dir).keys() {
-			if !products.contains_key(product_id) {
-				remove_file_if_present(product_storage_path(&target_product_dir, product_id))?;
-			}
-		}
-		for (product_id, values) in products.iter() {
-			save_product_storage(&target_product_dir, product_id, values)?;
-		}
-		save_hex_key_map(&target_core_path, &core)?;
-		write_pairing_account(&target_state, account)?;
-		persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
-
-		let moved_products: Vec<ProductId> = products.keys().cloned().collect();
-		let old_core_path = core_path.replace(target_core_path);
-		let old_product_dir = product_dir.replace(target_product_dir);
-		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state.clone());
-
-		let emptied = empty_moved_pairing_user(
-			old_state,
-			old_core_path.as_deref(),
-			old_product_dir.as_deref(),
-			&moved_products,
-		)
-		.and_then(|()| move_pairing_scripts(old_state, &target_state));
-		if let Err(error) = emptied {
-			tracing::warn!(
-				path = %old_state.display(),
-				reason = %format!("{:#}", anyhow::Error::new(error)),
-				"the renamed pairing user's old directory keeps a copy of its storage"
-			);
-		}
-		Ok(())
+		persist_current_pairing_user(&scope.bootstrap_dir, user_id)
 	}
 
 	pub async fn decide(&self, action: &str, detail: String) -> bool {
@@ -882,10 +809,10 @@ impl Features for CliPlatform {
 impl truapi::platform::AuthPresenter for CliPlatform {
 	fn auth_state_changed(&self, state: AuthState) {
 		if let AuthState::Connected(info) = &state &&
-			let Some(user_id) = storage_user_id(info) &&
-			let Err(reason) = self.switch_pairing_user_storage(user_id, info.public_key)
+			let Err(reason) = self.switch_pairing_user_storage(info.public_key)
 		{
-			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), %user_id, "could not switch pairing-host user storage");
+			let account = hex::encode(info.public_key);
+			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), %account, "could not switch pairing-host user storage");
 		}
 		let (connection, event) = match &state {
 			AuthState::Pairing { deeplink } => {
@@ -921,13 +848,6 @@ fn connected_user_id(info: &SessionUiInfo) -> Option<&str> {
 		.as_deref()
 		.filter(|value| !value.is_empty())
 		.or_else(|| info.lite_username.as_deref().filter(|value| !value.is_empty()))
-}
-
-fn storage_user_id(info: &SessionUiInfo) -> Option<&str> {
-	info.lite_username
-		.as_deref()
-		.filter(|value| !value.is_empty())
-		.or_else(|| info.full_username.as_deref().filter(|value| !value.is_empty()))
 }
 
 #[async_trait::async_trait]
@@ -1324,110 +1244,7 @@ fn load_hex_key_map(path: &Path) -> HashMap<Vec<u8>, Vec<u8>> {
 		.collect()
 }
 
-/// Directory-safe name for one paired identity's storage namespace.
-///
-/// The connected id is whatever the dotNS identity yields: a lite username
-/// when there is one, otherwise the free-form `full_username`. Only the former is
-/// guaranteed to satisfy [`crate::sessions::validate_name`], so a display name
-/// like `"Tarik Gul"` is rejected on both the space and the capitals.
-///
-/// Rejecting cannot mean "keep the previous namespace mounted" — that serves one
-/// identity out of another's `state_dir`, core storage and product KV. So an
-/// unusable id is replaced by the hex SHA-256 of its bytes, which isolates the
-/// session regardless of what the chain returns. Hex is `[0-9a-f]`, so the derived
-/// name is itself a legal session name and survives the `validate_name` check on
-/// the read path in [`read_current_pairing_user`].
-fn pairing_storage_name(user_id: &str) -> std::borrow::Cow<'_, str> {
-	if crate::sessions::validate_name(user_id).is_ok() {
-		return std::borrow::Cow::Borrowed(user_id);
-	}
-	std::borrow::Cow::Owned(hex::encode(Sha256::digest(user_id.as_bytes())))
-}
-
 const CURRENT_PAIRING_USER_FILE: &str = "current-user";
-
-/// The file in a pairing user's directory that names the root public key of
-/// the account whose username the directory carries.
-const PAIRING_ACCOUNT_FILE: &str = "account";
-
-fn pairing_user_directory(network_dir: &Path, name: &str) -> PathBuf {
-	network_dir.join(format!("{name}_pairing_host"))
-}
-
-/// The name of the directory that holds `user_id`'s pairing user for
-/// `account`: the username's own, unless that directory belongs to another
-/// account, as when a wipe gave the username to another account, or the
-/// account already has a directory of its own for the username. That one is
-/// named from the username and the account, so neither account's storage is
-/// the other's, and the account keeps it once the other account has gone.
-fn pairing_directory_name(network_dir: &Path, user_id: &str, account: truapi::Bytes32) -> String {
-	let shared = pairing_storage_name(user_id).into_owned();
-	let own = pairing_storage_name(&format!("{user_id}@{}", hex::encode(account))).into_owned();
-	let owner_of = |name: &str| read_pairing_account(&pairing_user_directory(network_dir, name));
-	if owner_of(&own) == Some(account) || owner_of(&shared).is_some_and(|owner| owner != account) {
-		own
-	} else {
-		shared
-	}
-}
-
-fn read_pairing_account(state: &Path) -> Option<truapi::Bytes32> {
-	let text = fs::read_to_string(state.join(PAIRING_ACCOUNT_FILE)).ok()?;
-	hex::decode(text.trim()).ok()?.try_into().ok()
-}
-
-fn write_pairing_account(state: &Path, account: truapi::Bytes32) -> Result<(), StorageError> {
-	let path = state.join(PAIRING_ACCOUNT_FILE);
-	file_access::write_atomically(&path, hex::encode(account).as_bytes(), FileAccess::Private)?;
-	Ok(())
-}
-
-/// Empties the directory a renamed pairing user moved out of: its core
-/// storage, the files of `moved_products` and the account file.
-fn empty_moved_pairing_user(
-	old_state: &Path,
-	core_path: Option<&Path>,
-	product_dir: Option<&Path>,
-	moved_products: &[ProductId],
-) -> Result<(), StorageError> {
-	if let Some(core_path) = core_path {
-		save_hex_key_map(core_path, &HashMap::new())?;
-	}
-	if let Some(product_dir) = product_dir {
-		for product_id in moved_products {
-			remove_file_if_present(product_storage_path(product_dir, product_id))?;
-		}
-	}
-	remove_file_if_present(old_state.join(PAIRING_ACCOUNT_FILE))
-}
-
-/// Moves a renamed pairing user's remembered script and scratch scripts to
-/// `target_state`. Scratch scripts stay where they are when the new directory
-/// already has scripts of its own, which are the user's files too.
-fn move_pairing_scripts(old_state: &Path, target_state: &Path) -> Result<(), StorageError> {
-	let (old_scripts, target_scripts) = (old_state.join("scripts"), target_state.join("scripts"));
-	if old_scripts.is_dir() && !target_scripts.exists() {
-		move_path(old_scripts, target_scripts)?;
-	}
-	let old_info = old_state.join(crate::sessions::SESSION_INFO_FILE);
-	if old_info.is_file() {
-		move_path(old_info, target_state.join(crate::sessions::SESSION_INFO_FILE))?;
-	}
-	Ok(())
-}
-
-fn move_path(from: PathBuf, to: PathBuf) -> Result<(), StorageError> {
-	fs::rename(&from, &to).map_err(|source| StorageError::Move { from, to, source })
-}
-
-fn remove_file_if_present(path: PathBuf) -> Result<(), StorageError> {
-	match fs::remove_file(&path) {
-		Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
-			Err(StorageError::Remove { path, source })
-		},
-		_ => Ok(()),
-	}
-}
 
 fn read_current_pairing_user(bootstrap_dir: &Path) -> Option<String> {
 	let user_id = fs::read_to_string(bootstrap_dir.join(CURRENT_PAIRING_USER_FILE))

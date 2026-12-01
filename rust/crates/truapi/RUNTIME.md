@@ -377,7 +377,8 @@ read again only after that, or when the caller sets `force_fresh`.
 A session is installed with the usernames in its blob, without waiting on
 dotNS, whether it is restored from the slot or passed to
 `activate_external_session`. Installing the session that is already selected
-keeps the usernames it has. The pairing host then looks the usernames up on
+keeps it, with the usernames it has, or with the blob's when it has none. The
+pairing host then looks the usernames up on
 every activation, as the signing host does. A lookup that fails changes
 nothing, so after a wipe a device that is offline shows the usernames from
 before it. One that changes them, including one that finds no username and

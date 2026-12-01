@@ -4,7 +4,11 @@ use crate::chain::ChainBackend;
 /// Root public keys of the accounts the pairing storage tests connect.
 const ALICE: truapi::Bytes32 = [0xa1; 32];
 const BOB: truapi::Bytes32 = [0xb0; 32];
-const TARIK: truapi::Bytes32 = [0x7a; 32];
+
+/// The pairing user directory of `account` under `network_dir`.
+fn account_directory(network_dir: &Path, account: truapi::Bytes32) -> PathBuf {
+	network_dir.join(format!("{}_pairing_host", hex::encode(account)))
+}
 
 /// The preset production builds from, so tests exercise the same config.
 fn test_network() -> crate::network::Stack {
@@ -156,113 +160,44 @@ async fn approval_policy_changes_apply_to_future_confirmations() {
 	assert_eq!(platform.approval_policy(), ApprovalPolicy::Prompt);
 }
 
-/// A user id `validate_name` rejects must not leave the previous identity's
-/// storage mounted. `storage_user_id` falls back to `full_username`, a
-/// free-form People-chain display name, and `validate_name` rejects uppercase,
-/// spaces and non-ASCII — so `"Tarik Gul"` reaches this path.
-#[test]
-fn a_rejected_user_id_does_not_leave_the_previous_users_storage_mounted() {
+/// A pairing user's directory is named by its account, so a username that
+/// changes, as after a stack wipe, keeps the user's storage, and another
+/// account that gets the username starts from its own. The CLI switches on
+/// the `Connected` state the core reports.
+#[tokio::test]
+async fn pairing_storage_follows_the_account_and_not_the_username() {
+	use truapi::platform::AuthPresenter;
+
 	let dir = tempdir().expect("tempdir");
 	let network_dir = dir.path().join("paseo");
-	std::fs::create_dir_all(&network_dir).expect("network dir");
-
 	let platform = CliPlatform::new(
 		&test_network(),
 		Some(CliStoragePaths::pairing(network_dir.clone())),
 		ApprovalPolicy::AutoAccept,
 		None,
 	);
-
-	// First identity: a valid lite username.
-	platform.switch_pairing_user_storage("alice", ALICE).expect("switch to alice");
-	let alice_dir = platform.state_dir().expect("alice state dir");
-	assert!(alice_dir.ends_with("alice_pairing_host"), "unexpected dir: {}", alice_dir.display());
-
-	// Second identity arrives with a display name validate_name rejects. It
-	// must still get its own namespace rather than inheriting alice's.
-	platform
-		.switch_pairing_user_storage("Tarik Gul", TARIK)
-		.expect("an unusable id must still isolate, not fail");
-
-	let after = platform.state_dir().expect("state dir after");
-	assert_ne!(
-		after,
-		alice_dir,
-		"the rejected identity is still mounted on alice's storage at {}",
-		after.display()
-	);
-
-	// The derived name is the hex digest of the raw id, and is itself a legal
-	// session name so the persisted pointer survives a restart.
-	let expected = format!("{}_pairing_host", pairing_storage_name("Tarik Gul"));
-	assert!(after.ends_with(&expected), "expected a derived namespace, got {}", after.display());
-	assert!(crate::sessions::validate_name(&pairing_storage_name("Tarik Gul")).is_ok());
-}
-
-/// The same thing through the lifecycle the core actually drives:
-/// `AuthPresenter::auth_state_changed` with a `Connected` state. That path
-/// only logs a `warn!` on failure, so a rejected id used to silently inherit
-/// the previous identity's namespace.
-///
-/// Asserts the isolation itself, not just that the paths differ: a value
-/// written while alice is connected must not be readable by the next
-/// identity.
-#[tokio::test]
-async fn auth_state_changed_does_not_inherit_storage_on_a_rejected_username() {
-	use truapi::platform::AuthPresenter;
-
-	let dir = tempdir().expect("tempdir");
-	let network_dir = dir.path().join("paseo");
-	std::fs::create_dir_all(&network_dir).expect("network dir");
-
-	let platform = CliPlatform::new(
-		&test_network(),
-		Some(CliStoragePaths::pairing(network_dir)),
-		ApprovalPolicy::AutoAccept,
-		None,
-	);
-
-	let connect = |account: truapi::Bytes32, lite: Option<&str>, full: Option<&str>| {
+	let connect = |account: truapi::Bytes32, username: &str| {
 		AuthState::Connected(Box::new(SessionUiInfo {
 			public_key: account,
-			lite_username: lite.map(str::to_string),
-			full_username: full.map(str::to_string),
+			lite_username: Some(username.to_string()),
 			..SessionUiInfo::default()
 		}))
 	};
-
-	platform.auth_state_changed(connect(ALICE, Some("alice"), None));
-	let alice_dir = platform.state_dir().expect("alice state dir");
-	assert!(alice_dir.ends_with("alice_pairing_host"));
-
-	// Alice's product KV. `switch_pairing_user_storage` intentionally carries
-	// the transient pairing keys (AuthSession, PairingDeviceIdentity,
-	// LastProcessedPairingStatement) across namespaces, because the core
-	// writes a session before it knows the username. Product KV is the state
-	// the comment there promises stays with its own user, so that is what
-	// isolation is asserted on.
-	let alice_key = ProductStorageKey::new(ProductId::for_test("demo-product.dot"), "secret");
+	let key = ProductStorageKey::new(ProductId::for_test("demo-product.dot"), "secret");
+	platform.auth_state_changed(connect(ALICE, "alice"));
 	platform
-		.write(alice_key.encode(), b"alice-only".to_vec())
+		.write(key.encode(), b"alice-only".to_vec())
 		.await
 		.expect("alice product write");
 
-	// No lite username, so storage_user_id falls back to full_username.
-	platform.auth_state_changed(connect(TARIK, None, Some("Tarik Gul")));
+	platform.auth_state_changed(connect(ALICE, "alice2"));
+	let renamed = platform.read(key.encode()).await.expect("read");
+	platform.auth_state_changed(connect(BOB, "alice"));
+	let other_account = platform.read(key.encode()).await.expect("read");
 
-	let after = platform.state_dir().expect("state dir after");
-	assert_ne!(
-		after,
-		alice_dir,
-		"second identity is serving out of alice's storage at {}",
-		after.display()
-	);
-
-	// The isolation that matters: alice's product KV is not visible.
 	assert_eq!(
-		platform.read(alice_key.encode()).await.expect("read"),
-		None,
-		"the second identity can read alice's product storage"
+		(renamed, other_account, platform.state_dir()),
+		(Some(b"alice-only".to_vec()), None, Some(account_directory(&network_dir, BOB)))
 	);
 }
 
@@ -390,330 +325,8 @@ fn connected_user_id_prefers_the_full_username() {
 	assert_eq!(connected_user_id(&SessionUiInfo::default()), None);
 }
 
-/// A pairing platform over `network_dir`, as a CLI start mounts it.
-fn pairing_platform(network_dir: &Path) -> Arc<CliPlatform> {
-	CliPlatform::new(
-		&test_network(),
-		Some(CliStoragePaths::pairing(network_dir.to_path_buf())),
-		ApprovalPolicy::AutoAccept,
-		None,
-	)
-}
-
-/// The auth state the core reports for the session of `account` under
-/// `username`, or under none.
-fn connected(account: truapi::Bytes32, username: Option<&str>) -> AuthState {
-	AuthState::Connected(Box::new(SessionUiInfo {
-		public_key: account,
-		lite_username: username.map(str::to_string),
-		..SessionUiInfo::default()
-	}))
-}
-
-/// The product value and the core value the rename tests store for a user.
-fn theme_key() -> ProductStorageKey {
-	ProductStorageKey::new(ProductId::for_test("product.dot"), "theme")
-}
-
-/// Connects alice and stores a product value and a core value for her.
-async fn alice_with_storage(platform: &CliPlatform) {
-	use truapi::platform::AuthPresenter;
-	platform.auth_state_changed(connected(ALICE, Some("alice.dot")));
-	platform
-		.write(theme_key().encode(), b"dark".to_vec())
-		.await
-		.expect("write product");
-	platform
-		.write_core_storage(CoreStorageKey::AutoSigningKeys, vec![1])
-		.await
-		.expect("write core storage");
-}
-
-/// The product value and the core value as the platform reads them now.
-async fn mounted_values(platform: &CliPlatform) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-	(
-		platform.read(theme_key().encode()).await.expect("read product"),
-		platform
-			.read_core_storage(CoreStorageKey::AutoSigningKeys)
-			.await
-			.expect("read core"),
-	)
-}
-
-/// After a wipe a lookup can find a new username for the connected account.
-/// That is still the same user, so its core and product storage move to the
-/// new username's directory, on disk as well as for the core already running,
-/// and the old directory keeps no copy, so the username can go to another
-/// account. A new username for another account starts from its own directory.
-#[tokio::test]
-async fn a_new_username_for_the_same_account_moves_its_storage() {
-	use truapi::platform::AuthPresenter;
-	let temporary = tempdir().expect("create pairing storage root");
-	let network_dir = temporary.path().join("testnet");
-	let platform = pairing_platform(&network_dir);
-	alice_with_storage(&platform).await;
-
-	platform.auth_state_changed(connected(ALICE, Some("alice2.dot")));
-	let (alice, alice2) =
-		(network_dir.join("alice.dot_pairing_host"), network_dir.join("alice2.dot_pairing_host"));
-	let core_key = CliPlatform::core_key(&CoreStorageKey::AutoSigningKeys);
-	let on_disk = (
-		load_product_storage(&alice2.join("storage"))
-			.get(theme_key().product_id())
-			.and_then(|values| values.get("theme").cloned()),
-		load_hex_key_map(&alice2.join("core-storage.json")).get(&core_key).cloned(),
-		load_product_storage(&alice.join("storage")).is_empty(),
-		load_hex_key_map(&alice.join("core-storage.json")).is_empty(),
-		alice.join(PAIRING_ACCOUNT_FILE).exists(),
-	);
-	let renamed = mounted_values(&platform).await;
-	platform.auth_state_changed(connected(BOB, Some("bob.dot")));
-
-	assert_eq!(
-		(on_disk, renamed, mounted_values(&platform).await),
-		(
-			(Some(b"dark".to_vec()), Some(vec![1]), true, true, false),
-			(Some(b"dark".to_vec()), Some(vec![1])),
-			(None, None),
-		)
-	);
-}
-
-/// The account a directory belongs to is kept with it, so a rename is still
-/// told from another account after a restart.
-#[tokio::test]
-async fn a_rename_after_a_restart_still_moves_the_storage() {
-	use truapi::platform::AuthPresenter;
-	let temporary = tempdir().expect("create pairing storage root");
-	let network_dir = temporary.path().join("testnet");
-	alice_with_storage(&pairing_platform(&network_dir)).await;
-
-	let restarted = pairing_platform(&network_dir);
-	restarted.auth_state_changed(connected(ALICE, Some("alice2.dot")));
-
-	assert_eq!(
-		(restarted.state_dir(), mounted_values(&restarted).await),
-		(
-			Some(network_dir.join("alice2.dot_pairing_host")),
-			(Some(b"dark".to_vec()), Some(vec![1]))
-		)
-	);
-}
-
-/// A rename writes the new directory in full before it mounts it or empties
-/// the old one, so a write that fails leaves the user and its storage where
-/// they were, on disk and for the core.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_rename_that_cannot_write_the_new_directory_keeps_the_old_one() {
-	use std::os::unix::fs::PermissionsExt;
-	use truapi::platform::AuthPresenter;
-	let temporary = tempdir().expect("create pairing storage root");
-	let network_dir = temporary.path().join("testnet");
-	let platform = pairing_platform(&network_dir);
-	alice_with_storage(&platform).await;
-	let (alice, alice2) =
-		(network_dir.join("alice.dot_pairing_host"), network_dir.join("alice2.dot_pairing_host"));
-	std::fs::create_dir_all(&alice2).expect("create the new directory");
-	std::fs::set_permissions(&alice2, std::fs::Permissions::from_mode(0o500)).expect("chmod");
-
-	platform.auth_state_changed(connected(ALICE, Some("alice2.dot")));
-	std::fs::set_permissions(&alice2, std::fs::Permissions::from_mode(0o700)).expect("restore");
-
-	let core_key = CliPlatform::core_key(&CoreStorageKey::AutoSigningKeys);
-	assert_eq!(
-		(
-			platform.state_dir(),
-			mounted_values(&platform).await,
-			load_hex_key_map(&alice.join("core-storage.json")).get(&core_key).cloned(),
-			read_current_pairing_user(&network_dir.join("pairing-host")),
-		),
-		(
-			Some(alice),
-			(Some(b"dark".to_vec()), Some(vec![1])),
-			Some(vec![1]),
-			Some("alice.dot".to_string())
-		)
-	);
-}
-
-/// Stores a user directory for `username` with `account`, an `AutoSigningKeys`
-/// value of `core` and the theme product value `theme`, as an earlier run
-/// left it.
-fn seed_user_directory(
-	network_dir: &Path,
-	username: &str,
-	account: truapi::Bytes32,
-	core: u8,
-	theme: &[u8],
-) {
-	let state = network_dir.join(format!("{username}_pairing_host"));
-	std::fs::create_dir_all(state.join("storage")).expect("create the user directory");
-	write_pairing_account(&state, account).expect("write the account");
-	let core_key = CliPlatform::core_key(&CoreStorageKey::AutoSigningKeys);
-	save_hex_key_map(&state.join("core-storage.json"), &HashMap::from([(core_key, vec![core])]))
-		.expect("write core storage");
-	let values = HashMap::from([("theme".to_string(), theme.to_vec())]);
-	save_product_storage(&state.join("storage"), theme_key().product_id(), &values)
-		.expect("write product storage");
-}
-
-/// A directory of the account's earlier username can hold an old copy, such
-/// as one a rename left after it was killed. A rename replaces it, so a value
-/// the user changed or a grant they revoked since does not come back.
-#[tokio::test]
-async fn a_rename_replaces_an_old_copy_in_the_new_directory() {
-	use truapi::platform::AuthPresenter;
-	let temporary = tempdir().expect("create pairing storage root");
-	let network_dir = temporary.path().join("testnet");
-	seed_user_directory(&network_dir, "alice2.dot", ALICE, 9, b"stale");
-	let platform = pairing_platform(&network_dir);
-	platform.auth_state_changed(connected(ALICE, Some("alice.dot")));
-	platform
-		.write_core_storage(CoreStorageKey::AutoSigningKeys, vec![1])
-		.await
-		.expect("write core storage");
-
-	platform.auth_state_changed(connected(ALICE, Some("alice2.dot")));
-
-	let alice2 = network_dir.join("alice2.dot_pairing_host");
-	let core_key = CliPlatform::core_key(&CoreStorageKey::AutoSigningKeys);
-	assert_eq!(
-		(
-			load_product_storage(&alice2.join("storage")).is_empty(),
-			load_hex_key_map(&alice2.join("core-storage.json")).get(&core_key).cloned(),
-		),
-		(true, Some(vec![1]))
-	);
-}
-
-/// The value `theme_key` holds in the user directory at `state`.
-fn stored_theme(state: &Path) -> Option<Vec<u8>> {
-	load_product_storage(&state.join("storage"))
-		.get(theme_key().product_id())
-		.and_then(|values| values.get("theme").cloned())
-}
-
-/// After a wipe another account can hold the username the user's account now
-/// resolves to. Its directory is not the user's to take, so the user moves to
-/// a directory named for the username and its own account, and the other
-/// account's directory is left as it was.
-#[tokio::test]
-async fn a_rename_to_a_username_another_account_holds_moves_to_a_directory_of_its_own() {
-	use truapi::platform::AuthPresenter;
-	let temporary = tempdir().expect("create pairing storage root");
-	let network_dir = temporary.path().join("testnet");
-	seed_user_directory(&network_dir, "bob.dot", BOB, 2, b"bobs");
-	let platform = pairing_platform(&network_dir);
-	alice_with_storage(&platform).await;
-
-	platform.auth_state_changed(connected(ALICE, Some("bob.dot")));
-
-	let bob = network_dir.join("bob.dot_pairing_host");
-	let own = pairing_user_directory(
-		&network_dir,
-		&pairing_directory_name(&network_dir, "bob.dot", ALICE),
-	);
-	assert_eq!(
-		(
-			platform.state_dir(),
-			mounted_values(&platform).await,
-			stored_theme(&own),
-			(read_pairing_account(&bob), stored_theme(&bob)),
-		),
-		(
-			Some(own.clone()),
-			(Some(b"dark".to_vec()), Some(vec![1])),
-			Some(b"dark".to_vec()),
-			(Some(BOB), Some(b"bobs".to_vec())),
-		)
-	);
-}
-
-/// The same holds when another account pairs under the username of the
-/// directory still mounted after a logout: it gets a directory of its own,
-/// starts without the previous account's storage, and that account keeps its
-/// directory and the record that it is its.
-#[tokio::test]
-async fn another_account_under_the_mounted_username_gets_a_directory_of_its_own() {
-	use truapi::platform::AuthPresenter;
-	let temporary = tempdir().expect("create pairing storage root");
-	let network_dir = temporary.path().join("testnet");
-	let platform = pairing_platform(&network_dir);
-	alice_with_storage(&platform).await;
-
-	platform.auth_state_changed(connected(BOB, Some("alice.dot")));
-
-	let alice = network_dir.join("alice.dot_pairing_host");
-	assert_eq!(
-		(
-			platform.state_dir(),
-			mounted_values(&platform).await,
-			(read_pairing_account(&alice), stored_theme(&alice)),
-		),
-		(
-			Some(pairing_user_directory(
-				&network_dir,
-				&pairing_directory_name(&network_dir, "alice.dot", BOB)
-			)),
-			(None, None),
-			(Some(ALICE), Some(b"dark".to_vec())),
-		)
-	);
-}
-
-/// An account that got a directory of its own for a username keeps it after
-/// the other account left the username's directory, so its storage is not
-/// left behind in a directory it no longer mounts.
-#[tokio::test]
-async fn an_account_keeps_its_own_directory_after_the_other_account_left() {
-	use truapi::platform::AuthPresenter;
-	let temporary = tempdir().expect("create pairing storage root");
-	let network_dir = temporary.path().join("testnet");
-	let own = pairing_storage_name(&format!("bob.dot@{}", hex::encode(ALICE))).into_owned();
-	seed_user_directory(&network_dir, &own, ALICE, 5, b"own");
-	let platform = pairing_platform(&network_dir);
-	platform.auth_state_changed(connected(TARIK, Some("tarik.dot")));
-
-	platform.auth_state_changed(connected(ALICE, Some("bob.dot")));
-
-	assert_eq!(
-		(platform.state_dir(), mounted_values(&platform).await),
-		(Some(pairing_user_directory(&network_dir, &own)), (Some(b"own".to_vec()), Some(vec![5])))
-	);
-}
-
-/// The remembered pairing script is a file in the user's `scripts`
-/// directory, so a rename moves both, and a bare `/script` still opens it
-/// under the new username. The old directory keeps no script for the next
-/// account that gets the username.
-#[tokio::test]
-async fn a_rename_moves_the_remembered_script() {
-	use truapi::platform::AuthPresenter;
-	let temporary = tempdir().expect("create pairing storage root");
-	let network_dir = temporary.path().join("testnet");
-	let platform = pairing_platform(&network_dir);
-	alice_with_storage(&platform).await;
-	let (alice, alice2) =
-		(network_dir.join("alice.dot_pairing_host"), network_dir.join("alice2.dot_pairing_host"));
-	std::fs::create_dir_all(alice.join("scripts")).expect("create scripts");
-	std::fs::write(alice.join("scripts/scratch.ts"), "// scratch").expect("write script");
-	crate::sessions::store_session_last_script(&alice, &alice.join("scripts/scratch.ts"))
-		.expect("remember the script");
-
-	platform.auth_state_changed(connected(ALICE, Some("alice2.dot")));
-
-	assert_eq!(
-		(
-			crate::sessions::session_last_script(&alice2).expect("read the new directory"),
-			crate::sessions::session_last_script(&alice).expect("read the old directory"),
-		),
-		(Some(alice2.join("scripts/scratch.ts")), None)
-	);
-}
-
 #[test]
-fn pairing_storage_switches_with_the_connected_username() {
+fn pairing_storage_switches_with_the_connected_account() {
 	let temporary = tempdir().expect("create pairing storage root");
 	let network_dir = temporary.path().join("testnet");
 	let platform = CliPlatform::new(
@@ -724,18 +337,18 @@ fn pairing_storage_switches_with_the_connected_username() {
 	);
 	let product_key = ProductStorageKey::new(ProductId::for_test("product.dot"), "theme");
 
-	platform.switch_pairing_user_storage("alice.dot", ALICE).expect("select alice");
+	platform.switch_pairing_user_storage(ALICE).expect("select alice");
 	futures::executor::block_on(platform.write(product_key.encode(), b"dark".to_vec()))
 		.expect("write alice product value");
 
-	platform.switch_pairing_user_storage("bob.dot", BOB).expect("select bob");
+	platform.switch_pairing_user_storage(BOB).expect("select bob");
 	assert_eq!(
 		futures::executor::block_on(platform.read(product_key.encode()))
 			.expect("read bob product value"),
 		None
 	);
 
-	platform.switch_pairing_user_storage("alice.dot", ALICE).expect("restore alice");
+	platform.switch_pairing_user_storage(ALICE).expect("restore alice");
 	assert_eq!(
 		futures::executor::block_on(platform.read(product_key.encode()))
 			.expect("read alice product value"),
@@ -743,11 +356,11 @@ fn pairing_storage_switches_with_the_connected_username() {
 	);
 	assert_eq!(
 		platform.state_dir().as_deref(),
-		Some(network_dir.join("alice.dot_pairing_host").as_path())
+		Some(account_directory(&network_dir, ALICE).as_path())
 	);
 	assert_eq!(
-		read_current_pairing_user(&network_dir.join("pairing-host")).as_deref(),
-		Some("alice.dot")
+		read_current_pairing_user(&network_dir.join("pairing-host")),
+		Some(hex::encode(ALICE))
 	);
 }
 
@@ -762,7 +375,7 @@ fn device_encryption_key_outlives_pairing_user_switches() {
 		None,
 	);
 
-	platform.switch_pairing_user_storage("alice.dot", ALICE).expect("select alice");
+	platform.switch_pairing_user_storage(ALICE).expect("select alice");
 	futures::executor::block_on(
 		platform.write_core_storage(CoreStorageKey::DeviceEncryptionKey, vec![7; 32]),
 	)
@@ -770,7 +383,7 @@ fn device_encryption_key_outlives_pairing_user_switches() {
 
 	// Peers address this install by the matching public key, so switching
 	// users must not strand them on a regenerated one.
-	platform.switch_pairing_user_storage("bob.dot", BOB).expect("select bob");
+	platform.switch_pairing_user_storage(BOB).expect("select bob");
 	assert_eq!(
 		futures::executor::block_on(
 			platform.read_core_storage(CoreStorageKey::DeviceEncryptionKey)
@@ -785,7 +398,7 @@ fn device_encryption_key_outlives_pairing_user_switches() {
 		platform.write_core_storage(CoreStorageKey::AutoSigningKeys, vec![1, 2, 3]),
 	)
 	.expect("write bob auto-signing keys");
-	platform.switch_pairing_user_storage("alice.dot", ALICE).expect("restore alice");
+	platform.switch_pairing_user_storage(ALICE).expect("restore alice");
 	assert_eq!(
 		futures::executor::block_on(platform.read_core_storage(CoreStorageKey::AutoSigningKeys))
 			.expect("read alice auto-signing keys"),
@@ -830,7 +443,7 @@ fn product_storage_written_before_the_username_carries_into_the_resolved_user() 
 	);
 
 	platform
-		.switch_pairing_user_storage("alice.dot", ALICE)
+		.switch_pairing_user_storage(ALICE)
 		.expect("resolve the bootstrap storage owner");
 
 	assert_eq!(
@@ -840,7 +453,7 @@ fn product_storage_written_before_the_username_carries_into_the_resolved_user() 
 	);
 	// Persisted, not merely carried in memory: a restart must find it too.
 	assert_eq!(
-		load_product_storage(&network_dir.join("alice.dot_pairing_host/storage")),
+		load_product_storage(&account_directory(&network_dir, ALICE).join("storage")),
 		HashMap::from([(
 			ProductId::for_test("product.dot"),
 			HashMap::from([("theme".to_string(), b"dark".to_vec())]),
@@ -1100,10 +713,10 @@ fn storage_the_host_creates_is_readable_by_its_owner_only() {
 			.await
 			.expect("write product");
 	});
-	platform.switch_pairing_user_storage("alice.dot", ALICE).expect("select alice");
+	platform.switch_pairing_user_storage(ALICE).expect("select alice");
 
 	let bootstrap = network_dir.join("pairing-host");
-	let alice = network_dir.join("alice.dot_pairing_host");
+	let alice = account_directory(&network_dir, ALICE);
 	let directories = [&network_dir, &bootstrap, &alice, &alice.join("storage")];
 	let files = [
 		bootstrap.join("device-storage.json"),
