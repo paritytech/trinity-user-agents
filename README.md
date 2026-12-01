@@ -940,7 +940,10 @@ The Android materials renderer prepares GPU resources before timing draws and
 allows five warm-up draws. It samples changing nodes at most every 100 ms and
 draws a node plain when 24 of its last 30 samples exceed 30 ms. A frame-cost
 drop retries after 30 seconds without thermal or power step-down, and never
-reports a material failure to the product. The host policy is separate from
+reports a material failure to the product. A retry gives the node a new surface
+even when a paused composition misses the plain interval. A material failure
+during that interval cancels the retry, stays plain for those layers and reports
+once. The host policy is separate from
 [the materials contract](docs/rfcs/materials.md#drawing).
 
 Every Gradle build in the repository, the vendored Android app included,

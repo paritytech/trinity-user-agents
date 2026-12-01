@@ -164,6 +164,37 @@ class CardMaterialsTest {
         verify(exactly = 1) { resolution.report(0u, tint, MaterialFailure.UNSUPPORTED) }
     }
 
+    @Test
+    fun `a retry advances only that nodes surface generation without a plain draw`() = runTest {
+        val recovering = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, this)
+        nodes(NodeMaterials.Ready(layers), NodeMaterials.Ready(layers))
+        val firstGeneration = recovering.surfaceGeneration(0)
+        recovering.tooSlow(0)
+        advanceTimeBy(30_000)
+        runCurrent()
+
+        assertEquals(NodeDraw.Layers(layers), recovering.draw(0))
+        assertEquals(listOf(0, 1, 0), listOf(firstGeneration, recovering.surfaceGeneration(0), recovering.surfaceGeneration(1)))
+    }
+
+    @Test
+    fun `a real failure cancels a pending performance retry and reports once`() = runTest {
+        val recovering = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, this)
+        nodes(NodeMaterials.Ready(layers))
+        recovering.tooSlow(0)
+        runCurrent()
+
+        recovering.failed(0, tint, MaterialFailure.UNSUPPORTED)
+        recovering.failed(0, tint, MaterialFailure.UNSUPPORTED)
+        recovering.tooSlow(0)
+        advanceTimeBy(60_000)
+        runCurrent()
+
+        assertEquals(NodeDraw.Plain, recovering.draw(0))
+        verify(exactly = 1) { resolution.report(0u, tint, MaterialFailure.UNSUPPORTED) }
+        verify(exactly = 1) { strainMonitor.close() }
+    }
+
     // A material that took the app down while compiling is not compiled again on this device.
     @Test
     fun `a material that crashed a compile draws plain and is reported unsupported once`() {

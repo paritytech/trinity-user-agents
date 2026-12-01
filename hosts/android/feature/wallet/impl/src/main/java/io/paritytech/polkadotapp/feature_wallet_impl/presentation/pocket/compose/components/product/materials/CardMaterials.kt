@@ -55,7 +55,9 @@ internal class CardMaterials(
 ) {
     private val shown = MutableStateFlow(resolution)
     private val lastLayers = mutableMapOf<Int, NodeDraw.Layers>()
-    private val dropped = mutableMapOf<Int, NodeDraw.Layers?>()
+    private val failedNodes = mutableMapOf<Int, NodeDraw.Layers?>()
+    private val performanceDrops = mutableMapOf<Int, NodeDraw.Layers?>()
+    private val surfaceGenerations = mutableMapOf<Int, Int>()
     private val retries = mutableMapOf<Int, Job>()
     private val images = mutableMapOf<Int, Map<ImageSource, Bitmap>>()
     private val preparations = mutableMapOf<Int, Preparation>()
@@ -79,10 +81,16 @@ internal class CardMaterials(
             NodeMaterials.Loading -> lastLayers[node] ?: NodeDraw.Plain
             is NodeMaterials.Plain, null -> NodeDraw.Plain
         }
-        if (node in dropped) {
-            if (draw == NodeDraw.Plain || dropped[node] == draw) return NodeDraw.Plain
-            dropped.remove(node)
+        if (node in failedNodes) {
+            if (draw == NodeDraw.Plain || failedNodes[node] == draw) return NodeDraw.Plain
+            failedNodes.remove(node)
+            advanceSurface(node)
+        }
+        if (node in performanceDrops) {
+            if (draw == NodeDraw.Plain || performanceDrops[node] == draw) return NodeDraw.Plain
+            performanceDrops.remove(node)
             retries.remove(node)?.cancel()
+            advanceSurface(node)
         }
         if (draw is NodeDraw.Layers) lastLayers[node] = draw
         return draw
@@ -95,15 +103,19 @@ internal class CardMaterials(
     }
 
     fun failed(node: Int, material: ByteArray?, reason: MaterialFailure) {
-        if (node in dropped) return
-        drop(node)
+        if (node in failedNodes) return
+        retries.remove(node)?.cancel()
+        performanceDrops.remove(node)
+        failedNodes[node] = currentLayers(node)
+        changes.value++
         resolution.value.report(node.toUInt(), material, reason)
     }
 
     // Stepping down for performance is not a failure, so the product is not told.
     fun tooSlow(node: Int) {
-        if (node in dropped) return
-        drop(node)
+        if (node in failedNodes || node in performanceDrops) return
+        performanceDrops[node] = currentLayers(node)
+        changes.value++
         retries[node] = scope.launch {
             gl.monitorStrain().use {
                 while (true) {
@@ -111,11 +123,14 @@ internal class CardMaterials(
                     if (withTimeoutOrNull(CALM_PERIOD) { gl.allPlain.first { it } } == null) break
                 }
             }
-            dropped.remove(node)
+            performanceDrops.remove(node)
             retries.remove(node)
+            advanceSurface(node)
             changes.value++
         }
     }
+
+    fun surfaceGeneration(node: Int): Int = surfaceGenerations[node] ?: 0
 
     fun surface(node: Int, onFirstFrame: () -> Unit): MaterialsSurface {
         val main = Handler(Looper.getMainLooper())
@@ -167,9 +182,11 @@ internal class CardMaterials(
 
     private fun crashedLayer(ready: NodeMaterials.Ready): ReadyLayer? = ready.layers.firstOrNull { gl.guard.crashed(it.material) }
 
-    private fun drop(node: Int) {
-        dropped[node] = (nodeMaterials(node) as? NodeMaterials.Ready)?.let { NodeDraw.Layers(it.layers) } ?: lastLayers[node]
-        changes.value++
+    private fun currentLayers(node: Int): NodeDraw.Layers? =
+        (nodeMaterials(node) as? NodeMaterials.Ready)?.let { NodeDraw.Layers(it.layers) } ?: lastLayers[node]
+
+    private fun advanceSurface(node: Int) {
+        surfaceGenerations[node] = surfaceGeneration(node) + 1
     }
 
     private companion object {

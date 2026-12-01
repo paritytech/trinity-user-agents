@@ -10,8 +10,8 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,17 +36,17 @@ internal class PocketMaterials(
     private val cardCoordinates: State<LayoutCoordinates?>,
 ) : JsMaterialsRenderer {
     // Per copy of the card: the list and the opened card each wait for their own surface's first frame.
-    private val withSurface = mutableStateSetOf<Int>()
+    private val withSurface = mutableStateMapOf<Int, Int>()
 
-    fun shown(node: Int) {
-        withSurface += node
+    fun shown(node: Int, generation: Int) {
+        if (materials.surfaceGeneration(node) == generation) withSurface[node] = generation
     }
 
-    fun hidden(node: Int) {
-        withSurface -= node
+    fun hidden(node: Int, generation: Int) {
+        if (withSurface[node] == generation) withSurface.remove(node)
     }
 
-    fun showsSurface(node: Int): Boolean = node in withSurface
+    fun showsSurface(node: Int, generation: Int): Boolean = withSurface[node] == generation
 
     @Composable
     override fun Node(modifier: Modifier, node: Int, children: @Composable () -> Unit) {
@@ -55,7 +55,8 @@ internal class PocketMaterials(
         val resolved by resolution.resolved.collectAsState()
         val allPlain by materials.allPlain.collectAsState()
         val draw = remember(node, changes, resolution, resolved, allPlain) { materials.draw(node) }
-        val surfaceShown = draw is NodeDraw.Layers && showsSurface(node)
+        val generation = materials.surfaceGeneration(node)
+        val surfaceShown = draw is NodeDraw.Layers && showsSurface(node, generation)
         var bounds by remember { mutableStateOf<Rect?>(null) }
 
         LaunchedEffect(node, resolved) { materials.reportCrashed(node) }
@@ -71,6 +72,7 @@ internal class PocketMaterials(
                 LayersSurface(
                     modifier = Modifier.matchParentSize(),
                     node = node,
+                    generation = generation,
                     draw = draw,
                     noiseSeed = resolved?.noiseSeed ?: 0u,
                     base = cardPicture.value?.let { picture -> bounds?.let { picture to it } },
@@ -86,18 +88,19 @@ internal class PocketMaterials(
     private fun LayersSurface(
         modifier: Modifier,
         node: Int,
+        generation: Int,
         draw: NodeDraw.Layers,
         noiseSeed: UInt,
         base: Pair<ImageBitmap, Rect>?,
     ) {
         val lifecycleOwner = LocalLifecycleOwner.current
-        val surface = remember(this, node) { materials.surface(node) { shown(node) } }
+        val surface = remember(this, node, generation) { materials.surface(node) { shown(node, generation) } }
         val prepared by remember(node, draw, noiseSeed) { materials.prepared(node, draw, noiseSeed) }.collectAsState()
 
         DisposableEffect(surface) {
             onDispose {
                 surface.release()
-                hidden(node)
+                hidden(node, generation)
             }
         }
 
