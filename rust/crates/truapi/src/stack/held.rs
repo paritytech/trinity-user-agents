@@ -48,22 +48,22 @@ impl CopyRules {
 		reserved_values: ReservedValuesPolicy,
 	) -> Result<Self, StackError> {
 		let bundled = open(bundled, &pointer).map_err(StackError::Descriptor)?;
-		Self::pinned_to(pointer, &bundled.descriptor, reserved_values)
+		Stack::from_descriptor(pointer.stack_id(), &bundled.descriptor, &reserved_values)?;
+		Ok(Self::pinned_to(pointer, &bundled.descriptor, reserved_values))
 	}
 
 	/// The rules for `pointer`'s stack, pinned to `first`, the copy the core
-	/// first held of a stack its build ships no copy of.
-	///
-	/// Fails when `first` is not a stack the core can run under
+	/// first held of a stack its build ships no copy of, under
 	/// `reserved_values`, a policy already checked.
+	///
+	/// Checks nothing: [`Self::hold`] refuses `first` when the core cannot
+	/// run it.
 	pub fn pinned_to(
 		pointer: Pointer,
 		first: &Descriptor,
 		reserved_values: ReservedValuesPolicy,
-	) -> Result<Self, StackError> {
-		Stack::from_descriptor(pointer.stack_id(), first, &reserved_values)?;
-		let pinned = Pinned::new(first);
-		Ok(Self { pointer, reserved_values, pinned })
+	) -> Self {
+		Self { pointer, reserved_values, pinned: Pinned::new(first) }
 	}
 
 	/// The stack's pointer.

@@ -14,8 +14,12 @@ use truapi::{
 
 use super::{
 	DescriptorRefresh, Network, NetworkChoice, NetworkSource, PRE_START_FETCH_TIMEOUT, Stack,
-	StackArg, built_in::built_in_key, checks::verify_chains, host::CliStackHost,
-	records::StackRecordFile, stack::state_directory_of,
+	StackArg,
+	built_in::built_in_key,
+	checks::verify_chains,
+	host::CliStackHost,
+	records::StackRecordFile,
+	stack::{LightSpecs, routes, state_directory_of},
 };
 use crate::{
 	chain::ChainAccess,
@@ -118,25 +122,14 @@ impl NetworkSource {
 	/// The stack `published` names, run by the core from the copy it holds.
 	///
 	/// The copy is fetched first when it is due, since a command can exit
-	/// before a background fetch is stored, and once more when the CLI cannot
-	/// run it, unless this run fetched already. Those fetches wait at most
+	/// before a background fetch is stored. That fetch waits at most
 	/// [`PRE_START_FETCH_TIMEOUT`], and a newer copy runs at once.
 	async fn open_published(&self, published: &Published) -> Result<Stack> {
 		let mut refresh = self.load(published).await?;
-		// An imported stack's first copy was fetched as it loaded.
-		let mut fetched = refresh.status().last_refresh.is_some();
-		if !fetched && refresh.fetch_is_due() {
+		if refresh.fetch_is_due() {
 			refresh = self.fetched(refresh, published).await?;
-			fetched = true;
 		}
-		match self.running(refresh, published.pointer.clone()) {
-			Err(error) if !fetched => {
-				tracing::info!("{error:#}; fetching the stack's descriptor again");
-				let refresh = self.fetched(self.load(published).await?, published).await?;
-				self.running(refresh, published.pointer.clone())
-			},
-			opened => opened,
-		}
+		self.running(refresh, published.pointer.clone())
 	}
 
 	/// The core's refresh of `published`, from the copy it holds. An imported
@@ -211,7 +204,8 @@ impl NetworkSource {
 			);
 		}
 		let (core, descriptor) = (refresh.stack(), refresh.descriptor());
-		let refresh = DescriptorRefresh { refresh, host: self.host(pointer, FETCH_TIMEOUT) };
+		let host = self.host(pointer, FETCH_TIMEOUT).started_on(routes(&descriptor)?);
+		let refresh = DescriptorRefresh { refresh, host };
 		Stack::new(core, Some(refresh), descriptor, &self.chain_access)
 	}
 
@@ -222,8 +216,11 @@ impl NetworkSource {
 	/// The host of `pointer`'s stack for this run, whose fetches wait at most
 	/// `timeout` for the server.
 	fn host(&self, pointer: Pointer, timeout: Duration) -> CliStackHost {
-		let on_light_client = matches!(self.chain_access, ChainAccess::LightClient { .. });
-		CliStackHost::new(pointer, on_light_client, timeout)
+		let light_specs = match self.chain_access {
+			ChainAccess::Rpc => LightSpecs::NotRequired,
+			ChainAccess::LightClient { .. } => LightSpecs::Required,
+		};
+		CliStackHost::new(pointer, light_specs, timeout)
 	}
 }
 

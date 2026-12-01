@@ -3,7 +3,6 @@
 
 use std::{
 	fs,
-	path::PathBuf,
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -76,8 +75,7 @@ pub async fn read_local_descriptor(path: &str) -> Result<Descriptor> {
 /// moves becomes another stack.
 ///
 /// Refuses a path that is not a regular file, such as a pipe, since one path can carry any
-/// descriptor, and one whose canonical path is under `/dev/fd`, which other files share, or is not
-/// UTF-8.
+/// descriptor.
 pub fn local_file_id(path: &str) -> Result<String> {
 	let metadata = fs::metadata(path).with_context(|| format!("cannot read {path}"))?;
 	if !metadata.is_file() {
@@ -92,27 +90,7 @@ pub fn local_file_id(path: &str) -> Result<String> {
 			 the descriptor to a file and give its path"
 		)
 	})?;
-	if canonical.starts_with("/dev/fd") {
-		bail!(
-			"{path} resolves to {}, a file descriptor's path that another file can resolve to as \
-			 well, so it cannot name a stack; save the descriptor to a file and give its path",
-			canonical.display()
-		);
-	}
-	canonical_file_id(canonical)
-}
-
-/// `file:` followed by `canonical`. Fails when `canonical` is not UTF-8, since
-/// a lossy conversion would give two such paths one id.
-fn canonical_file_id(canonical: PathBuf) -> Result<String> {
-	let canonical = canonical.into_os_string().into_string().map_err(|canonical| {
-		anyhow!(
-			"{} is not a UTF-8 path, so it cannot name a stack; copy the file to a path that is \
-			 UTF-8",
-			canonical.display()
-		)
-	})?;
-	Ok(format!("file:{canonical}"))
+	Ok(format!("file:{}", canonical.display()))
 }
 
 /// One value for each chain role a host routes.

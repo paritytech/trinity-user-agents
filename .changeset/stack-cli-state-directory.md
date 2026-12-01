@@ -10,7 +10,10 @@ The CLI runs its stack through the core, as the apps do. A built-in network star
 from a newer one kept in its state directory. If that copy was never fetched, or was last fetched over an hour ago, a
 command fetches the published descriptor first and waits up to 3 seconds for it. The first command run with a `--stack`
 link or URL fetches that descriptor and keeps it in the state directory too. When an endpoint or light spec fails the
-checks, the CLI fetches the descriptor again before it fails. Like the apps, the signing host now runs NFT backup
+checks, the CLI fetches the descriptor again before it fails. A host that keeps running warns when a newer descriptor
+moves an RPC URL, the `dub` service or `dotns.popController`, since it picks those up only on restart. Commands without
+`--base-path`, such as `network-check` and `attest`, read `TRUAPI_HOST_BASE_PATH` too, so they keep the stack's copy
+in the same place as the hosts. Like the apps, the signing host now runs NFT backup
 recovery, because the stack it runs names the descriptor's `accountDataStore` contract.
 
 Breaking: a `--stack` that isn't a built-in network starts empty after the update, with a new signer and no pairings.

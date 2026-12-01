@@ -192,17 +192,12 @@ and which policies it refuses. The core resolves the `Stack` from them with
 A stack its build ships no copy of, such as one a developer passes to the CLI,
 starts through `StackRefresh::import` from its link, signed or not. The core
 starts from the copy it stored for that stack, or fetches the descriptor first
-and stores it. When the record store cannot say whether it holds a copy, the
-import fails instead of fetching, since the copy fetched would pin the stack's
-TLD in place of the stored one. `StackRefresh::fetch_now` makes one fetch a host can wait on; the
-CLI calls it when one of its chain checks fails, before it refuses the stack,
-since the operator may have published new genesis hashes. A tool that runs one
-command at a time may exit before a background fetch is stored, so it can ask
-`StackRefresh::fetch_is_due` and wait for `fetch_now` before it starts, as the
-CLI does. A local descriptor file runs through `Stack::local` under the tool's
-own id, and a test-host browser bundle passes `runtimeConfig.testStack`. The
-core does not refresh a stack built either of those two ways. Each constructor
-documents what it refuses.
+and stores it. `StackRefresh::fetch_is_due` says whether the copy is due for a
+fetch, and `StackRefresh::fetch_now` makes one fetch a host can wait on, before
+it starts the refresh. A local descriptor file runs through `Stack::local`
+under the tool's own id, and a test-host browser bundle passes
+`runtimeConfig.testStack`. The core does not refresh a stack built either of
+those two ways. Each constructor documents what it refuses.
 
 Reserved identities derive under `peopl.<tld>`, and the People
 chain scopes proof contexts with `NetworkSuffix.NetworkSuffix`, so the two have

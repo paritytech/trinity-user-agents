@@ -62,7 +62,7 @@ fn an_older_record_does_not_replace_a_newer_one_in_core_storage() {
 	let records = CoreStorageRecords::new(Arc::new(MemoryCoreStorage::default()));
 	let write = |sequence| {
 		let record = record_at(sequence);
-		let check = ReplaceCheck::new(rules.clone(), &record, true);
+		let check = ReplaceCheck::new(rules.clone(), &record);
 		futures::executor::block_on(records.write_stack_record(&stack_id, record, check))
 			.expect("memory storage writes");
 	};
@@ -84,7 +84,7 @@ fn an_older_record_does_not_replace_a_newer_one_in_core_storage() {
 /// passes still keeps an older copy out.
 #[test]
 fn only_a_record_whose_copy_passes_the_cores_rules_keeps_an_older_copy_out() {
-	let check = ReplaceCheck::new(bundled_rules(), &record_at(3), true);
+	let check = ReplaceCheck::new(bundled_rules(), &record_at(3));
 	let existing = [
 		record_at(5),
 		record_at(3),
@@ -106,7 +106,7 @@ fn the_core_database_replaces_an_ignored_record_and_keeps_a_newer_one_it_can_run
 	let rules = bundled_rules();
 	let stack_id = rules.pointer().stack_id();
 	let write = |record: Vec<u8>| {
-		let check = ReplaceCheck::new(rules.clone(), &record, true);
+		let check = ReplaceCheck::new(rules.clone(), &record);
 		futures::executor::block_on(db.write_stack_record(&stack_id, record, check))
 			.expect("the database writes");
 	};
@@ -123,12 +123,11 @@ fn the_core_database_replaces_an_ignored_record_and_keeps_a_newer_one_it_can_run
 	assert_eq!([over_an_ignored_one, stored()], [Some(record_at(3)), Some(record_at(5))]);
 }
 
-/// A stack without a key has no rollback protection, so a copy a fetch took
-/// at a lower `sequence` replaces the stored one. Renewing the age of the copy
-/// a slower runtime held does not, or it would put an older copy back over a
-/// newer one another runtime stored.
+/// A stack without a key has no rollback protection, so its publisher may
+/// lower `sequence`. Unless that copy replaced the stored one, the core would
+/// never store the publisher's copy again.
 #[test]
-fn only_a_copy_a_fetch_took_replaces_a_higher_unsigned_sequence() {
+fn a_lower_unsigned_sequence_replaces_a_higher_one() {
 	let unsigned = |sequence: u32| {
 		let bytes = serde_json::to_vec(&published_test_descriptor_at(sequence)).unwrap();
 		let pointer =
@@ -145,15 +144,11 @@ fn only_a_copy_a_fetch_took_replaces_a_higher_unsigned_sequence() {
 	let descriptor = trinity_stack::open(&first, &pointer)
 		.expect("an unsigned copy opens")
 		.descriptor;
-	let rules = CopyRules::pinned_to(pointer, &descriptor, ReservedValuesPolicy::default())
-		.expect("the copy runs");
+	let rules = CopyRules::pinned_to(pointer, &descriptor, ReservedValuesPolicy::default());
 	let (_, _, newer) = unsigned(6);
 
-	assert_eq!(
-		[
-			ReplaceCheck::new(rules.clone(), &older, true).replaces(&newer),
-			ReplaceCheck::new(rules, &older, false).replaces(&newer),
-		],
-		[true, false]
+	assert!(
+		ReplaceCheck::new(rules, &older).replaces(&newer),
+		"a keyless record the sequence rule kept out would block every copy the publisher lowers"
 	);
 }

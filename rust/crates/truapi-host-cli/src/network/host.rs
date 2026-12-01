@@ -1,9 +1,9 @@
 //! What the CLI does for the stack the core runs: fetch its descriptor and
 //! report what changes.
 
-use std::{sync::OnceLock, time::Duration};
+use std::time::Duration;
 
-use trinity_stack::Pointer;
+use trinity_stack::{Descriptor, Pointer};
 use truapi::{
 	latest::GenericError,
 	platform::{
@@ -11,7 +11,7 @@ use truapi::{
 	},
 };
 
-use super::stack::unrunnable;
+use super::stack::{LightSpecs, Routes, routes, unrunnable};
 use crate::stack_descriptor::fetch_if_changed;
 
 /// The CLI's [`StackHost`] for one stack.
@@ -19,26 +19,26 @@ use crate::stack_descriptor::fetch_if_changed;
 pub struct CliStackHost {
 	pointer: Pointer,
 	/// Whether a copy must name a light spec for each chain the light client
-	/// runs, as it must when this run is on the light client.
-	needs_light_specs: bool,
+	/// runs.
+	light_specs: LightSpecs,
 	/// How long a fetch waits for the server.
 	timeout: Duration,
-	/// Set by the first [`StackHost::stack_changed`]. That status repeats
-	/// what the CLI saw, and warned about, before it started the refresh.
-	reported_once: OnceLock<()>,
+	/// The chains and services the command started on, when this host keeps
+	/// its stack current. A newer copy that moves one is reported.
+	started_on: Option<Routes>,
 }
 
 impl CliStackHost {
-	/// The host of `pointer`'s stack, run on the light client when
-	/// `on_light_client` is set, whose fetches wait at most `timeout` for the
+	/// The host of `pointer`'s stack, whose copies need light specs as
+	/// `light_specs` says, and whose fetches wait at most `timeout` for the
 	/// server.
-	pub fn new(pointer: Pointer, on_light_client: bool, timeout: Duration) -> Self {
-		Self {
-			pointer,
-			needs_light_specs: on_light_client,
-			timeout,
-			reported_once: OnceLock::new(),
-		}
+	pub fn new(pointer: Pointer, light_specs: LightSpecs, timeout: Duration) -> Self {
+		Self { pointer, light_specs, timeout, started_on: None }
+	}
+
+	/// This host, keeping current a stack the command started on `routes`.
+	pub fn started_on(self, routes: Routes) -> Self {
+		Self { started_on: Some(routes), ..self }
 	}
 
 	/// Warns when the last fetch brought a copy the core refused, such as one
@@ -50,6 +50,15 @@ impl CliStackHost {
 				"the descriptor at {url} is refused, so the CLI keeps its copy: {reason}"
 			);
 		}
+	}
+
+	/// Whether `descriptor`, the copy the core runs now, moves a chain's RPC
+	/// URL, the identity backend or `dotns.popController` from the ones the
+	/// command started on.
+	fn moves_routes(&self, descriptor: &str) -> bool {
+		let Some(started_on) = &self.started_on else { return false };
+		let Ok(descriptor) = serde_json::from_str::<Descriptor>(descriptor) else { return false };
+		routes(&descriptor).is_ok_and(|now| now != *started_on)
 	}
 }
 
@@ -72,7 +81,7 @@ impl StackHost for CliStackHost {
 			StackFetchResponse::NotModified => return Ok(StackFetchResponse::NotModified),
 		};
 		if let Ok(opened) = trinity_stack::open(&bytes, &self.pointer) &&
-			let Some(reason) = unrunnable(&opened.descriptor, self.needs_light_specs)
+			let Some(reason) = unrunnable(&opened.descriptor, self.light_specs)
 		{
 			let refused = format!("{url} is a copy the CLI cannot run: {reason}");
 			tracing::warn!("{refused}; the CLI keeps the copy it holds");
@@ -82,14 +91,16 @@ impl StackHost for CliStackHost {
 	}
 
 	fn stack_changed(&self, status: StackStatus) {
-		if self.reported_once.set(()).is_ok() {
-			return;
-		}
 		let url = self.pointer.url();
 		if status.restart_required {
 			tracing::warn!(
 				"a newer descriptor of the stack at {url} changes its chains; restart truapi-host \
 				 to run on it"
+			);
+		} else if self.moves_routes(&status.descriptor) {
+			tracing::warn!(
+				"a newer descriptor of the stack at {url} moves an RPC URL, the dub service or \
+				 dotns.popController; restart truapi-host to use them"
 			);
 		}
 		if status.expired {

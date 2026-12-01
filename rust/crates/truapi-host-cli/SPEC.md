@@ -1854,13 +1854,11 @@ hour ago or never, as a shipped copy is, logging that it does and waiting up to
 leaves the copy's age as it was, so until a fetch brings the current copy or a
 newer one, every command fetches again. A newer copy the fetch stores is run at
 once; without one the command runs on the copy it holds, so a server that does
-not answer stops nothing. When the copy it holds cannot run, for instance past
-`expiresAt`, or on the light client without a `lightSpec` for the relay, People,
-Asset Hub or Bulletin, the CLI fetches once more before the command fails.
-Each command also refreshes the
-descriptor in the background while it runs, and a host that runs logs when a
-newer copy changes a chain, the network or the `generation` and needs a
-restart. A copy that changes the `tld`, or that the CLI cannot run on (for
+not answer stops nothing. Each command also refreshes the descriptor in the
+background while it runs, and a host that runs logs when a newer copy changes a
+chain, the network or the `generation` and needs a restart, and when one moves
+an RPC URL, the `dub` service or `dotns.popController`, which the host reads only
+when it starts. A copy that changes the `tld`, or that the CLI cannot run on (for
 instance one without a `dub` service, `dotns.popController` or People, Asset
 Hub or Bulletin, or on the light client one without those light specs), is refused
 with a warning and the copy in use stays. A copy past `expiresAt` is kept, and
@@ -1906,7 +1904,7 @@ URL is that network, fetched from the URL given. A stack without a key has no
 rollback protection, as RFC 1 says: a copy with a lower `sequence` is taken
 too. A local
 file is read on every run and never refreshed. A stack that cannot be fetched
-while none is kept, a kept copy of an imported stack that cannot be read, a
+while none is kept, a
 descriptor that breaks a rule and one past `expiresAt` are
 errors that name the stack; one past `validUntil` is used with a warning. Its endpoints and People's
 `NetworkSuffix` are checked as above, or its light specs with `--chain-backend
@@ -1922,10 +1920,7 @@ stack with no key is read with that stack's key, so it is verified and is the
 same stack as under its network name. A local file's id is `file:` followed by
 its canonical path: two files are two stacks, and a file that moves becomes
 another stack. A path that is not a regular file, such as the pipe `<(curl …)`
-gives or a fifo, is refused, since one such path can carry any descriptor. So is
-a file whose canonical path is under `/dev/fd`, which on macOS a redirected
-`/dev/stdin` resolves to and which another file of that name shares, and one
-whose canonical path is not UTF-8.
+gives or a fifo, is refused, since one such path can carry any descriptor.
 
 #### `network-check`
 

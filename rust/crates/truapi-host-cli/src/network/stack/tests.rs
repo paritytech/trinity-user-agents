@@ -79,11 +79,11 @@ fn test_stack_shared_genesis_error() {
 	);
 }
 
-/// The namespace is what the CLI prints for the network, so an id that is not
-/// a plain label is not used as one.
+/// The namespace is printed in the terminal UI and logs, so an id that is
+/// not a plain label is refused rather than printed.
 #[test]
 fn test_stack_id_not_label() {
-	let descriptor = edit_stack(|descriptor| descriptor["id"] = "../elsewhere".into());
+	let descriptor = edit_stack(|descriptor| descriptor["id"] = "Polkadot\u{1b}[2J".into());
 	assert!(read_stack(descriptor).is_err());
 }
 
@@ -234,7 +234,10 @@ fn a_copy_without_a_light_spec_runs_only_over_rpc() {
 	});
 
 	assert_eq!(
-		(unrunnable(&without_spec, true).is_some(), unrunnable(&without_spec, false)),
+		(
+			unrunnable(&without_spec, LightSpecs::Required).is_some(),
+			unrunnable(&without_spec, LightSpecs::NotRequired)
+		),
 		(true, None)
 	);
 }

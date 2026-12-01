@@ -115,6 +115,8 @@ const DEFAULT_PRODUCT_ID: &str = "headless-playground.dot";
 const DEEPLINK_SCHEME: &str = "polkadotapp";
 const LOG_LEVEL_FILE: &str = "log-level";
 const STATE_VERSION: &str = "v2";
+/// Env var supplying `--base-path`, read by commands without the flag too.
+const BASE_PATH_ENV: &str = "TRUAPI_HOST_BASE_PATH";
 
 #[derive(Parser)]
 #[command(
@@ -404,7 +406,7 @@ struct PairingHostArgs {
 	#[arg(long)]
 	frame_listen: Option<SocketAddr>,
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
-	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
+	#[arg(long = "base-path", env = BASE_PATH_ENV)]
 	base_path: Option<PathBuf>,
 	/// Approve every confirmation without prompting on the CLI.
 	#[arg(long)]
@@ -438,7 +440,7 @@ struct DevArgs {
 	#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC", hide_env_values = true)]
 	mnemonic: Option<String>,
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
-	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
+	#[arg(long = "base-path", env = BASE_PATH_ENV)]
 	base_path: Option<PathBuf>,
 	/// Local product config declaring `trustedProducts`, as the publisher will
 	/// read it. Repeat to serve a grant between two products. The grants are
@@ -485,7 +487,7 @@ struct SigningHostArgs {
 	#[arg(long = "reserved-username")]
 	reserved_username: Option<String>,
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
-	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
+	#[arg(long = "base-path", env = BASE_PATH_ENV)]
 	base_path: Option<PathBuf>,
 	/// TCP address to serve product WebSocket frames on. When omitted, use a
 	/// private per-process Unix-domain socket.
@@ -548,7 +550,10 @@ fn command_base_path(command: &Command) -> PathBuf {
 		Command::Materials { command: materials::MaterialsCommand::Resolve { base_path, .. } } => {
 			base_path.clone()
 		},
-		_ => None,
+		// The commands without `--base-path` still keep their stack's record.
+		_ => std::env::var_os(BASE_PATH_ENV)
+			.filter(|value| !value.is_empty())
+			.map(PathBuf::from),
 	};
 	state_base_path(base_path)
 }

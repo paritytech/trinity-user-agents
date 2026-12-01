@@ -1151,10 +1151,10 @@ A command reaches its chains in one of two ways:
   descriptor when the copy it holds was last fetched over an hour ago or never, as
   the shipped copy is, saying so and waiting up to 3 seconds. Until a fetch brings
   the current copy or a newer one, for instance while the server is down, every
-  command fetches again. A newer copy the fetch stores is run at once. When the copy
-  held cannot run, for instance past `expiresAt`, the CLI fetches once more before
-  the command fails. The descriptor is also refreshed in the background while a
-  command runs, and a running host logs when a newer copy needs a restart. A
+  command fetches again. A newer copy the fetch stores is run at once. The
+  descriptor is also refreshed in the background while a command runs, and a
+  running host logs when a newer copy needs a restart, or moves an RPC URL, the
+  `dub` service or `dotns.popController`, which it reads only when it starts. A
   published descriptor that changes the stack's `tld` is not kept, since every
   account derives under the TLD, and neither is one the CLI cannot run on, for
   instance one without a `dub` service, `dotns.popController` or one of the chains

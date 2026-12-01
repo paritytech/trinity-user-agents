@@ -217,26 +217,6 @@ fn two_local_files_are_two_stacks_and_one_file_is_one() {
 	assert_eq!((source_id == fork_id, source_id == respelled_id), (false, true));
 }
 
-/// A lossy conversion turns every byte that is not UTF-8 into one replacement
-/// character, so two files whose paths differ only there would be one stack
-/// and share their state. Such a path is refused instead, with what to do
-/// about it.
-#[cfg(unix)]
-#[test]
-fn a_local_file_path_that_is_not_utf8_is_refused() {
-	use std::{ffi::OsString, os::unix::ffi::OsStringExt as _};
-
-	let path_with = |byte: u8| PathBuf::from(OsString::from_vec(vec![b'/', byte, b'.', b'j']));
-	let ids = [path_with(0xfe), path_with(0xff), PathBuf::from("/s.json")]
-		.map(|path| canonical_file_id(path).map_err(|error| error.to_string()));
-	let refusal = "/\u{fffd}.j is not a UTF-8 path, so it cannot name a stack; copy the file to \
-	               a path that is UTF-8";
-	assert_eq!(
-		ids,
-		[Err(refusal.to_string()), Err(refusal.to_string()), Ok("file:/s.json".to_string())]
-	);
-}
-
 /// A fifo's path can carry any descriptor, so naming the stack by it would put
 /// every descriptor sent through it in one state directory. It is refused,
 /// with what to do instead. Its id is asked for without reading it, so the
@@ -257,30 +237,4 @@ fn a_local_stack_that_is_not_a_regular_file_is_refused() {
 			 file and give its path"
 		))
 	);
-}
-
-/// A regular file opened as `/dev/fd/<n>`, as `--stack /dev/stdin < s.json`
-/// gives, resolves on macOS to `/dev/fd/<file name>`, which every file of that
-/// name shares, so it is refused there. Linux resolves it to the file itself,
-/// which names the stack as the file's own path does.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn a_local_stack_opened_as_a_file_descriptor_is_named_by_its_file_or_refused() {
-	use std::os::fd::AsRawFd as _;
-
-	let file = tempfile::NamedTempFile::new().expect("temporary file");
-	let path = format!("/dev/fd/{}", file.as_file().as_raw_fd());
-	let name = file.path().file_name().expect("a file name").to_str().expect("UTF-8");
-	let canonical = std::fs::canonicalize(file.path()).expect("the file resolves");
-
-	let expected = if cfg!(target_os = "macos") {
-		Err(format!(
-			"{path} resolves to /dev/fd/{name}, a file descriptor's path that another file can \
-			 resolve to as well, so it cannot name a stack; save the descriptor to a file and give \
-			 its path"
-		))
-	} else {
-		Ok(format!("file:{}", canonical.display()))
-	};
-	assert_eq!(local_file_id(&path).map_err(|error| error.to_string()), expected);
 }

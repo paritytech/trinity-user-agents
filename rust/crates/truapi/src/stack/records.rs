@@ -18,7 +18,8 @@ pub trait StackRecords: Send + Sync {
 
 	/// Stores `record` for `stack_id`, unless `check` keeps the record already
 	/// there. Two runtimes can refresh at once while a host rebuilds its
-	/// runtime, and the slower one must not put an older copy back. A store
+	/// runtime, and the slower one must not put an older copy back, except
+	/// for a stack without a key, whose record is always replaced. A store
 	/// checks and writes in one transaction where it can.
 	async fn write_stack_record(
 		&self,
@@ -34,27 +35,23 @@ pub trait StackRecords: Send + Sync {
 ///
 /// Any other stored record is replaced. The core never starts from one it
 /// ignores, so keeping it would block every lower `sequence`. A stack without
-/// a key has no rollback protection (RFC 1), so a copy a fetch took at a lower
-/// `sequence` replaces it too. A record that only renews the age or `ETag` of
-/// the copy held does not, so a slower runtime cannot put that copy back.
+/// a key has no rollback protection (RFC 1), so its record is always replaced.
 pub struct ReplaceCheck {
 	rules: CopyRules,
 	sequence: Option<u32>,
-	taken: bool,
 }
 
 impl ReplaceCheck {
-	/// The check for storing `record` under `rules`. `taken` says the record
-	/// holds a copy a fetch just took.
-	pub fn new(rules: CopyRules, record: &[u8], taken: bool) -> Self {
+	/// The check for storing `record` under `rules`.
+	pub fn new(rules: CopyRules, record: &[u8]) -> Self {
 		let sequence = passing_sequence(&rules, record);
-		Self { rules, sequence, taken }
+		Self { rules, sequence }
 	}
 
 	/// Whether the record may replace `existing`.
 	#[must_use]
 	pub fn replaces(&self, existing: &[u8]) -> bool {
-		(self.taken && self.rules.pointer().key().is_none()) ||
+		self.rules.pointer().key().is_none() ||
 			passing_sequence(&self.rules, existing) <= self.sequence
 	}
 }

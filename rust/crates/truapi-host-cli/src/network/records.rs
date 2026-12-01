@@ -25,11 +25,11 @@ impl StackRecordFile {
 		Self { path: state_directory.join(RECORD_FILE) }
 	}
 
-	fn read(&self) -> io::Result<Option<Vec<u8>>> {
+	fn read(&self) -> Result<Option<Vec<u8>>, GenericError> {
 		match fs::read(&self.path) {
 			Ok(record) => Ok(Some(record)),
 			Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-			Err(error) => Err(error),
+			Err(error) => Err(format!("{}: {error}", self.path.display()).into()),
 		}
 	}
 
@@ -44,7 +44,7 @@ impl StackRecordFile {
 #[async_trait::async_trait]
 impl StackRecords for StackRecordFile {
 	async fn read_stack_record(&self, _stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {
-		self.read().map_err(|error| failed(&self.path, error))
+		self.read()
 	}
 
 	/// Reads the record before it writes. The two steps are not one
@@ -56,16 +56,12 @@ impl StackRecords for StackRecordFile {
 		record: Vec<u8>,
 		check: ReplaceCheck,
 	) -> Result<(), GenericError> {
-		let stored = self.read().map_err(|error| failed(&self.path, error))?;
+		let stored = self.read()?;
 		if stored.is_some_and(|stored| !check.replaces(&stored)) {
 			return Ok(());
 		}
 		self.replace(&record)
 	}
-}
-
-fn failed(path: &std::path::Path, error: impl std::fmt::Display) -> GenericError {
-	format!("{}: {error}", path.display()).into()
 }
 
 #[cfg(test)]

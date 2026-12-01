@@ -38,7 +38,7 @@ pub enum MaterialsCommand {
 		#[arg(long)]
 		out: Option<PathBuf>,
 		/// Base directory; the kept materials live in its v2 subdirectory.
-		#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
+		#[arg(long = "base-path", env = crate::BASE_PATH_ENV)]
 		base_path: Option<PathBuf>,
 	},
 }

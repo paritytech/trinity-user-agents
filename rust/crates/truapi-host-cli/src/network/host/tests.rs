@@ -16,7 +16,7 @@ async fn a_copy_the_cli_cannot_run_is_a_failed_fetch() {
 	let url = format!("{server}/stack.json");
 	let host = CliStackHost::new(
 		Pointer::new(&url, None).expect("a loopback pointer"),
-		false,
+		LightSpecs::NotRequired,
 		FETCH_TIMEOUT,
 	);
 	let request = StackFetchRequest { url, if_none_match: None, max_bytes: 1024 * 1024 };
@@ -34,7 +34,7 @@ async fn an_unchanged_descriptor_is_answered_not_modified() {
 	let url = format!("{server}/stack.json");
 	let host = CliStackHost::new(
 		Pointer::new(&url, None).expect("a loopback pointer"),
-		false,
+		LightSpecs::NotRequired,
 		FETCH_TIMEOUT,
 	);
 	let request = |if_none_match: Option<String>| StackFetchRequest {
@@ -68,14 +68,17 @@ async fn the_host_needs_light_specs_only_on_the_light_client() {
 	let (server, _) = serve_stack_and_light_specs(vec![without_specs]).await;
 	let url = format!("{server}/stack.json");
 	let pointer = Pointer::new(&url, None).expect("a loopback pointer");
-	let fetch = |on_light_client| {
-		let host = CliStackHost::new(pointer.clone(), on_light_client, FETCH_TIMEOUT);
+	let fetch = |light_specs| {
+		let host = CliStackHost::new(pointer.clone(), light_specs, FETCH_TIMEOUT);
 		let request =
 			StackFetchRequest { url: url.clone(), if_none_match: None, max_bytes: 1 << 20 };
 		async move { host.fetch_stack_descriptor(request).await.is_ok() }
 	};
 
-	assert_eq!((fetch(false).await, fetch(true).await), (true, false));
+	assert_eq!(
+		(fetch(LightSpecs::NotRequired).await, fetch(LightSpecs::Required).await),
+		(true, false)
+	);
 }
 
 /// The core says how much it reads, and the host stops there.
@@ -83,10 +86,39 @@ async fn the_host_needs_light_specs_only_on_the_light_client() {
 async fn the_host_reads_no_more_than_the_request_allows() {
 	let (server, _) = serve_stack_and_light_specs(vec![edit_descriptor(|_| {})]).await;
 	let url = format!("{server}/stack.json");
-	let host = CliStackHost::new(Pointer::new(&url, None).unwrap(), false, FETCH_TIMEOUT);
+	let host = CliStackHost::new(
+		Pointer::new(&url, None).unwrap(),
+		LightSpecs::NotRequired,
+		FETCH_TIMEOUT,
+	);
 	let request = StackFetchRequest { url: url.clone(), if_none_match: None, max_bytes: 10 };
 
 	let refused = host.fetch_stack_descriptor(request).await.err().map(|error| error.reason);
 
 	assert_eq!(refused, Some(format!("{url}: larger than 10 bytes")));
+}
+
+/// The CLI reads RPC URLs and services once, when the command starts, and the
+/// core asks for no restart when only they move. A run that kept going on the
+/// old endpoints would give no hint that a newer copy has the fix, so a moved
+/// endpoint is reported. A republish that moves nothing is not.
+#[test]
+fn a_newer_copy_that_moves_an_endpoint_is_reported() {
+	let started = edit_descriptor(|_| {});
+	let started_on = routes(&serde_json::from_slice(&started).expect("a descriptor"))
+		.expect("the bundled copy runs");
+	let pointer = Pointer::new("https://stack.example/stack.json", None).expect("a pointer");
+	let host =
+		CliStackHost::new(pointer, LightSpecs::NotRequired, FETCH_TIMEOUT).started_on(started_on);
+	let moved = edit_descriptor(|descriptor| {
+		let chains = descriptor["chains"].as_array_mut().expect("chains is an array");
+		let people = chains.iter_mut().find(|chain| chain["role"] == "People").expect("People");
+		people["rpc"] = serde_json::json!(["wss://moved.example"]);
+	});
+	let republished = edit_descriptor(|descriptor| descriptor["sequence"] = 1_000.into());
+	let moves = |descriptor: Vec<u8>| {
+		host.moves_routes(&String::from_utf8(descriptor).expect("JSON is UTF-8"))
+	};
+
+	assert_eq!((moves(moved), moves(republished)), (true, false));
 }

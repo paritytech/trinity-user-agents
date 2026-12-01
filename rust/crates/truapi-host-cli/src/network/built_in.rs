@@ -7,7 +7,10 @@ use anyhow::{Result, bail};
 use clap::ValueEnum;
 use trinity_stack::{Descriptor, Pointer};
 
-use super::{Network, stack::unrunnable};
+use super::{
+	Network,
+	stack::{LightSpecs, unrunnable},
+};
 use crate::stack_descriptor::pointer_of;
 
 /// A known stack this build ships a signed copy of, so a command starts
@@ -77,12 +80,6 @@ pub fn built_in_key(stack: &str) -> Option<String> {
 	})
 }
 
-/// The name of the built-in network whose stack has `stack_id`, or `None` for
-/// any other stack.
-pub fn built_in_name(stack_id: &str) -> Option<&'static str> {
-	Network::of_stack(stack_id).map(|network| network.built_in_stack().name)
-}
-
 /// Fails when `descriptor`, fetched from `pointer`, is a built-in network's
 /// stack the CLI cannot run on over either chain backend, so a bundled copy
 /// cannot start every command with an error.
@@ -90,7 +87,7 @@ pub fn ensure_built_in_runnable(pointer: &Pointer, descriptor: &Descriptor) -> R
 	if Network::of_stack(&pointer.stack_id()).is_none() {
 		return Ok(());
 	}
-	match unrunnable(descriptor, true) {
+	match unrunnable(descriptor, LightSpecs::Required) {
 		Some(reason) => {
 			bail!("{} is a built-in network's stack the CLI cannot run: {reason}", pointer.url())
 		},
@@ -134,6 +131,12 @@ impl Network {
 			Self::Previewnet => include_bytes!("../../../../../stacks/light-specs/previewnet.json"),
 			Self::PcfDevnet => include_bytes!("../../../../../stacks/light-specs/pcf-devnet.json"),
 		}
+	}
+
+	/// The network's name, such as `previewnet`, which its state directory
+	/// takes.
+	pub fn name(self) -> &'static str {
+		self.built_in_stack().name
 	}
 
 	/// The pointer of the network's stack, with the key it is signed with.
