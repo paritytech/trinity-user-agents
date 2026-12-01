@@ -62,8 +62,8 @@ export type LogLevel = string;
  * A stack that names a reserved value starts only when `allowed` is set, and
  * with `allowed` a `stack`, not a `testStack`, is pinned to its bundled
  * descriptor. The core refuses a policy it cannot read or that would reserve
- * less than it says, before it checks the stack. `ReservedValuesPolicy` in `rust/crates/truapi/src/stack.rs` has the
- * rules.
+ * less than it says, before it checks the stack. `ReservedValuesPolicy` in
+ * `rust/crates/truapi/src/stack.rs` has the rules.
  */
 export interface ReservedValuesPolicy {
   /**

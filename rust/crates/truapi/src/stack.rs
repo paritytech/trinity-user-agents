@@ -112,8 +112,15 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// `allowed`. With it, the stack is pinned to its bundled copy: a newer copy
 /// that changes its chain roles, genesis hashes, `assets`, `contracts`,
 /// `dotns` or `coinage` is refused, and the bundled relay `lightSpec` is
-/// kept. Reads are protected only if the host starts its light client from
-/// the bundled descriptor.
+/// kept. RPC endpoints, `services`, `paraId` and parachain light specs are
+/// not pinned, so reads are protected only if the host starts its light
+/// client from the bundled descriptor.
+///
+/// The core refuses a policy that would reserve less than it says: `allowed`
+/// together with extra values, which the allowed stack may name anyway, and
+/// an extra TLD that no stack can have: one that is not a DNS label, or a
+/// TLD whose names already mean something else. It refuses the policy before
+/// it reads the stack.
 ///
 /// The pins hold for a stack the core resolves with [`StackRefresh::load`]. A
 /// host that builds its stack with [`Stack::new`] and fetches newer copies
