@@ -21,7 +21,8 @@ use crate::{
 	host_logic::{dotns_gateway::DotnsIdentity, worker::WorkerLedger},
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
-		PermissionStatusHost, Platform, PocketPlatform, ScannerPlatform, Stack, TopUpPlatform,
+		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
+		TopUpPlatform,
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc, identity::SessionAccounts, product_manifest::ManifestSource,
@@ -36,6 +37,7 @@ use crate::{
 	materials::Materials,
 	nft::{HoldingTracker, NftLedger},
 	nft_purse::{NftPurses, NftPursesDeps, StaticReceiveSecret},
+	pgas_claims::PgasClaims,
 };
 use truapi::latest;
 
@@ -130,6 +132,9 @@ pub struct RuntimeServices {
 	/// Durable transaction engine over the core database, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	durable_engine: OnceLock<Arc<DurableTxEngine>>,
+	/// PGAS claims through the durable engine, installed with it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pgas_claims: OnceLock<PgasClaims>,
 	/// The NFT ledger (purse records and item keys) over the core database,
 	/// installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -274,6 +279,8 @@ impl RuntimeServices {
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_engine: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
+			pgas_claims: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
 			nft_ledger: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			materials: OnceLock::new(),
@@ -338,6 +345,18 @@ impl RuntimeServices {
 	/// The stack the host runs.
 	pub fn stack(&self) -> &Stack {
 		&self.stack
+	}
+
+	/// Whether `product_id` gets every `RemotePermission` without a prompt:
+	/// a privileged product under an id the stack serves, or a funding
+	/// provider the host lists, for as long as it lists it. Stored decisions
+	/// don't change this.
+	///
+	/// Only remote permissions follow this. Everything else the host trusts a
+	/// product with, such as consent and the `Context` manifest scope, follows
+	/// [`Stack::trusts`].
+	pub fn has_trusted_remote_permissions(&self, product_id: &ProductId) -> bool {
+		self.stack.trusts(product_id) || self.funding_providers.lists(product_id)
 	}
 
 	/// The Asset Hub dotNS reads run against.
@@ -510,6 +529,19 @@ impl RuntimeServices {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn durable_engine(&self) -> Option<Arc<DurableTxEngine>> {
 		self.durable_engine.get().cloned()
+	}
+
+	/// Install the PGAS claims of the durable engine. Set-once, like the
+	/// engine they register with. Returns whether this call installed them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_pgas_claims(&self, claims: PgasClaims) -> bool {
+		self.pgas_claims.set(claims).is_ok()
+	}
+
+	/// The PGAS claims of the durable engine, once it is installed.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn pgas_claims(&self) -> Option<PgasClaims> {
+		self.pgas_claims.get().cloned()
 	}
 
 	/// Install the materials on the device. Set-once, like the database they

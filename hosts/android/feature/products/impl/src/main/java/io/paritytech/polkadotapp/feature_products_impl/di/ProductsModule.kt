@@ -11,6 +11,7 @@ import dagger.multibindings.IntoSet
 import dagger.multibindings.Multibinds
 import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.image.ImageLoaderComponentRegistrar
+import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.presentation.AppInitializer
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeepLinkHandler
 import io.paritytech.polkadotapp.common.utils.FeatureOption
@@ -19,7 +20,6 @@ import io.paritytech.polkadotapp.design.components.avatar.PublicProfileAvatarSou
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtensionProvider
 import io.paritytech.polkadotapp.feature_chats_api.domain.search.ChatSearchResultProvider
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
-import io.paritytech.polkadotapp.feature_products_api.domain.FundingDomainProvider
 import io.paritytech.polkadotapp.feature_products_api.domain.ProductAccountIdProvider
 import io.paritytech.polkadotapp.feature_products_api.domain.ProductRequestAccountResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.AccountsProtocol
@@ -27,7 +27,8 @@ import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.Me
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.DevServerAddresses
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.ProductSessionController
 import io.paritytech.polkadotapp.feature_products_api.domain.deriveEntropy.DeriveEntropyUseCase
-import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardFaceOnOpen
+import io.paritytech.polkadotapp.feature_products_api.domain.funding.HostFunding
+import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardCoverOnOpen
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCollection
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketFaceSource
 import io.paritytech.polkadotapp.feature_products_api.domain.product.ProductContentWarmUp
@@ -38,7 +39,9 @@ import io.paritytech.polkadotapp.feature_products_api.domain.sponsoring.Transact
 import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserFragmentClass
 import io.paritytech.polkadotapp.feature_products_api.presentation.deeplink.ProductDeepLinkGate
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.SpaHost
-import io.paritytech.polkadotapp.feature_products_impl.data.config.RemoteConfigFundingDomainProvider
+import io.paritytech.polkadotapp.feature_products_impl.data.config.FundingProvidersConfig
+import io.paritytech.polkadotapp.feature_products_impl.data.config.RemoteConfigFundingProvidersConfig
+import io.paritytech.polkadotapp.feature_products_impl.data.funding.DeviceCountryDetector
 import io.paritytech.polkadotapp.feature_products_impl.data.pocket.CorePocketCardRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.pocket.PocketCardRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.BrowserTabRepository
@@ -80,8 +83,15 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.browser.RealProduc
 import io.paritytech.polkadotapp.feature_products_impl.domain.deriveEntropy.RealDeriveEntropyUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.exploreProducts.ExploreProductsService
 import io.paritytech.polkadotapp.feature_products_impl.domain.exploreProducts.RealExploreProductsService
-import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingProductsWarmUp
-import io.paritytech.polkadotapp.feature_products_impl.domain.funding.RealFundingProductsWarmUp
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.CountryDetector
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingCore
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingProviderFrames
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingQuotes
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingSessionScreens
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingSessions
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.RealFundingProviderFrames
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.RealFundingQuotes
+import io.paritytech.polkadotapp.feature_products_impl.domain.funding.RealFundingSessions
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.allowance.AllowanceKeyStorage
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.allowance.RealAllowanceKeyStorage
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.sponsoring.RealStatementStoreSubmissionSponsoring
@@ -96,15 +106,12 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.origin.ProductAcco
 import io.paritytech.polkadotapp.feature_products_impl.domain.origin.RealProductAccountOrigins
 import io.paritytech.polkadotapp.feature_products_impl.domain.paymentRequest.RealRequestPaymentUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.paymentRequest.RequestPaymentUseCase
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.AutoAllowProductPermissionRequester
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionGuard
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionRequester
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.RealProductPermissionGuard
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.RealProductPermissionRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.RealProductPermissionRequester
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.RealWhitelistedProductsProvider
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.WhitelistedProductsProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.handlers.AccountAccessPermissionHandler
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.handlers.BalanceAccessPermissionHandler
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.handlers.DeviceCapabilityPermissionHandler
@@ -120,7 +127,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.PinnedPocke
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.PocketCardStore
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.PocketFaceStreams
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.PrefsDebugPocketCards
-import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.RealPocketCardFaceOnOpen
+import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.RealPocketCardCoverOnOpen
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.RealPocketCollection
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.RealPocketFaceSource
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.RemoteFaceSource
@@ -145,7 +152,10 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.Execu
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealExecuteTopUpUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealTopUpService
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpService
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIFundingCore
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostFunding
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIStack
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIPocketFaceStreams
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.RealResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
@@ -156,6 +166,9 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RealWorkerB
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.WorkerBootFactory
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.PocketDeepLinkHandler
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.PocketScanContentParser
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingIconImageLoaderRegistrar
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingSessionPresenter
+import io.paritytech.polkadotapp.feature_products_impl.presentation.initialization.FundingResumeInitializer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.initialization.ProductWorkerInitializer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.initialization.TopUpResumeInitializer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
@@ -165,6 +178,7 @@ import io.paritytech.polkadotapp.feature_scan_api.domain.ScanContentParser
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKeypairProvider
 import okhttp3.Call
 import okhttp3.OkHttpClient
+import uniffi.truapi.Stack
 import javax.inject.Singleton
 
 @Module
@@ -190,6 +204,9 @@ internal interface ProductsModule {
 
     @Binds
     fun bindDevServerAddresses(impl: DevServers): DevServerAddresses
+
+    @Binds
+    fun bindCountryDetector(impl: DeviceCountryDetector): CountryDetector
 
     @Binds
     @Singleton
@@ -230,7 +247,7 @@ internal interface ProductsModule {
     fun bindPocketFaceSource(impl: RealPocketFaceSource): PocketFaceSource
 
     @Binds
-    fun bindPocketCardFaceOnOpen(impl: RealPocketCardFaceOnOpen): PocketCardFaceOnOpen
+    fun bindPocketCardCoverOnOpen(impl: RealPocketCardCoverOnOpen): PocketCardCoverOnOpen
 
     @Binds
     fun bindPocketFaceStreams(impl: TrUAPIPocketFaceStreams): PocketFaceStreams
@@ -261,6 +278,10 @@ internal interface ProductsModule {
     @Binds
     @IntoSet
     fun bindProductIconImageLoaderRegistrar(impl: ProductIconImageLoaderRegistrar): ImageLoaderComponentRegistrar
+
+    @Binds
+    @IntoSet
+    fun bindFundingIconImageLoaderRegistrar(impl: FundingIconImageLoaderRegistrar): ImageLoaderComponentRegistrar
 
     @Binds
     @IntoSet
@@ -306,6 +327,10 @@ internal interface ProductsModule {
     @Binds
     @IntoSet
     fun bindTopUpResumeInitializer(impl: TopUpResumeInitializer): AppInitializer
+
+    @Binds
+    @IntoSet
+    fun bindFundingResumeInitializer(impl: FundingResumeInitializer): AppInitializer
 
     @Binds
     fun bindProductAccountOrigins(impl: RealProductAccountOrigins): ProductAccountOrigins
@@ -400,7 +425,29 @@ internal interface ProductsModule {
     fun bindExploreProductsService(impl: RealExploreProductsService): ExploreProductsService
 
     @Binds
-    fun bindFundingProductsWarmUp(impl: RealFundingProductsWarmUp): FundingProductsWarmUp
+    @Singleton
+    fun bindPermissionRequester(impl: RealProductPermissionRequester): ProductPermissionRequester
+
+    @Binds
+    fun bindHostFunding(impl: TrUAPIHostFunding): HostFunding
+
+    @Binds
+    fun bindFundingSessionScreens(impl: FundingSessionPresenter): FundingSessionScreens
+
+    @Binds
+    fun bindFundingProvidersConfig(impl: RemoteConfigFundingProvidersConfig): FundingProvidersConfig
+
+    @Binds
+    fun bindFundingCore(impl: TrUAPIFundingCore): FundingCore
+
+    @Binds
+    fun bindFundingSessions(impl: RealFundingSessions): FundingSessions
+
+    @Binds
+    fun bindFundingQuotes(impl: RealFundingQuotes): FundingQuotes
+
+    @Binds
+    fun bindFundingProviderFrames(impl: RealFundingProviderFrames): FundingProviderFrames
 
     @Binds
     @Singleton
@@ -416,13 +463,6 @@ internal interface ProductsModule {
     fun bindProductRequestAccountResolver(impl: RealProductRequestAccountResolver): ProductRequestAccountResolver
 
     @Binds
-    @Singleton
-    fun bindFundingDomainProvider(impl: RemoteConfigFundingDomainProvider): FundingDomainProvider
-
-    @Binds
-    fun bindWhitelistedProductsProvider(impl: RealWhitelistedProductsProvider): WhitelistedProductsProvider
-
-    @Binds
     fun bindDeriveEntropyUseCase(impl: RealDeriveEntropyUseCase): DeriveEntropyUseCase
 
     @Binds
@@ -436,6 +476,13 @@ internal interface ProductsModule {
     fun bindRequestPaymentUseCase(impl: RealRequestPaymentUseCase): RequestPaymentUseCase
 
     companion object {
+        // Links are judged by the core's stack before the runtime starts. Absent when the bundled copy cannot be
+        // opened, so a bad stack disables those links instead of crashing the app at launch.
+        @Provides
+        @Singleton
+        fun provideStack(@ApplicationContext context: Context, environment: TestnetEnvironment): Stack? =
+            TrUAPIStack.of(environment).openedOrNull(context)
+
         @Provides
         @SpaBrowserFragmentClass
         fun provideSpaBrowserFragmentClass(): String = SpaBrowserFragment::class.java.name
@@ -462,26 +509,14 @@ internal interface ProductsModule {
             )
 
         @Provides
-        @Singleton
-        fun providePermissionRequester(
-            real: RealProductPermissionRequester,
-            whitelistedProductsProvider: WhitelistedProductsProvider,
-        ): ProductPermissionRequester {
-            return AutoAllowProductPermissionRequester(whitelistedProductsProvider, real)
-        }
-
-        @Provides
         @IntoSet
         fun providePocketScanContentParser(handler: PocketDeepLinkHandler): ScanContentParser =
             PocketScanContentParser(handler)
 
         @Provides
         @Singleton
-        fun provideProductDeepLinkGate(fundingDomainProvider: FundingDomainProvider): ProductDeepLinkGate =
-            ProductDeepLinkGate(
-                arbitraryProductsEnabled = FeatureOption.ARBITRARY_PRODUCTS.isEnabled,
-                fundingDomainProvider = fundingDomainProvider,
-            )
+        fun provideProductDeepLinkGate(): ProductDeepLinkGate =
+            ProductDeepLinkGate(arbitraryProductsEnabled = FeatureOption.ARBITRARY_PRODUCTS.isEnabled)
 
         @Provides
         @IntoSet
