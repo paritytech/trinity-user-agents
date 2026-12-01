@@ -30,8 +30,13 @@ pub trait WorkerController: Send + Sync {
 	/// Start the identified attempt for a product with demand.
 	fn start_worker(&self, product_id: &ProductId, attempt_id: u64);
 
-	/// Stop the product's current attempt after the last release or before replacement.
+	/// Stop the product's current attempt.
 	fn stop_worker(&self, product_id: &ProductId);
+
+	/// Prepare a claimed product for the replacement start that follows.
+	fn prepare_reload(&self, product_id: &ProductId) {
+		self.stop_worker(product_id);
+	}
 
 	/// The product's worker crashed `crashes` times in a row while it was
 	/// needed, so the host tells the user it is not working. The core keeps
@@ -54,6 +59,7 @@ const CRASH_NOTICE_AFTER: u32 = 3;
 enum LedgerEvent {
 	Start { product_id: ProductId, attempt_id: u64 },
 	Stop { product_id: ProductId },
+	PrepareReload { product_id: ProductId },
 	Crashing { product_id: ProductId, consecutive_crashes: u32 },
 }
 
@@ -275,7 +281,9 @@ impl WorkerLedger {
 			let mut state = self.state();
 			let Some(demand) = state.references.get_mut(product_id) else { return };
 			demand.crash_run = None;
-			state.request(product_id, WorkerTransition::Stop);
+			state
+				.pending
+				.push_back(LedgerEvent::PrepareReload { product_id: product_id.clone() });
 			state.request(product_id, WorkerTransition::Start);
 		}
 		self.drain();
@@ -375,6 +383,7 @@ impl WorkerLedger {
 					controller.start_worker(&product_id, attempt_id)
 				},
 				LedgerEvent::Stop { product_id } => controller.stop_worker(&product_id),
+				LedgerEvent::PrepareReload { product_id } => controller.prepare_reload(&product_id),
 				LedgerEvent::Crashing { product_id, consecutive_crashes } => {
 					controller.worker_crashing(&product_id, consecutive_crashes)
 				},

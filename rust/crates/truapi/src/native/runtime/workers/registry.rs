@@ -42,13 +42,13 @@ enum Stage {
 
 enum Entry {
 	Active { phase: Phase, started: Arc<StartedAttempt> },
-	Retrying,
+	Restarting,
 }
 
 impl Entry {
 	fn state(&self) -> NativeWorkerExecutionState {
 		match self {
-			Self::Active { phase: Phase::Starting { .. }, .. } | Self::Retrying => {
+			Self::Active { phase: Phase::Starting { .. }, .. } | Self::Restarting => {
 				NativeWorkerExecutionState::Pending
 			},
 			Self::Active { phase: Phase::Running(owner), .. } => {
@@ -219,24 +219,24 @@ impl Registry {
 		self.changed(product);
 	}
 
-	/// End the attempt after a failure, leaving the product waiting for its next one.
+	/// End the active attempt while the product waits for its replacement.
 	#[must_use]
-	pub fn fail(&mut self, product: &ProductId) -> Option<Removed> {
+	pub fn prepare_restart(&mut self, product: &ProductId) -> Option<Removed> {
 		let Some(Entry::Active { .. }) = self.entries.get(product) else { return None };
-		self.insert(product, Entry::Retrying)
+		self.insert(product, Entry::Restarting)
 	}
 
-	/// [`Self::fail`] an attempt that is still starting when its deadline passes.
+	/// Prepare a restart if the attempt is still starting when its deadline passes.
 	#[must_use]
 	pub fn time_out(&mut self, product: &ProductId) -> Option<Removed> {
 		let Some(Entry::Active { phase: Phase::Starting { .. }, .. }) = self.entries.get(product)
 		else {
 			return None;
 		};
-		self.fail(product)
+		self.prepare_restart(product)
 	}
 
-	/// Take the product's entry out, when its demand ends or a reload replaces its worker.
+	/// Take the product's entry out when its demand ends.
 	#[must_use]
 	pub fn end(&mut self, product: &ProductId) -> Option<Removed> {
 		let removed = self.entries.remove(product)?;

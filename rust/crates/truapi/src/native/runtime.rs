@@ -114,7 +114,7 @@ pub struct NativeTrUApiHostRuntime {
 	events: Arc<NativeEventBus>,
 	spawner: Spawner,
 	ws_bridge: Arc<SharedWsBridge>,
-	workers: parking_lot::Mutex<Option<workers::Session>>,
+	workers: Arc<workers::WorkerManager>,
 	/// The host's top-up engine, once installed, which later statuses are
 	/// pushed through.
 	top_up: OnceLock<Arc<TopUpCallbackPlatform>>,
@@ -238,15 +238,18 @@ impl NativeTrUApiHostRuntime {
 				reason: err.reason,
 			})?;
 		}
-		let workers = workers::Session::new(&callbacks, worker_engine);
-		let host = Arc::new(Self {
+		let host = Arc::new_cyclic(|host| Self {
 			runtime,
 			events,
 			spawner,
+			workers: Arc::new(workers::WorkerManager::new(
+				host.clone(),
+				callbacks.clone(),
+				worker_engine,
+			)),
 			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |marker, detail| {
 				forward_bridge_line(callbacks.as_ref(), marker, detail);
 			}))),
-			workers: parking_lot::Mutex::new(Some(workers)),
 			top_up: OnceLock::new(),
 			payments: OnceLock::new(),
 			balance: OnceLock::new(),
@@ -255,7 +258,7 @@ impl NativeTrUApiHostRuntime {
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		});
-		workers::install_controller(&host);
+		assert!(host.runtime.worker_ledger().install_worker_controller(host.workers.clone()));
 		Ok(host)
 	}
 
@@ -308,6 +311,13 @@ impl NativeTrUApiHostRuntime {
 			bridge_token: Mutex::new(None),
 			product_controls: Mutex::new(Vec::new()),
 		})
+	}
+}
+
+impl Drop for NativeTrUApiHostRuntime {
+	fn drop(&mut self) {
+		// An open execution can keep the shared ledger and its manager alive after this runtime.
+		self.workers.end_session();
 	}
 }
 

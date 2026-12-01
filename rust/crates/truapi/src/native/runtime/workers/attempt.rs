@@ -66,7 +66,7 @@ impl NativeWorkerAttempt {
 	/// Revoke this attempt after its start failed or its worker was lost, applying the ledger's
 	/// retry policy.
 	pub fn failed(&self, reason: String) {
-		self.fail(&reason, Registry::fail);
+		self.fail(&reason, Registry::prepare_restart);
 	}
 }
 
@@ -91,12 +91,7 @@ impl NativeWorkerAttempt {
 		&self,
 		runtime: &'runtime NativeTrUApiHostRuntime,
 	) -> Option<MappedMutexGuard<'runtime, Session>> {
-		let session = Session::lock(runtime)?;
-		runtime
-			.runtime
-			.worker_ledger()
-			.is_current(&self.product, self.id)
-			.then_some(session)
+		runtime.workers.current(runtime.runtime.worker_ledger(), &self.product, self.id)
 	}
 
 	fn fail(
@@ -138,12 +133,9 @@ impl NativeWorkerAttempt {
 
 	fn update_readiness(&self, signal: Signal) -> bool {
 		let Some(runtime) = self.runtime.upgrade() else { return false };
-		let Some(mut session) = self.current(&runtime) else { return false };
-		let used = session.registry.ready(&self.product, signal);
-		if session.registry.is_running(&self.product) {
-			runtime.runtime.worker_ledger().running(&self.product, self.id);
-		}
-		used
+		runtime
+			.workers
+			.ready(runtime.runtime.worker_ledger(), &self.product, self.id, signal)
 	}
 }
 
