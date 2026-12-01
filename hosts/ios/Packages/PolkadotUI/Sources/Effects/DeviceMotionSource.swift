@@ -14,9 +14,9 @@ public protocol DeviceMotionObservable: AnyObject, Sendable {
 
 /// Holds a subscription open. Releasing it releases the sensor.
 public final class DeviceMotionToken {
-    private let subscription: MotionToken
+    private let subscription: ObservationToken
 
-    init(subscription: MotionToken) {
+    init(subscription: ObservationToken) {
         self.subscription = subscription
     }
 }

@@ -74,12 +74,12 @@ public final class GPUSystemState {
     }
 
     /// Calls `onChange` after each system change until the returned token is released.
-    public func observe(_ onChange: @escaping @MainActor () -> Void) -> GPUSystemStateToken {
+    public func observe(_ onChange: @escaping @MainActor () -> Void) -> ObservationToken {
         let id = UUID()
         let registry = observers
         registry.withLock { $0[id] = onChange }
 
-        return GPUSystemStateToken {
+        return ObservationToken {
             registry.withLock { $0[id] = nil }
         }
     }
@@ -116,18 +116,5 @@ private extension GPUSystemState {
     func notify() {
         let current = observers.withLock { Array($0.values) }
         current.forEach { $0() }
-    }
-}
-
-/// Keeps an observer of ``GPUSystemState`` subscribed for as long as it is held.
-public final class GPUSystemStateToken {
-    private let release: @Sendable () -> Void
-
-    init(release: @escaping @Sendable () -> Void) {
-        self.release = release
-    }
-
-    deinit {
-        release()
     }
 }

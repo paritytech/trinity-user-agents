@@ -21,7 +21,7 @@ public final class MotionInput: @unchecked Sendable {
     }
 
     /// Starts the sensor if nobody was watching. Readings arrive on the main queue.
-    public func observe(_ receive: @escaping @Sendable (MotionReading) -> Void) -> MotionToken {
+    public func observe(_ receive: @escaping @Sendable (MotionReading) -> Void) -> ObservationToken {
         let id = UUID()
         let isFirst = observers.withLockUnchecked { observers in
             defer { observers[id] = receive }
@@ -31,20 +31,7 @@ public final class MotionInput: @unchecked Sendable {
 
         if isFirst { start() }
 
-        return MotionToken { [weak self] in self?.forget(id) }
-    }
-}
-
-/// Holds a subscription open. Releasing it releases the sensor if nothing else is watching.
-public final class MotionToken {
-    private let cancel: () -> Void
-
-    init(cancel: @escaping () -> Void) {
-        self.cancel = cancel
-    }
-
-    deinit {
-        cancel()
+        return ObservationToken { [weak self] in self?.forget(id) }
     }
 }
 

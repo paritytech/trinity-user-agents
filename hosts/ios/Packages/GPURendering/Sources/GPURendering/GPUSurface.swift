@@ -77,9 +77,9 @@ public struct GPUSurface: UIViewRepresentable {
         private var budget = GPUBudgetTracker()
         private var decision = GPUFramePolicyInputs().decision
         private var hasReportedPlain = false
-        private var systemStateToken: GPUSystemStateToken?
+        private var systemStateToken: ObservationToken?
         private var startedAt: CFTimeInterval?
-        private var motionToken: MotionToken?
+        private var motionToken: ObservationToken?
         private var latestMotion: MotionReading?
         private var recentMilliseconds: [Double] = []
         private var lastReport: CFTimeInterval = 0
