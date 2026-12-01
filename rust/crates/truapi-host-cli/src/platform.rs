@@ -66,6 +66,9 @@ pub enum StorageError {
 	/// The navigation transcript could not be appended.
 	#[display("could not record navigation in {}", path.display())]
 	RecordNavigation { path: PathBuf, source: std::io::Error },
+	/// A renamed pairing user's new directory belongs to another account.
+	#[display("{} belongs to another account", path.display())]
+	OtherAccount { path: PathBuf },
 }
 
 impl std::error::Error for StorageError {
@@ -76,6 +79,7 @@ impl std::error::Error for StorageError {
 			Self::Create { source, .. } |
 			Self::Remove { source, .. } |
 			Self::RecordNavigation { source, .. } => Some(source),
+			Self::OtherAccount { .. } => None,
 		}
 	}
 }
@@ -291,13 +295,7 @@ impl CliPlatform {
 		else {
 			return Ok(());
 		};
-		let path = product_storage_path(&directory, product_id);
-		match fs::remove_file(&path) {
-			Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
-				Err(StorageError::Remove { path, source })
-			},
-			_ => Ok(()),
-		}
+		remove_file_if_present(product_storage_path(&directory, product_id))
 	}
 
 	/// Whether a slot belongs to the install rather than the signed-in user.
@@ -313,14 +311,16 @@ impl CliPlatform {
 		save_hex_key_map(path, &storage)
 	}
 
+	/// Saves the core storage of the user mounted now. The path stays locked
+	/// until the save is done, so a user switch cannot move the storage to
+	/// another directory in between.
 	fn persist_core_storage(&self) -> Result<(), StorageError> {
-		let Some(path) =
-			self.core_storage_path.lock().expect("core storage path mutex poisoned").clone()
-		else {
+		let path = self.core_storage_path.lock().expect("core storage path mutex poisoned");
+		let Some(path) = path.as_deref() else {
 			return Ok(());
 		};
 		let storage = self.core_storage.lock().expect("core storage mutex poisoned");
-		save_hex_key_map(&path, &storage)
+		save_hex_key_map(path, &storage)
 	}
 
 	/// Current identity-owned state directory (or the pairing bootstrap before
@@ -356,7 +356,7 @@ impl CliPlatform {
 		file_access::create_dir_all(&target_state, FileAccess::Private)
 			.map_err(|source| StorageError::Create { path: target_state.clone(), source })?;
 		let migrating_bootstrap = current_state.as_ref() == Some(&scope.bootstrap_dir);
-		if let Some(current_state) = current_state.filter(|_| !migrating_bootstrap) &&
+		if let Some(current_state) = current_state &&
 			read_pairing_account(&current_state) == Some(account)
 		{
 			return self.rename_pairing_user(scope, user_id, account, &current_state, target_state);
@@ -424,11 +424,13 @@ impl CliPlatform {
 	/// into `target_state`, the directory of `user_id`, the account's new
 	/// username, and mounts it there.
 	///
-	/// The new directory and the current-user pointer are written in full
-	/// before anything is mounted or removed, so a failed write leaves the old
-	/// user mounted with its storage whole. Storage writes wait for the move,
-	/// so none lands in the old directory after it was copied. Emptying the
-	/// old directory afterwards is best effort.
+	/// What the new directory held is replaced, and a directory that belongs
+	/// to another account is refused. The new directory and the current-user
+	/// pointer are written in full before anything is mounted or removed, so
+	/// a failed write leaves the old user mounted with its storage whole.
+	/// Storage writes wait for the move, so none lands in the old directory
+	/// after it was copied. Emptying the old directory afterwards is best
+	/// effort.
 	fn rename_pairing_user(
 		&self,
 		scope: &PairingStorageScope,
@@ -439,27 +441,29 @@ impl CliPlatform {
 	) -> Result<(), StorageError> {
 		let mut core_path =
 			self.core_storage_path.lock().expect("core storage path mutex poisoned");
-		let mut core = self.core_storage.lock().expect("core storage mutex poisoned");
-		let mut products = self.product_storage.lock().expect("product storage mutex poisoned");
+		let core = self.core_storage.lock().expect("core storage mutex poisoned");
+		let products = self.product_storage.lock().expect("product storage mutex poisoned");
 		let mut product_dir =
 			self.product_storage_dir.lock().expect("product storage path mutex poisoned");
 
+		if read_pairing_account(&target_state).is_some_and(|owner| owner != account) {
+			return Err(StorageError::OtherAccount { path: target_state });
+		}
 		let target_core_path = target_state.join("core-storage.json");
 		let target_product_dir = target_state.join("storage");
-		let mut target_core = load_hex_key_map(&target_core_path);
-		target_core.extend(core.iter().map(|(key, value)| (key.clone(), value.clone())));
-		let mut target_products = load_product_storage(&target_product_dir);
-		target_products.extend(products.iter().map(|(id, values)| (id.clone(), values.clone())));
-		for (product_id, values) in &target_products {
+		for product_id in load_product_storage(&target_product_dir).keys() {
+			if !products.contains_key(product_id) {
+				remove_file_if_present(product_storage_path(&target_product_dir, product_id))?;
+			}
+		}
+		for (product_id, values) in products.iter() {
 			save_product_storage(&target_product_dir, product_id, values)?;
 		}
-		save_hex_key_map(&target_core_path, &target_core)?;
+		save_hex_key_map(&target_core_path, &core)?;
 		write_pairing_account(&target_state, account)?;
 		persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
 
 		let moved_products: Vec<ProductId> = products.keys().cloned().collect();
-		*core = target_core;
-		*products = target_products;
 		let old_core_path = core_path.replace(target_core_path);
 		let old_product_dir = product_dir.replace(target_product_dir);
 		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state);
@@ -1360,8 +1364,8 @@ fn write_pairing_account(state: &Path, account: truapi::Bytes32) -> Result<(), S
 }
 
 /// Empties the directory a renamed pairing user moved out of: its core
-/// storage, the files of `moved_products` and the account file, so no copy of
-/// the user's secrets stays there and the username can go to another account.
+/// storage, the files of `moved_products` and the account file. The
+/// remembered pairing script stays.
 fn empty_moved_pairing_user(
 	old_state: &Path,
 	core_path: Option<&Path>,
@@ -1371,18 +1375,21 @@ fn empty_moved_pairing_user(
 	if let Some(core_path) = core_path {
 		save_hex_key_map(core_path, &HashMap::new())?;
 	}
-	let product_files = moved_products
-		.iter()
-		.filter_map(|product_id| Some(product_storage_path(product_dir?, product_id)));
-	for path in product_files.chain([old_state.join(PAIRING_ACCOUNT_FILE)]) {
-		match fs::remove_file(&path) {
-			Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
-				return Err(StorageError::Remove { path, source });
-			},
-			_ => {},
+	if let Some(product_dir) = product_dir {
+		for product_id in moved_products {
+			remove_file_if_present(product_storage_path(product_dir, product_id))?;
 		}
 	}
-	Ok(())
+	remove_file_if_present(old_state.join(PAIRING_ACCOUNT_FILE))
+}
+
+fn remove_file_if_present(path: PathBuf) -> Result<(), StorageError> {
+	match fs::remove_file(&path) {
+		Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+			Err(StorageError::Remove { path, source })
+		},
+		_ => Ok(()),
+	}
 }
 
 fn read_current_pairing_user(bootstrap_dir: &Path) -> Option<String> {

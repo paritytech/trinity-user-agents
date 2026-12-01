@@ -1620,11 +1620,12 @@ directory. The new user's existing product/core state is loaded.
 
 A user directory keeps the root public key of its account in `account`. A new
 username for the account of the directory in use, as when a lookup after a
-wipe finds another one, renames the user: its core and product storage move to
-the new username's directory, so its permissions and product KV stay with it.
-The new directory and `current-user` are written before the old directory is
-emptied, so a failed write leaves the user where it was. The remembered
-pairing script stays in the old directory.
+wipe finds another one, renames the user: its core and product storage replace
+what the new username's directory held, so its permissions and product KV stay
+with it. A directory whose `account` names another account is not taken, and
+the user stays where it was. The new directory and `current-user` are written
+before the old directory is emptied, so a failed write leaves the user where it
+was. The remembered pairing script stays in the old directory.
 
 Remembered pairing scripts are scoped to whichever bootstrap/user directory is
 active. Resolving another user loads that directory's `session.json`.

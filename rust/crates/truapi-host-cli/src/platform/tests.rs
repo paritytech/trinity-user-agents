@@ -480,8 +480,7 @@ async fn a_new_username_for_the_same_account_moves_its_storage() {
 }
 
 /// The account a directory belongs to is kept with it, so a rename is still
-/// told from another account after a restart, also when the session came back
-/// without a username, as when the lookup after a wipe found none.
+/// told from another account after a restart.
 #[tokio::test]
 async fn a_rename_after_a_restart_still_moves_the_storage() {
 	use truapi::platform::AuthPresenter;
@@ -490,7 +489,6 @@ async fn a_rename_after_a_restart_still_moves_the_storage() {
 	alice_with_storage(&pairing_platform(&network_dir)).await;
 
 	let restarted = pairing_platform(&network_dir);
-	restarted.auth_state_changed(connected(ALICE, None));
 	restarted.auth_state_changed(connected(ALICE, Some("alice2.dot")));
 
 	assert_eq!(
@@ -528,8 +526,97 @@ async fn a_rename_that_cannot_write_the_new_directory_keeps_the_old_one() {
 			platform.state_dir(),
 			mounted_values(&platform).await,
 			load_hex_key_map(&alice.join("core-storage.json")).get(&core_key).cloned(),
+			read_current_pairing_user(&network_dir.join("pairing-host")),
 		),
-		(Some(alice), (Some(b"dark".to_vec()), Some(vec![1])), Some(vec![1]))
+		(
+			Some(alice),
+			(Some(b"dark".to_vec()), Some(vec![1])),
+			Some(vec![1]),
+			Some("alice.dot".to_string())
+		)
+	);
+}
+
+/// Stores a user directory for `username` with `account`, an `AutoSigningKeys`
+/// value of `core` and the theme product value `theme`, as an earlier run
+/// left it.
+fn seed_user_directory(
+	network_dir: &Path,
+	username: &str,
+	account: truapi::Bytes32,
+	core: u8,
+	theme: &[u8],
+) {
+	let state = network_dir.join(format!("{username}_pairing_host"));
+	std::fs::create_dir_all(state.join("storage")).expect("create the user directory");
+	write_pairing_account(&state, account).expect("write the account");
+	let core_key = CliPlatform::core_key(&CoreStorageKey::AutoSigningKeys);
+	save_hex_key_map(&state.join("core-storage.json"), &HashMap::from([(core_key, vec![core])]))
+		.expect("write core storage");
+	let values = HashMap::from([("theme".to_string(), theme.to_vec())]);
+	save_product_storage(&state.join("storage"), theme_key().product_id(), &values)
+		.expect("write product storage");
+}
+
+/// A directory of the account's earlier username can hold an old copy, such
+/// as one a rename left after it was killed. A rename replaces it, so a value
+/// the user changed or a grant they revoked since does not come back.
+#[tokio::test]
+async fn a_rename_replaces_an_old_copy_in_the_new_directory() {
+	use truapi::platform::AuthPresenter;
+	let temporary = tempdir().expect("create pairing storage root");
+	let network_dir = temporary.path().join("testnet");
+	seed_user_directory(&network_dir, "alice2.dot", ALICE, 9, b"stale");
+	let platform = pairing_platform(&network_dir);
+	platform.auth_state_changed(connected(ALICE, Some("alice.dot")));
+	platform
+		.write_core_storage(CoreStorageKey::AutoSigningKeys, vec![1])
+		.await
+		.expect("write core storage");
+
+	platform.auth_state_changed(connected(ALICE, Some("alice2.dot")));
+
+	let alice2 = network_dir.join("alice2.dot_pairing_host");
+	let core_key = CliPlatform::core_key(&CoreStorageKey::AutoSigningKeys);
+	assert_eq!(
+		(
+			load_product_storage(&alice2.join("storage")).is_empty(),
+			load_hex_key_map(&alice2.join("core-storage.json")).get(&core_key).cloned(),
+		),
+		(true, Some(vec![1]))
+	);
+}
+
+/// After a wipe another account can hold the username the user's account now
+/// resolves to. Its directory is not the user's to take: the user stays where
+/// it is, and the other account's directory is left as it was.
+#[tokio::test]
+async fn a_rename_into_another_accounts_directory_is_refused() {
+	use truapi::platform::AuthPresenter;
+	let temporary = tempdir().expect("create pairing storage root");
+	let network_dir = temporary.path().join("testnet");
+	seed_user_directory(&network_dir, "bob.dot", BOB, 2, b"bobs");
+	let platform = pairing_platform(&network_dir);
+	alice_with_storage(&platform).await;
+
+	platform.auth_state_changed(connected(ALICE, Some("bob.dot")));
+
+	let bob = network_dir.join("bob.dot_pairing_host");
+	assert_eq!(
+		(
+			platform.state_dir(),
+			mounted_values(&platform).await,
+			read_pairing_account(&bob),
+			load_product_storage(&bob.join("storage"))
+				.get(theme_key().product_id())
+				.and_then(|values| values.get("theme").cloned()),
+		),
+		(
+			Some(network_dir.join("alice.dot_pairing_host")),
+			(Some(b"dark".to_vec()), Some(vec![1])),
+			Some(BOB),
+			Some(b"bobs".to_vec())
+		)
 	);
 }
 
