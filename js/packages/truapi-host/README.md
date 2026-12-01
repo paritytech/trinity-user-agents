@@ -141,23 +141,22 @@ notices by the `generation` and the Asset Hub, People and Bulletin genesis
 hashes, and stops using what it read from the old chains:
 
 - Cached manifests are read again.
-- Allowance keys are asked for again.
+- A pairing host asks for allowance keys again.
 - The ring-VRF registry loses the rings on chains that are gone.
-- The session's usernames are looked up again.
 
 The session and stored permissions stay.
 
 A session restored from storage or passed to `activateExternalSession` comes up
 at once with the usernames in its blob, and the core looks them up on every
-activation. If the lookup fails, as on an offline device, nothing changes, so
-after a wipe the old usernames show until a lookup answers. If it changes them,
-including when it finds no username and clears them,
-`account.connectionStatusSubscribe` reports `Connected` again and the host gets
-another `AuthState.Connected` with them.
+activation. A lookup that fails, as on an offline device, changes nothing, so
+after a wipe the old usernames show until a lookup answers. A lookup that
+changes them, also by finding no username and clearing them, makes
+`account.connectionStatusSubscribe` report `Connected` again, and the host gets
+another `AuthState.Connected`.
 
-Activating the session that is already selected keeps it: its permissions and
-the requests waiting on it stay, and so do its usernames, unless it has none and
-the activated blob has some.
+Activating the session that is already selected keeps it, with its permissions
+and the requests waiting on it. It also keeps its usernames, unless it has none
+and the activated blob has some.
 
 ## Bundler requirements
 
