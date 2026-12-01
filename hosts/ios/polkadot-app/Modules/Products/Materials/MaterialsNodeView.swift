@@ -16,7 +16,8 @@ extension MaterialsFace {
 }
 
 extension EnvironmentValues {
-    /// False while the card's face is out of sight, which stops its Materials nodes drawing and pauses their clock.
+    /// False while the card's face is out of sight, which stops its Materials nodes drawing; their time starts at zero
+    /// when it is back.
     @Entry var materialsVisible = true
 }
 

@@ -10,33 +10,33 @@ struct GPUSurfaceClockTests {
         #expect(clock.frameTime(at: 102.5, frozen: false) == 2.5)
     }
 
-    /// A hidden face resumes from where its time left off, not from where it would be had it kept drawing.
-    @Test func pausedTimeIsNotCounted() {
+    /// A card back on screen starts its time at zero, as the Material format defines it.
+    @Test func stoppedSurfaceStartsAgainAtZero() {
         var clock = GPUSurfaceClock()
         _ = clock.frameTime(at: 10, frozen: false)
+        #expect(clock.frameTime(at: 13, frozen: false) == 3)
 
-        clock.pause(at: 13)
+        clock.stop()
 
-        #expect(clock.frameTime(at: 60, frozen: false) == 3)
-        #expect(clock.frameTime(at: 61, frozen: false) == 4)
+        #expect(clock.frameTime(at: 60, frozen: false) == 0)
+        #expect(clock.frameTime(at: 61, frozen: false) == 1)
     }
 
-    @Test func pausingTwiceCountsTheGapOnce() {
+    @Test func stoppingAStoppedClockChangesNothing() {
         var clock = GPUSurfaceClock()
         _ = clock.frameTime(at: 0, frozen: false)
 
-        clock.pause(at: 2)
-        clock.pause(at: 9)
+        clock.stop()
+        clock.stop()
 
-        #expect(clock.frameTime(at: 20, frozen: false) == 2)
+        #expect(clock.frameTime(at: 20, frozen: false) == 0)
     }
 
     @Test func frozenFramesReadZeroAndLeaveTheClockAlone() {
         var clock = GPUSurfaceClock()
         _ = clock.frameTime(at: 0, frozen: false)
-        clock.pause(at: 5)
 
         #expect(clock.frameTime(at: 30, frozen: true) == 0)
-        #expect(clock.frameTime(at: 40, frozen: false) == 5)
+        #expect(clock.frameTime(at: 40, frozen: false) == 40)
     }
 }

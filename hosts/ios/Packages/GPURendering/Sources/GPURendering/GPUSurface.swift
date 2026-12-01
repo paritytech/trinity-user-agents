@@ -165,7 +165,7 @@ private extension GPUSurface.Coordinator {
         guard let view, let renderable else { return }
         let inputs = systemState.policyInputs(isVisible: isVisible, budgetLevel: budgetLevel)
         decision = inputs.decision
-        if !decision.isRunning { clock.pause(at: CACurrentMediaTime()) }
+        if !decision.isRunning { clock.stop() }
         observesMotion(renderable.wantsMotion && decision.motionEnabled)
         view.preferredFramesPerSecond = decision.framesPerSecond
         resizeDrawable()
