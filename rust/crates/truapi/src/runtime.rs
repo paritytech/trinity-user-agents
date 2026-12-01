@@ -1106,8 +1106,8 @@ fn report_chain_call_failure(failure: &RuntimeFailure) {
 	// a tag written in this crate, and `seen` counts that method's own run of
 	// failures, so without it two methods failing at once read as one series.
 	let mut reported = crate::logging::CoreEvent::new(crate::markers::CHAIN_CALL_FAILED)
-		.text("kind", format!("{:?}", failure.kind()))
-		.text("method", failure.method())
+		.label("kind", failure.kind())
+		.label("method", failure.method())
 		.count("seen", seen);
 	if let Some(chain) = failure.chain() {
 		reported = reported.text("chain", hex::encode(chain));
