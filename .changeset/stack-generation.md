@@ -2,22 +2,15 @@
 "@parity/truapi-host": major
 ---
 
-After a wipe a stack keeps its id but its chains are new, and the core kept using what it had read from the old ones. It
-now stops: cached product, Worker and App manifests are read again, allowance keys are asked for again, and the ring-VRF
-registry loses the rings on chains that are gone. The session and stored permissions stay.
+After a wipe a stack keeps its id but gets new chains, and the core kept using what it had read from the old ones. It
+now recognises a wipe by the stack's id, the descriptor's `generation` and the Asset Hub, People and Bulletin genesis
+hashes. Manifests are then read again, allowance keys are asked for again, and the ring-VRF registry loses the rings on
+chains that are gone. The session and stored permissions stay.
 
-The core tells a restart by the stack's id, the descriptor's `generation` and the Asset Hub, People and Bulletin genesis
-hashes, so a wipe that changes a hash is caught even when `generation` was left as it was.
+A pairing host restores a session with the usernames it stored, without waiting on dotNS, and looks them up on every
+activation. When they change, `account.connectionStatusSubscribe` reports `Connected` again and the host gets another
+`AuthState.Connected`.
 
-A pairing host restores a session with the usernames in its blob without waiting on dotNS, and looks them up on every
-activation, as a signing host does. When a lookup changes the usernames, `account.connectionStatusSubscribe` reports
-`Connected` again and the host gets another `AuthState.Connected` with them.
-
-On the first start after the update, with no wipe, nothing the core stored about the chains carries a run yet:
-
-- Cached manifests are read again.
-- A pairing host asks for each product's allowance again.
-- The stored ring-VRF registry is not read, and the next update replaces it, so every registration and provider choice
-  in it is lost. A product that holds an auto-signing key gets `KeyNotRegistered` from `ring_vrf_sign` and the ring-VRF
-  alias calls on either host. On a pairing host listing the product's keys copies the phone's listing back in; on a
-  signing host, whose registry is the only record, the product registers its keys again.
+The first start after the update treats everything the core cached as another run's. The stored ring-VRF registry is
+dropped with its provider choices, so a product with an auto-signing key gets `KeyNotRegistered` until it lists its keys
+again on a pairing host, or registers them again on a signing host.
