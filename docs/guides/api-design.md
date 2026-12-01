@@ -63,9 +63,6 @@ rebuild need no restoration. Use the first source that applies:
 The user can skip the transfer from the old device. Define what the endpoint
 does when no recovery data is available.
 
-For an example, see
-[this recovery design](https://hackmd.io/@Utf7TcoETfi-AauEIH_hgg/rJJD48hdGl).
-
 ## API shape
 
 ### Prefer subscriptions to polling
@@ -98,6 +95,20 @@ holds, and the observe call reports the status for that id. A single call that
 submits the operation and streams its status is an alternative. Use it only when
 a resubmitted id cannot conflict with the operation already stored under it. A
 resubmission whose arguments differ from the stored ones is such a conflict.
+
+For example, a payment top-up split into two calls with a product-provided id:
+
+```rust
+type PaymentTopUpId = [u8; 32];
+
+// Fails with `AlreadyExists` when `id` was used before.
+fn host_payment_top_up(amount: Balance, source: PaymentTopUpSource, id: PaymentTopUpId) -> Result<(), PaymentTopUpErr>;
+
+// Streams `Detecting` and `Claiming`, then a terminal status.
+fn host_payment_top_up_status(id: PaymentTopUpId) -> Result<Subscription<PaymentTopUpStatus>, PaymentTopUpStatusErr>;
+
+enum PaymentTopUpErr { InvalidSource, AlreadyExists, SourceBusy }
+```
 
 ### Make errors exhaustive
 
