@@ -169,7 +169,7 @@ export interface StackStatus {
   /**
    * The verified descriptor the core runs, as plain descriptor JSON. The
    * host's own features read their chains and services from it. On a `stack`
-   * allowed reserved values its relay `lightSpec` is the bundled
+   * allowed reserved values each chain's `lightSpec` is the bundled
    * descriptor's. It carries no signature: open a light client from the
    * bundled descriptor.
    */

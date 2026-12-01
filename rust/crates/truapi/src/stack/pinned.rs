@@ -3,8 +3,8 @@
 //! [`Pinned`] is read from the copy the build bundles, or for a stack the
 //! build ships no copy of from the first copy the core held.
 //! [`Pinned::refuse_change`] checks stored and fetched copies against it, and
-//! [`Pinned::keep_first_relay_light_spec`] gives a copy the core runs the
-//! first copy's relay light spec.
+//! [`Pinned::keep_first_light_specs`] gives a copy the core runs the first
+//! copy's light specs.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ use super::{ReservedValuesPolicy, StackError};
 /// on every stack because accounts derive under it.
 ///
 /// A stack its build allows reserved values pins more, and runs its first
-/// copy's relay light spec, as [`ReservedValuesPolicy`] describes.
+/// copy's light specs, as [`ReservedValuesPolicy`] describes.
 #[derive(Clone)]
 pub struct Pinned {
 	first_copy: Descriptor,
@@ -34,12 +34,11 @@ impl Pinned {
 		Self { first_copy: first_copy.clone() }
 	}
 
-	/// Checks that `copy` leaves every pinned field as the first copy has
-	/// it. `reserved_values` is the build's policy, which decides whether
-	/// the stack pins more than its TLD.
+	/// Checks that `copy` leaves every pinned field as the first copy has it.
 	///
-	/// Fails with [`StackError::PinnedFieldChanged`] naming the first field
-	/// that differs.
+	/// `reserved_values` is the build's policy, which decides whether the
+	/// stack pins more than its TLD. Fails with
+	/// [`StackError::PinnedFieldChanged`] naming the first field that differs.
 	pub fn refuse_change(
 		&self,
 		copy: &Descriptor,
@@ -57,15 +56,19 @@ impl Pinned {
 		}
 	}
 
-	/// `copy` with the relay light spec the first copy names, or none when it
-	/// names none, on a stack `reserved_values` allows reserved values.
-	/// Any other stack runs `copy` as it is.
+	/// `copy` with the light spec the first copy names for each chain.
 	///
-	/// The relay light spec carries the sync checkpoint a light client starts
-	/// from. An operator publishes a fresher one from time to time, so a copy
-	/// that names another is not refused: the core keeps the first copy's spec and
-	/// takes the rest of the copy.
-	pub fn keep_first_relay_light_spec(
+	/// A chain the first copy names no light spec for gets none. Only a stack
+	/// `reserved_values` allows reserved values is changed: any other stack
+	/// runs `copy` as it is.
+	///
+	/// A light spec decides which chain a light client follows. The relay's
+	/// carries the sync checkpoint. A parachain's names the para id to follow
+	/// on that relay, and a light client cannot check that chain against the
+	/// genesis hash the descriptor pins. An operator publishes fresher specs
+	/// from time to time, so a copy that names another is not refused: the
+	/// core keeps the first copy's specs and takes the rest of the copy.
+	pub fn keep_first_light_specs(
 		&self,
 		mut copy: Descriptor,
 		reserved_values: &ReservedValuesPolicy,
@@ -73,9 +76,9 @@ impl Pinned {
 		if !reserved_values.allowed {
 			return copy;
 		}
-		let Some(first_relay) = self.first_copy.relay() else { return copy };
-		if let Some(relay) = copy.chains.iter_mut().find(|chain| chain.role == first_relay.role) {
-			relay.light_spec = first_relay.light_spec.clone();
+		for chain in &mut copy.chains {
+			let first = self.first_copy.chain(&chain.role);
+			chain.light_spec = first.and_then(|first| first.light_spec.clone());
 		}
 		copy
 	}
@@ -88,8 +91,11 @@ impl Pinned {
 			("the chain roles", !has_same_roles(first_copy, copy)),
 			("a chain's genesisHash", !has_same_genesis_hashes(first_copy, copy)),
 			("assets", assets_by_role(first_copy) != assets_by_role(copy)),
-			("contracts", non_empty(&first_copy.contracts) != non_empty(&copy.contracts)),
-			("dotns", non_empty(&first_copy.dotns) != non_empty(&copy.dotns)),
+			(
+				"contracts",
+				non_empty(first_copy.contracts.as_ref()) != non_empty(copy.contracts.as_ref()),
+			),
+			("dotns", non_empty(first_copy.dotns.as_ref()) != non_empty(copy.dotns.as_ref())),
 			("coinage", first_copy.coinage != copy.coinage),
 		]
 		.into_iter()
@@ -127,8 +133,8 @@ fn assets_by_role(descriptor: &Descriptor) -> BTreeMap<&str, &Asset> {
 
 /// `map`, or `None` when it has no entries: `{}` names no more than a map
 /// left out.
-fn non_empty(map: &Option<BTreeMap<String, String>>) -> Option<&BTreeMap<String, String>> {
-	map.as_ref().filter(|map| !map.is_empty())
+fn non_empty(map: Option<&BTreeMap<String, String>>) -> Option<&BTreeMap<String, String>> {
+	map.filter(|map| !map.is_empty())
 }
 
 #[cfg(test)]

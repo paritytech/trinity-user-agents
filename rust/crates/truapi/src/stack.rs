@@ -113,10 +113,10 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// changes its chain roles, genesis hashes, `assets`, `contracts`, `dotns` or
 /// `coinage` is refused. Any other stack would no longer follow a wipe, so a
 /// build sets `allowed` only on a stack that names a reserved value. The core
-/// also keeps the relay `lightSpec` of the bundled copy, or of the copy an
-/// imported stack started from. RPC endpoints, `services`, `paraId` and
-/// parachain light specs are not pinned, so reads are protected only if the
-/// host starts its light client from the bundled descriptor.
+/// also keeps each chain's `lightSpec` from the bundled copy, or from the
+/// copy an imported stack started from, because a light spec decides which
+/// chain a light client follows. RPC endpoints, `services` and `paraId` are
+/// not pinned, so only reads through a light client are protected.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and

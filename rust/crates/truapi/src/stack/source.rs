@@ -140,10 +140,10 @@ pub enum Listing {
 pub struct StackStatus {
 	/// The verified descriptor the core runs, as plain descriptor JSON with
 	/// the fields this core knows. The host's own features read their chains
-	/// and services from it. On a stack allowed reserved values its relay
-	/// `lightSpec` is the bundled copy's, or for an imported stack that of the
-	/// copy this run started from. It carries no signature: open a light
-	/// client from the bundled descriptor.
+	/// and services from it. On a stack allowed reserved values its light
+	/// specs are the bundled copy's, or for an imported stack those of the copy
+	/// this run started from. It carries no signature: open a light client
+	/// from the bundled descriptor.
 	pub descriptor: String,
 	/// The descriptor's `generation`, which changes when the stack restarts
 	/// its chains. Key cached chain data by it, such as a light client's
@@ -599,8 +599,9 @@ impl StackSource {
 		}
 	}
 
-	/// The check for storing `record`, which [`Self::fetched`] returned. A
-	/// record that only drops the `ETag` of the copy the core held replaces
+	/// The check for storing `record`, which [`Self::fetched`] returned.
+	///
+	/// A record that only drops the `ETag` of the copy the core held replaces
 	/// no record the core ignores, since that record may be another build's.
 	pub fn replace_check(&self, record: &[u8]) -> ReplaceCheck {
 		if self.record_drops_etag {

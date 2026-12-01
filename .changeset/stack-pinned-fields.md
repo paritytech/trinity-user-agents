@@ -17,8 +17,8 @@ of Polkadot, runs only with the new `--allow-reserved-values`. The core then pin
 Among the built-in networks only pcf-devnet allows reserved values, and paseo-next-v2 and previewnet still follow a
 wipe.
 
-On a pinned stack the core also keeps the bundled relay `lightSpec` when it takes a newer copy. A host should open its
-light client from the bundled descriptor, because `StackStatus.descriptor` carries no signature.
+On a pinned stack the core also runs each chain's bundled `lightSpec`, whatever a newer copy names. A host should open
+its light client from the bundled descriptor, because `StackStatus.descriptor` carries no signature.
 
-`truapi-host stack bundle --skip-same-projection` also writes a published copy that changes only a pinned field. It
-compares the pinned fields on every stack, since any build may allow its stack reserved values.
+`truapi-host stack bundle --skip-same-projection` also writes a published copy that changes only a pinned field, on
+every stack.

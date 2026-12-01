@@ -74,15 +74,15 @@ To add a stack to the list, open a pull request that:
 Users get the stack with the next release of `@parity/trinity-stack` and the crate.
 
 A host build that sets `reservedValues.allowed`, as a Polkadot build does, pins its stack to the copy it bundles and
-runs that copy's relay light spec. `ReservedValuesPolicy` in [`truapi`](../truapi/src/stack.rs) lists the pinned fields.
+runs that copy's light specs. `ReservedValuesPolicy` in [`truapi`](../truapi/src/stack.rs) lists the pinned fields.
 
 Before releasing such a build, refresh the stack's copy in `stacks/` with `scripts/update-stacks.sh`. The build then
-bundles the published values of the pinned fields and a fresh relay checkpoint. Run the script with a `truapi-host`
+bundles the published values of the pinned fields and the published light specs, with a fresh relay checkpoint. Run the script with a `truapi-host`
 built from the same tree: `cargo build -p truapi-host-cli`, then `TRUAPI_HOST=target/debug/truapi-host`. Without it,
 the script and the daily `update-stacks.yml` use the installed release. A release older than the tree leaves the old
 copy in place when the published one changes only a pinned field.
 
-Keep serving each relay light spec a released build bundles at its URL. The build runs that spec whatever a newer
+Keep serving each light spec a released build bundles at its URL. The build runs those specs whatever a newer
 descriptor names.
 
 ## What else is here

@@ -122,58 +122,62 @@ fn a_stack_allowed_reserved_values_pins_its_chains_assets_and_contracts() {
 	);
 }
 
-/// A relay light spec carries the sync checkpoint a light client starts from,
-/// and an operator publishes a fresher one from time to time. A stack allowed
-/// reserved values runs the one its build ships, so a key that signs a newer
-/// copy cannot put a checkpoint the build never saw in the descriptor the core
-/// runs, and the rest of that copy is still taken. A copy that names none, or a bundled
-/// copy that names none, leaves the relay with the bundled copy's.
+/// A light spec decides which chain a light client follows. The relay's
+/// carries the sync checkpoint, and a parachain's names the para id to follow
+/// on that relay, which a light client cannot check against the genesis hash
+/// the stack pins. A stack allowed reserved values runs the specs its build
+/// ships, so a key that signs a newer copy cannot put a checkpoint or a
+/// parachain the build never saw in the descriptor the core runs, and the
+/// rest of that copy is still taken. A chain the copy names no spec for keeps
+/// the bundled one, and a chain the bundled copy names none for runs none.
 #[test]
-fn a_stack_allowed_reserved_values_keeps_its_bundled_relay_light_spec() {
-	let bundled_spec = test_light_spec(0x5a);
-	let fresher_spec = test_light_spec(0xee);
-	let with_relay_spec = |sequence, light_spec: &Option<serde_json::Value>| {
+fn a_stack_allowed_reserved_values_keeps_its_bundled_light_specs() {
+	let (bundled_spec, fresher_spec) = (test_light_spec(0x5a), test_light_spec(0xee));
+	let (bundled_spec, fresher_spec) = (Some(&bundled_spec), Some(&fresher_spec));
+	let with_spec = |sequence, role: &str, light_spec: Option<&serde_json::Value>| {
 		let mut copy = reserved_test_descriptor(sequence);
-		test_chain(&mut copy, "People")["rpc"] = serde_json::json!(["wss://moved.test.invalid"]);
-		let relay = test_chain(&mut copy, "Relay");
+		test_chain(&mut copy, "Bulletin")["rpc"] = serde_json::json!(["wss://moved.test.invalid"]);
+		let chain = test_chain(&mut copy, role);
 		match light_spec {
-			Some(spec) => relay["lightSpec"] = spec.clone(),
-			None => remove(relay, "lightSpec"),
+			Some(spec) => chain["lightSpec"] = spec.clone(),
+			None => remove(chain, "lightSpec"),
 		}
 		descriptor(&copy)
 	};
-	let held = |bundled: &Option<serde_json::Value>, fetched: &Option<serde_json::Value>| {
-		let pinned = Pinned::new(&with_relay_spec(1, bundled));
-		let copy = with_relay_spec(2, fetched);
+	let held = |role, bundled: Option<&serde_json::Value>, fetched: Option<&serde_json::Value>| {
+		let pinned = Pinned::new(&with_spec(1, role, bundled));
+		let copy = with_spec(2, role, fetched);
 		let allowed = ReservedValuesPolicy::ALLOWED;
-		(pinned.refuse_change(&copy, &allowed), pinned.keep_first_relay_light_spec(copy, &allowed))
+		(pinned.refuse_change(&copy, &allowed), pinned.keep_first_light_specs(copy, &allowed))
 	};
-	let (bundled_spec, fresher_spec) = (Some(bundled_spec), Some(fresher_spec));
+	let roles = ["Relay", "People"];
 
 	assert_eq!(
-		[
-			held(&bundled_spec, &fresher_spec),
-			held(&bundled_spec, &None),
-			held(&None, &fresher_spec)
-		],
-		[
-			(Ok(()), with_relay_spec(2, &bundled_spec)),
-			(Ok(()), with_relay_spec(2, &bundled_spec)),
-			(Ok(()), with_relay_spec(2, &None)),
-		]
+		roles.map(|role| [
+			held(role, bundled_spec, fresher_spec),
+			held(role, bundled_spec, None),
+			held(role, None, fresher_spec),
+		]),
+		roles.map(|role| [
+			(Ok(()), with_spec(2, role, bundled_spec)),
+			(Ok(()), with_spec(2, role, bundled_spec)),
+			(Ok(()), with_spec(2, role, None)),
+		])
 	);
 }
 
-/// A stack without reserved values runs each copy's relay light spec, so it
-/// follows a fresher checkpoint without a new build.
+/// A stack without reserved values runs each copy's light specs, so it
+/// follows a fresher checkpoint or a parachain's new spec without a new
+/// build.
 #[test]
-fn a_stack_without_reserved_values_runs_the_copys_relay_light_spec() {
+fn a_stack_without_reserved_values_runs_the_copys_light_specs() {
 	let pinned = Pinned::new(&descriptor(&reserved_test_descriptor(1)));
 	let mut fresher = reserved_test_descriptor(2);
 	test_chain(&mut fresher, "Relay")["lightSpec"] = test_light_spec(0xee);
+	test_chain(&mut fresher, "People")["lightSpec"] = test_light_spec(0xef);
 
 	assert_eq!(
-		pinned.keep_first_relay_light_spec(descriptor(&fresher), &ReservedValuesPolicy::default()),
+		pinned.keep_first_light_specs(descriptor(&fresher), &ReservedValuesPolicy::default()),
 		descriptor(&fresher)
 	);
 }
@@ -196,10 +200,10 @@ fn a_stack_without_reserved_values_pins_only_its_tld() {
 }
 
 /// The operator of a stack allowed reserved values still republishes, moves
-/// endpoints, publishes a fresher relay light spec and names a new
-/// `generation` without a new build, as long as no
-/// pinned field changes. Listing chains or assets in another order changes
-/// none.
+/// endpoints and names a new `generation` without a new build, as long as no
+/// pinned field changes. A copy that names fresher light specs is taken too,
+/// though the core runs the bundled ones. Listing chains or assets in another
+/// order changes none.
 #[test]
 fn a_stack_allowed_reserved_values_follows_every_other_change() {
 	let pinned = Pinned::new(&descriptor(&reserved_test_descriptor(1)));
