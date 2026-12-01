@@ -530,28 +530,42 @@ across sign-ins. The paired wallet device's own encryption key is
 
 ## Worker lifecycle
 
-A product has one worker, and the core keeps one reference count per worker. The host takes a reference while a
-modality holder is on screen or in flight, such as a chat room the product serves, and releases it when the holder
-leaves. The host runs and stops the worker executable itself; the runtime only tells it when demand crosses zero.
-
-| Runtime method                    | Use it to                                                        |
-| --------------------------------- | ---------------------------------------------------------------- |
-| `claimWorker(productId)`          | Hold one reference until the returned handle's `release()` runs.  |
-| `subscribeWorkerDemand(listener)` | Learn which workers to run: current set first, then each change. |
+The first claim for a product asks the Rust manager to start its worker. Supply a
+`workerEngine` when constructing a host runtime that runs product workers. The engine
+receives one attempt for each start. The page chooses how to load the module and
+connects its channel to the provider opened for that attempt.
 
 ```ts
-const stop = runtime.subscribeWorkerDemand(({ productId, wanted }) => {
-  if (wanted) startProductWorker(productId);
-  else stopProductWorker(productId);
+const runtime = await createWebWorkerPairingHostRuntime(new HostWorker(), callbacks, {
+  hostConfig,
+  workerEngine: {
+    async start(productId, attempt, host) {
+      const provider = await host.openWorkerExecution(attempt);
+      await launchProductWorker(productId, attempt.id, provider);
+      attempt.moduleStarted();
+    },
+    stop(productId, attemptId) {
+      disposeProductWorker(productId, attemptId);
+    },
+  },
 });
-
-const productId = await runtime.parseProductId("chat-bot.dot");
-const room = runtime.claimWorker(productId); // the room came on screen
-room.release(); // the room left the screen
 ```
 
-Two holders of one product hold one worker: the listener hears `wanted: true` once, on the first, and `wanted: false`
-once, after the last. A `wanted: false` is permission to stop, not an order: a host may keep the worker warm.
+`launchProductWorker` and `disposeProductWorker` belong to the embedding host. In this example
+the launcher connects the product to its provider and resolves when its entry module has started.
+The SDK reports a rejected start promise to the manager. The product handshake establishes the
+live connection. Stop cancels startup and disposes resources for
+the specified attempt, even if a replacement has started. The core retries a failed attempt
+while the product is claimed. On the third consecutive failure in a streak it calls the
+host’s optional `callbacks.workerCrashing(productId, crashes)`.
+
+Direct Wasm integrations receive `startWorker(productId, attempt, host)` and open the frame
+channel with `host.openWorkerExecution(attempt, callbacks)`.
+
+`runtime.claimWorker(productId)` returns a claim with `release()`. `runtime.observeWorker(productId, listener)`
+delivers the current state and later changes. A running state includes a callable `execution`.
+Reload preserves the claim and closes the old execution. The next running state carries the
+replacement execution. The last release returns the product to idle.
 
 ## Debugging (dev-only)
 

@@ -2,7 +2,14 @@
 
 use std::sync::Arc;
 
-use crate::native::runtime::NativeWorkerExecution;
+use crate::{
+	HostRuntime, SigningHost, Spawner, WorkerState,
+	native::runtime::{
+		NativeSubscription, NativeTrUApiHostRuntime, NativeWorkerExecution, WorkerView,
+	},
+	platform::ProductId,
+	runtime::worker_manager::{WorkerObserver, observe_with},
+};
 
 /// Availability of the product's session-owned worker.
 #[derive(Clone, uniffi::Enum)]
@@ -29,4 +36,50 @@ pub trait NativeWorkerExecutionObserver: Send + Sync {
 
 	/// Finish the observation after the session has delivered its last update.
 	fn finished(&self);
+}
+
+struct NativeObserver {
+	observer: Arc<dyn NativeWorkerExecutionObserver>,
+	runtime: Arc<HostRuntime<SigningHost>>,
+	spawner: Spawner,
+}
+
+impl WorkerObserver for NativeObserver {
+	fn changed(&self, state: WorkerState) {
+		self.observer.changed(match state {
+			WorkerState::Idle => NativeWorkerExecutionState::Idle,
+			WorkerState::Pending => NativeWorkerExecutionState::Pending,
+			WorkerState::Running(execution) => NativeWorkerExecutionState::Running {
+				execution: Arc::new(WorkerView {
+					execution,
+					runtime: self.runtime.clone(),
+					spawner: self.spawner.clone(),
+				}),
+			},
+		});
+	}
+
+	fn finished(&self) {
+		self.observer.finished();
+	}
+}
+
+#[uniffi::export]
+impl NativeTrUApiHostRuntime {
+	/// Follow one worker independently of the consumers that keep it running.
+	///
+	/// The first update describes the current attempt. Cancellation or session shutdown ends
+	/// delivery.
+	pub fn observe_worker_execution(
+		&self,
+		product_id: ProductId,
+		observer: Arc<dyn NativeWorkerExecutionObserver>,
+	) -> Arc<NativeSubscription> {
+		let observer = NativeObserver {
+			observer,
+			runtime: self.runtime.clone(),
+			spawner: self.spawner.clone(),
+		};
+		Arc::new(observe_with(self.workers(), &product_id, observer).into())
+	}
 }

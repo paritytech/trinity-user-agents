@@ -103,7 +103,8 @@ export async function createMockClient(
     {
       // Supplied outside the generated adapter, as the worker runtime does.
       ...createWasmRawCallbacks(host.callbacks),
-      requestWorkerTransition: () => {},
+      startWorker: () => {},
+      stopWorker: () => {},
     },
     hostConfig,
   );

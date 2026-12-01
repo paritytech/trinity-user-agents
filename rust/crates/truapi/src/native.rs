@@ -72,8 +72,7 @@ pub use public_profile::NativePublicProfileObserver;
 pub use renderer::{NativeRendererObserver, NativeSubscription};
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-	NativeWorkerAttempt, NativeWorkerClaim, NativeWorkerEngine, NativeWorkerExecution,
-	NativeWorkerExecutionObserver, NativeWorkerExecutionState,
+	NativeWorkerExecution, NativeWorkerExecutionObserver, NativeWorkerExecutionState, WorkerEngine,
 };
 pub use sso::SsoRequestOutcome;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
@@ -196,7 +195,9 @@ pub fn privileged_product_label(product: PrivilegedProduct) -> String {
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
 #[uniffi::export]
-pub fn pinned_pocket_cards(network_suffix: String) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
+pub fn pinned_pocket_cards(
+	network_suffix: String,
+) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
 	PinnedPocketCard::privileged(&network_suffix)
 }
 

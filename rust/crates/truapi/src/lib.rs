@@ -498,7 +498,8 @@ cfg_select! {
 
 		pub use host_core::{
 			ChannelId, DebugEvent, DebugSink, FrameDirection, FrameSink, HostAdmin, HostRuntime,
-			ProductRuntime, ProductRuntimeControl, ProductRuntimeError,
+			PocketFaceRecorder, PocketFaceStore, ProductRuntime, ProductRuntimeControl,
+			ProductRuntimeError,
 		};
 		pub use host_internal::{
 			bulletin::{BitswapError, BulletinCid, BulletinCidError, bitswap_get, preimage_key},
@@ -541,7 +542,10 @@ cfg_select! {
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
-			worker_manager::{WorkerManager, WorkerPlatform, WorkerTransition},
+			worker_manager::{
+				WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerManager,
+				WorkerOpenError, WorkerState, WorkerTransport,
+			},
 		};
 		pub use unix_time::current_unix_millis;
 

@@ -129,53 +129,105 @@ test(
 );
 
 test(
-  "the last owner can stop a worker while its render stream is open",
-  { skip: !wasmIsBuilt("web/truapi_server_bg.wasm") && "WASM not built" },
+  "one claim follows a callable worker through reload and failure while old handles close",
+  {
+    skip: !wasmIsBuilt("web/truapi_server_bg.wasm") && "WASM not built",
+    timeout: 20_000,
+  },
   async () => {
     const { createMockHost } = await import("@parity/truapi-host/testing");
+    const starts = [];
+    const stops = [];
+    let productProvider;
+    const states = [];
+    let nextRunning = Promise.withResolvers();
+    const finalIdle = Promise.withResolvers();
     const runtime = await createNodePairingHostRuntime(
       createMockHost().callbacks,
       {
         hostConfig,
+        workerEngine: {
+          start(_, attempt, host) {
+            starts.push(attempt);
+            (async () => {
+              const provider = await host.openWorkerExecution(attempt);
+              productProvider = provider;
+              const client = createClient(createTransport(provider));
+              attempt.moduleStarted();
+              (await client.system.handshake())._unsafeUnwrap();
+            })().catch(nextRunning.reject);
+          },
+          stop(_, id) {
+            stops.push(id);
+          },
+        },
       },
     );
     try {
-      // The stack is on `paseo`, where the name `shared-worker.dot` is the
-      // product `shared-worker.paseo`. The host asks for that id once, so the
-      // demand it hears names the product as the host does.
       const productId = await runtime.parseProductId("shared-worker.dot");
-      assert.equal(productId, "shared-worker.paseo");
-      const changes = [];
-      runtime.subscribeWorkerDemand((change) => changes.push(change));
+      const unsubscribe = runtime.observeWorker(productId, (state) => {
+        states.push(state.state);
+        if (state.state === "running") nextRunning.resolve(state.execution);
+        if (state.state === "idle" && starts.length) finalIdle.resolve();
+      });
+      const action = {
+        context: { tag: "PocketCard", value: { cardId: "loyalty" } },
+        actionId: "open",
+        payload: "0x",
+      };
       const chat = runtime.claimWorker(productId);
       const pocket = runtime.claimWorker(productId);
-      const provider = await runtime.createProvider({
-        productId,
-        executionKind: "Worker",
-      });
-      const opened = Promise.withResolvers();
-      const unsubscribe = provider.subscribe(opened.resolve);
-      const closeRender = provider.render(
-        {
-          context: { tag: "PocketCard", value: { cardId: "loyalty" } },
-          payload: "0x",
-        },
-        { onUpdate() {}, onError: opened.reject },
+      const first = await nextRunning.promise;
+      await first.publishRendererAction(action);
+      nextRunning = Promise.withResolvers();
+      runtime.reloadWorker(productId);
+      const second = await nextRunning.promise;
+      await assert.rejects(
+        () => first.publishRendererAction(action),
+        /closed/i,
       );
-      await opened.promise;
-      unsubscribe();
-
+      await second.publishRendererAction(action);
+      nextRunning = Promise.withResolvers();
+      starts[1].failed("lost worker");
+      const third = await nextRunning.promise;
+      starts[0].failed("late failure");
+      await assert.rejects(
+        () => second.publishRendererAction(action),
+        /closed/i,
+      );
       pocket.release();
       pocket.release();
-      await runtime.parseProductId(productId);
-      assert.deepEqual(changes, [{ productId, wanted: true }]);
+      await third.publishRendererAction(action);
+      const renderOpened = Promise.withResolvers();
+      const unsubscribeFrames = productProvider.subscribe(renderOpened.resolve);
+      const closeRender = third.render(
+        { context: action.context, payload: "0x" },
+        { onUpdate() {}, onError: renderOpened.reject },
+      );
+      await renderOpened.promise;
+      unsubscribeFrames();
       chat.release();
-      await runtime.parseProductId(productId);
-      assert.deepEqual(changes, [
-        { productId, wanted: true },
-        { productId, wanted: false },
-      ]);
+      await finalIdle.promise;
       closeRender();
+      await assert.rejects(
+        () => third.publishRendererAction(action),
+        /closed/i,
+      );
+      assert.deepEqual(states, [
+        "idle",
+        "pending",
+        "running",
+        "pending",
+        "running",
+        "pending",
+        "running",
+        "idle",
+      ]);
+      assert.deepEqual(
+        stops,
+        starts.map((attempt) => attempt.id),
+      );
+      unsubscribe();
     } finally {
       runtime.dispose();
     }
