@@ -61,6 +61,7 @@ mod test_resource_controls;
 mod versioning;
 mod vrf;
 mod worker_hold;
+pub mod worker_manager;
 
 use core::{future::Future, time::Duration};
 #[cfg(not(target_arch = "wasm32"))]

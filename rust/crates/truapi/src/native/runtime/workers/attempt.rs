@@ -23,7 +23,7 @@ use crate::{
 pub struct NativeWorkerAttempt {
 	product: ProductId,
 	id: u64,
-	runtime: Weak<NativeTrUApiHostRuntime>,
+	host: Weak<NativeTrUApiHostRuntime>,
 }
 
 #[uniffi::export]
@@ -43,15 +43,15 @@ impl NativeWorkerAttempt {
 	) -> Result<Arc<NativeProductExecution>, HostRejection> {
 		let stale =
 			|| HostRejection::Rejected { reason: "worker startup is no longer pending".into() };
-		let runtime = self.runtime.upgrade().ok_or_else(stale)?;
-		let mut session = self.current(&runtime).ok_or_else(stale)?;
+		let host = self.host.upgrade().ok_or_else(stale)?;
+		let mut session = self.current(&host).ok_or_else(stale)?;
 		let product = ProductContext::served_by(
-			runtime.runtime.stack(),
+			host.runtime.stack(),
 			self.product.clone(),
 			ExecutableKind::Worker,
 		)
 		.map_err(|error| HostRejection::Rejected { reason: error.to_string() })?;
-		let open = || runtime.open_execution(callbacks, product, Some(self.clone()));
+		let open = || host.open_execution(callbacks, product, Some(self.clone()));
 		session.registry.attach(&self.product, open).ok_or_else(stale)
 	}
 
@@ -63,8 +63,7 @@ impl NativeWorkerAttempt {
 		self.update_readiness(Signal::ModuleStarted)
 	}
 
-	/// Revoke this attempt after its start failed or its worker was lost, applying the ledger's
-	/// retry policy.
+	/// Report a failed start or a lost worker so the manager can retry it.
 	pub fn failed(&self, reason: String) {
 		self.fail(&reason, Registry::prepare_restart);
 	}
@@ -73,25 +72,25 @@ impl NativeWorkerAttempt {
 impl NativeWorkerAttempt {
 	fn deadline(
 		self: &Arc<Self>,
-		runtime: &NativeTrUApiHostRuntime,
+		host: &NativeTrUApiHostRuntime,
 		after: Duration,
 	) -> BackgroundTask {
 		let attempt = self.clone();
-		runtime.spawner.create_task(async move {
+		host.spawner.create_task(async move {
 			tokio::time::sleep(after).await;
 			attempt.startup_timeout();
 		})
 	}
 
-	/// The session, locked, while the ledger counts this attempt as the product's current one.
+	/// The session, locked, while the manager considers this attempt current.
 	///
 	/// The product's active entry is then this attempt's: an attempt is created in the lock hold
-	/// that enters it, and the ledger's IDs only grow.
-	fn current<'runtime>(
+	/// that enters it, and the manager issues strictly increasing IDs.
+	fn current<'host>(
 		&self,
-		runtime: &'runtime NativeTrUApiHostRuntime,
-	) -> Option<MappedMutexGuard<'runtime, Session>> {
-		runtime.workers.current(runtime.runtime.worker_ledger(), &self.product, self.id)
+		host: &'host NativeTrUApiHostRuntime,
+	) -> Option<MappedMutexGuard<'host, Session>> {
+		host.workers().current(&self.product, self.id)
 	}
 
 	fn fail(
@@ -99,9 +98,9 @@ impl NativeWorkerAttempt {
 		reason: &str,
 		remove: impl FnOnce(&mut Registry, &ProductId) -> Option<Removed>,
 	) {
-		let Some(runtime) = self.runtime.upgrade() else { return };
+		let Some(host) = self.host.upgrade() else { return };
 		let removed = self
-			.current(&runtime)
+			.current(&host)
 			.and_then(|mut session| remove(&mut session.registry, &self.product));
 		let Some(removed) = removed else { return };
 		tracing::warn!(
@@ -110,7 +109,7 @@ impl NativeWorkerAttempt {
 			"a worker attempt failed"
 		);
 		removed.stop();
-		runtime.runtime.worker_attempt_exited(&self.product, self.id);
+		host.runtime.worker_attempt_exited(&self.product, self.id);
 	}
 
 	fn startup_timeout(&self) {
@@ -124,18 +123,22 @@ impl NativeWorkerAttempt {
 
 	/// Withdraw a disconnected worker until its execution has a new connection.
 	pub fn disconnected(self: &Arc<Self>) {
-		let Some(runtime) = self.runtime.upgrade() else { return };
-		if let Some(mut session) = self.current(&runtime) {
+		let Some(host) = self.host.upgrade() else { return };
+		if let Some(mut session) = self.current(&host) {
 			let after = session.startup_deadline;
-			session.registry.lost(&self.product, || self.deadline(&runtime, after));
+			session.registry.lost(&self.product, || self.deadline(&host, after));
 		}
 	}
 
 	fn update_readiness(&self, signal: Signal) -> bool {
-		let Some(runtime) = self.runtime.upgrade() else { return false };
-		runtime
-			.workers
-			.ready(runtime.runtime.worker_ledger(), &self.product, self.id, signal)
+		let Some(host) = self.host.upgrade() else { return false };
+		let workers = host.workers();
+		let Some(mut session) = workers.current(&self.product, self.id) else { return false };
+		let used = session.registry.ready(&self.product, signal);
+		if session.registry.is_running(&self.product) {
+			workers.running(&self.product, self.id);
+		}
+		used
 	}
 }
 
@@ -156,14 +159,14 @@ impl StartedAttempt {
 		engine: Arc<dyn NativeWorkerEngine>,
 		product: ProductId,
 		id: u64,
-		runtime: Weak<NativeTrUApiHostRuntime>,
+		host: Weak<NativeTrUApiHostRuntime>,
 	) -> Self {
-		Self { engine, attempt: Arc::new(NativeWorkerAttempt { product, id, runtime }) }
+		Self { engine, attempt: Arc::new(NativeWorkerAttempt { product, id, host }) }
 	}
 
 	/// A task that fails the attempt if it is still starting once `after` has passed.
-	pub fn deadline(&self, runtime: &NativeTrUApiHostRuntime, after: Duration) -> BackgroundTask {
-		self.attempt.deadline(runtime, after)
+	pub fn deadline(&self, host: &NativeTrUApiHostRuntime, after: Duration) -> BackgroundTask {
+		self.attempt.deadline(host, after)
 	}
 
 	/// Start the attempt on its engine.

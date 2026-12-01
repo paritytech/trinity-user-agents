@@ -22,7 +22,7 @@ impl WorkerHold {
 		product: &ProductId,
 	) -> Result<Self, UnservedProduct> {
 		services.stack().require_served(product)?;
-		services.worker_ledger.acquire(product);
+		services.workers().acquire(product);
 		Ok(Self { services: Arc::downgrade(services), product: product.clone() })
 	}
 
@@ -34,9 +34,8 @@ impl WorkerHold {
 
 impl Drop for WorkerHold {
 	fn drop(&mut self) {
-		// Services that are gone took their ledger with them.
 		if let Some(services) = self.services.upgrade() {
-			services.worker_ledger.release(&self.product);
+			services.workers().release(&self.product);
 		}
 	}
 }

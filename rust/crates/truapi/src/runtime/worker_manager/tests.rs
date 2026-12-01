@@ -22,7 +22,7 @@ impl Recorder {
 	}
 }
 
-impl WorkerController for Recorder {
+impl WorkerPlatform for Recorder {
 	fn start_worker(&self, product_id: &ProductId, _attempt_id: u64) {
 		self.record(product_id, WorkerTransition::Start);
 	}
@@ -39,26 +39,26 @@ impl WorkerController for Recorder {
 	}
 }
 
-/// The attempt serving `product`, or one the ledger never issued when nothing holds it.
-fn current(ledger: &WorkerLedger, product: &ProductId) -> u64 {
-	ledger.state().references.get(product).map_or(0, |demand| demand.attempt_id)
+/// The attempt serving `product`, or one the manager never issued when nothing holds it.
+fn current(manager: &WorkerManager, product: &ProductId) -> u64 {
+	manager.ledger().references.get(product).map_or(0, |demand| demand.attempt_id)
 }
 
-fn observed() -> (WorkerLedger, Arc<Recorder>) {
-	let ledger = WorkerLedger::default();
+fn observed() -> (WorkerManager, Arc<Recorder>) {
+	let manager = WorkerManager::default();
 	let recorder = Arc::new(Recorder::default());
-	assert!(ledger.install_worker_controller(recorder.clone()));
-	(ledger, recorder)
+	assert!(manager.install_platform(recorder.clone()));
+	(manager, recorder)
 }
 
 #[test]
 fn first_reference_starts_and_last_release_stops() {
-	let (ledger, recorder) = observed();
-	ledger.acquire(&ProductId::for_test("a.dot"));
-	ledger.acquire(&ProductId::for_test("a.dot"));
-	ledger.release(&ProductId::for_test("a.dot"));
-	ledger.release(&ProductId::for_test("a.dot"));
-	ledger.acquire(&ProductId::for_test("a.dot"));
+	let (manager, recorder) = observed();
+	manager.acquire(&ProductId::for_test("a.dot"));
+	manager.acquire(&ProductId::for_test("a.dot"));
+	manager.release(&ProductId::for_test("a.dot"));
+	manager.release(&ProductId::for_test("a.dot"));
+	manager.acquire(&ProductId::for_test("a.dot"));
 	assert_eq!(
 		recorder.seen(),
 		vec![
@@ -71,12 +71,12 @@ fn first_reference_starts_and_last_release_stops() {
 
 #[test]
 fn releasing_without_a_reference_is_a_no_op() {
-	let (ledger, recorder) = observed();
-	ledger.release(&ProductId::for_test("a.dot"));
+	let (manager, recorder) = observed();
+	manager.release(&ProductId::for_test("a.dot"));
 	assert!(recorder.seen().is_empty());
-	ledger.acquire(&ProductId::for_test("a.dot"));
-	ledger.release(&ProductId::for_test("a.dot"));
-	ledger.release(&ProductId::for_test("a.dot"));
+	manager.acquire(&ProductId::for_test("a.dot"));
+	manager.release(&ProductId::for_test("a.dot"));
+	manager.release(&ProductId::for_test("a.dot"));
 	assert_eq!(
 		recorder.seen(),
 		vec![
@@ -84,21 +84,21 @@ fn releasing_without_a_reference_is_a_no_op() {
 			("a.dot".to_string(), WorkerTransition::Stop),
 		]
 	);
-	assert_eq!(ledger.count(&ProductId::for_test("a.dot")), 0);
+	assert_eq!(manager.count(&ProductId::for_test("a.dot")), 0);
 }
 
 #[test]
 fn a_worker_that_exits_while_needed_is_started_again() {
-	let (ledger, recorder) = observed();
+	let (manager, recorder) = observed();
 	let product = ProductId::for_test("a.dot");
-	assert_eq!(ledger.exited(&product, current(&ledger, &product), 0), None);
+	assert_eq!(manager.exited(&product, current(&manager, &product), 0), None);
 	assert!(recorder.seen().is_empty(), "a worker nothing needs stays stopped");
-	ledger.acquire(&product);
-	ledger.acquire(&product);
-	assert_eq!(ledger.exited(&product, current(&ledger, &product), 0), None, "restarted at once");
-	assert_eq!(ledger.count(&product), 2, "the references stand");
-	ledger.release(&product);
-	ledger.release(&product);
+	manager.acquire(&product);
+	manager.acquire(&product);
+	assert_eq!(manager.exited(&product, current(&manager, &product), 0), None, "restarted at once");
+	assert_eq!(manager.count(&product), 2, "the references stand");
+	manager.release(&product);
+	manager.release(&product);
 	assert_eq!(
 		recorder.seen(),
 		vec![
@@ -114,23 +114,23 @@ fn a_worker_that_exits_while_needed_is_started_again() {
 // starts a new run, but only after a worker that ran.
 #[test]
 fn a_worker_that_keeps_crashing_backs_off_and_the_host_is_told() {
-	let (ledger, recorder) = observed();
+	let (manager, recorder) = observed();
 	let product = ProductId::for_test("a.dot");
-	ledger.acquire(&product);
+	manager.acquire(&product);
 	let exited = |now_ms| {
-		let attempt = current(&ledger, &product);
-		ledger.running(&product, attempt);
-		ledger.exited(&product, attempt, now_ms)
+		let attempt = current(&manager, &product);
+		manager.running(&product, attempt);
+		manager.exited(&product, attempt, now_ms)
 	};
 	let waits: Vec<_> = (0..12).map(|n| exited(n * 10)).collect();
-	let waiting = current(&ledger, &product);
+	let waiting = current(&manager, &product);
 	let restarts_before = recorder.seen().len();
-	ledger.restart(&product, waiting);
-	ledger.restart(&product, waiting);
+	manager.restart(&product, waiting);
+	manager.restart(&product, waiting);
 	let quiet = CRASH_RUN_WINDOW_MS + 1;
 	let after_quiet = exited(11 * 10 + quiet);
-	ledger.running(&product, waiting);
-	let never_ran = ledger.exited(&product, current(&ledger, &product), 11 * 10 + 2 * quiet);
+	manager.running(&product, waiting);
+	let never_ran = manager.exited(&product, current(&manager, &product), 11 * 10 + 2 * quiet);
 
 	assert_eq!(
 		(
@@ -170,22 +170,22 @@ fn a_worker_that_keeps_crashing_backs_off_and_the_host_is_told() {
 // do not count against the one that follows.
 #[test]
 fn a_reload_ends_the_run_of_crashes() {
-	let (ledger, _recorder) = observed();
+	let (manager, _recorder) = observed();
 	let product = ProductId::for_test("a.dot");
-	ledger.acquire(&product);
-	let exited = |now_ms| ledger.exited(&product, current(&ledger, &product), now_ms);
+	manager.acquire(&product);
+	let exited = |now_ms| manager.exited(&product, current(&manager, &product), now_ms);
 	assert_eq!((exited(0), exited(1)), (None, Some(1_000)), "the second crash of a run waits");
-	ledger.reload(&product);
+	manager.reload(&product);
 	assert_eq!(exited(2), None, "the reloaded worker's first crash restarts at once");
 }
 
 #[test]
 fn products_are_counted_separately() {
-	let (ledger, recorder) = observed();
-	ledger.acquire(&ProductId::for_test("a.dot"));
-	ledger.acquire(&ProductId::for_test("b.dot"));
-	ledger.release(&ProductId::for_test("a.dot"));
-	ledger.release(&ProductId::for_test("b.dot"));
+	let (manager, recorder) = observed();
+	manager.acquire(&ProductId::for_test("a.dot"));
+	manager.acquire(&ProductId::for_test("b.dot"));
+	manager.release(&ProductId::for_test("a.dot"));
+	manager.release(&ProductId::for_test("b.dot"));
 	assert_eq!(
 		recorder.seen(),
 		vec![
@@ -201,14 +201,14 @@ fn products_are_counted_separately() {
 /// callback, which is what a host does when a `Stop` makes it tear down a
 /// holder that still held a reference.
 struct Reentrant {
-	ledger: Weak<WorkerLedger>,
+	manager: Weak<WorkerManager>,
 	seen: Mutex<Vec<WorkerTransition>>,
 	/// Cleared after the one re-entrant pair, so the pair it produces does
 	/// not produce another.
 	reenter_on_stop: Mutex<bool>,
 }
 
-impl WorkerController for Reentrant {
+impl WorkerPlatform for Reentrant {
 	fn start_worker(&self, _product_id: &ProductId, _attempt_id: u64) {
 		self.seen.lock().expect("recorder mutex poisoned").push(WorkerTransition::Start);
 	}
@@ -216,30 +216,30 @@ impl WorkerController for Reentrant {
 	fn stop_worker(&self, product_id: &ProductId) {
 		self.seen.lock().expect("recorder mutex poisoned").push(WorkerTransition::Stop);
 		if core::mem::take(&mut *self.reenter_on_stop.lock().expect("gate mutex poisoned")) {
-			let ledger = self.ledger.upgrade().expect("ledger outlives its controller");
-			ledger.acquire(product_id);
-			ledger.release(product_id);
+			let manager = self.manager.upgrade().expect("manager outlives its platform");
+			manager.acquire(product_id);
+			manager.release(product_id);
 		}
 	}
 }
 
 #[test]
-fn a_reentrant_call_from_the_controller_does_not_deadlock() {
-	let ledger = Arc::new(WorkerLedger::default());
-	let controller = Arc::new(Reentrant {
-		ledger: Arc::downgrade(&ledger),
+fn a_reentrant_call_from_the_platform_does_not_deadlock() {
+	let manager = Arc::new(WorkerManager::default());
+	let platform = Arc::new(Reentrant {
+		manager: Arc::downgrade(&manager),
 		seen: Mutex::new(Vec::new()),
 		reenter_on_stop: Mutex::new(true),
 	});
-	assert!(ledger.install_worker_controller(controller.clone()));
+	assert!(manager.install_platform(platform.clone()));
 
-	ledger.acquire(&ProductId::for_test("a.dot"));
-	ledger.release(&ProductId::for_test("a.dot"));
+	manager.acquire(&ProductId::for_test("a.dot"));
+	manager.release(&ProductId::for_test("a.dot"));
 
 	// The nested pair runs while the outer `Stop` is still on the stack, so
 	// its own `Start`/`Stop` are delivered after it, by the outer drain.
 	assert_eq!(
-		*controller.seen.lock().expect("recorder mutex poisoned"),
+		*platform.seen.lock().expect("recorder mutex poisoned"),
 		vec![
 			WorkerTransition::Start,
 			WorkerTransition::Stop,
@@ -247,7 +247,7 @@ fn a_reentrant_call_from_the_controller_does_not_deadlock() {
 			WorkerTransition::Stop,
 		]
 	);
-	assert_eq!(ledger.count(&ProductId::for_test("a.dot")), 0);
+	assert_eq!(manager.count(&ProductId::for_test("a.dot")), 0);
 }
 
 /// Observer that reports what it was given and then blocks in its first
@@ -258,7 +258,7 @@ struct Gated {
 	gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
-impl WorkerController for Gated {
+impl WorkerPlatform for Gated {
 	fn start_worker(&self, _product_id: &ProductId, _attempt_id: u64) {
 		self.seen.lock().expect("recorder mutex poisoned").push(WorkerTransition::Start);
 		let gate = self.gate.lock().expect("gate mutex poisoned").take();
@@ -278,37 +278,37 @@ impl WorkerController for Gated {
 fn a_transition_still_being_reported_holds_back_the_next_one() {
 	let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
 	let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel(1);
-	let ledger = Arc::new(WorkerLedger::default());
-	let controller = Arc::new(Gated {
+	let manager = Arc::new(WorkerManager::default());
+	let platform = Arc::new(Gated {
 		seen: Mutex::new(Vec::new()),
 		entered: entered_tx,
 		gate: Mutex::new(Some(gate_rx)),
 	});
-	assert!(ledger.install_worker_controller(controller.clone()));
-	let seen = || controller.seen.lock().expect("recorder mutex poisoned").clone();
+	assert!(manager.install_platform(platform.clone()));
+	let seen = || platform.seen.lock().expect("recorder mutex poisoned").clone();
 
 	let starting = std::thread::spawn({
-		let ledger = ledger.clone();
-		move || ledger.acquire(&ProductId::for_test("a.dot"))
+		let manager = manager.clone();
+		move || manager.acquire(&ProductId::for_test("a.dot"))
 	});
-	entered_rx.recv().expect("controller never ran");
+	entered_rx.recv().expect("platform never ran");
 
-	// The reference is gone and the ledger knows it, but the controller is
+	// The reference is gone and the manager knows it, but the platform is
 	// still inside the `Start` it was handed, so the `Stop` waits its turn
 	// instead of overtaking on this thread.
 	std::thread::spawn({
-		let ledger = ledger.clone();
-		move || ledger.release(&ProductId::for_test("a.dot"))
+		let manager = manager.clone();
+		move || manager.release(&ProductId::for_test("a.dot"))
 	})
 	.join()
 	.expect("stop thread panicked");
 	assert_eq!(seen(), vec![WorkerTransition::Start]);
-	assert_eq!(ledger.count(&ProductId::for_test("a.dot")), 0);
+	assert_eq!(manager.count(&ProductId::for_test("a.dot")), 0);
 
-	ledger.acquire(&ProductId::for_test("a.dot"));
+	manager.acquire(&ProductId::for_test("a.dot"));
 	assert_eq!(seen(), vec![WorkerTransition::Start]);
 
-	gate_tx.send(()).expect("controller gone");
+	gate_tx.send(()).expect("platform gone");
 	starting.join().expect("start thread panicked");
 	assert_eq!(
 		seen(),
@@ -328,7 +328,7 @@ impl Counter {
 	}
 }
 
-impl WorkerController for Counter {
+impl WorkerPlatform for Counter {
 	fn start_worker(&self, _product_id: &ProductId, _attempt_id: u64) {
 		*self.delivered.lock().expect("counter mutex poisoned") += 1;
 	}
@@ -339,18 +339,18 @@ impl WorkerController for Counter {
 }
 
 #[test]
-fn a_reference_taken_before_the_controller_is_reported_once_it_arrives() {
-	let ledger = WorkerLedger::default();
+fn a_reference_taken_before_the_platform_is_reported_once_it_arrives() {
+	let manager = WorkerManager::default();
 	// A host that counts before it listens still owns the reference, so
 	// the transition has to survive the wait rather than be dropped: the
 	// count never crosses zero again to produce a second one.
-	ledger.acquire(&ProductId::for_test("a.dot"));
+	manager.acquire(&ProductId::for_test("a.dot"));
 
 	let recorder = Arc::new(Recorder::default());
-	assert!(ledger.install_worker_controller(recorder.clone()));
+	assert!(manager.install_platform(recorder.clone()));
 	assert_eq!(recorder.seen(), vec![("a.dot".to_string(), WorkerTransition::Start)]);
 
-	ledger.release(&ProductId::for_test("a.dot"));
+	manager.release(&ProductId::for_test("a.dot"));
 	assert_eq!(
 		recorder.seen(),
 		vec![
@@ -360,7 +360,7 @@ fn a_reference_taken_before_the_controller_is_reported_once_it_arrives() {
 	);
 }
 
-/// Nothing stays queued once the ledger falls quiet, however two threads
+/// Nothing stays queued once the manager falls quiet, however two threads
 /// crossing zero at the same time interleaved.
 ///
 /// This covers the window between a drain finding the queue empty and
@@ -371,13 +371,13 @@ fn a_reference_taken_before_the_controller_is_reported_once_it_arrives() {
 /// each round is checked while both threads are idle. The interleaving is
 /// the scheduler's, so a regression fails this often rather than always.
 #[test]
-fn nothing_stays_queued_once_the_ledger_falls_quiet() {
+fn nothing_stays_queued_once_the_manager_falls_quiet() {
 	const ROUNDS: usize = 5_000;
 	const THREADS: usize = 2;
 
-	let ledger = Arc::new(WorkerLedger::default());
+	let manager = Arc::new(WorkerManager::default());
 	let counter = Arc::new(Counter::default());
-	assert!(ledger.install_worker_controller(counter.clone()));
+	assert!(manager.install_platform(counter.clone()));
 
 	// Both threads run each round together and the round is checked only
 	// after both are done, so a transition left queued is not drained by
@@ -386,7 +386,7 @@ fn nothing_stays_queued_once_the_ledger_falls_quiet() {
 	let finished = Arc::new(std::sync::Barrier::new(THREADS + 1));
 	let threads: Vec<_> = (0..THREADS)
 		.map(|index| {
-			let ledger = ledger.clone();
+			let manager = manager.clone();
 			let start = start.clone();
 			let finished = finished.clone();
 			std::thread::spawn(move || {
@@ -395,8 +395,8 @@ fn nothing_stays_queued_once_the_ledger_falls_quiet() {
 				let product_id = ProductId::for_test(&format!("product-{index}.dot"));
 				for _ in 0..ROUNDS {
 					start.wait();
-					ledger.acquire(&product_id);
-					ledger.release(&product_id);
+					manager.acquire(&product_id);
+					manager.release(&product_id);
 					finished.wait();
 				}
 			})
@@ -422,9 +422,9 @@ struct PanicsOnStart {
 	seen: Mutex<Vec<WorkerTransition>>,
 }
 
-impl WorkerController for PanicsOnStart {
+impl WorkerPlatform for PanicsOnStart {
 	fn start_worker(&self, _product_id: &ProductId, _attempt_id: u64) {
-		panic!("controller panics on its first call");
+		panic!("platform panics on its first call");
 	}
 
 	fn stop_worker(&self, _product_id: &ProductId) {
@@ -434,50 +434,50 @@ impl WorkerController for PanicsOnStart {
 
 #[test]
 fn a_panicking_delivery_still_lets_a_later_transition_through() {
-	let ledger = Arc::new(WorkerLedger::default());
-	let controller = Arc::new(PanicsOnStart { seen: Mutex::new(Vec::new()) });
-	assert!(ledger.install_worker_controller(controller.clone()));
+	let manager = Arc::new(WorkerManager::default());
+	let platform = Arc::new(PanicsOnStart { seen: Mutex::new(Vec::new()) });
+	assert!(manager.install_platform(platform.clone()));
 
 	let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-		ledger.acquire(&ProductId::for_test("a.dot"));
+		manager.acquire(&ProductId::for_test("a.dot"));
 	}));
 	assert!(unwound.is_err(), "the panic should propagate to acquire");
 
-	// A later transition still reaches the controller: the drain flag was
+	// A later transition still reaches the platform: the drain flag was
 	// reset despite the earlier delivery unwinding.
-	ledger.release(&ProductId::for_test("a.dot"));
+	manager.release(&ProductId::for_test("a.dot"));
 	assert_eq!(
-		*controller.seen.lock().expect("recorder mutex poisoned"),
+		*platform.seen.lock().expect("recorder mutex poisoned"),
 		vec![WorkerTransition::Stop]
 	);
-	assert_eq!(ledger.count(&ProductId::for_test("a.dot")), 0);
+	assert_eq!(manager.count(&ProductId::for_test("a.dot")), 0);
 }
 
 #[test]
 fn an_older_crash_or_backoff_cannot_restart_a_replacement() {
-	let (ledger, recorder) = observed();
+	let (manager, recorder) = observed();
 	let product = ProductId::for_test("retry.dot");
-	let attempt = || current(&ledger, &product);
-	ledger.acquire(&product);
+	let attempt = || current(&manager, &product);
+	manager.acquire(&product);
 	let first = attempt();
-	ledger.exited(&product, first, 0);
+	manager.exited(&product, first, 0);
 	let waiting = attempt();
-	assert_eq!(ledger.exited(&product, waiting, 1), Some(1_000));
-	ledger.release(&product);
+	assert_eq!(manager.exited(&product, waiting, 1), Some(1_000));
+	manager.release(&product);
 	let stopped = recorder.seen();
-	ledger.restart(&product, waiting);
+	manager.restart(&product, waiting);
 	assert_eq!(recorder.seen(), stopped);
 
-	ledger.acquire(&product);
-	assert_eq!(ledger.exited(&product, attempt(), 2), None, "the last release ends the crash run");
+	manager.acquire(&product);
+	assert_eq!(manager.exited(&product, attempt(), 2), None, "the last release ends the crash run");
 	let replacement = attempt();
-	assert_eq!(ledger.exited(&product, replacement, 3), Some(1_000));
+	assert_eq!(manager.exited(&product, replacement, 3), Some(1_000));
 	let before = recorder.seen();
-	ledger.restart(&product, waiting);
-	assert_eq!(ledger.exited(&product, first, 4), None);
+	manager.restart(&product, waiting);
+	assert_eq!(manager.exited(&product, first, 4), None);
 	assert_eq!(recorder.seen(), before);
-	ledger.restart(&product, replacement);
-	ledger.restart(&product, replacement);
+	manager.restart(&product, replacement);
+	manager.restart(&product, replacement);
 	assert_ne!(attempt(), replacement);
 	assert_eq!(recorder.seen().len(), before.len() + 1);
 }

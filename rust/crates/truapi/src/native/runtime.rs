@@ -35,7 +35,7 @@ use super::{
 };
 use crate::{
 	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
-	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner,
+	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner, WorkerManager,
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
@@ -114,7 +114,6 @@ pub struct NativeTrUApiHostRuntime {
 	events: Arc<NativeEventBus>,
 	spawner: Spawner,
 	ws_bridge: Arc<SharedWsBridge>,
-	workers: Arc<workers::WorkerManager>,
 	/// The host's top-up engine, once installed, which later statuses are
 	/// pushed through.
 	top_up: OnceLock<Arc<TopUpCallbackPlatform>>,
@@ -238,17 +237,13 @@ impl NativeTrUApiHostRuntime {
 				reason: err.reason,
 			})?;
 		}
-		let host = Arc::new_cyclic(|host| Self {
+		let bridge_callbacks = callbacks.clone();
+		let host = Arc::new(Self {
 			runtime,
 			events,
 			spawner,
-			workers: Arc::new(workers::WorkerManager::new(
-				host.clone(),
-				callbacks.clone(),
-				worker_engine,
-			)),
 			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |marker, detail| {
-				forward_bridge_line(callbacks.as_ref(), marker, detail);
+				forward_bridge_line(bridge_callbacks.as_ref(), marker, detail);
 			}))),
 			top_up: OnceLock::new(),
 			payments: OnceLock::new(),
@@ -258,8 +253,12 @@ impl NativeTrUApiHostRuntime {
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		});
-		assert!(host.runtime.worker_ledger().install_worker_controller(host.workers.clone()));
+		workers::NativeWorkerPlatform::install(&host, callbacks, worker_engine);
 		Ok(host)
+	}
+
+	fn workers(&self) -> &WorkerManager {
+		self.runtime.workers()
 	}
 
 	fn open_execution(
@@ -316,8 +315,8 @@ impl NativeTrUApiHostRuntime {
 
 impl Drop for NativeTrUApiHostRuntime {
 	fn drop(&mut self) {
-		// An open execution can keep the shared ledger and its manager alive after this runtime.
-		self.workers.end_session();
+		// An open execution can keep the shared manager alive after this native runtime.
+		self.workers().shutdown();
 	}
 }
 

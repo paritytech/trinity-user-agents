@@ -18,7 +18,7 @@ use crate::{
 	Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	host_logic::{dotns_gateway::DotnsIdentity, worker::WorkerLedger},
+	host_logic::dotns_gateway::DotnsIdentity,
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
 		PermissionStatusHost, Platform, PocketPlatform, ScannerPlatform, Stack, TopUpPlatform,
@@ -26,7 +26,7 @@ use crate::{
 	runtime::{
 		bulletin_rpc::BulletinRpc, identity::SessionAccounts, product_manifest::ManifestSource,
 		single_flight::SingleFlight, sso_responder_service::DevicePairingObserver,
-		statement_allowance, statement_store_rpc::StatementStoreRpc,
+		statement_allowance, statement_store_rpc::StatementStoreRpc, worker_manager::WorkerManager,
 	},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -162,8 +162,7 @@ pub struct RuntimeServices {
 	durable_work_observer: OnceLock<Arc<dyn DurableWorkObserver>>,
 	/// The stack the host runs, fixed for the life of the runtime.
 	stack: Stack,
-	/// Reference counts per product worker.
-	pub worker_ledger: WorkerLedger,
+	workers: WorkerManager,
 	/// Shared chainHead-v1 runtime behind the Chain surface.
 	pub chain: ChainRuntime,
 	/// Builds the core's own extrinsics over `chain`.
@@ -277,7 +276,7 @@ impl RuntimeServices {
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_work_observer: OnceLock::new(),
 			stack,
-			worker_ledger: WorkerLedger::default(),
+			workers: WorkerManager::default(),
 			chain,
 			extrinsics,
 			statement_store,
@@ -321,6 +320,11 @@ impl RuntimeServices {
 			checks.people_suffix_answered(&suffix);
 		}
 		Ok(suffix)
+	}
+
+	/// The worker manager shared by host claims and core operations.
+	pub fn workers(&self) -> &WorkerManager {
+		&self.workers
 	}
 
 	/// The stack the host runs.

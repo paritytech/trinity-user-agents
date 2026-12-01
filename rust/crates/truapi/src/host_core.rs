@@ -40,13 +40,13 @@ use truapi::{
 use crate::{
 	Spawner,
 	frame::ProtocolMessage,
-	host_logic::{root_entropy::RootEntropy, worker::WorkerLedger},
+	host_logic::root_entropy::RootEntropy,
 	runtime::{
 		AccountHolder, ActionChannel, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		DevicePairingObserver, FundingProviderLink, HostAccounts, HostRole, HostSession,
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
-		SsoAccountHolderService,
+		SsoAccountHolderService, worker_manager::WorkerManager,
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
@@ -318,10 +318,9 @@ impl<Role> HostRuntime<Role> {
 		self.services.stack()
 	}
 
-	/// Reference counts per product worker, shared by every connection of
-	/// this host.
-	pub fn worker_ledger(&self) -> &WorkerLedger {
-		&self.services.worker_ledger
+	/// The worker manager shared by all connections and core operations on this host.
+	pub fn workers(&self) -> &WorkerManager {
+		self.services.workers()
 	}
 
 	/// Hold the product's worker until this reference is dropped.

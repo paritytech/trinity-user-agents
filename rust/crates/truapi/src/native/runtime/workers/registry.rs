@@ -83,7 +83,7 @@ impl Removed {
 ///
 /// Every change to an entry goes through a method here, and each one that observers can see
 /// tells them. The methods that act on an attempt take only its product, so their caller is the
-/// attempt the ledger counts as current, which `NativeWorkerAttempt::current` establishes.
+/// attempt the manager considers current, which `NativeWorkerAttempt::current` establishes.
 #[derive(Default)]
 pub struct Registry {
 	entries: HashMap<ProductId, Entry>,

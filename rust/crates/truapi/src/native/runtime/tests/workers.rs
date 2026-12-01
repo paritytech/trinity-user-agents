@@ -105,31 +105,34 @@ async fn render_over(
 
 #[tokio::test]
 async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
-	let (runtime, views, product) = setup();
-	let chat = runtime.claim_worker(product.clone());
-	let pocket = runtime.claim_worker(product.clone());
+	let (host, views, product) = setup();
+	let chat = host.claim_worker(product.clone());
+	let pocket = host.claim_worker(product.clone());
+	let core_hold = host.runtime.hold_worker(&product).unwrap();
 	let boot = views.latest();
 	let owner = open(&boot).unwrap();
 	assert!(open(&boot).is_err(), "the engine must keep the execution it already opened");
-	assert!(running(&runtime, &product).is_none());
+	assert!(running(&host, &product).is_none());
 	assert!(boot.module_started());
-	assert!(running(&runtime, &product).is_none(), "acknowledgement alone cannot serve a render");
-	let ledger = runtime.runtime.worker_ledger();
-	assert!(!ledger.ran(&product), "a worker that cannot serve yet counts as never having run");
+	assert!(running(&host, &product).is_none(), "acknowledgement alone cannot serve a render");
+	let workers = host.workers();
+	assert!(!workers.ran(&product), "a worker that cannot serve yet counts as never having run");
 	let mut socket = connect(&owner).await;
 	crate::test_support::wait_until(
-		|| running(&runtime, &product).is_some(),
+		|| running(&host, &product).is_some(),
 		"connected worker published",
 	);
-	assert!(ledger.ran(&product), "the ledger must hear of a running worker to end a crash run");
-	let consumer = running(&runtime, &product).unwrap();
+	assert!(workers.ran(&product), "the manager must record a running worker to end a crash run");
+	let consumer = running(&host, &product).unwrap();
 	chat.release();
 	chat.release();
 	drop(chat);
 	assert!(views.stops.lock().unwrap().is_empty());
 	let _render = render_over(consumer.as_ref(), &mut socket).await;
 	drop(pocket);
-	assert!(running(&runtime, &product).is_none());
+	assert!(running(&host, &product).is_some(), "the core hold keeps the same worker running");
+	drop(core_hold);
+	assert!(running(&host, &product).is_none());
 	assert!(matches!(
 		consumer.publish_chat_action(text_chat_action("closed")),
 		Err(crate::ProductRuntimeError::Closed)
@@ -218,7 +221,11 @@ async fn a_stale_attempt_cannot_open_publish_or_stop_a_replacement() {
 #[tokio::test]
 async fn a_start_that_takes_too_long_is_stopped_and_retried() {
 	let (runtime, views, product) = setup();
-	runtime.workers.session().unwrap().startup_deadline = Duration::from_millis(50);
+	crate::runtime::worker_manager::native_platform(runtime.workers())
+		.unwrap()
+		.session()
+		.unwrap()
+		.startup_deadline = Duration::from_millis(50);
 	let _claim = runtime.claim_worker(product);
 	let first = views.latest();
 	crate::test_support::wait_until(
@@ -309,7 +316,9 @@ impl NativeWorkerEngine for EndsSessionWhileStarting {
 		self.stops.lock().unwrap().push(EngineStop {
 			attempt,
 			during_start: self.starting.load(Ordering::Relaxed),
-			session_unlocked: runtime.workers.session_is_unlocked(),
+			session_unlocked: crate::runtime::worker_manager::native_platform(runtime.workers())
+				.unwrap()
+				.session_is_unlocked(),
 		});
 	}
 }

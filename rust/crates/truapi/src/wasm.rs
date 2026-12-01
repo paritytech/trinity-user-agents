@@ -124,12 +124,17 @@ impl DebugSink for WasmDebugSink {
 
 struct WasmPlatform {
 	bridge: SendWrapper<Arc<JsBridge>>,
+	worker_transition: SendWrapper<Function>,
 }
 
 impl WasmPlatform {
 	fn from_callbacks(callbacks: &JsValue) -> Result<Arc<Self>, JsValue> {
 		let bridge = Arc::new(JsBridge::from_js(callbacks)?);
-		Ok(Arc::new(Self { bridge: SendWrapper::new(bridge) }))
+		let worker_transition = get_function(callbacks, "requestWorkerTransition")?;
+		Ok(Arc::new(Self {
+			bridge: SendWrapper::new(bridge),
+			worker_transition: SendWrapper::new(worker_transition),
+		}))
 	}
 
 	fn chat(self: &Arc<Self>) -> Option<Arc<dyn ChatPlatform>> {
@@ -140,24 +145,41 @@ impl WasmPlatform {
 		self.bridge.has_contacts().then(|| self.clone() as Arc<dyn ContactsPlatform>)
 	}
 
-	fn install_on<Role>(
-		self: &Arc<Self>,
-		runtime: &HostRuntime<Role>,
-		callbacks: &JsValue,
-	) -> Result<(), JsValue> {
+	fn install_on<Role>(self: &Arc<Self>, host: &HostRuntime<Role>) {
 		if self.bridge.has_permission_status() {
-			runtime.set_permission_status_host(self.clone());
+			host.set_permission_status_host(self.clone());
 		}
 		if self.bridge.has_pocket() {
-			runtime.set_pocket_platform(self.clone());
+			host.set_pocket_platform(self.clone());
 		}
 		if self.bridge.has_game() {
-			runtime.set_game_platform(self.clone());
+			host.set_game_platform(self.clone());
 		}
 		if self.bridge.has_scanner() {
-			runtime.set_scanner_platform(self.clone());
+			host.set_scanner_platform(self.clone());
 		}
-		install_worker_controller(runtime.worker_ledger(), callbacks)
+		assert!(
+			host.workers().install_platform(self.clone()),
+			"each host installs its worker platform once"
+		);
+	}
+
+	fn request_worker_transition(&self, product_id: &ProductId, transition: &str) {
+		let _ = self.worker_transition.call2(
+			&JsValue::NULL,
+			&JsValue::from_str(product_id.as_str()),
+			&JsValue::from_str(transition),
+		);
+	}
+}
+
+impl crate::WorkerPlatform for WasmPlatform {
+	fn start_worker(&self, product_id: &ProductId, _attempt_id: u64) {
+		self.request_worker_transition(product_id, "Start");
+	}
+
+	fn stop_worker(&self, product_id: &ProductId) {
+		self.request_worker_transition(product_id, "Stop");
 	}
 }
 
@@ -930,48 +952,6 @@ struct WasmCoreInner {
 	disposing: Cell<bool>,
 }
 
-/// Forwards every worker transition request to the host's
-/// `requestWorkerTransition(productId, transition)` callback.
-struct WasmWorkerController {
-	request: SendWrapper<Function>,
-}
-
-impl WasmWorkerController {
-	fn request(&self, product_id: &ProductId, transition: &str) {
-		let _ = self.request.call2(
-			&JsValue::NULL,
-			&JsValue::from_str(product_id.as_str()),
-			&JsValue::from_str(transition),
-		);
-	}
-}
-
-impl crate::host_logic::worker::WorkerController for WasmWorkerController {
-	fn start_worker(&self, product_id: &ProductId, _attempt_id: u64) {
-		self.request(product_id, "Start");
-	}
-
-	fn stop_worker(&self, product_id: &ProductId) {
-		self.request(product_id, "Stop");
-	}
-}
-
-/// Install the host's `requestWorkerTransition` callback as `ledger`'s controller.
-/// Required: a host that omits it would never learn that a worker is wanted.
-fn install_worker_controller(
-	ledger: &crate::host_logic::worker::WorkerLedger,
-	callbacks: &JsValue,
-) -> Result<(), JsValue> {
-	let request = get_function(callbacks, "requestWorkerTransition")?;
-	assert!(
-		ledger.install_worker_controller(Arc::new(WasmWorkerController {
-			request: SendWrapper::new(request),
-		})),
-		"a freshly built runtime installs its worker controller once"
-	);
-	Ok(())
-}
-
 /// A host consumer's reference on a worker, released when the handle is freed.
 #[wasm_bindgen]
 pub struct WasmWorkerClaim {
@@ -1033,7 +1013,7 @@ impl WasmPairingHostRuntime {
 			platform.chat(),
 			platform.contacts(),
 		);
-		platform.install_on(&runtime, &callbacks)?;
+		platform.install_on(&runtime);
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
 			start_refresh(refresh, &callbacks, &spawner)?;
@@ -1369,7 +1349,7 @@ impl WasmSigningHostRuntime {
 			platform.chat(),
 			platform.contacts(),
 		);
-		platform.install_on(&runtime, &callbacks)?;
+		platform.install_on(&runtime);
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
 			start_refresh(refresh, &callbacks, &spawner)?;
@@ -1682,7 +1662,7 @@ impl WasmProductRuntime {
 			platform.chat(),
 			platform.contacts(),
 		);
-		platform.install_on(&pairing, &callbacks)?;
+		platform.install_on(&pairing);
 		let core = pairing.product_runtime(product, frame_sink);
 		Ok(Self::from_parts(core, channel.dispose))
 	}

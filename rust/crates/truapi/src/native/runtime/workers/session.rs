@@ -9,11 +9,12 @@ use super::{
 	engine::NativeWorkerEngine,
 	observer::{NativeWorkerExecutionObserver, NativeWorkerExecutionState},
 	registry::Registry,
-	worker_manager::WorkerManager,
 };
 use crate::{
+	WorkerManager,
 	native::runtime::{HostCallbacks, NativeSubscription, NativeTrUApiHostRuntime},
 	platform::ProductId,
+	runtime::worker_manager,
 };
 
 /// How long an attempt may take to start running.
@@ -22,7 +23,7 @@ use crate::{
 /// counts from the attempt's start, and again each time a running attempt loses its connection.
 pub const STARTUP_DEADLINE: Duration = Duration::from_secs(90);
 
-/// The session's worker state and the platform services its controller uses.
+/// The session's worker state and the engine and host callbacks it uses.
 pub struct Session {
 	/// Each product's worker and the observers following it.
 	pub registry: Registry,
@@ -55,7 +56,9 @@ impl WorkerManager {
 		product_id: ProductId,
 	) -> mpsc::UnboundedReceiver<NativeWorkerExecutionState> {
 		let (sender, states) = mpsc::unbounded();
-		if let Some(mut session) = self.session() {
+		if let Some(mut session) =
+			worker_manager::native_platform(self).and_then(|platform| platform.session())
+		{
 			session.registry.observe(product_id, sender);
 		} else {
 			sender
@@ -77,7 +80,7 @@ impl NativeTrUApiHostRuntime {
 		product_id: ProductId,
 		observer: Arc<dyn NativeWorkerExecutionObserver>,
 	) -> Arc<NativeSubscription> {
-		let mut states = self.workers.observe(product_id);
+		let mut states = self.workers().observe(product_id);
 		self.spawner.spawn_observation(async move {
 			while let Some(state) = states.next().await {
 				observer.changed(state);
@@ -88,7 +91,7 @@ impl NativeTrUApiHostRuntime {
 
 	/// Restart the product after an update if at least one consumer still needs it.
 	pub fn reload_worker(&self, product_id: ProductId) {
-		self.runtime.worker_ledger().reload(&product_id);
+		self.workers().reload(&product_id);
 	}
 
 	/// Revoke all worker claims and dispose their executions when the host session ends.
@@ -97,7 +100,6 @@ impl NativeTrUApiHostRuntime {
 	/// [`NativeWorkerEngine::start`] or stop call is still running, on this thread or
 	/// another, which is disposed when that call returns. Observers receive `finished` afterwards.
 	pub fn shutdown_product_workers(&self) {
-		self.runtime.worker_ledger().shutdown();
-		self.workers.end_session();
+		self.workers().shutdown();
 	}
 }

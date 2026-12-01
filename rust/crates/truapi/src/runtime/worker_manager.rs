@@ -1,9 +1,4 @@
-//! Reference-counted demand on product workers.
-//!
-//! A product has one worker. The host keeps one reference count per worker:
-//! the first reference starts it, and when the count returns to zero the host
-//! may stop it. The ledger owns the counts; starting and stopping the
-//! executable stays with the host.
+//! Claims, retries and platform control for a host's product workers.
 
 use std::{
 	collections::{HashMap, VecDeque},
@@ -23,10 +18,9 @@ pub enum WorkerTransition {
 	Stop,
 }
 
-/// Host control of product workers, driven by reference-counted demand.
-/// Requests arrive in ledger order, whether the host or core took or dropped
-/// the reference that crossed zero.
-pub trait WorkerController: Send + Sync {
+/// Runs product workers for the manager. The manager delivers requests in order
+/// across claims, releases, reloads and retries.
+pub trait WorkerPlatform: Send + Sync {
 	/// Start the identified attempt for a product with demand.
 	fn start_worker(&self, product_id: &ProductId, attempt_id: u64);
 
@@ -84,23 +78,23 @@ struct Demand {
 	/// ID of the latest attempt started for these holds. Reports from older
 	/// attempts are ignored.
 	attempt_id: u64,
-	/// Whether that attempt has run, as [`WorkerLedger::running`] reported.
+	/// Whether that attempt has run, as [`WorkerManager::running`] reported.
 	ran: bool,
 	/// The current run of crashes, if any. It ends with the last hold or a
-	/// reload, and [`WorkerLedger::exited`] starts a new one after a quiet
+	/// reload, and [`WorkerManager::exited`] starts a new one after a quiet
 	/// [`CRASH_RUN_WINDOW_MS`].
 	crash_run: Option<CrashRun>,
 }
 
 /// Counts and the transitions they have produced but not yet reported.
 #[derive(Default)]
-struct LedgerState {
+struct WorkerLedger {
 	/// Reference counts keyed by product id. A product with no references has
 	/// no entry.
 	references: HashMap<ProductId, Demand>,
 	/// Shared across products so each worker boot has a distinct ID within the session.
 	last_attempt_id: u64,
-	/// Set once by [`WorkerLedger::shutdown`]. A hold taken afterwards counts
+	/// Set once by [`WorkerManager::shutdown`]. A hold taken afterwards counts
 	/// for nothing, so no worker starts after the session ended.
 	closed: bool,
 	/// Events in ledger order, waiting for the draining thread.
@@ -109,7 +103,7 @@ struct LedgerState {
 	draining: bool,
 }
 
-impl LedgerState {
+impl WorkerLedger {
 	/// Queue asking the host to move `product_id`'s worker by `transition`.
 	fn request(&mut self, product_id: &ProductId, transition: WorkerTransition) {
 		match transition {
@@ -129,24 +123,64 @@ impl LedgerState {
 	}
 }
 
-/// Reference counts for every product worker the host tracks, keyed by
-/// product id. A product with no references has no entry.
-#[derive(Default)]
-pub struct WorkerLedger {
-	state: Mutex<LedgerState>,
-	controller: OnceLock<Arc<dyn WorkerController>>,
+#[cfg(not(target_arch = "wasm32"))]
+/// Names the native platform while keeping its session and registry private to the native host.
+pub trait NativeWorkerHost {
+	type Platform: WorkerPlatform;
 }
 
-impl WorkerLedger {
-	fn state(&self) -> MutexGuard<'_, LedgerState> {
-		self.state.lock().expect("worker ledger mutex poisoned")
+#[cfg(not(target_arch = "wasm32"))]
+type NativePlatform = <crate::native::NativeTrUApiHostRuntime as NativeWorkerHost>::Platform;
+
+enum InstalledPlatform {
+	Host(Arc<dyn WorkerPlatform>),
+	#[cfg(not(target_arch = "wasm32"))]
+	Native(NativePlatform),
+}
+
+impl InstalledPlatform {
+	fn as_platform(&self) -> &dyn WorkerPlatform {
+		match self {
+			Self::Host(platform) => platform.as_ref(),
+			#[cfg(not(target_arch = "wasm32"))]
+			Self::Native(platform) => platform,
+		}
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Install the native platform and deliver any starts already requested by core operations.
+#[must_use]
+pub fn install_native_platform(manager: &WorkerManager, platform: NativePlatform) -> bool {
+	manager.install(InstalledPlatform::Native(platform))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// The native platform installed for this host.
+pub fn native_platform(manager: &WorkerManager) -> Option<&NativePlatform> {
+	match manager.platform.get()? {
+		InstalledPlatform::Native(platform) => Some(platform),
+		InstalledPlatform::Host(_) => None,
+	}
+}
+
+/// Owns worker demand, retry policy and the platform for one host.
+#[derive(Default)]
+pub struct WorkerManager {
+	ledger: Mutex<WorkerLedger>,
+	platform: OnceLock<InstalledPlatform>,
+}
+
+impl WorkerManager {
+	fn ledger(&self) -> MutexGuard<'_, WorkerLedger> {
+		self.ledger.lock().expect("worker ledger mutex poisoned")
 	}
 
 	/// Take one reference on the product's worker. The first one requests
-	/// [`WorkerTransition::Start`] through the installed controller.
+	/// [`WorkerTransition::Start`] through the installed platform.
 	pub fn acquire(&self, product_id: &ProductId) {
 		{
-			let mut state = self.state();
+			let mut state = self.ledger();
 			if state.closed {
 				return;
 			}
@@ -161,12 +195,12 @@ impl WorkerLedger {
 	}
 
 	/// Release one reference. The last one requests [`WorkerTransition::Stop`]
-	/// through the installed controller and ends the product's run of crashes,
+	/// through the installed platform and ends the product's run of crashes,
 	/// which belongs to the holds that suffered it. Releasing a product with
 	/// no reference is a no-op.
 	pub fn release(&self, product_id: &ProductId) {
 		{
-			let mut state = self.state();
+			let mut state = self.ledger();
 			let Some(demand) = state.references.get_mut(product_id) else {
 				return;
 			};
@@ -197,10 +231,10 @@ impl WorkerLedger {
 	/// [`Self::restart`]: [`RESTART_BACKOFF_FIRST`], doubling with each
 	/// crash up to [`RESTART_BACKOFF_LONGEST`]. The run's
 	/// [`CRASH_NOTICE_AFTER`]th crash tells the host through
-	/// [`WorkerController::worker_crashing`].
+	/// [`WorkerPlatform::worker_crashing`].
 	fn exited(&self, product_id: &ProductId, attempt_id: u64, now_ms: u64) -> Option<u64> {
 		let wait_ms = {
-			let mut state = self.state();
+			let mut state = self.ledger();
 			let demand = state.references.get_mut(product_id)?;
 			if attempt_id != demand.attempt_id {
 				return None;
@@ -243,7 +277,7 @@ impl WorkerLedger {
 	/// or it was started meanwhile.
 	fn restart(&self, product_id: &ProductId, attempt_id: u64) {
 		{
-			let mut state = self.state();
+			let mut state = self.ledger();
 			let Some(demand) = state.references.get(product_id) else { return };
 			if attempt_id != demand.attempt_id {
 				return;
@@ -257,7 +291,7 @@ impl WorkerLedger {
 	///
 	/// A report from an attempt that has been replaced is ignored.
 	pub fn running(&self, product_id: &ProductId, attempt_id: u64) {
-		let mut state = self.state();
+		let mut state = self.ledger();
 		let current = state
 			.references
 			.get_mut(product_id)
@@ -269,7 +303,7 @@ impl WorkerLedger {
 
 	/// Whether this specific attempt still serves current demand.
 	pub fn is_current(&self, product_id: &ProductId, attempt_id: u64) -> bool {
-		self.state()
+		self.ledger()
 			.references
 			.get(product_id)
 			.is_some_and(|demand| demand.attempt_id == attempt_id)
@@ -278,7 +312,7 @@ impl WorkerLedger {
 	/// Restart a referenced product after an update, preserving its consumers.
 	pub fn reload(&self, product_id: &ProductId) {
 		{
-			let mut state = self.state();
+			let mut state = self.ledger();
 			let Some(demand) = state.references.get_mut(product_id) else { return };
 			demand.crash_run = None;
 			state
@@ -292,28 +326,30 @@ impl WorkerLedger {
 	/// Release all session demand and refuse subsequent acquisitions and restarts.
 	pub fn shutdown(&self) {
 		{
-			let mut state = self.state();
-			if state.closed {
-				return;
-			}
-			state.closed = true;
-			for product_id in core::mem::take(&mut state.references).into_keys() {
-				state.request(&product_id, WorkerTransition::Stop);
+			let mut state = self.ledger();
+			if !state.closed {
+				state.closed = true;
+				for product_id in core::mem::take(&mut state.references).into_keys() {
+					state.request(&product_id, WorkerTransition::Stop);
+				}
 			}
 		}
 		self.drain();
+		#[cfg(not(target_arch = "wasm32"))]
+		if let Some(platform) = native_platform(self) {
+			platform.end_session();
+		}
 	}
 
-	/// Install the host's controller for every transition the ledger requests.
-	/// Set-once, so a host cannot be swapped out from under a live reference.
-	/// Returns whether this call installed it.
-	///
-	/// Anything that crossed zero before this is still queued and is delivered
-	/// now: the counts that produced it stand, so dropping it would leave the
-	/// ledger holding a reference the host was never told to start.
+	/// Install the worker platform and deliver requests queued before installation.
+	/// Returns true for the first installation. Later calls keep the installed platform.
 	#[must_use]
-	pub fn install_worker_controller(&self, controller: Arc<dyn WorkerController>) -> bool {
-		if self.controller.set(controller).is_err() {
+	pub fn install_platform(&self, platform: Arc<dyn WorkerPlatform>) -> bool {
+		self.install(InstalledPlatform::Host(platform))
+	}
+
+	fn install(&self, platform: InstalledPlatform) -> bool {
+		if self.platform.set(platform).is_err() {
 			return false;
 		}
 		self.drain();
@@ -323,49 +359,49 @@ impl WorkerLedger {
 	/// References currently held on a product's worker.
 	#[cfg(test)]
 	pub fn count(&self, product_id: &ProductId) -> usize {
-		self.state().references.get(product_id).map_or(0, |demand| demand.count)
+		self.ledger().references.get(product_id).map_or(0, |demand| demand.count)
 	}
 
 	/// Whether the product's current attempt was reported as running.
 	#[cfg(test)]
 	pub fn ran(&self, product_id: &ProductId) -> bool {
-		self.state().references.get(product_id).is_some_and(|demand| demand.ran)
+		self.ledger().references.get(product_id).is_some_and(|demand| demand.ran)
 	}
 
-	/// Request queued transitions through the controller, one thread at a time and in
+	/// Request queued transitions through the platform, one thread at a time and in
 	/// the order the counts produced them.
 	///
-	/// The controller is a host callback across a UniFFI or wasm boundary, so it
+	/// The platform is a host callback across a UniFFI or wasm boundary, so it
 	/// may take a reference of its own before it returns. Calling it under the
 	/// ledger mutex would deadlock on that, and dropping the mutex before
 	/// calling it lets two threads deliver in the opposite order to the one
 	/// their counts crossed zero in. Queueing under the mutex fixes the order,
 	/// and a single draining thread delivers the queue with no lock held: a
-	/// re-entrant acquire or release from inside the controller appends and
+	/// re-entrant acquire or release from inside the platform appends and
 	/// returns, leaving the delivery to the drain already in progress.
 	///
 	/// A [`DrainGuard`] clears `draining` when this scope exits, including by
-	/// an unwinding panic from the controller, so a delivery that panics still
+	/// an unwinding panic from the platform, so a delivery that panics still
 	/// leaves the ledger able to drain the transitions still queued behind
 	/// it. The panic itself is not caught here: it keeps unwinding into
 	/// whichever `acquire` or `release` call triggered this drain.
 	fn drain(&self) {
 		// Nothing to deliver to yet. The queue keeps its order and its
-		// contents until a controller is installed, which drains it.
-		let Some(controller) = self.controller.get() else {
+		// contents until a platform is installed, which drains it.
+		let Some(platform) = self.platform.get().map(InstalledPlatform::as_platform) else {
 			return;
 		};
 		{
-			let mut state = self.state();
+			let mut state = self.ledger();
 			if state.draining {
 				return;
 			}
 			state.draining = true;
 		}
-		let mut guard = DrainGuard { ledger: self, armed: true };
+		let mut guard = DrainGuard { manager: self, armed: true };
 		loop {
 			let next = {
-				let mut state = self.state();
+				let mut state = self.ledger();
 				let Some(next) = state.pending.pop_front() else {
 					// Clearing the flag under the same lock that found the
 					// queue empty is what makes stopping safe. Clearing it
@@ -380,36 +416,36 @@ impl WorkerLedger {
 			};
 			match next {
 				LedgerEvent::Start { product_id, attempt_id } => {
-					controller.start_worker(&product_id, attempt_id)
+					platform.start_worker(&product_id, attempt_id)
 				},
-				LedgerEvent::Stop { product_id } => controller.stop_worker(&product_id),
-				LedgerEvent::PrepareReload { product_id } => controller.prepare_reload(&product_id),
+				LedgerEvent::Stop { product_id } => platform.stop_worker(&product_id),
+				LedgerEvent::PrepareReload { product_id } => platform.prepare_reload(&product_id),
 				LedgerEvent::Crashing { product_id, consecutive_crashes } => {
-					controller.worker_crashing(&product_id, consecutive_crashes)
+					platform.worker_crashing(&product_id, consecutive_crashes)
 				},
 			}
 		}
 	}
 }
 
-/// Clears [`LedgerState::draining`] for a drain that ends without clearing it
-/// itself, which is a delivery unwinding out of a controller panic, so the
+/// Clears [`WorkerLedger::draining`] for a drain that ends without clearing it
+/// itself, which is a delivery unwinding out of a platform panic, so the
 /// transitions queued behind it stay drainable by the next `acquire` or
 /// `release`. A drain that runs the queue dry clears the flag under the lock
 /// and disarms this guard.
 ///
 /// This protects only an unwinding panic. `truapi` also builds for
 /// `wasm32-unknown-unknown`, where a trap has no unwind to run this guard's
-/// `Drop`: a controller that traps on that target still leaves `draining` set.
+/// `Drop`: a platform that traps on that target still leaves `draining` set.
 struct DrainGuard<'a> {
-	ledger: &'a WorkerLedger,
+	manager: &'a WorkerManager,
 	armed: bool,
 }
 
 impl Drop for DrainGuard<'_> {
 	fn drop(&mut self) {
 		if self.armed {
-			self.ledger.state().draining = false;
+			self.manager.ledger().draining = false;
 		}
 	}
 }
@@ -418,7 +454,7 @@ impl RuntimeServices {
 	/// Retry while demand remains and `attempt` is still the product's current one.
 	pub fn worker_attempt_exited(self: &Arc<Self>, product_id: &ProductId, attempt: u64) {
 		let Some(wait_ms) =
-			self.worker_ledger.exited(product_id, attempt, crate::current_unix_millis())
+			self.workers().exited(product_id, attempt, crate::current_unix_millis())
 		else {
 			return;
 		};
@@ -427,7 +463,7 @@ impl RuntimeServices {
 		self.spawner.spawn(async move {
 			futures_timer::Delay::new(Duration::from_millis(wait_ms)).await;
 			if let Some(services) = services.upgrade() {
-				services.worker_ledger.restart(&product_id, attempt);
+				services.workers().restart(&product_id, attempt);
 			}
 		});
 	}

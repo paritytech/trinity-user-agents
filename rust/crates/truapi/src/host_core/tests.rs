@@ -995,7 +995,7 @@ fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	let owner =
 		crate::WorkerHold::acquire(services, &product).expect("the test stack serves the product");
 	let mut render = start_render(&runtime, "loyalty");
-	assert_eq!(services.worker_ledger.count(&product), 1);
+	assert_eq!(services.workers().count(&product), 1);
 
 	deliver_render_frame(
 		&runtime,
@@ -1005,11 +1005,11 @@ fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	);
 	assert_eq!(poll_render(&mut render), core::task::Poll::Ready(None));
 	drop(render);
-	assert_eq!(services.worker_ledger.count(&product), 1);
+	assert_eq!(services.workers().count(&product), 1);
 
 	let _replacement = start_render(&runtime, "loyalty");
 	drop(owner);
-	assert_eq!(services.worker_ledger.count(&product), 0);
+	assert_eq!(services.workers().count(&product), 0);
 }
 
 /// A signed-out Worker runtime, which may render, and the sink holding the
@@ -1578,10 +1578,10 @@ fn retired_worker_operation_calls_cannot_create_or_release_references() {
 		};
 		let reply = sink.frames.lock().unwrap().pop();
 		assert_eq!(reply, Some(response.encode()));
-		assert_eq!(host.worker_ledger().count(&product_id), 1);
+		assert_eq!(host.workers().count(&product_id), 1);
 	}
 	drop(claim);
-	assert_eq!(host.worker_ledger().count(&product_id), 0);
+	assert_eq!(host.workers().count(&product_id), 0);
 }
 
 #[test]
