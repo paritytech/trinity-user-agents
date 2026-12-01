@@ -8,6 +8,12 @@ name: host-playground e2e
 # one from a fork.
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "android or ios, or empty for both"
+        required: false
+        type: string
+        default: ""
   workflow_call:
     inputs:
       platform:
@@ -66,16 +72,30 @@ permissions:
 
 jobs:
   android:
-    name: Android emulator
+    name: Android emulator (${{ matrix.variant }})
     if: inputs.platform == '' || inputs.platform == 'android'
+    # Throwaway for #2361: one change per variant, all with the host diagnostics.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: baseline
+            gpu: swiftshader_indirect
+            script: 'node e2e/host-playground/android/run.mjs --apk "${RUNNER_TEMP}/app-e2e.apk" --mnemonic-file "${RUNNER_TEMP}/android.mnemonic" --out "${OUT}" ; hp=$? ; node e2e/native-ui/run.mjs --platform android --app-id "${APPLICATION_ID:-io.parity.polkadotapp}.nightly" --username hpeandroidthree.10 --mnemonic-file "${RUNNER_TEMP}/android.mnemonic" --out "${OUT}/native-ui" ; ui=$? ; exit $(( hp > ui ? hp : ui ))'
+          - variant: ui-first
+            gpu: swiftshader_indirect
+            script: 'adb install -r "${RUNNER_TEMP}/app-e2e.apk" && NATIVE_UI_ONBOARDING_FIRST=1 node e2e/native-ui/run.mjs --platform android --app-id "${APPLICATION_ID:-io.parity.polkadotapp}.nightly" --username hpeandroidthree.10 --mnemonic-file "${RUNNER_TEMP}/android.mnemonic" --out "${OUT}/native-ui"'
+          - variant: gpu-guest
+            gpu: guest
+            script: 'node e2e/host-playground/android/run.mjs --apk "${RUNNER_TEMP}/app-e2e.apk" --mnemonic-file "${RUNNER_TEMP}/android.mnemonic" --out "${OUT}" ; hp=$? ; node e2e/native-ui/run.mjs --platform android --app-id "${APPLICATION_ID:-io.parity.polkadotapp}.nightly" --username hpeandroidthree.10 --mnemonic-file "${RUNNER_TEMP}/android.mnemonic" --out "${OUT}/native-ui" ; ui=$? ; exit $(( hp > ui ? hp : ui ))'
     # On the job, so each platform and each nightly has a group of its own.
     concurrency:
-      group: host-playground-e2e-android-${{ inputs.release_tag || github.event.pull_request.number || github.ref }}
+      group: host-playground-e2e-android-${{ matrix.variant }}-${{ inputs.release_tag || github.event.pull_request.number || github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # In a nightly the results go to its prerelease, so a red run must not fail the night.
     continue-on-error: ${{ inputs.release_tag != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     env:
       OUT: ${{ github.workspace }}/target/e2e-host-playground/android
     steps:
@@ -148,6 +168,11 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - uses: ./.github/actions/install-maestro
+
+      - name: Start the host diagnostics
+        run: e2e/native-ui/android-diag.sh start "${OUT}/diag"
+
       # Google APIs image, so Remote Config can deliver the app's chain list.
       - name: Run host-playground on the emulator
         env:
@@ -160,8 +185,12 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-boot-timeout: 900
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: node e2e/host-playground/android/run.mjs --apk "${RUNNER_TEMP}/app-e2e.apk" --mnemonic-file "${RUNNER_TEMP}/android.mnemonic" --out "${OUT}"
+          emulator-options: -no-snapshot -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -camera-back none
+          script: ${{ matrix.script }}
+
+      - name: Collect the host diagnostics
+        if: always()
+        run: e2e/native-ui/android-diag.sh stop "${OUT}/diag"
 
       - name: Summary
         if: always()
@@ -178,7 +207,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: host-playground-e2e-android
+          name: host-playground-e2e-android-${{ matrix.variant }}
           path: ${{ env.OUT }}
           retention-days: 7
           if-no-files-found: ignore

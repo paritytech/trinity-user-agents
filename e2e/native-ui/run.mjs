@@ -78,7 +78,9 @@ const work = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "native-ui-")
 const maestroLogsBefore = new Set(listDir(MAESTRO_LOGS));
 let results;
 try {
-  results = FLOWS.map(runFlow);
+  // Throwaway for #2361: restore through onboarding on a fresh install, then the smoke flow.
+  const flows = process.env.NATIVE_UI_ONBOARDING_FIRST ? [...FLOWS].reverse() : FLOWS;
+  results = flows.map(runFlow);
 } finally {
   logcat?.kill();
   rmSync(work, { recursive: true, force: true });
@@ -88,7 +90,7 @@ try {
 }
 const passed = results.every((r) => r.passed);
 // A screenshot of the device could show the phrase field if onboarding stopped on it.
-if (!passed && args.platform === "android") saveAndroidDiagnostics({ screenshot: results[1].passed });
+if (!passed && args.platform === "android") saveAndroidDiagnostics({ screenshot: results.find((r) => r.name === "Onboarding restore").passed });
 writeFileSync(
   join(out, "report.md"),
   `### Native UI (${args.platform})\n\n${results.map(summary).join("\n")}\n`,
