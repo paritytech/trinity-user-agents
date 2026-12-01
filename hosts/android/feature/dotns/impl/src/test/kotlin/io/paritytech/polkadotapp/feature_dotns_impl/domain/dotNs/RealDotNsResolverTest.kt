@@ -7,6 +7,7 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
 import io.paritytech.polkadotapp.feature_dotns_impl.data.contract.DotNsContractApi
+import io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs.CarFetchHttpException
 import io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs.CarFetcher
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHashOverrides
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentStorage
@@ -102,6 +103,46 @@ class RealDotNsResolverTest {
         assertTrue(result.isFailure)
         assertTrue(resolver.getProgressByDomain(domain).first() is DotNsLoadProgress.Failed)
         verify(carFetcher, times(3)).fetchCarToFile(any(), any())
+    }
+
+    // The resolver lock holds every other dotNS request while a download is retried, so a failure
+    // a retry cannot change has to fail at once.
+    @Test
+    fun `a gateway that refuses the content fails without a retry`() = runTest {
+        withUnpackedContentAfterDownload()
+        whenever(carFetcher.fetchCarToFile(any(), any()))
+            .thenReturn(Result.failure(CarFetchHttpException(404, "https://gateway/ipfs/content")))
+
+        val result = resolver().resolveToLocalUri(domain)
+
+        assertTrue(result.isFailure)
+        verify(carFetcher, times(1)).fetchCarToFile(any(), any())
+    }
+
+    @Test
+    fun `a content hash that is not a CID fails without a retry`() = runTest {
+        withUnpackedContentAfterDownload()
+        whenever(carFetcher.fetchCarToFile(any(), any()))
+            .thenReturn(Result.failure(IllegalArgumentException("not a CID")))
+
+        val result = resolver().resolveToLocalUri(domain)
+
+        assertTrue(result.isFailure)
+        verify(carFetcher, times(1)).fetchCarToFile(any(), any())
+    }
+
+    @Test
+    fun `a gateway server error is retried`() = runTest {
+        withUnpackedContentAfterDownload()
+        whenever(carFetcher.fetchCarToFile(any(), any())).thenReturn(
+            Result.failure(CarFetchHttpException(503, "https://gateway/ipfs/content")),
+            Result.success(File.createTempFile("dotns_car", ".car")),
+        )
+
+        val result = resolver().resolveToLocalUri(domain)
+
+        assertTrue(result.isSuccess)
+        verify(carFetcher, times(2)).fetchCarToFile(any(), any())
     }
 
     @After
