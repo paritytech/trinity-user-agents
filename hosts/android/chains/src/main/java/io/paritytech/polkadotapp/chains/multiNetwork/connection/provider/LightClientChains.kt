@@ -10,9 +10,9 @@ import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 object LightClientChains {
     fun of(environment: TestnetEnvironment): Set<String> = when (environment) {
         TestnetEnvironment.TESTNET -> setOf(
-            "48ab0689e87be8c502ace5f1c953baf4337daad39406f1e596c5f2fed5950fe6",
-            "f7d88e2e343e911c9a5c1a7e6ed53d06ef4cd73276fc3afff87062a1f6f90514",
-            "732abb4e3052154ebd9201a375b0aacf2d1fe7015700235c0a8b30d44b401c19",
+            "ff200163c489cfbdd64015b2f3328dc526a3c7265f9d2ef888f08886cd46a391",
+            "413886e711b79dd1bb8d8fdf0b5988670c63ac10fc7a91d52314c89003bed8e0",
+            "7f3a2a7ca80d660192d3e898968919c3abfbde64d77f0ca4ae9afe69682c17ee",
             "1c0a1c27946ca0e7def02955315633db590bc38b0c537936e423efeb6c554876",
         )
 

@@ -39,7 +39,7 @@ use truapi::latest::{
 use super::{
 	WorkerHold,
 	funding::lock,
-	funding_telemetry::{self, FundingAttributes as _, QuotesSettled, Region},
+	funding_telemetry::{self, QuotesSettled, Region},
 	services::RuntimeServices,
 };
 use crate::{
@@ -632,13 +632,15 @@ impl RuntimeServices {
 	}
 
 	/// Ask `provider_id` to price `ask`, holding its worker while it answers.
+	/// A provider the stack does not serve has no worker to hold, so it stays
+	/// silent until `deadline`.
 	async fn quote_one(
 		self: &Arc<Self>,
 		provider_id: ProductId,
 		ask: &FundingQuoteAsk,
 		deadline: Duration,
 	) -> FundingQuoteRow {
-		let hold = WorkerHold::acquire(self, &provider_id);
+		let hold = WorkerHold::acquire(self, &provider_id).ok();
 		// A worker the host is stopping keeps its link until its connection
 		// closes, and the one started in its place connects soon after: a
 		// quote that fails on a link is asked again on the next, within the
@@ -795,8 +797,8 @@ pub(crate) fn chosen_fact(
 	let fees = quote.provider_fee.saturating_add(quote.network_fee);
 	CoreEvent::new(crate::markers::FUNDING_PROVIDER_CHOSEN)
 		.flag("best", shown.and_then(|list| list.best.as_ref()) == Some(provider_id))
-		.tag("fee_bucket", funding_telemetry::fee_bucket(fees, quote.send_amount))
-		.tag("eta_bucket", funding_telemetry::eta_bucket(quote.eta_secs))
+		.label("fee_bucket", funding_telemetry::fee_bucket(fees, quote.send_amount))
+		.label("eta_bucket", funding_telemetry::eta_bucket(quote.eta_secs))
 		.count("rank", better as u64 + 1)
 		.count("quote_count", quoted.len() as u64)
 }

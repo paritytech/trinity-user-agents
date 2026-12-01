@@ -61,7 +61,7 @@ class LightClientTest {
     }
 
     private companion object {
-        const val PREVIEWNET_RELAY = "48ab0689e87be8c502ace5f1c953baf4337daad39406f1e596c5f2fed5950fe6"
+        const val PREVIEWNET_RELAY = "ff200163c489cfbdd64015b2f3328dc526a3c7265f9d2ef888f08886cd46a391"
         const val GENESIS_REQUEST = """{"jsonrpc":"2.0","id":1,"method":"chainSpec_v1_genesisHash","params":[]}"""
     }
 }

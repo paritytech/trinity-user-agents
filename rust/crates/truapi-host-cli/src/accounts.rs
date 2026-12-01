@@ -1,7 +1,6 @@
 use std::{
 	collections::BTreeSet,
 	fs::{self, OpenOptions},
-	io::Write,
 	path::{Path, PathBuf},
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -16,7 +15,11 @@ use truapi::host_logic::{
 	root_entropy::RootEntropy,
 };
 
-use crate::{attestation, network::Stack};
+use crate::{
+	attestation,
+	file_access::{self, FileAccess},
+	network::Stack,
+};
 use truapi::{statement_allowance as alloc, statement_allowance::collection::PersonhoodCollection};
 use zeroize::ZeroizeOnDrop;
 
@@ -177,13 +180,17 @@ pub struct AccountStore {
 /// syscall — the holder's timer can never be polled, so it never releases and
 /// the wait never ends. Refusing immediately makes the contention visible and
 /// keeps the runtime schedulable.
-struct AccountStoreLock {
+pub struct AccountStoreLock {
 	file: fs::File,
+	base_path: PathBuf,
 }
 
 impl AccountStoreLock {
-	fn acquire(base_path: &Path) -> Result<Self> {
-		fs::create_dir_all(base_path).with_context(|| format!("create {}", base_path.display()))?;
+	/// Takes the lock on the account store under `base_path`. Fails at once
+	/// when another process holds it.
+	pub fn acquire(base_path: &Path) -> Result<Self> {
+		file_access::create_dir_all(base_path, FileAccess::Private)
+			.with_context(|| format!("create {}", base_path.display()))?;
 		let path = base_path.join(ACCOUNT_STORE_LOCK_FILE);
 		let file = OpenOptions::new()
 			.create(true)
@@ -195,12 +202,31 @@ impl AccountStoreLock {
 		file.try_lock_exclusive().map_err(|err| {
 			anyhow::anyhow!(
 				"another truapi-host is using the account store at {} \
-                 ({err}); wait for it to finish or pass a different \
-                 --account-base-path",
+                 ({err}); wait for it to finish, then try again",
 				base_path.display()
 			)
 		})?;
-		Ok(Self { file })
+		Ok(Self { file, base_path: base_path.to_path_buf() })
+	}
+
+	/// Remove cached local accounts owned by one network and one durable Lite
+	/// username from the store this lock guards. Records for other networks
+	/// are always preserved.
+	pub fn remove_managed_accounts(&self, network_id: &str, lite_username: &str) -> Result<usize> {
+		if !self.base_path.join(ACCOUNT_STORE_FILE).is_file() {
+			return Ok(0);
+		}
+		let mut store = AccountStore::load(&self.base_path)?;
+		let before = store.data.accounts.len();
+		store
+			.data
+			.accounts
+			.retain(|record| record.network != network_id || record.lite_username != lite_username);
+		let removed = before - store.data.accounts.len();
+		if removed > 0 {
+			store.save()?;
+		}
+		Ok(removed)
 	}
 }
 
@@ -226,12 +252,9 @@ impl AccountStore {
 	}
 
 	pub fn save(&self) -> Result<()> {
-		if let Some(parent) = self.path.parent() {
-			fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-		}
 		let text = serde_json::to_string_pretty(&self.data)?;
-		write_secret_file(&self.path, text.as_bytes())
-			.with_context(|| format!("write {}", self.path.display()))
+		file_access::write_atomically(&self.path, text.as_bytes(), FileAccess::Private)?;
+		Ok(())
 	}
 
 	pub fn get(&self, network_id: &str, name: &str) -> Option<&AccountRecord> {
@@ -326,30 +349,6 @@ impl AccountStore {
 	}
 }
 
-/// Remove cached local accounts owned by one network and, optionally, one
-/// durable Lite username. Records for other networks are always preserved.
-pub fn remove_managed_accounts(
-	base_path: &Path,
-	network_id: &str,
-	lite_username: Option<&str>,
-) -> Result<usize> {
-	if !base_path.join(ACCOUNT_STORE_FILE).is_file() {
-		return Ok(0);
-	}
-	let _lock = AccountStoreLock::acquire(base_path)?;
-	let mut store = AccountStore::load(base_path)?;
-	let before = store.data.accounts.len();
-	store.data.accounts.retain(|record| {
-		record.network != network_id ||
-			lite_username.is_some_and(|username| record.lite_username != username)
-	});
-	let removed = before - store.data.accounts.len();
-	if removed > 0 {
-		store.save()?;
-	}
-	Ok(removed)
-}
-
 pub async fn resolve_signer(config: ResolveSignerConfig<'_>) -> Result<ResolvedSigner> {
 	if let Some(mnemonic) = config.mnemonic {
 		let entropy = root_entropy_from_mnemonic(&mnemonic)?;
@@ -361,9 +360,10 @@ pub async fn resolve_signer(config: ResolveSignerConfig<'_>) -> Result<ResolvedS
 	let _lock = AccountStoreLock::acquire(config.base_path)?;
 	let mut store = AccountStore::load(config.base_path)?;
 	if let Some(name) = config.account {
-		let record = store.get(config.network.namespace(), &name).cloned().with_context(|| {
-			format!("account {name:?} not found for {}", config.network.namespace())
-		})?;
+		let record =
+			store.get(config.network.state_directory(), &name).cloned().with_context(|| {
+				format!("account {name:?} not found for {}", config.network.state_label())
+			})?;
 		let record = ensure_record_ready(
 			&mut store,
 			config.network,
@@ -375,7 +375,7 @@ pub async fn resolve_signer(config: ResolveSignerConfig<'_>) -> Result<ResolvedS
 	}
 
 	let period = current_statement_period()?;
-	if let Some(record) = store.auto_candidate(config.network.namespace(), period) {
+	if let Some(record) = store.auto_candidate(config.network.state_directory(), period) {
 		let record = ensure_record_ready(
 			&mut store,
 			config.network,
@@ -386,7 +386,7 @@ pub async fn resolve_signer(config: ResolveSignerConfig<'_>) -> Result<ResolvedS
 		return resolved_from_record(record, true);
 	}
 
-	if let Some(record) = store.pending_auto_candidate(config.network.namespace()) {
+	if let Some(record) = store.pending_auto_candidate(config.network.state_directory()) {
 		let refreshed = ensure_record_ready(
 			&mut store,
 			config.network,
@@ -456,7 +456,7 @@ pub fn persist_imported_signer(
 	network: &Stack,
 	imported: &ImportedSigner,
 ) -> Result<SignerAccount> {
-	let network_id = network.namespace();
+	let network_id = network.state_directory();
 	let _lock = AccountStoreLock::acquire(base_path)?;
 	let mut store = AccountStore::load(base_path)?;
 	let public_key_hex = format!("0x{}", hex::encode(imported.public_key));
@@ -498,7 +498,7 @@ pub fn resolve_cached_signer(
 	network: &Stack,
 	account: Option<&str>,
 ) -> Result<Option<ResolvedSigner>> {
-	let network_id = network.namespace();
+	let network_id = network.state_directory();
 	let _lock = AccountStoreLock::acquire(base_path)?;
 	let store = AccountStore::load(base_path)?;
 	let (record, auto_managed) = if let Some(name) = account {
@@ -519,12 +519,12 @@ pub fn resolve_cached_signer(
 
 pub fn mark_account_exhausted(
 	base_path: &Path,
-	network_id: &str,
+	network: &Stack,
 	name: &str,
 	period: u32,
 ) -> Result<()> {
 	let _lock = AccountStoreLock::acquire(base_path)?;
-	AccountStore::load(base_path)?.mark_exhausted(network_id, name, period)
+	AccountStore::load(base_path)?.mark_exhausted(network.state_directory(), name, period)
 }
 
 pub fn current_statement_period() -> Result<u32> {
@@ -542,7 +542,7 @@ async fn create_auto_account(
 	reserved_username: Option<&str>,
 ) -> Result<AccountRecord> {
 	let lite_username = lite_username_base(username_prefix)?;
-	let name = store.next_auto_name(network.namespace());
+	let name = store.next_auto_name(network.state_directory());
 	let mnemonic = Mnemonic::generate(12).context("generate BIP-39 mnemonic")?.to_string();
 	let identity = identity_from_mnemonic(&mnemonic, network.tld())?;
 
@@ -555,7 +555,7 @@ async fn create_auto_account(
 
 	let mut record = AccountRecord {
 		name,
-		network: network.namespace().to_owned(),
+		network: network.state_directory().to_owned(),
 		mnemonic,
 		lite_username,
 		public_key_hex: format!("0x{}", hex::encode(identity.public_key)),
@@ -859,48 +859,6 @@ fn lite_username_base(prefix: &str) -> Result<String> {
 
 fn now_unix() -> u64 {
 	SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
-}
-
-/// Replaces the file at `path` with `bytes` atomically, readable and
-/// writable by its owner only on Unix.
-pub fn write_secret_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-	let tmp_path = temp_path(path);
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-		let mut file = OpenOptions::new()
-			.create(true)
-			.truncate(true)
-			.write(true)
-			.mode(0o600)
-			.open(&tmp_path)?;
-		file.write_all(bytes)?;
-		fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
-		file.sync_all()?;
-		drop(file);
-		fs::rename(&tmp_path, path)?;
-		fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-		sync_parent(path)
-	}
-	#[cfg(not(unix))]
-	{
-		fs::write(&tmp_path, bytes)?;
-		let _ = fs::remove_file(path);
-		fs::rename(&tmp_path, path)
-	}
-}
-
-fn temp_path(path: &Path) -> PathBuf {
-	let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or(ACCOUNT_STORE_FILE);
-	path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()))
-}
-
-#[cfg(unix)]
-fn sync_parent(path: &Path) -> std::io::Result<()> {
-	if let Some(parent) = path.parent() {
-		fs::File::open(parent)?.sync_all()?;
-	}
-	Ok(())
 }
 
 #[cfg(test)]

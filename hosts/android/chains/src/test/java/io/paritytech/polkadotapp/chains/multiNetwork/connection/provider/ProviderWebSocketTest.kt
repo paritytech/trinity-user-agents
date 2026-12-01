@@ -199,7 +199,7 @@ class ProviderWebSocketTest {
         const val HEAD = "0x01"
         const val GOING_AWAY = 1001
         const val SLOW_HANDSHAKE_MILLIS = 500L
-        const val PREVIEWNET_RELAY = "48ab0689e87be8c502ace5f1c953baf4337daad39406f1e596c5f2fed5950fe6"
+        const val PREVIEWNET_RELAY = "ff200163c489cfbdd64015b2f3328dc526a3c7265f9d2ef888f08886cd46a391"
         val TIMEOUT = 10.seconds
     }
 }

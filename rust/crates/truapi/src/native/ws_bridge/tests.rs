@@ -1,5 +1,8 @@
 use super::*;
-use crate::platform::{HostInfo, PlatformInfo, ProductContext, ProductId, SigningHostConfig};
+use crate::{
+	logging::{CoreAttribute, CoreAttributeValue},
+	platform::{HostInfo, PlatformInfo, ProductContext, ProductId, SigningHostConfig},
+};
 use parity_scale_codec::{Decode, Encode};
 use truapi::v01;
 
@@ -26,7 +29,7 @@ fn runtime_factory_for(platform: Arc<StubPlatform>) -> Arc<dyn WsProductRuntimeF
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		crate::test_support::paseo_test_stack(),
+		crate::test_support::dot_test_stack(),
 	)
 	.expect("test signing host config is valid");
 	let runtime = Arc::new(HostRuntime::<SigningHost>::new(platform, config, Spawner::for_test()));
@@ -35,7 +38,27 @@ fn runtime_factory_for(platform: Arc<StubPlatform>) -> Arc<dyn WsProductRuntimeF
 }
 
 fn no_log() -> BridgeLogger {
-	Arc::new(|_, _| {})
+	Arc::new(|_| {})
+}
+
+/// The count `key` carries, where the event carries it as one.
+fn count_of(attributes: &[CoreAttribute], key: &str) -> Option<u64> {
+	attributes.iter().find(|attribute| attribute.key == key).and_then(|attribute| {
+		match attribute.value {
+			CoreAttributeValue::Count { value } => Some(value),
+			_ => None,
+		}
+	})
+}
+
+/// The text `key` carries, where the event carries it as text.
+fn text_of(attributes: &[CoreAttribute], key: &str) -> Option<String> {
+	attributes.iter().find(|attribute| attribute.key == key).and_then(|attribute| {
+		match &attribute.value {
+			CoreAttributeValue::Text { value } => Some(value.clone()),
+			_ => None,
+		}
+	})
 }
 
 fn connect(port: u16, token: &str) -> tokio::runtime::Runtime {
@@ -589,42 +612,44 @@ fn recording_logger() -> (BridgeLogger, Arc<Mutex<Vec<String>>>) {
 	let markers = Arc::new(Mutex::new(Vec::new()));
 	let logger: BridgeLogger = Arc::new({
 		let markers = markers.clone();
-		move |marker, _| markers.lock().expect("markers mutex poisoned").push(marker.to_string())
+		move |event: CoreEvent| {
+			markers.lock().expect("markers mutex poisoned").push(event.marker().target.to_string())
+		}
 	});
 	(logger, markers)
 }
 
-/// Markers paired with their detail, as the host callback receives them.
-type LoggedLines = Arc<Mutex<Vec<(String, String)>>>;
+/// Markers paired with what they carry, as the host callback receives them.
+type LoggedEvents = Arc<Mutex<Vec<(String, Vec<CoreAttribute>)>>>;
 
-fn recording_detail_logger() -> (BridgeLogger, LoggedLines) {
-	let lines = Arc::new(Mutex::new(Vec::new()));
+fn recording_detail_logger() -> (BridgeLogger, LoggedEvents) {
+	let events = Arc::new(Mutex::new(Vec::new()));
 	let logger: BridgeLogger = Arc::new({
-		let lines = lines.clone();
-		move |marker, detail| {
-			lines
+		let events = events.clone();
+		move |event: CoreEvent| {
+			events
 				.lock()
-				.expect("log lines mutex poisoned")
-				.push((marker.to_string(), detail.to_string()))
+				.expect("logged events mutex poisoned")
+				.push((event.marker().target.to_string(), event.attributes().to_vec()))
 		}
 	});
-	(logger, lines)
+	(logger, events)
 }
 
-fn logged_detail(lines: &LoggedLines, marker: &str) -> Option<String> {
-	lines
+fn logged_attributes(events: &LoggedEvents, marker: &str) -> Option<Vec<CoreAttribute>> {
+	events
 		.lock()
-		.expect("log lines mutex poisoned")
+		.expect("logged events mutex poisoned")
 		.iter()
 		.find(|(logged, _)| logged == marker)
-		.map(|(_, detail)| detail.clone())
+		.map(|(_, attributes)| attributes.clone())
 }
 
 /// A host reading its log can tell a connection that was released from one
 /// that is still held, which is what a leaked product socket looks like.
 #[test]
 fn a_connection_reports_what_its_execution_holds_as_it_opens_and_closes() {
-	let (logger, lines) = recording_detail_logger();
+	let (logger, events) = recording_detail_logger();
 	let socket = bind_loopback(0).expect("bind");
 	let port = socket.local_addr().expect("local addr").port();
 	let registry = Arc::new(WsBridgeRegistry::default());
@@ -642,22 +667,23 @@ fn a_connection_reports_what_its_execution_holds_as_it_opens_and_closes() {
 		rt.block_on(async { tokio_tungstenite::connect_async(&url).await.expect("dial") });
 
 	crate::test_support::wait_until(
-		|| logged_detail(&lines, markers::WS_BRIDGE_CONNECTION_OPEN.target).is_some(),
+		|| logged_attributes(&events, markers::WS_BRIDGE_CONNECTION_OPEN.target).is_some(),
 		"the connection never reported itself open",
 	);
-	let opened =
-		logged_detail(&lines, markers::WS_BRIDGE_CONNECTION_OPEN.target).expect("an open marker");
-	assert!(opened.contains("holds 1 of"), "open marker did not count the connection: {opened}");
+	let opened = logged_attributes(&events, markers::WS_BRIDGE_CONNECTION_OPEN.target)
+		.expect("an open marker");
+	assert_eq!(count_of(&opened, "open"), Some(1), "open marker did not count the connection");
+	assert_eq!(count_of(&opened, "limit"), Some(MAX_WS_CONNECTIONS_PER_EXECUTION as u64));
 
 	drop(ws);
 	drop(rt);
 	crate::test_support::wait_until(
-		|| logged_detail(&lines, markers::WS_BRIDGE_CONNECTION_CLOSED.target).is_some(),
+		|| logged_attributes(&events, markers::WS_BRIDGE_CONNECTION_CLOSED.target).is_some(),
 		"the connection never reported itself closed",
 	);
-	let closed = logged_detail(&lines, markers::WS_BRIDGE_CONNECTION_CLOSED.target)
+	let closed = logged_attributes(&events, markers::WS_BRIDGE_CONNECTION_CLOSED.target)
 		.expect("a closed marker");
-	assert!(closed.contains("holds 0 of"), "closed marker did not release the slot: {closed}");
+	assert_eq!(count_of(&closed, "open"), Some(0), "closed marker did not release the slot");
 	listener.stop(true);
 }
 
@@ -1044,4 +1070,150 @@ fn three_tokens_route_to_their_own_factory_only() {
 	assert_eq!(calls[2].load(Ordering::SeqCst), 0, "a sibling's factory must not be invoked");
 
 	drop(bridge);
+}
+
+/// The bridge's details are the one place the design doc singles out, because
+/// the detail differs every time. These three hold the labels themselves, and
+/// `no_bridge_marker_is_logged_with_an_errors_own_text` below holds the call
+/// sites that reach for them.
+#[test]
+fn a_socket_error_leaves_as_its_kind_and_not_its_sentence() {
+	let err = io::Error::new(io::ErrorKind::ConnectionReset, "connection reset by peer at /tmp/x");
+	let event = with_socket_cause(CoreEvent::new(markers::WS_BRIDGE_ACCEPT_ERROR), &err);
+	let carried = event.attributes();
+
+	assert_eq!(text_of(carried, "kind").as_deref(), Some("io"));
+	assert_eq!(text_of(carried, "io").as_deref(), Some("ConnectionReset"));
+	assert!(
+		!carried.iter().any(|attribute| format!("{attribute:?}").contains("/tmp/x")),
+		"{carried:?} carries the error's own sentence"
+	);
+}
+
+#[test]
+fn a_websocket_error_leaves_as_its_variant_and_not_what_the_peer_wrote() {
+	let closed = with_ws_cause(CoreEvent::new(markers::WS_BRIDGE_READ_ERROR), &WsError::ConnectionClosed);
+	assert_eq!(text_of(closed.attributes(), "kind").as_deref(), Some("connection_closed"));
+
+	let io_err = io::Error::new(io::ErrorKind::BrokenPipe, "a path the peer named");
+	let behind_io =
+		with_ws_cause(CoreEvent::new(markers::WS_BRIDGE_READ_ERROR), &WsError::Io(io_err));
+	let carried = behind_io.attributes();
+
+	assert_eq!(text_of(carried, "kind").as_deref(), Some("io"));
+	assert_eq!(text_of(carried, "io").as_deref(), Some("BrokenPipe"));
+	assert!(
+		!carried.iter().any(|attribute| format!("{attribute:?}").contains("a path the peer named")),
+		"{carried:?} carries the io sentence"
+	);
+}
+
+#[test]
+fn an_undecodable_frame_leaves_without_the_decoders_reason() {
+	let err = crate::ProductRuntimeError::InvalidFrame {
+		reason: "expected one of 7 variants, found 240 at offset 3".to_owned(),
+	};
+
+	assert_eq!(runtime_label(&err), "invalid_frame");
+}
+
+/// Holds the call sites rather than the labels. A detail built from an error's
+/// own `Display` compiles, passes every other test here, and ships a peer's
+/// close reason or an operating system sentence to Sentry, so the one thing
+/// worth asserting is that no bridge marker is logged with one. Reading the
+/// source is the only way to assert about a call site that no test drives.
+#[test]
+fn no_bridge_marker_is_logged_with_an_errors_own_text() {
+	let source = include_str!("../ws_bridge.rs");
+	let mut offenders = Vec::new();
+	let mut checked = 0;
+	let mut rest = source;
+	while let Some(at) = rest.find("markers::WS_BRIDGE_") {
+		let tail = &rest[at..];
+		rest = &tail[1..];
+		let name: String = tail["markers::".len()..]
+			.chars()
+			.take_while(|character| character.is_ascii_uppercase() || *character == '_')
+			.collect();
+		let Some(marker) = markers::MARKERS.iter().find(|marker| constant_of(marker) == name)
+		else {
+			continue;
+		};
+		// A local marker may name the peer that reached the bridge, so only an
+		// exported one is held to this.
+		if marker.class == markers::MarkerClass::Local {
+			continue;
+		}
+		checked += 1;
+		// The statement the marker is raised in, which is where its attributes
+		// are written. Cutting at the marker's own call would stop at the paren
+		// closing `CoreEvent::new` and read none of them.
+		let statement = tail.split(';').next().unwrap_or(tail);
+		if statement.contains("to_string()") {
+			offenders
+				.push(format!("{name}: {}", statement.lines().next().unwrap_or(statement).trim()));
+		}
+	}
+
+	assert!(checked > 0, "no exported bridge marker was found to read");
+	assert!(
+		offenders.is_empty(),
+		"a bridge attribute carries an error's own text rather than a typed label: {offenders:#?}"
+	);
+}
+
+/// The helpers write their attributes behind a call, where the test that reads
+/// the crate's source cannot follow them. Building each event here drives the
+/// builder's own check instead: a key or a kind the entry does not declare is
+/// dropped, so a wrong declaration shows up as a missing attribute.
+#[test]
+fn every_marker_the_cause_helpers_feed_declares_what_they_write() {
+	let broken_pipe = || io::Error::new(io::ErrorKind::BrokenPipe, "a path the system named");
+
+	for marker in [
+		markers::WS_BRIDGE_ACCEPT_ERROR,
+		markers::WS_BRIDGE_LISTENER_LOST,
+		markers::WS_BRIDGE_RELISTEN_FAILED,
+	] {
+		let event = with_socket_cause(CoreEvent::new(marker), &broken_pipe());
+		assert_eq!(
+			(
+				text_of(event.attributes(), "kind").as_deref(),
+				text_of(event.attributes(), "io").as_deref()
+			),
+			(Some("io"), Some("BrokenPipe")),
+			"{} does not declare the socket cause the bridge writes",
+			marker.target
+		);
+	}
+
+	for marker in [
+		markers::WS_BRIDGE_HANDSHAKE_ERROR,
+		markers::WS_BRIDGE_READ_ERROR,
+		markers::WS_BRIDGE_SEND_ERROR,
+	] {
+		let behind_io = with_ws_cause(CoreEvent::new(marker), &WsError::Io(broken_pipe()));
+		assert_eq!(
+			(
+				text_of(behind_io.attributes(), "kind").as_deref(),
+				text_of(behind_io.attributes(), "io").as_deref()
+			),
+			(Some("io"), Some("BrokenPipe")),
+			"{} does not declare the io cause the bridge writes",
+			marker.target
+		);
+
+		let variant = with_ws_cause(CoreEvent::new(marker), &WsError::ConnectionClosed);
+		assert_eq!(
+			text_of(variant.attributes(), "kind").as_deref(),
+			Some("connection_closed"),
+			"{} does not declare the variant the bridge writes",
+			marker.target
+		);
+	}
+}
+
+/// The constant naming `marker`, as the bridge's call sites spell it.
+fn constant_of(marker: &markers::Marker) -> String {
+	marker.target.trim_start_matches("truapi.").replace('.', "_").to_uppercase()
 }
