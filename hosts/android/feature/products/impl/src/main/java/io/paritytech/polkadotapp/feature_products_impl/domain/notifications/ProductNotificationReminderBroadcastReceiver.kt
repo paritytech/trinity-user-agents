@@ -48,7 +48,7 @@ class ProductNotificationReminderBroadcastReceiver : BroadcastReceiver() {
                     productId,
                     notificationId,
                     scheduledAt = null,
-                    ProductNotificationReason.BOOKING_MISSING,
+                    SuppressedReason.BOOKING_MISSING,
                 )
                 return@launchAsyncJob
             }

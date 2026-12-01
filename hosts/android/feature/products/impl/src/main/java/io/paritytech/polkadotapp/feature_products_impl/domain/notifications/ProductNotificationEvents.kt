@@ -40,16 +40,19 @@ enum class ProductNotificationStep(val value: String) {
     val eventName: String get() = "host.product_notification.$value"
 }
 
-/** [issueKind] is the [CriticalIssue] kind of a broken booking, null for a booking the host refused or held back. */
-enum class ProductNotificationReason(val value: String, val issueKind: String?) {
+/** [issueKind] is the [CriticalIssue] kind of a broken booking, null for a booking the host refused. */
+enum class NotScheduledReason(val value: String, val issueKind: String?) {
     LIMIT_REACHED("limit_reached", issueKind = null),
     ID_COLLISION("id_collision", issueKind = "id-collision"),
     ADD_FAILED("add_failed", issueKind = "add-failed"),
     STORE_FAILED("store_failed", issueKind = "store-failed"),
     READ_FAILED("read_failed", issueKind = "read-failed"),
-    NOTIFICATIONS_DISABLED("notifications_disabled", issueKind = null),
-    CHANNEL_BLOCKED("channel_blocked", issueKind = null),
-    BOOKING_MISSING("booking_missing", issueKind = null),
+}
+
+enum class SuppressedReason(val value: String) {
+    NOTIFICATIONS_DISABLED("notifications_disabled"),
+    CHANNEL_BLOCKED("channel_blocked"),
+    BOOKING_MISSING("booking_missing"),
 }
 
 /**
@@ -62,14 +65,15 @@ internal fun HostEventOrigin.productNotification(
     step: ProductNotificationStep,
     productId: String,
     notificationId: Int?,
-    reason: ProductNotificationReason?,
+    reason: String?,
+    level: HostEventLevel,
     scheduledAtMillis: Long?,
     deliveredAtMillis: Long?,
 ): HostEvent {
     val tags = buildMap {
         putAll(baseTags())
         put("product_notification.product_id", productId)
-        reason?.let { put("product_notification.reason", it.value) }
+        reason?.let { put("product_notification.reason", it) }
     }
     val extras = buildMap<String, Any> {
         putAll(baseExtras())
@@ -77,6 +81,5 @@ internal fun HostEventOrigin.productNotification(
         scheduledAtMillis?.let { put("product_notification.scheduled_at_unix_ms", it) }
         deliveredAtMillis?.let { put("product_notification.delivered_at_unix_ms", it) }
     }
-    val level = if (reason?.issueKind == null) HostEventLevel.INFO else HostEventLevel.ERROR
     return HostEvent(name = step.eventName, tags = tags, extras = extras, level = level)
 }

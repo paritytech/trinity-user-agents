@@ -15,8 +15,8 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.Noti
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.PRODUCT_NOTIFICATION_INTENT_MARKER
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.PRODUCT_NOTIFICATION_INTENT_NOTIFICATION_ID
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.PRODUCT_NOTIFICATION_INTENT_PRODUCT_ID
-import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.ProductNotificationReason
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.ProductNotificationTelemetry
+import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.SuppressedReason
 import uniffi.truapi.ProductId
 import javax.inject.Inject
 import kotlin.time.ExperimentalTime
@@ -63,11 +63,11 @@ class ProductNotificationPublisher @Inject constructor(
     }
 }
 
-internal val PublishOutcome.suppressedReason: ProductNotificationReason?
+internal val PublishOutcome.suppressedReason: SuppressedReason?
     get() = when (this) {
         PublishOutcome.POSTED -> null
-        PublishOutcome.NOTIFICATIONS_DISABLED -> ProductNotificationReason.NOTIFICATIONS_DISABLED
-        PublishOutcome.CHANNEL_BLOCKED -> ProductNotificationReason.CHANNEL_BLOCKED
+        PublishOutcome.NOTIFICATIONS_DISABLED -> SuppressedReason.NOTIFICATIONS_DISABLED
+        PublishOutcome.CHANNEL_BLOCKED -> SuppressedReason.CHANNEL_BLOCKED
     }
 
 /** The title a product names, or its id so the notification still says which product sent it. */

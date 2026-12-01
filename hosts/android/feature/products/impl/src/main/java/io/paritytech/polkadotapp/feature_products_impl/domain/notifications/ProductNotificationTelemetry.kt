@@ -5,6 +5,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.notifications
 import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssue
 import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssueCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
+import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.common.utils.logFailure
@@ -34,10 +35,11 @@ class ProductNotificationTelemetry @Inject internal constructor(
     fun notScheduled(
         productId: ProductId,
         notificationId: NotificationId?,
-        reason: ProductNotificationReason,
+        reason: NotScheduledReason,
         error: Throwable?,
     ) {
-        report(ProductNotificationStep.NOT_SCHEDULED, productId, notificationId, reason)
+        val level = if (reason.issueKind == null) HostEventLevel.INFO else HostEventLevel.ERROR
+        report(ProductNotificationStep.NOT_SCHEDULED, productId, notificationId, reason.value, level)
         reason.issueKind?.let { kind ->
             runCatching { issueCapture.capture(CriticalIssue(flow = ISSUE_FLOW, kind = kind, error = error)) }
                 .logFailure("Failed to capture product notification issue")
@@ -51,8 +53,15 @@ class ProductNotificationTelemetry @Inject internal constructor(
         productId: ProductId,
         notificationId: NotificationId,
         scheduledAt: Instant?,
-        reason: ProductNotificationReason,
-    ) = report(ProductNotificationStep.SUPPRESSED, productId, notificationId, reason, scheduledAt, delivered = true)
+        reason: SuppressedReason,
+    ) = report(
+        ProductNotificationStep.SUPPRESSED,
+        productId,
+        notificationId,
+        reason.value,
+        scheduledAt = scheduledAt,
+        delivered = true,
+    )
 
     fun cancelled(productId: ProductId, notificationId: NotificationId) =
         report(ProductNotificationStep.CANCELLED, productId, notificationId)
@@ -64,7 +73,8 @@ class ProductNotificationTelemetry @Inject internal constructor(
         step: ProductNotificationStep,
         productId: ProductId,
         notificationId: NotificationId?,
-        reason: ProductNotificationReason? = null,
+        reason: String? = null,
+        level: HostEventLevel = HostEventLevel.INFO,
         scheduledAt: Instant? = null,
         delivered: Boolean = false,
     ) {
@@ -75,6 +85,7 @@ class ProductNotificationTelemetry @Inject internal constructor(
                     productId = productId.value,
                     notificationId = notificationId?.value,
                     reason = reason,
+                    level = level,
                     scheduledAtMillis = scheduledAt?.toEpochMilliseconds(),
                     deliveredAtMillis = if (delivered) timeProvider.now().toEpochMilliseconds() else null,
                 )

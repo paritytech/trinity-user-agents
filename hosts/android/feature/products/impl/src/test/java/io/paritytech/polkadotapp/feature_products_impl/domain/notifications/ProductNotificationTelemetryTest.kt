@@ -69,7 +69,7 @@ class ProductNotificationTelemetryTest {
     fun `not scheduled without an id has no id tag`() {
         // When
         val events = captured {
-            notScheduled(product, notificationId = null, ProductNotificationReason.LIMIT_REACHED, error = null)
+            notScheduled(product, notificationId = null, NotScheduledReason.LIMIT_REACHED, error = null)
         }
 
         // Then
@@ -86,23 +86,20 @@ class ProductNotificationTelemetryTest {
     }
 
     @Test
-    fun `a booking that broke is an error and one the host refused or held back is info`() {
+    fun `a booking that broke is an error and one the host refused is info`() {
         // When
-        val levels = ProductNotificationReason.entries.associateWith { reason ->
+        val levels = NotScheduledReason.entries.associateWith { reason ->
             captured { notScheduled(product, booking, reason, error = null) }.single().level
         }
 
         // Then
         assertEquals(
             mapOf(
-                ProductNotificationReason.LIMIT_REACHED to HostEventLevel.INFO,
-                ProductNotificationReason.ID_COLLISION to HostEventLevel.ERROR,
-                ProductNotificationReason.ADD_FAILED to HostEventLevel.ERROR,
-                ProductNotificationReason.STORE_FAILED to HostEventLevel.ERROR,
-                ProductNotificationReason.READ_FAILED to HostEventLevel.ERROR,
-                ProductNotificationReason.NOTIFICATIONS_DISABLED to HostEventLevel.INFO,
-                ProductNotificationReason.CHANNEL_BLOCKED to HostEventLevel.INFO,
-                ProductNotificationReason.BOOKING_MISSING to HostEventLevel.INFO,
+                NotScheduledReason.LIMIT_REACHED to HostEventLevel.INFO,
+                NotScheduledReason.ID_COLLISION to HostEventLevel.ERROR,
+                NotScheduledReason.ADD_FAILED to HostEventLevel.ERROR,
+                NotScheduledReason.STORE_FAILED to HostEventLevel.ERROR,
+                NotScheduledReason.READ_FAILED to HostEventLevel.ERROR,
             ),
             levels,
         )
@@ -114,21 +111,18 @@ class ProductNotificationTelemetryTest {
         val error = IllegalStateException("disk full")
 
         // When
-        val issues = ProductNotificationReason.entries.associateWith { reason ->
+        val issues = NotScheduledReason.entries.associateWith { reason ->
             capturedIssues { notScheduled(product, booking, reason, error) }
         }
 
         // Then
         assertEquals(
             mapOf(
-                ProductNotificationReason.LIMIT_REACHED to emptyList(),
-                ProductNotificationReason.ID_COLLISION to listOf(issue("id-collision", error)),
-                ProductNotificationReason.ADD_FAILED to listOf(issue("add-failed", error)),
-                ProductNotificationReason.STORE_FAILED to listOf(issue("store-failed", error)),
-                ProductNotificationReason.READ_FAILED to listOf(issue("read-failed", error)),
-                ProductNotificationReason.NOTIFICATIONS_DISABLED to emptyList(),
-                ProductNotificationReason.CHANNEL_BLOCKED to emptyList(),
-                ProductNotificationReason.BOOKING_MISSING to emptyList<CriticalIssue>(),
+                NotScheduledReason.LIMIT_REACHED to emptyList(),
+                NotScheduledReason.ID_COLLISION to listOf(issue("id-collision", error)),
+                NotScheduledReason.ADD_FAILED to listOf(issue("add-failed", error)),
+                NotScheduledReason.STORE_FAILED to listOf(issue("store-failed", error)),
+                NotScheduledReason.READ_FAILED to listOf(issue("read-failed", error)),
             ),
             issues,
         )
@@ -147,10 +141,10 @@ class ProductNotificationTelemetryTest {
         )
 
         // When
-        suppressedReasons.forEach { reason -> telemetry.suppressed(product, booking, scheduledAt = null, reason) }
+        SuppressedReason.entries.forEach { reason -> telemetry.suppressed(product, booking, scheduledAt = null, reason) }
 
         // Then
-        assertEquals(List(suppressedReasons.size) { HostEventLevel.INFO }, events.map { it.level })
+        assertEquals(List(SuppressedReason.entries.size) { HostEventLevel.INFO }, events.map { it.level })
         assertEquals(emptyList<CriticalIssue>(), issues)
     }
 
@@ -179,7 +173,7 @@ class ProductNotificationTelemetryTest {
     fun `suppressed carries the reason`() {
         // When
         val events = captured {
-            suppressed(product, booking, scheduledAt = null, ProductNotificationReason.NOTIFICATIONS_DISABLED)
+            suppressed(product, booking, scheduledAt = null, SuppressedReason.NOTIFICATIONS_DISABLED)
         }
 
         // Then
@@ -311,10 +305,5 @@ class ProductNotificationTelemetryTest {
         )
         val baseExtras = mapOf<String, Any>("host.app_build" to 42L)
         val bookingExtras = baseExtras + ("product_notification.id" to 7L)
-        val suppressedReasons = listOf(
-            ProductNotificationReason.NOTIFICATIONS_DISABLED,
-            ProductNotificationReason.CHANNEL_BLOCKED,
-            ProductNotificationReason.BOOKING_MISSING,
-        )
     }
 }
