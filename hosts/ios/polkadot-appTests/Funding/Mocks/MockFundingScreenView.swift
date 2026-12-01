@@ -12,6 +12,7 @@ final class MockFundingScreenView {
     private(set) var token: FundingTokenViewModel?
     private(set) var providers: FundingProvidersViewModel?
     private(set) var deposit: FundingDepositViewModel?
+    private(set) var depositQRCode: UIImage?
     private(set) var progress: FundingProgressViewModel?
     private(set) var cancelConfirm: FundingCancelConfirmViewModel?
 
@@ -64,8 +65,9 @@ extension MockFundingScreenView: FundingProvidersViewProtocol {
 }
 
 extension MockFundingScreenView: FundingDepositViewProtocol {
-    func didReceive(viewModel: FundingDepositViewModel) {
+    func didReceive(viewModel: FundingDepositViewModel, qrCode: UIImage?) {
         deposit = viewModel
+        depositQRCode = qrCode
         changes.signal()
     }
 }
