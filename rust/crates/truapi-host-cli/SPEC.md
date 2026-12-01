@@ -1618,8 +1618,13 @@ directory. The new user's existing product/core state is loaded.
 
 A username that changes, as when a lookup after a wipe finds a new one, keeps
 the account's directory and its permissions and product KV. Another account
-that gets the username has its own. Directories named by username, which older
-releases wrote, are not read.
+that gets the username has its own.
+
+A directory named by username, which older releases wrote, is mounted on the
+first start after the update while `current-user` still names it. When the
+session connects, the transient authentication keys move to the account's
+directory as on any switch, so the user stays signed in. The permissions and
+product KV stay behind, and the directory is not mounted again.
 
 Remembered pairing scripts are scoped to whichever bootstrap/user directory is
 active. Resolving another user loads that directory's `session.json`.
