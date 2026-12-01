@@ -15,8 +15,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.truapi.ImageRef
 import uniffi.truapi.ImageSource
 import uniffi.truapi.MaterialFailure
@@ -24,6 +26,7 @@ import uniffi.truapi.NodeMaterials
 import uniffi.truapi.ReadyLayer
 import uniffi.truapi.ResolvedMaterials
 import uniffi.truapi.materialNoise
+import kotlin.time.Duration.Companion.seconds
 
 internal sealed interface NodeDraw {
     data object Plain : NodeDraw
@@ -42,7 +45,7 @@ internal sealed interface NodeDraw {
 internal class PreparedLayers(val layers: List<ReadyLayer>, val images: Map<Pair<Int, Int>, Bitmap>, val noise: ByteArray)
 
 // One per card, kept across the card's resolutions and copies, so a node keeps its last output while the next
-// face resolves and a dropped node stays dropped when its card scrolls away and back. It runs in the card's
+// face resolves and a failed node stays plain when its card scrolls away and back. It runs in the card's
 // ViewModel scope, which loads the layers' images and reports failures, so the surfaces only draw. Main thread only.
 internal class CardMaterials(
     resolution: MaterialsResolution,
@@ -53,6 +56,7 @@ internal class CardMaterials(
     private val shown = MutableStateFlow(resolution)
     private val lastLayers = mutableMapOf<Int, NodeDraw.Layers>()
     private val dropped = mutableMapOf<Int, NodeDraw.Layers?>()
+    private val retries = mutableMapOf<Int, Job>()
     private val images = mutableMapOf<Int, Map<ImageSource, Bitmap>>()
     private val preparations = mutableMapOf<Int, Preparation>()
     private var noise: Pair<UInt, ByteArray>? = null
@@ -78,6 +82,7 @@ internal class CardMaterials(
         if (node in dropped) {
             if (draw == NodeDraw.Plain || dropped[node] == draw) return NodeDraw.Plain
             dropped.remove(node)
+            retries.remove(node)?.cancel()
         }
         if (draw is NodeDraw.Layers) lastLayers[node] = draw
         return draw
@@ -97,7 +102,19 @@ internal class CardMaterials(
 
     // Stepping down for performance is not a failure, so the product is not told.
     fun tooSlow(node: Int) {
-        if (node !in dropped) drop(node)
+        if (node in dropped) return
+        drop(node)
+        retries[node] = scope.launch {
+            gl.monitorStrain().use {
+                while (true) {
+                    gl.allPlain.first { !it }
+                    if (withTimeoutOrNull(CALM_PERIOD) { gl.allPlain.first { it } } == null) break
+                }
+            }
+            dropped.remove(node)
+            retries.remove(node)
+            changes.value++
+        }
     }
 
     fun surface(node: Int, onFirstFrame: () -> Unit): MaterialsSurface {
@@ -153,6 +170,10 @@ internal class CardMaterials(
     private fun drop(node: Int) {
         dropped[node] = (nodeMaterials(node) as? NodeMaterials.Ready)?.let { NodeDraw.Layers(it.layers) } ?: lastLayers[node]
         changes.value++
+    }
+
+    private companion object {
+        val CALM_PERIOD = 30.seconds
     }
 
     private class Preparation(val draw: NodeDraw.Layers, val noiseSeed: UInt, val job: Job, val ready: StateFlow<PreparedLayers?>)
