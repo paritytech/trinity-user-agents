@@ -6,7 +6,6 @@ import SwiftUI
 /// below the lowest minimum a provider has refused with there.
 struct FundingNetworkView: View {
     struct Actions {
-        let back: () -> Void
         let chooseNetwork: (String) -> Void
     }
 
@@ -15,8 +14,6 @@ struct FundingNetworkView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.medium) {
-            FundingScreenHeader(title: String(localized: .Funding.networkTitle), onBack: actions.back)
-
             if viewModel.rows.isEmpty {
                 Text(.Funding.errorNoProvider)
                     .typography(.bodyMedium)
@@ -33,6 +30,7 @@ struct FundingNetworkView: View {
             }
         }
         .fundingScreen()
+        .navigationTitle(String(localized: .Funding.networkTitle))
     }
 
     private func row(_ network: FundingNetworkViewModel.Row) -> some View {

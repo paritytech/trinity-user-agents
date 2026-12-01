@@ -5,7 +5,7 @@ final class FundingCountryViewController: FundingScreenController<FundingCountry
 
     init(presenter: FundingCountryPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .country, onLoad: presenter.setup)
+        super.init(screen: .country, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -23,7 +23,6 @@ extension FundingCountryViewController: FundingCountryViewProtocol {
 private extension FundingCountryViewController {
     var actions: FundingCountryView.Actions {
         FundingCountryView.Actions(
-            back: presenter.back,
             chooseCountry: presenter.chooseCountry
         )
     }

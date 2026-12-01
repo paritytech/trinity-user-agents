@@ -5,7 +5,6 @@ import SwiftUI
 /// The tokens the providers take on the chosen network.
 struct FundingTokenView: View {
     struct Actions {
-        let back: () -> Void
         let chooseToken: (String) -> Void
     }
 
@@ -14,8 +13,6 @@ struct FundingTokenView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.medium) {
-            FundingScreenHeader(title: String(localized: .Funding.tokenTitle), onBack: actions.back)
-
             if let network = viewModel.network {
                 HStack {
                     Text(.Funding.tokenNetworkSelected)
@@ -46,5 +43,6 @@ struct FundingTokenView: View {
             }
         }
         .fundingScreen()
+        .navigationTitle(String(localized: .Funding.tokenTitle))
     }
 }

@@ -5,7 +5,7 @@ final class FundingDepositViewController: FundingScreenController<FundingDeposit
 
     init(presenter: FundingDepositPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .deposit, onLoad: presenter.setup)
+        super.init(screen: .deposit, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -23,7 +23,6 @@ extension FundingDepositViewController: FundingDepositViewProtocol {
 private extension FundingDepositViewController {
     var actions: FundingDepositView.Actions {
         FundingDepositView.Actions(
-            back: presenter.back,
             close: presenter.close,
             confirmCancel: presenter.confirmCancel,
             showProgress: presenter.showProgress,

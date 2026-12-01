@@ -5,7 +5,7 @@ final class FundingFeesViewController: FundingScreenController<FundingFeesView> 
 
     init(presenter: FundingFeesPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .fees, onLoad: presenter.setup)
+        super.init(screen: .fees, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)

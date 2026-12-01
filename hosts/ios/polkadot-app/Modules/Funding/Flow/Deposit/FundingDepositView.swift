@@ -7,7 +7,6 @@ import TrUAPIHost
 /// waits for them.
 struct FundingDepositView: View {
     struct Actions {
-        let back: () -> Void
         let close: () -> Void
         let confirmCancel: () -> Void
         let showProgress: () -> Void
@@ -21,8 +20,6 @@ struct FundingDepositView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: viewModel.title, onBack: actions.back)
-
             ScrollView {
                 content
             }
@@ -48,6 +45,7 @@ struct FundingDepositView: View {
             if seen { actions.showProgress() }
         }
         .fundingScreen()
+        .navigationTitle(viewModel.title)
     }
 }
 

@@ -5,7 +5,7 @@ final class FundingNetworkViewController: FundingScreenController<FundingNetwork
 
     init(presenter: FundingNetworkPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .network, onLoad: presenter.setup)
+        super.init(screen: .network, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -23,7 +23,6 @@ extension FundingNetworkViewController: FundingNetworkViewProtocol {
 private extension FundingNetworkViewController {
     var actions: FundingNetworkView.Actions {
         FundingNetworkView.Actions(
-            back: presenter.back,
             chooseNetwork: presenter.chooseNetwork
         )
     }

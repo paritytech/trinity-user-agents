@@ -5,7 +5,7 @@ final class FundingProvidersViewController: FundingScreenController<FundingProvi
 
     init(presenter: FundingProvidersPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .providers, onLoad: presenter.setup)
+        super.init(screen: .providers, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -23,7 +23,6 @@ extension FundingProvidersViewController: FundingProvidersViewProtocol {
 private extension FundingProvidersViewController {
     var actions: FundingProviderListView.Actions {
         FundingProviderListView.Actions(
-            back: presenter.back,
             chooseProvider: presenter.chooseProvider
         )
     }

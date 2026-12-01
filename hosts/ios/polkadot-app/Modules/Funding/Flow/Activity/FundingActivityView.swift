@@ -8,7 +8,6 @@ struct FundingActivityActions {
     let open: (FundingActivityItem) -> Void
     let showHistory: () -> Void
     let startNew: () -> Void
-    let back: () -> Void
 }
 
 /// Top-ups and withdrawals on one screen: those in flight under In progress,
@@ -19,8 +18,6 @@ struct FundingHistoryView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: String(localized: .Funding.historyTitle), onBack: actions.back)
-
             if model.state.inFlight.isEmpty, model.state.history.isEmpty {
                 Text(.Funding.historyEmpty)
                     .typography(.bodyMedium)
@@ -38,6 +35,7 @@ struct FundingHistoryView: View {
                 }
             }
         }
+        .navigationTitle(String(localized: .Funding.historyTitle))
     }
 
     @ViewBuilder
@@ -69,19 +67,6 @@ struct FundingPendingView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            HStack {
-                Text(verbatim: title)
-                    .typography(.bodyLargeEmphasized)
-                    .foregroundStyle(.fgPrimary)
-                Spacer()
-                Button(action: actions.showHistory) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 16, weight: .semibold))
-                }
-                .buttonStyle(.dsIcon(style: .secondary, shape: .pill, size: .small))
-                .accessibilityLabel(Text(.Funding.historyTitle))
-            }
-
             ScrollView {
                 VStack(spacing: DSSpacings.small) {
                     ForEach(items) { item in
@@ -95,6 +80,15 @@ struct FundingPendingView: View {
             }
 
             DSButton(buttonTitle, expands: true, action: actions.startNew)
+        }
+        .navigationTitle(title)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: actions.showHistory) {
+                    Image(systemName: "clock.arrow.circlepath")
+                }
+                .accessibilityLabel(Text(.Funding.historyTitle))
+            }
         }
     }
 

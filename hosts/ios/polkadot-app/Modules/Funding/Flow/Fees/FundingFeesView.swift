@@ -15,8 +15,6 @@ struct FundingFeesView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: String(localized: .Funding.feesTitle), onBack: actions.back)
-
             if let fees = viewModel.breakdown {
                 breakdown(fees)
             }
@@ -26,6 +24,7 @@ struct FundingFeesView: View {
             DSButton(.Common.back, style: .secondary, expands: true, action: actions.back)
         }
         .fundingScreen()
+        .navigationTitle(String(localized: .Funding.feesTitle))
     }
 }
 
