@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_videogame_impl.domain.notifications
 
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
+import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.baseExtras
@@ -51,7 +52,10 @@ enum class GameReminderDelivery(val value: String) {
 }
 
 enum class GameReminderSkipReason(val value: String) {
-    NOT_AUTHORIZED("not_authorized"),
+    NOTIFICATIONS_REFUSED("notifications_refused"),
+    ALARMS_REFUSED("alarms_refused"),
+    ALARM_PROMPT_UNAVAILABLE("alarm_prompt_unavailable"),
+    CALENDAR_REFUSED("calendar_refused"),
     START_IN_PAST("start_in_past"),
     FAILED("failed"),
 }
@@ -104,5 +108,5 @@ private fun GameReminderEvent.toHostEvent(origin: HostEventOrigin, nowMillis: Lo
             put("reminder.delay_after_start_ms", nowMillis - startsAt)
         }
     }
-    return HostEvent(name = event.eventName(), tags = tags, extras = extras)
+    return HostEvent(name = event.eventName(), level = HostEventLevel.INFO, tags = tags, extras = extras)
 }

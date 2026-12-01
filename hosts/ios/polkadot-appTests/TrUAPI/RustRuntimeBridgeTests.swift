@@ -84,7 +84,7 @@ private func makeBridge(
     productStorageFails: Bool = false,
     hostProvider: ProductHostProviding = StubHostProvider(),
     themeManager: MockThemeManager = MockThemeManager(),
-    cardFace: (any ExpandedCardFaceShowing)? = nil,
+    card: (any ExpandedCardCovering)? = nil,
     router: MockNavigationRouter? = nil
 ) -> RustProductExecutionBridge {
     let router = router ?? MockNavigationRouter()
@@ -112,7 +112,7 @@ private func makeBridge(
         hostProvider: hostProvider,
         themeManager: themeManager,
         logger: Logger.shared
-    ), cardFace: cardFace)
+    ), card: card)
 }
 
 // MARK: - Tests
@@ -213,51 +213,101 @@ struct RustRuntimeBridgeTests {
 
     // MARK: gameReminders
 
-    @Test(arguments: [
-        (true, false, true, [MockReminderPermissionAsker.Ask.alarm]),
-        (true, true, true, [.alarm]),
-        (false, true, false, [.alarm, .notifications]),
-    ])
-    func scheduleReminderPrefersAnAlarmOverANotification(
-        alarmAllowed: Bool,
-        notificationsAllowed: Bool,
-        ringsAlarm: Bool,
-        asked: [MockReminderPermissionAsker.Ask]
-    ) async throws {
+    @Test func scheduleReminderRingsAnAlarmAndAddsTheGameToTheCalendar() async throws {
         let gameReminders = MockGameReminderScheduler()
         let asker = MockReminderPermissionAsker()
-        asker.alarmAllowed = alarmAllowed
-        asker.notificationsAllowed = notificationsAllowed
+        asker.alarmAllowed = true
         let bridge = makeBridge(
-            productId: try! ProductId("game.dot"),
+            productId: try ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
 
-        try await bridge.scheduleReminder(startsAt: 2_000_000_000_000)
+        let reply = try await bridge.scheduleReminder(startsAt: 2_000_000_000_000)
 
-        #expect(asker.asked == asked)
-        #expect(gameReminders.scheduled == [
-            .init(
-                productId: try! ProductId("game.dot"),
-                startsAt: Date(timeIntervalSince1970: 2_000_000_000),
-                ringAlarm: ringsAlarm,
-                addCalendarEvent: true
-            )
-        ])
+        #expect(reply == HostRemindNextGameResponse(alarm: .granted, notifications: .notAsked, calendar: .granted))
+        #expect(asker.asked == [.alarm, .calendar])
+        #expect(gameReminders.scheduled == [try gameReminderCall(ringAlarm: true)])
     }
 
-    @Test func scheduleReminderRejectsWhenTheOSAllowsNeitherAlarmsNorNotifications() async {
+    /// Below iOS 26.1 there is no alarm, so notifications deliver the reminder.
+    @Test func scheduleReminderWithoutAnAlarmNotifiesAndAddsTheGameToTheCalendar() async throws {
         let gameReminders = MockGameReminderScheduler()
-        let bridge = makeBridge(gameReminders: gameReminders)
+        let asker = MockReminderPermissionAsker()
+        asker.alarmAvailable = false
+        asker.notificationsAllowed = true
+        let bridge = makeBridge(
+            productId: try ProductId("game.dot"),
+            gameReminders: gameReminders,
+            reminderPermissionAsker: asker
+        )
 
-        await #expect {
-            try await bridge.scheduleReminder(startsAt: 2_000_000_000_000)
-        } throws: { error in
-            guard case HostRejection.Rejected = error else { return false }
-            return true
-        }
+        let reply = try await bridge.scheduleReminder(startsAt: 2_000_000_000_000)
+
+        #expect(reply == HostRemindNextGameResponse(alarm: .notAsked, notifications: .granted, calendar: .granted))
+        #expect(asker.asked == [.notifications, .calendar])
+        #expect(gameReminders.scheduled == [try gameReminderCall(ringAlarm: false)])
+    }
+
+    @Test func scheduleReminderRejectsWhenCalendarAccessIsRefused() async throws {
+        let gameReminders = MockGameReminderScheduler()
+        let asker = MockReminderPermissionAsker()
+        asker.alarmAllowed = true
+        asker.calendarAllowed = false
+        let bridge = makeBridge(
+            productId: try ProductId("game.dot"),
+            gameReminders: gameReminders,
+            reminderPermissionAsker: asker
+        )
+
+        let reason = await rejectionReason { _ = try await bridge.scheduleReminder(startsAt: 2_000_000_000_000) }
+
+        #expect(reason == "calendar access is turned off")
+        #expect(asker.asked == [.alarm, .calendar])
         #expect(gameReminders.scheduled.isEmpty)
+        #expect(gameReminders.refused == [try gameReminderRefusal(.calendarRefused)])
+        #expect(gameReminders.cancelled.isEmpty)
+    }
+
+    /// From iOS 26.1 the alarm is required: notifications are not a fallback.
+    @Test func scheduleReminderRejectsARefusedAlarmWithoutAskingAnythingElse() async throws {
+        let gameReminders = MockGameReminderScheduler()
+        let asker = MockReminderPermissionAsker()
+        asker.alarmAllowed = false
+        asker.notificationsAllowed = true
+        let bridge = makeBridge(
+            productId: try ProductId("game.dot"),
+            gameReminders: gameReminders,
+            reminderPermissionAsker: asker
+        )
+
+        let reason = await rejectionReason { _ = try await bridge.scheduleReminder(startsAt: 2_000_000_000_000) }
+
+        #expect(reason == "alarms are turned off")
+        #expect(asker.asked == [.alarm])
+        #expect(gameReminders.scheduled.isEmpty)
+        #expect(gameReminders.refused == [try gameReminderRefusal(.alarmsRefused)])
+        #expect(gameReminders.cancelled.isEmpty)
+    }
+
+    @Test func scheduleReminderWithoutAnAlarmRejectsRefusedNotificationsWithoutAskingTheCalendar() async throws {
+        let gameReminders = MockGameReminderScheduler()
+        let asker = MockReminderPermissionAsker()
+        asker.alarmAvailable = false
+        asker.notificationsAllowed = false
+        let bridge = makeBridge(
+            productId: try ProductId("game.dot"),
+            gameReminders: gameReminders,
+            reminderPermissionAsker: asker
+        )
+
+        let reason = await rejectionReason { _ = try await bridge.scheduleReminder(startsAt: 2_000_000_000_000) }
+
+        #expect(reason == "notifications are not allowed")
+        #expect(asker.asked == [.notifications])
+        #expect(gameReminders.scheduled.isEmpty)
+        #expect(gameReminders.refused == [try gameReminderRefusal(.notificationsRefused)])
+        #expect(gameReminders.cancelled.isEmpty)
     }
 
     // MARK: remotePermission
@@ -577,26 +627,26 @@ struct RustRuntimeBridgeTests {
         #expect(await presenter.confirm(review: review, from: "test.product.dot") == false)
     }
 
-    // MARK: setExpandedCardFaceShown
+    // MARK: setExpandedCardCovered
 
     /// Called through `HostBridge` as the core does: an override whose signature drifts would lose
     /// to the default and answer `.unsupported`.
     @MainActor
-    @Test func expandedCardFaceReachesTheCardsFace() async throws {
-        let face = StubCardFace()
-        let bridge: HostBridge = makeBridge(cardFace: face)
+    @Test func expandedCardCoverReachesTheCard() async throws {
+        let card = StubCoveredCard()
+        let bridge: HostBridge = makeBridge(card: card)
 
-        #expect(try await bridge.setExpandedCardFaceShown(shown: false) == .userMoving)
-        #expect(face.requests == [false])
+        #expect(try await bridge.setExpandedCardCovered(covered: true) == .userMoving)
+        #expect(card.requests == [true])
     }
 
     @MainActor
-    @Test func expandedCardFaceIsNotPresentedOnceTheCardIsGone() async throws {
-        var face: StubCardFace? = StubCardFace()
-        let bridge: HostBridge = makeBridge(cardFace: face)
-        face = nil
+    @Test func expandedCardCoverIsNotPresentedOnceTheCardIsGone() async throws {
+        var card: StubCoveredCard? = StubCoveredCard()
+        let bridge: HostBridge = makeBridge(card: card)
+        card = nil
 
-        #expect(try await bridge.setExpandedCardFaceShown(shown: false) == .notPresented)
+        #expect(try await bridge.setExpandedCardCovered(covered: true) == .notPresented)
     }
 
     // MARK: attach
@@ -725,5 +775,33 @@ struct RustRuntimeBridgeTests {
         let read = try bridge.coreStorage.read(key: key)
 
         #expect(read == value)
+    }
+}
+
+private func gameReminderCall(ringAlarm: Bool) throws -> MockGameReminderScheduler.Call {
+    try .init(
+        productId: ProductId("game.dot"),
+        startsAt: Date(timeIntervalSince1970: 2_000_000_000),
+        ringAlarm: ringAlarm,
+        addCalendarEvent: true
+    )
+}
+
+private func gameReminderRefusal(
+    _ reason: GameReminderEvent.SkipReason
+) throws -> MockGameReminderScheduler.Refusal {
+    try .init(productId: ProductId("game.dot"), startsAt: Date(timeIntervalSince1970: 2_000_000_000), reason: reason)
+}
+
+/// The reason of the host rejection `body` threw, nil when it returned, or the
+/// description of any other error.
+private func rejectionReason(_ body: () async throws -> Void) async -> String? {
+    do {
+        try await body()
+        return nil
+    } catch let HostRejection.Rejected(reason) {
+        return reason
+    } catch {
+        return "\(error)"
     }
 }
