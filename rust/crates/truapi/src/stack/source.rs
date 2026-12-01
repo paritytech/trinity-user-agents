@@ -141,8 +141,9 @@ pub struct StackStatus {
 	/// The verified descriptor the core runs, as plain descriptor JSON with
 	/// the fields this core knows. The host's own features read their chains
 	/// and services from it. On a stack allowed reserved values its relay
-	/// `lightSpec` is the bundled copy's. It carries no signature: open a
-	/// light client from the bundled descriptor.
+	/// `lightSpec` is the bundled copy's, or for an imported stack that of the
+	/// copy this run started from. It carries no signature: open a light
+	/// client from the bundled descriptor.
 	pub descriptor: String,
 	/// The descriptor's `generation`, which changes when the stack restarts
 	/// its chains. Key cached chain data by it, such as a light client's
@@ -512,8 +513,8 @@ impl StackSource {
 				{
 					self.warned_of_pinned_change = Some(*sequence);
 					tracing::warn!(
-						"refused a copy signed with the stack's key: {error}; if its operator did \
-						 not publish it, the key is compromised"
+						"refused a copy of the stack descriptor: {error}; if its operator did \
+						 not publish it, the stack's key or server is compromised"
 					);
 				}
 				match refusal {

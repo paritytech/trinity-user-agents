@@ -45,6 +45,7 @@ pub trait StackRecords: Send + Sync {
 /// lower `sequence`. A record that only drops the `ETag` of the copy the core
 /// held replaces no record the core ignores: that record may be one another
 /// build sharing the store takes.
+///
 /// A stack without a key has no rollback protection (RFC 1), so its record
 /// is always replaced.
 pub struct ReplaceCheck {

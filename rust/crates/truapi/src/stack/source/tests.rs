@@ -783,9 +783,9 @@ fn a_signed_copy_that_changes_a_pin_is_logged_as_a_warning() {
 
 	assert_eq!(
 		lines,
-		["truapi.tracing.warn truapi::stack::source: refused a copy signed with the stack's key: \
-		  stack descriptor changes a chain's genesisHash, which its first copy pins; if its \
-		  operator did not publish it, the key is compromised"]
+		["truapi.tracing.warn truapi::stack::source: refused a copy of the stack \
+		  descriptor: stack descriptor changes a chain's genesisHash, which its first copy pins; \
+		  if its operator did not publish it, the stack's key or server is compromised"]
 	);
 }
 
@@ -804,9 +804,9 @@ fn a_refused_copy_is_warned_about_once() {
 	let mut source = load_reserving(&bundled, None, ReservedValuesPolicy::ALLOWED);
 	let warning = |field: &str| {
 		format!(
-			"truapi.tracing.warn truapi::stack::source: refused a copy signed with the stack's \
-			 key: stack descriptor changes {field}, which its first copy pins; if its operator \
-			 did not publish it, the key is compromised"
+			"truapi.tracing.warn truapi::stack::source: refused a copy of the stack \
+			 descriptor: stack descriptor changes {field}, which its first copy pins; if its \
+			 operator did not publish it, the stack's key or server is compromised"
 		)
 	};
 
