@@ -129,26 +129,16 @@ fn parses_all_operational_commands() {
 		Ok(ShellCommand::Funding(FundingCommand::Close("fs_abc".to_string())))
 	);
 	assert_eq!(
-		parse_command("/funding returned fs_abc https://ramp.example/done?id=7"),
-		Ok(ShellCommand::Funding(FundingCommand::Returned(
-			"fs_abc".to_string(),
-			"https://ramp.example/done?id=7".to_string()
-		)))
-	);
-	assert_eq!(
-		parse_command("/funding history"),
-		Ok(ShellCommand::Funding(FundingCommand::History))
-	);
-	assert_eq!(
 		parse_command(r#"/funding write fs_abc fundtest:action:fs_abc {"kind": "wallet-sent"}"#),
-		Ok(ShellCommand::Funding(FundingCommand::Write(
-			"fs_abc".to_string(),
-			"fundtest:action:fs_abc".to_string(),
-			r#"{"kind": "wallet-sent"}"#.to_string()
-		)))
+		Ok(ShellCommand::Funding(FundingCommand::Write {
+			intent: "fs_abc".to_string(),
+			key: "fundtest:action:fs_abc".to_string(),
+			value: r#"{"kind": "wallet-sent"}"#.to_string(),
+		}))
 	);
 	assert!(parse_command("/funding write fs_abc key").is_err());
 	assert!(parse_command("/funding cancel").is_err());
+	assert!(parse_command("/funding cancel fs_abc extra").is_err());
 	assert!(parse_command("/funding").is_err());
 	assert_eq!(parse_command("/devices"), Ok(ShellCommand::Devices(DeviceCommand::List)));
 	assert_eq!(

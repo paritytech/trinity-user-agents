@@ -46,7 +46,6 @@ mod transcript;
 mod update;
 mod username_search;
 mod worker_host;
-mod worker_sandbox;
 
 use std::{
 	collections::HashMap,
@@ -61,7 +60,7 @@ use std::{
 	time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{
 	ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 	parser::ValueSource,
@@ -563,19 +562,8 @@ fn script_project_directory(base_path: Option<PathBuf>) -> PathBuf {
 	base_path.unwrap_or_else(default_base_path).join("scripts")
 }
 
-fn main() -> Result<()> {
-	// A worker launch re-enters the binary to confine itself before anything
-	// else runs, and becomes the worker.
-	if let Some(arguments) = worker_sandbox::requested() {
-		worker_sandbox::enter(arguments);
-	}
-	tokio::runtime::Builder::new_multi_thread()
-		.enable_all()
-		.build()?
-		.block_on(run())
-}
-
-async fn run() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
 	let matches = Cli::command().get_matches();
 	let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
 	let debugger = cli
@@ -2739,13 +2727,9 @@ async fn renew_pairing_allowances(
 	Ok(())
 }
 
-/// Renew tracked statement-store allowances now, reporting each target.
-/// Take the user's commands from a stdin that is not a terminal while a
-/// script runs, so a battery can act as the user: `/funding` acts on a
-/// session and `/approval` changes how confirmations are answered. A prompt
-/// still has no terminal to ask on, so under manual approval it is refused.
-/// Each command acts on the session current when it arrives, as the host may
-/// switch to another one, such as one provisioned after the script started.
+/// While a script runs, read `/funding` commands from a stdin that is not a
+/// terminal, so a battery can act as the user. Each one acts on the session
+/// current when it arrives, as the host may switch sessions meanwhile.
 fn read_script_user_commands(sessions: Arc<frame_server::SwitchableSigningRuntime>) {
 	tokio::spawn(async move {
 		use tokio::io::AsyncBufReadExt;
@@ -2754,29 +2738,13 @@ fn read_script_user_commands(sessions: Arc<frame_server::SwitchableSigningRuntim
 			if line.trim().is_empty() {
 				continue;
 			}
-			let runtime = sessions.current();
-			let platform = sessions.current_platform();
-			let set_approval = |policy: ApprovalPolicy| {
-				if let Some(platform) = &platform {
-					platform.set_approval_policy(policy);
-				}
-			};
 			let done = match parse_command(&line) {
 				Ok(ShellCommand::Funding(command)) => {
-					run_funding(&runtime, platform.as_deref(), command).await
+					let platform = sessions.current_platform();
+					run_funding(&sessions.current(), platform.as_deref(), command).await
 				},
-				Ok(ShellCommand::Approval(ApprovalCommand::Manual)) => {
-					set_approval(ApprovalPolicy::Prompt);
-					Ok("Approval mode set to manual".to_string())
-				},
-				Ok(ShellCommand::Approval(ApprovalCommand::Automatic)) => {
-					set_approval(approval_policy(true));
-					Ok("Approval mode set to automatic".to_string())
-				},
-				Ok(_) => {
-					Err(anyhow::anyhow!("{} is not available while a script runs", line.trim()))
-				},
-				Err(error) => Err(anyhow::anyhow!(error)),
+				Ok(_) => Err(anyhow!("only /funding is available while a script runs")),
+				Err(error) => Err(anyhow!(error)),
 			};
 			match done {
 				Ok(done) => terminal_ui::output_success(done, None),
@@ -2787,78 +2755,35 @@ fn read_script_user_commands(sessions: Arc<frame_server::SwitchableSigningRuntim
 }
 
 /// Act on a funding session as the user, and say what that did. `platform`
-/// holds the provider storage a `/funding write` writes to.
+/// holds the provider storage `/funding write` writes to.
 async fn run_funding(
 	runtime: &HostRuntime<SigningHost>,
 	platform: Option<&CliPlatform>,
 	command: FundingCommand,
 ) -> Result<String> {
 	match command {
-		FundingCommand::Cancel(intent) => {
-			let outcome = funding_host::cancel(runtime, &intent)
-				.await
-				.map_err(|reason| anyhow::anyhow!("cancelling {intent} failed: {reason}"))?;
-			Ok(format!("Cancel of {intent}: {outcome}"))
-		},
 		FundingCommand::Sessions => {
-			let lines: Vec<String> = funding_host::sessions(runtime)
-				.into_iter()
-				.map(|(intent, status)| format!("{intent} {status}"))
-				.collect();
+			let lines = funding_host::sessions(runtime);
 			Ok(if lines.is_empty() { "No funding sessions".to_string() } else { lines.join("\n") })
 		},
-		FundingCommand::Close(intent) => Ok(
-			if funding_host::answer_frame(&intent, truapi::latest::FundingFrameOutcome::Dismissed) {
-				format!("Closed the provider's screen for {intent}")
-			} else {
-				format!("No provider screen is open for {intent}")
-			},
-		),
-		FundingCommand::Returned(intent, url) => Ok(
-			if funding_host::answer_frame(
-				&intent,
-				truapi::latest::FundingFrameOutcome::Returned { url },
-			) {
-				format!("Answered the provider's screen for {intent}")
-			} else {
-				format!("No provider screen is open for {intent}")
-			},
-		),
-		FundingCommand::Write(intent, key, value) => {
-			let platform =
-				platform.ok_or_else(|| anyhow::anyhow!("no provider storage to write to"))?;
+		FundingCommand::Cancel(intent) => funding_host::cancel(runtime, &intent)
+			.await
+			.map_err(|reason| anyhow!("cancelling {intent} failed: {reason}")),
+		FundingCommand::Close(intent) => Ok(if funding_host::close_frame(&intent) {
+			format!("Closed the provider's screen for {intent}")
+		} else {
+			format!("No provider screen is open for {intent}")
+		}),
+		FundingCommand::Write { intent, key, value } => {
+			let platform = platform.context("no provider storage to write to")?;
 			funding_host::write_provider_storage(runtime, platform, &intent, key, value)
 				.await
-				.map_err(|reason| anyhow::anyhow!("writing for {intent} failed: {reason}"))
-		},
-		FundingCommand::History => {
-			let lines: Vec<String> = runtime
-				.funding_history()
-				.into_iter()
-				.map(|summary| {
-					format!(
-						"{} {:?} {} {:?}",
-						summary.intent,
-						summary.direction,
-						funding_amount(summary.amount),
-						summary.stage
-					)
-				})
-				.collect();
-			Ok(if lines.is_empty() {
-				"No ended funding sessions".to_string()
-			} else {
-				lines.join("\n")
-			})
+				.map_err(|reason| anyhow!("writing for {intent} failed: {reason}"))
 		},
 	}
 }
 
-/// A session's amount, or that the user picks it on the provider's screens.
-fn funding_amount(amount: Option<u128>) -> String {
-	amount.map_or_else(|| "amount open".to_string(), |amount| amount.to_string())
-}
-
+/// Renew tracked statement-store allowances now, reporting each target.
 async fn run_renew(session: &mut SigningHostSession) -> Result<()> {
 	use truapi::statement_allowance::renewal::TargetRenewalStatus;
 

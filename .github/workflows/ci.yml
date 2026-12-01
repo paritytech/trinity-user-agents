@@ -91,11 +91,6 @@ jobs:
       - name: Test launcher isolation from product configuration
         run: cargo test -p truapi-host-cli --bin truapi-host caller_configuration_cannot_execute_before_the_sandbox -- --include-ignored
 
-      # Runs a fixture worker under the Landlock sandbox the host puts
-      # published funding workers in.
-      - name: Test the published-worker sandbox
-        run: cargo test -p truapi-host-cli --bin truapi-host a_published_worker_reads_only_its_archive -- --include-ignored
-
   headless-install:
     name: Headless source install
     timeout-minutes: 30
@@ -156,13 +151,12 @@ jobs:
   funding-battery:
     name: Funding battery (CLI host)
     needs: [changes, codegen]
-    if: needs.changes.outputs.funding_battery == 'true'
+    if: needs.changes.outputs.cli_package == 'true'
     timeout-minutes: 30
     runs-on: ubuntu-latest
     env:
       TRUAPI_HOST_NO_UPDATE: "1"
-      # A fixed development signer, so the host signs in without provisioning
-      # an account on chain. Funding needs a session, not a funded account.
+      # A development signer: funding needs a session, not a funded account.
       HOST_CLI_SIGNER_MNEMONIC: "bottom drive obey lake curtain smoke basket hold race lonely fit walk"
       BATTERY_PHASE_TIMEOUT: "600"
     steps:
@@ -189,11 +183,8 @@ jobs:
         with:
           name: codegen-output
 
-      - name: Isolate the host state
-        run: echo "TRUAPI_HOST_BASE_PATH=$RUNNER_TEMP/funding-host-state" >> "$GITHUB_ENV"
-
       - name: Run the funding battery
-        run: make e2e-funding-cli
+        run: TRUAPI_HOST_BASE_PATH="$RUNNER_TEMP/funding-host-state" make e2e-funding-cli
 
       - name: Upload host logs and transcripts
         if: failure()
@@ -345,7 +336,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       cli_package: ${{ steps.filter.outputs.cli_package }}
-      funding_battery: ${{ steps.filter.outputs.funding_battery }}
       install_action: ${{ steps.filter.outputs.install_action }}
       workflows: ${{ steps.filter.outputs.workflows }}
       needs_changeset: ${{ steps.filter.outputs.needs_changeset }}
@@ -400,7 +390,6 @@ jobs:
           if [ -z "$base" ]; then
             {
               echo "cli_package=true"
-              echo "funding_battery=true"
               echo "install_action=true"
               echo "workflows=true"
             } >> "$GITHUB_OUTPUT"
@@ -425,10 +414,6 @@ jobs:
           # is the wrong place to find out one of them moved.
           gate cli_package '^(rust/crates/(truapi-host-cli|truapi|truapi-codegen|truapi-macros|trinity-stack)/|stacks/|js/container/|js/packages/truapi/(src/|package\.json$|tsconfig[^/]*\.json$)|Makefile$|nightly-toolchain$|Cargo\.toml$|Cargo\.lock$|package\.json$|package-lock\.json$|scripts/(codegen\.sh|build-cli-runner\.ts|cli-runner-package\.test\.ts)$|\.github/workflows/(ci|cli-package|release-cli)\.yml$)'
           gate install_action '^(\.github/actions/install-(truapi-host|trinity-stack)/|scripts/truapi-host-installer\.sh$|\.github/workflows/ci\.yml$)'
-          # The funding battery drives the core's funding and provider surface
-          # through the CLI host and the generated client, so it reads every
-          # crate the host is built from, the client, and the scripts it runs.
-          gate funding_battery '^(rust/crates/(truapi|truapi-host-cli|truapi-codegen|truapi-macros|truapi-provider|truapi-verifiable|trinity-stack)/|js/packages/truapi/(src/|package\.json$|tsconfig[^/]*\.json$)|js/container/|playground/(package\.json|yarn\.lock)$|scripts/(battery|codegen)\.sh$|Makefile$|nightly-toolchain$|Cargo\.toml$|Cargo\.lock$|package\.json$|package-lock\.json$|\.github/workflows/ci\.yml$)'
 
           # Include generators, dependency pins and package build configuration:
           # these can change a published artifact without touching its sources.
