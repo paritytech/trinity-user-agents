@@ -231,9 +231,10 @@ The [container permission boundary](js/container/README.md) documents the protec
 operations and the built-ins that remain mutable for product compatibility.
 Native bindings expose the canonical Rust domain and protocol value types;
 native-only adapter types are limited to lifecycle and callback behavior.
-On native hosts the core starts a worker on the first claim and stops it
-on the last release. During reload, observers see `Pending` until the replacement is ready.
-The runtime's worker engine opens each execution through
+The shared worker ledger requests a start on the first claim and a stop on the
+last release. The native `WorkerManager` starts and stops each attempt through
+its engine and publishes the execution when ready. During reload, observers see
+`Pending` until the replacement is ready. The engine opens each execution through
 its startup attempt. Web hosts receive `Start` and `Stop` through `requestWorkerTransition`.
 A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) gives the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)

@@ -6,9 +6,9 @@ mod engine;
 mod observer;
 mod registry;
 mod session;
+mod worker_manager;
 
 pub use attempt::NativeWorkerAttempt;
-pub use controller::install_controller;
 pub use engine::NativeWorkerEngine;
 pub use observer::{NativeWorkerExecutionObserver, NativeWorkerExecutionState};
-pub use session::Session;
+pub use worker_manager::WorkerManager;

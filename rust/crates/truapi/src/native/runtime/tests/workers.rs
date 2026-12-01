@@ -218,7 +218,7 @@ async fn a_stale_attempt_cannot_open_publish_or_stop_a_replacement() {
 #[tokio::test]
 async fn a_start_that_takes_too_long_is_stopped_and_retried() {
 	let (runtime, views, product) = setup();
-	runtime.workers.lock().as_mut().unwrap().startup_deadline = Duration::from_millis(50);
+	runtime.workers.session().unwrap().startup_deadline = Duration::from_millis(50);
 	let _claim = runtime.claim_worker(product);
 	let first = views.latest();
 	crate::test_support::wait_until(
@@ -264,6 +264,17 @@ async fn signing_out_revokes_open_workers_and_cancels_pending_starts() {
 	assert!(open(&pending).is_err());
 }
 
+#[tokio::test]
+async fn dropping_the_runtime_stops_a_worker_even_while_its_execution_is_held() {
+	let (runtime, engine, product) = setup();
+	let _claim = runtime.claim_worker(product);
+	let attempt = engine.latest();
+	let _execution = open(&attempt).unwrap();
+	drop(runtime);
+	let stopped = engine.stops.lock().unwrap().clone();
+	assert_eq!(stopped, [attempt.id()]);
+}
+
 /// Ends the session from inside its second `start` call.
 #[derive(Default)]
 struct EndsSessionWhileStarting {
@@ -298,7 +309,7 @@ impl NativeWorkerEngine for EndsSessionWhileStarting {
 		self.stops.lock().unwrap().push(EngineStop {
 			attempt,
 			during_start: self.starting.load(Ordering::Relaxed),
-			session_unlocked: runtime.workers.try_lock().is_some(),
+			session_unlocked: runtime.workers.session_is_unlocked(),
 		});
 	}
 }
