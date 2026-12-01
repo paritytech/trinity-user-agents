@@ -2,6 +2,7 @@ package io.parity.truapi
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -18,6 +19,7 @@ import okio.ByteString.Companion.toByteString
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,6 +37,29 @@ class WorkerReferenceTest {
     @After
     fun cleanUp() {
         directory.deleteRecursively()
+    }
+
+    @Test
+    fun aPendingWaitEndsWhenItsClaimIsReleasedOrTheSessionEnds() = runBlocking {
+        directory.mkdirs()
+        val bridge = InertHostBridge(context)
+        val workers = InstrumentedWorkerHost()
+        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
+            val product = ProductId.parse("worker.paseo").getOrThrow()
+            val chat = runtime.claimWorker(product)
+            val pocket = runtime.claimWorker(product)
+            withTimeout(10_000) {
+                val chatWait = async(start = CoroutineStart.UNDISPATCHED) { chat.waitForExecution() }
+                val pocketWait = async(start = CoroutineStart.UNDISPATCHED) { pocket.waitForExecution() }
+                chat.release()
+                assertNull(chatWait.await())
+                assertFalse(pocketWait.isCompleted)
+                runtime.close()
+                assertNull(pocketWait.await())
+                assertNull(pocket.waitForExecution())
+            }
+            pocket.release()
+        }
     }
 
     @Test
@@ -70,7 +95,8 @@ class WorkerReferenceTest {
                     withTimeout(10_000) {
                         received.receive()
                         assertTrue(attempt.moduleStarted())
-                        val face = execution.render(ProductRendererRenderRequest(RenderContext.PocketCard("loyalty"), byteArrayOf()))
+                        val ready = requireNotNull(pocket.waitForExecution())
+                        val face = ready.render(ProductRendererRenderRequest(RenderContext.PocketCard("loyalty"), byteArrayOf()))
                         val first = launch { face.collect {} }
                         received.receive()
                         first.cancelAndJoin()
@@ -79,6 +105,7 @@ class WorkerReferenceTest {
                         received.receive()
                         pocket.release()
                         pocket.release()
+                        assertNull(pocket.waitForExecution())
                         assertFalse(workers.stopped.isDone)
                         chat.release()
                         assertEquals(attempt.id(), workers.stopped.get(10, TimeUnit.SECONDS))

@@ -31,7 +31,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -56,9 +55,10 @@ class TrUAPIChatWorker(
     // The execution of the worker while it runs, which presses and the room list go to.
     private val execution: StateFlow<TrUAPIWorkerExecution?>
 
+    private val claim = runtime.claimWorker(productId)
+
     init {
         val workerJob = scope.coroutineContext.job
-        val claim = runtime.claimWorker(productId)
         workerJob.invokeOnCompletion {
             runCatching { claim.release() }
                 .onFailure { Timber.w(it, "TrUAPI worker claim release failed for %s", productId.value) }
@@ -161,16 +161,8 @@ class TrUAPIChatWorker(
         return Result.failure(IllegalArgumentException(reason))
     }
 
-    private suspend fun runningExecution(): TrUAPIWorkerExecution =
-        runtime.workerExecutionState(productId).mapNotNull { state ->
-            when (state) {
-                is WorkerExecutionState.Running -> state.execution
-                WorkerExecutionState.Idle, WorkerExecutionState.Pending -> null
-            }
-        }.first()
-
     private suspend fun awaitRunningExecution(): TrUAPIWorkerExecution =
-        withTimeoutOrNull(EXECUTION_WAIT_TIMEOUT) { runningExecution() }
+        withTimeoutOrNull(EXECUTION_WAIT_TIMEOUT) { claim.waitForExecution() }
             ?: throw IllegalStateException(
                 "TrUAPI worker for ${productId.value} did not report a running execution in time",
             )

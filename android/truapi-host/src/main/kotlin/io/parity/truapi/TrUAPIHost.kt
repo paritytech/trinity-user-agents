@@ -94,7 +94,6 @@ import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.NativeWorkerEngine
-import uniffi.truapi.NativeWorkerClaim
 import uniffi.truapi.NativeWorkerExecutionState
 import uniffi.truapi.NativeWorkerExecutionObserver
 import uniffi.truapi.NativeAnnouncedPairing
@@ -1118,7 +1117,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
 
     /** Report the latest startup state and subsequent replacements while collected. */
     fun workerExecutionState(productId: ProductId): Flow<WorkerExecutionState> = observedFlow {
-        inner.observeWorkerExecution(productId, object : NativeWorkerExecutionObserver {
+        observeWorkerExecution(productId, object : NativeWorkerExecutionObserver {
             override fun changed(state: NativeWorkerExecutionState) {
                 runCatching { trySend(state.toWorkerExecutionState()) }
             }
@@ -1129,8 +1128,12 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         })
     }
 
+    @Synchronized
+    private fun observeWorkerExecution(productId: ProductId, observer: NativeWorkerExecutionObserver): NativeSubscription? =
+        if (closed) null else inner.observeWorkerExecution(productId, observer)
+
     /** The first claim requests a worker start. Releasing the last claim requests a stop. */
-    fun claimWorker(productId: ProductId): NativeWorkerClaim = inner.claimWorker(productId)
+    fun claimWorker(productId: ProductId): WorkerClaim = WorkerClaim(inner.claimWorker(productId), workerExecutionState(productId))
 
     /**
      * Forget one product: revoke its grants and Allow once answers, then
@@ -1425,12 +1428,16 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
  * collection ends. Each emission replaces the last, so only the latest is kept
  * when the collector falls behind.
  */
-private fun <T> observedFlow(subscribe: ProducerScope<T>.() -> NativeSubscription): Flow<T> =
+private fun <T> observedFlow(subscribe: ProducerScope<T>.() -> NativeSubscription?): Flow<T> =
     callbackFlow {
         val subscription = subscribe()
-        awaitClose {
-            subscription.cancel()
-            subscription.close()
+        if (subscription == null) {
+            close()
+        } else {
+            awaitClose {
+                subscription.cancel()
+                subscription.close()
+            }
         }
     }.conflate()
 

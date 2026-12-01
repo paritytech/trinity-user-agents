@@ -1,11 +1,13 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
 import io.mockk.Runs
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.TrUAPIWorkerExecution
+import io.parity.truapi.WorkerClaim
 import io.parity.truapi.WorkerExecutionState
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
@@ -51,7 +53,6 @@ import uniffi.truapi.ChatActionPayload
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.HostChatActionSubscribeItem
 import uniffi.truapi.HostRendererActionSubscribeItem
-import uniffi.truapi.NativeWorkerClaim
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.ProductRuntimeException
@@ -66,7 +67,7 @@ class TrUAPIChatWorkerTest {
     private val messageType = "custom.widget"
     private val messageData = DataByteArray.empty()
 
-    private val claim: NativeWorkerClaim = mock()
+    private val claim = mockk<WorkerClaim>(relaxUnitFun = true)
 
     private fun TestScope.worker(
         runtime: TrUAPIHostRuntime = mock(),
@@ -80,6 +81,7 @@ class TrUAPIChatWorkerTest {
     private fun runningRuntime(execution: TrUAPIWorkerExecution): TrUAPIHostRuntime {
         val runtime: TrUAPIHostRuntime = mock()
         whenever(runtime.workerExecutionState(productId)).thenReturn(flowOf(WorkerExecutionState.Running(execution)))
+        coEvery { claim.waitForExecution() } returns execution
         return runtime
     }
 
@@ -377,6 +379,7 @@ class TrUAPIChatWorkerTest {
     @Test
     fun `onUserMessage gives up when no execution is ever reported`() = runTest {
         val runtime: TrUAPIHostRuntime = mock()
+        coEvery { claim.waitForExecution() } coAnswers { awaitCancellation() }
         whenever(runtime.workerExecutionState(productId)).thenReturn(MutableStateFlow(WorkerExecutionState.Pending))
         val worker = worker(runtime = runtime)
 
@@ -432,6 +435,7 @@ class TrUAPIChatWorkerTest {
     @Test
     fun `onUserMessage propagates a genuine cancellation instead of returning a Result`() = runTest {
         val runtime: TrUAPIHostRuntime = mock()
+        coEvery { claim.waitForExecution() } coAnswers { awaitCancellation() }
         whenever(runtime.workerExecutionState(productId)).thenReturn(flow { awaitCancellation() })
         val worker = worker(runtime = runtime)
 
@@ -484,11 +488,11 @@ class TrUAPIChatWorkerTest {
         worker(runtime = runtime, scope = workerScope)
 
         verify(runtime, times(1)).claimWorker(productId)
-        verify(claim, never()).release()
+        io.mockk.verify(exactly = 0) { claim.release() }
 
         workerScope.cancel()
         advanceUntilIdle()
 
-        verify(claim, times(1)).release()
+        io.mockk.verify(exactly = 1) { claim.release() }
     }
 }

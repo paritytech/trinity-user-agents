@@ -8,6 +8,7 @@ import io.mockk.verify
 import io.parity.truapi.MaterialsResolution
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.TrUAPIWorkerExecution
+import io.parity.truapi.WorkerClaim
 import io.parity.truapi.WorkerExecutionState
 import io.paritytech.polkadotapp.feature_products_api.domain.error.ProductResolutionError
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardId
@@ -45,7 +46,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.MaterialsProps
-import uniffi.truapi.NativeWorkerClaim
 import uniffi.truapi.ProductId
 import uniffi.truapi.RenderContext
 import uniffi.truapi.RendererNode
@@ -100,7 +100,7 @@ class TrUAPIPocketFaceStreamsTest {
             every { render(any()) } returns flow { emit(RendererNode.Nil); awaitCancellation() }
         }
         val states = MutableStateFlow<WorkerExecutionState>(WorkerExecutionState.Running(old))
-        val claim = mockk<NativeWorkerClaim>(relaxUnitFun = true)
+        val claim = mockk<WorkerClaim>(relaxUnitFun = true)
         val runtime = mockk<TrUAPIHostRuntime> {
             every { claimWorker(key.productId) } returns claim
             every { workerExecutionState(key.productId) } returns states
@@ -174,8 +174,8 @@ class TrUAPIPocketFaceStreamsTest {
 
     @Test
     fun `reopening a Pocket render preserves its claim independently of Chat`() = runTest {
-        val chat = mockk<NativeWorkerClaim>(relaxed = true)
-        val pocket = mockk<NativeWorkerClaim>(relaxed = true)
+        val chat = mockk<WorkerClaim>(relaxed = true)
+        val pocket = mockk<WorkerClaim>(relaxed = true)
         every { runtime.claimWorker(gameProduct) } returnsMany listOf(chat, pocket)
         val execution = mockk<TrUAPIWorkerExecution>()
         val faces = drawnBy(execution)
