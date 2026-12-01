@@ -68,11 +68,12 @@ public struct GPUSurface: UIViewRepresentable {
 
         private let context: GPUContextProtocol
         private weak var view: MTKView?
-        private var inputs = GPUFramePolicyInputs()
+        private var isVisible = true
+        private var budgetLevel = GPUBudgetLevel.full
         private var budget = GPUBudgetTracker()
         private var decision = GPUFramePolicyInputs().decision
         private var hasReportedPlain = false
-        private var systemObservers: [NSObjectProtocol] = []
+        private var systemState: GPUSystemStateToken?
         private var startedAt: CFTimeInterval?
         private var motionToken: MotionToken?
         private var latestMotion: MotionReading?
@@ -82,8 +83,7 @@ public struct GPUSurface: UIViewRepresentable {
         init(context: GPUContextProtocol) {
             self.context = context
             super.init()
-            readSystemState()
-            observeSystemState()
+            systemState = GPUSystemState.shared.observe { [weak self] in self?.apply() }
         }
 
         public func mtkView(_ view: MTKView, drawableSizeWillChange _: CGSize) {
@@ -122,7 +122,7 @@ public final class GPUSurfaceView: MTKView {
 extension GPUSurface.Coordinator {
     func update(view: MTKView, isVisible: Bool) {
         self.view = view
-        inputs.isVisible = isVisible
+        self.isVisible = isVisible
         apply()
     }
 
@@ -136,8 +136,7 @@ extension GPUSurface.Coordinator {
     }
 
     func stop() {
-        systemObservers.forEach { NotificationCenter.default.removeObserver($0) }
-        systemObservers = []
+        systemState = nil
         motionToken = nil
         renderable = nil
     }
@@ -146,6 +145,7 @@ extension GPUSurface.Coordinator {
 private extension GPUSurface.Coordinator {
     func apply() {
         guard let view, let renderable else { return }
+        let inputs = GPUSystemState.shared.policyInputs(isVisible: isVisible, budgetLevel: budgetLevel)
         decision = inputs.decision
         observesMotion(renderable.wantsMotion && decision.motionEnabled)
         view.preferredFramesPerSecond = decision.framesPerSecond
@@ -185,44 +185,10 @@ private extension GPUSurface.Coordinator {
         }
     }
 
-    func readSystemState() {
-        inputs.isAppActive = UIApplication.shared.applicationState == .active
-        inputs.reduceMotion = UIAccessibility.isReduceMotionEnabled
-        inputs.lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        inputs.thermalState = ProcessInfo.processInfo.thermalState
-    }
-
-    func observeSystemState() {
-        observe(UIApplication.didBecomeActiveNotification) { $0.inputs.isAppActive = true }
-        // The application state still reads active while this is delivered.
-        observe(UIApplication.willResignActiveNotification) { $0.inputs.isAppActive = false }
-        observe(UIAccessibility.reduceMotionStatusDidChangeNotification) {
-            $0.inputs.reduceMotion = UIAccessibility.isReduceMotionEnabled
-        }
-        observe(.NSProcessInfoPowerStateDidChange) {
-            $0.inputs.lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        }
-        observe(ProcessInfo.thermalStateDidChangeNotification) {
-            $0.inputs.thermalState = ProcessInfo.processInfo.thermalState
-        }
-    }
-
-    func observe(_ name: Notification.Name, update: @escaping @MainActor (GPUSurface.Coordinator) -> Void) {
-        let center = NotificationCenter.default
-        let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                update(self)
-                self.apply()
-            }
-        }
-        systemObservers.append(observer)
-    }
-
     func record(_ milliseconds: Double) {
         let now = CACurrentMediaTime()
         if budget.record(gpuMilliseconds: milliseconds, at: now) {
-            inputs.budgetLevel = budget.level
+            budgetLevel = budget.level
             apply()
         }
 
