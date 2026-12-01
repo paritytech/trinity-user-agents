@@ -780,7 +780,8 @@ known it uses the small `<network>/pairing-host` bootstrap; connecting moves
 that bootstrap data to the first resolved user. After `/logout`, connecting
 as a different user swaps to that user's KV/core namespace instead of carrying
 the previous user's product data forward. A new username for the same account,
-as after a wipe, carries the user's data to the new username's directory.
+as after a wipe, moves the user's core and product storage to the new
+username's directory.
 
 Product-local KV is persisted independently under each identity root as
 `storage/<safe-product-slug>--<hash>.json`. Each document records its normalized

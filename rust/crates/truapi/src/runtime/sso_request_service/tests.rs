@@ -307,20 +307,28 @@ fn naming_a_session_waits_for_an_activation_in_progress() {
 	let host = host_with_session(&storage, offline(), &installed);
 	let named = named(&installed);
 
-	let activation = block_on(host.session_store_activation.lock());
-	let mut naming = Box::pin(host.name_session(
-		&installed,
-		named.clone(),
-		Some(encode_persisted_session(&installed)),
-	));
-	let waited = naming.as_mut().now_or_never().is_none();
-	drop(activation);
-	block_on(naming);
+	let blob = encode_persisted_session(&installed);
+	let selected_and_stored = || {
+		let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+		(host.session_state.current(), stored)
+	};
 
-	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	let activation = block_on(host.session_store_activation.lock());
+	let mut naming = Box::pin(host.name_session(&installed, named.clone(), Some(blob.clone())));
+	let waited = naming.as_mut().now_or_never().is_none();
+	let during_the_activation = selected_and_stored();
+	drop(activation);
+	if waited {
+		block_on(naming);
+	}
+
 	assert_eq!(
-		(waited, host.session_state.current(), stored),
-		(true, Some(named.clone()), Some(encode_persisted_session(&named)))
+		(waited, during_the_activation, selected_and_stored()),
+		(
+			true,
+			(Some(installed.clone()), Some(blob)),
+			(Some(named.clone()), Some(encode_persisted_session(&named)))
+		)
 	);
 }
 
