@@ -716,10 +716,19 @@ failures.
 `dim2` on every network, and answers `Unsupported` to any other. The battery
 runs as another product, so it skips the `Game` service, and so does the
 playground's Diagnosis, since dot.li serves no `Game` surface. Both CLI host
-roles still install an in-memory `CliGameHost` that never rings anything. The
-`truapi` runtime tests cover the product gate, the start-time check, a call
-withdrawn before it reaches the host, the absence of any permission prompt, and
-host failures. Android and iOS hosts with Sentry enabled report the reminder
+roles still install an in-memory `CliGameHost` that never rings anything and
+answers every permission `NotAsked`. A version 2 `remind_next_game` success
+lists the alarm, notifications and the calendar as `Granted`, `Refused` or
+`NotAsked`, and a version 1 caller gets an empty success. The Android and iOS
+hosts ask on every schedule for the permission that delivers the reminder and
+then for the calendar, and fail the call as a host failure, dropping the
+reminder the product held, when either is refused: `alarms are turned off` on
+Android and on iOS 26.1 and later, `notifications are not allowed` on Android
+and on earlier iOS, and `calendar access is turned off` on both. Android fails
+with `the app is not open to ask for alarms` when it cannot show the exact
+alarm prompt. The `truapi` runtime tests cover the product gate, the start-time check, a call
+withdrawn before it reaches the host, the absence of any permission prompt, the
+reply in each version, and host failures. Android and iOS hosts with Sentry enabled report the reminder
 lifecycle through `host.reminder.*` Sentry events without changing reminder
 delivery or cleanup.
 

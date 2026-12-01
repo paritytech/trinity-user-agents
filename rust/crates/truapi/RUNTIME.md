@@ -984,11 +984,14 @@ for raw bytes signed inside the `<Bytes>` watermark.
   The core serves Game only to `dim2`, on every network, and answers
   `Unsupported` to any other product without calling the host. A host
   keeps one reminder per product: a schedule replaces the reminder the same
-  product already holds. The core asks for no per-product consent: the host
-  asks the OS for what the reminder needs, rings an alarm where the OS allows
-  one and delivers a notification otherwise, may add a calendar event, and
-  keeps the reminder across app kill and reboot. A schedule the host cannot
-  hold fails as a host failure carrying its reason.
+  product already holds. The core asks for no per-product consent. On every
+  schedule the host asks the OS for the permission that delivers the reminder
+  on that device and then for the calendar, adds the game to the calendar
+  whatever the lead time, and keeps the reminder across app kill and reboot.
+  When the OS refuses either, the schedule fails as a host failure with a
+  reason that names the refusal, and the host drops the reminder the product
+  held. A schedule that succeeds answers `HostRemindNextGameResponse`, which
+  says what the OS answered for the alarm, notifications and the calendar.
 - `ScannerPlatform`: open the host's QR and barcode viewfinder. Before calling
   it the core refuses an invalid request, a Worker the user has not tapped in
   the last 5 seconds, and a second open scan. After, it refuses a code the

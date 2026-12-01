@@ -4,12 +4,18 @@ import UserNotifications
 
 final class MockUserNotificationService: UserNotificationServicing, @unchecked Sendable {
     var accessStatus: NotificationAccessStatus = .allowed
+    /// False for notifications iOS authorizes with both Banners and Sounds off.
+    var canAlertOrSound = true
     var scheduleError: Error?
     private(set) var scheduledIdentifiers: [String] = []
     private(set) var scheduledContents: [UNNotificationContent] = []
 
     func notificationAccessStatus() async -> NotificationAccessStatus {
         accessStatus
+    }
+
+    func notificationsCanAlertOrSound() async -> Bool {
+        canAlertOrSound
     }
 
     func requestNotificationsAuthorization(completion: ((Bool) -> Void)?) {
