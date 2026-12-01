@@ -123,7 +123,7 @@ Run the package tests in their UIKit host on an iOS simulator (the xcframework h
 
 Pass the worker engine when constructing the runtime. A host that runs its workers in WebViews passes its WebView host: for each start, Swift opens the execution through the supplied attempt, loads the module in its WKWebView and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
 
-Chat and Pocket each hold the result of `claimWorker(productId:)` and observe the ready execution to send Chat actions or render. Each consumer calls `release()` on its own claim. Rust requests disposal of the WKWebView after the final reference ends.
+Chat and Pocket each hold the result of `claimWorker(productId:)`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Rust requests disposal of the WKWebView after the final reference ends.
 
 ## Chat
 

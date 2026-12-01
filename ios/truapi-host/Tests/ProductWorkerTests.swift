@@ -11,10 +11,6 @@ struct ProductWorkerTests {
         let product = try ProductId("worker.testnet")
         var starts = host.starts.stream.makeAsyncIterator()
         var stops = host.stops.stream.makeAsyncIterator()
-        var executions = runtime.workerExecutionState(productId: product).compactMap { state -> NativeWorkerExecution? in
-            guard case let .running(execution) = state else { return nil }
-            return execution
-        }.makeAsyncIterator()
 
         let chat = runtime.claimWorker(productId: product)
         let pocket = runtime.claimWorker(productId: product)
@@ -23,9 +19,10 @@ struct ProductWorkerTests {
         let socket = try connect(owner)
         defer { socket.cancel(with: .normalClosure, reason: nil) }
         #expect(attempt.moduleStarted())
-        let execution = try #require(await executions.next())
+        let execution = try #require(await pocket.waitForExecution())
         let render = try execution.render(ProductRendererRenderRequest(context: .pocketCard(cardId: "live"), payload: Data()))
         chat.release()
+        #expect(await chat.waitForExecution() == nil)
         try execution.publishRendererAction(item: HostRendererActionSubscribeItem(
             context: .pocketCard(cardId: "live"), actionId: "tap", payload: Data()
         ))
@@ -36,6 +33,20 @@ struct ProductWorkerTests {
             Issue.record("Releasing the last claim must return the worker to idle")
             return
         }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func releasingAPendingClaimEndsItsWaitWhileAnotherClaimKeepsTheWorker() async throws {
+        let runtime = try makeRuntime(RecordingWebViews())
+        defer { runtime.shutdownProductWorkers() }
+        let product = try ProductId("worker.testnet")
+        let first = runtime.claimWorker(productId: product)
+        let second = runtime.claimWorker(productId: product)
+        defer { second.release() }
+
+        async let execution = first.waitForExecution()
+        first.release()
+        #expect(await execution == nil)
     }
 
     private func connect(_ owner: TrUAPIProductExecution) throws -> URLSessionWebSocketTask {

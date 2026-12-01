@@ -15,8 +15,10 @@ final class StubWorkerRuntime: ProductWorkerRuntime, @unchecked Sendable {
     var readinessObservations: (started: Int, cancelled: Int) { observations.withLock { $0 } }
     var executionsDelivered: AsyncStream<Void> { delivered.stream }
 
-    func claimWorker(productId: ProductId) -> NativeWorkerClaim {
-        references.claim(productId)
+    func claimWorker(productId: ProductId) -> any WorkerClaim {
+        references.claim(productId) { [self] in
+            await workerExecutionState(productId: productId).first { $0.execution != nil }?.execution
+        }
     }
 
     func publish(_ executions: [ProductId: MockProductExecution]) {
@@ -65,13 +67,13 @@ final class StubWorkerReferences: @unchecked Sendable {
     var acquired: [ProductId] { records.withLock { $0.acquired } }
     var released: [ProductId] { records.withLock { $0.released } }
 
-    func claim(_ productId: ProductId) -> NativeWorkerClaim {
+    func claim(_ productId: ProductId, wait: @escaping @Sendable () async -> NativeWorkerExecution?) -> any WorkerClaim {
         let index = records.withLock {
             $0.acquired.append(productId)
             $0.releaseCounts.append(0)
             return $0.releaseCounts.count - 1
         }
-        return Claim { [self] in
+        return Claim(wait: wait) { [self] in
             records.withLock {
                 $0.releaseCounts[index] += 1
                 $0.released.append(productId)
@@ -79,16 +81,11 @@ final class StubWorkerReferences: @unchecked Sendable {
         }
     }
 
-    private final class Claim: NativeWorkerClaim, @unchecked Sendable {
+    private struct Claim: WorkerClaim {
+        let wait: @Sendable () async -> NativeWorkerExecution?
         let onRelease: @Sendable () -> Void
 
-        init(_ onRelease: @escaping @Sendable () -> Void) {
-            self.onRelease = onRelease
-            super.init(noHandle: .init())
-        }
-
-        required init(unsafeFromHandle _: UInt64) { fatalError("Test claim") }
-
-        override func release() { onRelease() }
+        func waitForExecution() async -> NativeWorkerExecution? { await wait() }
+        func release() { onRelease() }
     }
 }

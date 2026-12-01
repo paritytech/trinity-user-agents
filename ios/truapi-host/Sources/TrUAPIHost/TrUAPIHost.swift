@@ -1383,8 +1383,10 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
 
     /// Keep the worker running until this consumer releases its claim.
     /// A claim under an id the stack does not serve holds nothing.
-    public func claimWorker(productId: ProductId) -> NativeWorkerClaim {
-        inner.claimWorker(productId: productId)
+    public func claimWorker(productId: ProductId) -> any WorkerClaim {
+        ProductWorkerClaim(inner.claimWorker(productId: productId)) { [self] in
+            workerExecutionState(productId: productId)
+        }
     }
 
     /// Observe the current startup and its replacements without holding the worker open.

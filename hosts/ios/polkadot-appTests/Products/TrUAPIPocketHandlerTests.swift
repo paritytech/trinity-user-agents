@@ -107,7 +107,7 @@ private final class ClaimInterruptingRuntime: ProductWorkerRuntime, @unchecked S
     let stub = StubWorkerRuntime()
     var duringClaim: () -> Void = {}
 
-    func claimWorker(productId: ProductId) -> NativeWorkerClaim {
+    func claimWorker(productId: ProductId) -> any WorkerClaim {
         let claim = stub.claimWorker(productId: productId)
         duringClaim()
         return claim

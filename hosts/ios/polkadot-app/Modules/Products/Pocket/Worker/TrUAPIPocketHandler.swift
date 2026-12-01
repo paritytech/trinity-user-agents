@@ -30,7 +30,7 @@ final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     private struct State {
-        var claim: NativeWorkerClaim?
+        var claim: (any WorkerClaim)?
         var following: Task<Void, Never>?
         /// The execution of the worker while it runs, which presses go to.
         var execution: NativeWorkerExecution?

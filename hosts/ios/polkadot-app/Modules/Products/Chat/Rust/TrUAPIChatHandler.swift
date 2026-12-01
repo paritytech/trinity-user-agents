@@ -34,7 +34,7 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
     /// What this session holds of the product's worker request, so dispose
     /// gives back exactly what start asked for and never more.
-    private var workerClaim: NativeWorkerClaim?
+    private var workerClaim: (any WorkerClaim)?
     private var roomsForwardingTask: Task<Void, Never>?
     private let pendingMessages = AsyncStream<HostChatActionSubscribeItem>.makeStream()
     private var messageDeliveryTask: Task<Void, Never>?
@@ -222,9 +222,10 @@ private extension TrUAPIChatHandler {
         context.chat.bind(messagingSupport, owner: self)
 
         let host = try runtime()
-        workerClaim = host.claimWorker(productId: productId)
+        let claim = host.claimWorker(productId: productId)
+        workerClaim = claim
         startRoomsForwarding(host)
-        startMessageDelivery(host)
+        startMessageDelivery(claim)
 
         logger.debug("Rust chat runtime started for: \(productId)")
     }
@@ -245,7 +246,7 @@ private extension TrUAPIChatHandler {
         return AsyncThrowingStream { continuation in
             let task = Task { [weak self] in
                 do {
-                    guard let execution = try await self?.executionWhenRunning() else { throw CancellationError() }
+                    guard let execution = try await self?.waitForRenderExecution() else { throw CancellationError() }
                     for try await node in try execution.render(request) {
                         continuation.yield(.native(node))
                     }
@@ -264,9 +265,12 @@ private extension TrUAPIChatHandler {
         renders[id] = nil
     }
 
-    func executionWhenRunning() async throws -> NativeWorkerExecution? {
+    func waitForRenderExecution() async throws -> NativeWorkerExecution? {
         try checkNotDisposed()
-        return try await runtime().executionWhenRunning(productId)
+        if let workerClaim { return await workerClaim.waitForExecution() }
+        // A cell can request a render before the Chat session takes its claim.
+        let states = try runtime().workerExecutionState(productId: productId)
+        return await states.first { $0.execution != nil }?.execution
     }
 
     func publishRendererAction(_ context: RenderContext, actionId: String, payload: String?) async throws {
@@ -302,11 +306,11 @@ private extension TrUAPIChatHandler {
 
     /// One loop for the session, so messages reach the worker in the order they
     /// were sent.
-    func startMessageDelivery(_ host: any ProductWorkerRuntime) {
+    func startMessageDelivery(_ claim: any WorkerClaim) {
         messageDeliveryTask = Task { [productId, logger, pendingMessages] in
             defer { pendingMessages.continuation.finish() }
             for await message in pendingMessages.stream {
-                guard let execution = await host.executionWhenRunning(productId), !Task.isCancelled else { return }
+                guard let execution = await claim.waitForExecution(), !Task.isCancelled else { return }
                 do {
                     try execution.publishChatAction(action: message)
                 } catch {

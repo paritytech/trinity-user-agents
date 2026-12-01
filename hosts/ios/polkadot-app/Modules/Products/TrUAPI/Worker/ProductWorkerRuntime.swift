@@ -5,7 +5,7 @@ import TrUAPIHost
 typealias ProductWorkerRuntimeProvider = @Sendable () throws -> any ProductWorkerRuntime
 
 protocol ProductWorkerRuntime: Sendable {
-    func claimWorker(productId: ProductId) -> NativeWorkerClaim
+    func claimWorker(productId: ProductId) -> any WorkerClaim
     func workerExecutionState(productId: ProductId) -> AsyncStream<NativeWorkerExecutionState>
 }
 
@@ -23,16 +23,6 @@ extension ProductWorkerRuntime {
     func runningExecution(_ productId: ProductId) async -> NativeWorkerExecution? {
         var states = workerExecutionState(productId: productId).makeAsyncIterator()
         return await states.next()?.execution
-    }
-
-    /// The execution of the product's worker once it runs, however long that
-    /// takes. `nil` if the core stops reporting the worker, which is at session
-    /// end, or the caller is cancelled first.
-    func executionWhenRunning(_ productId: ProductId) async -> NativeWorkerExecution? {
-        for await worker in workerExecutionState(productId: productId) {
-            if let execution = worker.execution { return execution }
-        }
-        return nil
     }
 
     /// Runs `body` on each execution the product's worker publishes, and cancels
