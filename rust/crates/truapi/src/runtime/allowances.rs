@@ -180,8 +180,9 @@ pub async fn clear_session_allowance_keys(
 	storage.clear_core_storage(storage_key(session)?).await.map_err(storage_error)
 }
 
-/// The keys stored for `session` in `run`. Keys stored in another run of the
-/// chains name slot accounts that are not this run's, so they read as none.
+/// The keys stored for `session` in `run`. Keys stored in another run read as
+/// none, also when the chain a key's slot is on did not restart, so the
+/// product's allowance is asked for again.
 async fn read_entries(
 	storage: &(impl CoreStorage + ?Sized),
 	run: &StackRun,

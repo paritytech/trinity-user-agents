@@ -66,9 +66,6 @@ pub enum StorageError {
 	/// The navigation transcript could not be appended.
 	#[display("could not record navigation in {}", path.display())]
 	RecordNavigation { path: PathBuf, source: std::io::Error },
-	/// A renamed pairing user's new directory belongs to another account.
-	#[display("{} belongs to another account", path.display())]
-	OtherAccount { path: PathBuf },
 }
 
 impl std::error::Error for StorageError {
@@ -79,7 +76,6 @@ impl std::error::Error for StorageError {
 			Self::Create { source, .. } |
 			Self::Remove { source, .. } |
 			Self::RecordNavigation { source, .. } => Some(source),
-			Self::OtherAccount { .. } => None,
 		}
 	}
 }
@@ -330,9 +326,10 @@ impl CliPlatform {
 	}
 
 	/// Mounts the directory of `user_id`, the username of the session of
-	/// `account`. A new username for the account whose directory is mounted
-	/// renames the user, as [`Self::rename_pairing_user`] says. Another
-	/// account's directory takes only the pairing bootstrap along.
+	/// `account`, named as [`pairing_directory_name`] says. A new username for
+	/// the account whose directory is mounted renames the user, as
+	/// [`Self::rename_pairing_user`] says. Another account's directory takes
+	/// only the pairing bootstrap along.
 	fn switch_pairing_user_storage(
 		&self,
 		user_id: &str,
@@ -341,9 +338,9 @@ impl CliPlatform {
 		let Some(scope) = &self.pairing_scope else {
 			return Ok(());
 		};
-		let user_id = pairing_storage_name(user_id);
-		let user_id = user_id.as_ref();
-		let target_state = scope.network_dir.join(format!("{user_id}_pairing_host"));
+		let user_id = pairing_directory_name(&scope.network_dir, user_id, account);
+		let user_id = user_id.as_str();
+		let target_state = pairing_user_directory(&scope.network_dir, user_id);
 		let current_state = self.state_dir.lock().expect("state path mutex poisoned").clone();
 		if current_state.as_ref() == Some(&target_state) {
 			persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
@@ -424,13 +421,12 @@ impl CliPlatform {
 	/// into `target_state`, the directory of `user_id`, the account's new
 	/// username, and mounts it there.
 	///
-	/// What the new directory held is replaced, and a directory that belongs
-	/// to another account is refused. The new directory and the current-user
-	/// pointer are written in full before anything is mounted or removed, so
-	/// a failed write leaves the old user mounted with its storage whole.
-	/// Storage writes wait for the move, so none lands in the old directory
-	/// after it was copied. Emptying the old directory afterwards is best
-	/// effort.
+	/// What the new directory held is replaced. The new directory and the
+	/// current-user pointer are written in full before anything is mounted or
+	/// removed, so a failed write leaves the old user mounted with its storage
+	/// whole. Storage writes wait for the move, so none lands in the old
+	/// directory after it was copied. Emptying the old directory afterwards is
+	/// best effort.
 	fn rename_pairing_user(
 		&self,
 		scope: &PairingStorageScope,
@@ -446,9 +442,6 @@ impl CliPlatform {
 		let mut product_dir =
 			self.product_storage_dir.lock().expect("product storage path mutex poisoned");
 
-		if read_pairing_account(&target_state).is_some_and(|owner| owner != account) {
-			return Err(StorageError::OtherAccount { path: target_state });
-		}
 		let target_core_path = target_state.join("core-storage.json");
 		let target_product_dir = target_state.join("storage");
 		for product_id in load_product_storage(&target_product_dir).keys() {
@@ -1351,6 +1344,25 @@ const CURRENT_PAIRING_USER_FILE: &str = "current-user";
 /// The file in a pairing user's directory that names the root public key of
 /// the account whose username the directory carries.
 const PAIRING_ACCOUNT_FILE: &str = "account";
+
+fn pairing_user_directory(network_dir: &Path, name: &str) -> PathBuf {
+	network_dir.join(format!("{name}_pairing_host"))
+}
+
+/// The name of the directory that holds `user_id`'s pairing user for
+/// `account`: the username's own, unless that directory belongs to another
+/// account, as when a wipe gave the username to another account. Then the
+/// name is derived from the username and the account, so neither account's
+/// storage is the other's.
+fn pairing_directory_name(network_dir: &Path, user_id: &str, account: truapi::Bytes32) -> String {
+	let name = pairing_storage_name(user_id).into_owned();
+	let owner = read_pairing_account(&pairing_user_directory(network_dir, &name));
+	if owner.is_some_and(|owner| owner != account) {
+		pairing_storage_name(&format!("{user_id}@{}", hex::encode(account))).into_owned()
+	} else {
+		name
+	}
+}
 
 fn read_pairing_account(state: &Path) -> Option<truapi::Bytes32> {
 	let text = fs::read_to_string(state.join(PAIRING_ACCOUNT_FILE)).ok()?;

@@ -781,7 +781,8 @@ that bootstrap data to the first resolved user. After `/logout`, connecting
 as a different user swaps to that user's KV/core namespace instead of carrying
 the previous user's product data forward. A new username for the account in use,
 as after a wipe, moves the user's core and product storage to the new
-username's directory, unless that directory belongs to another account.
+username's directory. A username whose directory belongs to another account
+gets a directory of its own for the connecting account.
 
 Product-local KV is persisted independently under each identity root as
 `storage/<safe-product-slug>--<hash>.json`. Each document records its normalized

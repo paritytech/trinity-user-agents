@@ -587,11 +587,19 @@ async fn a_rename_replaces_an_old_copy_in_the_new_directory() {
 	);
 }
 
+/// The value `theme_key` holds in the user directory at `state`.
+fn stored_theme(state: &Path) -> Option<Vec<u8>> {
+	load_product_storage(&state.join("storage"))
+		.get(theme_key().product_id())
+		.and_then(|values| values.get("theme").cloned())
+}
+
 /// After a wipe another account can hold the username the user's account now
-/// resolves to. Its directory is not the user's to take: the user stays where
-/// it is, and the other account's directory is left as it was.
+/// resolves to. Its directory is not the user's to take, so the user moves to
+/// a directory named for the username and its own account, and the other
+/// account's directory is left as it was.
 #[tokio::test]
-async fn a_rename_into_another_accounts_directory_is_refused() {
+async fn a_rename_to_a_username_another_account_holds_moves_to_a_directory_of_its_own() {
 	use truapi::platform::AuthPresenter;
 	let temporary = tempdir().expect("create pairing storage root");
 	let network_dir = temporary.path().join("testnet");
@@ -602,20 +610,54 @@ async fn a_rename_into_another_accounts_directory_is_refused() {
 	platform.auth_state_changed(connected(ALICE, Some("bob.dot")));
 
 	let bob = network_dir.join("bob.dot_pairing_host");
+	let own = pairing_user_directory(
+		&network_dir,
+		&pairing_directory_name(&network_dir, "bob.dot", ALICE),
+	);
 	assert_eq!(
 		(
 			platform.state_dir(),
 			mounted_values(&platform).await,
-			read_pairing_account(&bob),
-			load_product_storage(&bob.join("storage"))
-				.get(theme_key().product_id())
-				.and_then(|values| values.get("theme").cloned()),
+			stored_theme(&own),
+			(read_pairing_account(&bob), stored_theme(&bob)),
 		),
 		(
-			Some(network_dir.join("alice.dot_pairing_host")),
+			Some(own.clone()),
 			(Some(b"dark".to_vec()), Some(vec![1])),
-			Some(BOB),
-			Some(b"bobs".to_vec())
+			Some(b"dark".to_vec()),
+			(Some(BOB), Some(b"bobs".to_vec())),
+		)
+	);
+}
+
+/// The same holds when another account pairs under the username of the
+/// directory still mounted after a logout: it gets a directory of its own,
+/// starts without the previous account's storage, and that account keeps its
+/// directory and the record that it is its.
+#[tokio::test]
+async fn another_account_under_the_mounted_username_gets_a_directory_of_its_own() {
+	use truapi::platform::AuthPresenter;
+	let temporary = tempdir().expect("create pairing storage root");
+	let network_dir = temporary.path().join("testnet");
+	let platform = pairing_platform(&network_dir);
+	alice_with_storage(&platform).await;
+
+	platform.auth_state_changed(connected(BOB, Some("alice.dot")));
+
+	let alice = network_dir.join("alice.dot_pairing_host");
+	assert_eq!(
+		(
+			platform.state_dir(),
+			mounted_values(&platform).await,
+			(read_pairing_account(&alice), stored_theme(&alice)),
+		),
+		(
+			Some(pairing_user_directory(
+				&network_dir,
+				&pairing_directory_name(&network_dir, "alice.dot", BOB)
+			)),
+			(None, None),
+			(Some(ALICE), Some(b"dark".to_vec())),
 		)
 	);
 }

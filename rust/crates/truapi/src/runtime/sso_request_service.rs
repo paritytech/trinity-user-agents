@@ -832,16 +832,16 @@ impl SsoRequestService {
 		)
 		.await;
 		if resolved != current {
-			let stored = self
-				.platform
-				.read_core_storage(CoreStorageKey::AuthSession)
-				.await
-				.ok()
-				.flatten()
-				.filter(|blob| {
+			let stored = match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
+				Ok(stored) => stored.filter(|blob| {
 					crate::host_logic::session::decode_persisted_session(blob)
 						.is_ok_and(|stored| stored.is_same_session(&current))
-				});
+				}),
+				Err(error) => {
+					warn!(reason = %error.reason, "reading the stored session to name it failed");
+					None
+				},
+			};
 			self.name_session(&current, resolved, stored).await;
 		}
 		self.current_session()
