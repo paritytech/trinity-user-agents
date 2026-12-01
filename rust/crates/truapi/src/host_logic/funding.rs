@@ -1455,7 +1455,9 @@ impl FundingSession {
 	/// `Deposit` sit outside the order of the others, so the session keeps
 	/// a bounded number of each; their texts are short plain lines; deposit
 	/// instructions name something to pay, have not expired, and pay by the
-	/// rail and asset of the quote the user chose, when there was one.
+	/// rail and asset of the quote the user chose, when there was one; and an
+	/// inbound session whose cancel offer the user accepted fails only as
+	/// `Refunded`.
 	fn detail_fits(&self, update: &FundingUpdate, now_ms: u64) -> bool {
 		let kept = |same: fn(&FundingUpdate) -> bool| {
 			self.updates.iter().filter(|record| same(&record.update)).count()
@@ -1479,6 +1481,13 @@ impl FundingSession {
 				mismatch: Some(received),
 				..
 			}) => is_plain_line(&received.asset),
+			// The user accepted the provider's terms to have their payment
+			// returned, so the session can only end as refunded.
+			FundingUpdate::Failed { reason }
+				if self.direction == FundingDirection::In && self.is_cancel_accepted() =>
+			{
+				matches!(reason, FundingFailure::Refunded)
+			},
 			_ => true,
 		}
 	}

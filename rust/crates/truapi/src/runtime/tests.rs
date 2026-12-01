@@ -11868,7 +11868,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 	report_funding(
 		&worker,
 		&accepted,
-		v01::FundingUpdate::Failed { reason: v01::FundingFailure::Cancelled },
+		v01::FundingUpdate::Failed { reason: v01::FundingFailure::Refunded },
 	)
 	.expect("settled");
 
@@ -11884,7 +11884,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 			offered,
 			answer,
 			calls[2..].to_vec(),
-			services.funding().get(&accepted).map(|session| session.wire_item()),
+			services.funding().ended(&accepted),
 			lapsed,
 			futures::executor::block_on(services.confirm_funding_cancel(&lapsing, None))
 				.expect("confirm"),
@@ -11905,7 +11905,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 				ProviderCallSeen::Settle(lapsing.clone(), v01::FundingCancelDecision::Declined),
 			],
 			Some(v01::HostFundingStatusSubscribeItem::Failed {
-				reason: v01::FundingFailure::Cancelled
+				reason: v01::FundingFailure::Refunded
 			}),
 			Some(None),
 			CancelConfirmation::NoOffer,
