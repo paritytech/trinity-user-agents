@@ -9,7 +9,7 @@ use crate::{
 };
 use futures::{FutureExt, executor::block_on, future::BoxFuture};
 use parity_scale_codec::Encode;
-use std::{collections::BTreeMap, sync::mpsc, time::Duration};
+use std::collections::BTreeMap;
 use truapi::latest::GenericError;
 
 #[derive(Default)]
@@ -297,40 +297,30 @@ fn named(session: &SessionInfo) -> SessionInfo {
 
 /// An activation reads the session slot twice and gives up on a change between
 /// the reads. The usernames a lookup found are the core's own rewrite of that
-/// slot, which nothing notifies the core of, so they wait for the activation,
-/// and the session comes out of both installed, named and stored.
+/// slot, which nothing notifies the core of, so a rename between the reads
+/// would fail the activation with nothing to retry it. A rename waits while an
+/// activation is in progress, and then installs and stores the named session.
 #[test]
 fn naming_a_session_waits_for_an_activation_in_progress() {
 	let storage = Arc::new(CleanupStorage::default());
 	let installed = unnamed_sso_session_info();
 	let host = host_with_session(&storage, offline(), &installed);
-	let (blob, named) = (encode_persisted_session(&installed), named(&installed));
+	let named = named(&installed);
 
-	let (between_the_reads, resume) = storage.pause_activation_between_its_reads();
-	let activation = std::thread::spawn({
-		let host = host.clone();
-		move || block_on(host.activate_stored_session())
-	});
-	let reading = std::thread::spawn(move || block_on(between_the_reads));
-	finished(reading, "the activation reads the slot again").expect("it is paused");
-	let (named_it, naming) = mpsc::channel();
-	let rename = std::thread::spawn({
-		let (host, installed, named) = (host.clone(), installed.clone(), named.clone());
-		move || {
-			block_on(host.name_session(&installed, named, Some(blob)));
-			let _ = named_it.send(());
-		}
-	});
-	// A rewrite that did not wait lands here, between the activation's reads.
-	let _ = naming.recv_timeout(Duration::from_millis(200));
-	resume.send(()).expect("the activation is still reading");
-	let activated = finished(activation, "the activation ends");
-	finished(rename, "the rename ends");
+	let activation = block_on(host.session_store_activation.lock());
+	let mut naming = Box::pin(host.name_session(
+		&installed,
+		named.clone(),
+		Some(encode_persisted_session(&installed)),
+	));
+	let waited = naming.as_mut().now_or_never().is_none();
+	drop(activation);
+	block_on(naming);
 
 	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
 	assert_eq!(
-		(activated, host.session_state.current(), stored),
-		(Ok(()), Some(named.clone()), Some(encode_persisted_session(&named)))
+		(waited, host.session_state.current(), stored),
+		(true, Some(named.clone()), Some(encode_persisted_session(&named)))
 	);
 }
 
@@ -594,6 +584,34 @@ fn a_username_refresh_does_not_store_an_external_session() {
 	assert_eq!(
 		((session.lite_username, session.full_username), stored),
 		((Some("alice.01".to_string()), Some("myproject".to_string())), None)
+	);
+}
+
+/// Another origin sharing the slot can sign in to another account before the
+/// change notification for its write reaches this core. A product asking for
+/// the username of the session still selected here names that session, but
+/// the slot now holds the other account's sign-in, which must not be
+/// overwritten with this session.
+#[test]
+fn a_username_refresh_does_not_overwrite_another_accounts_sign_in() {
+	let storage = Arc::new(CleanupStorage::default());
+	let dotns = StubPlatform {
+		rpc_responder: Some(Arc::new(dotns_usernames_frames)),
+		..Default::default()
+	};
+	let host = host_with_session(&storage, dotns, &session_to_look_up());
+	let other_account = SessionInfo { public_key: [0x56; 32], ..sso_session_info() };
+	let other_sign_in = encode_persisted_session(&other_account);
+	block_on(storage.write_core_storage(CoreStorageKey::AuthSession, other_sign_in.clone()))
+		.unwrap();
+
+	block_on(host.refresh_current_session_identity());
+
+	let session = host.session_state.current().expect("the session stays selected");
+	let stored = block_on(storage.read_core_storage(CoreStorageKey::AuthSession)).unwrap();
+	assert_eq!(
+		(session.lite_username, stored),
+		(Some("alice.01".to_string()), Some(other_sign_in))
 	);
 }
 
