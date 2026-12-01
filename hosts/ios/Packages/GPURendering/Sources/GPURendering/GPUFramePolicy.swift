@@ -52,36 +52,36 @@ public struct GPUFrameDecision: Equatable, Sendable {
 }
 
 /// The one rule every surface draws by: when, how often and at what resolution.
-public enum GPUFramePolicy {
-    private static let fullFramesPerSecond = 60
-    private static let reducedFramesPerSecond = 30
-    private static let criticalThermalScale = 0.5
-
-    public static func decision(for inputs: GPUFramePolicyInputs) -> GPUFrameDecision {
-        let goesPlain = inputs.budgetLevel == .plain
+public extension GPUFramePolicyInputs {
+    var decision: GPUFrameDecision {
+        let goesPlain = budgetLevel == .plain
         return GPUFrameDecision(
-            isRunning: inputs.isVisible && inputs.isAppActive && !goesPlain,
-            framesPerSecond: framesPerSecond(for: inputs),
-            resolutionScale: resolutionScale(for: inputs),
-            motionEnabled: !inputs.reduceMotion && !goesPlain,
-            timeFrozen: inputs.reduceMotion,
+            isRunning: isVisible && isAppActive && !goesPlain,
+            framesPerSecond: framesPerSecond,
+            resolutionScale: resolutionScale,
+            motionEnabled: !reduceMotion && !goesPlain,
+            timeFrozen: reduceMotion,
             goesPlain: goesPlain
         )
     }
 }
 
-private extension GPUFramePolicy {
-    static func framesPerSecond(for inputs: GPUFramePolicyInputs) -> Int {
-        let isCapped = inputs.lowPower
-            || inputs.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-            || inputs.budgetLevel >= .halfRate
-        return isCapped ? reducedFramesPerSecond : fullFramesPerSecond
+private extension GPUFramePolicyInputs {
+    static let fullFramesPerSecond = 60
+    static let reducedFramesPerSecond = 30
+    static let criticalThermalScale = 0.5
+
+    var framesPerSecond: Int {
+        let isCapped = lowPower
+            || thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+            || budgetLevel >= .halfRate
+        return isCapped ? Self.reducedFramesPerSecond : Self.fullFramesPerSecond
     }
 
-    static func resolutionScale(for inputs: GPUFramePolicyInputs) -> Double {
-        let thermalScale = inputs.thermalState == .critical ? criticalThermalScale : 1
+    var resolutionScale: Double {
+        let thermalScale = thermalState == .critical ? Self.criticalThermalScale : 1
         let budgetScale: Double =
-            switch inputs.budgetLevel {
+            switch budgetLevel {
             case .full,
                  .halfRate:
                 1

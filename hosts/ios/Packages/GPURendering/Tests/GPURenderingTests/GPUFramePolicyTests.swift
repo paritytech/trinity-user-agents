@@ -4,7 +4,7 @@ import Testing
 
 struct GPUFramePolicyTests {
     @Test func fullConditionsRunAtFullRateAndResolution() {
-        let decision = GPUFramePolicy.decision(for: GPUFramePolicyInputs())
+        let decision = GPUFramePolicyInputs().decision
 
         #expect(decision == GPUFrameDecision(
             isRunning: true,
@@ -17,19 +17,19 @@ struct GPUFramePolicyTests {
     }
 
     @Test func offScreenSurfaceStopsDrawing() {
-        let decision = GPUFramePolicy.decision(for: GPUFramePolicyInputs(isVisible: false))
+        let decision = GPUFramePolicyInputs(isVisible: false).decision
 
         #expect(!decision.isRunning)
     }
 
     @Test func inactiveAppStopsDrawing() {
-        let decision = GPUFramePolicy.decision(for: GPUFramePolicyInputs(isAppActive: false))
+        let decision = GPUFramePolicyInputs(isAppActive: false).decision
 
         #expect(!decision.isRunning)
     }
 
     @Test func reduceMotionTurnsMotionOffAndFreezesTime() {
-        let decision = GPUFramePolicy.decision(for: GPUFramePolicyInputs(reduceMotion: true))
+        let decision = GPUFramePolicyInputs(reduceMotion: true).decision
 
         #expect(decision == GPUFrameDecision(
             isRunning: true,
@@ -42,26 +42,26 @@ struct GPUFramePolicyTests {
     }
 
     @Test func lowPowerCapsFrameRate() {
-        let decision = GPUFramePolicy.decision(for: GPUFramePolicyInputs(lowPower: true))
+        let decision = GPUFramePolicyInputs(lowPower: true).decision
 
         #expect(decision == runningDecision(framesPerSecond: 30, resolutionScale: 1))
     }
 
     @Test func seriousThermalStateCapsFrameRate() {
-        let decision = GPUFramePolicy.decision(for: GPUFramePolicyInputs(thermalState: .serious))
+        let decision = GPUFramePolicyInputs(thermalState: .serious).decision
 
         #expect(decision == runningDecision(framesPerSecond: 30, resolutionScale: 1))
     }
 
     @Test func criticalThermalStateCapsFrameRateAndHalvesResolution() {
-        let decision = GPUFramePolicy.decision(for: GPUFramePolicyInputs(thermalState: .critical))
+        let decision = GPUFramePolicyInputs(thermalState: .critical).decision
 
         #expect(decision == runningDecision(framesPerSecond: 30, resolutionScale: 0.5))
     }
 
     @Test func budgetLevelsLowerFrameRateThenResolution() {
         let steps = GPUBudgetLevel.allCases.map { level in
-            let decision = GPUFramePolicy.decision(for: GPUFramePolicyInputs(budgetLevel: level))
+            let decision = GPUFramePolicyInputs(budgetLevel: level).decision
             return Step(framesPerSecond: decision.framesPerSecond, scale: decision.resolutionScale)
         }
 
@@ -75,7 +75,7 @@ struct GPUFramePolicyTests {
     }
 
     @Test func plainStopsDrawingWithMotionOff() {
-        let decision = GPUFramePolicy.decision(for: GPUFramePolicyInputs(budgetLevel: .plain))
+        let decision = GPUFramePolicyInputs(budgetLevel: .plain).decision
 
         #expect(decision == GPUFrameDecision(
             isRunning: false,

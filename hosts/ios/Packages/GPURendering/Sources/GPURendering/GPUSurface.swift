@@ -70,7 +70,7 @@ public struct GPUSurface: UIViewRepresentable {
         private weak var view: MTKView?
         private var inputs = GPUFramePolicyInputs()
         private var budget = GPUBudgetTracker()
-        private var decision = GPUFramePolicy.decision(for: GPUFramePolicyInputs())
+        private var decision = GPUFramePolicyInputs().decision
         private var hasReportedPlain = false
         private var systemObservers: [NSObjectProtocol] = []
         private var startedAt: CFTimeInterval?
@@ -146,7 +146,7 @@ extension GPUSurface.Coordinator {
 private extension GPUSurface.Coordinator {
     func apply() {
         guard let view, let renderable else { return }
-        decision = GPUFramePolicy.decision(for: inputs)
+        decision = inputs.decision
         observesMotion(renderable.wantsMotion && decision.motionEnabled)
         view.preferredFramesPerSecond = decision.framesPerSecond
         resizeDrawable()
