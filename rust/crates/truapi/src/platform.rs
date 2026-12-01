@@ -42,19 +42,20 @@ use truapi::{
 	latest::{
 		AllocatableResource, ChatAction, ChatActions, ChatCustomMessage, ChatFile, ChatMedia,
 		ChatMessageContent, ChatReaction, ChatRichText, ChatRoomRegistrationStatus, CodeFormat,
-		FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError, HostChatCreateRoomError,
-		HostChatCreateRoomRequest, HostChatListSubscribeItem, HostChatPostMessageError,
-		HostChatPostMessageRequest, HostChatPostMessageResponse, HostChatRegisterBotError,
-		HostChatRegisterBotRequest, HostChatRegisterBotResponse, HostChatSetRoomFooterRequest,
-		HostDevicePermissionRequest, HostFeatureSupportedRequest, HostFeatureSupportedResponse,
-		HostFundingStatusSubscribeItem, HostLocalStorageChangeItem, HostLocaleSubscribeItem,
-		HostNavigateToError, HostPaymentBalanceSubscribeError, HostPaymentBalanceSubscribeItem,
-		HostPaymentError, HostPaymentRequest, HostPaymentStatusSubscribeError,
-		HostPaymentStatusSubscribeItem, HostPaymentTopUpError, HostPaymentTopUpRequest,
-		HostPaymentTopUpStatusSubscribeError, HostPaymentTopUpStatusSubscribeItem, HostPlatform,
-		HostPocketListSubscribeItem, HostPocketRemoveCardError, HostPocketRemoveCardRequest,
-		HostPushNotificationRequest, HostPushNotificationResponse, HostScannerScanRequest,
-		HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
+		FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError, HonourAction,
+		HonourDirection, HonourSubject, HostChatCreateRoomError, HostChatCreateRoomRequest,
+		HostChatListSubscribeItem, HostChatPostMessageError, HostChatPostMessageRequest,
+		HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
+		HostChatRegisterBotResponse, HostChatSetRoomFooterRequest, HostDevicePermissionRequest,
+		HostFeatureSupportedRequest, HostFeatureSupportedResponse, HostFundingStatusSubscribeItem,
+		HostLocalStorageChangeItem, HostLocaleSubscribeItem, HostNavigateToError,
+		HostPaymentBalanceSubscribeError, HostPaymentBalanceSubscribeItem, HostPaymentError,
+		HostPaymentRequest, HostPaymentStatusSubscribeError, HostPaymentStatusSubscribeItem,
+		HostPaymentTopUpError, HostPaymentTopUpRequest, HostPaymentTopUpStatusSubscribeError,
+		HostPaymentTopUpStatusSubscribeItem, HostPlatform, HostPocketListSubscribeItem,
+		HostPocketRemoveCardError, HostPocketRemoveCardRequest, HostPushNotificationRequest,
+		HostPushNotificationResponse, HostScannerScanRequest, HostSignPayloadRequest,
+		HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
 		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, LegacyAccountTxPayload,
 		NftPurseOwner, PocketCardSide, ProductAccountId, ProductAccountTxPayload,
 		ProductProofContext, RemotePermission, RemotePermissionRequest, RingLocation,
@@ -1884,6 +1885,83 @@ pub struct ResourceAllocationReview {
 	pub resources: Vec<AllocatableResource>,
 }
 
+/// Sheet the core shows for a Honour vote or clear, on the device that holds
+/// the personhood key.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct HonourReview {
+	/// Product the vote or clear is requested from.
+	pub calling_product_id: ProductId,
+	/// The subject, with its name as the host normalized it.
+	pub subject: HonourSubject,
+	/// What the request does.
+	pub action: HonourAction,
+	/// Whether the sheet asks to confirm the request or states why it is not
+	/// submitted.
+	pub sheet: HonourSheet,
+}
+
+/// What a Honour sheet asks or states.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HonourSheet {
+	/// Asks the user to confirm the request.
+	Confirm {
+		/// The vote the request removes: the user's vote on this subject for a
+		/// change of direction or a clear, or on another subject whose point a
+		/// new vote moves. The chain keeps only that subject's id, not its name.
+		removed: Option<HonourRemovedVote>,
+	},
+	/// States why the request is not submitted. The host shows one button,
+	/// which closes the sheet; the core ignores the answer.
+	Notice {
+		/// Why the request is not submitted.
+		reason: HonourNotice,
+	},
+}
+
+/// A vote that a Honour request removes.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct HonourRemovedVote {
+	/// The direction of the removed vote.
+	pub direction: HonourDirection,
+	/// When the removed vote was cast, in seconds since the Unix epoch.
+	pub voted_at: u64,
+}
+
+/// Why a Honour request is not submitted.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HonourNotice {
+	/// The user has a vote on the subject in this direction, or in either
+	/// direction on a People runtime without `clear`.
+	AlreadyVoted,
+	/// The user's vote on the subject is in the other direction and its point
+	/// is frozen.
+	ChangeTooSoon {
+		/// When the point can move, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// Every point is frozen or used by a vote in progress.
+	NoPointAvailable {
+		/// When the first point is free, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// The user has no vote on the subject to clear.
+	NotVoted,
+	/// The point that holds the vote is frozen.
+	ClearTooSoon {
+		/// When the point can be cleared, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// Another product's vote or clear on the subject has no final status
+	/// yet.
+	InProgress,
+	/// The user is not a full person, so cannot vote.
+	NotEligible,
+}
+
 /// Review shown before a product asks to access another product account.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -1982,6 +2060,9 @@ pub enum UserConfirmationReview {
 	/// Move items out of an NFT purse the product does not own.
 	#[codec(index = 12)]
 	NftPurseDrain(NftPurseDrainReview),
+	/// Cast or clear the user's Honour vote for the requesting product.
+	#[codec(index = 13)]
+	Honour(HonourReview),
 }
 
 /// The products a review names to the user: the caller, and the owner of each
@@ -2036,6 +2117,7 @@ impl NamesProducts for UserConfirmationReview {
 				vec![&mut review.calling_product_id, &mut review.request.account.dot_ns_identifier]
 			},
 			Self::ProductSubtree(review) => vec![&mut review.product_id],
+			Self::Honour(review) => vec![&mut review.calling_product_id],
 			Self::NftPurseDrain(review) => match &mut review.owner {
 				NftPurseOwner::Product(owner) => vec![&mut review.calling_product_id, owner],
 				NftPurseOwner::Root => vec![&mut review.calling_product_id],

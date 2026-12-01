@@ -735,6 +735,15 @@ it from `TRUAPI_SCAN_TEXT`, or with a dismissal when it is unset, so the
 battery runs it. The playground's
 Diagnosis skips it, since dot.li has no viewfinder and answers `Unsupported`.
 
+`Honour` (`vote`, `clear`, `statusSubscribe`) casts or clears the user's
+Honour vote on a subject with the personhood key (RFC "Honour vote"). The
+device that holds the key shows the sheet, built from the user's points on the
+People chain, then submits the transaction through the durable engine.
+`statusSubscribe` follows the product's latest vote or clear on a subject to a
+final status. A paired host forwards all three calls to that device. The
+Android and iOS apps and the CLI host render the sheet. The battery and the
+playground's Diagnosis skip the service, since a vote is a real vote on chain.
+
 To run the playground locally in a plain browser tab, against a signing host on
 your own machine:
 

@@ -24,6 +24,8 @@ mod funding;
 mod funding_providers;
 mod funding_quotes;
 mod funding_telemetry;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod honour;
 mod host_accounts;
 mod host_grants;
 mod host_session;
@@ -193,6 +195,13 @@ const AUTHORITY_CANCEL_UNWIND_GRACE: Duration = Duration::from_secs(2);
 /// Keep this above the signing host's 240-second propagation ceiling while
 /// still bounding an unanswered request.
 const RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+/// A Honour vote or clear waits on the user's sheet, then for its proof and
+/// registration.
+const HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// A Honour status query waits up to a minute for a change on the paired
+/// device. Keep this above that wait.
+const HONOUR_STATUS_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(90);
 /// End-to-end timeout for an in-core Bulletin preimage submit, starting after
 /// the permission check. It covers allowance allocation, chain submission, and
 /// one optional allowance refresh and retry. A first live allocation may need
@@ -990,14 +999,15 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			.accounts
 			.current_session()
 			.ok_or(CallError::Domain(latest::HostContactsPickError::NotConnected))?;
-		let handle_key = self.accounts.contact_handle_key(&session).map_err(|error| match error {
-			AuthorityError::Disconnected => {
-				CallError::Domain(latest::HostContactsPickError::NotConnected)
-			},
-			other => CallError::Domain(latest::HostContactsPickError::Unknown {
-				reason: other.to_string(),
-			}),
-		})?;
+		let handle_key =
+			self.accounts.contact_handle_key(&session).map_err(|error| match error {
+				AuthorityError::Disconnected => {
+					CallError::Domain(latest::HostContactsPickError::NotConnected)
+				},
+				other => CallError::Domain(latest::HostContactsPickError::Unknown {
+					reason: other.to_string(),
+				}),
+			})?;
 		Ok((platform, handle_key))
 	}
 }
@@ -1372,10 +1382,12 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					{
 						crate::platform::HostContactPick::Picked { account } => {
 							let handle = handle_key.mint(&account);
-							self.connection
-								.services
-								.contact_handle_cache
-								.insert(&handle_key, handle, account, generation);
+							self.connection.services.contact_handle_cache.insert(
+								&handle_key,
+								handle,
+								account,
+								generation,
+							);
 							latest::ContactPickOutcome::Picked {
 								handle: latest::ContactHandle { bytes: handle },
 							}
@@ -1420,7 +1432,9 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					until_cancelled(cx, platform.contact_usernames(&self.connection.product))
 						.await
 						.map_err(|cancelled| {
-							CallError::Domain(latest::GenericError { reason: cancelled.to_string() })
+							CallError::Domain(latest::GenericError {
+								reason: cancelled.to_string(),
+							})
 						})?
 						.map_err(CallError::Domain)?;
 				match listing {

@@ -135,6 +135,9 @@ pub enum ChainStateError {
 	/// Bulletin authorization storage failed to decode.
 	#[error("authorization: {0}")]
 	AuthorizationDecode(#[source] parity_scale_codec::Error),
+	/// `Honour.Points` storage failed to decode.
+	#[error("Honour point: {0}")]
+	HonourPointDecode(#[source] parity_scale_codec::Error),
 	/// `chain_getHeader` did not contain a block number string.
 	#[error("chain_getHeader returned no number")]
 	HeaderNumberMissing,

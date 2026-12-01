@@ -6,7 +6,10 @@ use std::sync::Arc;
 use crate::{
 	host_internal::{
 		extrinsic::{Sr25519Signer, build_signed_transaction, local_transaction_metadata},
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{
+			HonourError, HonourOperation, HonourStatusQuery, HonourStatusResponse,
+			OnExistingAllowancePolicy, RingVrfError,
+		},
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
@@ -712,6 +715,35 @@ impl AccountHolder for WalletAccountHolder {
 			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)?;
 			vrf.sign(&entropy, &request.message)
 		})
+	}
+
+	async fn honour(
+		&self,
+		invocation: AccountInvocation<'_>,
+		operation: HonourOperation,
+		prompt: &crate::runtime::authority::ReviewPrompt<'_>,
+	) -> Result<(), HonourError> {
+		#[cfg(not(target_arch = "wasm32"))]
+		return self.submit_honour(invocation, operation, prompt).await;
+		#[cfg(target_arch = "wasm32")]
+		{
+			let _ = (invocation, operation, prompt);
+			Err(HonourError::Unsupported)
+		}
+	}
+
+	async fn honour_status(
+		&self,
+		invocation: AccountInvocation<'_>,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		#[cfg(not(target_arch = "wasm32"))]
+		return WalletAccountHolder::honour_status(self, invocation, query).await;
+		#[cfg(target_arch = "wasm32")]
+		{
+			let _ = (invocation, query);
+			Err(HonourError::Unsupported)
+		}
 	}
 
 	async fn sign_statement_store_product_payload(

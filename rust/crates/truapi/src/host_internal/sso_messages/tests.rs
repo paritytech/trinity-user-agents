@@ -179,6 +179,54 @@ fn late_remote_message_variants_match_host_papp_order() {
 	assert_eq!(RingVrfError::Unknown { reason: String::new() }.encode()[0], 6);
 }
 
+/// A paired host and its phone run different builds, so the Honour messages
+/// keep their indices and their responses decode on the other side.
+#[test]
+fn honour_messages_take_indices_25_to_28() {
+	let subject = truapi::latest::HonourSubject::Product("chess.dot".to_owned());
+	let caller = ProductId::for_test("caller.dot");
+	let operation = ProductRequest {
+		calling_product_id: caller.clone(),
+		payload: HonourOperation {
+			subject: subject.clone(),
+			action: truapi::latest::HonourAction::Vote(truapi::latest::HonourDirection::Up),
+		},
+	};
+	let query = ProductRequest {
+		calling_product_id: caller,
+		payload: HonourStatusQuery { subject, last_seen: None },
+	};
+	let response: HonourResponse = Err(HonourError::ChangeTooSoon { available_at: 7 });
+	let status: HonourStatusResponse = Ok(truapi::latest::HostHonourStatusSubscribeItem::None);
+	let response_message = ProductRequest::<HonourOperation>::response_into_message(Response {
+		responding_to: "1".to_owned(),
+		payload: response.clone(),
+	});
+	let status_message = ProductRequest::<HonourStatusQuery>::response_into_message(Response {
+		responding_to: "2".to_owned(),
+		payload: status.clone(),
+	});
+	let encoded = |message: &v1::RemoteMessage| {
+		RemoteMessage { message_id: String::new(), data: RemoteMessageData::V1(message.clone()) }
+			.encode()
+	};
+
+	assert_eq!(RemoteMessage::request(String::new(), operation).encode()[..3], [0, 0, 25]);
+	assert_eq!(encoded(&response_message)[..3], [0, 0, 26]);
+	assert_eq!(RemoteMessage::request(String::new(), query).encode()[..3], [0, 0, 27]);
+	assert_eq!(encoded(&status_message)[..3], [0, 0, 28]);
+	let decoded = ProductRequest::<HonourOperation>::response_from_message(
+		v1::RemoteMessage::decode(&mut &response_message.encode()[..]).unwrap(),
+	)
+	.unwrap();
+	assert_eq!(decoded.payload, response);
+	let decoded = ProductRequest::<HonourStatusQuery>::response_from_message(
+		v1::RemoteMessage::decode(&mut &status_message.encode()[..]).unwrap(),
+	)
+	.unwrap();
+	assert_eq!(decoded.payload, status);
+}
+
 #[test]
 fn rfc_0024_requests_match_android_scale_fixtures() {
 	let ring = RingLocation {

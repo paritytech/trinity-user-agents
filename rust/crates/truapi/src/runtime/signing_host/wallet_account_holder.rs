@@ -6,6 +6,8 @@ mod allowance_renewal;
 #[cfg(not(target_arch = "wasm32"))]
 mod data_store;
 #[cfg(not(target_arch = "wasm32"))]
+mod honour;
+#[cfg(not(target_arch = "wasm32"))]
 mod item_key_range;
 mod pairing;
 #[cfg(not(target_arch = "wasm32"))]
@@ -165,6 +167,28 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 		self.wallet.require_current_session(self.session)?;
 		Ok(proof)
 	}
+
+	fn prove_multi_context(
+		&self,
+		ring: &RingParams,
+		contexts: &[[u8; 32]],
+		message: &[u8],
+	) -> Result<Vec<u8>, StatementAllowanceError> {
+		// Proved outside the wallet lock, as `prove` is.
+		let entropy = self.wallet.with_keys::<_, AuthorityError>(self.session, |keys| {
+			Ok(keys.personhood_entropy(ring.collection))
+		})?;
+		let proof = proof::ring_vrf_multi_context_proof(
+			&self.vrf,
+			proof::domain_for_ring_exponent(ring.exponent)?,
+			&entropy,
+			&ring.members,
+			contexts,
+			message,
+		)?;
+		self.wallet.require_current_session(self.session)?;
+		Ok(proof)
+	}
 }
 
 /// Validated activation material, installed only after host grants are invalidated.
@@ -202,6 +226,23 @@ impl WalletAccountHolder {
 	/// core and names a product under `dot`, as a product does.
 	pub fn serve<T: NamesProducts>(&self, value: T) -> Result<Served<T>, AuthorityError> {
 		Ok(serve(self.services.stack(), value)?)
+	}
+
+	/// A client of the chain with `genesis`, scoped to it for the chain
+	/// context cache. The chain runtime logs its connection as `method`.
+	#[cfg(not(target_arch = "wasm32"))]
+	async fn chain_client(
+		&self,
+		method: &'static str,
+		genesis: [u8; 32],
+	) -> Result<
+		crate::runtime::statement_allowance::ChainClient,
+		crate::chain_runtime::RuntimeFailure,
+	> {
+		use crate::runtime::statement_allowance::{ChainClient, rpc::RpcClient};
+
+		let rpc = self.services.chain.rpc_client(method, &genesis).await?;
+		Ok(ChainClient::new(RpcClient::new(subxt_rpcs::RpcClient::new(rpc)), genesis))
 	}
 
 	/// This install's X25519 encryption secret, which contacts encrypt to and

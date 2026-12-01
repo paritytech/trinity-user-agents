@@ -1003,6 +1003,13 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 drain_destination(&review.destination),
             ),
         ),
+        UserConfirmationReview::Honour(review) => (
+            "Honour vote",
+            format!(
+                "Product {} requested {:?} on {:?}: {:?}.",
+                review.calling_product_id, review.action, review.subject, review.sheet,
+            ),
+        ),
     }
 }
 

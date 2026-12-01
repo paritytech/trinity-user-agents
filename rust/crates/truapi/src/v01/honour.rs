@@ -1,0 +1,162 @@
+use parity_scale_codec::{Decode, Encode};
+
+/// What a Honour vote is about. The host shows it on the sheet.
+///
+/// The subject id on chain is `blake2_256("honour/subject/product:" ++ name)`
+/// for a product, with the name lower-cased.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HonourSubject {
+	/// A product, by its full dotNS name, such as `chess.dot`.
+	Product(String),
+}
+
+/// Which way a vote moves a subject's score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HonourDirection {
+	/// Adds one to the score.
+	Up,
+	/// Takes one from the score.
+	Down,
+}
+
+/// Request to cast the user's vote on a subject.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostHonourVoteRequest {
+	/// The subject to vote on.
+	pub subject: HonourSubject,
+	/// The direction of the vote.
+	pub direction: HonourDirection,
+}
+
+/// Error from [`crate::api::Honour::vote`].
+///
+/// Every variant after `InProgress` comes after the user has seen a sheet
+/// that states it, so a product cannot probe the user's votes with it.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HostHonourVoteError {
+	/// The subject is not a valid dotNS name.
+	InvalidSubject,
+	/// A vote or clear on the subject from this product has no final status
+	/// yet.
+	InProgress,
+	/// The user declined.
+	Declined,
+	/// The user has a vote on the subject in this direction. On a People
+	/// runtime without `clear`, also a vote in the other direction.
+	AlreadyVoted,
+	/// The user's vote on the subject is in the other direction, and its
+	/// point is frozen until `available_at`.
+	ChangeTooSoon {
+		/// When the point can move, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// Every point is frozen or used by a vote in progress.
+	NoPointAvailable {
+		/// When the first point is free, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// The user is not a full person.
+	NotEligible,
+	/// The host cannot read the People chain.
+	Unreachable,
+}
+
+/// Request to withdraw the user's vote on a subject.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostHonourClearRequest {
+	/// The subject whose vote to withdraw.
+	pub subject: HonourSubject,
+}
+
+/// Error from [`crate::api::Honour::clear`].
+///
+/// Every variant after `InProgress` comes after the user has seen a sheet
+/// that states it.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HostHonourClearError {
+	/// The subject is not a valid dotNS name.
+	InvalidSubject,
+	/// A vote or clear on the subject from this product has no final status
+	/// yet.
+	InProgress,
+	/// The user declined.
+	Declined,
+	/// The user has no vote on the subject.
+	NotVoted,
+	/// The point that holds the vote is frozen until `available_at`.
+	ClearTooSoon {
+		/// When the point can be cleared, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// The user is not a full person.
+	NotEligible,
+	/// The host cannot read the People chain.
+	Unreachable,
+}
+
+/// Request to follow the latest vote or clear on a subject.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostHonourStatusSubscribeRequest {
+	/// The subject the vote or clear is on.
+	pub subject: HonourSubject,
+}
+
+/// What a vote or clear does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HonourAction {
+	/// Casts a vote, or changes its direction.
+	Vote(HonourDirection),
+	/// Withdraws the vote.
+	Clear,
+}
+
+/// Why a vote or clear can no longer take effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+pub enum HonourFailure {
+	/// No block included it while its call was valid.
+	Expired,
+	/// The node rejected it, for example because the ring changed.
+	Rejected,
+	/// A block included it and its dispatch failed.
+	DispatchFailed,
+}
+
+/// Status of the latest vote or clear on a subject that this product started
+/// on this host. `Done` and `Failed` are final.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HostHonourStatusSubscribeItem {
+	/// This host has no vote or clear on the subject from this product.
+	None,
+	/// Submitted and not in a block.
+	Pending {
+		/// What it does.
+		action: HonourAction,
+	},
+	/// In a block that is not finalized. A reorg moves it back to `Pending`.
+	InBlock {
+		/// What it does.
+		action: HonourAction,
+	},
+	/// In a finalized block.
+	Done {
+		/// What it does.
+		action: HonourAction,
+	},
+	/// It can no longer take effect.
+	Failed {
+		/// What it does.
+		action: HonourAction,
+		/// Why it failed.
+		reason: HonourFailure,
+	},
+}
+
+/// Error from [`crate::api::Honour::status_subscribe`].
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HostHonourStatusSubscribeError {
+	/// The subject is not a valid dotNS name.
+	InvalidSubject,
+}

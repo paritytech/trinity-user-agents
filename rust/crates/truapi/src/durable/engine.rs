@@ -17,7 +17,7 @@ use subxt::utils::H256;
 
 use super::{
 	dao,
-	model::{DomainId, DurableTxId, DurableTxState, DurableTxStatus, GroupId},
+	model::{DomainId, DurableTxEntry, DurableTxId, DurableTxState, DurableTxStatus, GroupId},
 	oracle::DurableRegistry,
 	ownership::Ownership,
 };
@@ -137,6 +137,13 @@ impl DurableTxEngine {
 		group: &GroupId,
 	) -> BoxStream<'static, Result<Vec<DurableTxState>, DbError>> {
 		dao::observe_group(&self.db, domain.clone(), group.clone())
+	}
+
+	/// Every transaction of `domain` that awaits a verdict, in registration
+	/// order.
+	pub async fn undecided(&self, domain: &DomainId) -> Result<Vec<DurableTxEntry>, DbError> {
+		let domain = domain.clone();
+		self.db.read(move |conn| dao::undecided_entries(conn, &domain)).await
 	}
 
 	/// Genesis hash of the chain `domain` lives on.

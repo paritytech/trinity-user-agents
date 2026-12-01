@@ -20,7 +20,10 @@ use super::{
 use crate::{
 	host_internal::{
 		extrinsic::{Sr25519Signer, build_signed_transaction, local_transaction_metadata},
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{
+			HonourError, HonourOperation, HonourStatusQuery, HonourStatusResponse,
+			OnExistingAllowancePolicy, RingVrfError,
+		},
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
@@ -39,7 +42,7 @@ use crate::{
 	},
 };
 use core::time::Duration;
-use futures::{FutureExt, StreamExt, pin_mut};
+use futures::{FutureExt, StreamExt, future::BoxFuture, pin_mut};
 use std::sync::Arc;
 use truapi::{CallContext, CancellationReason, latest as api};
 use zeroize::Zeroizing;
@@ -1115,6 +1118,44 @@ impl<H: AccountHolder> HostAccounts<H> {
 			self.holder.account_alias(local_invocation(cx, session, product), request).await
 		})
 		.await
+	}
+
+	/// Submit the user's Honour vote or clear through the holder. A local
+	/// holder shows the sheet here; a paired one shows it on the device with
+	/// the key.
+	pub async fn honour(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &ProductConnection,
+		operation: HonourOperation,
+	) -> Result<(), HonourError> {
+		let prompt = |review| -> BoxFuture<'_, Result<(), AuthorityError>> {
+			Box::pin(self.confirm(cx, session, connection, review))
+		};
+		let cx = super::remote_authority_context_with_default(
+			cx,
+			super::HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
+		);
+		let invocation = local_invocation(&cx, session, &connection.product);
+		super::remote_authority_call(&cx, self.holder.honour(invocation, operation, &prompt)).await
+	}
+
+	/// The status of the product's latest Honour vote or clear on a subject,
+	/// once it differs from `query.last_seen`.
+	pub async fn honour_status(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &ProductConnection,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		let cx = super::remote_authority_context_with_default(
+			cx,
+			super::HONOUR_STATUS_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
+		);
+		let invocation = local_invocation(&cx, session, &connection.product);
+		super::remote_authority_call(&cx, self.holder.honour_status(invocation, query)).await
 	}
 
 	/// Create a ring proof with a kept key, or ask the holder.

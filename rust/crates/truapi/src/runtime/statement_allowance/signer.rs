@@ -3,7 +3,7 @@
 use super::{
 	CollectionCandidate, StatementAllowanceError,
 	collection::PersonhoodCollection,
-	proof::{domain_for_ring_exponent, ring_vrf_proof, vrf_error},
+	proof::{domain_for_ring_exponent, ring_vrf_multi_context_proof, ring_vrf_proof, vrf_error},
 	ring::RingParams,
 	slot::SlotError,
 };
@@ -25,6 +25,14 @@ pub trait PersonhoodSigner: Send + Sync {
 		&self,
 		ring: &RingParams,
 		context: &[u8],
+		message: &[u8],
+	) -> Result<Vec<u8>, StatementAllowanceError>;
+	/// Prove membership in the selected ring with one proof over several
+	/// contexts, such as a Honour vote's subject and point.
+	fn prove_multi_context(
+		&self,
+		ring: &RingParams,
+		contexts: &[[u8; 32]],
 		message: &[u8],
 	) -> Result<Vec<u8>, StatementAllowanceError>;
 }
@@ -83,6 +91,22 @@ impl PersonhoodSigner for FixedPersonhoodSigner<'_> {
 			self.entropy(ring.collection)?,
 			&ring.members,
 			context,
+			message,
+		)
+	}
+
+	fn prove_multi_context(
+		&self,
+		ring: &RingParams,
+		contexts: &[[u8; 32]],
+		message: &[u8],
+	) -> Result<Vec<u8>, StatementAllowanceError> {
+		ring_vrf_multi_context_proof(
+			&self.vrf,
+			domain_for_ring_exponent(ring.exponent)?,
+			self.entropy(ring.collection)?,
+			&ring.members,
+			contexts,
 			message,
 		)
 	}

@@ -1,0 +1,90 @@
+//! Unified [`Honour`] trait.
+
+use crate::{
+	CallContext, CallError, Subscription,
+	versioned::honour::{
+		HostHonourClearError, HostHonourClearRequest, HostHonourClearResponse,
+		HostHonourStatusSubscribeError, HostHonourStatusSubscribeItem,
+		HostHonourStatusSubscribeRequest, HostHonourVoteError, HostHonourVoteRequest,
+		HostHonourVoteResponse,
+	},
+	wire, wire_trait,
+};
+
+/// Honour votes: one public score per subject that every product reads.
+///
+/// The host casts and clears votes with the personhood key after the user
+/// confirms them on a sheet. The product receives only the status, never a
+/// proof or an alias. A host without the personhood key or without Honour on
+/// its People chain answers `Unsupported`.
+#[wire_trait(id = 27)]
+#[async_trait::async_trait]
+pub trait Honour: Send + Sync {
+	/// Ask the user to vote on a subject, and submit the vote once they
+	/// confirm.
+	///
+	/// Returns once the vote is submitted. `statusSubscribe` follows it.
+	///
+	/// ```ts
+	/// const result = await truapi.honour.vote({
+	///   subject: { tag: "Product", value: "chess.dot" },
+	///   direction: "Up",
+	/// });
+	/// assert(result.isOk(), "honour.vote failed:", result);
+	/// console.log("vote submitted");
+	/// ```
+	#[wire(id = 0)]
+	async fn vote(
+		&self,
+		_cx: &CallContext,
+		_request: HostHonourVoteRequest,
+	) -> Result<HostHonourVoteResponse, CallError<HostHonourVoteError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Ask the user to withdraw their vote on a subject, and submit the clear
+	/// once they confirm.
+	///
+	/// Returns once the clear is submitted. `statusSubscribe` follows it.
+	///
+	/// ```ts
+	/// const result = await truapi.honour.clear({
+	///   subject: { tag: "Product", value: "chess.dot" },
+	/// });
+	/// console.log("clear result:", result);
+	/// ```
+	#[wire(id = 1)]
+	async fn clear(
+		&self,
+		_cx: &CallContext,
+		_request: HostHonourClearRequest,
+	) -> Result<HostHonourClearResponse, CallError<HostHonourClearError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Follow the latest vote or clear on a subject that this product started
+	/// on this host.
+	///
+	/// Emits the current status first, so a caller that reloads re-attaches.
+	///
+	/// ```ts
+	/// import { firstValueFrom, from } from "rxjs";
+	///
+	/// const status = await firstValueFrom(
+	///   from(
+	///     truapi.honour.statusSubscribe({
+	///       request: { subject: { tag: "Product", value: "chess.dot" } },
+	///     }),
+	///   ),
+	/// );
+	/// console.log("honour status:", status);
+	/// ```
+	#[wire(id = 2)]
+	async fn status_subscribe(
+		&self,
+		_cx: &CallContext,
+		_request: HostHonourStatusSubscribeRequest,
+	) -> Subscription<HostHonourStatusSubscribeItem, CallError<HostHonourStatusSubscribeError>> {
+		Subscription::interrupted(CallError::unavailable())
+	}
+}

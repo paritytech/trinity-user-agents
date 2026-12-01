@@ -22,7 +22,8 @@ use crate::{
 	host_internal::{
 		sso_messages::{
 			CreateTransactionLegacyPayload, CreateTransactionPayload, CreateTransactionRequest,
-			CreateTransactionWithLegacyAccountRequest, OnExistingAllowancePolicy, ProductRequest,
+			CreateTransactionWithLegacyAccountRequest, HonourError, HonourOperation,
+			HonourStatusQuery, HonourStatusResponse, OnExistingAllowancePolicy, ProductRequest,
 			ProductSubtreeRequest, ResourceAllocationRequest, RingVrfError,
 			SignRawWithLegacyAccountRequest, SignRequest, SsoAllocatedResource,
 			SsoAllocationOutcome, SsoProductTxPayload,
@@ -437,6 +438,27 @@ impl AccountHolder for RemoteAccountHolder {
 		self.call_product(&invocation, request.into_inner()).await
 	}
 
+	async fn honour(
+		&self,
+		invocation: AccountInvocation<'_>,
+		operation: HonourOperation,
+		_prompt: &crate::runtime::authority::ReviewPrompt<'_>,
+	) -> Result<(), HonourError> {
+		let calling_product_id = calling_product(&invocation)?;
+		self.call(&invocation, ProductRequest { calling_product_id, payload: operation })
+			.await?
+	}
+
+	async fn honour_status(
+		&self,
+		invocation: AccountInvocation<'_>,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		let calling_product_id = calling_product(&invocation)?;
+		self.call(&invocation, ProductRequest { calling_product_id, payload: query })
+			.await?
+	}
+
 	async fn sign_statement_store_product_payload(
 		&self,
 		invocation: AccountInvocation<'_>,
@@ -599,6 +621,13 @@ fn unexpected_resource(label: &str, resource: &SsoAllocatedResource) -> Authorit
 	AuthorityError::Unknown {
 		reason: format!("Unexpected {label} response resource: {}", <&str>::from(resource)),
 	}
+}
+
+/// The product a Honour request is forwarded for.
+fn calling_product(invocation: &AccountInvocation<'_>) -> Result<ProductId, HonourError> {
+	invocation.caller.product_id().cloned().ok_or_else(|| HonourError::HostFailure {
+		reason: "the caller is not a product".to_owned(),
+	})
 }
 
 #[cfg(test)]

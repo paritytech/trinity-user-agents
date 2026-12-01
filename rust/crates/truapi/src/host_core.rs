@@ -1511,10 +1511,10 @@ fn durable_engine(
 	})
 }
 
-/// The domains the durable engine serves, on Asset Hub: PGAS claims that
-/// `claim_builder` builds, and NFT transfers on the Scarcity pallet. NFT
-/// transfers need encrypted storage, which keeps the secrets of imported item
-/// keys.
+/// The domains the durable engine serves: on Asset Hub, PGAS claims that
+/// `claim_builder` builds and NFT transfers on the Scarcity pallet, and on
+/// People, Honour votes and clears. NFT transfers need encrypted storage,
+/// which keeps the secrets of imported item keys.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_registry(
 	services: &RuntimeServices,
@@ -1524,10 +1524,12 @@ fn durable_registry(
 	use crate::{
 		nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers},
 		pgas_claims::with_pgas_claims,
+		runtime::honour::with_honour,
 	};
 
 	let genesis = services.asset_hub_chain_genesis_hash().into();
 	let registry = with_pgas_claims(crate::durable::DurableRegistry::new(), genesis, claim_builder);
+	let registry = with_honour(registry, services.stack().chains().people.into());
 	let Some(encrypted) = services.encrypted_storage() else {
 		tracing::warn!("no encrypted storage set, NFT transfers are off");
 		return registry;

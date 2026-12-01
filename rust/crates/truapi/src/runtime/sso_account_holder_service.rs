@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use futures::StreamExt;
+use futures::{StreamExt, future::BoxFuture};
 use tracing::warn;
 use truapi::latest as api;
 
@@ -17,8 +17,9 @@ use crate::{
 		sso_messages::{
 			CreateAccountProofResponse, CreateTransactionLegacyPayload, CreateTransactionPayload,
 			CreateTransactionRequest, CreateTransactionResponse,
-			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse,
-			ListRingVrfKeysResponse, ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
+			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, HonourOperation,
+			HonourResponse, HonourStatusQuery, HonourStatusResponse, ListRingVrfKeysResponse,
+			ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
 			RegisterRingVrfKeyResponse, RemoteMessage, ResourceAllocationRequest,
 			ResourceAllocationResponse, RingVrfSignResponse, SignRawWithLegacyAccountRequest,
 			SignRawWithLegacyAccountResponse, SignRequest, SignResponse, SignVrfResponse,
@@ -431,6 +432,45 @@ impl SsoAccountHolderService {
 		let caller = self.wallet.serve(request.calling_product_id)?;
 		let payload = self.wallet.serve(request.payload)?;
 		self.wallet.create_proof(cx.account_invocation(Some(&caller)), payload).await
+	}
+
+	/// Submit the user's Honour vote or clear, with its sheet on this device.
+	async fn honour(
+		&self,
+		cx: &SsoRequestContext,
+		request: ProductRequest<HonourOperation>,
+	) -> HonourResponse {
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		let prompt_invocation = cx.account_invocation(Some(&caller));
+		let prompt = |review: UserConfirmationReview| -> BoxFuture<'_, Result<(), AuthorityError>> {
+			Box::pin(async {
+				let review = self.wallet.serve(review)?.into_inner();
+				self.consent
+					.review(
+						prompt_invocation.call,
+						prompt_invocation.caller.clone(),
+						self.platform.as_ref(),
+						review,
+					)
+					.await
+			})
+		};
+		self.wallet
+			.honour(cx.account_invocation(Some(&caller)), request.payload, &prompt)
+			.await
+	}
+
+	/// Report the status of the caller's latest Honour vote or clear on a
+	/// subject once it changes.
+	async fn honour_status(
+		&self,
+		cx: &SsoRequestContext,
+		request: ProductRequest<HonourStatusQuery>,
+	) -> HonourStatusResponse {
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		self.wallet
+			.honour_status(cx.account_invocation(Some(&caller)), request.payload)
+			.await
 	}
 
 	/// Sign an RFC-0023 VRF transcript.
