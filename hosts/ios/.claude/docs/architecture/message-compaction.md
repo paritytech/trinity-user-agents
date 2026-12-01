@@ -14,9 +14,9 @@ expands the batch transparently. Reuses the RFC-0001 machinery end-to-end — se
 | `OutgoingRequestSizeValidator` | `Packages/MessageExchangeKit` | `maxPayloadSize = maxStatementSize − reserved (proof/expiry/topic)` |
 | `MessageCompacting` / `AnyMessageCompactor` | `Packages/MessageExchangeKit` | Seam the app implements to produce the compacted message |
 | `ChatMessageCompactor` (`ChatMessageCompactorFactory`) | app `Modules/Chat/Service/Compaction` | Encodes the batch, allocates allowance, uploads via `uploadBlob`, builds the `compactedMessages` reference |
-| `CompactedMessageExpansionService` | app | Subscribes to `.incomingCompactedMessages()` CoreData snapshots, throttles concurrent expansions |
+| `CompactedMessageExpansionService` | app | Subscribes to `.incomingCompactedMessages()` CoreData snapshots, throttles concurrent expansions, resolves the contact and hands the claimed batch to `ChatInboxService` with `IncomingMessagePlacement.inPlaceOf` |
 | `ChatMessageClaimer` | app | Trusted-node check, `downloadBlob`, decodes the batch, hands messages to expansion |
-| `CompactionCommitMapper` / `CompactedExpansionMessageMapper` | app | Partial CoreData mappers: mark originals with `compactionId`; persist expanded messages + set `contentExpanded` |
+| `CompactionCommitMapper` / `CompactedExpansionMessageMapper` | app | Partial CoreData mappers: mark originals with `compactionId`; persist already-converted expanded messages at the container's order + set `contentExpanded` (reached through `MessagesLocalStorageService.insertExpanded`) |
 | `uploadBlob` / `downloadBlob` on `HandoffFileLoader` | `Packages/HandoffService` | Envelope-aware, inline-only blob path (see Wire Format) |
 
 ## Wire Format
@@ -41,6 +41,11 @@ expands the batch transparently. Reuses the RFC-0001 machinery end-to-end — se
   `CompactedExpansionMessageMapper`) before `hop_ack`; the ticket-derived key is the sole
   recipient, so an early ack risks unrecoverable loss.
 - **Trusted-node check is mandatory** (`HOPNodeProviding.isNodeAllowed`) before any claim.
+- **Expanded batches enter the inbox.** `ChatInboxService.handleIncomingMessages` runs the same
+  call branch, `supportsRemote` conversion and incoming processors (push token, device changes,
+  seen receipts) for a claimed batch as for a direct delivery; only the placement differs
+  (`.latest` allocates a new order, `.inPlaceOf` inherits the container's). A contact blocked after
+  the container arrived is skipped without a claim; a missing contact fails the attempt.
 - **Compacted messages are transport containers** — never displayed; fresh `messageId` and
   compaction-time timestamp; contained messages keep their original ids/timestamps so dedup
   and ordering are unaffected.

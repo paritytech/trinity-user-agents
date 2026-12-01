@@ -40,6 +40,7 @@ private fun HostEventOrigin.webViewCreated(
     monotonicMs: Long,
 ) = HostEvent(
     name = HostWebViewCreatedTelemetry.EVENT_NAME,
+    level = HostEventLevel.INFO,
     tags = baseTags() + ("truapi.host_version" to hostVersion),
     extras = baseExtras() + mapOf(
         "host.session_id" to sessionId,
