@@ -564,6 +564,23 @@ jobs:
           sparse-checkout: |
             .github/actions/announce-nightly
             .github/actions/mark-nightly-announced
+            .github/actions/publish-to-mission-control
+
+      # The download page people open, beside the GitHub asset. It points at
+      # the asset rather than uploading the APK again. A failure costs the
+      # announcement its link, never the night.
+      - name: Publish to mission-control
+        id: mission-control
+        continue-on-error: true
+        uses: ./.github/actions/publish-to-mission-control
+        with:
+          platform: android
+          version: ${{ needs.nightly.outputs.version_name }}
+          build: ${{ needs.nightly.outputs.build_id }}
+          notes: "Android nightly from ${{ github.sha }}."
+          file_url: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.nightly.outputs.tag }}/app-gp-nightly.apk
+          url: ${{ secrets.MISSION_CONTROL_URL }}
+          token: ${{ secrets.MISSION_CONTROL_TOKEN }}
 
       - name: Send nightly release notification
         uses: ./.github/actions/announce-nightly
@@ -584,6 +601,9 @@ jobs:
             ${{ needs.nightly.outputs.vanilla == 'built'
               && format('[Vanilla APK, without Google Play services]({0}/{1}/releases/download/{2}/app-vanilla-nightly.apk)', github.server_url, github.repository, needs.nightly.outputs.tag)
               || 'No vanilla APK tonight: its build failed.' }}
+            ${{ steps.mission-control.outcome == 'success'
+              && format('[Download page]({0}/android/nightly)', secrets.MISSION_CONTROL_PAGES_URL)
+              || 'No download page tonight: publishing to mission-control failed.' }}
             Also distributed to Firebase App Distribution (${{ vars.ANDROID_FIREBASE_GROUP }}).
           relay_url: ${{ secrets.NOTIFICATION_BOT_URL }}
           relay_token: ${{ secrets.NOTIFICATION_BOT_TOKEN }}
