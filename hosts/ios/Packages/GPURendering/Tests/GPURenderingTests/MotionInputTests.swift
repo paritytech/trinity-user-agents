@@ -28,28 +28,22 @@ struct MotionInputTests {
     @Test func everyWatcherReceivesTheSameReading() {
         let sensor = StubMotionSensor()
         let input = MotionInput(sensor: sensor)
-        var firstYaws: [Double] = []
-        var secondYaws: [Double] = []
+        var firstReadings: [Double] = []
+        var secondReadings: [Double] = []
         let tokens = [
-            input.observe { firstYaws.append($0.yaw) },
-            input.observe { secondYaws.append($0.yaw) }
+            input.observe { firstReadings.append($0.gravity.x) },
+            input.observe { secondReadings.append($0.gravity.x) }
         ]
 
-        sensor.deliver(reading(yaw: 42))
+        sensor.deliver(reading(gravityX: 0.42))
 
-        #expect([firstYaws, secondYaws] == [[42], [42]])
+        #expect([firstReadings, secondReadings] == [[0.42], [0.42]])
         withExtendedLifetime(tokens) {}
     }
 }
 
-private func reading(yaw: Double) -> MotionReading {
-    MotionReading(
-        gravity: CMAcceleration(x: 0, y: -1, z: 0),
-        yaw: yaw,
-        pitch: 0,
-        roll: 0,
-        rotationMatrix: CMRotationMatrix()
-    )
+private func reading(gravityX: Double) -> MotionReading {
+    MotionReading(gravity: CMAcceleration(x: gravityX, y: -1, z: 0), rotationMatrix: CMRotationMatrix())
 }
 
 private final class StubMotionSensor: MotionSensorProtocol {

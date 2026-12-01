@@ -22,10 +22,10 @@ extension MaterialMotion {
     init(deviceToWorld rows: [Float]) {
         let upright = rows[8] >= 0
         let sign: Float = upright ? 1 : -1
-        let pitch = Self.degrees(asin(min(max(rows[7], -1), 1)))
-        let alpha = Self.wrap(Self.degrees(atan2(-sign * rows[1], sign * rows[4])), from: 0)
-        let beta = Self.wrap(upright ? pitch : 180 - pitch, from: -180)
-        let gamma = Self.degrees(atan2(-sign * rows[6], sign * rows[8]))
+        let pitch = asin(min(max(rows[7], -1), 1)).degrees
+        let alpha = atan2(-sign * rows[1], sign * rows[4]).degrees.wrapped(from: 0)
+        let beta = (upright ? pitch : 180 - pitch).wrapped(from: -180)
+        let gamma = atan2(-sign * rows[6], sign * rows[8]).degrees
         self.init(
             tilt: SIMD2(gamma / 90, beta / 90),
             orientation: SIMD3(alpha, beta, gamma),
@@ -34,11 +34,11 @@ extension MaterialMotion {
     }
 }
 
-private extension MaterialMotion {
-    static func degrees(_ radians: Float) -> Float { radians * 180 / .pi }
+private extension Float {
+    var degrees: Float { self * 180 / .pi }
 
-    static func wrap(_ angle: Float, from start: Float) -> Float {
-        let turns = (angle - start).truncatingRemainder(dividingBy: 360)
+    func wrapped(from start: Float) -> Float {
+        let turns = (self - start).truncatingRemainder(dividingBy: 360)
         return (turns < 0 ? turns + 360 : turns) + start
     }
 }

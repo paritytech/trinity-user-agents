@@ -15,7 +15,7 @@ struct MaterialImageArgumentsTests {
         let layers = [layer(args: [.float(0)]), layer(args: [.samplerFloat(.source(Self.mask))])]
 
         await #expect(throws: MaterialImageFailure(layer: 1, reason: .notFound)) {
-            try await MaterialImageArguments.load(layers, loader: StubMaterialImageLoader(images: [:]))
+            try await layers.materialImages(loader: StubMaterialImageLoader(images: [:]))
         }
     }
 
@@ -23,7 +23,7 @@ struct MaterialImageArgumentsTests {
         let loader = StubMaterialImageLoader(images: [Self.mask: Data("not an image".utf8)])
 
         await #expect(throws: MaterialImageFailure(layer: 0, reason: .invalidStack)) {
-            try await MaterialImageArguments.load([layer(args: [.samplerVec2(.source(Self.mask))])], loader: loader)
+            try await [layer(args: [.samplerVec2(.source(Self.mask))])].materialImages(loader: loader)
         }
     }
 
@@ -32,7 +32,7 @@ struct MaterialImageArgumentsTests {
         let loader = StubMaterialImageLoader(images: [Self.mask: png])
         let layers = [layer(args: [.samplerFloat(.noise), .samplerVec3(.source(Self.mask))])]
 
-        let images = try await MaterialImageArguments.load(layers, loader: loader)
+        let images = try await layers.materialImages(loader: loader)
 
         let shapes = images.mapValues { layerImages in
             layerImages.mapValues { [$0.channels, $0.image.width, $0.image.height] }

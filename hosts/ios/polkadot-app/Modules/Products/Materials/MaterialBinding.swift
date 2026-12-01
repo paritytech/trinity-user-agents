@@ -34,10 +34,10 @@ struct MaterialBinding {
     init(layer: ReadyLayer, inputIsFloat: Bool, floatFilterable: Bool) {
         self.layer = layer
         slots = layer.shader.textures.map { texture in
-            Self.slotSource(texture.role, layer: layer)
+            texture.role.source(in: layer)
         }
         shaderFiltered = slots.map { source in
-            !floatFilterable && Self.isFloat(source, inputIsFloat: inputIsFloat)
+            !floatFilterable && source.isFloat(inputIsFloat: inputIsFloat)
         }
     }
 
@@ -56,9 +56,9 @@ struct MaterialBinding {
     }
 }
 
-private extension MaterialBinding {
-    static func slotSource(_ role: TextureRole, layer: ReadyLayer) -> MaterialSlotSource {
-        switch role {
+private extension TextureRole {
+    func source(in layer: ReadyLayer) -> MaterialSlotSource {
+        switch self {
         case .base:
             .base
         case .input:
@@ -66,12 +66,14 @@ private extension MaterialBinding {
         case .noise:
             .noise
         case let .argument(position):
-            imageArgument(of: layer, at: position) == .noise ? .noise : .image(argument: position)
+            layer.imageArgument(at: position) == .noise ? .noise : .image(argument: position)
         }
     }
+}
 
-    static func isFloat(_ source: MaterialSlotSource, inputIsFloat: Bool) -> Bool {
-        switch source {
+private extension MaterialSlotSource {
+    func isFloat(inputIsFloat: Bool) -> Bool {
+        switch self {
         case .base,
              .noise:
             false
@@ -81,30 +83,34 @@ private extension MaterialBinding {
             true
         }
     }
+}
 
-    static func imageArgument(of layer: ReadyLayer, at position: UInt32) -> ImageRef? {
-        guard layer.args.indices.contains(Int(position)) else { return nil }
-        return layer.args[Int(position)].sampledImage?.image
+private extension ReadyLayer {
+    func imageArgument(at position: UInt32) -> ImageRef? {
+        guard args.indices.contains(Int(position)) else { return nil }
+        return args[Int(position)].sampledImage?.image
     }
+}
 
+private extension MaterialBinding {
     func words(for role: UniformRole, inputs: MaterialFrameInputs) -> [UInt32] {
         switch role {
         case .time:
-            Self.floatWords([inputs.time])
+            [inputs.time].bitWords
         case .tilt:
-            Self.floatWords([inputs.tilt.x, inputs.tilt.y])
+            [inputs.tilt.x, inputs.tilt.y].bitWords
         case .orientation:
-            Self.floatWords([inputs.orientation.x, inputs.orientation.y, inputs.orientation.z])
+            [inputs.orientation.x, inputs.orientation.y, inputs.orientation.z].bitWords
         case .rotation:
-            Self.matrixWords(inputs.rotation)
+            inputs.rotation.std140Words
         case .resolution:
-            Self.floatWords([inputs.resolution.x, inputs.resolution.y])
+            [inputs.resolution.x, inputs.resolution.y].bitWords
         case let .argument(position):
             argumentWords(at: position)
         case let .samplingMode(slot):
             [samplingMode(ofSlot: slot)]
         case .targetFlip:
-            Self.floatWords([-1])
+            [-1].bitWords
         }
     }
 
@@ -129,15 +135,19 @@ private extension MaterialBinding {
             return []
         }
     }
+}
 
-    /// std140 pads each column to 16 bytes.
-    static func matrixWords(_ matrix: simd_float3x3) -> [UInt32] {
-        [matrix.columns.0, matrix.columns.1, matrix.columns.2].flatMap { column in
-            floatWords([column.x, column.y, column.z, 0])
-        }
+private extension [Float] {
+    var bitWords: [UInt32] {
+        map(\.bitPattern)
     }
+}
 
-    static func floatWords(_ values: [Float]) -> [UInt32] {
-        values.map(\.bitPattern)
+private extension simd_float3x3 {
+    /// Column after column, each padded to four floats as std140 lays out a mat3.
+    var std140Words: [UInt32] {
+        [columns.0, columns.1, columns.2].flatMap { column in
+            [column.x, column.y, column.z, 0].bitWords
+        }
     }
 }

@@ -24,6 +24,23 @@ public enum GPUBlending: Hashable, Sendable {
     case sourceOver
 }
 
+extension GPUBlending {
+    func configure(_ attachment: MTLRenderPipelineColorAttachmentDescriptor) {
+        switch self {
+        case .none:
+            break
+        case .sourceOver:
+            attachment.isBlendingEnabled = true
+            attachment.sourceRGBBlendFactor = .sourceAlpha
+            attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            attachment.rgbBlendOperation = .add
+            attachment.sourceAlphaBlendFactor = .one
+            attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            attachment.alphaBlendOperation = .add
+        }
+    }
+}
+
 /// What a render pipeline is built from. Pipelines are cached for the session by this whole value.
 public struct GPUPipelineDescription: Hashable, Sendable {
     public let vertexSource: String
@@ -184,7 +201,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
 
     public func texture(floatChannels channels: Int, from image: CGImage) throws -> MTLTexture {
         let (pixelFormat, kept) = Self.floatFormat(channels: channels)
-        let rgba = try Self.floatRGBA(of: image)
+        let rgba = try image.floatRGBA()
         let values = kept == 4 ? rgba : (0 ..< image.width * image.height).flatMap { pixel in
             rgba[pixel * 4 ..< pixel * 4 + kept]
         }
@@ -222,23 +239,12 @@ private extension GPUContext {
         )
         pipeline.vertexDescriptor = vertexDescriptor(description.vertexLayout)
         pipeline.colorAttachments[0].pixelFormat = description.pixelFormat
-        configureBlending(description.blending, of: pipeline.colorAttachments[0])
+        description.blending.configure(pipeline.colorAttachments[0])
         do {
             return try await Pipeline(state: device.makeRenderPipelineState(descriptor: pipeline))
         } catch {
             throw GPUContextError.pipelineFailed(reason: "\(error)")
         }
-    }
-
-    static func configureBlending(_ blending: GPUBlending, of attachment: MTLRenderPipelineColorAttachmentDescriptor) {
-        guard blending == .sourceOver else { return }
-        attachment.isBlendingEnabled = true
-        attachment.sourceRGBBlendFactor = .sourceAlpha
-        attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
-        attachment.rgbBlendOperation = .add
-        attachment.sourceAlphaBlendFactor = .one
-        attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        attachment.alphaBlendOperation = .add
     }
 
     static func function(_ name: String, source: String, device: MTLDevice) async throws -> MTLFunction {
@@ -303,35 +309,6 @@ private extension GPUContext {
         }
     }
 
-    /// Four floats a pixel, row after row with no padding.
-    static func floatRGBA(of image: CGImage) throws -> [Float] {
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
-            .union(.floatComponents)
-            .union(.byteOrder32Little)
-        guard
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-            var format = vImage_CGImageFormat(
-                bitsPerComponent: 32,
-                bitsPerPixel: 128,
-                colorSpace: colorSpace,
-                bitmapInfo: bitmapInfo
-            )
-        else { throw GPUContextError.bitmapUnavailable }
-        var buffer = vImage_Buffer()
-        guard vImageBuffer_InitWithCGImage(&buffer, &format, nil, image, vImage_Flags(kvImageNoFlags)) == kvImageNoError
-        else { throw GPUContextError.bitmapUnavailable }
-        defer { free(buffer.data) }
-
-        let rowValues = image.width * 4
-        var values: [Float] = []
-        values.reserveCapacity(rowValues * image.height)
-        for row in 0 ..< image.height {
-            let start = buffer.data.advanced(by: row * buffer.rowBytes).assumingMemoryBound(to: Float.self)
-            values.append(contentsOf: UnsafeBufferPointer(start: start, count: rowValues))
-        }
-        return values
-    }
-
     /// The BGRA variant is a C macro that Swift cannot call; the RGBA variant also reads alpha from byte 3,
     /// so it unpremultiplies BGRA the same way.
     static func unpremultiply(
@@ -362,5 +339,36 @@ private extension GPUContext {
             throw GPUContextError.resourceUnavailable("texture")
         }
         return texture
+    }
+}
+
+private extension CGImage {
+    /// Four floats a pixel, row after row with no padding.
+    func floatRGBA() throws -> [Float] {
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
+            .union(.floatComponents)
+            .union(.byteOrder32Little)
+        guard
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+            var format = vImage_CGImageFormat(
+                bitsPerComponent: 32,
+                bitsPerPixel: 128,
+                colorSpace: colorSpace,
+                bitmapInfo: bitmapInfo
+            )
+        else { throw GPUContextError.bitmapUnavailable }
+        var buffer = vImage_Buffer()
+        guard vImageBuffer_InitWithCGImage(&buffer, &format, nil, self, vImage_Flags(kvImageNoFlags)) == kvImageNoError
+        else { throw GPUContextError.bitmapUnavailable }
+        defer { free(buffer.data) }
+
+        let rowValues = width * 4
+        var values: [Float] = []
+        values.reserveCapacity(rowValues * height)
+        for row in 0 ..< height {
+            let start = buffer.data.advanced(by: row * buffer.rowBytes).assumingMemoryBound(to: Float.self)
+            values.append(contentsOf: UnsafeBufferPointer(start: start, count: rowValues))
+        }
+        return values
     }
 }

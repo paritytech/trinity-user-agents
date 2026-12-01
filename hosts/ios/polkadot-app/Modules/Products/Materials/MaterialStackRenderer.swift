@@ -89,7 +89,7 @@ final class MaterialStackRenderer: GPURenderableProtocol {
             clear(target, into: commandBuffer)
             return
         }
-        let inputs = Self.frameInputs(frame, target: target)
+        let inputs = MaterialFrameInputs(frame: frame, target: target)
         var input = base
         for (index, compiledLayer) in compiled.enumerated() {
             let output = index == compiled.count - 1 ? target : pingPong[index % 2]
@@ -220,21 +220,25 @@ private extension MaterialStackRenderer {
         scratch = textures
         return textures
     }
+}
 
-    static func frameInputs(_ frame: GPUFrame, target: MTLTexture) -> MaterialFrameInputs {
+private extension MaterialFrameInputs {
+    init(frame: GPUFrame, target: MTLTexture) {
         let motion = frame.motion.map { MaterialMotion(deviceToWorld: $0.rotationMatrix.deviceToWorldRows) } ?? .still
-        return MaterialFrameInputs(
+        self.init(
             time: Float(frame.time),
             tilt: motion.tilt,
             orientation: motion.orientation,
-            rotation: columns(of: motion.rotation),
+            rotation: simd_float3x3(columns: motion.rotation),
             resolution: SIMD2(Float(target.width), Float(target.height))
         )
     }
+}
 
+private extension simd_float3x3 {
     /// `values` holds the matrix column after column, as `MaterialMotion.rotation` does.
-    static func columns(of values: [Float]) -> simd_float3x3 {
-        simd_float3x3(
+    init(columns values: [Float]) {
+        self.init(
             SIMD3(values[0], values[1], values[2]),
             SIMD3(values[3], values[4], values[5]),
             SIMD3(values[6], values[7], values[8])

@@ -23,14 +23,14 @@ struct MaterialImageFailure: Error, Equatable {
 /// A node's image arguments, by layer index and then by argument index.
 typealias MaterialImages = [Int: [UInt32: MaterialImage]]
 
-enum MaterialImageArguments {
-    /// Loads, checks and decodes every image argument of `layers`, stopping at the first that fails.
-    static func load(_ layers: [ReadyLayer], loader: MaterialImageLoaderProtocol) async throws -> MaterialImages {
+extension [ReadyLayer] {
+    /// Loads, checks and decodes every image argument, stopping at the first that fails.
+    func materialImages(loader: MaterialImageLoaderProtocol) async throws -> MaterialImages {
         var images: MaterialImages = [:]
-        for (layerIndex, layer) in layers.enumerated() {
+        for (layerIndex, layer) in enumerated() {
             for (position, argument) in layer.args.enumerated() {
                 guard let sampled = argument.sampledImage, case let .source(source) = sampled.image else { continue }
-                let image = try await decoded(source, loader: loader, layer: layerIndex)
+                let image = try await source.decodedImage(loader: loader, layer: layerIndex)
                 images[layerIndex, default: [:]][UInt32(position)] = MaterialImage(
                     image: image,
                     channels: sampled.channels
@@ -62,15 +62,11 @@ extension Parameter {
     }
 }
 
-private extension MaterialImageArguments {
-    static func decoded(
-        _ source: ImageSource,
-        loader: MaterialImageLoaderProtocol,
-        layer: Int
-    ) async throws -> CGImage {
+private extension ImageSource {
+    func decodedImage(loader: MaterialImageLoaderProtocol, layer: Int) async throws -> CGImage {
         let bytes: Data
         do {
-            bytes = try await loader.bytes(for: source)
+            bytes = try await loader.bytes(for: self)
         } catch {
             try Task.checkCancellation()
             throw MaterialImageFailure(layer: layer, reason: .notFound)

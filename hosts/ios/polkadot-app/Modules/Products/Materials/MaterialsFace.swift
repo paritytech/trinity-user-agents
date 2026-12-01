@@ -181,7 +181,7 @@ private extension MaterialsFace {
         let compile: MaterialsCompileState
         var renderer: MaterialStackRenderer?
         do {
-            let images = try await MaterialImageArguments.load(layers, loader: imageLoader)
+            let images = try await layers.materialImages(loader: imageLoader)
             let stack = MaterialStackRenderer(
                 layers: layers,
                 noiseSeed: noiseSeed,
@@ -195,20 +195,13 @@ private extension MaterialsFace {
             return
         } catch {
             appendLog("node \(index) compile: \(error)")
-            compile = Self.compileState(failingWith: error)
+            compile = MaterialsCompileState(failure: error)
         }
         guard prepared[index]?.layers == layers, prepared[index]?.noiseSeed == noiseSeed else { return }
         prepared[index]?.compile = compile
         prepared[index]?.renderer = renderer
         prepared[index]?.task = nil
         reportFailures()
-    }
-
-    static func compileState(failingWith error: Error) -> MaterialsCompileState {
-        if let image = error as? MaterialImageFailure {
-            return .imageFailed(layer: image.layer, reason: image.reason)
-        }
-        return .failed(layer: (error as? MaterialLayerFailure)?.layer ?? 0)
     }
 
     func appendLog(_ line: String) {
@@ -237,5 +230,15 @@ private extension MaterialsFace {
             MaterialsNodePlainEvent(reason: report.reason, context: context, material: report.material)
                 .hostEvent(origin: .current, monotonicMilliseconds: HostEventClock.monotonicMilliseconds())
         )
+    }
+}
+
+private extension MaterialsCompileState {
+    init(failure error: Error) {
+        if let image = error as? MaterialImageFailure {
+            self = .imageFailed(layer: image.layer, reason: image.reason)
+        } else {
+            self = .failed(layer: (error as? MaterialLayerFailure)?.layer ?? 0)
+        }
     }
 }
