@@ -1,6 +1,11 @@
 use super::*;
 use crate::chain::ChainBackend;
 
+/// Root public keys of the accounts the pairing storage tests connect.
+const ALICE: truapi::Bytes32 = [0xa1; 32];
+const BOB: truapi::Bytes32 = [0xb0; 32];
+const TARIK: truapi::Bytes32 = [0x7a; 32];
+
 /// The preset production builds from, so tests exercise the same config.
 fn test_network() -> crate::network::Stack {
 	crate::network::Network::default().bundled_stack(ChainBackend::Rpc)
@@ -169,14 +174,14 @@ fn a_rejected_user_id_does_not_leave_the_previous_users_storage_mounted() {
 	);
 
 	// First identity: a valid lite username.
-	platform.switch_pairing_user_storage("alice").expect("switch to alice");
+	platform.switch_pairing_user_storage("alice", ALICE).expect("switch to alice");
 	let alice_dir = platform.state_dir().expect("alice state dir");
 	assert!(alice_dir.ends_with("alice_pairing_host"), "unexpected dir: {}", alice_dir.display());
 
 	// Second identity arrives with a display name validate_name rejects. It
 	// must still get its own namespace rather than inheriting alice's.
 	platform
-		.switch_pairing_user_storage("Tarik Gul")
+		.switch_pairing_user_storage("Tarik Gul", TARIK)
 		.expect("an unusable id must still isolate, not fail");
 
 	let after = platform.state_dir().expect("state dir after");
@@ -217,15 +222,16 @@ async fn auth_state_changed_does_not_inherit_storage_on_a_rejected_username() {
 		None,
 	);
 
-	let connect = |lite: Option<&str>, full: Option<&str>| {
+	let connect = |account: truapi::Bytes32, lite: Option<&str>, full: Option<&str>| {
 		AuthState::Connected(Box::new(SessionUiInfo {
+			public_key: account,
 			lite_username: lite.map(str::to_string),
 			full_username: full.map(str::to_string),
 			..SessionUiInfo::default()
 		}))
 	};
 
-	platform.auth_state_changed(connect(Some("alice"), None));
+	platform.auth_state_changed(connect(ALICE, Some("alice"), None));
 	let alice_dir = platform.state_dir().expect("alice state dir");
 	assert!(alice_dir.ends_with("alice_pairing_host"));
 
@@ -242,7 +248,7 @@ async fn auth_state_changed_does_not_inherit_storage_on_a_rejected_username() {
 		.expect("alice product write");
 
 	// No lite username, so storage_user_id falls back to full_username.
-	platform.auth_state_changed(connect(None, Some("Tarik Gul")));
+	platform.auth_state_changed(connect(TARIK, None, Some("Tarik Gul")));
 
 	let after = platform.state_dir().expect("state dir after");
 	assert_ne!(
@@ -384,6 +390,66 @@ fn connected_user_id_prefers_the_full_username() {
 	assert_eq!(connected_user_id(&SessionUiInfo::default()), None);
 }
 
+/// After a wipe a lookup can find a new username for the account that is
+/// connected. That is still the same user, so the storage behind its
+/// permissions, allowances and product KV moves to the new username's
+/// directory, and what the core already holds in memory matches what is on
+/// disk. A new username for another account starts from its own directory.
+#[tokio::test]
+async fn a_new_username_for_the_same_account_carries_its_storage() {
+	use truapi::platform::AuthPresenter;
+
+	let temporary = tempdir().expect("create pairing storage root");
+	let network_dir = temporary.path().join("testnet");
+	let platform = CliPlatform::new(
+		&test_network(),
+		Some(CliStoragePaths::pairing(network_dir.clone())),
+		ApprovalPolicy::AutoAccept,
+		None,
+	);
+	let connect = |account: truapi::Bytes32, username: &str| {
+		AuthState::Connected(Box::new(SessionUiInfo {
+			public_key: account,
+			lite_username: Some(username.to_string()),
+			..SessionUiInfo::default()
+		}))
+	};
+	let product_key = ProductStorageKey::new(ProductId::for_test("product.dot"), "theme");
+	platform.auth_state_changed(connect(ALICE, "alice.dot"));
+	platform
+		.write(product_key.encode(), b"dark".to_vec())
+		.await
+		.expect("write product");
+	platform
+		.write_core_storage(CoreStorageKey::AutoSigningKeys, vec![1])
+		.await
+		.expect("write core storage");
+
+	platform.auth_state_changed(connect(ALICE, "alice2.dot"));
+	let renamed = (
+		platform.read(product_key.encode()).await.expect("read product"),
+		platform
+			.read_core_storage(CoreStorageKey::AutoSigningKeys)
+			.await
+			.expect("read core"),
+		load_hex_key_map(&network_dir.join("alice.dot_pairing_host/core-storage.json"))
+			.contains_key(&CliPlatform::core_key(&CoreStorageKey::AutoSigningKeys)),
+	);
+	platform.auth_state_changed(connect(BOB, "bob.dot"));
+	let other_account = (
+		platform.read(product_key.encode()).await.expect("read product"),
+		platform
+			.read_core_storage(CoreStorageKey::AutoSigningKeys)
+			.await
+			.expect("read core"),
+	);
+
+	assert_eq!(
+		(renamed, other_account),
+		((Some(b"dark".to_vec()), Some(vec![1]), false), (None, None))
+	);
+}
+
 #[test]
 fn pairing_storage_switches_with_the_connected_username() {
 	let temporary = tempdir().expect("create pairing storage root");
@@ -396,18 +462,18 @@ fn pairing_storage_switches_with_the_connected_username() {
 	);
 	let product_key = ProductStorageKey::new(ProductId::for_test("product.dot"), "theme");
 
-	platform.switch_pairing_user_storage("alice.dot").expect("select alice");
+	platform.switch_pairing_user_storage("alice.dot", ALICE).expect("select alice");
 	futures::executor::block_on(platform.write(product_key.encode(), b"dark".to_vec()))
 		.expect("write alice product value");
 
-	platform.switch_pairing_user_storage("bob.dot").expect("select bob");
+	platform.switch_pairing_user_storage("bob.dot", BOB).expect("select bob");
 	assert_eq!(
 		futures::executor::block_on(platform.read(product_key.encode()))
 			.expect("read bob product value"),
 		None
 	);
 
-	platform.switch_pairing_user_storage("alice.dot").expect("restore alice");
+	platform.switch_pairing_user_storage("alice.dot", ALICE).expect("restore alice");
 	assert_eq!(
 		futures::executor::block_on(platform.read(product_key.encode()))
 			.expect("read alice product value"),
@@ -434,7 +500,7 @@ fn device_encryption_key_outlives_pairing_user_switches() {
 		None,
 	);
 
-	platform.switch_pairing_user_storage("alice.dot").expect("select alice");
+	platform.switch_pairing_user_storage("alice.dot", ALICE).expect("select alice");
 	futures::executor::block_on(
 		platform.write_core_storage(CoreStorageKey::DeviceEncryptionKey, vec![7; 32]),
 	)
@@ -442,7 +508,7 @@ fn device_encryption_key_outlives_pairing_user_switches() {
 
 	// Peers address this install by the matching public key, so switching
 	// users must not strand them on a regenerated one.
-	platform.switch_pairing_user_storage("bob.dot").expect("select bob");
+	platform.switch_pairing_user_storage("bob.dot", BOB).expect("select bob");
 	assert_eq!(
 		futures::executor::block_on(
 			platform.read_core_storage(CoreStorageKey::DeviceEncryptionKey)
@@ -457,7 +523,7 @@ fn device_encryption_key_outlives_pairing_user_switches() {
 		platform.write_core_storage(CoreStorageKey::AutoSigningKeys, vec![1, 2, 3]),
 	)
 	.expect("write bob auto-signing keys");
-	platform.switch_pairing_user_storage("alice.dot").expect("restore alice");
+	platform.switch_pairing_user_storage("alice.dot", ALICE).expect("restore alice");
 	assert_eq!(
 		futures::executor::block_on(platform.read_core_storage(CoreStorageKey::AutoSigningKeys))
 			.expect("read alice auto-signing keys"),
@@ -502,7 +568,7 @@ fn product_storage_written_before_the_username_carries_into_the_resolved_user() 
 	);
 
 	platform
-		.switch_pairing_user_storage("alice.dot")
+		.switch_pairing_user_storage("alice.dot", ALICE)
 		.expect("resolve the bootstrap storage owner");
 
 	assert_eq!(
@@ -772,7 +838,7 @@ fn storage_the_host_creates_is_readable_by_its_owner_only() {
 			.await
 			.expect("write product");
 	});
-	platform.switch_pairing_user_storage("alice.dot").expect("select alice");
+	platform.switch_pairing_user_storage("alice.dot", ALICE).expect("select alice");
 
 	let bootstrap = network_dir.join("pairing-host");
 	let alice = network_dir.join("alice.dot_pairing_host");

@@ -154,6 +154,10 @@ pub struct CliPlatform {
 	device_storage_path: Option<PathBuf>,
 	state_dir: Mutex<Option<PathBuf>>,
 	pairing_scope: Option<PairingStorageScope>,
+	/// The root public key of the session whose username chose the pairing
+	/// user directory in use, so a new username for that account renames the
+	/// user rather than switching to another.
+	pairing_account: Mutex<Option<truapi::Bytes32>>,
 	bulletin: BulletinLookup<BitswapRpc>,
 	next_notification_id: AtomicU32,
 	scheduled_notifications: Arc<Mutex<HashMap<u32, api::HostPushNotificationRequest>>>,
@@ -240,6 +244,7 @@ impl CliPlatform {
 			device_storage_path,
 			state_dir: Mutex::new(storage.as_ref().map(|paths| paths.state_dir.clone())),
 			pairing_scope: storage.and_then(|paths| paths.pairing_scope),
+			pairing_account: Mutex::new(None),
 			bulletin: BulletinLookup::new(Arc::new(bitswap), Arc::new(truapi::time::RealTimer)),
 			next_notification_id: AtomicU32::new(1),
 			scheduled_notifications: Arc::new(Mutex::new(HashMap::new())),
@@ -329,16 +334,27 @@ impl CliPlatform {
 		self.state_dir.lock().expect("state path mutex poisoned").clone()
 	}
 
-	fn switch_pairing_user_storage(&self, user_id: &str) -> Result<(), StorageError> {
+	/// Mounts the directory of `user_id`, the username of the session of
+	/// `account`. A new username for the account already mounted carries all
+	/// of its storage along, as the first bootstrap migration does; another
+	/// account's carries only the pairing bootstrap.
+	fn switch_pairing_user_storage(
+		&self,
+		user_id: &str,
+		account: truapi::Bytes32,
+	) -> Result<(), StorageError> {
 		let Some(scope) = &self.pairing_scope else {
 			return Ok(());
 		};
+		let renamed =
+			*self.pairing_account.lock().expect("pairing account mutex poisoned") == Some(account);
 		let user_id = pairing_storage_name(user_id);
 		let user_id = user_id.as_ref();
 		let target_state = scope.network_dir.join(format!("{user_id}_pairing_host"));
 		let current_state = self.state_dir.lock().expect("state path mutex poisoned").clone();
 		if current_state.as_ref() == Some(&target_state) {
 			persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
+			*self.pairing_account.lock().expect("pairing account mutex poisoned") = Some(account);
 			return Ok(());
 		}
 
@@ -347,10 +363,11 @@ impl CliPlatform {
 		let target_product_dir = target_state.join("storage");
 		let target_core_path = target_state.join("core-storage.json");
 		let migrating_bootstrap = current_state.as_ref() == Some(&scope.bootstrap_dir);
+		let carry_everything = migrating_bootstrap || renamed;
 
 		// A fresh login writes these values before its username is known.
-		// Carry only that pairing bootstrap across namespaces; permissions,
-		// allowances, and product KV remain isolated to their previous user.
+		// Carry only that pairing bootstrap across to another account;
+		// permissions, allowances, and product KV remain with their user.
 		let transient_keys = [
 			CoreStorageKey::AuthSession,
 			CoreStorageKey::PairingDeviceIdentity,
@@ -363,24 +380,24 @@ impl CliPlatform {
 			let current_path =
 				self.core_storage_path.lock().expect("core storage path mutex poisoned");
 			let mut current = self.core_storage.lock().expect("core storage mutex poisoned");
-			if migrating_bootstrap {
+			let carried = if carry_everything {
 				current.drain().collect::<Vec<_>>()
 			} else {
-				let carried = transient_keys
+				transient_keys
 					.iter()
 					.filter_map(|key| current.remove(key).map(|value| (key.clone(), value)))
-					.collect::<Vec<_>>();
-				if let Some(path) = current_path.as_deref() {
-					save_hex_key_map(path, &current)?;
-				}
-				carried
+					.collect::<Vec<_>>()
+			};
+			if !migrating_bootstrap && let Some(path) = current_path.as_deref() {
+				save_hex_key_map(path, &current)?;
 			}
+			carried
 		};
 
 		let mut target_core = load_hex_key_map(&target_core_path);
 		target_core.extend(carried);
 		let mut target_products = load_product_storage(&target_product_dir);
-		if migrating_bootstrap {
+		if carry_everything {
 			target_products.extend(
 				self.product_storage.lock().expect("product storage mutex poisoned").clone(),
 			);
@@ -400,7 +417,9 @@ impl CliPlatform {
 			Some(target_product_dir);
 		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state);
 		self.persist_core_storage()?;
-		persist_current_pairing_user(&scope.bootstrap_dir, user_id)
+		persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
+		*self.pairing_account.lock().expect("pairing account mutex poisoned") = Some(account);
+		Ok(())
 	}
 
 	pub async fn decide(&self, action: &str, detail: String) -> bool {
@@ -804,7 +823,7 @@ impl truapi::platform::AuthPresenter for CliPlatform {
 	fn auth_state_changed(&self, state: AuthState) {
 		if let AuthState::Connected(info) = &state &&
 			let Some(user_id) = storage_user_id(info) &&
-			let Err(reason) = self.switch_pairing_user_storage(user_id)
+			let Err(reason) = self.switch_pairing_user_storage(user_id, info.public_key)
 		{
 			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), %user_id, "could not switch pairing-host user storage");
 		}

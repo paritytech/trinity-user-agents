@@ -1607,8 +1607,8 @@ Before the first resolved user, pairing state uses
 For the first bootstrap migration, in-memory bootstrap core and product values
 move into the resolved user's directory.
 
-When switching from one resolved user to another, only transient authentication
-keys move:
+When switching from one resolved user to another account, only transient
+authentication keys move:
 
 - `AuthSession`;
 - `PairingDeviceIdentity`; and
@@ -1617,10 +1617,10 @@ keys move:
 The previous user's product KV and other core state remain in that user's
 directory. The new user's existing product/core state is loaded.
 
-The storage identity is the username, not the account. The same account under
-another username, as when a lookup after a wipe finds a new one, is another
-user: it starts with no permissions, allowances or product KV, and the old ones
-stay in the old username's directory.
+A new username for the account already connected, as when a lookup after a
+wipe finds another one, renames the user: its core and product storage are
+carried to the new username's directory, so its permissions, allowances and
+product KV stay with it.
 
 Remembered pairing scripts are scoped to whichever bootstrap/user directory is
 active. Resolving another user loads that directory's `session.json`.
