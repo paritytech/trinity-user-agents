@@ -2872,27 +2872,27 @@ fn bridge_logs_follow_the_host_and_authenticated_execution() {
 		|| {
 			callbacks.iter().any(|callbacks| {
 				callbacks
-					.logs
+					.events
 					.lock()
-					.expect("logs mutex poisoned")
+					.expect("events mutex poisoned")
 					.iter()
 					.any(|(marker, _)| marker == "truapi.ws_bridge.text_frame_ignored")
 			})
 		},
 		"connection did not process the text frame",
 	);
-	let logs = callbacks.map(|callbacks| {
+	let raised = callbacks.map(|callbacks| {
 		callbacks
-			.logs
+			.events
 			.lock()
-			.expect("logs mutex poisoned")
+			.expect("events mutex poisoned")
 			.iter()
 			.map(|(marker, _)| marker.clone())
 			.filter(|marker| marker.starts_with("truapi.ws_bridge."))
 			.collect::<Vec<_>>()
 	});
 	assert_eq!(
-		logs,
+		raised,
 		[
 			vec!["truapi.ws_bridge.started"],
 			vec![],
@@ -3806,38 +3806,53 @@ fn providers_change_is_announced_only_when_the_list_changes() {
 	);
 }
 
-/// The bridge hands its markers to a host without passing through the tracing
-/// layer, so the table check and the detail cap are applied on that path too.
+/// The bridge hands its markers to a host without passing through the global
+/// sink, so the table check is applied on that path too.
 mod bridge_lines {
 	use super::*;
-	use crate::{logging::HOST_SINK_DETAIL_MAX_CHARS, native::runtime::forward_bridge_line};
+	use crate::{
+		logging::{CORE_EVENT_TEXT_MAX_CHARS, CoreAttributeValue, CoreEvent},
+		markers,
+		native::runtime::forward_bridge_event,
+	};
 
-	fn recorded(marker: &str, detail: &str) -> Vec<(String, String)> {
+	fn recorded(event: CoreEvent) -> Vec<(String, Vec<crate::logging::CoreAttribute>)> {
 		let callbacks = EventCallbacks::new();
-		forward_bridge_line(&callbacks, marker, detail);
-		callbacks.logs.lock().expect("logs mutex poisoned").clone()
+		forward_bridge_event(&callbacks, event);
+		callbacks.events.lock().expect("events mutex poisoned").clone()
 	}
 
 	#[test]
 	fn a_listed_marker_reaches_the_host() {
-		let logs = recorded("truapi.ws_bridge.started", "port=1 runtime_id=2");
-		assert_eq!(
-			logs,
-			vec![("truapi.ws_bridge.started".to_string(), "port=1 runtime_id=2".to_string())]
+		let events = recorded(
+			CoreEvent::new(markers::WS_BRIDGE_RELISTENED).count("port", 1),
 		);
+		assert_eq!(events.len(), 1);
+		assert_eq!(events[0].0, "truapi.ws_bridge.relistened");
+		assert_eq!(events[0].1[0].key, "port");
 	}
 
 	#[test]
 	fn an_unlisted_marker_is_dropped() {
-		assert!(recorded("truapi.ws_bridge.invented", "anything").is_empty());
+		let invented = markers::Marker {
+			target: "truapi.ws_bridge.invented",
+			class: markers::MarkerClass::Local,
+			carries: &[],
+		};
+		assert!(recorded(CoreEvent::new(invented)).is_empty());
 	}
 
 	#[test]
-	fn a_long_detail_is_capped_on_this_path_too() {
-		let detail = "x".repeat(HOST_SINK_DETAIL_MAX_CHARS * 3);
-		let logs = recorded("truapi.ws_bridge.read_error", &detail);
-		assert_eq!(logs.len(), 1);
-		assert_eq!(logs[0].1.chars().count(), HOST_SINK_DETAIL_MAX_CHARS);
+	fn a_long_attribute_is_capped_on_this_path_too() {
+		let io_kind = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
+		let events = recorded(
+			CoreEvent::new(markers::WS_BRIDGE_READ_ERROR).text("io", io_kind),
+		);
+		assert_eq!(events.len(), 1);
+		let CoreAttributeValue::Text { value } = &events[0].1[0].value else {
+			panic!("the io kind did not arrive as text");
+		};
+		assert_eq!(value.chars().count(), CORE_EVENT_TEXT_MAX_CHARS);
 	}
 }
 
@@ -3908,10 +3923,13 @@ fn render_outcome(execution: &NativeProductExecution) -> Result<(), crate::Produ
 	execution.render(request, Arc::new(IgnoredRender)).map(drop)
 }
 
-fn bridge_closed_leaving(callbacks: &EventCallbacks, open: usize) -> bool {
-	let left = format!("this execution now holds {open} of");
-	callbacks.logs.lock().expect("logs mutex poisoned").iter().any(|(marker, detail)| {
-		marker == crate::markers::WS_BRIDGE_CONNECTION_CLOSED.target && detail.contains(&left)
+fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
+	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
+		marker == crate::markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
+			attributes.iter().any(|attribute| {
+				attribute.key == "open" &&
+					attribute.value == crate::logging::CoreAttributeValue::Count { value: open }
+			})
 	})
 }
 
