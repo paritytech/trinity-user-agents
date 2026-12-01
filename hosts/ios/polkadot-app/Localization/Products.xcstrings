@@ -1,6 +1,171 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "action.honourClear.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$(productId)@ asks you to clear your vote on %2$(subject)@."
+          }
+        }
+      }
+    },
+    "action.honourClear.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear a Honour vote"
+          }
+        }
+      }
+    },
+    "action.honourVote.down.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$(productId)@ asks you to vote down %2$(subject)@."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.already": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You already voted on this subject."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.changeTooSoon": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can change your vote from %1$(date)@."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.clearTooSoon": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can clear your vote from %1$(date)@."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.inProgress": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A vote on this subject is in progress."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.new": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This uses one of your free points."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.noPoint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can vote again from %1$(date)@."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.notEligible": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only verified people can vote."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.notVoted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You have no vote on this subject."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.replaceDown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This removes your vote down from %1$(date)@."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.replaceUp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This removes your vote up from %1$(date)@."
+          }
+        }
+      }
+    },
+    "action.honourVote.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cast a Honour vote"
+          }
+        }
+      }
+    },
+    "action.honourVote.up.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$(productId)@ asks you to vote up %2$(subject)@."
+          }
+        }
+      }
+    },
     "action.nftPurseDrain.owner.you": {
       "extractionState": "manual",
       "localizations": {

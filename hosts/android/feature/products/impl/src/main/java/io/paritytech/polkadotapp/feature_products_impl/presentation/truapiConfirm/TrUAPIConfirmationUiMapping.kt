@@ -54,7 +54,60 @@ fun TrUAPIConfirmation.Prompt.toUiState(): TrUAPIConfirmationUiState = when (thi
         detail(RCommon.string.truapi_confirm_label_nft_item_count, "$itemCount"),
         destination.toDetail(),
     )
+
+    is TrUAPIConfirmation.Honour -> when (val action = action) {
+        is TrUAPIConfirmation.Honour.Action.Vote -> build(
+            RCommon.string.truapi_confirm_title_honour_vote,
+            detail(RCommon.string.truapi_confirm_label_honour_subject, subject),
+            detailRes(RCommon.string.truapi_confirm_label_honour_direction, action.direction.toRes()),
+            *sheet.toDetails(RCommon.string.truapi_confirm_label_honour_replaces).toTypedArray(),
+        )
+        TrUAPIConfirmation.Honour.Action.Clear -> build(
+            RCommon.string.truapi_confirm_title_honour_clear,
+            detail(RCommon.string.truapi_confirm_label_honour_subject, subject),
+            *sheet.toDetails(RCommon.string.truapi_confirm_label_honour_clears).toTypedArray(),
+        )
+    }.copy(closeOnly = sheet is TrUAPIConfirmation.Honour.Sheet.Notice)
 }
+
+private fun TrUAPIConfirmation.Honour.Direction.toRes() = when (this) {
+    TrUAPIConfirmation.Honour.Direction.UP -> RCommon.string.truapi_confirm_value_honour_up
+    TrUAPIConfirmation.Honour.Direction.DOWN -> RCommon.string.truapi_confirm_value_honour_down
+}
+
+/** [removedLabel] names what the request does to the vote it removes. */
+private fun TrUAPIConfirmation.Honour.Sheet.toDetails(removedLabel: Int): List<TrUAPIConfirmationDetail> = when (this) {
+    is TrUAPIConfirmation.Honour.Sheet.Confirm -> when (val removed = removed) {
+        null -> listOf(
+            detailRes(RCommon.string.truapi_confirm_label_honour_state, RCommon.string.truapi_confirm_value_honour_new),
+        )
+        else -> listOf(
+            detailRes(removedLabel, removed.direction.toRes()),
+            detail(RCommon.string.truapi_confirm_label_honour_replaced_at, formatEpochSeconds(removed.votedAt)),
+        )
+    }
+    is TrUAPIConfirmation.Honour.Sheet.Notice -> listOf(
+        when (val reason = reason) {
+            TrUAPIConfirmation.Honour.Reason.AlreadyVoted ->
+                detailRes(RCommon.string.truapi_confirm_label_honour_state, RCommon.string.truapi_confirm_value_honour_already)
+            is TrUAPIConfirmation.Honour.Reason.ChangeTooSoon ->
+                detail(RCommon.string.truapi_confirm_label_honour_change_from, formatEpochSeconds(reason.availableAt))
+            is TrUAPIConfirmation.Honour.Reason.NoPointAvailable ->
+                detail(RCommon.string.truapi_confirm_label_honour_vote_from, formatEpochSeconds(reason.availableAt))
+            TrUAPIConfirmation.Honour.Reason.NotVoted ->
+                detailRes(RCommon.string.truapi_confirm_label_honour_state, RCommon.string.truapi_confirm_value_honour_not_voted)
+            is TrUAPIConfirmation.Honour.Reason.ClearTooSoon ->
+                detail(RCommon.string.truapi_confirm_label_honour_clear_from, formatEpochSeconds(reason.availableAt))
+            TrUAPIConfirmation.Honour.Reason.InProgress ->
+                detailRes(RCommon.string.truapi_confirm_label_honour_state, RCommon.string.truapi_confirm_value_honour_in_progress)
+            TrUAPIConfirmation.Honour.Reason.NotEligible ->
+                detailRes(RCommon.string.truapi_confirm_label_honour_state, RCommon.string.truapi_confirm_value_honour_not_eligible)
+        },
+    )
+}
+
+private fun formatEpochSeconds(seconds: ULong): String =
+    java.text.DateFormat.getDateTimeInstance().format(java.util.Date(seconds.toLong() * 1000))
 
 private fun TrUAPIConfirmation.NftPurseDrain.Destination.toDetail() = when (this) {
     is TrUAPIConfirmation.NftPurseDrain.Destination.Purse ->

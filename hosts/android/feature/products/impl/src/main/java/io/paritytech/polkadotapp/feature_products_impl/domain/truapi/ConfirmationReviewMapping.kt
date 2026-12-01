@@ -17,6 +17,11 @@ import io.paritytech.polkadotapp.feature_transactions.api.data.extensions.Encode
 import uniffi.truapi.AllocatableResource
 import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
+import uniffi.truapi.HonourAction
+import uniffi.truapi.HonourDirection
+import uniffi.truapi.HonourNotice
+import uniffi.truapi.HonourSheet
+import uniffi.truapi.HonourSubject
 import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.LegacySigningAccount
 import uniffi.truapi.NftPurseDrainDestination
@@ -99,6 +104,41 @@ fun UserConfirmationReview.toConfirmation(callingProductId: ProductId?): TrUAPIC
             itemCount = v1.itemCount,
             destination = v1.destination.toDomain(),
         )
+
+    is UserConfirmationReview.Honour ->
+        TrUAPIConfirmation.Honour(
+            requesterProductId = v1.callingProductId,
+            subject = when (val subject = v1.subject) {
+                is HonourSubject.Product -> subject.v1
+            },
+            action = when (val action = v1.action) {
+                is HonourAction.Vote -> TrUAPIConfirmation.Honour.Action.Vote(action.v1.toDomain())
+                HonourAction.Clear -> TrUAPIConfirmation.Honour.Action.Clear
+            },
+            sheet = v1.sheet.toDomain(),
+        )
+}
+
+private fun HonourDirection.toDomain() = when (this) {
+    HonourDirection.UP -> TrUAPIConfirmation.Honour.Direction.UP
+    HonourDirection.DOWN -> TrUAPIConfirmation.Honour.Direction.DOWN
+}
+
+private fun HonourSheet.toDomain(): TrUAPIConfirmation.Honour.Sheet = when (this) {
+    is HonourSheet.Confirm -> TrUAPIConfirmation.Honour.Sheet.Confirm(
+        removed = removed?.let { TrUAPIConfirmation.Honour.RemovedVote(it.direction.toDomain(), it.votedAt) },
+    )
+    is HonourSheet.Notice -> TrUAPIConfirmation.Honour.Sheet.Notice(reason.toDomain())
+}
+
+private fun HonourNotice.toDomain(): TrUAPIConfirmation.Honour.Reason = when (this) {
+    HonourNotice.AlreadyVoted -> TrUAPIConfirmation.Honour.Reason.AlreadyVoted
+    is HonourNotice.ChangeTooSoon -> TrUAPIConfirmation.Honour.Reason.ChangeTooSoon(availableAt)
+    is HonourNotice.NoPointAvailable -> TrUAPIConfirmation.Honour.Reason.NoPointAvailable(availableAt)
+    HonourNotice.NotVoted -> TrUAPIConfirmation.Honour.Reason.NotVoted
+    is HonourNotice.ClearTooSoon -> TrUAPIConfirmation.Honour.Reason.ClearTooSoon(availableAt)
+    HonourNotice.InProgress -> TrUAPIConfirmation.Honour.Reason.InProgress
+    HonourNotice.NotEligible -> TrUAPIConfirmation.Honour.Reason.NotEligible
 }
 
 @OptIn(ExperimentalStdlibApi::class)

@@ -84,21 +84,30 @@ private fun TrUAPIConfirmationScreenInternal(
 
             VerticalSpacer { extraLarge }
 
-            PolkadotTextButton(
-                modifier = Modifier.fillMaxWidth(),
-                text = stringResource(RCommon.string.truapi_confirm_approve),
-                style = PolkadotButtonStyle.secondary(),
-                onClick = onApprove,
-            )
+            if (state.closeOnly) {
+                PolkadotTextButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    text = stringResource(RCommon.string.common_close),
+                    style = PolkadotButtonStyle.secondary(),
+                    onClick = onReject,
+                )
+            } else {
+                PolkadotTextButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    text = stringResource(RCommon.string.truapi_confirm_approve),
+                    style = PolkadotButtonStyle.secondary(),
+                    onClick = onApprove,
+                )
 
-            VerticalSpacer { small }
+                VerticalSpacer { small }
 
-            PolkadotTextButton(
-                modifier = Modifier.fillMaxWidth(),
-                text = stringResource(RCommon.string.truapi_confirm_reject),
-                style = PolkadotButtonStyle.ghost(),
-                onClick = onReject,
-            )
+                PolkadotTextButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    text = stringResource(RCommon.string.truapi_confirm_reject),
+                    style = PolkadotButtonStyle.ghost(),
+                    onClick = onReject,
+                )
+            }
         }
     }
 }

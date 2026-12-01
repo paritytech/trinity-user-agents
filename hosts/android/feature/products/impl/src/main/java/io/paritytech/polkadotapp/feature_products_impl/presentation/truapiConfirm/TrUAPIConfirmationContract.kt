@@ -14,10 +14,12 @@ interface TrUAPIConfirmationContract {
     fun onRejectClicked()
 }
 
+/** [closeOnly] shows a single close button, for a review whose answer the core ignores. */
 data class TrUAPIConfirmationUiState(
     @StringRes val titleRes: Int,
     val productId: ProductId,
     val details: ImmutableList<TrUAPIConfirmationDetail>,
+    val closeOnly: Boolean = false,
 )
 
 data class TrUAPIConfirmationDetail(

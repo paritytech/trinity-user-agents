@@ -96,4 +96,45 @@ sealed interface TrUAPIConfirmation {
             data object Refund : Destination
         }
     }
+
+    /**
+     * Cast or clear the user's Honour vote on a subject, or state why it is not
+     * submitted. The core ignores the answer to a [Sheet.Notice], so its sheet
+     * has only a close button. Times are seconds since the Unix epoch.
+     */
+    data class Honour(
+        override val requesterProductId: ProductId,
+        val subject: String,
+        val action: Action,
+        val sheet: Sheet,
+    ) : TrUAPIConfirmation.Prompt {
+        enum class Direction { UP, DOWN }
+
+        sealed interface Action {
+            data class Vote(val direction: Direction) : Action
+            data object Clear : Action
+        }
+
+        sealed interface Sheet {
+            /**
+             * [removed] is the vote the request removes: the user's vote on this
+             * subject for a change of direction or a clear, or on another subject
+             * whose point a new vote moves.
+             */
+            data class Confirm(val removed: RemovedVote?) : Sheet
+            data class Notice(val reason: Reason) : Sheet
+        }
+
+        data class RemovedVote(val direction: Direction, val votedAt: ULong)
+
+        sealed interface Reason {
+            data object AlreadyVoted : Reason
+            data class ChangeTooSoon(val availableAt: ULong) : Reason
+            data class NoPointAvailable(val availableAt: ULong) : Reason
+            data object NotVoted : Reason
+            data class ClearTooSoon(val availableAt: ULong) : Reason
+            data object InProgress : Reason
+            data object NotEligible : Reason
+        }
+    }
 }

@@ -13,6 +13,47 @@ enum TrUAPIActionConfirmationRequest: Equatable, Sendable {
         itemCount: UInt32,
         destination: NftPurseDrainTarget
     )
+    /// Cast or clear the user's Honour vote, or state why it is not
+    /// submitted.
+    case honour(
+        productId: ProductId,
+        subject: String,
+        action: HonourActionState,
+        sheet: HonourSheetState
+    )
+}
+
+/// What a Honour request does.
+enum HonourActionState: Equatable, Sendable {
+    case vote(up: Bool)
+    case clear
+}
+
+/// What a Honour sheet asks or states. Times are seconds since the Unix
+/// epoch.
+enum HonourSheetState: Equatable, Sendable {
+    case newVote
+    /// The request removes the user's vote: on this subject for a change of
+    /// direction or a clear, or on another subject whose point a new vote
+    /// moves.
+    case removeVote(up: Bool, votedAt: UInt64)
+    case alreadyVoted
+    case changeTooSoon(availableAt: UInt64)
+    case noPointAvailable(availableAt: UInt64)
+    case notVoted
+    case clearTooSoon(availableAt: UInt64)
+    case inProgress
+    case notEligible
+
+    /// The core ignores the answer to a notice, so its sheet has only a close
+    /// button.
+    var isNotice: Bool {
+        switch self {
+        case .newVote, .removeVote: false
+        case .alreadyVoted, .changeTooSoon, .noPointAvailable, .notVoted, .clearTooSoon, .inProgress,
+             .notEligible: true
+        }
+    }
 }
 
 /// Where drained NFT items go.

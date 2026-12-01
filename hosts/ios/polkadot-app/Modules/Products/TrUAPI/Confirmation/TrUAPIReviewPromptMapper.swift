@@ -23,6 +23,7 @@ protocol TrUAPIReviewPromptMapping: Sendable {
     func makePermissionRequest(from review: AccountAccessReview) -> TrUAPIPermissionRequest
     func makeActionRequest(from review: ProductSubtreeReview) -> TrUAPIActionConfirmationRequest
     func makeActionRequest(from review: NftPurseDrainReview) -> TrUAPIActionConfirmationRequest
+    func makeActionRequest(from review: HonourReview) -> TrUAPIActionConfirmationRequest
     func makePermissionRequest(from review: AccountAliasReview) -> TrUAPIPermissionRequest
     func makeCreateProofRequest(from review: CreateProofReview) throws -> CreateProofConfirmationRequest
     func makeAllowanceRequest(from review: ResourceAllocationReview) throws -> TrUAPIAllowanceRequest
@@ -70,6 +71,43 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
             ownerProductId: ownerProductId,
             itemCount: review.itemCount,
             destination: destination
+        )
+    }
+
+    func makeActionRequest(from review: HonourReview) -> TrUAPIActionConfirmationRequest {
+        let subject =
+            switch review.subject {
+            case let .product(name): name
+            }
+        let action: HonourActionState =
+            switch review.action {
+            case let .vote(direction): .vote(up: direction == .up)
+            case .clear: .clear
+            }
+        let sheet: HonourSheetState =
+            switch review.sheet {
+            case let .confirm(removed):
+                if let removed {
+                    .removeVote(up: removed.direction == .up, votedAt: removed.votedAt)
+                } else {
+                    .newVote
+                }
+            case let .notice(reason):
+                switch reason {
+                case .alreadyVoted: .alreadyVoted
+                case let .changeTooSoon(availableAt): .changeTooSoon(availableAt: availableAt)
+                case let .noPointAvailable(availableAt): .noPointAvailable(availableAt: availableAt)
+                case .notVoted: .notVoted
+                case let .clearTooSoon(availableAt): .clearTooSoon(availableAt: availableAt)
+                case .inProgress: .inProgress
+                case .notEligible: .notEligible
+                }
+            }
+        return .honour(
+            productId: review.callingProductId,
+            subject: subject,
+            action: action,
+            sheet: sheet
         )
     }
 
