@@ -16,10 +16,11 @@ use web_time::Duration;
 
 use super::{
 	super::{
-		auth_state::AuthStateMachine, identity::resolve_session_identity_with_chain,
+		auth_state::AuthStateMachine,
+		identity::{LookupOutcome, lookup_session_identity},
 		statement_store_rpc,
 	},
-	SsoRequestService,
+	LoginLookup, SsoRequestService,
 };
 use crate::{
 	Spawner,
@@ -258,21 +259,31 @@ impl<'a> SsoPairingFlow<'a> {
 			lite_username: None,
 			full_username: None,
 		};
-		let resolve_session = resolve_session_identity_with_chain(
-			&self.host.dotns_reads,
-			&self.host.chain,
-			self.host.host_config.stack.chains().asset_hub,
-			session,
-		)
-		.fuse();
-		pin_mut!(resolve_session);
-		let session = futures::select! {
-			_ = cancel => return Ok(SsoPairingOutcome::Cancelled),
-			session = resolve_session => session,
+		let outcome = {
+			let lookup = lookup_session_identity(
+				&self.host.dotns_reads,
+				&self.host.chain,
+				self.host.host_config.stack.chains().asset_hub,
+				&session,
+			)
+			.fuse();
+			pin_mut!(lookup);
+			futures::select! {
+				_ = cancel => return Ok(SsoPairingOutcome::Cancelled),
+				outcome = lookup => outcome,
+			}
+		};
+		let (session, lookup) = match outcome {
+			LookupOutcome::Found(identity) => {
+				let (lite_username, full_username) = identity.into_usernames();
+				(SessionInfo { lite_username, full_username, ..session }, LoginLookup::Answered)
+			},
+			LookupOutcome::NoRecord => (session, LoginLookup::Answered),
+			LookupOutcome::Failed => (session, LoginLookup::Failed),
 		};
 		let persisted = {
 			let persist_session =
-				self.host.commit_login_session(&session, self.login_generation).fuse();
+				self.host.commit_login_session(&session, self.login_generation, lookup).fuse();
 			pin_mut!(persist_session);
 			futures::select! {
 				_ = cancel => false,

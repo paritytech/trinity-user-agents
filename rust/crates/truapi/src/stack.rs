@@ -263,9 +263,14 @@ const STAMP_TAG: u8 = 2;
 pub enum Stamped<'a> {
 	/// This run stamped the value.
 	ThisRun(&'a [u8]),
-	/// A later run of the same stack stamped it. It reads as nothing, and is
-	/// neither cleared nor written over.
-	LaterRun,
+	/// A later run of the same stack, `run`, stamped `value`. It reads as
+	/// nothing, and is kept under `run`.
+	LaterRun {
+		/// The run that stamped the value.
+		run: StackRun,
+		/// The value `run` stamped.
+		value: &'a [u8],
+	},
 	/// Another run that did not come later stamped it, another stack did, or
 	/// nothing this core reads did. It reads as nothing and is replaced.
 	Stale,
@@ -285,7 +290,7 @@ impl StackRun {
 	pub fn read<'a>(&self, stamped: &'a [u8]) -> Stamped<'a> {
 		match Self::split_stamped(stamped) {
 			Some((run, value)) if run == *self => Stamped::ThisRun(value),
-			Some((run, _)) if run.is_later_than(self) => Stamped::LaterRun,
+			Some((run, value)) if run.is_later_than(self) => Stamped::LaterRun { run, value },
 			_ => Stamped::Stale,
 		}
 	}
@@ -295,14 +300,14 @@ impl StackRun {
 	pub fn read_stamped<'a>(&self, stamped: &'a [u8]) -> Option<&'a [u8]> {
 		match self.read(stamped) {
 			Stamped::ThisRun(value) => Some(value),
-			Stamped::LaterRun | Stamped::Stale => None,
+			Stamped::LaterRun { .. } | Stamped::Stale => None,
 		}
 	}
 
 	/// Whether `stamped` holds a value a later run stamped, which this run
 	/// leaves as it is.
 	pub fn later_run_stamped(&self, stamped: &[u8]) -> bool {
-		matches!(self.read(stamped), Stamped::LaterRun)
+		matches!(self.read(stamped), Stamped::LaterRun { .. })
 	}
 
 	/// The run that stamped `stamped` and the value it leads, or `None` when
@@ -325,17 +330,20 @@ impl StackRun {
 
 	/// Whether what `earlier` stored about `chain` is stale in this run.
 	///
-	/// It is when `chain` is a chain of `earlier` and either the generation
-	/// changed, which restarts every chain, or this run no longer has the
-	/// chain. A chain `earlier` did not have is never lost, since the run
-	/// says nothing about it.
+	/// It is when `chain` is a chain of `earlier` and either `earlier` ran
+	/// another stack, such as a fork with the same genesis hashes, the
+	/// generation changed, which restarts every chain, or this run no longer
+	/// has the chain. A chain `earlier` did not have is never lost, since the
+	/// run says nothing about it.
 	///
 	/// This is for a value that names its chain. [`Self::read_stamped`] gives
 	/// up a value when anything in the run changed. Here a chain restarted
 	/// under the same generation leaves what was stored about the others.
 	pub fn lost_since(&self, earlier: &Self, chain: [u8; 32]) -> bool {
 		earlier.has_chain(chain) &&
-			(earlier.chains.generation != self.chains.generation || !self.has_chain(chain))
+			(earlier.stack_id != self.stack_id ||
+				earlier.chains.generation != self.chains.generation ||
+				!self.has_chain(chain))
 	}
 }
 

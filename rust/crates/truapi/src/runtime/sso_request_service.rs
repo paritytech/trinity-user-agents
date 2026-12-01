@@ -83,6 +83,15 @@ impl BlobUsernames {
 	}
 }
 
+/// What the dotNS lookup a login ran before storing its session gave.
+enum LoginLookup {
+	/// dotNS answered, with usernames or with none, in the run the stack's
+	/// chains are in.
+	Answered,
+	/// The lookup failed, so the session may lack usernames it has.
+	Failed,
+}
+
 /// Keeps grants for the paired session and hears when that session changes.
 #[async_trait::async_trait]
 pub trait PairedSessionOwner: Send + Sync {
@@ -651,10 +660,15 @@ impl SsoRequestService {
 		});
 	}
 
+	/// Stores and installs `session`, the one a login paired. Its usernames'
+	/// run is recorded only when `lookup` answered. A record would vouch for a
+	/// blob that may lack usernames, and installing that blob again would
+	/// replace the ones a later lookup found.
 	async fn commit_login_session(
 		&self,
 		session: &SessionInfo,
 		generation: u64,
+		lookup: LoginLookup,
 	) -> Result<bool, truapi::latest::GenericError> {
 		let barrier = self.owner.write_barrier().await;
 		if !self.is_current_login_attempt(generation) {
@@ -693,7 +707,9 @@ impl SsoRequestService {
 				epoch = latest_epoch;
 			}
 			if self.install_session_if_current(session.clone(), epoch, false, Some(generation)) {
-				self.record_usernames(&blob).await;
+				if matches!(lookup, LoginLookup::Answered) {
+					self.record_usernames(&blob).await;
+				}
 				return Ok(true);
 			}
 		}

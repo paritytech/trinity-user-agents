@@ -357,7 +357,8 @@ storage, as when the stored descriptor could not be read and it started from
 the bundled copy, or when two tabs that share storage start on either side of
 a refresh. What a later run of the same stack stored then reads as nothing and
 is neither cleared nor written over: an allowance key is kept in memory but
-not stored, revoking a product leaves the later run's keys, a manifest read is
+not stored, revoking a product removes its keys from the later run's list and
+keeps the others under that run, a manifest read is
 not cached, an update of the ring-VRF registry is kept in memory and the
 stored registry is checked again before each write, and the usernames a lookup
 finds stay out of the `AuthSession` slot. Ending the session still clears its
@@ -368,9 +369,8 @@ What another stack stored, such as a fork that shares its source's storage
 or the stack a host build ships after an update, is from another run whatever
 its `sequence`, since one stack's `sequence` says nothing about another's. It
 is stale: cached manifests, allowance keys and the usernames record are
-replaced, and the ring-VRF registry reads it like an earlier run's, keeping
-the rings on chains the two runs share under one `generation` and losing the
-rest. So are values of another run of the same stack with the same
+replaced, and the ring-VRF registry loses every ring in it, also on chains
+with the same genesis hashes. So are values of another run of the same stack with the same
 `sequence`, which a signed stack never publishes, and values stored without a
 stamp this core reads. A host that reads a stack without a key passes
 `sequence` 0, as the CLI does, so its runs are not ordered.
@@ -397,7 +397,11 @@ and usernames whose record names another run or blob, or cannot be read, are
 dropped. Installing the session that is already selected is the exception: it
 keeps the usernames it has, unless the record vouches for the new blob, whose
 usernames it then takes. A lookup that fails changes nothing. One that finds
-no username clears the stored ones.
+no username clears the stored ones. One that finds usernames the session did
+not carry announces `Connected` again, to `account.connection_status_subscribe`
+and as `AuthState::Connected`. A login records the run of its session's
+usernames only when its own lookup answered, so installing its blob again
+keeps the usernames a later lookup found.
 
 ### Core database
 

@@ -102,11 +102,24 @@ fn stack_in(generation: &str, people: [u8; 32], sequence: u32) -> Stack {
 /// them, and those registrations go, with their selections, and the owner's
 /// listing is read again. A wipe that replaced only People leaves the ring on
 /// Bulletin. One that the operator marked with a new `generation` restarted
-/// every chain of the stack, also where a genesis hash stayed. A ring on a
-/// chain the stack never listed is no wipe's to remove.
+/// every chain of the stack, also where a genesis hash stayed. A fork runs
+/// other chains under the same genesis hashes, so it reads none of the rings
+/// on them. A ring on a chain the stack never listed is no wipe's to remove.
 #[test]
 fn a_registry_loses_only_the_rings_on_chains_a_wipe_replaced() {
 	let paseo = paseo_test_stack();
+	let fork_identity =
+		StackIdentity { id: "fork".to_string(), generation: paseo.generation().to_string() };
+	let allowed = crate::platform::ReservedValuesPolicy::ALLOWED;
+	let fork = Stack::new(
+		fork_identity,
+		"paseo".to_string(),
+		"paseo".to_string(),
+		paseo.chains().clone(),
+		paseo.sequence(),
+		&allowed,
+	)
+	.expect("test stack is valid");
 	let (people, bulletin, elsewhere) =
 		(paseo.chains().people, paseo.chains().bulletin, [0xee; 32]);
 	let registry = registered_on(&[people, bulletin, elsewhere]);
@@ -119,10 +132,12 @@ fn a_registry_loses_only_the_rings_on_chains_a_wipe_replaced() {
 			listed_on(&paseo),
 			listed_on(&stack_in(paseo.generation(), [0x77; 32], 1)),
 			listed_on(&stack_in("next", people, 1)),
+			listed_on(&fork),
 		],
 		[
 			(vec![kept, kept, kept], true),
 			(vec![gone, kept, kept], false),
+			(vec![gone, gone, kept], false),
 			(vec![gone, gone, kept], false),
 		]
 	);

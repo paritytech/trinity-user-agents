@@ -178,7 +178,7 @@ fn clearing_the_old_session_during_login_keeps_the_new_one_connected() {
 	let (release, pause) = oneshot::channel();
 	*storage.pause.lock().unwrap() = Some((CoreStorageKey::AutoSigningKeys, pause));
 	let generation = host.begin_login_attempt();
-	let mut login = Box::pin(host.commit_login_session(&next, generation));
+	let mut login = Box::pin(host.commit_login_session(&next, generation, LoginLookup::Answered));
 	assert!(login.as_mut().now_or_never().is_none());
 	let mut clear = Box::pin(host.clear_disconnected_session(true, None));
 	assert!(clear.as_mut().now_or_never().is_none());
@@ -209,7 +209,8 @@ fn login_store_notifications_follow_the_persisted_value() {
 		let generation = host.begin_login_attempt();
 		let (release, pause) = oneshot::channel();
 		*storage.write_pause.lock().unwrap() = Some(pause);
-		let mut login = Box::pin(host.commit_login_session(&session, generation));
+		let mut login =
+			Box::pin(host.commit_login_session(&session, generation, LoginLookup::Answered));
 		assert!(login.as_mut().now_or_never().is_none());
 		let mut stored = session.clone();
 		if changed {
@@ -245,6 +246,30 @@ fn login_store_notifications_follow_the_persisted_value() {
 			),
 		);
 	}
+}
+
+/// A login whose username lookup failed stores a session without the
+/// usernames it may have. A later lookup that finds them renames the selected
+/// session, and when it cannot rewrite the slot, the stored blob still lacks
+/// them. Installing that blob again, as a change to the slot does, must keep
+/// the usernames found, so the login must not vouch for the blob it stored.
+#[test]
+fn reinstalling_a_login_whose_lookup_failed_keeps_the_usernames_found_since() {
+	let storage = Arc::new(CleanupStorage::default());
+	let platform = Arc::new(StubPlatform {
+		core_storage_override: Some(storage.clone()),
+		..Default::default()
+	});
+	let (_, pairing) = ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
+	let host = pairing.session().clone();
+	let session = unnamed_sso_session_info();
+	let generation = host.begin_login_attempt();
+	block_on(host.commit_login_session(&session, generation, LoginLookup::Failed)).unwrap();
+	assert!(host.session_state.replace_session_if_current(&session, named(&session)));
+
+	let reinstalled = block_on(host.reconcile_stored_session(true, true)).is_ok();
+
+	assert_eq!((reinstalled, host.session_state.current()), (true, Some(named(&session))));
 }
 
 /// A device that is offline cannot tell a username from a missing one. The

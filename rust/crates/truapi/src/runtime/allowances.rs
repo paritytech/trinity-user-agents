@@ -153,7 +153,9 @@ pub async fn remove_allowance_key(
 /// Keys stored in an earlier run, or without a run, are cleared whole rather
 /// than sorted by product: the product's key must not come back when the
 /// stack returns to that run, and this run would replace them on its next
-/// write anyway. Keys a later run stored are left as they are.
+/// write anyway. Keys a later run stored lose the product's entries and keep
+/// that run's stamp, so the key does not come back when the later run starts
+/// again.
 pub async fn clear_product_allowance_keys(
 	storage: &(impl CoreStorage + ?Sized),
 	run: &StackRun,
@@ -164,12 +166,12 @@ pub async fn clear_product_allowance_keys(
 	let Some(blob) = storage.read_core_storage(key.clone()).await.map_err(storage_error)? else {
 		return Ok(());
 	};
-	let entries = match run.read(&blob) {
-		Stamped::ThisRun(blob) => decode_entries(blob).ok(),
-		Stamped::LaterRun => return Ok(()),
-		Stamped::Stale => None,
+	let (later_run, stored) = match run.read(&blob) {
+		Stamped::ThisRun(value) => (None, Some(value)),
+		Stamped::LaterRun { run, value } => (Some(run), Some(value)),
+		Stamped::Stale => (None, None),
 	};
-	let Some(mut entries) = entries else {
+	let Some(mut entries) = stored.and_then(|value| decode_entries(value).ok()) else {
 		return storage.clear_core_storage(key).await.map_err(storage_error);
 	};
 	let before = entries.len();
@@ -181,7 +183,7 @@ pub async fn clear_product_allowance_keys(
 		storage.clear_core_storage(key).await.map_err(storage_error)
 	} else {
 		storage
-			.write_core_storage(key, encode_entries(run, entries))
+			.write_core_storage(key, encode_entries(later_run.as_ref().unwrap_or(run), entries))
 			.await
 			.map_err(storage_error)
 	}

@@ -148,13 +148,15 @@ what the later run stored as it is. The descriptor's `sequence` tells which
 run of the stack came later. Such a runtime reads none of those values: it
 keeps allowance keys and ring-VRF registry updates in memory but does not
 store them, and it does not cache manifests, until the host builds it again on
-the later run. Signing out still clears the session's allowance keys in every
-run.
+the later run. Revoking a product still removes its allowance keys there, and
+signing out still clears the session's allowance keys in every run.
 
 A session restored from storage or passed to `activateExternalSession` comes up
 at once, and the core looks its usernames up afterwards. If the lookup fails,
 as on an offline device, nothing changes. If it finds no username, the stored
-ones are cleared.
+ones are cleared. If it finds usernames the session did not carry,
+`account.connectionStatusSubscribe` reports `Connected` again and the host gets
+another `AuthState.Connected` with them.
 
 The core records in the `SessionUsernamesRun` slot which run it read the
 usernames in, with a hash of the `AuthSession` blob. A session whose record

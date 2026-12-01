@@ -675,7 +675,7 @@ fn a_stamped_value_is_read_back_in_its_own_run_only() {
 fn read_as(run: &StackRun, stamped: &[u8]) -> String {
 	match run.read(stamped) {
 		Stamped::ThisRun(value) => format!("this run: {}", String::from_utf8_lossy(value)),
-		Stamped::LaterRun => "later run".to_string(),
+		Stamped::LaterRun { .. } => "later run".to_string(),
 		Stamped::Stale => "stale".to_string(),
 	}
 }
