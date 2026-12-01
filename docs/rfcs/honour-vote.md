@@ -8,23 +8,163 @@ status: draft
 
 ## Summary
 
-Add `honour.vote({ subject, direction })`. The Host shows the user what they are voting on, casts the vote on the People chain with the personhood key and returns only the outcome. The product never receives a proof or an alias, and learns nothing about the user's votes on other subjects. Reading scores needs no new TrUAPI call.
+Add `honour.vote`, `honour.clear` and `honour.statusSubscribe`. The Host shows the user what they vote on, proves with the personhood key, submits the transaction through the transaction durability engine and reports only its status. The product never receives a proof or an alias, and learns nothing about the user's votes on other subjects. Reading scores needs no new TrUAPI call.
 
 This replaces the per-product proof designs discussed in [PR 1206](https://github.com/paritytech/trinity-user-agents/pull/1206).
 
 ## Motivation
 
-Honour (pallet `Honour` on People) gives every subject one public score that all products read. Browse needs a vote button on apps, and so will other products. The pallet's rules:
+Honour (pallet `Honour` on People) gives every subject one public score that all products read. Browse needs a vote button on apps, and so will other products. The pallet's rules, with [individuality-community PR 257](https://github.com/paritytech/individuality-community/pull/257):
 
 - Only full people vote. A vote is a `bestow` transaction without a signer, authorized by one ring proof from the personhood key over two contexts: the subject context and the point context.
 - A person has one vote per subject. `Votes` is keyed by the person's subject alias.
-- A person has 256 points, so at most 256 active votes. A point used less than 24 hours ago can't move.
-- A person changes the direction of a vote by moving its point to the same subject in the other direction.
+- A person has 256 points, so at most 256 active votes.
+- A person changes the direction of a vote by voting again through the point that holds it.
+- A person withdraws a vote with `clear`, authorized by a ring proof over the point context only.
+- Every `bestow` or `clear` freezes its point for 24 hours.
 - `Points` is keyed by the person's point alias and stores the subject and the direction of the vote that uses it, in clear.
 
 Aliases depend only on the person's key and the context. Honour's contexts are the same for every product: that is how one vote per subject holds across all of them.
 
-### Why the Host casts the vote
+## Approach
+
+```rust
+/// What a vote is about. The Host shows it on the sheet.
+enum HonourSubject {
+    /// A product, by its dotNS name, such as `chess.dot`.
+    Product(String),
+}
+
+enum HonourDirection {
+    Up,
+    Down,
+}
+
+trait Honour {
+    /// Asks the user to vote on `subject` and submits the vote once they confirm.
+    /// Returns once the transaction is registered. `status_subscribe` follows it.
+    fn vote(subject: HonourSubject, direction: HonourDirection) -> Result<(), CallError<HonourVoteError>>;
+
+    /// Asks the user to withdraw their vote on `subject` and submits the clear once they confirm.
+    fn clear(subject: HonourSubject) -> Result<(), CallError<HonourClearError>>;
+
+    /// Streams the status of the latest vote or clear on `subject` that this product started on this Host.
+    fn status_subscribe(subject: HonourSubject) -> Subscription<HonourStatus, CallError<HonourStatusError>>;
+}
+
+enum HonourVoteError {
+    /// `subject` is not a valid dotNS name.
+    InvalidSubject,
+    /// A vote or clear on `subject` from this product has no final status yet.
+    InProgress,
+    /// The user declined.
+    Declined,
+    /// The user has a vote on `subject` in this direction.
+    AlreadyVoted,
+    /// The user's vote on `subject` is in the other direction, and its point is frozen until `available_at`.
+    ChangeTooSoon { available_at: u64 },
+    /// Every point is frozen or used by a vote in progress. The first one is free at `available_at`.
+    NoPointAvailable { available_at: u64 },
+    /// The user isn't a full person.
+    NotEligible,
+    /// The Host can't read the People chain.
+    Unreachable,
+}
+
+enum HonourClearError {
+    InvalidSubject,
+    InProgress,
+    Declined,
+    /// The user has no vote on `subject`.
+    NotVoted,
+    /// The point that holds the vote is frozen until `available_at`.
+    ClearTooSoon { available_at: u64 },
+    NotEligible,
+    Unreachable,
+}
+
+enum HonourStatusError {
+    InvalidSubject,
+}
+
+enum HonourStatus {
+    /// This Host has no vote or clear on `subject` from this product.
+    None,
+    /// Submitted and not in a block.
+    Pending { action: HonourAction },
+    /// In a block that isn't finalized. A reorg moves it back to `Pending`.
+    InBlock { action: HonourAction },
+    /// In a finalized block. Final.
+    Done { action: HonourAction },
+    /// Can't take effect anymore. Final.
+    Failed { action: HonourAction, reason: HonourFailure },
+}
+
+enum HonourAction {
+    Vote(HonourDirection),
+    Clear,
+}
+
+enum HonourFailure {
+    /// No block included it within the 5 minutes the call is valid.
+    Expired,
+    /// The node rejected it, for example because the ring changed.
+    Rejected,
+    /// A block included it and its dispatch failed.
+    DispatchFailed,
+}
+```
+
+Products call them through the SDK:
+
+```ts
+await truapi.honour.vote({ subject: { Product: "chess.dot" }, direction: "Up" });
+truapi.honour.statusSubscribe({ Product: "chess.dot" }).subscribe((status) => render(status));
+```
+
+### Subject id
+
+The subject id on chain is:
+
+```
+blake2_256("honour/subject/product:" ++ name)
+```
+
+`name` is the full dotNS name, lower-cased, such as `chess.dot`: the label, `.` and the network suffix. A `Person` subject can come later with the prefix `honour/subject/person:`. The subject doesn't contain the product that requests the vote or a category, because each of those would split one subject's score into several.
+
+The Host accepts only a valid dotNS name and shows it on the sheet.
+
+### Vote and clear
+
+- The Host on the device that holds the personhood key derives the subject alias and the 256 point aliases (the point aliases can be cached), and reads `Votes` and `Points` with them.
+- `InvalidSubject` and `InProgress` come back without a sheet. Every other error comes after the user has seen a sheet that states it, so a product can't probe the user's votes or personhood by calling repeatedly.
+- A vote in the other direction moves the point that holds the user's vote, after the sheet offers the change.
+- A new vote takes a free point. If no point is free, the sheet preselects the movable point used longest ago, states the vote that point removes, and lets the user pick another.
+- A clear proves over the context of the point that holds the vote.
+- The Host doesn't pick a point that another of the user's votes or clears in progress uses, because the chain would reject the second one after the user confirmed it.
+- Once the user confirms, the Host builds the call, proves it and registers the transaction with the transaction durability engine. The same database write checks that no vote or clear on the subject from this product is in progress. Then `vote` or `clear` returns.
+
+### Status
+
+`statusSubscribe` reports the status the transaction durability engine records for the latest vote or clear on the subject from this product. The status id is the subject, which the product passed, so it finds the operation again after a crash. A vote or clear on a subject with an operation in progress fails with `InProgress`.
+
+### Failure and recovery
+
+- The engine follows the transaction until a finalized block includes it or its call expires. It moves `InBlock` back to `Pending` when a reorg removes the block. `Done` comes only at finalization.
+- A crash before the registration write submits nothing and leaves the status `None`, so the product can call `vote` again. After the write, the engine resumes tracking on restart.
+- After an account recovery on a new device, votes stay on chain and the status reports `None`. The Host doesn't read statuses back from the chain: it would have to tell a product the user's vote on any subject it asks about, which is problem 1 below.
+
+### Permission model
+
+- Any product can call `vote` and `clear`. Each one needs the user's confirmation on a sheet the Host renders from the call it signs. A user who doesn't confirm gives `Declined`.
+- `statusSubscribe` reports only what this product started on this Host.
+- A Host without the personhood key forwards all three calls to the paired device that holds it, the same way it forwards `resourceAllocation.request`. A Host without the key and without a paired device, or without Honour on its People chain, fails with `CallError::Unsupported`.
+
+### Scores
+
+Scores are public chain state. Products read `Honour.Tally` by subject id through the chain API. A missing entry means a score of -1, the pallet's default. The product SDK gains a function that computes the subject id from a subject, and a reader that fetches a page of subjects in one request, instead of one request per subject.
+
+## Why the Host casts the vote
 
 PR 1206 has two designs in which the product gets the proof and submits the vote:
 
@@ -48,60 +188,26 @@ B also needs changes that A and this RFC don't:
 - `peopl` grants `context` to every voting product. The manifest RFC says that this grant lets the grantee sign as `peopl`, which is far wider than voting.
 - The manifest gains a new scope or a public-context policy for `honor`.
 
-When the Host casts the vote, the aliases never leave the device that holds the key. Every vote passes a sheet that the Host renders from the call it signs, and products learn only the outcome. The chain still enforces one vote per person per subject, and the Host doesn't add rules of its own. No runtime or manifest change is needed.
+When the Host casts the vote, the aliases never leave the device that holds the key. Every vote passes a sheet that the Host renders from the call it signs, and products learn only the status. The chain still enforces one vote per person per subject, and the Host doesn't add rules of its own. No manifest change is needed.
 
 The core proves under the contexts the pallet defines and never exposes them through TrUAPI. RFC-0024 requires product-owned contexts for proofs that products request, and doesn't cover proofs the Host makes for itself. If Honour later moves to product-owned contexts, only the core changes. The core already works this way for PGAS and statement-store allowances: it picks a slot, proves, submits a transaction without a signer and checks the result.
-
-### Tested
-
-Votes cast the way this RFC describes, with the `verifiable` revision the core pins, were finalized on a test network, and the chain rejected a second vote on the same subject.
-
-- Finding a free point costs two storage requests.
-- The proof is 817 bytes and takes about 62 ms over a full ring, the same as a single-context proof.
-- Scores for 1000 subjects come back in one `chainHead_v1_storage` request.
-
-## Approach
-
-```ts
-const result = await truapi.honour.vote({ subject: [{ Product: "chess.dot" }], direction: "Up" }); // or "Down"
-// "Voted" | "Declined" | "AlreadyVoted" | "ChangeTooSoon" | "NoPointAvailable" | "NotEligible"
-// | { Failed: "Unreachable" | "Rejected" | "Expired" }
-```
-
-- `subject` is a path of typed parts, `Subject(Vec<SubjectPart>)`. The subject id on chain is `blake2_256` of its SCALE encoding, so every product that means the same subject gets the same id.
-- The path follows what a subject belongs to, such as a player inside a game. It doesn't contain the product that requests the vote or a category, because each of those would split one subject's score into several.
-- The Host accepts only `[Product(name)]` for now. It lower-cases the name, accepts only a valid dotNS name and shows it on the sheet. A new kind of part gets a new index, so existing subject ids don't change.
-- The Host on the device that holds the personhood key derives the subject alias and the 256 point aliases (the point aliases can be cached), and reads `Votes` and `Points` with them.
-- It shows a sheet with the subject and the direction. If the user has a vote on the subject in the other direction, the sheet offers to change it, and the Host moves that vote's point. If no point is free, the sheet preselects the movable point used longest ago, states the vote that point removes, and lets the user pick another.
-- It builds `bestow`, proves over both contexts, submits the transaction and waits for finalization. It doesn't pick a point that another of the user's votes in progress uses, because the chain would reject the second vote after the user confirmed it.
-- The product receives:
-  - `Voted` once the vote, or the change of direction, is finalized;
-  - `Declined` if the user declines;
-  - `AlreadyVoted` if the user has an active vote on the subject in the same direction;
-  - `ChangeTooSoon` if the user has a vote on the subject in the other direction and its point was used in the last 24 hours;
-  - `NoPointAvailable` if every point was used in the last 24 hours;
-  - `NotEligible` if the user isn't a full person. Lite people can't vote;
-  - `Failed` if the chain didn't include the vote: `Unreachable` if the Host couldn't reach a People node, `Rejected` if the chain rejected the transaction, for example because the ring changed, and `Expired` if the vote wasn't included within the 5 minutes the call is valid. The Host logs the details.
-- Every outcome comes after the user has seen the sheet, which states it, so a product can't probe the user's votes or personhood by calling `vote` repeatedly.
-- A paired Host forwards the request to the device with the key, the same way it forwards `resourceAllocation.request`. A Host without the key, or without Honour on its People chain, fails with `Unsupported`.
-
-Scores are public chain state. Products read `Honour.Tally` by subject id through the chain API. A missing entry means a score of -1, the pallet's default. The product SDK gains a function that computes the subject id from a subject, and a reader that fetches a page of subjects in one request, instead of one request per subject.
 
 ## Trade-offs
 
 - The core reads Honour storage and builds Honour transactions, so a breaking pallet change needs a Host release. PGAS and statement-store allowances have the same dependency.
 - Products can't build their own vote flow, such as voting on several subjects in one action. Each vote needs one confirmation.
-- `AlreadyVoted` tells the product that the user has voted on that subject in that direction, possibly in another product. The user sees this on the sheet first. Returning `Declined` instead would hide it, but then the product can't show that the user voted.
+- `AlreadyVoted` and `NotVoted` tell the product whether the user has voted on that subject, possibly in another product. The user sees this on the sheet first. Returning `Declined` instead would hide it, but then the product can't show that the user voted.
 - A product that requested a vote knows its subject and its time. It can find the transaction and the point alias that the transaction wrote. When that point later moves to another subject, the product can link the two votes. Anyone watching `Points` can link the votes that reuse a point, without knowing whose they are. Closing this needs a pallet change.
-- If the Host submitted votes in batches or after a random delay, the time of a vote would no longer point to its transaction. That needs `Voted` to be returned when the user confirms, not at finalization, and is outside this RFC.
-- A change of direction depends on a fix in the pallet. The pallet allows it, but its `VoterAuth` extension rejects any second vote on a subject, through the same point too. Until the fix ships, the Host returns `AlreadyVoted` for a vote in either direction.
-- A change of direction waits until the vote's point is 24 hours old, because it moves that point.
-- The pallet stores only the subject id, so it can't tell what a subject is, who owns it or which subjects are under a product. Nested subjects, honour that a subject's owner can claim and listing subjects by product need the pallet to take `Subject` in `bestow` and key `Tally` by path. That is a runtime change outside this RFC. If the pallet hashes the same type, subject ids from this RFC stay valid.
+- If the Host submitted votes in batches or after a random delay, the time of a vote would no longer point to its transaction. `vote` already returns before the transaction is in a block, so only the status would change. This is outside this RFC.
+- Changing direction and `clear` need [individuality-community PR 257](https://github.com/paritytech/individuality-community/pull/257). On a People runtime without it, the Host returns `AlreadyVoted` for a vote in either direction and `CallError::Unsupported` for `clear`.
+- A change of direction or a clear waits until the vote's point is 24 hours old, because it uses that point.
+- The status is local to the Host that started the operation, and an account recovery loses it.
+- The pallet stores only the subject id, so it can't tell what a subject is, who owns it or which subjects are under a product. Honour that a subject's owner can claim and listing subjects by product need the pallet to take `HonourSubject` in `bestow` and key `Tally` by it. That is a runtime change outside this RFC. If the pallet hashes the subject the same way, subject ids from this RFC stay valid.
 - Rejected: designs A and B from PR 1206, for problems 1 to 4 above.
 
 ## Alternatives
 
-Both alternatives move Honour's logic from the core to a product `honor.<tld>`. Products call `honour.vote({ subject, direction })` in this RFC and in alternative 2, so a move between the two doesn't change the products that use it. In alternative 1, products send the user to honor instead.
+Both alternatives move Honour's logic from the core to a product `honor.<tld>`. Products call `honour.vote` in this RFC and in alternative 2, so a move between the two doesn't change the products that use it. In alternative 1, products send the user to honor instead.
 
 The choice matters beyond Honour. Other protocols that allow one action per person, such as polls or quotas, raise the same question. Under this RFC each of them adds code to the core and needs a Host release.
 
@@ -146,14 +252,14 @@ This follows the Funding modality: the core keeps what must not depend on the pr
 | Renders the sheet from the decoded call | Picks the point, or lists the votes whose points can move |
 | Proves under honor's contexts, only inside this flow | Builds the `bestow` call |
 | Submits only that call | Shows the user's votes |
-| Returns only the outcome to the requesting product | Follows pallet changes |
+| Returns only the status to the requesting product | Follows pallet changes |
 
 Its privacy is the same as this RFC's only if all of these hold:
 
 - honor doesn't get a proof grant from `peopl`. It gets proofs only through this flow, so every vote passes the core's sheet.
 - honor doesn't get remote permissions, and only the core submits. The vote history the Worker reads stays on the device.
 - The core decodes the call before it proves it, so the sheet shows what the core proves. The core still needs the call layout and the mapping from `subject` to the string it shows.
-- The requesting product receives only the outcome.
+- The requesting product receives only the status.
 
 If one of them doesn't hold, the privacy is that of alternative 1. When all hold, the difference from this RFC is that honor's code reads each user's vote history on that user's device. It can't send the history anywhere or cast a vote the user didn't see on the sheet.
 
@@ -174,10 +280,9 @@ What it gains:
 |---|---|---|---|
 | Reads a user's votes | the core, on the device | honor, for every user, and can publish them | honor's Worker, on the device, and can't send them |
 | Can vote without the user | no one | honor | no one |
-| Product learns the outcome | yes | no, and the user leaves the product | yes |
+| Product learns the status | yes | no, and the user leaves the product | yes |
 | Changes outside the Host | none | contexts, proof call, `peopl` grant | contexts, proof call, modality, grant |
 | Breaking Honour change | Host release | honor release | honor release, Host release if the call layout changes |
 | Next protocol of this kind | core code and a Host release | another product with the same privacy cost | another Worker |
 
 This RFC needs the least change and has the strongest privacy, so it is the proposal for Honour now. Alternative 2 is the option to revisit when a second protocol of this kind comes up. Products don't change if Honour moves to it later.
-
