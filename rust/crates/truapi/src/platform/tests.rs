@@ -1623,6 +1623,24 @@ fn a_v2_image_is_inline_bytes_a_bulletin_cid_or_an_archive_path() {
 		Err(ChatFieldError::TooLong { field: "icon", limit: CHAT_ICON_MAX_BYTES }),
 		"an image past the budget is refused for its size"
 	);
+	// The parser reads all of its text before it refuses it, so the budget
+	// bounds that work.
+	assert_eq!(
+		validate_chat_image(
+			"icon",
+			ImageSource::Bulletin(format!("b{}", "a".repeat(CHAT_ICON_MAX_BYTES)))
+		),
+		Err(ChatFieldError::TooLong { field: "icon", limit: CHAT_ICON_MAX_BYTES }),
+		"a CID past the budget is refused for its size before it is parsed"
+	);
+	assert_eq!(
+		validate_chat_image(
+			"icon",
+			ImageSource::Bulletin(format!("b{}", "a".repeat(CHAT_ICON_MAX_BYTES - 1)))
+		),
+		Err(ChatFieldError::NotAResource { field: "icon" }),
+		"text within the budget is a CID only when it parses as one"
+	);
 }
 
 // A product built against the first SDK sends its icon as text. The core keeps

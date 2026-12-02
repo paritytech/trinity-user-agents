@@ -627,8 +627,9 @@ pub fn validate_chat_icon(field: &'static str, icon: &str) -> Result<String, Cha
 ///
 /// An inline image is PNG, JPEG or WebP, recognised by its first bytes, and at
 /// most [`CHAT_ICON_MAX_BYTES`]; a larger one is `TooLong`. A Bulletin image
-/// names a [`BulletinCid`] in its one text form. An archive image names a file
-/// of the product's archive by a relative path of at most
+/// names a [`BulletinCid`] in its one text form, and text longer than
+/// [`CHAT_ICON_MAX_BYTES`] is `TooLong` before it is parsed. An archive image
+/// names a file of the product's archive by a relative path of at most
 /// [`CHAT_URL_MAX_BYTES`], with no empty, `.` or `..` segment, no `\`, and no
 /// control or bidi character. Any other value is `NotAResource`, and the core
 /// passes an accepted one on unchanged.
@@ -644,7 +645,10 @@ pub fn validate_chat_image(
 			inline_image_type(bytes).is_some()
 		},
 		ImageSource::Bulletin(cid) => {
-			cid.parse::<BulletinCid>().is_ok_and(|parsed| parsed.to_string() == *cid)
+			if cid.len() > CHAT_ICON_MAX_BYTES {
+				return Err(ChatFieldError::TooLong { field, limit: CHAT_ICON_MAX_BYTES });
+			}
+			cid.parse::<BulletinCid>().is_ok()
 		},
 		ImageSource::Archive(path) => is_archive_path(path),
 	};
