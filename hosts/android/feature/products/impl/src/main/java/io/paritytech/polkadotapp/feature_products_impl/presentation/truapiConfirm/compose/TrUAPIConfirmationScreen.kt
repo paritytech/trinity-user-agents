@@ -148,6 +148,7 @@ private fun TrUAPIConfirmationScreenPreview() {
                         DetailValue.Text("0x1234"),
                     ),
                 ),
+                closeOnly = false,
             ),
             onApprove = {},
             onReject = {},

@@ -2,6 +2,8 @@ package io.paritytech.polkadotapp.feature_products_impl.presentation.truapiConfi
 
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmation
 import kotlinx.collections.immutable.toImmutableList
+import java.text.DateFormat
+import java.util.Date
 import io.paritytech.polkadotapp.common.R as RCommon
 
 /**
@@ -60,12 +62,12 @@ fun TrUAPIConfirmation.Prompt.toUiState(): TrUAPIConfirmationUiState = when (thi
             RCommon.string.truapi_confirm_title_honour_vote,
             detail(RCommon.string.truapi_confirm_label_honour_subject, subject),
             detailRes(RCommon.string.truapi_confirm_label_honour_direction, action.direction.toRes()),
-            *sheet.toDetails(RCommon.string.truapi_confirm_label_honour_replaces).toTypedArray(),
+            *sheet.toDetails(action).toTypedArray(),
         )
         TrUAPIConfirmation.Honour.Action.Clear -> build(
             RCommon.string.truapi_confirm_title_honour_clear,
             detail(RCommon.string.truapi_confirm_label_honour_subject, subject),
-            *sheet.toDetails(RCommon.string.truapi_confirm_label_honour_clears).toTypedArray(),
+            *sheet.toDetails(action).toTypedArray(),
         )
     }.copy(closeOnly = sheet is TrUAPIConfirmation.Honour.Sheet.Notice)
 }
@@ -75,14 +77,13 @@ private fun TrUAPIConfirmation.Honour.Direction.toRes() = when (this) {
     TrUAPIConfirmation.Honour.Direction.DOWN -> RCommon.string.truapi_confirm_value_honour_down
 }
 
-/** [removedLabel] names what the request does to the vote it removes. */
-private fun TrUAPIConfirmation.Honour.Sheet.toDetails(removedLabel: Int): List<TrUAPIConfirmationDetail> = when (this) {
+private fun TrUAPIConfirmation.Honour.Sheet.toDetails(action: TrUAPIConfirmation.Honour.Action): List<TrUAPIConfirmationDetail> = when (this) {
     is TrUAPIConfirmation.Honour.Sheet.Confirm -> when (val removed = removed) {
         null -> listOf(
             detailRes(RCommon.string.truapi_confirm_label_honour_state, RCommon.string.truapi_confirm_value_honour_new),
         )
         else -> listOf(
-            detailRes(removedLabel, removed.direction.toRes()),
+            detailRes(removed.label(action), removed.direction.toRes()),
             detail(RCommon.string.truapi_confirm_label_honour_replaced_at, formatEpochSeconds(removed.votedAt)),
         )
     }
@@ -106,8 +107,16 @@ private fun TrUAPIConfirmation.Honour.Sheet.toDetails(removedLabel: Int): List<T
     )
 }
 
+private fun TrUAPIConfirmation.Honour.RemovedVote.label(action: TrUAPIConfirmation.Honour.Action) = when (this) {
+    is TrUAPIConfirmation.Honour.RemovedVote.OtherSubject -> RCommon.string.truapi_confirm_label_honour_removes_other
+    is TrUAPIConfirmation.Honour.RemovedVote.ThisSubject -> when (action) {
+        is TrUAPIConfirmation.Honour.Action.Vote -> RCommon.string.truapi_confirm_label_honour_replaces
+        TrUAPIConfirmation.Honour.Action.Clear -> RCommon.string.truapi_confirm_label_honour_clears
+    }
+}
+
 private fun formatEpochSeconds(seconds: ULong): String =
-    java.text.DateFormat.getDateTimeInstance().format(java.util.Date(seconds.toLong() * 1000))
+    DateFormat.getDateTimeInstance().format(Date(seconds.toLong() * 1000))
 
 private fun TrUAPIConfirmation.NftPurseDrain.Destination.toDetail() = when (this) {
     is TrUAPIConfirmation.NftPurseDrain.Destination.Purse ->
@@ -127,6 +136,7 @@ private fun TrUAPIConfirmation.Prompt.build(
     titleRes = titleRes,
     productId = requesterProductId,
     details = details.toList().toImmutableList(),
+    closeOnly = false,
 )
 
 private fun detail(labelRes: Int, value: String) =

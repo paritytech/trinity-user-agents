@@ -20,6 +20,7 @@ import uniffi.truapi.DerivationIndex
 import uniffi.truapi.HonourAction
 import uniffi.truapi.HonourDirection
 import uniffi.truapi.HonourNotice
+import uniffi.truapi.HonourRemovedVote
 import uniffi.truapi.HonourSheet
 import uniffi.truapi.HonourSubject
 import uniffi.truapi.HostSignPayloadData
@@ -126,9 +127,14 @@ private fun HonourDirection.toDomain() = when (this) {
 
 private fun HonourSheet.toDomain(): TrUAPIConfirmation.Honour.Sheet = when (this) {
     is HonourSheet.Confirm -> TrUAPIConfirmation.Honour.Sheet.Confirm(
-        removed = removed?.let { TrUAPIConfirmation.Honour.RemovedVote(it.direction.toDomain(), it.votedAt) },
+        removed = removed?.toDomain(),
     )
     is HonourSheet.Notice -> TrUAPIConfirmation.Honour.Sheet.Notice(reason.toDomain())
+}
+
+private fun HonourRemovedVote.toDomain(): TrUAPIConfirmation.Honour.RemovedVote = when (this) {
+    is HonourRemovedVote.ThisSubject -> TrUAPIConfirmation.Honour.RemovedVote.ThisSubject(direction.toDomain(), votedAt)
+    is HonourRemovedVote.OtherSubject -> TrUAPIConfirmation.Honour.RemovedVote.OtherSubject(direction.toDomain(), votedAt)
 }
 
 private fun HonourNotice.toDomain(): TrUAPIConfirmation.Honour.Reason = when (this) {

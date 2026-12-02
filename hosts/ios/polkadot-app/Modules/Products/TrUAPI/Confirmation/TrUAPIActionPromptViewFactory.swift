@@ -96,11 +96,13 @@ enum TrUAPIActionPromptViewFactory {
         return switch state {
         case .newVote: String(localized: .Products.actionHonourVoteStateNew)
         case let .removeVote(isUp, votedAt):
-            if isUp {
-                String(localized: .Products.actionHonourVoteStateReplaceUp(date: date(votedAt)))
-            } else {
-                String(localized: .Products.actionHonourVoteStateReplaceDown(date: date(votedAt)))
-            }
+            String(localized: isUp
+                ? .Products.actionHonourVoteStateReplaceUp(date: date(votedAt))
+                : .Products.actionHonourVoteStateReplaceDown(date: date(votedAt)))
+        case let .removeOtherVote(isUp, votedAt):
+            String(localized: isUp
+                ? .Products.actionHonourVoteStateRemoveOtherUp(date: date(votedAt))
+                : .Products.actionHonourVoteStateRemoveOtherDown(date: date(votedAt)))
         case .alreadyVoted: String(localized: .Products.actionHonourVoteStateAlready)
         case let .changeTooSoon(availableAt):
             String(localized: .Products.actionHonourVoteStateChangeTooSoon(date: date(availableAt)))

@@ -116,16 +116,19 @@ sealed interface TrUAPIConfirmation {
         }
 
         sealed interface Sheet {
-            /**
-             * [removed] is the vote the request removes: the user's vote on this
-             * subject for a change of direction or a clear, or on another subject
-             * whose point a new vote moves.
-             */
             data class Confirm(val removed: RemovedVote?) : Sheet
             data class Notice(val reason: Reason) : Sheet
         }
 
-        data class RemovedVote(val direction: Direction, val votedAt: ULong)
+        sealed interface RemovedVote {
+            val direction: Direction
+            val votedAt: ULong
+
+            data class ThisSubject(override val direction: Direction, override val votedAt: ULong) : RemovedVote
+
+            /** The chain stores only this subject's id, so the sheet cannot show its name. */
+            data class OtherSubject(override val direction: Direction, override val votedAt: ULong) : RemovedVote
+        }
 
         sealed interface Reason {
             data object AlreadyVoted : Reason

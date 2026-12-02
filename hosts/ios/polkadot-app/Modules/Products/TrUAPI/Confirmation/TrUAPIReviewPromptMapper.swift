@@ -86,12 +86,7 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
             }
         let sheet: HonourSheetState =
             switch review.sheet {
-            case let .confirm(removed):
-                if let removed {
-                    .removeVote(isUp: removed.direction == .up, votedAt: removed.votedAt)
-                } else {
-                    .newVote
-                }
+            case let .confirm(removed): Self.makeHonourConfirmState(removed)
             case let .notice(reason): Self.makeHonourNoticeState(reason)
             }
         return .honour(
@@ -100,6 +95,14 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
             action: action,
             sheet: sheet
         )
+    }
+
+    private static func makeHonourConfirmState(_ removed: HonourRemovedVote?) -> HonourSheetState {
+        switch removed {
+        case nil: .newVote
+        case let .thisSubject(direction, votedAt)?: .removeVote(isUp: direction == .up, votedAt: votedAt)
+        case let .otherSubject(direction, votedAt)?: .removeOtherVote(isUp: direction == .up, votedAt: votedAt)
+        }
     }
 
     private static func makeHonourNoticeState(_ notice: HonourNotice) -> HonourSheetState {

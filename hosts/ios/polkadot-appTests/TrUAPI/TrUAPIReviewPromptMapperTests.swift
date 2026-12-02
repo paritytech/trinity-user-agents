@@ -214,6 +214,57 @@ struct TrUAPIReviewPromptMapperTests {
             payload: payload
         ))
     }
+
+    @Test
+    func mapsHonourVoteThatMovesAPointFromAnotherSubject() {
+        let request = mapper.makeActionRequest(from: HonourReview(
+            callingProductId: callerId,
+            subject: .product("chess.dot"),
+            action: .vote(.up),
+            sheet: .confirm(removed: .otherSubject(direction: .down, votedAt: 7))
+        ))
+
+        #expect(request == .honour(
+            productId: callerId,
+            subject: "chess.dot",
+            action: .vote(isUp: true),
+            sheet: .removeOtherVote(isUp: false, votedAt: 7)
+        ))
+    }
+
+    @Test
+    func mapsHonourClearOfTheVoteOnThisSubject() {
+        let request = mapper.makeActionRequest(from: HonourReview(
+            callingProductId: callerId,
+            subject: .product("chess.dot"),
+            action: .clear,
+            sheet: .confirm(removed: .thisSubject(direction: .up, votedAt: 9))
+        ))
+
+        #expect(request == .honour(
+            productId: callerId,
+            subject: "chess.dot",
+            action: .clear,
+            sheet: .removeVote(isUp: true, votedAt: 9)
+        ))
+    }
+
+    @Test
+    func mapsHonourNoticeWithItsTime() {
+        let request = mapper.makeActionRequest(from: HonourReview(
+            callingProductId: callerId,
+            subject: .product("chess.dot"),
+            action: .vote(.down),
+            sheet: .notice(reason: .changeTooSoon(availableAt: 5))
+        ))
+
+        #expect(request == .honour(
+            productId: callerId,
+            subject: "chess.dot",
+            action: .vote(isUp: false),
+            sheet: .changeTooSoon(availableAt: 5)
+        ))
+    }
 }
 
 private extension TrUAPIReviewPromptMapperTests {

@@ -19,7 +19,7 @@ data class TrUAPIConfirmationUiState(
     @StringRes val titleRes: Int,
     val productId: ProductId,
     val details: ImmutableList<TrUAPIConfirmationDetail>,
-    val closeOnly: Boolean = false,
+    val closeOnly: Boolean,
 )
 
 data class TrUAPIConfirmationDetail(

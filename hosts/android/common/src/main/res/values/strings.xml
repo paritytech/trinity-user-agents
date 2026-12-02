@@ -1050,13 +1050,14 @@
     <string name="truapi_confirm_value_nft_cheque">A cheque for another user</string>
     <string name="truapi_confirm_value_nft_refund">Back to the sender of a deposited cheque</string>
     <string name="truapi_confirm_value_nft_owner_you">Your account</string>
-    <string name="truapi_confirm_title_honour_vote">Cast a Honour vote</string>
-    <string name="truapi_confirm_title_honour_clear">Clear a Honour vote</string>
+    <string name="truapi_confirm_title_honour_vote">Cast an Honour vote</string>
+    <string name="truapi_confirm_title_honour_clear">Clear an Honour vote</string>
     <string name="truapi_confirm_label_honour_subject">Subject</string>
     <string name="truapi_confirm_label_honour_direction">Vote</string>
     <string name="truapi_confirm_label_honour_state">Status</string>
     <string name="truapi_confirm_label_honour_replaces">Replaces your vote</string>
     <string name="truapi_confirm_label_honour_clears">Clears your vote</string>
+    <string name="truapi_confirm_label_honour_removes_other">Removes your vote on another subject</string>
     <string name="truapi_confirm_label_honour_replaced_at">Cast on</string>
     <string name="truapi_confirm_label_honour_vote_from">You can vote again from</string>
     <string name="truapi_confirm_label_honour_change_from">You can change your vote from</string>

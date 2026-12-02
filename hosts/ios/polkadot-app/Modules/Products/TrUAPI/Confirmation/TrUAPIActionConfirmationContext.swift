@@ -23,20 +23,22 @@ enum TrUAPIActionConfirmationRequest: Equatable, Sendable {
     )
 }
 
-/// What a Honour request does.
+/// What an Honour request does.
 enum HonourActionState: Equatable, Sendable {
     case vote(isUp: Bool)
     case clear
 }
 
-/// What a Honour sheet asks or states. Times are seconds since the Unix
+/// What an Honour sheet requests or states. Times are seconds since the Unix
 /// epoch.
 enum HonourSheetState: Equatable, Sendable {
     case newVote
-    /// The request removes the user's vote: on this subject for a change of
-    /// direction or a clear, or on another subject whose point a new vote
-    /// moves.
+    /// The request removes the user's vote on this subject: a change of
+    /// direction or a clear.
     case removeVote(isUp: Bool, votedAt: UInt64)
+    /// A new vote moves the point of the user's vote on another subject. The
+    /// chain records that vote without the subject's name.
+    case removeOtherVote(isUp: Bool, votedAt: UInt64)
     case alreadyVoted
     case changeTooSoon(availableAt: UInt64)
     case noPointAvailable(availableAt: UInt64)
@@ -49,7 +51,7 @@ enum HonourSheetState: Equatable, Sendable {
     /// button.
     var isNotice: Bool {
         switch self {
-        case .newVote, .removeVote: false
+        case .newVote, .removeVote, .removeOtherVote: false
         case .alreadyVoted, .changeTooSoon, .noPointAvailable, .notVoted, .clearTooSoon, .inProgress,
              .notEligible: true
         }

@@ -7,7 +7,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$(productId)@ asks you to clear your vote on %2$(subject)@."
+            "value": "%1$(productId)@ requests that you clear your vote on %2$(subject)@."
           }
         }
       }
@@ -18,7 +18,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clear a Honour vote"
+            "value": "Clear an Honour vote"
           }
         }
       }
@@ -29,7 +29,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$(productId)@ asks you to vote down %2$(subject)@."
+            "value": "%1$(productId)@ requests a vote down on %2$(subject)@."
           }
         }
       }
@@ -122,6 +122,28 @@
         }
       }
     },
+    "action.honourVote.state.removeOtherDown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This removes your vote down on another subject from %1$(date)@."
+          }
+        }
+      }
+    },
+    "action.honourVote.state.removeOtherUp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This removes your vote up on another subject from %1$(date)@."
+          }
+        }
+      }
+    },
     "action.honourVote.state.replaceDown": {
       "extractionState": "manual",
       "localizations": {
@@ -150,7 +172,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cast a Honour vote"
+            "value": "Cast an Honour vote"
           }
         }
       }
@@ -161,7 +183,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$(productId)@ asks you to vote up %2$(subject)@."
+            "value": "%1$(productId)@ requests a vote up on %2$(subject)@."
           }
         }
       }
