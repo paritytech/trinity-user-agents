@@ -1869,6 +1869,12 @@ export interface TestStack {
    * a real host.
    */
   reservedValues?: ReservedValuesPolicy;
+  /**
+   * The URLs of the HOP nodes the stack lists, as a descriptor's `hop`
+   * service writes them. The core takes chat media only from one of these, so
+   * a stack without them refuses every HOP media item.
+   */
+  hopNodes?: string[];
 }
 
 /** A {@link ProductRuntimeConfig} for a test host, with a {@link TestStack}. */

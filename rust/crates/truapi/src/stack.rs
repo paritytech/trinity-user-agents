@@ -63,6 +63,9 @@ const RESERVED_GENESIS_HASHES: [[u8; 32]; 4] = [
 /// The `contracts` name of the contract each seed registers its installations in.
 const ACCOUNT_DATA_STORE_CONTRACT: &str = "accountDataStore";
 
+/// The `services` kind that lists the stack's HOP nodes.
+const HOP_SERVICE: &str = "hop";
+
 /// Polkadot's dotNS TLD. The RFC-0022 identities derived under it are a
 /// person's Polkadot identities.
 const RESERVED_TLD: &str = "dot";
@@ -179,7 +182,7 @@ impl ReservedValuesPolicy {
 
 /// The stack a host runs: its [`StackIdentity`], the network `get_chain_info`
 /// reports, the dotNS TLD, the genesis hash of each chain role the core uses,
-/// and the Asset Hub contracts the core reads.
+/// the Asset Hub contracts the core reads, and the HOP nodes it lists.
 ///
 /// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
 /// hands out also carries the checks of its chains, which equality ignores.
@@ -191,6 +194,7 @@ pub struct Stack {
 	tld: String,
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
+	hop_nodes: Vec<String>,
 	#[debug(skip)]
 	#[partial_eq(skip)]
 	checks: Option<StackChecks>,
@@ -366,11 +370,16 @@ impl Stack {
 			chains,
 			reserved_values,
 		)?;
-		Ok(Self { account_data_store: account_data_store_in(descriptor), ..stack })
+		Ok(Self {
+			account_data_store: account_data_store_in(descriptor),
+			hop_nodes: hop_nodes_in(descriptor),
+			..stack
+		})
 	}
 
 	/// A stack from genesis hashes a host resolved itself rather than from a
-	/// bundled descriptor, such as the CLI's. It names no contracts.
+	/// bundled descriptor, such as the CLI's. It names no contracts, and lists
+	/// no HOP nodes before [`Self::with_hop_nodes`].
 	///
 	/// Applies the same policy, TLD and reserved-value rules as
 	/// [`Self::bundled`], and refuses an empty id or generation and an
@@ -414,7 +423,23 @@ impl Stack {
 		}
 		reserved_values.refuse_tld(&tld)?;
 		reserved_values.refuse_genesis(relay.into_iter().chain([asset_hub, people, bulletin]))?;
-		Ok(Self { identity, network, tld, chains, account_data_store: None, checks: None })
+		Ok(Self {
+			identity,
+			network,
+			tld,
+			chains,
+			account_data_store: None,
+			hop_nodes: Vec::new(),
+			checks: None,
+		})
+	}
+
+	/// The stack with `hop_nodes`, the URLs of the HOP nodes its host read
+	/// from the `hop` service of its descriptor, as the descriptor writes them.
+	/// For a stack built from parts, which lists none until its host hands them
+	/// over.
+	pub fn with_hop_nodes(self, hop_nodes: Vec<String>) -> Self {
+		Self { hop_nodes, ..self }
 	}
 
 	/// The stack's identity. See [`StackIdentity::id`].
@@ -538,6 +563,13 @@ impl Stack {
 		self.account_data_store
 	}
 
+	/// The URLs of the HOP nodes the stack lists, as its descriptor writes
+	/// them. Empty when the descriptor lists no `hop` service, and for a stack
+	/// built from parts that [`Self::with_hop_nodes`] gave none.
+	pub fn hop_nodes(&self) -> &[String] {
+		&self.hop_nodes
+	}
+
 	/// The genesis hash of the chain with this role, or `None` when the stack
 	/// has no such chain.
 	fn genesis_hash(&self, chain: ChainIdentifier) -> Option<[u8; 32]> {
@@ -581,6 +613,14 @@ fn account_data_store_in(descriptor: &Descriptor) -> Option<[u8; 20]> {
 	descriptor
 		.contract_address(ACCOUNT_DATA_STORE_CONTRACT)
 		.filter(|address| *address != [0; 20])
+}
+
+/// The URLs of the `hop` service `descriptor` lists, or none.
+fn hop_nodes_in(descriptor: &Descriptor) -> Vec<String> {
+	descriptor
+		.service(HOP_SERVICE)
+		.map(|service| service.urls.clone())
+		.unwrap_or_default()
 }
 
 /// The pointer a stack link carries. A host runs only a signed stack, so a

@@ -551,6 +551,65 @@ fn a_field_that_fails_the_screen_is_a_malformed_frame() {
 	);
 }
 
+// A host connects to the node a media item names, so the core takes a node only
+// from the HOP nodes of the stack the host runs. The test stack lists none, so
+// a feed update or a preview with media never reaches the host.
+#[test]
+fn media_on_a_stack_that_lists_no_hop_node_is_a_malformed_frame() {
+	let chat = RecordingHost::with_rooms(&[hosted("support")]);
+	let runtime = chat_runtime(chat.clone());
+	let body = latest::ChatMessageBody::RichText {
+		text: None,
+		media: vec![latest::ChatMediaItem::Image {
+			resource: latest::ChatResource::Hop {
+				identifier: [1; 32],
+				ticket: [2; 32],
+				node: "wss://hop.test.invalid".to_string(),
+				size: 1,
+			},
+			meta: latest::ChatMediaMeta {
+				mime_type: "image/png".to_string(),
+				size_bytes: None,
+				width: None,
+				height: None,
+				placeholder: None,
+				alt: None,
+				duration_ms: None,
+			},
+		}],
+	};
+	let edit = latest::ChatFeedUpdate::Edited {
+		message_id: "m1".to_string(),
+		body: body.clone(),
+		edited_at: 2,
+	};
+	let preview = latest::ChatRoomPreview {
+		last_message: Some(latest::ChatPreviewMessage {
+			message_id: "m1".to_string(),
+			origin: latest::ChatMessageOrigin { participant_id: "contact".to_string() },
+			timestamp: 1,
+			body,
+			status: latest::ChatMessageStatus::Sent,
+			reply_to: None,
+			edited_at: None,
+			request: false,
+		}),
+		..empty_preview()
+	};
+	let unlisted = ChatFieldError::UnlistedHopNode { field: "media" };
+
+	assert_eq!(
+		update_feed(&runtime, "support", edit),
+		Err(CallError::MalformedFrame { reason: unlisted.to_string() })
+	);
+	assert_eq!(
+		set_preview(&runtime, "support", preview),
+		Err(CallError::MalformedFrame { reason: unlisted.to_string() })
+	);
+	assert!(chat.calls().is_empty(), "a node the stack does not list must not reach the host");
+	assert!(chat.feed.lock().unwrap().is_empty());
+}
+
 // The core screens the room id of each room change before it reads the room,
 // so a room id that fails the screen reaches the host in no call, a read
 // included, and the product reads why.

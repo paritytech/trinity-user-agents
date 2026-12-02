@@ -6,7 +6,9 @@
 The core serves the Chat Extension v2 requests of `chat`: `setRoomMetadata`, `setRoomPreview`, `deleteRoom` and
 `updateFeed`, and the configuration that each `createRoom` declares. It screens every field and checks that the product
 hosts the room. A field of these requests that fails the screen fails the call with `MalformedFrame`, except an
-oversized text or custom payload in `updateFeed`, which fails it with `MessageTooLarge`.
+oversized text or custom payload in `updateFeed`, which fails it with `MessageTooLarge`. The node of a HOP media item
+must be one of the HOP nodes the stack lists, written as the stack writes it. Any other node fails the screen, also on a
+stack that lists none.
 
 `deleteRoom` refuses only a room that the product takes part in as a bot, and passes every other room to the host,
 which deletes a room that does not exist without an error. A host that does not serve `setRoomMetadata`,

@@ -374,9 +374,9 @@ fn test_refresh_expired_error() {
 	assert!(refresh(&sign_copy(10, "g1"), Fetched::Document(&published)).is_err());
 }
 
-/// A product sees the same network, TLD and chains from the CLI as from an
-/// app bundling the same signed copy: the descriptor's `network`, not the
-/// CLI's product namespace. The CLI serves no Relay, so it names none.
+/// A product sees the same network, TLD, chains and HOP nodes from the CLI as
+/// from an app bundling the same signed copy: the descriptor's `network`, not
+/// the CLI's product namespace. The CLI serves no Relay, so it names none.
 #[test]
 fn the_core_stack_reports_what_an_app_bundling_it_reports() {
 	for network in Network::value_variants() {
@@ -395,7 +395,8 @@ fn the_core_stack_reports_what_an_app_bundling_it_reports() {
 			bundled.tld().to_string(),
 			truapi::platform::StackChains { relay: None, ..bundled.chains().clone() },
 			&allowed,
-		);
+		)
+		.map(|stack| stack.with_hop_nodes(bundled.hop_nodes().to_vec()));
 
 		assert_eq!(network.bundled_stack(ChainBackend::Rpc).core_stack(), expected, "{network:?}");
 	}

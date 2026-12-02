@@ -952,24 +952,99 @@ fn hop(node: &str, size: u64) -> ChatResource {
 	ChatResource::Hop { identifier: [1; 32], ticket: [2; 32], node: node.to_string(), size }
 }
 
-// The node of a HOP file reaches the host as text.
+/// The HOP node the test stack lists.
+const LISTED_HOP_NODE: &str = "wss://hop.example";
+
+/// The HOP nodes of a test stack that lists [`LISTED_HOP_NODE`].
+fn listed_hop_nodes() -> Vec<String> {
+	vec![LISTED_HOP_NODE.to_string()]
+}
+
+// A host connects to the node of a HOP file, so the node must be one the stack
+// lists, and reaches the host as the stack writes it.
 #[test]
-fn the_node_of_a_hop_file_is_screened_as_a_name() {
+fn the_node_of_a_hop_file_is_one_the_stack_lists() {
+	let listed = listed_hop_nodes();
+	let unlisted = Err(ChatFieldError::UnlistedHopNode { field: "media" });
+
 	assert_eq!(
-		validate_chat_media_resource("media", hop(" wss://hop.example ", 1_000)),
-		Ok(hop("wss://hop.example", 1_000))
+		validate_chat_media_resource("media", hop(LISTED_HOP_NODE, 1_000), &listed),
+		Ok(hop(LISTED_HOP_NODE, 1_000))
+	);
+	for node in ["wss://other.example", " wss://hop.example ", "wss://hop.example/", ""] {
+		assert_eq!(
+			validate_chat_media_resource("media", hop(node, 1_000), &listed),
+			unlisted,
+			"{node:?} is not written as the stack lists it"
+		);
+	}
+	assert_eq!(
+		validate_chat_media_resource("media", hop(LISTED_HOP_NODE, 1_000), &[]),
+		unlisted,
+		"a stack that lists no HOP node leaves no node a host may connect to"
+	);
+}
+
+// The core checks every media item, wherever a message carries one.
+#[test]
+fn a_feed_update_or_preview_names_only_listed_hop_nodes() {
+	let listed = listed_hop_nodes();
+	let unlisted = ChatFieldError::UnlistedHopNode { field: "media" };
+	let with_media = |node: &str| ChatMessageBody::RichText {
+		text: None,
+		media: vec![image_item(hop(node, 1))],
+	};
+	let new_message = |node: &str| {
+		ChatFeedUpdate::New(ChatMessage { body: with_media(node), ..text_message("m1") })
+	};
+	let edit = |node: &str| ChatFeedUpdate::Edited {
+		message_id: "m1".to_string(),
+		body: with_media(node),
+		edited_at: 2,
+	};
+	let preview = |node: &str| ChatRoomPreview {
+		timestamp: None,
+		badge: None,
+		last_message: Some(ChatPreviewMessage {
+			message_id: "m1".to_string(),
+			origin: ChatMessageOrigin { participant_id: "product".to_string() },
+			timestamp: 1,
+			body: with_media(node),
+			status: truapi::latest::ChatMessageStatus::Sent,
+			reply_to: None,
+			edited_at: None,
+			request: false,
+		}),
+		last_reaction: None,
+		unseen_reactions: 0,
+		pinned: false,
+		activity: None,
+	};
+
+	assert_eq!(
+		validate_chat_feed_update(new_message(LISTED_HOP_NODE), &listed),
+		Ok(new_message(LISTED_HOP_NODE))
 	);
 	assert_eq!(
-		validate_chat_media_resource("media", hop("wss://hop\u{202e}.example", 1_000)),
-		Err(ChatFieldError::UnsafeCharacter { field: "media" })
+		validate_chat_feed_update(edit(LISTED_HOP_NODE), &listed),
+		Ok(edit(LISTED_HOP_NODE))
 	);
+	assert_eq!(
+		validate_chat_room_preview(preview(LISTED_HOP_NODE), &listed),
+		Ok(preview(LISTED_HOP_NODE))
+	);
+	let other = "wss://other.example";
+	assert_eq!(validate_chat_feed_update(new_message(other), &listed), Err(unlisted.clone()));
+	assert_eq!(validate_chat_feed_update(edit(other), &listed), Err(unlisted.clone()));
+	assert_eq!(validate_chat_room_preview(preview(other), &listed), Err(unlisted.clone()));
+	assert_eq!(validate_chat_feed_update(new_message(LISTED_HOP_NODE), &[]), Err(unlisted));
 }
 
 // The host shows the length of a video, so the validation must keep it.
 #[test]
 fn a_video_keeps_its_length() {
 	let video = ChatMediaItem::Video {
-		resource: hop("wss://hop.example", 1_000),
+		resource: hop(LISTED_HOP_NODE, 1_000),
 		meta: ChatMediaMeta {
 			mime_type: "video/mp4".to_string(),
 			size_bytes: None,
@@ -980,19 +1055,19 @@ fn a_video_keeps_its_length() {
 			duration_ms: Some(12_000),
 		},
 	};
-	assert_eq!(validate_chat_media_item(video.clone()), Ok(video));
+	assert_eq!(validate_chat_media_item(video.clone(), &listed_hop_nodes()), Ok(video));
 }
 
 #[test]
 fn a_message_carries_at_most_the_media_budget() {
 	let many = |count| ChatMessageBody::RichText {
 		text: None,
-		media: (0..count).map(|_| image_item(hop("wss://hop.example", 1))).collect(),
+		media: (0..count).map(|_| image_item(hop(LISTED_HOP_NODE, 1))).collect(),
 	};
-	validate_chat_message_body(many(CHAT_MEDIA_MAX))
+	validate_chat_message_body(many(CHAT_MEDIA_MAX), &listed_hop_nodes())
 		.expect("a message carries as many media items as the budget allows");
 	assert_eq!(
-		validate_chat_message_body(many(CHAT_MEDIA_MAX + 1)),
+		validate_chat_message_body(many(CHAT_MEDIA_MAX + 1), &listed_hop_nodes()),
 		Err(ChatFieldError::TooMany { field: "media", limit: CHAT_MEDIA_MAX })
 	);
 }
@@ -1007,27 +1082,26 @@ fn a_custom_body_is_screened_like_a_posted_custom_message() {
 			alt: alt.map(str::to_string),
 		};
 	assert_eq!(
-		validate_chat_message_body(custom(" poll ", vec![1], Some("A poll"))),
+		validate_chat_message_body(custom(" poll ", vec![1], Some("A poll")), &[]),
 		Ok(custom("poll", vec![1], Some("A poll")))
 	);
 	assert_eq!(
-		validate_chat_message_body(custom("poll", vec![1], Some(""))),
+		validate_chat_message_body(custom("poll", vec![1], Some("")), &[]),
 		Ok(custom("poll", vec![1], None))
 	);
 	assert_eq!(
-		validate_chat_message_body(custom("poll", vec![1], Some("a\u{202e}b"))),
+		validate_chat_message_body(custom("poll", vec![1], Some("a\u{202e}b")), &[]),
 		Err(ChatFieldError::UnsafeCharacter { field: "alt" })
 	);
 	assert_eq!(
-		validate_chat_message_body(custom("  ", Vec::new(), None)),
+		validate_chat_message_body(custom("  ", Vec::new(), None), &[]),
 		Err(ChatFieldError::Empty { field: "messageType" })
 	);
 	assert_eq!(
-		validate_chat_message_body(custom(
-			"poll",
-			vec![0; CHAT_CUSTOM_PAYLOAD_MAX_BYTES + 1],
-			None
-		)),
+		validate_chat_message_body(
+			custom("poll", vec![0; CHAT_CUSTOM_PAYLOAD_MAX_BYTES + 1], None),
+			&[]
+		),
 		Err(ChatFieldError::TooLong { field: "payload", limit: CHAT_CUSTOM_PAYLOAD_MAX_BYTES })
 	);
 }
@@ -1037,10 +1111,10 @@ fn a_custom_body_is_screened_like_a_posted_custom_message() {
 #[test]
 fn a_message_body_is_bounded_in_text() {
 	let text = |len| ChatMessageBody::Text { text: "x".repeat(len) };
-	validate_chat_message_body(text(CHAT_BODY_MAX_BYTES))
+	validate_chat_message_body(text(CHAT_BODY_MAX_BYTES), &[])
 		.expect("a text as long as the budget allows is a message");
 	assert_eq!(
-		validate_chat_message_body(text(CHAT_BODY_MAX_BYTES + 1)),
+		validate_chat_message_body(text(CHAT_BODY_MAX_BYTES + 1), &[]),
 		Err(ChatFieldError::TooLong { field: "text", limit: CHAT_BODY_MAX_BYTES })
 	);
 	let caption = ChatMessageBody::RichText {
@@ -1048,7 +1122,7 @@ fn a_message_body_is_bounded_in_text() {
 		media: Vec::new(),
 	};
 	assert_eq!(
-		validate_chat_message_body(caption),
+		validate_chat_message_body(caption, &[]),
 		Err(ChatFieldError::TooLong { field: "text", limit: CHAT_BODY_MAX_BYTES })
 	);
 }
@@ -1056,19 +1130,22 @@ fn a_message_body_is_bounded_in_text() {
 #[test]
 fn a_message_is_screened_in_every_identifier() {
 	assert_eq!(
-		validate_chat_message(text_message(" m1 ")).map(|message| message.message_id),
+		validate_chat_message(text_message(" m1 "), &[]).map(|message| message.message_id),
 		Ok("m1".to_string())
 	);
 	assert_eq!(
-		validate_chat_message(text_message("m\u{200d}1")),
+		validate_chat_message(text_message("m\u{200d}1"), &[]),
 		Err(ChatFieldError::UnsafeCharacter { field: "messageId" })
 	);
 	assert_eq!(
-		validate_chat_feed_update(ChatFeedUpdate::ReactionPlaced {
-			message_id: "m1".to_string(),
-			participant_id: "user\u{202e}".to_string(),
-			emoji: "👍".to_string(),
-		}),
+		validate_chat_feed_update(
+			ChatFeedUpdate::ReactionPlaced {
+				message_id: "m1".to_string(),
+				participant_id: "user\u{202e}".to_string(),
+				emoji: "👍".to_string(),
+			},
+			&[]
+		),
 		Err(ChatFieldError::UnsafeCharacter { field: "participantId" })
 	);
 }
@@ -1077,9 +1154,9 @@ fn a_message_is_screened_in_every_identifier() {
 #[test]
 fn a_deletion_names_a_screened_message() {
 	let deleted = |id: &str| ChatFeedUpdate::Deleted { message_id: id.to_string() };
-	assert_eq!(validate_chat_feed_update(deleted(" m1 ")), Ok(deleted("m1")));
+	assert_eq!(validate_chat_feed_update(deleted(" m1 "), &[]), Ok(deleted("m1")));
 	assert_eq!(
-		validate_chat_feed_update(deleted("m\u{202e}1")),
+		validate_chat_feed_update(deleted("m\u{202e}1"), &[]),
 		Err(ChatFieldError::UnsafeCharacter { field: "messageId" })
 	);
 }
@@ -1147,14 +1224,14 @@ fn room_declarations_are_bounded_as_the_limits_say() {
 		badge: Some(ChatRoomBadge::Image { icon: icon.to_string() }),
 		..bare.clone()
 	};
-	assert_eq!(validate_chat_room_preview(badge(&format!(" {cid} "))), Ok(badge(&cid)));
-	assert_eq!(validate_chat_room_preview(badge(inline)), Ok(badge(inline)));
+	assert_eq!(validate_chat_room_preview(badge(&format!(" {cid} ")), &[]), Ok(badge(&cid)));
+	assert_eq!(validate_chat_room_preview(badge(inline), &[]), Ok(badge(inline)));
 	assert_eq!(
-		validate_chat_room_preview(badge("")),
+		validate_chat_room_preview(badge(""), &[]),
 		Err(ChatFieldError::Empty { field: "badge" })
 	);
 	assert_eq!(
-		validate_chat_room_preview(badge("https://icons.example/live.png")),
+		validate_chat_room_preview(badge("https://icons.example/live.png"), &[]),
 		Err(ChatFieldError::NotAResource { field: "badge" })
 	);
 	let activity = |text: &str| ChatRoomPreview {
@@ -1162,15 +1239,15 @@ fn room_declarations_are_bounded_as_the_limits_say() {
 		..bare.clone()
 	};
 	assert_eq!(
-		validate_chat_room_preview(activity("Ben is typing")),
+		validate_chat_room_preview(activity("Ben is typing"), &[]),
 		Ok(activity("Ben is typing"))
 	);
 	assert_eq!(
-		validate_chat_room_preview(activity(" ")),
+		validate_chat_room_preview(activity(" "), &[]),
 		Err(ChatFieldError::Empty { field: "activity" })
 	);
 	assert_eq!(
-		validate_chat_room_preview(activity("Ben\u{202e} is typing")),
+		validate_chat_room_preview(activity("Ben\u{202e} is typing"), &[]),
 		Err(ChatFieldError::UnsafeCharacter { field: "activity" })
 	);
 
@@ -1199,14 +1276,14 @@ fn room_declarations_are_bounded_as_the_limits_say() {
 		pinned: false,
 		activity: None,
 	};
-	validate_chat_room_preview(preview(preview_message("m1", Some("m0"))))
+	validate_chat_room_preview(preview(preview_message("m1", Some("m0"))), &[])
 		.expect("a reaction preview names a message that replies to another");
 	assert_eq!(
-		validate_chat_room_preview(preview(preview_message("m\u{202e}1", None))),
+		validate_chat_room_preview(preview(preview_message("m\u{202e}1", None)), &[]),
 		Err(ChatFieldError::UnsafeCharacter { field: "messageId" })
 	);
 	assert_eq!(
-		validate_chat_room_preview(preview(preview_message("m1", Some("m\u{202e}0")))),
+		validate_chat_room_preview(preview(preview_message("m1", Some("m\u{202e}0"))), &[]),
 		Err(ChatFieldError::UnsafeCharacter { field: "reply" })
 	);
 }
@@ -1306,9 +1383,9 @@ fn the_quote_of_a_reply_is_screened() {
 		..text_message("m1")
 	};
 
-	assert_eq!(validate_chat_message(quoting(" contact ")), Ok(quoting("contact")));
+	assert_eq!(validate_chat_message(quoting(" contact "), &[]), Ok(quoting("contact")));
 	assert_eq!(
-		validate_chat_message(quoting("con\u{202e}tact")),
+		validate_chat_message(quoting("con\u{202e}tact"), &[]),
 		Err(ChatFieldError::UnsafeCharacter { field: "participantId" })
 	);
 }

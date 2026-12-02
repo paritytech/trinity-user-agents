@@ -623,3 +623,39 @@ fn the_account_data_store_comes_from_the_descriptor() {
 	assert_eq!(account_data_store(Some(other_contract)), None);
 	assert_eq!(account_data_store(None), None);
 }
+
+/// The core refuses a HOP node of product media that the stack does not list,
+/// so the stack keeps the nodes as its descriptor writes them, and keeps none
+/// when the descriptor lists no `hop` service.
+#[test]
+fn the_hop_nodes_come_from_the_descriptor() {
+	let hop_nodes = |services: serde_json::Value| {
+		let mut descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		descriptor["services"] = services;
+		bundled(&descriptor, &ReservedValuesPolicy::default())
+			.expect("stack is valid")
+			.hop_nodes()
+			.to_vec()
+	};
+	let nodes = ["wss://hop-0.test.invalid", "wss://hop-1.test.invalid:8443"];
+	let turn = serde_json::json!({ "kind": "turn", "urls": ["wss://turn.test.invalid"] });
+
+	assert_eq!(
+		hop_nodes(serde_json::json!([turn, { "kind": "hop", "urls": nodes }])),
+		nodes.map(str::to_string)
+	);
+	assert_eq!(hop_nodes(serde_json::json!([turn])), Vec::<String>::new());
+	assert_eq!(hop_nodes(serde_json::json!([])), Vec::<String>::new());
+}
+
+/// A stack built from parts, such as the CLI's, has no descriptor to list HOP
+/// nodes, so it lists exactly the ones its host read from its own, and none
+/// when the host gives none.
+#[test]
+fn a_stack_from_parts_lists_the_hop_nodes_its_host_gives() {
+	let nodes = vec!["wss://hop-0.test.invalid".to_string()];
+
+	assert_eq!(on("paseo").hop_nodes(), &[] as &[String]);
+	assert_eq!(on("paseo").with_hop_nodes(nodes.clone()).hop_nodes(), nodes);
+	assert_ne!(on("paseo").with_hop_nodes(nodes), on("paseo"));
+}

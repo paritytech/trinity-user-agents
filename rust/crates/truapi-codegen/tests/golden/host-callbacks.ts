@@ -1808,10 +1808,11 @@ export interface ChainProvider {
  * bytes it sent. Counts and byte budgets are enforced, and any URL a host may
  * fetch or open is restricted to `https` or an inline raster image and
  * delivered as the parser resolved it. The one exception is the node of a HOP
- * media item: the core screens it only as a name, and does not check that it
- * is a `wss` URL. The icon of a v2 `create_chat_room`, the icon of the room
- * metadata and an image badge take no URL to fetch: an inline Base64 image or
- * the CID of a Bulletin preimage, as RFC 0002 names resources.
+ * media item: it must be one of the HOP nodes the stack lists, exactly as the
+ * stack writes it, and reaches the host unchanged. The icon of a v2
+ * `create_chat_room`, the icon of the room metadata and an image badge take
+ * no URL to fetch: an inline Base64 image or the CID of a Bulletin preimage,
+ * as RFC 0002 names resources.
  *
  * The core screens a URL's shape, not its reachability. `https://127.0.0.1`,
  * `https://[::1]`, a private range and `https://169.254.169.254` (the cloud

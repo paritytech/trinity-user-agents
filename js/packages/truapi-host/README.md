@@ -123,7 +123,9 @@ not pass these callbacks yet and exposes no `stackStatus()` to the host, so a
 host on them sees a refused chain only as failing calls.
 
 The test host has no descriptor, so it passes `testStack` instead: an `id` and
-a `generation`, the network, the TLD and each chain's genesis hash. Only the
+a `generation`, the network, the TLD and each chain's genesis hash, and
+optionally `hopNodes`, the HOP node URLs that chat media may name. Without
+`hopNodes` the core refuses every HOP media item. Only the
 `wasm/testing` bundle reads it, and refuses a field it does not have. A runtime
 built from it does not refresh: it calls neither stack callback, and
 `stackStatus()` returns `undefined`.

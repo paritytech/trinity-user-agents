@@ -610,14 +610,23 @@ fn inline_chat_image(candidate: &str) -> Option<String> {
 	Some(format!("{header},{data}"))
 }
 
-/// Validate the resource of a media item. The node of a HOP file reaches the
-/// host as text, so the core screens it as a name.
+/// Validate the resource of a media item against `hop_nodes`, the HOP nodes of
+/// the stack the host runs.
+///
+/// A host connects to the node of a HOP file to read it, so the node must be
+/// one of `hop_nodes`, exactly as the stack writes it, and reaches the host
+/// unchanged. Any other node is `UnlistedHopNode`, also when the stack lists
+/// none.
 fn validate_chat_media_resource(
 	field: &'static str,
 	resource: ChatResource,
+	hop_nodes: &[String],
 ) -> Result<ChatResource, ChatFieldError> {
-	let ChatResource::Hop { identifier, ticket, node, size } = resource;
-	Ok(ChatResource::Hop { identifier, ticket, node: validate_chat_name(field, &node)?, size })
+	let ChatResource::Hop { node, .. } = &resource;
+	if !hop_nodes.contains(node) {
+		return Err(ChatFieldError::UnlistedHopNode { field });
+	}
+	Ok(resource)
 }
 
 /// Hosts compare a media type with allowlists. Thus the core screens it as a
@@ -664,19 +673,22 @@ pub fn validate_chat_room_metadata(
 	})
 }
 
-/// Validate how a room shows in the chat list.
+/// Validate how a room shows in the chat list. `hop_nodes` are the HOP nodes
+/// of the stack the host runs, the only nodes a media item may name.
 pub fn validate_chat_room_preview(
 	preview: ChatRoomPreview,
+	hop_nodes: &[String],
 ) -> Result<ChatRoomPreview, ChatFieldError> {
+	let preview_message = |message| validate_chat_preview_message(message, hop_nodes);
 	Ok(ChatRoomPreview {
-		last_message: preview.last_message.map(validate_chat_preview_message).transpose()?,
+		last_message: preview.last_message.map(preview_message).transpose()?,
 		last_reaction: preview
 			.last_reaction
 			.map(|reaction| {
 				Ok::<_, ChatFieldError>(ChatPreviewReaction {
 					emoji: validate_chat_emoji("emoji", &reaction.emoji)?,
 					by_user: reaction.by_user,
-					message: reaction.message.map(validate_chat_preview_message).transpose()?,
+					message: reaction.message.map(preview_message).transpose()?,
 					removed: reaction.removed,
 				})
 			})
@@ -711,11 +723,14 @@ fn validate_chat_room_badge(badge: ChatRoomBadge) -> Result<ChatRoomBadge, ChatF
 	}
 }
 
-/// Validate what a message says.
+/// Validate what a message says. A media item names one of `hop_nodes`.
 ///
 /// A size rejection of the text or of a custom payload names `text` or
 /// `payload`, the content a product shrinks by sending less.
-fn validate_chat_message_body(body: ChatMessageBody) -> Result<ChatMessageBody, ChatFieldError> {
+fn validate_chat_message_body(
+	body: ChatMessageBody,
+	hop_nodes: &[String],
+) -> Result<ChatMessageBody, ChatFieldError> {
 	Ok(match body {
 		ChatMessageBody::Text { text } => {
 			ChatMessageBody::Text { text: validate_chat_body("text", &text)? }
@@ -724,7 +739,10 @@ fn validate_chat_message_body(body: ChatMessageBody) -> Result<ChatMessageBody, 
 			check_chat_count("media", &media, CHAT_MEDIA_MAX)?;
 			ChatMessageBody::RichText {
 				text: text.map(|text| validate_chat_body("text", &text)).transpose()?,
-				media: media.into_iter().map(validate_chat_media_item).collect::<Result<_, _>>()?,
+				media: media
+					.into_iter()
+					.map(|item| validate_chat_media_item(item, hop_nodes))
+					.collect::<Result<_, _>>()?,
 			}
 		},
 		ChatMessageBody::Custom { message, alt } => ChatMessageBody::Custom {
@@ -743,18 +761,22 @@ fn validate_chat_message_body(body: ChatMessageBody) -> Result<ChatMessageBody, 
 	})
 }
 
-fn validate_chat_media_item(item: ChatMediaItem) -> Result<ChatMediaItem, ChatFieldError> {
+fn validate_chat_media_item(
+	item: ChatMediaItem,
+	hop_nodes: &[String],
+) -> Result<ChatMediaItem, ChatFieldError> {
+	let resource = |resource| validate_chat_media_resource("media", resource, hop_nodes);
 	Ok(match item {
-		ChatMediaItem::Image { resource, meta } => ChatMediaItem::Image {
-			resource: validate_chat_media_resource("media", resource)?,
+		ChatMediaItem::Image { resource: image, meta } => ChatMediaItem::Image {
+			resource: resource(image)?,
 			meta: validate_chat_media_meta(meta)?,
 		},
-		ChatMediaItem::Video { resource, meta } => ChatMediaItem::Video {
-			resource: validate_chat_media_resource("media", resource)?,
+		ChatMediaItem::Video { resource: video, meta } => ChatMediaItem::Video {
+			resource: resource(video)?,
 			meta: validate_chat_media_meta(meta)?,
 		},
-		ChatMediaItem::File { resource, meta, file_name } => ChatMediaItem::File {
-			resource: validate_chat_media_resource("media", resource)?,
+		ChatMediaItem::File { resource: file, meta, file_name } => ChatMediaItem::File {
+			resource: resource(file)?,
 			meta: validate_chat_media_meta(meta)?,
 			file_name: validate_chat_file_name("fileName", &file_name)?,
 		},
@@ -774,8 +796,11 @@ fn validate_chat_media_meta(meta: ChatMediaMeta) -> Result<ChatMediaMeta, ChatFi
 }
 
 /// Validate one message, as a product writes it into a feed or answers it in
-/// a page.
-fn validate_chat_message(message: ChatMessage) -> Result<ChatMessage, ChatFieldError> {
+/// a page. A media item names one of `hop_nodes`.
+fn validate_chat_message(
+	message: ChatMessage,
+	hop_nodes: &[String],
+) -> Result<ChatMessage, ChatFieldError> {
 	let mut seen = BTreeSet::new();
 	let reactions: Vec<ChatReactionSummary> = message
 		.reactions
@@ -797,7 +822,7 @@ fn validate_chat_message(message: ChatMessage) -> Result<ChatMessage, ChatFieldE
 			)?,
 		},
 		timestamp: message.timestamp,
-		body: validate_chat_message_body(message.body)?,
+		body: validate_chat_message_body(message.body, hop_nodes)?,
 		status: message.status,
 		reply: message
 			.reply
@@ -812,7 +837,7 @@ fn validate_chat_message(message: ChatMessage) -> Result<ChatMessage, ChatFieldE
 									&preview.origin.participant_id,
 								)?,
 							},
-							body: validate_chat_message_body(preview.body)?,
+							body: validate_chat_message_body(preview.body, hop_nodes)?,
 						})
 					})
 					.transpose()?;
@@ -829,8 +854,10 @@ fn validate_chat_message(message: ChatMessage) -> Result<ChatMessage, ChatFieldE
 }
 
 /// Validate a message as the chat list shows it in the preview line of a room.
+/// A media item names one of `hop_nodes`.
 fn validate_chat_preview_message(
 	message: ChatPreviewMessage,
+	hop_nodes: &[String],
 ) -> Result<ChatPreviewMessage, ChatFieldError> {
 	Ok(ChatPreviewMessage {
 		message_id: normalize_chat_identifier("messageId", &message.message_id)?,
@@ -840,21 +867,27 @@ fn validate_chat_preview_message(
 				&message.origin.participant_id,
 			)?,
 		},
-		body: validate_chat_message_body(message.body)?,
+		body: validate_chat_message_body(message.body, hop_nodes)?,
 		reply_to: message.reply_to.map(|id| normalize_chat_identifier("reply", &id)).transpose()?,
 		..message
 	})
 }
 
-/// Validate one change to the messages of a room.
-pub fn validate_chat_feed_update(update: ChatFeedUpdate) -> Result<ChatFeedUpdate, ChatFieldError> {
+/// Validate one change to the messages of a room. `hop_nodes` are the HOP
+/// nodes of the stack the host runs, the only nodes a media item may name.
+pub fn validate_chat_feed_update(
+	update: ChatFeedUpdate,
+	hop_nodes: &[String],
+) -> Result<ChatFeedUpdate, ChatFieldError> {
 	let message_id = |id: &str| normalize_chat_identifier("messageId", id);
 	let participant_id = |id: &str| normalize_chat_identifier("participantId", id);
 	Ok(match update {
-		ChatFeedUpdate::New(message) => ChatFeedUpdate::New(validate_chat_message(message)?),
+		ChatFeedUpdate::New(message) => {
+			ChatFeedUpdate::New(validate_chat_message(message, hop_nodes)?)
+		},
 		ChatFeedUpdate::Edited { message_id: id, body, edited_at } => ChatFeedUpdate::Edited {
 			message_id: message_id(&id)?,
-			body: validate_chat_message_body(body)?,
+			body: validate_chat_message_body(body, hop_nodes)?,
 			edited_at,
 		},
 		ChatFeedUpdate::ReactionPlaced { message_id: id, participant_id: by, emoji } => {
@@ -875,7 +908,7 @@ pub fn validate_chat_feed_update(update: ChatFeedUpdate) -> Result<ChatFeedUpdat
 			ChatFeedUpdate::StatusChanged { message_id: message_id(&id)?, status }
 		},
 		ChatFeedUpdate::Replaced(message) => {
-			ChatFeedUpdate::Replaced(validate_chat_message(message)?)
+			ChatFeedUpdate::Replaced(validate_chat_message(message, hop_nodes)?)
 		},
 		ChatFeedUpdate::Deleted { message_id: id } => {
 			ChatFeedUpdate::Deleted { message_id: message_id(&id)? }
@@ -1029,6 +1062,13 @@ pub enum ChatFieldError {
 	/// The image was neither an inline Base64 image nor the CID of a preimage.
 	#[display("{field} must be an inline Base64 image or the CID of a preimage")]
 	NotAResource {
+		/// Offending field name.
+		field: &'static str,
+	},
+	/// The HOP node is not one the stack lists, which a host must not connect
+	/// to.
+	#[display("{field} must name a HOP node of the stack")]
+	UnlistedHopNode {
 		/// Offending field name.
 		field: &'static str,
 	},
@@ -2446,10 +2486,11 @@ pub trait PreimageHost: Send + Sync {
 /// bytes it sent. Counts and byte budgets are enforced, and any URL a host may
 /// fetch or open is restricted to `https` or an inline raster image and
 /// delivered as the parser resolved it. The one exception is the node of a HOP
-/// media item: the core screens it only as a name, and does not check that it
-/// is a `wss` URL. The icon of a v2 `create_chat_room`, the icon of the room
-/// metadata and an image badge take no URL to fetch: an inline Base64 image or
-/// the CID of a Bulletin preimage, as RFC 0002 names resources.
+/// media item: it must be one of the HOP nodes the stack lists, exactly as the
+/// stack writes it, and reaches the host unchanged. The icon of a v2
+/// `create_chat_room`, the icon of the room metadata and an image badge take
+/// no URL to fetch: an inline Base64 image or the CID of a Bulletin preimage,
+/// as RFC 0002 names resources.
 ///
 /// The core screens a URL's shape, not its reachability. `https://127.0.0.1`,
 /// `https://[::1]`, a private range and `https://169.254.169.254` (the cloud

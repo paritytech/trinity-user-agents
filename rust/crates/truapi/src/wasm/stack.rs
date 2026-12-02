@@ -118,7 +118,8 @@ pub fn test_stack_served_id(test_stack: &JsValue, product_id: &str) -> Result<St
 
 /// `runtimeConfig.testStack`: `id`, `generation`, `network`, `tld`,
 /// `assetHub`, `people`, `bulletin` and the optional `relay`, each
-/// `{ genesisHash }`, and the optional `reservedValues`.
+/// `{ genesisHash }`, the optional `reservedValues`, and the optional
+/// `hopNodes`, the HOP node URLs product media may name, none when absent.
 #[cfg(feature = "test-host")]
 fn test_stack_from_js(stack: &JsValue) -> Result<Stack, JsValue> {
 	refuse_unknown_fields(
@@ -134,6 +135,7 @@ fn test_stack_from_js(stack: &JsValue) -> Result<Stack, JsValue> {
 			"people",
 			"bulletin",
 			"reservedValues",
+			"hopNodes",
 		],
 	)?;
 	let genesis = |role: &str| {
@@ -163,14 +165,21 @@ fn test_stack_from_js(stack: &JsValue) -> Result<Stack, JsValue> {
 			"runtimeConfig.testStack.generation",
 		)?,
 	};
-	Stack::new(
+	let hop_nodes = get_optional_array_at(
+		stack,
+		"hopNodes",
+		"runtimeConfig.testStack.hopNodes",
+		string_from_js,
+	)?;
+	let stack = Stack::new(
 		identity,
 		get_required_string_at(stack, "network", "runtimeConfig.testStack.network")?,
 		get_required_string_at(stack, "tld", "runtimeConfig.testStack.tld")?,
 		chains,
 		&reserved_values_from_js(stack, "runtimeConfig.testStack.reservedValues")?,
 	)
-	.map_err(|error| JsValue::from_str(&format!("runtimeConfig.testStack: {error}")))
+	.map_err(|error| JsValue::from_str(&format!("runtimeConfig.testStack: {error}")))?;
+	Ok(stack.with_hop_nodes(hop_nodes))
 }
 
 /// Refuses a field of the config object at `path` outside `fields`. A misspelt

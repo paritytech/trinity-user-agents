@@ -187,8 +187,9 @@ impl Stack {
 		StackIdentity { id: self.stack_id.clone(), generation: self.descriptor.generation.clone() }
 	}
 
-	/// The stack the core runs on: the descriptor's `network` and TLD, and the
-	/// People, Bulletin and Asset Hub chains the CLI serves. It serves no Relay.
+	/// The stack the core runs on: the descriptor's `network`, TLD and HOP
+	/// nodes, and the People, Bulletin and Asset Hub chains the CLI serves. It
+	/// serves no Relay.
 	///
 	/// Allows Polkadot's reserved values, which the CLI checks itself, so call
 	/// it only on a stack from [`NetworkSource::resolve_checked`].
@@ -200,13 +201,16 @@ impl Stack {
 			people: genesis.people,
 			bulletin: genesis.bulletin,
 		};
-		truapi::platform::Stack::new(
+		let hop_nodes =
+			self.descriptor.service("hop").map(|hop| hop.urls.clone()).unwrap_or_default();
+		let stack = truapi::platform::Stack::new(
 			self.identity(),
 			self.descriptor.network.clone(),
 			self.descriptor.tld.clone(),
 			chains,
 			&ReservedValuesPolicy::ALLOWED,
-		)
+		)?;
+		Ok(stack.with_hop_nodes(hop_nodes))
 	}
 
 	/// The chains this network builds as V5 general transactions: People and

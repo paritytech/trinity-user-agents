@@ -248,7 +248,8 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				request.preview = validate_chat_room_preview(request.preview)?;
+				let hop_nodes = self.connection.services.stack().hop_nodes();
+				request.preview = validate_chat_room_preview(request.preview, hop_nodes)?;
 				// The core does not serve these bodies yet: a product could
 				// show a payment or a call that did not happen.
 				if request.preview.has_host_drawn_body() {
@@ -316,7 +317,8 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				request.update = validate_chat_feed_update(request.update)?;
+				let hop_nodes = self.connection.services.stack().hop_nodes();
+				request.update = validate_chat_feed_update(request.update, hop_nodes)?;
 				// The core does not serve these bodies yet: a product could
 				// show a payment or a call that did not happen.
 				if request.update.has_host_drawn_body() {
