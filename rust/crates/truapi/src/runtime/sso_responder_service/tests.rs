@@ -427,13 +427,47 @@ fn replayed_disconnect_still_terminates_the_peer() {
 
 /// The service a paired host reaches, bound to `signing_host`'s wallet from `ENTROPY`.
 fn sso_service(signing_host: &SigningHost) -> SsoAccountHolderService {
+	sso_service_for(signing_host, PairingProposalMetadata::default())
+}
+
+fn sso_service_for(
+	signing_host: &SigningHost,
+	paired_host: PairingProposalMetadata,
+) -> SsoAccountHolderService {
 	let entropy = RootEntropy::new(ENTROPY);
 	let statement = entropy.derive_identity_keypair(NETWORK_SUFFIX).unwrap();
 	let (_, encryption) = entropy.derive_x25519_keypair(b"sso");
 	signing_host
 		.sso_responder()
-		.open_service(statement.public.to_bytes(), encryption)
+		.open_service(statement.public.to_bytes(), encryption, paired_host)
 		.unwrap()
+}
+
+/// A confirmation raised for a paired host's request names that host, so the
+/// wallet can say who is asking. The name is the host's own claim, so it is
+/// cleaned the way pairing metadata is before any prompt renders it.
+#[test]
+fn a_paired_host_request_is_confirmed_under_that_hosts_name() {
+	let platform = Arc::new(StubPlatform::default());
+	let (_, signing_host) = signing_fixture(platform.clone());
+	let service = sso_service_for(
+		&signing_host,
+		PairingProposalMetadata {
+			host_name: Some("  Polkadot\u{202e} Desktop\n".to_string()),
+			host_icon: Some(" \t ".to_string()),
+			..PairingProposalMetadata::default()
+		},
+	);
+
+	futures::executor::block_on(service.answer(allocation_request("alloc-1"))).unwrap();
+
+	assert_eq!(
+		*platform.paired_hosts.lock().unwrap(),
+		vec![PairingProposalMetadata {
+			host_name: Some("Polkadot Desktop".to_string()),
+			..PairingProposalMetadata::default()
+		}]
+	);
 }
 
 fn answer(

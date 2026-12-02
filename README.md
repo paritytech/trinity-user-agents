@@ -237,7 +237,7 @@ native-only adapter types are limited to lifecycle and callback behavior.
 The core requests product worker transitions through `requestWorkerTransition`
 (`request_worker_transition` in Rust). `Start` requires the worker to run;
 `Stop` permits it to stop when no references remain.
-A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
+A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService`, naming the peer as it described itself when it paired, and passes it each incoming message; confirmations of that peer's requests reach `confirmPairedHostAction` and `confirmPairedHostPermission`; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)
 for typed handlers, canonical resource types, and consent bound to the signing session.
 
@@ -738,6 +738,15 @@ iOS hosts with Sentry enabled report each product notification through
 carries it as the extra `product_notification.id`. A booking that fails on
 the store or the system also reports a `CriticalIssue` under flow
 `product-notification`. One refused at the slot limit does not.
+
+Android hosts with Sentry enabled report each product notification through
+`host.product_notification.*` events, tagged with
+`product_notification.product_id`. An event of a booking that has an id
+carries it as the extra `product_notification.id`. A booking that breaks
+also reports a `CriticalIssue` under flow `product-notification`. It breaks
+when its new id is already taken, when the system refuses its alarm, or when
+the store fails to read the bookings or to save this one. One refused at the
+slot limit reports no issue.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer

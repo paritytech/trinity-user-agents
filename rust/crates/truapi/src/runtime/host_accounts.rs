@@ -209,6 +209,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			let access = self.consent.account_access(
 				&product.product_id,
 				owner,
+				None,
 				connection.platform.as_ref(),
 			);
 			match super::until_cancelled(cx, access).await?.map_err(|err| {

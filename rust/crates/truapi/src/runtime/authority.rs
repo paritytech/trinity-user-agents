@@ -3,7 +3,9 @@
 //! Caller origin separates local host permissions from remote wallet consent.
 
 use super::{allowances::AllowanceResource, served::Served};
-use crate::platform::{ProductContext, ProductId};
+use crate::platform::{
+	PairingProposalMetadata, ProductContext, ProductId, UserConfirmation, UserConfirmationReview,
+};
 use truapi::{
 	CallContext, CancellationReason,
 	latest::{
@@ -14,8 +16,8 @@ use truapi::{
 		HostAccountRingVrfSignResponse, HostAccountSignVrfError, HostAccountSignVrfRequest,
 		HostCreateTransactionResponse, HostRequestResourceAllocationRequest,
 		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountRequest,
-		HostSignRawRequest, HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload,
-		ProductAccountId, ProductAccountTxPayload, VrfSignature,
+		GenericError, HostSignRawRequest, HostSignRawWithLegacyAccountRequest,
+		LegacyAccountTxPayload, ProductAccountId, ProductAccountTxPayload, VrfSignature,
 	},
 };
 
@@ -60,6 +62,8 @@ pub enum AccountCaller<'a> {
 	Remote {
 		/// Some SSO operations carry no product identity.
 		product_id: Option<&'a ProductId>,
+		/// The paired host, when the request came through a transport the wallet opened.
+		paired_host: Option<&'a PairingProposalMetadata>,
 	},
 }
 
@@ -68,7 +72,27 @@ impl AccountCaller<'_> {
 	pub fn product_id(&self) -> Option<&ProductId> {
 		match self {
 			Self::Local { product } => Some(&product.product_id),
-			Self::Remote { product_id } => *product_id,
+			Self::Remote { product_id, .. } => *product_id,
+		}
+	}
+
+	/// The paired host that relayed this call, when the wallet's own transport carried it.
+	pub fn paired_host(&self) -> Option<&PairingProposalMetadata> {
+		match self {
+			Self::Local { .. } => None,
+			Self::Remote { paired_host, .. } => *paired_host,
+		}
+	}
+
+	/// Confirm `review` through `prompt`, naming the paired host behind a relayed request.
+	pub async fn confirm_user_action(
+		&self,
+		prompt: &dyn UserConfirmation,
+		review: UserConfirmationReview,
+	) -> Result<bool, GenericError> {
+		match self.paired_host() {
+			Some(host) => prompt.confirm_paired_host_action(host.clone(), review).await,
+			None => prompt.confirm_user_action(review).await,
 		}
 	}
 }

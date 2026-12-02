@@ -4,7 +4,7 @@ use crate::platform::{
 };
 use truapi::latest;
 
-use crate::{PairedSsoPeer, host_logic::worker::WorkerTransition};
+use crate::{PairedSsoPeer, PairingProposalMetadata, host_logic::worker::WorkerTransition};
 
 #[cfg(doc)]
 use super::NativeTrUApiHostRuntime;
@@ -156,6 +156,22 @@ pub trait HostCallbacks: Send + Sync {
 	/// Preserve the lifetime of consent for identity and account disclosures.
 	async fn confirm_permission(
 		&self,
+		review: UserConfirmationReview,
+	) -> Result<PermissionDecision, HostRejection>;
+
+	/// [`Self::confirm_user_action`] for a request a paired host relayed, naming
+	/// that host.
+	async fn confirm_paired_host_action(
+		&self,
+		host: PairingProposalMetadata,
+		review: UserConfirmationReview,
+	) -> Result<bool, HostRejection>;
+
+	/// [`Self::confirm_permission`] for a request a paired host relayed, naming
+	/// that host.
+	async fn confirm_paired_host_permission(
+		&self,
+		host: PairingProposalMetadata,
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, HostRejection>;
 

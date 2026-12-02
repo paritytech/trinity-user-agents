@@ -148,6 +148,16 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Preserve the selected lifetime for identity and account access consent.
     func confirmPermission(review: UserConfirmationReview) async throws -> PermissionDecision
 
+    /// `confirmUserAction` for a request a paired host relayed. `host` is what
+    /// that host called itself when it paired, cleaned for display but not verified.
+    func confirmPairedHostAction(host: PairingProposalMetadata, review: UserConfirmationReview) async throws -> Bool
+
+    /// `confirmPermission` for a request a paired host relayed, naming that host.
+    func confirmPairedHostPermission(
+        host: PairingProposalMetadata,
+        review: UserConfirmationReview
+    ) async throws -> PermissionDecision
+
     /// Return the current preimage value for `key`, or nil for a miss.
     func lookupPreimage(key: Data) async throws -> Data?
 
@@ -527,6 +537,15 @@ public extension HostBridge {
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool { false }
     func confirmPermission(review: UserConfirmationReview) async throws -> PermissionDecision {
         try await confirmUserAction(review: review) ? .allowAlways : .deny
+    }
+    func confirmPairedHostAction(host _: PairingProposalMetadata, review: UserConfirmationReview) async throws -> Bool {
+        try await confirmUserAction(review: review)
+    }
+    func confirmPairedHostPermission(
+        host _: PairingProposalMetadata,
+        review: UserConfirmationReview
+    ) async throws -> PermissionDecision {
+        try await confirmPermission(review: review)
     }
     func lookupPreimage(key: Data) async throws -> Data? { nil }
     func currentTheme() throws -> HostThemeSubscribeItem {
@@ -982,6 +1001,21 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
     func confirmPermission(review: UserConfirmationReview) async throws -> PermissionDecision {
         try await withHostRejection {
             try await bridge.confirmPermission(review: review)
+        }
+    }
+
+    func confirmPairedHostAction(host: PairingProposalMetadata, review: UserConfirmationReview) async throws -> Bool {
+        try await withHostRejection {
+            try await bridge.confirmPairedHostAction(host: host, review: review)
+        }
+    }
+
+    func confirmPairedHostPermission(
+        host: PairingProposalMetadata,
+        review: UserConfirmationReview
+    ) async throws -> PermissionDecision {
+        try await withHostRejection {
+            try await bridge.confirmPairedHostPermission(host: host, review: review)
         }
     }
 
@@ -1577,13 +1611,17 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     }
 
     /// Bind one peer to the wallet matching the transport's public keys.
+    /// Confirmations of its requests reach `confirmPairedHostAction` and
+    /// `confirmPairedHostPermission` naming `pairedHost`.
     public func openSsoService(
         ownStatementAccountId: Data,
-        ownEncryptionPublicKey: Data
+        ownEncryptionPublicKey: Data,
+        pairedHost: PairingProposalMetadata
     ) throws -> SsoAccountHolderService {
         try inner.openSsoService(
             ownStatementAccountId: ownStatementAccountId,
-            ownEncryptionPublicKey: ownEncryptionPublicKey
+            ownEncryptionPublicKey: ownEncryptionPublicKey,
+            pairedHost: pairedHost
         )
     }
 

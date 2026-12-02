@@ -5,7 +5,7 @@ use std::sync::{
 };
 
 use crate::{
-	markers,
+	PairingProposalMetadata, markers,
 	platform::{
 		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
 		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
@@ -550,6 +550,32 @@ impl UserConfirmation for CallbackPlatform {
 			.on_core_log(markers::NATIVE_CONFIRM_USER_ACTION.target.to_string(), String::new());
 		self.callbacks
 			.confirm_user_action(review)
+			.await
+			.map_err(v01::GenericError::from)
+	}
+
+	async fn confirm_paired_host_permission(
+		&self,
+		host: PairingProposalMetadata,
+		review: UserConfirmationReview,
+	) -> Result<PermissionDecision, v01::GenericError> {
+		self.callbacks
+			.on_core_log(markers::NATIVE_CONFIRM_PERMISSION.target.to_string(), String::new());
+		self.callbacks
+			.confirm_paired_host_permission(host, review)
+			.await
+			.map_err(v01::GenericError::from)
+	}
+
+	async fn confirm_paired_host_action(
+		&self,
+		host: PairingProposalMetadata,
+		review: UserConfirmationReview,
+	) -> Result<bool, v01::GenericError> {
+		self.callbacks
+			.on_core_log(markers::NATIVE_CONFIRM_USER_ACTION.target.to_string(), String::new());
+		self.callbacks
+			.confirm_paired_host_action(host, review)
 			.await
 			.map_err(v01::GenericError::from)
 	}

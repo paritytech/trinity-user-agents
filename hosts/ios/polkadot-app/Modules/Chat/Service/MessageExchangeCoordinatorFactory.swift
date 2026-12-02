@@ -132,10 +132,17 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
             ),
             signerResolver: IdentitySignerResolver(signManager: signManager),
             runtimeProvider: runtimeProvider,
-            makeAccountHolderService: {
+            makeAccountHolderService: { host in
                 try runtimeProvider.sharedRuntime().openSsoService(
                     ownStatementAccountId: signer.accountId,
-                    ownEncryptionPublicKey: encryptor.localPublicKey
+                    ownEncryptionPublicKey: encryptor.localPublicKey,
+                    pairedHost: PairingProposalMetadata(
+                        hostName: host.name,
+                        hostVersion: nil,
+                        hostIcon: host.iconUrl?.absoluteString,
+                        platformType: nil,
+                        platformVersion: nil
+                    )
                 )
             }
         )

@@ -636,7 +636,7 @@ struct RustRuntimeBridgeTests {
             )
         )
         let task = Task {
-            await presenter.confirm(review: review, from: "test.product.dot")
+            await presenter.confirm(review: review, from: PolkadotSigningRequester(name: "test.product.dot", iconUrl: nil))
         }
         task.cancel()
         let verdict = await task.value
@@ -650,7 +650,7 @@ struct RustRuntimeBridgeTests {
 
         let review = UserConfirmationReview
             .productSubtree(ProductSubtreeReview(productId: try! ProductId("test.product.dot")))
-        #expect(await presenter.confirm(review: review, from: "test.product.dot") == false)
+        #expect(await presenter.confirm(review: review, from: PolkadotSigningRequester(name: "test.product.dot", iconUrl: nil)) == false)
     }
 
     // MARK: setExpandedCardCovered

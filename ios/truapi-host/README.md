@@ -494,7 +494,8 @@ An externally owned SSO transport calls `openSsoService` for each peer with its 
 ```swift
 let service = try runtime.openSsoService(
     ownStatementAccountId: statementAccountId,
-    ownEncryptionPublicKey: encryptionPublicKey
+    ownEncryptionPublicKey: encryptionPublicKey,
+    pairedHost: pairingMetadata
 )
 ```
 
@@ -506,7 +507,7 @@ The generated `SsoRequestOutcome` distinguishes these results:
 - `.disconnected`: the peer ended the session; tear down its transport and records.
 - `.ignored`: nothing to post.
 
-Confirmation-gated requests suspend on `confirmUserAction` or `confirmPermission`. Release each service with its peer transport. An invalid binding cannot be reused after wallet activation; recreate the coordinator and verify its transport keys again.
+`pairedHost` is the `PairingProposalMetadata` the peer gave when it paired: its name, version, icon URL and platform, as stored with the pairing. Confirmation-gated requests suspend on `confirmPairedHostAction` or `confirmPairedHostPermission`, which pass that metadata back so the prompt can say who is asking. The core cleans every value the way `parsePairingDeeplink` does, but nothing verifies them. Both default to `confirmUserAction` and `confirmPermission`. Release each service with its peer transport. An invalid binding cannot be reused after wallet activation; recreate the coordinator and verify its transport keys again.
 
 `runtime.prepareDisconnectRequest()` builds the SCALE-encoded `Disconnected` message without requiring an active wallet. Posting and record cleanup stay with the host.
 

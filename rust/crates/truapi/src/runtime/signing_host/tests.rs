@@ -181,7 +181,7 @@ fn connection(authority: &Arc<SigningHost>, product_id: &str) -> Arc<ProductConn
 
 /// A paired host's call that names no product, as it reaches the wallet.
 fn relayed<'a>(cx: &'a CallContext, session: &'a AuthoritySession) -> AccountInvocation<'a> {
-	AccountInvocation { call: cx, session, caller: AccountCaller::Remote { product_id: None } }
+	AccountInvocation { call: cx, session, caller: AccountCaller::Remote { product_id: None, paired_host: None } }
 }
 
 /// The service a paired host reaches, bound to `authority`'s wallet from `ENTROPY`.
@@ -191,7 +191,7 @@ fn sso_service(authority: &SigningHost) -> SsoAccountHolderService {
 	let (_, encryption) = entropy.derive_x25519_keypair(b"sso");
 	authority
 		.sso_responder()
-		.open_service(statement.public.to_bytes(), encryption)
+		.open_service(statement.public.to_bytes(), encryption, Default::default())
 		.unwrap()
 }
 
@@ -1174,6 +1174,7 @@ fn a_refusal_covers_every_executable_of_the_refused_target() {
 		.account_access(
 			&ProductId::for_test("ordinary.dot"),
 			&ProductId::for_test("peopl.dot"),
+			None,
 			platform.as_ref(),
 		),
 	)
@@ -2712,7 +2713,7 @@ fn a_withdrawn_allocation_starts_no_further_resource() {
 		AccountInvocation {
 			call: &cx,
 			session: &session,
-			caller: AccountCaller::Remote { product_id: Some(&caller) },
+			caller: AccountCaller::Remote { product_id: Some(&caller), paired_host: None },
 		},
 		v01::HostRequestResourceAllocationRequest {
 			resources: vec![v01::AllocatableResource::AutoSigning; 2],

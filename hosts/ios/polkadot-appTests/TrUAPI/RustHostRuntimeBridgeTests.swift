@@ -88,6 +88,45 @@ struct RustHostRuntimeBridgeTests {
         #expect(presenter.receivedRequesterName == "host")
     }
 
+    /// A paired host's request is reviewed under the name and icon that host
+    /// gave when it paired, so the person can tell which device is asking.
+    @Test func pairedHostActionNamesThePairedHost() async throws {
+        let presenter = MockConfirmationPresenter()
+        let bridge = makeHostBridge(confirmationPresenter: presenter)
+        let review = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: try! ProductId("a.dot")))
+
+        _ = try await bridge.confirmPairedHostAction(
+            host: PairingProposalMetadata(
+                hostName: "Polkadot Desktop",
+                hostVersion: nil,
+                hostIcon: "https://desktop.example/icon.png",
+                platformType: nil,
+                platformVersion: nil
+            ),
+            review: review
+        )
+
+        #expect(presenter.receivedRequesterName == "Polkadot Desktop")
+        #expect(presenter.receivedRequesterIconUrl == URL(string: "https://desktop.example/icon.png"))
+    }
+
+    /// A paired host that gave no name is still shown under the generic host label.
+    @Test func pairedHostWithoutANameFallsBackToTheHostLabel() async throws {
+        let presenter = MockConfirmationPresenter()
+        let bridge = makeHostBridge(confirmationPresenter: presenter)
+        let review = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: try! ProductId("a.dot")))
+
+        _ = try await bridge.confirmPairedHostAction(host: PairingProposalMetadata(
+            hostName: nil,
+            hostVersion: nil,
+            hostIcon: nil,
+            platformType: nil,
+            platformVersion: nil
+        ), review: review)
+
+        #expect(presenter.receivedRequesterName == "host")
+    }
+
     @Test func permissionsDenyAtHostLevel() async throws {
         let bridge = makeHostBridge()
 
@@ -111,6 +150,45 @@ struct RustHostRuntimeBridgeTests {
 
         #expect(result == decision)
         #expect(presenter.receivedReview == review)
+        #expect(presenter.receivedRequesterName == "host")
+    }
+
+    /// A paired host's request is reviewed under the name and icon that host
+    /// gave when it paired, so the person can tell which device is asking.
+    @Test func pairedHostActionNamesThePairedHost() async throws {
+        let presenter = MockConfirmationPresenter()
+        let bridge = makeHostBridge(confirmationPresenter: presenter)
+        let review = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: try! ProductId("a.dot")))
+
+        _ = try await bridge.confirmPairedHostAction(
+            host: PairingProposalMetadata(
+                hostName: "Polkadot Desktop",
+                hostVersion: nil,
+                hostIcon: "https://desktop.example/icon.png",
+                platformType: nil,
+                platformVersion: nil
+            ),
+            review: review
+        )
+
+        #expect(presenter.receivedRequesterName == "Polkadot Desktop")
+        #expect(presenter.receivedRequesterIconUrl == URL(string: "https://desktop.example/icon.png"))
+    }
+
+    /// A paired host that gave no name is still shown under the generic host label.
+    @Test func pairedHostWithoutANameFallsBackToTheHostLabel() async throws {
+        let presenter = MockConfirmationPresenter()
+        let bridge = makeHostBridge(confirmationPresenter: presenter)
+        let review = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: try! ProductId("a.dot")))
+
+        _ = try await bridge.confirmPairedHostAction(host: PairingProposalMetadata(
+            hostName: nil,
+            hostVersion: nil,
+            hostIcon: nil,
+            platformType: nil,
+            platformVersion: nil
+        ), review: review)
+
         #expect(presenter.receivedRequesterName == "host")
     }
 
