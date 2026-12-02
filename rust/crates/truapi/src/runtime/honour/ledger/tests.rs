@@ -52,7 +52,7 @@ impl Harness {
 	}
 
 	fn status(&self, product: &str, subject: u8) -> Status {
-		block_on(self.ledger.status(&ProductId::for_test(product), &[subject; 32])).unwrap()
+		block_on(self.ledger.read_status(&ProductId::for_test(product), &[subject; 32])).unwrap()
 	}
 
 	fn wait_for(&self, product: &str, subject: u8, status: Status) {
@@ -109,11 +109,11 @@ fn a_vote_retains_its_status_and_point_after_a_restart() {
 	let after = HonourLedger::new(engine_on(db, with_honour(DurableRegistry::new(), GENESIS)));
 
 	assert_eq!(
-		block_on(after.status(&product, &[1; 32])).unwrap(),
+		block_on(after.read_status(&product, &[1; 32])).unwrap(),
 		Status::Pending { action: VOTE }
 	);
 	assert_eq!(
-		block_on(after.in_progress()).unwrap(),
+		block_on(after.read_in_progress()).unwrap(),
 		[Reservation { point_alias: [0; 32], subject_alias: [1; 32] }],
 	);
 }
@@ -141,7 +141,7 @@ fn a_vote_on_a_point_or_subject_in_progress_is_rejected() {
 	assert!(matches!(harness.register("other.dot", 0, 6, 3), Err(RegisterError::InProgress)));
 	assert!(harness.register("other.dot", 5, 6, 4).is_ok());
 	assert_eq!(
-		block_on(harness.ledger.in_progress()).unwrap(),
+		block_on(harness.ledger.read_in_progress()).unwrap(),
 		[
 			Reservation { point_alias: [0; 32], subject_alias: [1; 32] },
 			Reservation { point_alias: [5; 32], subject_alias: [6; 32] },
@@ -160,6 +160,6 @@ fn a_rejected_vote_fails_and_frees_its_point() {
 
 	let failed = Status::Failed { action: VOTE, reason: HonourFailure::Rejected };
 	harness.wait_for("game.dot", 1, failed);
-	assert_eq!(block_on(harness.ledger.in_progress()).unwrap(), []);
+	assert_eq!(block_on(harness.ledger.read_in_progress()).unwrap(), []);
 	assert!(harness.register("game.dot", 0, 1, 2).is_ok());
 }

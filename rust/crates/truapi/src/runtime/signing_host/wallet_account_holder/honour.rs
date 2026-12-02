@@ -88,7 +88,7 @@ impl WalletAccountHolder {
 		let subject_id = subject.id();
 		let subject_alias = alias(subject_context(&subject_id))?;
 		let _one_at_a_time = self.honour_submissions.lock().await;
-		let status = ledger.status(&product, &subject_alias).await.map_err(ledger_failure)?;
+		let status = ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)?;
 		if matches!(
 			status,
 			HostHonourStatusSubscribeItem::Pending { .. } |
@@ -121,13 +121,13 @@ impl WalletAccountHolder {
 		let point_aliases = (0..=u8::MAX)
 			.map(|point| alias(point_context(point)))
 			.collect::<Result<Vec<_>, _>>()?;
-		let stored = chain.points(&point_aliases).await?;
+		let stored = chain.read_points(&point_aliases).await?;
 		let points = point_aliases.into_iter().zip(stored).collect::<Vec<_>>();
-		let in_progress = ledger.in_progress().await.map_err(ledger_failure)?;
+		let in_progress = ledger.read_in_progress().await.map_err(ledger_failure)?;
 		let user = UserPoints {
 			points: &points,
 			in_progress: &in_progress,
-			now: chain.now().await?,
+			now: chain.read_now().await?,
 			freeze: chain.pallet.point_freeze,
 		};
 		let planned = match operation.action {
@@ -150,7 +150,7 @@ impl WalletAccountHolder {
 			&ring.block_hash,
 		)
 		.await?;
-		let call_valid_from = chain.now().await?;
+		let call_valid_from = chain.read_now().await?;
 		let target = people.extrinsic_target(&self.services.extrinsics);
 		let builder = target.extrinsics.build_mortal_extrinsic(target.genesis);
 		let point = planned.point;
@@ -198,7 +198,7 @@ impl WalletAccountHolder {
 		let signer = self.personhood_signer(invocation.session).await?;
 		let subject_alias =
 			signer.alias(PersonhoodCollection::People, &subject_context(&subject.id()))?;
-		ledger.status(&product, &subject_alias).await.map_err(ledger_failure)
+		ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)
 	}
 
 	fn honour_ledger(&self) -> Result<HonourLedger, HonourError> {

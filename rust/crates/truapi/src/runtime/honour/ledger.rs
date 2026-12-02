@@ -77,14 +77,14 @@ impl HonourLedger {
 
 	/// The point and subject aliases of every vote and clear that awaits a
 	/// verdict.
-	pub async fn in_progress(&self) -> Result<Vec<Reservation>, DbError> {
-		let entries = self.engine.undecided(&honour_domain()).await?;
+	pub async fn read_in_progress(&self) -> Result<Vec<Reservation>, DbError> {
+		let entries = self.engine.read_undecided(&honour_domain()).await?;
 		Ok(reservations(&entries))
 	}
 
 	/// The status of the latest vote or clear of `product` on the subject
 	/// whose alias is `subject_alias`.
-	pub async fn status(
+	pub async fn read_status(
 		&self,
 		product: &ProductId,
 		subject_alias: &[u8; 32],

@@ -141,7 +141,7 @@ impl DurableTxEngine {
 
 	/// Every transaction of `domain` that awaits a verdict, in registration
 	/// order.
-	pub async fn undecided(&self, domain: &DomainId) -> Result<Vec<DurableTxEntry>, DbError> {
+	pub async fn read_undecided(&self, domain: &DomainId) -> Result<Vec<DurableTxEntry>, DbError> {
 		let domain = domain.clone();
 		self.db.read(move |conn| dao::undecided_entries(conn, &domain)).await
 	}

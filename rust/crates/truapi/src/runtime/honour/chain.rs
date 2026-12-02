@@ -181,13 +181,13 @@ impl<'a> HonourChain<'a> {
 
 	/// The chain's time, in seconds since the Unix epoch, which the pallet
 	/// compares freezes and call validity against.
-	pub async fn now(&self) -> Result<u64, StatementAllowanceError> {
+	pub async fn read_now(&self) -> Result<u64, StatementAllowanceError> {
 		slot::read_chain_now_seconds(self.rpc).await
 	}
 
 	/// What each point alias of `aliases` stores at the best block, in their
 	/// order, in one request.
-	pub async fn points(
+	pub async fn read_points(
 		&self,
 		aliases: &[[u8; 32]],
 	) -> Result<Vec<Option<PointInfo>>, StatementAllowanceError> {

@@ -72,7 +72,7 @@ async fn live_vote_is_followed_to_finality_and_recorded_on_the_users_point() {
 		.map(|point| signer.alias(PEOPLE, &point_context(point)).unwrap())
 		.collect::<Vec<_>>();
 	let read_points = || async {
-		let stored = chain.points(&point_aliases).await.unwrap();
+		let stored = chain.read_points(&point_aliases).await.unwrap();
 		point_aliases.iter().copied().zip(stored).collect::<Vec<_>>()
 	};
 	let plan = |points: &[([u8; 32], Option<PointInfo>)], in_progress, now| {
@@ -81,8 +81,8 @@ async fn live_vote_is_followed_to_finality_and_recorded_on_the_users_point() {
 	};
 
 	let points = read_points().await;
-	let in_progress = ledger.in_progress().await.unwrap();
-	let planned = plan(&points, &in_progress, chain.now().await.unwrap()).unwrap();
+	let in_progress = ledger.read_in_progress().await.unwrap();
+	let planned = plan(&points, &in_progress, chain.read_now().await.unwrap()).unwrap();
 	let point = planned.point;
 	println!("{name}: {planned:?}, {:?}", chain.pallet);
 
@@ -90,7 +90,7 @@ async fn live_vote_is_followed_to_finality_and_recorded_on_the_users_point() {
 		ring::read_ring_revision(&rpc, &metadata, PEOPLE, ring.ring_index, &ring.block_hash)
 			.await
 			.unwrap();
-	let call_valid_from = chain.now().await.unwrap();
+	let call_valid_from = chain.read_now().await.unwrap();
 	let versions = Arc::new(FixedExtensionVersions::one_chain(genesis, 1));
 	let extrinsics = ExtrinsicService::over_chain(people.clone(), versions);
 	let (pallet, call) = BestowCallArgs::CALL;
@@ -119,7 +119,7 @@ async fn live_vote_is_followed_to_finality_and_recorded_on_the_users_point() {
 
 	let done = tokio::time::timeout(FINAL_STATUS_WAIT, async {
 		loop {
-			let status = ledger.status(&product, &subject_alias).await.unwrap();
+			let status = ledger.read_status(&product, &subject_alias).await.unwrap();
 			println!("status {status:?}");
 			if matches!(
 				status,
@@ -141,6 +141,9 @@ async fn live_vote_is_followed_to_finality_and_recorded_on_the_users_point() {
 		Some(PointInfo::Vote { subject, subject_alias: voted_alias, direction: HonourDirection::Up, .. })
 			if subject == subject_id && voted_alias == subject_alias
 	));
-	assert_eq!(ledger.in_progress().await.unwrap(), []);
-	assert_eq!(plan(&points, &[], chain.now().await.unwrap()), Err(HonourNotice::AlreadyVoted));
+	assert_eq!(ledger.read_in_progress().await.unwrap(), []);
+	assert_eq!(
+		plan(&points, &[], chain.read_now().await.unwrap()),
+		Err(HonourNotice::AlreadyVoted)
+	);
 }
