@@ -8,7 +8,7 @@ use std::{
 	},
 };
 
-use truapi::{CallError, Subscription, latest, v01};
+use truapi::{CallError, Subscription, latest};
 
 use super::{WorkerAttempt, readiness};
 use crate::{
@@ -20,7 +20,7 @@ pub trait WorkerSocket: Send + Sync {
 	fn render(
 		&self,
 		request: latest::ProductRendererRenderRequest,
-	) -> Result<Subscription<v01::RendererNode, CallError<v01::GenericError>>, ProductRuntimeError>;
+	) -> Result<Subscription<latest::RendererNode, CallError<latest::GenericError>>, ProductRuntimeError>;
 	fn dispose(&self);
 }
 
@@ -131,7 +131,7 @@ impl WorkerExecution {
 	pub fn render(
 		&self,
 		request: latest::ProductRendererRenderRequest,
-	) -> Result<Subscription<v01::RendererNode, CallError<v01::GenericError>>, ProductRuntimeError>
+	) -> Result<Subscription<latest::RendererNode, CallError<latest::GenericError>>, ProductRuntimeError>
 	{
 		self.check_open()?;
 		let control = self.live_control().ok_or(ProductRuntimeError::NotConnected)?;
