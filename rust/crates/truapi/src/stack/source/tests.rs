@@ -459,7 +459,7 @@ fn the_wait_for_the_next_fetch_counts_down_to_the_hour() {
 			source.next_fetch_in(START + 600),
 			source.next_fetch_in(START + 3600),
 		],
-		[Some(Duration::ZERO), None, Some(Duration::from_secs(3000)), Some(Duration::ZERO)]
+		[Some(Duration::ZERO), None, Some(Duration::from_mins(50)), Some(Duration::ZERO)]
 	);
 }
 
@@ -520,8 +520,8 @@ fn a_chain_that_gave_a_different_genesis_hash_is_reported_and_brings_the_fetch_f
 				mismatches: vec![people_gave(TEST_STACK_WIPED_PEOPLE)],
 				..stack_status(&bundled, Some(StackRefreshOutcome::Current))
 			},
-			Some(Duration::from_secs(3540)),
-			Some(Duration::from_secs(240)),
+			Some(Duration::from_mins(59)),
+			Some(Duration::from_mins(4)),
 			None,
 			true,
 		)
@@ -541,7 +541,7 @@ fn a_chain_that_stays_wrong_is_asked_about_every_five_minutes() {
 
 	assert_eq!(
 		[source.next_fetch_in(START + 300), source.next_fetch_in(START + 600)],
-		[Some(Duration::from_secs(300)), Some(Duration::ZERO)]
+		[Some(Duration::from_mins(5)), Some(Duration::ZERO)]
 	);
 }
 
@@ -636,7 +636,7 @@ fn a_chain_outside_the_stack_is_not_the_stacks_mismatch() {
 		(
 			Listing::Unchanged,
 			stack_status(&bundled, Some(StackRefreshOutcome::Current)),
-			Some(Duration::from_secs(3600))
+			Some(Duration::from_hours(1))
 		)
 	);
 }
@@ -657,7 +657,7 @@ fn a_chain_that_gives_its_own_genesis_hash_again_is_no_longer_reported() {
 		(
 			Listing::Cleared,
 			stack_status(&bundled, Some(StackRefreshOutcome::Current)),
-			Some(Duration::from_secs(3600))
+			Some(Duration::from_hours(1))
 		)
 	);
 }
@@ -686,8 +686,8 @@ fn a_mismatch_stays_reported_until_the_restart_the_newer_copy_asks_for() {
 				mismatches: vec![people_gave(TEST_STACK_WIPED_PEOPLE)],
 				..stack_status(&bundled, Some(StackRefreshOutcome::Current))
 			},
-			Some(Duration::from_secs(300)),
-			Some(Duration::from_secs(3600)),
+			Some(Duration::from_mins(5)),
+			Some(Duration::from_hours(1)),
 		)
 	);
 }
@@ -713,7 +713,7 @@ fn a_people_suffix_that_is_not_the_tld_is_reported() {
 				mismatches: vec![suffix_is("testnet")],
 				..stack_status(&bundled, Some(StackRefreshOutcome::Current))
 			},
-			Some(Duration::from_secs(3600)),
+			Some(Duration::from_hours(1)),
 		)
 	);
 }

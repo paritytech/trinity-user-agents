@@ -160,7 +160,7 @@ struct HostSinkReentry;
 
 impl Drop for HostSinkReentry {
 	fn drop(&mut self) {
-		IN_HOST_SINK.with(|inside| inside.set(false));
+		IN_HOST_SINK.set(false);
 	}
 }
 
@@ -514,7 +514,7 @@ impl CoreEvent {
 		let Some(sink) = sink else {
 			return;
 		};
-		IN_HOST_SINK.with(|inside| inside.set(true));
+		IN_HOST_SINK.set(true);
 		let _reentry = HostSinkReentry;
 		sink.event(marker.target, attributes);
 	}
@@ -722,7 +722,7 @@ impl<S: Subscriber> Layer<S> for HostSinkLayer {
 				visitor.describe(meta.target()),
 			)
 		};
-		IN_HOST_SINK.with(|inside| inside.set(true));
+		IN_HOST_SINK.set(true);
 		let _reentry = HostSinkReentry;
 		sink.log(&marker, truncate_to_chars(&detail, HOST_SINK_DETAIL_MAX_CHARS));
 	}

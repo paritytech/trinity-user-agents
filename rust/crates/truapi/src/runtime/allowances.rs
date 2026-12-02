@@ -144,11 +144,8 @@ pub async fn clear_product_allowance_keys(
 	let Some(blob) = storage.read_core_storage(key.clone()).await.map_err(storage_error)? else {
 		return Ok(());
 	};
-	let mut entries = match decode_entries(&blob) {
-		Ok(entries) => entries,
-		Err(_) => {
-			return storage.clear_core_storage(key).await.map_err(storage_error);
-		},
+	let Ok(mut entries) = decode_entries(&blob) else {
+		return storage.clear_core_storage(key).await.map_err(storage_error);
 	};
 	let before = entries.len();
 	entries.retain(|entry| &entry.product_id != product_id);

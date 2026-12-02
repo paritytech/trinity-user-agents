@@ -282,7 +282,7 @@ fn an_added_card_is_screened_like_a_product_would_address_it() {
 		block_on(cards.add(product(LOYALTY), "   ".into(), "Blank".into(), face("approved")));
 
 	assert_eq!(listed(&cards), vec![entry(LOYALTY, "caf\u{e9}", false)]);
-	assert!(matches!(refused, Err(PocketAddError::Refused { .. })));
+	std::assert_matches!(refused, Err(PocketAddError::Refused { .. }));
 }
 
 #[test]

@@ -1581,7 +1581,7 @@ fn storage_read_error_propagates() {
 		service.check_or_prompt_device(HostDevicePermissionRequest::Camera),
 	)
 	.expect_err("read failure must surface");
-	assert!(matches!(err, v01::GenericError { .. }));
+	std::assert_matches!(err, v01::GenericError { .. });
 }
 
 #[test]

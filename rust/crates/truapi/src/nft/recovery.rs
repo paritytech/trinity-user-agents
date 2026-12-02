@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// The pauses between failed runs while a session lasts.
-const RETRY_PAUSES: Backoff = Backoff::new(Duration::from_secs(30), Duration::from_secs(30 * 60));
+const RETRY_PAUSES: Backoff = Backoff::new(Duration::from_secs(30), Duration::from_mins(30));
 
 /// Why a backup recovery run stopped before it finished.
 #[derive(Debug, thiserror::Error)]

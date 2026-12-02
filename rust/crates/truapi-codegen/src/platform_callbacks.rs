@@ -25,8 +25,7 @@ pub fn optional_trait_names(definition: &PlatformDefinition) -> BTreeSet<String>
 	definition
 		.optional_super_trait
 		.as_ref()
-		.map(|s| s.composes.iter().cloned().collect())
-		.unwrap_or_default()
+		.map_or_default(|s| s.composes.iter().cloned().collect())
 }
 
 /// JS-side callback name for a platform method (camelCase of the Rust name).

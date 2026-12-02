@@ -2371,7 +2371,7 @@ fn sign_raw_legacy_accepts_only_the_peopl_dot_identity_key() {
 		true,
 	))
 	.expect_err("unknown legacy account is rejected");
-	assert!(matches!(error, AuthorityError::Unavailable { .. }));
+	std::assert_matches!(error, AuthorityError::Unavailable { .. });
 }
 
 #[test]
@@ -2387,7 +2387,7 @@ fn sign_raw_requires_active_session() {
 		payload: v01::RawPayload::Bytes { bytes: vec![1, 2, 3] },
 	});
 	let err = futures::executor::block_on(runtime.sign_raw(&cx, request)).expect_err("no session");
-	assert!(matches!(err, CallError::Domain(HostSignRawError::V1(_))));
+	std::assert_matches!(err, CallError::Domain(HostSignRawError::V1(_)));
 }
 
 fn product_account(index: u32) -> v01::ProductAccountId {
@@ -2429,8 +2429,8 @@ fn create_transaction_reaches_chain_metadata_resolution() {
 		CreateTransactionAuthorityRequest::Product(served(tx_payload(0))),
 	))
 	.expect_err("fixture cannot resolve metadata");
-	assert!(
-		matches!(err, AuthorityError::Unavailable { reason } if reason.contains("cannot load chain metadata")),
+	std::assert_matches!(
+		err, AuthorityError::Unavailable { reason } if reason.contains("cannot load chain metadata"),
 		"choosing the extrinsic format reads the runtime metadata"
 	);
 }
@@ -2458,7 +2458,7 @@ fn create_transaction_legacy_signer_mismatch_errors() {
 		activation.wallet.create_transaction(relayed(&cx, &session), request),
 	)
 	.expect_err("mismatched legacy signer");
-	assert!(matches!(err, AuthorityError::Unknown { reason } if reason.contains("does not match")));
+	std::assert_matches!(err, AuthorityError::Unknown { reason } if reason.contains("does not match"));
 }
 
 #[test]
@@ -2510,10 +2510,10 @@ fn get_account_gates_on_local_session() {
 	});
 	let err =
 		futures::executor::block_on(runtime.get_account(&cx, request)).expect_err("no session yet");
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected))
-	));
+	);
 }
 
 #[test]
@@ -2646,7 +2646,7 @@ fn a_pgas_request_waits_on_the_asset_hub_connection() {
 			)],
 		},
 	));
-	let waker = futures::task::noop_waker();
+	let waker = core::task::Waker::noop().clone();
 	let mut task_cx = Context::from_waker(&waker);
 
 	match allocation.as_mut().poll(&mut task_cx) {
