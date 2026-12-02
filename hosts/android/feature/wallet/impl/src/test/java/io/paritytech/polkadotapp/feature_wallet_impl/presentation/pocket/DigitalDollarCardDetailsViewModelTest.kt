@@ -4,7 +4,6 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageBackupService
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinageHoldingsUseCase
@@ -60,8 +59,6 @@ class DigitalDollarCardDetailsViewModelTest {
 
     private val interactor = DigitalDollarCardDetailsInteractor(
         chainAssetProvider = chainAssetProvider,
-        environment = TestnetEnvironment.PRODUCTION,
-        coinageTestnetFundUseCase = mockk(),
         coinageBackupService = coinageBackupService,
         shareCoinageLogsUseCase = mockk(),
         coinageHoldingsUseCase = coinageHoldingsUseCase,
