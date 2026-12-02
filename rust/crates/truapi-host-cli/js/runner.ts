@@ -102,6 +102,11 @@ async function main() {
   if (!client) throw new Error("No client over the injected host transport");
   globalThis.truapi = client;
 
+  // The core sends a worker its calls as soon as the handshake lands, and
+  // an SDK that reads `__HOST_API_PORT__` (a published bundle) only gets the
+  // frames that arrive once the port exists. Open it first.
+  if (process.env.TRUAPI_SCRIPT_EXECUTION === "worker")
+    void connection.legacyPort;
   const timer = setTimeout(() => {
     console.error(`[runner] timed out connecting to ${frameUrl}`);
     process.exit(2);
