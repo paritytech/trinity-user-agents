@@ -659,8 +659,8 @@ draws the body, before it draws, and the object answers in that call with the va
 the actions to send. The host reports when an animation finishes, and the core decides whether that is a `Settled`.
 
 The core checks each tree before a host draws it, beside its check of inline images, visiting nodes depth first, parents
-before children, values before the drives that read them. What fails a check is dropped, and the tree draws without it
-rather than failing the stream:
+before children, values before the drives that read them. The limits are per tree, which is one body. What fails a check
+is dropped, and the tree draws without it rather than failing the stream:
 
 - A value is dropped when its id repeats an earlier value's, when its `period` is 0, when it has a `period` and a bound,
   when `min` is above `max`, or past the first 8 values.
@@ -668,7 +668,7 @@ rather than failing the stream:
   a `distance` of 0, when it is a paint pan with a `per_step` of 0 or above 1000, or when its `commit_at` is above 1000.
 - A drive is dropped when its source names no remaining value, when its source is a clock with a period of 0, when its
   keyframes are empty, more than 16 or not strictly ascending in `at`, when a number in it is not finite, when a Bézier
-  `x1` or `x2` lies outside `[0, 1]`, or past the first 32 drives.
+  `x1` or `x2` lies outside `[0, 1]`, or past the first 64 drives.
 - A `Driven` argument that fails a drive's check makes its `Materials` node fall back with `InvalidStack`, as any wrong
   argument does.
 - A transition is dropped when its id repeats an earlier transition's, or past the first 16 transitions.
