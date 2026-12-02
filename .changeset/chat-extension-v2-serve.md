@@ -8,7 +8,9 @@ The core serves the Chat Extension v2 requests of `chat`: `setRoomMetadata`, `se
 hosts the room. A field of these requests that fails the screen fails the call with `MalformedFrame`, except an
 oversized text or custom payload in `updateFeed`, which fails it with `MessageTooLarge`. The node of a HOP media item
 must be one of the HOP nodes the stack lists, written as the stack writes it. Any other node fails the screen, also on a
-stack that lists none.
+stack that lists none. An id of these requests and of a version 2 `createRoom` passes byte for byte or fails the screen:
+one with surrounding whitespace or not in Unicode NFC is refused, never rewritten. A display name is trimmed but keeps
+the spelling the product wrote.
 
 `deleteRoom` refuses only a room that the product takes part in as a bot, and passes every other room to the host,
 which deletes a room that does not exist without an error. A host that does not serve `setRoomMetadata`,

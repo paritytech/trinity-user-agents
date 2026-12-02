@@ -283,6 +283,30 @@ pub fn normalize_chat_identifier(field: &'static str, id: &str) -> Result<String
 	Ok(normalized)
 }
 
+/// Screen a product-supplied Chat Extension v2 identifier, and answer it as
+/// the product wrote it.
+///
+/// The product reads its ids back, so the core refuses an id instead of
+/// rewriting it: one that [`normalize_chat_identifier`] would change, by
+/// trimming whitespace or by NFC, is `NotCanonical`. Every other rule of
+/// [`normalize_chat_identifier`] applies. Unicode ids are accepted.
+pub fn check_chat_identifier(field: &'static str, id: &str) -> Result<String, ChatFieldError> {
+	require_canonical(field, id, normalize_chat_identifier(field, id)?)
+}
+
+/// `screened`, the value a screen made of `sent`, or `NotCanonical` when the
+/// screen changed it.
+fn require_canonical(
+	field: &'static str,
+	sent: &str,
+	screened: String,
+) -> Result<String, ChatFieldError> {
+	if screened != sent {
+		return Err(ChatFieldError::NotCanonical { field });
+	}
+	Ok(screened)
+}
+
 /// Trim, NFC-normalize and screen a product-supplied chat display name.
 ///
 /// The byte budget applies to the normalized value, which is what a host
@@ -290,14 +314,26 @@ pub fn normalize_chat_identifier(field: &'static str, id: &str) -> Result<String
 /// is `TooLong`, and one with a character that lets two names render alike is
 /// `UnsafeCharacter`.
 pub fn validate_chat_name(field: &'static str, name: &str) -> Result<String, ChatFieldError> {
-	let normalized = name.trim().nfc().collect::<String>();
-	if normalized.len() > CHAT_FIELD_MAX_BYTES {
+	validate_chat_name_as_written(field, &name.trim().nfc().collect::<String>())
+}
+
+/// Trim and screen a product-supplied Chat Extension v2 display name, and keep
+/// its characters as the product wrote them.
+///
+/// It has the rules of [`validate_chat_name`] without NFC: both spellings of an
+/// accented letter draw the same, so the core passes either one on.
+pub fn validate_chat_name_as_written(
+	field: &'static str,
+	name: &str,
+) -> Result<String, ChatFieldError> {
+	let trimmed = name.trim();
+	if trimmed.len() > CHAT_FIELD_MAX_BYTES {
 		return Err(ChatFieldError::TooLong { field, limit: CHAT_FIELD_MAX_BYTES });
 	}
-	if normalized.chars().any(is_display_unsafe) {
+	if trimmed.chars().any(is_display_unsafe) {
 		return Err(ChatFieldError::UnsafeCharacter { field });
 	}
-	Ok(normalized)
+	Ok(trimmed.to_string())
 }
 
 /// Largest accepted length for a product-supplied message body, in bytes.
@@ -681,7 +717,7 @@ pub fn validate_chat_room_metadata(
 	metadata: ChatRoomMetadata,
 ) -> Result<ChatRoomMetadata, ChatFieldError> {
 	Ok(ChatRoomMetadata {
-		name: validate_chat_name("name", &metadata.name)?,
+		name: validate_chat_name_as_written("name", &metadata.name)?,
 		description: metadata
 			.description
 			.map(|description| validate_chat_body("description", &description))
@@ -718,7 +754,7 @@ pub fn validate_chat_room_preview(
 		activity: preview
 			.activity
 			.map(|activity| {
-				let text = validate_chat_name("activity", &activity.text)?;
+				let text = validate_chat_name_as_written("activity", &activity.text)?;
 				if text.is_empty() {
 					return Err(ChatFieldError::Empty { field: "activity" });
 				}
@@ -768,11 +804,15 @@ fn validate_chat_message_body(
 		},
 		ChatMessageBody::Custom { message, alt } => ChatMessageBody::Custom {
 			message: ChatCustomBody {
-				message_type: validate_chat_custom_type(&message.message_type, &message.payload)?,
+				message_type: require_canonical(
+					"messageType",
+					&message.message_type,
+					validate_chat_custom_type(&message.message_type, &message.payload)?,
+				)?,
 				..message
 			},
 			alt: alt
-				.map(|alt| validate_chat_name("alt", &alt))
+				.map(|alt| validate_chat_name_as_written("alt", &alt))
 				.transpose()?
 				.filter(|alt| !alt.is_empty()),
 		},
@@ -811,7 +851,7 @@ fn validate_chat_media_meta(meta: ChatMediaMeta) -> Result<ChatMediaMeta, ChatFi
 			.placeholder
 			.map(|placeholder| validate_chat_name("placeholder", &placeholder))
 			.transpose()?,
-		alt: meta.alt.map(|alt| validate_chat_name("alt", &alt)).transpose()?,
+		alt: meta.alt.map(|alt| validate_chat_name_as_written("alt", &alt)).transpose()?,
 		..meta
 	})
 }
@@ -835,12 +875,9 @@ fn validate_chat_message(
 		})
 		.collect::<Result<_, _>>()?;
 	Ok(ChatMessage {
-		message_id: normalize_chat_identifier("messageId", &message.message_id)?,
+		message_id: check_chat_identifier("messageId", &message.message_id)?,
 		origin: ChatMessageOrigin {
-			participant_id: normalize_chat_identifier(
-				"participantId",
-				&message.origin.participant_id,
-			)?,
+			participant_id: check_chat_identifier("participantId", &message.origin.participant_id)?,
 		},
 		timestamp: message.timestamp,
 		body: validate_chat_message_body(message.body, hop_nodes)?,
@@ -853,7 +890,7 @@ fn validate_chat_message(
 					.map(|preview| {
 						Ok::<_, ChatFieldError>(ChatReplyPreview {
 							origin: ChatMessageOrigin {
-								participant_id: normalize_chat_identifier(
+								participant_id: check_chat_identifier(
 									"participantId",
 									&preview.origin.participant_id,
 								)?,
@@ -863,7 +900,7 @@ fn validate_chat_message(
 					})
 					.transpose()?;
 				Ok::<_, ChatFieldError>(ChatReply {
-					message_id: normalize_chat_identifier("reply", &reply.message_id)?,
+					message_id: check_chat_identifier("reply", &reply.message_id)?,
 					preview,
 				})
 			})
@@ -881,15 +918,12 @@ fn validate_chat_preview_message(
 	hop_nodes: &[String],
 ) -> Result<ChatPreviewMessage, ChatFieldError> {
 	Ok(ChatPreviewMessage {
-		message_id: normalize_chat_identifier("messageId", &message.message_id)?,
+		message_id: check_chat_identifier("messageId", &message.message_id)?,
 		origin: ChatMessageOrigin {
-			participant_id: normalize_chat_identifier(
-				"participantId",
-				&message.origin.participant_id,
-			)?,
+			participant_id: check_chat_identifier("participantId", &message.origin.participant_id)?,
 		},
 		body: validate_chat_message_body(message.body, hop_nodes)?,
-		reply_to: message.reply_to.map(|id| normalize_chat_identifier("reply", &id)).transpose()?,
+		reply_to: message.reply_to.map(|id| check_chat_identifier("reply", &id)).transpose()?,
 		..message
 	})
 }
@@ -900,8 +934,8 @@ pub fn validate_chat_feed_update(
 	update: ChatFeedUpdate,
 	hop_nodes: &[String],
 ) -> Result<ChatFeedUpdate, ChatFieldError> {
-	let message_id = |id: &str| normalize_chat_identifier("messageId", id);
-	let participant_id = |id: &str| normalize_chat_identifier("participantId", id);
+	let message_id = |id: &str| check_chat_identifier("messageId", id);
+	let participant_id = |id: &str| check_chat_identifier("participantId", id);
 	Ok(match update {
 		ChatFeedUpdate::New(message) => {
 			ChatFeedUpdate::New(validate_chat_message(message, hop_nodes)?)
@@ -1099,6 +1133,14 @@ pub enum ChatFieldError {
 	/// data.
 	#[display("{field} must be one emoji")]
 	NotAnEmoji {
+		/// Offending field name.
+		field: &'static str,
+	},
+	/// The id has surrounding whitespace or is not in Unicode NFC, so the
+	/// core would have to rewrite it, and the product would not read back the
+	/// id it wrote.
+	#[display("{field} must have no surrounding whitespace and be in Unicode NFC")]
+	NotCanonical {
 		/// Offending field name.
 		field: &'static str,
 	},

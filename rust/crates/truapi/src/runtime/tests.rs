@@ -2369,7 +2369,7 @@ fn chat_post_message_screens_the_alt_before_it_reaches_a_host() {
 }
 
 #[test]
-fn each_spelling_of_a_room_source_names_one_room() {
+fn a_room_source_names_one_room() {
 	let (host_config, _) = runtime_config("chat.dot");
 	let product = ProductContext::new_with_execution(
 		ProductId::for_test("chat.dot"),
@@ -2396,10 +2396,11 @@ fn each_spelling_of_a_room_source_names_one_room() {
 	);
 	install_pairing_session(&host, session_info());
 
-	// Precomposed, then decomposed: both spellings must resolve one room, or
-	// a product that sends the other spelling gets a second room.
-	let room_ids = ["caf\u{e9}", "cafe\u{301}"].map(|room_id_source| {
-		let created = futures::executor::block_on(Chat::create_room(
+	// A v0.2 room source is refused rather than rewritten: the decomposed
+	// spelling of the precomposed one gets no room of its own, and no answer
+	// names a source the product did not write.
+	let create = |room_id_source: &str| {
+		futures::executor::block_on(Chat::create_room(
 			&host,
 			&CallContext::default(),
 			HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
@@ -2409,14 +2410,35 @@ fn each_spelling_of_a_room_source_names_one_room() {
 				config: Default::default(),
 			}),
 		))
-		.expect("create_room accepts a normalizable source");
-		let HostChatCreateRoomResponse::V2(created) = created else {
-			panic!("a V2 request gets a V2 answer, got {created:?}");
-		};
-		created.room_id
-	});
+	};
+	let created = create("caf\u{e9}").expect("create_room accepts a source in NFC");
+	let HostChatCreateRoomResponse::V2(created) = created else {
+		panic!("a V2 request gets a V2 answer, got {created:?}");
+	};
 	let room_id = ProductId::for_test("chat.dot").chat_room_id("caf\u{e9}");
-	assert_eq!(room_ids, [room_id.clone(), room_id.clone()]);
+	assert_eq!(created.room_id, room_id);
+	assert_eq!(
+		create("cafe\u{301}"),
+		Err(CallError::Domain(HostChatCreateRoomError::V2(v02::HostChatCreateRoomError::Unknown {
+			reason: crate::platform::ChatFieldError::NotCanonical { field: "roomIdSource" }
+				.to_string(),
+		})))
+	);
+
+	// A v0.1 product names its room itself, and keeps the screen it was built
+	// against: both spellings resolve one room.
+	for room_id in ["caf\u{e9}", "cafe\u{301}"] {
+		futures::executor::block_on(Chat::create_room(
+			&host,
+			&CallContext::default(),
+			HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {
+				room_id: room_id.to_string(),
+				name: "Cafe".to_string(),
+				icon: String::new(),
+			}),
+		))
+		.expect("a v0.1 create_room rewrites its id to NFC");
+	}
 
 	futures::executor::block_on(Chat::post_message(
 		&host,
@@ -2435,7 +2457,7 @@ fn each_spelling_of_a_room_source_names_one_room() {
 		.expect("created rooms mutex poisoned")
 		.clone();
 	let posted = chat_platform.posted_rooms.lock().expect("posted rooms mutex poisoned").clone();
-	assert_eq!(created, [room_id.clone(), room_id.clone()]);
+	assert_eq!(created, [room_id.clone(), "caf\u{e9}".to_string(), "caf\u{e9}".to_string()]);
 	assert_eq!(posted, [room_id]);
 
 	// create_room screens the same fields register_bot does.

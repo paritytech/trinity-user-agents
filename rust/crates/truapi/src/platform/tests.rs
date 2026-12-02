@@ -1253,8 +1253,13 @@ fn a_custom_body_is_screened_like_a_posted_custom_message() {
 			alt: alt.map(str::to_string),
 		};
 	assert_eq!(
-		validate_chat_message_body(custom(" poll ", vec![1], Some("A poll")), &[]),
+		validate_chat_message_body(custom("poll", vec![1], Some(" A poll ")), &[]),
 		Ok(custom("poll", vec![1], Some("A poll")))
+	);
+	assert_eq!(
+		validate_chat_message_body(custom(" poll ", vec![1], None), &[]),
+		Err(ChatFieldError::NotCanonical { field: "messageType" }),
+		"the product's renderer reads the type back, so it is not rewritten"
 	);
 	assert_eq!(
 		validate_chat_message_body(custom("poll", vec![1], Some("")), &[]),
@@ -1301,8 +1306,8 @@ fn a_message_body_is_bounded_in_text() {
 #[test]
 fn a_message_is_screened_in_every_identifier() {
 	assert_eq!(
-		validate_chat_message(text_message(" m1 "), &[]).map(|message| message.message_id),
-		Ok("m1".to_string())
+		validate_chat_message(text_message(" m1 "), &[]),
+		Err(ChatFieldError::NotCanonical { field: "messageId" })
 	);
 	assert_eq!(
 		validate_chat_message(text_message("m\u{200d}1"), &[]),
@@ -1325,11 +1330,96 @@ fn a_message_is_screened_in_every_identifier() {
 #[test]
 fn a_deletion_names_a_screened_message() {
 	let deleted = |id: &str| ChatFeedUpdate::Deleted { message_id: id.to_string() };
-	assert_eq!(validate_chat_feed_update(deleted(" m1 "), &[]), Ok(deleted("m1")));
+	assert_eq!(validate_chat_feed_update(deleted("m1"), &[]), Ok(deleted("m1")));
+	assert_eq!(
+		validate_chat_feed_update(deleted(" m1 "), &[]),
+		Err(ChatFieldError::NotCanonical { field: "messageId" })
+	);
 	assert_eq!(
 		validate_chat_feed_update(deleted("m\u{202e}1"), &[]),
 		Err(ChatFieldError::UnsafeCharacter { field: "messageId" })
 	);
+}
+
+/// A v2 product reads its ids back, so the core passes an id on byte for byte
+/// or refuses it. It never answers with a spelling the product did not write.
+#[test]
+fn a_v2_identifier_is_refused_rather_than_rewritten() {
+	for id in ["m1", "caf\u{e9}", "\u{65e5}\u{672c}", "\u{1f3b2}"] {
+		assert_eq!(check_chat_identifier("messageId", id), Ok(id.to_string()), "{id:?}");
+	}
+	for id in [" m1", "m1 ", "\tm1", "cafe\u{301}"] {
+		assert_eq!(
+			check_chat_identifier("messageId", id),
+			Err(ChatFieldError::NotCanonical { field: "messageId" }),
+			"{id:?}"
+		);
+	}
+	assert_eq!(
+		check_chat_identifier("messageId", ""),
+		Err(ChatFieldError::Empty { field: "messageId" })
+	);
+	for id in ["m\u{202e}1", "m\u{200d}1"] {
+		assert_eq!(
+			check_chat_identifier("messageId", id),
+			Err(ChatFieldError::UnsafeCharacter { field: "messageId" }),
+			"{id:?}"
+		);
+	}
+	assert_eq!(
+		check_chat_identifier("messageId", &"m".repeat(CHAT_FIELD_MAX_BYTES + 1)),
+		Err(ChatFieldError::TooLong { field: "messageId", limit: CHAT_FIELD_MAX_BYTES })
+	);
+}
+
+/// A v1 product was built against a screen that rewrites its ids, and keeps
+/// it: a press of an action it posted reports the id the screen made.
+#[test]
+fn a_v1_identifier_is_still_rewritten() {
+	assert_eq!(normalize_chat_identifier("roomId", " cafe\u{301} "), Ok("caf\u{e9}".to_string()));
+	let actions = |action_id: &str| {
+		ChatMessageContent::Actions(ChatActions {
+			text: None,
+			actions: vec![ChatAction { action_id: action_id.to_string(), title: "OK".to_string() }],
+			layout: truapi::latest::ChatActionLayout::Column,
+		})
+	};
+	assert_eq!(validate_chat_message_content(actions(" approve")), Ok(actions("approve")));
+}
+
+/// Both spellings of an accented letter draw the same, so a v2 display name
+/// keeps the one the product wrote. It is still trimmed, bounded and screened.
+/// A v1 name keeps NFC.
+#[test]
+fn a_v2_name_keeps_the_spelling_the_product_wrote() {
+	let decomposed = "Cafe\u{301}";
+	let precomposed = "Caf\u{e9}";
+	for name in [decomposed, precomposed] {
+		assert_eq!(validate_chat_name_as_written("name", name), Ok(name.to_string()));
+		assert_eq!(validate_chat_name("name", name), Ok(precomposed.to_string()));
+	}
+	assert_eq!(validate_chat_name_as_written("name", " Lobby "), Ok("Lobby".to_string()));
+	assert_eq!(
+		validate_chat_name_as_written("name", "Lob\u{202e}by"),
+		Err(ChatFieldError::UnsafeCharacter { field: "name" })
+	);
+	assert_eq!(
+		validate_chat_name_as_written("name", &"n".repeat(CHAT_FIELD_MAX_BYTES + 1)),
+		Err(ChatFieldError::TooLong { field: "name", limit: CHAT_FIELD_MAX_BYTES })
+	);
+
+	let metadata = |name: &str| ChatRoomMetadata {
+		name: name.to_string(),
+		description: None,
+		icon: None,
+		placeholder: None,
+	};
+	assert_eq!(validate_chat_room_metadata(metadata(decomposed)), Ok(metadata(decomposed)));
+	let alt = ChatMessageBody::Custom {
+		message: ChatCustomBody { message_type: "poll".to_string(), payload: vec![1] },
+		alt: Some(decomposed.to_string()),
+	};
+	assert_eq!(validate_chat_message_body(alt.clone(), &[]), Ok(alt));
 }
 
 #[test]
@@ -1554,7 +1644,11 @@ fn the_quote_of_a_reply_is_screened() {
 		..text_message("m1")
 	};
 
-	assert_eq!(validate_chat_message(quoting(" contact "), &[]), Ok(quoting("contact")));
+	assert_eq!(validate_chat_message(quoting("contact"), &[]), Ok(quoting("contact")));
+	assert_eq!(
+		validate_chat_message(quoting(" contact "), &[]),
+		Err(ChatFieldError::NotCanonical { field: "participantId" })
+	);
 	assert_eq!(
 		validate_chat_message(quoting("con\u{202e}tact"), &[]),
 		Err(ChatFieldError::UnsafeCharacter { field: "participantId" })

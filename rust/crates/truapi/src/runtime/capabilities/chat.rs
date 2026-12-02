@@ -31,9 +31,10 @@ use truapi::{
 
 use crate::{
 	platform::{
-		ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, normalize_chat_identifier,
-		validate_chat_custom_type, validate_chat_feed_update, validate_chat_icon,
-		validate_chat_message_content, validate_chat_name, validate_chat_resource,
+		ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, check_chat_identifier,
+		normalize_chat_identifier, validate_chat_custom_type, validate_chat_feed_update,
+		validate_chat_icon, validate_chat_message_content, validate_chat_name,
+		validate_chat_name_as_written, validate_chat_resource,
 		validate_chat_room_metadata, validate_chat_room_preview,
 	},
 	runtime::{AccountHolder, ProductRuntimeHost, versioning::version},
@@ -59,9 +60,18 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				let field = if product_names_room { "roomId" } else { "roomIdSource" };
-				request.room_id_source = normalize_chat_identifier(field, &request.room_id_source)?;
-				request.name = validate_chat_name("name", &request.name)?;
+				// A v0.1 product keeps the screen it was built against, which
+				// rewrites its id and name. A v0.2 id is refused instead of
+				// rewritten, and a v0.2 name keeps its characters as written.
+				if product_names_room {
+					request.room_id_source =
+						normalize_chat_identifier("roomId", &request.room_id_source)?;
+					request.name = validate_chat_name("name", &request.name)?;
+				} else {
+					request.room_id_source =
+						check_chat_identifier("roomIdSource", &request.room_id_source)?;
+					request.name = validate_chat_name_as_written("name", &request.name)?;
+				}
 				// RFC 0002 makes the icon of a v0.2 room a resource. A v0.1
 				// product keeps the icon rules it was built against.
 				let validate_icon =
@@ -441,13 +451,14 @@ impl From<ChatFieldError> for CallError<latest::HostChatUpdateFeedError> {
 }
 
 impl<H: AccountHolder> ProductRuntimeHost<H> {
-	/// The normalized id of a room that a call changes, and how the product
-	/// takes part in it.
+	/// The id of a room that a Chat Extension v2 call changes, and how the
+	/// product takes part in it.
 	///
-	/// The id gets the normalization of `create_room`, so each spelling of a
-	/// room id finds the stored room. The core reads the room from the host
-	/// once for each call, so every host answers a room the product never
-	/// created, or joined only as a bot, the same way.
+	/// The id is checked, not rewritten: a v0.2 product names a room exactly
+	/// as `create_room` answered it, so an id with surrounding whitespace or
+	/// not in NFC is refused. The core reads the room from the host once for
+	/// each call, so every host answers a room the product never created, or
+	/// joined only as a bot, the same way.
 	async fn room<E>(
 		&self,
 		platform: &dyn ChatPlatform,
@@ -456,7 +467,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 	where
 		CallError<E>: From<ChatFieldError>,
 	{
-		let room_id = normalize_chat_identifier("roomId", room_id)?;
+		let room_id = check_chat_identifier("roomId", room_id)?;
 		let room = platform
 			.chat_room(&self.connection.product, room_id.clone())
 			.await

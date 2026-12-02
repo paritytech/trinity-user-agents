@@ -386,7 +386,7 @@ fn a_room_change_needs_a_room_the_product_hosts() {
 			latest::HostChatSetRoomPreviewError::NotRoomHost
 		)))
 	);
-	assert_eq!(preview(" support "), Ok(HostChatSetRoomPreviewResponse::V2));
+	assert_eq!(preview("support"), Ok(HostChatSetRoomPreviewResponse::V2));
 	assert_eq!(chat.calls(), ["preview support"]);
 }
 
@@ -427,7 +427,7 @@ fn metadata_and_feed_changes_need_a_room_the_product_hosts() {
 			latest::HostChatUpdateFeedError::NotRoomHost
 		)))
 	);
-	assert_eq!(metadata(" support "), Ok(HostChatSetRoomMetadataResponse::V2));
+	assert_eq!(metadata("support"), Ok(HostChatSetRoomMetadataResponse::V2));
 	assert_eq!(chat.calls(), ["metadata support"]);
 	assert!(chat.feed.lock().unwrap().is_empty(), "a refused update must not reach the host");
 }
@@ -637,6 +637,32 @@ fn a_room_id_that_fails_the_screen_is_a_malformed_frame() {
 		chat.calls().is_empty() && chat.feed.lock().unwrap().is_empty(),
 		"the host would match an id that the core did not screen"
 	);
+}
+
+// A v0.2 product names a room as `create_room` answered it. The core refuses
+// another spelling instead of rewriting it, so no room change reaches a room
+// under an id the product did not write.
+#[test]
+fn a_room_id_the_core_would_rewrite_is_a_malformed_frame() {
+	let chat = RecordingHost::with_rooms(&[hosted("support"), hosted("caf\u{e9}")]);
+	let runtime = chat_runtime(chat.clone());
+	fn malformed<E>() -> CallError<E> {
+		CallError::MalformedFrame {
+			reason: ChatFieldError::NotCanonical { field: "roomId" }.to_string(),
+		}
+	}
+
+	for room_id in [" support", "support ", "cafe\u{301}"] {
+		assert_eq!(set_metadata(&runtime, room_id, "Support"), Err(malformed()), "{room_id:?}");
+		assert_eq!(set_preview(&runtime, room_id, empty_preview()), Err(malformed()));
+		assert_eq!(update_feed(&runtime, room_id, text_message("product")), Err(malformed()));
+		assert_eq!(delete_room(&runtime, room_id), Err(malformed()));
+	}
+	assert_eq!(*chat.room_reads.lock().unwrap(), 0);
+	assert!(chat.calls().is_empty() && chat.feed.lock().unwrap().is_empty());
+
+	assert_eq!(set_metadata(&runtime, "caf\u{e9}", "Cafe"), Ok(HostChatSetRoomMetadataResponse::V2));
+	assert_eq!(chat.calls(), ["metadata caf\u{e9}"]);
 }
 
 // The core decides from the configuration of the room whether the host stores
@@ -935,7 +961,7 @@ fn a_preview_cannot_show_the_user_in_a_room_the_host_keeps() {
 	assert_eq!(chat.calls(), ["preview sourced"; 3]);
 }
 
-// A deletion names its message as the core screens it, and the host of a
+// A deletion names its message as the product wrote it, and the host of a
 // room it keeps stores it.
 #[test]
 fn a_product_deletes_a_message_in_a_room_the_host_keeps() {
@@ -943,7 +969,7 @@ fn a_product_deletes_a_message_in_a_room_the_host_keeps() {
 	let runtime = chat_runtime(chat.clone());
 
 	let deleted = |id: &str| latest::ChatFeedUpdate::Deleted { message_id: id.to_string() };
-	update_feed(&runtime, "stored", deleted(" m1 ")).expect("a stored deletion");
+	update_feed(&runtime, "stored", deleted("m1")).expect("a stored deletion");
 
 	let feed = chat.feed.lock().unwrap().clone();
 	assert_eq!(
@@ -991,7 +1017,7 @@ fn deleting_a_room_that_is_gone_succeeds() {
 	let runtime = chat_runtime(chat.clone());
 
 	assert_eq!(delete_room(&runtime, "support"), Ok(HostChatDeleteRoomResponse::V2));
-	assert_eq!(delete_room(&runtime, " support "), Ok(HostChatDeleteRoomResponse::V2));
+	assert_eq!(delete_room(&runtime, "support"), Ok(HostChatDeleteRoomResponse::V2));
 	assert_eq!(chat.calls(), ["delete support", "delete support"]);
 }
 
