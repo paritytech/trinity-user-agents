@@ -106,12 +106,12 @@ pub mod latest {
 
 	pub use crate::v02::{
 		ChatCallClose, ChatCallRecord, ChatContactEvent, ChatCustomBody, ChatFeedUpdate,
-		ChatMediaItem, ChatMediaMeta, ChatMessage, ChatMessageBody, ChatMessageOrigin,
-		ChatMessageStatus, ChatPageAnchor, ChatPaymentRecord, ChatPreviewMessage,
-		ChatPreviewReaction, ChatReactionDetail, ChatReactionSummary, ChatReply, ChatReplyPreview,
-		ChatResource, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig, ChatRoomFooter,
-		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, ChatUserAction,
-		RenderContext,
+		ChatIconChange, ChatMediaItem, ChatMediaMeta, ChatMessage, ChatMessageBody,
+		ChatMessageOrigin, ChatMessageStatus, ChatPageAnchor, ChatPaymentRecord,
+		ChatPreviewMessage, ChatPreviewReaction, ChatReactionDetail, ChatReactionSummary,
+		ChatReply, ChatReplyPreview, ChatResource, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
+		ChatRoomFooter, ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus,
+		ChatUserAction, RenderContext,
 	};
 
 	pub use crate::versioned::{

@@ -87,11 +87,15 @@ truapi_macros::versioned_type! {
 impl IntoLatest for HostChatCreateRoomRequest {
 	fn into_latest(self) -> Self::Latest {
 		match self {
-			Self::V1(v01::HostChatCreateRoomRequest { room_id, name, icon }) => {
+			// The latest request has no form for the v0.1 icon text, a URL or
+			// a `data:` URL, so the conversion leaves the icon out. The
+			// `create_room` handler of the runtime reads the text from the v0.1
+			// request, screens it by the v0.1 rules, and sets the icon it names.
+			Self::V1(v01::HostChatCreateRoomRequest { room_id, name, icon: _ }) => {
 				v02::HostChatCreateRoomRequest {
 					room_id_source: room_id,
 					name,
-					icon,
+					icon: None,
 					config: v02::ChatRoomConfig::default(),
 				}
 			},

@@ -32,9 +32,9 @@ use truapi::{
 use crate::{
 	platform::{
 		ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, check_chat_identifier,
-		normalize_chat_identifier, validate_chat_custom_type, validate_chat_feed_update,
-		validate_chat_icon, validate_chat_message_content, validate_chat_name,
-		validate_chat_name_as_written, validate_chat_resource,
+		legacy_chat_room_icon, normalize_chat_identifier, validate_chat_custom_type,
+		validate_chat_feed_update, validate_chat_icon, validate_chat_image,
+		validate_chat_message_content, validate_chat_name, validate_chat_name_as_written,
 		validate_chat_room_metadata, validate_chat_room_preview,
 	},
 	runtime::{AccountHolder, ProductRuntimeHost, versioning::version},
@@ -56,27 +56,36 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		// A v0.1 product names the room with its own `roomId` in every later
 		// call, and its answer carries no other id. So its room keeps that id.
 		// Only a v0.2 request gets the id that the host derives.
-		let product_names_room = matches!(request, HostChatCreateRoomRequest::V1(_));
+		//
+		// The v0.1 icon is text that the latest request has no form for, so
+		// this handler reads it from the v0.1 envelope before `exec`. That is
+		// the one exception to reading only the latest request here. It only
+		// reads the text: screening it runs inside `exec`, so a refused icon
+		// still fails with the error of the product's own version.
+		let legacy_icon = match &request {
+			HostChatCreateRoomRequest::V1(legacy) => Some(legacy.icon.clone()),
+			HostChatCreateRoomRequest::V2(_) => None,
+		};
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
 				// A v0.1 product keeps the screen it was built against, which
-				// rewrites its id and name. A v0.2 id is refused instead of
-				// rewritten, and a v0.2 name keeps its characters as written.
-				if product_names_room {
+				// rewrites its id and name and takes its icon as text. A v0.2
+				// id is refused instead of rewritten, and a v0.2 name keeps its
+				// characters as written.
+				let product_names_room = legacy_icon.is_some();
+				if let Some(icon) = &legacy_icon {
 					request.room_id_source =
 						normalize_chat_identifier("roomId", &request.room_id_source)?;
 					request.name = validate_chat_name("name", &request.name)?;
+					request.icon = legacy_chat_room_icon(icon)?;
 				} else {
 					request.room_id_source =
 						check_chat_identifier("roomIdSource", &request.room_id_source)?;
 					request.name = validate_chat_name_as_written("name", &request.name)?;
+					request.icon =
+						request.icon.map(|icon| validate_chat_image("icon", icon)).transpose()?;
 				}
-				// RFC 0002 makes the icon of a v0.2 room a resource. A v0.1
-				// product keeps the icon rules it was built against.
-				let validate_icon =
-					if product_names_room { validate_chat_icon } else { validate_chat_resource };
-				request.icon = validate_icon("icon", &request.icon)?;
 				let room_id = if product_names_room {
 					request.room_id_source.clone()
 				} else {

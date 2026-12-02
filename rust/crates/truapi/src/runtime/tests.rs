@@ -2121,7 +2121,7 @@ fn a_room_footer_reaches_the_host_for_the_room_the_product_created() {
 		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 			room_id_source: "cafe".to_string(),
 			name: "Cafe".to_string(),
-			icon: String::new(),
+			icon: None,
 			config: Default::default(),
 		}),
 	))
@@ -2249,7 +2249,7 @@ fn a_card_docks_in_the_footer_of_the_room_the_product_created() {
 		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 			room_id_source: "room".to_string(),
 			name: "Room".to_string(),
-			icon: String::new(),
+			icon: None,
 			config: Default::default(),
 		}),
 	))
@@ -2406,7 +2406,7 @@ fn a_room_source_names_one_room() {
 			HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 				room_id_source: room_id_source.to_string(),
 				name: "Cafe".to_string(),
-				icon: String::new(),
+				icon: None,
 				config: Default::default(),
 			}),
 		))
@@ -2419,10 +2419,12 @@ fn a_room_source_names_one_room() {
 	assert_eq!(created.room_id, room_id);
 	assert_eq!(
 		create("cafe\u{301}"),
-		Err(CallError::Domain(HostChatCreateRoomError::V2(v02::HostChatCreateRoomError::Unknown {
-			reason: crate::platform::ChatFieldError::NotCanonical { field: "roomIdSource" }
-				.to_string(),
-		})))
+		Err(CallError::Domain(HostChatCreateRoomError::V2(
+			v02::HostChatCreateRoomError::Unknown {
+				reason: crate::platform::ChatFieldError::NotCanonical { field: "roomIdSource" }
+					.to_string(),
+			}
+		)))
 	);
 
 	// A v0.1 product names its room itself, and keeps the screen it was built
@@ -2556,7 +2558,7 @@ fn a_room_of_the_earlier_client_keeps_the_id_the_product_gives() {
 		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 			room_id_source: "jollity".to_string(),
 			name: "Jollity".to_string(),
-			icon: String::new(),
+			icon: None,
 			config: Default::default(),
 		}),
 	))
@@ -12882,7 +12884,7 @@ fn a_docked_card_is_screened_like_a_posted_custom_message() {
 		HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 			room_id_source: "room".to_string(),
 			name: "Room".to_string(),
-			icon: String::new(),
+			icon: None,
 			config: Default::default(),
 		}),
 	))

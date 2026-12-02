@@ -107,7 +107,7 @@ pub struct EventCallbacks {
 	pub chat_room_status: Mutex<truapi::latest::ChatRoomRegistrationStatus>,
 	/// The refusal of `create_room`, if any.
 	pub chat_room_refusal: Mutex<Option<truapi::latest::HostChatCreateRoomError>>,
-	pub chat_created_rooms: Mutex<Vec<(String, String, String)>>,
+	pub chat_created_rooms: Mutex<Vec<(String, String, Option<truapi::latest::ImageSource>)>>,
 	pub chat_bot_status: Mutex<v01::ChatBotRegistrationStatus>,
 	pub chat_registered_bots: Mutex<Vec<(String, String, String)>>,
 	pub chat_bot_rejection: Mutex<Option<String>>,
@@ -469,7 +469,7 @@ impl NativeChatCallbacks for EventCallbacks {
 		&self,
 		room_id: String,
 		name: String,
-		icon: String,
+		icon: Option<truapi::latest::ImageSource>,
 		config: truapi::latest::ChatRoomConfig,
 	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
 	{
@@ -1885,7 +1885,7 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 	let request = truapi::latest::HostChatCreateRoomRequest {
 		room_id_source: "support".to_string(),
 		name: "Support".to_string(),
-		icon: String::new(),
+		icon: None,
 		config: Default::default(),
 	};
 	let mut rooms = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
@@ -1931,8 +1931,8 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 			.expect("created rooms mutex poisoned")
 			.as_slice(),
 		&[
-			("support".to_string(), "Support".to_string(), String::new()),
-			("support".to_string(), "Support".to_string(), String::new()),
+			("support".to_string(), "Support".to_string(), None),
+			("support".to_string(), "Support".to_string(), None),
 		]
 	);
 	assert_eq!(
@@ -1962,7 +1962,7 @@ fn room_request(room_id_source: &str) -> truapi::latest::HostChatCreateRoomReque
 	truapi::latest::HostChatCreateRoomRequest {
 		room_id_source: room_id_source.to_string(),
 		name: "Support".to_string(),
-		icon: String::new(),
+		icon: None,
 		config: Default::default(),
 	}
 }
@@ -1971,7 +1971,7 @@ fn room_metadata() -> truapi::latest::ChatRoomMetadata {
 	truapi::latest::ChatRoomMetadata {
 		name: "Support".to_string(),
 		description: None,
-		icon: None,
+		icon: truapi::latest::ChatIconChange::Keep,
 		placeholder: None,
 	}
 }

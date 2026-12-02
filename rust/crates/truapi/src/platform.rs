@@ -43,16 +43,16 @@ pub use crate::{
 use truapi::{
 	latest::{
 		AllocatableResource, ChatAction, ChatActions, ChatCustomBody, ChatCustomMessage,
-		ChatFeedUpdate, ChatFile, ChatMedia, ChatMediaItem, ChatMediaMeta, ChatMessage,
-		ChatMessageBody, ChatMessageContent, ChatMessageOrigin, ChatPreviewMessage,
+		ChatFeedUpdate, ChatFile, ChatIconChange, ChatMedia, ChatMediaItem, ChatMediaMeta,
+		ChatMessage, ChatMessageBody, ChatMessageContent, ChatMessageOrigin, ChatPreviewMessage,
 		ChatPreviewReaction, ChatReaction, ChatReactionSummary, ChatReply, ChatReplyPreview,
 		ChatResource, ChatRichText, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
-		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus,
-		CodeFormat, FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError,
-		HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatDeleteRoomRequest,
-		HostChatListSubscribeItem, HostChatPostMessageError, HostChatPostMessageRequest,
-		HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
-		HostChatRegisterBotResponse, HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest,
+		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, CodeFormat,
+		FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError, HostChatCreateRoomError,
+		HostChatCreateRoomRequest, HostChatDeleteRoomRequest, HostChatListSubscribeItem,
+		HostChatPostMessageError, HostChatPostMessageRequest, HostChatPostMessageResponse,
+		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
+		HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest,
 		HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest, HostDevicePermissionRequest,
 		HostFeatureSupportedRequest, HostFeatureSupportedResponse, HostFundingStatusSubscribeItem,
 		HostLocalStorageChangeItem, HostLocaleSubscribeItem, HostNavigateToError,
@@ -63,9 +63,10 @@ use truapi::{
 		HostPocketRemoveCardError, HostPocketRemoveCardRequest, HostPushNotificationRequest,
 		HostPushNotificationResponse, HostScannerScanRequest, HostSignPayloadRequest,
 		HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
-		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, LegacyAccountTxPayload,
-		NftPurseOwner, PocketCardSide, ProductAccountId, ProductAccountTxPayload,
-		ProductProofContext, RemotePermission, RemotePermissionRequest, RingLocation,
+		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, ImageSource,
+		LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
+		ProductAccountTxPayload, ProductProofContext, RemotePermission, RemotePermissionRequest,
+		RingLocation,
 	},
 	v01::HostAccountSignVrfRequest,
 };
@@ -621,37 +622,97 @@ pub fn validate_chat_icon(field: &'static str, icon: &str) -> Result<String, Cha
 	}
 }
 
-/// Validate a product-supplied image that RFC 0002 makes a resource.
+/// Validate a product-supplied Chat Extension v2 image: a room icon, the icon
+/// of a metadata change, or an image badge.
 ///
-/// After trimming, a resource is empty (no image), the text of a
-/// [`BulletinCid`], or an inline image: `data:`, a PNG, JPEG, GIF, WebP or
-/// AVIF media type, `;base64,`, and standard padded Base64 data of at least one
-/// byte. Nothing else is removed before the comparison. The core answers a CID
-/// in its one text form, and an inline image with its header in lower case and
-/// its data as it came. A value past [`CHAT_ICON_MAX_BYTES`] is `TooLong`, and
-/// any other text, a URL included, is `NotAResource`, so the host never fetches
-/// from where a product points.
-pub fn validate_chat_resource(
+/// An inline image is PNG, JPEG or WebP, recognised by its first bytes, and at
+/// most [`CHAT_ICON_MAX_BYTES`]; a larger one is `TooLong`. A Bulletin image
+/// names a [`BulletinCid`] in its one text form. An archive image names a file
+/// of the product's archive by a relative path of at most
+/// [`CHAT_URL_MAX_BYTES`], with no empty, `.` or `..` segment, no `\`, and no
+/// control or bidi character. Any other value is `NotAResource`, and the core
+/// passes an accepted one on unchanged.
+pub fn validate_chat_image(
 	field: &'static str,
-	resource: &str,
-) -> Result<String, ChatFieldError> {
-	let trimmed = resource.trim();
-	if trimmed.is_empty() {
-		return Ok(String::new());
+	image: ImageSource,
+) -> Result<ImageSource, ChatFieldError> {
+	let accepted = match &image {
+		ImageSource::Inline(bytes) => {
+			if bytes.len() > CHAT_ICON_MAX_BYTES {
+				return Err(ChatFieldError::TooLong { field, limit: CHAT_ICON_MAX_BYTES });
+			}
+			inline_image_type(bytes).is_some()
+		},
+		ImageSource::Bulletin(cid) => {
+			cid.parse::<BulletinCid>().is_ok_and(|parsed| parsed.to_string() == *cid)
+		},
+		ImageSource::Archive(path) => is_archive_path(path),
+	};
+	if !accepted {
+		return Err(ChatFieldError::NotAResource { field });
 	}
-	if trimmed.len() > CHAT_ICON_MAX_BYTES {
-		return Err(ChatFieldError::TooLong { field, limit: CHAT_ICON_MAX_BYTES });
-	}
-	if let Ok(cid) = trimmed.parse::<BulletinCid>() {
-		return Ok(cid.to_string());
-	}
-	inline_chat_image(trimmed).ok_or(ChatFieldError::NotAResource { field })
+	Ok(image)
 }
 
-/// The inline image `candidate` spells, with its header in lower case, or
-/// `None` when it is not `data:`, an allowed media type, `;base64,` and
-/// standard padded Base64 data of at least one byte.
-fn inline_chat_image(candidate: &str) -> Option<String> {
+/// Screen the icon text of a v0.1 `create_room` by the rules it shipped
+/// with, [`validate_chat_icon`], and answer the image it names.
+///
+/// An inline PNG, JPEG or WebP image that [`validate_chat_image`] accepts
+/// becomes its bytes. An empty icon, an `https` URL and an inline image that
+/// has no image source, such as a GIF or an AVIF image, mean no icon, so the
+/// product still gets its room.
+pub fn legacy_chat_room_icon(icon: &str) -> Result<Option<ImageSource>, ChatFieldError> {
+	let icon = validate_chat_icon("icon", icon)?;
+	let image = inline_chat_image_bytes(&icon)
+		.map(ImageSource::Inline)
+		.and_then(|image| validate_chat_image("icon", image).ok());
+	Ok(image)
+}
+
+/// The text form of a room icon, for a host whose `create_room` takes the icon
+/// as text: empty for no icon, a `data:` URL with a Base64 payload for an
+/// inline image, and the CID for a Bulletin image. The text form has no
+/// archive path, so an archive image is empty.
+pub fn chat_room_icon_text(icon: Option<&ImageSource>) -> String {
+	use base64::{Engine, engine::general_purpose::STANDARD};
+
+	match icon {
+		Some(ImageSource::Inline(bytes)) => inline_image_type(bytes)
+			.map(|media_type| format!("data:{media_type};base64,{}", STANDARD.encode(bytes)))
+			.unwrap_or_default(),
+		Some(ImageSource::Bulletin(cid)) => cid.clone(),
+		Some(ImageSource::Archive(_)) | None => String::new(),
+	}
+}
+
+/// The media type of an inline image, read from its first bytes: PNG, JPEG or
+/// WebP, the inline formats of an [`ImageSource`].
+fn inline_image_type(bytes: &[u8]) -> Option<&'static str> {
+	if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+		Some("image/png")
+	} else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+		Some("image/jpeg")
+	} else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+		Some("image/webp")
+	} else {
+		None
+	}
+}
+
+/// Whether `path` names a file inside an archive: relative, separated by `/`,
+/// with no empty, `.` or `..` segment, no `\`, and no control or bidi
+/// character.
+fn is_archive_path(path: &str) -> bool {
+	path.len() <= CHAT_URL_MAX_BYTES &&
+		!path.contains('\\') &&
+		!path.chars().any(is_display_unsafe) &&
+		path.split('/').all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
+/// The bytes of an inline image: `data:`, an allowed media type, `;base64,`
+/// and standard padded Base64 data of at least one byte. `None` for any other
+/// text.
+fn inline_chat_image_bytes(candidate: &str) -> Option<Vec<u8>> {
 	use base64::{Engine, engine::general_purpose::STANDARD};
 
 	let (header, data) = candidate.split_once(',')?;
@@ -660,11 +721,7 @@ fn inline_chat_image(candidate: &str) -> Option<String> {
 	if !ALLOWED_ICON_DATA_TYPES.contains(&media_type) {
 		return None;
 	}
-	let bytes = STANDARD.decode(data).ok()?;
-	if bytes.is_empty() {
-		return None;
-	}
-	Some(format!("{header},{data}"))
+	STANDARD.decode(data).ok().filter(|bytes| !bytes.is_empty())
 }
 
 /// Validate the resource of a media item against `hop_nodes`, the HOP nodes of
@@ -710,9 +767,8 @@ fn check_chat_count<T>(
 
 /// Validate the name, description, icon and empty-room text of a room.
 ///
-/// The icon is a resource: an inline Base64 image or the CID of a preimage,
-/// never a URL to fetch. A description or an empty-room text can have more than
-/// one line, so it has the rules of a message body.
+/// A new icon passes [`validate_chat_image`]. A description or an empty-room
+/// text can have more than one line, so it has the rules of a message body.
 pub fn validate_chat_room_metadata(
 	metadata: ChatRoomMetadata,
 ) -> Result<ChatRoomMetadata, ChatFieldError> {
@@ -722,7 +778,10 @@ pub fn validate_chat_room_metadata(
 			.description
 			.map(|description| validate_chat_body("description", &description))
 			.transpose()?,
-		icon: metadata.icon.map(|icon| validate_chat_resource("icon", &icon)).transpose()?,
+		icon: match metadata.icon {
+			ChatIconChange::Set(icon) => ChatIconChange::Set(validate_chat_image("icon", icon)?),
+			keep_or_remove @ (ChatIconChange::Keep | ChatIconChange::Remove) => keep_or_remove,
+		},
 		placeholder: metadata
 			.placeholder
 			.map(|placeholder| validate_chat_body("placeholder", &placeholder))
@@ -765,16 +824,11 @@ pub fn validate_chat_room_preview(
 	})
 }
 
-/// An image badge is a resource, as the icon of the room metadata is, and it
-/// needs an image.
+/// An image badge has the sources and limits of a room icon.
 fn validate_chat_room_badge(badge: ChatRoomBadge) -> Result<ChatRoomBadge, ChatFieldError> {
 	match badge {
 		ChatRoomBadge::Image { icon } => {
-			let icon = validate_chat_resource("badge", &icon)?;
-			if icon.is_empty() {
-				return Err(ChatFieldError::Empty { field: "badge" });
-			}
-			Ok(ChatRoomBadge::Image { icon })
+			Ok(ChatRoomBadge::Image { icon: validate_chat_image("badge", icon)? })
 		},
 		badge @ ChatRoomBadge::UnreadCount { .. } => Ok(badge),
 	}
@@ -1116,8 +1170,12 @@ pub enum ChatFieldError {
 		/// Offending field name.
 		field: &'static str,
 	},
-	/// The image was neither an inline Base64 image nor the CID of a preimage.
-	#[display("{field} must be an inline Base64 image or the CID of a preimage")]
+	/// The image is not an inline PNG, JPEG or WebP image, a Bulletin CID, or
+	/// a path inside the product's archive.
+	#[display(
+		"{field} must be an inline PNG, JPEG or WebP image, a Bulletin CID or a path in the \
+		 product archive"
+	)]
 	NotAResource {
 		/// Offending field name.
 		field: &'static str,
@@ -2560,9 +2618,8 @@ pub trait PreimageHost: Send + Sync {
 /// delivered as the parser resolved it. The one exception is the node of a HOP
 /// media item: it must be one of the HOP nodes the stack lists, exactly as the
 /// stack writes it, and reaches the host unchanged. The icon of a v2
-/// `create_chat_room`, the icon of the room metadata and an image badge take
-/// no URL to fetch: an inline Base64 image or the CID of a Bulletin preimage,
-/// as RFC 0002 names resources.
+/// `create_chat_room`, the icon of the room metadata and an image badge are an
+/// [`ImageSource`] that [`validate_chat_image`] accepted, never a URL to fetch.
 ///
 /// The core screens a URL's shape, not its reachability. `https://127.0.0.1`,
 /// `https://[::1]`, a private range and `https://169.254.169.254` (the cloud
@@ -2589,11 +2646,10 @@ pub trait ChatPlatform: Send + Sync {
 	/// room that the product does not host: a room of another product with the
 	/// same id, or a room that the product takes part in as a bot.
 	///
-	/// The icon is empty, the CID of a Bulletin preimage, an `https` URL, or a
-	/// `data:` URL with an image type. Only a product built against the earlier
-	/// client sends an `https` URL, and the core has not checked the payload of
-	/// its `data:` URL. The `data:` URL of any other product has a Base64
-	/// payload that the core decoded.
+	/// The icon is an image that [`validate_chat_image`] accepted, or `None`
+	/// for no icon. The icon of a product built against the earlier client is
+	/// an inline PNG, JPEG or WebP image or `None`: its `https` URL, GIF or
+	/// AVIF icon has no image source, so its room has no icon.
 	///
 	/// In the same step the host keeps `request.config` for the room, across
 	/// restarts, for a new room and for a room that exists: the configuration
@@ -2657,7 +2713,7 @@ pub trait ChatPlatform: Send + Sync {
 
 	/// Replace the name, description, icon and empty-room text of a room.
 	///
-	/// An icon of `None` keeps the icon, and an empty icon removes it. If a Rust
+	/// The icon change keeps, removes or replaces the icon. If a Rust
 	/// host does not implement this method, it answers `Unsupported`, and so
 	/// does the product's request.
 	async fn set_chat_room_metadata(

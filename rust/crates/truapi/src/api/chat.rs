@@ -36,14 +36,16 @@ pub trait Chat: Send + Sync {
 	/// replaces it, also for a room that exists, so a product declares its rooms
 	/// again when it starts.
 	///
-	/// In version 2 the icon is an inline image as a `data:` URL with a Base64
-	/// payload, or the CID of a Bulletin preimage: a URL to fetch is refused.
+	/// In version 2 the icon is an image source: inline PNG, JPEG or WebP
+	/// bytes, the CID of a Bulletin preimage, or a path in the product's
+	/// archive. A URL to fetch is not a source. A version 1 icon keeps its
+	/// text rules, and an icon that has no image source, such as an `https` URL,
+	/// creates the room without an icon.
 	///
 	/// ```ts
 	/// const result = await truapi.chat.createRoom({
 	///   roomIdSource: "test-room",
 	///   name: "Test Room",
-	///   icon: "",
 	///   config: { productSource: false, reactionDetails: false },
 	/// });
 	/// assert(result.isOk(), "createRoom failed:", result);
@@ -115,7 +117,6 @@ pub trait Chat: Send + Sync {
 	/// const created = await truapi.chat.createRoom({
 	///   roomIdSource: "test-room",
 	///   name: "Test Room",
-	///   icon: "",
 	///   config: { productSource: false, reactionDetails: false },
 	/// });
 	/// assert(created.isOk(), "createRoom failed:", created);
@@ -165,7 +166,6 @@ pub trait Chat: Send + Sync {
 	/// const created = await truapi.chat.createRoom({
 	///   roomIdSource: "test-room",
 	///   name: "Test Room",
-	///   icon: "",
 	///   config: { productSource: false, reactionDetails: false },
 	/// });
 	/// assert(created.isOk(), "createRoom failed:", created);
@@ -189,17 +189,15 @@ pub trait Chat: Send + Sync {
 		Err(CallError::unavailable())
 	}
 
-	/// Replace the name, description and empty-room text of a room, and its
-	/// icon when the metadata names one. The icon is an inline image as a
-	/// `data:` URL with a Base64 payload, or the CID of a Bulletin preimage: a
-	/// URL to fetch is refused. A host that does not serve room metadata
-	/// answers `Unsupported`.
+	/// Replace the name, description and empty-room text of a room, and keep,
+	/// remove or replace its icon. A new icon has the sources of the icon of
+	/// `createRoom`. A host that does not serve room metadata answers
+	/// `Unsupported`.
 	///
 	/// ```ts
 	/// const created = await truapi.chat.createRoom({
 	///   roomIdSource: "test-room",
 	///   name: "Test Room",
-	///   icon: "",
 	///   config: { productSource: false, reactionDetails: false },
 	/// });
 	/// assert(created.isOk(), "createRoom failed:", created);
@@ -208,7 +206,13 @@ pub trait Chat: Send + Sync {
 	///   metadata: {
 	///     name: "Renamed Room",
 	///     description: "Now with a description",
-	///     icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+	///     icon: {
+	///       tag: "Set",
+	///       value: {
+	///         tag: "Inline",
+	///         value: "0x89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364600000000600023081d02f0000000049454e44ae426082",
+	///       },
+	///     },
 	///     placeholder: "No messages yet",
 	///   },
 	/// });
@@ -227,8 +231,7 @@ pub trait Chat: Send + Sync {
 	/// the badge, whether the room is pinned, and the newest message and reaction
 	/// for the preview line, or an activity line that replaces it. In a room the
 	/// host stores, the preview cannot show a message or a reaction of the user.
-	/// An image badge is an inline image as a `data:` URL with a Base64
-	/// payload, or the CID of a Bulletin preimage: a URL to fetch is refused. A
+	/// An image badge has the sources of the icon of `createRoom`. A
 	/// host that does not serve previews answers `Unsupported`. A preview whose
 	/// message is a contact event, a call or a payment answers `Unsupported`:
 	/// the core does not serve these bodies yet.
@@ -237,7 +240,6 @@ pub trait Chat: Send + Sync {
 	/// const created = await truapi.chat.createRoom({
 	///   roomIdSource: "test-room",
 	///   name: "Test Room",
-	///   icon: "",
 	///   config: { productSource: false, reactionDetails: false },
 	/// });
 	/// assert(created.isOk(), "createRoom failed:", created);
@@ -278,7 +280,6 @@ pub trait Chat: Send + Sync {
 	/// const created = await truapi.chat.createRoom({
 	///   roomIdSource: "test-room",
 	///   name: "Test Room",
-	///   icon: "",
 	///   config: { productSource: false, reactionDetails: false },
 	/// });
 	/// assert(created.isOk(), "createRoom failed:", created);
@@ -308,7 +309,6 @@ pub trait Chat: Send + Sync {
 	/// const created = await truapi.chat.createRoom({
 	///   roomIdSource: "test-room",
 	///   name: "Test Room",
-	///   icon: "",
 	///   config: { productSource: false, reactionDetails: false },
 	/// });
 	/// assert(created.isOk(), "createRoom failed:", created);
@@ -381,7 +381,6 @@ pub trait Chat: Send + Sync {
 	/// const created = await truapi.chat.createRoom({
 	///   roomIdSource: "test-room",
 	///   name: "Test Room",
-	///   icon: "",
 	///   config: { productSource: false, reactionDetails: false },
 	/// });
 	/// assert(created.isOk(), "createRoom failed:", created);

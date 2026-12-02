@@ -281,11 +281,11 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// room that the product does not host: a room of another product with the
     /// same id, or a room that the product takes part in as a bot.
     ///
-    /// The icon is empty, the CID of a Bulletin preimage, an `https` URL, or a
-    /// `data:` URL with an image type. Only a product built against the earlier
-    /// client sends an `https` URL, and the core has not checked the payload of
-    /// its `data:` URL. The `data:` URL of any other product has a Base64
-    /// payload that the core decoded.
+    /// The icon is the text form of the room icon: empty for no icon, a
+    /// `data:` URL with a Base64 PNG, JPEG or WebP payload, or the CID of a
+    /// Bulletin preimage. ``chatRoomIconText(icon:)`` makes it from the
+    /// ``ImageSource`` of ``createRoom(roomId:name:icon:config:)``; an archive
+    /// icon has no text form, so it is empty here.
     ///
     /// The default ``createRoom(roomId:name:icon:config:)`` calls it for a
     /// room with ``ChatRoomConfig/hostDefault``, so a host that keeps only the
@@ -300,11 +300,15 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// and for a room that exists. A change of `productSource` discards the
     /// stored messages or the cached pages of the room, and its preview.
     ///
+    /// `icon` is an image that the core accepted, or `nil` for no icon. The
+    /// icon of a product built against the earlier client is an inline PNG,
+    /// JPEG or WebP image or `nil`.
+    ///
     /// Throw ``HostChatCreateRoomError/Unknown(reason:)`` for a configuration
     /// the host cannot keep, before it creates or changes anything. The
     /// default keeps only ``ChatRoomConfig/hostDefault``. A host that keeps
     /// other configurations also overrides ``room(roomId:)`` to answer them.
-    func createRoom(roomId: String, name: String, icon: String, config: ChatRoomConfig) async throws
+    func createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) async throws
         -> ChatRoomRegistrationStatus
 
     /// Register or resolve a native product Chat bot. The core has bounded and
@@ -354,8 +358,8 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     func room(roomId: String) async throws -> ChatRoomState
 
     /// Replace the name, description, icon and empty-room text of a room, and
-    /// answer ``ChatRoomChangeOutcome/applied``. An icon of `nil` keeps the
-    /// icon, and an empty icon removes it. The default answers
+    /// answer ``ChatRoomChangeOutcome/applied``. The icon change keeps,
+    /// removes or replaces the icon. The default answers
     /// ``ChatRoomChangeOutcome/unsupported``.
     func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome
 
@@ -395,13 +399,13 @@ public extension ChatHostBridge {
     func createRoom(
         roomId: String,
         name: String,
-        icon: String,
+        icon: ImageSource?,
         config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
         guard config == .hostDefault else {
             throw HostChatCreateRoomError.Unknown(reason: "this host keeps only the default room configuration")
         }
-        return try await createRoom(roomId: roomId, name: name, icon: icon)
+        return try await createRoom(roomId: roomId, name: name, icon: chatRoomIconText(icon: icon))
     }
 
     func room(roomId: String) async throws -> ChatRoomState {
@@ -719,7 +723,7 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
     func createRoom(
         roomId: String,
         name: String,
-        icon: String,
+        icon: ImageSource?,
         config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
         try await withRoomRejection {

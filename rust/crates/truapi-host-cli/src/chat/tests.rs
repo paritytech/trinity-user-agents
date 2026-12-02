@@ -14,7 +14,7 @@ fn room(room_id_source: &str) -> HostChatCreateRoomRequest {
 	HostChatCreateRoomRequest {
 		room_id_source: room_id_source.to_string(),
 		name: "Support".to_string(),
-		icon: String::new(),
+		icon: None,
 		config: Default::default(),
 	}
 }

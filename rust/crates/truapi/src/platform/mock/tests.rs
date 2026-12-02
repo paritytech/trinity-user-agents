@@ -597,7 +597,7 @@ fn mock_room_request(room_id: &str) -> latest::HostChatCreateRoomRequest {
 	latest::HostChatCreateRoomRequest {
 		room_id_source: room_id.to_string(),
 		name: format!("{room_id} room"),
-		icon: "https://example.invalid/i.png".to_string(),
+		icon: None,
 		config: Default::default(),
 	}
 }
@@ -747,7 +747,7 @@ fn an_injected_chat_error_refuses_every_chat_entry_point() {
 				metadata: latest::ChatRoomMetadata {
 					name: "Lobby".to_string(),
 					description: None,
-					icon: None,
+					icon: latest::ChatIconChange::Keep,
 					placeholder: None,
 				},
 			},
@@ -1037,7 +1037,9 @@ fn chat_room_declarations_are_recorded_until_the_room_is_deleted() {
 	let metadata = latest::ChatRoomMetadata {
 		name: "Lobby".to_string(),
 		description: Some("Say hello".to_string()),
-		icon: Some("https://icons.example/lobby.png".to_string()),
+		icon: latest::ChatIconChange::Set(latest::ImageSource::Bulletin(
+			crate::BulletinCid::from([7; 32]).to_string(),
+		)),
 		placeholder: None,
 	};
 	let preview = latest::ChatRoomPreview {

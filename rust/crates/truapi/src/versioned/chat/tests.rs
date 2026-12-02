@@ -66,9 +66,30 @@ fn a_footer_and_a_post_keep_the_first_wire() {
 }
 
 // A first-SDK product still decodes as a room request. Its own id is only
-// the source of the room id, so the host never stores a room under it.
+// the source of the room id, so the host never stores a room under it. Its
+// icon text has no form in the latest request: the runtime reads it.
 #[test]
 fn a_v01_room_id_becomes_the_source_of_the_host_id() {
+	let room = HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {
+		room_id: "room".into(),
+		name: "Room".into(),
+		icon: "data:image/png;base64,iVBORw0KGgo=".into(),
+	});
+
+	assert_eq!(
+		room.into_latest(),
+		v02::HostChatCreateRoomRequest {
+			room_id_source: "room".into(),
+			name: "Room".into(),
+			icon: None,
+			config: Default::default(),
+		}
+	);
+}
+
+// The v0.1 request keeps the wire of the first SDK.
+#[test]
+fn a_v01_room_request_keeps_its_wire() {
 	let room = HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {
 		room_id: "room".into(),
 		name: "Room".into(),
@@ -76,16 +97,6 @@ fn a_v01_room_id_becomes_the_source_of_the_host_id() {
 	});
 	// V1 envelope, the room id, the name, then the empty icon.
 	assert_eq!(hex::encode(room.encode()), "0010726f6f6d10526f6f6d00");
-
-	assert_eq!(
-		room.into_latest(),
-		v02::HostChatCreateRoomRequest {
-			room_id_source: "room".into(),
-			name: "Room".into(),
-			icon: String::new(),
-			config: Default::default(),
-		}
-	);
 }
 
 // A v0.1 caller has no field for the id, so only a v0.2 caller learns it

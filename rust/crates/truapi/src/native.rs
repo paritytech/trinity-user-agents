@@ -419,8 +419,8 @@ pub fn screen_pocket_card_title(title: String) -> Result<String, NativeChatField
 	crate::platform::validate_chat_name("title", &title).map_err(Into::into)
 }
 
-/// Screen a product-supplied chat icon with the rules `create_room` and
-/// `register_bot` apply.
+/// Screen a product-supplied chat icon with the rules `register_bot` and the
+/// `create_room` of the earlier client apply.
 ///
 /// Hosts call this wherever they take a room icon from a product instead of
 /// screening it themselves: the rules are the core's, and a host that guesses
@@ -429,6 +429,15 @@ pub fn screen_pocket_card_title(title: String) -> Result<String, NativeChatField
 #[uniffi::export]
 pub fn screen_chat_icon(icon: String) -> Result<String, NativeChatFieldError> {
 	crate::platform::validate_chat_icon("icon", &icon).map_err(Into::into)
+}
+
+/// The text form of the room icon that `create_room` carries, for a host that
+/// takes the icon as text: empty for no icon, a `data:` URL with a Base64
+/// payload for an inline image, and the CID for a Bulletin image. The text
+/// form has no archive path, so an archive image is empty.
+#[uniffi::export]
+pub fn chat_room_icon_text(icon: Option<latest::ImageSource>) -> String {
+	crate::platform::chat_room_icon_text(icon.as_ref())
 }
 
 /// Set the live log level (`off`/`error`/`warn`/`info`/`debug`/`trace`) for

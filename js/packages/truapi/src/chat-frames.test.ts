@@ -102,10 +102,12 @@ const snapshot = new Map(
         }),
 );
 
-// A one-pixel PNG as inline image data: RFC 0002 makes a room icon and an
-// image badge a resource, never a URL to fetch.
-const INLINE_ICON =
-    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+// A one-pixel PNG, as the bytes of an inline image: a room icon and an image
+// badge are an image source, never a URL to fetch.
+const INLINE_ICON: T.ImageSource = {
+    tag: "Inline",
+    value: "0x89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364600000000600023081d02f0000000049454e44ae426082",
+};
 
 const config: T.ChatRoomConfig = {
     productSource: true,
@@ -497,7 +499,7 @@ describe("chat extension v2 frames", () => {
         const metadata = {
             name: "Room",
             description: "About",
-            icon: INLINE_ICON,
+            icon: { tag: "Set", value: INLINE_ICON } as const,
             placeholder: "No games yet",
         };
         const notRoomHost: CallErrorValue<T.VersionedHostChatSetRoomMetadataError> = {

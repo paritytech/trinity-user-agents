@@ -3,7 +3,7 @@
 //! The variant order of each enum here is part of the wire. Add a new variant
 //! after the last one, and never reorder or remove a variant.
 
-use crate::v01::{ChatCustomMessage, ChatMessageContent};
+use crate::v01::{ChatCustomMessage, ChatMessageContent, ImageSource};
 use parity_scale_codec::{Decode, Encode};
 
 /// Request to create a chat room.
@@ -18,11 +18,12 @@ pub struct HostChatCreateRoomRequest {
 	pub room_id_source: String,
 	/// Room display name.
 	pub name: String,
-	/// Room icon: an inline PNG, JPEG, GIF, WebP or AVIF image as a `data:`
-	/// URL with a Base64 payload, or the CID of a Bulletin preimage. A URL that
-	/// names where to fetch the image is refused. An empty string means no
-	/// icon.
-	pub icon: String,
+	/// Room icon. An inline image is PNG, JPEG or WebP, at most 64 KiB. A
+	/// Bulletin icon names a preimage by its CID, and an archive icon names a
+	/// file of the product's archive by its path from the archive root. A
+	/// URL that names where to fetch the image is not a source. `None` means
+	/// no icon.
+	pub icon: Option<ImageSource>,
 	/// The parts of the room that the product serves. It replaces the
 	/// configuration that the host keeps for the room, also when the room
 	/// exists. The host keeps it across restarts. A change of
@@ -162,15 +163,24 @@ pub struct ChatRoomMetadata {
 	pub name: String,
 	/// One or more lines the host shows in the room header.
 	pub description: Option<String>,
-	/// An icon that replaces the icon of `create_room`: an inline PNG, JPEG,
-	/// GIF, WebP or AVIF image as a `data:` URL with a Base64 payload, or the
-	/// CID of a Bulletin preimage. A URL that names where to fetch the image is
-	/// refused. An empty string removes the icon. `None` keeps the current
-	/// icon.
-	pub icon: Option<String>,
+	/// Whether the icon of `create_room` stays, goes, or is replaced.
+	pub icon: ChatIconChange,
 	/// The text that the room shows while it has no messages. `None` shows
 	/// nothing.
 	pub placeholder: Option<String>,
+}
+
+/// What a metadata change does to the icon of a room.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatIconChange {
+	/// The room keeps its icon.
+	Keep,
+	/// The room shows no icon.
+	Remove,
+	/// The room shows this icon, with the sources and limits of the icon of
+	/// `create_room`.
+	Set(ImageSource),
 }
 
 /// The badge the chat list shows on a room.
@@ -182,11 +192,10 @@ pub enum ChatRoomBadge {
 		/// The number the host shows.
 		count: u32,
 	},
-	/// An image: an inline image as a `data:` URL with a Base64 payload or the
-	/// CID of a Bulletin preimage, never a URL to fetch, and never empty.
+	/// An image, with the sources and limits of the icon of `create_room`.
 	Image {
 		/// The image the host shows.
-		icon: String,
+		icon: ImageSource,
 	},
 }
 

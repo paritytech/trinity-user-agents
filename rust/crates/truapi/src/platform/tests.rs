@@ -131,7 +131,8 @@ fn a_message_body_carries_the_text_a_person_typed() {
 #[test]
 fn a_message_body_keeps_word_breaks_and_subdivision_flags() {
 	let scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
-	for text in ["สวัสดี\u{200b}ครับ".to_string(), format!("Go team {scotland}!")] {
+	for text in ["สวัสดี\u{200b}ครับ".to_string(), format!("Go team {scotland}!")]
+	{
 		assert_eq!(
 			validate_chat_message_content(ChatMessageContent::Text { text: text.clone() }),
 			Ok(ChatMessageContent::Text { text: text.clone() }),
@@ -149,7 +150,8 @@ fn a_message_body_keeps_word_breaks_and_subdivision_flags() {
 /// name or an id still refuses the word break and the tag characters.
 #[test]
 fn a_message_body_keeps_refusing_the_other_unsafe_characters() {
-	let refused = ['\u{061c}', '\u{202a}', '\u{2066}', '\u{2028}', '\u{feff}', '\u{7}', '\u{e0001}'];
+	let refused =
+		['\u{061c}', '\u{202a}', '\u{2066}', '\u{2028}', '\u{feff}', '\u{7}', '\u{e0001}'];
 	for refused in refused {
 		let text = format!("see{refused}you");
 		assert_eq!(
@@ -1411,7 +1413,7 @@ fn a_v2_name_keeps_the_spelling_the_product_wrote() {
 	let metadata = |name: &str| ChatRoomMetadata {
 		name: name.to_string(),
 		description: None,
-		icon: None,
+		icon: ChatIconChange::Keep,
 		placeholder: None,
 	};
 	assert_eq!(validate_chat_room_metadata(metadata(decomposed)), Ok(metadata(decomposed)));
@@ -1427,7 +1429,7 @@ fn room_declarations_are_bounded_as_the_limits_say() {
 	let metadata = |description: usize| ChatRoomMetadata {
 		name: "Support".to_string(),
 		description: Some("x".repeat(description)),
-		icon: None,
+		icon: ChatIconChange::Keep,
 		placeholder: None,
 	};
 	validate_chat_room_metadata(metadata(CHAT_BODY_MAX_BYTES))
@@ -1443,23 +1445,25 @@ fn room_declarations_are_bounded_as_the_limits_say() {
 		}),
 		Err(ChatFieldError::TooLong { field: "name", limit: CHAT_FIELD_MAX_BYTES })
 	);
-	// RFC 0002 makes the icon a resource: inline image data or the CID of a
-	// preimage. A URL would make the host fetch from where the product points.
-	let icon = |icon: &str| ChatRoomMetadata { icon: Some(icon.to_string()), ..metadata(0) };
-	let inline = "data:image/png;base64,AQID";
+	// A new icon is screened as the icon of `create_room` is. Keeping and
+	// removing it carry no image.
+	let icon = |icon: ChatIconChange| ChatRoomMetadata { icon, ..metadata(0) };
+	let inline = ImageSource::Inline(PNG.to_vec());
 	let cid = crate::BulletinCid::from([7; 32]).to_string();
-	assert_eq!(validate_chat_room_metadata(icon(inline)), Ok(icon(inline)));
-	assert_eq!(validate_chat_room_metadata(icon(&format!(" {cid} "))), Ok(icon(&cid)));
-	assert_eq!(validate_chat_room_metadata(icon("")), Ok(icon("")));
-	for url in
-		["https://icons.example/room.png", "http://icons.example/room.png", "javascript:alert(1)"]
-	{
-		assert_eq!(
-			validate_chat_room_metadata(icon(url)),
-			Err(ChatFieldError::NotAResource { field: "icon" }),
-			"{url} names a place to fetch, not the image"
-		);
+	for change in [
+		ChatIconChange::Keep,
+		ChatIconChange::Remove,
+		ChatIconChange::Set(inline.clone()),
+		ChatIconChange::Set(ImageSource::Bulletin(cid.clone())),
+	] {
+		assert_eq!(validate_chat_room_metadata(icon(change.clone())), Ok(icon(change)));
 	}
+	assert_eq!(
+		validate_chat_room_metadata(icon(ChatIconChange::Set(ImageSource::Archive(
+			"../room.png".to_string()
+		)))),
+		Err(ChatFieldError::NotAResource { field: "icon" })
+	);
 
 	// The core bounds the empty-room text as it bounds a description.
 	let placeholder = |text: String| ChatRoomMetadata { placeholder: Some(text), ..metadata(0) };
@@ -1470,8 +1474,8 @@ fn room_declarations_are_bounded_as_the_limits_say() {
 		Err(ChatFieldError::TooLong { field: "placeholder", limit: CHAT_BODY_MAX_BYTES })
 	);
 
-	// An image badge is a resource as the icon is, and needs an image. An
-	// activity line is display text that says something.
+	// An image badge has the sources of an icon. An activity line is display
+	// text that says something.
 	let bare = ChatRoomPreview {
 		timestamp: None,
 		badge: None,
@@ -1481,18 +1485,22 @@ fn room_declarations_are_bounded_as_the_limits_say() {
 		pinned: true,
 		activity: None,
 	};
-	let badge = |icon: &str| ChatRoomPreview {
-		badge: Some(ChatRoomBadge::Image { icon: icon.to_string() }),
+	let badge = |icon: ImageSource| ChatRoomPreview {
+		badge: Some(ChatRoomBadge::Image { icon }),
 		..bare.clone()
 	};
-	assert_eq!(validate_chat_room_preview(badge(&format!(" {cid} ")), &[]), Ok(badge(&cid)));
-	assert_eq!(validate_chat_room_preview(badge(inline), &[]), Ok(badge(inline)));
+	for image in [ImageSource::Bulletin(cid.clone()), inline.clone()] {
+		assert_eq!(validate_chat_room_preview(badge(image.clone()), &[]), Ok(badge(image)));
+	}
 	assert_eq!(
-		validate_chat_room_preview(badge(""), &[]),
-		Err(ChatFieldError::Empty { field: "badge" })
+		validate_chat_room_preview(badge(ImageSource::Inline(Vec::new())), &[]),
+		Err(ChatFieldError::NotAResource { field: "badge" })
 	);
 	assert_eq!(
-		validate_chat_room_preview(badge("https://icons.example/live.png"), &[]),
+		validate_chat_room_preview(
+			badge(ImageSource::Bulletin("https://icons.example/live.png".to_string())),
+			&[]
+		),
 		Err(ChatFieldError::NotAResource { field: "badge" })
 	);
 	let activity = |text: &str| ChatRoomPreview {
@@ -1549,84 +1557,127 @@ fn room_declarations_are_bounded_as_the_limits_say() {
 	);
 }
 
-// RFC 0002 names a resource by inline Base64 data or by the CID of a preimage.
-// A host puts a resource where it draws an image, so any other text could make
-// it read a URL or a path that the product chose.
+/// The first bytes of an image of each inline format, and of a GIF, which has
+/// no image source.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 0, 0x10];
+const WEBP: &[u8] = b"RIFF\x0c\0\0\0WEBPVP8 ";
+const GIF: &[u8] = b"GIF89a\x01\0\x01\0";
+
+// A host draws a v2 room image from its bytes, a Bulletin preimage or a file of
+// the product's archive, never from a URL the product chose. The core passes an
+// accepted image on unchanged.
 #[test]
-fn a_resource_is_inline_base64_image_data_or_a_preimage_cid() {
-	let resource = |text: &str| validate_chat_resource("icon", text);
-	let inline = "data:image/png;base64,AQID";
+fn a_v2_image_is_inline_bytes_a_bulletin_cid_or_an_archive_path() {
 	let cid = crate::BulletinCid::from([7; 32]).to_string();
-
-	assert_eq!(resource(""), Ok(String::new()), "an empty resource is no resource");
-	assert_eq!(resource(inline), Ok(inline.to_string()), "an inline image arrives as it came");
-	assert_eq!(
-		resource(&format!(" {inline} ")),
-		Ok(inline.to_string()),
-		"the spaces around a resource are not part of it"
-	);
-	assert_eq!(
-		resource("DATA:IMAGE/PNG;BASE64,AQID"),
-		Ok(inline.to_string()),
-		"a host reads the header of an inline image in one spelling"
-	);
-	for media_type in ALLOWED_ICON_DATA_TYPES {
-		let image = format!("data:{media_type};base64,AQID");
-		assert_eq!(resource(&image), Ok(image.clone()), "a host draws {media_type}");
+	let accepted = [
+		ImageSource::Inline(PNG.to_vec()),
+		ImageSource::Inline(JPEG.to_vec()),
+		ImageSource::Inline(WEBP.to_vec()),
+		ImageSource::Inline([PNG, &vec![0; CHAT_ICON_MAX_BYTES - PNG.len()]].concat()),
+		ImageSource::Bulletin(cid.clone()),
+		ImageSource::Archive("assets/room-icon.png".to_string()),
+		ImageSource::Archive("caf\u{e9}.webp".to_string()),
+	];
+	for image in accepted {
+		assert_eq!(validate_chat_image("icon", image.clone()), Ok(image));
 	}
-	assert_eq!(
-		resource(&format!(" {cid} ")),
-		Ok(cid.clone()),
-		"a host looks a preimage up by the one text form of its CID"
-	);
 
-	let upper_case_cid = cid.to_uppercase();
 	let refused = [
-		("da ta:image/png,/../../admin?x=1", "a URL parser resolves it as a path on the host"),
-		("d a t a : image/png , x", "spaces inside the header are not the header"),
-		("data:image/png", "it carries no image"),
-		("data:image/png;base64,", "it carries no image"),
-		("data:image/png,%89PNG", "an inline image carries Base64 data"),
-		("data:image/png;base64,@@@@", "the data is not Base64"),
-		("data:image/png;base64,AQI", "Base64 data without its padding has a second spelling"),
-		("data:image/png;base64,AQ==AQID", "padding ends the data"),
-		("data:image/png;charset=utf-8;base64,AQID", "an image has no parameters"),
-		("data:image/svg+xml;base64,AQID", "an SVG image can carry script"),
-		("data:text/html;base64,AQID", "a document is not an image"),
+		(ImageSource::Inline(Vec::new()), "it carries no image"),
+		(ImageSource::Inline(GIF.to_vec()), "a GIF image has no image source"),
+		(ImageSource::Inline(b"<svg onload=x>".to_vec()), "an SVG image can carry script"),
+		(ImageSource::Bulletin(cid.to_uppercase()), "a CID has one text form"),
+		(ImageSource::Bulletin(format!(" {cid}")), "a CID has one text form"),
 		(
-			"https://icons.example/room.png",
-			"a URL makes the host fetch from where the product points",
-		),
-		(upper_case_cid.as_str(), "a CID has one text form"),
-		(
-			"bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+			ImageSource::Bulletin(
+				"bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi".to_string(),
+			),
 			"a CID of another codec names no Bulletin preimage",
 		),
+		(ImageSource::Bulletin("https://icons.example/room.png".to_string()), "a URL is no CID"),
+		(ImageSource::Archive(String::new()), "it names no file"),
+		(ImageSource::Archive("/etc/hosts".to_string()), "a path is relative to the archive"),
+		(ImageSource::Archive("../secret.png".to_string()), "a path stays in the archive"),
+		(ImageSource::Archive("assets/./icon.png".to_string()), "a path has one spelling"),
+		(ImageSource::Archive("assets//icon.png".to_string()), "a path has one spelling"),
+		(ImageSource::Archive("assets\\icon.png".to_string()), "`/` separates a path"),
+		(ImageSource::Archive("icon\u{202e}gnp.png".to_string()), "a path is not display text"),
+		(
+			ImageSource::Archive(format!("{}.png", "a".repeat(CHAT_URL_MAX_BYTES))),
+			"a path is bounded",
+		),
 	];
-	for (text, reason) in refused {
+	for (image, reason) in refused {
 		assert_eq!(
-			resource(text),
+			validate_chat_image("icon", image.clone()),
 			Err(ChatFieldError::NotAResource { field: "icon" }),
-			"{text}: {reason}"
+			"{image:?}: {reason}"
 		);
 	}
-
-	// Padded Base64 is a multiple of four characters long, so no inline image
-	// is one byte over the budget: these are the largest image within it and
-	// the smallest image past it.
-	let largest = format!("data:image/jpeg;base64,{}", "AQID".repeat(16_378));
-	let smallest_past = format!("data:image/png;base64,{}", "AQID".repeat(16_379));
 	assert_eq!(
-		(largest.len(), smallest_past.len()),
-		(CHAT_ICON_MAX_BYTES - 1, CHAT_ICON_MAX_BYTES + 2),
-		"the two images sit next to the budget"
-	);
-	assert_eq!(resource(&largest), Ok(largest.clone()), "an image within the budget arrives");
-	assert_eq!(
-		resource(&smallest_past),
+		validate_chat_image(
+			"icon",
+			ImageSource::Inline([PNG, &vec![0; CHAT_ICON_MAX_BYTES + 1 - PNG.len()]].concat())
+		),
 		Err(ChatFieldError::TooLong { field: "icon", limit: CHAT_ICON_MAX_BYTES }),
 		"an image past the budget is refused for its size"
 	);
+}
+
+// A product built against the first SDK sends its icon as text. The core keeps
+// the rules that text shipped with, so no room that it created before fails
+// now, and no icon that it refused is accepted now.
+#[test]
+fn a_v1_room_icon_keeps_its_rules_and_names_an_image_or_none() {
+	use base64::{Engine, engine::general_purpose::STANDARD};
+
+	let inline = |media_type: &str, bytes: &[u8]| {
+		format!("data:{media_type};base64,{}", STANDARD.encode(bytes))
+	};
+	for (media_type, bytes) in [("image/png", PNG), ("image/jpeg", JPEG), ("image/webp", WEBP)] {
+		assert_eq!(
+			legacy_chat_room_icon(&inline(media_type, bytes)),
+			Ok(Some(ImageSource::Inline(bytes.to_vec()))),
+			"a {media_type} icon arrives as its bytes"
+		);
+	}
+	for no_icon in [
+		String::new(),
+		"  ".to_string(),
+		"https://icons.example/room.png".to_string(),
+		inline("image/gif", GIF),
+		inline("image/avif", b"\0\0\0\x1cftypavif"),
+		inline("image/png", GIF),
+		"data:image/png;base64,@@@@".to_string(),
+	] {
+		assert_eq!(legacy_chat_room_icon(&no_icon), Ok(None), "{no_icon:?} names no image");
+	}
+	for (refused, error) in [
+		("J", ChatFieldError::RejectedScheme { field: "icon" }),
+		("javascript:alert(1)", ChatFieldError::RejectedScheme { field: "icon" }),
+		("data:image/svg+xml;base64,PHN2Zz4=", ChatFieldError::RejectedScheme { field: "icon" }),
+		("http://icons.example/room.png", ChatFieldError::RejectedScheme { field: "icon" }),
+	] {
+		assert_eq!(legacy_chat_room_icon(refused), Err(error), "{refused:?} stays refused");
+	}
+}
+
+// A host whose `create_room` takes the icon as text reads the inline image it
+// drew before, byte for byte.
+#[test]
+fn the_text_form_of_a_room_icon_is_the_icon_a_v1_product_sent() {
+	let sent = format!(
+		"data:image/png;base64,{}",
+		base64::Engine::encode(&base64::engine::general_purpose::STANDARD, PNG)
+	);
+	let image = legacy_chat_room_icon(&sent).expect("a PNG icon");
+	assert_eq!(chat_room_icon_text(image.as_ref()), sent);
+
+	let cid = crate::BulletinCid::from([7; 32]).to_string();
+	assert_eq!(chat_room_icon_text(Some(&ImageSource::Bulletin(cid.clone()))), cid);
+	assert_eq!(chat_room_icon_text(Some(&ImageSource::Archive("icon.png".to_string()))), "");
+	assert_eq!(chat_room_icon_text(None), "");
 }
 
 // The core screens the quote of a reply as it screens the message that it
@@ -1728,7 +1779,7 @@ fn a_chat_host_without_declarations_answers_unsupported_for_each_change() {
 				metadata: ChatRoomMetadata {
 					name: "Support".to_string(),
 					description: None,
-					icon: None,
+					icon: ChatIconChange::Keep,
 					placeholder: None,
 				},
 			},

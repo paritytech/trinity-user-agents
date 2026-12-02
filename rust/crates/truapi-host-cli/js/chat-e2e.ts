@@ -194,7 +194,11 @@ export async function runChatScreeningE2e(
   const created = await client.chat.createRoom({
     roomIdSource: ROOM_ID_SOURCE,
     name: "Support",
-    icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    icon: {
+      tag: "Inline",
+      value:
+        "0x89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364600000000600023081d02f0000000049454e44ae426082",
+    },
     config: HOST_STORED_ROOM,
   });
   rows.push(
@@ -240,14 +244,17 @@ export async function runChatScreeningE2e(
         ),
   );
 
-  // A version 2 icon is a resource, so the budget case sends an inline image
-  // just past the icon budget: the room must not reach the host at all.
+  // A version 2 icon is an image source, so the budget case sends inline image
+  // bytes just past the icon budget: the room must not reach the host at all.
   startedAt = performance.now();
   const roomsBefore = registrations(chatLogPath);
   const oversizedIcon = await client.chat.createRoom({
     roomIdSource: "oversized-icon",
     name: "Oversized",
-    icon: `data:image/png;base64,${"A".repeat(ICON_MAX_BYTES)}`,
+    icon: {
+      tag: "Inline",
+      value: `0x89504e470d0a1a0a${"00".repeat(ICON_MAX_BYTES + 1 - 8)}`,
+    },
     config: HOST_STORED_ROOM,
   });
   const roomsAfter = registrations(chatLogPath);

@@ -157,6 +157,8 @@ import uniffi.truapi.NativePaymentCallbacks
 import uniffi.truapi.NativeScannerCallbacks
 import uniffi.truapi.NativeTopUpCallbacks
 import uniffi.truapi.ExecutableKind
+import uniffi.truapi.ImageSource
+import uniffi.truapi.chatRoomIconText
 
 /** Package metadata. */
 object TrUAPIHost {
@@ -517,11 +519,11 @@ interface ChatHostBridge {
      * room that the product does not host: a room of another product with the
      * same id, or a room that the product takes part in as a bot.
      *
-     * The icon is empty, the CID of a Bulletin preimage, an `https` URL, or a
-     * `data:` URL with an image type. Only a product built against the earlier
-     * client sends an `https` URL, and the core has not checked the payload of
-     * its `data:` URL. The `data:` URL of any other product has a Base64
-     * payload that the core decoded.
+     * The icon is the text form of the room icon: empty for no icon, a `data:`
+     * URL with a Base64 PNG, JPEG or WebP payload, or the CID of a Bulletin
+     * preimage. [chatRoomIconText] makes it from the [ImageSource] of the
+     * four-argument [createRoom]; an archive icon has no text form, so it is
+     * empty here.
      *
      * The default four-argument [createRoom] calls it for a room with
      * [HOST_DEFAULT_CHAT_ROOM_CONFIG], so a host that keeps only the default
@@ -539,6 +541,10 @@ interface ChatHostBridge {
      * and for a room that exists. A change of `productSource` discards the
      * stored messages or the cached pages of the room, and its preview.
      *
+     * [icon] is an image that the core accepted, or `null` for no icon. The
+     * icon of a product built against the earlier client is an inline PNG,
+     * JPEG or WebP image or `null`.
+     *
      * Throw [HostChatCreateRoomException.Unknown] for a configuration the
      * host cannot keep, before it creates or changes anything. The default
      * keeps only [HOST_DEFAULT_CHAT_ROOM_CONFIG]. A host that keeps other
@@ -548,13 +554,13 @@ interface ChatHostBridge {
     suspend fun createRoom(
         roomId: String,
         name: String,
-        icon: String,
+        icon: ImageSource?,
         config: ChatRoomConfig,
     ): ChatRoomRegistrationStatus {
         if (config != HOST_DEFAULT_CHAT_ROOM_CONFIG) {
             throw HostChatCreateRoomException.Unknown("this host keeps only the default room configuration")
         }
-        return createRoom(roomId, name, icon)
+        return createRoom(roomId, name, chatRoomIconText(icon))
     }
 
     /**
@@ -630,8 +636,8 @@ interface ChatHostBridge {
 
     /**
      * Replace the name, description, icon and empty-room text of a room, and
-     * answer [ChatRoomChangeOutcome.APPLIED]. An icon of `null` keeps the
-     * icon, and an empty icon removes it. The default answers
+     * answer [ChatRoomChangeOutcome.APPLIED]. The icon change keeps, removes
+     * or replaces the icon. The default answers
      * [ChatRoomChangeOutcome.UNSUPPORTED].
      */
     @Throws(HostRejection::class)
@@ -931,7 +937,7 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
     override suspend fun createRoom(
         roomId: String,
         name: String,
-        icon: String,
+        icon: ImageSource?,
         config: ChatRoomConfig,
     ): ChatRoomRegistrationStatus = withRoomRejection { bridge.createRoom(roomId, name, icon, config) }
 

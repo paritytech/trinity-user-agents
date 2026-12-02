@@ -468,7 +468,6 @@ describe("createWasmRawCallbacks", () => {
     const request = HostChatCreateRoomRequest.enc({
       roomIdSource: "support",
       name: "Support",
-      icon: "",
       config: {
         productSource: false,
         reactionDetails: false,

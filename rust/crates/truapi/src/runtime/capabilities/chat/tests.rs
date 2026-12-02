@@ -21,7 +21,7 @@ use crate::{
 struct RecordingHost {
 	rooms: Mutex<BTreeMap<String, latest::ChatRoomParticipation>>,
 	configs: Mutex<BTreeMap<String, latest::ChatRoomConfig>>,
-	icons: Mutex<Vec<String>>,
+	icons: Mutex<Vec<Option<latest::ImageSource>>>,
 	feed: Mutex<Vec<(latest::HostChatUpdateFeedRequest, bool)>>,
 	calls: Mutex<Vec<String>>,
 	/// How many times the core read a room through `chat_room`.
@@ -285,7 +285,7 @@ fn set_metadata(
 			metadata: latest::ChatRoomMetadata {
 				name: name.to_string(),
 				description: None,
-				icon: None,
+				icon: latest::ChatIconChange::Keep,
 				placeholder: None,
 			},
 		}),
@@ -661,7 +661,10 @@ fn a_room_id_the_core_would_rewrite_is_a_malformed_frame() {
 	assert_eq!(*chat.room_reads.lock().unwrap(), 0);
 	assert!(chat.calls().is_empty() && chat.feed.lock().unwrap().is_empty());
 
-	assert_eq!(set_metadata(&runtime, "caf\u{e9}", "Cafe"), Ok(HostChatSetRoomMetadataResponse::V2));
+	assert_eq!(
+		set_metadata(&runtime, "caf\u{e9}", "Cafe"),
+		Ok(HostChatSetRoomMetadataResponse::V2)
+	);
 	assert_eq!(chat.calls(), ["metadata caf\u{e9}"]);
 }
 
@@ -1144,7 +1147,7 @@ fn a_room_takes_the_configuration_of_its_last_create_room() {
 			HostChatCreateRoomRequest::V2(latest::HostChatCreateRoomRequest {
 				room_id_source: "support".to_string(),
 				name: "Support".to_string(),
-				icon: String::new(),
+				icon: None,
 				config,
 			}),
 		))
@@ -1187,7 +1190,7 @@ fn a_host_that_cannot_keep_a_configuration_creates_no_room() {
 			HostChatCreateRoomRequest::V2(latest::HostChatCreateRoomRequest {
 				room_id_source: "support".to_string(),
 				name: "Support".to_string(),
-				icon: String::new(),
+				icon: None,
 				config,
 			}),
 		))
@@ -1214,69 +1217,30 @@ fn a_host_that_cannot_keep_a_configuration_creates_no_room() {
 	assert_eq!(chat.rooms.lock().unwrap().len(), 1);
 }
 
-// The icon of a room keeps its rules: a scheme the host must not fetch is
-// refused.
+// The icon of a v2 room is an image source. An image the core refuses never
+// reaches the host, and an accepted one reaches it unchanged.
 #[test]
-fn a_room_keeps_its_icon_rules() {
+fn a_v2_room_takes_an_image_source_as_its_icon() {
 	let chat = RecordingHost::with_rooms(&[]);
 	let runtime = chat_runtime(chat.clone());
-	let create = |icon: &str| {
-		block_on(Chat::create_room(
-			&runtime,
-			&CallContext::default(),
-			HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {
-				room_id: "support".to_string(),
-				name: "Support".to_string(),
-				icon: icon.to_string(),
-			}),
-		))
-	};
-
-	create("https://icons.example/support.png").expect("an https icon is accepted");
-	create("data:image/png;base64,AQID").expect("an inline icon is accepted");
-	create("").expect("no icon is accepted");
-	assert_eq!(
-		create("javascript:alert(1)"),
-		Err(CallError::Domain(HostChatCreateRoomError::V1(
-			v01::HostChatCreateRoomError::Unknown {
-				reason: ChatFieldError::RejectedScheme { field: "icon" }.to_string(),
-			}
-		)))
-	);
-	assert_eq!(
-		*chat.icons.lock().unwrap(),
-		[
-			"https://icons.example/support.png".to_string(),
-			"data:image/png;base64,AQID".to_string(),
-			String::new()
-		]
-	);
-}
-
-// RFC 0002 makes the icon of a v2 room a resource: inline image data or the
-// CID of a preimage. A URL would make the host fetch from where the product
-// points, so it never reaches the host.
-#[test]
-fn a_v2_room_takes_a_resource_as_its_icon() {
-	let chat = RecordingHost::with_rooms(&[]);
-	let runtime = chat_runtime(chat.clone());
-	let create = |icon: &str| {
+	let create = |icon: Option<latest::ImageSource>| {
 		block_on(Chat::create_room(
 			&runtime,
 			&CallContext::default(),
 			HostChatCreateRoomRequest::V2(latest::HostChatCreateRoomRequest {
 				room_id_source: "support".to_string(),
 				name: "Support".to_string(),
-				icon: icon.to_string(),
+				icon,
 				config: latest::ChatRoomConfig::default(),
 			}),
 		))
 	};
-	let inline = "data:image/png;base64,AQID";
-	let cid = crate::BulletinCid::from([7; 32]).to_string();
+	let inline = latest::ImageSource::Inline(b"\x89PNG\r\n\x1a\n".to_vec());
+	let cid = latest::ImageSource::Bulletin(crate::BulletinCid::from([7; 32]).to_string());
+	let archive = latest::ImageSource::Archive("assets/room.png".to_string());
 
 	assert_eq!(
-		create("https://icons.example/support.png"),
+		create(Some(latest::ImageSource::Bulletin("https://icons.example/support.png".into()))),
 		Err(CallError::Domain(HostChatCreateRoomError::V2(
 			latest::HostChatCreateRoomError::Unknown {
 				reason: ChatFieldError::NotAResource { field: "icon" }.to_string(),
@@ -1284,10 +1248,53 @@ fn a_v2_room_takes_a_resource_as_its_icon() {
 		)))
 	);
 	assert!(chat.icons.lock().unwrap().is_empty(), "a refused icon must not reach the host");
-	create(inline).expect("an inline icon is accepted");
-	create(&format!(" {cid} ")).expect("a preimage CID is accepted");
-	create("").expect("no icon is accepted");
-	assert_eq!(*chat.icons.lock().unwrap(), [inline.to_string(), cid, String::new()]);
+	for icon in [Some(inline.clone()), Some(cid.clone()), Some(archive.clone()), None] {
+		create(icon.clone()).unwrap_or_else(|error| panic!("{icon:?} is refused: {error:?}"));
+	}
+	assert_eq!(*chat.icons.lock().unwrap(), [Some(inline), Some(cid), Some(archive), None]);
+}
+
+// A product built against the first SDK sends its icon as text. The core
+// creates its room as it did before and hands the host the image the text
+// names, or no icon when the text names no image source.
+#[test]
+fn a_v1_room_keeps_its_icon_rules_and_gets_the_image_its_text_names() {
+	let chat = RecordingHost::with_rooms(&[]);
+	let runtime = chat_runtime(chat.clone());
+	let create = |room_id: &str, icon: &str| {
+		block_on(Chat::create_room(
+			&runtime,
+			&CallContext::default(),
+			HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {
+				room_id: room_id.to_string(),
+				name: "Lobby".to_string(),
+				icon: icon.to_string(),
+			}),
+		))
+	};
+	let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+	let inline = format!(
+		"data:image/png;base64,{}",
+		base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png)
+	);
+
+	create("lobby", &inline).expect("a PNG icon creates the room");
+	create("feed", "https://icons.example/feed.png").expect("an https icon creates the room");
+	create("empty", "").expect("no icon creates the room");
+	assert_eq!(
+		create("letter", "J"),
+		Err(CallError::Domain(HostChatCreateRoomError::V1(
+			v01::HostChatCreateRoomError::Unknown {
+				reason: ChatFieldError::RejectedScheme { field: "icon" }.to_string(),
+			}
+		))),
+		"an icon the first SDK's rules refused stays refused"
+	);
+	assert_eq!(
+		*chat.icons.lock().unwrap(),
+		[Some(latest::ImageSource::Inline(png.to_vec())), None, None]
+	);
+	assert_eq!(chat.calls(), ["create lobby", "create feed", "create empty"]);
 }
 
 // The user can press a button before the product listens, so the connection

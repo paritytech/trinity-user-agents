@@ -1810,9 +1810,8 @@ export interface ChainProvider {
  * delivered as the parser resolved it. The one exception is the node of a HOP
  * media item: it must be one of the HOP nodes the stack lists, exactly as the
  * stack writes it, and reaches the host unchanged. The icon of a v2
- * `create_chat_room`, the icon of the room metadata and an image badge take
- * no URL to fetch: an inline Base64 image or the CID of a Bulletin preimage,
- * as RFC 0002 names resources.
+ * `create_chat_room`, the icon of the room metadata and an image badge are an
+ * `ImageSource` that `validate_chat_image` accepted, never a URL to fetch.
  *
  * The core screens a URL's shape, not its reachability. `https://127.0.0.1`,
  * `https://[::1]`, a private range and `https://169.254.169.254` (the cloud
@@ -1840,11 +1839,10 @@ export interface ChatPlatform {
    * room that the product does not host: a room of another product with the
    * same id, or a room that the product takes part in as a bot.
    *
-   * The icon is empty, the CID of a Bulletin preimage, an `https` URL, or a
-   * `data:` URL with an image type. Only a product built against the earlier
-   * client sends an `https` URL, and the core has not checked the payload of
-   * its `data:` URL. The `data:` URL of any other product has a Base64
-   * payload that the core decoded.
+   * The icon is an image that `validate_chat_image` accepted, or ``undefined``
+   * for no icon. The icon of a product built against the earlier client is
+   * an inline PNG, JPEG or WebP image or ``undefined``: its `https` URL, GIF or
+   * AVIF icon has no image source, so its room has no icon.
    *
    * In the same step the host keeps `request.config` for the room, across
    * restarts, for a new room and for a room that exists: the configuration
@@ -1911,7 +1909,7 @@ export interface ChatPlatform {
   /**
    * Replace the name, description, icon and empty-room text of a room.
    *
-   * An icon of ``undefined`` keeps the icon, and an empty icon removes it. If a Rust
+   * The icon change keeps, removes or replaces the icon. If a Rust
    * host does not implement this method, it answers `Unsupported`, and so
    * does the product's request.
    */

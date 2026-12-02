@@ -29,7 +29,7 @@ use truapi::{
 		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
 		HostChatSetRoomFooterRequest,
 	},
-	platform::{ChatPlatform, ChatRoomState, ProductContext},
+	platform::{ChatPlatform, ChatRoomState, ProductContext, chat_room_icon_text},
 	v01::{ChatRoom, ChatRoomParticipation},
 };
 
@@ -148,7 +148,8 @@ impl ChatPlatform for CliChatHost {
 			ChatRoomRegistrationStatus::New
 		};
 		drop(state);
-		self.record_registration("room", &room_id, &request.name, &request.icon);
+		let icon = chat_room_icon_text(request.icon.as_ref());
+		self.record_registration("room", &room_id, &request.name, &icon);
 		Ok(status)
 	}
 

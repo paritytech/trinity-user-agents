@@ -302,11 +302,9 @@ pub trait NativeChatCallbacks: Send + Sync {
 	/// room that this product does not host: a room of another product with
 	/// the same id, or a room that this product takes part in as a bot.
 	///
-	/// The icon is empty, the CID of a Bulletin preimage, an `https` URL, or a
-	/// `data:` URL with an image type. Only a product built against the earlier
-	/// client sends an `https` URL, and the core has not checked the payload of
-	/// its `data:` URL. The `data:` URL of any other product has a Base64
-	/// payload that the core decoded.
+	/// The icon is an image that the core accepted, or `None` for no icon. The
+	/// icon of a product built against the earlier client is an inline PNG,
+	/// JPEG or WebP image or `None`.
 	///
 	/// In the same step the host keeps `config` for the room across restarts,
 	/// for a new room and for a room that exists. A change of `product_source`
@@ -317,7 +315,7 @@ pub trait NativeChatCallbacks: Send + Sync {
 		&self,
 		room_id: String,
 		name: String,
-		icon: String,
+		icon: Option<latest::ImageSource>,
 		config: latest::ChatRoomConfig,
 	) -> Result<latest::ChatRoomRegistrationStatus, latest::HostChatCreateRoomError>;
 
@@ -371,8 +369,8 @@ pub trait NativeChatCallbacks: Send + Sync {
 	/// [`ChatRoomState::Unknown`]: crate::platform::ChatRoomState::Unknown
 	async fn room(&self, room_id: String) -> Result<crate::platform::ChatRoomState, HostRejection>;
 
-	/// Replace the name, description, icon and empty-room text of a room. An
-	/// icon of `None` keeps the icon, and an empty icon removes it. A host that
+	/// Replace the name, description, icon and empty-room text of a room. The
+	/// icon change keeps, removes or replaces the icon. A host that
 	/// does not serve it answers `Unsupported`.
 	async fn set_room_metadata(
 		&self,
