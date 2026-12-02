@@ -28,6 +28,20 @@ pub mod session;
 pub mod session_store;
 pub mod sso;
 pub mod statement_store;
-pub mod worker;
+pub mod worker {
+	//! Worker demand and transitions reported to the host.
+
+	pub use crate::runtime::worker_manager::{WorkerController, WorkerLedger};
+
+	/// What the host does with a product's worker after demand on it changed.
+	#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+	#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+	pub enum WorkerTransition {
+		/// Demand went from none to some: the host starts the worker.
+		Start,
+		/// Demand went from some to none: the host may stop the worker.
+		Stop,
+	}
+}
 pub mod worker_manifest;
 pub mod x25519_seal;
