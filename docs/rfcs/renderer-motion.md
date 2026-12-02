@@ -8,11 +8,12 @@ status: draft
 
 ## Summary
 
-A product-drawn body declares how it moves, once, inside its tree: values the host keeps on the device, the inputs that
-move them (a tap, a drag, a scratch that erases a node to reveal what is under it), and drives that compute node
-properties and material arguments from a value, the device's tilt or a clock every frame. A transition animates a node
-in, out or between trees. The core decides every outcome a product can observe, the host draws every frame, and the
-product receives discrete events on the [Unified Renderer](unified-renderer.md)'s action stream.
+A product-drawn body declares how it moves, once, inside its tree: values the host keeps on the device, which the
+product starts in its tree and moves by command, the inputs that move them (a tap, a drag, a scratch that erases a node
+to reveal what is under it), and drives that compute node properties and material arguments from a value, the device's
+tilt or a clock every frame. A transition animates a node in, out or between trees. The core decides every outcome a
+product can observe, the host draws every frame, and the product receives discrete events on the
+[Unified Renderer](unified-renderer.md)'s action stream.
 
 ## Motivation
 
@@ -39,41 +40,44 @@ property follows it, and the product needs only the outcome.
 
 ### Model
 
-A body's motion is declared with three modifiers appended to `v01::Modifier`, so every existing variant keeps its wire
-index. Fractional numbers are IEEE 754 single-precision bit patterns, as material parameters are.
+A body's motion is declared with three modifiers appended to `v01::Modifier` at indices 12, 13 and 14, so every existing
+variant keeps its wire index. Fractional numbers are IEEE 754 single-precision bit patterns, as material parameters are.
 
 ```rust
 /// Layout, styling and motion applied to one node.
 pub enum Modifier {
     // Margin to BlendingMode, as in the Unified Renderer.
     /// A number the host keeps on the device, and the inputs on this node that move it.
+    #[codec(index = 12)]
     Value(Value),
     /// A property of this node, computed every frame from a source.
+    #[codec(index = 13)]
     Drive(Drive),
     /// How this node enters, leaves, and changes between trees.
+    #[codec(index = 14)]
     Transition(Transition),
 }
 ```
 
-A value is a real number of steps whose rest positions are integers. The product declares where it rests, an input or
-the product moves it, and the host animates it between rests. The declared value is the `value` field the product's tree
-carries; the value the host draws can differ from it while an input or an animation moves it. A drive maps a source,
-which is a value, the tilt or a clock, through keyframes onto one property of a node or one argument of a material. The
-host evaluates drives every frame and never reports them. Only discrete outcomes reach the product: a value came to
-rest, or a gesture began or was cancelled.
+A value is a number the host keeps for one body. The tree says where it starts, an input or a `SetValue` moves it, and
+the host animates it between rests. Inputs and `SetValue` work in whole steps, and so does what the product hears, but
+the tree never carries the value's current position, so a tree may arrive at any time without disturbing it. A drive
+maps a source, which is a value, the tilt or a clock, through keyframes onto one property of a node or one argument of a
+material. The host evaluates drives every frame and never reports them. Only discrete outcomes reach the product: a
+value came to rest, or a gesture began or was cancelled.
 
 ### Values
 
 ```rust
-/// A number the host keeps on the device. It rests on whole steps.
+/// A number the host keeps on the device.
 pub struct Value {
-    /// Unique among the tree's values. Drives and the host's state refer to it.
+    /// Unique among the tree's values. Drives, `SetValue` and the host's state refer to it.
     pub id: String,
-    /// The step the product declares the value rests on. Applied when it changes between trees.
-    pub value: i32,
+    /// The step the value starts on when its id first appears on a stream. Later trees do not move it.
+    pub initial: i32,
     /// Drives read the value modulo this many steps. Absent does not wrap.
     pub period: Option<u32>,
-    /// How the value moves to a new rest. Absent jumps.
+    /// How the host moves the value to a rest an input or an accessibility action chose. Absent jumps.
     pub animation: Option<Animation>,
     /// What on this node moves the value. At most one of each kind.
     pub inputs: Vec<Input>,
@@ -153,22 +157,41 @@ pub enum Animation {
 }
 ```
 
-A value without inputs is a plain animated number: the product changes it and the host animates to it. That covers a
-state change, and a custom keyframed animation is a value the product steps once while drives shape the motion. A tap or
-an accessibility action moves the value one step forward. A drag moves it continuously by one step per `distance`, and
-on release it comes to rest on the nearest step within `max_steps_per_gesture` of where the drag began. A value carries
-at most one input of each kind, and not both a drag and a scratch, since both take the same finger.
+The product moves a value with one item on the `render` stream, at `RendererNode` index 12, beside the trees:
 
-A new tree reconciles with the value on the device by these rules:
+```rust
+pub enum RendererNode {
+    // Nil to Image, as in the Unified Renderer; 10 is never reused; Materials is 11.
+    /// Moves a value the host keeps. Sent on `render` beside trees; inside a tree it draws nothing.
+    #[codec(index = 12)]
+    SetValue {
+        /// The `Value::id` to move.
+        id: String,
+        /// The step to move to.
+        value: i32,
+        /// How the host moves the value to `value`. Absent jumps.
+        animation: Option<Animation>,
+    },
+}
+```
 
-- The host moves to a tree's `value` only when it differs from the previous tree's value for that id. A tree sent before
-  an input settled, still declaring the old value, changes nothing.
-- A value takes no input while it moves to a rest, and a declared change that arrives while a finger holds it waits
-  until it comes to rest. The `Settled` that follows tells the product where it rested.
-- A declared value equal to where the value rests moves nothing and reports nothing.
-- The host keeps a value's state for one render stream. The first tree on a stream sets each value to its declared rest
-  without animating. A tree that leaves out a value's id discards its state, so a later tree that brings the id back
-  starts it again at its declared rest.
+A value without inputs is a plain animated number: the product moves it with `SetValue` and the host animates to it.
+That covers a state change, and a custom keyframed animation is a value the product steps once while drives shape the
+motion. A tap or an accessibility action moves the value one step forward. A drag moves it continuously by one step per
+`distance`, and on release it comes to rest on the nearest step within `max_steps_per_gesture` of where the drag began.
+A value carries at most one input of each kind, and not both a drag and a scratch, since both take the same finger.
+
+A value lives as long as its id is in the tree on one render stream:
+
+- `initial` applies once, without animating, when a tree first carries the id on a stream. A tree that repeats the id
+  leaves the value where the host has it, whatever its `initial`. A tree that leaves the id out discards the value, and
+  a tree that brings it back starts it again.
+- `SetValue` moves the value to its step with its `animation`, from where the host draws it, interrupting a move in
+  progress. The step wraps by `period` as an input's does. One that arrives while a finger holds the value waits until
+  the finger's rest. One that names no value in the current tree is dropped.
+- A `SetValue` to the step the value rests on moves nothing and reports nothing.
+- A value takes no input while it moves to a rest.
+- `SetValue` travels on the same stream as trees, so it never overtakes the tree that declares its id.
 
 ### Scratching
 
@@ -281,7 +304,7 @@ perspective from three times its longer side, from its center, on every host. A 
 no touches, so a hidden face cannot be pressed.
 
 A drag moves a value, drives follow it every frame, and the value settles. Only `Began` and `Settled` reach the worker,
-on the action stream, and the tree the worker sends back confirms the rest.
+on the action stream, and the worker sends nothing back for the value.
 
 ```mermaid
 sequenceDiagram
@@ -290,8 +313,8 @@ sequenceDiagram
   participant Core as Core (one object per body)
   participant Worker
 
-  Worker->>Core: tree: Value "turn" = 0 with a Drag, Drives from "turn"
-  Core->>Host: checked tree, set "turn" to 0
+  Worker->>Core: tree: Value "turn" initial 0 with a Drag, Drives from "turn"
+  Core->>Host: checked tree, start "turn" at 0
   Person->>Host: finger down, moves along the drag's axis
   Host->>Core: drag began on "turn"
   Core-->>Worker: Began
@@ -308,13 +331,17 @@ sequenceDiagram
   end
   Host->>Core: animation to 1 finished
   Core-->>Worker: Settled { value: 1 }
-  Worker->>Core: tree: Value "turn" = 1
-  Core->>Host: nothing to move, the value already rests on 1
+  Worker->>Worker: side = 1
+  Worker->>Core: SetValue "turn" = 0 with a spring, from a button
+  Core->>Host: animate "turn" to 0 with that spring
+  Host->>Core: animation to 0 finished
+  Core-->>Worker: Settled { value: 0 }
 ```
 
-A tap, a scratch reaching `step_at`, an accessibility action and a declared change all join this flow at the animation
-step: the core answers with the rest to animate to, and the host reports when it finishes. A declared change reports
-`Settled` too, and the tree that follows confirms it.
+A tap, a scratch reaching `step_at`, an accessibility action and a `SetValue` all join this flow at the animation step:
+the core answers with the rest to animate to, and the host reports when it finishes. The worker hears `Settled` for each
+of them and sends nothing back for the value; it keeps the rest in its own state, which becomes `initial` on the next
+stream.
 
 A material argument is a drive target too. The [Materials](materials.md) `Parameter` enum gains one variant, which fills
 a `float` parameter every frame:
@@ -427,7 +454,7 @@ Entering:
 - The node takes its place in the layout at once, and its siblings move to make room without animating.
 - It takes touches from the first frame, in the place the tree puts it.
 - The first tree on a render stream plays no `enter`, so a body coming on screen is drawn as it is, as values start at
-  their declared rest.
+  their `initial`.
 
 Leaving:
 
@@ -456,15 +483,15 @@ A transition composes with drives on the same node: opacity and scale multiply, 
 
 ### Events and capabilities
 
-Every outcome reaches the product on the action the value declares, SCALE-encoded in
+Every outcome reaches the product as the payload on the action the value declares, SCALE-encoded in
 `HostRendererActionSubscribeItem::payload`.
 
 ```rust
-/// What a value reports, SCALE-encoded in `HostRendererActionSubscribeItem::payload`.
+/// What a value reports, as the payload on its action.
 pub enum MotionEvent {
     /// A finger took the value. The value may move before the next event.
     Began,
-    /// The value came to rest, after an input, an accessibility action or a declared change.
+    /// The value came to rest, after an input, an accessibility action or a `SetValue`.
     Settled {
         /// The rest, in steps.
         value: i32,
@@ -489,7 +516,7 @@ pub enum HostFeatureSupportedRequest {
 
 /// A part of renderer motion a host draws.
 pub enum MotionFeature {
-    /// `Value` without inputs, and `Drive` from values and clocks.
+    /// `Value` without inputs, `SetValue`, and `Drive` from values and clocks.
     Values,
     /// `Transition`.
     Transitions,
@@ -516,7 +543,7 @@ The split, by concern:
 | Concern                                                                | Owner |
 | ---------------------------------------------------------------------- | ----- |
 | Checking a tree against the motion limits                              | Core  |
-| Reconciling a new tree with the values on the device                   | Core  |
+| Starting a value when its id appears, and applying `SetValue`          | Core  |
 | Turning a drag's travel into a value, and the rest step on release     | Core  |
 | Stepping a value on a tap or an accessibility action                   | Core  |
 | Counting the share a scratch erased                                    | Core  |
@@ -526,10 +553,11 @@ The split, by concern:
 | Evaluating drives, reading the tilt and the clock, drawing every frame | Host  |
 | Drawing strokes, transitions and fades                                 | Host  |
 
-A native host keeps one core object per drawn body. It hands the object each new tree and each input as it happens, such
-as a drag's travel or a finger's sample over a scratched node, and the object answers with the value to draw, the rest
-to animate to, and the actions to send. The host reports when an animation finishes, and the core decides whether that
-is a `Settled`.
+A native host keeps one core object per drawn body. It hands the object each new tree, each `SetValue` and each input as
+it happens, such as a drag's travel or a finger's sample over a scratched node, in one synchronous call on the thread
+that draws the body, before it draws, and the object answers in that call with the value to draw, the rest to animate
+to, and the actions to send. The host reports when an animation finishes, and the core decides whether that is a
+`Settled`.
 
 The core checks each tree before a host draws it, beside its check of inline images, visiting nodes depth first, parents
 before children, values before the drives that read them. What fails a check is dropped, and the tree draws without it
@@ -545,14 +573,30 @@ rather than failing the stream:
 - A `Driven` argument that fails a drive's check makes its `Materials` node fall back with `InvalidStack`, as any wrong
   argument does.
 - A transition is dropped when its id repeats an earlier transition's, or past the first 16 transitions.
+- A `SetValue` is dropped when its id names no value in the current tree.
 
 A host may decline an input on a surface, or on one axis where the host owns that axis, such as the expanded card's pull
-to close or a scrolling list. The tree then draws at its declared values, and accessibility actions still work.
+to close or a scrolling list. The tree then draws at the values the host has, and accessibility actions still work.
+
+## Trade-offs
+
+- Values belong to the host, and a tree only starts them. A tree that declared the current value on every send would
+  need to say which rest it answers, or two rests before the worker replies would move the value backwards. A command
+  the product sends when it means to move a value has no echo to reconcile, at the cost of one item kind on the render
+  stream.
+- The sources a drive reads and the inputs that move a value are closed sets in this version.
+
+## Open questions
+
+- Product-defined motion, where the product computes what the host draws every frame, is out of scope and will be
+  proposed separately.
 
 ## Appendix: product examples
 
 The examples use the React renderer of the Product SDK. Its props mirror the wire types with plain numbers, and the
-names are illustrative. Each shows what the product declares, what the host does on its own, and what the product hears.
+names are illustrative. `setValue(id, step, animation?)` sends a `SetValue` on the body's stream, with the value's own
+animation when none is given; it is the only way a product moves a value, since a re-render repeats `initial` and the
+host ignores it. Each shows what the product declares, what the host does on its own, and what the product hears.
 
 ### Animation on tap
 
@@ -562,7 +606,7 @@ A heart that pops on each tap. The value counts taps, and a period of 1 makes ev
 <Box
   value={{
     id: "like",
-    value: likes,
+    initial: likes,
     period: 1,
     inputs: [{ tap: {} }],
     animation: { timed: [400, "Linear"] },
@@ -584,7 +628,8 @@ A heart that pops on each tap. The value counts taps, and a period of 1 makes ev
 ```
 
 A tap steps the value from `likes` to `likes + 1`, and the host runs it over 400 ms, so the scale reads 1, 1.3, 1. The
-product hears `Settled { value: likes + 1 }` and redraws with the new count, which the host treats as a confirmation.
+product hears `Settled { value: likes + 1 }` and redraws with the new count; the redraw repeats `initial`, which moves
+nothing.
 
 ### Turning a card
 
@@ -595,7 +640,7 @@ swap at the quarter turn, where the card is edge-on.
 <Box
   value={{
     id: "turn",
-    value: side,
+    initial: side,
     period: 2,
     animation: { spring: [500, 150] },
     action: "turn",
@@ -605,10 +650,10 @@ swap at the quarter turn, where the card is edge-on.
   onValue={(event) => event.tag === "Settled" && setSide(event.value)}
 >
   <Box drive={[turn(0), shown(1)]}>
-    <Front onTurn={() => setSide(side + 1)} />
+    <Front onTurn={() => setValue("turn", side + 1)} />
   </Box>
   <Box drive={[turn(-180), shown(0)]}>
-    <Back onTurn={() => setSide(side + 1)} />
+    <Back onTurn={() => setValue("turn", side + 1)} />
   </Box>
 </Box>;
 
@@ -631,8 +676,8 @@ const shown = (atRest: number) => ({
 });
 ```
 
-The host turns the card under the finger and springs it to the nearest side. A button that calls `setSide` redraws with
-the next side, and the host animates the same turn.
+The host turns the card under the finger and springs it to the nearest side. A button that calls `setValue` moves the
+value one step, and the host animates the same turn and reports `Settled`, which sets `side`.
 
 ### Dragging to confirm
 
@@ -644,7 +689,7 @@ moves it one step.
   <Box
     value={{
       id: "confirm",
-      value: confirmed ? 1 : 0,
+      initial: confirmed ? 1 : 0,
       animation: { spring: [300, 0] },
       action: "confirm",
       label: "Confirm",
@@ -732,7 +777,7 @@ the cover is erased it moves to 1, which fades out the rest.
     fillMaxHeight
     value={{
       id: "cover",
-      value: revealed ? 1 : 0,
+      initial: revealed ? 1 : 0,
       animation: { timed: [300, { cubicBezier: [0.42, 0, 0.58, 1] }] },
       action: "cover",
       label: "Reveal",
@@ -757,8 +802,8 @@ the cover is erased it moves to 1, which fades out the rest.
 
 The cover is erased under the finger on the device. The material reads the erased cells to draw flaking edges, and
 without materials the plain `Cover` is erased the same way. The product hears `Settled { value: 1 }` once and keeps the
-result by declaring 1, so the card opens revealed next time. A tap reveal is the same value with `{ tap: {} }` among its
-inputs, and a dissolve is a material's threshold driven from the value through a `Driven` argument.
+result in its own state, so the cover starts at 1 on the next stream. A tap reveal is the same value with `{ tap: {} }`
+among its inputs, and a dissolve is a material's threshold driven from the value through a `Driven` argument.
 
 ### A status that appears, changes and leaves
 
