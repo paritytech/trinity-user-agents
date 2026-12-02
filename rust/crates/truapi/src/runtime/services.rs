@@ -410,10 +410,12 @@ impl RuntimeServices {
 		self.balance_platform.get().cloned()
 	}
 
+	/// Install the host's face store once, returning whether this call installed it.
 	pub fn install_pocket_face_store(&self, store: Arc<dyn crate::PocketFaceStore>) -> bool {
 		self.pocket_faces.set(store).is_ok()
 	}
 
+	/// The optional store shared by this host's Pocket renders.
 	pub fn pocket_face_store(&self) -> Option<&dyn crate::PocketFaceStore> {
 		self.pocket_faces.get().map(Arc::as_ref)
 	}
