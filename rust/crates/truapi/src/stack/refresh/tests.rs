@@ -1456,19 +1456,29 @@ fn the_first_imported_copy_pins_the_tld() {
 /// The stored copy of a stack allowed reserved values pins it. Started once
 /// without them, as a CLI command run without `--allow-reserved-values` does,
 /// the stack is refused instead of fetched again, so a copy its server serves
-/// then cannot replace the one that pins it.
+/// then cannot replace the one that pins it. That holds for a copy that names
+/// the `dot` TLD and for one that names one of Polkadot's genesis hashes.
 #[test]
 fn a_stored_copy_that_needs_reserved_values_is_refused_without_them_and_kept() {
-	let record = stored_test_record(&reserved_test_descriptor(2), START as i64);
-	let records = holding(record.clone());
-	let (host, fetches) = fetching_host(vec![published(&bundled())]);
-	let (link, _) = sign_test_descriptor(&bundled());
-
-	let refused = import(&link, records.clone(), &host).err();
+	let polkadot_people = crate::stack::POLKADOT_PEOPLE_GENESIS;
+	let refused_and_kept = |stored_copy: serde_json::Value| {
+		let record = stored_test_record(&stored_copy, START as i64);
+		let records = holding(record.clone());
+		let (host, fetches) = fetching_host(vec![published(&bundled())]);
+		let (link, _) = sign_test_descriptor(&bundled());
+		let refused = import(&link, records.clone(), &host).err();
+		(refused, fetches.load(Ordering::SeqCst), stored(&records) == Some(record))
+	};
 
 	assert_eq!(
-		(refused, fetches.load(Ordering::SeqCst), stored(&records)),
-		(Some(StackError::ReservedTld { tld: "dot".to_string() }), 0, Some(record))
+		[
+			refused_and_kept(reserved_test_descriptor(2)),
+			refused_and_kept(published_test_descriptor(2, "first", polkadot_people)),
+		],
+		[
+			(Some(StackError::ReservedTld { tld: "dot".to_string() }), 0, true),
+			(Some(StackError::ReservedGenesis { genesis_hash: polkadot_people }), 0, true),
+		]
 	);
 }
 
