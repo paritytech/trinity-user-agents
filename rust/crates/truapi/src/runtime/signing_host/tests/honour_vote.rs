@@ -6,8 +6,8 @@ use truapi::{
 	api::Honour,
 	latest::{HonourAction, HonourDirection},
 	versioned::honour::{
-		HostHonourClearError, HostHonourClearRequest, HostHonourStatusSubscribeItem,
-		HostHonourStatusSubscribeRequest, HostHonourVoteError, HostHonourVoteRequest,
+		HostHonourClearRequest, HostHonourStatusSubscribeItem, HostHonourStatusSubscribeRequest,
+		HostHonourVoteError, HostHonourVoteRequest,
 	},
 };
 
@@ -49,7 +49,7 @@ fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 
 /// A People chain with `Honour` from before PR 257, whose only People ring
 /// has no keys, so the signed-in user is not a full person.
-fn people_chain_without_rings() -> Vec<(&'static str, String)> {
+fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
 	let mut answers = people_chain(PEOPLE_METADATA);
 	answers.extend([
 		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
@@ -76,19 +76,23 @@ fn active_runtime(
 	(dir, product_runtime(services, authority))
 }
 
-fn vote(
-	runtime: &ProductRuntimeHost<WalletAccountHolder>,
-) -> Result<(), CallError<HostHonourVoteError>> {
-	let cx = CallContext::default();
+/// Fails the test when `call` does not finish in 30 seconds, which happens
+/// when it waits on a chain read the stub does not answer.
+fn run_with_timeout<T>(call: impl Future<Output = T>) -> T {
 	futures::executor::block_on(async {
 		futures::select! {
-			result = Honour::vote(runtime, &cx, vote_request()).fuse() => result,
+			result = call.fuse() => result,
 			_ = futures_timer::Delay::new(std::time::Duration::from_secs(30)).fuse() => {
-				panic!("the vote blocked on a chain read the stub does not answer")
+				panic!("the call did not finish in 30 seconds")
 			}
 		}
 	})
-	.map(|_| ())
+}
+
+fn vote(
+	runtime: &ProductRuntimeHost<WalletAccountHolder>,
+) -> Result<(), CallError<HostHonourVoteError>> {
+	run_with_timeout(Honour::vote(runtime, &CallContext::default(), vote_request())).map(|_| ())
 }
 
 /// A product can tell a host that cannot vote from a vote that failed, and
@@ -104,7 +108,7 @@ fn people_chain_without_honour_unsupported() {
 
 	let voted = vote(&runtime);
 
-	assert!(matches!(voted, Err(CallError::<HostHonourVoteError>::Unsupported)), "{voted:?}");
+	assert_eq!(voted, Err(CallError::Unsupported));
 	assert!(platform.honour_reviews.lock().unwrap().is_empty());
 }
 
@@ -121,26 +125,20 @@ fn clear_without_clear_call_unsupported() {
 		subject: v01::HonourSubject::Product("chess.dot".to_owned()),
 	});
 
-	let cx = CallContext::default();
-	let cleared = futures::executor::block_on(async {
-		futures::select! {
-			result = Honour::clear(&runtime, &cx, request).fuse() => result,
-			_ = futures_timer::Delay::new(std::time::Duration::from_secs(30)).fuse() => {
-				panic!("the clear blocked on a chain read the stub does not answer")
-			}
-		}
-	});
+	let cleared = run_with_timeout(Honour::clear(&runtime, &CallContext::default(), request));
 
-	assert!(matches!(cleared, Err(CallError::<HostHonourClearError>::Unsupported)), "{cleared:?}");
+	assert_eq!(cleared, Err(CallError::Unsupported));
 	assert!(platform.honour_reviews.lock().unwrap().is_empty());
 }
 
+/// Without a signed-in session there is no key to vote with, so a vote fails
+/// with `Denied`.
 #[test]
-fn vote_without_session_denied() {
+fn vote_without_session_denial() {
 	let (services, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
 	let runtime = product_runtime(services, authority);
 
-	assert!(matches!(vote(&runtime), Err(CallError::Denied)));
+	assert_eq!(vote(&runtime), Err(CallError::Denied));
 }
 
 /// A product learns that the user is not a full person only after the user
@@ -148,7 +146,7 @@ fn vote_without_session_denied() {
 #[test]
 fn not_eligible_after_notice_sheet() {
 	let platform = Arc::new(StubPlatform {
-		rpc_method_responses: people_chain_without_rings(),
+		rpc_method_responses: people_chain_with_empty_ring(),
 		..Default::default()
 	});
 	let (_dir, runtime) = active_runtime(platform.clone());
@@ -178,9 +176,9 @@ fn not_eligible_after_notice_sheet() {
 /// A host that declines without showing the notice must not hand the product
 /// the reason, or a product could probe personhood through such a host.
 #[test]
-fn declined_notice_without_reason() {
+fn notice_decline_without_reason() {
 	let platform = Arc::new(StubPlatform {
-		rpc_method_responses: people_chain_without_rings(),
+		rpc_method_responses: people_chain_with_empty_ring(),
 		honour_declined: true,
 		..Default::default()
 	});
@@ -203,14 +201,11 @@ fn status_subscription_end_after_none() {
 		subject: v01::HonourSubject::Product("chess.dot".to_owned()),
 	});
 
-	let statuses = futures::executor::block_on(async {
-		let statuses = Honour::status_subscribe(&runtime, &CallContext::default(), request).await;
-		futures::select! {
-			statuses = statuses.collect::<Vec<_>>().fuse() => statuses,
-			_ = futures_timer::Delay::new(std::time::Duration::from_secs(30)).fuse() => {
-				panic!("the subscription kept polling after `None`")
-			}
-		}
+	let statuses = run_with_timeout(async {
+		Honour::status_subscribe(&runtime, &CallContext::default(), request)
+			.await
+			.collect::<Vec<_>>()
+			.await
 	});
 
 	assert_eq!(
