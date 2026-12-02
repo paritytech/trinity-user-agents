@@ -3,11 +3,13 @@
 //! whose timing a test drives.
 
 use core::{future::Future, time::Duration};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
-use futures::future::{BoxFuture, Either, ready};
+use core::future::ready;
+
+use futures::future::{BoxFuture, Either};
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
 
@@ -34,8 +36,8 @@ impl Timer for RealTimer {
 	}
 
 	fn now(&self) -> Duration {
-		static ORIGIN: OnceLock<Instant> = OnceLock::new();
-		ORIGIN.get_or_init(Instant::now).elapsed()
+		static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+		ORIGIN.elapsed()
 	}
 }
 

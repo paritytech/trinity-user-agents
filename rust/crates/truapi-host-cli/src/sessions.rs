@@ -7,7 +7,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use truapi::host_logic::dotns_gateway::is_lite_label;
 
@@ -132,8 +131,7 @@ impl PairedHostStoreLock {
 			.write(true)
 			.open(&path)
 			.with_context(|| format!("open paired host lock {}", path.display()))?;
-		file.lock_exclusive()
-			.with_context(|| format!("lock paired hosts {}", path.display()))?;
+		file.lock().with_context(|| format!("lock paired hosts {}", path.display()))?;
 		Ok(Self { file })
 	}
 }
@@ -914,10 +912,7 @@ pub fn validate_name(name: &str) -> Result<(), SessionNameError> {
 /// session users can create or switch to.
 pub fn validate_selectable_name(name: &str) -> Result<(), SessionNameError> {
 	validate_name(name)?;
-	if name == DEFAULT_SESSION_NAME {
-		return Err(SessionNameError::Reserved);
-	}
-	Ok(())
+	(name != DEFAULT_SESSION_NAME).ok_or(SessionNameError::Reserved)
 }
 
 /// Select the Lite username prefix for auto-accounts owned by a session.
