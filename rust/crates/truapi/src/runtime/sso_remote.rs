@@ -288,7 +288,7 @@ pub async fn wait_for_sso_remote_response<T>(
 				Ok(reason) => disconnect_error(reason),
 				Err(_) => SsoRemoteResponseError::LocalDisconnected,
 			},
-			None => futures::future::pending::<SsoRemoteResponseError>().await,
+			None => core::future::pending::<SsoRemoteResponseError>().await,
 		}
 	}
 	.fuse();

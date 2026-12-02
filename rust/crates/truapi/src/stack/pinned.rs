@@ -30,10 +30,7 @@ impl Pinned {
 	///
 	/// Fails with [`StackError::PinnedFieldChanged`] naming the field.
 	pub fn refuse_change(&self, copy: &Descriptor) -> Result<(), StackError> {
-		if copy.tld != self.tld {
-			return Err(StackError::PinnedFieldChanged { field: "tld" });
-		}
-		Ok(())
+		(copy.tld == self.tld).ok_or(StackError::PinnedFieldChanged { field: "tld" })
 	}
 }
 

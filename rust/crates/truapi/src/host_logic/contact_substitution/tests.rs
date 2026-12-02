@@ -33,8 +33,8 @@ fn one_person_paid_twice_is_substituted_twice() {
 
 	let out = substitute(&call, &[(HANDLE, Some(ACCOUNT))]).expect("both are found");
 
-	assert_eq!(out.windows(32).filter(|w| *w == ACCOUNT).count(), 2);
-	assert!(!out.windows(32).any(|w| w == HANDLE));
+	assert_eq!(out.array_windows::<32>().filter(|w| **w == ACCOUNT).count(), 2);
+	assert!(!out.array_windows::<32>().any(|w| *w == HANDLE));
 }
 
 #[test]
@@ -45,8 +45,8 @@ fn several_contacts_in_one_call_each_get_their_own_account() {
 	let out = substitute(&call, &[(HANDLE, Some(ACCOUNT)), (OTHER_HANDLE, Some(OTHER_ACCOUNT))])
 		.expect("both are found");
 
-	assert!(out.windows(32).any(|w| w == ACCOUNT));
-	assert!(out.windows(32).any(|w| w == OTHER_ACCOUNT));
+	assert!(out.array_windows::<32>().any(|w| *w == ACCOUNT));
+	assert!(out.array_windows::<32>().any(|w| *w == OTHER_ACCOUNT));
 }
 
 #[test]
@@ -86,8 +86,8 @@ fn one_contact_declared_twice_is_still_substituted() {
 	let out = substitute(&call, &[(HANDLE, Some(ACCOUNT)), (HANDLE, Some(ACCOUNT))])
 		.expect("naming one contact twice names a contact the call names");
 
-	assert_eq!(out.windows(32).filter(|w| *w == ACCOUNT).count(), 2);
-	assert!(!out.windows(32).any(|w| w == HANDLE));
+	assert_eq!(out.array_windows::<32>().filter(|w| **w == ACCOUNT).count(), 2);
+	assert!(!out.array_windows::<32>().any(|w| *w == HANDLE));
 }
 
 /// Deduplicating declarations must not excuse one that is genuinely absent.
