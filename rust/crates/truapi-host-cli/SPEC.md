@@ -291,6 +291,7 @@ Commands:
 | `attest` | Attest a given mnemonic's identity, wait for its ring membership, and print it as JSON. |
 | `network-check` | Resolve the network and print its routing as JSON, without contacting a chain. |
 | `stack` | Create, publish, check and bundle Trinity stack descriptors (section 6.7). |
+| `materials` | Resolve a card face's materials as a phone would (section 6.8). |
 
 ### 4.1 Global logging option
 
@@ -336,9 +337,9 @@ concurrent peers under one host do not share a trace key.
 
 `--chain-backend <rpc|light-client>` selects how chains are reached, `rpc` by
 default (§14.3). `TRUAPI_CHAIN_BACKEND` supplies the same value; clap resolves an
-explicit flag over it. The option is global. With a stack it fails at
-startup, for every command; another combination the light client cannot serve
-fails when the command resolves its network, before it starts.
+explicit flag over it. The option is global. A stack whose descriptor names no
+light spec for a chain the light client runs fails when the command resolves
+its network, before it starts.
 
 ### 4.4 Global stack option
 
@@ -346,7 +347,7 @@ fails when the command resolves its network, before it starts.
 stack instead of a built-in network (§14.1). `HOST_CLI_STACK` supplies the same
 value when the flag is absent, and a blank value is unset. The option is global.
 `stack` and `update` do not run against it, but still refuse it next to
-`--network` or `--chain-backend light-client`.
+`--network`.
 
 ### 4.5 Global network option
 
@@ -541,14 +542,15 @@ The product includes a development-only blocking tag before product code:
 ```
 
 The script installs the shared browser container and publishes
-`window.__HOST_API_CLIENT__`. SDK calls and authorization requests use this
-stable client, sharing one WebSocket and one Rust execution. The container
-consumes `window.__truapi_localhost` during startup. HTTP and WebSocket share the
-same TCP port. After a disconnect, the SDK replaces the socket. Calls and
-subscriptions already sent fail and are not replayed. Calls not yet sent go out
-on the replacement once its handshake completes. Older SDKs use the compatibility
-`window.__HOST_API_PORT__` MessagePort, which requires a page reload after a
-disconnect.
+`window.__HOST_API_TRANSPORT__`, a frame channel the SDK builds its own client
+over. SDK calls and authorization requests share one WebSocket and one Rust
+execution. The container consumes `window.__truapi_localhost` during startup.
+HTTP and WebSocket share the same TCP port. After a disconnect, the host
+replaces the socket. Calls and subscriptions already sent fail and are not
+replayed. Calls not yet sent go out on the replacement once its handshake
+completes. Older SDKs use the compatibility `window.__HOST_API_PORT__`
+MessagePort, which behaves the same way and reports what was lost as a
+`HostFailure` error.
 Production builds must omit the tag.
 
 On Unix the wrapped command is the leader of a process group retained by the
@@ -583,7 +585,7 @@ print the rule's code, such as `refused (bad-signature): ...`.
 | `keygen --out <file>` | Creates `<file>` readable by its owner only, refusing an existing file, writes a new 0x-prefixed secret key and prints its public key. |
 | `publish <model> --generation <g> --out <dir>` | Renders the model as a `$v: 1` descriptor, checks it, signs it with `--signing-key-file` when given, and writes `<dir>/.well-known/trinity-stack.json`. With `--url` it checks the URL first and prints the stack's link. |
 | `verify <stack> [--key <k>]` | Reads a link, URL or local file and prints a JSON report: `signed`, `envelope`, `stale`, `expired` and the `descriptor`. Exits non-zero when a rule is broken or the stack is past `expiresAt`; a stale copy only reports. |
-| `bundle <stack> --key <k> --out <file> [--skip-same-projection]` | Fetches and verifies a signed stack and writes the copy a host build ships. The existing `<file>` counts as the stored copy, so a lower `sequence` is refused as a rollback, and an expired copy is refused. A fetched copy whose `tld` differs from `<file>`'s is refused, since every derived account changes, and so is one whose `id` differs, since every session and account moves to another namespace, also when `<file>` was signed with another key; a `<file>` whose `tld` cannot be read is refused too. Remove `<file>` to bundle such a copy on purpose. With `--skip-same-projection`, a fetched copy that a `<file>` that verifies matches in every field the CLI reads (§14.1), `expiresAt` and `validUntil` leaves `<file>` untouched and reports it as current; a copy the CLI cannot run on is always written. `scripts/update-stacks.sh` passes it. |
+| `bundle <stack> --key <k> --out <file> [--skip-same-projection] [--light-specs <specs>]` | Fetches and verifies a signed stack and writes the copy a host build ships. The existing `<file>` counts as the stored copy, so a lower `sequence` is refused as a rollback, and an expired copy is refused. A fetched copy whose `tld` differs from `<file>`'s is refused, since every derived account changes, and so is one whose `id` differs, since the CLI names the network by it, also when `<file>` was signed with another key; a `<file>` whose `tld` cannot be read is refused too. Remove `<file>` to bundle such a copy on purpose. With `--skip-same-projection`, a fetched copy that a `<file>` that verifies matches in every field the CLI or the core reads (§14.1), its light specs, `expiresAt` and `validUntil` leaves `<file>` untouched and reports it as current; a copy the CLI cannot run on is always written. `scripts/update-stacks.sh` passes it. With `--light-specs`, the light specs the copy names for the relay, People, Asset Hub and Bulletin are fetched, checked against it and written to `<specs>` as a JSON object from `sha256` to spec text; a spec that is not named, cannot be fetched or fails the check writes nothing. The script passes it for each stack with a `stacks/light-specs/<name>.json`, which the binary ships (§14.3). |
 | `link <url> [--key <k>]` | Prints the `polkadotapp://stack` link that carries the pointer, and its QR code. |
 
 `publish` keeps `sequence` in the `--state` file: unchanged content keeps it,
@@ -593,16 +595,46 @@ both writes are atomic. Keep it outside anything a wipe deletes.
 
 Fetches refuse redirects, time out after ten seconds and read at most 1 MiB.
 
+### 6.8 Top-level `materials`
+
+```sh
+truapi-host materials resolve <face.json> [--materials <dir>] [--metal] [--out <dir>] [--base-path <dir>]
+```
+
+`materials resolve` reads a card face as the generated client writes a renderer
+tree and prints what its `Materials` nodes resolve to, with the same core a
+phone uses: one `materials:` block each time that changes, with one line per node
+(`node <n>: loading`, `node <n>: ready, 1 layer`, `node <n>: ready, <k> layers`
+or `node <n>: plain, <reason>`). It exits once no node is loading. A material Bulletin does not
+answer within 30 seconds draws plain as `NotFound`.
+
+| Option | Behavior |
+| --- | --- |
+| `--materials <dir>` | Keeps each file in `<dir>` first, as a fetch from Bulletin would, printing `kept <file> 0x<id>` or `refused <file>: <reason>`. A file the database cannot save stops the command with an error. A face naming only kept materials resolves without Bulletin. |
+| `--metal` | Builds Metal shaders, as iOS draws, instead of GLSL ES 3.00, as Android does. |
+| `--out <dir>` | Writes each ready layer's shaders as `node<n>-layer<k>.vert` and `.frag` (or `.vertex.metal` and `.fragment.metal`), and what feeds them (uniform blocks, uniforms, textures) as `node<n>-layer<k>.txt`. |
+
+The face is resolved on a Pocket card, the only surface that draws materials in
+this release, with shaders that filter 32-bit float images themselves. Kept
+materials live in their own core database under
+`<base-path>/v2/<network>/materials`, apart from every signing host's, so a
+later run draws them without the files or Bulletin.
+
 ## 7. Product identifiers and switching
 
 Accepted product identifiers are:
 
-- a name ending in a dotNS TLD (`.dot`, `.paseo` or `.testnet`);
+- a name ending in `.dot` or in the TLD of the stack the host runs;
 - `localhost`; or
 - a string beginning with `localhost:`.
 
 Identifiers are trimmed, Unicode-NFC normalized, and lowercased. For example,
 `" Dotli.DOT "` becomes `dotli.dot`.
+
+On a stack whose TLD is not `dot`, a name ending in `.dot` selects the same
+name under the stack's TLD, because the stack's own dotNS registry resolves it:
+on `paseo`, `dotli.dot` is the product `dotli.paseo`. The host shows that id,
+and it is the id that scopes everything below.
 
 Other identifiers, including an ordinary `example.com`, are rejected.
 
@@ -927,10 +959,11 @@ execution, preserving Allow once, Allow always and Deny semantics. These wrapper
 are also used by the full browser container loaded by dev's first blocking
 bootstrap tag.
 
-The runner exposes `window.__HOST_WEBVIEW_MARK__`, `__HOST_API_CLIENT__`, and
+The runner exposes `window.__HOST_WEBVIEW_MARK__`, `__HOST_API_TRANSPORT__`, and
 the legacy `__HOST_API_PORT__` adapter over that same connection. Published Product
-SDK imports discover the host automatically. Scripts using an older SDK's
-legacy port must be rerun after a host disconnect.
+SDK imports discover the host automatically. The injected transport serves one
+client, so a script that imports an SDK built on it takes the connection over
+from the `truapi` global.
 
 Scripts retain Bun/Node filesystem, environment, subprocess and module imports.
 Native networking APIs can bypass the web API wrappers; this is not
@@ -1462,20 +1495,29 @@ selected network is rejected and the old in-memory runtime remains active. The
 phrase is not written locally until the replacement runtime activates
 successfully.
 
-`/session --clear <name>` removes the durable name shown by `/session --list`,
-its identity directory, and the matching network account cached in the
-compatibility account store. `/session --clear-all` removes every such session,
-the network's signing-host bootstrap state, and every compatibility account
-record for that network. It does not remove pairing-host state, another
-network's records, externally referenced scripts, or on-chain usernames.
+`/session --clear <name>` resolves `<name>` once, as `--session` does (§12.6):
+a full username, the newest session for a username base, or a promoted
+session's original name. It removes the session that name resolves to, its
+identity directory, and the account in the default session's store whose Lite
+username is that session's name. The interactive prompt names the resolved
+session; `exec` asks nothing, so `/session --clear workbench` there clears the
+newest `workbench.NN`. `/session --clear-all` removes every listed session and
+the network's signing-host bootstrap state, the default session's accounts
+included. It does not remove pairing-host state, another network's state,
+externally referenced scripts, or on-chain usernames.
 
 The interactive UI describes the data loss and uses the existing `[y/N]`
 approval. `exec` executes these explicit one-shot commands without another
 flag or prompt. Clearing an inactive named session updates completion and keeps
 the current runtime active. Clearing the active session or all sessions first
 ends the command loop, aborts the frame server, drops the runtime, and only then
-deletes the data; the signing host exits afterward. Session clearing is
-unavailable in explicit-mnemonic mode.
+deletes the data; the signing host exits afterward. Before it stops anything, a
+clear takes the lock of the default session's account store and of each
+cleared session's (§13.7). Every one belongs to this network, so a host on
+another network never refuses the clear. When another process holds one, the
+clear is refused and nothing is removed: the interactive host keeps running,
+and under `exec` the command fails. The default session's records go before
+the directories. Session clearing is unavailable in explicit-mnemonic mode.
 
 ## 13. Persistence
 
@@ -1485,13 +1527,14 @@ The layout may contain compatibility paths as well as identity-owned paths:
 
 ```text
 <base-path>/v2/
-  accounts.json
-  accounts.json.lock
   log-level
 
   <network>/
+    stack-record.json                 # newest verified descriptor copy
     signing-host/
       current-session
+      accounts.json                   # default/bootstrap accounts
+      accounts.json.lock
       session.json                    # default/bootstrap metadata, when used
       paired-hosts.json               # default/bootstrap paired hosts, when used
       paired-hosts.json.lock
@@ -1527,6 +1570,23 @@ The layout may contain compatibility paths as well as identity-owned paths:
       storage/
         <product-file>.json
 ```
+
+`<network>` is the name everything the CLI stores for a stack is kept under. A
+built-in network's is its name, such as `paseo-next-v2`, also when `--stack`
+gives its link or URL. Any other stack's is `stack-<tag>`, where `<tag>` is the
+first 32 hex digits of the SHA-256 of the stack's id (§14.1). It follows the
+stack's id and not what its descriptor calls itself, so a fork starts with none
+of its source's sessions, accounts, pairings, or core or product storage, and a
+stack named once by a link with its key and once by its bare URL is two stacks,
+except a built-in network's, whose bare URL is read with its key. A local
+file's id is its canonical path, so a file that moves starts with new state.
+Every account store and its lock belong to one stack: the default session's is
+`<network>/signing-host/accounts.json` (§13.7). An `accounts.json` directly
+under `v2`, where earlier releases kept every stack's default session accounts,
+is left in place and not read. `network-check` prints the name as
+`state_directory`. `stack-record.json` is the core's record of the newest copy
+of the stack's descriptor it verified, which the next command starts from
+(§14.1); a local file has none.
 
 An explicit mnemonic has no account profile, but its signing runtime uses the
 default/bootstrap signing storage path for core and product state. It does not
@@ -1591,8 +1651,8 @@ Records are returned and written in stable statement-account order. `/pair`
 uses read-modify-write upsert semantics, so it updates the matching statement
 account without replacing unrelated peers. Removal deletes exactly one matching
 statement account. Both operations hold an exclusive
-`paired-hosts.json.lock`. Changes are written to a process-specific temporary
-file and renamed over the store.
+`paired-hosts.json.lock`. Changes are written to a temporary file and renamed
+over the store (§13.8).
 
 ### 13.5 Product storage
 
@@ -1658,23 +1718,44 @@ state, and other role-owned runtime data.
 - attested state; and
 - exhausted Statement Store periods.
 
-Account mutations hold an exclusive `accounts.json.lock`. Secret-file writes
-use a temporary file, flush, atomic rename, and `0600` permissions on Unix.
-The lock file can be created during a read-only cached-signer lookup.
+Each session has its own store, in its directory under its stack's (§13.1),
+so only hosts on the same stack contend for a lock. Promoting the default
+session copies its store into the new session.
+
+Account mutations hold an exclusive `accounts.json.lock`, and `accounts.json`
+is written as §13.8 describes. The lock file can be created during a read-only
+cached-signer lookup.
 
 ### 13.8 Write and corruption behavior
 
-Product and core storage writes:
+The account store, the signing host's cleartext storage, product, core and
+device storage, session metadata, paired-host records, the current-user and
+current-session pointers, the saved log level, kept light specs and stack
+records (`stack-record.json`) are all written the same way:
 
-- create parent directories;
-- write a process/id-specific temporary file;
+- create missing parent directories, `0700` on Unix;
+- write a new temporary file beside the target, created `0600` on Unix;
 - flush file data;
-- atomically rename;
+- atomically rename it over the target;
 - and sync the parent directory on Unix.
 
-Session metadata, paired-host records, and current-user/session pointers use
-temporary-file rename but do not apply the account file's explicit secret
-permissions. The saved log level also uses temporary-file rename.
+A failed write names the step that failed and the paths it was working on, and
+leaves the target as it was. Once the rename is done the write counts as
+complete: a directory that cannot be synced is logged as a warning.
+
+The other state directories, from the base path down to the network, session,
+pairing-user and materials directories and the script project root, are also
+created `0700` on Unix. The core database (`core.sqlite3` and the `-wal` and `-shm` files
+SQLite adds) and the lock files get the umask's permissions and rely on those
+directories. `installation` is created once, `0600`, and never replaced.
+
+A replaced file does not keep its mode, so a state file readable by other users
+becomes owner-only on its next write. A file written only once, such as
+`device-storage.json`, and directories that already exist keep their
+permissions, so an install made by an older version keeps them until
+`chmod -R go-rwx` is run on the base path. Files written for other programs,
+such as `stack publish` and `stack bundle` output, take the umask's
+permissions.
 
 Malformed account, session, or paired-host JSON is a startup or command error
 when that data is loaded. Malformed core JSON is warned about and loaded as
@@ -1710,22 +1791,28 @@ Every network comes from a Trinity stack descriptor
 | Identity backend | the `dub` service's first URL with `/api/v1` appended |
 | Reserved-identity suffix | `tld` |
 | `DotnsPopController` | `dotns.popController` |
+| Light specs (§14.3) | `lightSpec.sha256` of the relay, People, Asset Hub and Bulletin |
 
 The fields the CLI reads are these, `id` (the product namespace), `generation`,
 and the full `rpc` list of People, Asset Hub and Bulletin; the full list is
 compared because the Polkadot comparison below contacts the reference's nodes.
-A published copy that changes none of them makes no notice print (below).
+The core of every host also reads `contracts`, which the host builds bundle from
+the same copies, so it counts as read too. A published copy that changes none of
+these makes no notice print (below), whatever its light specs: a relay's spec
+rotates with every fresh checkpoint, and the light client fetches the one the
+descriptor names itself.
 
 A descriptor that lacks one of the three roles, gives two of them the same
-genesis hash (the host routes each role by its genesis), has a `tld` the core
-does not serve (`dot`, `paseo`, `testnet`), has the id `polkadot`, or has no
-`dub` service or no `dotns.popController` is an error for every command. The
+genesis hash (the host routes each role by its genesis), has a `tld` that is not a
+lowercase DNS label, has the id `polkadot`, or has no `dub` service or no
+`dotns.popController` is an error for every command. The
 CLI's own username reads (`register-name`, `identity-check`, `attest`) go
 through that controller without looking it up on chain; the signing host's
 core still discovers its controller on chain.
 
 The binary also ships real Polkadot's signed descriptor, from PCF's pointer, as
-`stacks/polkadot.json` with its link in `stacks/polkadot.link`. It is not a
+`stacks/polkadot.json` with the link of the known stack `polkadot` (see
+[the trinity-stack crate](../trinity-stack/README.md#known-stacks)). It is not a
 network `--network` selects: it lists Polkadot's chains, among them these, and
 the RPC nodes that tell a fork of Polkadot from Polkadot itself:
 
@@ -1752,64 +1839,88 @@ a fork. A fork made less than Polkadot's finality lag ago therefore cannot run
 until Polkadot finalizes past the fork. An endpoint with no Polkadot genesis is
 not compared. `network-check`, which contacts no chain, does not compare.
 
-A stack with the id `polkadot` cannot run, since that namespace may contain
-sessions of real Polkadot identities.
+A stack with the id `polkadot` cannot run, since the CLI would present it as
+Polkadot.
 
 `paseo-next-v2`, `previewnet` and `pcf-devnet` are built-in stacks. The binary
-ships a signed copy of each from the repository's `stacks/<name>.json`, with the link that carries
-its pointer in `stacks/<name>.link`. A command that resolves a built-in fetches
-the published descriptor (3-second timeout) and runs the RFC's `accept` with the
-shipped copy as the stored one, then uses what it returns. A published descriptor
-that answers with a non-2xx HTTP status is logged as a warning with the status
-and URL; a timeout or a failed connection is not. A published descriptor that
-changes a field the CLI reads is used and reported in one line on
-stderr with both sequences, saying it is in use and that a later release ships
-it; the line says the stack restarted from genesis when its `generation`
-changed. A newer copy that changes none of them is used without a line. A
-published copy that changes the `tld` or the `id`, or that the CLI cannot run on
-(for instance one without a `dub` service), is not used: the shipped copy stays
-in use with a warning that names the published URL, since every account derives
-under the TLD and is stored under the namespace. A refused, rolled-back or
-conflicting published copy leaves the shipped copy in use with a warning; an
-unreachable one does so without a message. A result past `expiresAt` is an
-error, and one past `validUntil` is used with a warning. `--chain-backend
-light-client` on a built-in whose descriptor in use has genesis hashes other than
-this build's light-client chain specs fails at start, since the stack restarted
-after the specs were bundled; on `pcf-devnet`, for which `truapi-provider` bundles
-no chain specs, it fails at start too. `scripts/update-stacks.sh` refreshes the
-shipped copies, and the weekly chain-spec workflow carries the refresh in one PR
-with its changeset. `truapi-host stack bundle` refuses a copy that changes the
-`tld` of the copy at `--out`, and a built-in network's copy the CLI cannot run
-on.
+ships a signed copy of each from the repository's `stacks/<name>.json`, with the
+link that carries its pointer from the trinity-stack crate's known stack of the
+same name. A command starts the core with `StackRefresh::load` on that link and
+copy. The core runs the newer of the shipped copy and the copy kept in the
+stack's state directory (`stack-record.json`, §13.1). Before a command runs, the
+CLI fetches the published descriptor when that copy was last fetched over an
+hour ago or never, as a shipped copy is, logging that it does and waiting up to
+3 seconds; RFC 1 lets a tool fetch before it runs. A failed or refused fetch
+leaves the copy's age as it was, so until a fetch brings the current copy or a
+newer one, every command fetches again. A newer copy the fetch stores is run at
+once; without one the command runs on the copy it holds, so a server that does
+not answer stops nothing. Each command also refreshes the descriptor in the
+background while it runs, and a host that runs logs when a newer copy changes a
+chain, the network or the `generation` and needs a restart, and when one moves
+an RPC URL, the `dub` service or `dotns.popController`, which the host reads only
+when it starts. A copy that changes the `tld`, or that the CLI cannot run on (for
+instance one without a `dub` service, `dotns.popController` or People, Asset
+Hub or Bulletin, or on the light client one without those light specs), is refused
+with a warning and the copy in use stays. A copy past `expiresAt` is kept, and
+commands fail on it until a newer one is published. A copy past `validUntil` is
+used with a warning.
+`scripts/update-stacks.sh` refreshes the shipped copies, and the daily
+`update-stacks.yml` workflow opens a PR with the refresh and its changeset.
+`truapi-host stack bundle` refuses a copy that changes the `tld` of the copy at
+`--out`, and a built-in network's copy the CLI cannot run on over either chain
+backend, so a shipped copy runs on both.
 
 Before a command runs, every endpoint of a stack-derived network (a built-in or a
 `--stack`) reached over RPC is asked for its genesis in parallel, and People, on
 the same connection once its genesis matches, for its `NetworkSuffix`. An
-endpoint that reports another genesis is an error; for a built-in it reports that
-the stack restarted from genesis and which descriptor is in use: the published
-one and its URL, or the bundled one because the published copy at its URL could
-not be fetched or was rejected (refused, a rollback, a conflict, a TLD or id
-change, or a copy the CLI cannot run on).
-When the bundled copy is in use because the published one could not be fetched,
-a failed check first fetches the published descriptor again (10-second timeout);
-the checks repeat only when that fetch puts the published copy in use, and
-otherwise the first error stands. A `NetworkSuffix` other than the `tld` is an error
-that prints both. An endpoint that does not answer within 3 seconds, or a People
-chain without the storage item, is logged and left to fail on first use.
-`--chain-backend light-client` is not checked.
+endpoint that reports another genesis fails the checks, since its chain may have
+restarted from genesis after the descriptor in use was published. The CLI then
+fetches the descriptor once (10-second timeout), and when that brings another
+copy it starts the core on it and repeats the checks once; otherwise the first
+error stands. A local file is not fetched again. A `NetworkSuffix` other than
+the `tld` fails the checks the same way, with an error that prints both. An endpoint that does not answer within
+3 seconds, or a People chain without the storage item, is logged and left to
+fail on first use.
+
+With `--chain-backend light-client` the endpoints are not used, and the light
+specs are checked instead (§14.3). A spec whose bytes differ from the
+descriptor's `sha256`, that implies another genesis hash than its chain's, or
+that is larger than 1 MiB is an error handled like an endpoint's wrong genesis:
+the descriptor is fetched once more. So is a
+relay spec that cannot be fetched, since every chain syncs through the relay.
+Another spec that cannot be fetched is logged, and fetched again when a command
+connects to its chain. People's `NetworkSuffix` is not compared with the `tld`
+on the light client: reading it needs a synced chain, which takes longer than a
+command may wait before it starts.
 
 `--stack` (§4.4) replaces the network with another stack. A link on any scheme or
 domain is read for its `url` and `key`; a URL is read as a pointer without a
 key; any other value is read as a local descriptor file, signed or not, with no
-key checked. A fetched stack is read with no stored copy. An unreachable stack, a
-descriptor that breaks a rule and one past `expiresAt` are errors that name the
-stack; one past `validUntil` is used with a warning. Its endpoints and People's
-`NetworkSuffix` are checked as above. `--chain-backend light-client` is
-refused with `--stack`, since the light client syncs only the networks
-`truapi-provider` bundles. `get_chain_info` reports the descriptor's
-`network`. The product namespace (the state directory) is the descriptor's `id`
+key checked. A link or URL that is not a built-in's is imported through
+`StackRefresh::import`: the first command fetches it and keeps it in the stack's
+state directory, and later commands start from that copy and fetch it before
+they run as for a built-in. A link with a built-in network's key and another
+URL is that network, fetched from the URL given. A stack without a key has no
+rollback protection, as RFC 1 says: a copy with a lower `sequence` is taken
+too. A local
+file is read on every run and never refreshed. A stack that cannot be fetched
+while none is kept, a
+descriptor that breaks a rule and one past `expiresAt` are
+errors that name the stack; one past `validUntil` is used with a warning. Its endpoints and People's
+`NetworkSuffix` are checked as above, or its light specs with `--chain-backend
+light-client`. `get_chain_info` reports the descriptor's `network`. The product
+namespace, the name the CLI prints for the network, is the descriptor's `id`
 without a trailing `-fork`, which must be a lowercase label; the `polkadot-fork`
-namespace is its full `id`, so it does not share the `polkadot` namespace.
+namespace is its full `id`, so it is not the `polkadot` namespace. Nothing is
+stored under the namespace: a stack's state is in its own directory (§13.1).
+
+The stack's id, which the core takes with the descriptor's `generation`, is the
+key of the link when it has one, and otherwise the URL. The URL of a built-in
+stack with no key is read with that stack's key, so it is verified and is the
+same stack as under its network name. A local file's id is `file:` followed by
+its canonical path: two files are two stacks, and a file that moves becomes
+another stack. A path that is not a regular file, such as the pipe `<(curl …)`
+gives or a fifo, is refused, since one such path can carry any descriptor.
 
 #### `network-check`
 
@@ -1818,20 +1929,21 @@ runs as a `--stack`, for instance a local descriptor file whose `rpc` and `dub`
 URLs are `ws://` and `http://` on loopback. An error about a stack names where
 it came from, `--stack` or `HOST_CLI_STACK`.
 
-`network-check` resolves the network as any command does, fetching only the
-descriptor, and prints as JSON `schema_version`, `network` (the product
-namespace), `namespace` (the network's TLD), `identity_backend_base`, and `ws`
-and `genesis` for `people`, `asset_hub` and `bulletin`.
+`network-check` resolves the network as any command does, fetching the
+descriptor before it runs as above, and prints as JSON `schema_version`, `network` (the product
+namespace), `state_directory` (the name the stack's state is kept under,
+§13.1), `namespace` (the network's TLD), `identity_backend_base`, and `ws` and
+`genesis` for `people`, `asset_hub` and `bulletin`.
 
 #### `pcf-devnet`
 
 PCF's devnet: Paseo's relay and Asset Hub with PCF's own People and Bulletin
-chains, from the descriptor PCF signs (`stacks/pcf-devnet.link`). Reserved
+chains, from the descriptor PCF signs (the known stack `pcf-devnet`). Reserved
 identities derive under `.dot`. The identity backend is the descriptor's `dub`
 service.
 
-Sessions are per network (`SessionCatalog::new` keys on the network id), so a
-signer provisioned on one network is not visible from another. Each network means
+Sessions and accounts are per stack (§13.1), so a signer provisioned on one
+network is not visible from another. Each network means
 its own identity on one machine, which is deliberate: the lite username and the
 statement-store allowance are per chain.
 
@@ -1920,12 +2032,29 @@ dies, a send fails, the queue fills, a message exceeds the size limit, or
 `close()` is called. The core's chain runtime then opens a new connection on its
 next call for that chain.
 
-With `light-client`, the embedded smoldot light client syncs the chains from the
-specs `truapi-provider` bundles, which cover `paseo-next-v2` and `previewnet`. It
-cannot be combined with `--stack`, nor with a built-in stack that restarted after
-those specs were bundled (§14.1). One light client per network serves the process
-and keeps each chain running after its last connection closes, so a chain syncs
-once per process.
+With `light-client`, the embedded smoldot light client syncs the chains from
+the light specs the stack's descriptor names, so it runs every built-in network
+and any `--stack`. The CLI fetches the `lightSpec.url` of the relay, People,
+Asset Hub and Bulletin with the descriptor's fetch rules (1 MiB, no redirects),
+and `truapi-provider` checks each against the descriptor's `sha256` and the
+chain's genesis hash before it loads it. The descriptor also gives the relay
+each parachain syncs through and the chains that run the statement-store
+protocol. The binary ships the light specs each built-in network's shipped
+copy names (`stacks/light-specs/<network>.json`, by `sha256`), so a built-in
+starts without the spec servers, and any stack naming one of them uses it. A
+checked spec it does not ship is kept in `light-specs/<sha256>.json` under the state
+directory (`$XDG_STATE_HOME/truapi-host`), outside any `--base-path`, and a
+later run reads it from there while it still passes the check. Keeping a spec
+removes the kept ones no run has read for 30 days. Each chain's spec is fetched
+on its own, so one that does not answer delays no other chain. A fetch that
+fails is the answer for every connect waiting on that spec, and for those of
+the next 60 seconds, so the parachains waiting on their relay's spec do not
+each fetch it again. A connect fails as a transport failure, which the chain
+runtime retries, only when the spec cannot be fetched; a spec that is wrong or
+larger than 1 MiB is refused. One light client per
+resolved stack serves the process and keeps each chain running after its last
+connection closes, so a chain syncs once per process. It stores no
+database, so every process syncs from the specs' checkpoints.
 
 CLI commands wait for the chain to sync before their first request, since
 smoldot sends nothing until then and the 30-second limit above would fail it.
@@ -2031,15 +2160,21 @@ Deliberately unavailable methods:
 - the product-initiated `Renderer/action_subscribe`, because
   `renderer_access_for` grants product Renderer access only to a `Worker`
   execution and these reports run the CLI as `App`; the host-initiated
-  `Renderer` render subscription is also unused because the CLI draws no
-  product-rendered bodies;
+  `Renderer` render subscription opens only on a signing host serving Pocket,
+  which these reports do not run;
+- the product-initiated `Renderer/failure_subscribe`, which reports only on the
+  Pocket cards a `Worker` execution draws, so these reports never hear from it;
 - all nine Coin Payment methods, which answer `CallError::Unsupported`; and
 - all four Payment methods, which answer typed `Unknown` domain errors.
 
 A successful `System/feature_supported` call returns `true` for the People,
 Bulletin and Asset Hub genesis hashes of the host's stack, the chains
-`Chain/get_chain_info` answers for, and `false` for anything else. Success means
-the method is wired, not that every feature is present.
+`Chain/get_chain_info` answers for, and `false` for anything else. A materials
+question returns `false` here: only a signing host serving Pocket
+(`--execution-kind worker` with `TRUAPI_POCKET_CARDS`) answers `true`, because
+it resolves the materials of every face its Worker renders as a phone does. The
+core answers it. Success means the method is wired, not that every feature is
+present.
 
 ### 15.2 Platform-specific semantics
 
@@ -2373,6 +2508,19 @@ implementation, pooled across every collection whose membership the signer can
 prove. An allocation already held in any collection is reused. When every
 collection is full it replaces the globally oldest replaceable slot across all of
 them; on-demand allocation for a product reports exhaustion instead.
+
+A registration prints
+
+```text
+REGISTERED in <collection> seq=<seq> ring_index=<index> block=<inclusion hash> best=<best hash>
+```
+
+only once an allowance that is not depleted (neither `max_count` nor `max_size`
+is 0) is readable at the best block of the People node the command is
+connected to, the state that node checks a statement against. `best` is that
+block. The extrinsic's block may be on a fork the node has not made best yet;
+when no best block has such an allowance within 60 seconds the command fails
+instead.
 
 ## 20. Exit status and shutdown
 

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.runtime.Composable
@@ -112,6 +113,7 @@ fun RootNavBarOverlay(
     scannerTooltipVisible: Boolean,
     openScanPanelRequests: Flow<Unit>,
     dockletTip: DockletTip?,
+    dockletAutoHideEnabled: Boolean,
     dockletInputs: Flow<DockletInput>,
     backdropSource: View?,
     onTabSelected: (BottomTab) -> Unit,
@@ -123,6 +125,7 @@ fun RootNavBarOverlay(
     onAppClose: (Long) -> Unit,
     onOffset: (Dp) -> Unit,
     onBarHeight: (Dp) -> Unit,
+    onBarHiddenFraction: (Float) -> Unit,
 ) {
     val navigationInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val threeButtonNavigation = WindowInsets.tappableElement.asPaddingValues().calculateBottomPadding() > 0.dp
@@ -131,6 +134,8 @@ fun RootNavBarOverlay(
         val drawbridge = remember(dock, maxWidth, maxHeight) { DockletDrawbridge(dock, maxWidth, maxHeight) }
         val scope = rememberCoroutineScope()
         val density = LocalDensity.current
+        val ime = WindowInsets.ime
+        val keyboardUp by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
         val nubPx = with(density) { NUB_WIDTH.toPx() }
         val flingVelocityPx = with(density) { FLING_VELOCITY_THRESHOLD.toPx() }
         val pull = remember(scope, nubPx, flingVelocityPx) { TabBarPullState(scope, nubPx, flingVelocityPx) }
@@ -148,15 +153,13 @@ fun RootNavBarOverlay(
         LaunchedEffect(Unit) {
             snapshotFlow { pull.visibleWidthPx }.collect { onOffset(with(density) { it.toDp() }) }
         }
-        // Both intrusions have to be surrendered on hide, not just the horizontal one: the height is only ever
-        // measured while the bar is composed, so without this screens keep reserving the band it used to
-        // occupy — and ChatExtensionOverlayHost reads a non-zero height as "a bar is there" and drops its own
-        // navigation-bar padding.
+        val restingHeight = maxHeight - dock.top + DockletGeometry.PillProud
+        // A hidden bar reports no width and no height: ChatExtensionOverlayHost reads a non-zero height as a bar being there.
         LaunchedEffect(barShown) {
-            if (!barShown) {
-                onOffset(0.dp)
-                onBarHeight(0.dp)
-            }
+            if (!barShown) onOffset(0.dp)
+        }
+        LaunchedEffect(barShown, restingHeight) {
+            onBarHeight(if (barShown) restingHeight else 0.dp)
         }
 
         val openCard: (DockletStep) -> Unit = { step ->
@@ -168,6 +171,10 @@ fun RootNavBarOverlay(
             cardState.changeStep(step)
             keyboardRequested = step == DockletStep.Step2
             if (step == DockletStep.Step1) focusManager.clearFocus()
+        }
+        val openSearch = {
+            openCard(DockletStep.Step2)
+            keyboardRequested = true
         }
         var searchAfterRestore by remember { mutableStateOf(false) }
         var dockletAreas by remember { mutableStateOf<ImmutableList<DockletFrame>>(persistentListOf()) }
@@ -182,18 +189,29 @@ fun RootNavBarOverlay(
                     onDockletTipDismiss()
                     if (searchAfterRestore) {
                         searchAfterRestore = false
-                        openCard(DockletStep.Step1)
+                        openSearch()
                     }
                 }
             }
         }
 
-        LaunchedEffect(barMode) {
-            if (barMode is TabBarMode.TuckedOverScreen) hideState.tuck()
+        LaunchedEffect(hideState) {
+            snapshotFlow { hideState.hiddenFraction }.collect(onBarHiddenFraction)
         }
+
         val glowMasks = rememberDockletGlowMasks()
         val barVisibility = remember { MutableTransitionState(barShown) }
         barVisibility.targetState = barShown
+        var previousBarMode by remember { mutableStateOf<TabBarMode?>(null) }
+        LaunchedEffect(barMode) {
+            val tucksOnArrival = barMode is TabBarMode.TuckedOverScreen ||
+                (barMode is TabBarMode.TuckedOverScreenIfAutoHideOn && dockletAutoHideEnabled)
+            if (tucksOnArrival) {
+                val barWasShown = previousBarMode?.showsBar == true && barVisibility.isIdle && barVisibility.currentState
+                if (barWasShown) hideState.slideTuck() else hideState.tuck()
+            }
+            previousBarMode = barMode
+        }
         val barGone by remember { derivedStateOf { barVisibility.isIdle && !barVisibility.currentState } }
         LaunchedEffect(barMode, barGone) {
             if (barMode is TabBarMode.HiddenByScreen && barGone) hideState.untuck()
@@ -204,7 +222,7 @@ fun RootNavBarOverlay(
                 searchAfterRestore = true
                 hideState.restore()
             } else {
-                openCard(DockletStep.Step1)
+                openSearch()
             }
         }
 
@@ -317,7 +335,6 @@ fun RootNavBarOverlay(
                         onAppClose = onAppClose,
                         onScanHandled = { navigate -> pull.collapsePanels(); navigate?.invoke() },
                         onScannerTooltipDismiss = onScannerTooltipDismiss,
-                        onRestingHeightChange = { if (barShown) onBarHeight(it) },
                         onBarWidthChange = pull::setBarWidth,
                     )
                 }
@@ -326,7 +343,9 @@ fun RootNavBarOverlay(
             if (barShown) {
                 DockletAutoHideEffect(
                     hideState = hideState,
+                    enabled = dockletAutoHideEnabled,
                     searchOpen = pull.scanExpanded,
+                    keyboardUp = keyboardUp,
                     tipShown = (hideState.countsAsHidden && dockletTip != null) || tooltipVisible,
                     panelExpanded = pull.appsExpanded || pull.networkStatusExpanded,
                     dockletAreas = { dockletAreas },
@@ -338,7 +357,9 @@ fun RootNavBarOverlay(
                         HiddenDockBack(hideState = hideState, restoresOnBack = barMode == TabBarMode.Main)
                     }
                 }
-                HiddenDockGlow(hideState = hideState, glowMasks = glowMasks, dockletTip = dockletTip, onTipDismiss = onDockletTipDismiss)
+                if (!keyboardUp) {
+                    HiddenDockGlow(hideState = hideState, glowMasks = glowMasks, dockletTip = dockletTip, onTipDismiss = onDockletTipDismiss)
+                }
             }
         }
     }

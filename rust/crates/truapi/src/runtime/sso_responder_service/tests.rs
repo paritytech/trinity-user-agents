@@ -8,17 +8,13 @@ use crate::{
 		sso_wire::ResponseOutcome,
 	},
 	host_logic::{
-		attestation::SigningContexts,
-		product_account::{
-			derive_identity_keypair, derive_product_subtree_keypair,
-			derive_ring_vrf_domain_entropy, derive_root_keypair_from_entropy,
-		},
+		attestation::{SigningContexts, build_lite_registration},
+		root_entropy::RootEntropy,
 		sso::pairing::{
 			ResponderIdentity, SsoStatementData, VersionedHandshakeResponse,
 			decode_app_handshake_data, decrypt_session_statement_data,
-			decrypt_v2_handshake_response, derive_x25519_keypair_from_entropy,
-			encrypt_v2_handshake_response, establish_responder_session_info,
-			generate_pairing_device_identity,
+			decrypt_v2_handshake_response, encrypt_v2_handshake_response,
+			establish_responder_session_info, generate_pairing_device_identity,
 		},
 		statement_store::build_signed_statement,
 	},
@@ -53,8 +49,8 @@ fn the_advertised_chat_key_is_the_one_the_responder_serves() {
 	else {
 		panic!("expected pairing success")
 	};
-	let registration = crate::host_logic::attestation::build_lite_registration(
-		&CHAT_ENTROPY,
+	let registration = build_lite_registration(
+		&RootEntropy::new(CHAT_ENTROPY),
 		SUFFIX,
 		[0x11; 32],
 		"headless",
@@ -98,7 +94,12 @@ fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<Si
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		crate::test_support::test_stack(NETWORK_SUFFIX, [0; 32], [0xbb; 32], None),
+		crate::test_support::test_stack(
+			NETWORK_SUFFIX,
+			[0; 32],
+			[0xbb; 32],
+			crate::test_support::UNSERVED_GENESIS,
+		),
 	)
 	.expect("signing host config is valid");
 	let services = RuntimeServices::new(
@@ -108,7 +109,7 @@ fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<Si
 		Spawner::for_test(),
 	);
 	let signing_host = SigningHost::new(services.clone());
-	futures::executor::block_on(signing_host.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	(services, signing_host)
 }
@@ -122,9 +123,17 @@ fn responder_advertises_and_signs_with_the_local_peopl_identity() {
 	// The statement identity is the network's `peopl.<suffix>` account 0, the
 	// one the pairing host resolves a username for; a `.dot` account has
 	// no lite record on a test network.
-	assert_ne!(derive_identity_keypair(&ENTROPY, "dot").unwrap().public.to_bytes(), local_identity);
+	assert_ne!(
+		RootEntropy::new(ENTROPY)
+			.derive_identity_keypair("dot")
+			.unwrap()
+			.public
+			.to_bytes(),
+		local_identity
+	);
 
-	let (_, host_encryption_public_key) = derive_x25519_keypair_from_entropy(&[0x42; 16], b"sso");
+	let (_, host_encryption_public_key) =
+		RootEntropy::new([0x42; 16]).derive_x25519_keypair(b"sso");
 	let session = responder
 		.wallet
 		.sso_session(
@@ -149,14 +158,14 @@ fn responder_advertises_and_signs_with_the_local_peopl_identity() {
 
 #[test]
 fn advertised_device_key_is_independent_of_the_identity() {
-	let (services, _signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
+	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
 
-	let secret = futures::executor::block_on(services.device_encryption_secret()).unwrap();
+	let secret = futures::executor::block_on(signing_host.device_encryption_secret()).unwrap();
 	let advertised = X25519PrivateKey::from(secret).public_key().0;
 
 	// The regression this guards: advertising the SSO channel key as the
 	// device key makes every device sharing an identity indistinguishable.
-	let (_, sso_public) = derive_x25519_keypair_from_entropy(&ENTROPY, b"sso");
+	let (_, sso_public) = RootEntropy::new(ENTROPY).derive_x25519_keypair(b"sso");
 	assert_ne!(advertised, sso_public);
 }
 
@@ -299,7 +308,7 @@ fn a_pairing_failure_is_sent_after_the_wallet_changes() {
 	)
 	.expect("the allocation is announced");
 
-	futures::executor::block_on(signing_host.activate_local_session(vec![0xCD; 16]))
+	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new([0xCD; 16])))
 		.expect("another wallet activates");
 
 	futures::executor::block_on(
@@ -364,9 +373,9 @@ fn persisted_peer_rebuilds_the_original_responder_session() {
 		statement_account_id: [0x53; 32],
 		encryption_public_key: X25519PrivateKey::from([0x64; 32]).public_key().0,
 	};
-	let statement = derive_identity_keypair(&ENTROPY, NETWORK_SUFFIX).unwrap();
-	let (encryption_secret_key, encryption_public_key) =
-		derive_x25519_keypair_from_entropy(&ENTROPY, b"sso");
+	let entropy = RootEntropy::new(ENTROPY);
+	let statement = entropy.derive_identity_keypair(NETWORK_SUFFIX).unwrap();
+	let (encryption_secret_key, encryption_public_key) = entropy.derive_x25519_keypair(b"sso");
 	let identity = ResponderIdentity {
 		statement_secret: statement.secret.to_bytes(),
 		statement_public_key: statement.public.to_bytes(),
@@ -418,8 +427,9 @@ fn replayed_disconnect_still_terminates_the_peer() {
 
 /// The service a paired host reaches, bound to `signing_host`'s wallet from `ENTROPY`.
 fn sso_service(signing_host: &SigningHost) -> SsoAccountHolderService {
-	let statement = derive_identity_keypair(&ENTROPY, NETWORK_SUFFIX).unwrap();
-	let (_, encryption) = derive_x25519_keypair_from_entropy(&ENTROPY, b"sso");
+	let entropy = RootEntropy::new(ENTROPY);
+	let statement = entropy.derive_identity_keypair(NETWORK_SUFFIX).unwrap();
+	let (_, encryption) = entropy.derive_x25519_keypair(b"sso");
 	signing_host
 		.sso_responder()
 		.open_service(statement.public.to_bytes(), encryption)
@@ -563,7 +573,7 @@ fn resource_allocation_requires_confirmation_before_allocation() {
 		&signing_host,
 		"alloc-1",
 		v1::RemoteMessage::ResourceAllocationRequest(sso_messages::ResourceAllocationRequest {
-			calling_product_id: ProductId::for_test("myapp.dot"),
+			calling_product_id: ProductId::for_test("myapp.paseo"),
 			resources: vec![api::AllocatableResource::StatementStoreAllowance],
 			on_existing: sso_messages::OnExistingAllowancePolicy::Ignore,
 		}),
@@ -581,7 +591,7 @@ fn resource_allocation_requires_confirmation_before_allocation() {
 		.lock()
 		.expect("resource allocation review list mutex poisoned");
 	assert_eq!(reviews.len(), 1);
-	assert_eq!(reviews[0].calling_product_id, ProductId::for_test("myapp.dot"));
+	assert_eq!(reviews[0].calling_product_id, ProductId::for_test("myapp.paseo"));
 }
 
 #[test]
@@ -593,20 +603,20 @@ fn native_product_reset_does_not_invalidate_remote_allocation_review() {
 		..StubPlatform::default()
 	});
 	let (_, signing_host) = signing_fixture(platform.clone());
-	let expected_secret = derive_product_subtree_keypair(
-		&derive_root_keypair_from_entropy(&ENTROPY).unwrap(),
-		&ProductId::for_test("myapp.dot"),
-	)
-	.unwrap()
-	.secret
-	.to_bytes();
-	let expected_domain =
-		derive_ring_vrf_domain_entropy(&ENTROPY, &ProductId::for_test("myapp.dot")).unwrap();
+	let entropy = RootEntropy::new(ENTROPY);
+	let expected_secret = entropy
+		.derive_product_subtree_keypair(&ProductId::for_test("myapp.paseo"))
+		.unwrap()
+		.secret
+		.to_bytes();
+	let expected_domain = entropy
+		.derive_ring_vrf_domain_entropy(&ProductId::for_test("myapp.paseo"))
+		.unwrap();
 	let service = sso_service(&signing_host);
 	let answer = service.answer(allocation_request("remote-reset"));
 	futures::pin_mut!(answer);
 	assert!(answer.as_mut().now_or_never().is_none());
-	signing_host.clear_product_state(&ProductId::for_test("myapp.dot"));
+	signing_host.clear_product_state(&ProductId::for_test("myapp.paseo"));
 	release.send(()).unwrap();
 	let Ok(Dispatch::Response(answer)) = futures::executor::block_on(answer) else {
 		panic!("expected an allocation response")
@@ -661,7 +671,7 @@ fn allocation_after_session_change(replacement: Option<Vec<u8>>) {
 
 		signing_host.disconnect().await;
 		if let Some(entropy) = replacement {
-			signing_host.activate_local_session(entropy).await.unwrap();
+			signing_host.activate_local_session(RootEntropy::new(entropy)).await.unwrap();
 		}
 		release.send(()).unwrap();
 
@@ -687,7 +697,8 @@ fn a_bound_service_cannot_follow_a_replaced_wallet() {
 		});
 		let (_, signing_host) = signing_fixture(platform.clone());
 		let service = sso_service(&signing_host);
-		futures::executor::block_on(signing_host.activate_local_session(entropy)).unwrap();
+		futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(entropy)))
+			.unwrap();
 		let Ok(Dispatch::Response(answer)) =
 			futures::executor::block_on(service.answer(allocation_request("stale-service")))
 		else {
@@ -709,7 +720,7 @@ fn allocation_request(message_id: &str) -> RemoteMessage {
 	RemoteMessage::request(
 		message_id.to_string(),
 		sso_messages::ResourceAllocationRequest {
-			calling_product_id: ProductId::for_test("myapp.dot"),
+			calling_product_id: ProductId::for_test("myapp.paseo"),
 			resources: vec![api::AllocatableResource::AutoSigning],
 			on_existing: OnExistingAllowancePolicy::Ignore,
 		},
@@ -884,8 +895,8 @@ fn deliver_subtree_request(
 	deliveries: usize,
 ) -> Vec<Result<Option<ResponderExit>, String>> {
 	let peer = paired_peer();
-	let replay_scope =
-		peer.replay_scope(derive_root_keypair_from_entropy(&ENTROPY).unwrap().public.to_bytes());
+	let replay_scope = peer
+		.replay_scope(RootEntropy::new(ENTROPY).derive_root_keypair().unwrap().public.to_bytes());
 	let (_services, signing_host) = signing_fixture(platform);
 	let session = paired_session(&signing_host);
 	let service = sso_service(&signing_host);
@@ -893,7 +904,7 @@ fn deliver_subtree_request(
 	(0..deliveries)
 		.map(|_| {
 			futures::executor::block_on(serve_statement(
-				&responder,
+				responder,
 				&service,
 				&session,
 				replay_scope,
@@ -1061,16 +1072,17 @@ fn a_replaced_activation_leaves_the_request_to_the_next_loop() {
 		..StubPlatform::default()
 	});
 	let replay_scope = paired_peer()
-		.replay_scope(derive_root_keypair_from_entropy(&ENTROPY).unwrap().public.to_bytes());
+		.replay_scope(RootEntropy::new(ENTROPY).derive_root_keypair().unwrap().public.to_bytes());
 	let (_services, signing_host) = signing_fixture(platform.clone());
 	let session = paired_session(&signing_host);
 	let replaced = sso_service(&signing_host);
-	futures::executor::block_on(signing_host.activate_local_session(ENTROPY.to_vec())).unwrap();
+	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
+		.unwrap();
 	let current = sso_service(&signing_host);
 	let responder = signing_host.sso_responder();
 	let serve = |service| {
 		futures::executor::block_on(serve_statement(
-			&responder,
+			responder,
 			service,
 			&session,
 			replay_scope,
@@ -1114,7 +1126,7 @@ fn legacy_transaction_request_uses_the_controlled_identity_account() {
 		..StubPlatform::default()
 	});
 	let (_, signing_host) = signing_fixture(platform.clone());
-	let identity = derive_identity_keypair(&ENTROPY, NETWORK_SUFFIX).unwrap();
+	let identity = RootEntropy::new(ENTROPY).derive_identity_keypair(NETWORK_SUFFIX).unwrap();
 	let payload = api::LegacyAccountTxPayload {
 		signer: identity.public.to_bytes(),
 		genesis_hash: [0xaa; 32],
@@ -1210,6 +1222,28 @@ fn product_subtree_request_is_consent_free_and_hard_derived() {
 		&signing_host,
 		"subtree-1",
 		v1::RemoteMessage::ProductSubtreeRequest(sso_messages::ProductSubtreeRequest {
+			product_id: ProductId::for_test("browse.paseo"),
+		}),
+	);
+
+	let v1::RemoteMessage::ProductSubtreeResponse(response) = response else {
+		panic!("expected product subtree response");
+	};
+	assert_eq!(response.responding_to, "subtree-1");
+	assert_eq!(response.payload, Ok(subtree_public_key("browse.paseo")));
+}
+
+/// A paired host names a product as it likes, and the subtree needs no
+/// consent. On a `paseo` wallet `browse.dot` is what paseo's registry
+/// publishes as `browse`, so the request gets that product's subtree. The
+/// subtree of Polkadot's `browse.dot` under the same seed is not handed out.
+#[test]
+fn a_paired_request_for_a_dot_name_gets_the_stacks_own_products_subtree() {
+	let (_, signing_host) = signing_fixture(Arc::new(StubPlatform::default()));
+	let response = answer(
+		&signing_host,
+		"subtree-1",
+		v1::RemoteMessage::ProductSubtreeRequest(sso_messages::ProductSubtreeRequest {
 			product_id: ProductId::for_test("browse.dot"),
 		}),
 	);
@@ -1217,16 +1251,79 @@ fn product_subtree_request_is_consent_free_and_hard_derived() {
 	let v1::RemoteMessage::ProductSubtreeResponse(response) = response else {
 		panic!("expected product subtree response");
 	};
-	let root = derive_root_keypair_from_entropy(&ENTROPY).expect("fixture entropy derives root");
-	let expected = crate::host_logic::product_account::derive_product_subtree_keypair(
-		&root,
-		&ProductId::for_test("browse.dot"),
-	)
-	.expect("fixture derives subtree")
-	.public
-	.to_bytes();
-	assert_eq!(response.responding_to, "subtree-1");
-	assert_eq!(response.payload, Ok(expected));
+	assert_eq!(
+		(response.payload, subtree_public_key("browse.paseo") == subtree_public_key("browse.dot")),
+		(Ok(subtree_public_key("browse.paseo")), false)
+	);
+}
+
+/// A paired host relays an account as a product spelled it. The wallet shows
+/// the review for the stack's own product and signs with that product's
+/// account, so the signature verifies under `myapp.paseo`'s key and not under
+/// the key of Polkadot's `myapp.dot`.
+#[test]
+fn a_relayed_vrf_request_for_a_dot_account_is_signed_as_the_stacks_own_product() {
+	let platform = Arc::new(StubPlatform { sign_vrf_confirmed: true, ..StubPlatform::default() });
+	let (_, signing_host) = signing_fixture(platform.clone());
+	let account = |product_id: &str| api::ProductAccountId {
+		dot_ns_identifier: ProductId::for_test(product_id),
+		derivation_index: api::DerivationIndex::Index(0),
+	};
+
+	let response = answer(
+		&signing_host,
+		"vrf-1",
+		v1::RemoteMessage::SignVrfRequest(sso_messages::ProductRequest {
+			calling_product_id: ProductId::for_test("myapp.dot"),
+			payload: api::HostAccountSignVrfRequest {
+				account: account("myapp.dot"),
+				transcript_label: b"pop:airdrop".to_vec(),
+				items: vec![],
+			},
+		}),
+	);
+
+	let v1::RemoteMessage::SignVrfResponse(response) = response else {
+		panic!("expected a VRF signature response");
+	};
+	let signature = response.payload.expect("the user confirms the review");
+	let verifies_under = |product_id: &str| {
+		let keypair = RootEntropy::new(ENTROPY)
+			.derive_product_keypair(
+				&ProductId::for_test(product_id),
+				crate::host_logic::product_account::index_bytes(0),
+			)
+			.expect("fixture derives a product account");
+		keypair
+			.public
+			.vrf_verify(
+				merlin::Transcript::new(b"pop:airdrop"),
+				&schnorrkel::vrf::VRFPreOut::from_bytes(&signature.pre_output).unwrap(),
+				&schnorrkel::vrf::VRFProof::from_bytes(&signature.proof).unwrap(),
+			)
+			.is_ok()
+	};
+	let reviewed: Vec<_> = platform
+		.sign_vrf_reviews
+		.lock()
+		.expect("review list mutex poisoned")
+		.iter()
+		.map(|review| (review.calling_product_id.clone(), review.request.account.clone()))
+		.collect();
+
+	assert_eq!(
+		(verifies_under("myapp.paseo"), verifies_under("myapp.dot"), reviewed),
+		(true, false, vec![(ProductId::for_test("myapp.paseo"), account("myapp.paseo"))])
+	);
+}
+
+/// The public key of `product_id`'s subtree under the fixture's seed.
+fn subtree_public_key(product_id: &str) -> [u8; 32] {
+	RootEntropy::new(ENTROPY)
+		.derive_product_subtree_keypair(&ProductId::for_test(product_id))
+		.expect("fixture derives subtree")
+		.public
+		.to_bytes()
 }
 
 #[test]

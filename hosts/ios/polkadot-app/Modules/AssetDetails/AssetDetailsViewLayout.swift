@@ -63,10 +63,9 @@ struct AssetDetailsView: View {
     @ViewBuilder
     private var expandedBody: some View {
         VStack(spacing: 16) {
-            if viewModel.showsBackupNotification {
-                backupCard()
-            } else {
-                actions()
+            actions()
+            if viewModel.showsRestoredBalanceHint {
+                restoredBalanceHint()
             }
             #if DEBUG
                 // The card stays on a wallet that holds no coinage, which is where the test
@@ -86,7 +85,7 @@ struct AssetDetailsView: View {
                 }
             #endif
 
-            #if DEBUG || TESTNET_FEATURE
+            #if DEBUG
                 HStack {
                     VStack { Divider().background(Color.fgPrimary) }
                     Text(verbatim: "Debug features")
@@ -94,18 +93,12 @@ struct AssetDetailsView: View {
                         .foregroundStyle(Color.fgPrimary)
                     VStack { Divider().background(Color.fgPrimary) }
                 }
-            #endif
 
-            #if DEBUG
                 CoinageTestDataSwitch(mode: $testDataMode)
 
                 CoinageCoinSetSwitch(set: $coinSet)
 
                 CoinageLightPad(turn: $fixedLight, lean: $fixedLean)
-            #endif
-
-            #if TESTNET_FEATURE
-                testnetTopUpButton()
             #endif
         }
     }
@@ -120,13 +113,22 @@ struct AssetDetailsView: View {
         )
     }
 
-    private func backupCard() -> some View {
-        WalletBackupNotificationCard(
-            isUpdating: viewModel.isUpdating,
-            onSync: viewModel.onBackupSync,
-            onCancel: viewModel.onBackupCancel,
-            onWhyUpdate: viewModel.onBackupWhyUpdate
-        )
+    private func restoredBalanceHint() -> some View {
+        Button {
+            viewModel.onOpenBackupSettings?()
+        } label: {
+            HStack(spacing: 0) {
+                Text(.BalanceSync.pocketHint)
+                    .typography(.bodySmall)
+                Image(.iconArrowRight20)
+                    .renderingMode(.template)
+                    .resizable()
+                    .frame(width: Constants.hintIconSize, height: Constants.hintIconSize)
+            }
+            .foregroundStyle(Color.fgSecondary)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.plain)
     }
 
     private func actions() -> some View {
@@ -199,28 +201,10 @@ struct AssetDetailsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
+}
 
-    #if TESTNET_FEATURE
-        private func testnetTopUpButton() -> some View {
-            Button {
-                viewModel.onTestnetTopUp?()
-            } label: {
-                Group {
-                    if viewModel.isTestnetTopUpInProgress {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(.fgPrimaryInverted)
-                    } else {
-                        Text(verbatim: "Faucet Top Up")
-                            .textStyle(.body14SemiBold())
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .foregroundStyle(Color.fgPrimaryInverted)
-                .background(.bgActionPrimary, in: RoundedRectangle(cornerRadius: 12))
-            }
-            .disabled(viewModel.isTestnetTopUpInProgress)
-        }
-    #endif
+private extension AssetDetailsView {
+    enum Constants {
+        static let hintIconSize: CGFloat = 16
+    }
 }

@@ -16,16 +16,12 @@ protocol MessageExchangeCoordinatorMaking {
     func makeTrUAPIHostCoordinator(
         runtimeProvider: TrUAPIHostRuntimeProviding
     ) throws -> MessageExchangeSignInHostCoordinating
-    func makeNativeHostCoordinator(
-        accountManager: ProductsAccountManaging,
-        sponsorFactory: TransactionSponsorMaking
-    ) throws -> MessageExchangeSignInHostCoordinating
 }
 
 final class MessageExchangeCoordinatorFactory {
     private let entropyManager: RootEntropyManaging
     private let storageFacade: StorageFacadeProtocol
-    private let bulletInManager: AllowanceManaging
+    private let bulletInManager: any AllowanceManaging<AccountId>
     private let statementAccountFunding: StatementAccountFunding
     private let identitySigningFallback: NonPrivateSigningFallbacking
     private let statementStoreMonitor: StatementStoreActivityMonitoring
@@ -35,7 +31,7 @@ final class MessageExchangeCoordinatorFactory {
     init(
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
-        bulletInManager: AllowanceManaging,
+        bulletInManager: any AllowanceManaging<AccountId>,
         statementAccountFunding: StatementAccountFunding,
         identitySigningFallback: NonPrivateSigningFallbacking,
         statementStoreMonitor: StatementStoreActivityMonitoring,
@@ -55,9 +51,9 @@ final class MessageExchangeCoordinatorFactory {
 
 extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
     enum Constants {
-        static let maxChatStatementSize = 500 * 1_024
-        static let maxSSOStatementSize = 500 * 1_024
-        static let maxDeviceSyncStatementSize = 500 * 1_024
+        static let maxChatStatementSize = 50 * 1_024
+        static let maxSSOStatementSize = 50 * 1_024
+        static let maxDeviceSyncStatementSize = 50 * 1_024
     }
 
     func makeChatCoordinator() throws -> MessageExchangeChatCoordinating {
@@ -142,33 +138,6 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
                     ownEncryptionPublicKey: encryptor.localPublicKey
                 )
             }
-        )
-    }
-
-    func makeNativeHostCoordinator(
-        accountManager: ProductsAccountManaging,
-        sponsorFactory: TransactionSponsorMaking
-    ) throws -> MessageExchangeSignInHostCoordinating {
-        try MessageExchangeSignInHostCoordinator(
-            ownKeyId: Chat.Contact.Own.sso(),
-            serviceFactory: makeSSOServiceFactory(),
-            signerResolver: IdentitySignerResolver(signManager: ChatSignerManager(entropyManager: entropyManager)),
-            accountManager: accountManager,
-            sponsorFactory: sponsorFactory,
-            routers: ProductRoutersFacade.sso()
-        )
-    }
-}
-
-private extension MessageExchangeCoordinatorFactory {
-    func makeSSOServiceFactory() -> MessageExchageServiceMaking {
-        MessageExchangeServiceFactory(
-            messageExchangeModeProvider: FixedMessageExchangeModeProvider(mode: .identity),
-            entropyManager: entropyManager,
-            deviceEncryptionKeyFactory: nil,
-            maxStatementSize: Constants.maxSSOStatementSize,
-            operationQueue: operationQueue,
-            logger: logger
         )
     }
 }

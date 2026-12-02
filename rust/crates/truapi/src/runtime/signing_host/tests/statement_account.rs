@@ -16,7 +16,7 @@ const INDEX: [u8; 32] = [0x5b; 32];
 
 fn signer_of_create_proof(
 	services: Arc<RuntimeServices>,
-	authority: Arc<SigningHostRole>,
+	authority: Arc<SigningHost>,
 	product: &str,
 	index: [u8; 32],
 ) -> [u8; 32] {
@@ -44,8 +44,10 @@ fn signer_of_create_proof(
 #[test]
 fn the_claimed_account_is_the_one_create_proof_signs_with_for_that_product_and_index() {
 	let (services, authority) = signing_runtime();
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
-		.expect("the local session activates");
+	futures::executor::block_on(
+		authority.activate_local_session(RootEntropy::new(ENTROPY.to_vec())),
+	)
+	.expect("the local session activates");
 	let session = authority.wallet.current_session().expect("a session is active");
 	let claimed = |product: &str, index: [u8; 32]| {
 		authority

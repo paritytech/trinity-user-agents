@@ -12,10 +12,10 @@ use crate::{
 	nft::{HandoffError, ItemKey, ItemRefusal, PurseId, StartImportError, StartOperationError},
 	nft_purse::{CreateReceiveKeyError, DepositRefusal, NftPurses},
 	platform::{NftPurseDrainDestination, ProductId},
-	runtime::ProductRuntimeHost,
+	runtime::{AccountHolder, ProductRuntimeHost},
 };
 
-impl ProductRuntimeHost {
+impl<H: AccountHolder> ProductRuntimeHost<H> {
 	/// A receive key into the purse the product named. Any product may receive
 	/// into any purse, so nothing is asked.
 	pub async fn create_nft_receive_key(
@@ -66,7 +66,10 @@ impl ProductRuntimeHost {
 			.map_err(create_cheque_failure)?;
 		let denied = latest::HostNftPurseCreateChequeError::Denied;
 		self.confirm_drain(cx, drain, denied).await?;
-		let cheque = prepared.create().await.map_err(create_cheque_failure)?;
+		let cheque = prepared
+			.create(crate::current_unix_millis())
+			.await
+			.map_err(create_cheque_failure)?;
 		Ok(latest::HostNftPurseCreateChequeResponse { cheque })
 	}
 
@@ -162,14 +165,17 @@ fn refund_failure(
 }
 
 /// A deposit this product never made is not found, one still moving is in
-/// progress, a repeated refund exists, and a refund that would move nothing
-/// is unavailable. Anything else is the host's failure.
+/// progress, a repeated refund exists, and a refund that would move nothing,
+/// or whose items another spend took meanwhile, is unavailable. Anything else
+/// is the host's failure.
 fn refund_refusal(refusal: StartOperationError) -> CallError<latest::HostNftPurseRefundError> {
 	let domain = match refusal {
 		StartOperationError::ImportNotFound => latest::HostNftPurseRefundError::ChequeNotFound,
 		StartOperationError::ImportUnsettled => latest::HostNftPurseRefundError::DepositInProgress,
 		StartOperationError::OperationExists => latest::HostNftPurseRefundError::OperationExists,
-		StartOperationError::NothingIdle => latest::HostNftPurseRefundError::ItemUnavailable,
+		StartOperationError::NothingIdle | StartOperationError::ItemUnavailable(_) => {
+			latest::HostNftPurseRefundError::ItemUnavailable
+		},
 		other => return host_failure(other),
 	};
 	CallError::Domain(domain)
@@ -252,6 +258,10 @@ fn create_cheque_failure(
 		HandoffError::Seal(SealError::LowOrderKey(_)) => {
 			let reason = latest::GenericError { reason: error.to_string() };
 			latest::HostNftPurseCreateChequeError::Other(reason)
+		},
+		HandoffError::ItemsMovesExhausted(items) => {
+			let items = items.into_iter().map(|key| latest::NftPurseItemKey(key.0)).collect();
+			latest::HostNftPurseCreateChequeError::ItemsMovesExhausted(items)
 		},
 		other => return host_failure(other),
 	};

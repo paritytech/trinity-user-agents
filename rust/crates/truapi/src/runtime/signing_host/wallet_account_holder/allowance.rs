@@ -10,7 +10,7 @@ use super::WalletAccountHolder;
 use crate::{
 	chain_runtime::RuntimeFailure,
 	host_internal::sso_messages::OnExistingAllowancePolicy,
-	host_logic::product_account::{ProductAccountError, derive_sr25519_hard_path},
+	host_logic::product_account::ProductAccountError,
 	platform::ProductId,
 	runtime::{
 		allowances::current_unix_secs,
@@ -30,9 +30,6 @@ pub enum AllowanceAllocationError {
 	/// Signing host session or authority state was unavailable.
 	#[error("{0}")]
 	Authority(#[from] AuthorityError),
-	/// The stack has no Asset Hub to claim the allowance on.
-	#[error("the stack has no Asset Hub")]
-	NoAssetHub,
 	/// Product-account key derivation failed.
 	#[error("{0}")]
 	ProductAccount(#[from] ProductAccountError),
@@ -154,7 +151,7 @@ impl WalletAccountHolder {
 			self.services.statement_store.chain_client("statement-store allowance").await?;
 		let rpc = client.rpc();
 		let chain = self.services.chain_context.get(&client).await?;
-		let network_suffix = statement_allowance::slot::read_network_suffix(rpc).await?;
+		let network_suffix = self.services.people_network_suffix(&client).await?;
 		let period = statement_allowance::slot::current_period(current_unix_secs()?);
 		let reuse_existing = matches!(policy, OnExistingAllowancePolicy::Ignore);
 
@@ -268,6 +265,9 @@ impl WalletAccountHolder {
 		product_id: &ProductId,
 		policy: OnExistingAllowancePolicy,
 	) -> Result<Vec<u8>, AllowanceAllocationError> {
+		self.with_keys::<_, AllowanceAllocationError>(session, |keys| {
+			Ok(keys.require_served(product_id)?)
+		})?;
 		self.allocate_bulletin_allowance_at(
 			session,
 			BulletinAllowanceAccount {
@@ -300,7 +300,7 @@ impl WalletAccountHolder {
 			return self.bulletin_secret(session, junctions);
 		}
 		let target = self.with_keys::<_, AllowanceAllocationError>(session, |keys| {
-			Ok(derive_sr25519_hard_path(&keys.entropy, junctions)?.public.to_bytes())
+			Ok(keys.entropy.derive_sr25519_hard_path(junctions)?.public.to_bytes())
 		})?;
 
 		let bulletin_rpc = statement_allowance::rpc::RpcClient::new(
@@ -322,7 +322,7 @@ impl WalletAccountHolder {
 			self.services.statement_store.chain_client("bulletin allowance claim").await?;
 		let people_rpc = people_client.rpc();
 		let chain = self.services.chain_context.get(&people_client).await?;
-		let network_suffix = statement_allowance::slot::read_network_suffix(people_rpc).await?;
+		let network_suffix = self.services.people_network_suffix(&people_client).await?;
 		let signer = self.personhood_signer(session).await?;
 		// Prefer light membership so switching collections cannot reset the person's budget.
 		let memberships = find_including_rings(
@@ -589,7 +589,7 @@ impl WalletAccountHolder {
 		junctions: &[&str],
 	) -> Result<Vec<u8>, AllowanceAllocationError> {
 		self.with_keys(session, |keys| {
-			Ok(derive_sr25519_hard_path(&keys.entropy, junctions)?.secret.to_bytes().to_vec())
+			Ok(keys.entropy.derive_sr25519_hard_path(junctions)?.secret.to_bytes().to_vec())
 		})
 	}
 
@@ -600,9 +600,6 @@ impl WalletAccountHolder {
 	/// account itself rather than a dedicated `//allowance//…` account, and returns
 	/// nothing: PGAS pre-warms a balance on an account the host already controls, so
 	/// there is no key to hand back.
-	///
-	/// Fails with [`AllowanceAllocationError::NoAssetHub`] when the stack names no
-	/// Asset Hub.
 	pub async fn allocate_smart_contract_allowance(
 		&self,
 		session: &AuthoritySession,
@@ -623,10 +620,7 @@ impl WalletAccountHolder {
 			.map(|key| key.public.to_bytes())
 		})?;
 
-		let asset_hub_genesis = self
-			.services
-			.asset_hub_chain_genesis_hash()
-			.ok_or(AllowanceAllocationError::NoAssetHub)?;
+		let asset_hub_genesis = self.services.asset_hub_chain_genesis_hash();
 		let asset_hub_client = ChainClient::new(
 			statement_allowance::rpc::RpcClient::new(subxt_rpcs::RpcClient::new(
 				self.services

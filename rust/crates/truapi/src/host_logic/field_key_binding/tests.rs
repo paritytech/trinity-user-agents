@@ -1,12 +1,9 @@
 use super::*;
-use crate::host_logic::product_account::{
-	SR25519_SIGNING_CONTEXT, derive_product_keypair, derive_root_keypair_from_entropy,
-};
+use crate::host_logic::{product_account::SR25519_SIGNING_CONTEXT, root_entropy::RootEntropy};
 
 fn fixture() -> (Keypair, ProductId, [u8; FIELD_KEY_BINDING_LEN]) {
 	let product = ProductId::for_test("market.dot");
-	let root = derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	let keypair = derive_product_keypair(&root, &product, [7; 32]).unwrap();
+	let keypair = RootEntropy::new([0xAB; 16]).derive_product_keypair(&product, [7; 32]).unwrap();
 	let mut binding = [0u8; FIELD_KEY_BINDING_LEN];
 	for (index, byte) in binding.iter_mut().enumerate() {
 		*byte = u8::try_from(index).unwrap();

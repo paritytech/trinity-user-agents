@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, ty
 
 use super::{
 	handoff::HandoffTag,
-	holding::HeldItem,
+	holding::TrackedHolding,
 	keys::{ItemIndex, ItemKey, ItemSlot},
 	purse::{PurseId, PurseRecord, PurseTag},
 };
@@ -28,6 +28,9 @@ pub enum KeyStanding {
 		instance: u64,
 		/// Where it sits in the derivation tree.
 		slot: ItemSlot,
+		/// Fee-less moves the NFT used, or `None` before the tracker
+		/// recorded them.
+		moves: Option<u16>,
 	},
 }
 
@@ -52,6 +55,70 @@ pub fn insert_purse(
 	tx.prepare_cached(INSERT_PURSE)?
 		.execute(named_params! { ":id": next, ":name": name, ":tag": tag.0 })?;
 	Ok(Some(PurseId(next)))
+}
+
+const INSERT_RECOVERED_PURSE: &str =
+	"INSERT INTO nft_purse (id, name, tag) VALUES (:id, :name, :tag) ON CONFLICT (id) DO NOTHING";
+
+/// Records purse `id` as backup recovery recreates it: claimed by no caller,
+/// with the empty tag, and named after its id. A purse already at `id` is
+/// kept as it is.
+pub fn insert_recovered_purse(tx: &Transaction<'_>, id: PurseId) -> Result<(), DbError> {
+	let name = format!("Recovered purse {}", id.0);
+	tx.prepare_cached(INSERT_RECOVERED_PURSE)?.execute(named_params! {
+		":id": id.0,
+		":name": name,
+		":tag": PurseTag::default().0,
+	})?;
+	Ok(())
+}
+
+const INSERT_PENDING_RECOVERY: &str =
+	"INSERT INTO nft_recovery (installation) VALUES (:installation) ON CONFLICT DO NOTHING";
+
+/// Records that backup recovery has to scan `installation`, unless it is
+/// already recorded, pending or finished.
+pub fn insert_pending_recovery(
+	tx: &Transaction<'_>,
+	installation: InstallationId,
+) -> Result<(), DbError> {
+	tx.prepare_cached(INSERT_PENDING_RECOVERY)?
+		.execute(named_params! { ":installation": installation.0 })?;
+	Ok(())
+}
+
+const MARK_RECOVERY_DONE: &str = "INSERT INTO nft_recovery (installation, done)
+	VALUES (:installation, 1) ON CONFLICT (installation) DO UPDATE SET done = 1";
+
+/// Records that backup recovery has nothing more to scan under
+/// `installation`.
+pub fn mark_recovery_done(
+	tx: &Transaction<'_>,
+	installation: InstallationId,
+) -> Result<(), DbError> {
+	tx.prepare_cached(MARK_RECOVERY_DONE)?
+		.execute(named_params! { ":installation": installation.0 })?;
+	Ok(())
+}
+
+const PENDING_RECOVERIES: &str =
+	"SELECT installation FROM nft_recovery WHERE done = 0 ORDER BY installation";
+
+/// The installations backup recovery has recorded but not finished.
+pub fn pending_recoveries(conn: &Connection) -> Result<Vec<InstallationId>, DbError> {
+	let mut statement = conn.prepare_cached(PENDING_RECOVERIES)?;
+	let rows = statement.query_map([], |row| Ok(InstallationId(row.get("installation")?)))?;
+	Ok(rows.collect::<Result<_, _>>()?)
+}
+
+const RECOVERY_FINISHED: &str = "SELECT EXISTS (SELECT 1 FROM nft_recovery)
+	AND NOT EXISTS (SELECT 1 FROM nft_recovery WHERE done = 0)";
+
+/// Whether backup recovery has read the installation registry on this
+/// install and finished every installation it found there, now and after
+/// each change.
+pub fn observe_recovery_finished(db: &Db) -> BoxStream<'static, Result<bool, DbError>> {
+	db.observe(RECOVERY_FINISHED, |statement| statement.query_row([], |row| row.get(0)))
 }
 
 const PURSES_TAGGED: &str = "SELECT id, name, tag FROM nft_purse WHERE tag = :tag ORDER BY id";
@@ -90,7 +157,28 @@ const INSERT_ITEM: &str = "INSERT INTO nft_item (key, purse, installation, idx)
 
 /// Records each key at its slot.
 pub fn insert_items(tx: &Transaction<'_>, items: &[(ItemSlot, ItemKey)]) -> Result<(), DbError> {
-	let mut statement = tx.prepare_cached(INSERT_ITEM)?;
+	execute_for_each_item(tx, INSERT_ITEM, items)
+}
+
+const INSERT_RECOVERED_ITEM: &str = "INSERT INTO nft_item (key, purse, installation, idx)
+	VALUES (:key, :purse, :installation, :idx) ON CONFLICT DO NOTHING";
+
+/// Records each key backup recovery found at its slot, keeping any key or
+/// slot already recorded as it is.
+pub fn insert_recovered_items(
+	tx: &Transaction<'_>,
+	items: &[(ItemSlot, ItemKey)],
+) -> Result<(), DbError> {
+	execute_for_each_item(tx, INSERT_RECOVERED_ITEM, items)
+}
+
+/// Runs `sql` once for each item, with its key and slot as parameters.
+fn execute_for_each_item(
+	tx: &Transaction<'_>,
+	sql: &str,
+	items: &[(ItemSlot, ItemKey)],
+) -> Result<(), DbError> {
+	let mut statement = tx.prepare_cached(sql)?;
 	for (slot, key) in items {
 		statement.execute(named_params! {
 			":key": key.0,
@@ -142,7 +230,7 @@ pub fn available_items(
 
 const KEY_STANDINGS: &str = concat!(
 	"SELECT item.key AS key, item.purse AS purse, item.installation AS installation,
-	item.idx AS idx, holding.instance AS instance, ",
+	item.idx AS idx, holding.instance AS instance, holding.moves AS moves, ",
 	spent!(),
 	" AS spent FROM nft_item AS item
 	JOIN nft_holding AS holding ON holding.key = item.key
@@ -236,22 +324,33 @@ pub fn handoff_keys(
 }
 
 const UNCONSUMED_KEYS: &str = "SELECT item.key AS key, item.purse AS purse,
-	item.installation AS installation, item.idx AS idx FROM nft_item AS item
+	item.installation AS installation, item.idx AS idx, holding.moves AS moves
+	FROM nft_item AS item LEFT JOIN nft_holding AS holding ON holding.key = item.key
 	WHERE item.key IN rarray(:keys) AND NOT EXISTS (SELECT 1 FROM nft_consumption AS spent
 	LEFT JOIN durable_tx AS tx ON tx.id = spent.tx
 	WHERE spent.key = item.key AND (spent.kind = 'HANDOFF' OR tx.status != 'FAILURE'))
 	ORDER BY item.key";
 
-/// Each of `keys` that is ours and that nothing consumed, with its slot,
-/// ordered by key. A key is consumed once it is handed off or spent by a
-/// transaction that did not fail, landed or not. No holding is needed.
+/// An item key that nothing consumed.
+pub struct UnconsumedItem {
+	/// Where the key sits in the derivation tree.
+	pub slot: ItemSlot,
+	/// Fee-less moves its NFT used, when the tracker recorded a holding.
+	pub moves: Option<u16>,
+}
+
+/// Each of `keys` that is ours and that nothing consumed, ordered by key. A
+/// key is consumed once it is handed off or spent by a transaction that did
+/// not fail, landed or not. No holding is needed.
 pub fn unconsumed_keys(
 	conn: &Connection,
 	keys: &[ItemKey],
-) -> Result<Vec<(ItemKey, ItemSlot)>, DbError> {
+) -> Result<Vec<(ItemKey, UnconsumedItem)>, DbError> {
 	let mut statement = conn.prepare_cached(UNCONSUMED_KEYS)?;
-	let rows =
-		statement.query_map(named_params! { ":keys": key_array(keys) }, keyed_slot_from_row)?;
+	let rows = statement.query_map(named_params! { ":keys": key_array(keys) }, |row| {
+		let (key, slot) = keyed_slot_from_row(row)?;
+		Ok((key, UnconsumedItem { slot, moves: row.get("moves")? }))
+	})?;
 	Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -274,18 +373,24 @@ pub fn observe_item_keys(db: &Db) -> BoxStream<'static, Result<Vec<ItemKey>, DbE
 }
 
 const UPSERT_HOLDING: &str = "INSERT INTO nft_holding
-	(key, collection, item, instance) VALUES (:key, :collection, :item, :instance)
+	(key, collection, item, instance, moves) VALUES (:key, :collection, :item, :instance, :moves)
 	ON CONFLICT (key) DO UPDATE SET collection = excluded.collection, item = excluded.item,
-		instance = excluded.instance";
+		instance = excluded.instance, moves = excluded.moves";
 
-/// Records that `key` holds `held`. The instance is stored as the
+/// Records that `key` holds `holding`. The instance is stored as the
 /// bit pattern of an `i64`, since SQLite integers are signed.
-pub fn upsert_holding(tx: &Transaction<'_>, key: &ItemKey, held: &HeldItem) -> Result<(), DbError> {
+pub fn upsert_holding(
+	tx: &Transaction<'_>,
+	key: &ItemKey,
+	holding: &TrackedHolding,
+) -> Result<(), DbError> {
+	let held = &holding.item;
 	tx.prepare_cached(UPSERT_HOLDING)?.execute(named_params! {
 		":key": key.0,
 		":collection": held.collection,
 		":item": held.item,
 		":instance": i64::try_from(held.instance).expect("instance ids fit in i64"),
+		":moves": holding.moves,
 	})?;
 	Ok(())
 }
@@ -310,6 +415,7 @@ fn key_standing_from_row(row: &Row<'_>) -> rusqlite::Result<(ItemKey, KeyStandin
 		KeyStanding::Idle {
 			instance: u64::try_from(instance).expect("stored instance ids are non-negative"),
 			slot,
+			moves: row.get("moves")?,
 		},
 	))
 }

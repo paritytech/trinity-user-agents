@@ -26,7 +26,7 @@ use super::{
 use crate::{
 	host_internal::sso_messages::OnExistingAllowancePolicy,
 	host_logic::{
-		product_account::{SR25519_SIGNING_CONTEXT, derive_sr25519_hard_path},
+		product_account::SR25519_SIGNING_CONTEXT,
 		statement_store::{StatementField, validate_unsigned_statement_signing_payload},
 	},
 	runtime::{
@@ -80,7 +80,7 @@ impl WalletAccountHolder {
 		session: &AuthoritySession,
 	) -> Result<[u8; 32], AllowanceAllocationError> {
 		self.with_keys(session, |keys| {
-			Ok(derive_sr25519_hard_path(&keys.entropy, &STATEMENT_ACCOUNT)?.public.to_bytes())
+			Ok(keys.entropy.derive_sr25519_hard_path(&STATEMENT_ACCOUNT)?.public.to_bytes())
 		})
 	}
 
@@ -108,7 +108,9 @@ impl WalletAccountHolder {
 	) -> Result<[u8; 64], BackupError> {
 		require_pointer(payload, current_unix_secs()?)?;
 		self.with_keys::<_, BackupError>(session, |keys| {
-			let keypair = derive_sr25519_hard_path(&keys.entropy, &STATEMENT_ACCOUNT)
+			let keypair = keys
+				.entropy
+				.derive_sr25519_hard_path(&STATEMENT_ACCOUNT)
 				.map_err(AllowanceAllocationError::from)?;
 			Ok(keypair
 				.secret

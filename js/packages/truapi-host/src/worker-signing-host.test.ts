@@ -5,13 +5,14 @@
 import { describe, expect, it, mock } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { createClient, createTransport } from "@parity/truapi";
+import { asProductId, createClient, createTransport } from "@parity/truapi";
 import { bytesToHex, hexToBytes } from "@parity/truapi/scale";
 import type { HexString } from "@parity/truapi/scale";
 
 import { createMockHost, mockRuntimeConfig } from "./web/create-mock-host.js";
 import { createWebWorkerPairingHostRuntime } from "./web/index.js";
 import { DEV_ACCOUNTS } from "./testing/dev-accounts.js";
+import { bundledTestStack } from "./test-support.js";
 import { wasmIsBuilt } from "./testing/require-wasm.js";
 
 const wasmUrl = new URL(
@@ -60,12 +61,30 @@ suite("worker serving a signing host", () => {
       );
     await import("./worker-runtime.js");
 
-    const { productId, ...hostConfig } = mockRuntimeConfig();
+    // A bundled stack rather than `testStack`, so building the runtime reads
+    // the stack record through the main thread before the worker is ready.
+    const {
+      productId: _productId,
+      testStack: _testStack,
+      ...config
+    } = mockRuntimeConfig();
+    const hostConfig = { ...config, stack: bundledTestStack() };
+    // A product the bundled previewnet stack serves.
+    const productId = asProductId("mock.testnet");
     const host = createMockHost();
+    const coreStorageReads: string[] = [];
+    const { coreStorage } = host.callbacks;
     const runtime = await createWebWorkerPairingHostRuntime(
       worker as unknown as Worker,
       {
         ...host.callbacks,
+        coreStorage: {
+          ...coreStorage,
+          readCoreStorage: (key) => {
+            coreStorageReads.push(key.tag);
+            return coreStorage.readCoreStorage(key);
+          },
+        },
         // The browser has blocked every device capability for this origin.
         permissionStatus: { devicePermissionStatus: async () => "Denied" },
         contacts: {
@@ -80,9 +99,17 @@ suite("worker serving a signing host", () => {
       },
       { hostConfig: hostConfig as never, role: "signing" },
     );
+    const readsBeforeReady = [...coreStorageReads];
     await runtime.activateLocalSession(DEV_ACCOUNTS.alice);
-    return { runtime, host, productId, worker };
+    return { runtime, host, productId, worker, readsBeforeReady };
   }
+
+  it("answers the stack record read before the worker is ready", async () => {
+    // The core reads its stored stack while it is built, so the main thread
+    // has to serve host calls before `ready`, or `init` waits out its timeout.
+    const { readsBeforeReady } = await signingHost();
+    expect(readsBeforeReady).toContain("StackRecord");
+  });
 
   it("reads stored permissions through the browser's device gate", async () => {
     // A host mounting a product reads these first to build the iframe `allow`
@@ -117,13 +144,21 @@ suite("worker serving a signing host", () => {
     try {
       const client = createClient(createTransport(provider));
       const created = await client.chat.createRoom({
-        roomId: "lobby",
+        roomIdSource: "lobby",
         name: "Lobby",
         icon: "",
+        config: {
+          productSource: false,
+          reactionDetails: false,
+          reportSeen: false,
+        },
       });
-      expect(created._unsafeUnwrap()).toEqual({ status: "New" });
+      const { status, roomId } = created._unsafeUnwrap();
+      expect(status).toBe("New");
+      // The core makes the id, and the host stores the room under it.
+      expect(roomId).toMatch(/^0x[0-9a-f]{64}$/);
       expect(host.getChatRooms()).toEqual([
-        { roomId: "lobby", participatingAs: "RoomHost" },
+        { roomId, participatingAs: "RoomHost" },
       ]);
     } finally {
       provider.dispose();
@@ -137,24 +172,32 @@ suite("worker serving a signing host", () => {
     );
   });
 
-  it("mints the handles contacts.pick gives a product, per session", async () => {
+  it("mints the handles contacts.pick gives a product, per product and session", async () => {
     const { runtime, productId } = await signingHost();
     const provider = await runtime.createProvider({ productId });
     try {
       const client = createClient(createTransport(provider));
       const outcome = (await client.contacts.pick({}))._unsafeUnwrap().outcome;
       if (outcome.tag !== "Picked") throw new Error(`picked ${outcome.tag}`);
-      const asAlice = await runtime.contactHandles([
+      const asAlice = await runtime.contactHandles(productId, [
         hexToBytes(STRANGER),
         hexToBytes(CONTACT),
       ]);
       expect(asAlice?.map(bytesToHex)[1]).toBe(outcome.value.handle.bytes);
       expect(bytesToHex(asAlice![0])).not.toBe(outcome.value.handle.bytes);
 
+      // Another product knows the same person by another handle.
+      const elsewhere = await runtime.contactHandles("other.testnet", [
+        hexToBytes(CONTACT),
+      ]);
+      expect(bytesToHex(elsewhere![0])).not.toBe(outcome.value.handle.bytes);
+
       // Another session keys another user's handles: an answer minted under
       // one must never be taken for the next.
       await runtime.activateLocalSession(DEV_ACCOUNTS.bob);
-      const asBob = await runtime.contactHandles([hexToBytes(CONTACT)]);
+      const asBob = await runtime.contactHandles(productId, [
+        hexToBytes(CONTACT),
+      ]);
       expect(bytesToHex(asBob![0])).not.toBe(outcome.value.handle.bytes);
     } finally {
       provider.dispose();
@@ -179,6 +222,7 @@ suite("worker serving a signing host", () => {
         data: {
           kind: "contactHandles",
           requestId: -1,
+          productId: "mock.testnet",
           accounts: new Uint8Array(33),
         },
       }),

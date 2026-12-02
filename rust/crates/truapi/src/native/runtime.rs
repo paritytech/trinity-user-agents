@@ -7,31 +7,36 @@ use std::{
 };
 
 use crate::{
-	logging::{HOST_SINK_DETAIL_MAX_CHARS, truncate_to_chars},
+	logging::CoreEvent,
 	markers,
 	platform::{
 		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-		ProductContext, ProductId,
+		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
 	},
+	time::{RealTimer, SystemClock},
 };
+use futures::StreamExt;
 use parity_scale_codec::Encode;
-use truapi::{Bytes32, api::Permissions, v01, versioned::IntoLatest};
+use truapi::{Bytes32, latest, v01, versioned::IntoLatest};
 
 use super::{
-	pocket::{NativePocketObserver, keeping_faces, observe_pocket_cards},
+	materials::{NativeMaterialsObserver, NativeMaterialsResolution, resolve_materials},
+	pocket::{NativePocketObserver, card_side, keeping_faces, observe_pocket_cards},
+	public_profile::NativePublicProfileObserver,
 	reject_undecodable_deeplink,
 	renderer::{NativeRendererObserver, NativeSubscription, observe_renderer},
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
-	ImageError, ImageReference, LoadedImage, PairedSsoPeer, PublicProfile, PublicProfileError,
-	ResponderExit, SigningHostRuntime, Spawner,
+	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
+	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner,
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
 		sso_messages::{RemoteMessage, RemoteMessageData, v1},
 	},
-	pocket_cards::{PocketAddError, PocketCardRemoval, PocketCards},
+	host_logic::root_entropy::RootEntropy,
+	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
 	runtime::{AnnouncedPairing, SsoAccountHolderService, sso_remote::sso_message_id},
 	store::{Db, core_db_config},
 };
@@ -42,10 +47,10 @@ use super::{
 	callbacks::{
 		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
 		NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
-		NativeScannerCallbacks, NativeTopUpCallbacks,
+		NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
 	},
 	config::{
-		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
+		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig,
 	},
 	errors::{HostRejection, NativeCoreDatabaseError},
@@ -54,16 +59,53 @@ use super::{
 	platform::{
 		BalanceCallbackPlatform, CallbackPlatform, ChatCallbackPlatform, ContactsCallbackPlatform,
 		FundingCallbackPlatform, GameCallbackPlatform, PaymentCallbackPlatform,
-		ScannerCallbackPlatform, TopUpCallbackPlatform,
+		ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
 	},
 };
-#[cfg(doc)]
-use crate::WorkerTransition;
+
+/// Carries both kinds of core traffic to one host's callbacks.
+///
+/// The callbacks are held weakly, so a line in flight cannot resurrect a host
+/// being torn down, and a host that has gone simply stops receiving.
+struct CallbackSink {
+	callbacks: std::sync::Weak<dyn HostCallbacks>,
+}
+
+impl crate::logging::HostSink for CallbackSink {
+	fn log(&self, marker: &str, detail: &str) {
+		if let Some(callbacks) = self.callbacks.upgrade() {
+			callbacks.on_core_log(marker.to_string(), detail.to_string());
+		}
+	}
+
+	fn event(&self, marker: &str, attributes: Vec<crate::logging::CoreAttribute>) {
+		if let Some(callbacks) = self.callbacks.upgrade() {
+			callbacks.on_core_event(marker.to_string(), attributes);
+		}
+	}
+}
+
+/// One consumer's reference on a product worker.
+///
+/// Release the claim when its owner finishes. Dropping the last handle also releases it.
+#[derive(uniffi::Object)]
+pub struct NativeWorkerClaim {
+	reference: Mutex<Option<crate::WorkerHold>>,
+}
+
+#[uniffi::export]
+impl NativeWorkerClaim {
+	/// Release this claim once, even if several owners of this handle call concurrently.
+	pub fn release(&self) {
+		let reference = self.reference.lock().expect("worker claim mutex poisoned").take();
+		drop(reference);
+	}
+}
 
 /// Process-owned native TrUAPI runtime shared by all executable connections.
 #[derive(uniffi::Object)]
 pub struct NativeTrUApiHostRuntime {
-	runtime: Arc<SigningHostRuntime>,
+	runtime: Arc<HostRuntime<SigningHost>>,
 	events: Arc<NativeEventBus>,
 	spawner: Spawner,
 	ws_bridge: Arc<SharedWsBridge>,
@@ -78,6 +120,8 @@ pub struct NativeTrUApiHostRuntime {
 	balance: OnceLock<Arc<BalanceCallbackPlatform>>,
 	/// The Pocket collection, shared with every product execution.
 	pocket: PocketCards,
+	/// The stack the runtime runs and the refresh of its descriptor.
+	stack_refresh: StackRefresh,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
@@ -102,11 +146,8 @@ impl NativeTrUApiHostRuntime {
 		// regardless of the trace level, which defaults to ERROR and so drops
 		// everything the core would otherwise say about itself. The callbacks are
 		// held weakly so a line in flight cannot resurrect a host being torn down.
-		let log_callbacks = Arc::downgrade(&callbacks);
-		let host_sink = crate::logging::set_host_sink(Arc::new(move |marker, detail| {
-			if let Some(callbacks) = log_callbacks.upgrade() {
-				callbacks.on_core_log(marker.to_string(), detail.to_string());
-			}
+		let host_sink = crate::logging::set_host_sink(Arc::new(CallbackSink {
+			callbacks: Arc::downgrade(&callbacks),
 		}));
 		// Raised through tracing rather than called directly, so a host log
 		// carries proof that the layer forwarding to this sink is alive. A host
@@ -128,11 +169,25 @@ impl NativeTrUApiHostRuntime {
 			};
 		let core_db = futures::executor::block_on(Db::open(core_db_config(directory)))
 			.map_err(unavailable)?;
-		let pocket = futures::executor::block_on(PocketCards::open(
-			core_db.clone(),
-			runtime_config.pinned_pocket_cards,
-		))
-		.map_err(unavailable)?;
+		let BundledStack { pointer, descriptor, reserved_values } = runtime_config.stack;
+		let stack_refresh = futures::executor::block_on(StackRefresh::load(
+			&pointer,
+			&descriptor,
+			reserved_values,
+			Box::new(core_db.clone()),
+			Arc::new(RealTimer),
+			Box::new(SystemClock),
+		))?;
+		let stack = stack_refresh.stack();
+		let pinned = PinnedPocketCard::privileged(stack.tld())
+			.expect("a verified stack names a dotNS TLD; qed");
+		let pocket = futures::executor::block_on(PocketCards::open(core_db.clone(), pinned))
+			.map_err(unavailable)?;
+		let signing = SigningHostConfig {
+			host: runtime_config.host,
+			stack,
+			materials_enabled: runtime_config.materials_enabled,
+		};
 		let events = Arc::new(NativeEventBus::default());
 		let platform = Arc::new(CallbackPlatform {
 			callbacks: callbacks.clone(),
@@ -140,11 +195,8 @@ impl NativeTrUApiHostRuntime {
 			storage_events: events.clone(),
 		});
 		let spawner = executor.spawner();
-		let runtime = Arc::new(SigningHostRuntime::new(
-			platform.clone(),
-			runtime_config.signing,
-			spawner.clone(),
-		));
+		let runtime =
+			Arc::new(HostRuntime::<SigningHost>::new(platform.clone(), signing, spawner.clone()));
 		assert!(
 			runtime.worker_ledger().install_worker_controller(platform.clone()),
 			"a freshly built runtime installs its worker controller once"
@@ -170,9 +222,14 @@ impl NativeTrUApiHostRuntime {
 			"a freshly built runtime installs its encrypted storage once"
 		);
 		runtime.start_core_services();
+		if let Some(secret) = runtime_config.device_encryption_key {
+			futures::executor::block_on(runtime.adopt_device_encryption_key(secret)).map_err(
+				|err| NativeRuntimeConfigError::DeviceEncryptionKeyAdoption { reason: err.reason },
+			)?;
+		}
 		if let Some(secret) = runtime_config.local_session_secret {
 			futures::executor::block_on(runtime.activate_local_session_with_identity(
-				secret,
+				RootEntropy::new(secret),
 				runtime_config.local_session_lite_username,
 			))
 			.map_err(|err| NativeRuntimeConfigError::LocalSessionActivation {
@@ -183,14 +240,15 @@ impl NativeTrUApiHostRuntime {
 			runtime,
 			events,
 			spawner,
-			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |marker, detail| {
-				forward_bridge_line(callbacks.as_ref(), marker, detail);
+			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |event| {
+				forward_bridge_event(callbacks.as_ref(), event);
 			}))),
 			worker_executions: Mutex::new(HashMap::new()),
 			top_up: OnceLock::new(),
 			payments: OnceLock::new(),
 			balance: OnceLock::new(),
 			pocket,
+			stack_refresh,
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		}))
@@ -238,9 +296,10 @@ impl NativeTrUApiHostRuntime {
 			closed: AtomicBool::new(false),
 			chat_connection: Arc::new(crate::runtime::ActionChannel::chat()),
 			renderer_connection: Arc::new(crate::runtime::ActionChannel::renderer()),
+			renderer_failures: Arc::new(crate::runtime::ActionChannel::renderer_failures()),
 			ws_bridge: self.ws_bridge.clone(),
 			bridge_token: Mutex::new(None),
-			product_control: Arc::new(Mutex::new(None)),
+			product_controls: Arc::new(Mutex::new(Vec::new())),
 		});
 
 		if product.execution_kind == ExecutableKind::Worker {
@@ -334,7 +393,7 @@ impl NativeTrUApiHostRuntime {
 	}
 
 	/// Funding session `intent` as the core holds it in full; see
-	/// [`SigningHostRuntime::funding_session`].
+	/// [`HostRuntime::funding_session`].
 	pub fn funding_session(
 		&self,
 		intent: String,
@@ -381,6 +440,18 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.funding_amount_issue(&intent, amount, spendable)
 	}
 
+	/// Show the screen funding session `intent`'s provider asked for, after
+	/// `provider_frame_requested`. Answers whether one was waiting.
+	pub fn open_provider_frame(&self, intent: String) -> bool {
+		self.runtime.open_provider_frame(&intent)
+	}
+
+	/// Whether funding session `intent`'s provider waits for its screen to be
+	/// opened, so the host can show the notice again after redrawing.
+	pub fn funding_frame_waiting(&self, intent: String) -> bool {
+		self.runtime.funding_frame_waiting(&intent)
+	}
+
 	/// Funding session `intent`'s latest quote list, while its overlay is up.
 	pub fn funding_quotes(&self, intent: String) -> Option<crate::platform::FundingQuoteList> {
 		self.runtime.funding_quotes(&intent)
@@ -392,14 +463,10 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.funding_entries()
 	}
 
-	/// Offer the funding providers the remote configuration names, then the
-	/// `bundled` ones; see [`SigningHostRuntime::set_funding_provider_config`].
-	pub fn set_funding_provider_config(
-		&self,
-		published_names: Vec<String>,
-		bundled: Vec<crate::host_logic::funding_providers::FundingProviderEntry>,
-	) -> Result<(), HostRejection> {
-		Ok(self.runtime.set_funding_provider_config(published_names, bundled)?)
+	/// Offer the funding providers the remote configuration names; see
+	/// [`HostRuntime::set_funding_provider_config`].
+	pub fn set_funding_provider_config(&self, published_names: Vec<String>) {
+		self.runtime.set_funding_provider_config(published_names);
 	}
 
 	/// Every ended funding session, as summaries newest first. The host
@@ -424,9 +491,16 @@ impl NativeTrUApiHostRuntime {
 		Ok(self.runtime.acknowledge_funding_session(&intent).await?)
 	}
 
-	/// Cancel funding session `intent` at the user's request, and say what
-	/// that did. `TooLate` asks the host to tell the user the balance was
-	/// already credited.
+	/// Cancel funding session `intent` at the user's request, whatever it
+	/// went through so far, and say what that did. While its overlay is up
+	/// the core drops `present_funding`, which the host answers by taking the
+	/// overlay down, and the session is gone (`Cancelled`). Once started, it ends
+	/// when no provider serves it; otherwise the provider is asked
+	/// (`Requested`), and before money moved a second cancel ends it. After
+	/// money moved the provider may answer with an offer, read from the
+	/// session's `cancel` and answered with `confirm_funding_cancel`.
+	/// `TooLate` asks the host to tell the user the balance was already
+	/// credited; an ended session answers `Refused`.
 	pub async fn cancel_funding(
 		&self,
 		intent: String,
@@ -538,7 +612,8 @@ impl NativeTrUApiHostRuntime {
 	}
 
 	/// Disarm `start_funding_when_quoted` for session `intent`, as the user
-	/// leaves its quotes.
+	/// goes back from its quotes and the session stays open.
+	/// `cancel_funding` disarms it too.
 	pub fn cancel_funding_auto_start(&self, intent: String) {
 		self.runtime.cancel_funding_auto_start(&intent);
 	}
@@ -610,6 +685,37 @@ impl NativeTrUApiHostRuntime {
 			.set_scanner_platform(Arc::new(ScannerCallbackPlatform { scanner: callbacks }))
 	}
 
+	/// Install the host's HTTP client for the stack's descriptor and its
+	/// stack status observer, and start refreshing the descriptor in the
+	/// background. Reports the current status to `callbacks` first.
+	///
+	/// Set-once: answers whether this call installed them. A runtime without
+	/// them stays on the copy it started from.
+	///
+	/// The refresh holds `callbacks` until this runtime drops. Hold the
+	/// runtime weakly from them: a strong reference keeps it, and its
+	/// refresh, running after the host builds a new one.
+	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
+		self.stack_refresh
+			.start(Box::new(StackCallbackHost { stack: callbacks }), &self.spawner)
+	}
+
+	/// The stack the runtime runs: its verified descriptor, whether it is
+	/// stale or has shut down, whether a newer copy waits for the next
+	/// start, and where its chains answered differently from the descriptor.
+	pub fn stack_status(&self) -> StackStatus {
+		self.stack_refresh.status()
+	}
+
+	/// Fetch the stack's descriptor now instead of when the copy is an hour
+	/// old, as when the app returns to the foreground. Returns at once; the
+	/// result arrives through [`NativeStackCallbacks::stack_changed`].
+	/// Nothing is fetched until [`Self::set_stack_callbacks`] installed the
+	/// callbacks.
+	pub fn refresh_stack(&self) {
+		self.stack_refresh.refresh_now();
+	}
+
 	/// Tell the core the host's contacts changed. Call it whenever a contact
 	/// is removed or blocked, so a handle the core cached stops resolving.
 	pub fn notify_contacts_changed(&self) {
@@ -621,8 +727,11 @@ impl NativeTrUApiHostRuntime {
 	/// Chat modality pass `None`. `game_callbacks` does the same for game
 	/// reminders.
 	///
-	/// Returns a `Result` so an `execution_config.product_id` UniFFI cannot
-	/// parse throws in Swift and Kotlin.
+	/// Fails when `execution_config.product_id` is not an id the stack
+	/// serves. For a name under `dot` on a stack with another TLD the reason
+	/// names the id to open instead. An
+	/// `execution_config.product_id` UniFFI cannot parse throws in Swift and
+	/// Kotlin the same way.
 	pub fn open_product_execution(
 		&self,
 		callbacks: Arc<dyn HostCallbacks>,
@@ -630,19 +739,22 @@ impl NativeTrUApiHostRuntime {
 		game_callbacks: Option<Arc<dyn NativeGameCallbacks>>,
 		execution_config: ProductExecutionConfig,
 	) -> Result<Arc<NativeProductExecution>, NativeRuntimeConfigError> {
+		let ProductExecutionConfig { product_id, execution_kind } = execution_config;
+		let product = ProductContext::served_by(self.runtime.stack(), product_id, execution_kind)?;
 		Ok(self.open_product_execution_with_callbacks(
 			callbacks,
 			chat_callbacks,
 			game_callbacks,
-			execution_config.into(),
+			product,
 		))
 	}
 
-	/// Take one reference on the product's worker for a modality holder. The
-	/// first one requests [`WorkerTransition::Start`]; pair every call with
-	/// one [`Self::release_worker`].
-	pub fn acquire_worker(&self, product_id: ProductId) {
-		self.runtime.worker_ledger().acquire(&product_id);
+	/// Claim a product's worker while this consumer needs it.
+	///
+	/// Each call returns a separate claim on the worker. A product the stack
+	/// does not serve is logged, and its claim holds nothing.
+	pub fn claim_worker(&self, product_id: ProductId) -> Arc<NativeWorkerClaim> {
+		Arc::new(NativeWorkerClaim { reference: Mutex::new(self.runtime.hold_worker(&product_id)) })
 	}
 
 	/// Report that the product's worker stopped running without being asked
@@ -653,10 +765,18 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.worker_exited(&product_id);
 	}
 
-	/// Release one reference. The last one requests [`WorkerTransition::Stop`].
-	/// Releasing with none held is a no-op.
-	pub fn release_worker(&self, product_id: ProductId) {
-		self.runtime.worker_ledger().release(&product_id);
+	/// Forget one product: revoke its grants and Allow once answers, then
+	/// remove its values from product storage through
+	/// [`HostCallbacks::clear_product_storage`]. The wallet session and
+	/// other products are kept.
+	///
+	/// Stop the product's executions first: a value a running execution
+	/// writes after the clear is kept.
+	pub async fn clear_product_state(&self, product_id: ProductId) -> Result<(), HostRejection> {
+		self.runtime
+			.clear_product_state(&product_id)
+			.await
+			.map_err(|error| HostRejection::Rejected { reason: error.reason })
 	}
 
 	/// Tell the pairing host behind `deeplink` that allowance allocation is
@@ -800,6 +920,13 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.statement_renewal_owner_key().map_err(HostRejection::from)
 	}
 
+	/// Read this device's X25519 encryption secret, the key behind
+	/// `SessionUiInfo.deviceEncPublicKey` that the host's own chat and device
+	/// sync encrypt with.
+	pub fn device_encryption_key(&self) -> Result<Bytes32, HostRejection> {
+		Ok(futures::executor::block_on(self.runtime.device_encryption_key())?)
+	}
+
 	/// Stop renewing one fixed statement account, returning whether the ledger
 	/// held it.
 	///
@@ -874,7 +1001,8 @@ impl NativeTrUApiHostRuntime {
 		lite_username: Option<String>,
 	) -> Result<(), HostRejection> {
 		futures::executor::block_on(
-			self.runtime.activate_local_session_with_identity(secret, lite_username),
+			self.runtime
+				.activate_local_session_with_identity(RootEntropy::new(secret), lite_username),
 		)
 		.map_err(Into::into)
 	}
@@ -887,22 +1015,55 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.core_database_status().await.map_err(Into::into)
 	}
 
-	/// Resolves public profile metadata without loading image bytes.
+	/// Observes public profile metadata until resolution completes or fails.
 	///
-	/// Records expire after one hour; `force` skips the cache. Invalid usernames and
-	/// lookup or storage failures return errors.
-	pub async fn resolve_public_profile(
+	/// Options control forced lookups and stale stored values. Failures follow any
+	/// emitted value. Cancelling the subscription aborts resolution.
+	pub fn observe_public_profile(
 		&self,
 		username: String,
-		force: bool,
-	) -> Result<PublicProfile, PublicProfileError> {
-		self.runtime.resolve_public_profile(&username, force).await
+		options: PublicProfileResolutionOptions,
+		observer: Arc<dyn NativePublicProfileObserver>,
+	) -> Arc<NativeSubscription> {
+		let mut stream = self.runtime.observe_public_profile(&username, options);
+		self.spawner.spawn_observation(async move {
+			while let Some(item) = stream.next().await {
+				match item {
+					Ok(profile) => observer.on_profile(profile),
+					Err(error) => return observer.on_error(error),
+				}
+			}
+			observer.on_complete();
+		})
 	}
 
 	/// The image `reference` names, read from Bulletin over the core's own connection and
 	/// checked against its CID and the image policy. Dropping the future stops the load.
 	pub async fn load_image(&self, reference: ImageReference) -> Result<LoadedImage, ImageError> {
 		self.runtime.load_image(reference).await
+	}
+
+	/// Follow the resolved materials of `tree` in `context`, a saved face or a preview:
+	/// `observer` gets it now and after each change, until cancelled. A node
+	/// that falls back is logged. Unless `float_filterable`, the shaders filter
+	/// 32-bit float images themselves.
+	pub fn resolve_materials(
+		&self,
+		tree: truapi::latest::RendererNode,
+		context: truapi::latest::RenderContext,
+		float_filterable: bool,
+		observer: Box<dyn NativeMaterialsObserver>,
+	) -> Arc<NativeMaterialsResolution> {
+		let failures = Box::new(|_| {});
+		resolve_materials(
+			&self.runtime,
+			tree,
+			context,
+			float_filterable,
+			observer.into(),
+			failures,
+			&self.spawner,
+		)
 	}
 
 	/// Follow the Pocket collection: `observer` gets every card now and
@@ -935,13 +1096,14 @@ impl NativeTrUApiHostRuntime {
 		Ok(self.pocket.remove(product_id, card_id).await?)
 	}
 
-	/// The newest face kept for a card, if one is.
+	/// The newest face kept for one side of a card, if one is.
 	pub async fn pocket_card_face(
 		&self,
 		product_id: ProductId,
 		card_id: String,
+		side: latest::PocketCardSide,
 	) -> Result<Option<truapi::latest::RendererNode>, NativeCoreDatabaseError> {
-		Ok(self.pocket.face(product_id, card_id).await?)
+		Ok(self.pocket.face(product_id, card_id, side).await?)
 	}
 
 	/// Decides durable transactions from the chain until none is live, then
@@ -992,7 +1154,7 @@ impl NativeTrUApiHostRuntime {
 /// One native executable connection opened from a process-owned host runtime.
 #[derive(uniffi::Object)]
 pub struct NativeProductExecution {
-	runtime: Arc<SigningHostRuntime>,
+	runtime: Arc<HostRuntime<SigningHost>>,
 	product: ProductContext,
 	platform: Arc<dyn crate::platform::Platform>,
 	chat: Option<Arc<dyn crate::platform::ChatPlatform>>,
@@ -1021,10 +1183,20 @@ pub struct NativeProductExecution {
 	renderer_connection: Arc<
 		crate::runtime::ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>,
 	>,
+	/// The `Materials` nodes that fell back in this execution's bodies, shared
+	/// with every product connection it opens.
+	renderer_failures: Arc<
+		crate::runtime::ActionChannel<
+			truapi::versioned::renderer::HostRendererFailureSubscribeItem,
+		>,
+	>,
 	closed: AtomicBool,
 	ws_bridge: Arc<SharedWsBridge>,
 	bridge_token: Mutex<Option<String>>,
-	product_control: Arc<Mutex<Option<crate::ProductRuntimeControl>>>,
+	/// The controls of the product connections the bridge accepted, oldest first.
+	///
+	/// Ended ones are dropped at the next accept.
+	product_controls: Arc<Mutex<Vec<crate::ProductRuntimeControl>>>,
 }
 
 impl NativeProductExecution {
@@ -1036,6 +1208,7 @@ impl NativeProductExecution {
 			permission_grants: self.permission_grants.clone(),
 			chat: self.chat_connection.clone(),
 			renderer: self.renderer_connection.clone(),
+			renderer_failures: self.renderer_failures.clone(),
 			pocket_platform: Some(Arc::new(self.pocket.clone())),
 			expanded_card: Some(self.expanded_card.clone()),
 			game_platform: self.game.clone(),
@@ -1071,7 +1244,20 @@ impl NativeProductExecution {
 		if let Some(token) = token {
 			self.ws_bridge.revoke(&token);
 		}
-		*self.product_control.lock().expect("native product control mutex poisoned") = None;
+		self.product_controls.lock().expect("native product control mutex poisoned").clear();
+	}
+
+	/// The control of the newest product connection that is still open.
+	///
+	/// A product that hung up leaves a disposed control behind, which does not count.
+	fn live_control(&self) -> Option<crate::ProductRuntimeControl> {
+		self.product_controls
+			.lock()
+			.expect("native product control mutex poisoned")
+			.iter()
+			.rev()
+			.find(|control| !control.is_disposed())
+			.cloned()
 	}
 }
 
@@ -1158,16 +1344,12 @@ impl NativeProductExecution {
 		Ok(futures::executor::block_on(self.admin().get_session_chat_identity_key())?)
 	}
 
-	/// Read this device's X25519 encryption secret, for device sync against a
-	/// peer's `deviceEncPublicKey`. Generated and persisted on first read.
-	pub fn device_encryption_key(&self) -> Result<Bytes32, HostRejection> {
-		Ok(futures::executor::block_on(self.admin().get_device_encryption_key())?)
-	}
-
 	/// Resolve a product's hard-subtree public key for hosts naming the account
 	/// a review will sign with. Answers from the cache, the persisted slot, or
 	/// the Account Holder, and `timeout_ms` bounds that wait. Exceeding it is
-	/// an error; `None` means no active session.
+	/// an error; `None` means no active session, which is answered before any
+	/// other check. A product the stack does not serve is an error, whatever
+	/// subtree was kept for it.
 	pub fn product_subtree_public_key(
 		&self,
 		product_id: ProductId,
@@ -1240,34 +1422,66 @@ impl NativeProductExecution {
 	/// Ask the product to draw one body, delivering each replacement tree to
 	/// `observer` until the returned subscription is cancelled. A Pocket
 	/// card's newest face is also kept, so the card has it offline.
+	///
+	/// Uses the newest product connection still open. Fails with
+	/// `NotConnected` while none is open, and when that connection ends during
+	/// the call.
 	pub fn render(
 		&self,
 		request: truapi::latest::ProductRendererRenderRequest,
 		observer: Arc<dyn NativeRendererObserver>,
 	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
 		self.require_renderer()?;
-		let control = self
-			.product_control
-			.lock()
-			.expect("native product control mutex poisoned")
-			.clone()
-			.ok_or(crate::ProductRuntimeError::NotConnected)?;
-		let card_id = match &request.context {
-			truapi::latest::RenderContext::PocketCard { card_id } => Some(card_id.clone()),
-			_ => None,
-		};
-		let stream = control.render(request)?;
-		let observer = match card_id {
-			Some(card_id) => keeping_faces(
+		let control = self.live_control().ok_or(crate::ProductRuntimeError::NotConnected)?;
+		let card = card_side(&request.context);
+		let stream = control.render(request).map_err(|error| match error {
+			crate::ProductRuntimeError::Closed if !self.closed.load(Ordering::Acquire) =>
+				crate::ProductRuntimeError::NotConnected,
+			other => other,
+		})?;
+		let observer = match card {
+			Some((card_id, side)) => keeping_faces(
 				self.pocket.clone(),
 				self.product.product_id.clone(),
 				card_id,
+				side,
 				observer,
 				&self.spawner,
 			),
 			None => observer,
 		};
 		Ok(observe_renderer(stream, observer, self.spawner.clone()))
+	}
+
+	/// Follow the resolved materials of `tree`, a body this execution's product rendered in
+	/// `context`: `observer` gets it now and after each change, until
+	/// cancelled. A node that falls back is logged and reported to the product
+	/// through `Renderer::failure_subscribe`. Unless `float_filterable`, the
+	/// shaders filter 32-bit float images themselves.
+	pub fn resolve_materials(
+		&self,
+		tree: latest::RendererNode,
+		context: latest::RenderContext,
+		float_filterable: bool,
+		observer: Box<dyn NativeMaterialsObserver>,
+	) -> Arc<NativeMaterialsResolution> {
+		let channel = self.renderer_failures.clone();
+		let reported = context.clone();
+		let failures = Box::new(move |failure: crate::NodeFallback| {
+			let item = failure.report(reported.clone());
+			// A product that never subscribes fills the buffer, and later
+			// reports are dropped: the device log still has them.
+			let _ = channel.publish(item.into());
+		});
+		resolve_materials(
+			&self.runtime,
+			tree,
+			context,
+			float_filterable,
+			observer.into(),
+			failures,
+			&self.spawner,
+		)
 	}
 
 	/// Publish one action triggered inside a product-rendered body, buffering
@@ -1293,24 +1507,24 @@ impl NativeProductExecution {
 		self.permission_grants.clear();
 		self.chat_connection.close();
 		self.renderer_connection.close();
+		self.renderer_failures.close();
 	}
 }
 
 /// Hands one bridge line to `callbacks`, if the table lists its marker.
 ///
 /// The bridge raises its markers straight at the host rather than through the
-/// tracing layer, so the table check and the detail cap the layer applies are
-/// applied here instead. Both bridge loggers route through this, the listener's
-/// and each execution's. An unlisted marker is dropped, because nothing
-/// downstream knows what its detail carries.
-pub(crate) fn forward_bridge_line(callbacks: &dyn HostCallbacks, marker: &str, detail: &str) {
-	if markers::class_of(marker).is_none() {
+/// global sink, so the table check the sink applies is applied here instead.
+/// Both bridge loggers route through this, the listener's and each
+/// execution's, which is what keeps a connection's events going to the
+/// execution that opened it. An unlisted marker is dropped, because nothing
+/// downstream knows what it carries.
+pub(crate) fn forward_bridge_event(callbacks: &dyn HostCallbacks, event: CoreEvent) {
+	let marker = event.marker();
+	if markers::class_of(marker.target).is_none() {
 		return;
 	}
-	callbacks.on_core_log(
-		marker.to_string(),
-		truncate_to_chars(detail, HOST_SINK_DETAIL_MAX_CHARS).to_string(),
-	);
+	callbacks.on_core_event(marker.target.to_string(), event.attributes().to_vec());
 }
 
 #[uniffi::export]
@@ -1327,19 +1541,21 @@ impl NativeProductExecution {
 		}
 		let logger: BridgeLogger = {
 			let callbacks = self.callbacks.clone();
-			Arc::new(move |marker: &str, detail: &str| {
-				forward_bridge_line(callbacks.as_ref(), marker, detail);
+			Arc::new(move |event: CoreEvent| {
+				forward_bridge_event(callbacks.as_ref(), event);
 			})
 		};
 		let runtime = self.runtime.clone();
 		let product = self.product.clone();
 		let adapters = self.adapters();
-		let product_control = self.product_control.clone();
+		let product_controls = self.product_controls.clone();
 		let runtime_factory = Arc::new(move |sink| {
 			let product_runtime =
 				runtime.product_runtime_with(product.clone(), adapters.clone(), sink);
-			*product_control.lock().expect("native product control mutex poisoned") =
-				Some(product_runtime.control());
+			let mut controls =
+				product_controls.lock().expect("native product control mutex poisoned");
+			controls.retain(|control| !control.is_disposed());
+			controls.push(product_runtime.control());
 			product_runtime
 		});
 		let endpoint = self.ws_bridge.register(bind_port, runtime_factory, logger)?;

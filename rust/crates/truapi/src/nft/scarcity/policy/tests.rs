@@ -8,14 +8,17 @@ use crate::{
 		DEFAULT_MORTALITY_PERIOD, HashAndNumber, Mortality, StorageWatchError,
 		extrinsic_service_serving,
 	},
-	durable::{DomainId, SubmissionPlan},
+	durable::{DomainId, DurableTxStatus, SubmissionPlan, Window},
 	encrypted_storage::{EncryptedStorage, MemoryEncryptedStorage},
+	host_logic::root_entropy::RootEntropy,
 	nft::{
-		PurseId, item_keys_from_entropy,
+		PurseId,
 		keys::ItemIndex,
 		scarcity::{
 			chain::TransferContext,
-			testing::{ASSET_HUB_METADATA_BYTES, ASSET_HUB_PIPELINE, asset_hub_metadata},
+			testing::{
+				ASSET_HUB_METADATA_BYTES, ASSET_HUB_PIPELINE, FixedMoveBudget, asset_hub_metadata,
+			},
 		},
 		testing::{FixedEntropy, TEST_ENTROPY, TEST_INSTALLATION, imported_test_key},
 	},
@@ -79,11 +82,11 @@ fn held_nft() -> ScarcityNft {
 	}
 }
 
-/// A scheduled transfer of the first key of purse 0 to [`DESTINATION`], as
+/// A deferred transfer of the first key of purse 0 to [`DESTINATION`], as
 /// the ledger registers it.
 struct RegisteredTransfer {
 	source: ItemKey,
-	scheduled: ScheduledDurableTx,
+	deferred: DeferredDurableTx,
 }
 
 fn registered_transfer(attempts: u32) -> RegisteredTransfer {
@@ -93,28 +96,29 @@ fn registered_transfer(attempts: u32) -> RegisteredTransfer {
 /// [`registered_transfer`] that stops waiting at unix time `give_up_after`.
 fn registered_transfer_until(attempts: u32, give_up_after: u64) -> RegisteredTransfer {
 	let slot = ItemSlot { purse: PurseId(0), installation: TEST_INSTALLATION, index: ItemIndex(0) };
-	let source = item_keys_from_entropy(&TEST_ENTROPY, &[slot]).unwrap()[0];
+	let source = RootEntropy::new(TEST_ENTROPY).item_keys(&[slot]).unwrap()[0];
 	let params = TransferParams {
 		source,
 		signer: TransferSigner::Derived(slot),
 		destination: DESTINATION,
 		submitted_attempt: None,
 		give_up_after,
+		mode: TransferMode::FeeLess,
 	};
-	scheduled_transfer(params, attempts)
+	deferred_transfer(params, attempts)
 }
 
 /// [`registered_transfer`] after one attempt that moved [`INSTANCE`].
 fn retried_transfer() -> RegisteredTransfer {
 	let mut registered = registered_transfer(1);
-	let mut params = TransferParams::try_from(&registered.scheduled.plan.params).unwrap();
+	let mut params = TransferParams::try_from(&registered.deferred.plan.params).unwrap();
 	let state_nonce = held_nft().state_nonce;
 	params.submitted_attempt = Some(TransferAttempt { instance: INSTANCE, state_nonce });
-	registered.scheduled.plan.params = params.into();
+	registered.deferred.plan.params = params.into();
 	registered
 }
 
-/// A scheduled import of [`imported_test_key`] 0 to [`DESTINATION`], as the
+/// A deferred import of [`imported_test_key`] 0 to [`DESTINATION`], as the
 /// ledger registers it, that stops waiting at unix time `give_up_after`.
 fn registered_import_until(give_up_after: u64) -> RegisteredTransfer {
 	let params = TransferParams {
@@ -123,17 +127,24 @@ fn registered_import_until(give_up_after: u64) -> RegisteredTransfer {
 		destination: DESTINATION,
 		submitted_attempt: None,
 		give_up_after,
+		mode: TransferMode::FeeLess,
 	};
-	scheduled_transfer(params, 0)
+	deferred_transfer(params, 0)
 }
 
-fn scheduled_transfer(params: TransferParams, attempts: u32) -> RegisteredTransfer {
+fn deferred_transfer(params: TransferParams, attempts: u32) -> RegisteredTransfer {
 	let source = params.source;
-	let plan = SubmissionPlan { policy: PolicyId::new(TRANSFER_POLICY), params: params.into() };
+	let plan = SubmissionPlan { params: params.into() };
 	let id = DurableTxId(1);
-	let scheduled =
-		ScheduledDurableTx { id, domain: DomainId::new("nft"), group: None, plan, attempts };
-	RegisteredTransfer { source, scheduled }
+	let deferred = DeferredDurableTx {
+		id,
+		domain: DomainId::new("nft"),
+		group: None,
+		plan,
+		attempts,
+		dependencies: vec![],
+	};
+	RegisteredTransfer { source, deferred }
 }
 
 fn policy(chain: ScriptedScarcity) -> ScarcityTransferPolicy {
@@ -147,10 +158,11 @@ fn policy_importing_from(
 ) -> ScarcityTransferPolicy {
 	ScarcityTransferPolicy::new(ScarcityTransferPolicyDeps {
 		chain: Arc::new(chain),
-		signer: Arc::new(FixedEntropy(TEST_ENTROPY.to_vec())),
+		signer: Arc::new(FixedEntropy::new(TEST_ENTROPY)),
 		imported: ImportedSecretStore::new(encrypted),
 		extrinsics: transfer_extrinsics(),
 		genesis: GENESIS,
+		budget: Arc::new(FixedMoveBudget(MoveBudget::new(16))),
 	})
 }
 
@@ -167,9 +179,9 @@ fn prepare_import(
 	chain: ScriptedScarcity,
 	encrypted: Arc<dyn EncryptedStorage>,
 ) -> Option<Preparation> {
-	let batch = [registered.scheduled.clone()];
+	let batch = [registered.deferred.clone()];
 	let policy = policy_importing_from(chain, encrypted);
-	block_on(policy.prepare(&batch)).unwrap().remove(&registered.scheduled.id)
+	block_on(policy.prepare(&batch)).unwrap().remove(&registered.deferred.id)
 }
 
 fn holding(registered: &RegisteredTransfer, nft: ScarcityNft) -> ScriptedScarcity {
@@ -178,9 +190,39 @@ fn holding(registered: &RegisteredTransfer, nft: ScarcityNft) -> ScriptedScarcit
 }
 
 fn prepare_one(registered: &RegisteredTransfer, chain: ScriptedScarcity) -> Option<Preparation> {
-	let batch = [registered.scheduled.clone()];
+	let batch = [registered.deferred.clone()];
 	let mut prepared = block_on(policy(chain).prepare(&batch)).unwrap();
-	prepared.remove(&registered.scheduled.id)
+	prepared.remove(&registered.deferred.id)
+}
+
+/// `registered` as a paid move whose PGAS claim reached `claim`.
+fn paid_with_claim(registered: RegisteredTransfer, claim: DependencyStatus) -> RegisteredTransfer {
+	let mut paid = registered;
+	let mut params = TransferParams::try_from(&paid.deferred.plan.params).unwrap();
+	params.mode = TransferMode::Paid;
+	paid.deferred.plan.params = params.into();
+	paid.deferred.dependencies = vec![DependencyStatusRecord { id: DurableTxId(0), status: claim }];
+	paid
+}
+
+/// What the NFT at the source looks like once it used `moves` fee-less moves.
+fn held_after_moves(moves: u16) -> ScarcityNft {
+	ScarcityNft { moves, ..held_nft() }
+}
+
+/// Whether the policy builds `params` again after an attempt failed as `kind`.
+fn retries(params: &TransferParams, kind: VerdictFailureKind) -> bool {
+	let entry = DurableTxEntry {
+		id: DurableTxId(1),
+		domain: DomainId::new("nft"),
+		group: None,
+		tx_hash: H256([0x01; 32]),
+		window: Window { birth: FINALIZED.number, period: 64 },
+		status: DurableTxStatus::Pending,
+		scanned_to: None,
+		plan: None,
+	};
+	policy(ScriptedScarcity::default()).can_retry(&entry, &params.clone().into(), kind)
 }
 
 /// An item is available once the best block holds it, so a transfer is judged
@@ -343,13 +385,14 @@ fn without_a_session_a_transfer_waits_until_its_limit() {
 			imported: ImportedSecretStore::new(Arc::new(MemoryEncryptedStorage::default())),
 			extrinsics: transfer_extrinsics(),
 			genesis: GENESIS,
+			budget: Arc::new(FixedMoveBudget(MoveBudget::new(16))),
 		})
 	};
 	let prepare = |registered: &RegisteredTransfer| {
-		let batch = core::slice::from_ref(&registered.scheduled);
+		let batch = core::slice::from_ref(&registered.deferred);
 		block_on(signed_out(registered).prepare(batch))
 			.unwrap()
-			.remove(&registered.scheduled.id)
+			.remove(&registered.deferred.id)
 	};
 
 	assert_eq!(prepare(&waiting), None);
@@ -372,7 +415,7 @@ fn an_import_waits_for_its_key_to_fill_and_records_the_instance_it_signed() {
 	let Some(Preparation::Ready { params: Some(params), .. }) = filled else {
 		panic!("built without params: {filled:?}")
 	};
-	let registered = TransferParams::try_from(&import.scheduled.plan.params).unwrap();
+	let registered = TransferParams::try_from(&import.deferred.plan.params).unwrap();
 	let state_nonce = held_nft().state_nonce;
 	let submitted_attempt = Some(TransferAttempt { instance: INSTANCE, state_nonce });
 	let expected = TransferParams { submitted_attempt, ..registered };
@@ -461,4 +504,95 @@ impl ItemSigner for SignedOut {
 	) -> Result<crate::host_internal::extrinsic::Sr25519Signer, AuthorityError> {
 		Err(AuthorityError::Disconnected)
 	}
+}
+
+/// An exhausted NFT moves only through the paid call, so a paid move is
+/// built as `transfer_by_holder`, which names the instance it moves.
+#[test]
+fn a_paid_transfer_is_built_as_transfer_by_holder() {
+	let registered = paid_with_claim(registered_transfer(0), DependencyStatus::Success);
+	let metadata = asset_hub_metadata();
+
+	let prepared = prepare_one(&registered, holding(&registered, held_after_moves(16)));
+
+	let Some(Preparation::Ready { extrinsic: signed, .. }) = prepared else {
+		panic!("built: {prepared:?}")
+	};
+	let bytes = signed.extrinsic.bytes();
+	let decoded = decode_extrinsic(&mut &bytes[..], &*metadata, metadata.types()).unwrap();
+	assert_eq!(decoded.call_name(), "transfer_by_holder");
+}
+
+/// The node refuses a fee-less move of an exhausted NFT, so building it
+/// would only spend the transfer's attempts.
+#[test]
+fn a_fee_less_transfer_of_an_exhausted_nft_is_given_up() {
+	let registered = registered_transfer(0);
+
+	let exhausted = prepare_one(&registered, holding(&registered, held_after_moves(16)));
+	let last_move = prepare_one(&registered, holding(&registered, held_after_moves(15)));
+
+	assert_eq!(exhausted, Some(Preparation::GiveUp));
+	assert!(matches!(last_move, Some(Preparation::Ready { .. })));
+}
+
+/// An item key has no PGAS of its own, so a paid move whose claim failed
+/// can never pay its fee.
+#[test]
+fn a_paid_transfer_whose_claim_failed_is_given_up() {
+	let registered = paid_with_claim(registered_transfer(0), DependencyStatus::IgnoredFailure);
+
+	let prepared = prepare_one(&registered, holding(&registered, held_after_moves(16)));
+
+	assert_eq!(prepared, Some(Preparation::GiveUp));
+}
+
+/// `transfer_by_holder` clears the key's lock rather than being refused by
+/// it, so a lock holds back only a fee-less move.
+#[test]
+fn a_paid_transfer_from_a_locked_key_is_built() {
+	let registered = paid_with_claim(registered_transfer(0), DependencyStatus::Success);
+	let mut locked = holding(&registered, held_after_moves(16));
+	locked.locked_until.insert(registered.source, NOW + 1);
+
+	let prepared = prepare_one(&registered, locked);
+
+	assert!(matches!(prepared, Some(Preparation::Ready { .. })));
+}
+
+/// A paid attempt that failed at dispatch already cost a fee, so it is not
+/// paid again. Refused or expired attempts cost nothing and are rebuilt.
+#[test]
+fn only_a_paid_attempt_that_failed_at_dispatch_is_not_rebuilt() {
+	let fee_less = TransferParams::try_from(&registered_transfer(0).deferred.plan.params).unwrap();
+	let paid = TransferParams { mode: TransferMode::Paid, ..fee_less.clone() };
+
+	assert!(!retries(&paid, VerdictFailureKind::DispatchFailed));
+	assert!(retries(&paid, VerdictFailureKind::Rejected));
+	assert!(retries(&paid, VerdictFailureKind::Expired));
+	assert!(retries(&fee_less, VerdictFailureKind::DispatchFailed));
+}
+
+/// A transfer registered before the move budget existed keeps building after
+/// the update: schema version 20 appends the fee-less mode its params lack.
+#[test]
+fn a_transfer_stored_before_its_mode_decodes_as_fee_less() {
+	let fee_less = TransferParams::try_from(&registered_transfer(0).deferred.plan.params).unwrap();
+	let encoded = PolicyParams::from(fee_less.clone()).0;
+	let stored_before = &encoded[..encoded.len() - 1];
+	let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+	crate::store::core_migrations().to_version(&mut connection, 19).unwrap();
+	connection
+		.execute(
+			"INSERT INTO durable_tx (domain, status, policy_params) VALUES ('nft', 'PENDING_SUBMISSION', ?1)",
+			[stored_before],
+		)
+		.unwrap();
+
+	crate::store::core_migrations().to_latest(&mut connection).unwrap();
+	let migrated: Vec<u8> = connection
+		.query_row("SELECT policy_params FROM durable_tx", [], |row| row.get(0))
+		.unwrap();
+
+	assert_eq!(TransferParams::try_from(&PolicyParams(migrated)).unwrap(), fee_less);
 }

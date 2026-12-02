@@ -1,15 +1,15 @@
 use futures::executor::block_on;
+use subxt::utils::H256;
 
 use super::*;
 use crate::{
-	chain::Mortality,
-	durable::{DomainId, DurableTxStatus, PolicyId, SubmissionPlan},
+	durable::{DomainId, DurableTxStatus, SubmissionPlan, Window},
 	nft::{
 		ItemSlot, PurseId, TEST_INSTALLATION,
 		keys::ItemIndex,
 		scarcity::{
 			chain::{KeyLocks, TransferContext},
-			policy::{TRANSFER_POLICY, TransferSigner},
+			policy::{TransferMode, TransferSigner},
 		},
 	},
 };
@@ -81,28 +81,25 @@ fn transfer_entry(signed_state_nonce: Option<u64>) -> DurableTxEntry {
 		destination: DESTINATION,
 		submitted_attempt,
 		give_up_after: 0,
+		mode: TransferMode::FeeLess,
 	};
 	DurableTxEntry {
 		id: DurableTxId(1),
 		domain: DomainId::new("nft"),
 		group: None,
 		tx_hash: H256([0x01; 32]),
-		mortality: Mortality::new(FINALIZED, 64).unwrap(),
+		window: Window { birth: FINALIZED.number, period: 64 },
 		status: DurableTxStatus::Pending,
 		scanned_to: None,
-		plan: Some(SubmissionPlan {
-			policy: PolicyId::new(TRANSFER_POLICY),
-			params: params.into(),
-		}),
+		plan: Some(SubmissionPlan { params: params.into() }),
 	}
 }
 
 /// Whether `entry` is proven at the finalized head and at the best head.
 fn proven_at_both_heads(entry: DurableTxEntry, holds: DestinationHolds) -> (bool, bool) {
-	let oracle = ScarcityTransferOracle::new(Arc::new(holds), H256([0xab; 32]));
+	let oracle = ScarcityTransferOracle::new(Arc::new(holds));
 	let heads = Heads { finalized: FINALIZED, best: BEST };
-	let view = LedgerView::new(vec![entry.clone()]);
-	let scope = block_on(oracle.open_pass(core::slice::from_ref(&entry), &view, &heads)).unwrap();
+	let scope = block_on(oracle.open_pass(core::slice::from_ref(&entry), &heads)).unwrap();
 	let at_finalized = scope.proven_completed(&entry, HeadKind::Finalized);
 	(at_finalized, scope.proven_completed(&entry, HeadKind::Best))
 }
@@ -131,14 +128,14 @@ fn the_instance_at_another_revision_proves_nothing() {
 	}
 }
 
-/// The collection owner can force the instance to any key at the next
-/// revision too, but that resets its moves.
+/// A paid move resets the moves to 0 where it lands, and it must still be
+/// proven once a restart lost its watch.
 #[test]
-fn a_forced_move_to_the_destination_proves_nothing() {
-	let forced = Some(instance_at(SIGNED + 1, 0));
-	let holds = DestinationHolds { at_finalized: forced, at_best: forced };
+fn a_landing_with_its_moves_reset_is_proven() {
+	let paid = Some(instance_at(SIGNED + 1, 0));
+	let holds = DestinationHolds { at_finalized: paid, at_best: paid };
 
-	assert_eq!(proven_at_both_heads(transfer_entry(Some(SIGNED)), holds), (false, false));
+	assert_eq!(proven_at_both_heads(transfer_entry(Some(SIGNED)), holds), (true, true));
 }
 
 /// Until an attempt is built there is no revision to check against.

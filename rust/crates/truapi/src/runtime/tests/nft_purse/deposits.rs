@@ -16,7 +16,7 @@ use super::{
 	*,
 };
 use crate::{
-	nft::OperationKey,
+	nft::{ItemKey, OperationKey, unmoved_holding},
 	platform::{NftPurseDrainDestination, NftPurseDrainReview},
 };
 
@@ -25,7 +25,9 @@ const SENDER_PURSE: u32 = 2;
 
 /// Purses of [`PRODUCT`], the receiver, and [`SENDER_PURSE`] of
 /// the other product, the sender, which holds `count` items.
-fn sender_and_receiver(count: u32) -> (Purses, ProductRuntimeHost, Vec<v01::NftPurseItemKey>) {
+fn sender_and_receiver(
+	count: u32,
+) -> (Purses, ProductRuntimeHost<RemoteAccountHolder>, Vec<v01::NftPurseItemKey>) {
 	let purses = product_purses(Arc::new(StubPlatform::default()));
 	let sender = purses.other_product();
 	create(&sender, "Sender").unwrap();
@@ -35,7 +37,7 @@ fn sender_and_receiver(count: u32) -> (Purses, ProductRuntimeHost, Vec<v01::NftP
 
 /// A cheque of `items` the sender makes for `to`.
 fn sent_cheque(
-	sender: &ProductRuntimeHost,
+	sender: &ProductRuntimeHost<RemoteAccountHolder>,
 	to: v01::NftPurseChequeDestination,
 	items: Vec<v01::NftPurseItemKey>,
 ) -> v01::NftPurseCheque {
@@ -61,7 +63,7 @@ fn to_static_key(cheque_id: [u8; 32]) -> v01::NftPurseChequeDestination {
 }
 
 fn deposit(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	cheque: v01::NftPurseCheque,
 	to: u32,
 ) -> Result<HostNftPurseDepositResponse, CallError<HostNftPurseDepositError>> {
@@ -74,7 +76,10 @@ fn deposit_refusal(error: v01::NftPurseDepositError) -> CallError<HostNftPurseDe
 }
 
 /// The first status `host` sees for the operation it registered under `cheque`'s id.
-fn first_status_of(host: &ProductRuntimeHost, cheque: &v01::NftPurseCheque) -> v01::NftPurseStatus {
+fn first_status_of(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	cheque: &v01::NftPurseCheque,
+) -> v01::NftPurseStatus {
 	let idempotency_key = v01::NftPurseIdempotencyKey(cheque.id.0);
 	let request = v01::HostNftPurseObserveOperationStatusRequest { idempotency_key };
 	let request = HostNftPurseObserveOperationStatusRequest::V1(request);
@@ -228,7 +233,7 @@ fn a_static_cheque_sealed_to_another_key_answers_corrupted_cheque() {
 }
 
 fn static_receive_key(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Result<v01::X25519PublicKey, CallError<HostNftPurseStaticReceiveKeyError>> {
 	let request =
 		HostNftPurseStaticReceiveKeyRequest::V1(v01::HostNftPurseStaticReceiveKeyRequest {});
@@ -274,7 +279,7 @@ fn the_static_receive_key_is_denied_without_a_session() {
 }
 
 fn refund(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	cheque: &v01::NftPurseCheque,
 ) -> Result<HostNftPurseRefundResponse, CallError<HostNftPurseRefundError>> {
 	let request = v01::HostNftPurseRefundRequest { cheque_id: cheque.id };
@@ -308,11 +313,14 @@ fn deposited_items(purses: &Purses, cheque: &v01::NftPurseCheque) -> Vec<v01::Nf
 }
 
 /// A cheque of `count` items deposited into [`TICKETS`], with the deposit
-/// finalized.
+/// finalized and the tracker having seen the keys it minted hold their NFTs.
 fn deposited_cheque(count: u32) -> (Purses, v01::NftPurseCheque) {
 	let (purses, cheque) = ephemeral_cheque(count);
 	deposit(&purses.host, cheque.clone(), TICKETS).unwrap();
 	finalize_waiting_moves(&purses);
+	let minted = deposited_items(&purses, &cheque);
+	let holdings = minted.iter().map(|key| (ItemKey(key.0), Some(unmoved_holding(7)))).collect();
+	block_on(purses.ledger.record_holdings(holdings)).unwrap();
 	(purses, cheque)
 }
 
@@ -334,6 +342,20 @@ fn a_settled_deposit_is_refunded_under_its_refund_key() {
 		status,
 		Ok(HostNftPurseObserveOperationStatusItem::V1(v01::NftPurseStatus::InProgress))
 	);
+}
+
+/// Until the tracker sees what the deposited keys hold, the host cannot tell
+/// whether moving them back is fee-less or paid, so the refund answers that
+/// the items are unavailable for now rather than failing as the host's error.
+#[test]
+fn a_refund_before_the_tracker_sees_the_deposited_items_answers_item_unavailable() {
+	let (purses, cheque) = ephemeral_cheque(1);
+	deposit(&purses.host, cheque.clone(), TICKETS).unwrap();
+	finalize_waiting_moves(&purses);
+
+	let refused = refund(&purses.host, &cheque);
+
+	assert_eq!(refused, Err(refund_refusal(v01::NftPurseRefundError::ItemUnavailable)));
 }
 
 /// A refund must not race the deposit's own moves, which could still land.

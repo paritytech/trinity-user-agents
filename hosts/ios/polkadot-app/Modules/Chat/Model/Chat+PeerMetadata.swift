@@ -11,7 +11,9 @@ extension Chat {
         case inputField(InputField)
         case incomingRequest
         case outgoingRequest
+        case cancelledRequest
         case blockedUser
+        case peerLeft
         case productCard(messageType: String, payload: Data)
         case empty
 
@@ -30,6 +32,10 @@ extension Chat {
         let icon: Icon
         let input: PeerMetadataInput
         let moreActions: [Chat.PeerAction]
+
+        var canCall: Bool {
+            moreActions.contains(.audioCall) || moreActions.contains(.videoCall)
+        }
     }
 
     /// What a chat row shows for its peer. Input and actions belong to the chat screen, so a
@@ -68,5 +74,11 @@ extension Chat.PeerMetadata {
         case bot
         /// The icon the product's manifest declares, loaded on demand.
         case product(domain: ProductId)
+        case publicProfile(username: String)
+
+        /// A person's shared image, else the avatar their public profile names.
+        static func person(username: String, imageData: Data?) -> Self {
+            imageData != nil || username.isEmpty ? .image(imageData) : .publicProfile(username: username)
+        }
     }
 }

@@ -12,6 +12,7 @@ const TEST_NETWORK_HOSTS: &[&str] = &[
 	"paseo-bulletin-next-rpc.polkadot.io",
 	"previewnet.substrate.dev",
 	"identity.dotspark.app",
+	"identity.parity-prod.parity.io",
 	"asset-hub-paseo-rpc.n.dwellir.com",
 	"people-devnet-rpc.api.polkadotcommunity.foundation",
 	"bullet.sik.rocks",
@@ -158,8 +159,5 @@ fn a_polkadot_fork_starts_the_core() {
 			chain["genesisHash"] = format!("0x{polkadot_people}").into()
 		});
 
-	assert_eq!(
-		fork.core_stack().map(|stack| hex::encode(stack.chains().people)),
-		Ok(polkadot_people.to_string())
-	);
+	assert_eq!(hex::encode(fork.core_stack().chains().people), polkadot_people);
 }

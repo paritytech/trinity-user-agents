@@ -1,9 +1,58 @@
 import Foundation
+import os
 import Testing
 @testable import TrUAPIHost
 import UIKit
 
 struct TrUAPIWsBridgeTests {
+    @Test(.timeLimit(.minutes(1)))
+    func anOpenRenderDoesNotHoldAWorkerAfterTheLastConsumerLeaves() async throws {
+        let bridge = StubHostBridge()
+        let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: Self.makeHostRuntimeConfig())
+        let product = try ProductId("shared.testnet")
+        let chat = runtime.claimWorker(productId: product)
+        let pocket = runtime.claimWorker(productId: product)
+        let execution = try runtime.openProductExecution(
+            bridge: bridge, configuration: ProductExecutionConfig(productId: product, executionKind: .worker)
+        )
+        defer { execution.close() }
+        let endpoint = try execution.startWsBridge(bindPort: 0)
+        let url = try #require(URL(string: "ws://127.0.0.1:\(endpoint.port)/?t=\(endpoint.token)"))
+        let socket = URLSession.shared.webSocketTask(with: url)
+        socket.resume()
+        defer { socket.cancel(with: .normalClosure, reason: nil) }
+        try await socket.send(.data(Self.featureSupportedRequestFrame()))
+        _ = try await socket.receive()
+
+        let stream = try execution.render(ProductRendererRenderRequest(context: .pocketCard(cardId: "front"), payload: Data()))
+        withExtendedLifetime(stream) {
+            pocket.release()
+            #expect(bridge.workerTransitions.withLock { $0 } == [.start])
+            chat.release()
+            #expect(bridge.workerTransitions.withLock { $0 } == [.start, .stop])
+        }
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func anInvalidUsernameTerminatesTheProfileStreamWithTheCoreDomainError() async throws {
+        let runtime = try TrUAPIHostRuntime(
+            bridge: StubHostBridge(),
+            runtimeConfig: Self.makeHostRuntimeConfig()
+        )
+        defer { withExtendedLifetime(runtime) {} }
+        do {
+            for try await _ in runtime.resolvePublicProfile(
+                username: "invalid username",
+                options: .init(forceFresh: false, skipStale: false)
+            ) {
+                Issue.record("An invalid username must not produce a profile")
+            }
+            Issue.record("An invalid username must terminate the profile stream with an error")
+        } catch let error as PublicProfileError {
+            guard case .InvalidUsername = error else { throw error }
+        }
+    }
+
     /// The core raises a start marker as a runtime comes up, so a host log opens
     /// with proof that the channel carrying every later marker reaches Swift at
     /// all. It is raised below the core's console floor on purpose, so this also
@@ -41,7 +90,7 @@ struct TrUAPIWsBridgeTests {
         let execution = try runtime.openProductExecution(
             bridge: bridge,
             configuration: ProductExecutionConfig(
-                productId: ProductId("test.dot"),
+                productId: ProductId("test.testnet"),
                 executionKind: .app
             )
         )
@@ -78,7 +127,7 @@ struct TrUAPIWsBridgeTests {
         let execution = try runtime.openProductExecution(
             bridge: bridge,
             configuration: ProductExecutionConfig(
-                productId: ProductId("test.dot"),
+                productId: ProductId("test.testnet"),
                 executionKind: .app
             )
         )
@@ -116,7 +165,7 @@ struct TrUAPIWsBridgeTests {
         let execution = try runtime.openProductExecution(
             bridge: bridge,
             configuration: ProductExecutionConfig(
-                productId: ProductId("test.dot"),
+                productId: ProductId("test.testnet"),
                 executionKind: .app
             )
         )
@@ -129,10 +178,10 @@ struct TrUAPIWsBridgeTests {
 
         let rebound = "truapi.ws_bridge.relistened port=\(endpoint.port)"
         let deadline = Date().addingTimeInterval(5)
-        while !bridge.coreLogs.contains(rebound), Date() < deadline {
+        while !bridge.coreEvents.contains(rebound), Date() < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(bridge.coreLogs.contains(rebound))
+        #expect(bridge.coreEvents.contains(rebound))
         let url = try #require(URL(string: "ws://127.0.0.1:\(endpoint.port)/?t=\(endpoint.token)"))
         let task = URLSession.shared.webSocketTask(with: url)
         task.resume()
@@ -239,7 +288,7 @@ func previewnetStack() throws -> BundledStack {
     return try BundledStack(
         pointer: link.trimmingCharacters(in: .whitespacesAndNewlines),
         descriptor: Data(contentsOf: stacks.appendingPathComponent("previewnet.json")),
-        allowsReservedValues: false
+        reservedValues: ReservedValuesPolicy(allowed: false)
     )
 }
 
@@ -256,10 +305,17 @@ func temporaryDatabaseDirectory() throws -> String {
 }
 
 final class StubHostBridge: HostBridge, @unchecked Sendable {
+    let workerTransitions = OSAllocatedUnfairLock(initialState: [WorkerTransition]())
+
+    func requestWorkerTransition(productId _: ProductId, transition: WorkerTransition) {
+        workerTransitions.withLock { $0.append(transition) }
+    }
+
     let storage: HostStorageBackend = StubStorage()
     let coreStorage: HostCoreStorageBackend = StubCoreStorage()
     private let logLock = NSLock()
     private var logs: [String] = []
+    private var events: [String] = []
     private let permissionLock = NSLock()
     private var remoteDecisions: [PermissionDecision]
     private var deviceDecisions: [PermissionDecision]
@@ -278,8 +334,17 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
         logLock.withLock { logs }
     }
 
+    var coreEvents: [String] {
+        logLock.withLock { events }
+    }
+
     func onCoreLog(marker: String, detail: String) {
         logLock.withLock { logs.append("\(marker) \(detail)") }
+    }
+
+    func onCoreEvent(marker: String, attributes: [CoreAttribute]) {
+        let fields = attributes.map { "\($0.key)=\($0.value.testText)" }.joined(separator: " ")
+        logLock.withLock { events.append("\(marker) \(fields)") }
     }
 
     private func nextDeviceDecision(request: HostDevicePermissionRequest) -> PermissionDecision {
@@ -338,4 +403,15 @@ final class StubChatHostBridge: ChatHostBridge {
     func setRoomFooter(roomId _: String, footer _: ChatRoomFooter) async throws {}
 
     func listRooms() async throws -> [ChatRoom] { [] }
+}
+
+private extension CoreAttributeValue {
+    /// What an attribute reads as in an expectation here.
+    var testText: String {
+        switch self {
+        case let .text(value): value
+        case let .count(value): String(value)
+        case let .flag(value): String(value)
+        }
+    }
 }

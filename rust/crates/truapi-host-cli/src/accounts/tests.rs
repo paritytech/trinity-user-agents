@@ -25,7 +25,7 @@ fn record(name: &str, network: &str, attested: bool) -> AccountRecord {
 async fn interrupted_ring_readiness_keeps_the_same_account_pending() -> Result<()> {
 	let directory = tempdir()?;
 	let network = crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc);
-	let network_id = network.namespace();
+	let network_id = network.state_directory();
 	let mut store = AccountStore::load(directory.path())?;
 	let mut pending = record("auto-1", network_id, false);
 	pending.lite_username = "pending".to_string();
@@ -38,7 +38,7 @@ async fn interrupted_ring_readiness_keeps_the_same_account_pending() -> Result<(
 			(
 				fs::read(&reloaded.path)?,
 				resolve_cached_signer(directory.path(), &network, None)?
-					.map(|signer| signer.entropy),
+					.map(|signer| signer.account.account_name),
 				serde_json::to_value(reloaded.pending_auto_candidate(network_id))?,
 			),
 			(original_accounts.clone(), None, serde_json::to_value(&pending)?,)
@@ -69,11 +69,17 @@ async fn interrupted_ring_readiness_keeps_the_same_account_pending() -> Result<(
 		(
 			reloaded.data.accounts.len(),
 			reloaded.pending_auto_candidate(network_id).is_none(),
-			cached.account_name,
-			cached.entropy,
-			cached.lite_username,
+			cached.account.account_name,
+			cached.entropy.derive_root_keypair()?.public.to_bytes(),
+			cached.account.lite_username,
 		),
-		(1, true, Some("auto-1".to_string()), vec![0; 16], Some("pending.01".to_string()),)
+		(
+			1,
+			true,
+			Some("auto-1".to_string()),
+			RootEntropy::new([0; 16]).derive_root_keypair()?.public.to_bytes(),
+			Some("pending.01".to_string()),
+		)
 	);
 	Ok(())
 }
@@ -81,10 +87,12 @@ async fn interrupted_ring_readiness_keeps_the_same_account_pending() -> Result<(
 #[test]
 fn debug_output_redacts_signer_secrets() {
 	let signer = ResolvedSigner {
-		entropy: vec![0xab; 32],
-		account_name: Some("auto-1".to_string()),
-		lite_username: None,
-		auto_managed: true,
+		entropy: RootEntropy::new([0xab; 32]),
+		account: SignerAccount {
+			account_name: Some("auto-1".to_string()),
+			lite_username: None,
+			auto_managed: true,
+		},
 	};
 	let rendered = format!("{signer:?}");
 	assert!(!rendered.contains("171"), "entropy bytes leaked: {rendered}");
@@ -183,7 +191,10 @@ fn save_roundtrips_account_store() -> Result<()> {
 		loaded.get("paseo-next-v2", "auto-1").map(|record| record.name.as_str()),
 		Some("auto-1")
 	);
-	assert!(!temp_path(&dir.path().join(ACCOUNT_STORE_FILE)).exists());
+	let files: Vec<_> = fs::read_dir(dir.path())?
+		.map(|entry| entry.map(|entry| entry.file_name()))
+		.collect::<std::io::Result<_>>()?;
+	assert_eq!(files, [ACCOUNT_STORE_FILE]);
 	Ok(())
 }
 
@@ -195,16 +206,12 @@ fn removing_managed_accounts_preserves_other_sessions_and_networks() -> Result<(
 	store.upsert(record("bob", "paseo-next-v2", true));
 	store.upsert(record("alice", "other", true));
 	store.save()?;
+	let lock = AccountStoreLock::acquire(dir.path())?;
 
-	assert_eq!(remove_managed_accounts(dir.path(), "paseo-next-v2", Some("alicelite.01"))?, 1);
+	assert_eq!(lock.remove_managed_accounts("paseo-next-v2", "alicelite.01")?, 1);
 	let loaded = AccountStore::load(dir.path())?;
 	assert!(loaded.get("paseo-next-v2", "alice").is_none());
 	assert!(loaded.get("paseo-next-v2", "bob").is_some());
-	assert!(loaded.get("other", "alice").is_some());
-
-	assert_eq!(remove_managed_accounts(dir.path(), "paseo-next-v2", None)?, 1);
-	let loaded = AccountStore::load(dir.path())?;
-	assert!(loaded.get("paseo-next-v2", "bob").is_none());
 	assert!(loaded.get("other", "alice").is_some());
 	Ok(())
 }
@@ -234,6 +241,64 @@ fn a_second_store_lock_is_refused_rather_than_waited_on() -> Result<()> {
 	Ok(())
 }
 
+/// The store is also locked inside a running host, by `/session --clear`,
+/// `/session --mnemonic` and a pairing that moves to a fresh account, where a
+/// flag for another process does not help. The refusal asks only to wait and
+/// try again, which is right wherever it is hit.
+#[test]
+fn a_refused_store_lock_asks_to_wait_and_try_again() -> Result<()> {
+	let dir = tempdir()?;
+	let _held = AccountStoreLock::acquire(dir.path())?;
+	let Err(refusal) = AccountStoreLock::acquire(dir.path()) else {
+		panic!("a second exclusive lock must be refused");
+	};
+	let refusal = refusal.to_string();
+
+	assert_eq!(
+		refusal.rsplit_once("; ").map(|(_, advice)| advice),
+		Some("wait for it to finish, then try again"),
+		"{refusal}"
+	);
+	Ok(())
+}
+
+/// A fork has its source's namespace, and the source may well have an account
+/// with the name the fork asks for. The refusal names the state directory the
+/// account was looked up under too, so it does not read as a refusal for the
+/// source.
+#[tokio::test]
+async fn a_missing_named_account_names_the_directory_it_was_looked_up_under() -> Result<()> {
+	let dir = tempdir()?;
+	let source = crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc);
+	let mut store = AccountStore::load(dir.path())?;
+	store.upsert(record("auto-1", source.state_directory(), true));
+	store.save()?;
+	let fork_descriptor = source
+		.with_edit(|descriptor| descriptor["id"] = "paseo-next-v2-fork".into())
+		.descriptor()
+		.clone();
+	let fork_id = "https://fork.test.invalid/trinity-stack.json".to_string();
+	let fork =
+		crate::network::stack_on(&fork_id, fork_descriptor, &crate::chain::ChainAccess::Rpc)?;
+
+	let refusal = resolve_signer(ResolveSignerConfig {
+		base_path: dir.path(),
+		network: &fork,
+		mnemonic: None,
+		account: Some("auto-1".to_string()),
+		lite_username_prefix: None,
+		reserved_username: None,
+	})
+	.await
+	.expect_err("the fork has no account of its own");
+
+	assert_eq!(
+		refusal.to_string(),
+		"account \"auto-1\" not found for paseo-next-v2 (stack-c1ff7d592da6515589a30362b8ab952c)"
+	);
+	Ok(())
+}
+
 #[test]
 fn cached_signer_resolves_without_network_access() -> Result<()> {
 	let dir = tempdir()?;
@@ -246,7 +311,8 @@ fn cached_signer_resolves_without_network_access() -> Result<()> {
 		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
 		None,
 	)?
-	.expect("cached signer");
+	.expect("cached signer")
+	.account;
 
 	assert_eq!(signer.account_name.as_deref(), Some("auto-1"));
 	assert_eq!(signer.lite_username.as_deref(), Some("auto-1lite.01"));
@@ -280,7 +346,6 @@ fn imported_signer_is_durable_named_and_excluded_from_auto_pool() -> Result<()> 
 	let identity = identity_from_mnemonic(MNEMONIC, "paseo")?;
 	let imported = ImportedSigner {
 		mnemonic: MNEMONIC.to_string(),
-		entropy: identity.entropy,
 		username: Some("alice.01".to_string()),
 		session_name: "alice.01".to_string(),
 		public_key: identity.public_key,
@@ -301,7 +366,8 @@ fn imported_signer_is_durable_named_and_excluded_from_auto_pool() -> Result<()> 
 		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
 		Some(IMPORTED_ACCOUNT_NAME),
 	)?
-	.expect("imported signer is cached");
+	.expect("imported signer is cached")
+	.account;
 	assert_eq!(cached.lite_username.as_deref(), Some("alice.01"));
 	let store = AccountStore::load(dir.path())?;
 	assert!(store.auto_candidate("paseo-next-v2", 7).is_none());
@@ -319,7 +385,6 @@ fn imported_signer_without_dotns_username_is_still_cached() -> Result<()> {
 	let session_name = imported_session_name(None, &identity.public_key);
 	let imported = ImportedSigner {
 		mnemonic: MNEMONIC.to_string(),
-		entropy: identity.entropy,
 		username: None,
 		session_name: session_name.clone(),
 		public_key: identity.public_key,
@@ -338,7 +403,8 @@ fn imported_signer_without_dotns_username_is_still_cached() -> Result<()> {
 		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
 		Some(IMPORTED_ACCOUNT_NAME),
 	)?
-	.expect("username-less imported signer is cached");
+	.expect("username-less imported signer is cached")
+	.account;
 	assert_eq!(cached.lite_username, None);
 	assert!(!cached.auto_managed);
 	Ok(())

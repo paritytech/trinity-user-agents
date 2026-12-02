@@ -39,16 +39,38 @@ protocol ChatRuntimeProtocol: ProductRuntimeProtocol {
     @MainActor func attach(presentationView: ControllerBackedProtocol)
 }
 
-protocol SPARuntimeProtocol: ProductRuntimeProtocol {
-    func start(with engine: JSEngineProtocol) async throws -> URL
-    func useLatestBuild() async throws
-    func servedBuild() async -> DotNsResolvedContent?
+enum RuntimeProductResolution {
+    case dotNs(ProductContent)
+    /// Only a direct URL whose label resolves carries a product.
+    case unserved(ResolvedProduct?)
+
+    var product: ResolvedProduct? {
+        switch self {
+        case let .dotNs(content): content.resolved
+        case let .unserved(product): product
+        }
+    }
+
+    var content: ProductContent? {
+        switch self {
+        case let .dotNs(content): content
+        case .unserved: nil
+        }
+    }
 }
 
-/// One scripts protocol per surface (see `ChatScriptsMaking` in the Products
-/// package); implemented by the native and rust SPA scripts factories.
-protocol SPAScriptsMaking {
-    func makeScripts() throws -> [JSEngineScript]
+struct SPARuntimeStart {
+    let url: URL
+    let resolution: RuntimeProductResolution
+}
+
+protocol SPARuntimeProtocol: ProductRuntimeProtocol {
+    func start(
+        with engine: JSEngineProtocol,
+        onPhase: @escaping ProductLoadPhaseHandler
+    ) async throws -> SPARuntimeStart
+    /// Stays on the served kind; returns the content served after the call.
+    func useLatestBuild() async throws -> ProductContent?
 }
 
 /// Creation also anchors the context's routers to the presentation view the

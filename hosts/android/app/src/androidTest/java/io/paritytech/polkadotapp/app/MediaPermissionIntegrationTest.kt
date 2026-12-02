@@ -56,6 +56,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
         for (permission in listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, permission)
         }
+        val testSdk = instrumentation.context.assets.open("truapi-test-sdk.js").bufferedReader().use { it.readText() }
         val bridge = PermissionBridge()
         val reports = Reports()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -71,7 +72,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
         TrUAPIHostRuntime(bridge, config).use { runtime ->
-            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("media.paseo").getOrThrow(), ExecutableKind.APP)).use { execution ->
+            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("media.testnet").getOrThrow(), ExecutableKind.APP)).use { execution ->
                 val endpoint = execution.startWsBridge()
                 lateinit var webView: WebView
                 instrumentation.runOnMainSync {
@@ -79,7 +80,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
                     webView.settings.javaScriptEnabled = true
                     webView.webChromeClient = ProductWebChromeClient(
                         unused(), DeviceCapabilityPermissionHandler(unused(), unused(), permissionAsker),
-                        unused(), unused(), "Media test", FixedProductId(ProductId.parse("media.paseo").getOrThrow()), scope, null,
+                        unused(), unused(), "Media test", FixedProductId(ProductId.parse("media.testnet").getOrThrow()), scope, null,
                     )
                     webView.addJavascriptInterface(reports, "mediaReport")
                     webView.webViewClient = object : WebViewClient() {
@@ -90,7 +91,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
                         setOf("http://localhost"),
                         "media-permission-test",
                     )(
-                        LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token),
+                        LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token) + "\n" + testSdk,
                     )(webView)
                     webView.loadUrl("http://localhost/")
                 }
@@ -121,7 +122,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
                         )
                         bridge.decisions.add(PermissionDecision.ALLOW_ONCE)
                         call(
-                            "window.__HOST_API_CLIENT__.client.permissions.requestDevicePermission('$name')" +
+                            "truapiTestSdk.getClientSync().permissions.requestDevicePermission('$name')" +
                                 ".match(value => value.granted, error => { throw error; })",
                             "true",
                         )

@@ -3,17 +3,19 @@
 
 use super::*;
 use crate::host_logic::{
-	product_account::derive_sr25519_hard_path,
+	root_entropy::RootEntropy,
 	statement_store::{StatementField, StatementProof, unsigned_statement_signing_payload},
 };
 use parity_scale_codec::Encode;
 
 const POINTER_MAGIC: &[u8] = b"twhb/ptr/1";
 
-fn activated(entropy: &[u8]) -> Arc<SigningHostRole> {
+fn activated(entropy: &[u8]) -> Arc<SigningHost> {
 	let (_, authority) = signing_runtime();
-	futures::executor::block_on(authority.activate_local_session(entropy.to_vec()))
-		.expect("the local session activates");
+	futures::executor::block_on(
+		authority.activate_local_session(RootEntropy::new(entropy.to_vec())),
+	)
+	.expect("the local session activates");
 	authority
 }
 
@@ -60,7 +62,8 @@ fn the_backup_account_is_the_same_for_one_wallet_in_every_session_and_another_fo
 	assert_ne!(first, other);
 	assert_eq!(
 		first,
-		derive_sr25519_hard_path(&ENTROPY, &["host-backup", "statement"])
+		RootEntropy::new(ENTROPY)
+			.derive_sr25519_hard_path(&["host-backup", "statement"])
 			.expect("the path derives")
 			.public
 			.to_bytes(),

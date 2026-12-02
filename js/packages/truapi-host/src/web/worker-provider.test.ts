@@ -177,7 +177,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     void createWebWorkerPairingHostRuntime(
       asWorker(worker),
       makeHostCallbacks({
-        chat: { createChatRoom: async () => ({ status: "New" }) },
+        chat: { createChatRoom: async () => "New" },
       }),
       { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
     );
@@ -223,10 +223,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     void createWebWorkerPairingHostRuntime(
       asWorker(worker),
       makeHostCallbacks({
-        game: {
-          scheduleGameReminder: async () => {},
-          cancelGameReminder: async () => {},
-        },
+        game: { cancelGameReminder: async () => {} },
       }),
       { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
     );
@@ -579,7 +576,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     provider.dispose();
   });
 
-  it("returns the device encryption key as hex and fails once disposed", async () => {
+  it("returns the device encryption key as hex, and undefined when absent", async () => {
     const worker = new FakeWorker();
     const providerPromise = createProviderFromRuntime(
       asWorker(worker),
@@ -605,20 +602,28 @@ describe("createWebWorkerPairingHostRuntime", () => {
     });
     expect(await pending).toBe(bytesToHex(keyBytes));
 
+    // A pairing host's key is the one its pairing proposal advertised, so
+    // without an active session there is none, and that is not an error.
+    const missing = provider.getDeviceEncryptionKey();
+    worker.emit({
+      kind: "deviceEncryptionKeyResponse",
+      requestId: lastMessageOfKind(worker, "getDeviceEncryptionKey").requestId,
+      ok: true,
+      key: undefined,
+    });
+    expect(await missing).toBeUndefined();
+
     const failing = provider.getDeviceEncryptionKey();
     worker.emit({
       kind: "deviceEncryptionKeyResponse",
-      requestId: worker.messages.at(-1)!.requestId,
+      requestId: lastMessageOfKind(worker, "getDeviceEncryptionKey").requestId,
       ok: false,
-      error: "no device key",
+      error: "runtime is not ready",
     });
-    await expect(failing).rejects.toThrow("no device key");
+    await expect(failing).rejects.toThrow("runtime is not ready");
 
-    // A key has no safe empty value, so a closed connection rejects.
     provider.dispose();
-    await expect(provider.getDeviceEncryptionKey()).rejects.toThrow(
-      "product connection is closed",
-    );
+    expect(await provider.getDeviceEncryptionKey()).toBeUndefined();
   });
 
   it("forwards session activation calls and resolves their responses", async () => {
@@ -730,6 +735,46 @@ describe("createWebWorkerPairingHostRuntime", () => {
     });
 
     provider.dispose();
+  });
+
+  it("answers the worker's host calls before it is ready", async () => {
+    // Building the core reads its stack record from core storage through the
+    // host while the worker is still in init. Left unanswered until `ready`,
+    // every start would wait out the read's timeout and lose the record.
+    const worker = new FakeWorker();
+    const stackRecordKey = CoreStorageKey.enc({
+      tag: "StackRecord",
+      value: { stackId: "0xabc" },
+    });
+    const reads: unknown[] = [];
+    const runtimePromise = createWebWorkerPairingHostRuntime(
+      asWorker(worker),
+      makeHostCallbacks({
+        coreStorage: {
+          readCoreStorage: async (key) => {
+            reads.push(key);
+            return undefined;
+          },
+        },
+      }),
+      { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
+    );
+    worker.emit({ kind: "loaded" });
+
+    worker.emit({
+      kind: "callbackRequest",
+      requestId: 3,
+      name: "readCoreStorage",
+      args: [stackRecordKey],
+    });
+    await settle();
+
+    expect([
+      reads.length,
+      lastMessageOfKind(worker, "callbackResponse"),
+    ]).toEqual([1, expect.objectContaining({ requestId: 3, ok: true })]);
+    worker.emit({ kind: "ready" });
+    (await runtimePromise).dispose();
   });
 
   it("reports unknown callback requests", async () => {
@@ -887,8 +932,12 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const alice = new Uint8Array(32).fill(0xa1);
     const bob = new Uint8Array(32).fill(0xb0);
 
-    const pending = runtime.contactHandles([alice, bob]);
+    const pending = runtime.contactHandles("contacts.example.dot", [
+      alice,
+      bob,
+    ]);
     const msg = lastMessageOfKind(worker, "contactHandles");
+    expect(msg.productId).toBe("contacts.example.dot");
     expect(msg.accounts).toEqual(new Uint8Array([...alice, ...bob]));
     worker.emit({
       kind: "contactHandlesResponse",
@@ -904,7 +953,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       new Uint8Array(32).fill(2),
     ]);
 
-    const signedOut = runtime.contactHandles([alice]);
+    const signedOut = runtime.contactHandles("contacts.example.dot", [alice]);
     worker.emit({
       kind: "contactHandlesResponse",
       requestId: lastMessageOfKind(worker, "contactHandles").requestId,
@@ -919,9 +968,9 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const worker = new FakeWorker();
     const runtime = await readyRuntime(worker);
     const sent = worker.messages.length;
-    await expect(runtime.contactHandles([new Uint8Array(31)])).rejects.toThrow(
-      "32 bytes",
-    );
+    await expect(
+      runtime.contactHandles("contacts.example.dot", [new Uint8Array(31)]),
+    ).rejects.toThrow("32 bytes");
     expect(worker.messages.length).toBe(sent);
     runtime.dispose();
   });
@@ -931,7 +980,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const runtime = await readyRuntime(worker);
     const account = new Uint8Array(32).fill(7);
 
-    const failed = runtime.contactHandles([account]);
+    const failed = runtime.contactHandles("contacts.example.dot", [account]);
     worker.emit({
       kind: "contactHandlesResponse",
       requestId: lastMessageOfKind(worker, "contactHandles").requestId,
@@ -940,7 +989,10 @@ describe("createWebWorkerPairingHostRuntime", () => {
     });
     await expect(failed).rejects.toThrow("does not mint");
 
-    const short = runtime.contactHandles([account, account]);
+    const short = runtime.contactHandles("contacts.example.dot", [
+      account,
+      account,
+    ]);
     worker.emit({
       kind: "contactHandlesResponse",
       requestId: lastMessageOfKind(worker, "contactHandles").requestId,
@@ -951,10 +1003,12 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
     // A runtime disposed mid-request must not leave its caller waiting, or
     // hand back an answer meant for the session it closed.
-    const abandoned = runtime.contactHandles([account]);
+    const abandoned = runtime.contactHandles("contacts.example.dot", [account]);
     runtime.dispose();
     await expect(abandoned).rejects.toThrow();
-    await expect(runtime.contactHandles([account])).rejects.toThrow("disposed");
+    await expect(
+      runtime.contactHandles("contacts.example.dot", [account]),
+    ).rejects.toThrow("disposed");
   });
 
   it("worker fault terminates the worker and runs the full teardown", async () => {
@@ -1082,179 +1136,6 @@ describe("createWebWorkerPairingHostRuntime", () => {
     });
     expect(lateClose).toBeInstanceOf(Error);
     provider.dispose();
-  });
-
-  it("keeps the worker alive until pending operations end", async () => {
-    const worker = new FakeWorker();
-    const provider = await readyProvider(worker, {
-      runtimeConfig: runtimeConfig({ executionKind: "Worker" }),
-    });
-
-    const product = ProductContext.enc({
-      productId: asProductId("dotli.dot"),
-      executionKind: "Worker",
-    });
-
-    worker.emit({
-      kind: "callbackRequest",
-      requestId: 1,
-      name: "beginOperation",
-      args: [product, "funding"],
-    });
-    await settle();
-
-    provider.dispose();
-    await settle();
-    expect(worker.terminated).toBe(false);
-
-    // The deferred teardown terminates the worker on a zero-delay timer.
-    worker.emit({
-      kind: "callbackRequest",
-      requestId: 2,
-      name: "endOperation",
-      args: [product, 1],
-    });
-    await settle();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(worker.terminated).toBe(true);
-  });
-
-  it("stops waiting for an operation that never ends", async () => {
-    const worker = new FakeWorker();
-    const provider = await readyProvider(worker, {
-      runtimeConfig: runtimeConfig({ executionKind: "Worker" }),
-      operationGraceMs: 10,
-    });
-
-    const product = ProductContext.enc({
-      productId: asProductId("dotli.dot"),
-      executionKind: "Worker",
-    });
-    worker.emit({
-      kind: "callbackRequest",
-      requestId: 1,
-      name: "beginOperation",
-      args: [product, "funding"],
-    });
-    await settle();
-
-    provider.dispose();
-    await settle();
-    expect(worker.terminated).toBe(false);
-
-    // The operation never ends, so the grace period is what tears the worker
-    // down rather than leaving the core running for a product that is gone.
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(worker.terminated).toBe(true);
-  });
-
-  it("ending an unknown or already-ended operation releases no other hold", async () => {
-    const worker = new FakeWorker();
-    let nextId = 1;
-    const providerPromise = createProviderFromRuntime(
-      asWorker(worker),
-      makeHostCallbacks({
-        productOperations: { beginOperation: async () => ({ id: nextId++ }) },
-      }),
-      { runtimeConfig: runtimeConfig({ executionKind: "Worker" }) },
-    );
-    worker.emit({ kind: "loaded" });
-    worker.emit({ kind: "ready" });
-    const provider = await finishProviderReady(worker, providerPromise);
-
-    const product = ProductContext.enc({
-      productId: asProductId("dotli.dot"),
-      executionKind: "Worker",
-    });
-    const begin = (requestId: number) =>
-      worker.emit({
-        kind: "callbackRequest",
-        requestId,
-        name: "beginOperation",
-        args: [product, ""],
-      });
-    const end = (requestId: number, id: number) =>
-      worker.emit({
-        kind: "callbackRequest",
-        requestId,
-        name: "endOperation",
-        args: [product, id],
-      });
-
-    begin(1);
-    begin(2);
-    await settle();
-    provider.dispose();
-
-    // Operation 1 ends twice and an unknown id ends once. Operation 2 still
-    // holds the worker.
-    end(3, 1);
-    end(4, 1);
-    end(5, 99);
-    await settle();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(worker.terminated).toBe(false);
-
-    end(6, 2);
-    await settle();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(worker.terminated).toBe(true);
-  });
-
-  it("keeps two products' operation holds apart when their ids collide", async () => {
-    const worker = new FakeWorker();
-    const providerPromise = createProviderFromRuntime(
-      asWorker(worker),
-      // `OperationId` is unique per product, so a host may hand the same id to
-      // every product it serves.
-      makeHostCallbacks({
-        productOperations: { beginOperation: async () => ({ id: 1 }) },
-      }),
-      { runtimeConfig: runtimeConfig({ executionKind: "Worker" }) },
-    );
-    worker.emit({ kind: "loaded" });
-    worker.emit({ kind: "ready" });
-    const provider = await finishProviderReady(worker, providerPromise);
-
-    const productFor = (productId: ProductId) =>
-      ProductContext.enc({ productId, executionKind: "Worker" });
-    const first = productFor(asProductId("first.dot"));
-    const second = productFor(asProductId("second.dot"));
-
-    worker.emit({
-      kind: "callbackRequest",
-      requestId: 1,
-      name: "beginOperation",
-      args: [first, ""],
-    });
-    worker.emit({
-      kind: "callbackRequest",
-      requestId: 2,
-      name: "beginOperation",
-      args: [second, ""],
-    });
-    await settle();
-    provider.dispose();
-
-    worker.emit({
-      kind: "callbackRequest",
-      requestId: 3,
-      name: "endOperation",
-      args: [first, 1],
-    });
-    await settle();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(worker.terminated).toBe(false);
-
-    worker.emit({
-      kind: "callbackRequest",
-      requestId: 4,
-      name: "endOperation",
-      args: [second, 1],
-    });
-    await settle();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(worker.terminated).toBe(true);
   });
 
   it("routes payload-carrying subscriptions by name", async () => {
@@ -1588,42 +1469,24 @@ describe("createWebWorkerPairingHostRuntime", () => {
     ).not.toThrow();
   });
 
-  it("leaves the render's worker reference to the core", async () => {
+  it("opening and closing a render sends no worker demand messages", async () => {
     const worker = new FakeWorker();
-    const runtime = await readyRuntime(worker);
-    const provider = await finishProviderReady(
-      worker,
-      runtime.createProvider({ productId: asProductId("dotli.dot") }),
-    );
-    const seen: WorkerDemandChange[] = [];
-    runtime.subscribeWorkerDemand((change) => seen.push(change));
-
+    const provider = await readyProvider(worker);
     const stop = provider.render!(renderRequest(), { onUpdate: () => {} });
-
-    // The core holds the reference, so this thread asks for none of its own.
-    expect(indexOfKind(worker, "acquireWorker")).toBe(-1);
-    // The demand the core's own reference caused still reaches the host.
-    worker.emit({
-      kind: "workerDemandChanged",
-      productId: asProductId("dotli.dot"),
-      wanted: true,
-    });
-    expect(seen).toEqual([
-      { productId: asProductId("dotli.dot"), wanted: true },
-    ]);
-
     stop();
-    expect(indexOfKind(worker, "releaseWorker")).toBe(-1);
-    worker.emit({
-      kind: "workerDemandChanged",
-      productId: asProductId("dotli.dot"),
-      wanted: false,
-    });
-    expect(seen).toEqual([
-      { productId: asProductId("dotli.dot"), wanted: true },
-      { productId: asProductId("dotli.dot"), wanted: false },
-    ]);
-    runtime.dispose();
+    expect(
+      worker.messages
+        .filter(({ kind }) =>
+          [
+            "renderStart",
+            "renderStop",
+            "claimWorker",
+            "releaseWorker",
+          ].includes(kind),
+        )
+        .map(({ kind }) => kind),
+    ).toEqual(["renderStart", "renderStop"]);
+    provider.dispose();
   });
 
   it("binds a method-valued onUpdate to its own receiver", async () => {
@@ -1716,9 +1579,10 @@ describe("worker demand", () => {
     const runtime = await readyRuntime(worker);
     const seen: WorkerDemandChange[] = [];
 
-    runtime.acquireWorker(asProductId("a.dot"));
+    const first = runtime.claimWorker(asProductId("a.dot"));
     expect(worker.messages.at(-1)).toEqual({
-      kind: "acquireWorker",
+      kind: "claimWorker",
+      claimId: 1,
       productId: asProductId("a.dot"),
     });
     worker.emit({
@@ -1733,17 +1597,17 @@ describe("worker demand", () => {
     );
     expect(seen).toEqual([{ productId: asProductId("a.dot"), wanted: true }]);
 
-    runtime.acquireWorker(asProductId("b.dot"));
+    const second = runtime.claimWorker(asProductId("b.dot"));
     worker.emit({
       kind: "workerDemandChanged",
       productId: asProductId("b.dot"),
       wanted: true,
     });
 
-    runtime.releaseWorker(asProductId("a.dot"));
+    first.release();
     expect(worker.messages.at(-1)).toEqual({
       kind: "releaseWorker",
-      productId: asProductId("a.dot"),
+      claimId: 1,
     });
     worker.emit({
       kind: "workerDemandChanged",
@@ -1756,6 +1620,7 @@ describe("worker demand", () => {
       { productId: asProductId("a.dot"), wanted: false },
     ]);
 
+    second.release();
     unsubscribe();
     worker.emit({
       kind: "workerDemandChanged",
@@ -1785,7 +1650,7 @@ describe("worker demand", () => {
 
     // Nothing is posted to a disposed worker, and a late subscriber sees nothing.
     const before = worker.messages.length;
-    runtime.acquireWorker(asProductId("a.dot"));
+    runtime.claimWorker(asProductId("a.dot")).release();
     expect(worker.messages.length).toBe(before);
     const late: WorkerDemandChange[] = [];
     runtime.subscribeWorkerDemand((change) => late.push(change));
