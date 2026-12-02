@@ -140,6 +140,29 @@ fn wait_returns_first_best_block_with_allowance() {
 	assert_eq!(scripted.calls(), [best_head.clone(), read_at("0xa1"), best_head, read_at("0xb2")]);
 }
 
+/// The store rejects statements while `max_count` or `max_size` is 0, so a
+/// depleted allowance at best keeps the wait going.
+#[test]
+fn wait_continues_past_depleted_allowance() {
+	let scripted = ScriptedRpc::new([
+		r#""0xa1""#,
+		r#""0x0000000000d00700""#,
+		r#""0xb2""#,
+		r#""0x0200000000d00700""#,
+	]);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted));
+
+	let best = futures::executor::block_on(wait_statement_allowance_at_best(
+		&rpc,
+		&[0x22; 32],
+		Duration::from_secs(60),
+		Duration::from_millis(1),
+	))
+	.unwrap();
+
+	assert_eq!(best, "0xb2");
+}
+
 #[test]
 fn statement_allowance_missing_at_best_times_out() {
 	let scripted = ScriptedRpc::new([r#""0xa1""#, "null"]);

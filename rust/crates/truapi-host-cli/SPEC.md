@@ -2417,11 +2417,12 @@ A registration prints
 REGISTERED in <collection> seq=<seq> ring_index=<index> block=<inclusion hash> best=<best hash>
 ```
 
-only once the allowance is readable at the best block of the People node the
-command is connected to, the state that node checks a statement against.
-`best` is that block. The extrinsic's block may be on a fork the node has not
-made best yet; when the allowance isn't at any best block within 60 seconds
-the command fails instead.
+only once an allowance that is not depleted (neither `max_count` nor `max_size`
+is 0) is readable at the best block of the People node the command is
+connected to, the state that node checks a statement against. `best` is that
+block. The extrinsic's block may be on a fork the node has not made best yet;
+when no best block has such an allowance within 60 seconds the command fails
+instead.
 
 ## 20. Exit status and shutdown
 

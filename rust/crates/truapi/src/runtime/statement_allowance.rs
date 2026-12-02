@@ -138,6 +138,9 @@ pub enum ChainStateError {
 	/// Bulletin authorization storage failed to decode.
 	#[error("authorization: {0}")]
 	AuthorizationDecode(#[source] parity_scale_codec::Error),
+	/// Statement allowance storage failed to decode.
+	#[error("statement allowance: {0}")]
+	StatementAllowanceDecode(#[source] parity_scale_codec::Error),
 	/// `chain_getHeader` did not contain a block number string.
 	#[error("chain_getHeader returned no number")]
 	HeaderNumberMissing,
@@ -999,12 +1002,13 @@ pub async fn register_statement_account_pooled(
 }
 
 /// Returns the hash of the first best block of `rpc`'s node at which `target`
-/// has a statement allowance, the state its statement store checks a
-/// submitted statement against; polls every `poll_interval`.
+/// has a statement allowance that is not depleted, the state its statement
+/// store checks a submitted statement against; polls every `poll_interval`.
 ///
 /// The block a registration is included in can be on a fork the node has not
-/// made best, and until it does the node rejects `target`'s statements. Fails
-/// with [`StatementAllowanceError::StatementAllowanceTimeout`] after `timeout`.
+/// made best, and until it does the node rejects `target`'s statements, as it
+/// does with a depleted allowance. Fails with
+/// [`StatementAllowanceError::StatementAllowanceTimeout`] after `timeout`.
 pub async fn wait_statement_allowance_at_best(
 	rpc: &RpcClient,
 	target: &[u8; 32],
@@ -1015,8 +1019,12 @@ pub async fn wait_statement_allowance_at_best(
 	let key = statement_allowance_key(target);
 	loop {
 		let best = rpc.best_head().await?;
-		if rpc.get_storage_at(&key, &best).await?.is_some() {
-			return Ok(best);
+		if let Some(bytes) = rpc.get_storage_at(&key, &best).await? {
+			let allowance = StatementAllowance::decode(&mut &bytes[..])
+				.map_err(ChainStateError::StatementAllowanceDecode)?;
+			if allowance.max_count > 0 && allowance.max_size > 0 {
+				return Ok(best);
+			}
 		}
 		wait_before_next_poll(
 			started,
@@ -1026,6 +1034,14 @@ pub async fn wait_statement_allowance_at_best(
 		)
 		.await?;
 	}
+}
+
+/// `sp_statement_store::StatementAllowance`; the store rejects every statement
+/// while either limit is 0.
+#[derive(Decode)]
+struct StatementAllowance {
+	max_count: u32,
+	max_size: u32,
 }
 
 /// `sp_statement_store::statement_allowance_key`: where the statement store
