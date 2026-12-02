@@ -364,6 +364,86 @@ fn pairing_storage_switches_with_the_connected_account() {
 	);
 }
 
+/// A switch moves only the session to the account that connected. The rest of
+/// what the account it leaves stored, here its auto-signing keys, stays in its
+/// directory, and the session no longer does.
+#[test]
+fn a_switch_moves_the_session_and_leaves_the_rest() {
+	let temporary = tempdir().expect("create pairing storage root");
+	let network_dir = temporary.path().join("testnet");
+	let platform = CliPlatform::new(
+		&test_network(),
+		Some(CliStoragePaths::pairing(network_dir.clone())),
+		ApprovalPolicy::AutoAccept,
+		None,
+	);
+	platform.switch_pairing_user_storage(ALICE).expect("select alice");
+	futures::executor::block_on(async {
+		platform.write_core_storage(CoreStorageKey::AuthSession, vec![1]).await?;
+		platform.write_core_storage(CoreStorageKey::AutoSigningKeys, vec![2]).await
+	})
+	.expect("store the session and the auto-signing keys");
+
+	platform.switch_pairing_user_storage(BOB).expect("select bob");
+
+	let stored = |account, key| {
+		load_hex_key_map(&account_directory(&network_dir, account).join("core-storage.json"))
+			.remove(&CliPlatform::core_key(&key))
+	};
+	assert_eq!(
+		[
+			stored(ALICE, CoreStorageKey::AuthSession),
+			stored(ALICE, CoreStorageKey::AutoSigningKeys),
+			stored(BOB, CoreStorageKey::AuthSession),
+			stored(BOB, CoreStorageKey::AutoSigningKeys),
+		],
+		[None, Some(vec![2]), Some(vec![1]), None]
+	);
+}
+
+/// A switch writes the account it moves to before it takes the session out of
+/// the directory it leaves, so one that fails between the two leaves the user
+/// signed in after a restart, not signed in nowhere. The account that
+/// connected is mounted all the same, so it is not served the storage of the
+/// account before it.
+#[cfg(unix)]
+#[test]
+fn a_switch_that_cannot_write_the_new_account_keeps_the_session() {
+	use std::os::unix::fs::PermissionsExt;
+
+	let temporary = tempdir().expect("create pairing storage root");
+	let network_dir = temporary.path().join("testnet");
+	let open = || {
+		CliPlatform::new(
+			&test_network(),
+			Some(CliStoragePaths::pairing(network_dir.clone())),
+			ApprovalPolicy::AutoAccept,
+			None,
+		)
+	};
+	let platform = open();
+	platform.switch_pairing_user_storage(ALICE).expect("select alice");
+	futures::executor::block_on(platform.write_core_storage(CoreStorageKey::AuthSession, vec![1]))
+		.expect("store the session");
+	let bob = account_directory(&network_dir, BOB);
+	fs::create_dir_all(&bob).expect("create bob's directory");
+	fs::set_permissions(&bob, fs::Permissions::from_mode(0o500)).expect("make it read-only");
+
+	let switched = platform.switch_pairing_user_storage(BOB);
+	fs::set_permissions(&bob, fs::Permissions::from_mode(0o700)).expect("make it writable");
+
+	let restarted = open();
+	assert_eq!(
+		(
+			switched.is_err(),
+			platform.state_dir(),
+			futures::executor::block_on(restarted.read_core_storage(CoreStorageKey::AuthSession))
+				.expect("read the session after a restart"),
+		),
+		(true, Some(bob), Some(vec![1]))
+	);
+}
+
 #[test]
 fn device_encryption_key_outlives_pairing_user_switches() {
 	let temporary = tempdir().expect("create pairing storage root");

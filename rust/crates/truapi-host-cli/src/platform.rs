@@ -363,28 +363,6 @@ impl CliPlatform {
 			CoreStorageKey::LastProcessedPairingStatement,
 		]
 		.map(|key| Self::core_key(&key));
-		let carried = {
-			// Keep the same path -> storage lock order used by persistence so
-			// an auth transition cannot deadlock with a concurrent core write.
-			let current_path =
-				self.core_storage_path.lock().expect("core storage path mutex poisoned");
-			let mut current = self.core_storage.lock().expect("core storage mutex poisoned");
-			if migrating_bootstrap {
-				current.drain().collect::<Vec<_>>()
-			} else {
-				let carried = transient_keys
-					.iter()
-					.filter_map(|key| current.remove(key).map(|value| (key.clone(), value)))
-					.collect::<Vec<_>>();
-				if let Some(path) = current_path.as_deref() {
-					save_hex_key_map(path, &current)?;
-				}
-				carried
-			}
-		};
-
-		let mut target_core = load_hex_key_map(&target_core_path);
-		target_core.extend(carried);
 		let mut target_products = load_product_storage(&target_product_dir);
 		if migrating_bootstrap {
 			target_products.extend(
@@ -394,19 +372,44 @@ impl CliPlatform {
 				save_product_storage(&target_product_dir, product_id, values)?;
 			}
 		}
-		{
+		let (written, left_behind) = {
+			// Keep the same path -> storage lock order used by persistence so
+			// an auth transition cannot deadlock with a concurrent core write.
 			let mut core_storage_path =
 				self.core_storage_path.lock().expect("core storage path mutex poisoned");
 			let mut core_storage = self.core_storage.lock().expect("core storage mutex poisoned");
-			*core_storage = target_core;
-			*core_storage_path = Some(target_core_path);
-		}
+			let mut target_core = load_hex_key_map(&target_core_path);
+			target_core.extend(
+				core_storage
+					.iter()
+					.filter(|(key, _)| migrating_bootstrap || transient_keys.contains(key))
+					.map(|(key, value)| (key.clone(), value.clone())),
+			);
+			// The account's directory and `current-user` take the values before
+			// the directory they leave gives them up, so a switch cut short
+			// leaves them in both, never in neither. The account is mounted
+			// even when that write fails, so it is never served another's
+			// storage.
+			let written = save_hex_key_map(&target_core_path, &target_core)
+				.and_then(|()| persist_current_pairing_user(&scope.bootstrap_dir, user_id));
+			let previous_path = core_storage_path.replace(target_core_path);
+			let mut previous = std::mem::replace(&mut *core_storage, target_core);
+			previous.retain(|key, _| !transient_keys.contains(key));
+			let left_behind = previous_path
+				.filter(|_| written.is_ok() && !migrating_bootstrap)
+				.map(|path| (path, previous));
+			(written, left_behind)
+		};
 		*self.product_storage.lock().expect("product storage mutex poisoned") = target_products;
 		*self.product_storage_dir.lock().expect("product storage path mutex poisoned") =
 			Some(target_product_dir);
 		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state);
-		self.persist_core_storage()?;
-		persist_current_pairing_user(&scope.bootstrap_dir, user_id)
+		if let Some((path, values)) = left_behind &&
+			let Err(reason) = save_hex_key_map(&path, &values)
+		{
+			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), path = %path.display(), "could not take the session out of the pairing-host directory left behind");
+		}
+		written
 	}
 
 	pub async fn decide(&self, action: &str, detail: String) -> bool {
