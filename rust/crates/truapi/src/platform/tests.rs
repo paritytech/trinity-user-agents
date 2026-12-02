@@ -116,13 +116,60 @@ fn a_message_body_carries_the_text_a_person_typed() {
 		Ok(ChatMessageContent::Text { text: unnormalized.to_string() })
 	);
 
-	// The bidi and zero-width screen still applies.
+	// The bidi screen still applies.
 	assert_eq!(
 		validate_chat_message_content(ChatMessageContent::Text {
 			text: "pay \u{202e}yletamitigel".to_string(),
 		}),
 		Err(ChatFieldError::UnsafeCharacter { field: "text" })
 	);
+}
+
+/// Thai and Khmer text marks word breaks with U+200B, and a subdivision flag
+/// is a run of tag characters. Both are text a person writes, so a message
+/// carries them byte for byte, in each version's message text.
+#[test]
+fn a_message_body_keeps_word_breaks_and_subdivision_flags() {
+	let scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+	for text in ["สวัสดี\u{200b}ครับ".to_string(), format!("Go team {scotland}!")] {
+		assert_eq!(
+			validate_chat_message_content(ChatMessageContent::Text { text: text.clone() }),
+			Ok(ChatMessageContent::Text { text: text.clone() }),
+			"{text:?}"
+		);
+		let body = ChatMessageBody::Text { text: text.clone() };
+		assert_eq!(validate_chat_message_body(body.clone(), &[]), Ok(body), "{text:?}");
+		let caption = ChatMessageBody::RichText { text: Some(text.clone()), media: Vec::new() };
+		assert_eq!(validate_chat_message_body(caption.clone(), &[]), Ok(caption), "{text:?}");
+	}
+}
+
+/// The body allows only those characters. The bidi controls, the other
+/// invisible format characters and control characters stay refused, and a
+/// name or an id still refuses the word break and the tag characters.
+#[test]
+fn a_message_body_keeps_refusing_the_other_unsafe_characters() {
+	let refused = ['\u{061c}', '\u{202a}', '\u{2066}', '\u{2028}', '\u{feff}', '\u{7}', '\u{e0001}'];
+	for refused in refused {
+		let text = format!("see{refused}you");
+		assert_eq!(
+			validate_chat_message_body(ChatMessageBody::Text { text: text.clone() }, &[]),
+			Err(ChatFieldError::UnsafeCharacter { field: "text" }),
+			"{text:?}"
+		);
+	}
+	for kept_out_of_labels in ["see\u{200b}you", "team\u{e0067}"] {
+		assert_eq!(
+			validate_chat_name("name", kept_out_of_labels),
+			Err(ChatFieldError::UnsafeCharacter { field: "name" }),
+			"{kept_out_of_labels:?}"
+		);
+		assert_eq!(
+			normalize_chat_identifier("messageId", kept_out_of_labels),
+			Err(ChatFieldError::UnsafeCharacter { field: "messageId" }),
+			"{kept_out_of_labels:?}"
+		);
+	}
 }
 
 #[test]

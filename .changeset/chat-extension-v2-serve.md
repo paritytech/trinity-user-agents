@@ -26,6 +26,10 @@ resources, as RFC 0002 names them: an inline image as a `data:` URL with a Base6
 preimage. Any other text fails the screen, a URL included, and fails `createRoom` with `Unknown`. A version 1
 `createRoom` keeps its icon rules.
 
+A message body, a room description and an empty-room text may carry U+200B (zero width space) and the tag characters
+of subdivision flags, as text a person writes, also in the text of `postMessage`. The other bidi and control characters
+stay refused.
+
 `createRoom` is one call to the host. The host keeps the configuration of the request with the room, for a new room
 and for a room that exists, or refuses it before it creates anything. A change of `productSource` discards the stored
 messages or the cached pages of the room, and its preview.

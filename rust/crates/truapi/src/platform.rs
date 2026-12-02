@@ -967,11 +967,13 @@ fn is_identifier_unsafe(character: char) -> bool {
 	) || (character.is_whitespace() && character != ' ')
 }
 
-/// Line breaks and tabs a message body legitimately carries. A body is written
-/// text, so these are content; every other character
-/// [`is_display_unsafe`] rejects still applies.
+/// Characters a message body legitimately carries: line breaks and tabs, the
+/// zero width space that Thai and Khmer text use to mark word breaks, and the
+/// tag characters that encode subdivision flags. A body is written text, so
+/// these are content; every other character [`is_display_unsafe`] rejects
+/// still applies.
 fn is_body_unsafe(character: char) -> bool {
-	if matches!(character, '\n' | '\r' | '\t') {
+	if matches!(character, '\n' | '\r' | '\t' | '\u{200b}' | '\u{e0020}'..='\u{e007f}') {
 		return false;
 	}
 	is_display_unsafe(character)
