@@ -139,14 +139,16 @@ The Host accepts only a valid dotNS name and shows it on the sheet.
 - The Host on the device that holds the personhood key derives the subject alias and the 256 point aliases (the point aliases can be cached), and reads `Points` with them.
 - `InvalidSubject`, `Unreachable`, and `InProgress` for an operation of the same product come back without a sheet. Every other error comes after the user has seen a sheet that states it, so a product can't probe the user's votes or personhood by calling repeatedly.
 - A vote in the other direction moves the point that holds the user's vote, after the sheet offers the change.
-- A new vote takes a free point. If no point is free, the sheet preselects the movable point used longest ago, states the vote that point removes, and lets the user pick another.
+- A new vote takes a free point. If no point is free, the sheet preselects the movable point used longest ago, states the vote that point removes, and lets the user pick another. The chain stores only the subject id of that vote, so the sheet shows its direction and time but not its subject.
 - A clear proves over the context of the point that holds the vote.
 - The Host doesn't pick a point that another of the user's votes or clears in progress uses, because the chain would reject the second one after the user confirmed it.
-- Once the user confirms, the Host builds the call, proves it and registers the transaction with the transaction durability engine. The same database write checks that no vote or clear on the subject from this product is in progress. Then `vote` or `clear` returns.
+- Once the user confirms, the Host builds the call, proves it and registers the transaction with the transaction durability engine. The same database write checks that no vote or clear on the subject or on its point is in progress. Then `vote` or `clear` returns.
 
 ### Status
 
-`statusSubscribe` reports the status the transaction durability engine records for the latest vote or clear on the subject from this product, and ends after `Done` or `Failed`. The status id is the subject, which the product passed, so it finds the operation again after a crash. A vote or clear on a subject with an operation in progress fails with `InProgress`.
+`statusSubscribe` reports the status the transaction durability engine records for the latest vote or clear on the subject from this product, and ends after `None`, `Done` or `Failed`, since only a new vote or clear changes those. The status id is the subject, which the product passed, so it finds the operation again after a crash. A vote or clear on a subject with an operation in progress fails with `InProgress`.
+
+A forwarding Host reads each status from the paired device with one request, which the device answers at once, and sends the next request a few seconds later while the status is unchanged. A long-running request would block the device's other requests from that Host.
 
 ### Failure and recovery
 
