@@ -25,7 +25,7 @@ mod funding_providers;
 mod funding_quotes;
 mod funding_telemetry;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod honour;
+mod honour;
 mod host_accounts;
 mod host_grants;
 mod host_session;
@@ -86,6 +86,8 @@ pub use remote_account_holder::RemoteAccountHolder;
 type ContactsPicker =
 	(Arc<dyn crate::platform::ContactsPlatform>, crate::runtime::contacts::ContactHandleKey);
 use futures::{FutureExt, StreamExt, pin_mut};
+#[cfg(not(target_arch = "wasm32"))]
+pub use honour::with_honour;
 pub use host_accounts::HostAccounts;
 pub use pairing_host::PairingHost;
 use product_accounts::ProductAccounts;

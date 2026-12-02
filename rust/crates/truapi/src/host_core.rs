@@ -1524,7 +1524,7 @@ fn durable_registry(
 	use crate::{
 		nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers},
 		pgas_claims::with_pgas_claims,
-		runtime::honour::with_honour,
+		runtime::with_honour,
 	};
 
 	let genesis = services.asset_hub_chain_genesis_hash().into();
