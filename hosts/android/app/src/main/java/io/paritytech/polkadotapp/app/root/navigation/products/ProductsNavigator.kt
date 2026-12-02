@@ -97,14 +97,6 @@ class ProductsNavigator @Inject constructor(
         performNavigation(R.id.action_global_to_topUpRequestBottomSheet)
     }
 
-    override suspend fun openResourceAllocationRequestPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_resourceAllocationRequestBottomSheet)
-    }
-
-    override suspend fun openCrossProductProofPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_crossProductProofBottomSheet)
-    }
-
     override suspend fun openTrUAPIConfirmation() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiConfirmationBottomSheet)
         isCurrentDestination(R.id.truapiConfirmationBottomSheet)

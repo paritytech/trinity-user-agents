@@ -46,10 +46,6 @@ class SsoSessionRepository @Inject constructor(
         ssoSessionDao.delete(sessionId.toRawSharedSecretPublicKey())
     }
 
-    suspend fun deleteSessionByStatementAccountId(statementAccountId: AccountId) {
-        ssoSessionDao.deleteByStatementStorePublicKey(statementAccountId.value)
-    }
-
     private fun SsoSessionWithMetadata.toDomain(): SsoSessionData {
         return SsoSessionData(
             sharedSecretPublicKey = session.sharedSecretPublicKey.requireX25519PublicKey(),

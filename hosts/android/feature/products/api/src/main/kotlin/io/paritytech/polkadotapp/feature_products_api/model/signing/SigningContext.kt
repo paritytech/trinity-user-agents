@@ -9,11 +9,10 @@ interface SigningContext {
     val signingAccount: SigningAccount
 
     /**
-     * Delivers what the waiting caller needs on approval. The native path signs
-     * with [sign] and hands back the signature. The TrUAPI core holds the key
-     * and signs after it hears yes, so its context answers without calling it.
+     * Delivers the user's yes to the waiting caller. The TrUAPI core holds the
+     * key and signs after it hears it, so nothing is signed here.
      */
-    suspend fun approve(sign: suspend () -> Result<SignedTransaction>): Result<Unit>
+    suspend fun approve(): Result<Unit>
 
     suspend fun deliverRejection(): Result<Unit>
 

@@ -246,8 +246,7 @@ private fun SignVrfReview.toSigningRequestBody(): SigningRequestBody = SigningRe
  * Parse a hex/SS58 legacy signer string from the wire into a raw AccountId.
  *
  * The non-hex branch must SS58-decode: taking the string's UTF-8 bytes yields a
- * 47-byte value that `ProductRequestAccountResolver` can never match, so every
- * SS58-addressed legacy request would be refused as an unknown account.
+ * 47-byte value rather than the account id the request names.
  */
 private fun String.parseLegacySigner(): ByteArray =
     runCatching { if (startsWith("0x")) fromHex() else toAccountId() }

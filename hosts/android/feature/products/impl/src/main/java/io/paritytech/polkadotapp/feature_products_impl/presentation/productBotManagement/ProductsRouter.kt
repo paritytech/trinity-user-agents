@@ -24,8 +24,6 @@ interface ProductsRouter : ReturnableRouter, TabRouter {
     suspend fun closePermissionPrompt(requestId: String?)
     suspend fun openPaymentRequestPrompt()
     suspend fun openTopUpRequestPrompt()
-    suspend fun openResourceAllocationRequestPrompt()
-    suspend fun openCrossProductProofPrompt()
 
     /**
      * Confirmation prompt for an action the TrUAPI Rust core is about to take. Returns whether the sheet is

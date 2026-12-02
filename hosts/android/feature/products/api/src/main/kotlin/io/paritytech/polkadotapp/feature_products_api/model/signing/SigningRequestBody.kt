@@ -40,9 +40,8 @@ sealed interface SigningRequestBody {
     }
 
     /**
-     * Extrinsic-payload signing with a non-product account. Reachable only from
-     * the TrUAPI core's `signing_sign_payload_with_legacy_account`; the native
-     * host API exposes no equivalent call.
+     * Extrinsic-payload signing with a non-product account, from the TrUAPI
+     * core's `signing_sign_payload_with_legacy_account`.
      */
     class TransactionLegacy(val payload: SignerPayloadJson<AccountId>) : LegacyAccountSigning {
         override val account: AccountId get() = payload.account

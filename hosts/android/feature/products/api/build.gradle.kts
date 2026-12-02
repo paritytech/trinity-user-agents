@@ -20,10 +20,8 @@ dependencies {
     api(project(":feature:transactions:api"))
     api(project(":common"))
     api(project(":design"))
-    api(project(":bindings:bandersnatch-crypto"))
     api(project(":bindings:truapi-host"))
     api(project(":feature:dotns:api"))
-    api(project(":feature:members:api"))
     api(project(":chains"))
     api(project(":tools:ipfs:api"))
 

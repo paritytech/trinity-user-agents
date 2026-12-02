@@ -3,7 +3,6 @@ package io.paritytech.polkadotapp.feature_products_impl.domain
 import io.novasama.substrate_sdk_android.encrypt.EncryptionType
 import io.novasama.substrate_sdk_android.encrypt.MultiChainEncryption
 import io.novasama.substrate_sdk_android.encrypt.keypair.substrate.Sr25519Keypair
-import io.paritytech.polkadotapp.common.domain.model.EncodedPublicKey
 import io.paritytech.polkadotapp.feature_account_api.domain.usecase.AccountDerivationUseCase
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
 import io.paritytech.polkadotapp.feature_products_api.model.derivation.productAccountPath
@@ -13,10 +12,6 @@ import javax.inject.Inject
 class ProductAccountDerivationUseCase @Inject constructor(
     private val accountDerivationUseCase: AccountDerivationUseCase,
 ) {
-    suspend fun deriveAccountId(productAccountId: ProductAccountId): Result<EncodedPublicKey> {
-        return accountDerivationUseCase.deriveAccount(productAccountId.derivationPath())
-    }
-
     suspend fun deriveTransactionSignerSource(productAccountId: ProductAccountId): Result<TransactionSignerSource.Signed> {
         return deriveKeypair(productAccountId).map { keypair ->
             val encryption = MultiChainEncryption.Substrate(EncryptionType.SR25519)

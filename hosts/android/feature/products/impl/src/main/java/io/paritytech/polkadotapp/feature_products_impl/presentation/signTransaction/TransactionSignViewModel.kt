@@ -72,7 +72,7 @@ class TransactionSignViewModel @Inject constructor(
 
         Timber.d("Approve clicked for ${signingContext.requesterName}")
 
-        signingContext.approve { interactor.sign() }
+        signingContext.approve()
             .onSuccess {
                 showMessage(RCommon.string.sign_transaction_signed)
 

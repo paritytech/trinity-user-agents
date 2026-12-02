@@ -19,11 +19,9 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.Communicatio
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.SessionAccount
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
@@ -63,10 +61,6 @@ class SsoSessionManager @Inject constructor(
         return sessionsFlow.value[sessionId]
     }
 
-    suspend fun allSessions(): Map<SsoSessionId, SsoCommunicationSession> {
-        return sessionsFlow.first()
-    }
-
     suspend fun disconnectSession(sessionId: SsoSessionId) {
         val session = getSession(sessionId)
 
@@ -88,15 +82,6 @@ class SsoSessionManager @Inject constructor(
         communicationSessionCreator = communicationSessionCreatorFactory.create(account)
 
         subscribeToSessionsUpdates(account)
-    }
-
-    fun dispose() {
-        cancel()
-        sessionsFlow.update { sessions ->
-            sessions.values.forEach { it.dispose() }
-            emptyMap()
-        }
-        communicationSessionCreator = null
     }
 
     private fun subscribeToSessionsUpdates(account: MetaAccount) {
