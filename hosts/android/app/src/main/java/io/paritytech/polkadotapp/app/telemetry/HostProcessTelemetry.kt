@@ -1,10 +1,8 @@
 package io.paritytech.polkadotapp.app.telemetry
 
 import android.os.Build
-import android.os.SystemClock
 import android.util.Log
 import io.paritytech.polkadotapp.app.BuildConfig
-import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssue
 import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssueCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
@@ -13,17 +11,14 @@ import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostLogSink
-import io.paritytech.polkadotapp.common.data.telemetry.HostMonotonicTimeProvider
 import io.paritytech.polkadotapp.common.data.telemetry.baseExtras
 import io.paritytech.polkadotapp.common.data.telemetry.baseTags
-import io.paritytech.polkadotapp.common.presentation.AppInitializer
 import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.sentry.Sentry
 import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.protocol.Message
-import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -78,10 +73,6 @@ internal class RealCriticalIssueCapture @Inject constructor(
     }
 }
 
-internal class RealHostMonotonicTimeProvider @Inject constructor() : HostMonotonicTimeProvider {
-    override fun nowMillis(): Long = SystemClock.elapsedRealtime()
-}
-
 internal class RealHostEventOriginProvider @Inject constructor() : HostEventOriginProvider {
     override fun current() = HostEventOrigin(
         appVariant = BuildConfig.BUILD_TYPE,
@@ -92,32 +83,6 @@ internal class RealHostEventOriginProvider @Inject constructor() : HostEventOrig
         appBuild = BuildConfig.VERSION_CODE.toLong(),
     )
 }
-
-internal class HostProcessTelemetryInitializer @Inject constructor(
-    private val originProvider: HostEventOriginProvider,
-    private val timeProvider: HostMonotonicTimeProvider,
-    private val capture: HostEventCapture,
-) : AppInitializer {
-    context(scope: ComputationalScope)
-    override fun initialize(): Result<Unit> = runCatching {
-        capture.capture {
-            originProvider.current().processStarted(
-                launchId = UUID.randomUUID(),
-                monotonicMs = timeProvider.nowMillis(),
-            )
-        }
-    }
-}
-
-private fun HostEventOrigin.processStarted(launchId: UUID, monotonicMs: Long) = HostEvent(
-    name = "host.process.started",
-    level = HostEventLevel.INFO,
-    tags = baseTags() + ("host.os_version" to osVersion),
-    extras = baseExtras() + mapOf(
-        "app.launch_id" to launchId.toString(),
-        "event.monotonic_ms" to monotonicMs,
-    ),
-)
 
 private fun CriticalIssue.toSentryEvent(origin: HostEventOrigin): SentryEvent {
     val tags = buildMap {

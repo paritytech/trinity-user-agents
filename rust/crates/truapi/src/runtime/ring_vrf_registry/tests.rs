@@ -71,11 +71,11 @@ fn registration_rejects_a_conflicting_public_key_for_the_same_handle() {
 	let error = futures::executor::block_on(store.register(root, key.clone(), ring(2), [2; 32]))
 		.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		RingVrfError::Unknown { reason }
 			if reason.contains("conflicting public key")
-	));
+	);
 	assert_eq!(
 		futures::executor::block_on(store.entry(root, &key)).unwrap().unwrap().rings,
 		vec![ring(1)]
@@ -135,10 +135,10 @@ fn owner_snapshot_rejects_a_conflicting_local_registration() {
 	))
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		RingVrfError::Unknown { reason } if reason.contains("conflicts with a locally registered public key")
-	));
+	);
 	assert_eq!(
 		futures::executor::block_on(store.entry(root, &key))
 			.unwrap()
@@ -177,12 +177,12 @@ fn owner_listing_rejects_foreign_and_duplicate_entries() {
 
 	let mut foreign = entry.clone();
 	foreign.handle = handle("foreign.dot", 0);
-	assert!(matches!(
+	std::assert_matches!(
 		validate_owner_listing(&owner, &[foreign]),
 		Err(RingVrfError::Unknown { reason }) if reason.contains("foreign key handle")
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		validate_owner_listing(&owner, &[entry.clone(), entry]),
 		Err(RingVrfError::Unknown { reason }) if reason.contains("duplicate key handle")
-	));
+	);
 }

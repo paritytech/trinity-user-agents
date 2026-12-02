@@ -7,7 +7,6 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use bip39::Mnemonic;
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 use truapi::host_logic::{
@@ -199,7 +198,7 @@ impl AccountStoreLock {
 			.write(true)
 			.open(&path)
 			.with_context(|| format!("open lock {}", path.display()))?;
-		file.try_lock_exclusive().map_err(|err| {
+		file.try_lock().map_err(|err| {
 			anyhow::anyhow!(
 				"another truapi-host is using the account store at {} \
                  ({err}); wait for it to finish, then try again",
@@ -473,7 +472,7 @@ pub fn persist_imported_signer(
 		.map_or_else(now_unix, |record| record.created_at_unix);
 	let exhausted_statement_periods = store
 		.get(network_id, IMPORTED_ACCOUNT_NAME)
-		.map_or_else(BTreeSet::new, |record| record.exhausted_statement_periods.clone());
+		.map_or_default(|record| record.exhausted_statement_periods.clone());
 	let record = AccountRecord {
 		name: IMPORTED_ACCOUNT_NAME.to_string(),
 		network: network_id.to_string(),
