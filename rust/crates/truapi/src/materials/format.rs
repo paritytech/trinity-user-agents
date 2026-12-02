@@ -171,7 +171,7 @@ pub fn read_material(bytes: &[u8]) -> Result<Material, FormatError> {
 	if bytes.len() > MAX_MATERIAL_BYTES {
 		return Err(FormatError::InvalidEncoding);
 	}
-	let text = core::str::from_utf8(bytes).map_err(|_| FormatError::InvalidEncoding)?;
+	let text = str::from_utf8(bytes).map_err(|_| FormatError::InvalidEncoding)?;
 	if text.starts_with('\u{feff}') || text.contains('\0') {
 		return Err(FormatError::InvalidEncoding);
 	}

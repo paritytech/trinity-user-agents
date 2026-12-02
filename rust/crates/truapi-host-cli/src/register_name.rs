@@ -94,7 +94,7 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	}
 	let link = resolve_link(config, &mut reader, &who_public).await?;
 	if let Link::LiteUsername(lite) = &link {
-		let lite = core::str::from_utf8(lite).unwrap_or_default();
+		let lite = str::from_utf8(lite).unwrap_or_default();
 		match reader.lite_label_owner(lite).await? {
 			Some(owner) if owner == who_public => {},
 			Some(_) => {

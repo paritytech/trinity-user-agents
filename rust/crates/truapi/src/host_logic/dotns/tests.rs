@@ -215,7 +215,7 @@ fn external(url: &str) -> Expected {
 #[test]
 fn product_destinations_require_canonical_product_identifiers() {
 	for input in ["polkadot://invalid_name.dot", "localhost.dot", "-invalid.dot"] {
-		assert!(matches!(navigate(input), NavigateDecision::Reject { .. }), "{input}");
+		std::assert_matches!(navigate(input), NavigateDecision::Reject { .. }, "{input}");
 	}
 }
 
@@ -603,8 +603,8 @@ fn parse_navigate_cases() {
 		match case.expected {
 			Expected::Decision(expected) => assert_eq!(actual, expected, "{}", case.name),
 			Expected::Reject => {
-				assert!(
-					matches!(actual, NavigateDecision::Reject { .. }),
+				std::assert_matches!(
+					actual, NavigateDecision::Reject { .. },
 					"{}: expected Reject, got {actual:?}",
 					case.name,
 				)
@@ -662,8 +662,8 @@ fn pocket_deeplinks_screen_the_card_id_the_way_removal_does() {
 		"polkadotapp://pocket/open?product=game.dot&card=a&v=1%".to_string(),
 		"polkadotapp://pocket/open?product=game.dot&card=a&v=%+1".to_string(),
 	] {
-		assert!(
-			matches!(navigate(&input), NavigateDecision::Reject { .. }),
+		std::assert_matches!(
+			navigate(&input), NavigateDecision::Reject { .. },
 			"{input} should be refused"
 		);
 	}

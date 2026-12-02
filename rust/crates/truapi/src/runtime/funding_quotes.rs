@@ -64,7 +64,7 @@ const QUOTE_CONCURRENCY: usize = 8;
 /// Longest quote id the core keeps.
 const QUOTE_ID_LIMIT: usize = 128;
 /// How long a quote list stands before the core asks every provider again.
-const QUOTE_REFRESH: Duration = Duration::from_secs(60);
+const QUOTE_REFRESH: Duration = Duration::from_mins(1);
 /// How long the country the host detected is reused before asking again.
 const DETECTED_COUNTRY_REUSE_MS: u64 = 60 * 60 * 1_000;
 /// How long a detection that found no country stands before asking again,
@@ -290,7 +290,7 @@ impl FundingQuotes {
 		lock(&self.watches)
 			.by_session
 			.get(intent)
-			.map(|watch| watch.list.as_ref().map(|list| list.rows.clone()).unwrap_or_default())
+			.map(|watch| watch.list.as_ref().map_or_default(|list| list.rows.clone()))
 	}
 
 	/// Show `rows` for `ask` in session `intent`, as a round would, without

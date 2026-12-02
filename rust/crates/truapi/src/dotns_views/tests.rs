@@ -52,6 +52,6 @@ fn a_failed_batched_tld_does_not_use_the_fallback() {
 			&[0x33; 20],
 		));
 
-		assert!(matches!(result, Err(DotnsError::Tld(_))), "{result:?}");
+		std::assert_matches!(result, Err(DotnsError::Tld(_)), "{result:?}");
 	}
 }
