@@ -1222,7 +1222,10 @@ fn only_pocket_redraws_are_recorded_on_their_side() {
 			.control()
 			.render(latest::ProductRendererRenderRequest { context, payload: vec![] })
 			.unwrap();
-		let item = truapi::versioned::renderer::ProductRendererRenderItem::V1(tree(text));
+		let item = truapi::versioned::renderer::ProductRendererRenderItem::from_latest(
+			tree(text),
+			RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES,
+		);
 		deliver_render_frame(
 			&runtime,
 			&render_request_id(&sink, index),
