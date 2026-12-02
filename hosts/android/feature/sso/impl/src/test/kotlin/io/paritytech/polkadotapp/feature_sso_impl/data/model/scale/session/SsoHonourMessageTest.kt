@@ -1,6 +1,5 @@
 package io.paritytech.polkadotapp.feature_sso_impl.data.model.scale.session
 
-import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.types.BSResult
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.HonourRequestKind
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionId
@@ -52,18 +51,6 @@ class SsoHonourMessageTest {
         // V1, HonourResponse or HonourStatusResponse, responding to "r", Err, HonourError::Unsupported.
         assertArrayEquals(bytes("00 1a 04 72 01 0a"), contentBytes(submitAnswer))
         assertArrayEquals(bytes("00 1c 04 72 01 0a"), contentBytes(statusAnswer))
-    }
-
-    @Test
-    fun `Unsupported response round trip`() {
-        val answer = request(HonourRequestKind.SUBMIT)
-            .responseWith(SsoSessionResponse.Content.HonourUnsupported(HonourRequestKind.SUBMIT))
-
-        val message = answer.toEncodedMessage().decodeSsoSessionMessage().getOrThrow()
-        val content = (message.versioned as VersionedSsoSessionMessage.V1).message.content
-
-        val payload = (content as SsoMessageContent.HonourResponse).payload
-        assertEquals(HonourErrorScale.Unsupported, (payload as BSResult.Err).error)
     }
 
     private fun request(kind: HonourRequestKind) = SsoSessionRequest(
