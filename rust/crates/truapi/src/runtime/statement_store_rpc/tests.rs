@@ -199,11 +199,11 @@ fn a_node_error_is_not_reported_as_unreachable() {
 
 	let result = futures::executor::block_on(statement_store.submit_sso(&[1], "sso"));
 
-	assert!(matches!(
+	std::assert_matches!(
 		result,
 		Err(StatementSubmitError::Chain(failure))
 			if failure.kind() == RuntimeFailureKind::HostFailure
-	));
+	);
 }
 
 /// A light client reports a statement that reached no peer as a node error.
@@ -304,7 +304,7 @@ fn a_malformed_page_ends_the_statement_watch_with_an_error() {
 	let batches = block_on(statement_store.start_statement_watch(filter)).unwrap();
 	let mut batches = block_on_stream(batches);
 
-	assert!(matches!(batches.next(), Some(Err(StatementWatchError::MalformedPage(_)))));
+	std::assert_matches!(batches.next(), Some(Err(StatementWatchError::MalformedPage(_))));
 	assert!(batches.next().is_none());
 	let sent = platform.sent_rpc.lock().unwrap();
 	let request: serde_json::Value = serde_json::from_str(&sent[0]).unwrap();

@@ -157,10 +157,10 @@ fn process_runtime_shares_authority_and_replaces_one_chat_execution_per_product(
 		.expect("Chat execution should open");
 
 	assert!(Arc::ptr_eq(&app.runtime, &chat.runtime));
-	assert!(matches!(
+	std::assert_matches!(
 		app.publish_chat_action(text_chat_action("denied")),
 		Err(crate::ProductRuntimeError::Denied)
-	));
+	);
 	chat.publish_chat_action(text_chat_action("buffered"))
 		.expect("Chat action should buffer before connection");
 
@@ -172,10 +172,10 @@ fn process_runtime_shares_authority_and_replaces_one_chat_execution_per_product(
 			native_execution_config("shared.dot", ExecutableKind::Worker),
 		)
 		.expect("replacement Chat execution should open");
-	assert!(matches!(
+	std::assert_matches!(
 		chat.publish_chat_action(text_chat_action("closed")),
 		Err(crate::ProductRuntimeError::Closed)
-	));
+	);
 	assert!(!replacement.closed.load(Ordering::Acquire));
 	replacement
 		.publish_chat_action(text_chat_action("fresh"))
@@ -218,7 +218,7 @@ fn a_renderer_action_reaches_the_product_that_rendered_it() {
 		.publish_renderer_action(published.clone())
 		.expect("a Worker execution may publish renderer actions");
 
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	let delivered = match actions.poll_next_unpin(&mut cx) {
 		core::task::Poll::Ready(Some(item)) => item,
 		other => panic!("a published renderer action must be ready, got {other:?}"),
@@ -313,7 +313,7 @@ fn shutting_an_execution_down_closes_its_failure_stream() {
 		truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
 	));
 
-	assert!(matches!(crate::test_support::next(&mut failures), Some(Err(_))));
+	std::assert_matches!(crate::test_support::next(&mut failures), Some(Err(_)));
 }
 
 #[test]

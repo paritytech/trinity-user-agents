@@ -36,7 +36,7 @@ const TEST_NETWORK_SUFFIX: &str = "dot";
 
 /// Fallback renewal tick delay when the system clock is unusable.
 #[cfg(not(target_arch = "wasm32"))]
-const CLOCK_FAILURE_TICK_DELAY: core::time::Duration = core::time::Duration::from_secs(3_600);
+const CLOCK_FAILURE_TICK_DELAY: core::time::Duration = core::time::Duration::from_hours(1);
 
 #[cfg(test)]
 use crate::platform::Platform;

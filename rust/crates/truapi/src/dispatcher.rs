@@ -12,7 +12,7 @@ use std::{
 	sync::{Arc, Mutex},
 };
 
-use futures::future::{self, BoxFuture};
+use futures::future::BoxFuture;
 use parity_scale_codec::{Decode, DecodeAll, Encode};
 use tracing::{error, instrument};
 use truapi::{CancellationToken, versioned::Versioned};
@@ -272,7 +272,7 @@ impl Dispatcher {
 				Ok(request) => handler(request_id, request, cancel),
 				Err(error) => {
 					let malformed = encode_malformed_frame_error(error.to_string());
-					Box::pin(future::ready(malformed))
+					Box::pin(core::future::ready(malformed))
 				},
 			});
 		self.by_request.insert(
@@ -307,7 +307,7 @@ impl Dispatcher {
 				Ok(request) => handler(request_id, request),
 				Err(error) => {
 					let malformed = encode_malformed_frame_error(error.to_string());
-					Box::pin(future::ready(Err(malformed)))
+					Box::pin(core::future::ready(Err(malformed)))
 				},
 			});
 		self.by_start.insert(

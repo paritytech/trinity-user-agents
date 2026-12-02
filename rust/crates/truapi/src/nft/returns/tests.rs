@@ -209,7 +209,7 @@ fn a_return_of_an_unsettled_import_is_refused_and_registers_nothing() {
 
 	let refused = refused_with(start_return(&imported, refund(2)));
 
-	assert!(matches!(refused, StartOperationError::ImportUnsettled));
+	std::assert_matches!(refused, StartOperationError::ImportUnsettled);
 	assert_eq!(stored_transfer_params(&imported.db).len(), 2);
 }
 
@@ -220,7 +220,7 @@ fn a_return_of_an_unknown_import_is_refused() {
 
 	let refused = refused_with(block_on(deposited.ledger.start_returns(request)));
 
-	assert!(matches!(refused, StartOperationError::ImportNotFound));
+	std::assert_matches!(refused, StartOperationError::ImportNotFound);
 }
 
 /// A product's revoke, rebalance or transfer shares the key space of its
@@ -235,7 +235,7 @@ fn a_return_of_an_operation_that_is_no_import_is_refused() {
 
 	let refused = refused_with(block_on(deposited.ledger.start_returns(request)));
 
-	assert!(matches!(refused, StartOperationError::ImportNotFound));
+	std::assert_matches!(refused, StartOperationError::ImportNotFound);
 }
 
 /// A refund is not repeated under the same key.
@@ -246,7 +246,7 @@ fn a_second_return_under_the_same_key_is_refused() {
 
 	let refused = refused_with(start_return(&deposited, refund(2)));
 
-	assert!(matches!(refused, StartOperationError::OperationExists));
+	std::assert_matches!(refused, StartOperationError::OperationExists);
 }
 
 /// Returned items are in use, so nothing else spends them, and are free
@@ -261,6 +261,6 @@ fn returned_items_stay_in_use_until_their_moves_fail() {
 	fail_transfer(&deposited.db, DurableTxId(4));
 	let after_failure = start_return(&deposited, refund(3)).unwrap();
 
-	assert!(matches!(while_live, StartOperationError::NothingIdle));
+	std::assert_matches!(while_live, StartOperationError::NothingIdle);
 	assert_eq!(after_failure.started, deposited.minted);
 }

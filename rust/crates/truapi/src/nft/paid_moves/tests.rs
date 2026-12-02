@@ -159,9 +159,9 @@ fn an_item_whose_moves_are_not_recorded_yet_is_refused_as_unavailable() {
 
 	let refused = rebalance(&purses, &purses.held);
 
-	assert!(matches!(
+	std::assert_matches!(
 		refused,
 		Err(RegistrationError::Hook(StartOperationError::ItemUnavailable(key))) if key == purses.held[0]
-	));
+	);
 	assert_eq!(registered_moves(&purses.db), vec![]);
 }

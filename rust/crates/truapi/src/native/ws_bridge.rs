@@ -930,9 +930,8 @@ fn path_token_matches(path_and_query: Option<&str>, expected: &str) -> bool {
 	};
 	let mut matched = false;
 	for pair in query.split('&') {
-		let (key, value) = match pair.split_once('=') {
-			Some(kv) => kv,
-			None => continue,
+		let Some((key, value)) = pair.split_once('=') else {
+			continue;
 		};
 		if key == "t" && constant_time_eq(value.as_bytes(), expected.as_bytes()) {
 			matched = true;

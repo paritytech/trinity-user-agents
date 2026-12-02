@@ -586,10 +586,10 @@ fn sign_vrf_messages_match_mobile_wire_contract() {
 		format!("1072657370000f0c72657100{}{}", "11".repeat(32), "22".repeat(64))
 	);
 	let RemoteMessageData::V1(data) = response.data;
-	assert!(matches!(
+	std::assert_matches!(
 		ProductRequest::<truapi::latest::HostAccountSignVrfRequest>::response_from_message(data),
 		Some(Response { payload: Ok(VrfSignature { .. }), .. })
-	));
+	);
 }
 
 #[test]
