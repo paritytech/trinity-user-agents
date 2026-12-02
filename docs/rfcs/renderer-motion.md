@@ -17,7 +17,7 @@ product can observe, the host draws every frame, and the product receives discre
 
 ## Motivation
 
-Products have several kinds of motion usecases: a state change that animates, a gesture such as a tap or a pan that
+Products have several kinds of motion use cases: a state change that animates, a gesture such as a tap or a pan that
 moves part of the card, a material whose look follows the device's tilt and time, and content hidden under a cover that
 a tap or a scratch reveals.
 
@@ -26,7 +26,7 @@ core asynchronously, today across a process boundary, so a tree redrawn per fing
 trip a gesture needs adds latency the person feels. Building each effect into the host instead gives every host every
 effect, each with its own rules both platforms must match exactly, and the protocol grows with every new effect.
 
-The usecases however share one shape: something on the device changes every frame (a finger, the tilt, a clock), a node
+The use cases however share one shape: something on the device changes every frame (a finger, the tilt, a clock), a node
 property follows it, and the product needs only the outcome.
 
 ## Detailed Design
@@ -260,8 +260,9 @@ pub struct Drive {
 pub enum Source {
     /// A `Value::id` in the same tree, modulo the value's period.
     Value(String),
-    /// The device's tilt about one axis, as a material's `sl_tilt` reads it: -1 to 1 for -90° to 90°.
-    /// `Horizontal` reads tilting the device left and right, `Vertical` forward and back, along the device's own axes.
+    /// The device's tilt about one axis, as a material's `sl_tilt` reads it. `Horizontal` is the tilt left and right,
+    /// gamma over 90, from -1 to 1. `Vertical` is the tilt forward and back, beta over 90, from -2 to 2 and not
+    /// clipped. Both along the device's own axes.
     Tilt(Axis),
     /// Seconds since the host first drew the node, modulo the period.
     Time {
