@@ -77,11 +77,21 @@ impl SsoAccountHolderService {
 	where
 		F: Future<Output = Result<T, AuthorityError>>,
 	{
+		self.review(&invocation, review).await?;
+		operation(invocation).await
+	}
+
+	/// Show `review` to the user, once the stack serves every product it
+	/// names. Fails when the user does not confirm it.
+	async fn review(
+		&self,
+		invocation: &AccountInvocation<'_>,
+		review: UserConfirmationReview,
+	) -> Result<(), AuthorityError> {
 		let review = self.wallet.serve(review)?.into_inner();
 		self.consent
 			.review(invocation.call, invocation.caller.clone(), self.platform.as_ref(), review)
-			.await?;
-		operation(invocation).await
+			.await
 	}
 
 	/// Require the activation that authenticated this peer.
@@ -443,17 +453,7 @@ impl SsoAccountHolderService {
 		let caller = self.wallet.serve(request.calling_product_id)?;
 		let prompt_invocation = cx.account_invocation(Some(&caller));
 		let prompt = |review: UserConfirmationReview| -> BoxFuture<'_, Result<(), AuthorityError>> {
-			Box::pin(async {
-				let review = self.wallet.serve(review)?.into_inner();
-				self.consent
-					.review(
-						prompt_invocation.call,
-						prompt_invocation.caller.clone(),
-						self.platform.as_ref(),
-						review,
-					)
-					.await
-			})
+			Box::pin(self.review(&prompt_invocation, review))
 		};
 		self.wallet
 			.honour(cx.account_invocation(Some(&caller)), request.payload, &prompt)
