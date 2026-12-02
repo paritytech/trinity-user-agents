@@ -519,6 +519,8 @@ pub struct Transition {
     pub change: bool,
     /// The timing of all three.
     pub animation: Animation,
+    /// Milliseconds the `enter` holds its `from` pose before it plays. Zero when absent from JSON.
+    pub delay_ms: u32,
 }
 
 /// The pose a node enters from or exits to.
@@ -582,12 +584,14 @@ Timing and interruption:
 - A new tree that arrives while a transition plays starts the next one from what the host draws at that moment, so the
   node never jumps back. A node that enters while its previous drawing still exits starts its `enter` from where the
   exit had reached.
-- When a node with a transition enters or leaves inside another that enters or leaves in the same tree, only the
-  outermost one plays its effect, and the nodes inside it move with it.
+- When a node with a transition enters or leaves inside another that enters or leaves in the same tree, both play, and
+  the inner effect composes with the outer's: opacities and scales multiply, offsets add.
+- `delay_ms` holds an `enter` in its `from` pose before it plays, so a node inside an entering parent can follow it. An
+  `exit` and a `change` play at once.
 
 A transition composes with drives on the same node: opacity and scale multiply, and offsets add. With reduced motion on,
-`enter` and `exit` fade whatever their effect, and changes jump. A host that cannot animate a change draws the new tree
-as it is.
+`enter` and `exit` fade whatever their effect after any delay, and changes jump. A host that cannot animate a change
+draws the new tree as it is.
 
 ### Events and capabilities
 
@@ -967,28 +971,37 @@ threshold driven from the value through a `Driven` argument.
 
 ### A status that appears, changes and leaves
 
-A payment badge that pops in when a payment starts, changes colour when it is paid, and fades out when the product
-clears it. The product only sends trees.
+A payment card that fades in with a badge that pops in a beat after it, changes colour when the payment is paid, and
+fades out when the product clears it. The product only sends trees.
 
 ```tsx
 {
-  status !== "none" && (
+  payment && (
     <Box
-      transition={{
-        id: "status",
-        enter: { scale: 600 },
-        exit: "Fade",
-        change: true,
-        animation: { spring: [350, 200] },
-      }}
-      background={status === "paid" ? "success" : "warning"}
+      transition={{ id: "payment", enter: "Fade", exit: "Fade", change: false, animation: { timed: [250, "Linear"] } }}
     >
-      <Text>{status === "paid" ? "Paid" : "Pending"}</Text>
+      <Summary payment={payment} />
+      {status !== "none" && (
+        <Box
+          transition={{
+            id: "status",
+            enter: { scale: 600 },
+            exit: "Fade",
+            change: true,
+            animation: { spring: [350, 200] },
+            delayMs: 150,
+          }}
+          background={status === "paid" ? "success" : "warning"}
+        >
+          <Text>{status === "paid" ? "Paid" : "Pending"}</Text>
+        </Box>
+      )}
     </Box>
   );
 }
 ```
 
-From no badge to pending, the badge grows in from 60 percent. From pending to paid, its background moves from the
-warning colour to the success colour, and the text jumps. From paid to no badge, it fades out while the layout around it
-closes at once. Nothing reaches the product.
+When the card first appears with a pending payment, it fades in over 250 ms and the badge holds at 60 percent for 150
+ms, then grows in inside it. From pending to paid, the badge's background moves from the warning colour to the success
+colour, and the text jumps. From paid to no badge, it fades out while the layout around it closes at once. Nothing
+reaches the product.
