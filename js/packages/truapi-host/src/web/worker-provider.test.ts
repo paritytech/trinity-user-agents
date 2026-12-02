@@ -28,9 +28,7 @@ import type {
 import type {
   ProductRuntimeConfig,
   TrUApiProductProvider,
-  WorkerAttempt,
-  WorkerHost,
-  WorkerExecution,
+  WorkerDemandChange,
 } from "../runtime.js";
 import { makeHostCallbacks, settle } from "../test-support.js";
 import {
@@ -1348,11 +1346,9 @@ describe("createWebWorkerPairingHostRuntime", () => {
       onUpdate: () => {},
       onError: (error) => errors.push(error),
     });
-    const { target } = lastMessageOfKind(worker, "renderStart");
-    if (typeof target !== "number")
-      throw new Error("expected a product channel");
+    const { coreId } = lastMessageOfKind(worker, "renderStart");
 
-    worker.emit({ kind: "frameError", coreId: target, error: "bad frame" });
+    worker.emit({ kind: "frameError", coreId, error: "bad frame" });
 
     // The worker cancels the subscription with the core, so the sink's only
     // terminal is this one.
@@ -1495,164 +1491,160 @@ describe("createWebWorkerPairingHostRuntime", () => {
   });
 });
 
-describe("worker engine", () => {
-  it("delivers crash notices to the host independently of its engine", async () => {
+describe("worker demand", () => {
+  it("forwards references and fans the wanted level out", async () => {
     const worker = new FakeWorker();
-    const notices: [ProductId, number][] = [];
-    const runtime = createWebWorkerPairingHostRuntime(
-      asWorker(worker),
-      {
-        ...makeHostCallbacks(),
-        workerCrashing: (product, crashes) => {
-          notices.push([product, crashes]);
-        },
-      },
-      { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
-    );
-    worker.emit({ kind: "loaded" });
-    worker.emit({ kind: "ready" });
-    const productId = asProductId("a.dot");
-    const notice = { kind: "workerCrashing", productId, crashes: 3 };
-    worker.emit(notice);
-    (await runtime).dispose();
-    worker.emit(notice);
-    expect(notices).toEqual([[productId, 3]]);
-  });
+    const runtime = await readyRuntime(worker);
+    const seen: WorkerDemandChange[] = [];
 
-  it("opens from the start callback while the host is being constructed", async () => {
-    const worker = new FakeWorker();
-    const opened = Promise.withResolvers<TrUApiProductProvider>();
-    const creating = createWebWorkerPairingHostRuntime(
-      asWorker(worker),
-      makeHostCallbacks(),
-      {
-        hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()),
-        workerEngine: {
-          start(_, attempt, host) {
-            opened.resolve(host.openWorkerExecution(attempt));
-          },
-          stop() {},
-        },
-      },
-    );
-    worker.emit({ kind: "loaded" });
-    worker.emit({
-      kind: "startWorker",
+    const first = runtime.claimWorker(asProductId("a.dot"));
+    expect(worker.messages.at(-1)).toEqual({
+      kind: "claimWorker",
+      claimId: 1,
       productId: asProductId("a.dot"),
-      attemptId: 1n,
     });
-    const { coreId } = lastMessageOfKind(worker, "openWorkerExecution");
-    worker.emit({ kind: "coreReady", coreId });
-    await opened.promise;
-    worker.emit({ kind: "ready" });
-    (await creating).dispose();
+    worker.emit({
+      kind: "workerDemandChanged",
+      productId: asProductId("a.dot"),
+      wanted: true,
+    });
+
+    // A late subscriber first learns what is wanted right now.
+    const unsubscribe = runtime.subscribeWorkerDemand((change) =>
+      seen.push(change),
+    );
+    expect(seen).toEqual([{ productId: asProductId("a.dot"), wanted: true }]);
+
+    const second = runtime.claimWorker(asProductId("b.dot"));
+    worker.emit({
+      kind: "workerDemandChanged",
+      productId: asProductId("b.dot"),
+      wanted: true,
+    });
+
+    first.release();
+    expect(worker.messages.at(-1)).toEqual({
+      kind: "releaseWorker",
+      claimId: 1,
+    });
+    worker.emit({
+      kind: "workerDemandChanged",
+      productId: asProductId("a.dot"),
+      wanted: false,
+    });
+    expect(seen).toEqual([
+      { productId: asProductId("a.dot"), wanted: true },
+      { productId: asProductId("b.dot"), wanted: true },
+      { productId: asProductId("a.dot"), wanted: false },
+    ]);
+
+    second.release();
+    unsubscribe();
+    worker.emit({
+      kind: "workerDemandChanged",
+      productId: asProductId("b.dot"),
+      wanted: false,
+    });
+    expect(seen).toHaveLength(3);
+    runtime.dispose();
   });
 
-  it("opens only attempts issued by this host even when two hosts share an attempt ID", async () => {
-    const setup = async () => {
-      const worker = new FakeWorker();
-      const issued = Promise.withResolvers<{
-        attempt: WorkerAttempt;
-        host: WorkerHost;
-      }>();
-      const runtime = await readyRuntime(worker, {
-        workerEngine: {
-          start: (_, attempt, host) => issued.resolve({ attempt, host }),
-          stop() {},
-        },
-      });
-      worker.emit({
-        kind: "startWorker",
-        productId: asProductId("a.dot"),
-        attemptId: 1n,
-      });
-      return { ...(await issued.promise), worker, runtime };
-    };
-    const first = await setup();
-    const second = await setup();
-    try {
-      await expect(
-        second.host.openWorkerExecution(first.attempt),
-      ).rejects.toThrow();
-      expect(indexOfKind(second.worker, "openWorkerExecution")).toBe(-1);
-      for (const { host, attempt, worker } of [first, second]) {
-        const opened = host.openWorkerExecution(attempt);
-        const { coreId } = lastMessageOfKind(worker, "openWorkerExecution");
-        worker.emit({ kind: "coreReady", coreId });
-        await opened;
-        await expect(host.openWorkerExecution(attempt)).rejects.toThrow(
-          "already opened",
-        );
-      }
-    } finally {
-      first.runtime.dispose();
-      second.runtime.dispose();
-    }
-  });
-
-  it("keeps a late open and stop scoped to the replaced attempt", async () => {
+  it("reports every wanted worker as unwanted when the runtime goes away", async () => {
     const worker = new FakeWorker();
-    const attempts: WorkerAttempt[] = [];
-    const hosts: WorkerHost[] = [];
-    const stops: bigint[] = [];
-    const runtime = await readyRuntime(worker, {
-      workerEngine: {
-        start: (_, attempt, host) => {
-          attempts.push(attempt);
-          hosts.push(host);
-        },
-        stop: (_, id) => {
-          stops.push(id);
-        },
-      },
-    });
-    const productId = asProductId("a.dot");
-    const first = 9007199254740993n;
-    const next = first + 1n;
-    const claim = runtime.claimWorker(productId);
-    const executions: WorkerExecution[] = [];
-    const unsubscribe = runtime.observeWorker(productId, (state) => {
-      if (state.state === "running") executions.push(state.execution);
-    });
-    const { observationId } = lastMessageOfKind(worker, "observeWorker");
-    worker.emit({ kind: "startWorker", productId, attemptId: first });
-    const lateOpen = hosts[0]!.openWorkerExecution(attempts[0]!);
-    const openError = lateOpen.catch((error: unknown) => error);
-    const oldCore = lastMessageOfKind(worker, "openWorkerExecution").coreId;
-    worker.emit({ kind: "stopWorker", productId, attemptId: first });
-    worker.emit({ kind: "startWorker", productId, attemptId: next });
-    expect(hosts[1]).toBe(hosts[0]);
-    const opened = hosts[1]!.openWorkerExecution(attempts[1]!);
-    const newCore = lastMessageOfKind(worker, "openWorkerExecution").coreId;
-    worker.emit({ kind: "coreReady", coreId: newCore });
-    await opened;
-    attempts[1]!.moduleStarted();
+    const runtime = await readyRuntime(worker);
+    const seen: WorkerDemandChange[] = [];
+    runtime.subscribeWorkerDemand((change) => seen.push(change));
     worker.emit({
-      kind: "workerState",
-      observationId,
-      state: { state: "running", executionId: next },
+      kind: "workerDemandChanged",
+      productId: asProductId("a.dot"),
+      wanted: true,
     });
-    worker.emit({ kind: "coreReady", coreId: oldCore });
-    expect(await openError).toBeInstanceOf(Error);
-    expect(attempts.map((attempt) => attempt.id)).toEqual([first, next]);
-    expect(executions).toHaveLength(1);
-    const published = executions[0]!.publishRendererAction({
-      context: { tag: "PocketCard", value: { cardId: "card" } },
-      actionId: "confirm",
-      payload: "0x",
-    });
-    const request = lastMessageOfKind(worker, "publishRendererAction");
-    expect(request.target).toBe(next);
+
+    runtime.dispose();
+    expect(seen).toEqual([
+      { productId: asProductId("a.dot"), wanted: true },
+      { productId: asProductId("a.dot"), wanted: false },
+    ]);
+
+    // Nothing is posted to a disposed worker, and a late subscriber sees nothing.
+    const before = worker.messages.length;
+    runtime.claimWorker(asProductId("a.dot")).release();
+    expect(worker.messages.length).toBe(before);
+    const late: WorkerDemandChange[] = [];
+    runtime.subscribeWorkerDemand((change) => late.push(change));
+    expect(late).toEqual([]);
+  });
+
+  it("ignores a level that was already in flight when the runtime went away", async () => {
+    const worker = new FakeWorker();
+    const runtime = await readyRuntime(worker);
+    runtime.dispose();
+
+    // The worker posted this before it saw the dispose, so it lands afterwards.
     worker.emit({
-      kind: "publishRendererActionResponse",
-      requestId: request.requestId,
-      ok: true,
+      kind: "workerDemandChanged",
+      productId: asProductId("a.dot"),
+      wanted: true,
     });
-    await published;
-    claim.release();
+
+    const seen: WorkerDemandChange[] = [];
+    runtime.subscribeWorkerDemand((change) => seen.push(change));
+    expect(seen).toEqual([]);
+  });
+
+  it("delivers one change once to a listener that subscribes from a listener", async () => {
+    const worker = new FakeWorker();
+    const runtime = await readyRuntime(worker);
+    const nested: WorkerDemandChange[] = [];
+    runtime.subscribeWorkerDemand(() => {
+      if (nested.length === 0) {
+        runtime.subscribeWorkerDemand((change) => nested.push(change));
+      }
+    });
+
+    worker.emit({
+      kind: "workerDemandChanged",
+      productId: asProductId("a.dot"),
+      wanted: true,
+    });
+
+    // The replay tells it the product is wanted; the delivery still running
+    // must not tell it again.
+    expect(nested).toEqual([{ productId: asProductId("a.dot"), wanted: true }]);
+    runtime.dispose();
+  });
+
+  it("keeps delivering after a listener throws, in replay and in updates", async () => {
+    const worker = new FakeWorker();
+    const runtime = await readyRuntime(worker);
+    worker.emit({
+      kind: "workerDemandChanged",
+      productId: asProductId("a.dot"),
+      wanted: true,
+    });
+
+    // A throw during the initial replay must still return the unsubscribe,
+    // otherwise the listener is registered with no way to remove it.
+    const thrower = (): never => {
+      throw new Error("listener exploded");
+    };
+    const unsubscribe = runtime.subscribeWorkerDemand(thrower);
+    expect(typeof unsubscribe).toBe("function");
+
+    const seen: WorkerDemandChange[] = [];
+    runtime.subscribeWorkerDemand((change) => seen.push(change));
+    worker.emit({
+      kind: "workerDemandChanged",
+      productId: asProductId("b.dot"),
+      wanted: true,
+    });
+    expect(seen).toEqual([
+      { productId: asProductId("a.dot"), wanted: true },
+      { productId: asProductId("b.dot"), wanted: true },
+    ]);
+
     unsubscribe();
     runtime.dispose();
-    expect(stops).toEqual([first, next]);
   });
 });
 

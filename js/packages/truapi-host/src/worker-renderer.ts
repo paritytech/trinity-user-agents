@@ -6,18 +6,18 @@ import type {
   WorkerRendererSubscription,
   WorkerProductRuntime,
 } from "./wasm-module.js";
-import type { CallTarget, WorkerToMain } from "./worker-protocol.js";
+import type { WorkerToMain } from "./worker-protocol.js";
 import { errorMessage } from "./error.js";
 
 type PostToMain = (msg: WorkerToMain) => void;
 
 /**
- * Live render subscriptions keyed by render ID, with the channel or execution
- * that owns each stream.
+ * Live render subscriptions, keyed by the main thread's render id. The core id
+ * rides along so disposing one core cancels only its own renders.
  */
 export type RenderSubscriptions = Map<
   number,
-  { target: CallTarget; subscription: WorkerRendererSubscription }
+  { coreId: number; subscription: WorkerRendererSubscription }
 >;
 
 /**
@@ -26,10 +26,10 @@ export type RenderSubscriptions = Map<
  * cannot start by throwing, and otherwise delivers the terminal asynchronously.
  */
 export function handleRenderStart(
-  core: Pick<WorkerProductRuntime, "render"> | undefined,
+  core: WorkerProductRuntime | undefined,
   postToMain: PostToMain,
   renders: RenderSubscriptions,
-  target: CallTarget,
+  coreId: number,
   renderId: number,
   request: Uint8Array,
 ): void {
@@ -37,10 +37,7 @@ export function handleRenderStart(
     postToMain({
       kind: "renderError",
       renderId,
-      error:
-        typeof target === "bigint"
-          ? "worker execution is closed"
-          : `render received for unknown core ${target}`,
+      error: `render received for unknown core ${coreId}`,
     });
     return;
   }
@@ -57,7 +54,7 @@ export function handleRenderStart(
         postToMain({ kind: "renderError", renderId, error: reason });
       },
     );
-    renders.set(renderId, { target, subscription });
+    renders.set(renderId, { coreId, subscription });
   } catch (err) {
     postToMain({
       kind: "renderError",
@@ -79,12 +76,12 @@ export function stopRender(
   entry.subscription.free();
 }
 
-/** Cancel every render belonging to the retiring channel or execution. */
-export function stopRendersForTarget(
+/** Cancel every render belonging to one core, before that core is freed. */
+export function stopRendersForCore(
   renders: RenderSubscriptions,
-  target: CallTarget,
+  coreId: number,
 ): void {
   for (const [renderId, entry] of [...renders]) {
-    if (entry.target === target) stopRender(renders, renderId);
+    if (entry.coreId === coreId) stopRender(renders, renderId);
   }
 }

@@ -43,31 +43,11 @@ export interface WorkerProductRuntime {
   ): WorkerRendererSubscription;
 }
 
-export interface WorkerAttempt {
-  readonly id: bigint;
-  moduleStarted(): boolean;
-  failed(reason: string): boolean;
-  free(): void;
-}
-
-export interface WasmWorkerExecution extends Pick<
-  WorkerProductRuntime,
-  "render" | "publishChatAction" | "publishRendererAction" | "free"
-> {
-  readonly id: bigint;
-}
-
-export interface WasmWorkerHost {
-  openWorkerExecution(
-    attempt: WorkerAttempt,
-    callbacks: unknown,
-  ): WorkerProductRuntime;
-  free(): void;
-}
+/** What the host does with a product's worker after demand on it changed. */
+export type WorkerTransition = "Start" | "Stop";
 
 /** The long-lived runtime product cores are created from, in either role. */
-export interface WorkerHostRuntime
-  extends PermissionAuthorizationRuntime, WasmWorkerHost {
+export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
   productRuntime(
     product: unknown,
     coreCallbacks: unknown,
@@ -82,21 +62,13 @@ export interface WorkerHostRuntime
    */
   parseProductId(name: string): ProductId;
   /** Free the returned handle to release this consumer's reference. */
-  claimWorker(
-    productId: ProductId,
-  ): { release(): void; free(): void } | undefined;
-  reloadWorker(productId: ProductId): void;
-  observeWorker(
-    productId: ProductId,
-    listener: (
-      ...args: ["idle" | "pending"] | ["running", WasmWorkerExecution]
-    ) => void,
-  ): { free(): void };
+  claimWorker(productId: ProductId): { free(): void } | undefined;
   /**
    * Forget one product: its grants, Allow once answers and keys, and the
    * values it wrote to product storage.
    */
   clearProductState(productId: ProductId): Promise<void>;
+  free(): void;
 }
 
 /** The pairing-host runtime: the user's keys live in a paired wallet. */
@@ -168,7 +140,7 @@ export interface WasmModuleShape {
     create(
       callbacks: unknown,
       runtimeConfig: unknown,
-    ): Promise<WorkerProductRuntime & WasmWorkerHost>;
+    ): Promise<WorkerProductRuntime>;
   };
   setLogLevel?: (level: string) => void;
   /**

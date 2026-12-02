@@ -3,13 +3,8 @@
 // requests only.
 
 import type { WorkerProductRuntime } from "./wasm-module.js";
-import type { CallTarget, WorkerToMain } from "./worker-protocol.js";
+import type { WorkerToMain } from "./worker-protocol.js";
 import { errorMessage } from "./error.js";
-
-type ActionTarget = Pick<
-  WorkerProductRuntime,
-  "publishChatAction" | "publishRendererAction"
->;
 
 type PostToMain = (msg: WorkerToMain) => void;
 
@@ -17,7 +12,7 @@ type PostToMain = (msg: WorkerToMain) => void;
 export interface ActionEntryPoint {
   /** Request kind the host posts; the response kind is this plus `Response`. */
   name: "publishChatAction" | "publishRendererAction";
-  publish: (core: ActionTarget, item: Uint8Array) => void;
+  publish: (core: WorkerProductRuntime, item: Uint8Array) => void;
 }
 
 /** The Chat action stream, carrying a `HostChatActionSubscribeItem`. */
@@ -35,9 +30,9 @@ export const RENDERER_ACTION_ENTRY_POINT: ActionEntryPoint = {
 /** Hand one host-authored action to the core and answer the caller. */
 export function handlePublishAction(
   entryPoint: ActionEntryPoint,
-  core: ActionTarget | undefined,
+  core: WorkerProductRuntime | undefined,
   postToMain: PostToMain,
-  target: CallTarget,
+  coreId: number,
   requestId: number,
   item: Uint8Array,
 ): void {
@@ -47,10 +42,7 @@ export function handlePublishAction(
       kind,
       requestId,
       ok: false,
-      error:
-        typeof target === "bigint"
-          ? "worker execution is closed"
-          : `${entryPoint.name} received for unknown core ${target}`,
+      error: `${entryPoint.name} received for unknown core ${coreId}`,
     });
     return;
   }

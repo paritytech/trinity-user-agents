@@ -12,7 +12,6 @@
 import type { ProductId } from "@parity/truapi";
 import type {
   MainToWorker,
-  CallTarget,
   SubscriptionName,
   WorkerToMain,
 } from "./worker-protocol.js";
@@ -36,9 +35,7 @@ import type {
   WorkerPairingHostRuntime,
   WorkerSigningHostRuntime,
   WorkerProductRuntime,
-  WasmWorkerHost,
-  WorkerAttempt,
-  WasmWorkerExecution,
+  WorkerTransition,
 } from "./wasm-module.js";
 import { errorMessage } from "./error.js";
 import {
@@ -49,7 +46,7 @@ import {
 import {
   handleRenderStart,
   stopRender,
-  stopRendersForTarget,
+  stopRendersForCore,
   type RenderSubscriptions,
 } from "./worker-renderer.js";
 import {
@@ -192,29 +189,17 @@ function buildRawCallbacks(capabilities: OptionalCapabilities) {
       },
       capabilities,
     ),
-    workerCrashing(productId: ProductId, crashes: number): void {
-      postToMain({ kind: "workerCrashing", productId, crashes });
-    },
-    startWorker(
+    /**
+     * Deliver worker demand changes in the order the Rust ledger reports them.
+     */
+    requestWorkerTransition(
       productId: ProductId,
-      attempt: WorkerAttempt,
-      host: WasmWorkerHost,
+      transition: WorkerTransition,
     ): void {
-      workerAttempts.set(attempt.id, { attempt, host });
-      postToMain({ kind: "startWorker", productId, attemptId: attempt.id });
-    },
-    stopWorker(productId: ProductId, attemptId: bigint): void {
-      const entry = workerAttempts.get(attemptId);
-      if (!entry) return;
-      workerAttempts.delete(attemptId);
-      stopRendersForTarget(renders, attemptId);
-      entry.execution?.free();
-      postToMain({ kind: "stopWorker", productId, attemptId });
-      if (entry.coreId !== undefined) void disposeCore(entry.coreId);
-      // Opening the execution or reporting a failure may have called stop synchronously.
-      queueMicrotask(() => {
-        entry.attempt.free();
-        entry.host.free();
+      postToMain({
+        kind: "workerDemandChanged",
+        productId,
+        wanted: transition === "Start",
       });
     },
   };
@@ -253,22 +238,7 @@ let host: HostRuntime | null = null;
 /** Set while `init` builds the runtime. */
 let initializing = false;
 const cores = new Map<number, WorkerProductRuntime>();
-const workerAttempts = new Map<
-  bigint,
-  {
-    attempt: WorkerAttempt;
-    host: WasmWorkerHost;
-    coreId?: number;
-    execution?: WasmWorkerExecution;
-  }
->();
-function callTarget(id: CallTarget) {
-  return typeof id === "bigint"
-    ? workerAttempts.get(id)?.execution
-    : cores.get(id);
-}
 const workerClaims = new Map<number, { free(): void }>();
-const workerObservations = new Map<number, { free(): void }>();
 // Outstanding receiveFrame calls per core. wasm-bindgen holds a borrow of the
 // core for the whole duration of an async method, so `free()` throws while one
 // is in flight. `disposeCore` aborts these then awaits them before freeing.
@@ -376,67 +346,6 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       if (claim) workerClaims.set(msg.claimId, claim);
       break;
     }
-    case "openWorkerExecution": {
-      try {
-        const entry = workerAttempts.get(msg.attemptId);
-        if (!entry || (!host && !initializing))
-          throw new Error("worker attempt is closed");
-        const core = entry.host.openWorkerExecution(
-          entry.attempt,
-          buildCoreCallbacks(msg.coreId),
-        );
-        entry.coreId = msg.coreId;
-        cores.set(msg.coreId, core);
-        postToMain({ kind: "coreReady", coreId: msg.coreId });
-      } catch (error) {
-        postToMain({
-          kind: "coreError",
-          coreId: msg.coreId,
-          error: errorMessage(error),
-        });
-      }
-      break;
-    }
-    case "moduleStarted":
-      workerAttempts.get(msg.attemptId)?.attempt.moduleStarted();
-      break;
-    case "workerFailed":
-      workerAttempts.get(msg.attemptId)?.attempt.failed(msg.reason);
-      break;
-    case "reloadWorker":
-      host?.runtime.reloadWorker(msg.productId);
-      break;
-    case "observeWorker": {
-      const { productId, observationId } = msg;
-      const observation = host?.runtime.observeWorker(
-        productId,
-        (...[state, execution]) => {
-          if (state !== "running") {
-            postToMain({
-              kind: "workerState",
-              observationId,
-              state: { state },
-            });
-            return;
-          }
-          const executionId = execution.id;
-          const entry = workerAttempts.get(executionId);
-          if (entry && !entry.execution) entry.execution = execution;
-          else execution.free();
-          postToMain({
-            kind: "workerState",
-            observationId,
-            state: { state, executionId },
-          });
-        },
-      );
-      if (observation) workerObservations.set(observationId, observation);
-      break;
-    }
-    case "unobserveWorker":
-      workerObservations.get(msg.observationId)?.free();
-      workerObservations.delete(msg.observationId);
-      break;
     case "releaseWorker":
       workerClaims.get(msg.claimId)?.free();
       workerClaims.delete(msg.claimId);
@@ -645,9 +554,9 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
     case "publishChatAction":
       handlePublishAction(
         CHAT_ACTION_ENTRY_POINT,
-        callTarget(msg.target),
+        cores.get(msg.coreId),
         postToMain,
-        msg.target,
+        msg.coreId,
         msg.requestId,
         msg.action,
       );
@@ -655,19 +564,19 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
     case "publishRendererAction":
       handlePublishAction(
         RENDERER_ACTION_ENTRY_POINT,
-        callTarget(msg.target),
+        cores.get(msg.coreId),
         postToMain,
-        msg.target,
+        msg.coreId,
         msg.requestId,
         msg.action,
       );
       break;
     case "renderStart":
       handleRenderStart(
-        callTarget(msg.target),
+        cores.get(msg.coreId),
         postToMain,
         renders,
-        msg.target,
+        msg.coreId,
         msg.renderId,
         msg.request,
       );
@@ -686,8 +595,6 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       host = null;
       for (const claim of workerClaims.values()) claim.free();
       workerClaims.clear();
-      for (const observation of workerObservations.values()) observation.free();
-      workerObservations.clear();
       void (async () => {
         try {
           await Promise.all(
@@ -714,7 +621,7 @@ async function disposeCore(coreId: number): Promise<void> {
   if (!core) return;
   cores.delete(coreId);
   // A render subscription outliving its core would call into freed wasm.
-  stopRendersForTarget(renders, coreId);
+  stopRendersForCore(renders, coreId);
   try {
     await disposeAwaitingFrames(core, coreId, inFlightFrames);
   } catch (err) {

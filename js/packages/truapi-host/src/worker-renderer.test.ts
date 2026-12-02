@@ -4,7 +4,7 @@ import { ProductRendererRenderRequest } from "@parity/truapi";
 import {
   handleRenderStart,
   stopRender,
-  stopRendersForTarget,
+  stopRendersForCore,
   type RenderSubscriptions,
 } from "./worker-renderer.js";
 import type {
@@ -106,11 +106,11 @@ describe("worker render subscription", () => {
   it("cancels only the renders belonging to the disposed core", () => {
     const log: string[] = [];
     const renders: RenderSubscriptions = new Map([
-      [1, { target: 10, subscription: fakeSubscription(log) }],
-      [2, { target: 10n, subscription: fakeSubscription(log) }],
+      [1, { coreId: 10, subscription: fakeSubscription(log) }],
+      [2, { coreId: 11, subscription: fakeSubscription(log) }],
     ]);
 
-    stopRendersForTarget(renders, 10);
+    stopRendersForCore(renders, 10);
 
     expect([...renders.keys()]).toEqual([2]);
     expect(log).toEqual(["cancel", "free"]);
@@ -119,7 +119,7 @@ describe("worker render subscription", () => {
   it("makes stopRender idempotent so a double dispose cannot double-free", () => {
     const log: string[] = [];
     const renders: RenderSubscriptions = new Map([
-      [1, { target: 10, subscription: fakeSubscription(log) }],
+      [1, { coreId: 10, subscription: fakeSubscription(log) }],
     ]);
 
     stopRender(renders, 1);

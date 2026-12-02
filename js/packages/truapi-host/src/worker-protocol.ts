@@ -59,9 +59,6 @@ export type CallbackArgs = readonly unknown[];
 /** Which host role a worker runtime plays. */
 export type HostRole = "pairing" | "signing";
 
-/** Numbered product channels and Rust-issued worker execution IDs share this wire route. */
-export type CallTarget = number | bigint;
-
 export type MainToWorker =
   | {
       kind: "init";
@@ -96,12 +93,6 @@ export type MainToWorker =
   | { kind: "notifyContactsChanged" }
   | { kind: "claimWorker"; claimId: number; productId: ProductId }
   | { kind: "releaseWorker"; claimId: number }
-  | { kind: "openWorkerExecution"; attemptId: bigint; coreId: number }
-  | { kind: "moduleStarted"; attemptId: bigint }
-  | { kind: "workerFailed"; attemptId: bigint; reason: string }
-  | { kind: "reloadWorker"; productId: ProductId }
-  | { kind: "observeWorker"; productId: ProductId; observationId: number }
-  | { kind: "unobserveWorker"; observationId: number }
   | { kind: "activateStoredSession"; requestId: number }
   | { kind: "activateExternalSession"; requestId: number; blob: Uint8Array }
   /**
@@ -169,21 +160,21 @@ export type MainToWorker =
     }
   | {
       kind: "publishChatAction";
-      target: CallTarget;
+      coreId: number;
       requestId: number;
       /** SCALE-encoded `HostChatActionSubscribeItem`. */
       action: Uint8Array;
     }
   | {
       kind: "publishRendererAction";
-      target: CallTarget;
+      coreId: number;
       requestId: number;
       /** SCALE-encoded `HostRendererActionSubscribeItem`. */
       action: Uint8Array;
     }
   | {
       kind: "renderStart";
-      target: CallTarget;
+      coreId: number;
       renderId: number;
       /** SCALE-encoded `ProductRendererRenderRequest`. */
       request: Uint8Array;
@@ -329,23 +320,11 @@ export type WorkerToMain =
       ok: false;
       error: string;
     }
-  | {
-      kind: "workerCrashing";
-      productId: ProductId;
-      crashes: number;
-    }
-  | {
-      kind: "startWorker" | "stopWorker";
-      productId: ProductId;
-      attemptId: bigint;
-    }
-  | {
-      kind: "workerState";
-      observationId: number;
-      state:
-        | { state: "idle" | "pending" }
-        | { state: "running"; executionId: bigint };
-    }
+  /**
+   * Demand on one product's worker crossed zero. Posted in ledger order, so
+   * the latest message for a product is its current level.
+   */
+  | { kind: "workerDemandChanged"; productId: ProductId; wanted: boolean }
   | {
       kind: "parseProductIdResponse";
       requestId: number;

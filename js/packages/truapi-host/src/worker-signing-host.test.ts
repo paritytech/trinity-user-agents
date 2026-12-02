@@ -7,7 +7,6 @@ import { readFileSync } from "node:fs";
 
 import { asProductId, createClient, createTransport } from "@parity/truapi";
 
-import type { WorkerAttempt, WorkerExecution, WorkerHost } from "./runtime.js";
 import { createMockHost, mockRuntimeConfig } from "./web/create-mock-host.js";
 import { createWebWorkerPairingHostRuntime } from "./web/index.js";
 import { DEV_ACCOUNTS } from "./testing/dev-accounts.js";
@@ -69,10 +68,6 @@ suite("worker serving a signing host", () => {
     const host = createMockHost();
     const coreStorageReads: string[] = [];
     const { coreStorage } = host.callbacks;
-    const workerStart = Promise.withResolvers<{
-      attempt: WorkerAttempt;
-      host: WorkerHost;
-    }>();
     const runtime = await createWebWorkerPairingHostRuntime(
       worker as unknown as Worker,
       {
@@ -87,18 +82,11 @@ suite("worker serving a signing host", () => {
         // The browser has blocked every device capability for this origin.
         permissionStatus: { devicePermissionStatus: async () => "Denied" },
       },
-      {
-        hostConfig: hostConfig as never,
-        role: "signing",
-        workerEngine: {
-          start: (_, attempt, host) => workerStart.resolve({ attempt, host }),
-          stop() {},
-        },
-      },
+      { hostConfig: hostConfig as never, role: "signing" },
     );
     const readsBeforeReady = [...coreStorageReads];
     await runtime.activateLocalSession(DEV_ACCOUNTS.alice);
-    return { runtime, host, productId, readsBeforeReady, workerStart };
+    return { runtime, host, productId, readsBeforeReady };
   }
 
   it("answers the stack record read before the worker is ready", async () => {
@@ -132,19 +120,14 @@ suite("worker serving a signing host", () => {
     ).toEqual(["Authorized", "Denied"]);
   });
 
-  it("connects the worker to host Chat and buffers actions until the worker subscribes", async () => {
-    const { runtime, host, productId, workerStart } = await signingHost();
-    const running = Promise.withResolvers<WorkerExecution>();
-    const unobserve = runtime.observeWorker(productId, (state) => {
-      if (state.state === "running") running.resolve(state.execution);
+  it("hands a Worker product's chat calls to the host", async () => {
+    const { runtime, host, productId } = await signingHost();
+    const provider = await runtime.createProvider({
+      productId,
+      executionKind: "Worker",
     });
-    const claim = runtime.claimWorker(productId);
     try {
-      const { attempt, host: issuingHost } = await workerStart.promise;
-      const provider = await issuingHost.openWorkerExecution(attempt);
       const client = createClient(createTransport(provider));
-      attempt.moduleStarted();
-      (await client.system.handshake())._unsafeUnwrap();
       const created = await client.chat.createRoom({
         roomIdSource: "lobby",
         name: "Lobby",
@@ -162,28 +145,8 @@ suite("worker serving a signing host", () => {
       expect(host.getChatRooms()).toEqual([
         { roomId, participatingAs: "RoomHost" },
       ]);
-      const action = {
-        roomId,
-        peer: "alice",
-        payload: {
-          tag: "ActionTriggered",
-          value: { messageId: "message", actionId: "confirm" },
-        },
-      } as const;
-      await (await running.promise).publishChatAction(action);
-      const received = Promise.withResolvers<unknown>();
-      const subscription = client.chat.actionSubscribe().subscribe({
-        next: received.resolve,
-        error: received.reject,
-      });
-      try {
-        expect(await received.promise).toEqual(action);
-      } finally {
-        subscription.unsubscribe();
-      }
     } finally {
-      unobserve();
-      claim.release();
+      provider.dispose();
     }
   });
 
