@@ -6,10 +6,6 @@ import DesignSystem
 
 public typealias WidgetActionHandler = (String, String?) -> Void
 
-private struct WidgetActionHandlerKey: EnvironmentKey {
-    static let defaultValue: WidgetActionHandler? = nil
-}
-
 /// Loads the picture an image node names. A source names a product archive
 /// path or a Bulletin CID, which only the host can fetch, so the renderer asks
 /// for the picture rather than knowing where it lives. Nil means it could not
@@ -29,10 +25,6 @@ public struct WidgetImageResolver: Sendable {
     public func callAsFunction(_ source: CustomMessageWidgetNode.ImageSource) async -> UIImage? {
         await load(source)
     }
-}
-
-private struct WidgetImageResolverKey: EnvironmentKey {
-    static let defaultValue: WidgetImageResolver? = nil
 }
 
 /// Draws a Materials node in place of its children. It is handed the node's index in the face, its children laid
@@ -78,34 +70,11 @@ private struct WidgetPreloadedImages {
     }
 }
 
-private struct WidgetPreloadedImagesKey: EnvironmentKey {
-    static let defaultValue: WidgetPreloadedImages? = nil
-}
-
-private struct WidgetMaterialsDrawerKey: EnvironmentKey {
-    static let defaultValue: WidgetMaterialsDrawer? = nil
-}
-
 extension EnvironmentValues {
-    var widgetActionHandler: WidgetActionHandler? {
-        get { self[WidgetActionHandlerKey.self] }
-        set { self[WidgetActionHandlerKey.self] = newValue }
-    }
-
-    var widgetImageResolver: WidgetImageResolver? {
-        get { self[WidgetImageResolverKey.self] }
-        set { self[WidgetImageResolverKey.self] = newValue }
-    }
-
-    var widgetMaterialsDrawer: WidgetMaterialsDrawer? {
-        get { self[WidgetMaterialsDrawerKey.self] }
-        set { self[WidgetMaterialsDrawerKey.self] = newValue }
-    }
-
-    fileprivate var widgetPreloadedImages: WidgetPreloadedImages? {
-        get { self[WidgetPreloadedImagesKey.self] }
-        set { self[WidgetPreloadedImagesKey.self] = newValue }
-    }
+    @Entry var widgetActionHandler: WidgetActionHandler? = nil
+    @Entry var widgetImageResolver: WidgetImageResolver? = nil
+    @Entry var widgetMaterialsDrawer: WidgetMaterialsDrawer? = nil
+    @Entry fileprivate var widgetPreloadedImages: WidgetPreloadedImages? = nil
 }
 
 // MARK: - Public Entry Point
