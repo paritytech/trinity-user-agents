@@ -136,9 +136,10 @@ built from it does not refresh: it calls neither stack callback, and
 `mockRuntimeConfig` fills it with the `MOCK_GENESIS` chains, and the Playwright
 fixture builds it from `networks`.
 
-After a wipe a stack has the same id and new chains. At its next start the core
-notices by the `generation` and the Asset Hub, People and Bulletin genesis
-hashes, and stops using what it read from the old chains:
+A wipe restarts a stack's chains from new genesis blocks and keeps the stack's
+id, so the host hands the core the same stored data as before. At its next start
+the core notices the wipe from the `generation` and the Asset Hub, People and
+Bulletin genesis hashes, and stops using what it read from the old chains:
 
 - Cached manifests are read again.
 - A pairing host asks for allowance keys again.
