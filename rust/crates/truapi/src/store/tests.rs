@@ -58,7 +58,7 @@ fn a_failing_write_leaves_nothing_behind() {
 		Err::<(), _>(DbError::Connection("caller gave up".into()))
 	}));
 
-	assert!(matches!(result, Err(DbError::Connection(_))));
+	std::assert_matches!(result, Err(DbError::Connection(_)));
 	assert_eq!(notes(&db), Vec::<String>::new());
 }
 
@@ -134,7 +134,7 @@ fn readers_cannot_write() {
 		Ok(())
 	}));
 
-	assert!(matches!(result, Err(DbError::Sqlite(_))));
+	std::assert_matches!(result, Err(DbError::Sqlite(_)));
 	assert_eq!(notes(&db), Vec::<String>::new());
 }
 
@@ -182,5 +182,5 @@ fn a_closed_database_rejects_further_work() {
 	let db = block_on(Db::open(memory_config())).unwrap();
 	block_on(db.close()).unwrap();
 
-	assert!(matches!(insert(&db, "late"), Err(DbError::Closed)));
+	std::assert_matches!(insert(&db, "late"), Err(DbError::Closed));
 }

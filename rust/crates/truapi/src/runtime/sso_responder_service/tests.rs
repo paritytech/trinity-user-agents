@@ -510,14 +510,14 @@ fn allocation_failure_details_reach_the_response_transcript() {
 	else {
 		panic!("expected an allocation response");
 	};
-	assert!(matches!(
+	std::assert_matches!(
 		response.payload.unwrap().as_slice(),
 		[
 			SsoAllocationOutcome::Allocated(SsoAllocatedResource::AutoSigning { .. }),
 			SsoAllocationOutcome::NotAvailable,
 			SsoAllocationOutcome::NotAvailable,
 		]
-	));
+	);
 	assert_eq!(answer.outcome.outcome, "partial");
 	let reason = answer.outcome.reason.as_deref().unwrap();
 	assert!(reason.starts_with("1 of 3 requested resources allocated; 2 unavailable"));

@@ -72,7 +72,7 @@ fn indices_run_on_from_one_allocation_to_the_next() {
 #[test]
 fn concurrent_allocations_never_share_an_index() {
 	let (_dir, ledger) = ledger_with_purse(test_ledger_deps);
-	let count = NonZeroU32::new(50).expect("count is positive");
+	let count = const { NonZeroU32::new(50).expect("count is positive") };
 	let both = futures::future::join(
 		ledger.allocate_items(PurseId(0), count),
 		ledger.allocate_items(PurseId(0), count),
@@ -108,9 +108,9 @@ fn another_installation_starts_its_own_indices() {
 #[test]
 fn allocating_in_an_unknown_purse_is_refused() {
 	let (_dir, ledger) = ledger_with_purse(test_ledger_deps);
-	let count = NonZeroU32::new(1).expect("count is positive");
+	let count = NonZeroU32::MIN;
 	let refused = block_on(ledger.allocate_items(PurseId(7), count));
-	assert!(matches!(refused, Err(AllocateItemsError::UnknownPurse(UnknownPurse(PurseId(7))))));
+	std::assert_matches!(refused, Err(AllocateItemsError::UnknownPurse(UnknownPurse(PurseId(7)))));
 }
 
 /// A failed derivation, as without a session, must not use up indices.
@@ -119,7 +119,7 @@ fn a_failed_derivation_writes_nothing() {
 	let (_dir, ledger) =
 		ledger_with_purse(|db| NftLedgerDeps { keys: Arc::new(SignedOut), ..test_ledger_deps(db) });
 	let refused = allocate(&ledger, 2);
-	assert!(matches!(refused, Err(AllocateItemsError::Derive(AuthorityError::Disconnected))));
+	std::assert_matches!(refused, Err(AllocateItemsError::Derive(AuthorityError::Disconnected)));
 	let signed_in = NftLedger::new(test_ledger_deps(ledger.db.clone()));
 	assert_eq!(allocate(&signed_in, 1).expect("allocates"), expected_keys(0..1));
 }
@@ -133,7 +133,7 @@ fn an_unavailable_installation_is_reported() {
 		..test_ledger_deps(db)
 	});
 	let refused = allocate(&ledger, 1);
-	assert!(matches!(refused, Err(AllocateItemsError::InstallationUnavailable(_))));
+	std::assert_matches!(refused, Err(AllocateItemsError::InstallationUnavailable(_)));
 }
 
 /// A deriver that answers fewer keys than slots must not leave slots
@@ -146,8 +146,8 @@ fn a_short_derivation_writes_nothing() {
 	});
 	let refused = allocate(&ledger, 2);
 	let reason = "derived 1 keys for 2 slots".to_owned();
-	assert!(
-		matches!(refused, Err(AllocateItemsError::Derive(AuthorityError::Unavailable { reason: r })) if r == reason)
+	std::assert_matches!(
+		refused, Err(AllocateItemsError::Derive(AuthorityError::Unavailable { reason: r })) if r == reason
 	);
 	let whole = NftLedger::new(test_ledger_deps(ledger.db.clone()));
 	assert_eq!(allocate(&whole, 1).expect("allocates"), expected_keys(0..1));
@@ -162,10 +162,10 @@ fn allocating_past_the_last_index_is_refused() {
 	let last = u32::MAX - 1;
 	insert_item_row(&ledger.db, last_key, last);
 	let refused = allocate(&ledger, 2);
-	assert!(matches!(
+	std::assert_matches!(
 		refused,
 		Err(AllocateItemsError::IndicesExhausted { purse: PurseId(0), next: u32::MAX, count: 2 })
-	));
+	);
 }
 
 /// Records that each of `keys` holds an NFT whose instance is its position.

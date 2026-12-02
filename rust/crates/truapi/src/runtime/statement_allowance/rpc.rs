@@ -17,7 +17,7 @@ use thiserror::Error;
 use super::StatementAllowanceError;
 
 /// Timeout for an allowance registration extrinsic to reach a block.
-const SUBMIT_TIMEOUT: Duration = Duration::from_secs(120);
+const SUBMIT_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// Error from the native JSON-RPC surface used by allowance allocation.
 #[derive(Debug, Error)]

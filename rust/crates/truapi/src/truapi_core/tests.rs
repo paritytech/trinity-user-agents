@@ -41,8 +41,8 @@ fn a_request_with_trailing_bytes_is_refused_before_the_handler_runs() {
 		truapi::CallError<truapi::versioned::system::HostFeatureSupportedError>,
 	>::decode(&mut &response.payload.value[..])
 	.expect("decode response payload");
-	assert!(
-		matches!(decoded, Err(truapi::CallError::MalformedFrame { .. })),
+	std::assert_matches!(
+		decoded, Err(truapi::CallError::MalformedFrame { .. }),
 		"trailing bytes must be refused, got {decoded:?}"
 	);
 }

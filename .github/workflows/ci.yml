@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-latest
     env:
-      RUSTFLAGS: "-D warnings"
+      CARGO_BUILD_WARNINGS: "deny"
       # The wire-table parity test soft-skips when the generated TypeScript is
       # absent. The codegen artifact carries it, so this is the run that holds
       # the Rust dispatcher and the TypeScript client to the same table.
@@ -61,7 +61,7 @@ jobs:
 
       - name: Check Rust library documentation
         env:
-          RUSTDOCFLAGS: "-D warnings"
+          CARGO_BUILD_WARNINGS: "deny"
         run: cargo doc --workspace --lib --all-features --no-deps
 
       - name: cargo check wasm32
@@ -96,7 +96,7 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-latest
     env:
-      RUSTFLAGS: "-D warnings"
+      CARGO_BUILD_WARNINGS: "deny"
       TRUAPI_HOST_NO_UPDATE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -227,7 +227,7 @@ jobs:
           bun-version: latest
 
       - name: Test generated host requests across Rust and TypeScript
-        run: cargo test -p truapi-codegen --bin truapi-codegen host_initiated_request_roundtrip -- --ignored --nocapture
+        run: cargo test -p truapi-codegen --bin truapi-codegen host_initiated_request_roundtrip -- --ignored --no-capture
 
       - name: Type-check headless host scripts
         run: node scripts/check-host-script-types.mjs

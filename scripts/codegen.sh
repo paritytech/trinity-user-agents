@@ -45,8 +45,10 @@ NIGHTLY_TOOLCHAIN="${TRUAPI_NIGHTLY_TOOLCHAIN:-$(head -n1 "$ROOT/nightly-toolcha
 # libLLVM, which dies with SIGSEGV in initialize_available_targets.
 unset DYLD_LIBRARY_PATH
 
-RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -D warnings -Z unstable-options --output-format json"
+RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -Z unstable-options --output-format json"
 export RUSTDOCFLAGS
+CARGO_BUILD_WARNINGS=deny
+export CARGO_BUILD_WARNINGS
 
 cargo +"$NIGHTLY_TOOLCHAIN" doc -p truapi --no-deps --no-default-features
 cp target/doc/truapi.json target/doc/truapi_protocol.json

@@ -74,13 +74,12 @@ fn validate_auto_signing_key(
 		SecretKey::from_bytes(key.as_secret_bytes()).map_err(|_| AuthorityError::Unavailable {
 			reason: "AutoSigning capability contains an invalid subtree secret".to_string(),
 		})?;
-	if secret_key.to_public().to_bytes() != expected_product_subtree_public_key {
-		return Err(AuthorityError::Unavailable {
+	(secret_key.to_public().to_bytes() == expected_product_subtree_public_key).ok_or(
+		AuthorityError::Unavailable {
 			reason: "AutoSigning capability does not match the authenticated product subtree"
 				.to_string(),
-		});
-	}
-	Ok(())
+		},
+	)
 }
 
 #[derive(Default)]
@@ -528,7 +527,7 @@ impl HostGrantStore {
 		if self.keeping == GrantKeeping::Wallet {
 			let kept =
 				self.cache_auto_signing_key_if_current(session, grant_revision, cache_key, grant);
-			return if kept { Ok(()) } else { Err(AuthorityError::Disconnected) };
+			return kept.ok_or(AuthorityError::Disconnected);
 		}
 		let persistence = self.persistence().await;
 		if !self.session_secret_allocation_is_current(session, grant_revision) {
@@ -737,10 +736,7 @@ impl HostGrantGuard<'_> {
 
 	/// Reject grant work that began before revocation.
 	pub fn require_revision(&self, revision: u64) -> Result<(), AuthorityError> {
-		if self.state.revision != revision {
-			return Err(AuthorityError::Disconnected);
-		}
-		Ok(())
+		(self.state.revision == revision).ok_or(AuthorityError::Disconnected)
 	}
 
 	/// Queue the old session's durable grants before its caches are detached.

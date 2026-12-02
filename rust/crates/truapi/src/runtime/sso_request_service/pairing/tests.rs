@@ -346,7 +346,7 @@ fn request_login_accepts_valid_pairing_statement_and_persists_session() {
 
 	let auth_states = platform.auth_states.lock().expect("auth state list mutex poisoned");
 	assert_eq!(auth_states.len(), 3, "states: {auth_states:?}");
-	assert!(matches!(&auth_states[0], AuthState::Pairing { .. }));
+	std::assert_matches!(&auth_states[0], AuthState::Pairing { .. });
 	assert_eq!(auth_states[1], AuthState::Authenticating);
 	assert_eq!(
 		auth_states[2],
@@ -429,7 +429,7 @@ fn request_login_enters_authenticating_on_pending_wallet_response() {
 	assert_eq!(response, HostRequestLoginResponse::V1(api::HostRequestLoginResponse::Rejected));
 	let auth_states = platform.auth_states.lock().expect("auth state list mutex poisoned");
 	assert_eq!(auth_states.len(), 3, "states: {auth_states:?}");
-	assert!(matches!(auth_states[0], AuthState::Pairing { .. }));
+	std::assert_matches!(auth_states[0], AuthState::Pairing { .. });
 	assert_eq!(auth_states[1], AuthState::Authenticating);
 	assert_eq!(auth_states[2], AuthState::Disconnected);
 }
@@ -516,9 +516,9 @@ fn request_login_connected_callback_can_clear_session_without_reinstalling_it() 
 	assert!(host.test_session_state().current().is_none());
 
 	let auth_states = platform.auth_states.lock().expect("auth state list mutex poisoned");
-	assert!(matches!(&auth_states[0], AuthState::Pairing { .. }));
+	std::assert_matches!(&auth_states[0], AuthState::Pairing { .. });
 	assert_eq!(auth_states[1], AuthState::Authenticating);
-	assert!(matches!(&auth_states[2], AuthState::Connected(_)));
+	std::assert_matches!(&auth_states[2], AuthState::Connected(_));
 }
 
 /// Pairing success must also be decoded from a snapshot query page, not only
@@ -607,11 +607,13 @@ fn request_login_emits_login_failed_for_pre_pairing_errors() {
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
 	let err = futures::executor::block_on(host.request_login(&cx, request)).unwrap_err();
 
-	assert!(matches!(err, CallError::Domain(_)));
+	std::assert_matches!(err, CallError::Domain(_));
 	let auth_states = platform.auth_states.lock().expect("auth state list mutex poisoned");
 	assert_eq!(auth_states.len(), 1, "states: {auth_states:?}");
-	assert!(matches!(&auth_states[0], AuthState::LoginFailed { reason, .. }
-        if reason.contains("identity storage unavailable")));
+	std::assert_matches!(
+		&auth_states[0], AuthState::LoginFailed { reason, .. }
+		if reason.contains("identity storage unavailable")
+	);
 }
 
 #[test]
@@ -629,7 +631,7 @@ fn dropped_request_login_clears_single_flight_for_next_attempt() {
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
 	let cx = CallContext::default();
 	let mut first_login = Box::pin(host.request_login(&cx, request.clone()));
-	let waker = futures::task::noop_waker();
+	let waker = core::task::Waker::noop().clone();
 	let mut task_cx = Context::from_waker(&waker);
 
 	match first_login.as_mut().poll(&mut task_cx) {

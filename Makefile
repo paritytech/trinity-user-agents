@@ -320,7 +320,7 @@ check: check-generated ## Full verification suite (build, fmt, clippy, test, TS 
 	cargo build --workspace
 	cargo check --target wasm32-unknown-unknown -p truapi
 	$(MAKE) fmt-check
-	cargo clippy --workspace --all-targets --all-features -- -D warnings
+	CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --all-features
 	cargo test --workspace --all-features --all-targets
 	cd $(TRUAPI_PKG) && npm run build && npm test
 	cd $(HOST_WASM_PKG) && npm install --no-fund --no-audit && npm run format:check && npm run build && npm test

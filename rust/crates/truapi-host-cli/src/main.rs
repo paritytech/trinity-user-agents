@@ -3709,9 +3709,8 @@ async fn signing_interactive_loop(
 			},
 			ShellCommand::Quit => return Ok(None),
 			ShellCommand::Pair(PairCommand::Scan) => {
-				let input = match ui.read_pairing_image().await? {
-					DriveResult::Complete(input) => input,
-					DriveResult::Cancelled => continue,
+				let DriveResult::Complete(input) = ui.read_pairing_image().await? else {
+					continue;
 				};
 				run_interactive_pairing_image(session, input, &mut ui).await?;
 			},
