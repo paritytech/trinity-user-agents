@@ -658,6 +658,10 @@ it happens, such as a pan's travel or a finger's sample over a painted node, in 
 draws the body, before it draws, and the object answers in that call with the value to draw, the rest to animate to, and
 the actions to send. The host reports when an animation finishes, and the core decides whether that is a `Settled`.
 
+A tree that arrives during a touch keeps the touch. The host re-measures the node, maps later samples into its new frame
+and converts further travel at its new size, while the travel counted and the cells painted so far stand. A sample
+outside the node's bounds paints nothing, and `Pressed` follows the finger as it would on any other move.
+
 The core checks each tree before a host draws it, beside its check of inline images, visiting nodes depth first, parents
 before children, values before the drives that read them. The limits are per tree, which is one body. What fails a check
 is dropped, and the tree draws without it rather than failing the stream:
