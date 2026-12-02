@@ -223,10 +223,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     void createWebWorkerPairingHostRuntime(
       asWorker(worker),
       makeHostCallbacks({
-        game: {
-          scheduleGameReminder: async () => {},
-          cancelGameReminder: async () => {},
-        },
+        game: { cancelGameReminder: async () => {} },
       }),
       { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
     );
