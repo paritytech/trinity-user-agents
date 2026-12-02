@@ -89,6 +89,30 @@ pub struct Value {
     pub action: Option<String>,
     /// Name of the accessibility action that moves the value one step. Absent offers none.
     pub label: Option<String>,
+    /// What the host plays as an input moves the value. Absent plays nothing.
+    pub haptics: Option<Haptics>,
+}
+
+/// Haptics an input's motion plays.
+pub struct Haptics {
+    /// Played when the drawn value crosses a whole step under a finger.
+    pub step: Option<Haptic>,
+    /// Played when the core chooses the rest an input brought the value to.
+    pub rest: Option<Haptic>,
+}
+
+/// A haptic from the host's own set.
+pub enum Haptic {
+    /// A selection tick.
+    Tick,
+    /// A light impact.
+    Light,
+    /// A medium impact.
+    Medium,
+    /// A heavy impact.
+    Heavy,
+    /// A success notification.
+    Success,
 }
 
 /// Something a person does on a node that moves its value.
@@ -218,6 +242,12 @@ share reaches it, finger down or not, and a release before that rests on the ste
 `min` and `max`: travel holds at a bound while the finger goes on and a release rests inside them, a paint step past a
 bound does not occur, and a tap or an accessibility action at a bound moves nothing and reports nothing. A value carries
 at most one `Tap` and one `Pan`.
+
+A value's `haptics` play on its inputs. `step` plays only under a finger, never while an animation moves the value, so a
+spring that overshoots its rest does not tick. For a paint pan a step is every `per_step` of the node painted, as for a
+travel pan it is every `distance` of travel. `rest` plays when the core picks the rest, at the release, at the paint
+step or at the tap, not when the animation reaches it, and `SetValue` plays nothing. A host with no haptics, or where
+the person turned them off, plays none, and reduced motion does not change them.
 
 A value lives as long as its id is in the tree on one render stream:
 
@@ -601,8 +631,10 @@ The split, by concern:
 | Stepping a value on a tap or an accessibility action                   | Core  |
 | Counting the share a pan painted, on the grid                          | Core  |
 | Encoding and deduplicating `MotionEvent`s                              | Core  |
+| Choosing the haptics a frame plays                                     | Core  |
 | Recognizing taps and pans, and sharing touches with the surface        | Host  |
 | Playing an animation to a rest the core chose                          | Host  |
+| Playing haptics before drawing the frame                               | Host  |
 | Evaluating drives, reading the tilt and the clock, drawing every frame | Host  |
 | Drawing strokes into the mask texture, transitions and fades           | Host  |
 
@@ -648,6 +680,8 @@ draws at the values the host has, and accessibility actions still work.
   the product sends when it means to move a value has no echo to reconcile, at the cost of one item kind on the render
   stream.
 - The sources a drive reads and the inputs that move a value are closed sets in this version.
+- Particles are out of scope. Each one needs its own birth and lifetime, which is state the host would own, and nothing
+  here holds host state beyond a value and a stroke.
 
 ## Open questions
 
@@ -708,6 +742,7 @@ swap at the quarter turn, where the card is edge-on.
     animation: { spring: [500, 150] },
     action: "turn",
     label: "Turn over",
+    haptics: { rest: "Light" },
     inputs: [
       { pan: { axis: "Horizontal", moves: { travel: { distance: -1000, unit: "Node" } }, maxStepsPerGesture: 1 } },
     ],
@@ -760,6 +795,7 @@ moves it one step.
       animation: { spring: [300, 0] },
       action: "confirm",
       label: "Confirm",
+      haptics: { rest: "Success" },
       inputs: [
         {
           pan: { axis: "Horizontal", moves: { travel: { distance: 1000, unit: "ParentRoom" } }, maxStepsPerGesture: 1 },
@@ -783,7 +819,7 @@ moves it one step.
 
 A release short of halfway springs back to 0 and reports `Settled { value: 0 }`. Past halfway it rests at the end and
 reports `Settled { value: 1 }`. A pan to the left holds the knob at the start. A slider with stops uses the same value
-with more steps and no bounds but its ends.
+with more steps, no bounds but its ends, and a `Tick` on `step`.
 
 ### A material on tilt and time
 
