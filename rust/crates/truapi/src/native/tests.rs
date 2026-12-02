@@ -1,4 +1,5 @@
 use super::*;
+use crate::WorkerAttempt;
 use std::{
 	collections::HashMap,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
@@ -104,7 +105,7 @@ pub fn claimed_worker(
 	product: &str,
 	callbacks: Arc<EventCallbacks>,
 	chat: Option<Arc<dyn NativeChatCallbacks>>,
-) -> (Arc<NativeTrUApiHostRuntime>, Arc<NativeWorkerClaim>, Arc<NativeProductExecution>) {
+) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
 	let (starts, attempts) = mpsc::channel();
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
@@ -113,22 +114,28 @@ pub fn claimed_worker(
 	)
 	.unwrap();
 	let claim = host.claim_worker(ProductId::for_test(product));
-	let worker = attempts
-		.try_recv()
-		.unwrap()
-		.open_execution(ExecutionCallbacks { host: callbacks, chat, game: None })
+	let worker = host
+		.open_worker_execution(
+			attempts.try_recv().unwrap(),
+			ExecutionCallbacks { host: callbacks, chat, game: None },
+		)
 		.unwrap();
 	(host, claim, worker)
 }
 
 /// A worker engine that drops every attempt it is asked to start, for a test that needs no
 /// worker.
-pub fn no_workers() -> Arc<dyn NativeWorkerEngine> {
+pub fn no_workers() -> Arc<dyn WorkerEngine> {
 	Arc::new(mpsc::channel().0)
 }
 
-impl NativeWorkerEngine for mpsc::Sender<Arc<NativeWorkerAttempt>> {
-	fn start(&self, _product_id: ProductId, attempt: Arc<NativeWorkerAttempt>) {
+impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
+	fn start(
+		&self,
+		_product_id: ProductId,
+		attempt: Arc<WorkerAttempt>,
+		_host: Arc<NativeTrUApiHostRuntime>,
+	) {
 		let _ = self.send(attempt);
 	}
 
@@ -1862,7 +1869,8 @@ fn native_chain_provider_rejects_an_early_close_and_allows_a_later_retry() {
 	assert_eq!(*callbacks.chain_closes.lock().unwrap(), vec![42]);
 
 	*callbacks.chain_id.lock().unwrap() = Some(43);
-	let connection = futures::executor::block_on(ChainProvider::connect(&platform, [9; 32])).unwrap();
+	let connection =
+		futures::executor::block_on(ChainProvider::connect(&platform, [9; 32])).unwrap();
 	let mut responses = connection.responses();
 	events.notify_chain_response(43, "after retry".to_string());
 	assert_eq!(futures::executor::block_on(responses.next()), Some("after retry".to_string()));
@@ -3855,7 +3863,7 @@ fn the_exported_map_keeps_severity_the_hosts_cannot_see_today() {
 
 struct WorkerBridge {
 	_host: Arc<NativeTrUApiHostRuntime>,
-	_claim: Arc<NativeWorkerClaim>,
+	_claim: Arc<crate::WorkerHold>,
 	callbacks: Arc<EventCallbacks>,
 	execution: Arc<NativeProductExecution>,
 	url: String,
@@ -3898,9 +3906,14 @@ fn render_outcome(execution: &NativeProductExecution) -> Result<(), crate::Produ
 
 fn bridge_closed_leaving(callbacks: &EventCallbacks, open: usize) -> bool {
 	let left = format!("this execution now holds {open} of");
-	callbacks.logs.lock().expect("logs mutex poisoned").iter().any(|(marker, detail)| {
-		marker == crate::markers::WS_BRIDGE_CONNECTION_CLOSED.target && detail.contains(&left)
-	})
+	callbacks
+		.logs
+		.lock()
+		.expect("logs mutex poisoned")
+		.iter()
+		.any(|(marker, detail)| {
+			marker == crate::markers::WS_BRIDGE_CONNECTION_CLOSED.target && detail.contains(&left)
+		})
 }
 
 fn dial_until_rendering(
@@ -4099,8 +4112,9 @@ where
 						frame.payload.message_type, MESSAGE_TYPE_RECEIVE,
 						"the press subscription ended"
 					);
-					let item = HostRendererActionSubscribeItem::decode(&mut &frame.payload.value[..])
-						.expect("decode press");
+					let item =
+						HostRendererActionSubscribeItem::decode(&mut &frame.payload.value[..])
+							.expect("decode press");
 					return item.into_latest().action_id;
 				},
 				Some(Ok(_)) => {},

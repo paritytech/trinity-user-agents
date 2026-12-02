@@ -10,8 +10,8 @@ import TrUAPIHost
 /// The core ignores what a stopped or replaced attempt reports, so a startup that `stop`
 /// cancelled reports no failure. The startup task is created with the lock held because it takes
 /// the same lock to store its view, and treats a missing entry as a stop.
-final class WebViewWorkerHost: NativeWorkerEngine, Sendable {
-    typealias Builder = @Sendable (ProductId, NativeWorkerAttempt) async throws -> TrUAPIWorkerRuntime
+final class WebViewWorkerHost: WorkerEngine, Sendable {
+    typealias Builder = @Sendable (ProductId, WorkerAttempt, NativeTrUApiHostRuntime) async throws -> TrUAPIWorkerRuntime
 
     private struct WebView {
         let startup: Task<Void, Never>
@@ -25,12 +25,12 @@ final class WebViewWorkerHost: NativeWorkerEngine, Sendable {
         self.build = build
     }
 
-    func start(productId: ProductId, attempt: NativeWorkerAttempt) {
+    func start(productId: ProductId, attempt: WorkerAttempt, host: NativeTrUApiHostRuntime) {
         let id = attempt.id()
         views.withLock { views in
             let startup = Task { [weak self, build] in
                 do {
-                    let view = try await build(productId, attempt)
+                    let view = try await build(productId, attempt, host)
                     let accepted = self?.views.withLock { views in
                         guard views[id] != nil else { return false }
                         views[id]?.runtime = view
@@ -40,11 +40,11 @@ final class WebViewWorkerHost: NativeWorkerEngine, Sendable {
                         await view.dispose()
                         return
                     }
-                    try await view.start { attempt.failed(reason: "WebView process terminated") }
+                    try await view.start { _ = attempt.failed(reason: "WebView process terminated") }
                     _ = attempt.moduleStarted()
                 } catch {
                     guard !Task.isCancelled else { return }
-                    attempt.failed(reason: String(describing: error))
+                    _ = attempt.failed(reason: String(describing: error))
                 }
             }
             views[id] = WebView(startup: startup)

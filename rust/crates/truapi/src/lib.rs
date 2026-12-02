@@ -498,18 +498,16 @@ cfg_select! {
 
 		pub use host_core::{
 			ChannelId, DebugEvent, DebugSink, FrameDirection, FrameSink, HostAdmin, HostRuntime,
-			ProductRuntime, ProductRuntimeControl, ProductRuntimeError,
+			PocketFaceRecorder, PocketFaceStore, ProductRuntime, ProductRuntimeControl,
+			ProductRuntimeError,
 		};
 		pub use host_internal::{
 			bulletin::{BitswapError, BulletinCid, BulletinCidError, bitswap_get, preimage_key},
 			extrinsic::Sr25519Signer,
 		};
-		pub use host_logic::{
-			session::{
-				ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
-				encode_external_paired_session,
-			},
-			worker::{WorkerLedger, WorkerTransition},
+		pub use host_logic::session::{
+			ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
+			encode_external_paired_session,
 		};
 		pub use host_rpc_client::HostRpcClient;
 		pub use image_loader::{ImageError, ImageFormat, ImageReference, LoadedImage, check_image};
@@ -544,6 +542,10 @@ cfg_select! {
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
+			worker_manager::{
+				WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerManager,
+				WorkerOpenError, WorkerState, WorkerTransport,
+			},
 		};
 		pub use unix_time::current_unix_millis;
 

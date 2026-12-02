@@ -253,11 +253,12 @@ extension ServiceCoordinator {
             dotNsResolver: spaFlowState.dotNsResolver,
             productFileProvider: productFileProvider
         )
-        let webViewHost = WebViewWorkerHost { productId, attempt in
+        let webViewHost = WebViewWorkerHost { productId, attempt, host in
             try await workerBuilder.makeRuntime(
                 productId: productId,
                 context: contexts.context(for: productId),
                 attempt: attempt,
+                host: host,
                 services: workerServices
             )
         }

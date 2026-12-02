@@ -337,10 +337,13 @@ cards in the Pocket and the newest face of each side. The runtime pins the
 privileged products' cards on the stack's network (`pinned_pocket_cards` lists
 them for a host), the host adds the cards the user approves with
 `add_pocket_card`, and follows the collection with `observe_pocket_cards`. A
-card no longer pinned stays only if the user added it. The core keeps the
-newest face of a card from every `RenderContext::PocketCard` render, and of its back from every `PocketCardBack`
-render, at most every two seconds and once more when the render stops, so a
-card has both sides offline and at cold start. `pocket_card_face` reads a side.
+card no longer pinned stays only if the user added it. A Rust host can install
+a `PocketFaceStore` with `set_pocket_face_store`. Its recorder receives each
+front or back redraw as the consumer polls the stream and can use the supplied
+spawner for storage I/O. Native hosts install
+their Pocket database, which keeps the newest face at most every two seconds
+and once more when the render stops. `pocket_card_face` reads a side offline
+or at cold start.
 A product connection's renderer actions leave out a press on a back that
 connection has not drawn: a product whose SDK predates `PocketCardBack` cannot
 decode one and would lose its whole action stream.
@@ -438,24 +441,39 @@ is live.
 session/SSO crypto, key derivation, and permission policy, while all I/O
 (statement-store RPC, storage, prompts, chain RPC) stays in the layers above.
 
-Each host has one `host_logic::worker::WorkerLedger` in `RuntimeServices`.
-Each `claim_worker` call holds one reference to a product's worker. The first
-claim starts an attempt. Releasing the last claim stops it.
+Each host exposes one `WorkerManager` through `host.workers()`. Its private ledger
+counts claims from the host and core operations such as funding. The first claim
+starts a worker and releasing the last claim stops it.
 
-On native hosts, the Rust controller sends the startup attempt to the runtime's
-worker engine. The engine opens the worker's execution through that attempt, and
-reports module startup and a crash through it. Rust publishes the execution when its module
-has started and its bridge has authenticated. On the web, `@parity/truapi-host`
-delivers `requestWorkerTransition` to the host and reports no worker exits.
+The manager gives its installed `WorkerEngine` a fresh `WorkerAttempt` on each
+start. The engine opens a single execution on the issuing host and reports module
+startup or failure on its attempt. Swift, Kotlin and JavaScript engines receive the
+issuing host in their start callback. UniFFI and wasm-bindgen export the same Rust
+`WorkerAttempt`. The shared open operation checks the host and the attempt before
+creating the transport. The execution owns the attached transport. Native supplies
+an authenticated WebSocket bridge. On web the product connects over a frame
+channel and its handshake marks that connection live.
+A stop names the product and the exact attempt to dispose.
 
-While claims remain, the ledger retries a crashed worker. The first crash in a
+Observers receive `Running(execution)` once that attempt's module has started
+and its execution has a live connection. Consumers call the handle Rust publishes.
+It routes renders to the newest live connection for its attempt and retains the
+action queues across a reconnect. Losing the last live connection publishes `Pending`
+and starts a 90-second deadline. Reconnecting restores the same execution.
+Reload or terminal failure retires the execution and keeps a claimed product
+pending. Retired handles return `Closed`. Every connection for the retired
+attempt stops accepting frames, including one still waiting for its handshake.
+A transport that finishes opening after retirement is closed immediately.
+
+When the host reports an exit and claims remain, the manager retries the worker. The first crash in a
 run restarts the worker immediately. Later crashes in the same run wait 1 s,
 doubling up to 5 min. An exit starts a fresh run if that attempt reached
 `Running` and more than a minute has passed since the previous exit. On the
-third consecutive crash, the core notifies the host through `worker_crashing`.
+third consecutive crash, the manager notifies its optional `WorkerCrashObserver`.
+The host can tell the user which product keeps failing.
 Releasing the last claim cancels a pending retry. When the replacement
 connects, it receives its active funding sessions. Observers see the worker
-as pending while the ledger retries it.
+as pending while the manager retries it.
 
 ### Inter-host SSO
 

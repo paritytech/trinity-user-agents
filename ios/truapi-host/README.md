@@ -167,8 +167,8 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     func listRooms() throws -> [ChatRoom] { store.rooms() }
 }
 
-// In the WebView host's start(productId:attempt:) callback.
-let execution = try attempt.openExecution(bridge: bridge, chat: MyChatBridge(store: store))
+// In the WebView host's start(productId:attempt:host:) callback.
+let execution = try host.openWorkerExecution(attempt: attempt, bridge: bridge, chat: MyChatBridge(store: store))
 let endpoint = try execution.startWsBridge()
 ```
 
@@ -334,8 +334,8 @@ final class MyGameBridge: GameHostBridge, @unchecked Sendable {
     }
 }
 
-// In the WebView host's start(productId:attempt:) callback for dim2.
-let execution = try attempt.openExecution(bridge: bridge, game: MyGameBridge(reminders: reminderStore))
+// In the WebView host's start(productId:attempt:host:) callback for dim2.
+let execution = try host.openWorkerExecution(attempt: attempt, bridge: bridge, game: MyGameBridge(reminders: reminderStore))
 ```
 
 The host holds one reminder per product: a `scheduleReminder` replaces the
@@ -678,8 +678,8 @@ final class MyBridge: HostBridge, @unchecked Sendable {
 
 // This host runs no workers. One that does boots each worker in `start`, as
 // "Shared product workers" describes.
-final class NoWorkers: NativeWorkerEngine, Sendable {
-    func start(productId: ProductId, attempt: NativeWorkerAttempt) {}
+final class NoWorkers: WorkerEngine, Sendable {
+    func start(productId: ProductId, attempt: WorkerAttempt, host: NativeTrUApiHostRuntime) {}
     func stop(productId: ProductId, attemptId: UInt64) {}
 }
 

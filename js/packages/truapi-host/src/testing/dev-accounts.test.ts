@@ -54,7 +54,8 @@ suite("dev accounts against the real signing host", () => {
     const runtime = await WasmSigningHostRuntime.create(
       {
         ...createWasmRawCallbacks(mock.callbacks),
-        requestWorkerTransition: () => {},
+        startWorker: () => {},
+        stopWorker: () => {},
       },
       hostConfig,
     );

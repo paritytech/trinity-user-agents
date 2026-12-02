@@ -10,11 +10,11 @@ public protocol WorkerClaim: Sendable {
 final class ProductWorkerClaim: WorkerClaim {
     private typealias Wait = Task<NativeWorkerExecution?, Never>
 
-    private let native: NativeWorkerClaim
+    private let native: WorkerHold
     private let states: @Sendable () -> AsyncStream<NativeWorkerExecutionState>
     private let waits = OSAllocatedUnfairLock<[UUID: Wait]?>(initialState: [:])
 
-    init(_ native: NativeWorkerClaim, states: @escaping @Sendable () -> AsyncStream<NativeWorkerExecutionState>) {
+    init(_ native: WorkerHold, states: @escaping @Sendable () -> AsyncStream<NativeWorkerExecutionState>) {
         self.native = native
         self.states = states
     }

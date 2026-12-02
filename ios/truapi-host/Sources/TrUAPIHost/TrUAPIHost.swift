@@ -242,7 +242,7 @@ public protocol HostBridge: AnyObject, Sendable {
 }
 
 /// Native Chat storage and UI surface. Implement and pass to
-/// ``NativeWorkerAttempt/openExecution(bridge:chat:game:)``
+/// ``NativeTrUApiHostRuntime/openWorkerExecution(attempt:bridge:chat:game:)``
 /// when the host supports the Chat modality; hosts without it pass nothing.
 /// Native Chat storage and UI surface, called from the process-wide dispatch
 /// pool shared by every product execution: implementations must be safe to
@@ -1064,7 +1064,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     public convenience init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
-        workerEngine: NativeWorkerEngine
+        workerEngine: WorkerEngine
     ) throws {
         try self.init(
             bridge: bridge, runtimeConfig: runtimeConfig, notificationCenter: .default, workerEngine: workerEngine
@@ -1075,7 +1075,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
         notificationCenter: NotificationCenter,
-        workerEngine: NativeWorkerEngine
+        workerEngine: WorkerEngine
     ) throws {
         let adapter = HostCallbackAdapter(bridge: bridge)
         callbackRetainer = adapter
@@ -1351,7 +1351,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// Open one App connection for a product.
     /// Pass `chat` to install the host's Chat adapter; hosts without the Chat
     /// modality omit it. Pass `game` to hold game reminders, and omit it
-    /// where the host cannot. A Worker opens through its `NativeWorkerAttempt`.
+    /// where the host cannot. A worker opens on its issuing host with its `WorkerAttempt`.
     /// Throws if the stack does not serve `productId`.
     public func openAppExecution(
         bridge: HostBridge,
@@ -1823,15 +1823,16 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     }
 }
 
-extension NativeWorkerAttempt {
+extension NativeTrUApiHostRuntime {
     /// Open the execution belonging to this startup, with the product and kind fixed by Rust.
-    public func openExecution(
+    public func openWorkerExecution(
+        attempt: WorkerAttempt,
         bridge: HostBridge,
         chat: ChatHostBridge? = nil,
         game: GameHostBridge? = nil
     ) throws -> TrUAPIProductExecution {
         try TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
-            try openExecution(callbacks: callbacks)
+            try openWorkerExecution(attempt: attempt, callbacks: callbacks)
         }
     }
 }

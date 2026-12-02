@@ -14,8 +14,8 @@ struct ProductWorkerTests {
 
         let chat = runtime.claimWorker(productId: product)
         let pocket = runtime.claimWorker(productId: product)
-        let attempt = try #require(await starts.next())
-        let owner = try attempt.openExecution(bridge: StubHostBridge())
+        let (attempt, issuingHost) = try #require(await starts.next())
+        let owner = try issuingHost.openWorkerExecution(attempt: attempt, bridge: StubHostBridge())
         let socket = try connect(owner)
         defer { socket.cancel(with: .normalClosure, reason: nil) }
         #expect(attempt.moduleStarted())
@@ -37,7 +37,7 @@ struct ProductWorkerTests {
 
     @Test(.timeLimit(.minutes(1)))
     func releasingAPendingClaimEndsItsWaitWhileAnotherClaimKeepsTheWorker() async throws {
-        let runtime = try makeRuntime(RecordingWebViews())
+        let runtime = try makeRuntime(NoWorkers())
         defer { runtime.shutdownProductWorkers() }
         let product = try ProductId("worker.testnet")
         let first = runtime.claimWorker(productId: product)
@@ -57,7 +57,7 @@ struct ProductWorkerTests {
         return socket
     }
 
-    private func makeRuntime(_ host: RecordingWebViews) throws -> TrUAPIHostRuntime {
+    private func makeRuntime(_ host: any WorkerEngine) throws -> TrUAPIHostRuntime {
         try TrUAPIHostRuntime(
             bridge: StubHostBridge(),
             runtimeConfig: HostRuntimeConfig(
@@ -68,12 +68,12 @@ struct ProductWorkerTests {
     }
 }
 
-private final class RecordingWebViews: NativeWorkerEngine, Sendable {
-    let starts = AsyncStream<NativeWorkerAttempt>.makeStream()
+private final class RecordingWebViews: WorkerEngine, Sendable {
+    let starts = AsyncStream<(WorkerAttempt, NativeTrUApiHostRuntime)>.makeStream()
     let stops = AsyncStream<UInt64>.makeStream()
 
-    func start(productId _: ProductId, attempt: NativeWorkerAttempt) {
-        starts.continuation.yield(attempt)
+    func start(productId _: ProductId, attempt: WorkerAttempt, host: NativeTrUApiHostRuntime) {
+        starts.continuation.yield((attempt, host))
     }
 
     func stop(productId _: ProductId, attemptId: UInt64) {

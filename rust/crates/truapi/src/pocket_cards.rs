@@ -14,10 +14,10 @@ use std::sync::{
 
 use futures::{
 	FutureExt, StreamExt,
-	channel::mpsc::UnboundedReceiver,
+	channel::mpsc::{UnboundedReceiver, unbounded},
 	future::{Fuse, FusedFuture},
 	select,
-	stream::BoxStream,
+	stream::{BoxStream, FusedStream},
 };
 use parity_scale_codec::{DecodeLimit, Encode};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, types::Type};
@@ -27,13 +27,14 @@ use truapi::latest::{
 };
 
 use crate::{
+	host_core::{PocketFaceRecorder, PocketFaceStore},
 	native::MAX_FACE_DEPTH,
 	platform::{
 		ChatFieldError, PocketPlatform, PrivilegedProduct, ProductContext, ProductId,
 		ProductIdError, normalize_chat_identifier, validate_chat_name,
 	},
 	store::{Db, DbError},
-	time::Timer,
+	time::{RealTimer, Timer},
 };
 
 /// A card the host pins: listed first, and removable by nobody.
@@ -285,6 +286,9 @@ impl PocketCards {
 			while let Ok(newer) = faces.try_recv() {
 				newest = Some(newer);
 			}
+			if faces.is_terminated() {
+				break;
+			}
 			if let Some(drawn) = newest.take() {
 				self.keep_newest(&product_id, &card_id, side, drawn).await;
 				interval = timer.sleep(FACE_WRITE_INTERVAL).fuse();
@@ -308,6 +312,27 @@ impl PocketCards {
 		{
 			tracing::warn!(%error, card_id, "a Pocket face was not kept");
 		}
+	}
+}
+
+impl PocketFaceStore for PocketCards {
+	fn open_recorder(
+		&self,
+		product_id: &ProductId,
+		card_id: &str,
+		side: PocketCardSide,
+		spawner: &crate::Spawner,
+	) -> PocketFaceRecorder {
+		let (faces, drawn) = unbounded();
+		let (product_id, card_id) = (product_id.clone(), card_id.to_owned());
+		let cards = self.clone();
+		spawner.spawn(async move {
+			cards.keep_faces(product_id, card_id, side, drawn, Arc::new(RealTimer)).await;
+		});
+		let cards = self.clone();
+		Box::new(move |node| {
+			let _ = faces.unbounded_send((node.clone(), cards.next_draw()));
+		})
 	}
 }
 

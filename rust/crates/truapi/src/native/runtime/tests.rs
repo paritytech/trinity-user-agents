@@ -50,14 +50,15 @@ fn a_worker_write_reaches_a_storage_subscription_in_the_products_other_execution
 		.expect("open app execution");
 
 	let key = "myapp.dot/progress".to_string();
-	let mut subscription = screen.platform.subscribe_storage(key.clone());
+	let mut subscription = screen.transport.adapters.platform.subscribe_storage(key.clone());
 	assert_eq!(
 		futures::executor::block_on(futures::StreamExt::next(&mut subscription)),
 		Some(Ok(v01::HostLocalStorageChangeItem { value: None })),
 		"a subscription opens on the key's current value"
 	);
 
-	futures::executor::block_on(worker.platform.write(key, vec![9])).expect("write");
+	futures::executor::block_on(worker.transport.adapters.platform.write(key, vec![9]))
+		.expect("write");
 
 	assert_eq!(
 		futures::FutureExt::now_or_never(futures::StreamExt::next(&mut subscription)),
@@ -84,7 +85,7 @@ fn a_host_pushed_storage_change_reaches_the_products_subscription() {
 		.expect("open app execution");
 
 	let key = "myapp.dot/progress".to_string();
-	let mut subscription = execution.platform.subscribe_storage(key.clone());
+	let mut subscription = execution.transport.adapters.platform.subscribe_storage(key.clone());
 	assert_eq!(
 		futures::executor::block_on(futures::StreamExt::next(&mut subscription)),
 		Some(Ok(v01::HostLocalStorageChangeItem { value: None })),
@@ -159,60 +160,11 @@ fn a_renderer_action_reaches_the_product_that_rendered_it() {
 	assert!(admin.product_runtime().connection().recently_tapped());
 }
 
-struct Updates(std::sync::Mutex<Vec<crate::ResolvedMaterials>>);
-
-impl crate::NativeMaterialsObserver for Updates {
-	fn on_resolved(&self, materials: crate::ResolvedMaterials) {
-		self.0.lock().unwrap().push(materials);
-	}
-}
-
 fn materials_worker()
--> (Arc<NativeTrUApiHostRuntime>, Arc<NativeWorkerClaim>, Arc<NativeProductExecution>) {
+-> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
 	let mut config = native_host_runtime_config();
 	config.materials_enabled = true;
 	claimed_worker(config, "cards.dot", Arc::new(EventCallbacks::new()), None)
-}
-
-/// A material node that falls back in a body a product rendered is the
-/// product's to hear about: the resolution on its execution reports it through the
-/// product's failure stream. A report is not one of the user's taps.
-#[test]
-fn a_material_node_that_falls_back_reaches_the_product_that_rendered_it() {
-	let (_host, _claim, execution) = materials_worker();
-	let admin = execution.admin();
-	let mut failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
-		admin.product_runtime().as_ref(),
-		&truapi::CallContext::with_request_id("failures-1".to_string()),
-		truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
-	));
-	let context = truapi::latest::RenderContext::PocketCard { card_id: "stamps".to_string() };
-	let over_the_layer_limit = (0..17)
-		.map(|_| truapi::latest::MaterialInstance { material: [7; 32], args: Vec::new() })
-		.collect();
-	let tree = truapi::latest::RendererNode::Materials {
-		props: truapi::latest::MaterialsProps { layers: over_the_layer_limit },
-		children: Vec::new(),
-	};
-
-	let updates = Box::new(Updates(std::sync::Mutex::new(Vec::new())));
-	let worker: Arc<dyn NativeWorkerExecution> = execution.clone();
-	let _resolution = worker.resolve_materials(tree, context.clone(), true, updates);
-	let delivered = crate::test_support::next(&mut failures)
-		.expect("a failure report")
-		.expect("a failure item")
-		.into_latest();
-
-	assert_eq!(
-		delivered,
-		truapi::latest::HostRendererFailureSubscribeItem {
-			context,
-			node: 0,
-			material: None,
-			reason: truapi::latest::MaterialFailure::LimitExceeded,
-		}
-	);
-	assert!(!admin.product_runtime().connection().recently_tapped());
 }
 
 /// A shut execution's products hear of no more failures.
