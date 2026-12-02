@@ -1893,8 +1893,8 @@ pub struct ResourceAllocationReview {
 	pub resources: Vec<AllocatableResource>,
 }
 
-/// Sheet the core shows for a Honour vote or clear, on the device that holds
-/// the personhood key.
+/// Sheet the core shows for an Honour vote or clear, on the device with the
+/// personhood key.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct HonourReview {
@@ -1904,20 +1904,18 @@ pub struct HonourReview {
 	pub subject: HonourSubject,
 	/// What the request does.
 	pub action: HonourAction,
-	/// Whether the sheet asks to confirm the request or states why it is not
-	/// submitted.
+	/// Whether the sheet requests confirmation or states why the request is
+	/// not submitted.
 	pub sheet: HonourSheet,
 }
 
-/// What a Honour sheet asks or states.
+/// What an Honour sheet requests or states.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HonourSheet {
-	/// Asks the user to confirm the request.
+	/// Requests the user's confirmation.
 	Confirm {
-		/// The vote the request removes: the user's vote on this subject for a
-		/// change of direction or a clear, or on another subject whose point a
-		/// new vote moves. The chain keeps only that subject's id, not its name.
+		/// The user's vote the request removes, if any.
 		removed: Option<HonourRemovedVote>,
 	},
 	/// States why the request is not submitted. The host shows one button,
@@ -1928,17 +1926,31 @@ pub enum HonourSheet {
 	},
 }
 
-/// A vote that a Honour request removes.
+/// A vote of the user's that an Honour request removes. Times are seconds
+/// since the Unix epoch.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HonourRemovedVote {
-	/// The direction of the removed vote.
-	pub direction: HonourDirection,
-	/// When the removed vote was cast, in seconds since the Unix epoch.
-	pub voted_at: u64,
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HonourRemovedVote {
+	/// The vote on this subject, which the request changes in direction or
+	/// clears.
+	ThisSubject {
+		/// The direction of the removed vote.
+		direction: HonourDirection,
+		/// When the removed vote was cast.
+		voted_at: u64,
+	},
+	/// A vote on another subject, which a new vote removes to free its point.
+	/// The chain stores only that subject's id, so the sheet cannot show its
+	/// name.
+	OtherSubject {
+		/// The direction of the removed vote.
+		direction: HonourDirection,
+		/// When the removed vote was cast.
+		voted_at: u64,
+	},
 }
 
-/// Why a Honour request is not submitted.
+/// Why an Honour request is not submitted.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HonourNotice {
@@ -1958,13 +1970,13 @@ pub enum HonourNotice {
 	},
 	/// The user has no vote on the subject to clear.
 	NotVoted,
-	/// The point that holds the vote is frozen.
+	/// The point with the vote is frozen.
 	ClearTooSoon {
 		/// When the point can be cleared, in seconds since the Unix epoch.
 		available_at: u64,
 	},
-	/// Another product's vote or clear on the subject has no final status
-	/// yet.
+	/// A vote or clear on the subject or on its point, from another product
+	/// or another call, has no final status yet.
 	InProgress,
 	/// The user is not a full person, so cannot vote.
 	NotEligible,

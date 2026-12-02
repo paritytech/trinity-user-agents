@@ -1,4 +1,4 @@
-//! A Honour vote cast on a People node whose ring includes the key behind
+//! An Honour vote cast on a People node whose ring includes the key behind
 //! `TRUAPI_LIVE_HONOUR_ENTROPY` (32 bytes, hex), such as a previewnet-engine
 //! fork after `DummyDim.recognize_personhood`. `TRUAPI_LIVE_PEOPLE_WS` and
 //! `TRUAPI_LIVE_PEOPLE_GENESIS` pick the node. Run with
@@ -6,18 +6,18 @@
 
 use std::{sync::Arc, time::Duration};
 
-use futures::StreamExt;
 use subxt::utils::H256;
 use truapi::latest::{HonourAction, HonourDirection, HonourSubject, HostHonourStatusSubscribeItem};
 
 use super::{
 	BestowCallArgs, HonourAuthExtension, HonourChain, HonourLedger, HonourRecord, PointInfo,
-	Subject, UserPoints, VotePlan, point_context, subject_context, with_honour,
+	Subject, UserPoints, point_context, subject_context, with_honour,
 };
 use crate::{
 	ProductId,
 	chain::{ExtrinsicService, FixedExtensionVersions, live_chain},
 	durable::{DurableRegistry, live_engine},
+	platform::HonourNotice,
 	runtime::statement_allowance::{
 		self as alloc, CollectionCandidate, FixedPersonhoodSigner, PersonhoodSigner,
 		collection::PersonhoodCollection, ring, rpc::RpcClient,
@@ -36,7 +36,7 @@ fn env_bytes(name: &str) -> [u8; 32] {
 }
 
 /// The core registers a vote the runtime accepts, the durable engine follows
-/// it to `Done`, the user's point then holds it, and another vote on the
+/// it to `Done`, the user's point then contains it, and another vote on the
 /// subject plans `AlreadyVoted`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a People node whose ring includes the test key"]
@@ -76,15 +76,15 @@ async fn live_vote_is_followed_to_finality_and_recorded_on_the_users_point() {
 		point_aliases.iter().copied().zip(stored).collect::<Vec<_>>()
 	};
 	let plan = |points: &[([u8; 32], Option<PointInfo>)], in_progress, now| {
-		let user = UserPoints { points, in_progress, now, freeze: chain.point_freeze };
-		user.plan_vote(&subject_alias, HonourDirection::Up, chain.runtime)
+		let user = UserPoints { points, in_progress, now, freeze: chain.pallet.point_freeze };
+		user.plan_vote(&subject_alias, HonourDirection::Up, chain.pallet.runtime)
 	};
 
 	let points = read_points().await;
 	let in_progress = ledger.in_progress().await.unwrap();
-	let planned = plan(&points, &in_progress, chain.now().await.unwrap());
-	let VotePlan::Cast { point, removed } = planned else { panic!("{planned:?}") };
-	println!("{name}: point {point}, removing {removed:?}, runtime {:?}", chain.runtime);
+	let planned = plan(&points, &in_progress, chain.now().await.unwrap()).unwrap();
+	let point = planned.point;
+	println!("{name}: {planned:?}, {:?}", chain.pallet);
 
 	let revision =
 		ring::read_ring_revision(&rpc, &metadata, PEOPLE, ring.ring_index, &ring.block_hash)
@@ -117,10 +117,9 @@ async fn live_vote_is_followed_to_finality_and_recorded_on_the_users_point() {
 		HonourRecord { action, point_alias: point_aliases[usize::from(point)], subject_alias };
 	ledger.register(&product, record, extrinsic).await.unwrap();
 
-	let mut statuses = ledger.observe(&product, &subject_alias);
 	let done = tokio::time::timeout(FINAL_STATUS_WAIT, async {
-		while let Some(status) = statuses.next().await {
-			let status = status.unwrap();
+		loop {
+			let status = ledger.status(&product, &subject_alias).await.unwrap();
 			println!("status {status:?}");
 			if matches!(
 				status,
@@ -129,19 +128,19 @@ async fn live_vote_is_followed_to_finality_and_recorded_on_the_users_point() {
 			) {
 				return status;
 			}
+			tokio::time::sleep(Duration::from_secs(3)).await;
 		}
-		panic!("the ledger stopped");
 	})
 	.await
-	.expect("the vote reaches a final status");
+	.expect("the vote has no final status before the timeout");
 	assert_eq!(done, HostHonourStatusSubscribeItem::Done { action });
 
 	let points = read_points().await;
 	assert!(matches!(
 		points[usize::from(point)].1,
-		Some(PointInfo::Vote { subject, subject_alias: held, direction: HonourDirection::Up, .. })
-			if subject == subject_id && held == subject_alias
+		Some(PointInfo::Vote { subject, subject_alias: voted_alias, direction: HonourDirection::Up, .. })
+			if subject == subject_id && voted_alias == subject_alias
 	));
 	assert_eq!(ledger.in_progress().await.unwrap(), []);
-	assert_eq!(plan(&points, &[], chain.now().await.unwrap()), VotePlan::AlreadyVoted);
+	assert_eq!(plan(&points, &[], chain.now().await.unwrap()), Err(HonourNotice::AlreadyVoted));
 }

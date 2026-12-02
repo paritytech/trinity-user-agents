@@ -29,11 +29,11 @@ use truapi::{
 	BulletinLookup, latest as api,
 	platform::{
 		AuthState, ChainProvider, CoreStorage, CoreStorageKey, CreateTransactionReview,
-		DevicePermissionStatus, Features, JsonRpcConnection, LocaleHost, Navigation,
-		NftPurseDrainDestination, Notifications, PermissionDecision, PermissionStatusHost,
-		Permissions, PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
-		ProviderError, SessionUiInfo, SignPayloadReview, SignRawReview, ThemeHost,
-		UserConfirmation, UserConfirmationReview,
+		DevicePermissionStatus, Features, HonourNotice, HonourRemovedVote, HonourReview,
+		HonourSheet, JsonRpcConnection, LocaleHost, Navigation, NftPurseDrainDestination,
+		Notifications, PermissionDecision, PermissionStatusHost, Permissions, PreimageHost,
+		ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError, SessionUiInfo,
+		SignPayloadReview, SignRawReview, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 	v01,
 };
@@ -1003,14 +1003,70 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 drain_destination(&review.destination),
             ),
         ),
-        UserConfirmationReview::Honour(review) => (
-            "Honour vote",
-            format!(
-                "Product {} requested {:?} on {:?}: {:?}.",
-                review.calling_product_id, review.action, review.subject, review.sheet,
-            ),
-        ),
+        UserConfirmationReview::Honour(review) => honour_review(review),
     }
+}
+
+/// The label and the text of an Honour sheet. A notice only states why the
+/// request was not submitted, and the core ignores the answer to it.
+fn honour_review(review: &HonourReview) -> (&'static str, String) {
+	let api::HonourSubject::Product(subject) = &review.subject;
+	let requested = match review.action {
+		api::HonourAction::Vote(direction) => {
+			format!("to vote {} on {subject}", direction_word(direction))
+		},
+		api::HonourAction::Clear => format!("to clear your vote on {subject}"),
+	};
+	let request_line = format!("Product {} requested {requested}.", review.calling_product_id);
+	match &review.sheet {
+		HonourSheet::Notice { reason } => (
+			"acknowledge Honour notice",
+			format!("{request_line} Not submitted: {}.", notice_text(reason)),
+		),
+		HonourSheet::Confirm { removed } => {
+			let label = match review.action {
+				api::HonourAction::Vote(_) => "cast Honour vote",
+				api::HonourAction::Clear => "clear Honour vote",
+			};
+			let removes = match removed {
+				None => String::new(),
+				Some(HonourRemovedVote::ThisSubject { direction, voted_at }) => format!(
+					" It removes your vote {} on it, cast at Unix time {voted_at}.",
+					direction_word(*direction)
+				),
+				Some(HonourRemovedVote::OtherSubject { direction, voted_at }) => format!(
+					" It removes your vote {} on another subject, cast at Unix time {voted_at}.",
+					direction_word(*direction)
+				),
+			};
+			(label, format!("{request_line}{removes}"))
+		},
+	}
+}
+
+fn direction_word(direction: api::HonourDirection) -> &'static str {
+	match direction {
+		api::HonourDirection::Up => "up",
+		api::HonourDirection::Down => "down",
+	}
+}
+
+fn notice_text(reason: &HonourNotice) -> String {
+	match reason {
+		HonourNotice::AlreadyVoted => "you already voted on it".to_owned(),
+		HonourNotice::ChangeTooSoon { available_at } => {
+			format!("you can change your vote from Unix time {available_at}")
+		},
+		HonourNotice::NoPointAvailable { available_at } => {
+			format!("you can vote again from Unix time {available_at}")
+		},
+		HonourNotice::NotVoted => "you have no vote on it".to_owned(),
+		HonourNotice::ClearTooSoon { available_at } => {
+			format!("you can clear your vote from Unix time {available_at}")
+		},
+		HonourNotice::InProgress => "a vote on it is in progress".to_owned(),
+		HonourNotice::NotEligible => "only verified people can vote".to_owned(),
+	}
 }
 
 fn drain_destination(destination: &NftPurseDrainDestination) -> String {

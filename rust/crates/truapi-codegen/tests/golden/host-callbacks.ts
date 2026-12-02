@@ -513,7 +513,7 @@ export type FundingQuoteUnavailable =
   | { tag: "Timeout"; value?: undefined };
 
 /**
- * Why a Honour request is not submitted.
+ * Why an Honour request is not submitted.
  */
 export type HonourNotice =
   /**
@@ -535,12 +535,12 @@ export type HonourNotice =
    */
   | { tag: "NotVoted"; value?: undefined }
   /**
-   * The point that holds the vote is frozen.
+   * The point with the vote is frozen.
    */
   | { tag: "ClearTooSoon"; value: { availableAt: bigint } }
   /**
-   * Another product's vote or clear on the subject has no final status
-   * yet.
+   * A vote or clear on the subject or on its point, from another product
+   * or another call, has no final status yet.
    */
   | { tag: "InProgress"; value?: undefined }
   /**
@@ -549,23 +549,31 @@ export type HonourNotice =
   | { tag: "NotEligible"; value?: undefined };
 
 /**
- * A vote that a Honour request removes.
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
  */
-export interface HonourRemovedVote {
+export type HonourRemovedVote =
   /**
-   * The direction of the removed vote.
+   * The vote on this subject, which the request changes in direction or
+   * clears.
    */
-  direction: HonourDirection;
-
+  | {
+      tag: "ThisSubject";
+      value: { direction: HonourDirection; votedAt: bigint };
+    }
   /**
-   * When the removed vote was cast, in seconds since the Unix epoch.
+   * A vote on another subject, which a new vote removes to free its point.
+   * The chain stores only that subject's id, so the sheet cannot show its
+   * name.
    */
-  votedAt: bigint;
-}
+  | {
+      tag: "OtherSubject";
+      value: { direction: HonourDirection; votedAt: bigint };
+    };
 
 /**
- * Sheet the core shows for a Honour vote or clear, on the device that holds
- * the personhood key.
+ * Sheet the core shows for an Honour vote or clear, on the device with the
+ * personhood key.
  */
 export interface HonourReview {
   /**
@@ -584,18 +592,18 @@ export interface HonourReview {
   action: HonourAction;
 
   /**
-   * Whether the sheet asks to confirm the request or states why it is not
-   * submitted.
+   * Whether the sheet requests confirmation or states why the request is
+   * not submitted.
    */
   sheet: HonourSheet;
 }
 
 /**
- * What a Honour sheet asks or states.
+ * What an Honour sheet requests or states.
  */
 export type HonourSheet =
   /**
-   * Asks the user to confirm the request.
+   * Requests the user's confirmation.
    */
   | { tag: "Confirm"; value: { removed?: HonourRemovedVote } }
   /**
@@ -1433,7 +1441,7 @@ export const FundingQuoteUnavailable: S.Codec<FundingQuoteUnavailable> = S.lazy(
 );
 
 /**
- * Why a Honour request is not submitted.
+ * Why an Honour request is not submitted.
  */
 export const HonourNotice: S.Codec<HonourNotice> = S.lazy(
   (): S.Codec<HonourNotice> =>
@@ -1455,19 +1463,26 @@ export const HonourNotice: S.Codec<HonourNotice> = S.lazy(
 );
 
 /**
- * A vote that a Honour request removes.
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
  */
 export const HonourRemovedVote: S.Codec<HonourRemovedVote> = S.lazy(
   (): S.Codec<HonourRemovedVote> =>
-    S.Struct({
-      direction: HonourDirection,
-      votedAt: S.u64,
-    }) as S.Codec<HonourRemovedVote>,
+    S.TaggedUnion({
+      ThisSubject: S.Struct({
+        direction: HonourDirection,
+        votedAt: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; votedAt: bigint }>,
+      OtherSubject: S.Struct({
+        direction: HonourDirection,
+        votedAt: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; votedAt: bigint }>,
+    }),
 );
 
 /**
- * Sheet the core shows for a Honour vote or clear, on the device that holds
- * the personhood key.
+ * Sheet the core shows for an Honour vote or clear, on the device with the
+ * personhood key.
  */
 export const HonourReview: S.Codec<HonourReview> = S.lazy(
   (): S.Codec<HonourReview> =>
@@ -1480,7 +1495,7 @@ export const HonourReview: S.Codec<HonourReview> = S.lazy(
 );
 
 /**
- * What a Honour sheet asks or states.
+ * What an Honour sheet requests or states.
  */
 export const HonourSheet: S.Codec<HonourSheet> = S.lazy(
   (): S.Codec<HonourSheet> =>

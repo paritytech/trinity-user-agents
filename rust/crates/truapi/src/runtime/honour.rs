@@ -18,5 +18,5 @@ pub use chain::{
 	point_context, subject_context,
 };
 pub use ledger::{HonourLedger, HonourRecord, RegisterError, with_honour};
-pub use plan::{ClearPlan, Reservation, UserPoints, VotePlan};
+pub use plan::{Reservation, UserPoints};
 pub use subject::Subject;

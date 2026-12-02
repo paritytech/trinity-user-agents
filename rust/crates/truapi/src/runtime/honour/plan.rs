@@ -4,58 +4,15 @@
 use truapi::latest::HonourDirection;
 
 use super::{HonourRuntime, PointInfo};
-use crate::platform::HonourRemovedVote;
+use crate::platform::{HonourNotice, HonourRemovedVote};
 
-/// What a vote on one subject does with the user's points.
+/// The point a vote or clear uses, and the user's vote it removes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VotePlan {
-	/// Vote with `point`, which removes the vote it holds now, if any.
-	Cast {
-		/// The point to vote with.
-		point: u8,
-		/// The vote the point holds now: the user's vote on this subject for a
-		/// change of direction, or on another subject.
-		removed: Option<HonourRemovedVote>,
-	},
-	/// A vote or clear on the subject, or on the point that holds its vote,
-	/// is in progress.
-	InProgress,
-	/// The user has a vote on the subject in this direction, or in either
-	/// direction on a runtime without `clear`.
-	AlreadyVoted,
-	/// The user's vote on the subject is in the other direction, and its
-	/// point is frozen until `available_at`.
-	ChangeTooSoon {
-		/// Chain time the point can move again.
-		available_at: u64,
-	},
-	/// Every point is frozen or used by a vote or clear in progress.
-	NoPointAvailable {
-		/// Chain time the first frozen point is free.
-		available_at: u64,
-	},
-}
-
-/// What a clear of one subject's vote does with the user's points.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClearPlan {
-	/// Clear `point`, which holds the vote.
-	Clear {
-		/// The point that holds the vote.
-		point: u8,
-		/// The vote the clear withdraws.
-		removed: HonourRemovedVote,
-	},
-	/// A vote or clear on the subject, or on the point that holds its vote,
-	/// is in progress.
-	InProgress,
-	/// The user has no vote on the subject.
-	NotVoted,
-	/// The point that holds the vote is frozen until `available_at`.
-	ClearTooSoon {
-		/// Chain time the point can be cleared.
-		available_at: u64,
-	},
+pub struct Planned {
+	/// The point to use.
+	pub point: u8,
+	/// The user's vote that the point contains now, if any.
+	pub removed: Option<HonourRemovedVote>,
 }
 
 /// The point and subject aliases of a vote or clear that has no final
@@ -81,52 +38,41 @@ pub struct UserPoints<'a> {
 	pub freeze: u64,
 }
 
-/// A point by index, with its alias and the vote it holds.
-struct HeldVote<'a> {
+/// A point by index, with its alias and its vote.
+struct PointVote<'a> {
 	point: u8,
 	alias: &'a [u8; 32],
 	direction: HonourDirection,
 	last_used_at: u64,
 }
 
-impl HeldVote<'_> {
-	fn removed(&self) -> HonourRemovedVote {
-		HonourRemovedVote { direction: self.direction, voted_at: self.last_used_at }
-	}
-}
-
 impl UserPoints<'_> {
-	/// Plans a vote in `direction` on the subject whose alias is
-	/// `subject_alias`. A new vote takes a free point, then the movable point
-	/// cleared longest ago, then the movable vote cast longest ago.
+	/// The point a vote in `direction` on the subject whose alias is
+	/// `subject_alias` uses, or the notice with the reason it can't be cast. A
+	/// new vote takes a free point, then the movable point cleared longest
+	/// ago, then the movable vote cast longest ago.
 	pub fn plan_vote(
 		&self,
 		subject_alias: &[u8; 32],
 		direction: HonourDirection,
 		runtime: HonourRuntime,
-	) -> VotePlan {
+	) -> Result<Planned, HonourNotice> {
 		if self.subject_in_progress(subject_alias) {
-			return VotePlan::InProgress;
+			return Err(HonourNotice::InProgress);
 		}
 		if let Some(vote) = self.vote_on(subject_alias) {
 			if vote.direction == direction || runtime == HonourRuntime::WithoutClear {
-				return VotePlan::AlreadyVoted;
+				return Err(HonourNotice::AlreadyVoted);
 			}
-			if self.point_in_progress(vote.alias) {
-				return VotePlan::InProgress;
-			}
-			let available_at = self.available_at(vote.last_used_at);
-			if available_at > self.now {
-				return VotePlan::ChangeTooSoon { available_at };
-			}
-			return VotePlan::Cast { point: vote.point, removed: Some(vote.removed()) };
+			return self
+				.movable(&vote, |available_at| HonourNotice::ChangeTooSoon { available_at });
 		}
 		let candidates = (0..=u8::MAX)
 			.zip(self.points)
 			.filter(|(_, (alias, _))| !self.point_in_progress(alias))
 			.map(|(point, (_, info))| (point, info.as_ref()));
 		if let Some((point, _)) = candidates.clone().find(|(_, info)| info.is_none()) {
-			return VotePlan::Cast { point, removed: None };
+			return Ok(Planned { point, removed: None });
 		}
 		let used = candidates.filter_map(|(point, info)| Some((point, info?)));
 		let movable = used
@@ -134,45 +80,62 @@ impl UserPoints<'_> {
 			.filter(|(_, info)| self.available_at(info.last_used_at()) <= self.now)
 			.min_by_key(|(_, info)| (matches!(info, PointInfo::Vote { .. }), info.last_used_at()));
 		match movable {
-			Some((point, PointInfo::Cleared { .. })) => VotePlan::Cast { point, removed: None },
-			Some((point, PointInfo::Vote { direction, last_used_at, .. })) => VotePlan::Cast {
+			Some((point, PointInfo::Cleared { .. })) => Ok(Planned { point, removed: None }),
+			Some((point, PointInfo::Vote { direction, last_used_at, .. })) => Ok(Planned {
 				point,
-				removed: Some(HonourRemovedVote { direction: *direction, voted_at: *last_used_at }),
-			},
-			None => VotePlan::NoPointAvailable {
+				removed: Some(HonourRemovedVote::OtherSubject {
+					direction: *direction,
+					voted_at: *last_used_at,
+				}),
+			}),
+			None => Err(HonourNotice::NoPointAvailable {
 				available_at: used
 					.map(|(_, info)| self.available_at(info.last_used_at()))
 					.min()
 					.unwrap_or(self.now),
-			},
+			}),
 		}
 	}
 
-	/// Plans a clear of the vote on the subject whose alias is
-	/// `subject_alias`.
-	pub fn plan_clear(&self, subject_alias: &[u8; 32]) -> ClearPlan {
+	/// The point a clear of the vote on the subject whose alias is
+	/// `subject_alias` uses, or the notice with the reason it can't be cleared.
+	pub fn plan_clear(&self, subject_alias: &[u8; 32]) -> Result<Planned, HonourNotice> {
 		if self.subject_in_progress(subject_alias) {
-			return ClearPlan::InProgress;
+			return Err(HonourNotice::InProgress);
 		}
-		let Some(vote) = self.vote_on(subject_alias) else {
-			return ClearPlan::NotVoted;
-		};
+		let vote = self.vote_on(subject_alias).ok_or(HonourNotice::NotVoted)?;
+		self.movable(&vote, |available_at| HonourNotice::ClearTooSoon { available_at })
+	}
+
+	/// `vote`'s point, once no other request uses it and it thawed. Fails
+	/// with `too_soon` of when it thaws.
+	fn movable(
+		&self,
+		vote: &PointVote<'_>,
+		too_soon: impl FnOnce(u64) -> HonourNotice,
+	) -> Result<Planned, HonourNotice> {
 		if self.point_in_progress(vote.alias) {
-			return ClearPlan::InProgress;
+			return Err(HonourNotice::InProgress);
 		}
 		let available_at = self.available_at(vote.last_used_at);
 		if available_at > self.now {
-			return ClearPlan::ClearTooSoon { available_at };
+			return Err(too_soon(available_at));
 		}
-		ClearPlan::Clear { point: vote.point, removed: vote.removed() }
+		Ok(Planned {
+			point: vote.point,
+			removed: Some(HonourRemovedVote::ThisSubject {
+				direction: vote.direction,
+				voted_at: vote.last_used_at,
+			}),
+		})
 	}
 
-	fn vote_on(&self, subject_alias: &[u8; 32]) -> Option<HeldVote<'_>> {
+	fn vote_on(&self, subject_alias: &[u8; 32]) -> Option<PointVote<'_>> {
 		(0..=u8::MAX).zip(self.points).find_map(|(point, (alias, info))| match info {
-			Some(PointInfo::Vote { subject_alias: held, direction, last_used_at, .. })
-				if held == subject_alias =>
-			{
-				Some(HeldVote { point, alias, direction: *direction, last_used_at: *last_used_at })
+			Some(PointInfo::Vote {
+				subject_alias: voted_alias, direction, last_used_at, ..
+			}) if voted_alias == subject_alias => {
+				Some(PointVote { point, alias, direction: *direction, last_used_at: *last_used_at })
 			},
 			_ => None,
 		})
