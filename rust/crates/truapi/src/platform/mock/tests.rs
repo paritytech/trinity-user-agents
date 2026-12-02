@@ -228,30 +228,30 @@ fn storage_error_injected() {
 #[test]
 fn confirm_records_kind_and_answers() {
 	let p = MockPlatform::new();
-	assert!(block_on(p.confirm_user_action(resource_review())).unwrap());
+	assert!(block_on(p.confirm_user_action(resource_review(), requester())).unwrap());
 	assert_eq!(p.confirmations(), vec![ConfirmKind::ResourceAllocation]);
 
 	let p2 =
 		MockPlatform::with_config(MockConfig { confirm_user_actions: false, ..Default::default() });
-	assert!(!block_on(p2.confirm_user_action(resource_review())).unwrap());
+	assert!(!block_on(p2.confirm_user_action(resource_review(), requester())).unwrap());
 }
 
 #[test]
 fn set_confirm_user_actions_answers_until_reset() {
 	let p = MockPlatform::new();
 	p.set_confirm_user_actions(false);
-	assert!(!block_on(p.confirm_user_action(resource_review())).unwrap());
+	assert!(!block_on(p.confirm_user_action(resource_review(), requester())).unwrap());
 	p.set_confirm_user_actions(true);
-	assert!(block_on(p.confirm_user_action(resource_review())).unwrap());
+	assert!(block_on(p.confirm_user_action(resource_review(), requester())).unwrap());
 	p.set_confirm_user_actions(false);
 	p.reset();
-	assert!(block_on(p.confirm_user_action(resource_review())).unwrap());
+	assert!(block_on(p.confirm_user_action(resource_review(), requester())).unwrap());
 
 	let declining =
 		MockPlatform::with_config(MockConfig { confirm_user_actions: false, ..Default::default() });
 	declining.set_confirm_user_actions(true);
 	declining.reset();
-	assert!(!block_on(declining.confirm_user_action(resource_review())).unwrap());
+	assert!(!block_on(declining.confirm_user_action(resource_review(), requester())).unwrap());
 }
 
 #[test]
@@ -469,8 +469,8 @@ fn reviews_carry_the_payload_not_just_the_kind() {
 	// recording cannot tell these apart, which is the whole reason the
 	// payload log exists.
 	let p = MockPlatform::new();
-	block_on(p.confirm_user_action(allocation_review("first.dot"))).unwrap();
-	block_on(p.confirm_user_action(allocation_review("second.dot"))).unwrap();
+	block_on(p.confirm_user_action(allocation_review("first.dot"), requester())).unwrap();
+	block_on(p.confirm_user_action(allocation_review("second.dot"), requester())).unwrap();
 
 	assert_eq!(
 		p.confirmations(),
@@ -861,7 +861,7 @@ fn an_injected_confirmation_fault_is_not_a_refusal() {
 		},
 		..MockConfig::default()
 	});
-	let err = block_on(p.confirm_user_action(allocation_review("mock.dot")))
+	let err = block_on(p.confirm_user_action(allocation_review("mock.dot"), requester()))
 		.expect_err("the confirmation fails");
 	assert_eq!(err.reason, "no UI available");
 	// It still records what was asked, so a test can assert the prompt fired.
@@ -919,7 +919,7 @@ fn the_mock_stack_names_the_chains_the_mock_serves() {
 fn reset_clears_recordings_and_restores_policy_fallback() {
 	let p = MockPlatform::new();
 	block_on(p.navigate_to("u".into())).unwrap();
-	block_on(p.confirm_user_action(allocation_review("mock.dot"))).unwrap();
+	block_on(p.confirm_user_action(allocation_review("mock.dot"), requester())).unwrap();
 	block_on(p.write("k".into(), vec![1])).unwrap();
 	p.insert_preimage(vec![9]);
 	p.auth_state_changed(AuthState::Disconnected);
@@ -939,4 +939,10 @@ fn reset_clears_recordings_and_restores_policy_fallback() {
 	// Enforcement and the explicit denial are both gone, so the allow-all
 	// policy answers again.
 	assert!(device_request(&p, latest::HostDevicePermissionRequest::Camera));
+}
+
+fn requester() -> crate::platform::ConfirmationRequester {
+	crate::platform::ConfirmationRequester::Product {
+		product_id: crate::platform::ProductId::for_test("mock.dot"),
+	}
 }

@@ -1174,7 +1174,7 @@ fn a_refusal_covers_every_executable_of_the_refused_target() {
 		.account_access(
 			&ProductId::for_test("ordinary.dot"),
 			&ProductId::for_test("peopl.dot"),
-			None,
+			crate::platform::ConfirmationRequester::Product { product_id: ProductId::for_test("ordinary.dot") },
 			platform.as_ref(),
 		),
 	)

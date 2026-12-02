@@ -19,7 +19,7 @@ fn access(consent: &ProductConsent, requester: &str) -> PermissionAuthorizationS
 	futures::executor::block_on(consent.account_access(
 		&ProductId::for_test(requester),
 		&ProductId::for_test("peopl.dot"),
-		None,
+		crate::platform::ConfirmationRequester::Product { product_id: ProductId::for_test(requester) },
 		consent.platform.as_ref(),
 	))
 	.expect("the stub answers every prompt")
@@ -79,8 +79,8 @@ fn a_request_waiting_for_the_prompt_reuses_its_answer() {
 	let (requester, target) = (ProductId::for_test("myapp.dot"), ProductId::for_test("peopl.dot"));
 	let (first, second, ()) = futures::executor::block_on(async {
 		futures::join!(
-			consent.account_access(&requester, &target, None, platform.as_ref()),
-			consent.account_access(&requester, &target, None, platform.as_ref()),
+			consent.account_access(&requester, &target, crate::platform::ConfirmationRequester::Product { product_id: requester.clone() }, platform.as_ref()),
+			consent.account_access(&requester, &target, crate::platform::ConfirmationRequester::Product { product_id: requester.clone() }, platform.as_ref()),
 			async { release.send(()).unwrap() },
 		)
 	});

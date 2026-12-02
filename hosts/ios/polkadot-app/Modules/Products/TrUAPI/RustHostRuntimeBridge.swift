@@ -111,23 +111,15 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         chainConnections.close(connectionId: connectionId)
     }
 
-    func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        await confirmationPresenter.confirm(review: review, from: .unnamedHost)
+    func confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester) async throws -> Bool {
+        await confirmationPresenter.confirm(review: review, from: PolkadotSigningRequester(requester: requester))
     }
 
-    func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
-        await confirmationPresenter.confirmPermission(review: review, from: .unnamedHost)
-    }
-
-    func confirmPairedHostAction(host: PairingProposalMetadata, review: UserConfirmationReview) async throws -> Bool {
-        await confirmationPresenter.confirm(review: review, from: PolkadotSigningRequester(pairedHost: host))
-    }
-
-    func confirmPairedHostPermission(
-        host: PairingProposalMetadata,
-        review: UserConfirmationReview
+    func confirmPermission(
+        review: UserConfirmationReview,
+        requester: ConfirmationRequester
     ) async throws -> TrUAPIPermissionDecision {
-        await confirmationPresenter.confirmPermission(review: review, from: PolkadotSigningRequester(pairedHost: host))
+        await confirmationPresenter.confirmPermission(review: review, from: PolkadotSigningRequester(requester: requester))
     }
 
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {
@@ -188,17 +180,5 @@ extension RustHostRuntimeBridge: TrUAPIChainEventHandling {
 
     func chainDidClose(connectionId: UInt32) {
         runtime?.notifyChainClosed(connectionId: connectionId)
-    }
-}
-
-private extension PolkadotSigningRequester {
-    static let unnamedHost = PolkadotSigningRequester(name: "host", iconUrl: nil)
-
-    /// What the paired host called itself when it paired; the generic label when it gave no name.
-    init(pairedHost: PairingProposalMetadata) {
-        self.init(
-            name: pairedHost.hostName ?? Self.unnamedHost.name,
-            iconUrl: pairedHost.hostIcon.flatMap(URL.init(string:))
-        )
     }
 }

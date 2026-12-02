@@ -17,7 +17,7 @@ use crate::{
 	},
 	platform::{
 		AccountAccessReview, CoreStorageKey, CreateTransactionReview, CrossProductSignatureKind,
-		PairingProposalMetadata, PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
+		ConfirmationRequester, PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
 		SignRawReview, UserConfirmationReview,
 	},
 	stack::Stack,
@@ -44,7 +44,7 @@ impl ProductConsent {
 	}
 
 	/// Whether `requester` may use `target`'s accounts, prompting through `prompt`
-	/// when nothing is decided, and naming `paired_host` when one relayed the request.
+	/// when nothing is decided, and naming `asker` as the one asking.
 	///
 	/// Allow once lasts until this runtime forgets it; only one prompt runs at a time,
 	/// and a request that waited for it reuses the answer.
@@ -52,7 +52,7 @@ impl ProductConsent {
 		&self,
 		requester: &ProductId,
 		target: &ProductId,
-		paired_host: Option<&PairingProposalMetadata>,
+		asker: ConfirmationRequester,
 		prompt: &dyn Platform,
 	) -> Result<PermissionAuthorizationStatus, AccountAccessError> {
 		if requester == target || self.stack.trusts(requester) {
@@ -72,11 +72,10 @@ impl ProductConsent {
 			requesting_product_id: requester.clone(),
 			target_product_id: target.clone(),
 		});
-		let decision = match paired_host {
-			Some(host) => prompt.confirm_paired_host_permission(host.clone(), review).await,
-			None => prompt.confirm_permission(review).await,
-		}
-		.map_err(AccountAccessError::Confirmation)?;
+		let decision = prompt
+			.confirm_permission(review, asker)
+			.await
+			.map_err(AccountAccessError::Confirmation)?;
 		let status = match decision {
 			PermissionDecision::AllowOnce => {
 				self.allowed_once.lock().expect("account access mutex poisoned").insert(pair);
@@ -106,7 +105,7 @@ impl ProductConsent {
 		if skips_review(&self.stack, &caller, &review) {
 			return Ok(());
 		}
-		let approved = super::until_cancelled(cx, caller.confirm_user_action(prompt, review))
+		let approved = super::until_cancelled(cx, prompt.confirm_user_action(review, caller.requester()))
 			.await?
 			.map_err(AuthorityError::ConfirmationFailed)?;
 		if approved { Ok(()) } else { Err(AuthorityError::Rejected) }

@@ -256,7 +256,7 @@ impl WalletAccountHolder {
 		let access = self.consent.account_access(
 			requester,
 			owner,
-			invocation.caller.paired_host(),
+			invocation.caller.requester(),
 			self.services.platform.as_ref(),
 		);
 		let status = until_cancelled(invocation.call, access)

@@ -70,8 +70,8 @@ use crate::{
 	Spawner,
 	host_logic::statement_store::{SUBMIT_STATEMENT_METHOD, decode_verified_statement_data},
 	platform::{
-		CreateTransactionReview, HostInfo, LegacySigningAccount, Platform, PlatformInfo,
-		SigningHostConfig,
+		ConfirmationRequester, CreateTransactionReview, HostInfo, LegacySigningAccount, Platform,
+		PlatformInfo, SigningHostConfig,
 	},
 	runtime::{HostSession, services::RuntimeServices},
 	test_support::{StubPlatform, recorded_rpc_method_count},
@@ -462,10 +462,13 @@ fn a_paired_host_request_is_confirmed_under_that_hosts_name() {
 	futures::executor::block_on(service.answer(allocation_request("alloc-1"))).unwrap();
 
 	assert_eq!(
-		*platform.paired_hosts.lock().unwrap(),
-		vec![PairingProposalMetadata {
-			host_name: Some("Polkadot Desktop".to_string()),
-			..PairingProposalMetadata::default()
+		*platform.requesters.lock().unwrap(),
+		vec![ConfirmationRequester::PairedHost {
+			host: PairingProposalMetadata {
+				host_name: Some("Polkadot Desktop".to_string()),
+				..PairingProposalMetadata::default()
+			},
+			product_id: Some(ProductId::for_test("myapp.paseo")),
 		}]
 	);
 }
