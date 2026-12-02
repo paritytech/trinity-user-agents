@@ -5143,6 +5143,37 @@ fn navigate_to_internal_targets_do_not_consume_open_url_permission() {
 }
 
 #[test]
+fn navigate_to_opens_notification_settings_without_an_open_url_grant() {
+	let platform = Arc::new(StubPlatform {
+		remote_permission_denied: true,
+		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+	let cx = CallContext::default();
+
+	let response = futures::executor::block_on(host.navigate_to(
+		&cx,
+		HostNavigateToRequest::V1(v01::HostNavigateToRequest {
+			url: "polkadotapp://settings/notifications".to_string(),
+		}),
+	));
+
+	assert_eq!(
+		(
+			response,
+			platform.navigations.lock().unwrap().clone(),
+			platform.device_permission_requests.lock().unwrap().clone(),
+		),
+		(
+			Ok(HostNavigateToResponse::V1),
+			vec!["polkadotapp://settings/notifications".to_string()],
+			vec![],
+		),
+	);
+}
+
+#[test]
 fn navigate_to_consumes_open_url_allow_once_at_handoff() {
 	futures::executor::block_on(async {
 		for url in [
@@ -11963,7 +11994,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 	report_funding(
 		&worker,
 		&accepted,
-		v01::FundingUpdate::Failed { reason: v01::FundingFailure::Cancelled },
+		v01::FundingUpdate::Failed { reason: v01::FundingFailure::Refunded },
 	)
 	.expect("settled");
 
@@ -11979,7 +12010,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 			offered,
 			answer,
 			calls[2..].to_vec(),
-			services.funding().get(&accepted).map(|session| session.wire_item()),
+			services.funding().ended(&accepted),
 			lapsed,
 			futures::executor::block_on(services.confirm_funding_cancel(&lapsing, None))
 				.expect("confirm"),
@@ -12000,7 +12031,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 				ProviderCallSeen::Settle(lapsing.clone(), v01::FundingCancelDecision::Declined),
 			],
 			Some(v01::HostFundingStatusSubscribeItem::Failed {
-				reason: v01::FundingFailure::Cancelled
+				reason: v01::FundingFailure::Refunded
 			}),
 			Some(None),
 			CancelConfirmation::NoOffer,
