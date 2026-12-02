@@ -144,6 +144,25 @@ constructor, so `TrUAPIHostRuntimeProvider` builds it off the main thread. A
 wallet with no readable passphrase logs and boots without a session — products
 still load, signing still fails.
 
+### Paired hosts
+
+`feature/sso` keeps the transport to paired hosts: pairing, session records,
+the statement store, encryption and dropping redelivered messages. The core
+answers what arrives. `SsoCommunicationSession` opens one
+`SsoAccountHolderService` per paired host through `PairedHostCore`
+(`feature/products/api`), with the statement account id and encryption public
+key the transport uses; the core refuses keys that are not the active wallet's
+own. `SsoService` gives every message to `handleSsoControl` first, so a
+`Cancel` reaches a request that still waits on the user, and answers the rest
+one at a time with `handleSsoRequest`. Do not decode SSO requests on the Kotlin
+side.
+
+The confirmations those requests raise arrive at the runtime-level bridge and
+name no paired host. `AnsweredPairedHost` holds the one whose request is being
+answered, and `TrUAPIConfirmationLauncher` shows its name and icon on the
+signing sheet. A confirmation the core withdraws cancels the launcher's
+coroutine, which closes the sheet.
+
 ### Typed FFI payloads
 
 Structured payloads cross the FFI **typed** (UniFFI records/enums:
