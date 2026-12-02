@@ -16,7 +16,8 @@ use crate::{
 		authorization_status, cross_product_signature_key, set_authorization_status,
 	},
 	platform::{
-		AccountAccessReview, CoreStorageKey, CreateTransactionReview, CrossProductSignatureKind,
+		AccountAccessReview, CoreStorageKey, CreateTransactionReview,
+		CrossProductSignatureKind,
 		PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
 		SignRawReview, UserConfirmationReview,
 	},
@@ -89,6 +90,12 @@ impl ProductConsent {
 		)
 		.await
 		.map_err(AccountAccessError::PermissionStorage)?;
+		// A refusal stored for this executable alone would otherwise outlive the
+		// answer and keep overriding the publisher's manifest grant.
+		self.platform
+			.clear_core_storage(CoreStorageKey::account_access_authorization(requester, target))
+			.await
+			.map_err(AccountAccessError::PermissionStorage)?;
 		Ok(status)
 	}
 
