@@ -977,7 +977,7 @@ published for the same inputs or builds it once, then uploads to TestFlight,
 publishes the simulator `.app` as a prerelease and runs the host-playground e2e
 from that core, all from one commit, and announces the night once. Once
 TestFlight has the build, `ios-nightly-adhoc.yml` signs the same build ad-hoc
-under the develop bundle id and puts it on the internal download page, whose
+under the develop bundle id and puts it on the download page, whose
 link the announcement carries. A failed leg
 is re-run in place with "Re-run failed jobs"; the TestFlight upload re-runs only
 for someone in the same list. A re-run never announces the night a second
@@ -998,7 +998,7 @@ Every run on `main` also refreshes the `nightly-android` release, so the latest
 build always downloads from the same two links:
 `https://github.com/paritytech/trinity-user-agents/releases/download/nightly-android/app-gp-nightly.apk`
 and the same path ending in `app-vanilla-nightly.apk`.
-The gp APK is also listed on the internal download page.
+The gp APK is also listed on the download page.
 Each announcement links both APKs and the download page, and lists the pull
 requests the build carries, with breaking changes, the titles carrying `!`,
 listed first and marked `Breaking:`. Both nightlies skip a scheduled night

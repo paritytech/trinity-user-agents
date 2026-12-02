@@ -433,9 +433,9 @@ jobs:
           # The TestFlight secret holds a ready-to-render markdown entry, label
           # included, so that an access hint stays out of this public repo. The
           # simulator asset is public, so its link is built here the way the
-          # Android APK's is. The download page's host is internal, so it comes
-          # from a secret. Safetynet ships from the app repository, so those
-          # three are the whole list.
+          # Android APK's is. The download page's address stays out of this
+          # public repo, so it comes from a secret. Safetynet ships from the app
+          # repository, so those three are the whole list.
           download_links: |
             ${{ secrets.TESTFLIGHT_DISTRIBUTION_LINK }}
             ${{ needs.simulator.outputs.download_url != ''
