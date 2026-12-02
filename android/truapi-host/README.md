@@ -201,7 +201,7 @@ Keep one service per paired host. Call `service.handleSsoControl(message)` first
 - `Disconnected`: the paired host ended the session, so drop its transport and its stored pairing.
 - `Ignored`: nothing to post.
 
-`pairedHost` is the `PairingProposalMetadata` the peer gave when it paired, as stored with the pairing. A request that needs the user suspends on the runtime bridge's `confirmPairedHostAction` or `confirmPairedHostPermission`, which pass that metadata back, cleaned for display but not verified, so the prompt can say who is asking. When the paired host withdraws it, the coroutine behind that callback is cancelled, and the host closes the prompt it opened.
+`pairedHost` is the `PairingProposalMetadata` the peer gave when it paired, as stored with the pairing. A request that needs the user suspends on the runtime bridge's `confirmUserAction` or `confirmPermission` with `ConfirmationRequester.PairedHost` carrying that metadata, cleaned for display but not verified, so the prompt can say who is asking. When the paired host withdraws it, the coroutine behind that callback is cancelled, and the host closes the prompt it opened.
 
 `runtime.prepareDisconnectRequest()` builds the `Disconnected` message a wallet posts to end a session, and needs no active wallet. Posting it and dropping the stored pairing stay with the host.
 

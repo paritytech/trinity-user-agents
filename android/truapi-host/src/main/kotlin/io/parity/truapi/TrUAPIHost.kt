@@ -99,6 +99,7 @@ import uniffi.truapi.NativeAnnouncedPairing
 import uniffi.truapi.PairedSsoPeer
 import uniffi.truapi.ResponderExit
 import uniffi.truapi.SsoAccountHolderService
+import uniffi.truapi.PairingProposalMetadata
 import uniffi.truapi.ProductRuntimeException
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostRejection
@@ -1509,9 +1510,8 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * The two keys are the ones the transport answers that peer with. The
      * call is rejected unless they are the active wallet's own, so a service
      * can only answer for the wallet its peer paired with. [pairedHost] is the
-     * metadata the peer gave when it paired; confirmations of its requests reach
-     * [HostBridge.confirmPairedHostAction] and
-     * [HostBridge.confirmPairedHostPermission] naming it.
+     * metadata the peer gave when it paired; confirmations of its requests name
+     * it as [ConfirmationRequester.PairedHost].
      */
     @Throws(HostRejection::class)
     fun openSsoService(
