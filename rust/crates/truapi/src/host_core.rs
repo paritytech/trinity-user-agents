@@ -43,7 +43,7 @@ use crate::{
 	host_logic::{root_entropy::RootEntropy, worker::WorkerLedger},
 	runtime::{
 		AccountHolder, ActionChannel, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
-		DevicePairingObserver, FundingProviderLink, HostAccounts, HostRole, HostSession,
+		FundingProviderLink, HostAccounts, HostRole, HostSession,
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
 		SsoAccountHolderService,
@@ -1033,17 +1033,6 @@ impl HostRuntime<SigningHost> {
 			.select_funding_provider(intent, provider_id, quote_id)
 			.await
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
-	}
-
-	/// Install the host's [`DevicePairingObserver`], told whenever a device
-	/// finishes pairing with this signing host.
-	///
-	/// Set-once, so the surface that announces a new device cannot change
-	/// hands between two pairings. Returns whether this call installed it.
-	/// Call it before answering any pairing deeplink.
-	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.set_device_pairing_observer"))]
-	pub fn set_device_pairing_observer(&self, observer: Arc<dyn DevicePairingObserver>) -> bool {
-		self.services.install_device_pairing_observer(observer)
 	}
 
 	/// Install the core-owned database that durable consumers share.

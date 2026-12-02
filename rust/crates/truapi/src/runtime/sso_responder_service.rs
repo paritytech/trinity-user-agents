@@ -172,23 +172,6 @@ pub struct PairingProposal {
 	pub metadata: PairingProposalMetadata,
 }
 
-/// Host notified when a device finishes pairing with this signing host.
-///
-/// The core has no chat of its own, so announcing a new device to the user's
-/// existing contacts belongs to the host.
-///
-/// Arrives on the thread answering the handshake, while the pairing call is
-/// still running, so hand the device off rather than announcing it inline.
-pub trait DevicePairingObserver: Send + Sync {
-	/// `device` paired: its handshake answer is on the Statement Store.
-	///
-	/// At least once per pairing, so a device that pairs again is reported
-	/// again with the same value. The answer reaching the store is not proof
-	/// the peer read it: one that cancelled or timed out waiting leaves a
-	/// device here that never connects.
-	fn device_paired(&self, device: PairedSsoPeer);
-}
-
 struct EstablishedPairing {
 	wallet_session: AuthoritySession,
 	session: SsoSessionInfo,
@@ -400,10 +383,6 @@ impl SsoResponderService {
 			.require_current_session(&wallet_session)
 			.map_err(|error| error.to_string())?;
 		debug!("answered pairing handshake");
-		// The submit is the earliest point the peer could read the answer.
-		if let Some(observer) = self.services.device_pairing_observer() {
-			observer.device_paired(peer);
-		}
 
 		Ok(EstablishedPairing {
 			wallet_session: wallet_session.clone(),

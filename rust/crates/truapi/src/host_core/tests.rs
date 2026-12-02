@@ -1627,38 +1627,6 @@ fn dispose_cancels_active_subscriptions() {
 	}
 }
 
-/// A second installer must not take over the announcement between two
-/// pairings.
-#[test]
-fn the_device_pairing_observer_is_installed_once() {
-	use crate::platform::{HostInfo, PlatformInfo, SigningHostConfig};
-
-	struct Inert;
-	impl crate::DevicePairingObserver for Inert {
-		fn device_paired(&self, _device: crate::PairedSsoPeer) {}
-	}
-
-	let config = SigningHostConfig::new(
-		HostInfo {
-			name: "Polkadot Mobile".to_string(),
-			icon: None,
-			version: None,
-			platform: truapi::latest::HostPlatform::Unknown,
-		},
-		PlatformInfo::default(),
-		crate::test_support::dot_test_stack(),
-	)
-	.expect("signing host config is valid");
-	let runtime = HostRuntime::<SigningHost>::new(
-		Arc::new(StubPlatform::default()),
-		config,
-		Spawner::for_test(),
-	);
-
-	assert!(runtime.set_device_pairing_observer(Arc::new(Inert)));
-	assert!(!runtime.set_device_pairing_observer(Arc::new(Inert)));
-}
-
 /// A signing host runtime over a stub platform, with no core database.
 #[cfg(not(target_arch = "wasm32"))]
 fn test_signing_runtime() -> (HostRuntime<SigningHost>, Arc<StubPlatform>) {

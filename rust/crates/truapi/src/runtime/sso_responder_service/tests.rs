@@ -213,23 +213,6 @@ fn pairing_deeplink(peer: PairedSsoPeer) -> String {
 	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
 }
 
-#[derive(Default)]
-struct RecordingPairingObserver {
-	paired: std::sync::Mutex<Vec<PairedSsoPeer>>,
-}
-
-impl RecordingPairingObserver {
-	fn paired(&self) -> Vec<PairedSsoPeer> {
-		self.paired.lock().expect("paired device list mutex poisoned").clone()
-	}
-}
-
-impl DevicePairingObserver for RecordingPairingObserver {
-	fn device_paired(&self, device: PairedSsoPeer) {
-		self.paired.lock().expect("paired device list mutex poisoned").push(device);
-	}
-}
-
 fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
 	signing_fixture(Arc::new(StubPlatform {
 		rpc_method_responses: submit_answers(submit_status, 1),
@@ -237,32 +220,13 @@ fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<Si
 	}))
 }
 
-/// Without this the host never learns a device paired, so no contact is
-/// told a new device joined.
+/// A pairing whose answer the store refused would be recorded for a peer
+/// that never received it.
 #[test]
-fn a_paired_device_is_reported_to_the_host() {
-	let peer = paired_peer();
-	let (services, signing_host) = pairing_fixture("new");
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
-
-	futures::executor::block_on(
-		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
-	)
-	.expect("the handshake is answered");
-
-	assert_eq!(observer.paired(), vec![peer]);
-}
-
-/// Reporting a handshake the peer never received would have the host
-/// announce a device over a session that does not exist.
-#[test]
-fn a_handshake_that_never_landed_reports_no_device() {
+fn a_handshake_that_never_landed_fails_the_pairing() {
 	let peer = paired_peer();
 	// Neither "new" nor "known", so the submit is rejected.
-	let (services, signing_host) = pairing_fixture("ignored");
-	let observer = Arc::new(RecordingPairingObserver::default());
-	assert!(services.install_device_pairing_observer(observer.clone()));
+	let (_, signing_host) = pairing_fixture("ignored");
 
 	let failure = futures::executor::block_on(
 		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
@@ -274,19 +238,17 @@ fn a_handshake_that_never_landed_reports_no_device() {
 		failure.contains("statement_submit not accepted"),
 		"pairing failed before the handshake submit: {failure}"
 	);
-
-	assert_eq!(observer.paired(), Vec::new());
 }
 
 #[test]
-fn pairing_without_an_observer_still_answers_the_handshake() {
+fn an_accepted_handshake_answers_the_pairing() {
 	let peer = paired_peer();
 	let (_, signing_host) = pairing_fixture("new");
 
 	futures::executor::block_on(
 		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
 	)
-	.expect("the handshake is answered without an observer");
+	.expect("the handshake is answered");
 }
 
 /// The pairing host waits on the failure notice with no deadline, so a

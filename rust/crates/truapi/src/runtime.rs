@@ -93,7 +93,7 @@ pub use services::RuntimeServices;
 pub use signing_host::{LocalActivation, SigningHost};
 pub use sso_account_holder_service::SsoAccountHolderService;
 pub use sso_responder_service::{
-	AnnouncedPairing, DevicePairingObserver, MAX_PAIRING_METADATA_CHARS, PairedSsoPeer,
+	AnnouncedPairing, MAX_PAIRING_METADATA_CHARS, PairedSsoPeer,
 	PairingProposal, ResponderExit, ResumePairingError,
 };
 use versioning::version;

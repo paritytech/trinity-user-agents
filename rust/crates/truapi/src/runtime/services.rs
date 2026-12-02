@@ -26,7 +26,7 @@ use crate::{
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc, identity::SessionAccounts, product_manifest::ManifestSource,
-		single_flight::SingleFlight, sso_responder_service::DevicePairingObserver,
+		single_flight::SingleFlight,
 		statement_allowance, statement_store_rpc::StatementStoreRpc,
 	},
 };
@@ -121,9 +121,6 @@ pub struct RuntimeServices {
 	/// Whether a scan is open. Shared by every product runtime of this host,
 	/// because the device has one viewfinder.
 	scan_open: AtomicBool,
-	/// Host observer told when a device finishes pairing with this signing
-	/// host. Unset leaves a paired device unannounced.
-	device_pairing_observer: OnceLock<Arc<dyn DevicePairingObserver>>,
 	/// Core-owned database, installed once at startup by a host that
 	/// configured one. Unset makes every durable consumer report
 	/// [`DbError::NotConfigured`].
@@ -273,7 +270,6 @@ impl RuntimeServices {
 			game_platform: OnceLock::new(),
 			scanner_platform: OnceLock::new(),
 			scan_open: AtomicBool::new(false),
-			device_pairing_observer: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			core_db: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
@@ -482,23 +478,6 @@ impl RuntimeServices {
 			.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
 			.ok()
 			.map(|_| ScanClaim(&self.scan_open))
-	}
-
-	/// Install the host's device-pairing observer.
-	///
-	/// Set-once, like every optional capability, so the surface that announces
-	/// a new device cannot change hands between two pairings. Returns whether
-	/// this call installed it.
-	pub fn install_device_pairing_observer(
-		&self,
-		observer: Arc<dyn DevicePairingObserver>,
-	) -> bool {
-		self.device_pairing_observer.set(observer).is_ok()
-	}
-
-	/// The host's device-pairing observer, when one is installed.
-	pub fn device_pairing_observer(&self) -> Option<Arc<dyn DevicePairingObserver>> {
-		self.device_pairing_observer.get().cloned()
 	}
 
 	/// Install the core database, which also stores the funding sessions.
