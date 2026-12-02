@@ -20,8 +20,8 @@ use crate::{
 #[wire_trait(id = 27)]
 #[async_trait::async_trait]
 pub trait Honour: Send + Sync {
-	/// Ask the user to vote on a subject, and submit the vote once they
-	/// confirm.
+	/// Shows the user a sheet for a vote on a subject, and submits the vote
+	/// once they confirm.
 	///
 	/// Returns once the vote is submitted. `statusSubscribe` follows it.
 	///
@@ -42,8 +42,8 @@ pub trait Honour: Send + Sync {
 		Err(CallError::unavailable())
 	}
 
-	/// Ask the user to withdraw their vote on a subject, and submit the clear
-	/// once they confirm.
+	/// Shows the user a sheet to withdraw their vote on a subject, and submits
+	/// the clear once they confirm.
 	///
 	/// Returns once the clear is submitted. `statusSubscribe` follows it.
 	///
@@ -65,7 +65,9 @@ pub trait Honour: Send + Sync {
 	/// Follow the latest vote or clear on a subject that this product started
 	/// on this host.
 	///
-	/// Emits the current status first, so a caller that reloads re-attaches.
+	/// Emits the current status first, so a caller that reloads re-attaches,
+	/// then each change. Ends after `None`, `Done` or `Failed`, which change
+	/// only with a new vote or clear.
 	///
 	/// ```ts
 	/// import { firstValueFrom, from } from "rxjs";

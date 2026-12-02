@@ -8,7 +8,6 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use futures::{StreamExt, stream::BoxStream};
 use parity_scale_codec::{Decode, Encode};
 use subxt::utils::H256;
 use tracing::error;
@@ -83,21 +82,21 @@ impl HonourLedger {
 		Ok(reservations(&entries))
 	}
 
-	/// Whether the latest vote or clear of `product` on the subject whose
-	/// alias is `subject_alias` has no final status.
-	pub async fn is_pending(
+	/// The status of the latest vote or clear of `product` on the subject
+	/// whose alias is `subject_alias`.
+	pub async fn status(
 		&self,
 		product: &ProductId,
 		subject_alias: &[u8; 32],
-	) -> Result<bool, DbError> {
+	) -> Result<HostHonourStatusSubscribeItem, DbError> {
 		let states = self.engine.group(&honour_domain(), &group(product, subject_alias)).await?;
-		Ok(states.last().is_some_and(|state| !state.status.is_final()))
+		Ok(status(states.last()))
 	}
 
-	/// Registers `extrinsic`, which does what `record` says for `product`, and
-	/// submits it. Refuses with [`RegisterError::InProgress`] when another vote
-	/// or clear on the same subject or point awaits a verdict, checked in the
-	/// registration write.
+	/// Registers `extrinsic`, which submits `record` for `product`. Fails
+	/// with [`RegisterError::InProgress`] when another vote or clear on the
+	/// same subject or point awaits a verdict, checked in the registration
+	/// write.
 	pub async fn register(
 		&self,
 		product: &ProductId,
@@ -110,7 +109,7 @@ impl HonourLedger {
 		let submission = DurableSubmission { extrinsic, plan: Some(plan) };
 		let request = DurableRequest::presigned(honour_domain(), Some(group), vec![submission])
 			.map_err(|error| RegisterError::Ledger(error.to_string()))?;
-		let refuse_conflict = move |tx: &rusqlite::Transaction<'_>, ids: &[DurableTxId]| {
+		let reject_conflict = move |tx: &rusqlite::Transaction<'_>, ids: &[DurableTxId]| {
 			let entries = durable::undecided_entries(tx, &honour_domain())
 				.map_err(|error| RegisterError::Ledger(error.to_string()))?;
 			let others = entries.into_iter().filter(|entry| !ids.contains(&entry.id));
@@ -120,24 +119,11 @@ impl HonourLedger {
 			});
 			if conflicts { Err(RegisterError::InProgress) } else { Ok(()) }
 		};
-		match self.engine.execute_with(request, refuse_conflict).await {
+		match self.engine.execute_with(request, reject_conflict).await {
 			Ok(_) => Ok(()),
 			Err(RegistrationError::Hook(error)) => Err(error),
 			Err(error) => Err(RegisterError::Ledger(error.to_string())),
 		}
-	}
-
-	/// The status of the latest vote or clear of `product` on the subject
-	/// whose alias is `subject_alias`, now and after every change.
-	pub fn observe(
-		&self,
-		product: &ProductId,
-		subject_alias: &[u8; 32],
-	) -> BoxStream<'static, Result<HostHonourStatusSubscribeItem, DbError>> {
-		self.engine
-			.observe_group(&honour_domain(), &group(product, subject_alias))
-			.map(|states| states.map(|states| status(states.last())))
-			.boxed()
 	}
 }
 

@@ -195,13 +195,10 @@ const AUTHORITY_CANCEL_UNWIND_GRACE: Duration = Duration::from_secs(2);
 /// Keep this above the signing host's 240-second propagation ceiling while
 /// still bounding an unanswered request.
 const RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
-/// A Honour vote or clear waits on the user's sheet, then for its proof and
+/// An Honour vote or clear waits on the user's sheet, then for its proof and
 /// registration.
 const HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// A Honour status query waits up to a minute for a change on the paired
-/// device. Keep this above that wait.
-const HONOUR_STATUS_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(90);
 /// End-to-end timeout for an in-core Bulletin preimage submit, starting after
 /// the permission check. It covers allowance allocation, chain submission, and
 /// one optional allowance refresh and retry. A first live allocation may need

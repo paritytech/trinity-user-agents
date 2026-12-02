@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use futures::{StreamExt, executor::block_on};
+use futures::executor::block_on;
 use subxt::tx::{TransactionInvalid, ValidationResult};
 use tempfile::TempDir;
 use truapi::latest::{
@@ -11,8 +11,9 @@ use super::{HonourLedger, HonourRecord, RegisterError, with_honour};
 use crate::{
 	ProductId,
 	chain::{DispatchOutcome, WatchEvent},
-	durable::{DurableRegistry, FakeChain, GENESIS, block_hash, engine_with, extrinsic},
+	durable::{DurableRegistry, FakeChain, GENESIS, block_hash, engine_on, engine_with, extrinsic},
 	runtime::honour::Reservation,
+	store::open_temporary_core_db,
 	test_support::wait_until,
 };
 
@@ -51,12 +52,11 @@ impl Harness {
 	}
 
 	fn status(&self, product: &str, subject: u8) -> Status {
-		let mut statuses = self.ledger.observe(&ProductId::for_test(product), &[subject; 32]);
-		block_on(statuses.next()).unwrap().unwrap()
+		block_on(self.ledger.status(&ProductId::for_test(product), &[subject; 32])).unwrap()
 	}
 
 	fn wait_for(&self, product: &str, subject: u8, status: Status) {
-		wait_until(|| self.status(product, subject) == status, "the vote reaches its status");
+		wait_until(|| self.status(product, subject) == status, "the vote has the expected status");
 	}
 
 	/// Includes the last submitted extrinsic at block 125 and reports it on
@@ -73,8 +73,8 @@ impl Harness {
 	}
 }
 
-/// A product finds its vote again by the subject alone, after a crash too,
-/// and follows it to finality.
+/// A product finds its vote by the subject alone and follows it to
+/// finality. A block that the chain retracts moves it back to `Pending`.
 #[test]
 fn a_vote_reports_its_status_until_it_is_finalized() {
 	let harness = Harness::new();
@@ -85,9 +85,37 @@ fn a_vote_reports_its_status_until_it_is_finalized() {
 	harness.wait_for("game.dot", 1, Status::Pending { action: VOTE });
 	harness.include(&events, WatchEvent::InBestBlock);
 	harness.wait_for("game.dot", 1, Status::InBlock { action: VOTE });
+	events.unbounded_send(WatchEvent::NoLongerInBestBlock).unwrap();
+	harness.wait_for("game.dot", 1, Status::Pending { action: VOTE });
+	harness.include(&events, WatchEvent::InBestBlock);
+	harness.wait_for("game.dot", 1, Status::InBlock { action: VOTE });
 	harness.include(&events, WatchEvent::InFinalizedBlock);
 
 	harness.wait_for("game.dot", 1, Status::Done { action: VOTE });
+}
+
+/// The ledger lives in the core database, so a vote registered before a
+/// crash has the same status and point after the host starts again.
+#[test]
+fn a_vote_retains_its_status_and_point_after_a_restart() {
+	let (_dir, db) = open_temporary_core_db();
+	let product = ProductId::for_test("game.dot");
+	let record = HonourRecord { action: VOTE, point_alias: [0; 32], subject_alias: [1; 32] };
+	let before =
+		HonourLedger::new(engine_on(db.clone(), with_honour(DurableRegistry::new(), GENESIS)));
+	block_on(before.register(&product, record, extrinsic(1, 120, 64))).unwrap();
+	drop(before);
+
+	let after = HonourLedger::new(engine_on(db, with_honour(DurableRegistry::new(), GENESIS)));
+
+	assert_eq!(
+		block_on(after.status(&product, &[1; 32])).unwrap(),
+		Status::Pending { action: VOTE }
+	);
+	assert_eq!(
+		block_on(after.in_progress()).unwrap(),
+		[Reservation { point_alias: [0; 32], subject_alias: [1; 32] }],
+	);
 }
 
 /// A status reports only what the asking product started.
@@ -103,9 +131,9 @@ fn a_vote_shows_only_to_the_product_that_started_it() {
 }
 
 /// The chain rejects the second transaction through one point or on one
-/// subject after the user confirmed it, so the ledger refuses it first.
+/// subject after the user confirmed it, so the ledger rejects it first.
 #[test]
-fn a_vote_on_a_point_or_subject_in_progress_is_refused() {
+fn a_vote_on_a_point_or_subject_in_progress_is_rejected() {
 	let harness = Harness::new();
 	harness.register("game.dot", 0, 1, 1).unwrap();
 
@@ -121,10 +149,10 @@ fn a_vote_on_a_point_or_subject_in_progress_is_refused() {
 	);
 }
 
-/// A vote the node refused can never land, so it frees its point and
+/// A vote the node rejected is never included, so it frees its point and
 /// subject for the next one.
 #[test]
-fn a_refused_vote_fails_and_no_longer_holds_its_point() {
+fn a_rejected_vote_fails_and_frees_its_point() {
 	let harness = Harness::new();
 	harness.chain.state().validation = Ok(ValidationResult::Invalid(TransactionInvalid::Stale));
 

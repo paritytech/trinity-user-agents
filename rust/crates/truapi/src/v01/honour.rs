@@ -1,6 +1,6 @@
 use parity_scale_codec::{Decode, Encode};
 
-/// What a Honour vote is about. The host shows it on the sheet.
+/// What an Honour vote is about. The host shows it on the sheet.
 ///
 /// The subject id on chain is `blake2_256("honour/subject/product:" ++ name)`
 /// for a product, with the name lower-cased.
@@ -32,14 +32,17 @@ pub struct HostHonourVoteRequest {
 
 /// Error from [`crate::api::Honour::vote`].
 ///
-/// Every variant after `InProgress` comes after the user has seen a sheet
-/// that states it, so a product cannot probe the user's votes with it.
+/// `InvalidSubject`, `Unreachable` and `InProgress` for this product's own
+/// vote or clear come without a sheet. Every other variant comes after the
+/// user has seen a sheet that states it, so a product cannot probe the
+/// user's votes with it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourVoteError {
 	/// The subject is not a valid dotNS name.
 	InvalidSubject,
-	/// A vote or clear on the subject from this product has no final status
-	/// yet.
+	/// A vote or clear on the subject, or on the point it needs, has no final
+	/// status yet. Without a sheet when it is this product's; after one when
+	/// it is another product's or another call's.
 	InProgress,
 	/// The user declined.
 	Declined,
@@ -72,20 +75,22 @@ pub struct HostHonourClearRequest {
 
 /// Error from [`crate::api::Honour::clear`].
 ///
-/// Every variant after `InProgress` comes after the user has seen a sheet
-/// that states it.
+/// `InvalidSubject`, `Unreachable` and `InProgress` for this product's own
+/// vote or clear come without a sheet. Every other variant comes after the
+/// user has seen a sheet that states it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourClearError {
 	/// The subject is not a valid dotNS name.
 	InvalidSubject,
-	/// A vote or clear on the subject from this product has no final status
-	/// yet.
+	/// A vote or clear on the subject, or on the point of its vote,
+	/// has no final status yet. Without a sheet when it is this product's;
+	/// after one when it is another product's or another call's.
 	InProgress,
 	/// The user declined.
 	Declined,
 	/// The user has no vote on the subject.
 	NotVoted,
-	/// The point that holds the vote is frozen until `available_at`.
+	/// The point with the vote is frozen until `available_at`.
 	ClearTooSoon {
 		/// When the point can be cleared, in seconds since the Unix epoch.
 		available_at: u64,
@@ -125,7 +130,8 @@ pub enum HonourFailure {
 }
 
 /// Status of the latest vote or clear on a subject that this product started
-/// on this host. `Done` and `Failed` are final.
+/// on this host, for the signed-in user. `None`, `Done` and `Failed` change
+/// only with a new vote or clear, so a subscription ends after one of them.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourStatusSubscribeItem {
 	/// This host has no vote or clear on the subject from this product.

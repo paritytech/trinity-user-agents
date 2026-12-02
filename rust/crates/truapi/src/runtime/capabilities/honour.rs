@@ -1,5 +1,7 @@
 //! Product-facing Honour capability adapter.
 
+use core::time::Duration;
+
 use tracing::instrument;
 use truapi::{
 	CallContext, CallError, Subscription,
@@ -21,6 +23,12 @@ use crate::{
 	host_internal::sso_messages::{HonourError, HonourOperation, HonourStatusQuery},
 	runtime::{AccountHolder, ProductRuntimeHost, versioning::version},
 };
+
+/// How long the adapter waits before it queries the holder again about a
+/// vote or clear whose status has not changed. The holder responds at once,
+/// so on a paired host each query is one round trip to the device with the
+/// key.
+const STATUS_POLL: Duration = Duration::from_secs(6);
 
 #[async_trait::async_trait]
 impl<H: AccountHolder> Honour for ProductRuntimeHost<H> {
@@ -66,21 +74,19 @@ impl<H: AccountHolder> Honour for ProductRuntimeHost<H> {
 					return Subscription::interrupted(CallError::Denied);
 				};
 				let (accounts, cx) = (self.accounts.clone(), cx.clone());
-				// Each query answers once the status differs from the one before,
-				// or with the same one after the holder's wait. The stream ends
-				// after a final status or an error.
-				let statuses = futures::stream::unfold(Some(None), move |last_seen| {
+				// The state is the status last sent, or `None` once the stream ends.
+				let statuses = futures::stream::unfold(Some(None), move |last_sent| {
 					let (accounts, session, cx, subject) =
 						(accounts.clone(), session.clone(), cx.clone(), subject.clone());
 					async move {
-						let last_seen: Option<Status> = last_seen?;
+						let last_sent: Option<Status> = last_sent?;
 						loop {
-							let query = HonourStatusQuery {
-								subject: subject.clone(),
-								last_seen: last_seen.clone(),
-							};
+							if last_sent.is_some() {
+								futures_timer::Delay::new(STATUS_POLL).await;
+							}
+							let query = HonourStatusQuery { subject: subject.clone() };
 							match accounts.honour_status(&session, &cx, query).await {
-								Ok(status) if last_seen.as_ref() == Some(&status) => {},
+								Ok(status) if last_sent.as_ref() == Some(&status) => {},
 								Ok(status) => {
 									let next = (!is_final(&status)).then(|| Some(status.clone()));
 									return Some((Ok(status), next));
@@ -96,8 +102,10 @@ impl<H: AccountHolder> Honour for ProductRuntimeHost<H> {
 	}
 }
 
+/// Whether `status` changes only after a new vote or clear, which ends the
+/// subscription.
 fn is_final(status: &Status) -> bool {
-	matches!(status, Status::Done { .. } | Status::Failed { .. })
+	matches!(status, Status::None | Status::Done { .. } | Status::Failed { .. })
 }
 
 /// `error` as a framework error, when no domain error of the method states

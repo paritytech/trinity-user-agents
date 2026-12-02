@@ -1141,8 +1141,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		super::remote_authority_call(&cx, self.holder.honour(invocation, operation, &prompt)).await
 	}
 
-	/// The status of the product's latest Honour vote or clear on a subject,
-	/// once it differs from `query.last_seen`.
+	/// The status of the product's latest Honour vote or clear on a subject.
 	pub async fn honour_status(
 		&self,
 		session: &AuthoritySession,
@@ -1150,10 +1149,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		connection: &ProductConnection,
 		query: HonourStatusQuery,
 	) -> HonourStatusResponse {
-		let cx = super::remote_authority_context_with_default(
-			cx,
-			super::HONOUR_STATUS_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
-		);
+		let cx = super::remote_authority_context(cx);
 		let invocation = local_invocation(&cx, session, &connection.product);
 		super::remote_authority_call(&cx, self.holder.honour_status(invocation, query)).await
 	}

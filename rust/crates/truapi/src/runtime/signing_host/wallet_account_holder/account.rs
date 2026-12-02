@@ -738,7 +738,7 @@ impl AccountHolder for WalletAccountHolder {
 		query: HonourStatusQuery,
 	) -> HonourStatusResponse {
 		#[cfg(not(target_arch = "wasm32"))]
-		return WalletAccountHolder::honour_status(self, invocation, query).await;
+		return self.read_honour_status(invocation, query.subject).await;
 		#[cfg(target_arch = "wasm32")]
 		{
 			let _ = (invocation, query);

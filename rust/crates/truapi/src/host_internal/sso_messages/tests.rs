@@ -180,7 +180,7 @@ fn late_remote_message_variants_match_host_papp_order() {
 }
 
 /// A paired host and its phone run different builds, so the Honour messages
-/// keep their indices and their responses decode on the other side.
+/// retain their indices and their responses decode on the other side.
 #[test]
 fn honour_messages_take_indices_25_to_28() {
 	let subject = truapi::latest::HonourSubject::Product("chess.dot".to_owned());
@@ -192,10 +192,8 @@ fn honour_messages_take_indices_25_to_28() {
 			action: truapi::latest::HonourAction::Vote(truapi::latest::HonourDirection::Up),
 		},
 	};
-	let query = ProductRequest {
-		calling_product_id: caller,
-		payload: HonourStatusQuery { subject, last_seen: None },
-	};
+	let query =
+		ProductRequest { calling_product_id: caller, payload: HonourStatusQuery { subject } };
 	let response: HonourResponse = Err(HonourError::ChangeTooSoon { available_at: 7 });
 	let status: HonourStatusResponse = Ok(truapi::latest::HostHonourStatusSubscribeItem::None);
 	let response_message = ProductRequest::<HonourOperation>::response_into_message(Response {

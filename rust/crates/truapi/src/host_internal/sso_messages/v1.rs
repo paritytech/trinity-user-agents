@@ -95,7 +95,7 @@ pub enum RemoteMessage {
 	/// Account Holder's answer to [`RemoteMessage::HonourRequest`].
 	#[codec(index = 26)]
 	HonourResponse(Response<HonourResponse>),
-	/// Ask for the status of a Honour vote or clear once it changes.
+	/// Requests the status of an Honour vote or clear.
 	#[codec(index = 27)]
 	HonourStatusRequest(ProductRequest<HonourStatusQuery>),
 	/// Account Holder's answer to [`RemoteMessage::HonourStatusRequest`].

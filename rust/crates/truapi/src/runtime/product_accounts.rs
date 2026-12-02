@@ -202,8 +202,7 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts.honour(session, cx, &self.connection, operation).await
 	}
 
-	/// The status of this product's latest Honour vote or clear on a subject,
-	/// once it differs from `query.last_seen`.
+	/// The status of this product's latest Honour vote or clear on a subject.
 	pub async fn honour_status(
 		&self,
 		session: &AuthoritySession,

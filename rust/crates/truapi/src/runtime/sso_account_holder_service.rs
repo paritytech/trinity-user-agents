@@ -461,7 +461,7 @@ impl SsoAccountHolderService {
 	}
 
 	/// Report the status of the caller's latest Honour vote or clear on a
-	/// subject once it changes.
+	/// subject.
 	async fn honour_status(
 		&self,
 		cx: &SsoRequestContext,

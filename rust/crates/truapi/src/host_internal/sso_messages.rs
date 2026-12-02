@@ -202,7 +202,7 @@ pub type RingVrfSignResponse = Result<Vec<u8>, RingVrfError>;
 /// Response returned by the Account Holder for a ring-VRF proof request.
 pub type CreateAccountProofResponse = Result<HostAccountCreateProofResponse, RingVrfError>;
 
-/// A Honour vote or clear a product asks the Account Holder to submit.
+/// An Honour vote or clear that a product submits through the Account Holder.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HonourOperation {
 	/// The subject the vote or clear is on.
@@ -211,7 +211,7 @@ pub struct HonourOperation {
 	pub action: HonourAction,
 }
 
-/// Why the Account Holder did not submit a Honour vote or clear, or cannot
+/// Why the Account Holder did not submit an Honour vote or clear, or cannot
 /// report its status.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
 pub enum HonourError {
@@ -237,7 +237,7 @@ pub enum HonourError {
 	},
 	/// The user has no vote on the subject to clear.
 	NotVoted,
-	/// The point that holds the vote is frozen.
+	/// The point with the vote is frozen.
 	#[display("ClearTooSoon until {available_at}")]
 	ClearTooSoon {
 		/// When the point can be cleared, in seconds since the Unix epoch.
@@ -258,22 +258,19 @@ pub enum HonourError {
 	},
 }
 
-/// Response returned by the Account Holder for a Honour vote or clear.
+/// Response returned by the Account Holder for an Honour vote or clear.
 pub type HonourResponse = Result<(), HonourError>;
 
-/// Asks for the status of the latest Honour vote or clear on a subject from
-/// the calling product, once it differs from `last_seen`.
+/// Requests the status of the latest Honour vote or clear on a subject from
+/// the calling product. The Account Holder responds at once, so a paired host
+/// sends the query again to follow it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HonourStatusQuery {
 	/// The subject the vote or clear is on.
 	pub subject: HonourSubject,
-	/// The status the caller has. `None` answers at once.
-	pub last_seen: Option<HostHonourStatusSubscribeItem>,
 }
 
-/// Response returned by the Account Holder for a Honour status query. It
-/// equals the query's `last_seen` when the status did not change within the
-/// holder's wait.
+/// Response returned by the Account Holder for an Honour status query.
 pub type HonourStatusResponse = Result<HostHonourStatusSubscribeItem, HonourError>;
 
 /// Request sent when a product asks the signing host to allocate SSO-backed
