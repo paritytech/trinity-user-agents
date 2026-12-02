@@ -235,23 +235,6 @@ impl WalletAccountHolder {
 		Ok(serve(self.services.stack(), value)?)
 	}
 
-	/// A client of the chain with `genesis`, scoped to it for the chain
-	/// context cache. The chain runtime logs its connection as `method`.
-	#[cfg(not(target_arch = "wasm32"))]
-	async fn chain_client(
-		&self,
-		method: &'static str,
-		genesis: [u8; 32],
-	) -> Result<
-		crate::runtime::statement_allowance::ChainClient,
-		crate::chain_runtime::RuntimeFailure,
-	> {
-		use crate::runtime::statement_allowance::{ChainClient, rpc::RpcClient};
-
-		let rpc = self.services.chain.rpc_client(method, &genesis).await?;
-		Ok(ChainClient::new(RpcClient::new(subxt_rpcs::RpcClient::new(rpc)), genesis))
-	}
-
 	/// This install's X25519 encryption secret, which contacts encrypt to and
 	/// pairing answers advertise.
 	///

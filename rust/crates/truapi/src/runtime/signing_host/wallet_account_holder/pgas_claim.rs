@@ -19,6 +19,7 @@ use crate::{
 			find_including_rings,
 			pgas::PgasClaim,
 			ring::RingParams,
+			rpc::RpcClient,
 			slot::{SlotError, read_network_suffix},
 		},
 	},
@@ -78,16 +79,20 @@ impl WalletAccountHolder {
 		})
 	}
 
-	/// A client of the chain with `genesis`. A failed connection reports
-	/// `context`.
+	/// A client of the chain with `genesis`, scoped to it for the chain
+	/// context cache, named `context` when it cannot connect.
 	async fn pgas_chain_client(
 		&self,
 		context: &'static str,
 		genesis: [u8; 32],
 	) -> Result<ChainClient, AllowanceAllocationError> {
-		self.chain_client("PGAS claim", genesis)
+		let rpc = self
+			.services
+			.chain
+			.rpc_client("PGAS claim", &genesis)
 			.await
-			.map_err(|source| AllowanceAllocationError::ChainRpcClient { context, source })
+			.map_err(|source| AllowanceAllocationError::ChainRpcClient { context, source })?;
+		Ok(ChainClient::new(RpcClient::new(subxt_rpcs::RpcClient::new(rpc)), genesis))
 	}
 }
 
@@ -114,19 +119,17 @@ impl ClaimChains {
 /// is asked about again.
 impl From<AllowanceAllocationError> for ClaimBuildError {
 	fn from(error: AllowanceAllocationError) -> Self {
-		use AllowanceAllocationError::{
-			Authority, MissingPersonhoodMembership, StatementAllowance,
-		};
+		use AllowanceAllocationError::{Authority, MissingPersonhoodMembership, StatementAllowance};
 
 		match error {
 			Authority(AuthorityError::Disconnected) |
-			StatementAllowance(StatementAllowanceError::Authority(
-				AuthorityError::Disconnected,
-			)) => ClaimBuildError::NoSession,
+			StatementAllowance(StatementAllowanceError::Authority(AuthorityError::Disconnected)) => {
+				ClaimBuildError::NoSession
+			},
 			MissingPersonhoodMembership { .. } |
-			StatementAllowance(StatementAllowanceError::Slot(
-				SlotError::NoCollectionMembership,
-			)) => ClaimBuildError::NoPersonhood,
+			StatementAllowance(StatementAllowanceError::Slot(SlotError::NoCollectionMembership)) => {
+				ClaimBuildError::NoPersonhood
+			},
 			StatementAllowance(StatementAllowanceError::Slot(SlotError::NoFreePgasSlot {
 				day,
 				max,

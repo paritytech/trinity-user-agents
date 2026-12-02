@@ -71,7 +71,7 @@ impl WalletAccountHolder {
 		let subject =
 			Subject::try_new(&operation.subject).map_err(|_| HonourError::InvalidSubject)?;
 		let product = honour_caller(&invocation)?;
-		let people = self.chain_client("Honour", self.services.stack().chains().people).await;
+		let people = self.services.statement_store.chain_client("Honour").await;
 		let people = people.map_err(|error| {
 			warn!(%error, "Honour could not open a People chain client");
 			HonourError::Unreachable
