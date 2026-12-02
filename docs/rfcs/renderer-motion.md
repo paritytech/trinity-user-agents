@@ -223,12 +223,21 @@ A value lives as long as its id is in the tree on one render stream:
 
 ### Painting
 
-A pan that paints erases the node along the finger's path and reveals what the tree draws under it. The core keeps the
-painted share on a grid of cells over the node, from the finger's samples, and the value follows the share, so a drive
-from the value can fade a hint or brighten the prize as the cover clears. How the rest of the node disappears is the
-product's drive, such as its `Opacity` from 1 at one step to 0 at the next. The painted cells hold while the value moves
-and reset when it comes to rest on a step other than the one it rested on when the stroke began, so each step starts
-with a whole node, and they are never reported or stored.
+A pan that paints erases the node along the finger's path and reveals what the tree draws under it. The host maps each
+finger sample through the node's drawn transform into the node's layout frame, so the stroke stays fixed to the node
+however drives move it, and paints the brush along the path between consecutive samples of one touch into two records:
+
+- A mask texture at the host's drawing resolution, a round tip of the brush's radius with round joins. It erases the
+  node and fills `ImageRef::Mask`, and it is what the person sees.
+- The core's grid of cells over the node, 128 along the longer side and `max(1, round(128 × short / long))` along the
+  other. A cell is painted when its centre lies within the brush's radius of the path. The grid alone decides the share,
+  the painted cells over all cells, so every host counts the same.
+
+The value follows the share, so a drive from the value can fade a hint or brighten the prize as the cover clears. How
+the rest of the node disappears is the product's drive, such as its `Opacity` from 1 at one step to 0 at the next. Both
+records hold while the value moves and reset together when it comes to rest on a step other than the one it rested on
+when the stroke began, so painting starts over at each step, the product hears only the step, and the strokes are
+forgotten when the body's render stream closes.
 
 A material can style the painting, such as foil that flakes along the stroke. The [Materials](materials.md) `ImageRef`
 enum gains one variant:
@@ -236,7 +245,8 @@ enum gains one variant:
 ```rust
 pub enum ImageRef {
     // Source and Noise, as in Materials.
-    /// The cells the pan of the value with this id painted, one channel: 1 painted, 0 not. Fills only `samplerFloat`.
+    /// The mask texture the pan of the value with this id painted, one channel: 1 painted, 0 not, sampled linearly
+    /// with clamped edges. Fills only `samplerFloat`.
     Mask(String),
 }
 ```
@@ -494,8 +504,8 @@ Leaving:
 Changing:
 
 - `change` animates the node's resolved layout and drawing when they differ between the two trees: its size, margin and
-  padding, its corner radius, its background and border colours, and its opacity, from the previous tree's result to the new one. 
-  The layout around the node follows it every frame, unlike on enter and exit, where it moves at once.
+  padding, its corner radius, its background and border colours, and its opacity, from the previous tree's result to the
+  new one. The layout around the node follows it every frame, unlike on enter and exit, where it moves at once.
 - A change of content, such as text, an image or children, jumps, and text is laid out once for the new size rather than
   reflowed every frame.
 - A colour moves between the host's resolved colours for the two tokens.
@@ -578,12 +588,12 @@ The split, by concern:
 | Starting a value when its id appears, and applying `SetValue`          | Core  |
 | Turning a pan's travel or painted share into a value, and the rest     | Core  |
 | Stepping a value on a tap or an accessibility action                   | Core  |
-| Counting the share a pan painted                                       | Core  |
+| Counting the share a pan painted, on the grid                          | Core  |
 | Encoding and deduplicating `MotionEvent`s                              | Core  |
 | Recognizing taps and pans, and sharing touches with the surface        | Host  |
 | Playing an animation to a rest the core chose                          | Host  |
 | Evaluating drives, reading the tilt and the clock, drawing every frame | Host  |
-| Drawing strokes, transitions and fades                                 | Host  |
+| Drawing strokes into the mask texture, transitions and fades           | Host  |
 
 A native host keeps one core object per drawn body. It hands the object each new tree, each `SetValue` and each input as
 it happens, such as a pan's travel or a finger's sample over a painted node, in one synchronous call on the thread that
