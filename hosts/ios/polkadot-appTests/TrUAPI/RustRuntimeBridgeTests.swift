@@ -490,7 +490,10 @@ struct RustRuntimeBridgeTests {
                 watermarked: true
             )
         )
-        let result = try await bridge.confirmUserAction(review: review)
+        let result = try await bridge.confirmUserAction(
+            review: review,
+            requester: .product(productId: try! ProductId("confirm.product.dot"))
+        )
 
         #expect(result)
         #expect(presenter.receivedReview == review)
@@ -505,7 +508,7 @@ struct RustRuntimeBridgeTests {
         let review = UserConfirmationReview.accountAccess(
             AccountAccessReview(requestingProductId: try! ProductId("a.dot"), targetProductId: try! ProductId("b.dot"))
         )
-        let result = try await bridge.confirmUserAction(review: review)
+        let result = try await bridge.confirmUserAction(review: review, requester: .product(productId: try! ProductId("a.dot")))
 
         #expect(!result)
         #expect(presenter.receivedReview == review)
@@ -529,7 +532,7 @@ struct RustRuntimeBridgeTests {
                 )
             )
         )
-        let result = try await bridge.confirmUserAction(review: review)
+        let result = try await bridge.confirmUserAction(review: review, requester: .product(productId: try! ProductId("a.dot")))
 
         #expect(result)
         #expect(presenter.receivedReview == review)
@@ -547,7 +550,10 @@ struct RustRuntimeBridgeTests {
             )
         )
 
-        let result = try await bridge.confirmPermission(review: review)
+        let result = try await bridge.confirmPermission(
+            review: review,
+            requester: .product(productId: try! ProductId("caller.dot"))
+        )
 
         #expect(result == decision)
         #expect(presenter.receivedReview == review)

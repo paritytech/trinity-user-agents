@@ -152,8 +152,8 @@ pub struct StubPlatform {
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
-	/// Paired host named by each paired-host confirmation, in order.
-	pub paired_hosts: Arc<Mutex<Vec<crate::PairingProposalMetadata>>>,
+	/// Requester named by each confirmation, in order.
+	pub requesters: Arc<Mutex<Vec<crate::platform::ConfirmationRequester>>>,
 	pub sign_payload_confirmed: bool,
 	/// Every `SignPayload` review passed to `confirm_user_action`, in order.
 	/// Empty proves an AutoSigning grant suppressed the prompt.
@@ -2096,8 +2096,9 @@ impl UserConfirmation for StubPlatform {
 	async fn confirm_permission(
 		&self,
 		review: UserConfirmationReview,
+		requester: crate::platform::ConfirmationRequester,
 	) -> Result<crate::platform::PermissionDecision, v01::GenericError> {
-		let confirmed = self.confirm_user_action(review).await?;
+		let confirmed = self.confirm_user_action(review, requester).await?;
 		Ok(self
 			.permission_confirmation_decisions
 			.lock()
@@ -2110,28 +2111,12 @@ impl UserConfirmation for StubPlatform {
 			}))
 	}
 
-	async fn confirm_paired_host_permission(
-		&self,
-		host: crate::PairingProposalMetadata,
-		review: UserConfirmationReview,
-	) -> Result<crate::platform::PermissionDecision, latest::GenericError> {
-		self.paired_hosts.lock().expect("paired host list mutex poisoned").push(host);
-		self.confirm_permission(review).await
-	}
-
-	async fn confirm_paired_host_action(
-		&self,
-		host: crate::PairingProposalMetadata,
-		review: UserConfirmationReview,
-	) -> Result<bool, latest::GenericError> {
-		self.paired_hosts.lock().expect("paired host list mutex poisoned").push(host);
-		self.confirm_user_action(review).await
-	}
-
 	async fn confirm_user_action(
 		&self,
 		review: UserConfirmationReview,
+		requester: crate::platform::ConfirmationRequester,
 	) -> Result<bool, v01::GenericError> {
+		self.requesters.lock().expect("requester list mutex poisoned").push(requester);
 		let (error, confirmed) = match review {
 			UserConfirmationReview::SignPayload(review) => {
 				self.sign_payload_reviews

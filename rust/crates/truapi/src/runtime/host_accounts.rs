@@ -33,6 +33,7 @@ use crate::{
 		session::SessionInfo,
 	},
 	platform::{
+		ConfirmationRequester,
 		CrossProductSignatureKind, PermissionAuthorizationStatus, ProductContext, ProductId,
 		ProductSubtreeReview, ResourceAllocationReview, SignVrfReview,
 		StatementStoreProductSignReview, UserConfirmationReview,
@@ -209,7 +210,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			let access = self.consent.account_access(
 				&product.product_id,
 				owner,
-				None,
+				ConfirmationRequester::Product { product_id: product.product_id.clone() },
 				connection.platform.as_ref(),
 			);
 			match super::until_cancelled(cx, access).await?.map_err(|err| {

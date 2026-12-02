@@ -7,7 +7,8 @@ use std::{
 use crate::{
 	PairingProposalMetadata,
 	platform::{
-		AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind,
+		AuthPresenter, AuthState, ChainProvider, ConfirmationRequester, DevicePermissionStatus,
+		ExecutableKind,
 		LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
 		PermissionDecision, PreimageHost, ProductContext, ProductId, ProductStorage,
 		ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse,
@@ -214,22 +215,6 @@ impl EventCallbacks {
 
 #[async_trait::async_trait]
 impl HostCallbacks for EventCallbacks {
-	async fn confirm_paired_host_action(
-		&self,
-		_host: PairingProposalMetadata,
-		review: UserConfirmationReview,
-	) -> Result<bool, HostRejection> {
-		self.confirm_user_action(review).await
-	}
-
-	async fn confirm_paired_host_permission(
-		&self,
-		_host: PairingProposalMetadata,
-		review: UserConfirmationReview,
-	) -> Result<PermissionDecision, HostRejection> {
-		self.confirm_permission(review).await
-	}
-
 	fn on_core_log(&self, marker: String, detail: String) {
 		self.logs.lock().expect("logs mutex poisoned").push((marker, detail));
 	}
@@ -378,12 +363,14 @@ impl HostCallbacks for EventCallbacks {
 	async fn confirm_user_action(
 		&self,
 		_review: UserConfirmationReview,
+		_requester: ConfirmationRequester,
 	) -> Result<bool, HostRejection> {
 		Ok(false)
 	}
 	async fn confirm_permission(
 		&self,
 		_review: UserConfirmationReview,
+		_requester: ConfirmationRequester,
 	) -> Result<PermissionDecision, HostRejection> {
 		Ok(self.permission_confirmation_result)
 	}
@@ -2287,25 +2274,10 @@ fn start_ws_bridge_twice_returns_already_running() {
 	struct Noop;
 	#[async_trait::async_trait]
 	impl HostCallbacks for Noop {
-		async fn confirm_paired_host_action(
-			&self,
-			_host: PairingProposalMetadata,
-			review: UserConfirmationReview,
-		) -> Result<bool, HostRejection> {
-			self.confirm_user_action(review).await
-		}
-
-		async fn confirm_paired_host_permission(
-			&self,
-			_host: PairingProposalMetadata,
-			review: UserConfirmationReview,
-		) -> Result<PermissionDecision, HostRejection> {
-			self.confirm_permission(review).await
-		}
-
 		async fn confirm_permission(
 			&self,
 			_review: UserConfirmationReview,
+			_requester: ConfirmationRequester,
 		) -> Result<PermissionDecision, HostRejection> {
 			Ok(PermissionDecision::Deny)
 		}
@@ -2409,6 +2381,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 		async fn confirm_user_action(
 			&self,
 			_review: UserConfirmationReview,
+			_requester: ConfirmationRequester,
 		) -> Result<bool, HostRejection> {
 			Ok(false)
 		}
@@ -2492,25 +2465,10 @@ fn pending_permission_decision_does_not_stall_bridge() {
 
 	#[async_trait::async_trait]
 	impl HostCallbacks for GatedPermissionCallbacks {
-		async fn confirm_paired_host_action(
-			&self,
-			_host: PairingProposalMetadata,
-			review: UserConfirmationReview,
-		) -> Result<bool, HostRejection> {
-			self.confirm_user_action(review).await
-		}
-
-		async fn confirm_paired_host_permission(
-			&self,
-			_host: PairingProposalMetadata,
-			review: UserConfirmationReview,
-		) -> Result<PermissionDecision, HostRejection> {
-			self.confirm_permission(review).await
-		}
-
 		async fn confirm_permission(
 			&self,
 			_review: UserConfirmationReview,
+			_requester: ConfirmationRequester,
 		) -> Result<PermissionDecision, HostRejection> {
 			Ok(PermissionDecision::Deny)
 		}
@@ -2616,6 +2574,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		async fn confirm_user_action(
 			&self,
 			_review: UserConfirmationReview,
+			_requester: ConfirmationRequester,
 		) -> Result<bool, HostRejection> {
 			Ok(false)
 		}
@@ -3317,10 +3276,13 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 					product_id: crate::platform::ProductId::for_test("product.dot"),
 				},
 			);
+			let requester = ConfirmationRequester::Product {
+				product_id: crate::platform::ProductId::for_test("product.dot"),
+			};
 			assert_eq!(
 				(
-					platform.confirm_permission(review.clone()).await.unwrap(),
-					platform.confirm_user_action(review).await.unwrap(),
+					platform.confirm_permission(review.clone(), requester.clone()).await.unwrap(),
+					platform.confirm_user_action(review, requester).await.unwrap(),
 				),
 				(decision, false),
 			);

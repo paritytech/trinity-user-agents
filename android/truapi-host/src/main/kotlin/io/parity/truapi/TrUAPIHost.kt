@@ -63,7 +63,7 @@ import uniffi.truapi.AuthState
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
-import uniffi.truapi.PairingProposalMetadata
+import uniffi.truapi.ConfirmationRequester
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.DbStatus
 import uniffi.truapi.CoreAttribute
@@ -341,26 +341,12 @@ interface HostBridge {
      * user decides.
      */
     @Throws(HostRejection::class)
-    suspend fun confirmUserAction(review: UserConfirmationReview): Boolean = false
+    suspend fun confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester): Boolean = false
 
     /** Preserve the selected lifetime for identity and account access consent. */
     @Throws(HostRejection::class)
-    suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision =
-        if (confirmUserAction(review)) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY
-
-    /**
-     * [confirmUserAction] for a request a paired host relayed. [host] is what
-     * that host called itself when it paired, cleaned for display but not
-     * verified.
-     */
-    @Throws(HostRejection::class)
-    suspend fun confirmPairedHostAction(host: PairingProposalMetadata, review: UserConfirmationReview): Boolean =
-        confirmUserAction(review)
-
-    /** [confirmPermission] for a request a paired host relayed, naming that host. */
-    @Throws(HostRejection::class)
-    suspend fun confirmPairedHostPermission(host: PairingProposalMetadata, review: UserConfirmationReview): PermissionDecision =
-        confirmPermission(review)
+    suspend fun confirmPermission(review: UserConfirmationReview, requester: ConfirmationRequester): PermissionDecision =
+        if (confirmUserAction(review, requester)) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY
 
     /** Return the current preimage value for [key], or null for a miss. */
     @Throws(HostRejection::class)
@@ -705,20 +691,14 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     override fun chainClose(connectionId: UInt) =
         withHostRejection { bridge.chainClose(connectionId) }
 
-    override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
-        withHostRejection { bridge.confirmUserAction(review) }
+    override suspend fun confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester): Boolean =
+        withHostRejection { bridge.confirmUserAction(review, requester) }
 
-    override suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision =
-        withHostRejection { bridge.confirmPermission(review) }
-
-    override suspend fun confirmPairedHostAction(host: PairingProposalMetadata, review: UserConfirmationReview): Boolean =
-        withHostRejection { bridge.confirmPairedHostAction(host, review) }
-
-    override suspend fun confirmPairedHostPermission(
-        host: PairingProposalMetadata,
+    override suspend fun confirmPermission(
         review: UserConfirmationReview,
+        requester: ConfirmationRequester,
     ): PermissionDecision =
-        withHostRejection { bridge.confirmPairedHostPermission(host, review) }
+        withHostRejection { bridge.confirmPermission(review, requester) }
 
     override suspend fun lookupPreimage(key: ByteArray): ByteArray? =
         withHostRejection { bridge.lookupPreimage(key) }

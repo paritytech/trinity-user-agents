@@ -103,7 +103,7 @@ pub use worker_hold::WorkerHold;
 // `TrackedStatementRenewalTarget` is only read back by the native renewal
 // reporting, so re-exporting it on wasm leaves an unused import.
 use crate::platform::{
-	ChatFieldError, IdentityDisclosureReview, PermissionAuthorizationRequest,
+	ChatFieldError, ConfirmationRequester, IdentityDisclosureReview, PermissionAuthorizationRequest,
 	PermissionAuthorizationStatus, PermissionDecision, Platform, ProductContext, ProductId,
 	ProductStorageKey, SessionUiInfo, UserConfirmationReview, normalize_chat_identifier,
 	validate_chat_custom_message, validate_chat_icon, validate_chat_message_content,
@@ -652,9 +652,12 @@ impl ProductConnection {
 		// A dismissed confirmation must not persist a refusal.
 		let decision = match self
 			.platform
-			.confirm_permission(UserConfirmationReview::IdentityDisclosure(
-				IdentityDisclosureReview { product_id: self.product_id().clone() },
-			))
+			.confirm_permission(
+				UserConfirmationReview::IdentityDisclosure(IdentityDisclosureReview {
+					product_id: self.product_id().clone(),
+				}),
+				ConfirmationRequester::Product { product_id: self.product_id().clone() },
+			)
 			.await
 		{
 			Ok(decision) => decision,

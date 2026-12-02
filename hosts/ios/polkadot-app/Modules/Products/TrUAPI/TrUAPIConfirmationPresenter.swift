@@ -194,3 +194,15 @@ private extension TrUAPIConfirmationPresenter {
         }
     }
 }
+
+extension PolkadotSigningRequester {
+    /// The product or paired host a confirmation names. A paired host that gave no name shows as "host".
+    init(requester: ConfirmationRequester) {
+        switch requester {
+        case let .product(productId):
+            self.init(name: productId.rawValue, iconUrl: nil)
+        case let .pairedHost(host, _):
+            self.init(name: host.hostName ?? "host", iconUrl: host.hostIcon.flatMap(URL.init(string:)))
+        }
+    }
+}

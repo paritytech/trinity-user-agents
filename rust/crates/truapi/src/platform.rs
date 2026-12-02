@@ -2077,6 +2077,25 @@ pub struct PairingProposalMetadata {
 	pub platform_version: Option<String>,
 }
 
+/// Who asked for an action the user is confirming.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationRequester {
+	/// A product running on this host.
+	Product {
+		/// The product.
+		product_id: ProductId,
+	},
+	/// A paired host relaying a request.
+	PairedHost {
+		/// What the host called itself when it paired, cleaned for display but
+		/// not verified. Empty when the core's own responder serves the pairing.
+		host: PairingProposalMetadata,
+		/// The product the request was relayed for, when it named one.
+		product_id: Option<ProductId>,
+	},
+}
+
 /// Local user confirmation UI for sensitive core-owned operations.
 #[async_trait::async_trait]
 pub trait UserConfirmation: Send + Sync {
@@ -2084,15 +2103,16 @@ pub trait UserConfirmation: Send + Sync {
 	async fn confirm_permission(
 		&self,
 		review: UserConfirmationReview,
+		requester: ConfirmationRequester,
 	) -> Result<PermissionDecision, GenericError> {
-		Ok(if self.confirm_user_action(review).await? {
+		Ok(if self.confirm_user_action(review, requester).await? {
 			PermissionDecision::AllowAlways
 		} else {
 			PermissionDecision::Deny
 		})
 	}
 
-	/// Confirm a reviewed action before the core continues.
+	/// Confirm a reviewed action `requester` asked for before the core continues.
 	///
 	/// The core drops this future when the request behind the review is
 	/// withdrawn, and an answer given afterwards reaches nobody. A host should
@@ -2100,27 +2120,8 @@ pub trait UserConfirmation: Send + Sync {
 	async fn confirm_user_action(
 		&self,
 		review: UserConfirmationReview,
+		requester: ConfirmationRequester,
 	) -> Result<bool, GenericError>;
-
-	/// [`Self::confirm_permission`] for a request a paired host relayed,
-	/// naming that host as it described itself when it paired.
-	async fn confirm_paired_host_permission(
-		&self,
-		_host: PairingProposalMetadata,
-		review: UserConfirmationReview,
-	) -> Result<PermissionDecision, GenericError> {
-		self.confirm_permission(review).await
-	}
-
-	/// [`Self::confirm_user_action`] for a request a paired host relayed,
-	/// naming that host as it described itself when it paired.
-	async fn confirm_paired_host_action(
-		&self,
-		_host: PairingProposalMetadata,
-		review: UserConfirmationReview,
-	) -> Result<bool, GenericError> {
-		self.confirm_user_action(review).await
-	}
 }
 
 /// Host theme source.
