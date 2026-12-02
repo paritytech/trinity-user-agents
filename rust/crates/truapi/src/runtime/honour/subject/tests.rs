@@ -23,7 +23,7 @@ fn product_names_normalize_to_one_subject() {
 }
 
 #[test]
-fn names_other_than_a_published_product_are_refused() {
+fn names_other_than_a_published_product_are_rejected() {
 	for name in ["", "chess", "localhost", "not a name.dot"] {
 		assert_eq!(Subject::try_new(&product(name)), Err(InvalidSubject { name: name.to_owned() }));
 	}

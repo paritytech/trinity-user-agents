@@ -1514,7 +1514,7 @@ fn durable_engine(
 /// The domains the durable engine serves: on Asset Hub, PGAS claims that
 /// `claim_builder` builds and NFT transfers on the Scarcity pallet, and on
 /// People, Honour votes and clears. NFT transfers need encrypted storage,
-/// which keeps the secrets of imported item keys.
+/// which stores the secrets of imported item keys.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_registry(
 	services: &RuntimeServices,

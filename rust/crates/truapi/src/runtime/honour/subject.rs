@@ -1,4 +1,4 @@
-//! The subject of a Honour vote and its id on chain.
+//! The subject of an Honour vote and its id on chain.
 
 use sp_crypto_hashing::blake2_256;
 use truapi::latest::HonourSubject;
@@ -23,7 +23,7 @@ pub struct InvalidSubject {
 }
 
 impl Subject {
-	/// The subject `subject` names, with its name normalized.
+	/// The subject in `subject`, with its name normalized.
 	pub fn try_new(subject: &HonourSubject) -> Result<Self, InvalidSubject> {
 		let HonourSubject::Product(name) = subject;
 		let product = name

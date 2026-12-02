@@ -69,7 +69,7 @@ fn a_proof_verifies_against_the_ring_commitment() {
 	);
 }
 
-/// A runtime that checks one proof over several contexts, such as a Honour
+/// A runtime that checks one proof over several contexts, such as an Honour
 /// vote over its subject and point, derives the same aliases the key has in
 /// each context on its own.
 #[test]

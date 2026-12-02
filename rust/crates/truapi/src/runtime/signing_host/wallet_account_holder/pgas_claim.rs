@@ -78,8 +78,8 @@ impl WalletAccountHolder {
 		})
 	}
 
-	/// A client of the chain with `genesis`, named `context` when it cannot
-	/// connect.
+	/// A client of the chain with `genesis`. A failed connection reports
+	/// `context`.
 	async fn pgas_chain_client(
 		&self,
 		context: &'static str,

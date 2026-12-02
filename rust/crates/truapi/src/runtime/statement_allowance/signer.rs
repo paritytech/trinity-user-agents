@@ -28,7 +28,7 @@ pub trait PersonhoodSigner: Send + Sync {
 		message: &[u8],
 	) -> Result<Vec<u8>, StatementAllowanceError>;
 	/// Prove membership in the selected ring with one proof over several
-	/// contexts, such as a Honour vote's subject and point.
+	/// contexts, such as an Honour vote's subject and point.
 	fn prove_multi_context(
 		&self,
 		ring: &RingParams,
