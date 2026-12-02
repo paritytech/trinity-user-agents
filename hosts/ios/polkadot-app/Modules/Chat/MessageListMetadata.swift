@@ -12,6 +12,10 @@ struct MessageListMetadata {
         chatMetadata.peerMetadata.name
     }
 
+    var isPeerLeft: Bool {
+        peerMetadata.input == .peerLeft
+    }
+
     func isSeenByPeer(_ message: Chat.LocalMessage) -> Bool {
         message.order > 0 && message.order <= chatMetadata.peerSeenOrder
     }
