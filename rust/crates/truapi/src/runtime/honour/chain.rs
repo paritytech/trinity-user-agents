@@ -6,6 +6,7 @@ use parity_scale_codec::Decode;
 use scale_info::TypeDef;
 use sp_crypto_hashing::{blake2_128, twox_128, twox_256};
 use subxt::ext::scale_encode::EncodeAsType;
+use tracing::warn;
 use truapi::latest::HonourDirection;
 
 use crate::{
@@ -23,7 +24,7 @@ const SUBJECT_CONTEXT_PREFIX: &[u8] = b"pop:polkadot.network/honour/subject:";
 /// What a used point stores in `Honour.Points`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PointInfo {
-	/// The point holds a vote.
+	/// The point contains a vote.
 	Vote {
 		/// The subject id the point votes on.
 		subject: [u8; 32],
@@ -52,22 +53,54 @@ impl PointInfo {
 }
 
 /// Whether the runtime has `clear`, which comes with the change of
-/// direction through the point that holds a vote.
+/// direction through the point of the vote and with `Honour.Points`
+/// storing a cleared point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HonourRuntime {
-	/// A vote cannot be cleared or change its direction.
+	/// A vote cannot be cleared or change its direction. `Points` stores
+	/// every point as a vote struct.
 	WithoutClear,
-	/// A vote can be cleared or change its direction.
+	/// A vote can be cleared or change its direction. `Points` stores an enum
+	/// of a vote or a cleared point.
 	WithClear,
 }
 
-/// How `Honour.Points` encodes its values.
+/// What a runtime declares about its `Honour` pallet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PointsLayout {
-	/// Every point holds a vote, stored as a struct.
-	Struct,
-	/// An enum of a vote or a cleared point.
-	Enum,
+pub struct HonourPallet {
+	/// Whether the runtime has `clear`.
+	pub runtime: HonourRuntime,
+	/// Seconds a used point stays frozen.
+	pub point_freeze: u64,
+}
+
+impl HonourPallet {
+	/// The pallet `metadata` describes, or `None` when the runtime has no
+	/// `Honour` pallet. A pallet that lacks an item this host reads is logged
+	/// and also gives `None`.
+	pub fn read(metadata: &Metadata) -> Option<Self> {
+		metadata.call_indices(PALLET, "bestow").ok()?;
+		let points = metadata
+			.storage_value_type(PALLET, "Points")
+			.and_then(|type_id| metadata.registry().resolve(type_id));
+		let Some(points) = points else {
+			warn!("the People runtime's Honour pallet has no readable Points storage");
+			return None;
+		};
+		let runtime = match points.type_def {
+			TypeDef::Variant(_) => HonourRuntime::WithClear,
+			_ => HonourRuntime::WithoutClear,
+		};
+		let point_freeze = metadata
+			.constant_u128(PALLET, "PointFreezeDuration")
+			.ok()
+			.and_then(|seconds| u64::try_from(seconds).ok());
+		let Some(point_freeze) = point_freeze else {
+			warn!("the People runtime's Honour pallet has no readable PointFreezeDuration");
+			return None;
+		};
+		Some(Self { runtime, point_freeze })
+	}
 }
 
 /// A vote in `Honour.Points`, in the pallet's field order.
@@ -79,7 +112,7 @@ struct StoredVote {
 	last_used_at: u64,
 }
 
-/// `Honour.Points` values of the [`PointsLayout::Enum`] layout.
+/// `Honour.Points` values of a runtime [`HonourRuntime::WithClear`].
 #[derive(Decode)]
 enum StoredPoint {
 	Active(StoredVote),
@@ -96,7 +129,6 @@ impl From<StoredVote> for PointInfo {
 		}
 	}
 }
-
 /// The pallet's `Direction`, in its variant order.
 #[derive(Clone, Copy, Decode, EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
@@ -133,32 +165,18 @@ pub fn point_context(point: u8) -> [u8; 32] {
 	twox_256(&[POINT_CONTEXT_PREFIX, &[point]].concat())
 }
 
-/// The `Honour` pallet of one People chain, with the constants its runtime
-/// declares.
+/// The `Honour` pallet of one People chain.
 pub struct HonourChain<'a> {
 	rpc: &'a RpcClient,
-	layout: PointsLayout,
-	/// Whether the runtime has `clear`.
-	pub runtime: HonourRuntime,
-	/// Seconds a used point stays frozen.
-	pub point_freeze: u64,
+	/// What the runtime declares about the pallet.
+	pub pallet: HonourPallet,
 }
 
 impl<'a> HonourChain<'a> {
-	/// The pallet on the chain `metadata` describes, or `None` when the
-	/// runtime has no `Honour` pallet.
+	/// The pallet on the chain `metadata` describes, read through `rpc`, as
+	/// [`HonourPallet::read`] finds it.
 	pub fn new(rpc: &'a RpcClient, metadata: &Metadata) -> Option<Self> {
-		let point_freeze = metadata.constant_u128(PALLET, "PointFreezeDuration").ok()?;
-		let points_type = metadata.storage_value_type(PALLET, "Points")?;
-		let layout = match metadata.registry().resolve(points_type)?.type_def {
-			TypeDef::Variant(_) => PointsLayout::Enum,
-			_ => PointsLayout::Struct,
-		};
-		let runtime = match metadata.call_indices(PALLET, "clear") {
-			Ok(_) => HonourRuntime::WithClear,
-			Err(_) => HonourRuntime::WithoutClear,
-		};
-		Some(Self { rpc, layout, runtime, point_freeze: u64::try_from(point_freeze).ok()? })
+		HonourPallet::read(metadata).map(|pallet| Self { rpc, pallet })
 	}
 
 	/// The chain's time, in seconds since the Unix epoch, which the pallet
@@ -177,7 +195,7 @@ impl<'a> HonourChain<'a> {
 		let values = self.rpc.get_storage_many(&keys).await?;
 		values
 			.into_iter()
-			.map(|value| value.map(|bytes| decode_point(self.layout, &bytes)).transpose())
+			.map(|value| value.map(|bytes| decode_point(self.pallet.runtime, &bytes)).transpose())
 			.collect()
 	}
 }
@@ -187,10 +205,13 @@ fn points_key(alias: &[u8; 32]) -> Vec<u8> {
 		.concat()
 }
 
-fn decode_point(layout: PointsLayout, bytes: &[u8]) -> Result<PointInfo, StatementAllowanceError> {
-	let point = match layout {
-		PointsLayout::Struct => StoredVote::decode(&mut &bytes[..]).map(PointInfo::from),
-		PointsLayout::Enum => StoredPoint::decode(&mut &bytes[..]).map(|point| match point {
+fn decode_point(
+	runtime: HonourRuntime,
+	bytes: &[u8],
+) -> Result<PointInfo, StatementAllowanceError> {
+	let point = match runtime {
+		HonourRuntime::WithoutClear => StoredVote::decode(&mut &bytes[..]).map(PointInfo::from),
+		HonourRuntime::WithClear => StoredPoint::decode(&mut &bytes[..]).map(|point| match point {
 			StoredPoint::Active(vote) => vote.into(),
 			StoredPoint::Cleared { cleared_at } => PointInfo::Cleared { cleared_at },
 		}),
@@ -263,7 +284,7 @@ pub struct VoterAuthData {
 /// subject and point contexts, in that order, and a clear over its point
 /// context.
 pub struct HonourAuthExtension<'a> {
-	/// Holds the personhood keys.
+	/// Signs with the personhood keys.
 	pub signer: &'a dyn PersonhoodSigner,
 	/// The full-personhood ring the proof is built in.
 	pub ring: &'a RingParams,

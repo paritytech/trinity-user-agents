@@ -1,9 +1,38 @@
 use truapi::latest::HonourDirection;
 
-use super::{PointInfo, PointsLayout, decode_point, point_context, subject_context};
+use super::{HonourPallet, HonourRuntime, PointInfo, decode_point, point_context, subject_context};
+use crate::runtime::statement_allowance::extension::Metadata;
 
-/// The pallet derives aliases in these contexts, so a different one would
-/// give the user aliases the chain never sees. The vectors come from the
+/// People metadata with the `Honour` pallet from before individuality-community
+/// PR 257.
+const PEOPLE_METADATA: &[u8] =
+	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata-v16.scale");
+
+/// People metadata from before the runtime gained the `Honour` pallet.
+const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
+	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata.scale");
+
+/// A runtime from before individuality-community PR 257 stores every point as
+/// a vote and has no `clear`. Reading it as the later layout fails every vote.
+#[test]
+fn a_runtime_before_clear_reads_as_without_clear() {
+	let metadata = Metadata::decode(PEOPLE_METADATA).unwrap();
+
+	assert_eq!(
+		HonourPallet::read(&metadata),
+		Some(HonourPallet { runtime: HonourRuntime::WithoutClear, point_freeze: 86_400 }),
+	);
+}
+
+#[test]
+fn a_runtime_without_the_pallet_has_no_honour() {
+	let metadata = Metadata::decode(PEOPLE_METADATA_WITHOUT_HONOUR).unwrap();
+
+	assert_eq!(HonourPallet::read(&metadata), None);
+}
+
+/// The pallet derives aliases in these contexts, so with a different one the
+/// user's aliases differ from the chain's. The vectors come from the
 /// pallet's own `context::subject` and `context::point`.
 #[test]
 fn contexts_match_the_pallet() {
@@ -40,7 +69,7 @@ fn down_vote() -> PointInfo {
 /// struct, whose second direction variant takes from the score.
 #[test]
 fn points_without_clear_decode_as_a_vote() {
-	assert_eq!(decode_point(PointsLayout::Struct, &stored_vote()).unwrap(), down_vote());
+	assert_eq!(decode_point(HonourRuntime::WithoutClear, &stored_vote()).unwrap(), down_vote());
 }
 
 /// A runtime with `clear` stores the `PointInfo` enum, whose first variant is
@@ -50,9 +79,9 @@ fn points_with_clear_decode_a_vote_or_a_cleared_point() {
 	let active = [&[0][..], &stored_vote()].concat();
 	let cleared = [&[1][..], &9u64.to_le_bytes()].concat();
 
-	assert_eq!(decode_point(PointsLayout::Enum, &active).unwrap(), down_vote());
+	assert_eq!(decode_point(HonourRuntime::WithClear, &active).unwrap(), down_vote());
 	assert_eq!(
-		decode_point(PointsLayout::Enum, &cleared).unwrap(),
+		decode_point(HonourRuntime::WithClear, &cleared).unwrap(),
 		PointInfo::Cleared { cleared_at: 9 },
 	);
 }
