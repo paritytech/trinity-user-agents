@@ -77,6 +77,10 @@ pub struct Value {
     pub initial: i32,
     /// Drives read the value modulo this many steps. Absent does not wrap.
     pub period: Option<u32>,
+    /// The lowest step the value may reach. Absent is unbounded.
+    pub min: Option<i32>,
+    /// The highest step the value may reach. Absent is unbounded.
+    pub max: Option<i32>,
     /// How the host moves the value to a rest an input or an accessibility action chose. Absent jumps.
     pub animation: Option<Animation>,
     /// What on this node moves the value. At most one of each kind.
@@ -91,23 +95,49 @@ pub struct Value {
 pub enum Input {
     /// A tap moves the value one step.
     Tap,
-    /// A drag moves the value continuously, and it rests on the nearest step on release.
-    Drag(Drag),
-    /// A finger erases the node, and the value moves one step once enough of it is erased.
-    Scratch(Scratch),
+    /// A finger moving over the node moves the value, by how far it travels or by how much of the node it paints.
+    Pan(Pan),
 }
 
-/// A drag that moves a value.
-pub struct Drag {
-    /// Axis the drag follows.
-    pub axis: Axis,
-    /// How far a drag moves the value one step, in thousandths of `unit`. Negative turns a leftward or upward drag
-    /// into a positive step.
-    pub distance: i32,
-    /// What `distance` is measured in.
-    pub unit: Length,
-    /// Steps one drag may move from where it began. Absent is unbounded.
+/// A finger moving over the node.
+pub struct Pan {
+    /// Axis the pan follows. Absent follows the finger anywhere.
+    pub axis: Option<Axis>,
+    /// What moves the value.
+    pub moves: Moves,
+    /// Steps one pan may move from where it began. Absent is unbounded.
     pub max_steps_per_gesture: Option<u32>,
+}
+
+/// How a pan moves the value.
+pub enum Moves {
+    /// One step per `distance` of travel along the pan's axis.
+    Travel {
+        /// How far the finger travels for one step, in thousandths of `unit`. Negative turns a leftward or upward
+        /// travel into a positive step.
+        distance: i32,
+        /// What `distance` is measured in.
+        unit: Length,
+        /// Per mille of the way to the next step a release must have covered to rest there. Absent is 500.
+        commit_at: Option<u16>,
+    },
+    /// One step per `per_step` per mille of the node painted with `brush`. The painted cells are kept for the node to
+    /// draw and a material to read.
+    Paint {
+        /// The tip the finger paints with.
+        brush: Brush,
+        /// Per mille of the node painted for one step.
+        per_step: u16,
+    },
+}
+
+/// The tip a finger paints with.
+pub enum Brush {
+    /// A round tip.
+    Round {
+        /// Radius, in logical pixels.
+        radius: Size,
+    },
 }
 
 /// An axis in the plane of the screen.
@@ -126,14 +156,6 @@ pub enum Length {
     Node,
     /// The room the parent leaves this node along the axis: the parent's size minus this node's.
     ParentRoom,
-}
-
-/// A finger that erases the node where it passes.
-pub struct Scratch {
-    /// Radius of the finger's stroke, in logical pixels.
-    pub radius: Size,
-    /// Per mille of the node that, once erased, moves the value one step.
-    pub step_at: u16,
 }
 
 /// How the host moves a value to a new rest.
@@ -177,45 +199,49 @@ pub enum RendererNode {
 
 A value without inputs is a plain animated number: the product moves it with `SetValue` and the host animates to it.
 That covers a state change, and a custom keyframed animation is a value the product steps once while drives shape the
-motion. A tap or an accessibility action moves the value one step forward. A drag moves it continuously by one step per
-`distance`, and on release it comes to rest on the nearest step within `max_steps_per_gesture` of where the drag began.
-A value carries at most one input of each kind, and not both a drag and a scratch, since both take the same finger.
+motion. A tap or an accessibility action moves the value one step forward. A pan moves it continuously, one step per
+`distance` of travel or per `per_step` of the node painted, within `max_steps_per_gesture` of where it began. Travel is
+reversible, so its steps complete on release: the value rests on the step nearer where the pan began, or on the next one
+once it has covered `commit_at` of the way to it. A painted cell stays painted, so a paint step completes the moment the
+share reaches it, finger down or not, and a release before that rests on the step it has passed. A value moves within
+`min` and `max`: travel holds at a bound while the finger goes on and a release rests inside them, a paint step past a
+bound does not occur, and a tap or an accessibility action at a bound moves nothing and reports nothing. A value carries
+at most one `Tap` and one `Pan`.
 
 A value lives as long as its id is in the tree on one render stream:
 
-- `initial` applies once, without animating, when a tree first carries the id on a stream. A tree that repeats the id
-  leaves the value where the host has it, whatever its `initial`. A tree that leaves the id out discards the value, and
-  a tree that brings it back starts it again.
+- `initial` applies once, without animating and clamped to the bounds, when a tree first carries the id on a stream. A
+  tree that repeats the id leaves the value where the host has it, whatever its `initial`. A tree that leaves the id out
+  discards the value, and a tree that brings it back starts it again.
 - `SetValue` moves the value to its step with its `animation`, from where the host draws it, interrupting a move in
-  progress. The step wraps by `period` as an input's does. One that arrives while a finger holds the value waits until
-  the finger's rest. One that names no value in the current tree is dropped.
+  progress. The step is clamped to `min` and `max`, or wraps by `period`, as an input's is. One that arrives while a
+  finger holds the value waits until the finger's rest. One that names no value in the current tree is dropped.
 - A `SetValue` to the step the value rests on moves nothing and reports nothing.
 - An input during a move takes the value from where the host draws it: a finger catches a value on its way to a rest,
   and a tap counts one step from the rest the value was heading to. The abandoned rest reports nothing.
 - `SetValue` travels on the same stream as trees, so it never overtakes the tree that declares its id.
 
-### Scratching
+### Painting
 
-A drag that starts on a node with a scratch input, in any direction, erases the node along the finger's path and reveals
-what the tree draws under it. The core keeps the erased share on a grid of cells over the node, from the finger's
-samples, and once the share reaches `step_at` it moves the value one step, as a tap does. The value still rests only on
-whole steps, and how the rest of the node disappears is the product's drive, such as its `Opacity` from 1 at one step to
-0 at the next. The erased cells reset whenever the value changes, so each step starts with a whole node, and they are
-never reported or stored.
+A pan that paints erases the node along the finger's path and reveals what the tree draws under it. The core keeps the
+painted share on a grid of cells over the node, from the finger's samples, and the value follows the share, so a drive
+from the value can fade a hint or brighten the prize as the cover clears. How the rest of the node disappears is the
+product's drive, such as its `Opacity` from 1 at one step to 0 at the next. The painted cells hold while the value moves
+and reset when it comes to rest on a step other than the one it rested on when the stroke began, so each step starts
+with a whole node, and they are never reported or stored.
 
-A material can style the erasing, such as foil that flakes along the stroke. The [Materials](materials.md) `ImageRef`
+A material can style the painting, such as foil that flakes along the stroke. The [Materials](materials.md) `ImageRef`
 enum gains one variant:
 
 ```rust
 pub enum ImageRef {
     // Source and Noise, as in Materials.
-    /// The cells erased by the scratch input of the value with this id, one channel: 1 erased, 0 not. Fills only
-    /// `samplerFloat`.
-    Scratch(String),
+    /// The cells the pan of the value with this id painted, one channel: 1 painted, 0 not. Fills only `samplerFloat`.
+    Mask(String),
 }
 ```
 
-The content under a scratched node is in the tree, so the host has it before it is revealed.
+The content under a painted node is in the tree, so the host has it before it is revealed.
 
 ### Drives
 
@@ -304,7 +330,7 @@ act after layout, about the node's center, and opacity multiplies the node's own
 perspective from three times its longer side, from its center, on every host. A node whose effective opacity is 0 takes
 no touches, so a hidden face cannot be pressed.
 
-A drag moves a value, drives follow it every frame, and the value settles. Only `Began` and `Settled` reach the worker,
+A pan moves a value, drives follow it every frame, and the value settles. Only `Began` and `Settled` reach the worker,
 on the action stream, and the worker sends nothing back for the value.
 
 ```mermaid
@@ -314,18 +340,18 @@ sequenceDiagram
   participant Core as Core (one object per body)
   participant Worker
 
-  Worker->>Core: tree: Value "turn" initial 0 with a Drag, Drives from "turn"
+  Worker->>Core: tree: Value "turn" initial 0 with a travel Pan, Drives from "turn"
   Core->>Host: checked tree, start "turn" at 0
-  Person->>Host: finger down, moves along the drag's axis
-  Host->>Core: drag began on "turn"
+  Person->>Host: finger down, moves along the pan's axis
+  Host->>Core: pan began on "turn"
   Core-->>Worker: Began
   loop every finger move
-    Host->>Core: drag moved: travel, node size
+    Host->>Core: pan moved: travel, node size
     Core->>Host: draw "turn" at 0.37
     Note over Host: evaluates every drive at 0.37 and draws the frame
   end
   Person->>Host: finger up
-  Host->>Core: drag ended: travel, node size
+  Host->>Core: pan ended: travel, node size
   Core->>Host: animate "turn" to 1 with its animation
   loop every frame until the animation ends
     Note over Host: plays the animation, evaluates the drives, draws
@@ -339,9 +365,9 @@ sequenceDiagram
   Core-->>Worker: Settled { value: 0 }
 ```
 
-A tap, a scratch reaching `step_at`, an accessibility action and a `SetValue` all join this flow at the animation step:
-the core answers with the rest to animate to, and the host reports when it finishes. The worker hears `Settled` for each
-of them and sends nothing back for the value; it keeps the rest in its own state, which becomes `initial` on the next
+A tap, a paint reaching a step, an accessibility action and a `SetValue` all join this flow at the animation step: the
+core answers with the rest to animate to, and the host reports when it finishes. The worker hears `Settled` for each of
+them and sends nothing back for the value; it keeps the rest in its own state, which becomes `initial` on the next
 stream.
 
 A material argument is a drive target too. The [Materials](materials.md) `Parameter` enum gains one variant, which fills
@@ -497,7 +523,7 @@ pub enum MotionEvent {
         /// The rest, in steps.
         value: i32,
     },
-    /// Something else took the press, and the value returned to where the drag began.
+    /// Something else took the press, and the value returned to where the pan began.
     Cancelled,
 }
 ```
@@ -523,13 +549,13 @@ pub enum MotionFeature {
     Transitions,
     /// `Input::Tap`.
     Tap,
-    /// `Input::Drag`.
-    Drag,
-    /// `Input::Scratch`.
-    Scratch,
+    /// `Input::Pan` with `Moves::Travel`.
+    Travel,
+    /// `Input::Pan` with `Moves::Paint`.
+    Paint,
     /// `Source::Tilt`.
     Tilt,
-    /// `Parameter::Driven` and `ImageRef::Scratch`.
+    /// `Parameter::Driven` and `ImageRef::Mask`.
     MaterialDrives,
 }
 ```
@@ -545,29 +571,28 @@ The split, by concern:
 | ---------------------------------------------------------------------- | ----- |
 | Checking a tree against the motion limits                              | Core  |
 | Starting a value when its id appears, and applying `SetValue`          | Core  |
-| Turning a drag's travel into a value, and the rest step on release     | Core  |
+| Turning a pan's travel or painted share into a value, and the rest     | Core  |
 | Stepping a value on a tap or an accessibility action                   | Core  |
-| Counting the share a scratch erased                                    | Core  |
+| Counting the share a pan painted                                       | Core  |
 | Encoding and deduplicating `MotionEvent`s                              | Core  |
-| Recognizing taps and drags, and sharing touches with the surface       | Host  |
+| Recognizing taps and pans, and sharing touches with the surface        | Host  |
 | Playing an animation to a rest the core chose                          | Host  |
 | Evaluating drives, reading the tilt and the clock, drawing every frame | Host  |
 | Drawing strokes, transitions and fades                                 | Host  |
 
 A native host keeps one core object per drawn body. It hands the object each new tree, each `SetValue` and each input as
-it happens, such as a drag's travel or a finger's sample over a scratched node, in one synchronous call on the thread
-that draws the body, before it draws, and the object answers in that call with the value to draw, the rest to animate
-to, and the actions to send. The host reports when an animation finishes, and the core decides whether that is a
-`Settled`.
+it happens, such as a pan's travel or a finger's sample over a painted node, in one synchronous call on the thread that
+draws the body, before it draws, and the object answers in that call with the value to draw, the rest to animate to, and
+the actions to send. The host reports when an animation finishes, and the core decides whether that is a `Settled`.
 
 The core checks each tree before a host draws it, beside its check of inline images, visiting nodes depth first, parents
 before children, values before the drives that read them. What fails a check is dropped, and the tree draws without it
 rather than failing the stream:
 
-- A value is dropped when its id repeats an earlier value's, when its `period` is 0, or past the first 8 values.
-- An input is dropped when its value already has an input of that kind, when it is a scratch on a value with a drag or a
-  drag on a value with a scratch, when it is a drag with a `distance` of 0, or when it is a scratch with a `step_at` of
-  0 or above 1000.
+- A value is dropped when its id repeats an earlier value's, when its `period` is 0, when it has a `period` and a bound,
+  when `min` is above `max`, or past the first 8 values.
+- An input is dropped when its value already has an input of that kind, when it is a travel pan without an axis or with
+  a `distance` of 0, when it is a paint pan with a `per_step` of 0 or above 1000, or when its `commit_at` is above 1000.
 - A drive is dropped when its source names no remaining value, when its source is a clock with a period of 0, when its
   keyframes are empty, more than 16 or not strictly ascending in `at`, when a number in it is not finite, when a Bézier
   `x1` or `x2` lies outside `[0, 1]`, or past the first 32 drives.
@@ -634,7 +659,7 @@ nothing.
 
 ### Turning a card
 
-Both faces under one value. A drag of one card width to the left moves one step, a step is half a turn, and the faces
+Both faces under one value. A pan of one card width to the left moves one step, a step is half a turn, and the faces
 swap at the quarter turn, where the card is edge-on.
 
 ```tsx
@@ -646,7 +671,9 @@ swap at the quarter turn, where the card is edge-on.
     animation: { spring: [500, 150] },
     action: "turn",
     label: "Turn over",
-    inputs: [{ drag: { axis: "Horizontal", distance: -1000, unit: "Node", maxStepsPerGesture: 1 } }],
+    inputs: [
+      { pan: { axis: "Horizontal", moves: { travel: { distance: -1000, unit: "Node" } }, maxStepsPerGesture: 1 } },
+    ],
   }}
   onValue={(event) => event.tag === "Settled" && setSide(event.value)}
 >
@@ -682,7 +709,7 @@ value one step, and the host animates the same turn and reports `Settled`, which
 
 ### Dragging to confirm
 
-A knob that slides along its track. The value is 0 at the start and 1 at the end, and a drag across the track's room
+A knob that slides along its track. The value is 0 at the start and 1 at the end, and a pan across the track's room
 moves it one step.
 
 ```tsx
@@ -691,10 +718,16 @@ moves it one step.
     value={{
       id: "confirm",
       initial: confirmed ? 1 : 0,
+      min: 0,
+      max: 1,
       animation: { spring: [300, 0] },
       action: "confirm",
       label: "Confirm",
-      inputs: [{ drag: { axis: "Horizontal", distance: 1000, unit: "ParentRoom", maxStepsPerGesture: 1 } }],
+      inputs: [
+        {
+          pan: { axis: "Horizontal", moves: { travel: { distance: 1000, unit: "ParentRoom" } }, maxStepsPerGesture: 1 },
+        },
+      ],
     }}
     onValue={(event) => event.tag === "Settled" && event.value === 1 && confirm()}
     drive={{
@@ -712,7 +745,8 @@ moves it one step.
 ```
 
 A release short of halfway springs back to 0 and reports `Settled { value: 0 }`. Past halfway it rests at the end and
-reports `Settled { value: 1 }`. A slider with stops uses the same value with more steps.
+reports `Settled { value: 1 }`. A pan to the left holds the knob at the start. A slider with stops uses the same value
+with more steps and no bounds but its ends.
 
 ### A material on tilt and time
 
@@ -779,10 +813,14 @@ the cover is erased it moves to 1, which fades out the rest.
     value={{
       id: "cover",
       initial: revealed ? 1 : 0,
+      min: 0,
+      max: 1,
       animation: { timed: [300, { cubicBezier: [0.42, 0, 0.58, 1] }] },
       action: "cover",
       label: "Reveal",
-      inputs: [{ scratch: { radius: 18, stepAt: 600 } }],
+      inputs: [
+        { pan: { moves: { paint: { brush: { round: { radius: 18 } }, perStep: 600 } }, maxStepsPerGesture: 1 } },
+      ],
     }}
     onValue={(event) => event.tag === "Settled" && event.value === 1 && setRevealed(true)}
     drive={{
@@ -794,17 +832,18 @@ the cover is erased it moves to 1, which fades out the rest.
       ],
     }}
   >
-    <Materials layers={[{ material: SCRATCH_FOIL, args: [{ tag: "SamplerFloat", value: { scratch: "cover" } }] }]}>
+    <Materials layers={[{ material: SCRATCH_FOIL, args: [{ tag: "SamplerFloat", value: { mask: "cover" } }] }]}>
       <Cover />
     </Materials>
   </Box>
 </Box>
 ```
 
-The cover is erased under the finger on the device. The material reads the erased cells to draw flaking edges, and
-without materials the plain `Cover` is erased the same way. The product hears `Settled { value: 1 }` once and keeps the
-result in its own state, so the cover starts at 1 on the next stream. A tap reveal is the same value with `{ tap: {} }`
-among its inputs, and a dissolve is a material's threshold driven from the value through a `Driven` argument.
+The cover is erased under the finger on the device, and the value is the share erased, so a hint could fade from it. The
+material reads the painted cells to draw flaking edges, and without materials the plain `Cover` is erased the same way.
+The product hears `Settled { value: 1 }` once and keeps the result in its own state, so the cover starts at 1 on the
+next stream. A tap reveal is the same value with `{ tap: {} }` among its inputs, and a dissolve is a material's
+threshold driven from the value through a `Driven` argument.
 
 ### A status that appears, changes and leaves
 
