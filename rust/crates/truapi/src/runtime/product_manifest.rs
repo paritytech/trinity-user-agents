@@ -203,13 +203,13 @@ pub struct CachedManifest {
 /// Encode a root manifest the way the core caches it, for a host that seeds a
 /// grant instead of resolving one.
 ///
-/// Write the bytes under [`CoreStorageKey::product_manifest`] for the product the
-/// manifest belongs to. `run` is the [`Stack::run`](crate::platform::Stack::run)
-/// of the stack the host runs; the core ignores an entry stamped with any
-/// other. The core reads that entry before it consults the Asset Hub, so a
-/// seeded manifest answers a grant on a host with no dotNS access at
-/// all — which is what makes a cross-product flow reachable locally, before
-/// either product is deployed.
+/// Write the bytes under [`CoreStorageKey::product_manifest`] for the product
+/// the manifest belongs to. `run` is the
+/// [`Stack::run`](crate::platform::Stack::run) of the stack the host runs; the
+/// core ignores an entry stamped with any other run, or with none. The core
+/// reads that entry before it consults the Asset Hub, so a seeded manifest
+/// answers a grant on a host with no dotNS access at all — which is what makes
+/// a cross-product flow reachable locally, before either product is deployed.
 ///
 /// `json` is `None` for a product that publishes no manifest, the outcome the
 /// core caches for the same lifetime as a document. `fetched_at_secs` is when

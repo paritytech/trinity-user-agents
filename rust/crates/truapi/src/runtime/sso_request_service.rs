@@ -174,9 +174,10 @@ pub struct SsoRequestService {
 	selection: Mutex<Selection>,
 	owner: Arc<dyn PairedSessionOwner>,
 	session_store_activation: futures::lock::Mutex<()>,
-	/// The username lookup of the session installed last. Replacing it, or
-	/// dropping the service, stops it, and a lookup stopped while it waits on
-	/// dotNS writes nothing.
+	/// The username lookup of the session last restored from the slot or
+	/// passed in by the host; a login starts none. Replacing it, or dropping
+	/// the service, stops it, and a lookup stopped while it waits on dotNS
+	/// writes nothing.
 	username_lookup: Mutex<Option<BackgroundTask>>,
 	#[cfg(test)]
 	external_session_activation_pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,

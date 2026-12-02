@@ -501,11 +501,11 @@ fn device_encryption_key_outlives_pairing_user_switches() {
 	);
 }
 
-/// A pairing login writes product KV before its username is known, so the
-/// bootstrap directory's products must follow the first resolved user
-/// instead of being stranded outside every identity namespace.
+/// A pairing login writes product KV before its account connects, so the
+/// bootstrap directory's products must follow the first account that does
+/// instead of being stranded outside every account's directory.
 #[test]
-fn product_storage_written_before_the_username_carries_into_the_resolved_user() {
+fn product_storage_written_before_the_account_connects_carries_into_its_directory() {
 	let temporary = tempdir().expect("create pairing storage root");
 	let network_dir = temporary.path().join("testnet");
 	let product_key = ProductStorageKey::new(ProductId::for_test("product.dot"), "theme");

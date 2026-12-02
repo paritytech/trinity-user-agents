@@ -573,10 +573,12 @@ fn a_slot_written_during_an_activation_ends_the_selected_session_only_for_anothe
 	);
 }
 
-/// The lookup after an external activation of the session names it without
-/// storing it, and the lookup started when the session was installed from the
-/// slot, which knows the blob there, can finish after it. In either order the
-/// slot is rewritten with the usernames.
+/// A product asking for the usernames of a session can name it before the
+/// lookup started when it was installed from the slot answers, and does not
+/// store them when it could not read the slot. That lookup, which knows the
+/// blob it came from, then finds the session already named and still stores
+/// the usernames. In the other order the product's lookup finds nothing left
+/// to do, so the slot ends up with the usernames either way.
 #[test]
 fn a_lookup_that_finds_its_session_already_named_still_stores_it() {
 	let stored_after = |knows_the_slot_in_turn: [bool; 2]| {

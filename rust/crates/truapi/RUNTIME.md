@@ -387,9 +387,10 @@ A lookup that fails changes nothing, so after a wipe a device that is offline
 shows the usernames from before it. A lookup that changes them, including one
 that finds no username and clears them, announces `Connected` again, to
 `account.connection_status_subscribe` and as `AuthState::Connected`. It also
-rewrites the `AuthSession` slot while the slot still holds the blob the session
-came from. A signing host replaces the username its host passed only with one
-dotNS holds, since the host may have it from elsewhere.
+stores them in the `AuthSession` slot, but only over a blob of the same session,
+so an empty slot and another account's sign-in are left alone. A signing host
+replaces the username its host passed only with one dotNS holds, since the host
+may have it from elsewhere.
 
 ### Core database
 
