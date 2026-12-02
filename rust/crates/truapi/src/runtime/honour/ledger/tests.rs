@@ -76,7 +76,7 @@ impl Harness {
 /// A product finds its vote by the subject alone and follows it to
 /// finality. A block that the chain retracts moves it back to `Pending`.
 #[test]
-fn a_vote_reports_its_status_until_it_is_finalized() {
+fn vote_status_through_finality() {
 	let harness = Harness::new();
 	assert_eq!(harness.status("game.dot", 1), Status::None);
 	let events = harness.chain.script_watch();
@@ -97,7 +97,7 @@ fn a_vote_reports_its_status_until_it_is_finalized() {
 /// The ledger lives in the core database, so a vote registered before a
 /// crash has the same status and point after the host starts again.
 #[test]
-fn a_vote_retains_its_status_and_point_after_a_restart() {
+fn vote_status_and_point_after_restart() {
 	let (_dir, db) = open_temporary_core_db();
 	let product = ProductId::for_test("game.dot");
 	let record = HonourRecord { action: VOTE, point_alias: [0; 32], subject_alias: [1; 32] };
@@ -120,7 +120,7 @@ fn a_vote_retains_its_status_and_point_after_a_restart() {
 
 /// A status reports only what the asking product started.
 #[test]
-fn a_vote_shows_only_to_the_product_that_started_it() {
+fn vote_status_per_product() {
 	let harness = Harness::new();
 
 	harness.register("game.dot", 0, 1, 1).unwrap();
@@ -133,7 +133,7 @@ fn a_vote_shows_only_to_the_product_that_started_it() {
 /// The chain rejects the second transaction through one point or on one
 /// subject after the user confirmed it, so the ledger rejects it first.
 #[test]
-fn a_vote_on_a_point_or_subject_in_progress_is_rejected() {
+fn registration_conflict_on_point_or_subject() {
 	let harness = Harness::new();
 	harness.register("game.dot", 0, 1, 1).unwrap();
 
@@ -152,7 +152,7 @@ fn a_vote_on_a_point_or_subject_in_progress_is_rejected() {
 /// A vote the node rejected is never included, so it frees its point and
 /// subject for the next one.
 #[test]
-fn a_rejected_vote_fails_and_frees_its_point() {
+fn rejected_vote_failure_and_point_release() {
 	let harness = Harness::new();
 	harness.chain.state().validation = Ok(ValidationResult::Invalid(TransactionInvalid::Stale));
 

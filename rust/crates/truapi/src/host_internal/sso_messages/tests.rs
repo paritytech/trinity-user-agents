@@ -182,7 +182,7 @@ fn late_remote_message_variants_match_host_papp_order() {
 /// A paired host and its phone run different builds, so the Honour messages
 /// retain their indices and their responses decode on the other side.
 #[test]
-fn honour_messages_take_indices_25_to_28() {
+fn honour_message_indices_25_to_28() {
 	let subject = truapi::latest::HonourSubject::Product("chess.dot".to_owned());
 	let caller = ProductId::for_test("caller.dot");
 	let operation = ProductRequest {

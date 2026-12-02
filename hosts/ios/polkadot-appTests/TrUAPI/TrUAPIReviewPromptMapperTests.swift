@@ -216,7 +216,7 @@ struct TrUAPIReviewPromptMapperTests {
     }
 
     @Test
-    func mapsHonourVoteThatMovesAPointFromAnotherSubject() {
+    func mapsHonourVoteRemovingOtherSubjectVote() {
         let request = mapper.makeActionRequest(from: HonourReview(
             callingProductId: callerId,
             subject: .product("chess.dot"),
@@ -233,7 +233,7 @@ struct TrUAPIReviewPromptMapperTests {
     }
 
     @Test
-    func mapsHonourClearOfTheVoteOnThisSubject() {
+    func mapsHonourClearOfThisSubjectVote() {
         let request = mapper.makeActionRequest(from: HonourReview(
             callingProductId: callerId,
             subject: .product("chess.dot"),
@@ -250,7 +250,7 @@ struct TrUAPIReviewPromptMapperTests {
     }
 
     @Test
-    func mapsHonourNoticeWithItsTime() {
+    func mapsHonourNoticeTime() {
         let request = mapper.makeActionRequest(from: HonourReview(
             callingProductId: callerId,
             subject: .product("chess.dot"),

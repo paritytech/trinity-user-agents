@@ -17,7 +17,7 @@ private val SESSION_ID = SsoSessionId("session")
 /** `ProductRequest<HonourOperation>` and `ProductRequest<HonourStatusQuery>` as the core encodes them. */
 class SsoHonourMessageTest {
     @Test
-    fun `a forwarded vote decodes as an Honour submission`() {
+    fun `forwarded vote decoding`() {
         // Message id "r", V1, HonourRequest, calling product "game.dot", Product("chess.dot"), Vote(Down).
         val encoded = bytes("04 72 00 19 20") + "game.dot".encodeToByteArray() +
             bytes("00 24") + "chess.dot".encodeToByteArray() + bytes("00 01")
@@ -30,7 +30,7 @@ class SsoHonourMessageTest {
     }
 
     @Test
-    fun `a forwarded status query decodes as an Honour status request`() {
+    fun `forwarded status query decoding`() {
         // Message id "r", V1, HonourStatusRequest, calling product "game.dot", Product("chess.dot").
         val encoded = bytes("04 72 00 1b 20") + "game.dot".encodeToByteArray() +
             bytes("00 24") + "chess.dot".encodeToByteArray()
@@ -42,7 +42,7 @@ class SsoHonourMessageTest {
 
     /** The paired host fails the call at once with `Unsupported` instead of waiting out its timeout. */
     @Test
-    fun `each request is answered with the core's Unsupported error`() {
+    fun `Unsupported response encoding`() {
         val submit = request(HonourRequestKind.SUBMIT)
         val status = request(HonourRequestKind.STATUS)
 
@@ -55,7 +55,7 @@ class SsoHonourMessageTest {
     }
 
     @Test
-    fun `an Unsupported answer decodes back to the error`() {
+    fun `Unsupported response round trip`() {
         val answer = request(HonourRequestKind.SUBMIT)
             .responseWith(SsoSessionResponse.Content.HonourUnsupported(HonourRequestKind.SUBMIT))
 

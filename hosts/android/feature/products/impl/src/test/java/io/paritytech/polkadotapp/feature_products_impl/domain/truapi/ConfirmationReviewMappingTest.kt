@@ -450,7 +450,7 @@ class ConfirmationReviewMappingTest {
     }
 
     @Test
-    fun `honour vote maps a removed vote on another subject`() {
+    fun `honour vote with removed vote on other subject`() {
         val review = honourReview(
             action = HonourAction.Vote(HonourDirection.UP),
             sheet = HonourSheet.Confirm(removed = HonourRemovedVote.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u)),
@@ -468,7 +468,7 @@ class ConfirmationReviewMappingTest {
     }
 
     @Test
-    fun `honour clear maps the removed vote on this subject`() {
+    fun `honour clear with removed vote on this subject`() {
         val review = honourReview(
             action = HonourAction.Clear,
             sheet = HonourSheet.Confirm(removed = HonourRemovedVote.ThisSubject(direction = HonourDirection.UP, voteTime = 9u)),
@@ -486,7 +486,7 @@ class ConfirmationReviewMappingTest {
     }
 
     @Test
-    fun `honour notices map their reason and time`() {
+    fun `honour notice reason and time`() {
         val change = honourReview(HonourAction.Vote(HonourDirection.DOWN), HonourSheet.Notice(HonourNotice.ChangeTooSoon(availableAt = 5u)))
         val clear = honourReview(HonourAction.Clear, HonourSheet.Notice(HonourNotice.ClearTooSoon(availableAt = 6u)))
 

@@ -79,7 +79,7 @@ fn vote(
 /// A product can tell a host that cannot vote from a vote that failed, and
 /// the user sees no sheet for a vote the host cannot cast.
 #[test]
-fn a_people_chain_without_honour_answers_unsupported_without_a_sheet() {
+fn people_chain_without_honour_unsupported() {
 	let platform = Arc::new(StubPlatform {
 		rpc_method_responses: people_chain(PEOPLE_METADATA_WITHOUT_HONOUR),
 		..Default::default()
@@ -96,7 +96,7 @@ fn a_people_chain_without_honour_answers_unsupported_without_a_sheet() {
 /// A product learns that the user is not a full person only after the user
 /// saw a sheet that states it, so calling `vote` does not probe personhood.
 #[test]
-fn a_user_in_no_people_ring_sees_a_notice_before_the_product_gets_not_eligible() {
+fn not_eligible_after_notice_sheet() {
 	let mut answers = people_chain(PEOPLE_METADATA);
 	answers.extend([
 		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
@@ -134,7 +134,7 @@ fn a_user_in_no_people_ring_sees_a_notice_before_the_product_gets_not_eligible()
 /// A product subscribes after its own vote or clear, so with none on this
 /// host the subscription reports `None` and ends instead of polling forever.
 #[test]
-fn a_status_subscription_with_nothing_to_follow_reports_none_and_ends() {
+fn status_subscription_end_after_none() {
 	let (_dir, runtime) = active_runtime(Arc::new(StubPlatform::default()));
 	let request = HostHonourStatusSubscribeRequest::V1(v01::HostHonourStatusSubscribeRequest {
 		subject: v01::HonourSubject::Product("chess.dot".to_owned()),

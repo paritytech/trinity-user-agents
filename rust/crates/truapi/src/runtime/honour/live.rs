@@ -40,7 +40,7 @@ fn env_bytes(name: &str) -> [u8; 32] {
 /// subject plans `AlreadyVoted`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a People node whose ring includes the test key"]
-async fn live_vote_is_followed_to_finality_and_recorded_on_the_users_point() {
+async fn live_vote_finality_and_point_record() {
 	let url = std::env::var("TRUAPI_LIVE_PEOPLE_WS").unwrap();
 	let genesis = H256(env_bytes("TRUAPI_LIVE_PEOPLE_GENESIS"));
 	let candidates = [CollectionCandidate {

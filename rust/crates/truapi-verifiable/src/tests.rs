@@ -73,7 +73,7 @@ fn a_proof_verifies_against_the_ring_commitment() {
 /// vote over its subject and point, derives the same aliases the key has in
 /// each context on its own.
 #[test]
-fn a_multi_context_proof_verifies_with_each_context_alias() {
+fn multi_context_proof_alias_per_context() {
 	let ring = [key(1), key(2), key(3)];
 	let contexts = [[7; 32], [8; 32]];
 	let (proof, aliases): (Vec<u8>, Vec<[u8; 32]>) = answer(prove_multi_context(

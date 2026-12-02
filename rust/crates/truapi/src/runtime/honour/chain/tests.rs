@@ -15,7 +15,7 @@ const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
 /// A runtime from before individuality-community PR 257 stores every point as
 /// a vote and has no `clear`. Reading it as the later layout fails every vote.
 #[test]
-fn a_runtime_before_clear_reads_as_without_clear() {
+fn runtime_before_clear_detection() {
 	let metadata = Metadata::decode(PEOPLE_METADATA).unwrap();
 
 	assert_eq!(
@@ -25,7 +25,7 @@ fn a_runtime_before_clear_reads_as_without_clear() {
 }
 
 #[test]
-fn a_runtime_without_the_pallet_has_no_honour() {
+fn runtime_without_honour_pallet_detection() {
 	let metadata = Metadata::decode(PEOPLE_METADATA_WITHOUT_HONOUR).unwrap();
 
 	assert_eq!(HonourPallet::read(&metadata), None);
@@ -35,7 +35,7 @@ fn a_runtime_without_the_pallet_has_no_honour() {
 /// user's aliases differ from the chain's. The vectors come from the
 /// pallet's own `context::subject` and `context::point`.
 #[test]
-fn contexts_match_the_pallet() {
+fn pallet_alias_contexts() {
 	let hex = |bytes: [u8; 32]| hex::encode(bytes);
 
 	assert_eq!(
@@ -68,14 +68,14 @@ fn down_vote() -> PointInfo {
 /// A runtime without `clear` stores every point as the pallet's `PointInfo`
 /// struct, whose second direction variant takes from the score.
 #[test]
-fn points_without_clear_decode_as_a_vote() {
+fn point_decoding_without_clear() {
 	assert_eq!(decode_point(HonourRuntime::WithoutClear, &stored_vote()).unwrap(), down_vote());
 }
 
 /// A runtime with `clear` stores the `PointInfo` enum, whose first variant is
 /// the same vote and second a cleared point.
 #[test]
-fn points_with_clear_decode_a_vote_or_a_cleared_point() {
+fn point_decoding_with_clear() {
 	let active = [&[0][..], &stored_vote()].concat();
 	let cleared = [&[1][..], &9u64.to_le_bytes()].concat();
 

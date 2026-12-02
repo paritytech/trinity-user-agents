@@ -49,7 +49,7 @@ fn free(point: u8) -> PointChoice {
 /// The runtime rejects a second vote in the same direction, and any second
 /// vote before `clear` exists, after the user confirmed it.
 #[test]
-fn a_vote_the_runtime_rejects_is_already_voted() {
+fn repeat_vote_notice() {
 	let points = points(&[(3, vote(SUBJECT_ALIAS, Up, 0))]);
 
 	assert_eq!(
@@ -65,7 +65,7 @@ fn a_vote_the_runtime_rejects_is_already_voted() {
 /// The runtime takes a change of direction only through the point of the
 /// vote, once that point thawed.
 #[test]
-fn a_change_of_direction_moves_the_point_of_the_vote() {
+fn direction_change_point() {
 	let thawed = points(&[(3, vote(SUBJECT_ALIAS, Up, NOW - FREEZE))]);
 	let frozen = points(&[(3, vote(SUBJECT_ALIAS, Up, NOW - 10))]);
 
@@ -81,7 +81,7 @@ fn a_change_of_direction_moves_the_point_of_the_vote() {
 
 /// A free point costs the user nothing, so it is used before any other.
 #[test]
-fn a_new_vote_takes_the_first_free_point() {
+fn new_vote_first_free_point() {
 	let points = points(&[(0, vote(OTHER_ALIAS, Up, 0))]);
 
 	assert_eq!(user(&points).plan_vote(&SUBJECT_ALIAS, Up, WithClear), Ok(free(1)));
@@ -89,7 +89,7 @@ fn a_new_vote_takes_the_first_free_point() {
 
 /// A cleared point contains no vote, so it is used before a vote moves.
 #[test]
-fn without_a_free_point_a_thawed_cleared_point_is_used_before_a_vote_moves() {
+fn cleared_point_preference_over_vote_move() {
 	let points = all_used(|point| match point {
 		9 => PointInfo::Cleared { cleared_at: NOW - FREEZE },
 		_ => vote(OTHER_ALIAS, Up, 0),
@@ -100,7 +100,7 @@ fn without_a_free_point_a_thawed_cleared_point_is_used_before_a_vote_moves() {
 
 /// The sheet shows the vote on another subject that the new vote removes.
 #[test]
-fn without_a_free_point_the_vote_cast_longest_ago_moves() {
+fn oldest_vote_move_without_free_point() {
 	let points =
 		all_used(|point| vote(OTHER_ALIAS, Down, if point == 7 { 0 } else { NOW - FREEZE }));
 
@@ -114,7 +114,7 @@ fn without_a_free_point_the_vote_cast_longest_ago_moves() {
 }
 
 #[test]
-fn without_a_movable_point_the_notice_shows_when_the_first_thaws() {
+fn no_point_notice_with_first_thaw_time() {
 	let points = all_used(|point| vote(OTHER_ALIAS, Up, NOW - 50 + u64::try_from(point).unwrap()));
 
 	assert_eq!(
@@ -126,7 +126,7 @@ fn without_a_movable_point_the_notice_shows_when_the_first_thaws() {
 /// The chain rejects the second of two transactions through one point, and
 /// the second vote on one subject, after their users confirmed them.
 #[test]
-fn votes_and_clears_in_progress_reserve_their_point_and_subject() {
+fn in_progress_point_and_subject_reservation() {
 	let points = points(&[(1, vote(OTHER_ALIAS, Up, 0))]);
 	let on_subject = [Reservation { point_alias: alias(0), subject_alias: SUBJECT_ALIAS }];
 	let on_free_point = [Reservation { point_alias: alias(0), subject_alias: [9; 32] }];
@@ -144,7 +144,7 @@ fn votes_and_clears_in_progress_reserve_their_point_and_subject() {
 }
 
 #[test]
-fn a_clear_withdraws_the_vote_once_its_point_thawed() {
+fn clear_after_point_thaw() {
 	let thawed = points(&[(4, vote(SUBJECT_ALIAS, Down, NOW - FREEZE))]);
 	let frozen = points(&[(4, vote(SUBJECT_ALIAS, Down, NOW - 10))]);
 
