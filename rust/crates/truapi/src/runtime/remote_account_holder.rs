@@ -9,7 +9,7 @@ use super::{
 		AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, Allowance,
 		AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
 		CreateTransactionAuthorityRequest, GrantKeeping, SignPayloadAuthorityRequest,
-		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution,
+		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution, honour_caller,
 		require_current_session,
 	},
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure, validate_owner_listing},
@@ -444,7 +444,7 @@ impl AccountHolder for RemoteAccountHolder {
 		operation: HonourOperation,
 		_prompt: &crate::runtime::authority::ReviewPrompt<'_>,
 	) -> Result<(), HonourError> {
-		let calling_product_id = calling_product(&invocation)?;
+		let calling_product_id = honour_caller(&invocation)?;
 		self.call(&invocation, ProductRequest { calling_product_id, payload: operation })
 			.await?
 	}
@@ -454,7 +454,7 @@ impl AccountHolder for RemoteAccountHolder {
 		invocation: AccountInvocation<'_>,
 		query: HonourStatusQuery,
 	) -> HonourStatusResponse {
-		let calling_product_id = calling_product(&invocation)?;
+		let calling_product_id = honour_caller(&invocation)?;
 		self.call(&invocation, ProductRequest { calling_product_id, payload: query })
 			.await?
 	}
@@ -621,13 +621,6 @@ fn unexpected_resource(label: &str, resource: &SsoAllocatedResource) -> Authorit
 	AuthorityError::Unknown {
 		reason: format!("Unexpected {label} response resource: {}", <&str>::from(resource)),
 	}
-}
-
-/// The product a Honour request is forwarded for.
-fn calling_product(invocation: &AccountInvocation<'_>) -> Result<ProductId, HonourError> {
-	invocation.caller.product_id().cloned().ok_or_else(|| HonourError::HostFailure {
-		reason: "the caller is not a product".to_owned(),
-	})
 }
 
 #[cfg(test)]

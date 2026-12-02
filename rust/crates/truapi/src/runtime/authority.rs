@@ -313,6 +313,14 @@ impl From<AuthorityError> for HonourError {
 	}
 }
 
+/// The product an Honour request is for. Fails when the transport carries no
+/// product.
+pub fn honour_caller(invocation: &AccountInvocation<'_>) -> Result<ProductId, HonourError> {
+	invocation.caller.product_id().cloned().ok_or_else(|| HonourError::HostFailure {
+		reason: "the caller is not a product".to_owned(),
+	})
+}
+
 impl From<AuthorityError> for HostAccountSignVrfError {
 	fn from(err: AuthorityError) -> Self {
 		match err {
@@ -734,8 +742,8 @@ pub trait AccountHolder: Send + Sync + 'static {
 
 	/// Submit the user's Honour vote or clear with the personhood key.
 	///
-	/// The holder on the device with the key reads the user's points, asks
-	/// `prompt` to show the sheet it builds from them, then registers the
+	/// The holder on the device with the key reads the user's points, shows
+	/// the sheet it builds from them through `prompt`, then registers the
 	/// transaction with the durable engine. A user who declines yields
 	/// [`HonourError::Declined`]. A paired holder forwards the request and
 	/// does not use `prompt`.
@@ -747,7 +755,7 @@ pub trait AccountHolder: Send + Sync + 'static {
 	) -> Result<(), HonourError>;
 
 	/// The status of the caller's latest Honour vote or clear on the subject
-	/// `query` names, once it differs from `query.last_seen`.
+	/// in `query`.
 	async fn honour_status(
 		&self,
 		invocation: AccountInvocation<'_>,

@@ -1,24 +1,22 @@
 //! Honour votes and clears as the signed-in wallet session:
 //! [`WalletAccountHolder::submit_honour`] and
-//! [`WalletAccountHolder::honour_status`].
+//! [`WalletAccountHolder::read_honour_status`].
 
-use core::time::Duration;
-
-use futures::{FutureExt, StreamExt};
 use tracing::warn;
-use truapi::latest::{HonourAction, HostHonourStatusSubscribeItem};
+use truapi::latest::{HonourAction, HonourSubject, HostHonourStatusSubscribeItem};
 
 use super::WalletAccountHolder;
 use crate::{
-	ProductId,
-	host_internal::sso_messages::{HonourError, HonourOperation, HonourStatusQuery},
+	host_internal::sso_messages::{HonourError, HonourOperation},
 	platform::{HonourNotice, HonourReview, HonourSheet, UserConfirmationReview},
 	runtime::{
-		authority::{AccountHolder, AccountInvocation, ReviewPrompt},
+		authority::{
+			AccountHolder, AccountInvocation, AuthorityError, ReviewPrompt, honour_caller,
+		},
 		honour::{
-			BestowCallArgs, ClearCallArgs, ClearPlan, HonourAuthExtension, HonourChain,
-			HonourLedger, HonourRecord, HonourRuntime, RegisterError, Subject, UserPoints,
-			VotePlan, point_context, subject_context,
+			BestowCallArgs, ClearCallArgs, HonourAuthExtension, HonourChain, HonourLedger,
+			HonourRecord, HonourRuntime, RegisterError, Subject, UserPoints, point_context,
+			subject_context,
 		},
 		statement_allowance::{
 			PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection,
@@ -26,10 +24,6 @@ use crate::{
 		},
 	},
 };
-
-/// How long a status query waits for a change before it answers with the
-/// status the caller has.
-const STATUS_WAIT: Duration = Duration::from_secs(60);
 
 impl From<StatementAllowanceError> for HonourError {
 	fn from(error: StatementAllowanceError) -> Self {
@@ -61,12 +55,13 @@ impl From<HonourNotice> for HonourError {
 }
 
 impl WalletAccountHolder {
-	/// Submits the vote or clear `operation` asks for with the session's
+	/// Submits the vote or clear in `operation` with the session's
 	/// full-personhood key, after `prompt` showed the user the sheet built
 	/// from their points. Returns once the durable engine follows it.
 	///
 	/// Every error that depends on the user's votes or personhood comes after
 	/// `prompt` showed a sheet stating it, so a product cannot probe them.
+	/// Requests run one at a time, so two of them never pick the same point.
 	pub async fn submit_honour(
 		&self,
 		invocation: AccountInvocation<'_>,
@@ -75,7 +70,7 @@ impl WalletAccountHolder {
 	) -> Result<(), HonourError> {
 		let subject =
 			Subject::try_new(&operation.subject).map_err(|_| HonourError::InvalidSubject)?;
-		let product = calling_product(&invocation)?;
+		let product = honour_caller(&invocation)?;
 		let people = self.chain_client("Honour", self.services.stack().chains().people).await;
 		let people = people.map_err(|error| {
 			warn!(%error, "Honour could not open a People chain client");
@@ -84,14 +79,21 @@ impl WalletAccountHolder {
 		let metadata = self.services.chain_context.get(&people).await?.metadata;
 		let chain = HonourChain::new(people.rpc(), &metadata).ok_or(HonourError::Unsupported)?;
 		let ledger = self.honour_ledger()?;
-		if operation.action == HonourAction::Clear && chain.runtime == HonourRuntime::WithoutClear {
+		let runtime = chain.pallet.runtime;
+		if operation.action == HonourAction::Clear && runtime == HonourRuntime::WithoutClear {
 			return Err(HonourError::Unsupported);
 		}
 		let signer = self.personhood_signer(invocation.session).await?;
 		let alias = |context: [u8; 32]| signer.alias(PersonhoodCollection::People, &context);
 		let subject_id = subject.id();
 		let subject_alias = alias(subject_context(&subject_id))?;
-		if ledger.is_pending(&product, &subject_alias).await.map_err(ledger_failure)? {
+		let _one_at_a_time = self.honour_submissions.lock().await;
+		let status = ledger.status(&product, &subject_alias).await.map_err(ledger_failure)?;
+		if matches!(
+			status,
+			HostHonourStatusSubscribeItem::Pending { .. } |
+				HostHonourStatusSubscribeItem::InBlock { .. }
+		) {
 			return Err(HonourError::InProgress);
 		}
 
@@ -104,8 +106,10 @@ impl WalletAccountHolder {
 			})
 		};
 		let notify = |reason: HonourNotice| async {
-			let _closed = prompt(review(HonourSheet::Notice { reason: reason.clone() })).await;
-			Err(HonourError::from(reason))
+			match prompt(review(HonourSheet::Notice { reason: reason.clone() })).await {
+				Ok(()) | Err(AuthorityError::Rejected) => Err(HonourError::from(reason)),
+				Err(error) => Err(error.into()),
+			}
 		};
 
 		let people_only = [PersonhoodCollection::People];
@@ -124,33 +128,18 @@ impl WalletAccountHolder {
 			points: &points,
 			in_progress: &in_progress,
 			now: chain.now().await?,
-			freeze: chain.point_freeze,
+			freeze: chain.pallet.point_freeze,
 		};
-		let (point, removed) = match operation.action {
-			HonourAction::Vote(direction) => {
-				match user.plan_vote(&subject_alias, direction, chain.runtime) {
-					VotePlan::Cast { point, removed } => (point, removed),
-					VotePlan::InProgress => return notify(HonourNotice::InProgress).await,
-					VotePlan::AlreadyVoted => return notify(HonourNotice::AlreadyVoted).await,
-					VotePlan::ChangeTooSoon { available_at } => {
-						return notify(HonourNotice::ChangeTooSoon { available_at }).await;
-					},
-					VotePlan::NoPointAvailable { available_at } => {
-						return notify(HonourNotice::NoPointAvailable { available_at }).await;
-					},
-				}
-			},
-			HonourAction::Clear => match user.plan_clear(&subject_alias) {
-				ClearPlan::Clear { point, removed } => (point, Some(removed)),
-				ClearPlan::InProgress => return notify(HonourNotice::InProgress).await,
-				ClearPlan::NotVoted => return notify(HonourNotice::NotVoted).await,
-				ClearPlan::ClearTooSoon { available_at } => {
-					return notify(HonourNotice::ClearTooSoon { available_at }).await;
-				},
-			},
+		let planned = match operation.action {
+			HonourAction::Vote(direction) => user.plan_vote(&subject_alias, direction, runtime),
+			HonourAction::Clear => user.plan_clear(&subject_alias),
+		};
+		let planned = match planned {
+			Ok(planned) => planned,
+			Err(reason) => return notify(reason).await,
 		};
 
-		prompt(review(HonourSheet::Confirm { removed })).await?;
+		prompt(review(HonourSheet::Confirm { removed: planned.removed })).await?;
 		self.require_current_session(invocation.session)?;
 
 		let revision = ring::read_ring_revision(
@@ -164,6 +153,7 @@ impl WalletAccountHolder {
 		let call_valid_from = chain.now().await?;
 		let target = people.extrinsic_target(&self.services.extrinsics);
 		let builder = target.extrinsics.build_mortal_extrinsic(target.genesis);
+		let point = planned.point;
 		let (builder, contexts) = match operation.action {
 			HonourAction::Vote(direction) => {
 				let (pallet, call) = BestowCallArgs::CALL;
@@ -195,37 +185,20 @@ impl WalletAccountHolder {
 		})
 	}
 
-	/// The status of the latest vote or clear of the calling product on the
-	/// subject `query` names, once it differs from `query.last_seen`, or
-	/// `last_seen` again after [`STATUS_WAIT`] without a change.
-	pub async fn honour_status(
+	/// The status of the latest vote or clear of the calling product on
+	/// `subject`.
+	pub async fn read_honour_status(
 		&self,
 		invocation: AccountInvocation<'_>,
-		query: HonourStatusQuery,
+		subject: HonourSubject,
 	) -> Result<HostHonourStatusSubscribeItem, HonourError> {
-		let subject = Subject::try_new(&query.subject).map_err(|_| HonourError::InvalidSubject)?;
-		let product = calling_product(&invocation)?;
+		let subject = Subject::try_new(&subject).map_err(|_| HonourError::InvalidSubject)?;
+		let product = honour_caller(&invocation)?;
 		let ledger = self.honour_ledger()?;
 		let signer = self.personhood_signer(invocation.session).await?;
 		let subject_alias =
 			signer.alias(PersonhoodCollection::People, &subject_context(&subject.id()))?;
-		let mut statuses = ledger.observe(&product, &subject_alias);
-		let changed = async {
-			while let Some(status) = statuses.next().await {
-				let status = status.map_err(ledger_failure)?;
-				if query.last_seen.as_ref() != Some(&status) {
-					return Ok(status);
-				}
-			}
-			Err(HonourError::HostFailure { reason: "the Honour ledger stopped".to_owned() })
-		};
-		let Some(last_seen) = query.last_seen.clone() else {
-			return changed.await;
-		};
-		futures::select_biased! {
-			status = changed.fuse() => status,
-			() = futures_timer::Delay::new(STATUS_WAIT).fuse() => Ok(last_seen),
-		}
+		ledger.status(&product, &subject_alias).await.map_err(ledger_failure)
 	}
 
 	fn honour_ledger(&self) -> Result<HonourLedger, HonourError> {
@@ -234,12 +207,6 @@ impl WalletAccountHolder {
 			.map(HonourLedger::new)
 			.ok_or(HonourError::Unsupported)
 	}
-}
-
-fn calling_product(invocation: &AccountInvocation<'_>) -> Result<ProductId, HonourError> {
-	invocation.caller.product_id().cloned().ok_or_else(|| HonourError::HostFailure {
-		reason: "the caller is not a product".to_owned(),
-	})
 }
 
 fn ledger_failure(error: impl ToString) -> HonourError {

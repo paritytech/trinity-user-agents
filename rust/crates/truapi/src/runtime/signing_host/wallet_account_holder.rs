@@ -75,6 +75,11 @@ pub struct WalletAccountHolder {
 	/// otherwise each generate a secret and persist it, leaving peers
 	/// addressing an overwritten key.
 	device_encryption_secret: futures::lock::Mutex<Option<[u8; 32]>>,
+	/// Locked by each Honour vote or clear from reading the votes in progress
+	/// until its transaction is registered, so two of them never pick the
+	/// same point.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_submissions: futures::lock::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -217,6 +222,8 @@ impl WalletAccountHolder {
 			lifecycle: Mutex::new(WalletState::default()),
 			session_state: SessionState::new(),
 			device_encryption_secret: futures::lock::Mutex::new(None),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_submissions: futures::lock::Mutex::new(()),
 		}
 	}
 
