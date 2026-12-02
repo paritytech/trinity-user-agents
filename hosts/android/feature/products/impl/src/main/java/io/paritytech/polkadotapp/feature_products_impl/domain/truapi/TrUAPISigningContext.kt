@@ -23,10 +23,13 @@ class TrUAPISigningContext(
 ) : SigningContext {
     private val decision = CompletableDeferred<Boolean>()
 
-    override suspend fun approve(sign: suspend () -> Result<SignedTransaction>): Result<Unit> {
-        decision.complete(true)
-        return Result.success(Unit)
-    }
+    // A sheet that outlives its request, withdrawn while the app was off screen, must not report a signature.
+    override suspend fun approve(sign: suspend () -> Result<SignedTransaction>): Result<Unit> =
+        if (decision.complete(true)) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException("the signing request was withdrawn"))
+        }
 
     /** Also the answer for a dismissed sheet, so an abandoned prompt fails closed. */
     override suspend fun deliverRejection(): Result<Unit> {

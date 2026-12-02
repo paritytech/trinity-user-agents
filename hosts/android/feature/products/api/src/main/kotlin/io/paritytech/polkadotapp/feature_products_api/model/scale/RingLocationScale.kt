@@ -20,8 +20,8 @@ sealed class RingLocationJunctionScale {
 }
 
 /**
- * Shared by the SSO wire and the RFC-0024 registry table, so a ring persisted locally and a ring
- * received from a Host compare as the same bytes.
+ * The SSO wire encoding, which the RFC-0024 registry table stores, so a ring persisted locally and a
+ * ring received from a Host compare as the same bytes.
  */
 @Serializable
 data class RingLocationScale(

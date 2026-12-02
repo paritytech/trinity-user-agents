@@ -10,7 +10,8 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingInt
 import uniffi.truapi.ProductId
 
 interface ProductsRouter : ReturnableRouter, TabRouter {
-    suspend fun openSignTransaction()
+    /** Returns whether the sheet is showing. Navigation is ignored while the app is not on screen. */
+    suspend fun openSignTransaction(): Boolean
     suspend fun closeSignTransaction()
 
     fun openSpaBrowser(payload: SpaBrowserPayload)
@@ -26,8 +27,11 @@ interface ProductsRouter : ReturnableRouter, TabRouter {
     suspend fun openResourceAllocationRequestPrompt()
     suspend fun openCrossProductProofPrompt()
 
-    /** Confirmation prompt for an action the TrUAPI Rust core is about to take. */
-    suspend fun openTrUAPIConfirmation()
+    /**
+     * Confirmation prompt for an action the TrUAPI Rust core is about to take. Returns whether the sheet is
+     * showing, as [openSignTransaction] does.
+     */
+    suspend fun openTrUAPIConfirmation(): Boolean
     suspend fun closeTrUAPIConfirmation()
 
     /** Picker for the one contact a product asked the user to name. */

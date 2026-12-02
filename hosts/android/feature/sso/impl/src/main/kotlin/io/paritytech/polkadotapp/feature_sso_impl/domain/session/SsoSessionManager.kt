@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -66,12 +65,6 @@ class SsoSessionManager @Inject constructor(
 
     suspend fun allSessions(): Map<SsoSessionId, SsoCommunicationSession> {
         return sessionsFlow.first()
-    }
-
-    suspend fun awaitSession(sessionId: SsoSessionId): SsoCommunicationSession {
-        return sessionsFlow
-            .mapNotNull { it[sessionId] }
-            .first()
     }
 
     suspend fun disconnectSession(sessionId: SsoSessionId) {

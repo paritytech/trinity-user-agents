@@ -95,28 +95,45 @@ class TrUAPIConfirmationLauncher @Inject constructor(
             signingAccount = confirmation.account,
         )
         signingContextHolder.set(context)
-        return closingWhenWithdrawn(productsRouter::closeSignTransaction) {
-            productsRouter.openSignTransaction()
-            context.await()
-        }
+        return answeredOnScreen(
+            open = productsRouter::openSignTransaction,
+            decide = context::await,
+            withdraw = {
+                context.onAbandoned()
+                productsRouter.closeSignTransaction()
+            },
+        )
     }
 
     private suspend fun awaitPromptDecision(confirmation: TrUAPIConfirmation.Prompt): Boolean {
         val context = TrUAPIConfirmationContext(confirmation)
         holder.set(context)
-        return closingWhenWithdrawn(productsRouter::closeTrUAPIConfirmation) {
-            productsRouter.openTrUAPIConfirmation()
-            context.await()
-        }
+        return answeredOnScreen(
+            open = productsRouter::openTrUAPIConfirmation,
+            decide = context::await,
+            withdraw = {
+                context.reject()
+                productsRouter.closeTrUAPIConfirmation()
+            },
+        )
     }
 
-    // The core withdraws a request by cancelling its confirmation, and neither sheet can be dismissed
-    // unanswered, so one left open would ask the user about a request nobody waits on.
-    private suspend fun closingWhenWithdrawn(closeSheet: suspend () -> Unit, decide: suspend () -> Boolean): Boolean =
+    /**
+     * A sheet that cannot be shown answers no: nobody could ever answer it, and the core would wait on it
+     * with every later confirmation queued behind.
+     *
+     * The core withdraws a request by cancelling its confirmation. Neither sheet can be dismissed unanswered,
+     * so one left open would ask the user about a request nobody waits on.
+     */
+    private suspend fun answeredOnScreen(
+        open: suspend () -> Boolean,
+        decide: suspend () -> Boolean,
+        withdraw: suspend () -> Unit,
+    ): Boolean =
         try {
-            decide()
+            open() && decide()
         } catch (withdrawn: CancellationException) {
-            withContext(NonCancellable) { closeSheet() }
+            withContext(NonCancellable) { withdraw() }
             throw withdrawn
         }
 }

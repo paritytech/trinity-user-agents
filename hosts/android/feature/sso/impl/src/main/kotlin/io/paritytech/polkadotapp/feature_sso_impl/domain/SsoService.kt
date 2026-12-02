@@ -8,13 +8,13 @@ import io.paritytech.polkadotapp.feature_sso_impl.domain.session.SsoCommunicatio
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.SsoSessionManager
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoHostMessage
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onEach
 import timber.log.Timber
-import uniffi.truapi.HostRejection
 import uniffi.truapi.SsoAccountHolderService
 import uniffi.truapi.SsoRequestOutcome
 import javax.inject.Inject
@@ -61,12 +61,10 @@ class SsoService @Inject constructor(
             return null
         }
 
-        val needsAnswer = try {
-            coreService.handleSsoControl(message.bytes) == null
-        } catch (rejection: HostRejection) {
-            Timber.e(rejection, "Invalid SSO message ${message.id} from ${session.sessionData.name}")
-            false
-        }
+        // Marked whatever the core made of it: a message the core fails on would fail again on every redelivery.
+        val needsAnswer = runCatching { coreService.handleSsoControl(message.bytes) == null }
+            .onFailure { Timber.e(it, "Invalid SSO message ${message.id} from ${session.sessionData.name}") }
+            .getOrDefault(false)
         ssoHandledRequestRepository.markHandled(message)
 
         return SsoRequest(message, session, coreService).takeIf { needsAnswer }
@@ -79,8 +77,10 @@ class SsoService @Inject constructor(
             answeredPairedHost.answering(PairedHost(host.name, host.icon)) {
                 request.coreService.handleSsoRequest(request.message.bytes)
             }
-        } catch (rejection: HostRejection) {
-            Timber.e(rejection, "SSO request ${request.message.id} from ${host.name} was not answered")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Timber.e(failure, "SSO request ${request.message.id} from ${host.name} was not answered")
             return
         }
 

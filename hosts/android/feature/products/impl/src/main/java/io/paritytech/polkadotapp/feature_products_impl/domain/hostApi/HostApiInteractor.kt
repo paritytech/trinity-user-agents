@@ -183,7 +183,7 @@ class HostApiInteractor @Inject constructor(
 
     /**
      * RFC-0023 `host_account_sign_vrf`. Authorization is a per-call user confirmation, owned by
-     * [AccountsProtocol.signVrf] so the SSO Account-Holder path shares it.
+     * [AccountsProtocol.signVrf].
      */
     suspend fun signVrf(
         callingProductId: ProductId,

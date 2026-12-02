@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
@@ -22,7 +23,10 @@ import uniffi.truapi.ProductId
 
 class TrUAPIConfirmationLauncherTest {
     private val signingContexts = SigningContextHolder()
-    private val router: ProductsRouter = mockk(relaxUnitFun = true)
+    private val router: ProductsRouter = mockk(relaxUnitFun = true) {
+        coEvery { openSignTransaction() } returns true
+        coEvery { openTrUAPIConfirmation() } returns true
+    }
     private val answeredPairedHost = AnsweredPairedHost()
     private val launcher =
         TrUAPIConfirmationLauncher(TrUAPIConfirmationContextHolder(), signingContexts, router, answeredPairedHost)
@@ -51,6 +55,17 @@ class TrUAPIConfirmationLauncherTest {
         decision.cancelAndJoin()
 
         coVerify { router.closeTrUAPIConfirmation() }
+    }
+
+    /**
+     * Navigation is ignored while the app is off screen. A sheet nobody can see would hold the core, and every
+     * confirmation queued behind it, until the request is withdrawn.
+     */
+    @Test
+    fun `a sheet that could not be shown answers no`() = runTest {
+        coEvery { router.openTrUAPIConfirmation() } returns false
+
+        assertEquals(false, launcher.awaitDecision(TrUAPIConfirmation.ProductSubtree(product)))
     }
 
     /** A signing review names no paired host, and the sheet's title is where the user learns who is asking. */

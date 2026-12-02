@@ -30,6 +30,7 @@ class ProductsNavigator @Inject constructor(
 ) : BaseNavigator(navigationHolder), ProductsRouter {
     override suspend fun openSignTransaction() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_transactionSignBottomSheet)
+        isCurrentDestination(R.id.transactionSignBottomSheet)
     }
 
     override suspend fun closeSignTransaction() = closeIfShowing(R.id.transactionSignBottomSheet)
@@ -106,6 +107,7 @@ class ProductsNavigator @Inject constructor(
 
     override suspend fun openTrUAPIConfirmation() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiConfirmationBottomSheet)
+        isCurrentDestination(R.id.truapiConfirmationBottomSheet)
     }
 
     override suspend fun closeTrUAPIConfirmation() = closeIfShowing(R.id.truapiConfirmationBottomSheet)
@@ -193,7 +195,8 @@ class ProductsNavigator @Inject constructor(
      * sheet closes itself when it is shown again, because its answer is already given.
      */
     private suspend fun closeIfShowing(destinationId: Int) = withContext(dispatchers.main) {
-        if (isCurrentDestination(destinationId)) back()
+        // Not back(): that finishes the activity when the pop is refused, as it is while the app is off screen.
+        if (isCurrentDestination(destinationId)) navigationHolder.navController?.popBackStack()
     }
 
     override fun openPocketAddCard(payload: PocketAddCardPayload) = performNavigation(
