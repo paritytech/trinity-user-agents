@@ -23,10 +23,14 @@ pub fn version<Request: IntoLatest>(request: Request) -> VersionedRequest<Reques
 
 /// Capture the caller's version and convert its request into `Upgraded`.
 ///
-/// For a method whose versions keep rules that its latest payload cannot
-/// carry. The conversion only moves fields: screening that can fail runs
-/// inside [`VersionedRequest::exec`], so its error reaches the caller in the
-/// caller's version.
+/// Handlers use [`version`]. This is the exception for a method whose older
+/// version carries a field that the latest payload has no form for and that
+/// the handler must still screen, as the icon text of a v0.1 `create_room`:
+/// upgrading first would drop it. `Upgraded` keeps each version's fields, and
+/// its `From` impl is the only place that matches the envelope. The conversion
+/// only moves fields: screening that can fail runs inside
+/// [`VersionedRequest::exec`], so its error reaches the caller in the caller's
+/// version.
 pub fn version_into<Request: Versioned, Upgraded: From<Request>>(
 	request: Request,
 ) -> VersionedRequest<Upgraded> {

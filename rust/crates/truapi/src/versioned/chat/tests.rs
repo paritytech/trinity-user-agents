@@ -65,9 +65,9 @@ fn a_footer_and_a_post_keep_the_first_wire() {
 	assert_eq!(hex::encode(footer.encode()), "0010726f6f6d00");
 }
 
-// A first-SDK product still decodes as a room request. Its own id is only
-// the source of the room id, so the host never stores a room under it. Its
-// icon text has no form in the latest request: the runtime reads it.
+// A first-SDK product still decodes as a room request: its own id becomes the
+// source of the room id, with the default configuration. Its icon text has no
+// form in the latest request, so the conversion leaves the icon out.
 #[test]
 fn a_v01_room_id_becomes_the_source_of_the_host_id() {
 	let room = HostChatCreateRoomRequest::V1(v01::HostChatCreateRoomRequest {

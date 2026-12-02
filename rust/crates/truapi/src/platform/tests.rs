@@ -1668,6 +1668,7 @@ fn a_v1_room_icon_keeps_its_rules_and_names_an_image_or_none() {
 		inline("image/avif", b"\0\0\0\x1cftypavif"),
 		inline("image/png", GIF),
 		"data:image/png;base64,@@@@".to_string(),
+		"data:image/png,%89PNG%0D%0A%1A%0A".to_string(),
 	] {
 		assert_eq!(legacy_chat_room_icon(&no_icon), Ok(None), "{no_icon:?} names no image");
 	}

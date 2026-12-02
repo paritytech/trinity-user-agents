@@ -28,9 +28,10 @@ The icon of a version 2 `createRoom` (`icon?: ImageSource`), the icon change of 
 PNG, JPEG or WebP bytes of at most 64 KiB, the CID of a Bulletin preimage, or a path in the product's archive. Any other
 value fails the screen and fails `createRoom` with `Unknown`.
 
-Version 1 room creation still accepts the same icon inputs, on the same wire. A supported inline image is preserved and
-reaches the host as an `ImageSource` with the same bytes. If a version 1 request supplies an `https` URL or an inline GIF
-or AVIF image, the room is created without a custom icon.
+Version 1 room creation still accepts the same icon inputs, on the same wire. An inline PNG, JPEG or WebP image sent as
+a `data:` URL with a Base64 payload is preserved and reaches the host as an `ImageSource` with the same bytes. If a
+version 1 request supplies an `https` URL, an inline GIF or AVIF image, or a `data:` URL without a Base64 payload, the
+room is created without a custom icon.
 
 A message body, a room description and an empty-room text may carry U+200B (zero width space) and the tag characters
 of subdivision flags, as text a person writes, also in the text of `postMessage`. The other bidi and control characters

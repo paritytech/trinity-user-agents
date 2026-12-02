@@ -1804,11 +1804,14 @@ export interface ChainProvider {
  * answered `Unsupported`. See `OptionalPlatform`.
  *
  * The core bounds and screens the product-supplied fields it forwards. Ids,
- * names and icons on `create_chat_room`, `register_chat_bot`,
- * `post_chat_message` and `set_chat_room_footer` are NFC-normalized and rejected for control and
- * bidi characters. Message bodies are bounded and screened but pass through
- * byte-for-byte, keeping line breaks and tabs, so a product reads back the
- * bytes it sent. Counts and byte budgets are enforced, and any URL a host may
+ * names and icons on `register_chat_bot`, `post_chat_message`,
+ * `set_chat_room_footer` and a v1 `create_chat_room` are NFC-normalized and
+ * rejected for control and bidi characters. A v2 `create_chat_room` keeps the
+ * room id source as the product wrote it and refuses one that NFC or trimming
+ * would change; its name is trimmed and screened the same way but keeps its
+ * characters, without NFC. Message bodies are bounded and screened but pass
+ * through byte-for-byte, keeping line breaks and tabs, so a product reads back
+ * the bytes it sent. Counts and byte budgets are enforced, and any URL a host may
  * fetch or open is restricted to `https` or an inline raster image and
  * delivered as the parser resolved it. The one exception is the node of a HOP
  * media item: it must be one of the HOP nodes the stack lists, exactly as the

@@ -439,9 +439,12 @@ pub fn screen_chat_icon(icon: String) -> Result<String, NativeChatFieldError> {
 }
 
 /// The text form of the room icon that `create_room` carries, for a host that
-/// takes the icon as text: empty for no icon, a `data:` URL with a Base64
-/// payload for an inline image, and the CID for a Bulletin image. The text
-/// form has no archive path, so an archive image is empty.
+/// takes the icon as text.
+///
+/// An inline PNG, JPEG or WebP image becomes a `data:` URL with a Base64
+/// payload, and a Bulletin image its CID. The answer is empty for no icon, for
+/// an archive image, which has no text form, and for inline bytes that are not
+/// PNG, JPEG or WebP.
 #[uniffi::export]
 pub fn chat_room_icon_text(icon: Option<latest::ImageSource>) -> String {
 	crate::platform::chat_room_icon_text(icon.as_ref())
