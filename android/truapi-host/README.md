@@ -183,7 +183,7 @@ On the execution: `publishChatAction` delivers a user's action back to the produ
 
 ## SSO session handling
 
-A host that runs its own SSO transport, with its own pairing, statement store and encryption, hands the core each decrypted message instead of calling `establishPairing` and `resumePairing`. `openSsoService` binds one paired host to the active wallet. It takes the statement account id and the encryption public key the transport answers that host with, and the core rejects the call unless both are the active wallet's own. Activating a local session again, even with the same secret, invalidates every service opened before it.
+A host that runs its own SSO transport, with its own pairing, statement store and encryption, hands the core each decrypted message. `openSsoService` binds one paired host to the active wallet. It takes the statement account id and the encryption public key the transport answers that host with, and the core rejects the call unless both are the active wallet's own. Activating a local session again, even with the same secret, invalidates every service opened before it.
 
 ```kotlin
 val service = runtime.openSsoService(
