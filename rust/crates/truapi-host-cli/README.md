@@ -774,13 +774,14 @@ Product-owned storage, permissions, and derived product accounts are scoped by
 the selected id, so the newly selected product sees its own state. The next
 `/script` also receives the new id through `host.productId`.
 
-Pairing-host state is kept per account under
-`<base-path>/v2/<network>/<account>_pairing_host`, where `<account>` is the hex
-root public key, so a username that changes after a stack wipe keeps its state.
-Before the first identity is known it uses the small `<network>/pairing-host`
-bootstrap; connecting moves that bootstrap data to the first resolved user. After `/logout`, connecting
-as a different user swaps to that user's KV/core namespace instead of carrying
-the previous user's product data forward.
+The CLI keeps pairing-host state per account in
+`<base-path>/v2/<network>/<account>_pairing_host`, where `<account>` is the
+account's root public key in hex, so an account whose username changes, as after
+a stack wipe, keeps its state. Until the first account connects, it uses
+`<network>/pairing-host`, and that first connection copies what is stored there
+into the account's directory. After `/logout`, connecting as another account
+switches to that account's core and product storage and carries over only the
+session and the pairing state.
 
 Product-local KV is persisted independently under each identity root as
 `storage/<safe-product-slug>--<hash>.json`. Each document records its normalized
