@@ -9,6 +9,7 @@ import io.mockk.mockkObject
 import io.mockk.slot
 import io.mockk.unmockkObject
 import io.mockk.verify
+import io.parity.truapi.LightClient
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
 import io.paritytech.polkadotapp.test_shared.testDispatchers
@@ -96,6 +97,7 @@ class TrUAPIHostRuntimeProviderTest {
         context = context(),
         environment = environment,
         chainDirectory = mockk(relaxed = true),
+        lightClient = LightClient(storage = mockk(), chains = emptySet()),
         localSessionSource = mockk { coEvery { resolve() } returns Result.failure(IllegalStateException()) },
         accountRepository = mockk { every { walletAccountFlow() } returns emptyFlow() },
         encryptedPreferences = mockk(relaxed = true),
