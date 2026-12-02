@@ -4,15 +4,16 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.kilobytes
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.diffed
+import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_account_api.domain.model.MetaAccount
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
+import io.paritytech.polkadotapp.feature_products_api.domain.sso.PairedHostCore
 import io.paritytech.polkadotapp.feature_sso_impl.data.encryption.SsoDerivationDomains
 import io.paritytech.polkadotapp.feature_sso_impl.data.repository.SsoSessionRepository
 import io.paritytech.polkadotapp.feature_sso_impl.domain.model.SsoSessionData
+import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoHostMessage
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionId
-import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionRequest
 import io.paritytech.polkadotapp.feature_statement_store_api.data.encryption.CommunicationEncryption
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.CommunicationSessionCreator
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.SessionAccount
@@ -31,7 +32,6 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import timber.log.Timber
-import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -41,7 +41,7 @@ class SsoSessionManager @Inject constructor(
     private val ssoSessionRepository: SsoSessionRepository,
     private val accountRepository: AccountRepository,
     private val encryptionFactory: CommunicationEncryption.Factory,
-    private val dotNsTldProvider: DotNsTldProvider,
+    private val pairedHostCore: PairedHostCore,
     dispatchers: CoroutineDispatchers
 ) : CoroutineScope {
     companion object {
@@ -54,9 +54,9 @@ class SsoSessionManager @Inject constructor(
 
     private var communicationSessionCreator: CommunicationSessionCreator? = null
 
-    val allMessages: Flow<SsoSessionRequest>
+    val allMessages: Flow<SsoHostMessage>
         get() = sessionsFlow.flatMapLatest {
-            it.values.map { it.requests }
+            it.values.map { it.messages }
                 .merge()
         }.distinctUntilChanged()
 
@@ -78,12 +78,8 @@ class SsoSessionManager @Inject constructor(
         val session = getSession(sessionId)
 
         if (session != null) {
-            val disconnectRequest = SsoSessionRequest(
-                sessionId = sessionId,
-                requestId = UUID.randomUUID().toString(),
-                content = SsoSessionRequest.Content.Disconnected
-            )
-            session.sendRequestAndAwaitSent(disconnectRequest)
+            pairedHostCore.disconnectMessage()
+                .flatMap { disconnectMessage -> session.sendAndAwaitSent(disconnectMessage) }
                 .logFailure("Failed to disconnect session")
         }
 
@@ -159,7 +155,12 @@ class SsoSessionManager @Inject constructor(
             scope = scope,
             session = sessionData,
             communicationSession = communicationSession,
-            dotNsTldProvider = dotNsTldProvider
+            openCoreService = {
+                pairedHostCore.openService(
+                    ownStatementAccountId = localSessionAccount.accountId.value,
+                    ownEncryptionPublicKey = encryption.localPublicKey.bytes.value,
+                )
+            }
         )
 
         sessionsFlow.update {

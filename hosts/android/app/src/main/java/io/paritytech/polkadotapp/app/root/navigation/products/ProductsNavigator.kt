@@ -32,6 +32,8 @@ class ProductsNavigator @Inject constructor(
         performNavigation(R.id.action_global_to_transactionSignBottomSheet)
     }
 
+    override suspend fun closeSignTransaction() = closeIfShowing(R.id.transactionSignBottomSheet)
+
     override fun openSpaBrowser(payload: SpaBrowserPayload) = performNavigation(
         actionId = R.id.action_global_to_spaBrowserFragment,
         args = payload.toPayloadBundle(SpaBrowserPayload::class.java.name),
@@ -105,6 +107,8 @@ class ProductsNavigator @Inject constructor(
     override suspend fun openTrUAPIConfirmation() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiConfirmationBottomSheet)
     }
+
+    override suspend fun closeTrUAPIConfirmation() = closeIfShowing(R.id.truapiConfirmationBottomSheet)
 
     override suspend fun openTrUAPIContactPick() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiContactPickBottomSheet)

@@ -1,0 +1,79 @@
+package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
+
+import io.mockk.coVerify
+import io.mockk.mockk
+import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
+import io.paritytech.polkadotapp.feature_products_api.domain.sso.AnsweredPairedHost
+import io.paritytech.polkadotapp.feature_products_api.domain.sso.PairedHost
+import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
+import io.paritytech.polkadotapp.feature_products_api.model.signing.RawPayloadContent
+import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
+import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRawPayload
+import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import uniffi.truapi.ProductId
+
+class TrUAPIConfirmationLauncherTest {
+    private val signingContexts = SigningContextHolder()
+    private val router: ProductsRouter = mockk(relaxUnitFun = true)
+    private val answeredPairedHost = AnsweredPairedHost()
+    private val launcher =
+        TrUAPIConfirmationLauncher(TrUAPIConfirmationContextHolder(), signingContexts, router, answeredPairedHost)
+
+    private val product = ProductId.parse("dapp.paseo").getOrThrow()
+
+    /**
+     * The core withdraws a request by cancelling its confirmation. The user cannot dismiss either sheet without
+     * answering, so one left open would collect an approval that authorizes nothing.
+     */
+    @Test
+    fun `a withdrawn signing confirmation closes its sheet`() = runTest {
+        val decision = async(start = CoroutineStart.UNDISPATCHED) { launcher.awaitDecision(signing(requester = product)) }
+
+        decision.cancelAndJoin()
+
+        coVerify { router.closeSignTransaction() }
+    }
+
+    @Test
+    fun `a withdrawn prompt closes its sheet`() = runTest {
+        val decision = async(start = CoroutineStart.UNDISPATCHED) {
+            launcher.awaitDecision(TrUAPIConfirmation.ProductSubtree(product))
+        }
+
+        decision.cancelAndJoin()
+
+        coVerify { router.closeTrUAPIConfirmation() }
+    }
+
+    /** A signing review names no paired host, and the sheet's title is where the user learns who is asking. */
+    @Test
+    fun `a paired host's signing request is shown under that host's name and icon`() = runTest {
+        val decision = async(start = CoroutineStart.UNDISPATCHED) {
+            answeredPairedHost.answering(DESKTOP) { launcher.awaitDecision(signing(requester = null)) }
+        }
+
+        val sheet = checkNotNull(signingContexts.get())
+        assertEquals(DESKTOP, PairedHost(sheet.requesterName, sheet.requesterIconUrl))
+        decision.cancelAndJoin()
+    }
+
+    private fun signing(requester: ProductId?) = TrUAPIConfirmation.Signing(
+        requesterProductId = requester,
+        request = SigningRequestBody.Raw(
+            SigningRawPayload(ProductAccountId(product, DerivationIndex32.default()), RawPayloadContent.Bytes(byteArrayOf())),
+        ),
+        account = SigningAccount.IdentityAccount,
+    )
+
+    private companion object {
+        val DESKTOP = PairedHost(name = "Desktop", iconUrl = "https://desktop.example/icon.png")
+    }
+}

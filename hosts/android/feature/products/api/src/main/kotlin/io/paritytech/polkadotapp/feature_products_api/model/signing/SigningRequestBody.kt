@@ -11,18 +11,16 @@ sealed interface SigningRequestBody {
         val account: ProductAccountId
     }
 
-    sealed interface ResultHasSignature : ProductAccountSigning
-
     /** Requests that sign with a plain account id, which must be reverse-resolved before signing. */
     sealed interface LegacyAccountSigning : SigningRequestBody {
         val account: AccountId
     }
 
-    class Transaction(val payload: SignerPayloadJson<ProductAccountId>) : ResultHasSignature {
+    class Transaction(val payload: SignerPayloadJson<ProductAccountId>) : ProductAccountSigning {
         override val account: ProductAccountId get() = payload.account
     }
 
-    class Raw(val payload: SigningRawPayload) : ResultHasSignature {
+    class Raw(val payload: SigningRawPayload) : ProductAccountSigning {
         override val account: ProductAccountId get() = payload.account
     }
 

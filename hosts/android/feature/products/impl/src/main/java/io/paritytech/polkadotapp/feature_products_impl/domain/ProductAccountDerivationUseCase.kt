@@ -5,23 +5,16 @@ import io.novasama.substrate_sdk_android.encrypt.MultiChainEncryption
 import io.novasama.substrate_sdk_android.encrypt.keypair.substrate.Sr25519Keypair
 import io.paritytech.polkadotapp.common.domain.model.EncodedPublicKey
 import io.paritytech.polkadotapp.feature_account_api.domain.usecase.AccountDerivationUseCase
-import io.paritytech.polkadotapp.feature_products_api.domain.ProductAccountIdProvider
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
 import io.paritytech.polkadotapp.feature_products_api.model.derivation.productAccountPath
-import io.paritytech.polkadotapp.feature_products_api.model.derivation.productSubtreePath
 import io.paritytech.polkadotapp.feature_transactions.api.domain.model.TransactionSignerSource
-import uniffi.truapi.ProductId
 import javax.inject.Inject
 
 class ProductAccountDerivationUseCase @Inject constructor(
     private val accountDerivationUseCase: AccountDerivationUseCase,
-) : ProductAccountIdProvider {
-    override suspend fun deriveAccountId(productAccountId: ProductAccountId): Result<EncodedPublicKey> {
+) {
+    suspend fun deriveAccountId(productAccountId: ProductAccountId): Result<EncodedPublicKey> {
         return accountDerivationUseCase.deriveAccount(productAccountId.derivationPath())
-    }
-
-    override suspend fun deriveProductSubtreePublicKey(productId: ProductId): Result<EncodedPublicKey> {
-        return accountDerivationUseCase.deriveAccount(productSubtreePath(productId))
     }
 
     suspend fun deriveTransactionSignerSource(productAccountId: ProductAccountId): Result<TransactionSignerSource.Signed> {

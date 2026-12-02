@@ -3,14 +3,16 @@ package io.paritytech.polkadotapp.feature_products_impl.presentation.productBotM
 import io.paritytech.polkadotapp.common.presentation.navigation.ReturnableRouter
 import io.paritytech.polkadotapp.common.presentation.navigation.TabRouter
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRouter
 import io.paritytech.polkadotapp.feature_products_api.presentation.PocketAddCardPayload
 import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserPayload
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingFrameRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingIntentId
 import uniffi.truapi.ProductId
 
-interface ProductsRouter : ReturnableRouter, SigningRouter, TabRouter {
+interface ProductsRouter : ReturnableRouter, TabRouter {
+    suspend fun openSignTransaction()
+    suspend fun closeSignTransaction()
+
     fun openSpaBrowser(payload: SpaBrowserPayload)
 
     /** Leave the browser for the main screen, which resumes on its last selected bottom tab. */
@@ -26,6 +28,7 @@ interface ProductsRouter : ReturnableRouter, SigningRouter, TabRouter {
 
     /** Confirmation prompt for an action the TrUAPI Rust core is about to take. */
     suspend fun openTrUAPIConfirmation()
+    suspend fun closeTrUAPIConfirmation()
 
     /** Picker for the one contact a product asked the user to name. */
     suspend fun openTrUAPIContactPick()

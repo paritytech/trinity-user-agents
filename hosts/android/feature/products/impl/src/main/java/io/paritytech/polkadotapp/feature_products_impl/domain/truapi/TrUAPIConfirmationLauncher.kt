@@ -1,10 +1,14 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import io.paritytech.polkadotapp.feature_products_api.domain.sso.AnsweredPairedHost
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -65,6 +69,7 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     private val holder: TrUAPIConfirmationContextHolder,
     private val signingContextHolder: SigningContextHolder,
     private val productsRouter: ProductsRouter,
+    private val answeredPairedHost: AnsweredPairedHost,
 ) {
     // The core fires confirmUserAction concurrently and the holder carries one
     // context, so an overlapping request would overwrite it and strand the
@@ -81,20 +86,37 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     // The app's own signing sheet, so a core-initiated signature is reviewed the
     // same way a native one is, decoded call and all.
     private suspend fun awaitSigningDecision(confirmation: TrUAPIConfirmation.Signing): Boolean {
+        // A signing review that names no product is a paired host's request.
+        val pairedHost = answeredPairedHost.current.takeIf { confirmation.requesterProductId == null }
         val context = TrUAPISigningContext(
-            requesterName = confirmation.requesterProductId?.value ?: "host",
+            requesterName = confirmation.requesterProductId?.value ?: pairedHost?.name ?: "host",
+            requesterIconUrl = pairedHost?.iconUrl.orEmpty(),
             signingRequestBody = confirmation.request,
             signingAccount = confirmation.account,
         )
         signingContextHolder.set(context)
-        productsRouter.openSignTransaction()
-        return context.await()
+        return closingWhenWithdrawn(productsRouter::closeSignTransaction) {
+            productsRouter.openSignTransaction()
+            context.await()
+        }
     }
 
     private suspend fun awaitPromptDecision(confirmation: TrUAPIConfirmation.Prompt): Boolean {
         val context = TrUAPIConfirmationContext(confirmation)
         holder.set(context)
-        productsRouter.openTrUAPIConfirmation()
-        return context.await()
+        return closingWhenWithdrawn(productsRouter::closeTrUAPIConfirmation) {
+            productsRouter.openTrUAPIConfirmation()
+            context.await()
+        }
     }
+
+    // The core withdraws a request by cancelling its confirmation, and neither sheet can be dismissed
+    // unanswered, so one left open would ask the user about a request nobody waits on.
+    private suspend fun closingWhenWithdrawn(closeSheet: suspend () -> Unit, decide: suspend () -> Boolean): Boolean =
+        try {
+            decide()
+        } catch (withdrawn: CancellationException) {
+            withContext(NonCancellable) { closeSheet() }
+            throw withdrawn
+        }
 }
