@@ -1621,10 +1621,12 @@ keeps its directory, with its permissions and product KV. Another account that
 gets the username has its own directory.
 
 Older releases named the directory by username. On the first start after the
-update, the CLI mounts that directory while `current-user` still names it. When
-the session connects, the transient authentication keys move to the account's
-directory as on any switch, so the user stays signed in. The permissions and
-product KV stay in the old directory, which the CLI does not mount again.
+update, `current-user` still holds the username, so the CLI mounts that
+directory. When the session connects, the transient authentication keys move to
+the account's directory as on any switch, and the user stays signed in. The
+permissions and product KV stay in the old directory, which the CLI does not
+mount again, so products start in the account's directory with no permissions
+and no stored data.
 
 Remembered pairing scripts are scoped to whichever bootstrap/user directory is
 active. Resolving another user loads that directory's `session.json`.
