@@ -27,7 +27,6 @@ use crate::{
 	runtime::{
 		bulletin_rpc::BulletinRpc,
 		identity::{LookupOutcome, SessionAccounts},
-		product_manifest::ManifestSource,
 		single_flight::SingleFlight,
 		sso_responder_service::DevicePairingObserver,
 		statement_allowance,
@@ -58,7 +57,7 @@ const STATEMENT_CACHE_MAX_ENTRIES: usize = 64;
 #[derive(Clone)]
 pub struct DotnsReads {
 	/// Root manifest reads, by product label.
-	pub root_manifests: SingleFlight<String, Result<Option<String>, ManifestSource>>,
+	pub root_manifests: SingleFlight<String, Result<Option<String>, String>>,
 	/// Worker manifest reads, by product label.
 	pub worker_manifests: SingleFlight<String, Result<Option<String>, String>>,
 	/// Username lookups, by the accounts they read. The keys are never

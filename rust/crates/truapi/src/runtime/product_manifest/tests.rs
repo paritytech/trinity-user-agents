@@ -202,6 +202,42 @@ fn concurrent_lookups_for_one_product_read_asset_hub_once() {
 	);
 }
 
+/// Worker manifest lookups for one product that fail together log the failure
+/// once, as the one read they share, since a host is sent every warning.
+#[test]
+fn a_failed_shared_lookup_is_logged_once() {
+	let platform = std::sync::Arc::new(crate::test_support::StubPlatform {
+		chain_connect_error: Some("fixture serves no chain"),
+		..crate::test_support::StubPlatform::default()
+	});
+	let services = RuntimeServices::new(
+		platform.clone(),
+		crate::platform::HostInfo {
+			name: "Polkadot Mobile".to_string(),
+			icon: None,
+			version: None,
+			platform: truapi::latest::HostPlatform::Unknown,
+		},
+		crate::test_support::dot_test_stack(),
+		crate::Spawner::for_test(),
+	);
+	let product = ProductId::for_test("fundtest.dot");
+
+	let lines = crate::logging::testing::host_sink_lines(|| {
+		futures::executor::block_on(futures::future::join_all((0..4).map(|_| {
+			read_worker_manifest(&services, platform.as_ref(), &product, CachePolicy::UseCache)
+		})));
+	});
+
+	assert_eq!(
+		lines
+			.iter()
+			.filter(|line| line.contains("worker manifest lookup failed"))
+			.count(),
+		1
+	);
+}
+
 /// A live read goes to dotNS past a fresh cached entry and replaces it, so a
 /// funding provider republished within the cache's lifetime is seen at once;
 /// a cached read still answers from the entry, and then from the new one.
@@ -259,11 +295,12 @@ fn a_manifest_another_run_cached_is_read_again() {
 		let entry =
 			encode_cached_root_manifest(&before_the_wipe, Some("cached"), current_unix_secs());
 		platform.write_core_storage(key.clone(), entry).await.expect("seeded");
-		let read = cached_dotns_json(&platform, &run, key.clone(), CachePolicy::UseCache, || async {
-			Ok::<_, String>(Some("read".to_string()))
-		})
-		.await
-		.expect("read");
+		let read =
+			cached_dotns_json(&platform, &run, key.clone(), CachePolicy::UseCache, || async {
+				Ok::<_, String>(Some("read".to_string()))
+			})
+			.await
+			.expect("read");
 		let stored = platform.read_core_storage(key.clone()).await.unwrap().unwrap();
 		let cached = run
 			.read_stamped(&stored)

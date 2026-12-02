@@ -34,7 +34,7 @@ use crate::{
 		},
 		worker_manifest::{WorkerManifest, check_app_manifest},
 	},
-	runtime::{dotns_lookup::DotnsLookup, services::RuntimeServices},
+	runtime::{dotns_lookup::DotnsLookup, services::RuntimeServices, single_flight::SingleFlight},
 	unix_time::current_unix_secs,
 };
 
@@ -59,12 +59,15 @@ const APP_SUBNAME: &str = "app";
 /// and the stack disagree.
 #[instrument(skip_all, fields(runtime.method = "product_manifest.fetch"))]
 async fn fetch_root_manifest(
-	chain: &ChainRuntime,
+	chain: ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
-	product_id: &ProductId,
+	product_id: ProductId,
 ) -> Result<Option<String>, DotnsError> {
-	fetch_text_record(chain, asset_hub_chain_genesis_hash, product_id, None, MANIFEST_RECORD_KEY)
+	fetch_text_record(&chain, asset_hub_chain_genesis_hash, &product_id, None, MANIFEST_RECORD_KEY)
 		.await
+		.inspect_err(|error| {
+			warn!(target = %product_id, reason = %error.reason(), "root manifest lookup failed");
+		})
 }
 
 /// Reads the JSON `product_id`'s `worker.<product_id>.<tld>` subname publishes
@@ -72,18 +75,21 @@ async fn fetch_root_manifest(
 /// Worker, as [`fetch_root_manifest`] reads an absent root manifest.
 #[instrument(skip_all, fields(runtime.method = "product_manifest.fetch_worker"))]
 async fn fetch_worker_manifest(
-	chain: &ChainRuntime,
+	chain: ChainRuntime,
 	asset_hub_chain_genesis_hash: [u8; 32],
-	product_id: &ProductId,
+	product_id: ProductId,
 ) -> Result<Option<String>, DotnsError> {
 	fetch_text_record(
-		chain,
+		&chain,
 		asset_hub_chain_genesis_hash,
-		product_id,
+		&product_id,
 		Some(WORKER_SUBNAME),
 		EXECUTABLE_RECORD_KEY,
 	)
 	.await
+	.inspect_err(
+		|error| warn!(%product_id, reason = %error.reason(), "worker manifest lookup failed"),
+	)
 }
 
 /// Reads the JSON `product_id`'s `app.<product_id>.<tld>` subname publishes
@@ -658,13 +664,7 @@ async fn key_access(
 /// A freshly read manifest is cached even though the caller may not be granted
 /// anything by it: the document describes the product, not the asker. So is the
 /// chain's answer that there is no manifest, which is authoritative for the same
-/// TTL.
-///
-/// Lookups of one product that miss the cache together share one dotNS read,
-/// through [`DotnsReads::root_manifests`](crate::runtime::services::DotnsReads::root_manifests), so
-/// a burst of them reads Asset Hub once rather than once each. The read runs to the end
-/// whatever its callers do, so one that gives up on its ceiling does not cut it short for
-/// the rest.
+/// TTL. A cache miss reads dotNS as a [`shared_dotns_read`].
 async fn root_manifest(
 	services: &RuntimeServices,
 	platform: &dyn Platform,
@@ -677,34 +677,52 @@ async fn root_manifest(
 	}
 	let key = CoreStorageKey::product_manifest(target);
 	let run = services.stack().run();
-	let read = cached_dotns_json(platform, &run, key, CachePolicy::UseCache, || async {
-		let genesis_hash = services.asset_hub_chain_genesis_hash();
-		let (chain, target) = (services.chain.clone(), target.clone());
-		services
-			.dotns_reads
-			.root_manifests
-			.run(target.bare_label().to_string(), move || async move {
-				fetch_root_manifest(&chain, genesis_hash, &target).await.map_err(|error| {
-					let reason = error.reason();
-					warn!(%target, %reason, "root manifest lookup failed");
-					ManifestSource::LookupFailed { reason }
-				})
-			})
-			.await
-			.unwrap_or_else(|| {
-				Err(ManifestSource::LookupFailed { reason: READ_ENDED_UNANSWERED.to_string() })
-			})
+	let read = cached_dotns_json(platform, &run, key, CachePolicy::UseCache, || {
+		shared_dotns_read(
+			services,
+			&services.dotns_reads.root_manifests,
+			target,
+			fetch_root_manifest,
+		)
 	})
 	.await;
 	match read {
 		Ok((json, DotnsRead::Cached { age_secs })) => (json, ManifestSource::Cached { age_secs }),
 		Ok((json, DotnsRead::Fetched)) => (json, ManifestSource::Fetched),
-		Err(source) => (None, source),
+		Err(reason) => (None, ManifestSource::LookupFailed { reason }),
 	}
 }
 
-/// Why a shared dotNS read gave no answer: its task ended first.
-const READ_ENDED_UNANSWERED: &str = "the dotNS read ended without answering";
+/// What `fetch` reads from dotNS for `product_id`, through `reads`: lookups of
+/// one product that miss the cache together share one read, so a burst of them
+/// reads Asset Hub once. The read runs as its own task while any caller waits,
+/// so one that gives up on its ceiling does not cut it short for the rest, and
+/// `fetch` gets its own copies of the chain and the id for it. `fetch` runs
+/// once for all the callers waiting on it, so it logs its own failure. A
+/// failure answers its reason, since every waiter gets a clone of the answer
+/// and [`DotnsError`] is not `Clone`.
+async fn shared_dotns_read<F>(
+	services: &RuntimeServices,
+	reads: &SingleFlight<String, Result<Option<String>, String>>,
+	product_id: &ProductId,
+	fetch: impl FnOnce(ChainRuntime, [u8; 32], ProductId) -> F,
+) -> Result<Option<String>, String>
+where
+	F: Future<Output = Result<Option<String>, DotnsError>> + Send + 'static,
+{
+	let read = || {
+		let fetched = fetch(
+			services.chain.clone(),
+			services.asset_hub_chain_genesis_hash(),
+			product_id.clone(),
+		);
+		async move { fetched.await.map_err(|error| error.reason()) }
+	};
+	reads
+		.run(product_id.bare_label().to_string(), read)
+		.await
+		.unwrap_or_else(|| Err("the dotNS read ended without answering".to_string()))
+}
 
 /// `product_id`'s Worker manifest, shared as [`root_manifest`] is, and where it
 /// was read: from the cache when
@@ -725,22 +743,15 @@ pub async fn read_worker_manifest(
 	}
 	let key = worker_manifest_cache_key(product_id);
 	let run = services.stack().run();
-	let (json, read) = cached_dotns_json(platform, &run, key, policy, || async {
-		let genesis_hash = services.asset_hub_chain_genesis_hash();
-		let (chain, product) = (services.chain.clone(), product_id.clone());
-		services
-			.dotns_reads
-			.worker_manifests
-			.run(product_id.bare_label().to_string(), move || async move {
-				fetch_worker_manifest(&chain, genesis_hash, &product)
-					.await
-					.map_err(|error| error.reason())
-			})
-			.await
-			.unwrap_or_else(|| Err(READ_ENDED_UNANSWERED.to_string()))
+	let (json, read) = cached_dotns_json(platform, &run, key, policy, || {
+		shared_dotns_read(
+			services,
+			&services.dotns_reads.worker_manifests,
+			product_id,
+			fetch_worker_manifest,
+		)
 	})
-	.await
-	.inspect_err(|reason| warn!(%product_id, %reason, "worker manifest lookup failed"))?;
+	.await?;
 	let Some(json) = json else {
 		return Ok((None, read));
 	};
