@@ -30,6 +30,11 @@ A message body, a room description and an empty-room text may carry U+200B (zero
 of subdivision flags, as text a person writes, also in the text of `postMessage`. The other bidi and control characters
 stay refused.
 
+A version 2 reaction, in a feed update, a message's reaction summaries or a preview, is one emoji or emoji sequence of
+the Unicode emoji data, not text. The host receives its fully qualified form, so a bare U+2764 and U+2764 U+FE0F are
+the same reaction, and two summaries of one message that name the same emoji fail the screen. A skin tone makes a
+different emoji. The reaction of `postMessage` keeps its rules.
+
 `createRoom` is one call to the host. The host keeps the configuration of the request with the room, for a new room
 and for a room that exists, or refuses it before it creates anything. A change of `productSource` discards the stored
 messages or the cached pages of the room, and its preview.

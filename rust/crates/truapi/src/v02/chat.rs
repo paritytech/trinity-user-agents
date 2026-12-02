@@ -194,7 +194,9 @@ pub enum ChatRoomBadge {
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChatPreviewReaction {
-	/// The emoji.
+	/// The emoji: one emoji or emoji sequence of the Unicode emoji data, not
+	/// text. The host receives its fully qualified spelling, so a bare U+2764
+	/// and U+2764 U+FE0F are the same reaction.
 	pub emoji: String,
 	/// `true`: the user reacted. `false`: the contact of the room did.
 	pub by_user: bool,
@@ -468,7 +470,9 @@ pub enum ChatMessageBody {
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChatReactionSummary {
-	/// The emoji.
+	/// The emoji: one emoji or emoji sequence of the Unicode emoji data, not
+	/// text. The host receives its fully qualified spelling, and two summaries
+	/// of one message that name the same emoji in any spelling are refused.
 	pub emoji: String,
 	/// Number of participants that reacted with this emoji.
 	pub count: u32,
@@ -546,7 +550,7 @@ pub enum ChatFeedUpdate {
 		message_id: String,
 		/// The participant.
 		participant_id: String,
-		/// The emoji.
+		/// The emoji, as [`ChatReactionSummary::emoji`] names it.
 		emoji: String,
 	},
 	/// A participant removed a reaction.
@@ -555,7 +559,7 @@ pub enum ChatFeedUpdate {
 		message_id: String,
 		/// The participant.
 		participant_id: String,
-		/// The emoji.
+		/// The emoji, as [`ChatReactionSummary::emoji`] names it.
 		emoji: String,
 	},
 	/// A message has a new status.

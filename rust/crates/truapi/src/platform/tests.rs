@@ -196,6 +196,130 @@ fn a_reaction_keeps_the_emoji_a_person_picked() {
 	}
 }
 
+fn placed(emoji: &str) -> ChatFeedUpdate {
+	ChatFeedUpdate::ReactionPlaced {
+		message_id: "m1".to_string(),
+		participant_id: "contact".to_string(),
+		emoji: emoji.to_string(),
+	}
+}
+
+/// A v2 reaction is one emoji of the Unicode emoji data, in any of its
+/// sequence forms, and reaches the host in its fully qualified spelling, so a
+/// host that matches reactions by their text finds both spellings of one emoji.
+#[test]
+fn a_v2_reaction_is_one_emoji_in_its_fully_qualified_spelling() {
+	let heart = "\u{2764}\u{fe0f}";
+	let scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+	let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+	for (sent, received) in [
+		("\u{2764}", heart),
+		(heart, heart),
+		("\u{1f44d}", "\u{1f44d}"),
+		("\u{1f44d}\u{1f3fd}", "\u{1f44d}\u{1f3fd}"),
+		(family, family),
+		(scotland, scotland),
+		("\u{1f1ee}\u{1f1f3}", "\u{1f1ee}\u{1f1f3}"),
+		("1\u{20e3}", "1\u{fe0f}\u{20e3}"),
+		(" \u{1f44d} ", "\u{1f44d}"),
+	] {
+		assert_eq!(validate_chat_feed_update(placed(sent), &[]), Ok(placed(received)), "{sent:?}");
+	}
+}
+
+/// Text, a run of emoji, a part of a sequence or a text-style spelling names
+/// no one emoji, so it is not a reaction.
+#[test]
+fn a_v2_reaction_that_is_not_one_emoji_is_refused() {
+	for sent in [
+		"lol",
+		"1",
+		"#",
+		"",
+		"\u{1f44d}\u{1f44d}",
+		"\u{2764}\u{fe0e}",
+		"\u{1f3fd}",
+		"\u{1f1ee}",
+		"\u{1f44d}\u{202e}",
+	] {
+		assert_eq!(
+			validate_chat_feed_update(placed(sent), &[]),
+			Err(ChatFieldError::NotAnEmoji { field: "emoji" }),
+			"{sent:?}"
+		);
+	}
+	assert_eq!(
+		validate_chat_feed_update(placed(&"x".repeat(CHAT_FIELD_MAX_BYTES + 1)), &[]),
+		Err(ChatFieldError::TooLong { field: "emoji", limit: CHAT_FIELD_MAX_BYTES })
+	);
+}
+
+/// Each summary of a message names a different emoji. Two spellings of one
+/// emoji are the same emoji, and a skin tone makes another one.
+#[test]
+fn a_message_counts_each_emoji_once_in_any_spelling() {
+	let summary = |emoji: &str| ChatReactionSummary {
+		emoji: emoji.to_string(),
+		count: 1,
+		reacted_by_user: false,
+		unseen: false,
+	};
+	let with = |emojis: [&str; 2]| ChatMessage {
+		reactions: emojis.map(summary).to_vec(),
+		..text_message("m1")
+	};
+
+	assert_eq!(
+		validate_chat_message(with(["\u{2764}", "\u{2764}\u{fe0f}"]), &[]),
+		Err(ChatFieldError::Duplicate { field: "emoji" })
+	);
+	assert_eq!(
+		validate_chat_message(with(["\u{1f44d}", "\u{1f44d}\u{1f3fd}"]), &[]),
+		Ok(with(["\u{1f44d}", "\u{1f44d}\u{1f3fd}"]))
+	);
+}
+
+/// The reaction a preview shows follows the same rule.
+#[test]
+fn a_preview_reaction_is_one_emoji_in_its_fully_qualified_spelling() {
+	let preview = |emoji: &str| ChatRoomPreview {
+		timestamp: None,
+		badge: None,
+		last_message: None,
+		last_reaction: Some(ChatPreviewReaction {
+			emoji: emoji.to_string(),
+			by_user: false,
+			message: None,
+			removed: false,
+		}),
+		unseen_reactions: 1,
+		pinned: false,
+		activity: None,
+	};
+
+	assert_eq!(
+		validate_chat_room_preview(preview("\u{2764}"), &[]),
+		Ok(preview("\u{2764}\u{fe0f}"))
+	);
+	assert_eq!(
+		validate_chat_room_preview(preview("lol"), &[]),
+		Err(ChatFieldError::NotAnEmoji { field: "emoji" })
+	);
+}
+
+/// A reaction that `post_message` carries keeps the rules it shipped with:
+/// any short text without control or bidi characters, as the product wrote it.
+#[test]
+fn a_posted_reaction_keeps_the_rules_it_shipped_with() {
+	for emoji in ["lol", "\u{2764}"] {
+		let reaction = ChatMessageContent::Reaction(ChatReaction {
+			message_id: "message-1".to_string(),
+			emoji: emoji.to_string(),
+		});
+		assert_eq!(validate_chat_message_content(reaction.clone()), Ok(reaction), "{emoji:?}");
+	}
+}
+
 #[test]
 fn every_screened_field_rejects_its_own_hostile_value() {
 	// One case per screen, so removing any single one fails a test.

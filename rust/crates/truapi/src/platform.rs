@@ -476,6 +476,27 @@ fn validate_chat_emoji(field: &'static str, value: &str) -> Result<String, ChatF
 	Ok(normalized)
 }
 
+/// Bound a product-supplied v2 reaction and answer the emoji it names, in its
+/// fully qualified spelling.
+///
+/// A reaction is one emoji or emoji sequence of the Unicode emoji data, such as
+/// a ZWJ sequence, a flag or a keycap, not text or a run of separate emoji. A
+/// minimally qualified or unqualified spelling names the same emoji as the
+/// fully qualified one, so a bare U+2764 and U+2764 U+FE0F are one reaction. A
+/// skin tone makes another emoji. Leading and trailing whitespace is trimmed.
+fn validate_chat_reaction_emoji(
+	field: &'static str,
+	value: &str,
+) -> Result<String, ChatFieldError> {
+	let trimmed = value.trim();
+	if trimmed.len() > CHAT_FIELD_MAX_BYTES {
+		return Err(ChatFieldError::TooLong { field, limit: CHAT_FIELD_MAX_BYTES });
+	}
+	emojis::get(trimmed)
+		.map(|emoji| emoji.as_str().to_string())
+		.ok_or(ChatFieldError::NotAnEmoji { field })
+}
+
 /// Resolve a product-supplied `https` URL to what a host will actually be
 /// handed, or reject it.
 ///
@@ -686,7 +707,7 @@ pub fn validate_chat_room_preview(
 			.last_reaction
 			.map(|reaction| {
 				Ok::<_, ChatFieldError>(ChatPreviewReaction {
-					emoji: validate_chat_emoji("emoji", &reaction.emoji)?,
+					emoji: validate_chat_reaction_emoji("emoji", &reaction.emoji)?,
 					by_user: reaction.by_user,
 					message: reaction.message.map(preview_message).transpose()?,
 					removed: reaction.removed,
@@ -806,7 +827,7 @@ fn validate_chat_message(
 		.reactions
 		.into_iter()
 		.map(|reaction| {
-			let emoji = validate_chat_emoji("emoji", &reaction.emoji)?;
+			let emoji = validate_chat_reaction_emoji("emoji", &reaction.emoji)?;
 			if !seen.insert(emoji.clone()) {
 				return Err(ChatFieldError::Duplicate { field: "emoji" });
 			}
@@ -894,14 +915,14 @@ pub fn validate_chat_feed_update(
 			ChatFeedUpdate::ReactionPlaced {
 				message_id: message_id(&id)?,
 				participant_id: participant_id(&by)?,
-				emoji: validate_chat_emoji("emoji", &emoji)?,
+				emoji: validate_chat_reaction_emoji("emoji", &emoji)?,
 			}
 		},
 		ChatFeedUpdate::ReactionRemoved { message_id: id, participant_id: by, emoji } => {
 			ChatFeedUpdate::ReactionRemoved {
 				message_id: message_id(&id)?,
 				participant_id: participant_id(&by)?,
-				emoji: validate_chat_emoji("emoji", &emoji)?,
+				emoji: validate_chat_reaction_emoji("emoji", &emoji)?,
 			}
 		},
 		ChatFeedUpdate::StatusChanged { message_id: id, status } => {
@@ -1071,6 +1092,13 @@ pub enum ChatFieldError {
 	/// to.
 	#[display("{field} must name a HOP node of the stack")]
 	UnlistedHopNode {
+		/// Offending field name.
+		field: &'static str,
+	},
+	/// The reaction is not one emoji or emoji sequence of the Unicode emoji
+	/// data.
+	#[display("{field} must be one emoji")]
+	NotAnEmoji {
 		/// Offending field name.
 		field: &'static str,
 	},
