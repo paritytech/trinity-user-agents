@@ -53,7 +53,8 @@ use truapi::{
 		HostPaymentStatusSubscribeItem, HostPaymentTopUpError, HostPaymentTopUpRequest,
 		HostPaymentTopUpStatusSubscribeError, HostPaymentTopUpStatusSubscribeItem, HostPlatform,
 		HostPocketListSubscribeItem, HostPocketRemoveCardError, HostPocketRemoveCardRequest,
-		HostPushNotificationRequest, HostPushNotificationResponse, HostScannerScanRequest,
+		HostPushNotificationRequest, HostPushNotificationResponse, HostRemindNextGameResponse,
+		HostScannerScanRequest,
 		HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
 		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, LegacyAccountTxPayload,
 		NftPurseOwner, PocketCardSide, ProductAccountId, ProductAccountTxPayload,
@@ -1215,7 +1216,9 @@ pub enum CoreStorageKey {
 	///
 	/// Hosts must back this slot with storage scoped to the install, outliving
 	/// logout and any per-user namespacing: once it changes, peers addressing
-	/// the previous key can no longer reach this device.
+	/// the previous key can no longer reach this device. A host that runs more
+	/// than one stack gives each stack its own `CoreStorage`, so each has its own
+	/// key.
 	#[codec(index = 9)]
 	DeviceEncryptionKey,
 	/// One product's hard-subtree public key, as the Account Holder answered it
@@ -1606,6 +1609,12 @@ fn canonical_remote_request(request: &RemotePermissionRequest) -> RemotePermissi
 mod tests;
 
 /// Host-private persistence for core-owned state.
+///
+/// Apart from [`CoreStorageKey::StackRecord`], the keys do not name the
+/// stack, so a host that can run more than one stack keeps a separate store
+/// for each, chosen by the stack's pointer before it starts the core. The same
+/// holds for [`ProductStorage`], the encrypted store and a native host's core
+/// database directory.
 ///
 /// Clearing product-indexed slots is the host's job. The core drops the ones
 /// it is holding when a session ends, but a product it never opened this run
@@ -2448,23 +2457,29 @@ pub trait PocketPlatform: Send + Sync {
 /// See [`OptionalPlatform`].
 ///
 /// The core serves only the game product and refuses a start that is not in
-/// the future before it calls here; it asks for no per-product consent. The
-/// host asks the OS for what the reminder needs, rings an alarm where the OS
-/// allows one and delivers an ordinary notification otherwise, and may add the
-/// game to the user's calendar. A host keeps one reminder per product: a
-/// schedule replaces the reminder the same product already holds and leaves
-/// other products' reminders alone. The host keeps each reminder across app
-/// kill and device reboot and drops it once its game has started.
+/// the future before it calls here. It asks for no per-product consent. The
+/// host asks the OS, on every schedule, for the permission that delivers the
+/// reminder on that device and then for the calendar, and adds the game to the
+/// calendar whatever the lead time. When the OS refuses either, the host fails
+/// the schedule with a reason that names the refusal and drops the reminder
+/// the product held, so it holds none for that product. A host keeps one
+/// reminder per product: a schedule replaces the reminder the same product
+/// already holds and leaves other products' reminders alone. The host keeps
+/// each reminder across app kill and device reboot and drops it once its game
+/// has started.
 #[async_trait::async_trait]
 pub trait GamePlatform: Send + Sync {
 	/// Hold `starts_at` (Unix milliseconds, UTC) as the product's reminder,
-	/// replacing any it holds. An error, including an OS that allows neither
-	/// alarms nor notifications, reaches the product as a host failure.
+	/// replacing any it holds, and answer what the OS said about each
+	/// permission the host consulted.
+	///
+	/// An error, including a refused calendar or a refused reminder
+	/// permission, reaches the product as a host failure carrying its reason.
 	async fn schedule_game_reminder(
 		&self,
 		product: &ProductContext,
 		starts_at: u64,
-	) -> Result<(), GenericError>;
+	) -> Result<HostRemindNextGameResponse, GenericError>;
 
 	/// Drop the product's reminder. Idempotent: dropping none succeeds.
 	async fn cancel_game_reminder(&self, product: &ProductContext) -> Result<(), GenericError>;

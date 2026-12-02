@@ -68,6 +68,12 @@ AutoSigning proceed without approval. Legacy-account signing still asks the user
 except for raw bytes signed inside the `<Bytes>` watermark, which cannot pass for a
 transaction's signing payload.
 
+A funding provider the host lists (`RuntimeServices::funding_providers`) gets
+every `RemotePermission` without a prompt or a recorded decision, while it is
+listed (`RuntimeServices::has_trusted_remote_permissions`). It is otherwise an
+ordinary product: device permissions, account access, signing and the `Context`
+manifest scope follow `Stack::trusts`, which covers privileged products only.
+
 ```text
 Product app
 (product_id = "my-product")
@@ -183,10 +189,15 @@ pointer, the signed descriptor its build bundles, and the build's
 and which policies it refuses. The core resolves the `Stack` from them with
 `StackRefresh::load`.
 
-A Rust host that resolves its chains itself, such as the CLI, uses
-`Stack::new`, and a test-host browser bundle passes `runtimeConfig.testStack`.
-The core does not refresh a stack built either of those ways. Each constructor
-documents what it refuses.
+A stack its build ships no copy of, such as one a developer passes to the CLI,
+starts through `StackRefresh::import` from its link, signed or not. The core
+starts from the copy it stored for that stack, or fetches the descriptor first
+and stores it. `StackRefresh::fetch_is_due` says whether the copy is due for a
+fetch, and `StackRefresh::fetch_now` makes one fetch a host can wait on, before
+it starts the refresh. A local descriptor file runs through `Stack::local`
+under the tool's own id, and a test-host browser bundle passes
+`runtimeConfig.testStack`. The core does not refresh a stack built either of
+those two ways. Each constructor documents what it refuses.
 
 Reserved identities derive under `peopl.<tld>`, and the People
 chain scopes proof contexts with `NetworkSuffix.NetworkSuffix`, so the two have
@@ -250,8 +261,8 @@ The check has three limits:
 - A light client answers from its chain spec, so a chain that restarted is out
   of its reach and never listed. Only the hourly fetch brings it the new
   descriptor.
-- A `Stack` built any other way, such as with `Stack::new` or from `testStack`,
-  is not checked.
+- A `Stack` built any other way, such as with `Stack::local` or from
+  `testStack`, is not checked.
 
 The core also checks People's `NetworkSuffix.NetworkSuffix` against the
 descriptor's `tld`. It makes no request for this. A signing host already reads
@@ -274,6 +285,20 @@ A failed read changes nothing, and neither does a suffix that is not one to
 sixteen bytes long: a suffix listed before stays listed, and the allowance work
 fails with that error. A pairing host does no allowance work, so it never lists
 a suffix.
+
+#### Storage per stack
+
+Apart from `StackRecord`, the core's storage keys do not say which stack they
+belong to, so the host has to keep stacks apart. A host that can run more than
+one stack gives each one its own `CoreStorage`, `ProductStorage`, encrypted
+store and core database directory, and chooses them before it starts the core.
+
+It chooses them by the stack's pointer, not by anything in the descriptor. A
+fork has the same genesis hashes and TLD as its source, and its descriptor can
+declare any `id`, its source's included.
+
+The CLI keeps each stack's state in a directory of its own, as its
+[README](../truapi-host-cli/README.md#state-directory) describes.
 
 #### Descriptor refresh
 
@@ -298,14 +323,16 @@ under an hour ago, then once an hour and whenever the host calls
 when its app returns to the foreground. `StackFetchRequest` says how to make
 the request.
 
-`trinity-stack`'s `StackReader` decides whether to take a fetched descriptor:
-a failed fetch, a refused descriptor or a lower `sequence` keeps the current
-one. The core also refuses a descriptor it could not start from, such as one
-without a People chain, and one on another TLD than the bundled copy, since
-accounts derive under the TLD. A stored descriptor it would refuse is ignored
-until the next one the core takes replaces it, whatever its `sequence`. After
-a refused or failed fetch, `last_refresh` reports that fetch even if writing
-the record fails.
+`trinity-stack`'s `StackReader` decides whether to take a fetched descriptor: a
+failed fetch, a refused descriptor or a lower `sequence` keeps the current one.
+A stack without a key has no rollback protection, so for it the reader takes a
+lower `sequence` and the record store keeps it. The core also refuses a
+descriptor it could not start from, such as one without a People chain, and one
+on another TLD than its first copy (the bundled one, or for an imported stack
+the first it held), since accounts derive under the TLD. A stored descriptor it
+would refuse is ignored until the next one the core takes replaces it, whatever
+its `sequence`. After a refused or failed fetch, `last_refresh` reports that
+fetch even if writing the record fails.
 
 A newer descriptor that changes a genesis hash, the network or the
 `generation` applies from the next start. Once the core has stored it,
@@ -957,11 +984,14 @@ for raw bytes signed inside the `<Bytes>` watermark.
   The core serves Game only to `dim2`, on every network, and answers
   `Unsupported` to any other product without calling the host. A host
   keeps one reminder per product: a schedule replaces the reminder the same
-  product already holds. The core asks for no per-product consent: the host
-  asks the OS for what the reminder needs, rings an alarm where the OS allows
-  one and delivers a notification otherwise, may add a calendar event, and
-  keeps the reminder across app kill and reboot. A schedule the host cannot
-  hold fails as a host failure carrying its reason.
+  product already holds. The core asks for no per-product consent. On every
+  schedule the host asks the OS for the permission that delivers the reminder
+  on that device and then for the calendar, adds the game to the calendar
+  whatever the lead time, and keeps the reminder across app kill and reboot.
+  When the OS refuses either, the schedule fails as a host failure with a
+  reason that names the refusal, and the host drops the reminder the product
+  held. A schedule that succeeds answers `HostRemindNextGameResponse`, which
+  says what the OS answered for the alarm, notifications and the calendar.
 - `ScannerPlatform`: open the host's QR and barcode viewfinder. Before calling
   it the core refuses an invalid request, a Worker the user has not tapped in
   the last 5 seconds, and a second open scan. After, it refuses a code the

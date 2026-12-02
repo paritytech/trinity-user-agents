@@ -3104,13 +3104,24 @@ const FUTURE_START: u64 = u64::MAX / 2;
 /// The product the Game API serves.
 const GAME_PRODUCT: &str = "dim2.dot";
 
-/// Records every reminder call, and fails every schedule and cancel with
+/// The reply of a host that rang the alarm and added the calendar event
+/// without consulting notifications.
+const ALARM_AND_CALENDAR: truapi::latest::HostRemindNextGameResponse =
+	truapi::latest::HostRemindNextGameResponse {
+		alarm: truapi::latest::GameReminderPermission::Granted,
+		notifications: truapi::latest::GameReminderPermission::NotAsked,
+		calendar: truapi::latest::GameReminderPermission::Granted,
+	};
+
+/// Records every reminder call, answers every schedule with `reply` (or
+/// [`ALARM_AND_CALENDAR`]), and fails every schedule and cancel with
 /// `failure` when it is set.
 #[derive(Default)]
 struct RecordingGamePlatform {
 	scheduled: Mutex<Vec<(String, u64)>>,
 	cancelled: Mutex<Vec<String>>,
 	failure: Option<&'static str>,
+	reply: Option<truapi::latest::HostRemindNextGameResponse>,
 }
 
 impl RecordingGamePlatform {
@@ -3128,13 +3139,13 @@ impl crate::platform::GamePlatform for RecordingGamePlatform {
 		&self,
 		product: &ProductContext,
 		starts_at: u64,
-	) -> Result<(), truapi::latest::GenericError> {
+	) -> Result<truapi::latest::HostRemindNextGameResponse, truapi::latest::GenericError> {
 		self.check_failure()?;
 		self.scheduled
 			.lock()
 			.expect("scheduled mutex poisoned")
 			.push((product.product_id.to_string(), starts_at));
-		Ok(())
+		Ok(self.reply.unwrap_or(ALARM_AND_CALENDAR))
 	}
 
 	async fn cancel_game_reminder(
@@ -3204,6 +3215,17 @@ fn remind_with(
 		host,
 		cx,
 		HostRemindNextGameRequest::V1(v01::HostRemindNextGameRequest { starts_at }),
+	))
+}
+
+fn remind_v2(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	starts_at: u64,
+) -> Result<HostRemindNextGameResponse, CallError<HostRemindNextGameError>> {
+	futures::executor::block_on(Game::remind_next_game(
+		host,
+		&CallContext::default(),
+		HostRemindNextGameRequest::V2(v01::HostRemindNextGameRequest { starts_at }),
 	))
 }
 
@@ -3286,6 +3308,25 @@ fn remind_next_game_rejects_a_past_start_without_calling_the_host() {
 	);
 }
 
+/// A version 2 caller decodes its domain error under the version 2 tag, so a
+/// past start must not come back tagged as version 1.
+#[test]
+fn remind_next_game_refuses_a_version_2_past_start_under_the_version_2_tag() {
+	let game = Arc::new(RecordingGamePlatform::default());
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+
+	assert_eq!(
+		(remind_v2(&host, 0), scheduled(&game)),
+		(
+			Err(CallError::Domain(HostRemindNextGameError::V2(
+				v01::HostRemindNextGameError::StartsInPast
+			))),
+			vec![],
+		)
+	);
+}
+
 #[test]
 fn remind_next_game_schedules_nothing_for_a_withdrawn_call() {
 	let game = Arc::new(RecordingGamePlatform::default());
@@ -3330,6 +3371,60 @@ fn game_host_failures_reach_the_product_with_their_reason() {
 			}))),
 			vec![],
 		)
+	);
+}
+
+/// A version 2 caller learns which prompts the host consulted for the
+/// reminder it now holds, exactly as the host reported them.
+#[test]
+fn a_version_2_reminder_returns_what_the_host_asked() {
+	let reply = truapi::latest::HostRemindNextGameResponse {
+		alarm: truapi::latest::GameReminderPermission::NotAsked,
+		notifications: truapi::latest::GameReminderPermission::Granted,
+		calendar: truapi::latest::GameReminderPermission::Granted,
+	};
+	let game = Arc::new(RecordingGamePlatform { reply: Some(reply), ..Default::default() });
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+
+	assert_eq!(
+		(remind_v2(&host, FUTURE_START), scheduled(&game)),
+		(
+			Ok(HostRemindNextGameResponse::V2(reply)),
+			vec![(GAME_PRODUCT.to_string(), FUTURE_START)],
+		)
+	);
+}
+
+/// The deployed version 1 worker decodes only an empty success, so it keeps
+/// getting one whatever the host reported.
+#[test]
+fn a_version_1_reminder_still_returns_an_empty_success() {
+	let game = Arc::new(RecordingGamePlatform::default());
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+
+	assert_eq!(
+		(remind(&host, FUTURE_START), remind_v2(&host, FUTURE_START)),
+		(Ok(HostRemindNextGameResponse::V1), Ok(HostRemindNextGameResponse::V2(ALARM_AND_CALENDAR)))
+	);
+}
+
+/// A refused permission stays a host failure with its reason in both versions,
+/// so the version 1 worker is refused as well.
+#[test]
+fn a_refused_reminder_reaches_both_versions_as_a_host_failure() {
+	let game = Arc::new(RecordingGamePlatform {
+		failure: Some("calendar access is turned off"),
+		..Default::default()
+	});
+	let host =
+		game_host(crate::platform::ExecutableKind::Worker, stub_platform(), Some(game.clone()));
+	let refused = || CallError::HostFailure { reason: "calendar access is turned off".to_string() };
+
+	assert_eq!(
+		(remind(&host, FUTURE_START), remind_v2(&host, FUTURE_START), scheduled(&game)),
+		(Err(refused()), Err(refused()), vec![])
 	);
 }
 
@@ -5044,6 +5139,37 @@ fn navigate_to_internal_targets_do_not_consume_open_url_permission() {
 			platform.remote_permission_requests.lock().unwrap().clone(),
 		),
 		(vec![], vec![]),
+	);
+}
+
+#[test]
+fn navigate_to_opens_notification_settings_without_an_open_url_grant() {
+	let platform = Arc::new(StubPlatform {
+		remote_permission_denied: true,
+		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+	let cx = CallContext::default();
+
+	let response = futures::executor::block_on(host.navigate_to(
+		&cx,
+		HostNavigateToRequest::V1(v01::HostNavigateToRequest {
+			url: "polkadotapp://settings/notifications".to_string(),
+		}),
+	));
+
+	assert_eq!(
+		(
+			response,
+			platform.navigations.lock().unwrap().clone(),
+			platform.device_permission_requests.lock().unwrap().clone(),
+		),
+		(
+			Ok(HostNavigateToResponse::V1),
+			vec!["polkadotapp://settings/notifications".to_string()],
+			vec![],
+		),
 	);
 }
 
@@ -9503,6 +9629,110 @@ fn signed_out_provider_worker(
 	)
 }
 
+/// Ask for chain submission and a faucet domain on behalf of `host`.
+fn request_top_up_permissions(host: &ProductRuntimeHost<RemoteAccountHolder>) {
+	for permission in [
+		v01::RemotePermission::ChainSubmit,
+		v01::RemotePermission::Remote { domains: vec!["faucet.example.com".to_string()] },
+	] {
+		futures::executor::block_on(host.request_remote_permission(
+			&CallContext::default(),
+			truapi::versioned::permissions::RemotePermissionRequest::V1(
+				v01::RemotePermissionRequest { permission },
+			),
+		))
+		.expect("the remote permission resolves");
+	}
+}
+
+/// The products the host was asked about, in order.
+fn prompted_products(platform: &StubPlatform) -> Vec<String> {
+	platform
+		.permission_prompt_products
+		.lock()
+		.unwrap()
+		.iter()
+		.map(|product| product.product_id.as_str().to_string())
+		.collect()
+}
+
+// A provider the host lists reaches what a top-up needs without a prompt, as
+// the user already picked it from the host's own list. That holds only while
+// the host lists it: once its configuration drops the provider, it is asked
+// like a product the host never listed.
+#[test]
+fn a_listed_funding_provider_gets_remote_permissions_without_a_prompt_while_listed() {
+	let platform = stub_platform();
+	let services = funding_services_over(platform.clone());
+	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
+	let ramp = signed_out_provider_worker(&services, "ramp.dot");
+	let unlisted = signed_out_provider_worker(&services, "other.dot");
+
+	request_top_up_permissions(&ramp);
+	request_top_up_permissions(&unlisted);
+	let while_listed = prompted_products(&platform);
+	services.set_funding_providers(Vec::new());
+	request_top_up_permissions(&ramp);
+
+	assert_eq!(
+		(while_listed, prompted_products(&platform)),
+		(
+			vec!["other.dot".to_string(); 2],
+			vec![
+				"other.dot".to_string(),
+				"other.dot".to_string(),
+				"ramp.dot".to_string(),
+				"ramp.dot".to_string(),
+			]
+		)
+	);
+}
+
+// Listing a provider trusts it with remote permissions alone. The host's
+// remote configuration can change the list, so a listed provider is not part
+// of the host: it is asked before using another product's accounts, and a
+// `Context` grant does not override the user's refusal, as it would for a
+// privileged product.
+#[test]
+fn a_listed_funding_provider_is_not_first_party() {
+	let platform = stub_platform();
+	let services = funding_services_over(platform.clone());
+	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
+	cache_manifest(&platform, "wallet.dot", r#"{"ramp":["context"],"peopl":["context"]}"#, 0);
+	// The user refused each of them `wallet.dot`'s accounts.
+	let worker = |product_id: &str| {
+		let host = signed_out_provider_worker(&services, product_id);
+		futures::executor::block_on(crate::host_internal::permissions::set_authorization_status(
+			platform.as_ref(),
+			CoreStorageKey::product_account_access_authorization(
+				&ProductId::for_test(product_id),
+				&ProductId::for_test("wallet.dot"),
+			),
+			PermissionAuthorizationStatus::Denied,
+		))
+		.unwrap();
+		host
+	};
+	let (ramp, peopl) = (worker("ramp.dot"), worker("peopl.dot"));
+	let consents = |host: &ProductRuntimeHost<RemoteAccountHolder>| {
+		futures::executor::block_on(host.accounts.consent().account_access(
+			host.connection.product_id(),
+			&ProductId::for_test("other.dot"),
+			platform.as_ref(),
+		))
+		.expect("the stub answers every prompt");
+		platform.account_access_reviews.lock().unwrap().len()
+	};
+
+	assert_eq!(
+		(
+			(consents(&ramp), may_use_account_of(&ramp, "wallet.dot")),
+			(consents(&peopl), may_use_account_of(&peopl, "wallet.dot")),
+		),
+		((1, false), (1, true))
+	);
+}
+
 /// A call a provider's worker received from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ProviderCallSeen {
@@ -11764,7 +11994,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 	report_funding(
 		&worker,
 		&accepted,
-		v01::FundingUpdate::Failed { reason: v01::FundingFailure::Cancelled },
+		v01::FundingUpdate::Failed { reason: v01::FundingFailure::Refunded },
 	)
 	.expect("settled");
 
@@ -11780,7 +12010,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 			offered,
 			answer,
 			calls[2..].to_vec(),
-			services.funding().get(&accepted).map(|session| session.wire_item()),
+			services.funding().ended(&accepted),
 			lapsed,
 			futures::executor::block_on(services.confirm_funding_cancel(&lapsing, None))
 				.expect("confirm"),
@@ -11801,7 +12031,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 				ProviderCallSeen::Settle(lapsing.clone(), v01::FundingCancelDecision::Declined),
 			],
 			Some(v01::HostFundingStatusSubscribeItem::Failed {
-				reason: v01::FundingFailure::Cancelled
+				reason: v01::FundingFailure::Refunded
 			}),
 			Some(None),
 			CancelConfirmation::NoOffer,
