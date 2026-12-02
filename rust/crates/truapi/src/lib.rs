@@ -111,7 +111,7 @@ pub mod latest {
 		ChatPreviewMessage, ChatPreviewReaction, ChatReactionDetail, ChatReactionSummary,
 		ChatReply, ChatReplyPreview, ChatResource, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
 		ChatRoomFooter, ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus,
-		ChatUserAction, RenderContext,
+		ChatUserAction, GameReminderPermission, RenderContext,
 	};
 
 	pub use crate::versioned::{

@@ -52,6 +52,7 @@ import uniffi.truapi.ChatRoomMetadata
 import uniffi.truapi.ChatRoomParticipation
 import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.ChatRoomState
+import uniffi.truapi.HostRemindNextGameResponse
 import uniffi.truapi.HostChatActionSubscribeItem
 import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostDevicePermissionRequest
@@ -691,23 +692,25 @@ val HOST_DEFAULT_CHAT_ROOM_CONFIG: ChatRoomConfig
  * hosts without one pass nothing.
  *
  * The host holds one reminder per product: a schedule replaces the reminder
- * the same product already holds. The core asks for no per-product consent;
- * the host asks the OS for what it needs, rings an alarm where the OS allows
- * one and delivers a notification otherwise, may add the game to the
- * calendar, keeps the reminder across app kill and reboot, and drops it once
- * the game starts.
+ * the same product already holds. The core asks for no per-product consent.
+ * On every schedule the host asks the OS for the permission that delivers
+ * the reminder on that device and then for the calendar, adds the game to
+ * the calendar whatever the lead time, keeps the reminder across app kill
+ * and reboot, and drops it once the game starts.
  *
  * Threading: both calls suspend, so an implementation may switch to its own
  * dispatcher to answer; implementations must be safe to enter concurrently.
  */
 interface GameHostBridge {
     /**
-     * Hold [startsAt] (Unix milliseconds, UTC) as this product's reminder, replacing any it holds.
-     * Any exception, including an OS that allows neither alarms nor notifications, reaches the
-     * product as a host failure carrying its reason.
+     * Hold [startsAt] (Unix milliseconds, UTC) as the reminder of this product, replacing any it
+     * holds, and return what the OS said about each permission the host consulted. Any exception,
+     * including a refused calendar or a refused permission that delivers the reminder, reaches
+     * the product as a host failure carrying its reason. When the schedule fails, the host drops
+     * the reminder this product held.
      */
     @Throws(HostRejection::class)
-    suspend fun scheduleReminder(startsAt: ULong)
+    suspend fun scheduleReminder(startsAt: ULong): HostRemindNextGameResponse
 
     /** Drop this product's reminder. Dropping none succeeds. */
     @Throws(HostRejection::class)

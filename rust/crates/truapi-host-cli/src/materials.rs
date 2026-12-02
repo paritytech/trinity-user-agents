@@ -38,7 +38,7 @@ pub enum MaterialsCommand {
 		#[arg(long)]
 		out: Option<PathBuf>,
 		/// Base directory; the kept materials live in its v2 subdirectory.
-		#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
+		#[arg(long = "base-path", env = crate::BASE_PATH_ENV)]
 		base_path: Option<PathBuf>,
 	},
 }
@@ -48,7 +48,9 @@ pub async fn run(command: MaterialsCommand, network: &Stack) -> Result<()> {
 	let MaterialsCommand::Resolve { face, materials, metal, out, base_path } = command;
 	let json = fs::read_to_string(&face).with_context(|| format!("reading {}", face.display()))?;
 	let face = truapi::native::parse_renderer_node_json(json).context("reading the face")?;
-	let state = crate::state_base_path(base_path).join(network.namespace()).join("materials");
+	let state = crate::state_base_path(base_path)
+		.join(network.state_directory())
+		.join("materials");
 	let runtime = runtime(network, &state).await?;
 	if let Some(directory) = materials {
 		keep_all(&runtime, &directory).await?;
@@ -79,7 +81,7 @@ async fn runtime(network: &Stack, state: &Path) -> Result<HostRuntime<SigningHos
 	let mut config = SigningHostConfig::new(
 		crate::host_info("Materials Planner"),
 		crate::platform_info(),
-		network.core_stack().context("invalid stack")?,
+		network.core_stack(),
 	)
 	.context("invalid signing host config")?;
 	config.materials_enabled = true;

@@ -64,6 +64,7 @@ import type {
   HostPocketRemoveCardRequest,
   HostPushNotificationRequest,
   HostPushNotificationResponse,
+  HostRemindNextGameResponse,
   HostScannerScanRequest,
   HostThemeSubscribeItem,
   PocketCardSide,
@@ -238,7 +239,9 @@ export type CoreStorageKey =
    *
    * Hosts must back this slot with storage scoped to the install, outliving
    * logout and any per-user namespacing: once it changes, peers addressing
-   * the previous key can no longer reach this device.
+   * the previous key can no longer reach this device. A host that runs more
+   * than one stack gives each stack its own `CoreStorage`, so each has its own
+   * key.
    */
   | { tag: "DeviceEncryptionKey"; value?: undefined }
   /**
@@ -2147,6 +2150,12 @@ export interface CoreAdmin {
 /**
  * Host-private persistence for core-owned state.
  *
+ * Apart from `CoreStorageKey::StackRecord`, the keys do not name the
+ * stack, so a host that can run more than one stack keeps a separate store
+ * for each, chosen by the stack's pointer before it starts the core. The same
+ * holds for `ProductStorage`, the encrypted store and a native host's core
+ * database directory.
+ *
  * Clearing product-indexed slots is the host's job. The core drops the ones
  * it is holding when a session ends, but a product it never opened this run
  * has no entry to drop, so those slots outlive the disconnect. A host that
@@ -2304,24 +2313,30 @@ export interface FundingPlatform {
  * See `OptionalPlatform`.
  *
  * The core serves only the game product and refuses a start that is not in
- * the future before it calls here; it asks for no per-product consent. The
- * host asks the OS for what the reminder needs, rings an alarm where the OS
- * allows one and delivers an ordinary notification otherwise, and may add the
- * game to the user's calendar. A host keeps one reminder per product: a
- * schedule replaces the reminder the same product already holds and leaves
- * other products' reminders alone. The host keeps each reminder across app
- * kill and device reboot and drops it once its game has started.
+ * the future before it calls here. It asks for no per-product consent. The
+ * host asks the OS, on every schedule, for the permission that delivers the
+ * reminder on that device and then for the calendar, and adds the game to the
+ * calendar whatever the lead time. When the OS refuses either, the host fails
+ * the schedule with a reason that names the refusal and drops the reminder
+ * the product held, so it holds none for that product. A host keeps one
+ * reminder per product: a schedule replaces the reminder the same product
+ * already holds and leaves other products' reminders alone. The host keeps
+ * each reminder across app kill and device reboot and drops it once its game
+ * has started.
  */
 export interface GamePlatform {
   /**
    * Hold `starts_at` (Unix milliseconds, UTC) as the product's reminder,
-   * replacing any it holds. An error, including an OS that allows neither
-   * alarms nor notifications, reaches the product as a host failure.
+   * replacing any it holds, and answer what the OS said about each
+   * permission the host consulted.
+   *
+   * An error, including a refused calendar or a refused reminder
+   * permission, reaches the product as a host failure carrying its reason.
    */
   scheduleGameReminder(
     product: ProductContext,
     startsAt: bigint,
-  ): Promise<void>;
+  ): Promise<HostRemindNextGameResponse>;
 
   /**
    * Drop the product's reminder. Idempotent: dropping none succeeds.

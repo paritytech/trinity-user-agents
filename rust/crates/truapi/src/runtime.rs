@@ -1129,6 +1129,19 @@ fn report_chain_call_failure(failure: &RuntimeFailure) {
 			"chain call failed"
 		),
 	}
+	// The line above keeps the reason for whoever reads the device. What leaves
+	// carries the kind, the method, the chain and the count, so a failing chain
+	// is visible remotely without its reason text going with it. The method is
+	// a tag written in this crate, and `seen` counts that method's own run of
+	// failures, so without it two methods failing at once read as one series.
+	let mut reported = crate::logging::CoreEvent::new(crate::markers::CHAIN_CALL_FAILED)
+		.label("kind", failure.kind())
+		.label("method", failure.method())
+		.count("seen", seen);
+	if let Some(chain) = failure.chain() {
+		reported = reported.text("chain", hex::encode(chain));
+	}
+	reported.emit();
 }
 
 /// Whether the `seen`th failure of one condition is one of the reported ones.

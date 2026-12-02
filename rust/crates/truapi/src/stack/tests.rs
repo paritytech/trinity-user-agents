@@ -648,9 +648,9 @@ fn the_hop_nodes_come_from_the_descriptor() {
 	assert_eq!(hop_nodes(serde_json::json!([])), Vec::<String>::new());
 }
 
-/// A stack built from parts, such as the CLI's, has no descriptor to list HOP
-/// nodes, so it lists exactly the ones its host read from its own, and none
-/// when the host gives none.
+/// A stack built from parts, such as a test host's, has no descriptor to list
+/// HOP nodes, so it lists exactly the ones its host gives, and none when the
+/// host gives none.
 #[test]
 fn a_stack_from_parts_lists_the_hop_nodes_its_host_gives() {
 	let nodes = vec!["wss://hop-0.test.invalid".to_string()];
@@ -658,4 +658,45 @@ fn a_stack_from_parts_lists_the_hop_nodes_its_host_gives() {
 	assert_eq!(on("paseo").hop_nodes(), &[] as &[String]);
 	assert_eq!(on("paseo").with_hop_nodes(nodes.clone()).hop_nodes(), nodes);
 	assert_ne!(on("paseo").with_hop_nodes(nodes), on("paseo"));
+}
+
+/// A local descriptor file has no pointer, so the tool that reads it names
+/// the stack.
+#[test]
+fn a_local_descriptor_runs_under_the_id_its_tool_gives_it() {
+	let descriptor: Descriptor =
+		serde_json::from_value(test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]))
+			.expect("test descriptor is valid");
+
+	let stack = Stack::local(
+		"file:/stacks/fork.json".to_string(),
+		&descriptor,
+		&ReservedValuesPolicy::default(),
+	)
+	.expect("the descriptor is a stack the core runs");
+
+	assert_eq!(
+		(stack.id(), stack.generation()),
+		("file:/stacks/fork.json", descriptor.generation.as_str())
+	);
+}
+
+/// A host that serves no relay offers products none, as a stack whose
+/// descriptor names no relay would.
+#[test]
+fn a_stack_without_its_relay_names_none() {
+	let descriptor: Descriptor =
+		serde_json::from_value(test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]))
+			.expect("test descriptor is valid");
+	let stack = Stack::local(
+		"file:/stacks/fork.json".to_string(),
+		&descriptor,
+		&ReservedValuesPolicy::default(),
+	)
+	.expect("the descriptor is a stack the core runs");
+
+	assert_eq!(
+		(stack.chains().relay.is_some(), stack.without_relay().chains().relay),
+		(true, None)
+	);
 }

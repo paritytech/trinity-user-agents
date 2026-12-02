@@ -823,7 +823,7 @@ impl crate::platform::GamePlatform for GameCallbackPlatform {
 		&self,
 		_product: &ProductContext,
 		starts_at: u64,
-	) -> Result<(), v01::GenericError> {
+	) -> Result<latest::HostRemindNextGameResponse, v01::GenericError> {
 		self.game.schedule_reminder(starts_at).await.map_err(v01::GenericError::from)
 	}
 

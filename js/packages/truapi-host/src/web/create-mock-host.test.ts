@@ -363,6 +363,22 @@ describe("createMockHost callbacks", () => {
     ).toBe("AllowAlways");
   });
 
+  it("answers a game reminder having asked the OS for nothing", async () => {
+    const { callbacks } = createMockHost();
+    const game = {
+      productId: asProductId("dim2.dot"),
+      executionKind: "Worker",
+    } satisfies ProductContext;
+
+    expect(
+      await callbacks.game?.scheduleGameReminder(game, 2_000_000_000_000n),
+    ).toEqual({
+      alarm: "NotAsked",
+      notifications: "NotAsked",
+      calendar: "NotAsked",
+    });
+  });
+
   it("records auth-state transitions in order", () => {
     const host = createMockHost();
     host.callbacks.auth.authStateChanged({ tag: "Disconnected" });

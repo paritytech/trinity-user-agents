@@ -139,7 +139,11 @@ export function makeHostCallbacks(
     ...(overrides.game
       ? {
           game: {
-            scheduleGameReminder: async () => {},
+            scheduleGameReminder: async () => ({
+              alarm: "NotAsked",
+              notifications: "NotAsked",
+              calendar: "NotAsked",
+            }),
             cancelGameReminder: async () => {},
             ...overrides.game,
           },

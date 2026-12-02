@@ -27,6 +27,7 @@ import {
   HostPocketRemoveCardRequest,
   HostPushNotificationRequest,
   HostPushNotificationResponse,
+  HostRemindNextGameResponse,
   HostScannerScanRequest,
   HostThemeSubscribeItem,
   RemotePermissionRequest,
@@ -106,7 +107,10 @@ export interface RawCallbacks {
   clearCoreStorage(key: Uint8Array): Promise<void>;
   transactionExtensionVersions(): Promise<Uint8Array>;
   featureSupported(request: Uint8Array): Promise<Uint8Array>;
-  scheduleGameReminder?(product: Uint8Array, startsAt: bigint): Promise<void>;
+  scheduleGameReminder?(
+    product: Uint8Array,
+    startsAt: bigint,
+  ): Promise<Uint8Array>;
   cancelGameReminder?(product: Uint8Array): Promise<void>;
   subscribeLocale(
     sendItem: (item?: Uint8Array) => void,
@@ -275,9 +279,11 @@ export function createWasmRawCallbacks(
     ...(game
       ? {
           scheduleGameReminder: async (product, startsAt) =>
-            await game.scheduleGameReminder(
-              ProductContext.dec(product),
-              startsAt,
+            HostRemindNextGameResponse.enc(
+              await game.scheduleGameReminder(
+                ProductContext.dec(product),
+                startsAt,
+              ),
             ),
           cancelGameReminder: async (product) =>
             await game.cancelGameReminder(ProductContext.dec(product)),

@@ -521,8 +521,8 @@ impl crate::platform::GamePlatform for WasmPlatform {
         &self,
         product: &crate::platform::ProductContext,
         starts_at: u64,
-    ) -> Result<(), latest::GenericError> {
-        invoke_unit(
+    ) -> Result<latest::HostRemindNextGameResponse, latest::GenericError> {
+        let bytes = invoke_bytes_return(
             &self.bridge.schedule_game_reminder,
             vec![
                 Uint8Array::from(product.encode().as_slice()).into(),
@@ -530,7 +530,10 @@ impl crate::platform::GamePlatform for WasmPlatform {
             ],
         )
         .await?;
-        Ok(())
+        Ok(decode_bytes::<latest::HostRemindNextGameResponse>(
+            bytes,
+            "scheduleGameReminder response did not decode",
+        )?)
     }
 
     async fn cancel_game_reminder(
