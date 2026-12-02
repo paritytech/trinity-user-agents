@@ -492,8 +492,6 @@ internal interface ProductsModule {
             )
 
         @Provides
-        @Singleton
-        @Provides
         @IntoSet
         fun providePocketScanContentParser(handler: PocketDeepLinkHandler): ScanContentParser =
             PocketScanContentParser(handler)
