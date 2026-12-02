@@ -15,8 +15,9 @@ use crate::{
 ///
 /// The host casts and clears votes with the personhood key after the user
 /// confirms them on a sheet. The product receives only the status, never a
-/// proof or an alias. A host without the personhood key or without Honour on
-/// its People chain answers `Unsupported`.
+/// proof or an alias. A paired host forwards the calls to the device with the
+/// personhood key. A host without Honour on its People chain answers
+/// `Unsupported`.
 #[wire_trait(id = 27)]
 #[async_trait::async_trait]
 pub trait Honour: Send + Sync {

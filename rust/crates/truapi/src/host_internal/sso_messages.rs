@@ -217,7 +217,7 @@ pub struct HonourOperation {
 pub enum HonourError {
 	/// The subject is not a valid dotNS name.
 	InvalidSubject,
-	/// A vote or clear on the subject from this product has no final status.
+	/// A vote or clear on the subject or on its point has no final status.
 	InProgress,
 	/// The user declined.
 	Declined,
