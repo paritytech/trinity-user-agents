@@ -89,8 +89,8 @@ impl IntoLatest for HostChatCreateRoomRequest {
 		match self {
 			// The latest request has no form for the v0.1 icon text, a URL or
 			// a `data:` URL, so the conversion leaves the icon out. The
-			// `create_room` handler of the runtime reads the text from the v0.1
-			// request, screens it by the v0.1 rules, and sets the icon it names.
+			// `create_room` of the runtime does not upgrade a request here: it
+			// screens a v0.1 request by the v0.1 rules, icon text included.
 			Self::V1(v01::HostChatCreateRoomRequest { room_id, name, icon: _ }) => {
 				v02::HostChatCreateRoomRequest {
 					room_id_source: room_id,

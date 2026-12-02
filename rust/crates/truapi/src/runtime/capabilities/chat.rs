@@ -8,7 +8,7 @@
 use futures::StreamExt;
 use tracing::{instrument, warn};
 use truapi::{
-	CallContext, CallError, Subscription,
+	CallContext, CallError, ProductId, Subscription,
 	api::Chat,
 	latest,
 	versioned::{
@@ -37,7 +37,10 @@ use crate::{
 		validate_chat_message_content, validate_chat_name, validate_chat_name_as_written,
 		validate_chat_room_metadata, validate_chat_room_preview,
 	},
-	runtime::{AccountHolder, ProductRuntimeHost, versioning::version},
+	runtime::{
+		AccountHolder, ProductRuntimeHost,
+		versioning::{self, version},
+	},
 };
 
 /// The fields that a product makes valid when it sends less content.
@@ -53,44 +56,10 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		_cx: &CallContext,
 		request: HostChatCreateRoomRequest,
 	) -> Result<HostChatCreateRoomResponse, CallError<HostChatCreateRoomError>> {
-		// A v0.1 product names the room with its own `roomId` in every later
-		// call, and its answer carries no other id. So its room keeps that id.
-		// Only a v0.2 request gets the id that the host derives.
-		//
-		// The v0.1 icon is text that the latest request has no form for, so
-		// this handler reads it from the v0.1 envelope before `exec`. That is
-		// the one exception to reading only the latest request here. It only
-		// reads the text: screening it runs inside `exec`, so a refused icon
-		// still fails with the error of the product's own version.
-		let legacy_icon = match &request {
-			HostChatCreateRoomRequest::V1(legacy) => Some(legacy.icon.clone()),
-			HostChatCreateRoomRequest::V2(_) => None,
-		};
-		version(request)
-			.exec(|mut request| async move {
+		versioning::version_into(request)
+			.exec(|request: RoomCreation| async move {
 				let platform = self.connection.chat_platform()?;
-				// A v0.1 product keeps the screen it was built against, which
-				// rewrites its id and name and takes its icon as text. A v0.2
-				// id is refused instead of rewritten, and a v0.2 name keeps its
-				// characters as written.
-				let product_names_room = legacy_icon.is_some();
-				if let Some(icon) = &legacy_icon {
-					request.room_id_source =
-						normalize_chat_identifier("roomId", &request.room_id_source)?;
-					request.name = validate_chat_name("name", &request.name)?;
-					request.icon = legacy_chat_room_icon(icon)?;
-				} else {
-					request.room_id_source =
-						check_chat_identifier("roomIdSource", &request.room_id_source)?;
-					request.name = validate_chat_name_as_written("name", &request.name)?;
-					request.icon =
-						request.icon.map(|icon| validate_chat_image("icon", icon)).transpose()?;
-				}
-				let room_id = if product_names_room {
-					request.room_id_source.clone()
-				} else {
-					self.connection.product.product_id.chat_room_id(&request.room_id_source)
-				};
+				let (room_id, request) = request.screen(&self.connection.product.product_id)?;
 				let status = platform
 					.create_chat_room(&self.connection.product, room_id.clone(), request)
 					.await
@@ -366,6 +335,63 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				)
 			})
 			.await
+	}
+}
+
+/// A `create_room` request, with the rules of the version that sent it.
+///
+/// A v0.1 product names its room with its own `roomId` in every later call,
+/// and its answer carries no other id, so its room keeps that id. Its screen
+/// rewrites the id and the name, and takes the icon as text. A v0.2 room gets
+/// the id that the host derives from its source. Its source is refused instead
+/// of rewritten, and its name keeps its characters as written.
+enum RoomCreation {
+	/// A v0.1 request, whose product names the room.
+	ProductNamed { room_id: String, name: String, icon: String },
+	/// A v0.2 request, whose room the host names.
+	HostNamed(latest::HostChatCreateRoomRequest),
+}
+
+impl From<HostChatCreateRoomRequest> for RoomCreation {
+	fn from(request: HostChatCreateRoomRequest) -> Self {
+		match request {
+			HostChatCreateRoomRequest::V1(request) => Self::ProductNamed {
+				room_id: request.room_id,
+				name: request.name,
+				icon: request.icon,
+			},
+			HostChatCreateRoomRequest::V2(request) => Self::HostNamed(request),
+		}
+	}
+}
+
+impl RoomCreation {
+	/// Screen the request, and answer the id of its room with the request
+	/// that the host receives.
+	fn screen(
+		self,
+		product_id: &ProductId,
+	) -> Result<(String, latest::HostChatCreateRoomRequest), ChatFieldError> {
+		match self {
+			Self::ProductNamed { room_id, name, icon } => {
+				let room_id = normalize_chat_identifier("roomId", &room_id)?;
+				let request = latest::HostChatCreateRoomRequest {
+					room_id_source: room_id.clone(),
+					name: validate_chat_name("name", &name)?,
+					icon: legacy_chat_room_icon(&icon)?,
+					config: latest::ChatRoomConfig::default(),
+				};
+				Ok((room_id, request))
+			},
+			Self::HostNamed(mut request) => {
+				request.room_id_source =
+					check_chat_identifier("roomIdSource", &request.room_id_source)?;
+				request.name = validate_chat_name_as_written("name", &request.name)?;
+				request.icon =
+					request.icon.map(|icon| validate_chat_image("icon", icon)).transpose()?;
+				Ok((product_id.chat_room_id(&request.room_id_source), request))
+			},
+		}
 	}
 }
 

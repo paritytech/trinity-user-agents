@@ -6,10 +6,11 @@ use futures::StreamExt;
 
 use crate::{
 	CallError, Subscription,
-	versioned::{FromLatest, IntoLatest},
+	versioned::{FromLatest, IntoLatest, Versioned},
 };
 
-/// A latest request paired with the version its caller understands.
+/// A request in the terms its handler reads, paired with the version its
+/// caller understands.
 pub struct VersionedRequest<Request> {
 	request: Request,
 	version: u8,
@@ -18,6 +19,18 @@ pub struct VersionedRequest<Request> {
 /// Capture the caller's version before normalizing its request.
 pub fn version<Request: IntoLatest>(request: Request) -> VersionedRequest<Request::Latest> {
 	VersionedRequest { version: request.version(), request: request.into_latest() }
+}
+
+/// Capture the caller's version and convert its request into `Upgraded`.
+///
+/// For a method whose versions keep rules that its latest payload cannot
+/// carry. The conversion only moves fields: screening that can fail runs
+/// inside [`VersionedRequest::exec`], so its error reaches the caller in the
+/// caller's version.
+pub fn version_into<Request: Versioned, Upgraded: From<Request>>(
+	request: Request,
+) -> VersionedRequest<Upgraded> {
+	VersionedRequest { version: request.version(), request: request.into() }
 }
 
 impl<Request> VersionedRequest<Request> {
