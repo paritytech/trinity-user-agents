@@ -1,7 +1,7 @@
 {
   "android": {
     "branch": "main",
-    "ref": "9790611bd795541770fe09afc4b2c55be4ea2483",
+    "ref": "10ed7bdb4dd28f8f9f64261e181af0a528a13eab",
     "source": "https://github.com/paritytech/polkadot-android-community.git"
   },
   "ios": {

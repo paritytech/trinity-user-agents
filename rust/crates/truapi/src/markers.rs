@@ -52,6 +52,36 @@ pub enum Severity {
 	Error,
 }
 
+/// What kind of value an attribute carries.
+///
+/// The kinds differ in where the value came from, not in how it is stored. A
+/// `Label` is written in the core's own source, so it cannot be a string the
+/// core was handed; a `Text` is built at runtime and is bounded rather than
+/// closed. That distinction is the one a reviewer of an exported marker cares
+/// about, so the table records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttributeKind {
+	/// One of a closed set of names, written in the core's own source.
+	Label,
+	/// A string built at runtime, bounded by whichever side wrote it: the
+	/// core's builder caps it at `CORE_EVENT_TEXT_MAX_CHARS`, and a host's
+	/// string is escaped and bounded as any host text the core keeps is.
+	Text,
+	/// A number, or a duration in milliseconds.
+	Count,
+	/// A condition that either held or did not.
+	Flag,
+}
+
+/// One attribute a marker is allowed to carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attribute {
+	/// The key, as written at the call site.
+	pub key: &'static str,
+	/// What kind of value it carries.
+	pub kind: AttributeKind,
+}
+
 /// One marker, and what its detail is allowed to carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Marker {
@@ -59,24 +89,69 @@ pub struct Marker {
 	pub target: &'static str,
 	/// Whether the marker may leave the device.
 	pub class: MarkerClass,
+	/// Every attribute it may carry, in groups: the ones declared on the entry
+	/// itself, then any shared group it names. An exported marker carries
+	/// nothing this does not list.
+	pub carries: &'static [&'static [Attribute]],
 }
+
+impl Marker {
+	/// Whether the table declares `key` on this marker, carrying `kind`.
+	///
+	/// A key declared under another kind is not declared, because the kind is
+	/// what says whether the value could be a string the core was handed.
+	#[must_use]
+	pub fn declares(&self, key: &str, kind: AttributeKind) -> bool {
+		self.carries
+			.iter()
+			.flat_map(|group| group.iter())
+			.any(|attribute| attribute.key == key && attribute.kind == kind)
+	}
+}
+
+/// The envelope every funding fact carries, attached once per session when
+/// the fact goes out: the random id joining one session's facts, the labels
+/// describing the session, and its age. A session the core no longer holds
+/// carries `session` alone. Each is drawn from a closed set or from what the
+/// host already lists, never from what a provider or a product wrote.
+pub const FUNDING_SESSION: &[Attribute] = &[
+	Attribute { key: "funding.ref", kind: AttributeKind::Text },
+	Attribute { key: "session", kind: AttributeKind::Label },
+	Attribute { key: "direction", kind: AttributeKind::Label },
+	Attribute { key: "opener", kind: AttributeKind::Label },
+	Attribute { key: "product", kind: AttributeKind::Text },
+	Attribute { key: "rail", kind: AttributeKind::Label },
+	Attribute { key: "provider", kind: AttributeKind::Text },
+	Attribute { key: "asset", kind: AttributeKind::Label },
+	Attribute { key: "network", kind: AttributeKind::Label },
+	Attribute { key: "amount_bucket", kind: AttributeKind::Label },
+	Attribute { key: "age_ms", kind: AttributeKind::Count },
+];
 
 /// Declares every marker once.
 ///
 /// Each entry gives a constant, the dotted target it carries, and its class:
-/// `Local`, or `Export(Warn)`, `Export(Error)`. From that one
-/// list this emits the constant, its entry in [`MARKERS`], and its arm in
-/// [`class_of`], so a marker cannot be declared without being listed.
+/// `Local`, or `Export(Warn)`, `Export(Error)`. An entry may then declare what
+/// it carries, as `carries { "key": Kind, .. }` and `with SHARED_GROUP` for a
+/// set several markers share. From that one list this emits the constant, its
+/// entry in [`MARKERS`], and its arm in [`class_of`], so a marker cannot be
+/// declared without being listed.
 macro_rules! markers {
 	($(
 		$(#[$entry:meta])*
-		$name:ident = $target:literal => $class:ident $(($severity:ident))?;
+		$name:ident = $target:literal => $class:ident $(($severity:ident))?
+			$(carries { $($key:literal : $kind:ident),* $(,)? })?
+			$(with $group:ident)?;
 	)*) => {
 		$(
 			$(#[$entry])*
 			pub const $name: Marker = Marker {
 				target: $target,
 				class: MarkerClass::$class $({ severity: Severity::$severity })?,
+				carries: &[
+					$(&[$(Attribute { key: $key, kind: AttributeKind::$kind }),*],)?
+					$($group,)?
+				],
 			};
 		)*
 
@@ -87,15 +162,22 @@ macro_rules! markers {
 		/// this table costs the line rather than exporting it.
 		pub const MARKERS: &[Marker] = &[$($name,)*];
 
-		/// The class of `target`, or `None` when the table does not list it.
+		/// The entry `target` names, or `None` when the table does not list it.
 		///
-		/// Two entries sharing a target leave the second arm unreachable, which
-		/// the compiler rejects.
-		pub fn class_of(target: &str) -> Option<MarkerClass> {
+		/// This is what decides whether a marker may leave the device and what it
+		/// may carry, because it answers from the table rather than from a value
+		/// a caller built. Two entries sharing a target leave the second arm
+		/// unreachable, which the compiler rejects.
+		pub fn marker_of(target: &str) -> Option<Marker> {
 			match target {
-				$($target => Some(MarkerClass::$class $({ severity: Severity::$severity })?),)*
+				$($target => Some($name),)*
 				_ => None,
 			}
+		}
+
+		/// The class of `target`, or `None` when the table does not list it.
+		pub fn class_of(target: &str) -> Option<MarkerClass> {
+			marker_of(target).map(|marker| marker.class)
 		}
 	};
 }
@@ -113,19 +195,25 @@ markers! {
 	/// idle slot the suspicion, because every live follow sees the node's
 	/// blocks whether anyone reads it or not. Never an account, a call or a
 	/// product: the follows themselves are named only on the device.
-	CHAIN_FOLLOW_BUDGET_REACHED = "truapi.chain.follow_budget_reached" => Export(Warn);
+	CHAIN_FOLLOW_BUDGET_REACHED = "truapi.chain.follow_budget_reached" => Export(Warn)
+		carries {
+			"chain": Text, "held": Count, "budget": Count, "oldest_open_s": Count,
+			"idlest_call_s": Count, "never_called": Count, "dropped": Count, "calls": Count,
+		};
 
 	/// A chain call failed. Carries `kind`, the failure's own label, `method`,
 	/// the call's own tag, `seen`, how many times that pair has failed in a row,
 	/// and `chain`, the genesis hash it was made against, where the failure was
 	/// raised against one.
-	CHAIN_CALL_FAILED = "truapi.chain.call_failed" => Export(Warn);
+	CHAIN_CALL_FAILED = "truapi.chain.call_failed" => Export(Warn)
+		carries { "kind": Label, "method": Label, "seen": Count, "chain": Text };
 
 	/// A chain follow ended before it was asked to, and is torn down rather
 	/// than resumed, so a caller holding its id has to open a new one. Carries
 	/// `chain`, the genesis hash it followed, and `loss`, which of the three
 	/// ways it ended.
-	CHAIN_FOLLOW_INTERRUPTED = "truapi.chain.follow_interrupted" => Export(Warn);
+	CHAIN_FOLLOW_INTERRUPTED = "truapi.chain.follow_interrupted" => Export(Warn)
+		carries { "chain": Text, "loss": Label };
 
 	/// A `tracing` warning raised anywhere in the crate. Detail is the event's own
 	/// message, written for whoever reads a device, so it stays on the device. A
@@ -145,27 +233,35 @@ markers! {
 
 	/// A product frame did not decode, so the product waits for a response that
 	/// never comes. Carries `frame_len`.
-	WIRE_UNDECODABLE_FRAME = "truapi.wire.undecodable_frame" => Export(Error);
+	WIRE_UNDECODABLE_FRAME = "truapi.wire.undecodable_frame" => Export(Error)
+		carries { "frame_len": Count };
 
 	/// A request arrived in a protocol version this core does not know. Carries
 	/// `trait_id`, `method_id`, `version` and `newest_version`.
-	WIRE_VERSION_REFUSED = "truapi.wire.version_refused" => Export(Error);
+	WIRE_VERSION_REFUSED = "truapi.wire.version_refused" => Export(Error)
+		carries {
+			"trait_id": Count, "method_id": Count, "version": Count, "newest_version": Count,
+		};
 
 	/// A request method was handed a message type it cannot receive. Carries
 	/// `trait_id`, `method_id` and `message_type`.
-	WIRE_REQUEST_MESSAGE_TYPE = "truapi.wire.request_message_type" => Export(Error);
+	WIRE_REQUEST_MESSAGE_TYPE = "truapi.wire.request_message_type" => Export(Error)
+		carries { "trait_id": Count, "method_id": Count, "message_type": Count };
 
 	/// A subscription was handed a message type it cannot receive. Carries
 	/// `trait_id`, `method_id` and `message_type`.
-	WIRE_SUBSCRIPTION_MESSAGE_TYPE = "truapi.wire.subscription_message_type" => Export(Error);
+	WIRE_SUBSCRIPTION_MESSAGE_TYPE = "truapi.wire.subscription_message_type" => Export(Error)
+		carries { "trait_id": Count, "method_id": Count, "message_type": Count };
 
 	/// A request arrived under an id already in flight, so it was dropped rather
 	/// than leaving two calls sharing one id. Carries `trait_id` and `method_id`.
-	WIRE_REQUEST_ID_IN_FLIGHT = "truapi.wire.request_id_in_flight" => Export(Error);
+	WIRE_REQUEST_ID_IN_FLIGHT = "truapi.wire.request_id_in_flight" => Export(Error)
+		carries { "trait_id": Count, "method_id": Count };
 
 	/// A frame named a trait and method pair this core does not implement.
 	/// Carries `trait_id` and `method_id`.
-	WIRE_UNKNOWN_DISCRIMINANT = "truapi.wire.unknown_discriminant" => Export(Error);
+	WIRE_UNKNOWN_DISCRIMINANT = "truapi.wire.unknown_discriminant" => Export(Error)
+		carries { "trait_id": Count, "method_id": Count };
 
 	// --------------------------------------------------------------- durable
 
@@ -174,7 +270,8 @@ markers! {
 	/// label stays on the device, because the condition this marker fires on is
 	/// that no set the core holds contains it, which leaves nothing to gate it
 	/// against.
-	DURABLE_DOMAIN_NOT_REGISTERED = "truapi.durable.domain_not_registered" => Export(Error);
+	DURABLE_DOMAIN_NOT_REGISTERED = "truapi.durable.domain_not_registered" => Export(Error)
+		carries { "id": Count };
 
 	/// The stream of waiting durable submissions ended, so none is observed
 	/// again until the runtime is built afresh. Carries nothing.
@@ -192,17 +289,20 @@ markers! {
 	/// were left in place. Raised once a table, carrying `table`, `records`,
 	/// how many there were, `stored`, the oldest format among them, and
 	/// `format`, the one this build reads.
-	FUNDING_STORE_RECORD_OLDER_FORMAT = "truapi.funding_store.record_older_format" => Export(Error);
+	FUNDING_STORE_RECORD_OLDER_FORMAT = "truapi.funding_store.record_older_format" => Export(Error)
+		carries { "table": Label, "records": Count, "stored": Count, "format": Count };
 
 	/// Stored funding records did not decode, and were left in place. Raised
 	/// once a table, carrying `table` and `records`, how many there were.
-	FUNDING_STORE_RECORD_UNDECODABLE = "truapi.funding_store.record_undecodable" => Export(Error);
+	FUNDING_STORE_RECORD_UNDECODABLE = "truapi.funding_store.record_undecodable" => Export(Error)
+		carries { "table": Label, "records": Count };
 
 	/// The funding resume marker could not be left in place or could not be
 	/// cleared, so the next launch starts funding when it should not, or does
 	/// not when it should. Carries `op`, either `write` or `remove`, and
 	/// `cause`, the io error's own kind.
-	FUNDING_STORE_RESUME_MARKER_UNWRITTEN = "truapi.funding_store.resume_marker_unwritten" => Export(Error);
+	FUNDING_STORE_RESUME_MARKER_UNWRITTEN = "truapi.funding_store.resume_marker_unwritten" => Export(Error)
+		carries { "op": Label, "cause": Text };
 
 	// ------------------------------------------------------- funding provider
 	//
@@ -212,7 +312,8 @@ markers! {
 	/// A provider's answer to a cancel does not fit the session it answers, so
 	/// the cancel is recorded as refused and the user may ask again. Carries
 	/// `kind`, the answer's own variant name.
-	FUNDING_PROVIDER_CANCEL_ANSWER_UNFIT = "truapi.funding_provider.cancel_answer_unfit" => Export(Warn);
+	FUNDING_PROVIDER_CANCEL_ANSWER_UNFIT = "truapi.funding_provider.cancel_answer_unfit" => Export(Warn)
+		carries { "kind": Label };
 
 	// ------------------------------------------------------- funding facts
 	//
@@ -284,7 +385,12 @@ markers! {
 	/// An ending that is a fault: failed, a failed payout, or expired once
 	/// money moved, and not the user's or the rules' doing. Carries what
 	/// `truapi.funding.ended` does.
-	FUNDING_ENDED_UNEXPECTEDLY = "truapi.funding.ended_unexpectedly" => Export(Error);
+	FUNDING_ENDED_UNEXPECTEDLY = "truapi.funding.ended_unexpectedly" => Export(Error)
+		carries {
+			"outcome": Label, "reason": Label, "money_moved": Flag, "region": Label,
+			"to_received_ms": Count,
+		}
+		with FUNDING_SESSION;
 
 	/// The user asked to cancel. `result`: `cancelled`, `requested`,
 	/// `pending`, `too_late`, `refused`. `status_at`: the status variant when
@@ -408,71 +514,91 @@ markers! {
 	/// The bridge's accept loop is exiting.
 	WS_BRIDGE_SHUTDOWN = "truapi.ws_bridge.shutdown" => Local;
 
-	/// A connection was accepted. Detail carries the count against the limit.
+	/// A connection was accepted. Carries the peer's address, and `open` against
+	/// `limit`. The address names whoever reached the bridge, so it stays here.
 	WS_BRIDGE_CONNECTION_OPEN = "truapi.ws_bridge.connection_open" => Local;
 
-	/// A connection closed. Detail carries the count against the limit.
+	/// A connection closed. Carries the peer's address, and `open` against
+	/// `limit`, as the marker that opened it does.
 	WS_BRIDGE_CONNECTION_CLOSED = "truapi.ws_bridge.connection_closed" => Local;
 
-	/// The listener was rebound after being lost. Detail carries the new port.
+	/// The listener was rebound after being lost. Carries the new `port`.
 	WS_BRIDGE_RELISTENED = "truapi.ws_bridge.relistened" => Local;
 
 	/// A requested bind port was ignored because the listener was already up.
-	WS_BRIDGE_BIND_PORT_IGNORED = "truapi.ws_bridge.bind_port_ignored" => Export(Warn);
+	/// Carries the port `requested` and the one already `running`.
+	WS_BRIDGE_BIND_PORT_IGNORED = "truapi.ws_bridge.bind_port_ignored" => Export(Warn)
+		carries { "requested": Count, "running": Count };
 
-	/// A text frame was dropped because the bridge speaks binary.
+	/// A text frame was dropped because the bridge speaks binary. The marker is
+	/// the whole of it: what the frame said is the product's business.
 	WS_BRIDGE_TEXT_FRAME_IGNORED = "truapi.ws_bridge.text_frame_ignored" => Export(Warn);
 
-	/// One execution reached its connection limit. Detail carries the refused
-	/// connection's port.
-	WS_BRIDGE_CONNECTION_LIMIT_EXECUTION = "truapi.ws_bridge.connection_limit_execution" => Export(Warn);
+	/// One execution reached its connection limit. Carries the refused
+	/// connection's `port`.
+	WS_BRIDGE_CONNECTION_LIMIT_EXECUTION = "truapi.ws_bridge.connection_limit_execution" => Export(Warn)
+		carries { "port": Count };
 
-	/// The bridge reached its total connection limit across executions. Detail
-	/// carries the refused connection's port.
-	WS_BRIDGE_CONNECTION_LIMIT_TOTAL = "truapi.ws_bridge.connection_limit_total" => Export(Warn);
+	/// The bridge reached its total connection limit across executions. Carries
+	/// the refused connection's `port`.
+	WS_BRIDGE_CONNECTION_LIMIT_TOTAL = "truapi.ws_bridge.connection_limit_total" => Export(Warn)
+		carries { "port": Count };
 
-	/// A half-finished handshake was evicted to make room. Detail carries the
-	/// port of the connection admitted in its place, because the evicted one is
-	/// a task whose address the backlog does not keep.
-	WS_BRIDGE_HANDSHAKE_BACKLOG_EVICTED = "truapi.ws_bridge.handshake_backlog_evicted" => Export(Warn);
+	/// A half-finished handshake was evicted to make room. Carries the `port` of
+	/// the connection admitted in its place, because the evicted one is a task
+	/// whose address the backlog does not keep.
+	WS_BRIDGE_HANDSHAKE_BACKLOG_EVICTED = "truapi.ws_bridge.handshake_backlog_evicted" => Export(Warn)
+		carries { "port": Count };
 
-	/// A handshake ran out of time. Detail carries the connection's port.
-	WS_BRIDGE_HANDSHAKE_TIMEOUT = "truapi.ws_bridge.handshake_timeout" => Export(Warn);
+	/// A handshake ran out of time. Carries the connection's `port`.
+	WS_BRIDGE_HANDSHAKE_TIMEOUT = "truapi.ws_bridge.handshake_timeout" => Export(Warn)
+		carries { "port": Count };
 
-	/// A connection was refused because its token did not match. Detail carries
-	/// the refused connection's port.
-	WS_BRIDGE_REJECT_UNAUTHORIZED = "truapi.ws_bridge.reject_unauthorized" => Export(Warn);
+	/// A connection was refused because its token did not match. Carries the
+	/// refused connection's `port`.
+	WS_BRIDGE_REJECT_UNAUTHORIZED = "truapi.ws_bridge.reject_unauthorized" => Export(Warn)
+		carries { "port": Count };
 
 	/// An execution was revoked while one of its connections was still setting
-	/// up. Detail carries the connection's port.
-	WS_BRIDGE_CONNECTION_REVOKED_DURING_SETUP = "truapi.ws_bridge.connection_revoked_during_setup" => Export(Warn);
+	/// up. Carries the connection's `port`.
+	WS_BRIDGE_CONNECTION_REVOKED_DURING_SETUP = "truapi.ws_bridge.connection_revoked_during_setup" => Export(Warn)
+		carries { "port": Count };
 
-	/// The listener could not accept. Detail carries the socket error's kind.
-	WS_BRIDGE_ACCEPT_ERROR = "truapi.ws_bridge.accept_error" => Export(Warn);
+	/// The listener could not accept. Carries `kind` and `io`, the socket
+	/// kind behind it.
+	WS_BRIDGE_ACCEPT_ERROR = "truapi.ws_bridge.accept_error" => Export(Warn)
+		carries { "kind": Label, "io": Text };
 
-	/// A frame the product sent could not be handled. Detail names which error
-	/// the runtime gave, never a decoder's reason or the frame's own bytes.
-	WS_BRIDGE_FRAME_ERROR = "truapi.ws_bridge.frame_error" => Export(Warn);
+	/// A frame the product sent could not be handled. Carries `kind`, which
+	/// error the runtime gave, never a decoder's reason or the frame's own bytes.
+	WS_BRIDGE_FRAME_ERROR = "truapi.ws_bridge.frame_error" => Export(Warn)
+		carries { "kind": Label };
 
-	/// A handshake failed. Detail names which error, never a status line or a
-	/// close reason the peer wrote.
-	WS_BRIDGE_HANDSHAKE_ERROR = "truapi.ws_bridge.handshake_error" => Export(Warn);
+	/// A handshake failed. Carries `kind`, which error, and `io`, the socket
+	/// kind behind an I/O one. Never a status line or a close reason the peer
+	/// wrote.
+	WS_BRIDGE_HANDSHAKE_ERROR = "truapi.ws_bridge.handshake_error" => Export(Warn)
+		carries { "kind": Label, "io": Text };
 
-	/// A read failed. Detail names which error, with the socket kind behind an
-	/// I/O one.
-	WS_BRIDGE_READ_ERROR = "truapi.ws_bridge.read_error" => Export(Warn);
+	/// A read failed. Carries `kind`, which error, and `io`, the socket kind
+	/// behind an I/O one.
+	WS_BRIDGE_READ_ERROR = "truapi.ws_bridge.read_error" => Export(Warn)
+		carries { "kind": Label, "io": Text };
 
-	/// A send failed. Detail names which error, with the socket kind behind an
-	/// I/O one.
-	WS_BRIDGE_SEND_ERROR = "truapi.ws_bridge.send_error" => Export(Warn);
+	/// A send failed. Carries `kind`, which error, and `io`, the socket kind
+	/// behind an I/O one.
+	WS_BRIDGE_SEND_ERROR = "truapi.ws_bridge.send_error" => Export(Warn)
+		carries { "kind": Label, "io": Text };
 
-	/// The listener was lost and the socket was dropped to free its port. Detail
-	/// carries the socket error's kind.
-	WS_BRIDGE_LISTENER_LOST = "truapi.ws_bridge.listener_lost" => Export(Warn);
+	/// The listener was lost and the socket was dropped to free its port.
+	/// Carries `kind` and `io`, the socket kind behind it.
+	WS_BRIDGE_LISTENER_LOST = "truapi.ws_bridge.listener_lost" => Export(Warn)
+		carries { "kind": Label, "io": Text };
 
-	/// The listener could not be rebound. Detail carries the socket error's
-	/// kind.
-	WS_BRIDGE_RELISTEN_FAILED = "truapi.ws_bridge.relisten_failed" => Export(Warn);
+	/// The listener could not be rebound. Carries `kind` and `io`, the socket
+	/// kind behind it.
+	WS_BRIDGE_RELISTEN_FAILED = "truapi.ws_bridge.relisten_failed" => Export(Warn)
+		carries { "kind": Label, "io": Text };
 }
 
 #[cfg(test)]

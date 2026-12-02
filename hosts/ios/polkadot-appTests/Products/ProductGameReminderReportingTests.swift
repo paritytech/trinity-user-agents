@@ -46,6 +46,29 @@ struct ProductGameReminderReportingTests {
         )
     }
 
+    @Test("A refused schedule drops the held reminder and is reported with its refusal, never as a cancel")
+    func reportsRefusalWithoutCancel() async {
+        let (center, fakes) = makeSUT(now: startsAt.addingTimeInterval(-3_600))
+        await center.schedule(productId: productId, startsAt: startsAt, addCalendarEvent: false)
+        let refusedStart = startsAt.addingTimeInterval(600)
+
+        center.refuse(productId: productId, startsAt: refusedStart, reason: .calendarRefused)
+
+        #expect(center.slots.isEmpty)
+        #expect(fakes.alarm(for: productId).cancelCount == 1)
+        #expect(
+            fakes.recorder.events == [
+                expectedReminderHostEvent(
+                    "not_scheduled",
+                    productId: productId,
+                    startsAt: refusedStart,
+                    occurredAt: startsAt.addingTimeInterval(-3_600),
+                    tags: ["reminder.skip_reason": "calendar_refused"]
+                )
+            ]
+        )
+    }
+
     @Test("Opening at the start is reported as an auto-open with the app state")
     func reportsAutoOpen() async {
         let (center, fakes) = makeSUT(now: startsAt.addingTimeInterval(-60))
