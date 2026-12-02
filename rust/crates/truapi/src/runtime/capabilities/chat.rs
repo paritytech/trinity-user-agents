@@ -39,9 +39,6 @@ use crate::{
 	runtime::{AccountHolder, ProductRuntimeHost, versioning::version},
 };
 
-/// The participant id of the host's user, which a product cannot write as.
-const USER_PARTICIPANT_ID: &str = "user";
-
 /// The fields that a product makes valid when it sends less content.
 /// `MessageTooLarge` names no field, so it can describe only these. `payload`
 /// is the payload of a `Custom` message or message body.
@@ -252,7 +249,9 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
 				request.preview = validate_chat_room_preview(request.preview)?;
-				if preview_has_host_drawn_body(&request.preview) {
+				// The core does not serve these bodies yet: a product could
+				// show a payment or a call that did not happen.
+				if request.preview.has_host_drawn_body() {
 					return Err(CallError::Unsupported);
 				}
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
@@ -272,7 +271,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				};
 				// In a room that the host stores, the host shows the messages and
 				// reactions of the user from its own store.
-				if !config.product_source && preview_shows_the_user(&request.preview) {
+				if !config.product_source && request.preview.shows_the_user() {
 					return Err(CallError::Domain(latest::HostChatSetRoomPreviewError::NotOwner));
 				}
 				room_change(platform.set_chat_room_preview(&self.connection.product, request).await)
@@ -318,7 +317,9 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
 				request.update = validate_chat_feed_update(request.update)?;
-				if feed_has_host_drawn_body(&request.update) {
+				// The core does not serve these bodies yet: a product could
+				// show a payment or a call that did not happen.
+				if request.update.has_host_drawn_body() {
 					return Err(CallError::Unsupported);
 				}
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
@@ -336,7 +337,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				// In a room that the host stores, the user writes and reacts
 				// only through the host. A product cannot write or react as the
 				// user.
-				if persist && names_the_user(&request.update) {
+				if persist && request.update.names_the_user() {
 					return Err(CallError::Domain(latest::HostChatUpdateFeedError::NotOwner));
 				}
 				room_change(
@@ -345,84 +346,6 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 			})
 			.await
 	}
-}
-
-/// Whether `body` is a contact event, a call or a payment. The host draws these
-/// with its own strings, and the core does not serve them yet: a product could
-/// show a payment or a call that did not happen.
-fn is_host_drawn(body: &latest::ChatMessageBody) -> bool {
-	matches!(
-		body,
-		latest::ChatMessageBody::Event(_) |
-			latest::ChatMessageBody::Call(_) |
-			latest::ChatMessageBody::Payment(_)
-	)
-}
-
-/// Whether `update` carries a body that the host draws itself: in the message,
-/// in the message that a reply quotes, or in an edit.
-fn feed_has_host_drawn_body(update: &latest::ChatFeedUpdate) -> bool {
-	match update {
-		latest::ChatFeedUpdate::New(message) | latest::ChatFeedUpdate::Replaced(message) => {
-			let quoted = message.reply.as_ref().and_then(|reply| reply.preview.as_ref());
-			is_host_drawn(&message.body) ||
-				quoted.is_some_and(|preview| is_host_drawn(&preview.body))
-		},
-		latest::ChatFeedUpdate::Edited { body, .. } => is_host_drawn(body),
-		latest::ChatFeedUpdate::ReactionPlaced { .. } |
-		latest::ChatFeedUpdate::ReactionRemoved { .. } |
-		latest::ChatFeedUpdate::StatusChanged { .. } |
-		latest::ChatFeedUpdate::Deleted { .. } => false,
-	}
-}
-
-/// Whether `preview` shows a body that the host draws itself.
-fn preview_has_host_drawn_body(preview: &latest::ChatRoomPreview) -> bool {
-	let host_drawn = |message: &latest::ChatPreviewMessage| is_host_drawn(&message.body);
-	let reacted_to = preview.last_reaction.as_ref().and_then(|reaction| reaction.message.as_ref());
-	preview.last_message.as_ref().is_some_and(host_drawn) || reacted_to.is_some_and(host_drawn)
-}
-
-/// Whether `update` names the host's user as the author of a message, of the
-/// message that a reply quotes, of a reaction, or of a reaction that a
-/// message's summaries count.
-fn names_the_user(update: &latest::ChatFeedUpdate) -> bool {
-	match update {
-		latest::ChatFeedUpdate::New(message) | latest::ChatFeedUpdate::Replaced(message) => {
-			shows_the_user(message)
-		},
-		latest::ChatFeedUpdate::ReactionPlaced { participant_id, .. } |
-		latest::ChatFeedUpdate::ReactionRemoved { participant_id, .. } => {
-			participant_id == USER_PARTICIPANT_ID
-		},
-		latest::ChatFeedUpdate::Edited { .. } |
-		latest::ChatFeedUpdate::StatusChanged { .. } |
-		latest::ChatFeedUpdate::Deleted { .. } => false,
-	}
-}
-
-/// Whether the host's user wrote `message` or the message that it quotes, or
-/// reacted to it as its reaction summaries say.
-fn shows_the_user(message: &latest::ChatMessage) -> bool {
-	let quotes_the_user = message
-		.reply
-		.as_ref()
-		.and_then(|reply| reply.preview.as_ref())
-		.is_some_and(|preview| preview.origin.participant_id == USER_PARTICIPANT_ID);
-	let user_reacted = message.reactions.iter().any(|reaction| reaction.reacted_by_user);
-	message.origin.participant_id == USER_PARTICIPANT_ID || quotes_the_user || user_reacted
-}
-
-/// Whether `preview` shows a message or a reaction of the host's user.
-fn preview_shows_the_user(preview: &latest::ChatRoomPreview) -> bool {
-	let by_user =
-		|message: &latest::ChatPreviewMessage| message.origin.participant_id == USER_PARTICIPANT_ID;
-	let last_message = preview.last_message.as_ref().is_some_and(by_user);
-	let last_reaction = preview
-		.last_reaction
-		.as_ref()
-		.is_some_and(|reaction| reaction.by_user || reaction.message.as_ref().is_some_and(by_user));
-	last_message || last_reaction
 }
 
 /// Report a host failure of a room-changing call.

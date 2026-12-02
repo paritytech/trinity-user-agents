@@ -814,3 +814,80 @@ pub struct HostChatSetRoomFooterRequest {
 	/// What the room shows below its messages.
 	pub footer: ChatRoomFooter,
 }
+
+/// The participant id of the host's user. In a room the host stores, a
+/// product cannot write or react as this participant.
+const USER_PARTICIPANT_ID: &str = "user";
+
+impl ChatMessageBody {
+	/// Whether the body is a contact event, a call or a payment, which the
+	/// host draws with its own strings.
+	pub fn is_host_drawn(&self) -> bool {
+		matches!(self, Self::Event(_) | Self::Call(_) | Self::Payment(_))
+	}
+}
+
+impl ChatFeedUpdate {
+	/// Whether the update carries a body that the host draws itself: in the
+	/// message, in the message that a reply quotes, or in an edit.
+	pub fn has_host_drawn_body(&self) -> bool {
+		match self {
+			Self::New(message) | Self::Replaced(message) => {
+				let quoted = message.reply.as_ref().and_then(|reply| reply.preview.as_ref());
+				message.body.is_host_drawn() ||
+					quoted.is_some_and(|preview| preview.body.is_host_drawn())
+			},
+			Self::Edited { body, .. } => body.is_host_drawn(),
+			Self::ReactionPlaced { .. } |
+			Self::ReactionRemoved { .. } |
+			Self::StatusChanged { .. } |
+			Self::Deleted { .. } => false,
+		}
+	}
+
+	/// Whether the update names the host's user as the author of a message, of
+	/// the message that a reply quotes, of a reaction, or of a reaction that a
+	/// message's summaries count.
+	pub fn names_the_user(&self) -> bool {
+		match self {
+			Self::New(message) | Self::Replaced(message) => message.shows_the_user(),
+			Self::ReactionPlaced { participant_id, .. } |
+			Self::ReactionRemoved { participant_id, .. } => participant_id == USER_PARTICIPANT_ID,
+			Self::Edited { .. } | Self::StatusChanged { .. } | Self::Deleted { .. } => false,
+		}
+	}
+}
+
+impl ChatMessage {
+	/// Whether the host's user wrote the message or the message that it quotes,
+	/// or reacted to it as its reaction summaries say.
+	pub fn shows_the_user(&self) -> bool {
+		let quotes_the_user = self
+			.reply
+			.as_ref()
+			.and_then(|reply| reply.preview.as_ref())
+			.is_some_and(|preview| preview.origin.participant_id == USER_PARTICIPANT_ID);
+		let user_reacted = self.reactions.iter().any(|reaction| reaction.reacted_by_user);
+		self.origin.participant_id == USER_PARTICIPANT_ID || quotes_the_user || user_reacted
+	}
+}
+
+impl ChatRoomPreview {
+	/// Whether the preview shows a body that the host draws itself.
+	pub fn has_host_drawn_body(&self) -> bool {
+		let host_drawn = |message: &ChatPreviewMessage| message.body.is_host_drawn();
+		let reacted_to = self.last_reaction.as_ref().and_then(|reaction| reaction.message.as_ref());
+		self.last_message.as_ref().is_some_and(host_drawn) || reacted_to.is_some_and(host_drawn)
+	}
+
+	/// Whether the preview shows a message or a reaction of the host's user.
+	pub fn shows_the_user(&self) -> bool {
+		let by_user =
+			|message: &ChatPreviewMessage| message.origin.participant_id == USER_PARTICIPANT_ID;
+		let last_message = self.last_message.as_ref().is_some_and(by_user);
+		let last_reaction = self.last_reaction.as_ref().is_some_and(|reaction| {
+			reaction.by_user || reaction.message.as_ref().is_some_and(by_user)
+		});
+		last_message || last_reaction
+	}
+}
