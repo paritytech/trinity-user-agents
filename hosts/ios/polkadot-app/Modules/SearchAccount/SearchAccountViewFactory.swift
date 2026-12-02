@@ -57,7 +57,8 @@ enum SearchAccountViewFactory {
             chatOpenResolver: ChatOpenModelResolver(),
             chainAsset: chainAsset,
             logger: logger,
-            fundingOpener: fundingOpener
+            fundingOpener: fundingOpener,
+            contactsStorage: ContactsLocalStorageService()
         )
         let wireframe = SearchAccountWireframe(coinageServicing: coinageServicing)
         let presenter = SearchAccountPresenter(

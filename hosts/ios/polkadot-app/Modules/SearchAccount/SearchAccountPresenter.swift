@@ -95,6 +95,8 @@ extension SearchAccountPresenter: SearchAccountPresenterProtocol {
     }
 
     func selectAccount(_ cellType: SearchAccountViewController.Cell) {
+        guard !cellType.isPeerLeft else { return }
+
         switch cellType {
         case let .globalContact(accountType):
             interactor.resolveChat(for: accountType.accountAddress)
@@ -148,8 +150,16 @@ extension SearchAccountPresenter: SearchAccountInteractorOutputProtocol {
         case let .result(result):
             updateViewModel(
                 content: SearchAccountViewModel.Content(
-                    recent: recipientViewModelFactory.createRecentContacts(from: result.recent),
-                    contacts: result.contacts.map(Self.mapToAccountType),
+                    recent: recipientViewModelFactory.createRecentContacts(
+                        from: result.recent,
+                        peerLeftAccountIds: result.recentPeerLeftAccountIds
+                    ),
+                    contacts: result.contacts.map { contact in
+                        SearchAccountViewModel.ContactRow(
+                            accountType: Self.mapToAccountType(contact),
+                            isPeerLeft: contact.isPeerLeft
+                        )
+                    },
                     global: result.global.rows.map(Self.mapToAccountType),
                     showsSelfTransfer: showsSelfTransfer
                 )
