@@ -6,10 +6,6 @@ import DesignSystem
 
 public typealias WidgetActionHandler = (String, String?) -> Void
 
-private struct WidgetActionHandlerKey: EnvironmentKey {
-    static let defaultValue: WidgetActionHandler? = nil
-}
-
 /// Loads the picture an image node names. A source names a product archive
 /// path or a Bulletin CID, which only the host can fetch, so the renderer asks
 /// for the picture rather than knowing where it lives. Nil means it could not
@@ -31,20 +27,54 @@ public struct WidgetImageResolver: Sendable {
     }
 }
 
-private struct WidgetImageResolverKey: EnvironmentKey {
-    static let defaultValue: WidgetImageResolver? = nil
+/// Draws a Materials node in place of its children. It is handed the node's index in the face, its children laid
+/// out as they draw on their own, which is also how the node draws without a drawer, and whether every image among
+/// them has loaded or failed. Once they have, the children draw every image at once, so a snapshot of them shows
+/// each image as the card does.
+public struct WidgetMaterialsDrawer: Sendable {
+    public typealias Draw = @MainActor @Sendable (_ index: Int, _ children: AnyView, _ imagesLoaded: Bool) -> AnyView
+
+    private let draw: Draw
+
+    public init(_ draw: @escaping Draw) {
+        self.draw = draw
+    }
+
+    @MainActor
+    public func callAsFunction(_ index: Int, _ children: AnyView, imagesLoaded: Bool) -> AnyView {
+        draw(index, children, imagesLoaded)
+    }
+}
+
+/// The pictures a Materials node loaded for the image nodes among its children. A source it holds no picture for
+/// failed to load.
+private struct WidgetPreloadedImages {
+    let sources: [CustomMessageWidgetNode.ImageSource]
+    let pictures: [CustomMessageWidgetNode.ImageSource: UIImage]
+
+    static func load(
+        _ sources: [CustomMessageWidgetNode.ImageSource],
+        with resolveImage: WidgetImageResolver?
+    ) async -> WidgetPreloadedImages {
+        let pictures = await withTaskGroup(of: (CustomMessageWidgetNode.ImageSource, UIImage?).self) { group in
+            for source in Set(sources) {
+                group.addTask { await (source, resolveImage?(source)) }
+            }
+            var pictures: [CustomMessageWidgetNode.ImageSource: UIImage] = [:]
+            for await (source, picture) in group {
+                pictures[source] = picture
+            }
+            return pictures
+        }
+        return WidgetPreloadedImages(sources: sources, pictures: pictures)
+    }
 }
 
 extension EnvironmentValues {
-    var widgetActionHandler: WidgetActionHandler? {
-        get { self[WidgetActionHandlerKey.self] }
-        set { self[WidgetActionHandlerKey.self] = newValue }
-    }
-
-    var widgetImageResolver: WidgetImageResolver? {
-        get { self[WidgetImageResolverKey.self] }
-        set { self[WidgetImageResolverKey.self] = newValue }
-    }
+    @Entry var widgetActionHandler: WidgetActionHandler? = nil
+    @Entry var widgetImageResolver: WidgetImageResolver? = nil
+    @Entry var widgetMaterialsDrawer: WidgetMaterialsDrawer? = nil
+    @Entry fileprivate var widgetPreloadedImages: WidgetPreloadedImages? = nil
 }
 
 // MARK: - Public Entry Point
@@ -53,21 +83,26 @@ public struct CustomMessageWidgetView: View {
     let node: CustomMessageWidgetNode
     var onAction: WidgetActionHandler?
     var resolveImage: WidgetImageResolver?
+    var materialsDrawer: WidgetMaterialsDrawer?
 
+    /// Without a `materialsDrawer`, every Materials node draws as its children alone.
     public init(
         node: CustomMessageWidgetNode,
         onAction: WidgetActionHandler? = nil,
-        resolveImage: WidgetImageResolver?
+        resolveImage: WidgetImageResolver?,
+        materialsDrawer: WidgetMaterialsDrawer? = nil
     ) {
         self.node = node
         self.onAction = onAction
         self.resolveImage = resolveImage
+        self.materialsDrawer = materialsDrawer
     }
 
     public var body: some View {
         WidgetNodeContent(node: node)
             .environment(\.widgetActionHandler, onAction)
             .environment(\.widgetImageResolver, resolveImage)
+            .environment(\.widgetMaterialsDrawer, materialsDrawer)
     }
 }
 
@@ -95,6 +130,65 @@ private struct WidgetNodeContent: View {
             NodeTextFieldView(props: props, modifiers: node.modifiers)
         case let .image(props):
             NodeImageView(props: props, modifiers: node.modifiers)
+        case let .materials(index, children):
+            NodeMaterialsView(index: index, children: children)
+        }
+    }
+}
+
+// MARK: - Materials
+
+private struct NodeMaterialsView: View {
+    let index: Int
+    let children: [CustomMessageWidgetNode]
+    @Environment(\.widgetMaterialsDrawer) private var drawer
+    @Environment(\.widgetImageResolver) private var resolveImage
+    @State private var preloaded: WidgetPreloadedImages?
+
+    var body: some View {
+        if let drawer {
+            let sources = children.flatMap(\.imageSources)
+            // Carried on the children themselves, so a drawer that renders them away from this
+            // hierarchy still draws their images.
+            drawer(
+                index,
+                AnyView(
+                    childrenBox
+                        .environment(\.widgetImageResolver, resolveImage)
+                        .environment(\.widgetPreloadedImages, preloaded)
+                ),
+                imagesLoaded: preloaded?.sources == sources
+            )
+            .task(id: sources) {
+                let loaded = await WidgetPreloadedImages.load(sources, with: resolveImage)
+                guard !Task.isCancelled else { return }
+                preloaded = loaded
+            }
+        } else {
+            childrenBox
+        }
+    }
+
+    private var childrenBox: some View {
+        NodeBoxView(props: .init(), children: children, modifiers: .empty)
+    }
+}
+
+private extension CustomMessageWidgetNode {
+    var imageSources: [ImageSource] {
+        switch content {
+        case let .image(props):
+            [props.source]
+        case let .box(_, children),
+             let .column(_, children),
+             let .row(_, children),
+             let .materials(_, children):
+            children.flatMap(\.imageSources)
+        case .spacer,
+             .text,
+             .button,
+             .textField:
+            []
         }
     }
 }
@@ -112,6 +206,7 @@ private struct NodeImageView: View {
     }
 
     @Environment(\.widgetImageResolver) private var resolveImage
+    @Environment(\.widgetPreloadedImages) private var preloaded
     @State private var picture: Picture = .loading
 
     var body: some View {
@@ -127,7 +222,7 @@ private struct NodeImageView: View {
     /// file costs the card one node rather than its layout.
     @ViewBuilder
     private var content: some View {
-        switch picture {
+        switch shownPicture {
         case .loading:
             placeholder(ProgressView())
         case let .loaded(image):
@@ -158,6 +253,12 @@ private struct NodeImageView: View {
             )
             .accessibilityLabel(String(localized: .chatMediaNoLongerAvailable))
         }
+    }
+
+    /// What a Materials node preloaded wins: it is there on the first draw, which is the one a snapshot takes.
+    private var shownPicture: Picture {
+        guard let preloaded, preloaded.sources.contains(props.source) else { return picture }
+        return preloaded.pictures[props.source].map(Picture.loaded) ?? .unavailable
     }
 
     private func placeholder(_ view: some View) -> some View {

@@ -53,7 +53,7 @@ use super::{
 		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig,
 	},
-	errors::{HostRejection, NativeCoreDatabaseError},
+	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
 	platform::{
@@ -1050,8 +1050,8 @@ impl NativeTrUApiHostRuntime {
 	/// with its reason when the core cannot read it, and as unsupported when the
 	/// host draws no materials or before the core services start over a core
 	/// database.
-	pub async fn keep_material(&self, text: Vec<u8>) -> Result<Bytes32, crate::KeepMaterialError> {
-		self.runtime.keep_material(text).await
+	pub async fn keep_material(&self, text: Vec<u8>) -> Result<Bytes32, NativeKeepMaterialError> {
+		Ok(self.runtime.keep_material(text).await?)
 	}
 
 	/// Follow the resolved materials of `tree` in `context`, a saved face or a preview:

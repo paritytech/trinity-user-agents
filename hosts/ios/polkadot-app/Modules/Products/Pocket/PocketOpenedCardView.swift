@@ -8,9 +8,12 @@ struct PocketOpenedCardView: View {
     static var height: CGFloat { PocketCardSize.height + verticalInset * 2 }
 
     let card: PocketCardViewModel
+    /// The product's page draws over the face, so its Materials need not draw.
+    var isCovered = false
 
     var body: some View {
         PocketCollectionCardView(card: card)
+            .environment(\.materialsVisible, !isCovered)
             .padding(.horizontal, PocketCardSize.sideMargin)
             .padding(.vertical, Self.verticalInset)
     }

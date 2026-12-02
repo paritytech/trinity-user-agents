@@ -17,10 +17,10 @@ struct MaterialBindingTests {
         resolution: SIMD2(300, 200)
     )
 
-    @Test func everyRoleLandsAtItsOffsetInItsStage() throws {
+    @Test func everyRoleLandsAtItsOffsetInItsStage() {
         let floatArgument: UInt32 = 0x3F80_0000
         let vectorArgument: [UInt32] = [0x4000_0000, 0x4040_0000, 0x4080_0000]
-        let binding = try MaterialBinding(
+        let binding = MaterialBinding(
             layer: layer(
                 uniforms: [
                     uniform(.targetFlip, kind: .float, stage: .vertex, offset: 0),
@@ -35,8 +35,7 @@ struct MaterialBindingTests {
                 vertexBlockSize: 16,
                 fragmentBlockSize: 48,
                 args: [.float(floatArgument), .vec3(vectorArgument)]
-            ),
-            index: 0
+            )
         )
 
         let blocks = [
@@ -50,13 +49,12 @@ struct MaterialBindingTests {
         ])
     }
 
-    @Test func rotationPadsEachColumnToFourWords() throws {
-        let binding = try MaterialBinding(
+    @Test func rotationPadsEachColumnToFourWords() {
+        let binding = MaterialBinding(
             layer: layer(
                 uniforms: [uniform(.rotation, kind: .mat3, stage: .fragment, offset: 16)],
                 fragmentBlockSize: 64
-            ),
-            index: 0
+            )
         )
 
         let block = binding.uniformWords(stage: .fragment, inputs: Self.inputs)
@@ -64,10 +62,10 @@ struct MaterialBindingTests {
         #expect(block == floats([0, 0, 0, 0, 1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0]))
     }
 
-    @Test func floatArgumentsKeepTheirExactBitPatterns() throws {
+    @Test func floatArgumentsKeepTheirExactBitPatterns() {
         let quietNaNWithPayload: UInt32 = 0x7FC0_1234
         let negativeZero: UInt32 = 0x8000_0000
-        let binding = try MaterialBinding(
+        let binding = MaterialBinding(
             layer: layer(
                 uniforms: [
                     uniform(.argument(0), kind: .float, stage: .fragment, offset: 0),
@@ -75,8 +73,7 @@ struct MaterialBindingTests {
                 ],
                 fragmentBlockSize: 16,
                 args: [.float(quietNaNWithPayload), .vec2([negativeZero, 1])]
-            ),
-            index: 0
+            )
         )
 
         let block = binding.uniformWords(stage: .fragment, inputs: Self.inputs)
@@ -84,8 +81,8 @@ struct MaterialBindingTests {
         #expect(block == [quietNaNWithPayload, 0, negativeZero, 1])
     }
 
-    @Test func unknownOrAbsentValuesWriteZeros() throws {
-        let binding = try MaterialBinding(
+    @Test func unknownOrAbsentValuesWriteZeros() {
+        let binding = MaterialBinding(
             layer: layer(
                 uniforms: [
                     uniform(.argument(7), kind: .vec4, stage: .fragment, offset: 0),
@@ -94,8 +91,7 @@ struct MaterialBindingTests {
                 ],
                 fragmentBlockSize: 32,
                 args: [.samplerFloat(.noise)]
-            ),
-            index: 0
+            )
         )
 
         let block = binding.uniformWords(stage: .fragment, inputs: Self.inputs)
@@ -103,30 +99,69 @@ struct MaterialBindingTests {
         #expect(block == [UInt32](repeating: 0, count: 8))
     }
 
-    @Test func emptyBlockStillTakesSixteenBytes() throws {
-        let binding = try MaterialBinding(layer: layer(), index: 0)
+    @Test func emptyBlockStillTakesSixteenBytes() {
+        let binding = MaterialBinding(layer: layer())
 
         #expect(binding.uniformWords(stage: .vertex, inputs: Self.inputs) == [0, 0, 0, 0])
     }
 
-    @Test func eachTextureSlotGetsItsSource() throws {
-        let binding = try MaterialBinding(
+    @Test func eachTextureSlotGetsItsSource() {
+        let binding = MaterialBinding(
             layer: layer(
-                textures: [.base, .input, .noise, .argument(1)],
-                args: [.float(0), .samplerVec4(.noise)]
-            ),
-            index: 0
+                textures: [.base, .input, .noise, .argument(1), .argument(2)],
+                args: [.float(0), .samplerVec4(.noise), .samplerFloat(.source(.archive("grain.png")))]
+            )
         )
 
-        #expect(binding.slots == [.base, .input, .noise, .noise])
+        #expect(binding.slots == [.base, .input, .noise, .noise, .image(argument: 2)])
     }
 
-    @Test func imageArgumentOtherThanNoiseIsRefusedNamingTheLayer() {
-        let grain = layer(textures: [.argument(0)], args: [.samplerFloat(.source(.archive("grain.png")))])
+    /// Mode 0 is the GPU's sampling and mode 1 is shader filtering from nearest samples. The first layer reads the
+    /// 8-bit base, so its input is never shader filtered.
+    @Test(arguments: SamplingCase.all)
+    private func samplingModeFollowsWhetherTheDeviceCanFilterFloats(_ testCase: SamplingCase) {
+        let binding = MaterialBinding(
+            layer: samplingLayer(),
+            inputIsFloat: testCase.inputIsFloat,
+            floatFilterable: testCase.floatFilterable
+        )
 
-        #expect(throws: MaterialBindingError.unsupportedImageArgument(layer: 3, argument: 0)) {
-            try MaterialBinding(layer: grain, index: 3)
-        }
+        #expect(binding.uniformWords(stage: .fragment, inputs: Self.inputs) == testCase.expectedWords)
+    }
+
+    private struct SamplingCase: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let inputIsFloat: Bool
+        let floatFilterable: Bool
+        let expectedWords: [UInt32]
+
+        static let all: [SamplingCase] = [
+            SamplingCase(
+                testDescription: "device filters floats: GPU samples every slot",
+                inputIsFloat: true,
+                floatFilterable: true,
+                expectedWords: [0, 0, 0, 0]
+            ),
+            SamplingCase(
+                testDescription: "no float filtering: float input and image are shader filtered",
+                inputIsFloat: true,
+                floatFilterable: false,
+                expectedWords: [0, 1, 1, 0]
+            ),
+            SamplingCase(
+                testDescription: "first layer reads the 8-bit base: input keeps GPU sampling",
+                inputIsFloat: false,
+                floatFilterable: false,
+                expectedWords: [0, 0, 1, 0]
+            )
+        ]
+    }
+}
+
+private extension MaterialBinding {
+    /// For checks that do not depend on how slots are sampled.
+    init(layer: ReadyLayer) {
+        self.init(layer: layer, inputIsFloat: false, floatFilterable: true)
     }
 }
 
@@ -136,6 +171,20 @@ private func floats(_ values: [Float]) -> [UInt32] {
 
 private func uniform(_ role: UniformRole, kind: UniformKind, stage: Stage, offset: UInt32) -> Uniform {
     Uniform(name: "u\(offset)", kind: kind, stage: stage, offset: offset, role: role)
+}
+
+private func samplingLayer() -> ReadyLayer {
+    layer(
+        uniforms: [
+            uniform(.samplingMode(0), kind: .int, stage: .fragment, offset: 0),
+            uniform(.samplingMode(1), kind: .int, stage: .fragment, offset: 4),
+            uniform(.samplingMode(2), kind: .int, stage: .fragment, offset: 8),
+            uniform(.samplingMode(3), kind: .int, stage: .fragment, offset: 12)
+        ],
+        fragmentBlockSize: 16,
+        textures: [.base, .input, .argument(0), .noise],
+        args: [.samplerVec2(.source(.bulletin("cid")))]
+    )
 }
 
 private func layer(

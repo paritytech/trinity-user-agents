@@ -4,9 +4,9 @@ import TrUAPIHost
 /// The per-frame values the uniform roles read.
 struct MaterialFrameInputs: Equatable {
     let time: Float
-    /// Roll over 90 and pitch over 90.
+    /// Gamma over 90 and beta over 90.
     let tilt: SIMD2<Float>
-    /// Yaw, pitch and roll in degrees.
+    /// Alpha, beta and gamma in degrees.
     let orientation: SIMD3<Float>
     let rotation: simd_float3x3
     /// The target's size in pixels.
@@ -18,18 +18,8 @@ enum MaterialSlotSource: Equatable {
     case base
     case input
     case noise
-}
-
-enum MaterialBindingError: Error, Equatable, CustomStringConvertible {
-    /// Only the noise image can be an image argument for now.
-    case unsupportedImageArgument(layer: Int, argument: UInt32)
-
-    var description: String {
-        switch self {
-        case let .unsupportedImageArgument(layer, argument):
-            "layer \(layer): argument \(argument) is an image other than the noise image"
-        }
-    }
+    /// The image the layer's argument at this index names.
+    case image(argument: UInt32)
 }
 
 /// How one layer is fed: its uniform blocks by role at the core's std140 offsets, and the source of each texture slot.
@@ -37,11 +27,17 @@ struct MaterialBinding {
     let layer: ReadyLayer
     /// In slot order.
     let slots: [MaterialSlotSource]
+    /// In slot order. True where the shader filters a float texture the device cannot filter.
+    let shaderFiltered: [Bool]
 
-    init(layer: ReadyLayer, index: Int) throws {
+    /// `inputIsFloat`: the `input` slot is a 32-bit float texture, true after the first layer.
+    init(layer: ReadyLayer, inputIsFloat: Bool, floatFilterable: Bool) {
         self.layer = layer
-        slots = try layer.shader.textures.map { texture in
-            try Self.slotSource(texture.role, layer: layer, index: index)
+        slots = layer.shader.textures.map { texture in
+            texture.role.source(in: layer)
+        }
+        shaderFiltered = slots.map { source in
+            !floatFilterable && source.isFloat(inputIsFloat: inputIsFloat)
         }
     }
 
@@ -60,58 +56,67 @@ struct MaterialBinding {
     }
 }
 
-private extension MaterialBinding {
-    static func slotSource(_ role: TextureRole, layer: ReadyLayer, index: Int) throws -> MaterialSlotSource {
-        switch role {
+private extension TextureRole {
+    func source(in layer: ReadyLayer) -> MaterialSlotSource {
+        switch self {
         case .base:
-            return .base
+            .base
         case .input:
-            return .input
+            .input
         case .noise:
-            return .noise
+            .noise
         case let .argument(position):
-            guard imageArgument(of: layer, at: position) == .noise else {
-                throw MaterialBindingError.unsupportedImageArgument(layer: index, argument: position)
-            }
-            return .noise
+            layer.imageArgument(at: position) == .noise ? .noise : .image(argument: position)
         }
     }
+}
 
-    static func imageArgument(of layer: ReadyLayer, at position: UInt32) -> ImageRef? {
-        guard layer.args.indices.contains(Int(position)) else { return nil }
-        switch layer.args[Int(position)] {
-        case let .samplerFloat(image),
-             let .samplerVec2(image),
-             let .samplerVec3(image),
-             let .samplerVec4(image):
-            return image
-        case .float,
-             .vec2,
-             .vec3,
-             .vec4:
-            return nil
+private extension MaterialSlotSource {
+    func isFloat(inputIsFloat: Bool) -> Bool {
+        switch self {
+        case .base,
+             .noise:
+            false
+        case .input:
+            inputIsFloat
+        case .image:
+            true
         }
     }
+}
 
+private extension ReadyLayer {
+    func imageArgument(at position: UInt32) -> ImageRef? {
+        guard args.indices.contains(Int(position)) else { return nil }
+        return args[Int(position)].sampledImage?.image
+    }
+}
+
+private extension MaterialBinding {
     func words(for role: UniformRole, inputs: MaterialFrameInputs) -> [UInt32] {
         switch role {
         case .time:
-            Self.floatWords([inputs.time])
+            [inputs.time].bitWords
         case .tilt:
-            Self.floatWords([inputs.tilt.x, inputs.tilt.y])
+            [inputs.tilt.x, inputs.tilt.y].bitWords
         case .orientation:
-            Self.floatWords([inputs.orientation.x, inputs.orientation.y, inputs.orientation.z])
+            [inputs.orientation.x, inputs.orientation.y, inputs.orientation.z].bitWords
         case .rotation:
-            Self.matrixWords(inputs.rotation)
+            inputs.rotation.std140Words
         case .resolution:
-            Self.floatWords([inputs.resolution.x, inputs.resolution.y])
+            [inputs.resolution.x, inputs.resolution.y].bitWords
         case let .argument(position):
             argumentWords(at: position)
-        case .samplingMode:
-            [0]
+        case let .samplingMode(slot):
+            [samplingMode(ofSlot: slot)]
         case .targetFlip:
-            Self.floatWords([-1])
+            [-1].bitWords
         }
+    }
+
+    func samplingMode(ofSlot slot: UInt32) -> UInt32 {
+        guard shaderFiltered.indices.contains(Int(slot)) else { return 0 }
+        return shaderFiltered[Int(slot)] ? 1 : 0
     }
 
     func argumentWords(at position: UInt32) -> [UInt32] {
@@ -130,15 +135,19 @@ private extension MaterialBinding {
             return []
         }
     }
+}
 
-    /// std140 pads each column to 16 bytes.
-    static func matrixWords(_ matrix: simd_float3x3) -> [UInt32] {
-        [matrix.columns.0, matrix.columns.1, matrix.columns.2].flatMap { column in
-            floatWords([column.x, column.y, column.z, 0])
-        }
+private extension [Float] {
+    var bitWords: [UInt32] {
+        map(\.bitPattern)
     }
+}
 
-    static func floatWords(_ values: [Float]) -> [UInt32] {
-        values.map(\.bitPattern)
+private extension simd_float3x3 {
+    /// Column after column, each padded to four floats as std140 lays out a mat3.
+    var std140Words: [UInt32] {
+        [columns.0, columns.1, columns.2].flatMap { column in
+            [column.x, column.y, column.z, 0].bitWords
+        }
     }
 }

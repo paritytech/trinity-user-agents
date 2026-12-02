@@ -6,15 +6,23 @@ import Testing
 
 /// Runs on the real GPU. A Material drawn on several cards must compile once, and the base and noise
 /// textures must hold exactly what the renderer was given.
-@Suite("GPU context")
+@Suite("GPU context", .timeLimit(.minutes(2)))
 struct GPUContextTests {
-    @Test func sameSourcesReturnTheCachedPipeline() async throws {
+    @Test func pipelinesAreCachedByTheirWholeDescription() async throws {
         let context = try GPUContext()
 
-        let first = try await context.pipeline(Self.description)
-        let second = try await context.pipeline(Self.description)
+        let opaque = try await context.pipeline(Self.description())
+        let opaqueAgain = try await context.pipeline(Self.description())
+        let sourceOver = try await context.pipeline(Self.description(blending: .sourceOver))
+        let float = try await context.pipeline(Self.description(pixelFormat: .rgba32Float))
+        let floatSourceOver = try await context.pipeline(
+            Self.description(pixelFormat: .rgba32Float, blending: .sourceOver)
+        )
 
-        #expect(first === second)
+        #expect(opaque === opaqueAgain)
+        #expect(opaque !== sourceOver)
+        #expect(opaque !== float)
+        #expect(float !== floatSourceOver)
     }
 
     @MainActor
@@ -43,9 +51,60 @@ struct GPUContextTests {
         #expect(TextureShape(texture) == TextureShape(pixelFormat: .r8Unorm, width: 4, height: 3))
         #expect(Data(readBack) == bytes)
     }
+
+    /// A Material reads an image argument's channels as floats from 0 to 1, in the image's own order.
+    @Test func imageArgumentUploadsAsFloatsWithTheChannelsTheShaderReads() throws {
+        let context = try GPUContext()
+        let image = try Self.image(rgba: [255, 0, 51, 255, 0, 102, 255, 255], width: 2, height: 1)
+
+        let texture = try context.texture(floatChannels: 2, from: image)
+
+        var readBack = [Float](repeating: -1, count: 4)
+        readBack.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            texture.getBytes(base, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 2, 1), mipmapLevel: 0)
+        }
+        #expect(TextureShape(texture) == TextureShape(pixelFormat: .rg32Float, width: 2, height: 1))
+        #expect(zip(readBack, [1, 0, 0, 0.4]).allSatisfy { abs($0 - $1) < 0.002 })
+    }
+
+    /// A Material reads the Base as straight alpha. Premultiplied, a half-transparent red would read as dark red.
+    @Test func baseUploadHoldsStraightAlpha() throws {
+        let context = try GPUContext()
+        let image = try Self.image(rgba: [255, 0, 0, 128], width: 1, height: 1)
+
+        let texture = try context.texture(from: image)
+
+        var readBack = [UInt8](repeating: 0, count: 4)
+        readBack.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            texture.getBytes(base, bytesPerRow: 4, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+        }
+        #expect(readBack == [0, 0, 255, 128])
+    }
 }
 
 private extension GPUContextTests {
+    static func image(rgba bytes: [UInt8], width: Int, height: Int) throws -> CGImage {
+        let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let provider = try #require(CGDataProvider(data: Data(bytes) as CFData))
+        return try #require(
+            CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            )
+        )
+    }
+
     static let source = """
     #include <metal_stdlib>
     using namespace metal;
@@ -64,14 +123,20 @@ private extension GPUContextTests {
     }
     """
 
-    static let description = GPUPipelineDescription(
-        vertexSource: source,
-        vertexFunction: "material_vertex",
-        fragmentSource: source,
-        fragmentFunction: "material_fragment",
-        pixelFormat: .bgra8Unorm,
-        vertexLayout: .float2Position
-    )
+    static func description(
+        pixelFormat: MTLPixelFormat = .bgra8Unorm,
+        blending: GPUBlending = .none
+    ) -> GPUPipelineDescription {
+        GPUPipelineDescription(
+            vertexSource: source,
+            vertexFunction: "material_vertex",
+            fragmentSource: source,
+            fragmentFunction: "material_fragment",
+            pixelFormat: pixelFormat,
+            vertexLayout: .float2Position,
+            blending: blending
+        )
+    }
 }
 
 private struct TextureShape: Equatable {
