@@ -2053,19 +2053,28 @@ impl NamesProducts for UserConfirmationReview {
 	}
 }
 
-/// A paired host, as it described itself when it paired.
+/// Peer-supplied description of the host proposing a pairing.
 ///
-/// Nothing signs this, so a prompt built from it states what the host calls
-/// itself, never who it is. Each value is trimmed, stripped of control
-/// characters and bidirectional overrides, capped like pairing metadata, and
-/// `None` when nothing renderable is left.
+/// Sanitized for direct rendering: every value is trimmed, stripped of control
+/// characters and bidirectional overrides, capped at
+/// [`crate::MAX_PAIRING_METADATA_CHARS`] characters, and left `None` when nothing
+/// survives. A value the peer did not send is `None` too.
+///
+/// Sanitized is not verified. Nothing signs this metadata, so a prompt built
+/// from it states what the peer calls itself, never who it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct PairedHost {
-	/// Name the host gave itself.
-	pub name: Option<String>,
-	/// Icon URL the host gave.
-	pub icon_url: Option<String>,
+pub struct PairingProposalMetadata {
+	/// Human-readable host name.
+	pub host_name: Option<String>,
+	/// Host software version.
+	pub host_version: Option<String>,
+	/// Host icon URL.
+	pub host_icon: Option<String>,
+	/// Platform kind, such as a browser or operating system name.
+	pub platform_type: Option<String>,
+	/// Platform version.
+	pub platform_version: Option<String>,
 }
 
 /// Local user confirmation UI for sensitive core-owned operations.
@@ -2094,20 +2103,20 @@ pub trait UserConfirmation: Send + Sync {
 	) -> Result<bool, GenericError>;
 
 	/// [`Self::confirm_permission`] for a request a paired host relayed,
-	/// naming that host.
+	/// naming that host as it described itself when it paired.
 	async fn confirm_paired_host_permission(
 		&self,
-		_host: PairedHost,
+		_host: PairingProposalMetadata,
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, GenericError> {
 		self.confirm_permission(review).await
 	}
 
 	/// [`Self::confirm_user_action`] for a request a paired host relayed,
-	/// naming that host.
+	/// naming that host as it described itself when it paired.
 	async fn confirm_paired_host_action(
 		&self,
-		_host: PairedHost,
+		_host: PairingProposalMetadata,
 		review: UserConfirmationReview,
 	) -> Result<bool, GenericError> {
 		self.confirm_user_action(review).await

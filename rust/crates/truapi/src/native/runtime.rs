@@ -7,11 +7,12 @@ use std::{
 };
 
 use crate::{
+	PairingProposalMetadata,
 	logging::CoreEvent,
 	markers,
 	platform::{
-		CoreAdmin, ExecutableKind, PairedHost, PermissionAuthorizationRequest,
-		PermissionAuthorizationStatus, ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
+		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
 	},
 	time::{RealTimer, SystemClock},
 };
@@ -1122,7 +1123,7 @@ impl NativeTrUApiHostRuntime {
 		&self,
 		own_statement_account_id: Bytes32,
 		own_encryption_public_key: Bytes32,
-		paired_host: PairedHost,
+		paired_host: PairingProposalMetadata,
 	) -> Result<Arc<SsoAccountHolderService>, HostRejection> {
 		self.runtime
 			.open_sso_service(own_statement_account_id, own_encryption_public_key, paired_host)

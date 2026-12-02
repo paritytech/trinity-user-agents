@@ -17,7 +17,7 @@ use crate::{
 	},
 	platform::{
 		AccountAccessReview, CoreStorageKey, CreateTransactionReview, CrossProductSignatureKind,
-		PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
+		PairingProposalMetadata, PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
 		SignRawReview, UserConfirmationReview,
 	},
 	stack::Stack,
@@ -44,7 +44,7 @@ impl ProductConsent {
 	}
 
 	/// Whether `requester` may use `target`'s accounts, prompting through `prompt`
-	/// when nothing is decided.
+	/// when nothing is decided, and naming `paired_host` when one relayed the request.
 	///
 	/// Allow once lasts until this runtime forgets it; only one prompt runs at a time,
 	/// and a request that waited for it reuses the answer.
@@ -52,7 +52,7 @@ impl ProductConsent {
 		&self,
 		requester: &ProductId,
 		target: &ProductId,
-		caller: &AccountCaller<'_>,
+		paired_host: Option<&PairingProposalMetadata>,
 		prompt: &dyn Platform,
 	) -> Result<PermissionAuthorizationStatus, AccountAccessError> {
 		if requester == target || self.stack.trusts(requester) {
@@ -68,16 +68,15 @@ impl ProductConsent {
 		if let Some(status) = self.decided(requester, target).await? {
 			return Ok(status);
 		}
-		let decision = caller
-			.confirm_permission(
-				prompt,
-				UserConfirmationReview::AccountAccess(AccountAccessReview {
-					requesting_product_id: requester.clone(),
-					target_product_id: target.clone(),
-				}),
-			)
-			.await
-			.map_err(AccountAccessError::Confirmation)?;
+		let review = UserConfirmationReview::AccountAccess(AccountAccessReview {
+			requesting_product_id: requester.clone(),
+			target_product_id: target.clone(),
+		});
+		let decision = match paired_host {
+			Some(host) => prompt.confirm_paired_host_permission(host.clone(), review).await,
+			None => prompt.confirm_permission(review).await,
+		}
+		.map_err(AccountAccessError::Confirmation)?;
 		let status = match decision {
 			PermissionDecision::AllowOnce => {
 				self.allowed_once.lock().expect("account access mutex poisoned").insert(pair);
@@ -104,7 +103,7 @@ impl ProductConsent {
 		prompt: &dyn Platform,
 		review: UserConfirmationReview,
 	) -> Result<(), AuthorityError> {
-		if skips_review(&self.stack, caller.clone(), &review) {
+		if skips_review(&self.stack, &caller, &review) {
 			return Ok(());
 		}
 		let approved = super::until_cancelled(cx, caller.confirm_user_action(prompt, review))
@@ -199,7 +198,11 @@ pub enum AccountAccessError {
 
 /// Reviews a product bound by this host may skip when `stack` trusts it; a
 /// paired caller never skips one.
-fn skips_review(stack: &Stack, caller: AccountCaller<'_>, review: &UserConfirmationReview) -> bool {
+fn skips_review(
+	stack: &Stack,
+	caller: &AccountCaller<'_>,
+	review: &UserConfirmationReview,
+) -> bool {
 	let AccountCaller::Local { product } = caller else {
 		return false;
 	};

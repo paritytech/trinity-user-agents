@@ -28,7 +28,7 @@ use crate::{
 	},
 	host_logic::product_account::product_public_key_to_address,
 	platform::{
-		PairedHost, Platform, ProductId, ResourceAllocationReview, SignVrfReview,
+		PairingProposalMetadata, Platform, ProductId, ResourceAllocationReview, SignVrfReview,
 		UserConfirmationReview,
 	},
 	runtime::{
@@ -47,7 +47,7 @@ pub struct SsoAccountHolderService {
 	consent: Arc<ProductConsent>,
 	platform: Arc<dyn Platform>,
 	session: AuthoritySession,
-	paired_host: Option<PairedHost>,
+	paired_host: Option<PairingProposalMetadata>,
 	withdrawals: SsoWithdrawals,
 }
 
@@ -60,7 +60,7 @@ impl SsoAccountHolderService {
 		consent: Arc<ProductConsent>,
 		platform: Arc<dyn Platform>,
 		session: AuthoritySession,
-		paired_host: Option<PairedHost>,
+		paired_host: Option<PairingProposalMetadata>,
 	) -> Self {
 		Self {
 			wallet,

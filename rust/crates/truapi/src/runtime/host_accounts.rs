@@ -206,11 +206,10 @@ impl<H: AccountHolder> HostAccounts<H> {
 		let product = &connection.product;
 		let owner = &account.dot_ns_identifier;
 		if *owner != product.product_id {
-			let caller = AccountCaller::Local { product };
 			let access = self.consent.account_access(
 				&product.product_id,
 				owner,
-				&caller,
+				None,
 				connection.platform.as_ref(),
 			);
 			match super::until_cancelled(cx, access).await?.map_err(|err| {

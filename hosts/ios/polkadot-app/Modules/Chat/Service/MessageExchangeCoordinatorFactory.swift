@@ -136,7 +136,13 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
                 try runtimeProvider.sharedRuntime().openSsoService(
                     ownStatementAccountId: signer.accountId,
                     ownEncryptionPublicKey: encryptor.localPublicKey,
-                    pairedHost: PairedHost(name: host.name, iconUrl: host.iconUrl?.absoluteString)
+                    pairedHost: PairingProposalMetadata(
+                        hostName: host.name,
+                        hostVersion: nil,
+                        hostIcon: host.iconUrl?.absoluteString,
+                        platformType: nil,
+                        platformVersion: nil
+                    )
                 )
             }
         )

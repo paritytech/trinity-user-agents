@@ -96,7 +96,13 @@ struct RustHostRuntimeBridgeTests {
         let review = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: try! ProductId("a.dot")))
 
         _ = try await bridge.confirmPairedHostAction(
-            host: PairedHost(name: "Polkadot Desktop", iconUrl: "https://desktop.example/icon.png"),
+            host: PairingProposalMetadata(
+                hostName: "Polkadot Desktop",
+                hostVersion: nil,
+                hostIcon: "https://desktop.example/icon.png",
+                platformType: nil,
+                platformVersion: nil
+            ),
             review: review
         )
 
@@ -110,7 +116,13 @@ struct RustHostRuntimeBridgeTests {
         let bridge = makeHostBridge(confirmationPresenter: presenter)
         let review = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: try! ProductId("a.dot")))
 
-        _ = try await bridge.confirmPairedHostAction(host: PairedHost(name: nil, iconUrl: nil), review: review)
+        _ = try await bridge.confirmPairedHostAction(host: PairingProposalMetadata(
+            hostName: nil,
+            hostVersion: nil,
+            hostIcon: nil,
+            platformType: nil,
+            platformVersion: nil
+        ), review: review)
 
         #expect(presenter.receivedRequesterName == "host")
     }
@@ -149,7 +161,13 @@ struct RustHostRuntimeBridgeTests {
         let review = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: try! ProductId("a.dot")))
 
         _ = try await bridge.confirmPairedHostAction(
-            host: PairedHost(name: "Polkadot Desktop", iconUrl: "https://desktop.example/icon.png"),
+            host: PairingProposalMetadata(
+                hostName: "Polkadot Desktop",
+                hostVersion: nil,
+                hostIcon: "https://desktop.example/icon.png",
+                platformType: nil,
+                platformVersion: nil
+            ),
             review: review
         )
 
@@ -163,7 +181,13 @@ struct RustHostRuntimeBridgeTests {
         let bridge = makeHostBridge(confirmationPresenter: presenter)
         let review = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: try! ProductId("a.dot")))
 
-        _ = try await bridge.confirmPairedHostAction(host: PairedHost(name: nil, iconUrl: nil), review: review)
+        _ = try await bridge.confirmPairedHostAction(host: PairingProposalMetadata(
+            hostName: nil,
+            hostVersion: nil,
+            hostIcon: nil,
+            platformType: nil,
+            platformVersion: nil
+        ), review: review)
 
         #expect(presenter.receivedRequesterName == "host")
     }

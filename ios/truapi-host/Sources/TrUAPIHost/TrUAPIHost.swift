@@ -150,11 +150,11 @@ public protocol HostBridge: AnyObject, Sendable {
 
     /// `confirmUserAction` for a request a paired host relayed. `host` is what
     /// that host called itself when it paired, cleaned for display but not verified.
-    func confirmPairedHostAction(host: PairedHost, review: UserConfirmationReview) async throws -> Bool
+    func confirmPairedHostAction(host: PairingProposalMetadata, review: UserConfirmationReview) async throws -> Bool
 
     /// `confirmPermission` for a request a paired host relayed, naming that host.
     func confirmPairedHostPermission(
-        host: PairedHost,
+        host: PairingProposalMetadata,
         review: UserConfirmationReview
     ) async throws -> PermissionDecision
 
@@ -538,11 +538,11 @@ public extension HostBridge {
     func confirmPermission(review: UserConfirmationReview) async throws -> PermissionDecision {
         try await confirmUserAction(review: review) ? .allowAlways : .deny
     }
-    func confirmPairedHostAction(host _: PairedHost, review: UserConfirmationReview) async throws -> Bool {
+    func confirmPairedHostAction(host _: PairingProposalMetadata, review: UserConfirmationReview) async throws -> Bool {
         try await confirmUserAction(review: review)
     }
     func confirmPairedHostPermission(
-        host _: PairedHost,
+        host _: PairingProposalMetadata,
         review: UserConfirmationReview
     ) async throws -> PermissionDecision {
         try await confirmPermission(review: review)
@@ -1004,14 +1004,14 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func confirmPairedHostAction(host: PairedHost, review: UserConfirmationReview) async throws -> Bool {
+    func confirmPairedHostAction(host: PairingProposalMetadata, review: UserConfirmationReview) async throws -> Bool {
         try await withHostRejection {
             try await bridge.confirmPairedHostAction(host: host, review: review)
         }
     }
 
     func confirmPairedHostPermission(
-        host: PairedHost,
+        host: PairingProposalMetadata,
         review: UserConfirmationReview
     ) async throws -> PermissionDecision {
         try await withHostRejection {
@@ -1616,7 +1616,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     public func openSsoService(
         ownStatementAccountId: Data,
         ownEncryptionPublicKey: Data,
-        pairedHost: PairedHost
+        pairedHost: PairingProposalMetadata
     ) throws -> SsoAccountHolderService {
         try inner.openSsoService(
             ownStatementAccountId: ownStatementAccountId,

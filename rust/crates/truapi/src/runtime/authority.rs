@@ -4,8 +4,7 @@
 
 use super::{allowances::AllowanceResource, served::Served};
 use crate::platform::{
-	PairedHost, PermissionDecision, ProductContext, ProductId, UserConfirmation,
-	UserConfirmationReview,
+	PairingProposalMetadata, ProductContext, ProductId, UserConfirmation, UserConfirmationReview,
 };
 use truapi::{
 	CallContext, CancellationReason,
@@ -63,8 +62,8 @@ pub enum AccountCaller<'a> {
 	Remote {
 		/// Some SSO operations carry no product identity.
 		product_id: Option<&'a ProductId>,
-		/// The paired host, when its transport described it.
-		paired_host: Option<&'a PairedHost>,
+		/// The paired host, when the request came through a transport the wallet opened.
+		paired_host: Option<&'a PairingProposalMetadata>,
 	},
 }
 
@@ -77,7 +76,8 @@ impl AccountCaller<'_> {
 		}
 	}
 
-	fn paired_host(&self) -> Option<&PairedHost> {
+	/// The paired host that relayed this call, when the wallet's own transport carried it.
+	pub fn paired_host(&self) -> Option<&PairingProposalMetadata> {
 		match self {
 			Self::Local { .. } => None,
 			Self::Remote { paired_host, .. } => *paired_host,
@@ -93,18 +93,6 @@ impl AccountCaller<'_> {
 		match self.paired_host() {
 			Some(host) => prompt.confirm_paired_host_action(host.clone(), review).await,
 			None => prompt.confirm_user_action(review).await,
-		}
-	}
-
-	/// Ask `prompt` for a permission, naming the paired host behind a relayed request.
-	pub async fn confirm_permission(
-		&self,
-		prompt: &dyn UserConfirmation,
-		review: UserConfirmationReview,
-	) -> Result<PermissionDecision, GenericError> {
-		match self.paired_host() {
-			Some(host) => prompt.confirm_paired_host_permission(host.clone(), review).await,
-			None => prompt.confirm_permission(review).await,
 		}
 	}
 }

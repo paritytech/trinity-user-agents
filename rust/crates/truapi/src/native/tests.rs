@@ -4,13 +4,15 @@ use std::{
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
 };
 
-use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
-	PairedHost,
-	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
-	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
-	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackStatus, ThemeHost,
-	UserConfirmation, UserConfirmationReview,
+use crate::{
+	PairingProposalMetadata,
+	platform::{
+		AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind,
+		LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+		PermissionDecision, PreimageHost, ProductContext, ProductId, ProductStorage,
+		ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse,
+		StackRefreshOutcome, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
+	},
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -214,7 +216,7 @@ impl EventCallbacks {
 impl HostCallbacks for EventCallbacks {
 	async fn confirm_paired_host_action(
 		&self,
-		_host: PairedHost,
+		_host: PairingProposalMetadata,
 		review: UserConfirmationReview,
 	) -> Result<bool, HostRejection> {
 		self.confirm_user_action(review).await
@@ -222,7 +224,7 @@ impl HostCallbacks for EventCallbacks {
 
 	async fn confirm_paired_host_permission(
 		&self,
-		_host: PairedHost,
+		_host: PairingProposalMetadata,
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, HostRejection> {
 		self.confirm_permission(review).await
@@ -701,10 +703,7 @@ pub fn proposal_deeplink(
 /// behind it, and the prompt can only name the peer by its raw key.
 #[test]
 fn a_pairing_deeplink_yields_the_proposal_it_carries() {
-	use crate::{
-		PairingProposalMetadata,
-		host_logic::sso::pairing::v2::{MetadataEntry, MetadataKey},
-	};
+	use crate::host_logic::sso::pairing::v2::{MetadataEntry, MetadataKey};
 
 	let peer =
 		PairedSsoPeer { statement_account_id: [0x31; 32], encryption_public_key: [0x42; 32] };
@@ -2290,7 +2289,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 	impl HostCallbacks for Noop {
 		async fn confirm_paired_host_action(
 			&self,
-			_host: PairedHost,
+			_host: PairingProposalMetadata,
 			review: UserConfirmationReview,
 		) -> Result<bool, HostRejection> {
 			self.confirm_user_action(review).await
@@ -2298,7 +2297,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 
 		async fn confirm_paired_host_permission(
 			&self,
-			_host: PairedHost,
+			_host: PairingProposalMetadata,
 			review: UserConfirmationReview,
 		) -> Result<PermissionDecision, HostRejection> {
 			self.confirm_permission(review).await
@@ -2495,7 +2494,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 	impl HostCallbacks for GatedPermissionCallbacks {
 		async fn confirm_paired_host_action(
 			&self,
-			_host: PairedHost,
+			_host: PairingProposalMetadata,
 			review: UserConfirmationReview,
 		) -> Result<bool, HostRejection> {
 			self.confirm_user_action(review).await
@@ -2503,7 +2502,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 
 		async fn confirm_paired_host_permission(
 			&self,
-			_host: PairedHost,
+			_host: PairingProposalMetadata,
 			review: UserConfirmationReview,
 		) -> Result<PermissionDecision, HostRejection> {
 			self.confirm_permission(review).await
@@ -3110,7 +3109,7 @@ fn native_sso_binding_verifies_transport_and_retains_its_activation() {
 	let (_, encryption) = root_entropy.derive_x25519_keypair(b"sso");
 	assert!(
 		native_host_runtime_no_session()
-			.open_sso_service(statement, encryption, PairedHost::default())
+			.open_sso_service(statement, encryption, PairingProposalMetadata::default())
 			.is_err()
 	);
 	for replacement in [vec![8; 32], entropy.to_vec()] {
@@ -3121,12 +3120,18 @@ fn native_sso_binding_verifies_transport_and_retains_its_activation() {
 		.unwrap();
 		assert_eq!(
 			(
-				runtime.open_sso_service([0; 32], encryption, PairedHost::default()).is_err(),
-				runtime.open_sso_service(statement, [0; 32], PairedHost::default()).is_err(),
+				runtime
+					.open_sso_service([0; 32], encryption, PairingProposalMetadata::default())
+					.is_err(),
+				runtime
+					.open_sso_service(statement, [0; 32], PairingProposalMetadata::default())
+					.is_err(),
 			),
 			(true, true),
 		);
-		let service = runtime.open_sso_service(statement, encryption, PairedHost::default()).unwrap();
+		let service = runtime
+			.open_sso_service(statement, encryption, PairingProposalMetadata::default())
+			.unwrap();
 		let request = RemoteMessage::request(
 			"subtree".to_string(),
 			ProductSubtreeRequest { product_id: ProductId::for_test("browse.dot") },
@@ -3151,7 +3156,9 @@ fn native_sso_binding_verifies_transport_and_retains_its_activation() {
 			futures::executor::block_on(service.handle_sso_request(request.clone())).unwrap(),
 			response(Ok(public_key))
 		);
-		let other_peer = runtime.open_sso_service(statement, encryption, PairedHost::default()).unwrap();
+		let other_peer = runtime
+			.open_sso_service(statement, encryption, PairingProposalMetadata::default())
+			.unwrap();
 		let cancel = RemoteMessage {
 			message_id: "cancel".to_string(),
 			data: RemoteMessageData::V1(v1::RemoteMessage::Cancel(

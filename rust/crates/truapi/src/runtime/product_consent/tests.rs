@@ -19,7 +19,7 @@ fn access(consent: &ProductConsent, requester: &str) -> PermissionAuthorizationS
 	futures::executor::block_on(consent.account_access(
 		&ProductId::for_test(requester),
 		&ProductId::for_test("peopl.dot"),
-		&AccountCaller::Remote { product_id: None, paired_host: None },
+		None,
 		consent.platform.as_ref(),
 	))
 	.expect("the stub answers every prompt")
@@ -79,8 +79,8 @@ fn a_request_waiting_for_the_prompt_reuses_its_answer() {
 	let (requester, target) = (ProductId::for_test("myapp.dot"), ProductId::for_test("peopl.dot"));
 	let (first, second, ()) = futures::executor::block_on(async {
 		futures::join!(
-			consent.account_access(&requester, &target, &AccountCaller::Remote { product_id: None, paired_host: None }, platform.as_ref()),
-			consent.account_access(&requester, &target, &AccountCaller::Remote { product_id: None, paired_host: None }, platform.as_ref()),
+			consent.account_access(&requester, &target, None, platform.as_ref()),
+			consent.account_access(&requester, &target, None, platform.as_ref()),
 			async { release.send(()).unwrap() },
 		)
 	});
@@ -113,7 +113,7 @@ fn a_trusted_label_off_the_stack_does_not_skip_a_review() {
 			calling_product_id: product.product_id.clone(),
 			resources: vec![],
 		});
-		skips_review(&stack, AccountCaller::Local { product: &product }, &review)
+		skips_review(&stack, &AccountCaller::Local { product: &product }, &review)
 	};
 	assert_eq!([skips("dim2.paseo"), skips("dim2.testnet")], [true, false]);
 }

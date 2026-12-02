@@ -1174,7 +1174,7 @@ fn a_refusal_covers_every_executable_of_the_refused_target() {
 		.account_access(
 			&ProductId::for_test("ordinary.dot"),
 			&ProductId::for_test("peopl.dot"),
-			&crate::runtime::AccountCaller::Remote { product_id: None, paired_host: None },
+			None,
 			platform.as_ref(),
 		),
 	)

@@ -5,11 +5,11 @@ use std::sync::{
 };
 
 use crate::{
-	markers,
+	PairingProposalMetadata, markers,
 	platform::{
 		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
 		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
-		PairedHost, PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
+		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
 		ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse, StackHost,
 		StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
@@ -556,7 +556,7 @@ impl UserConfirmation for CallbackPlatform {
 
 	async fn confirm_paired_host_permission(
 		&self,
-		host: PairedHost,
+		host: PairingProposalMetadata,
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, v01::GenericError> {
 		self.callbacks
@@ -569,7 +569,7 @@ impl UserConfirmation for CallbackPlatform {
 
 	async fn confirm_paired_host_action(
 		&self,
-		host: PairedHost,
+		host: PairingProposalMetadata,
 		review: UserConfirmationReview,
 	) -> Result<bool, v01::GenericError> {
 		self.callbacks

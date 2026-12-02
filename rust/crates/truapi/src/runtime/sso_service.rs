@@ -17,7 +17,7 @@ use crate::{
 		sso_messages::{RemoteMessage, RemoteMessageData, Response, v1},
 		sso_wire::ResponseOutcome,
 	},
-	platform::{PairedHost, ProductId},
+	platform::{PairingProposalMetadata, ProductId},
 };
 
 /// Per-request context handed to every service method.
@@ -26,8 +26,8 @@ pub struct SsoRequestContext {
 	pub call: CallContext,
 	/// Signing session resolved once for the request.
 	pub session: AuthoritySession,
-	/// The paired host that sent the request, when its transport described it.
-	pub paired_host: Option<PairedHost>,
+	/// The paired host that sent the request, when it came through a transport the wallet opened.
+	pub paired_host: Option<PairingProposalMetadata>,
 }
 
 impl SsoRequestContext {
@@ -37,7 +37,7 @@ impl SsoRequestContext {
 		message_id: &str,
 		session: AuthoritySession,
 		cancel: CancellationToken,
-		paired_host: Option<PairedHost>,
+		paired_host: Option<PairingProposalMetadata>,
 	) -> Self {
 		Self { call: CallContext::with_parts(String::from(message_id), cancel), session, paired_host }
 	}

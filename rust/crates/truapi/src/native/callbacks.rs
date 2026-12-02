@@ -1,10 +1,10 @@
 use crate::platform::{
-	AuthState, DevicePermissionStatus, PairedHost, PermissionDecision, ProductId, StackFetchRequest,
+	AuthState, DevicePermissionStatus, PermissionDecision, ProductId, StackFetchRequest,
 	StackFetchResponse, StackStatus, UserConfirmationReview,
 };
 use truapi::latest;
 
-use crate::{PairedSsoPeer, host_logic::worker::WorkerTransition};
+use crate::{PairedSsoPeer, PairingProposalMetadata, host_logic::worker::WorkerTransition};
 
 #[cfg(doc)]
 use super::NativeTrUApiHostRuntime;
@@ -163,7 +163,7 @@ pub trait HostCallbacks: Send + Sync {
 	/// that host.
 	async fn confirm_paired_host_action(
 		&self,
-		host: PairedHost,
+		host: PairingProposalMetadata,
 		review: UserConfirmationReview,
 	) -> Result<bool, HostRejection>;
 
@@ -171,7 +171,7 @@ pub trait HostCallbacks: Send + Sync {
 	/// that host.
 	async fn confirm_paired_host_permission(
 		&self,
-		host: PairedHost,
+		host: PairingProposalMetadata,
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, HostRejection>;
 
