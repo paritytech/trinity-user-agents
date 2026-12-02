@@ -1,4 +1,4 @@
-package io.paritytech.polkadotapp.feature_products_api.model.signing.createTransaction
+package io.paritytech.polkadotapp.feature_products_impl.model.signing.createTransaction
 
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_transactions.api.data.extensions.EncodedTransactionExtensionValue

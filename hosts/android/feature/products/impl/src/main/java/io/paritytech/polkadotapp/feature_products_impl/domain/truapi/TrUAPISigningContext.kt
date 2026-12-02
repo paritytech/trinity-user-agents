@@ -1,8 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContext
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContext
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
 import kotlinx.coroutines.CompletableDeferred
 
 /**

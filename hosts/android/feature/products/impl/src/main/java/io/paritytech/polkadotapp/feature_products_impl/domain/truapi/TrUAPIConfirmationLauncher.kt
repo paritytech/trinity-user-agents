@@ -1,7 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import io.paritytech.polkadotapp.feature_products_api.domain.sso.AnsweredPairedHost
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred

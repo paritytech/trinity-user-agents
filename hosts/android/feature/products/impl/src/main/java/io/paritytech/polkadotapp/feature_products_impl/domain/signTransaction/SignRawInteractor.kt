@@ -4,7 +4,7 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import io.novasama.substrate_sdk_android.extensions.toHexString
-import io.paritytech.polkadotapp.feature_products_api.model.signing.RawPayloadContent
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.RawPayloadContent
 
 class SignRawInteractor @AssistedInject constructor(
     @Assisted private val type: RawPayloadContent,

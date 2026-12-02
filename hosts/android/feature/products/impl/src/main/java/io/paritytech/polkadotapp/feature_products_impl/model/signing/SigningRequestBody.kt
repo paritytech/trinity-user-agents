@@ -1,9 +1,9 @@
-package io.paritytech.polkadotapp.feature_products_api.model.signing
+package io.paritytech.polkadotapp.feature_products_impl.model.signing
 
 import io.paritytech.polkadotapp.common.domain.model.AccountId
-import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.VrfTranscriptItem
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
-import io.paritytech.polkadotapp.feature_products_api.model.signing.createTransaction.TxPayload
+import io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol.VrfTranscriptItem
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.createTransaction.TxPayload
 
 sealed interface SigningRequestBody {
     /** Requests that sign with a product account, identified intrinsically by the payload. */

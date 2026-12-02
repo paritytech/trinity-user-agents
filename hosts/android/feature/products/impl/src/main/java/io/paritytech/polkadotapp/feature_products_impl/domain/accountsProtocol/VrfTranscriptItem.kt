@@ -1,4 +1,4 @@
-package io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol
+package io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol
 
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 

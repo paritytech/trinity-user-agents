@@ -7,11 +7,11 @@ import io.paritytech.polkadotapp.feature_account_api.domain.derivation.Derivatio
 import io.paritytech.polkadotapp.feature_products_api.domain.sso.AnsweredPairedHost
 import io.paritytech.polkadotapp.feature_products_api.domain.sso.PairedHost
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
-import io.paritytech.polkadotapp.feature_products_api.model.signing.RawPayloadContent
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRawPayload
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.RawPayloadContent
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRawPayload
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async

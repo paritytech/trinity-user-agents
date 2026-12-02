@@ -13,7 +13,7 @@ import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.ChainId
 import io.paritytech.polkadotapp.chains.multiNetwork.getChainIdByGenesisHashOrThrow
 import io.paritytech.polkadotapp.chains.multiNetwork.getRuntime
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SignerPayloadJson
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SignerPayloadJson
 import io.paritytech.polkadotapp.feature_transactions.api.di.ExtrinsicSerializer
 import java.math.BigInteger
 

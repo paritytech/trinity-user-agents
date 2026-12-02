@@ -17,7 +17,6 @@ dependencies {
     api(project(":feature:account:api"))
     api(project(":feature:chats:api"))
     api(project(":feature:statement-store:api"))
-    api(project(":feature:transactions:api"))
     api(project(":common"))
     api(project(":design"))
     api(project(":bindings:truapi-host"))

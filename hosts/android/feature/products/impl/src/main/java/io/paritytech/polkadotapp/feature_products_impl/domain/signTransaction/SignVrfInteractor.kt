@@ -4,7 +4,7 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import io.novasama.substrate_sdk_android.extensions.toHexString
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
 
 class SignVrfInteractor @AssistedInject constructor(
     @Assisted private val body: SigningRequestBody.SignVrf,
