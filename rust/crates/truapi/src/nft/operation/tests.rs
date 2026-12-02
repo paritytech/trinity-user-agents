@@ -57,7 +57,7 @@ fn start_operation(
 }
 
 fn available_keys(purses: &Purses, purse: PurseId) -> Vec<ItemKey> {
-	let page = PageRequest { index: 0, size: NonZeroU32::new(100).unwrap() };
+	let page = PageRequest { index: 0, size: const { NonZeroU32::new(100).unwrap() } };
 	block_on(purses.ledger.available_items(purse, page)).unwrap().items
 }
 
@@ -132,8 +132,8 @@ fn a_handed_off_item_is_not_available_whatever_its_transfers_say() {
 	let refused = start_operation(&purses, rebalance_request(operation(1), &purses.held));
 
 	assert_eq!(available_keys(&purses, FROM), vec![]);
-	assert!(
-		matches!(refused, Err(RegistrationError::Hook(StartOperationError::ItemUnavailable(item))) if item == key)
+	std::assert_matches!(
+		refused, Err(RegistrationError::Hook(StartOperationError::ItemUnavailable(item))) if item == key
 	);
 }
 
@@ -144,7 +144,7 @@ fn a_second_registration_under_the_same_key_is_refused_and_writes_nothing() {
 
 	let again = start_operation(&purses, rebalance_request(operation(1), &purses.held[1..]));
 
-	assert!(matches!(again, Err(RegistrationError::Hook(StartOperationError::OperationExists))));
+	std::assert_matches!(again, Err(RegistrationError::Hook(StartOperationError::OperationExists)));
 	assert_eq!(transfers_of(&purses, &operation(1)).len(), 1);
 	assert_eq!(item_rows(&purses), 3);
 }
@@ -157,8 +157,8 @@ fn a_new_operation_over_an_item_in_use_is_refused() {
 	let overlapping = start_operation(&purses, rebalance_request(operation(2), &purses.held));
 
 	let in_use = StartOperationError::ItemUnavailable(purses.held[0]);
-	assert!(
-		matches!(overlapping, Err(RegistrationError::Hook(refusal)) if refusal.to_string() == in_use.to_string())
+	std::assert_matches!(
+		overlapping, Err(RegistrationError::Hook(refusal)) if refusal.to_string() == in_use.to_string()
 	);
 }
 
@@ -170,8 +170,8 @@ fn a_refused_operation_allocates_no_destination_key() {
 	let refused =
 		start_operation(&purses, rebalance_request(operation(1), &[purses.held[0], not_held]));
 
-	assert!(
-		matches!(refused, Err(RegistrationError::Hook(StartOperationError::ItemNotFound(item))) if item == not_held)
+	std::assert_matches!(
+		refused, Err(RegistrationError::Hook(StartOperationError::ItemNotFound(item))) if item == not_held
 	);
 	assert_eq!(item_rows(&purses), 1);
 	assert_eq!(transfers_of(&purses, &operation(1)), vec![]);

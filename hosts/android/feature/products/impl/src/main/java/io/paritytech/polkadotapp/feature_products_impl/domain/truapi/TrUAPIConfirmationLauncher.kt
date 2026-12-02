@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductIconUrlLookup
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
@@ -65,6 +66,7 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     private val holder: TrUAPIConfirmationContextHolder,
     private val signingContextHolder: SigningContextHolder,
     private val productsRouter: ProductsRouter,
+    private val productIconUrlLookup: ProductIconUrlLookup,
 ) {
     // The core fires confirmUserAction concurrently and the holder carries one
     // context, so an overlapping request would overwrite it and strand the
@@ -83,6 +85,7 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     private suspend fun awaitSigningDecision(confirmation: TrUAPIConfirmation.Signing): Boolean {
         val context = TrUAPISigningContext(
             requesterName = confirmation.requesterProductId?.value ?: "host",
+            requesterIconUrl = confirmation.requesterProductId?.let { productIconUrlLookup.iconUrlOf(it) }.orEmpty(),
             signingRequestBody = confirmation.request,
             signingAccount = confirmation.account,
         )

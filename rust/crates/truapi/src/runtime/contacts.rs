@@ -199,10 +199,9 @@ impl ContactHandleCache {
 		if state.entries.is_empty() {
 			return false;
 		}
-		call.windows(32).any(|window| {
-			let window: [u8; 32] = window.try_into().expect("windows(32); qed");
-			state.entries.get(&window).is_some_and(|entry| &entry.product_id == product_id) &&
-				!declared.contains(&window)
+		call.array_windows::<32>().any(|window| {
+			state.entries.get(window).is_some_and(|entry| &entry.product_id == product_id) &&
+				!declared.contains(window)
 		})
 	}
 
