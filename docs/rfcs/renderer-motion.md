@@ -190,7 +190,8 @@ A value lives as long as its id is in the tree on one render stream:
   progress. The step wraps by `period` as an input's does. One that arrives while a finger holds the value waits until
   the finger's rest. One that names no value in the current tree is dropped.
 - A `SetValue` to the step the value rests on moves nothing and reports nothing.
-- A value takes no input while it moves to a rest.
+- An input during a move takes the value from where the host draws it: a finger catches a value on its way to a rest,
+  and a tap counts one step from the rest the value was heading to. The abandoned rest reports nothing.
 - `SetValue` travels on the same stream as trees, so it never overtakes the tree that declares its id.
 
 ### Scratching
