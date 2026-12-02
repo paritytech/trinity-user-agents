@@ -1185,6 +1185,93 @@ fn poll_render(
 	render.poll_next_unpin(&mut cx)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pocket_renders_keep_the_last_delivered_tree_on_each_side() {
+	use futures::executor::block_on;
+	use truapi::latest::{PocketCardSide, RenderContext, RendererNode};
+
+	struct Store(crate::pocket_cards::PocketCards, Spawner);
+	impl PocketFaceStore for Store {
+		fn open_recorder(
+			&self,
+			product: &ProductId,
+			card: &str,
+			side: PocketCardSide,
+			_spawner: &Spawner,
+		) -> PocketFaceRecorder {
+			self.0.open_recorder(product, card, side, &self.1)
+		}
+	}
+
+	let (_dir, db) = crate::store::open_temporary_core_db();
+	let cards = block_on(crate::pocket_cards::PocketCards::open(db, Vec::new())).unwrap();
+	let product = ProductId::for_test("worker.dot");
+	let card = || "stamps".to_string();
+	block_on(cards.add(product.clone(), card(), "Stamps".into(), RendererNode::Nil)).unwrap();
+	let (config, _) = runtime_config(product.as_str());
+	let host = HostRuntime::<PairingHost>::new(
+		Arc::new(StubPlatform::default()),
+		config,
+		Spawner::for_test(),
+	);
+	let sink = Arc::new(RecordingSink::default());
+	let runtime = host.product_runtime(
+		ProductContext::new_with_execution(
+			product.clone(),
+			crate::platform::ExecutableKind::Worker,
+		),
+		sink.clone(),
+	);
+	let (schedule, writes) = std::sync::mpsc::channel();
+	let spawner = Spawner::with_test_scheduler(move |task| schedule.send(task).unwrap());
+	assert!(host.set_pocket_face_store(Arc::new(Store(cards.clone(), spawner))));
+	let image = |bytes| RendererNode::Image {
+		modifiers: Vec::new(),
+		props: v01::ImageProps { source: v01::ImageSource::Inline(bytes), fit: None },
+	};
+	let front = RendererNode::String { text: "Stamps: 3".into() };
+	let back = image(Vec::new());
+	let widget = RendererNode::String { text: "Widget".into() };
+	for (context, trees) in [
+		(
+			RenderContext::PocketCard { card_id: card() },
+			vec![(RendererNode::Nil, RendererNode::Nil), (front.clone(), front.clone())],
+		),
+		(
+			RenderContext::PocketCardBack { card_id: card() },
+			vec![(image(b"<svg/>".to_vec()), back.clone())],
+		),
+		(RenderContext::InputWidget { candidate_id: card() }, vec![(widget.clone(), widget)]),
+	] {
+		let index = sink.frames.lock().unwrap().len();
+		let mut render = runtime
+			.control()
+			.render(latest::ProductRendererRenderRequest { context, payload: vec![] })
+			.unwrap();
+		let request_id = render_request_id(&sink, index);
+		for (tree, delivered) in trees {
+			let item = truapi::versioned::renderer::ProductRendererRenderItem::V1(tree);
+			deliver_render_frame(
+				&runtime,
+				&request_id,
+				crate::frame::MESSAGE_TYPE_RECEIVE,
+				item.encode(),
+			);
+			assert_eq!(poll_render(&mut render), core::task::Poll::Ready(Some(Ok(delivered))));
+		}
+	}
+	crate::test_support::finish(
+		Duration::from_secs(2),
+		futures::future::join_all(writes.try_iter()),
+	);
+	let kept = |side| block_on(cards.face(product.clone(), card(), side)).unwrap();
+	assert_eq!(
+		(kept(PocketCardSide::Front), kept(PocketCardSide::Back)),
+		(Some(front), Some(back))
+	);
+}
+
 #[test]
 fn a_back_press_reaches_only_a_connection_that_drew_that_back() {
 	// A product whose SDK cannot decode a back press would lose every later
