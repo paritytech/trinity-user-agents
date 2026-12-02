@@ -493,9 +493,12 @@ Leaving:
 
 Changing:
 
-- `change` animates every modifier of the node whose value differs between the two trees, from the previous tree's value
-  to the new one.
-- A change of content, such as text, an image or children, jumps.
+- `change` animates the node's resolved layout and drawing when they differ between the two trees: its size, margin and
+  padding, its corner radius, its background and border colours, and its opacity, from the previous tree's result to the new one. 
+  The layout around the node follows it every frame, unlike on enter and exit, where it moves at once.
+- A change of content, such as text, an image or children, jumps, and text is laid out once for the new size rather than
+  reflowed every frame.
+- A colour moves between the host's resolved colours for the two tokens.
 
 Timing and interruption:
 
@@ -507,7 +510,8 @@ Timing and interruption:
   outermost one plays its effect, and the nodes inside it move with it.
 
 A transition composes with drives on the same node: opacity and scale multiply, and offsets add. With reduced motion on,
-`enter` and `exit` fade whatever their effect, and changes jump.
+`enter` and `exit` fade whatever their effect, and changes jump. A host that cannot animate a change draws the new tree
+as it is.
 
 ### Events and capabilities
 
