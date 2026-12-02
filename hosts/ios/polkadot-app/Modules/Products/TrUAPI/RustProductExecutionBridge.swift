@@ -166,7 +166,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
         await dependencies.confirmationPresenter.confirmPermission(
             review: review,
-            from: dependencies.productId.rawValue
+            from: PolkadotSigningRequester(name: dependencies.productId.rawValue, iconUrl: nil)
         )
     }
 

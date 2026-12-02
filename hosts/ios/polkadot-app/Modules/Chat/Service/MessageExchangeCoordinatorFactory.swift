@@ -10,6 +10,7 @@ import Operation_iOS
 import Products
 import Individuality
 import StatementStore
+import TrUAPIHost
 
 protocol MessageExchangeCoordinatorMaking {
     func makeChatCoordinator() throws -> MessageExchangeChatCoordinating
