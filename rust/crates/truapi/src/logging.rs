@@ -393,10 +393,14 @@ fn admits_host_marker(target: &str) -> bool {
 /// [`markers`] and every key is written in the core's own source, so neither
 /// can be built from runtime text.
 ///
-/// Values may be: a label the core chose from a fixed set, a count, or a
-/// condition. A string a provider, a product or a manifest wrote is none of
-/// those and does not belong in one, for the same reason it does not belong in
-/// a detail line.
+/// Values may be: a name the core chose from a fixed set, a runtime string it
+/// built, a count, or a condition. A string a provider, a product or a
+/// manifest wrote is none of those and does not belong in one, for the same
+/// reason it does not belong in a detail line.
+///
+/// An exported marker carries only what the table declares for it, under the
+/// kind it declares. Anything else is dropped on its way in, so a key that
+/// nothing downstream can group by never reaches a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "an event reaches no host until it is emitted"]
 pub struct CoreEvent {
@@ -420,30 +424,71 @@ impl CoreEvent {
 		&self.attributes
 	}
 
-	/// Carry `key` as a label, bounded to [`CORE_EVENT_TEXT_MAX_CHARS`].
+	/// Carry `key` as one of a closed set of names.
+	///
+	/// The value is a `&'static str`, so it is written in the core's own source
+	/// and cannot be a string the core was handed. It goes out as text.
+	pub fn label(self, key: &'static str, value: impl Into<&'static str>) -> Self {
+		let value = value.into().to_string();
+		self.push(key, markers::AttributeKind::Label, CoreAttributeValue::Text { value })
+	}
+
+	/// Carry `key` as a runtime string, bounded to [`CORE_EVENT_TEXT_MAX_CHARS`].
+	///
+	/// For a name the core chose rather than built, prefer [`Self::label`],
+	/// which the table tells apart from this one.
 	pub fn text(self, key: &'static str, value: impl Into<String>) -> Self {
 		let value = value.into();
 		let value = truncate_to_chars(&value, CORE_EVENT_TEXT_MAX_CHARS).to_string();
-		self.push(key, CoreAttributeValue::Text { value })
+		self.push(key, markers::AttributeKind::Text, CoreAttributeValue::Text { value })
 	}
 
 	/// Carry `key` as a count, or as a duration in milliseconds.
 	pub fn count(self, key: &'static str, value: u64) -> Self {
-		self.push(key, CoreAttributeValue::Count { value })
+		self.push(key, markers::AttributeKind::Count, CoreAttributeValue::Count { value })
 	}
 
 	/// Carry `key` as a condition that either held or did not.
 	pub fn flag(self, key: &'static str, value: bool) -> Self {
-		self.push(key, CoreAttributeValue::Flag { value })
+		self.push(key, markers::AttributeKind::Flag, CoreAttributeValue::Flag { value })
 	}
 
-	fn push(mut self, key: &'static str, value: CoreAttributeValue) -> Self {
+	/// Whether the table lets this event's marker carry `key` as `kind`.
+	///
+	/// Only an exported marker is held to its declaration. A local marker stays
+	/// on the device, where its detail is read rather than grouped, so the table
+	/// does not fix what it carries.
+	///
+	/// Both the class and the declaration are read from the table by target,
+	/// never from the marker this event was handed, because that is how a host
+	/// reads them too. A value claiming a listed target is held to that entry
+	/// whatever its own fields say. An unlisted target is left alone here and
+	/// refused by [`Self::emit`].
+	fn admits(&self, key: &'static str, kind: markers::AttributeKind) -> bool {
+		let Some(listed) = markers::marker_of(self.marker.target) else {
+			return true;
+		};
+		!matches!(listed.class, markers::MarkerClass::Export { .. }) ||
+			listed.declares(key, kind)
+	}
+
+	fn push(
+		mut self,
+		key: &'static str,
+		kind: markers::AttributeKind,
+		value: CoreAttributeValue,
+	) -> Self {
+		debug_assert!(
+			self.admits(key, kind),
+			"{} carries {key} as {kind:?}, which the marker table does not declare for it",
+			self.marker.target,
+		);
 		debug_assert!(
 			self.attributes.len() < CORE_EVENT_MAX_ATTRIBUTES,
 			"{} carries more than {CORE_EVENT_MAX_ATTRIBUTES} attributes",
 			self.marker.target,
 		);
-		if self.attributes.len() < CORE_EVENT_MAX_ATTRIBUTES {
+		if self.admits(key, kind) && self.attributes.len() < CORE_EVENT_MAX_ATTRIBUTES {
 			self.attributes.push(CoreAttribute { key: key.to_string(), value });
 		}
 		self
