@@ -112,12 +112,22 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        // TODO: pass the real SSO host identity once it is available at host level.
-        await confirmationPresenter.confirm(review: review, from: "host")
+        await confirmationPresenter.confirm(review: review, from: .unnamedHost)
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
-        await confirmationPresenter.confirmPermission(review: review, from: "host")
+        await confirmationPresenter.confirmPermission(review: review, from: .unnamedHost)
+    }
+
+    func confirmPairedHostAction(host: PairedHost, review: UserConfirmationReview) async throws -> Bool {
+        await confirmationPresenter.confirm(review: review, from: PolkadotSigningRequester(pairedHost: host))
+    }
+
+    func confirmPairedHostPermission(
+        host: PairedHost,
+        review: UserConfirmationReview
+    ) async throws -> TrUAPIPermissionDecision {
+        await confirmationPresenter.confirmPermission(review: review, from: PolkadotSigningRequester(pairedHost: host))
     }
 
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {
@@ -178,5 +188,17 @@ extension RustHostRuntimeBridge: TrUAPIChainEventHandling {
 
     func chainDidClose(connectionId: UInt32) {
         runtime?.notifyChainClosed(connectionId: connectionId)
+    }
+}
+
+private extension PolkadotSigningRequester {
+    static let unnamedHost = PolkadotSigningRequester(name: "host", iconUrl: nil)
+
+    /// What the paired host called itself when it paired; the generic label when it gave no name.
+    init(pairedHost: PairedHost) {
+        self.init(
+            name: pairedHost.name ?? Self.unnamedHost.name,
+            iconUrl: pairedHost.iconUrl.flatMap(URL.init(string:))
+        )
     }
 }

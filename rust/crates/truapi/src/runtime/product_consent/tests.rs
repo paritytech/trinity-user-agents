@@ -19,6 +19,7 @@ fn access(consent: &ProductConsent, requester: &str) -> PermissionAuthorizationS
 	futures::executor::block_on(consent.account_access(
 		&ProductId::for_test(requester),
 		&ProductId::for_test("peopl.dot"),
+		&AccountCaller::Remote { product_id: None, paired_host: None },
 		consent.platform.as_ref(),
 	))
 	.expect("the stub answers every prompt")
@@ -78,8 +79,8 @@ fn a_request_waiting_for_the_prompt_reuses_its_answer() {
 	let (requester, target) = (ProductId::for_test("myapp.dot"), ProductId::for_test("peopl.dot"));
 	let (first, second, ()) = futures::executor::block_on(async {
 		futures::join!(
-			consent.account_access(&requester, &target, platform.as_ref()),
-			consent.account_access(&requester, &target, platform.as_ref()),
+			consent.account_access(&requester, &target, &AccountCaller::Remote { product_id: None, paired_host: None }, platform.as_ref()),
+			consent.account_access(&requester, &target, &AccountCaller::Remote { product_id: None, paired_host: None }, platform.as_ref()),
 			async { release.send(()).unwrap() },
 		)
 	});

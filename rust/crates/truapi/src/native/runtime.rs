@@ -10,8 +10,8 @@ use crate::{
 	logging::CoreEvent,
 	markers,
 	platform::{
-		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
+		CoreAdmin, ExecutableKind, PairedHost, PermissionAuthorizationRequest,
+		PermissionAuthorizationStatus, ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
 	},
 	time::{RealTimer, SystemClock},
 };
@@ -1116,13 +1116,16 @@ impl NativeTrUApiHostRuntime {
 	}
 
 	/// Bind externally owned SSO transport to its current wallet activation.
+	/// The confirmations its requests raise name `paired_host`, as the
+	/// transport recorded it when the host paired.
 	pub fn open_sso_service(
 		&self,
 		own_statement_account_id: Bytes32,
 		own_encryption_public_key: Bytes32,
+		paired_host: PairedHost,
 	) -> Result<Arc<SsoAccountHolderService>, HostRejection> {
 		self.runtime
-			.open_sso_service(own_statement_account_id, own_encryption_public_key)
+			.open_sso_service(own_statement_account_id, own_encryption_public_key, paired_host)
 			.map(Arc::new)
 			.map_err(|error| HostRejection::Rejected { reason: error.to_string() })
 	}

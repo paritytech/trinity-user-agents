@@ -1,5 +1,5 @@
 use crate::platform::{
-	AuthState, DevicePermissionStatus, PermissionDecision, ProductId, StackFetchRequest,
+	AuthState, DevicePermissionStatus, PairedHost, PermissionDecision, ProductId, StackFetchRequest,
 	StackFetchResponse, StackStatus, UserConfirmationReview,
 };
 use truapi::latest;
@@ -156,6 +156,22 @@ pub trait HostCallbacks: Send + Sync {
 	/// Preserve the lifetime of consent for identity and account disclosures.
 	async fn confirm_permission(
 		&self,
+		review: UserConfirmationReview,
+	) -> Result<PermissionDecision, HostRejection>;
+
+	/// [`Self::confirm_user_action`] for a request a paired host relayed, naming
+	/// that host.
+	async fn confirm_paired_host_action(
+		&self,
+		host: PairedHost,
+		review: UserConfirmationReview,
+	) -> Result<bool, HostRejection>;
+
+	/// [`Self::confirm_permission`] for a request a paired host relayed, naming
+	/// that host.
+	async fn confirm_paired_host_permission(
+		&self,
+		host: PairedHost,
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, HostRejection>;
 

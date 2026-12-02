@@ -2053,6 +2053,21 @@ impl NamesProducts for UserConfirmationReview {
 	}
 }
 
+/// A paired host, as it described itself when it paired.
+///
+/// Nothing signs this, so a prompt built from it states what the host calls
+/// itself, never who it is. Each value is trimmed, stripped of control
+/// characters and bidirectional overrides, capped like pairing metadata, and
+/// `None` when nothing renderable is left.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PairedHost {
+	/// Name the host gave itself.
+	pub name: Option<String>,
+	/// Icon URL the host gave.
+	pub icon_url: Option<String>,
+}
+
 /// Local user confirmation UI for sensitive core-owned operations.
 #[async_trait::async_trait]
 pub trait UserConfirmation: Send + Sync {
@@ -2077,6 +2092,26 @@ pub trait UserConfirmation: Send + Sync {
 		&self,
 		review: UserConfirmationReview,
 	) -> Result<bool, GenericError>;
+
+	/// [`Self::confirm_permission`] for a request a paired host relayed,
+	/// naming that host.
+	async fn confirm_paired_host_permission(
+		&self,
+		_host: PairedHost,
+		review: UserConfirmationReview,
+	) -> Result<PermissionDecision, GenericError> {
+		self.confirm_permission(review).await
+	}
+
+	/// [`Self::confirm_user_action`] for a request a paired host relayed,
+	/// naming that host.
+	async fn confirm_paired_host_action(
+		&self,
+		_host: PairedHost,
+		review: UserConfirmationReview,
+	) -> Result<bool, GenericError> {
+		self.confirm_user_action(review).await
+	}
 }
 
 /// Host theme source.

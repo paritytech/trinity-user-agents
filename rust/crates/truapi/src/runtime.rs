@@ -72,6 +72,8 @@ use std::{
 
 pub use actions::ActionChannel;
 use authority::AuthorityCancelError;
+#[cfg(test)]
+pub(crate) use authority::AccountCaller;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
 pub use chat::chat_platform_for;
 pub use contacts::ContactResolutionError;

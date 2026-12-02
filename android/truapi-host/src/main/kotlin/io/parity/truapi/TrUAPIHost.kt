@@ -63,6 +63,7 @@ import uniffi.truapi.AuthState
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
+import uniffi.truapi.PairedHost
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.DbStatus
 import uniffi.truapi.CoreAttribute
@@ -346,6 +347,20 @@ interface HostBridge {
     @Throws(HostRejection::class)
     suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision =
         if (confirmUserAction(review)) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY
+
+    /**
+     * [confirmUserAction] for a request a paired host relayed. [host] is what
+     * that host called itself when it paired, cleaned for display but not
+     * verified.
+     */
+    @Throws(HostRejection::class)
+    suspend fun confirmPairedHostAction(host: PairedHost, review: UserConfirmationReview): Boolean =
+        confirmUserAction(review)
+
+    /** [confirmPermission] for a request a paired host relayed, naming that host. */
+    @Throws(HostRejection::class)
+    suspend fun confirmPairedHostPermission(host: PairedHost, review: UserConfirmationReview): PermissionDecision =
+        confirmPermission(review)
 
     /** Return the current preimage value for [key], or null for a miss. */
     @Throws(HostRejection::class)
@@ -695,6 +710,15 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
 
     override suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision =
         withHostRejection { bridge.confirmPermission(review) }
+
+    override suspend fun confirmPairedHostAction(host: PairedHost, review: UserConfirmationReview): Boolean =
+        withHostRejection { bridge.confirmPairedHostAction(host, review) }
+
+    override suspend fun confirmPairedHostPermission(
+        host: PairedHost,
+        review: UserConfirmationReview,
+    ): PermissionDecision =
+        withHostRejection { bridge.confirmPairedHostPermission(host, review) }
 
     override suspend fun lookupPreimage(key: ByteArray): ByteArray? =
         withHostRejection { bridge.lookupPreimage(key) }

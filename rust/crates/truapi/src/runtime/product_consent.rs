@@ -52,6 +52,7 @@ impl ProductConsent {
 		&self,
 		requester: &ProductId,
 		target: &ProductId,
+		caller: &AccountCaller<'_>,
 		prompt: &dyn Platform,
 	) -> Result<PermissionAuthorizationStatus, AccountAccessError> {
 		if requester == target || self.stack.trusts(requester) {
@@ -67,11 +68,14 @@ impl ProductConsent {
 		if let Some(status) = self.decided(requester, target).await? {
 			return Ok(status);
 		}
-		let decision = prompt
-			.confirm_permission(UserConfirmationReview::AccountAccess(AccountAccessReview {
-				requesting_product_id: requester.clone(),
-				target_product_id: target.clone(),
-			}))
+		let decision = caller
+			.confirm_permission(
+				prompt,
+				UserConfirmationReview::AccountAccess(AccountAccessReview {
+					requesting_product_id: requester.clone(),
+					target_product_id: target.clone(),
+				}),
+			)
 			.await
 			.map_err(AccountAccessError::Confirmation)?;
 		let status = match decision {
@@ -100,10 +104,10 @@ impl ProductConsent {
 		prompt: &dyn Platform,
 		review: UserConfirmationReview,
 	) -> Result<(), AuthorityError> {
-		if skips_review(&self.stack, caller, &review) {
+		if skips_review(&self.stack, caller.clone(), &review) {
 			return Ok(());
 		}
-		let approved = super::until_cancelled(cx, prompt.confirm_user_action(review))
+		let approved = super::until_cancelled(cx, caller.confirm_user_action(prompt, review))
 			.await?
 			.map_err(AuthorityError::ConfirmationFailed)?;
 		if approved { Ok(()) } else { Err(AuthorityError::Rejected) }

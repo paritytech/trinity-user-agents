@@ -9,7 +9,7 @@ use crate::{
 	platform::{
 		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
 		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
-		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
+		PairedHost, PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
 		ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse, StackHost,
 		StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
@@ -550,6 +550,32 @@ impl UserConfirmation for CallbackPlatform {
 			.on_core_log(markers::NATIVE_CONFIRM_USER_ACTION.target.to_string(), String::new());
 		self.callbacks
 			.confirm_user_action(review)
+			.await
+			.map_err(v01::GenericError::from)
+	}
+
+	async fn confirm_paired_host_permission(
+		&self,
+		host: PairedHost,
+		review: UserConfirmationReview,
+	) -> Result<PermissionDecision, v01::GenericError> {
+		self.callbacks
+			.on_core_log(markers::NATIVE_CONFIRM_PERMISSION.target.to_string(), String::new());
+		self.callbacks
+			.confirm_paired_host_permission(host, review)
+			.await
+			.map_err(v01::GenericError::from)
+	}
+
+	async fn confirm_paired_host_action(
+		&self,
+		host: PairedHost,
+		review: UserConfirmationReview,
+	) -> Result<bool, v01::GenericError> {
+		self.callbacks
+			.on_core_log(markers::NATIVE_CONFIRM_USER_ACTION.target.to_string(), String::new());
+		self.callbacks
+			.confirm_paired_host_action(host, review)
 			.await
 			.map_err(v01::GenericError::from)
 	}

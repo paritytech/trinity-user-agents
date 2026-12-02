@@ -20,7 +20,7 @@ use std::{
 
 use crate::platform::{
 	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
-	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
+	FundingPlatform, GamePlatform, PairedHost, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
 	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, Stack,
 	TopUpPlatform,
@@ -1432,14 +1432,18 @@ impl HostRuntime<SigningHost> {
 	}
 
 	/// Bind an external SSO transport to the wallet matching both of its keys.
+	/// The confirmations its requests raise name `paired_host`.
 	pub fn open_sso_service(
 		&self,
 		own_statement_account_id: [u8; 32],
 		own_encryption_public_key: [u8; 32],
+		paired_host: PairedHost,
 	) -> Result<SsoAccountHolderService, AuthorityError> {
-		self.role
-			.sso_responder()
-			.open_service(own_statement_account_id, own_encryption_public_key)
+		self.role.sso_responder().open_service(
+			own_statement_account_id,
+			own_encryption_public_key,
+			paired_host,
+		)
 	}
 }
 

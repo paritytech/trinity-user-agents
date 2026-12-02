@@ -58,6 +58,7 @@ use crate::{
 		sso_service::Dispatch,
 		statement_store_rpc::{self, StatementSubmitError},
 	},
+	platform::PairedHost,
 	time::{Backoff, retry},
 	unix_time::current_unix_secs as statement_current_unix_secs,
 };
@@ -353,12 +354,17 @@ impl SsoResponderService {
 		}
 	}
 
-	fn account_holder_service(&self, session: AuthoritySession) -> SsoAccountHolderService {
+	fn account_holder_service(
+		&self,
+		session: AuthoritySession,
+		paired_host: Option<PairedHost>,
+	) -> SsoAccountHolderService {
 		SsoAccountHolderService::new(
 			self.wallet.clone(),
 			self.consent.clone(),
 			self.services.platform.clone(),
 			session,
+			paired_host,
 		)
 	}
 
@@ -500,10 +506,12 @@ impl SsoResponderService {
 	}
 
 	/// Bind an external SSO transport to the wallet matching both of its keys.
+	/// The confirmations its requests raise name `paired_host`.
 	pub fn open_service(
 		&self,
 		own_statement_account_id: [u8; 32],
 		own_encryption_public_key: [u8; 32],
+		paired_host: PairedHost,
 	) -> Result<SsoAccountHolderService, AuthorityError> {
 		let session = self.wallet.current_session().ok_or(AuthorityError::Disconnected)?;
 		self.wallet.require_sso_identity(
@@ -511,7 +519,11 @@ impl SsoResponderService {
 			own_statement_account_id,
 			own_encryption_public_key,
 		)?;
-		Ok(self.account_holder_service(session))
+		let paired_host = PairedHost {
+			name: paired_host.name.and_then(sanitize_pairing_metadata),
+			icon_url: paired_host.icon_url.and_then(sanitize_pairing_metadata),
+		};
+		Ok(self.account_holder_service(session, Some(paired_host)))
 	}
 }
 
@@ -556,7 +568,7 @@ async fn serve_session(
 	replay_scope: SsoReplayScope,
 	wallet_session: AuthoritySession,
 ) -> Result<ResponderExit, String> {
-	let service = responder.account_holder_service(wallet_session);
+	let service = responder.account_holder_service(wallet_session, None);
 	let services = &responder.services;
 	let rpc_client = services
 		.statement_store

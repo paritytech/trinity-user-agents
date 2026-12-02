@@ -157,7 +157,10 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        await dependencies.confirmationPresenter.confirm(review: review, from: dependencies.productId.rawValue)
+        await dependencies.confirmationPresenter.confirm(
+            review: review,
+            from: PolkadotSigningRequester(name: dependencies.productId.rawValue, iconUrl: nil)
+        )
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {

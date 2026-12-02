@@ -152,6 +152,8 @@ pub struct StubPlatform {
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
+	/// Paired host named by each paired-host confirmation, in order.
+	pub paired_hosts: Arc<Mutex<Vec<crate::platform::PairedHost>>>,
 	pub sign_payload_confirmed: bool,
 	/// Every `SignPayload` review passed to `confirm_user_action`, in order.
 	/// Empty proves an AutoSigning grant suppressed the prompt.
@@ -2106,6 +2108,24 @@ impl UserConfirmation for StubPlatform {
 			} else {
 				crate::platform::PermissionDecision::Deny
 			}))
+	}
+
+	async fn confirm_paired_host_permission(
+		&self,
+		host: crate::platform::PairedHost,
+		review: UserConfirmationReview,
+	) -> Result<crate::platform::PermissionDecision, v01::GenericError> {
+		self.paired_hosts.lock().expect("paired host list mutex poisoned").push(host);
+		self.confirm_permission(review).await
+	}
+
+	async fn confirm_paired_host_action(
+		&self,
+		host: crate::platform::PairedHost,
+		review: UserConfirmationReview,
+	) -> Result<bool, v01::GenericError> {
+		self.paired_hosts.lock().expect("paired host list mutex poisoned").push(host);
+		self.confirm_user_action(review).await
 	}
 
 	async fn confirm_user_action(
