@@ -38,7 +38,7 @@ use js_sys::{Array, Function, Reflect, Uint8Array};
 use parity_scale_codec::{Decode, Encode};
 use send_wrapper::SendWrapper;
 use truapi::{
-	latest::{GenericError, HostPlatform},
+	latest::{GenericError, HostPlatform, RendererNode},
 	v01,
 };
 use wasm_bindgen::{JsCast, prelude::*};
@@ -1912,7 +1912,7 @@ fn worker_call_error(error: crate::ProductRuntimeError) -> JsValue {
 }
 
 fn observe_render(
-	mut stream: truapi::Subscription<v01::RendererNode, truapi::CallError<v01::GenericError>>,
+	mut stream: truapi::Subscription<RendererNode, truapi::CallError<GenericError>>,
 	on_update: Function,
 	on_complete: Function,
 	on_error: Function,

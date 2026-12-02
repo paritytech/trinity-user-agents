@@ -1034,9 +1034,7 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 		futures::executor::block_on(truapi::api::System::handshake(
 			runtime.admin.product_runtime().as_ref(),
 			&CallContext::default(),
-			truapi::versioned::system::HostHandshakeRequest::V1(v01::HostHandshakeRequest {
-				codec_version: truapi::WIRE_CODEC_VERSION,
-			}),
+			latest::HostHandshakeRequest { codec_version: truapi::WIRE_CODEC_VERSION }.into(),
 		))
 		.unwrap();
 		(runtime, sink)
@@ -1342,7 +1340,10 @@ fn only_pocket_redraws_are_recorded_on_their_side() {
 			.control()
 			.render(latest::ProductRendererRenderRequest { context, payload: vec![] })
 			.unwrap();
-		let item = truapi::versioned::renderer::ProductRendererRenderItem::V1(tree(text));
+		let item = truapi::versioned::renderer::ProductRendererRenderItem::from_latest(
+			tree(text),
+			RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES,
+		);
 		deliver_render_frame(
 			&runtime,
 			&render_request_id(&sink, index),

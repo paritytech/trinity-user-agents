@@ -169,6 +169,8 @@ async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
 
 #[tokio::test]
 async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() {
+	use truapi::versioned::{FromLatest, Versioned, renderer::HostRendererFailureSubscribeRequest};
+
 	let (host, engine, product) =
 		setup_with(HostRuntimeConfig { materials_enabled: true, ..native_host_runtime_config() });
 	let _claim = host.claim_worker(product.clone());
@@ -181,7 +183,7 @@ async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() 
 		let failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
 			admin.product_runtime().as_ref(),
 			&truapi::CallContext::with_request_id("failures".into()),
-			truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
+			HostRendererFailureSubscribeRequest::from_latest((), HostRendererFailureSubscribeRequest::LATEST),
 		));
 		(admin, failures)
 	};
