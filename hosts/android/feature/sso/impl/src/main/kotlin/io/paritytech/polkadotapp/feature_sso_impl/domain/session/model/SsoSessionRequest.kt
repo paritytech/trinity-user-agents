@@ -76,5 +76,12 @@ class SsoSessionRequest(
         ) : Content()
 
         class ProductSubtreeRequest(val productId: ProductId) : Content()
+
+        class HonourRequest(val callingProduct: ProductId, val kind: HonourRequestKind) : Content()
     }
+}
+
+enum class HonourRequestKind {
+    SUBMIT,
+    STATUS,
 }
