@@ -4,8 +4,6 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
-import io.paritytech.polkadotapp.feature_products_api.domain.sso.AnsweredPairedHost
-import io.paritytech.polkadotapp.feature_products_api.domain.sso.PairedHost
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.RawPayloadContent
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
@@ -19,6 +17,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.truapi.PairingProposalMetadata
 import uniffi.truapi.ProductId
 
 class TrUAPIConfirmationLauncherTest {
@@ -27,9 +26,8 @@ class TrUAPIConfirmationLauncherTest {
         coEvery { openSignTransaction() } returns true
         coEvery { openTrUAPIConfirmation() } returns true
     }
-    private val answeredPairedHost = AnsweredPairedHost()
     private val launcher =
-        TrUAPIConfirmationLauncher(TrUAPIConfirmationContextHolder(), signingContexts, router, answeredPairedHost)
+        TrUAPIConfirmationLauncher(TrUAPIConfirmationContextHolder(), signingContexts, router)
 
     private val product = ProductId.parse("dapp.paseo").getOrThrow()
 
@@ -72,11 +70,14 @@ class TrUAPIConfirmationLauncherTest {
     @Test
     fun `a paired host's signing request is shown under that host's name and icon`() = runTest {
         val decision = async(start = CoroutineStart.UNDISPATCHED) {
-            answeredPairedHost.answering(DESKTOP) { launcher.awaitDecision(signing(requester = null)) }
+            launcher.awaitDecision(signing(requester = null), pairedHost = DESKTOP)
         }
 
         val sheet = checkNotNull(signingContexts.get())
-        assertEquals(DESKTOP, PairedHost(sheet.requesterName, sheet.requesterIconUrl))
+        assertEquals(
+            Pair("Desktop", "https://desktop.example/icon.png"),
+            Pair(sheet.requesterName, sheet.requesterIconUrl),
+        )
         decision.cancelAndJoin()
     }
 
@@ -89,6 +90,12 @@ class TrUAPIConfirmationLauncherTest {
     )
 
     private companion object {
-        val DESKTOP = PairedHost(name = "Desktop", iconUrl = "https://desktop.example/icon.png")
+        val DESKTOP = PairingProposalMetadata(
+            hostName = "Desktop",
+            hostVersion = null,
+            hostIcon = "https://desktop.example/icon.png",
+            platformType = null,
+            platformVersion = null,
+        )
     }
 }

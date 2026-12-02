@@ -7,8 +7,6 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.verify
-import io.paritytech.polkadotapp.feature_products_api.domain.sso.AnsweredPairedHost
-import io.paritytech.polkadotapp.feature_products_api.domain.sso.PairedHost
 import io.paritytech.polkadotapp.feature_sso_impl.data.repository.SsoHandledRequestRepository
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.SsoCommunicationSession
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.SsoSessionManager
@@ -22,7 +20,6 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
-import org.junit.Assert.assertEquals
 import org.junit.Test
 import uniffi.truapi.SsoAccountHolderService
 import uniffi.truapi.SsoRequestOutcome
@@ -33,8 +30,7 @@ class SsoServiceTest {
     private val core: SsoAccountHolderService = mockk()
     private val session: SsoCommunicationSession = mockk {
         every { sessionData } returns mockk {
-            every { name } returns DESKTOP.name
-            every { icon } returns DESKTOP.iconUrl
+            every { name } returns "Desktop"
         }
         coEvery { coreService() } returns Result.success(core)
         every { post(any()) } returns Job()
@@ -50,28 +46,19 @@ class SsoServiceTest {
         coEvery { wasHandled(any()) } returns false
         coEvery { markHandled(any()) } just runs
     }
-    private val answeredPairedHost = AnsweredPairedHost()
-    private val service = SsoService(sessions, handled, answeredPairedHost)
+    private val service = SsoService(sessions, handled)
 
-    /**
-     * The core decodes the request, asks the user and signs. No confirmation it raises says which paired host
-     * asked, so the host has to be named for as long as its request is being answered.
-     */
+    /** The core decodes the request, asks the user and signs; the reply goes back to the host that asked. */
     @Test
     fun `a request is answered by the core and its response posted to the host that asked`() = serving {
         val request = message("request")
-        var namedOnConfirmations: PairedHost? = null
         every { core.handleSsoControl(request.bytes) } returns null
-        coEvery { core.handleSsoRequest(request.bytes) } coAnswers {
-            namedOnConfirmations = answeredPairedHost.current
-            SsoRequestOutcome.Response(RESPONSE)
-        }
+        coEvery { core.handleSsoRequest(request.bytes) } returns SsoRequestOutcome.Response(RESPONSE)
 
         receive(request)
 
         verify { session.post(RESPONSE) }
         coVerify { handled.markHandled(request) }
-        assertEquals(DESKTOP, namedOnConfirmations)
     }
 
     /** The transport redelivers what the other side never cleaned up, and a second answer would ask the user twice. */
@@ -134,7 +121,6 @@ class SsoServiceTest {
     private fun message(id: String) = SsoHostMessage(sessionId, id, id.encodeToByteArray())
 
     private companion object {
-        val DESKTOP = PairedHost(name = "Desktop", iconUrl = "https://desktop.example/icon.png")
         val RESPONSE = "response".encodeToByteArray()
     }
 }

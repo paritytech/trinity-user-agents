@@ -53,6 +53,7 @@ import uniffi.truapi.HostRejection
 import uniffi.truapi.HostThemeSubscribeItem
 import uniffi.truapi.MarkerClass
 import uniffi.truapi.NftPurseOwner
+import uniffi.truapi.PairingProposalMetadata
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
@@ -366,11 +367,13 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
  * answers yes/no and never produces a signature. A review the app cannot
  * describe fails closed, but that is a mapping bug rather than the normal
  * path. [requesterFallback] names the requester for the one review that does
- * not carry a product id itself; null denotes the host.
+ * not carry a product id itself; null denotes the host, or [pairedHost] when a
+ * paired host relayed the request.
  */
 internal suspend fun TrUAPIConfirmationLauncher.decide(
     review: UserConfirmationReview,
     requesterFallback: ProductId? = null,
+    pairedHost: PairingProposalMetadata? = null,
 ): Boolean {
     val confirmation = runCatching { review.toConfirmation(requesterFallback) }
         .getOrElse {
@@ -378,7 +381,7 @@ internal suspend fun TrUAPIConfirmationLauncher.decide(
             return false
         }
 
-    return awaitDecision(confirmation)
+    return awaitDecision(confirmation, pairedHost)
 }
 
 // Reports the app theme as a custom theme name with its light or dark variant.

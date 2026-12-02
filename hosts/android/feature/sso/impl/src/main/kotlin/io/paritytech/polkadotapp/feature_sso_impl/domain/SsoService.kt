@@ -1,8 +1,6 @@
 package io.paritytech.polkadotapp.feature_sso_impl.domain
 
 import io.paritytech.polkadotapp.common.utils.flowOfAll
-import io.paritytech.polkadotapp.feature_products_api.domain.sso.AnsweredPairedHost
-import io.paritytech.polkadotapp.feature_products_api.domain.sso.PairedHost
 import io.paritytech.polkadotapp.feature_sso_impl.data.repository.SsoHandledRequestRepository
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.SsoCommunicationSession
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.SsoSessionManager
@@ -24,7 +22,6 @@ import javax.inject.Singleton
 class SsoService @Inject constructor(
     private val ssoSessionManager: SsoSessionManager,
     private val ssoHandledRequestRepository: SsoHandledRequestRepository,
-    private val answeredPairedHost: AnsweredPairedHost,
 ) {
     fun watchSsoEvents(): Flow<*> {
         return flowOfAll {
@@ -74,9 +71,7 @@ class SsoService @Inject constructor(
         val host = request.session.sessionData
 
         val outcome = try {
-            answeredPairedHost.answering(PairedHost(host.name, host.icon)) {
-                request.coreService.handleSsoRequest(request.message.bytes)
-            }
+            request.coreService.handleSsoRequest(request.message.bytes)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

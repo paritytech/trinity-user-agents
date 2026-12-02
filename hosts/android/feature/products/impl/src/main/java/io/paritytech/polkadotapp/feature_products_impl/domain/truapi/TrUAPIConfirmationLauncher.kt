@@ -1,6 +1,5 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import io.paritytech.polkadotapp.feature_products_api.domain.sso.AnsweredPairedHost
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.CancellationException
@@ -9,6 +8,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.truapi.PairingProposalMetadata
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -69,28 +69,32 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     private val holder: TrUAPIConfirmationContextHolder,
     private val signingContextHolder: SigningContextHolder,
     private val productsRouter: ProductsRouter,
-    private val answeredPairedHost: AnsweredPairedHost,
 ) {
     // The core fires confirmUserAction concurrently and the holder carries one
     // context, so an overlapping request would overwrite it and strand the
     // first caller. Released even if the sheet is dismissed: onCleared rejects.
     private val oneAtATime = Mutex()
 
-    suspend fun awaitDecision(confirmation: TrUAPIConfirmation): Boolean = oneAtATime.withLock {
+    /** [pairedHost] is the paired host that relayed the request, when one did. */
+    suspend fun awaitDecision(
+        confirmation: TrUAPIConfirmation,
+        pairedHost: PairingProposalMetadata? = null,
+    ): Boolean = oneAtATime.withLock {
         when (confirmation) {
-            is TrUAPIConfirmation.Signing -> awaitSigningDecision(confirmation)
+            is TrUAPIConfirmation.Signing -> awaitSigningDecision(confirmation, pairedHost)
             is TrUAPIConfirmation.Prompt -> awaitPromptDecision(confirmation)
         }
     }
 
     // The app's own signing sheet, so a core-initiated signature is reviewed the
     // same way a native one is, decoded call and all.
-    private suspend fun awaitSigningDecision(confirmation: TrUAPIConfirmation.Signing): Boolean {
-        // A signing review that names no product is a paired host's request.
-        val pairedHost = answeredPairedHost.current.takeIf { confirmation.requesterProductId == null }
+    private suspend fun awaitSigningDecision(
+        confirmation: TrUAPIConfirmation.Signing,
+        pairedHost: PairingProposalMetadata?,
+    ): Boolean {
         val context = TrUAPISigningContext(
-            requesterName = confirmation.requesterProductId?.value ?: pairedHost?.name ?: "host",
-            requesterIconUrl = pairedHost?.iconUrl.orEmpty(),
+            requesterName = confirmation.requesterProductId?.value ?: pairedHost?.hostName ?: "host",
+            requesterIconUrl = pairedHost?.hostIcon.orEmpty(),
             signingRequestBody = confirmation.request,
             signingAccount = confirmation.account,
         )

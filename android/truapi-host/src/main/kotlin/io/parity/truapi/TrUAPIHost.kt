@@ -1528,13 +1528,17 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      *
      * The two keys are the ones the transport answers that peer with. The
      * call is rejected unless they are the active wallet's own, so a service
-     * can only answer for the wallet its peer paired with.
+     * can only answer for the wallet its peer paired with. [pairedHost] is the
+     * metadata the peer gave when it paired; confirmations of its requests reach
+     * [HostBridge.confirmPairedHostAction] and
+     * [HostBridge.confirmPairedHostPermission] naming it.
      */
     @Throws(HostRejection::class)
     fun openSsoService(
         ownStatementAccountId: ByteArray,
         ownEncryptionPublicKey: ByteArray,
-    ): SsoAccountHolderService = inner.openSsoService(ownStatementAccountId, ownEncryptionPublicKey)
+        pairedHost: PairingProposalMetadata,
+    ): SsoAccountHolderService = inner.openSsoService(ownStatementAccountId, ownEncryptionPublicKey, pairedHost)
 
     /**
      * Build the SCALE-encoded `Disconnected` message to post over a session

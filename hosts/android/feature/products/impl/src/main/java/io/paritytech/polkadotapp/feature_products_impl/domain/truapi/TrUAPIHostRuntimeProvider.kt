@@ -46,6 +46,7 @@ import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.PairingProposalMetadata
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
@@ -278,6 +279,15 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
         override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
             confirmationLauncher.decide(review)
+
+        override suspend fun confirmPairedHostAction(host: PairingProposalMetadata, review: UserConfirmationReview): Boolean =
+            confirmationLauncher.decide(review, pairedHost = host)
+
+        override suspend fun confirmPairedHostPermission(
+            host: PairingProposalMetadata,
+            review: UserConfirmationReview,
+        ): PermissionDecision =
+            if (confirmPairedHostAction(host, review)) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY
 
         override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean =
             when (request) {
