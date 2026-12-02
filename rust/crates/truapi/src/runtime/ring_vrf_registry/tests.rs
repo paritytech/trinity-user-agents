@@ -99,17 +99,16 @@ fn stack_in(id: &str, generation: &str, people: [u8; 32]) -> Stack {
 /// The registry is the wallet's own record of its registrations, so a start
 /// in the same run loses none of it. A wipe replaces chains and the rings on
 /// them, and those registrations go, with their selections, and the owner's
-/// listing is read again. A wipe that replaced only People leaves the ring on
-/// Bulletin. One that the operator marked with a new `generation` restarted
+/// listing is read again. A wipe that replaced only People leaves the rings on
+/// Asset Hub and Bulletin. One that the operator marked with a new `generation` restarted
 /// every chain of the stack, also where a genesis hash stayed. A fork runs
 /// other chains under the same genesis hashes, so it reads none of the rings
 /// on them. A ring on a chain the stack never listed is no wipe's to remove.
 #[test]
 fn a_registry_loses_only_the_rings_on_chains_a_wipe_replaced() {
 	let paseo = paseo_test_stack();
-	let (people, bulletin, elsewhere) =
-		(paseo.chains().people, paseo.chains().bulletin, [0xee; 32]);
-	let registry = registered_on(&[people, bulletin, elsewhere]);
+	let chains = paseo.chains();
+	let registry = registered_on(&[chains.asset_hub, chains.people, chains.bulletin, [0xee; 32]]);
 	let stored = paseo.run().stamp(&registry.encode());
 	let listed_on = |stack: &Stack| listed(stored.clone(), stack, &registry);
 	let (kept, gone) = ((true, true), (false, false));
@@ -118,14 +117,14 @@ fn a_registry_loses_only_the_rings_on_chains_a_wipe_replaced() {
 		[
 			listed_on(&paseo),
 			listed_on(&stack_in(paseo.id(), paseo.generation(), [0x77; 32])),
-			listed_on(&stack_in(paseo.id(), "next", people)),
-			listed_on(&stack_in("fork", paseo.generation(), people)),
+			listed_on(&stack_in(paseo.id(), "next", chains.people)),
+			listed_on(&stack_in("fork", paseo.generation(), chains.people)),
 		],
 		[
-			(vec![kept, kept, kept], true),
-			(vec![gone, kept, kept], false),
-			(vec![gone, gone, kept], false),
-			(vec![gone, gone, kept], false),
+			(vec![kept, kept, kept, kept], true),
+			(vec![kept, gone, kept, kept], false),
+			(vec![gone, gone, gone, kept], false),
+			(vec![gone, gone, gone, kept], false),
 		]
 	);
 }
