@@ -14,13 +14,6 @@ import uniffi.truapi.AccountAccessReview
 import uniffi.truapi.AllocatableResource
 import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
-import uniffi.truapi.HonourAction
-import uniffi.truapi.HonourDirection
-import uniffi.truapi.HonourNotice
-import uniffi.truapi.HonourRemovedVote
-import uniffi.truapi.HonourReview
-import uniffi.truapi.HonourSheet
-import uniffi.truapi.HonourSubject
 import uniffi.truapi.HostAccountSignVrfRequest
 import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.HostSignPayloadRequest
@@ -448,66 +441,6 @@ class ConfirmationReviewMappingTest {
 
         assertEquals(2, confirmation.resources.size)
     }
-
-    @Test
-    fun `honour vote with removed vote on other subject`() {
-        val review = honourReview(
-            action = HonourAction.Vote(HonourDirection.UP),
-            sheet = HonourSheet.Confirm(removed = HonourRemovedVote.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u)),
-        )
-
-        val expected = TrUAPIConfirmation.Honour(
-            requesterProductId = ProductId.parse("caller.dot").getOrThrow(),
-            subject = "chess.dot",
-            action = TrUAPIConfirmation.Honour.Action.Vote(TrUAPIConfirmation.Honour.Direction.UP),
-            sheet = TrUAPIConfirmation.Honour.Sheet.Confirm(
-                removed = TrUAPIConfirmation.Honour.RemovedVote.OtherSubject(TrUAPIConfirmation.Honour.Direction.DOWN, 7u),
-            ),
-        )
-        assertEquals(expected, review.toConfirmation(caller))
-    }
-
-    @Test
-    fun `honour clear with removed vote on this subject`() {
-        val review = honourReview(
-            action = HonourAction.Clear,
-            sheet = HonourSheet.Confirm(removed = HonourRemovedVote.ThisSubject(direction = HonourDirection.UP, voteTime = 9u)),
-        )
-
-        val confirmation = review.toConfirmation(caller) as TrUAPIConfirmation.Honour
-
-        assertEquals(TrUAPIConfirmation.Honour.Action.Clear, confirmation.action)
-        assertEquals(
-            TrUAPIConfirmation.Honour.Sheet.Confirm(
-                removed = TrUAPIConfirmation.Honour.RemovedVote.ThisSubject(TrUAPIConfirmation.Honour.Direction.UP, 9u),
-            ),
-            confirmation.sheet,
-        )
-    }
-
-    @Test
-    fun `honour notice reason and time`() {
-        val change = honourReview(HonourAction.Vote(HonourDirection.DOWN), HonourSheet.Notice(HonourNotice.ChangeTooSoon(availableAt = 5u)))
-        val clear = honourReview(HonourAction.Clear, HonourSheet.Notice(HonourNotice.ClearTooSoon(availableAt = 6u)))
-
-        assertEquals(
-            TrUAPIConfirmation.Honour.Sheet.Notice(TrUAPIConfirmation.Honour.Reason.ChangeTooSoon(5u)),
-            (change.toConfirmation(caller) as TrUAPIConfirmation.Honour).sheet,
-        )
-        assertEquals(
-            TrUAPIConfirmation.Honour.Sheet.Notice(TrUAPIConfirmation.Honour.Reason.ClearTooSoon(6u)),
-            (clear.toConfirmation(caller) as TrUAPIConfirmation.Honour).sheet,
-        )
-    }
-
-    private fun honourReview(action: HonourAction, sheet: HonourSheet) = UserConfirmationReview.Honour(
-        HonourReview(
-            callingProductId = ProductId.parse("caller.dot").getOrThrow(),
-            subject = HonourSubject.Product("chess.dot"),
-            action = action,
-            sheet = sheet,
-        ),
-    )
 
     private fun UserConfirmationReview.signingRequest(): SigningRequestBody =
         (toConfirmation(caller) as TrUAPIConfirmation.Signing).request
