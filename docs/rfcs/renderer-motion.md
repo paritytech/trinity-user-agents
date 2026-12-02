@@ -87,7 +87,7 @@ pub struct Value {
     pub inputs: Vec<Input>,
     /// Action the host reports `MotionEvent`s on. Absent reports nothing.
     pub action: Option<String>,
-    /// Name of the accessibility action that moves the value one step. Absent offers none.
+    /// Name of the adjustable accessibility action that moves the value one step up or down. Absent offers none.
     pub label: Option<String>,
     /// What the host plays as an input moves the value. Absent plays nothing.
     pub haptics: Option<Haptics>,
@@ -234,14 +234,14 @@ pub enum RendererNode {
 
 A value without inputs is a plain animated number: the product moves it with `SetValue` and the host animates to it.
 That covers a state change, and a custom keyframed animation is a value the product steps once while drives shape the
-motion. A tap or an accessibility action moves the value one step forward. A pan moves it continuously, one step per
-`distance` of travel or per `per_step` of the node painted, within `max_steps_per_gesture` of where it began. Travel is
-reversible, so its steps complete on release: the value rests on the step nearer where the pan began, or on the next one
-once it has covered `commit_at` of the way to it. A painted cell stays painted, so a paint step completes the moment the
-share reaches it, finger down or not, and a release before that rests on the step it has passed. A value moves within
-`min` and `max`: travel holds at a bound while the finger goes on and a release rests inside them, a paint step past a
-bound does not occur, and a tap or an accessibility action at a bound moves nothing and reports nothing. A value carries
-at most one `Tap` and one `Pan`.
+motion. A tap moves the value one step forward, and the accessibility action named by `label` offers a step up and a
+step down, as a native slider does. A pan moves it continuously, one step per `distance` of travel or per `per_step` of
+the node painted, within `max_steps_per_gesture` of where it began. Travel is reversible, so its steps complete on
+release: the value rests on the step nearer where the pan began, or on the next one once it has covered `commit_at` of
+the way to it. A painted cell stays painted, so a paint step completes the moment the share reaches it, finger down or
+not, and a release before that rests on the step it has passed. A value moves within `min` and `max`: travel holds at a
+bound while the finger goes on and a release rests inside them, a paint step past a bound does not occur, and a tap or
+an accessibility action at a bound moves nothing and reports nothing. A value carries at most one `Tap` and one `Pan`.
 
 A value's `haptics` play on its inputs. `step` plays only under a finger, never while an animation moves the value, so a
 spring that overshoots its rest does not tick. For a paint pan a step is every `per_step` of the node painted, as for a
