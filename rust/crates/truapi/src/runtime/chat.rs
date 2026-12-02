@@ -12,8 +12,16 @@ pub fn chat_platform_for(
 	has_session: bool,
 	chat: Option<&Arc<dyn crate::platform::ChatPlatform>>,
 ) -> Result<Arc<dyn crate::platform::ChatPlatform>, ProductRuntimeError> {
+	chat_access_for(execution_kind, has_session, chat.cloned())
+}
+
+pub fn chat_access_for<T>(
+	execution_kind: crate::platform::ExecutableKind,
+	has_session: bool,
+	capability: Option<T>,
+) -> Result<T, ProductRuntimeError> {
 	if execution_kind != crate::platform::ExecutableKind::Worker || !has_session {
 		return Err(ProductRuntimeError::Denied);
 	}
-	chat.cloned().ok_or(ProductRuntimeError::Unsupported)
+	capability.ok_or(ProductRuntimeError::Unsupported)
 }

@@ -3,13 +3,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use futures::{
-	StreamExt,
-	future::{AbortHandle, Abortable},
-};
+use futures::StreamExt;
 use truapi::{CallError, Subscription, latest::ProductRendererRenderItem};
 
-use crate::{Spawner, interrupt::interrupt_reason};
+use crate::{BackgroundTask, Spawner, interrupt::interrupt_reason};
 
 /// Observer implemented by a native host to receive renderer tree replacements.
 #[uniffi::export(foreign)]
@@ -29,22 +26,21 @@ pub trait NativeRendererObserver: Send + Sync {
 /// Cancellable native observation of one core stream.
 #[derive(uniffi::Object)]
 pub struct NativeSubscription {
-	abort: Mutex<Option<AbortHandle>>,
+	task: Mutex<Option<BackgroundTask>>,
 }
 
 #[uniffi::export]
 impl NativeSubscription {
 	/// Stop delivering updates to the native observer.
 	pub fn cancel(&self) {
-		if let Some(abort) = self.abort.lock().expect("native subscription mutex poisoned").take() {
-			abort.abort();
-		}
+		let task = self.task.lock().expect("native subscription mutex poisoned").take();
+		drop(task);
 	}
 }
 
-impl Drop for NativeSubscription {
-	fn drop(&mut self) {
-		self.cancel();
+impl From<BackgroundTask> for NativeSubscription {
+	fn from(task: BackgroundTask) -> Self {
+		Self { task: Mutex::new(Some(task)) }
 	}
 }
 
@@ -56,11 +52,7 @@ impl Spawner {
 		&self,
 		observation: impl Future<Output = ()> + Send + 'static,
 	) -> Arc<NativeSubscription> {
-		let (abort, registration) = AbortHandle::new_pair();
-		self.spawn(async move {
-			let _ = Abortable::new(observation, registration).await;
-		});
-		Arc::new(NativeSubscription { abort: Mutex::new(Some(abort)) })
+		Arc::new(self.create_task(observation).into())
 	}
 }
 

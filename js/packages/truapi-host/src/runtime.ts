@@ -318,15 +318,40 @@ export interface RenderSink {
   onError?(error: Error): void;
 }
 
-/**
- * Demand on one product's worker crossed zero. `wanted: true` when the first
- * reference formed, so the host runs the worker; `wanted: false` when the last
- * one left, so the host may stop it.
- */
-export interface WorkerDemandChange {
-  productId: ProductId;
-  wanted: boolean;
+/** Starts and stops a particular instance of a product worker. */
+export interface WorkerEngine {
+  start(
+    productId: ProductId,
+    attempt: WorkerAttempt,
+    host: WorkerHost,
+  ): void | Promise<void>;
+  stop(productId: ProductId, attemptId: bigint): void;
 }
+
+/** The issuing host opens one execution for a current attempt. */
+export interface WorkerHost {
+  openWorkerExecution(attempt: WorkerAttempt): Promise<TrUApiProductProvider>;
+}
+
+/** One worker start and its module reports. */
+export interface WorkerAttempt {
+  readonly id: bigint;
+  moduleStarted(): void;
+  failed(reason: string): void;
+}
+
+/** Operations a consumer may borrow from a running worker. */
+export type WorkerExecution = Required<
+  Pick<
+    TrUApiProductProvider,
+    "publishChatAction" | "publishRendererAction" | "render"
+  >
+>;
+
+/** Availability reported by the shared Rust manager. */
+export type WorkerExecutionState =
+  | { state: "idle" | "pending" }
+  | { state: "running"; execution: WorkerExecution };
 
 export interface TrUApiProductProvider extends WireProvider, CoreAdmin {
   /**

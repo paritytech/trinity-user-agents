@@ -17,7 +17,7 @@ use futures::{
 	channel::mpsc::{UnboundedReceiver, unbounded},
 	future::{Fuse, FusedFuture},
 	select,
-	stream::BoxStream,
+	stream::{BoxStream, FusedStream},
 };
 use parity_scale_codec::{DecodeLimit, Encode};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, types::Type};
@@ -269,8 +269,6 @@ impl PocketCards {
 		mut faces: UnboundedReceiver<(RendererNode, u64)>,
 		timer: Arc<dyn Timer>,
 	) {
-		use futures::stream::FusedStream;
-
 		let mut newest = None;
 		let mut interval = Fuse::terminated();
 		loop {
@@ -288,7 +286,6 @@ impl PocketCards {
 			while let Ok(newer) = faces.try_recv() {
 				newest = Some(newer);
 			}
-			// `try_recv` took the end of the stream, which `select!` then never sees.
 			if faces.is_terminated() {
 				break;
 			}

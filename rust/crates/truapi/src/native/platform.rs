@@ -25,10 +25,9 @@ use truapi::{latest, v01};
 use zeroize::Zeroizing;
 
 use crate::{
-	DevicePairingObserver, PairedSsoPeer, Spawner,
+	DevicePairingObserver, PairedSsoPeer, Spawner, WorkerCrashObserver,
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
-	host_logic::worker::WorkerTransition,
 	installation::{InstallationId, InstallationIdProvider},
 	time::{RealTimer, Timer, retry},
 };
@@ -138,19 +137,15 @@ pub struct CallbackPlatform {
 	pub storage_events: Arc<NativeEventBus>,
 }
 
-impl crate::host_logic::worker::WorkerController for CallbackPlatform {
-	fn request_worker_transition(&self, product_id: &ProductId, transition: WorkerTransition) {
-		self.callbacks.request_worker_transition(product_id.clone(), transition);
-	}
-
-	fn worker_crashing(&self, product_id: &ProductId, crashes: u32) {
-		self.callbacks.worker_crashing(product_id.clone(), crashes);
-	}
-}
-
 impl crate::durable::DurableWorkObserver for CallbackPlatform {
 	fn durable_work_changed(&self, pending: bool) {
 		self.callbacks.durable_work_changed(pending);
+	}
+}
+
+impl WorkerCrashObserver for CallbackPlatform {
+	fn worker_crashing(&self, product_id: &ProductId, crashes: u32) {
+		self.callbacks.worker_crashing(product_id.clone(), crashes);
 	}
 }
 

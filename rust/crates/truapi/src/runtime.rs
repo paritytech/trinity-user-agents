@@ -422,6 +422,7 @@ impl<H: AccountHolder> ProductRuntimeAdmin for ProductRuntimeHost<H> {
 
 /// Per-connection adapters, permissions and channels.
 pub struct ProductConnection {
+	worker_transport: std::sync::OnceLock<Arc<worker_manager::WorkerConnection>>,
 	services: Arc<RuntimeServices>,
 	platform: Arc<dyn Platform>,
 	chat_platform: Option<Arc<dyn crate::platform::ChatPlatform>>,
@@ -464,6 +465,23 @@ impl Drop for ProductConnection {
 }
 
 impl ProductConnection {
+	pub fn bind_worker(
+		&self,
+		execution: &Arc<crate::WorkerExecution>,
+		socket: &Arc<dyn worker_manager::WorkerSocket>,
+		disposed: Arc<std::sync::atomic::AtomicBool>,
+	) -> &Arc<worker_manager::WorkerConnection> {
+		self.worker_transport.get_or_init(|| {
+			worker_manager::WorkerConnection::new(execution, socket, disposed)
+		})
+	}
+
+	pub fn disconnect_worker(&self) {
+		if let Some(binding) = self.worker_transport.get() {
+			binding.disconnected();
+		}
+	}
+
 	/// Whether the host published a renderer action, which only the user
 	/// causes, within the last [`USER_TAP_WINDOW_SECS`]. A Worker may scan only
 	/// shortly after one, because it has no screen the user could be looking at.
@@ -809,13 +827,14 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			product,
 			core_instance,
 			chain,
-			chat: adapters.chat,
-			renderer: adapters.renderer,
-			renderer_failures: adapters.renderer_failures,
+			chat: adapters.actions.chat,
+			renderer: adapters.actions.renderer,
+			renderer_failures: adapters.actions.renderer_failures,
 			pocket_platform: adapters.pocket_platform,
 			game_platform: adapters.game_platform,
 			expanded_card: adapters.expanded_card,
 			drawn_backs: Mutex::new(HashSet::new()),
+			worker_transport: Default::default(),
 		});
 		let accounts = ProductAccounts::new(accounts, connection.clone());
 		Self { connection, accounts, host_session }
