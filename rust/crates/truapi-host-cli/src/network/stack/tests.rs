@@ -67,7 +67,11 @@ fn test_core_stack_lists_the_descriptor_hop_nodes() {
 	let nodes = ["wss://hop-0.test.invalid", "wss://hop-1.test.invalid:8443"];
 	let hop_nodes = |services: serde_json::Value| {
 		let descriptor = edit_stack(|descriptor| descriptor["services"] = services);
-		read_stack(descriptor).expect("stack is valid").core_stack().hop_nodes().to_vec()
+		read_stack(descriptor)
+			.expect("stack is valid")
+			.core_stack()
+			.hop_nodes()
+			.to_vec()
 	};
 	let dub = serde_json::json!({ "kind": "dub", "urls": ["https://dub.test.invalid/"] });
 
