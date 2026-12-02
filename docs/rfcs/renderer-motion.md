@@ -107,6 +107,17 @@ pub struct Pan {
     pub moves: Moves,
     /// Steps one pan may move from where it began. Absent is unbounded.
     pub max_steps_per_gesture: Option<u32>,
+    /// When the pan takes the finger from the surface around the node. Absent is `Across`.
+    pub claim: Option<Claim>,
+}
+
+/// When a pan takes the finger from the surface around the node.
+pub enum Claim {
+    /// Every finger that lands on the node. Nothing scrolls over it.
+    Any,
+    /// A finger whose first movement is across the axis the surface owns; the pan keeps that finger until it lifts.
+    /// Movement along the axis scrolls instead.
+    Across,
 }
 
 /// How a pan moves the value.
@@ -616,8 +627,19 @@ rather than failing the stream:
 - A transition is dropped when its id repeats an earlier transition's, or past the first 16 transitions.
 - A `SetValue` is dropped when its id names no value in the current tree.
 
-A host may decline an input on a surface, or on one axis where the host owns that axis, such as the expanded card's pull
-to close or a scrolling list. The tree then draws at the values the host has, and accessibility actions still work.
+Each surface owns at most one axis, along which its own scrolling or dismissal moves:
+
+| Surface                        | Owned axis |
+| ------------------------------ | ---------- |
+| `ChatMessage`                  | Vertical   |
+| `ChatRoomFooter`               | None       |
+| `InputWidget`                  | Horizontal |
+| `PocketCard`, `PocketCardBack` | None       |
+| The expanded Pocket card       | Vertical   |
+
+On a surface that owns an axis, a pan takes the finger by its `claim`, and the host judges the first movement's
+direction by its own slop and angle. A travel pan along the owned axis with `Across` never takes the finger, so the tree
+draws at the values the host has, and accessibility actions still work.
 
 ## Trade-offs
 
