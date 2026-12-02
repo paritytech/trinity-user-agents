@@ -17,6 +17,12 @@ extension ChatMessageEntityMapper {
             chatEntity: chatEntity
         )
 
+        updatePeerLeft(
+            message: message,
+            messageState: messageState,
+            chatEntity: chatEntity
+        )
+
         try updateMessageStatus(
             messageEntity: messageEntity,
             message: message,
@@ -57,6 +63,25 @@ private extension ChatMessageEntityMapper {
 
         lastMessage.lastDisplayMessageChat = nil
         chatEntity.lastDisplayMessage = messageEntity
+    }
+
+    func updatePeerLeft(
+        message: Chat.LocalMessage,
+        messageState: MessageState,
+        chatEntity: CDChat
+    ) {
+        guard
+            messageState.isNew,
+            message.creationSource == .localDevice,
+            message.status.isIncoming,
+            case .leftChat = message.content
+        else {
+            return
+        }
+
+        let now = Date()
+        chatEntity.contact?.peerLeftAt = now
+        chatEntity.contact?.modifiedAt = now
     }
 
     func updateMessageStatus(
