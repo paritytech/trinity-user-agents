@@ -2,7 +2,6 @@ mod public_profile;
 
 use super::*;
 use crate::{
-	PairedSsoPeer,
 	native::tests::*,
 	platform::{
 		ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
@@ -111,24 +110,6 @@ fn a_host_pushed_storage_change_reaches_the_products_subscription() {
 		Some(Some(Ok(v01::HostLocalStorageChangeItem { value: Some(vec![7]) }))),
 		"a change the host made itself still reaches the product"
 	);
-}
-
-/// The runtime installs its own observer, so a host cannot be left with a
-/// pairing nobody forwards.
-#[test]
-fn the_native_runtime_installs_the_pairing_observer() {
-	struct Inert;
-	impl crate::DevicePairingObserver for Inert {
-		fn device_paired(&self, _device: PairedSsoPeer) {}
-	}
-
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
-
-	assert!(!host.runtime.set_device_pairing_observer(Arc::new(Inert)));
 }
 
 #[test]

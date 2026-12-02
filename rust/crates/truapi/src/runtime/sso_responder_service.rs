@@ -126,7 +126,6 @@ impl DecodeFailureRequestIds {
 
 /// Terminal outcome of one responder serve loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ResponderExit {
 	/// The pairing host announced `Disconnected`; its durable pairing may be removed.
 	PeerDisconnected,
@@ -157,7 +156,6 @@ pub enum ResumePairingError {
 
 /// Public key material identifying one pairing host's resumable SSO session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct PairedSsoPeer {
 	/// Pairing host's statement-store account id.
 	pub statement_account_id: [u8; 32],
@@ -167,7 +165,6 @@ pub struct PairedSsoPeer {
 
 /// Everything a pairing deeplink offers a host before it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct PairingProposal {
 	/// Key material this pairing would be established and resumed on.
 	pub peer: PairedSsoPeer,

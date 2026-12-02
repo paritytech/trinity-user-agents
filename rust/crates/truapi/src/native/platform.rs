@@ -24,7 +24,7 @@ use truapi::{latest, v01};
 use zeroize::Zeroizing;
 
 use crate::{
-	DevicePairingObserver, PairedSsoPeer, Spawner,
+	Spawner,
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
 	host_logic::worker::WorkerTransition,
@@ -150,12 +150,6 @@ impl crate::host_logic::worker::WorkerController for CallbackPlatform {
 impl crate::durable::DurableWorkObserver for CallbackPlatform {
 	fn durable_work_changed(&self, pending: bool) {
 		self.callbacks.durable_work_changed(pending);
-	}
-}
-
-impl DevicePairingObserver for CallbackPlatform {
-	fn device_paired(&self, device: PairedSsoPeer) {
-		self.callbacks.device_paired(device);
 	}
 }
 

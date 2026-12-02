@@ -70,10 +70,7 @@ pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
 pub use renderer::{NativeRendererObserver, NativeSubscription};
-pub use runtime::{
-	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-	NativeWorkerClaim,
-};
+pub use runtime::{NativeProductExecution, NativeTrUApiHostRuntime, NativeWorkerClaim};
 pub use sso::SsoRequestOutcome;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
 
@@ -83,9 +80,7 @@ use parity_scale_codec::{DecodeLimit, Encode};
 use serde::Deserialize;
 use truapi::latest;
 
-use crate::{
-	PairingProposal, PrivilegedProduct, ProductId, ProductIdError, host_logic::dotns, stack::Stack,
-};
+use crate::{PrivilegedProduct, ProductId, ProductIdError, host_logic::dotns, stack::Stack};
 
 /// The stack a host build bundles, opened before the runtime starts.
 ///
@@ -267,39 +262,6 @@ pub fn parse_dev_server(input: String) -> Result<DevServerProduct, DevServerErro
 #[uniffi::export]
 pub fn localhost_bridge_bootstrap_script(port: u16, token: String) -> String {
 	crate::bootstrap::script(&format!("ws://127.0.0.1:{port}/?t={token}"))
-}
-
-/// Read what a pairing deeplink offers: the peer it advertises, and how that
-/// peer describes itself.
-///
-/// A host needs the peer's `statement_account_id` before it answers: the
-/// peer's device statement account has to be a tracked renewal target by the
-/// time the session opens, or the peer has no allowance to author its own
-/// session statements under. It is also what a failed pairing untracks again,
-/// unless the device was already paired. Neither the notice, the answer, nor
-/// [`HostCallbacks::device_paired`] yields it in time for that, so the host
-/// reads it here first.
-///
-/// The core prompts for nothing here, so the pairing prompt is the host's, and
-/// [`crate::PairingProposalMetadata`] is what it names the peer by. It arrives
-/// sanitized for rendering but unverified: nothing signs it, so it says what
-/// the peer calls itself and not who it is.
-///
-/// Pure and stateless, and the same decoder the responder itself runs, so a
-/// deeplink this rejects is one no pairing call would have accepted either.
-#[uniffi::export]
-pub fn parse_pairing_deeplink(deeplink: String) -> Result<PairingProposal, NativePairingError> {
-	PairingProposal::from_deeplink(&deeplink)
-		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })
-}
-
-/// Refuse a deeplink the core's decoder would refuse anyway, so the caller
-/// hears [`NativePairingError::UndecodableDeeplink`] rather than the
-/// [`NativePairingError::Rejected`] every later failure shares.
-fn reject_undecodable_deeplink(deeplink: &str) -> Result<(), NativePairingError> {
-	PairingProposal::from_deeplink(deeplink)
-		.map(|_| ())
-		.map_err(|error| NativePairingError::UndecodableDeeplink { reason: error.to_string() })
 }
 
 /// Largest nesting a face may carry, counted as the core's decoder counts it:
