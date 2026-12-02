@@ -216,13 +216,10 @@ impl WalletAccountHolder {
 		entry: &api::RegisteredRingVrfKey,
 		entropy: &[u8; 32],
 	) -> Result<(), RingVrfError> {
-		if entry.public_key != Some(vrf.member(entropy)?) {
-			return Err(RingVrfError::Unknown {
-				reason: "registered ring-VRF public key does not match the active wallet"
-					.to_string(),
-			});
-		}
-		Ok(())
+		(entry.public_key == Some(vrf.member(entropy)?)).ok_or_else(|| RingVrfError::Unknown {
+			reason: "registered ring-VRF public key does not match the active wallet"
+				.to_string(),
+		})
 	}
 
 	/// Whether the invocation's caller may act on `handle`'s ring-VRF key.
@@ -261,11 +258,7 @@ impl WalletAccountHolder {
 		let status = until_cancelled(invocation.call, access)
 			.await?
 			.map_err(|error| RingVrfError::Unknown { reason: error.to_string() })?;
-		if status == PermissionAuthorizationStatus::Authorized {
-			Ok(())
-		} else {
-			Err(RingVrfError::Rejected)
-		}
+		(status == PermissionAuthorizationStatus::Authorized).ok_or(RingVrfError::Rejected)
 	}
 }
 

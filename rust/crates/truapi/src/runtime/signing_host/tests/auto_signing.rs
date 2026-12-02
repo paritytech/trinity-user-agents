@@ -83,10 +83,10 @@ fn an_ungranted_product_still_prompts_for_raw_signing() {
 	)
 	.expect_err("the stub declines the confirmation");
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
+	);
 	assert_eq!(
 		platform
 			.sign_raw_reviews
@@ -116,10 +116,10 @@ fn a_grant_does_not_cover_the_unwatermarked_raw_signing_api() {
 	)
 	.expect_err("the stub declines the confirmation");
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
+	);
 	assert_eq!(
 		platform
 			.sign_raw_reviews

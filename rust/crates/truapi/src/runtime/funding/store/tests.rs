@@ -65,7 +65,7 @@ fn a_compaction_whose_summary_fails_keeps_the_session() {
 
 	let compacted = block_on(write(&db, &[], vec!["fs_1".to_string()], &[summary("fs_1")]));
 
-	assert!(matches!(compacted, Err(FundingSessionError::Storage { .. })));
+	std::assert_matches!(compacted, Err(FundingSessionError::Storage { .. }));
 	assert_eq!(stored(&db), (vec![session("fs_1")], Vec::new()));
 }
 

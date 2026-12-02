@@ -63,7 +63,9 @@ pub enum Severity {
 pub enum AttributeKind {
 	/// One of a closed set of names, written in the core's own source.
 	Label,
-	/// A string built at runtime, bounded to `CORE_EVENT_TEXT_MAX_CHARS`.
+	/// A string built at runtime, bounded by whichever side wrote it: the
+	/// core's builder caps it at `CORE_EVENT_TEXT_MAX_CHARS`, and a host's
+	/// string is escaped and bounded as any host text the core keeps is.
 	Text,
 	/// A number, or a duration in milliseconds.
 	Count,

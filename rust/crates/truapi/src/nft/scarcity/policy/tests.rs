@@ -333,7 +333,7 @@ fn a_transfer_past_its_limit_is_still_built_when_nothing_holds_it_back() {
 
 	let prepared = prepare_one(&expired, holding(&expired, held_nft()));
 
-	assert!(matches!(prepared, Some(Preparation::Ready { .. })));
+	std::assert_matches!(prepared, Some(Preparation::Ready { .. }));
 }
 
 #[test]
@@ -360,7 +360,7 @@ fn a_locked_key_waits_until_its_lock_ends() {
 	let after_lock = prepare_one(&registered, locked(NOW));
 
 	assert_eq!(while_locked, None);
-	assert!(matches!(after_lock, Some(Preparation::Ready { .. })));
+	std::assert_matches!(after_lock, Some(Preparation::Ready { .. }));
 }
 
 #[test]
@@ -533,7 +533,7 @@ fn a_fee_less_transfer_of_an_exhausted_nft_is_given_up() {
 	let last_move = prepare_one(&registered, holding(&registered, held_after_moves(15)));
 
 	assert_eq!(exhausted, Some(Preparation::GiveUp));
-	assert!(matches!(last_move, Some(Preparation::Ready { .. })));
+	std::assert_matches!(last_move, Some(Preparation::Ready { .. }));
 }
 
 /// An item key has no PGAS of its own, so a paid move whose claim failed
@@ -557,7 +557,7 @@ fn a_paid_transfer_from_a_locked_key_is_built() {
 
 	let prepared = prepare_one(&registered, locked);
 
-	assert!(matches!(prepared, Some(Preparation::Ready { .. })));
+	std::assert_matches!(prepared, Some(Preparation::Ready { .. }));
 }
 
 /// A paid attempt that failed at dispatch already cost a fee, so it is not

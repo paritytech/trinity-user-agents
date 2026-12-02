@@ -90,7 +90,7 @@ fn malformed_data_fails_the_read() {
 
 	let read = futures::executor::block_on(read_encrypted_records(&mut node, &CONTRACT, OWNER));
 
-	assert!(matches!(read, Err(RegistryReadError::Malformed(_))));
+	std::assert_matches!(read, Err(RegistryReadError::Malformed(_)));
 }
 
 /// The seed's list is read for the seed's own owner, and only what decrypts

@@ -144,8 +144,7 @@ impl RemoteAccountHolder {
 			let request = ProductRequest { calling_product_id, payload: request };
 			let result = forward(&service, &cx, &session, request)
 				.await
-				.map_err(RingVrfError::from)
-				.and_then(|answer| answer);
+				.map_err(RingVrfError::from).flatten();
 			if let Err(error) = result {
 				tracing::warn!(?error, "ring-VRF registration mirror failed");
 			}

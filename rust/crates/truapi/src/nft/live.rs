@@ -63,7 +63,7 @@ use crate::{
 const DEV_PHRASE: &str = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
 const ALICE_HEX: &str = "d43593c715fdd31c61141abd04a99fd6822c8558854ccde39a5684e7a56da27d";
 const ITEM_COUNT: u32 = 4;
-const WAIT: Duration = Duration::from_secs(240);
+const WAIT: Duration = Duration::from_mins(4);
 const POLL: Duration = Duration::from_secs(3);
 
 /// The account that owns the test collection and pays for its calls.
