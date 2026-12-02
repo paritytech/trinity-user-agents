@@ -66,7 +66,7 @@ pub enum HonourRuntime {
 }
 
 /// What a runtime declares about its `Honour` pallet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct HonourPallet {
 	/// Whether the runtime has `clear`.
 	pub runtime: HonourRuntime,

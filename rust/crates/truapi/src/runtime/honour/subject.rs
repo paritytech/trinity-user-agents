@@ -9,7 +9,7 @@ const PRODUCT_PREFIX: &[u8] = b"honour/subject/product:";
 
 /// A subject the host accepts: a published product, by its dotNS name in
 /// the form [`ProductId`] normalizes it to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Subject {
 	product: ProductId,
 }

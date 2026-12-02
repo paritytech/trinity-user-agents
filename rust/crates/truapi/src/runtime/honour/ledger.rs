@@ -40,7 +40,7 @@ pub fn with_honour(registry: DurableRegistry, genesis: H256) -> DurableRegistry 
 }
 
 /// What the ledger records about a vote or clear.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Encode, Decode)]
 pub struct HonourRecord {
 	/// What it does.
 	pub action: HonourAction,

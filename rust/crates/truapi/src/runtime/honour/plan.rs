@@ -18,7 +18,7 @@ pub struct Planned {
 /// The point and subject aliases of a vote or clear that has no final
 /// status yet. The chain may not show it, so no other vote or clear uses
 /// them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Reservation {
 	/// The alias of the point it uses.
 	pub point_alias: [u8; 32],
