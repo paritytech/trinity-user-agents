@@ -255,23 +255,38 @@ impl StackSource {
 	/// Starts a stack its build ships no copy of from `stored`, the record a
 	/// fetch returned.
 	///
-	/// `None` when no stored copy can run under `reserved_values`. Fetch the
-	/// descriptor first then, and start from [`Self::first_fetched`].
+	/// `None` when there is no stored copy, or one the core cannot run for
+	/// another reason than below. Fetch the descriptor first then, and start
+	/// from [`Self::first_fetched`].
+	///
+	/// Fails when the stored copy names a reserved value `reserved_values`
+	/// does not allow. That copy pins the stack, so a copy fetched instead
+	/// must not replace it.
 	pub fn import(
 		pointer: &Pointer,
 		stored: Option<&[u8]>,
 		reserved_values: &ReservedValuesPolicy,
 		now_unix_seconds: i64,
-	) -> Option<Self> {
+	) -> Result<Option<Self>, StackError> {
 		let mut reader = StackReader::new(Refresh::MaxAge(REFRESH_MAX_AGE_SECS));
 		reader
 			.load(pointer, None, stored)
 			.expect("a reader loads any record without a build copy");
 		let read = reader.get(pointer, now_unix_seconds);
-		let current = read.current?;
-		Self::imported(pointer.clone(), reserved_values.clone(), reader, current, read.fetch)
-			.inspect_err(|error| tracing::warn!("fetching the stack descriptor again: {error}"))
-			.ok()
+		let Some(current) = read.current else {
+			return Ok(None);
+		};
+		match Self::imported(pointer.clone(), reserved_values.clone(), reader, current, read.fetch)
+		{
+			Ok(source) => Ok(Some(source)),
+			Err(error @ (StackError::ReservedTld { .. } | StackError::ReservedGenesis { .. })) => {
+				Err(error)
+			},
+			Err(error) => {
+				tracing::warn!("fetching the stack descriptor again: {error}");
+				Ok(None)
+			},
+		}
 	}
 
 	/// Starts a stack its build ships no copy of from `answer`, the answer to

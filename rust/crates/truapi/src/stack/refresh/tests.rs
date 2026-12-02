@@ -1453,6 +1453,25 @@ fn the_first_imported_copy_pins_the_tld() {
 	assert_eq!(status.last_refresh, refused_for_its_tld());
 }
 
+/// The stored copy of a stack allowed reserved values pins it. Started once
+/// without them, as a CLI command run without `--allow-reserved-values` does,
+/// the stack is refused instead of fetched again, so a copy its server serves
+/// then cannot replace the one that pins it.
+#[test]
+fn a_stored_copy_that_needs_reserved_values_is_refused_without_them_and_kept() {
+	let record = stored_test_record(&reserved_test_descriptor(2), START as i64);
+	let records = holding(record.clone());
+	let (host, fetches) = fetching_host(vec![published(&bundled())]);
+	let (link, _) = sign_test_descriptor(&bundled());
+
+	let refused = import(&link, records.clone(), &host).err();
+
+	assert_eq!(
+		(refused, fetches.load(Ordering::SeqCst), stored(&records)),
+		(Some(StackError::ReservedTld { tld: "dot".to_string() }), 0, Some(record))
+	);
+}
+
 /// A record read that never answers says nothing about a stored copy, so the
 /// import counts it as none once the wait is over and fetches the stack
 /// rather than never start.

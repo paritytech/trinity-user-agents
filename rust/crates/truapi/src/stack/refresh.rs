@@ -166,7 +166,9 @@ impl StackRefresh {
 	///
 	/// Fails with [`StackError::Unreachable`] when there is no stored copy and
 	/// the fetch fails, and with the rule a copy breaks when the core cannot
-	/// run it. A record that cannot be read, or is not read within a few
+	/// run it. A stored copy that names a reserved value `reserved_values`
+	/// does not allow fails the import without a fetch, since that copy pins
+	/// the stack. A record that cannot be read, or is not read within a few
 	/// seconds, is logged and counts as none, as in [`Self::load`]. The copy
 	/// then fetched pins the stack and replaces the stored record if the
 	/// store can still write it, so a store whose reads fail should fail its
@@ -184,7 +186,8 @@ impl StackRefresh {
 		let stack_id = pointer.stack_id();
 		let stored = stored_record(records.as_ref(), &stack_id, timer.as_ref()).await;
 		let now = unix_now(clock.as_ref());
-		let source = match StackSource::import(&pointer, stored.as_deref(), &reserved_values, now) {
+		let source = match StackSource::import(&pointer, stored.as_deref(), &reserved_values, now)?
+		{
 			Some(source) => source,
 			None => {
 				let request = FetchRequest { url: pointer.url().to_string(), if_none_match: None };
