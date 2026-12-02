@@ -238,13 +238,17 @@ takes one out. The host owns the collection: removing an absent card succeeds,
 and a card the host pins is refused with `Privileged`.
 
 `game` holds the host's game reminder. `scheduleGameReminder` replaces the
-product's held reminder, and `cancelGameReminder` drops it. The core asks for
-no per-product consent, so the host asks the platform for what the reminder
-needs, and a rejected schedule reaches the product as a host failure. A host
-keeps one reminder per product. The core serves
+reminder the product holds and resolves a `HostRemindNextGameResponse` that says
+what the platform answered for the alarm, notifications and the calendar, each
+`Granted`, `Refused` or `NotAsked`. `cancelGameReminder` drops the reminder.
+The core asks for no per-product consent, so the host asks the platform for
+what the reminder needs. A rejected schedule reaches the product as a host
+failure, and the host then holds no reminder for that product. A host keeps
+one reminder per product. The core serves
 `game` to the game product, `dim2`, alone. The mock test host
 (`@parity/truapi-host/testing`) accepts every reminder and cancel without
-holding them once it runs as that product; its default `mock.paseo` gets
+holding them once it runs as that product, and answers every permission
+`NotAsked`. Its default `mock.paseo` gets
 `Unsupported`, so a suite that exercises `game` passes
 `productId: "dim2.dot"`, which the test host runs as `dim2.paseo`.
 

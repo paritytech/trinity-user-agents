@@ -117,7 +117,7 @@ The core owns a table of every marker it may address to a host, each saying whet
 
 Exact matching is what makes a marker local by default. A target the table does not hold stays on the device, so a marker added later cannot ship off-device until someone says what it carries. `HostSinkLayer` applies the same rule on the way out, and refuses a host-addressed target the table does not list.
 
-The class is a property of the marker rather than of the line. The case for varying it per line is `truapi.ws_bridge.*`, where the detail differs every time, but the answer there is to type the detail so it cannot carry what we do not want, not to let the class float. A floating class puts the decision back at the call site, which is what the table takes away.
+The class is a property of the marker rather than of the line. `truapi.ws_bridge.*` carries typed attributes the table declares, so its detail cannot hold what we do not want and its class is fixed like every other one. Fixing it in the table is what keeps the decision out of the call site.
 
 The table reaches Desktop and dot.li as a generated TypeScript module, emitted from the same list, because UniFFI cannot reach a host that runs in a browser. Nothing there reads it yet. They still have no core-log channel, and giving them one is separate work that should read this table rather than start a third copy.
 
@@ -140,13 +140,27 @@ pub enum Severity { Warn, Error }
 /// map does not hold stays on the device.
 #[uniffi::export]
 pub fn core_markers() -> HashMap<String, MarkerClass> { /* ... */ }
+
+/// The record to send for a host's own signal, or nothing where the table
+/// does not export that marker. The severity is the table's rather than the
+/// caller's, and an attribute the table does not declare for the marker is
+/// dropped while the signal is kept.
+#[uniffi::export]
+pub fn export_host_event(
+    marker: String,
+    attributes: Vec<CoreAttribute>,
+) -> Option<HostEventRecord> { /* ... */ }
 ```
+
+`core_markers` answers about a marker the core raised and the host is relaying. `export_host_event` answers about a signal the host raised itself, which is why it takes attributes and hands back a record rather than a class: the table decides the severity and which of the offered attributes survive.
+
+A host marker needs a target the table can hold. Every target is `truapi.`-prefixed, and a marker recording that something went normally carries no severity, so a host signal reaches this only once it is named in that space and is a warning or an error.
 
 The map is the lookup itself rather than a list a host has to index, so the bindings carry no mirror of the registry struct: only the two enums cross, as `[String: MarkerClass]` in Swift and `Map<String, MarkerClass>` in Kotlin.
 
 The web hosts read the same table as `CORE_MARKERS`, a `ReadonlyMap<string, MarkerClass>` that `@parity/truapi-host/markers` exports. It is its own entry point so a package that decides what to forward depends on the table alone and not on the host runtime. `truapi-codegen` links against the registry and writes it out, so the UniFFI surface and the TypeScript one are two spellings of one list.
 
-What a marker may carry is prose for reviewers. It stays in the Rust registry as the doc comment on each entry, and does not cross, because nothing on a device reads it.
+What a marker may carry is declared on its entry rather than left to prose. The declaration does not cross to a device: it is read inside the core, by the event builder for the core's own facts and by `export_host_event` for a host's, so both are held to one list. The reasoning behind a declaration stays as the doc comment on the entry, for reviewers.
 
 An unregistered target is caught three times over, in this order:
 
@@ -194,7 +208,7 @@ One marker table gates both paths. `admits_host_marker` is the single predicate 
 
 `CoreEvent::emit` writes to the core's own console before it consults the sink, under the live level and at the level the marker's class carries, so a marker reads the same on a build that installs no sink. The browser host and the CLI reach a marker only that way. It also holds the reentrancy flag across the sink call and honours it on the way in, so a host whose two callbacks share one lock cannot be re-entered from inside either.
 
-An attribute's text is bounded by `CORE_EVENT_TEXT_MAX_CHARS` and an event by `CORE_EVENT_MAX_ATTRIBUTES`. The second bound is about cardinality rather than size: a host indexes these, so an event that grew a key per iteration would cost its marker whatever a host can group by, not just its own line.
+An attribute the core builds is bounded by `CORE_EVENT_TEXT_MAX_CHARS`, one a host hands over by the bound the core puts on any host string, and an event by `CORE_EVENT_MAX_ATTRIBUTES` either way. The second bound is about cardinality rather than size: a host indexes these, so an event that grew a key per iteration would cost its marker whatever a host can group by, not just its own line.
 
 `HostBridge` defaults the callback to nothing on both hosts, so a host carries structured traffic once it says it wants it.
 
@@ -212,7 +226,7 @@ The benefit is that the number of places the rule is written stays at one as hos
 
 Funding's flow facts leave the core as core events under markers the table keeps on the device, so each app's `onCoreEvent` sink writes them to its own log at debug and they go no further. The exceptions are the faults, which are exported and reach Sentry through the gates the hosts already have. No host code is written for them beyond that sink. The apps log only their own UI events, named `host.funding.*`, through their own recorders.
 
-**The markers.** Each fact is a `truapi.funding.*` entry in the `markers!` table, `Local`, except `truapi.funding.ended_unexpectedly`, which is `Export(Error)` so a fault can be alerted on. What the store keeps between runs, and what a provider answered that does not fit, sit under `truapi.funding_store.` and `truapi.funding_provider.` instead, because they carry no session and no reference. The table gates the event path as it does the log path, so a local entry reaches a host's own log and nothing beyond it, and an entry missing from the table reaches no host at all. Each entry's doc comment lists the attributes it carries and the closed set each takes.
+**The markers.** Each fact is a `truapi.funding.*` entry in the `markers!` table, `Local`, except `truapi.funding.ended_unexpectedly`, which is `Export(Error)` so a fault can be alerted on. What the store keeps between runs, and what a provider answered that does not fit, sit under `truapi.funding_store.` and `truapi.funding_provider.` instead, because they carry no session and no reference. The table gates the event path as it does the log path, so a local entry reaches a host's own log and nothing beyond it, and an entry missing from the table reaches no host at all. Each entry declares the attributes it carries, and its doc comment says the closed set each takes.
 
 | Marker | Logged when |
 |---|---|
@@ -231,7 +245,7 @@ Funding's flow facts leave the core as core events under markers the table keeps
 
 Each is emitted once, on a change a commit stored or on the call that made it, never on loading sessions after a restart.
 
-**The attributes.** A fact is a `CoreEvent` carrying its own attributes, then `funding.ref`, a random per-session label, the session's labels (direction, opener, first-party product or `third_party`, rail, listed provider, asset and network when a compiled-in list of known ids names them, amount bucket) and the session's `age_ms`. Labels are text, conditions such as `money_moved` are flags, and counts and durations are counts, left off when unknown rather than sent as zero. The facts are built in `runtime/funding_telemetry.rs` on `CoreEvent`'s own builder; its one addition, `tag`, takes a label only from a closed enum or fixed bucket, so a string a provider, a product or a manifest wrote cannot become one. The runtime-built labels (provider, product, asset, network) pass the gate described under core events or collapse to `other`, `third_party` or `none`. Asset and network are strings a provider's manifest wrote, so they are tagged only when a small list of known ids beside the builder names them (`usdt`, `usdc`, `dot`, `polkadot`, `polkadot-asset-hub`, `paseo` and the like) and are `other` otherwise; the product-sdk asset catalog replaces that list later.
+**The attributes.** A fact is a `CoreEvent` carrying its own attributes, then `funding.ref`, a random per-session label, the session's labels (direction, opener, first-party product or `third_party`, rail, listed provider, asset and network when a compiled-in list of known ids names them, amount bucket) and the session's `age_ms`. Labels are text, conditions such as `money_moved` are flags, and counts and durations are counts, left off when unknown rather than sent as zero. The facts are built in `runtime/funding_telemetry.rs` on `CoreEvent`'s own builder, whose `label` takes a value only from a closed enum or fixed bucket, so a string a provider, a product or a manifest wrote cannot become one. The runtime-built labels (provider, product, asset, network) pass the gate described under core events or collapse to `other`, `third_party` or `none`. Asset and network are strings a provider's manifest wrote, so they are tagged only when a small list of known ids beside the builder names them (`usdt`, `usdc`, `dot`, `polkadot`, `polkadot-asset-hub`, `paseo` and the like) and are `other` otherwise; the product-sdk asset catalog replaces that list later.
 
 ```
 [truapi] INFO truapi.funding.overlay_opened amount_preset=true funding.ref=V1StGXR8_Z5jdHi6 direction=in opener=host product=none rail=none provider=none asset=none network=none amount_bucket=50-100 age_ms=0

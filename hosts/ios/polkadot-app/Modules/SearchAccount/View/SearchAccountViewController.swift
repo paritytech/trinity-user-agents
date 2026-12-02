@@ -16,17 +16,27 @@ final class SearchAccountViewController: UIViewController, ViewHolder {
     >
 
     enum Cell: Hashable {
-        case account(SearchAccountViewModel.AccountType)
+        case account(SearchAccountViewModel.ContactRow)
         case recentContact(RecipientViewModel)
         case globalContact(SearchAccountViewModel.AccountType)
         case selfTransfer(isLoading: Bool)
 
         var accountType: SearchAccountViewModel.AccountType? {
             switch self {
-            case let .account(accountType): accountType
+            case let .account(contact): contact.accountType
             case let .recentContact(recentContact): recentContact.accountType
             case let .globalContact(accountType): accountType
             case .selfTransfer: nil
+            }
+        }
+
+        var isPeerLeft: Bool {
+            switch self {
+            case let .account(contact): contact.isPeerLeft
+            case let .recentContact(recentContact): recentContact.isPeerLeft
+            case .globalContact,
+                 .selfTransfer:
+                false
             }
         }
     }

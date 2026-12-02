@@ -859,11 +859,21 @@ struct RecordingGameCallbacks {
 	calls: Mutex<Vec<Option<u64>>>,
 }
 
+const NOTIFIED_AND_ON_CALENDAR: truapi::latest::HostRemindNextGameResponse =
+	truapi::latest::HostRemindNextGameResponse {
+		alarm: truapi::latest::GameReminderPermission::NotAsked,
+		notifications: truapi::latest::GameReminderPermission::Granted,
+		calendar: truapi::latest::GameReminderPermission::Granted,
+	};
+
 #[async_trait::async_trait]
 impl NativeGameCallbacks for RecordingGameCallbacks {
-	async fn schedule_reminder(&self, starts_at: u64) -> Result<(), HostRejection> {
+	async fn schedule_reminder(
+		&self,
+		starts_at: u64,
+	) -> Result<truapi::latest::HostRemindNextGameResponse, HostRejection> {
 		self.calls.lock().expect("game calls mutex poisoned").push(Some(starts_at));
-		Ok(())
+		Ok(NOTIFIED_AND_ON_CALENDAR)
 	}
 
 	async fn cancel_reminder(&self) -> Result<(), HostRejection> {
@@ -872,22 +882,28 @@ impl NativeGameCallbacks for RecordingGameCallbacks {
 	}
 }
 
+/// The answer of the host is what the product reads about its prompts, so the
+/// platform passes it on untouched.
 #[test]
 fn game_callbacks_receive_the_start_time_and_the_cancel() {
 	let callbacks = Arc::new(RecordingGameCallbacks::default());
 	let platform = GameCallbackPlatform { game: callbacks.clone() };
 	let product = ProductContext::new(ProductId::for_test("dim2.dot"));
 
-	futures::executor::block_on(async {
-		crate::platform::GamePlatform::schedule_game_reminder(&platform, &product, 42)
+	let reply = futures::executor::block_on(async {
+		let reply = crate::platform::GamePlatform::schedule_game_reminder(&platform, &product, 42)
 			.await
 			.expect("schedule succeeds");
 		crate::platform::GamePlatform::cancel_game_reminder(&platform, &product)
 			.await
 			.expect("cancel succeeds");
+		reply
 	});
 
-	assert_eq!(*callbacks.calls.lock().expect("game calls mutex poisoned"), vec![Some(42), None]);
+	assert_eq!(
+		(reply, callbacks.calls.lock().expect("game calls mutex poisoned").clone()),
+		(NOTIFIED_AND_ON_CALENDAR, vec![Some(42), None])
+	);
 }
 
 /// A host hands over the device key it announced to contacts before the core
@@ -2872,27 +2888,27 @@ fn bridge_logs_follow_the_host_and_authenticated_execution() {
 		|| {
 			callbacks.iter().any(|callbacks| {
 				callbacks
-					.logs
+					.events
 					.lock()
-					.expect("logs mutex poisoned")
+					.expect("events mutex poisoned")
 					.iter()
 					.any(|(marker, _)| marker == "truapi.ws_bridge.text_frame_ignored")
 			})
 		},
 		"connection did not process the text frame",
 	);
-	let logs = callbacks.map(|callbacks| {
+	let raised = callbacks.map(|callbacks| {
 		callbacks
-			.logs
+			.events
 			.lock()
-			.expect("logs mutex poisoned")
+			.expect("events mutex poisoned")
 			.iter()
 			.map(|(marker, _)| marker.clone())
 			.filter(|marker| marker.starts_with("truapi.ws_bridge."))
 			.collect::<Vec<_>>()
 	});
 	assert_eq!(
-		logs,
+		raised,
 		[
 			vec!["truapi.ws_bridge.started"],
 			vec![],
@@ -3806,38 +3822,53 @@ fn providers_change_is_announced_only_when_the_list_changes() {
 	);
 }
 
-/// The bridge hands its markers to a host without passing through the tracing
-/// layer, so the table check and the detail cap are applied on that path too.
+/// The bridge hands its markers to a host without passing through the global
+/// sink, so the table check is applied on that path too.
 mod bridge_lines {
 	use super::*;
-	use crate::{logging::HOST_SINK_DETAIL_MAX_CHARS, native::runtime::forward_bridge_line};
+	use crate::{
+		logging::{CORE_EVENT_TEXT_MAX_CHARS, CoreAttributeValue, CoreEvent},
+		markers,
+		native::runtime::forward_bridge_event,
+	};
 
-	fn recorded(marker: &str, detail: &str) -> Vec<(String, String)> {
+	fn recorded(event: CoreEvent) -> Vec<(String, Vec<crate::logging::CoreAttribute>)> {
 		let callbacks = EventCallbacks::new();
-		forward_bridge_line(&callbacks, marker, detail);
-		callbacks.logs.lock().expect("logs mutex poisoned").clone()
+		forward_bridge_event(&callbacks, event);
+		callbacks.events.lock().expect("events mutex poisoned").clone()
 	}
 
 	#[test]
 	fn a_listed_marker_reaches_the_host() {
-		let logs = recorded("truapi.ws_bridge.started", "port=1 runtime_id=2");
-		assert_eq!(
-			logs,
-			vec![("truapi.ws_bridge.started".to_string(), "port=1 runtime_id=2".to_string())]
+		let events = recorded(
+			CoreEvent::new(markers::WS_BRIDGE_RELISTENED).count("port", 1),
 		);
+		assert_eq!(events.len(), 1);
+		assert_eq!(events[0].0, "truapi.ws_bridge.relistened");
+		assert_eq!(events[0].1[0].key, "port");
 	}
 
 	#[test]
 	fn an_unlisted_marker_is_dropped() {
-		assert!(recorded("truapi.ws_bridge.invented", "anything").is_empty());
+		let invented = markers::Marker {
+			target: "truapi.ws_bridge.invented",
+			class: markers::MarkerClass::Local,
+			carries: &[],
+		};
+		assert!(recorded(CoreEvent::new(invented)).is_empty());
 	}
 
 	#[test]
-	fn a_long_detail_is_capped_on_this_path_too() {
-		let detail = "x".repeat(HOST_SINK_DETAIL_MAX_CHARS * 3);
-		let logs = recorded("truapi.ws_bridge.read_error", &detail);
-		assert_eq!(logs.len(), 1);
-		assert_eq!(logs[0].1.chars().count(), HOST_SINK_DETAIL_MAX_CHARS);
+	fn a_long_attribute_is_capped_on_this_path_too() {
+		let io_kind = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
+		let events = recorded(
+			CoreEvent::new(markers::WS_BRIDGE_READ_ERROR).text("io", io_kind),
+		);
+		assert_eq!(events.len(), 1);
+		let CoreAttributeValue::Text { value } = &events[0].1[0].value else {
+			panic!("the io kind did not arrive as text");
+		};
+		assert_eq!(value.chars().count(), CORE_EVENT_TEXT_MAX_CHARS);
 	}
 }
 
@@ -3908,10 +3939,13 @@ fn render_outcome(execution: &NativeProductExecution) -> Result<(), crate::Produ
 	execution.render(request, Arc::new(IgnoredRender)).map(drop)
 }
 
-fn bridge_closed_leaving(callbacks: &EventCallbacks, open: usize) -> bool {
-	let left = format!("this execution now holds {open} of");
-	callbacks.logs.lock().expect("logs mutex poisoned").iter().any(|(marker, detail)| {
-		marker == crate::markers::WS_BRIDGE_CONNECTION_CLOSED.target && detail.contains(&left)
+fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
+	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
+		marker == crate::markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
+			attributes.iter().any(|attribute| {
+				attribute.key == "open" &&
+					attribute.value == crate::logging::CoreAttributeValue::Count { value: open }
+			})
 	})
 }
 
@@ -4198,4 +4232,206 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 		(vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
 	);
 	assert!(matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. })));
+}
+
+/// A host hands the core a key and a value and is told what to send, so the
+/// helpers below build that pair the way a host does.
+fn host_text(key: &str, value: &str) -> crate::logging::CoreAttribute {
+	crate::logging::CoreAttribute {
+		key: key.to_string(),
+		value: crate::logging::CoreAttributeValue::Text { value: value.to_string() },
+	}
+}
+
+fn host_count(key: &str, value: u64) -> crate::logging::CoreAttribute {
+	crate::logging::CoreAttribute {
+		key: key.to_string(),
+		value: crate::logging::CoreAttributeValue::Count { value },
+	}
+}
+
+fn host_flag(key: &str, value: bool) -> crate::logging::CoreAttribute {
+	crate::logging::CoreAttribute {
+		key: key.to_string(),
+		value: crate::logging::CoreAttributeValue::Flag { value },
+	}
+}
+
+fn exported_keys(record: &HostEventRecord) -> Vec<&str> {
+	record.attributes.iter().map(|attribute| attribute.key.as_str()).collect()
+}
+
+#[test]
+fn a_marker_the_table_does_not_list_is_not_exported() {
+	assert!(
+		export_host_event("host.process.started".to_string(), vec![]).is_none(),
+		"a host named a marker nobody declared and was told to send it"
+	);
+}
+
+#[test]
+fn a_marker_the_table_keeps_on_the_device_is_not_exported() {
+	assert!(
+		export_host_event(crate::markers::CORE_STARTED.target.to_string(), vec![]).is_none(),
+		"a local marker was handed back for a host to send"
+	);
+}
+
+/// The severity a host reports at is the table's, which is what stops one
+/// signal landing at one level on one platform and another elsewhere.
+#[test]
+fn the_severity_is_the_tables_rather_than_the_callers() {
+	let record = export_host_event(
+		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		vec![host_count("seen", 3)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(record.marker, "truapi.chain.call_failed");
+	assert_eq!(record.severity, crate::markers::Severity::Warn);
+	assert_eq!(exported_keys(&record), ["seen"]);
+
+	// A second marker at the other severity. One alone cannot tell a table
+	// lookup from a constant, and the constant passes every other test here.
+	let louder = export_host_event(
+		crate::markers::WIRE_UNDECODABLE_FRAME.target.to_string(),
+		vec![host_count("frame_len", 12)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(louder.severity, crate::markers::Severity::Error);
+}
+
+/// A field a host added before the table names it costs that field and not the
+/// signal, which is how the core's own builder treats one too.
+#[test]
+fn an_attribute_the_table_does_not_declare_is_dropped_and_the_rest_kept() {
+	let record = export_host_event(
+		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		vec![host_count("seen", 1), host_text("invented", "whatever"), host_text("chain", "ab")],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(exported_keys(&record), ["seen", "chain"]);
+}
+
+/// A label is written in the core's own source, and everything arriving here
+/// was handed to the core, so a host cannot fill one however it spells it.
+#[test]
+fn a_key_declared_as_a_label_cannot_be_filled_by_a_host() {
+	let record = export_host_event(
+		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		vec![host_text("kind", "unavailable"), host_text("method", "get_head_header")],
+	)
+	.expect("an exported marker is handed back");
+
+	assert!(
+		record.attributes.is_empty(),
+		"a host filled a label by handing the core a string: {:?}",
+		exported_keys(&record)
+	);
+}
+
+/// The kind is read from the value's own shape, so a host cannot satisfy a
+/// count by spelling a number into text.
+#[test]
+fn a_value_whose_shape_is_not_the_declared_kind_is_dropped() {
+	let record = export_host_event(
+		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		vec![host_text("seen", "3"), host_count("chain", 7)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert!(
+		record.attributes.is_empty(),
+		"a value of the wrong shape was taken: {:?}",
+		exported_keys(&record)
+	);
+}
+
+/// A host's text is escaped as well as bounded, because it travels on to a
+/// reporter where a newline or an override reshapes what sits beside it.
+///
+/// The value is multibyte on purpose: a bound that counted bytes would split a
+/// character here and abort, and a host calls this across a boundary an abort
+/// takes the process down from.
+#[test]
+fn host_text_is_escaped_and_bounded() {
+	let unruly = format!("one\ntwo\u{202e}{}", "é".repeat(400));
+	let record = export_host_event(
+		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		vec![host_text("chain", &unruly)],
+	)
+	.expect("an exported marker is handed back");
+
+	let crate::logging::CoreAttributeValue::Text { value } = &record.attributes[0].value else {
+		panic!("text came back as another kind");
+	};
+	assert!(!value.contains('\n'), "a newline reached a value the host sends: {value:?}");
+	assert!(
+		!value.contains('\u{202e}'),
+		"a bidirectional override reached a value the host sends: {value:?}"
+	);
+	assert!(
+		value.chars().count() < unruly.chars().count(),
+		"a value past the bound came back whole"
+	);
+}
+
+/// The cap counts what the table admitted rather than what the host offered,
+/// so a host sending a cap's worth of keys nobody declared still reports the
+/// one key its marker is grouped by.
+#[test]
+fn attributes_the_table_refuses_do_not_crowd_out_one_it_declares() {
+	let mut offered: Vec<_> = (0..crate::logging::CORE_EVENT_MAX_ATTRIBUTES)
+		.map(|index| host_text(&format!("invented_{index}"), "whatever"))
+		.collect();
+	offered.push(host_count("seen", 9));
+
+	let record = export_host_event(crate::markers::CHAIN_CALL_FAILED.target.to_string(), offered)
+		.expect("an exported marker is handed back");
+
+	assert_eq!(exported_keys(&record), ["seen"]);
+}
+
+/// A flag is a kind a host can fill, so it crosses like a count does.
+#[test]
+fn a_flag_the_table_declares_is_carried() {
+	let record = export_host_event(
+		crate::markers::FUNDING_ENDED_UNEXPECTEDLY.target.to_string(),
+		vec![host_flag("money_moved", true), host_flag("invented", false)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(exported_keys(&record), ["money_moved"]);
+}
+
+/// The table says what a marker carries, not which side raises it, so a host
+/// naming one the core raises is answered like any other caller.
+///
+/// Nothing names one today. This pins the answer so that giving the table an
+/// owner is a change a test reports rather than a silent one.
+#[test]
+fn the_table_does_not_say_which_side_raises_a_marker() {
+	let record = export_host_event(
+		crate::markers::WIRE_UNDECODABLE_FRAME.target.to_string(),
+		vec![host_count("frame_len", 4)],
+	)
+	.expect("a marker only the core raises was handed back to a host");
+
+	assert_eq!(record.severity, crate::markers::Severity::Error);
+}
+
+/// The record is capped as a core event is, so a host repeating a declared key
+/// cannot cost its marker whatever a reporter can group by.
+#[test]
+fn a_record_carries_no_more_than_the_attribute_cap() {
+	let repeated: Vec<_> = (0..crate::logging::CORE_EVENT_MAX_ATTRIBUTES * 2)
+		.map(|seen| host_count("seen", seen as u64))
+		.collect();
+	let record =
+		export_host_event(crate::markers::CHAIN_CALL_FAILED.target.to_string(), repeated)
+			.expect("an exported marker is handed back");
+
+	assert_eq!(record.attributes.len(), crate::logging::CORE_EVENT_MAX_ATTRIBUTES);
 }
