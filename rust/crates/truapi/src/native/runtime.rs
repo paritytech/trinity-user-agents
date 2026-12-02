@@ -21,7 +21,7 @@ use truapi::{Bytes32, latest, v01, versioned::IntoLatest};
 
 use super::{
 	materials::{NativeMaterialsObserver, NativeMaterialsResolution, resolve_materials},
-	pocket::{NativePocketObserver, card_side, keeping_faces, observe_pocket_cards},
+	pocket::{NativePocketObserver, observe_pocket_cards},
 	public_profile::NativePublicProfileObserver,
 	reject_undecodable_deeplink,
 	renderer::{NativeRendererObserver, NativeSubscription, observe_renderer},
@@ -200,6 +200,10 @@ impl NativeTrUApiHostRuntime {
 		assert!(
 			runtime.worker_ledger().install_worker_controller(platform.clone()),
 			"a freshly built runtime installs its worker controller once"
+		);
+		assert!(
+			runtime.set_pocket_face_store(Arc::new(pocket.clone())),
+			"a freshly built runtime installs its Pocket face store once"
 		);
 		assert!(
 			runtime.set_durable_work_observer(platform.clone()),
@@ -1434,23 +1438,11 @@ impl NativeProductExecution {
 	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
 		self.require_renderer()?;
 		let control = self.live_control().ok_or(crate::ProductRuntimeError::NotConnected)?;
-		let card = card_side(&request.context);
 		let stream = control.render(request).map_err(|error| match error {
 			crate::ProductRuntimeError::Closed if !self.closed.load(Ordering::Acquire) =>
 				crate::ProductRuntimeError::NotConnected,
 			other => other,
 		})?;
-		let observer = match card {
-			Some((card_id, side)) => keeping_faces(
-				self.pocket.clone(),
-				self.product.product_id.clone(),
-				card_id,
-				side,
-				observer,
-				&self.spawner,
-			),
-			None => observer,
-		};
 		Ok(observe_renderer(stream, observer, self.spawner.clone()))
 	}
 

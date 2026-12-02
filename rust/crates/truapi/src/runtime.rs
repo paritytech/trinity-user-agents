@@ -771,6 +771,20 @@ impl ProductConnection {
 		}))
 	}
 
+	/// Record one side of this product's card when the host keeps faces for offline display.
+	pub fn record_pocket_face(
+		&self,
+		card_id: &str,
+		side: latest::PocketCardSide,
+	) -> Option<crate::PocketFaceRecorder> {
+		Some(self.services.pocket_face_store()?.open_recorder(
+			self.product_id(),
+			card_id,
+			side,
+			&self.services.spawner,
+		))
+	}
+
 	/// Records that this connection's product drew the back of `card_id`, so
 	/// presses on that back may reach it.
 	pub fn mark_back_drawn(&self, card_id: String) {
