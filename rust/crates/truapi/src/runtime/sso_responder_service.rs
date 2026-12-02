@@ -164,7 +164,7 @@ pub struct PairedSsoPeer {
 }
 
 /// Everything a pairing deeplink offers a host before it answers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct PairingProposal {
 	/// Key material this pairing would be established and resumed on.
 	pub peer: PairedSsoPeer,

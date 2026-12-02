@@ -213,11 +213,12 @@ fn pairing_deeplink(peer: PairedSsoPeer) -> String {
 	format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()))
 }
 
-fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
+fn pairing_fixture(submit_status: &'static str) -> Arc<SigningHost> {
 	signing_fixture(Arc::new(StubPlatform {
 		rpc_method_responses: submit_answers(submit_status, 1),
 		..Default::default()
 	}))
+	.1
 }
 
 /// A pairing whose answer the store refused would be recorded for a peer
@@ -226,7 +227,7 @@ fn pairing_fixture(submit_status: &'static str) -> (Arc<RuntimeServices>, Arc<Si
 fn a_handshake_that_never_landed_fails_the_pairing() {
 	let peer = paired_peer();
 	// Neither "new" nor "known", so the submit is rejected.
-	let (_, signing_host) = pairing_fixture("ignored");
+	let signing_host = pairing_fixture("ignored");
 
 	let failure = futures::executor::block_on(
 		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),
@@ -243,7 +244,7 @@ fn a_handshake_that_never_landed_fails_the_pairing() {
 #[test]
 fn an_accepted_handshake_answers_the_pairing() {
 	let peer = paired_peer();
-	let (_, signing_host) = pairing_fixture("new");
+	let signing_host = pairing_fixture("new");
 
 	futures::executor::block_on(
 		signing_host.sso_responder().establish_pairing(&pairing_deeplink(peer)),

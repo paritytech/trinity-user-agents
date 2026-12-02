@@ -7,9 +7,9 @@
 //! resulting platform is fed into [`HostRuntime<SigningHost>`](crate::HostRuntime)
 //! so the dispatcher pipeline behaves identically to the WS-bridge and wasm flavors.
 //! A native host therefore owns the signer, so it never pairs itself with a
-//! wallet and the pairing-host entry points are inert. It does answer other
-//! devices pairing with it: the signing host's responder side is exposed here,
-//! from the handshake answer through serving and ending the session.
+//! wallet and the pairing-host entry points are inert. It runs its own
+//! transport for devices pairing with it and hands the core each of their SSO
+//! messages through [`NativeTrUApiHostRuntime::open_sso_service`].
 //!
 //! Contacts install once on the runtime rather than per execution, because the
 //! book belongs to the host and not to any product: see
