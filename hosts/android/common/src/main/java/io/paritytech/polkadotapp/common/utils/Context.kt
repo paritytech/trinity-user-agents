@@ -33,7 +33,7 @@ fun Context.openAppNotificationSettings() {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
-    startActivity(intent)
+    runCatching { startActivity(intent) }.onFailure { openAppSettings() }
 }
 
 fun Context.openAppLanguageSettings() {

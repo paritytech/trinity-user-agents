@@ -9,8 +9,6 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinageBalan
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinageHoldings
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinageHoldingsUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ShareCoinageLogsUseCase
-import io.paritytech.polkadotapp.feature_products_api.domain.FundingConfig
-import io.paritytech.polkadotapp.feature_products_api.domain.FundingDomainProvider
 import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.CoinageHoldingsInfo
@@ -23,12 +21,9 @@ class DigitalDollarCardDetailsInteractor @Inject constructor(
     @param:DigitalDollarChainAssetProvider private val chainAssetProvider: ChainAssetProvider,
     private val coinageBackupService: CoinageBackupService,
     private val shareCoinageLogsUseCase: ShareCoinageLogsUseCase,
-    private val fundingDomainProvider: FundingDomainProvider,
     private val coinageHoldingsUseCase: CoinageHoldingsUseCase,
     private val coinageBalanceConverterUseCase: CoinageBalanceConverterUseCase
 ) {
-    suspend fun getFundingConfig(): Result<FundingConfig> = fundingDomainProvider.getFundingConfig()
-
     suspend fun asset(): Chain.Asset = chainAssetProvider.asset()
 
     /**
