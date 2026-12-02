@@ -23,8 +23,9 @@ use crate::{
 		authority::{
 			AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, Allowance,
 			AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
-			CreateTransactionAuthorityRequest, GrantKeeping, SignPayloadAuthorityRequest,
-			SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution,
+			CreateTransactionAuthorityRequest, GrantKeeping, ReviewPrompt,
+			SignPayloadAuthorityRequest, SignRawAuthorityRequest, StatementStoreAllowanceKey,
+			SubtreeResolution,
 		},
 		authority_cancellation_error,
 		contacts::ContactHandleKey,
@@ -721,7 +722,7 @@ impl AccountHolder for WalletAccountHolder {
 		&self,
 		invocation: AccountInvocation<'_>,
 		operation: HonourOperation,
-		prompt: &crate::runtime::authority::ReviewPrompt<'_>,
+		prompt: &ReviewPrompt<'_>,
 	) -> Result<(), HonourError> {
 		#[cfg(not(target_arch = "wasm32"))]
 		return self.submit_honour(invocation, operation, prompt).await;

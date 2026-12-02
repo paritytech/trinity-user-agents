@@ -8,7 +8,7 @@ use super::{
 	authority::{
 		AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, Allowance,
 		AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
-		CreateTransactionAuthorityRequest, GrantKeeping, SignPayloadAuthorityRequest,
+		CreateTransactionAuthorityRequest, GrantKeeping, ReviewPrompt, SignPayloadAuthorityRequest,
 		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution, honour_caller,
 		require_current_session,
 	},
@@ -442,7 +442,7 @@ impl AccountHolder for RemoteAccountHolder {
 		&self,
 		invocation: AccountInvocation<'_>,
 		operation: HonourOperation,
-		_prompt: &crate::runtime::authority::ReviewPrompt<'_>,
+		_prompt: &ReviewPrompt<'_>,
 	) -> Result<(), HonourError> {
 		let calling_product_id = honour_caller(&invocation)?;
 		self.call(&invocation, ProductRequest { calling_product_id, payload: operation })
