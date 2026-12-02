@@ -77,7 +77,7 @@ pub struct HonourPallet {
 impl HonourPallet {
 	/// The pallet `metadata` describes, or `None` when the runtime has no
 	/// `Honour` pallet. A pallet that lacks an item this host reads is logged
-	/// and also gives `None`.
+	/// and also returns `None`.
 	pub fn read(metadata: &Metadata) -> Option<Self> {
 		metadata.call_indices(PALLET, "bestow").ok()?;
 		let points = metadata

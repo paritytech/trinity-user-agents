@@ -81,8 +81,8 @@ impl SsoAccountHolderService {
 		operation(invocation).await
 	}
 
-	/// Show `review` to the user, once the stack serves every product it
-	/// names. Fails when the user does not confirm it.
+	/// Show `review` to the user, once the stack serves every product in it.
+	/// Fails when the user does not confirm it.
 	async fn review(
 		&self,
 		invocation: &AccountInvocation<'_>,

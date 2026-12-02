@@ -29,7 +29,7 @@ fn points(used: &[(usize, PointInfo)]) -> Vec<([u8; 32], Option<PointInfo>)> {
 		.collect()
 }
 
-/// Every point used, with what `info` gives for its index.
+/// Every point used, with what `info` returns for its index.
 fn all_used(info: impl Fn(usize) -> PointInfo) -> Vec<([u8; 32], Option<PointInfo>)> {
 	(0..256).map(|point| (alias(point), Some(info(point)))).collect()
 }

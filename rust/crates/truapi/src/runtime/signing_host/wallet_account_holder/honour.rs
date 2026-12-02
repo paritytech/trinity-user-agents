@@ -103,8 +103,9 @@ impl WalletAccountHolder {
 				sheet,
 			})
 		};
-		// Only an acknowledged notice proves the user saw the reason, so a host
-		// that declines without a sheet gives the product nothing to probe.
+		// The product receives a notice's reason only after the user acknowledges
+		// it, so a host that declines without a sheet doesn't reveal the user's
+		// Honour state.
 		let notify = |reason: HonourNotice| async {
 			prompt(review(HonourSheet::Notice { reason: reason.clone() })).await?;
 			Err(HonourError::from(reason))
