@@ -74,7 +74,7 @@ impl LivePerson {
 
 	/// The person's ring-VRF keys in each collection.
 	fn candidates(&self) -> [CollectionCandidate; 2] {
-		let suffix = std::str::from_utf8(&self.network_suffix).unwrap();
+		let suffix = str::from_utf8(&self.network_suffix).unwrap();
 		[
 			CollectionCandidate {
 				collection: PersonhoodCollection::People,
@@ -147,7 +147,7 @@ async fn settled_status(engine: &DurableTxEngine, id: DurableTxId) -> DurableTxS
 	};
 	let statuses = engine.observe_status(id).map(|read| read.unwrap().expect("the claim is kept"));
 	let mut settled = statuses.filter(|status| ready(!under_way(status)));
-	let first_settled = tokio::time::timeout(Duration::from_secs(180), settled.next());
+	let first_settled = tokio::time::timeout(Duration::from_mins(3), settled.next());
 	first_settled
 		.await
 		.expect("the claim settles in time")
@@ -187,11 +187,9 @@ async fn a_durable_claim_lands_on_asset_hub_and_the_engine_sees_it() {
 	let id = claims.claim(dest).await.unwrap();
 	let settled = settled_status(&engine, id).await;
 
-	assert!(
-		matches!(
-			settled,
-			DurableTxStatus::PendingSuccess { .. } | DurableTxStatus::FinalizedSuccess { .. }
-		),
+	std::assert_matches!(
+		settled,
+		DurableTxStatus::PendingSuccess { .. } | DurableTxStatus::FinalizedSuccess { .. },
 		"the claim reaches a block, got {settled:?}"
 	);
 

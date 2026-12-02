@@ -1665,7 +1665,7 @@ impl HostRuntime<SigningHost> {
 		std::time::SystemTime::now()
 			.duration_since(std::time::UNIX_EPOCH)
 			.map(|now| crate::statement_allowance::renewal::next_tick_delay(now.as_secs()))
-			.unwrap_or(std::time::Duration::from_secs(3_600))
+			.unwrap_or(std::time::Duration::from_hours(1))
 	}
 	/// The most recent pass the in-process renewal loop ran.
 	///

@@ -170,7 +170,7 @@ pub const PERMISSION_DENIED_REASON: &str = "Permission denied";
 /// Host-spec B.6.2 recommends timing out unanswered SSO application requests
 /// after 180 seconds:
 /// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L303-L307>
-pub const DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
+pub const DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(3);
 /// After a cancel or deadline, how long a remote authority call is given to
 /// observe the cancellation and unwind (unsubscribing its statement streams)
 /// before it is dropped. A call parked in the statement-store setup, which does
@@ -181,12 +181,12 @@ const AUTHORITY_CANCEL_UNWIND_GRACE: Duration = Duration::from_secs(2);
 /// propagation before the signing host can truthfully report `Allocated`.
 /// Keep this above the signing host's 240-second propagation ceiling while
 /// still bounding an unanswered request.
-const RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+const RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
 /// End-to-end timeout for an in-core Bulletin preimage submit, starting after
 /// the permission check. It covers allowance allocation, chain submission, and
 /// one optional allowance refresh and retry. A first live allocation may need
 /// to fund and register the identity before the submit can start.
-const PREIMAGE_SUBMIT_TIMEOUT: Duration = Duration::from_secs(360);
+const PREIMAGE_SUBMIT_TIMEOUT: Duration = Duration::from_mins(6);
 /// Per-request cap for obtaining or refreshing the Bulletin allowance. The
 /// end-to-end submit deadline may reduce it further.
 const PREIMAGE_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration =
@@ -639,15 +639,13 @@ impl ProductConnection {
 		}
 
 		// A dismissed confirmation must not persist a refusal.
-		let decision = match self
+		let Ok(decision) = self
 			.platform
 			.confirm_permission(UserConfirmationReview::IdentityDisclosure(
 				IdentityDisclosureReview { product_id: self.product_id().clone() },
 			))
-			.await
-		{
-			Ok(decision) => decision,
-			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+			.await else {
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		let status = match decision {
 			PermissionDecision::AllowOnce => return Ok(PermissionAuthorizationStatus::Authorized),

@@ -516,7 +516,7 @@ fn release_chain(guard: &mut LightInner, genesis_hash: [u8; 32]) {
 
 fn statement_protocol_config() -> StatementProtocolConfig {
 	StatementProtocolConfig::new(
-		NonZeroUsize::new(STATEMENT_MAX_SEEN).expect("budget is non-zero"),
+		const { NonZeroUsize::new(STATEMENT_MAX_SEEN).expect("budget is non-zero") },
 		STATEMENT_FALSE_POSITIVE_RATE,
 		statement_seed(),
 		STATEMENT_AFFINITY_UPDATE_INTERVAL,
@@ -736,7 +736,7 @@ impl JsonRpcConnection for LightConnection {
 			future::select(ready, sources.closing).await;
 			pipe.release_held();
 		})
-		.filter_map(|()| future::ready(None));
+		.filter_map(|()| core::future::ready(None));
 		let pipe = Arc::clone(&self.pipe);
 		stream::select(stream::select(responses, sources.errors), release)
 			.inspect(move |_| decrement_saturating(&pipe.undelivered))

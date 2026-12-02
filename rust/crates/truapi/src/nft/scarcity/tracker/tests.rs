@@ -286,7 +286,7 @@ fn a_change_that_keeps_the_nft_keeps_the_holding() {
 fn new_item_keys_are_watched_by_a_watch_of_their_own() {
 	let mut fixture = tracker_after(|db| insert_item_key(db, holder(), 0));
 	let first = fixture.next_watch();
-	let count = core::num::NonZeroU32::new(1).expect("count is positive");
+	let count = core::num::NonZeroU32::MIN;
 
 	let allocated = block_on(fixture.ledger.allocate_items(PurseId(0), count)).expect("allocates");
 	let second = fixture.next_watch();

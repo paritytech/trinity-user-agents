@@ -52,7 +52,3 @@ fun interface HostEventCapture {
 fun interface CriticalIssueCapture {
     fun capture(issue: CriticalIssue)
 }
-
-fun interface HostMonotonicTimeProvider {
-    fun nowMillis(): Long
-}

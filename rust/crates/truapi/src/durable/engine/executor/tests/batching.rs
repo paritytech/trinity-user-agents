@@ -1,6 +1,6 @@
 //! Which rows a policy is asked about together.
 
-use futures::future::{pending, ready};
+use core::future::{pending, ready};
 
 use super::*;
 use crate::durable::{

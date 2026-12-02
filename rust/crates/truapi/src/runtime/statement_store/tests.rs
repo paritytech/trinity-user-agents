@@ -113,12 +113,12 @@ fn statement_store_create_proof_pairing_host_does_not_use_session_key() {
 	let err =
 		futures::executor::block_on(StatementStore::create_proof(&host, &cx, request)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(RemoteStatementStoreCreateProofError::V1(
 			latest::RemoteStatementStoreCreateProofError::UnableToSign
 		))
-	));
+	);
 }
 
 #[test]
@@ -215,12 +215,12 @@ fn statement_store_create_proof_refuses_a_cross_product_account_the_user_decline
 	))
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(RemoteStatementStoreCreateProofError::V1(
 			latest::RemoteStatementStoreCreateProofError::UnableToSign
 		))
-	));
+	);
 }
 
 fn create_proof_as(
@@ -300,12 +300,12 @@ fn statement_store_create_proof_rejects_wrong_product_account() {
 	let err =
 		futures::executor::block_on(StatementStore::create_proof(&host, &cx, request)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(RemoteStatementStoreCreateProofError::V1(
 			latest::RemoteStatementStoreCreateProofError::UnknownAccount
 		))
-	));
+	);
 }
 
 #[test]
@@ -654,9 +654,8 @@ fn statement_store_subscribe_rejects_topic_limit_violations() {
 			latest::RemoteStatementStoreSubscribeRequest::MatchAny(topics),
 		),
 	));
-	let err = match futures::executor::block_on(subscription.next()) {
-		Some(Err(err)) => err,
-		_ => panic!("topic limit violation should interrupt the subscription"),
+	let Some(Err(err)) = futures::executor::block_on(subscription.next()) else {
+		panic!("topic limit violation should interrupt the subscription");
 	};
 
 	let CallError::Domain(RemoteStatementStoreSubscribeError::V1(reason)) = err else {
@@ -690,9 +689,8 @@ fn statement_store_subscribe_reports_chain_connect_failure() {
 			latest::RemoteStatementStoreSubscribeRequest::MatchAny(vec![[7; 32]]),
 		),
 	));
-	let err = match futures::executor::block_on(subscription.next()) {
-		Some(Err(err)) => err,
-		_ => panic!("chain connect failure should interrupt the subscription"),
+	let Some(Err(err)) = futures::executor::block_on(subscription.next()) else {
+		panic!("chain connect failure should interrupt the subscription");
 	};
 
 	let CallError::Domain(RemoteStatementStoreSubscribeError::V1(reason)) = err else {

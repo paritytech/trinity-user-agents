@@ -714,8 +714,8 @@ fn a_corrupt_inbound_frame_is_tapped_even_though_decode_rejects_it() {
 	// bytes than follow, so decode fails before any field is read.
 	let corrupt = vec![0xff, 0xff, 0xff, 0xff];
 	let outcome = futures::executor::block_on(runtime.receive_frame(corrupt.clone()));
-	assert!(
-		matches!(outcome, Err(ProductRuntimeError::InvalidFrame { .. })),
+	std::assert_matches!(
+		outcome, Err(ProductRuntimeError::InvalidFrame { .. }),
 		"expected decode to reject the frame, got {outcome:?}"
 	);
 
@@ -974,7 +974,7 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 		.publish_renderer_action(published.clone())
 		.expect("a signed-out Worker connection may receive actions");
 
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	let delivered = match actions.poll_next_unpin(&mut cx) {
 		core::task::Poll::Ready(Some(item)) => item,
 		other => panic!("a published renderer action must be ready, got {other:?}"),
@@ -1181,7 +1181,7 @@ fn deliver_render_frame(
 fn poll_render(
 	render: &mut truapi::Subscription<v01::RendererNode, truapi::CallError<v01::GenericError>>,
 ) -> core::task::Poll<Option<Result<v01::RendererNode, truapi::CallError<v01::GenericError>>>> {
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	render.poll_next_unpin(&mut cx)
 }
 
@@ -1207,7 +1207,7 @@ fn a_back_press_reaches_only_a_connection_that_drew_that_back() {
 			.publish_renderer_action(press(card_id))
 			.expect("a Worker may publish");
 	};
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 
 	publish("stamps");
 	assert!(actions.poll_next_unpin(&mut cx).is_pending(), "a back not yet drawn takes no press");
@@ -1226,7 +1226,7 @@ fn a_back_press_reaches_only_a_connection_that_drew_that_back() {
 		crate::frame::MESSAGE_TYPE_RECEIVE,
 		item.encode(),
 	);
-	assert!(matches!(poll_render(&mut back), core::task::Poll::Ready(Some(Ok(_)))));
+	std::assert_matches!(poll_render(&mut back), core::task::Poll::Ready(Some(Ok(_))));
 	publish("other");
 	publish("stamps");
 
@@ -1258,10 +1258,10 @@ fn a_rendered_tree_reaches_the_host_without_refused_inline_image_bytes() {
 		item.encode(),
 	);
 
-	assert!(matches!(
+	std::assert_matches!(
 		poll_render(&mut render),
 		core::task::Poll::Ready(Some(Ok(node))) if node == image(Vec::new())
-	));
+	);
 }
 
 #[test]
@@ -1291,7 +1291,7 @@ fn closing_the_execution_interrupts_an_open_render() {
 	let mut render = start_render(&runtime, "loyalty");
 
 	runtime.dispose();
-	assert!(matches!(poll_render(&mut render), core::task::Poll::Ready(Some(Err(_)))));
+	std::assert_matches!(poll_render(&mut render), core::task::Poll::Ready(Some(Err(_))));
 }
 
 #[test]
@@ -1305,7 +1305,7 @@ fn app_connection_rejects_publishing_a_renderer_action() {
 		Arc::new(RecordingSink::default()),
 	);
 
-	assert!(matches!(
+	std::assert_matches!(
 		runtime.control().publish_renderer_action(
 			truapi::latest::HostRendererActionSubscribeItem {
 				context: truapi::latest::RenderContext::PocketCard { card_id: "card".into() },
@@ -1314,7 +1314,7 @@ fn app_connection_rejects_publishing_a_renderer_action() {
 			}
 		),
 		Err(ProductRuntimeError::Denied)
-	));
+	);
 }
 
 #[test]
@@ -1328,7 +1328,7 @@ fn app_connection_rejects_publishing_a_chat_action() {
 		Arc::new(RecordingSink::default()),
 	);
 
-	assert!(matches!(
+	std::assert_matches!(
 		runtime.control().publish_chat_action(v01::HostChatActionSubscribeItem {
 			room_id: "support".into(),
 			peer: "myapp.dot".into(),
@@ -1339,7 +1339,7 @@ fn app_connection_rejects_publishing_a_chat_action() {
 			}),
 		}),
 		Err(ProductRuntimeError::Denied)
-	));
+	);
 }
 
 #[test]
@@ -1830,8 +1830,8 @@ fn a_material_kept_by_hand_draws_without_bulletin() {
 	let language = crate::ShaderLanguage::GlslEs;
 	let mut resolution = runtime.resolve_materials(&face, &card, language, true, Box::new(|_| {}));
 	let materials = crate::test_support::next(&mut resolution).expect("an update");
-	assert!(
-		matches!(materials.nodes[..], [crate::NodeMaterials::Ready { .. }]),
+	std::assert_matches!(
+		materials.nodes[..], [crate::NodeMaterials::Ready { .. }],
 		"{:?}",
 		materials.nodes
 	);
@@ -1914,7 +1914,7 @@ fn a_material_the_database_does_not_save_is_not_reported_kept() {
 
 	let kept = futures::executor::block_on(runtime.keep_material(text.to_vec()));
 
-	assert!(matches!(kept, Err(crate::KeepMaterialError::NotSaved(_))), "{kept:?}");
+	std::assert_matches!(kept, Err(crate::KeepMaterialError::NotSaved(_)), "{kept:?}");
 }
 
 /// The runtime keeps one set of materials, so every renderer tree shares
