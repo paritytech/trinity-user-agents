@@ -1007,8 +1007,8 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
     }
 }
 
-/// The label and the text of an Honour sheet. A notice only states why the
-/// request was not submitted, and the core ignores the answer to it.
+/// The label and the text of an Honour sheet. Approving a notice
+/// acknowledges why the request was not submitted.
 fn honour_review(review: &HonourReview) -> (&'static str, String) {
 	let api::HonourSubject::Product(subject) = &review.subject;
 	let requested = match review.action {

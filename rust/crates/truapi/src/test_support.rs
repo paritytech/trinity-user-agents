@@ -149,8 +149,10 @@ pub struct StubPlatform {
 	pub product_subtree_reviews: Arc<Mutex<Vec<ProductSubtreeReview>>>,
 	pub nft_purse_drain_confirmed: bool,
 	pub nft_purse_drain_reviews: Arc<Mutex<Vec<NftPurseDrainReview>>>,
-	/// Every Honour vote sheet shown, in order. Each one is confirmed.
+	/// Every Honour vote sheet shown, in order.
 	pub honour_reviews: Arc<Mutex<Vec<crate::platform::HonourReview>>>,
+	/// Every Honour sheet is declined instead of confirmed.
+	pub honour_declined: bool,
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
@@ -2217,7 +2219,7 @@ impl UserConfirmation for StubPlatform {
 					.lock()
 					.expect("Honour review list mutex poisoned")
 					.push(review);
-				(None, true)
+				(None, !self.honour_declined)
 			},
 		};
 		if let Some(reason) = error {

@@ -10,9 +10,7 @@ use crate::{
 	host_internal::sso_messages::{HonourError, HonourOperation},
 	platform::{HonourNotice, HonourReview, HonourSheet, UserConfirmationReview},
 	runtime::{
-		authority::{
-			AccountHolder, AccountInvocation, AuthorityError, ReviewPrompt, honour_caller,
-		},
+		authority::{AccountHolder, AccountInvocation, ReviewPrompt, honour_caller},
 		honour::{
 			BestowCallArgs, ClearCallArgs, HonourAuthExtension, HonourChain, HonourLedger,
 			HonourRecord, HonourRuntime, RegisterError, Subject, UserPoints, point_context,
@@ -105,11 +103,11 @@ impl WalletAccountHolder {
 				sheet,
 			})
 		};
+		// Only an acknowledged notice proves the user saw the reason, so a host
+		// that declines without a sheet gives the product nothing to probe.
 		let notify = |reason: HonourNotice| async {
-			match prompt(review(HonourSheet::Notice { reason: reason.clone() })).await {
-				Ok(()) | Err(AuthorityError::Rejected) => Err(HonourError::from(reason)),
-				Err(error) => Err(error.into()),
-			}
+			prompt(review(HonourSheet::Notice { reason: reason.clone() })).await?;
+			Err(HonourError::from(reason))
 		};
 
 		let people_only = [PersonhoodCollection::People];

@@ -608,7 +608,8 @@ export type HonourSheet =
   | { tag: "Confirm"; value: { removed?: HonourRemovedVote } }
   /**
    * States why the request is not submitted. The host shows one button,
-   * which closes the sheet; the core ignores the answer.
+   * which acknowledges the notice and answers `true`. The product receives
+   * the reason only then, and `Declined` for any other answer.
    */
   | { tag: "Notice"; value: { reason: HonourNotice } };
 
