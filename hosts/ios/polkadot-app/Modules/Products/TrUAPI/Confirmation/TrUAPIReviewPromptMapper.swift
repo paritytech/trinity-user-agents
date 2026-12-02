@@ -97,26 +97,6 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
         )
     }
 
-    private static func makeHonourConfirmState(_ removed: HonourRemovedVote?) -> HonourSheetState {
-        switch removed {
-        case nil: .newVote
-        case let .thisSubject(direction, votedAt)?: .removeVote(isUp: direction == .up, votedAt: votedAt)
-        case let .otherSubject(direction, votedAt)?: .removeOtherVote(isUp: direction == .up, votedAt: votedAt)
-        }
-    }
-
-    private static func makeHonourNoticeState(_ notice: HonourNotice) -> HonourSheetState {
-        switch notice {
-        case .alreadyVoted: .alreadyVoted
-        case let .changeTooSoon(availableAt): .changeTooSoon(availableAt: availableAt)
-        case let .noPointAvailable(availableAt): .noPointAvailable(availableAt: availableAt)
-        case .notVoted: .notVoted
-        case let .clearTooSoon(availableAt): .clearTooSoon(availableAt: availableAt)
-        case .inProgress: .inProgress
-        case .notEligible: .notEligible
-        }
-    }
-
     /// An alias is derived within the context product's ring, so it is presented
     /// as the calling product requesting access to that product's account.
     func makePermissionRequest(from review: AccountAliasReview) -> TrUAPIPermissionRequest {
@@ -187,5 +167,25 @@ private extension TrUAPIReviewPromptMapper {
         from item: TrUAPIHostVrfTranscriptItem
     ) -> KeyDerivation.VrfTranscriptItem {
         KeyDerivation.VrfTranscriptItem(label: item.label, value: item.value)
+    }
+
+    static func makeHonourConfirmState(_ removed: HonourRemovedVote?) -> HonourSheetState {
+        switch removed {
+        case nil: .newVote
+        case let .thisSubject(direction, voteTime)?: .removeVote(isUp: direction == .up, voteTime: voteTime)
+        case let .otherSubject(direction, voteTime)?: .removeOtherVote(isUp: direction == .up, voteTime: voteTime)
+        }
+    }
+
+    static func makeHonourNoticeState(_ notice: HonourNotice) -> HonourSheetState {
+        switch notice {
+        case .alreadyVoted: .alreadyVoted
+        case let .changeTooSoon(availableAt): .changeTooSoon(availableAt: availableAt)
+        case let .noPointAvailable(availableAt): .noPointAvailable(availableAt: availableAt)
+        case .notVoted: .notVoted
+        case let .clearTooSoon(availableAt): .clearTooSoon(availableAt: availableAt)
+        case .inProgress: .inProgress
+        case .notEligible: .notEligible
+        }
     }
 }

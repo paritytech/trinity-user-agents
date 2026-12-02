@@ -38,28 +38,10 @@ enum TrUAPIActionPromptViewFactory {
             )
             iconName = "square.stack.3d.up"
         case let .honour(productId, subject, action, sheet):
-            let request: String
-            switch action {
-            case let .vote(isUp):
-                title = String(localized: .Products.actionHonourVoteTitle)
-                let product = productId.rawValue
-                if isUp {
-                    request = String(localized: .Products.actionHonourVoteUpBody(productId: product, subject: subject))
-                    iconName = "hand.thumbsup"
-                } else {
-                    request = String(
-                        localized: .Products.actionHonourVoteDownBody(productId: product, subject: subject)
-                    )
-                    iconName = "hand.thumbsdown"
-                }
-            case .clear:
-                title = String(localized: .Products.actionHonourClearTitle)
-                request = String(
-                    localized: .Products.actionHonourClearBody(productId: productId.rawValue, subject: subject)
-                )
-                iconName = "hand.raised.slash"
-            }
-            body = request + "\n\n" + makeHonourStateLine(sheet)
+            title = makeHonourTitle(action)
+            body = makeHonourRequestLine(productId: productId.rawValue, subject: subject, action: action)
+                + "\n\n" + makeHonourStateLine(sheet)
+            iconName = makeHonourIconName(action)
             isNotice = sheet.isNotice
         }
 
@@ -87,33 +69,6 @@ enum TrUAPIActionPromptViewFactory {
                     handler: { context.deliver(false) }
                 )
         )
-    }
-
-    private static func makeHonourStateLine(_ state: HonourSheetState) -> String {
-        let date = { (seconds: UInt64) in
-            Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .shortened)
-        }
-        return switch state {
-        case .newVote: String(localized: .Products.actionHonourVoteStateNew)
-        case let .removeVote(isUp, votedAt):
-            String(localized: isUp
-                ? .Products.actionHonourVoteStateReplaceUp(date: date(votedAt))
-                : .Products.actionHonourVoteStateReplaceDown(date: date(votedAt)))
-        case let .removeOtherVote(isUp, votedAt):
-            String(localized: isUp
-                ? .Products.actionHonourVoteStateRemoveOtherUp(date: date(votedAt))
-                : .Products.actionHonourVoteStateRemoveOtherDown(date: date(votedAt)))
-        case .alreadyVoted: String(localized: .Products.actionHonourVoteStateAlready)
-        case let .changeTooSoon(availableAt):
-            String(localized: .Products.actionHonourVoteStateChangeTooSoon(date: date(availableAt)))
-        case let .noPointAvailable(availableAt):
-            String(localized: .Products.actionHonourVoteStateNoPoint(date: date(availableAt)))
-        case .notVoted: String(localized: .Products.actionHonourVoteStateNotVoted)
-        case let .clearTooSoon(availableAt):
-            String(localized: .Products.actionHonourVoteStateClearTooSoon(date: date(availableAt)))
-        case .inProgress: String(localized: .Products.actionHonourVoteStateInProgress)
-        case .notEligible: String(localized: .Products.actionHonourVoteStateNotEligible)
-        }
     }
 
     private static func makeNftPurseDrainBody(
@@ -154,6 +109,61 @@ enum TrUAPIActionPromptViewFactory {
                 fromPurse: String(fromPurse),
                 owner: owner
             ))
+        }
+    }
+}
+
+private extension TrUAPIActionPromptViewFactory {
+    static func makeHonourTitle(_ action: HonourActionState) -> String {
+        switch action {
+        case .vote: String(localized: .Products.actionHonourVoteTitle)
+        case .clear: String(localized: .Products.actionHonourClearTitle)
+        }
+    }
+
+    static func makeHonourRequestLine(productId: String, subject: String, action: HonourActionState) -> String {
+        switch action {
+        case .vote(isUp: true):
+            String(localized: .Products.actionHonourVoteUpBody(productId: productId, subject: subject))
+        case .vote(isUp: false):
+            String(localized: .Products.actionHonourVoteDownBody(productId: productId, subject: subject))
+        case .clear:
+            String(localized: .Products.actionHonourClearBody(productId: productId, subject: subject))
+        }
+    }
+
+    static func makeHonourIconName(_ action: HonourActionState) -> String {
+        switch action {
+        case .vote(isUp: true): "hand.thumbsup"
+        case .vote(isUp: false): "hand.thumbsdown"
+        case .clear: "hand.raised.slash"
+        }
+    }
+
+    static func makeHonourStateLine(_ state: HonourSheetState) -> String {
+        let date = { (seconds: UInt64) in
+            Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .shortened)
+        }
+        return switch state {
+        case .newVote: String(localized: .Products.actionHonourVoteStateNew)
+        case let .removeVote(isUp, voteTime):
+            String(localized: isUp
+                ? .Products.actionHonourVoteStateReplaceUp(date: date(voteTime))
+                : .Products.actionHonourVoteStateReplaceDown(date: date(voteTime)))
+        case let .removeOtherVote(isUp, voteTime):
+            String(localized: isUp
+                ? .Products.actionHonourVoteStateRemoveOtherUp(date: date(voteTime))
+                : .Products.actionHonourVoteStateRemoveOtherDown(date: date(voteTime)))
+        case .alreadyVoted: String(localized: .Products.actionHonourVoteStateAlready)
+        case let .changeTooSoon(availableAt):
+            String(localized: .Products.actionHonourVoteStateChangeTooSoon(date: date(availableAt)))
+        case let .noPointAvailable(availableAt):
+            String(localized: .Products.actionHonourVoteStateNoPoint(date: date(availableAt)))
+        case .notVoted: String(localized: .Products.actionHonourVoteStateNotVoted)
+        case let .clearTooSoon(availableAt):
+            String(localized: .Products.actionHonourVoteStateClearTooSoon(date: date(availableAt)))
+        case .inProgress: String(localized: .Products.actionHonourVoteStateInProgress)
+        case .notEligible: String(localized: .Products.actionHonourVoteStateNotEligible)
         }
     }
 }
