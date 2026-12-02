@@ -155,6 +155,8 @@ pub enum Moves {
         unit: Length,
         /// Per mille of the way to the next step a release must have covered to rest there. Absent is 500.
         commit_at: Option<u16>,
+        /// When a step completes. Absent is `OnRelease`.
+        settle: Option<Settle>,
     },
     /// One step per `per_step` per mille of the node painted with `brush`. The painted cells are kept for the node to
     /// draw and a material to read.
@@ -164,6 +166,14 @@ pub enum Moves {
         /// Per mille of the node painted for one step.
         per_step: u16,
     },
+}
+
+/// When a travel step completes.
+pub enum Settle {
+    /// On release, on the step nearer where the pan began or on the next one past `commit_at`.
+    OnRelease,
+    /// The moment the value reaches a step, as a paint step does; the finger moves nothing more until it lifts.
+    OnReach,
 }
 
 /// The tip a finger paints with.
@@ -236,18 +246,20 @@ A value without inputs is a plain animated number: the product moves it with `Se
 That covers a state change, and a custom keyframed animation is a value the product steps once while drives shape the
 motion. A tap moves the value one step forward, and the accessibility action named by `label` offers a step up and a
 step down, as a native slider does. A pan moves it continuously, one step per `distance` of travel or per `per_step` of
-the node painted, within `max_steps_per_gesture` of where it began. Travel is reversible, so its steps complete on
-release: the value rests on the step nearer where the pan began, or on the next one once it has covered `commit_at` of
-the way to it. A painted cell stays painted, so a paint step completes the moment the share reaches it, finger down or
-not, and a release before that rests on the step it has passed. A value moves within `min` and `max`: travel holds at a
-bound while the finger goes on and a release rests inside them, a paint step past a bound does not occur, and a tap or
-an accessibility action at a bound moves nothing and reports nothing. A value carries at most one `Tap` and one `Pan`.
+the node painted, within `max_steps_per_gesture` of where it began. Travel is reversible, so by default its steps
+complete on release: the value rests on the step nearer where the pan began, or on the next one once it has covered
+`commit_at` of the way to it. A travel that settles `OnReach` completes a step the moment the value reaches it, and the
+finger moves nothing more until it lifts; a release before the step still rests by `commit_at`. A painted cell stays
+painted, so a paint step completes the moment the share reaches it, finger down or not, and a release before that rests
+on the step it has passed. A value moves within `min` and `max`: travel holds at a bound while the finger goes on and a
+release rests inside them, a paint step past a bound does not occur, and a tap or an accessibility action at a bound
+moves nothing and reports nothing. A value carries at most one `Tap` and one `Pan`.
 
 A value's `haptics` play on its inputs. `step` plays only under a finger, never while an animation moves the value, so a
 spring that overshoots its rest does not tick. For a paint pan a step is every `per_step` of the node painted, as for a
-travel pan it is every `distance` of travel. `rest` plays when the core picks the rest, at the release, at the paint
-step or at the tap, not when the animation reaches it, and `SetValue` plays nothing. A host with no haptics, or where
-the person turned them off, plays none, and reduced motion does not change them.
+travel pan it is every `distance` of travel. `rest` plays when the core picks the rest, at the release, at the step a
+travel or a paint reaches or at the tap, not when the animation reaches it, and `SetValue` plays nothing. A host with no
+haptics, or where the person turned them off, plays none, and reduced motion does not change them.
 
 A value lives as long as its id is in the tree on one render stream:
 
@@ -828,7 +840,11 @@ moves it one step.
       haptics: { rest: "Success" },
       inputs: [
         {
-          pan: { axis: "Horizontal", moves: { travel: { distance: 1000, unit: "ParentRoom" } }, maxStepsPerGesture: 1 },
+          pan: {
+            axis: "Horizontal",
+            moves: { travel: { distance: 1000, unit: "ParentRoom", commitAt: 1000, settle: "OnReach" } },
+            maxStepsPerGesture: 1,
+          },
         },
       ],
     }}
@@ -847,9 +863,10 @@ moves it one step.
 </Box>
 ```
 
-A release short of halfway springs back to 0 and reports `Settled { value: 0 }`. Past halfway it rests at the end and
-reports `Settled { value: 1 }`. A pan to the left holds the knob at the start. A slider with stops uses the same value
-with more steps, no bounds but its ends, and a `Tick` on `step`.
+The knob confirms the moment it reaches the end, with the finger still down, and reports `Settled { value: 1 }`. A
+release anywhere short of the end springs back to 0 and reports `Settled { value: 0 }`. A pan to the left holds the knob
+at the start. A slider with stops uses the same value with more steps, no bounds but its ends, `OnRelease`, and a `Tick`
+on `step`.
 
 ### A material on tilt and time
 
