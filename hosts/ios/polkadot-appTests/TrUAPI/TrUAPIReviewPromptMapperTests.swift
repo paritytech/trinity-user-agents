@@ -221,14 +221,14 @@ struct TrUAPIReviewPromptMapperTests {
             callingProductId: callerId,
             subject: .product("chess.dot"),
             action: .vote(.up),
-            sheet: .confirm(removed: .otherSubject(direction: .down, votedAt: 7))
+            sheet: .confirm(removed: .otherSubject(direction: .down, voteTime: 7))
         ))
 
         #expect(request == .honour(
             productId: callerId,
             subject: "chess.dot",
             action: .vote(isUp: true),
-            sheet: .removeOtherVote(isUp: false, votedAt: 7)
+            sheet: .removeOtherVote(isUp: false, voteTime: 7)
         ))
     }
 
@@ -238,14 +238,14 @@ struct TrUAPIReviewPromptMapperTests {
             callingProductId: callerId,
             subject: .product("chess.dot"),
             action: .clear,
-            sheet: .confirm(removed: .thisSubject(direction: .up, votedAt: 9))
+            sheet: .confirm(removed: .thisSubject(direction: .up, voteTime: 9))
         ))
 
         #expect(request == .honour(
             productId: callerId,
             subject: "chess.dot",
             action: .clear,
-            sheet: .removeVote(isUp: true, votedAt: 9)
+            sheet: .removeVote(isUp: true, voteTime: 9)
         ))
     }
 

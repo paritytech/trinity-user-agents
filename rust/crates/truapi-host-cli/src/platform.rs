@@ -1030,12 +1030,12 @@ fn honour_review(review: &HonourReview) -> (&'static str, String) {
 			};
 			let removes = match removed {
 				None => String::new(),
-				Some(HonourRemovedVote::ThisSubject { direction, voted_at }) => format!(
-					" It removes your vote {} on it, cast at Unix time {voted_at}.",
+				Some(HonourRemovedVote::ThisSubject { direction, vote_time }) => format!(
+					" It removes your vote {} on it, cast at Unix time {vote_time}.",
 					direction_word(*direction)
 				),
-				Some(HonourRemovedVote::OtherSubject { direction, voted_at }) => format!(
-					" It removes your vote {} on another subject, cast at Unix time {voted_at}.",
+				Some(HonourRemovedVote::OtherSubject { direction, vote_time }) => format!(
+					" It removes your vote {} on another subject, cast at Unix time {vote_time}.",
 					direction_word(*direction)
 				),
 			};

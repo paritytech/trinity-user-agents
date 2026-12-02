@@ -559,7 +559,7 @@ export type HonourRemovedVote =
    */
   | {
       tag: "ThisSubject";
-      value: { direction: HonourDirection; votedAt: bigint };
+      value: { direction: HonourDirection; voteTime: bigint };
     }
   /**
    * A vote on another subject, which a new vote removes to free its point.
@@ -568,7 +568,7 @@ export type HonourRemovedVote =
    */
   | {
       tag: "OtherSubject";
-      value: { direction: HonourDirection; votedAt: bigint };
+      value: { direction: HonourDirection; voteTime: bigint };
     };
 
 /**
@@ -1471,12 +1471,12 @@ export const HonourRemovedVote: S.Codec<HonourRemovedVote> = S.lazy(
     S.TaggedUnion({
       ThisSubject: S.Struct({
         direction: HonourDirection,
-        votedAt: S.u64,
-      }) as S.Codec<{ direction: HonourDirection; votedAt: bigint }>,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
       OtherSubject: S.Struct({
         direction: HonourDirection,
-        votedAt: S.u64,
-      }) as S.Codec<{ direction: HonourDirection; votedAt: bigint }>,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
     }),
 );
 

@@ -122,12 +122,12 @@ sealed interface TrUAPIConfirmation {
 
         sealed interface RemovedVote {
             val direction: Direction
-            val votedAt: ULong
+            val voteTime: ULong
 
-            data class ThisSubject(override val direction: Direction, override val votedAt: ULong) : RemovedVote
+            data class ThisSubject(override val direction: Direction, override val voteTime: ULong) : RemovedVote
 
             /** The chain stores only this subject's id, so the sheet cannot show its name. */
-            data class OtherSubject(override val direction: Direction, override val votedAt: ULong) : RemovedVote
+            data class OtherSubject(override val direction: Direction, override val voteTime: ULong) : RemovedVote
         }
 
         sealed interface Reason {

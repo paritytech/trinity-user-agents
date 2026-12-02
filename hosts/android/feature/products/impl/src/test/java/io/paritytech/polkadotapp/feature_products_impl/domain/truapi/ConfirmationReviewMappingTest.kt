@@ -453,7 +453,7 @@ class ConfirmationReviewMappingTest {
     fun `honour vote maps a removed vote on another subject`() {
         val review = honourReview(
             action = HonourAction.Vote(HonourDirection.UP),
-            sheet = HonourSheet.Confirm(removed = HonourRemovedVote.OtherSubject(direction = HonourDirection.DOWN, votedAt = 7u)),
+            sheet = HonourSheet.Confirm(removed = HonourRemovedVote.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u)),
         )
 
         val expected = TrUAPIConfirmation.Honour(
@@ -471,7 +471,7 @@ class ConfirmationReviewMappingTest {
     fun `honour clear maps the removed vote on this subject`() {
         val review = honourReview(
             action = HonourAction.Clear,
-            sheet = HonourSheet.Confirm(removed = HonourRemovedVote.ThisSubject(direction = HonourDirection.UP, votedAt = 9u)),
+            sheet = HonourSheet.Confirm(removed = HonourRemovedVote.ThisSubject(direction = HonourDirection.UP, voteTime = 9u)),
         )
 
         val confirmation = review.toConfirmation(caller) as TrUAPIConfirmation.Honour

@@ -1,6 +1,6 @@
 use truapi::latest::HonourDirection::{self, Down, Up};
 
-use super::{Planned, Reservation, UserPoints};
+use super::{PointChoice, Reservation, UserPoints};
 use crate::{
 	platform::{HonourNotice, HonourRemovedVote},
 	runtime::honour::{HonourRuntime::*, PointInfo},
@@ -38,12 +38,12 @@ fn user(points: &[([u8; 32], Option<PointInfo>)]) -> UserPoints<'_> {
 	UserPoints { points, in_progress: &[], now: NOW, freeze: FREEZE }
 }
 
-fn this_subject(point: u8, direction: HonourDirection, voted_at: u64) -> Planned {
-	Planned { point, removed: Some(HonourRemovedVote::ThisSubject { direction, voted_at }) }
+fn this_subject(point: u8, direction: HonourDirection, vote_time: u64) -> PointChoice {
+	PointChoice { point, removed: Some(HonourRemovedVote::ThisSubject { direction, vote_time }) }
 }
 
-fn free(point: u8) -> Planned {
-	Planned { point, removed: None }
+fn free(point: u8) -> PointChoice {
+	PointChoice { point, removed: None }
 }
 
 /// The runtime rejects a second vote in the same direction, and any second
@@ -106,9 +106,9 @@ fn without_a_free_point_the_vote_cast_longest_ago_moves() {
 
 	assert_eq!(
 		user(&points).plan_vote(&SUBJECT_ALIAS, Up, WithClear),
-		Ok(Planned {
+		Ok(PointChoice {
 			point: 7,
-			removed: Some(HonourRemovedVote::OtherSubject { direction: Down, voted_at: 0 }),
+			removed: Some(HonourRemovedVote::OtherSubject { direction: Down, vote_time: 0 }),
 		}),
 	);
 }

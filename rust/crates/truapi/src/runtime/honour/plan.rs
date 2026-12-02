@@ -7,8 +7,8 @@ use super::{HonourRuntime, PointInfo};
 use crate::platform::{HonourNotice, HonourRemovedVote};
 
 /// The point a vote or clear uses, and the user's vote it removes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Planned {
+#[derive(Debug, PartialEq, Eq)]
+pub struct PointChoice {
 	/// The point to use.
 	pub point: u8,
 	/// The user's vote that the point contains now, if any.
@@ -56,7 +56,7 @@ impl UserPoints<'_> {
 		subject_alias: &[u8; 32],
 		direction: HonourDirection,
 		runtime: HonourRuntime,
-	) -> Result<Planned, HonourNotice> {
+	) -> Result<PointChoice, HonourNotice> {
 		if self.subject_in_progress(subject_alias) {
 			return Err(HonourNotice::InProgress);
 		}
@@ -72,7 +72,7 @@ impl UserPoints<'_> {
 			.filter(|(_, (alias, _))| !self.point_in_progress(alias))
 			.map(|(point, (_, info))| (point, info.as_ref()));
 		if let Some((point, _)) = candidates.clone().find(|(_, info)| info.is_none()) {
-			return Ok(Planned { point, removed: None });
+			return Ok(PointChoice { point, removed: None });
 		}
 		let used = candidates.filter_map(|(point, info)| Some((point, info?)));
 		let movable = used
@@ -80,12 +80,12 @@ impl UserPoints<'_> {
 			.filter(|(_, info)| self.available_at(info.last_used_at()) <= self.now)
 			.min_by_key(|(_, info)| (matches!(info, PointInfo::Vote { .. }), info.last_used_at()));
 		match movable {
-			Some((point, PointInfo::Cleared { .. })) => Ok(Planned { point, removed: None }),
-			Some((point, PointInfo::Vote { direction, last_used_at, .. })) => Ok(Planned {
+			Some((point, PointInfo::Cleared { .. })) => Ok(PointChoice { point, removed: None }),
+			Some((point, PointInfo::Vote { direction, last_used_at, .. })) => Ok(PointChoice {
 				point,
 				removed: Some(HonourRemovedVote::OtherSubject {
 					direction: *direction,
-					voted_at: *last_used_at,
+					vote_time: *last_used_at,
 				}),
 			}),
 			None => Err(HonourNotice::NoPointAvailable {
@@ -99,7 +99,7 @@ impl UserPoints<'_> {
 
 	/// The point a clear of the vote on the subject whose alias is
 	/// `subject_alias` uses, or the notice with the reason it can't be cleared.
-	pub fn plan_clear(&self, subject_alias: &[u8; 32]) -> Result<Planned, HonourNotice> {
+	pub fn plan_clear(&self, subject_alias: &[u8; 32]) -> Result<PointChoice, HonourNotice> {
 		if self.subject_in_progress(subject_alias) {
 			return Err(HonourNotice::InProgress);
 		}
@@ -113,7 +113,7 @@ impl UserPoints<'_> {
 		&self,
 		vote: &PointVote<'_>,
 		too_soon: impl FnOnce(u64) -> HonourNotice,
-	) -> Result<Planned, HonourNotice> {
+	) -> Result<PointChoice, HonourNotice> {
 		if self.point_in_progress(vote.alias) {
 			return Err(HonourNotice::InProgress);
 		}
@@ -121,11 +121,11 @@ impl UserPoints<'_> {
 		if available_at > self.now {
 			return Err(too_soon(available_at));
 		}
-		Ok(Planned {
+		Ok(PointChoice {
 			point: vote.point,
 			removed: Some(HonourRemovedVote::ThisSubject {
 				direction: vote.direction,
-				voted_at: vote.last_used_at,
+				vote_time: vote.last_used_at,
 			}),
 		})
 	}

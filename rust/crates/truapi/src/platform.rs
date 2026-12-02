@@ -1937,7 +1937,7 @@ pub enum HonourRemovedVote {
 		/// The direction of the removed vote.
 		direction: HonourDirection,
 		/// When the removed vote was cast.
-		voted_at: u64,
+		vote_time: u64,
 	},
 	/// A vote on another subject, which a new vote removes to free its point.
 	/// The chain stores only that subject's id, so the sheet cannot show its
@@ -1946,7 +1946,7 @@ pub enum HonourRemovedVote {
 		/// The direction of the removed vote.
 		direction: HonourDirection,
 		/// When the removed vote was cast.
-		voted_at: u64,
+		vote_time: u64,
 	},
 }
 

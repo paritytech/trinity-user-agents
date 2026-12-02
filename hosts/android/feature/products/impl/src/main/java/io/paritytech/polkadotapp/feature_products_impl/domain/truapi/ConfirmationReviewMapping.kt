@@ -133,8 +133,8 @@ private fun HonourSheet.toDomain(): TrUAPIConfirmation.Honour.Sheet = when (this
 }
 
 private fun HonourRemovedVote.toDomain(): TrUAPIConfirmation.Honour.RemovedVote = when (this) {
-    is HonourRemovedVote.ThisSubject -> TrUAPIConfirmation.Honour.RemovedVote.ThisSubject(direction.toDomain(), votedAt)
-    is HonourRemovedVote.OtherSubject -> TrUAPIConfirmation.Honour.RemovedVote.OtherSubject(direction.toDomain(), votedAt)
+    is HonourRemovedVote.ThisSubject -> TrUAPIConfirmation.Honour.RemovedVote.ThisSubject(direction.toDomain(), voteTime)
+    is HonourRemovedVote.OtherSubject -> TrUAPIConfirmation.Honour.RemovedVote.OtherSubject(direction.toDomain(), voteTime)
 }
 
 private fun HonourNotice.toDomain(): TrUAPIConfirmation.Honour.Reason = when (this) {

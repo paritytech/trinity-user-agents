@@ -35,10 +35,10 @@ enum HonourSheetState: Equatable, Sendable {
     case newVote
     /// The request removes the user's vote on this subject: a change of
     /// direction or a clear.
-    case removeVote(isUp: Bool, votedAt: UInt64)
+    case removeVote(isUp: Bool, voteTime: UInt64)
     /// A new vote moves the point of the user's vote on another subject. The
     /// chain records that vote without the subject's name.
-    case removeOtherVote(isUp: Bool, votedAt: UInt64)
+    case removeOtherVote(isUp: Bool, voteTime: UInt64)
     case alreadyVoted
     case changeTooSoon(availableAt: UInt64)
     case noPointAvailable(availableAt: UInt64)

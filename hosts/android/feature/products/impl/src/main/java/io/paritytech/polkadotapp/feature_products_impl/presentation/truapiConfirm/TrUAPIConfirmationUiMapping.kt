@@ -84,7 +84,7 @@ private fun TrUAPIConfirmation.Honour.Sheet.toDetails(action: TrUAPIConfirmation
         )
         else -> listOf(
             detailRes(removed.label(action), removed.direction.toRes()),
-            detail(RCommon.string.truapi_confirm_label_honour_replaced_at, formatEpochSeconds(removed.votedAt)),
+            detail(RCommon.string.truapi_confirm_label_honour_replaced_at, formatEpochSeconds(removed.voteTime)),
         )
     }
     is TrUAPIConfirmation.Honour.Sheet.Notice -> listOf(
