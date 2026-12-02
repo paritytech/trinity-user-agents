@@ -320,6 +320,12 @@ pub enum Source {
         /// The period, in milliseconds.
         period_ms: u32,
     },
+    /// 1 while a touch belongs to the node that carries the drive and 0 otherwise, moving between them with
+    /// `animation`.
+    Pressed {
+        /// How the reading moves between 0 and 1. Absent jumps.
+        animation: Option<Animation>,
+    },
 }
 
 /// A node property a drive can set.
@@ -377,10 +383,16 @@ pub enum KeyframeCurve {
 Each curve covers the stretch from the previous keyframe to its own, so the first keyframe's curve is never read. A
 cubic Bézier maps the share of that stretch the source has covered to the share of the target's change, as CSS
 `cubic-bezier` does, and the core holds the reference evaluation the hosts' tests check. Before the first keyframe and
-after the last, a drive holds the nearest keyframe's target. Drives on one node compose: rotations, scale and offsets
-act after layout, about the node's center, and opacity multiplies the node's own. A node rotated about X or Y is seen in
-perspective from three times its longer side, from its center, on every host. A node whose effective opacity is 0 takes
-no touches, so a hidden face cannot be pressed.
+after the last, a drive holds the nearest keyframe's target. Drives on one node compose: rotations and offsets add,
+scales multiply, all act after layout about the node's center, and opacity multiplies the node's own. A node rotated
+about X or Y is seen in perspective from three times its longer side, from its center, on every host. A node whose
+effective opacity is 0 takes no touches, so a hidden face cannot be pressed.
+
+`Pressed` is a value the host writes for the node that carries the drive, with no inputs, no `SetValue` and no
+`Settled`. It rests at 1 from the moment the host decides a touch is the node's, by the rule it uses for its own buttons
+on that surface, and at 0 again on the lift, on a cancel, or when the finger leaves the node past the host's slop. A pan
+on the node does not end the press, several fingers count as one, and an accessibility action never presses. The reading
+moves between its rests with its `animation`, interrupted from where it draws as a value is.
 
 A pan moves a value, drives follow it every frame, and the value settles. Only `Began` and `Settled` reach the worker,
 on the action stream, and the worker sends nothing back for the value.
@@ -465,7 +477,8 @@ sequenceDiagram
   Note over Host,GPU: a Driven argument from a value draws only when the value moves
 ```
 
-With reduced motion on, the tilt reads 0 and a clock reads 0, as material inputs do.
+With reduced motion on, the tilt reads 0 and a clock reads 0, as material inputs do, and a pressed reading jumps between
+its rests.
 
 ### Transitions
 
@@ -611,6 +624,8 @@ pub enum MotionFeature {
     Paint,
     /// `Source::Tilt`.
     Tilt,
+    /// `Source::Pressed`.
+    Pressed,
     /// `Parameter::Driven` and `ImageRef::Mask`.
     MaterialDrives,
 }
@@ -623,20 +638,20 @@ core, so two hosts cannot disagree about an outcome, and the core keeps no clock
 
 The split, by concern:
 
-| Concern                                                                | Owner |
-| ---------------------------------------------------------------------- | ----- |
-| Checking a tree against the motion limits                              | Core  |
-| Starting a value when its id appears, and applying `SetValue`          | Core  |
-| Turning a pan's travel or painted share into a value, and the rest     | Core  |
-| Stepping a value on a tap or an accessibility action                   | Core  |
-| Counting the share a pan painted, on the grid                          | Core  |
-| Encoding and deduplicating `MotionEvent`s                              | Core  |
-| Choosing the haptics a frame plays                                     | Core  |
-| Recognizing taps and pans, and sharing touches with the surface        | Host  |
-| Playing an animation to a rest the core chose                          | Host  |
-| Playing haptics before drawing the frame                               | Host  |
-| Evaluating drives, reading the tilt and the clock, drawing every frame | Host  |
-| Drawing strokes into the mask texture, transitions and fades           | Host  |
+| Concern                                                               | Owner |
+| --------------------------------------------------------------------- | ----- |
+| Checking a tree against the motion limits                             | Core  |
+| Starting a value when its id appears, and applying `SetValue`         | Core  |
+| Turning a pan's travel or painted share into a value, and the rest    | Core  |
+| Stepping a value on a tap or an accessibility action                  | Core  |
+| Counting the share a pan painted, on the grid                         | Core  |
+| Encoding and deduplicating `MotionEvent`s                             | Core  |
+| Choosing the haptics a frame plays                                    | Core  |
+| Recognizing taps and pans, and sharing touches with the surface       | Host  |
+| Playing an animation to a rest the core chose                         | Host  |
+| Playing haptics before drawing the frame                              | Host  |
+| Evaluating drives, reading the tilt, the clock and the press, drawing | Host  |
+| Drawing strokes into the mask texture, transitions and fades          | Host  |
 
 A native host keeps one core object per drawn body. It hands the object each new tree, each `SetValue` and each input as
 it happens, such as a pan's travel or a finger's sample over a painted node, in one synchronous call on the thread that
@@ -710,23 +725,34 @@ A heart that pops on each tap. The value counts taps, and a period of 1 makes ev
     action: "like",
   }}
   onValue={(event) => event.tag === "Settled" && setLikes(event.value)}
-  drive={{
-    source: { value: "like" },
-    property: "Scale",
-    keyframes: [
-      { at: 0, value: 1 },
-      { at: 0.3, value: 1.3 },
-      { at: 1, value: 1 },
-    ],
-  }}
+  drive={[
+    {
+      source: { value: "like" },
+      property: "Scale",
+      keyframes: [
+        { at: 0, value: 1 },
+        { at: 0.3, value: 1.3 },
+        { at: 1, value: 1 },
+      ],
+    },
+    {
+      source: { pressed: { animation: { spring: [200, 0] } } },
+      property: "Scale",
+      keyframes: [
+        { at: 0, value: 1 },
+        { at: 1, value: 0.9 },
+      ],
+    },
+  ]}
 >
   <Image source={heart} />
 </Box>
 ```
 
-A tap steps the value from `likes` to `likes + 1`, and the host runs it over 400 ms, so the scale reads 1, 1.3, 1. The
-product hears `Settled { value: likes + 1 }` and redraws with the new count; the redraw repeats `initial`, which moves
-nothing.
+The heart shrinks to 0.9 while the finger is down and springs back on the lift, and nothing reaches the product for
+that. A tap steps the value from `likes` to `likes + 1`, and the host runs it over 400 ms, so the scale reads 1, 1.3, 1.
+The product hears `Settled { value: likes + 1 }` and redraws with the new count; the redraw repeats `initial`, which
+moves nothing.
 
 ### Turning a card
 
