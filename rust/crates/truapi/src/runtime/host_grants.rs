@@ -74,12 +74,12 @@ fn validate_auto_signing_key(
 		SecretKey::from_bytes(key.as_secret_bytes()).map_err(|_| AuthorityError::Unavailable {
 			reason: "AutoSigning capability contains an invalid subtree secret".to_string(),
 		})?;
-	(secret_key.to_public().to_bytes() == expected_product_subtree_public_key).ok_or(
-		AuthorityError::Unavailable {
-			reason: "AutoSigning capability does not match the authenticated product subtree"
-				.to_string(),
-		},
-	)
+	let matches_subtree =
+		secret_key.to_public().to_bytes() == expected_product_subtree_public_key;
+	matches_subtree.ok_or(AuthorityError::Unavailable {
+		reason: "AutoSigning capability does not match the authenticated product subtree"
+			.to_string(),
+	})
 }
 
 #[derive(Default)]

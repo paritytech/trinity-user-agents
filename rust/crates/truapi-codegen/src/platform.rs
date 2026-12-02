@@ -138,8 +138,8 @@ pub fn extract_all(krates: &[Crate]) -> Result<PlatformDefinition> {
 	}
 	merged.traits.sort_by(|a, b| a.name.cmp(&b.name));
 	merged.types.sort_by(|a, b| a.name.cmp(&b.name));
-	if let Some(pair) = merged.types.array_windows::<2>().find(|pair| pair[0].name == pair[1].name)
-	{
+	let duplicate = merged.types.array_windows::<2>().find(|pair| pair[0].name == pair[1].name);
+	if let Some(pair) = duplicate {
 		bail!("platform type name `{}` is defined by more than one crate", pair[0].name);
 	}
 	Ok(merged)
@@ -580,12 +580,13 @@ fn resolve_inner_shape(ty: &serde_json::Value, names: &NameContext) -> Result<Pl
 					generic_arg(resolved, 0).context("BoxStream<'a, T> missing item type")?;
 				return Ok(PlatformInner::Stream(resolve_type(&item, names)?));
 			},
-			"Box"
-				if let Some(dyn_trait) =
-					generic_arg(resolved, 0).as_ref().and_then(|arg| arg.get("dyn_trait")) =>
-			{
+			"Box" => {
 				// `Box<dyn TraitName>` or `Box<T>`.
-				return Ok(PlatformInner::TraitObject(dyn_trait_leaf_name(dyn_trait)?));
+				if let Some(arg) = generic_arg(resolved, 0) &&
+					let Some(dyn_trait) = arg.get("dyn_trait")
+				{
+					return Ok(PlatformInner::TraitObject(dyn_trait_leaf_name(dyn_trait)?));
+				}
 			},
 			_ => {},
 		}
