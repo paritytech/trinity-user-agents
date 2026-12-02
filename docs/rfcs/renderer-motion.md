@@ -315,7 +315,7 @@ pub enum Source {
     /// gamma over 90, from -1 to 1. `Vertical` is the tilt forward and back, beta over 90, from -2 to 2 and not
     /// clipped. Both along the device's own axes.
     Tilt(Axis),
-    /// Seconds since the host first drew the node, modulo the period.
+    /// Seconds the host has drawn the node for, modulo the period. The clock pauses while the node is not drawn.
     Time {
         /// The period, in milliseconds.
         period_ms: u32,
