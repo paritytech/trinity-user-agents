@@ -114,7 +114,9 @@ export function lastMessageOfKind(
 
 export async function readyRuntime(
   worker: FakeWorker,
-  options: { debugger?: string | null } = {},
+  options: Partial<
+    Omit<CreateWebWorkerPairingHostRuntimeOptions, "hostConfig">
+  > = {},
 ) {
   const runtimePromise = createWebWorkerPairingHostRuntime(
     asWorker(worker),
