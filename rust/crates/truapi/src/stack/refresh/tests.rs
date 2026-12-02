@@ -83,7 +83,7 @@ struct MemoryRecords {
 impl StackRecords for Arc<MemoryRecords> {
 	async fn read_stack_record(&self, stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {
 		if self.read_stuck.load(Ordering::SeqCst) {
-			return futures::future::pending().await;
+			return core::future::pending().await;
 		}
 		Ok(self.records.lock().expect("records mutex poisoned").get(stack_id).cloned())
 	}
@@ -95,7 +95,7 @@ impl StackRecords for Arc<MemoryRecords> {
 		check: ReplaceCheck,
 	) -> Result<(), GenericError> {
 		if self.stuck.load(Ordering::SeqCst) {
-			return futures::future::pending().await;
+			return core::future::pending().await;
 		}
 		if self.disk_full.load(Ordering::SeqCst) {
 			return Err("disk full".to_string().into());
@@ -126,7 +126,7 @@ impl StackHost for QueuedHost {
 		let response = self.responses.lock().expect("responses mutex poisoned").pop_front();
 		match response {
 			Some(response) => response,
-			None => futures::future::pending().await,
+			None => core::future::pending().await,
 		}
 	}
 
@@ -741,7 +741,7 @@ fn the_loop_sleeps_until_the_next_fetch_is_due() {
 	let _after_fetch = started.next_status();
 	started.wait_for_sleeps(2);
 
-	assert_eq!(started.timer.remaining().last(), Some(&Duration::from_secs(60 * 60)));
+	assert_eq!(started.timer.remaining().last(), Some(&Duration::from_hours(1)));
 }
 
 /// A stack can be wiped while the app stays open. The host asks for nothing,
@@ -760,7 +760,7 @@ fn a_copy_an_hour_old_is_fetched_again() {
 	// The fetch's timeout, the store's timeout, then the wait for the hour.
 	started.wait_for_sleeps(3);
 
-	started.advance(Duration::from_secs(60 * 60));
+	started.advance(Duration::from_hours(1));
 	let after_the_wipe = started.next_status();
 
 	assert_eq!(
@@ -800,7 +800,7 @@ fn the_refresh_starts_once() {
 	assert!(!started.refresh.start(Box::new(second), &Spawner::for_test()));
 }
 
-const FIVE_MINUTES: Duration = Duration::from_secs(5 * 60);
+const FIVE_MINUTES: Duration = Duration::from_mins(5);
 
 /// A stack can be wiped while the app stays open, and the hour until the next
 /// fetch is a long time to keep a chain out of use. The host hears of the
@@ -955,7 +955,7 @@ fn the_host_is_told_when_a_chain_answers_as_named_again() {
 			started.fetches.load(Ordering::SeqCst),
 			started.timer.remaining().last(),
 		),
-		(Vec::new(), 1, Some(&Duration::from_secs(60 * 60)))
+		(Vec::new(), 1, Some(&Duration::from_hours(1)))
 	);
 }
 
@@ -1224,13 +1224,11 @@ fn read_after_testnet_was_listed(
 fn a_people_suffix_of_the_wrong_length_leaves_the_listing_as_it_was() {
 	let (read, listed) = read_after_testnet_was_listed(Some(""));
 
-	assert!(
-		matches!(
-			read,
-			Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength {
-				len: 0
-			})))
-		),
+	std::assert_matches!(
+		read,
+		Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength {
+			len: 0
+		}))),
 		"the empty suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
@@ -1242,8 +1240,8 @@ fn a_people_suffix_of_the_wrong_length_leaves_the_listing_as_it_was() {
 fn a_people_suffix_that_is_missing_leaves_the_listing_as_it_was() {
 	let (read, listed) = read_after_testnet_was_listed(None);
 
-	assert!(
-		matches!(read, Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix)))),
+	std::assert_matches!(
+		read, Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix))),
 		"the missing suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());

@@ -82,7 +82,7 @@ fn settled_transfers_with_a_failure_are_incomplete_and_name_the_failed_items() {
 
 #[test]
 fn a_failure_beside_a_transfer_still_landing_is_not_terminal() {
-	assert!(matches!(fold_status(&[landed(1), failed(2)]), NftPurseStatus::Clearing { .. }));
+	std::assert_matches!(fold_status(&[landed(1), failed(2)]), NftPurseStatus::Clearing { .. });
 }
 
 /// Verifiers recompute the root with `binary-merkle-tree`, so it must match
@@ -124,7 +124,7 @@ fn the_status_stream_ends_with_its_terminal_status() {
 	let futures::future::Either::Left((statuses, _)) = observed else {
 		panic!("the stream did not end after its terminal status")
 	};
-	assert!(matches!(statuses[..], [Ok(Some(NftPurseStatus::Cleared { .. }))]), "{statuses:?}");
+	std::assert_matches!(statuses[..], [Ok(Some(NftPurseStatus::Cleared { .. }))], "{statuses:?}");
 }
 
 const TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
@@ -134,7 +134,7 @@ fn held_item_in_new_purses(ledger: &NftLedger) -> ItemKey {
 	for name in ["from", "to"] {
 		block_on(ledger.create_purse(name.to_owned(), PurseTag::default())).unwrap();
 	}
-	let one = core::num::NonZeroU32::new(1).unwrap();
+	let one = core::num::NonZeroU32::MIN;
 	let key = block_on(ledger.allocate_items(PurseId(0), one)).unwrap()[0];
 	let held = unmoved_holding(7);
 	block_on(ledger.record_holdings(vec![(key, Some(held))])).unwrap();

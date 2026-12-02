@@ -812,7 +812,7 @@ fn poll_until(
 	future: &mut RequestFuture<'_>,
 	done: impl Fn() -> bool,
 ) {
-	let waker = futures::task::noop_waker();
+	let waker = core::task::Waker::noop().clone();
 	let mut cx = Context::from_waker(&waker);
 	let deadline = Instant::now() + Duration::from_secs(10);
 	while !done() {
@@ -884,6 +884,6 @@ fn closing_the_connection_fails_a_request_waiting_for_a_slot() {
 
 	client.inner.close_with_error(client_error("peer went away"));
 
-	assert!(matches!(second.as_mut().now_or_never(), Some(Err(_))));
+	std::assert_matches!(second.as_mut().now_or_never(), Some(Err(_)));
 	assert_eq!(connection.sent().len(), 1);
 }
