@@ -40,7 +40,7 @@ class TrUAPIHostRuntimeProviderTest {
     @Before
     fun captureRuntimeConfig() {
         mockkObject(NativeTrUApiHostRuntime.Companion)
-        every { NativeTrUApiHostRuntime.withRuntimeConfig(any(), capture(runtimeConfig)) } returns nativeRuntime
+        every { NativeTrUApiHostRuntime.withRuntimeConfig(any(), capture(runtimeConfig), any()) } returns mockk(relaxed = true)
     }
 
     @After
@@ -102,7 +102,7 @@ class TrUAPIHostRuntimeProviderTest {
         coreEventLogger = CoreEventLogger { _, _, _, _ -> },
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
         materialsSwitch = mockk(relaxed = true),
-        workerSupervisor = { mockk(relaxed = true) },
+        webViewWorkerHost = { mockk(relaxed = true) },
         workerCrashes = WorkerCrashes(),
         dispatchers = testDispatchers(),
     )

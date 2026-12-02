@@ -20,7 +20,6 @@ import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ExecutableKind
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createTempDirectory
@@ -115,10 +114,10 @@ class TrUAPIDiagnosticsTest {
             localSessionLiteUsername = "android-diag",
         )
 
-        val runtime = TrUAPIHostRuntime(bridge, config)
-        val execution = runtime.openProductExecution(
+        val runtime = TrUAPIHostRuntime(bridge, config, NoWorkers)
+        val execution = runtime.openAppExecution(
             bridge = bridge,
-            configuration = ProductExecutionConfig(ProductId.parse("dotli.testnet").getOrThrow(), ExecutableKind.APP),
+            productId = ProductId.parse("dotli.testnet").getOrThrow(),
         )
         chainProvider.attach(
             onResponse = execution::notifyChainResponse,
