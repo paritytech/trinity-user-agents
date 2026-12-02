@@ -12,10 +12,10 @@ struct PaymentAssetConfig: Equatable {
         self.wideIconURL = wideIconURL
     }
 
-    init?(json: [String: String]) {
-        let symbol = json[Key.symbol].flatMap(Self.nonEmpty)
-        let squareIconURL = json[Key.squareIcon].flatMap(Self.webURL)
-        let wideIconURL = json[Key.wideIcon].flatMap(Self.webURL)
+    init?(payload: Payload) {
+        let symbol = payload.symbol.flatMap(Self.nonEmpty)
+        let squareIconURL = payload.iconSquareUrl.flatMap(Self.webURL)
+        let wideIconURL = payload.iconWideUrl.flatMap(Self.webURL)
 
         guard symbol != nil || squareIconURL != nil || wideIconURL != nil else {
             return nil
@@ -26,10 +26,10 @@ struct PaymentAssetConfig: Equatable {
 }
 
 extension PaymentAssetConfig {
-    enum Key {
-        static let symbol = "symbol"
-        static let squareIcon = "iconSquareUrl"
-        static let wideIcon = "iconWideUrl"
+    struct Payload: Decodable {
+        let symbol: String?
+        let iconSquareUrl: String?
+        let iconWideUrl: String?
     }
 }
 

@@ -47,7 +47,6 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
     private val tokenAmountMapper: TokenAmountMapper,
     fundingEntriesMixinFactory: FundingEntriesMixin.Factory,
 ) : BaseViewModel() {
-    private val fundInProgress = MutableStateFlow(false)
 
     /**
      * Owned here rather than remembered in the card, so the spread grid outlives the holdings updating
@@ -81,18 +80,13 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
 
     val coinageState: StateFlow<LoadingState<CoinageUiState>> = combine(
         holdingsFlow,
-        fundInProgress,
-        interactor.observeActionsEnabled(),
         presentation
-    ) { holdingsResult, inProgress, actionsEnabled, shown ->
+    ) { holdingsResult, shown ->
         val asset = interactor.asset()
 
         holdingsResult.map { holdings ->
             CoinageUiState(
                 tokensState = shown.debug.testData.applied(holdings.toTokensState(asset)),
-                autoFundAvailable = interactor.autoFundAvailable(),
-                fundInProgress = inProgress,
-                actionsEnabled = actionsEnabled,
                 shareLogsEnabled = BuildConfig.TESTNET_FUND_ENABLED,
                 detailsVisible = shown.expanded,
                 focusedCoin = shown.focused,
@@ -139,14 +133,6 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
     }
 
     fun onFundingRowClick(id: String) = funding.onRowClick(id)
-
-    fun onAutoFundClick() = launchUnit {
-        if (fundInProgress.value) return@launchUnit
-        fundInProgress.enable()
-        interactor.testnetFund()
-            .onFailure { showPresentationError(AutoFundFailedPresentationError(it)) }
-        fundInProgress.disable()
-    }
 
     fun onBackupUpdateClick() {
         interactor.startDeepSearch()
