@@ -750,6 +750,7 @@ impl ProductConnection {
 		self.renderer.publish(item)
 	}
 
+	/// Record one side of this product's card when the host keeps faces for offline display.
 	pub fn record_pocket_face(
 		&self,
 		card_id: &str,
