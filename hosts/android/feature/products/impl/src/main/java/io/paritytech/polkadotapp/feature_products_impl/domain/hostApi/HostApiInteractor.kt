@@ -173,8 +173,7 @@ class HostApiInteractor @Inject constructor(
     ): Result<SignedTransaction> {
         return signingAccountFor(signingRequestBody).flatMap { signingAccount ->
             productSigningScreenLauncher.awaitDecision(
-                requesterName = callingProductId.value,
-                requesterIconUrl = "",
+                requester = callingProductId,
                 signingRequestBody = signingRequestBody,
                 signingAccount = signingAccount,
             )
