@@ -354,7 +354,14 @@ pub trait NativeChatCallbacks: Send + Sync {
 pub trait NativeGameCallbacks: Send + Sync {
 	/// Hold `starts_at` (Unix milliseconds, UTC) as this product's reminder,
 	/// replacing any it holds.
-	async fn schedule_reminder(&self, starts_at: u64) -> Result<(), HostRejection>;
+	///
+	/// Answers what the OS said about each permission the host consulted. A
+	/// refusal rejects with a reason that names it and drops the reminder this
+	/// product held.
+	async fn schedule_reminder(
+		&self,
+		starts_at: u64,
+	) -> Result<latest::HostRemindNextGameResponse, HostRejection>;
 
 	/// Drop this product's reminder. Idempotent.
 	async fn cancel_reminder(&self) -> Result<(), HostRejection>;

@@ -214,7 +214,8 @@ pub struct LegacyConnection {
 /// Classification of framework-level chain failures separate from JSON-RPC
 /// domain errors. Maps cleanly to [`truapi::CallError`] variants at the
 /// `ProductRuntimeHost` boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum RuntimeFailureKind {
 	/// The chain could not be reached: the backend is not wired, the node
 	/// could not be dialled, or the connection is gone. A later attempt can
@@ -2034,7 +2035,7 @@ impl ChainConnection {
 		// a protocol fault.
 		crate::logging::CoreEvent::new(crate::markers::CHAIN_FOLLOW_INTERRUPTED)
 			.text("chain", hex::encode(&self.genesis_hash))
-			.text("loss", loss.label())
+			.label("loss", loss.label())
 			.emit();
 		// Recorded before the follow is forgotten, so the runtime can still
 		// tell a caller why the id it holds stopped working.

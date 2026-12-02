@@ -1189,7 +1189,13 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
     },
 
     game: {
-      async scheduleGameReminder() {},
+      async scheduleGameReminder() {
+        return {
+          alarm: "NotAsked",
+          notifications: "NotAsked",
+          calendar: "NotAsked",
+        };
+      },
       async cancelGameReminder() {},
     },
 

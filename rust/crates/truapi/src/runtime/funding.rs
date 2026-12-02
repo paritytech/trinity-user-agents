@@ -852,7 +852,7 @@ impl FundingRegistry {
 			sender,
 		));
 		let requested = CoreEvent::new(markers::FUNDING_FRAME_REQUESTED)
-			.tag("target", target)
+			.label("target", target)
 			.flag("replaced", replaced.is_some());
 		if let Some((_, _, replaced)) = replaced {
 			let _ = replaced.send(FrameGate::Answer(FundingFrameOutcome::Dismissed));
@@ -1156,8 +1156,8 @@ impl FundingRegistry {
 				self.telemetry().cancel_asked(intent, now_ms);
 			}
 			let asked = CoreEvent::new(markers::FUNDING_CANCEL_REQUESTED)
-				.tag("result", outcome)
-				.tag("status_at", before.status(now_ms))
+				.label("result", outcome)
+				.label("status_at", before.status(now_ms))
 				.flag("money_moved", before.money_moved());
 			self.report_facts(intent, None, None, vec![asked]);
 		}
@@ -1241,7 +1241,7 @@ impl FundingRegistry {
 			.await?;
 		if self.get(intent).is_some() {
 			let confirmed =
-				CoreEvent::new(markers::FUNDING_CANCEL_CONFIRMED).tag("result", &confirmation);
+				CoreEvent::new(markers::FUNDING_CANCEL_CONFIRMED).label("result", &confirmation);
 			self.report_facts(intent, None, None, vec![confirmed]);
 		}
 		if let Some((provider, call)) = call {
@@ -2176,7 +2176,7 @@ impl FrameTicket<'_> {
 				let now_ms = current_unix_millis();
 				self.opened_ms = Some(now_ms);
 				let opened = CoreEvent::new(markers::FUNDING_FRAME_OPENED)
-					.tag("target", self.target)
+					.label("target", self.target)
 					.count("wait_ms", now_ms.saturating_sub(self.requested_ms));
 				self.registry.report_facts(&self.intent, None, None, vec![opened]);
 				None
@@ -2198,8 +2198,8 @@ impl Drop for FrameTicket<'_> {
 		};
 		let open_ms = self.opened_ms.map(|opened| current_unix_millis().saturating_sub(opened));
 		let closed = CoreEvent::new(markers::FUNDING_FRAME_CLOSED)
-			.tag("target", self.target)
-			.tag("outcome", outcome)
+			.label("target", self.target)
+			.label("outcome", outcome)
 			.count_if_known("open_ms", open_ms);
 		self.registry.report_facts(&self.intent, None, None, vec![closed]);
 		let dropped_waiting = {
@@ -2899,8 +2899,8 @@ impl RuntimeServices {
 			Err(_) => OverlayOutcome::Failed,
 		};
 		let closed = CoreEvent::new(markers::FUNDING_OVERLAY_CLOSED)
-			.tag("outcome", outcome)
-			.tag("furthest", furthest);
+			.label("outcome", outcome)
+			.label("furthest", furthest);
 		registry.report_facts(intent, None, None, vec![closed]);
 	}
 
