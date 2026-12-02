@@ -46,7 +46,8 @@ final class ChatEngineFactory: ChatEngineFactoryProtocol {
             removalCleanupService: ChatRemovalCleanupService(
                 allowanceCleanupService: flowState.allowanceCleanupService,
                 signingConsentStore: ChatSigningConsentStore(storageFacade: storageFacade)
-            )
+            ),
+            callCoordinator: flowState.callCoordinator
         )
         let blockUserService = BlockUserService(allowanceCleanupService: flowState.allowanceCleanupService)
 

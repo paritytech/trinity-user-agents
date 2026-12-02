@@ -63,7 +63,7 @@ fn hand_off_rebuilding_keys(
 }
 
 fn available_keys(items: &HeldItems) -> Vec<ItemKey> {
-	let page = PageRequest { index: 0, size: NonZeroU32::new(100).unwrap() };
+	let page = PageRequest { index: 0, size: const { NonZeroU32::new(100).unwrap() } };
 	block_on(items.ledger.available_items(FROM, page)).unwrap().items
 }
 
@@ -99,8 +99,8 @@ fn a_handed_off_key_is_not_available_and_cannot_be_handed_off_again() {
 	let again = hand_off_rebuilding_keys(&items, &items.keys[..1], b"second");
 
 	assert_eq!(available_keys(&items), items.keys[1..].to_vec());
-	assert!(
-		matches!(again, Err(HandoffError::Item(ItemRefusal::Unavailable(key))) if key == items.keys[0])
+	std::assert_matches!(
+		again, Err(HandoffError::Item(ItemRefusal::Unavailable(key))) if key == items.keys[0]
 	);
 }
 
@@ -113,7 +113,7 @@ fn a_tag_in_use_is_refused_and_writes_nothing() {
 
 	let again = hand_off_rebuilding_keys(&items, &items.keys[1..], b"cheque");
 
-	assert!(matches!(again, Err(HandoffError::TagInUse(_))));
+	std::assert_matches!(again, Err(HandoffError::TagInUse(_)));
 	assert_eq!(handoff_rows(&items), 1);
 }
 
@@ -130,7 +130,7 @@ fn a_refused_seal_writes_nothing() {
 		|_, _| Ok(()),
 	));
 
-	assert!(matches!(refused, Err(HandoffError::Seal("no recipient"))));
+	std::assert_matches!(refused, Err(HandoffError::Seal("no recipient")));
 	assert_eq!(available_keys(&items), items.keys);
 	assert_eq!(handoff_rows(&items), 0);
 }
@@ -149,8 +149,8 @@ fn a_key_not_held_in_the_purse_is_refused_before_sealing() {
 		|_, _| Ok(()),
 	));
 
-	assert!(
-		matches!(refused, Err(HandoffError::Item(ItemRefusal::NotFound(key))) if key == not_held)
+	std::assert_matches!(
+		refused, Err(HandoffError::Item(ItemRefusal::NotFound(key))) if key == not_held
 	);
 	assert_eq!(handoff_rows(&items), 0);
 }
@@ -174,8 +174,8 @@ fn a_key_whose_moves_are_not_recorded_yet_is_refused_as_unavailable() {
 	));
 
 	let untracked = items.keys[0];
-	assert!(
-		matches!(refused, Err(HandoffError::Item(ItemRefusal::Unavailable(key))) if key == untracked)
+	std::assert_matches!(
+		refused, Err(HandoffError::Item(ItemRefusal::Unavailable(key))) if key == untracked
 	);
 	assert_eq!(handoff_rows(&items), 0);
 }
@@ -198,7 +198,7 @@ fn a_signed_out_host_hands_nothing_off() {
 
 	let refused = hand_off_rebuilding_keys(&items, &items.keys, b"cheque");
 
-	assert!(matches!(refused, Err(HandoffError::Secrets(AuthorityError::Disconnected))));
+	std::assert_matches!(refused, Err(HandoffError::Secrets(AuthorityError::Disconnected)));
 	assert_eq!(handoff_rows(&items), 0);
 }
 
@@ -223,8 +223,8 @@ fn a_key_spent_while_sealing_is_refused_by_the_write() {
 		|_, _| Ok(()),
 	));
 
-	assert!(
-		matches!(refused, Err(HandoffError::Item(ItemRefusal::Unavailable(spent))) if spent == key)
+	std::assert_matches!(
+		refused, Err(HandoffError::Item(ItemRefusal::Unavailable(spent))) if spent == key
 	);
 	assert_eq!(handoff_rows(&items), 1);
 }
@@ -246,7 +246,7 @@ fn a_tag_used_while_sealing_is_refused_by_the_write() {
 	let request = handoff_request(&items.keys[..1], b"cheque");
 	let refused = block_on(items.ledger.hand_off(request, use_tag_while_sealing, |_, _| Ok(())));
 
-	assert!(matches!(refused, Err(HandoffError::TagInUse(_))));
+	std::assert_matches!(refused, Err(HandoffError::TagInUse(_)));
 	assert_eq!(handoff_rows(&items), 1);
 }
 
@@ -257,7 +257,7 @@ fn a_handoff_of_no_keys_is_refused() {
 
 	let refused = hand_off_rebuilding_keys(&items, &[], b"cheque");
 
-	assert!(matches!(refused, Err(HandoffError::NoItems)));
+	std::assert_matches!(refused, Err(HandoffError::NoItems));
 }
 
 /// The caller records what it sealed in the handoff's own write, so a record
@@ -271,7 +271,7 @@ fn a_failed_record_writes_nothing() {
 		Err(DbError::Connection("record failed".to_owned()))
 	}));
 
-	assert!(matches!(refused, Err(HandoffError::Db(DbError::Connection(_)))));
+	std::assert_matches!(refused, Err(HandoffError::Db(DbError::Connection(_))));
 	assert_eq!(available_keys(&items), items.keys);
 	assert_eq!(handoff_rows(&items), 0);
 }

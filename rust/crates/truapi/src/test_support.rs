@@ -1325,7 +1325,7 @@ impl PlatformCoreStorage for StubPlatform {
 			return storage.read_core_storage(key).await;
 		}
 		if self.core_storage_pending {
-			futures::future::pending::<()>().await;
+			core::future::pending::<()>().await;
 		}
 		if let CoreStorageKey::AuthSession = key {
 			if let Some(reason) = self.session_error {
@@ -1670,7 +1670,7 @@ fn sso_scripted_responses(
 						))
 					},
 				},
-				_ => futures::future::pending().await,
+				_ => core::future::pending().await,
 			}
 		}
 	});
@@ -1711,7 +1711,7 @@ impl JsonRpcConnection for RecordingConnection {
 							let id = wait_for_statement_subscribe_id(sent.clone(), 0).await;
 							Some((subscribe_ack_frame(&id, "pairing-sub"), 1))
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1747,7 +1747,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1782,7 +1782,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1814,7 +1814,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1846,7 +1846,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1896,7 +1896,7 @@ impl JsonRpcConnection for RecordingConnection {
 				let sent = sent.clone();
 				async move {
 					let Some(response) = responses.get(index).cloned() else {
-						return futures::future::pending().await;
+						return core::future::pending().await;
 					};
 					wait_for_matching_request_id(sent, &response).await;
 					Some((response, index + 1))
@@ -2051,7 +2051,7 @@ impl ChainProvider for StubPlatform {
 		}
 		if self.chain_connect_pending {
 			let _guard = DropFlagGuard(self.pending_connect_dropped.clone());
-			futures::future::pending::<()>().await;
+			core::future::pending::<()>().await;
 		}
 		if let Some(handover) = &self.chain_connect_handover {
 			let _ = handover.clone().await;

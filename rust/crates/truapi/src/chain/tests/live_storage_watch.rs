@@ -23,7 +23,7 @@ const ASSET_HUB_GENESIS: &str = "4349b00e54897e21196fd331015fc5be0f14e118beb0375
 
 /// Longest wait for one head's report: a finalized head can take several
 /// block times to arrive.
-const REPORT_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(120);
+const REPORT_TIMEOUT: core::time::Duration = core::time::Duration::from_mins(2);
 
 /// Accounts watched in the batch test, which is more than any watch the core
 /// starts today.
@@ -122,7 +122,7 @@ async fn first_three_timestamps_at(head: WatchedHead) -> Vec<(u64, u64)> {
 /// Each report is a later block with a later timestamp, so the watch follows
 /// the chain and reports each new value.
 fn assert_increasing(timestamps: &[(u64, u64)]) {
-	for pair in timestamps.windows(2) {
+	for pair in timestamps.array_windows::<2>() {
 		assert!(pair[1].0 > pair[0].0 && pair[1].1 > pair[0].1, "{timestamps:?}");
 	}
 }

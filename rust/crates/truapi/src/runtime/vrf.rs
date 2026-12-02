@@ -113,7 +113,7 @@ mod module {
 	use js_sys::Uint8Array;
 	use send_wrapper::SendWrapper;
 	use sha2::{Digest, Sha256};
-	use std::sync::OnceLock;
+	use std::sync::LazyLock;
 	use wasm_bindgen::{JsCast, prelude::*};
 	use wasm_bindgen_futures::JsFuture;
 
@@ -149,7 +149,7 @@ export const alias = (...args) => module.alias(...args);
 export const prove = (...args) => module.prove(...args);
 export const prove_multi_context = (...args) => module.prove_multi_context(...args);
 "#)]
-	extern "C" {
+	unsafe extern "C" {
 		fn read() -> js_sys::Promise;
 		fn start(wasm: &Uint8Array) -> js_sys::Promise;
 		pub fn member(entropy: &[u8]) -> Vec<u8>;
@@ -179,12 +179,12 @@ export const prove_multi_context = (...args) => module.prove_multi_context(...ar
 
 	/// Whether the module has started, behind an async lock so concurrent
 	/// calls wait on one load.
-	static STARTED: OnceLock<Mutex<bool>> = OnceLock::new();
+	static STARTED: LazyLock<Mutex<bool>> = LazyLock::new(Default::default);
 
 	/// Ring-VRF operations, loading the module on first use. A failed load is
 	/// not remembered, so a later call tries again.
 	pub async fn load() -> Result<Vrf, RingVrfError> {
-		let mut started = STARTED.get_or_init(|| Mutex::new(false)).lock().await;
+		let mut started = STARTED.lock().await;
 		if !*started {
 			SendWrapper::new(start_module())
 				.await

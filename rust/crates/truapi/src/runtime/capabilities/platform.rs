@@ -384,7 +384,7 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 								Some(Err(CallError::HostFailure { reason: error.reason }))
 							},
 						};
-						futures::future::ready(next)
+						core::future::ready(next)
 					});
 				Subscription::new(stream)
 			})

@@ -7,7 +7,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use futures::{executor::block_on, future};
+use futures::executor::block_on;
 use subxt::error::{BackendError, Hex, RpcError as SubxtRpcError};
 
 use super::*;
@@ -122,7 +122,7 @@ fn a_read_still_halted_after_every_pause_is_unavailable() {
 	}
 
 	let error = read.join().unwrap().expect_err("the chain stays halted");
-	assert!(matches!(error, CurrentBlockError::ChainUnavailable(_)), "{error:?}");
+	std::assert_matches!(error, CurrentBlockError::ChainUnavailable(_), "{error:?}");
 }
 
 /// A follow refused until the pauses run out is `ChainUnavailable`.
@@ -140,7 +140,7 @@ fn a_follow_refused_until_the_pauses_run_out_is_unavailable() {
 	}
 
 	let error = read.join().unwrap().expect_err("no follow is accepted");
-	assert!(matches!(error, CurrentBlockError::ChainUnavailable(_)), "{error:?}");
+	std::assert_matches!(error, CurrentBlockError::ChainUnavailable(_), "{error:?}");
 }
 
 /// A refusal that is not a halt will happen again, so it is not retryable.
@@ -156,7 +156,7 @@ fn a_follow_refused_for_another_reason_is_not_retryable() {
 
 	let error = read_current_block(&chain).join().unwrap().expect_err("no follow is accepted");
 
-	assert!(matches!(error, CurrentBlockError::Other(_)), "{error:?}");
+	std::assert_matches!(error, CurrentBlockError::Other(_), "{error:?}");
 }
 
 /// The follow is shared with the core's transaction watches and Bulletin
@@ -199,7 +199,7 @@ fn a_connection_that_never_opens_is_unavailable_at_the_deadline() {
 			&self,
 			_genesis_hash: Vec<u8>,
 		) -> Result<Arc<dyn JsonRpcConnection>, RuntimeFailure> {
-			future::pending().await
+			core::future::pending().await
 		}
 	}
 
@@ -236,7 +236,7 @@ fn a_chain_the_host_does_not_serve_is_no_connection_at_once() {
 
 	let error = block_on(chain.current_block(&GENESIS)).expect_err("the chain cannot be connected");
 
-	assert!(matches!(error, CurrentBlockError::NoChainConnection(_)), "{error:?}");
+	std::assert_matches!(error, CurrentBlockError::NoChainConnection(_), "{error:?}");
 	assert_eq!(timer.sleeps(), 1, "only the deadline started, no pause");
 }
 
@@ -308,7 +308,7 @@ fn a_node_never_reached_is_unavailable_after_the_last_pause() {
 	}
 
 	let error = read.join().unwrap().expect_err("the node is never reached");
-	assert!(matches!(error, CurrentBlockError::ChainUnavailable(_)), "{error:?}");
+	std::assert_matches!(error, CurrentBlockError::ChainUnavailable(_), "{error:?}");
 }
 
 /// A phone that loses its network closes the connection under the read.

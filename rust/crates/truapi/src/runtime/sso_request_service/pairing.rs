@@ -60,7 +60,7 @@ const PAIRING_QUERY_TIMEOUT_TICKS: u8 = 10;
 
 // Bound silent handshakes, including storage and RPC setup before the first answer.
 #[cfg(not(test))]
-const PAIRING_DEADLINE: Duration = Duration::from_secs(300);
+const PAIRING_DEADLINE: Duration = Duration::from_mins(5);
 #[cfg(test)]
 const PAIRING_DEADLINE: Duration = Duration::from_millis(200);
 

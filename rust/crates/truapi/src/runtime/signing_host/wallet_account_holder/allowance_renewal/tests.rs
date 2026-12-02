@@ -52,7 +52,7 @@ impl CoreStorage for MemStorage {
 /// Yield once, so a concurrently polled task can run.
 async fn yield_once() {
 	let mut yielded = false;
-	futures::future::poll_fn(move |cx| {
+	core::future::poll_fn(move |cx| {
 		if yielded {
 			core::task::Poll::Ready(())
 		} else {

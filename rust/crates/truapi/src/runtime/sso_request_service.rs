@@ -550,9 +550,7 @@ impl SsoRequestService {
 			.login_in_flight
 			.lock()
 			.expect("login in-flight mutex poisoned")
-			.take()
-			.map(|in_flight| in_flight.waiters)
-			.unwrap_or_default();
+			.take().map_or_default(|in_flight| in_flight.waiters);
 		for waiter in waiters {
 			let _ = waiter.send(result.clone());
 		}
