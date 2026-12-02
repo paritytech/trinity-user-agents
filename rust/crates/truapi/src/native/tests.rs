@@ -3353,7 +3353,7 @@ fn a_native_status_read_follows_the_os_gate() {
 		.open_app_execution(
 			ProductId::for_test("gated.dot"),
 			ExecutionCallbacks {
-				host: Arc::new(EventCallbacks::refusing(v01::HostDevicePermissionRequest::Camera)),
+				host: Arc::new(EventCallbacks::refusing(latest::HostDevicePermissionRequest::Camera)),
 				chat: None,
 				game: None,
 			},
