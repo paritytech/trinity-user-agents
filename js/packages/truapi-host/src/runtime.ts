@@ -170,8 +170,9 @@ export interface StackStatus {
    * The verified descriptor the core runs, as plain descriptor JSON. The
    * host's own features read their chains and services from it. On a `stack`
    * allowed reserved values each chain's `lightSpec` is the bundled
-   * descriptor's. It carries no signature: open a light client from the
-   * bundled descriptor.
+   * descriptor's. It carries no signature, so open a light client from a
+   * signed copy instead: on a `stack` allowed reserved values the bundled one,
+   * and on any other stack the copy the stack's reader accepted.
    */
   descriptor: string;
   /**

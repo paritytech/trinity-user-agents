@@ -142,8 +142,10 @@ pub struct StackStatus {
 	/// the fields this core knows. The host's own features read their chains
 	/// and services from it. On a stack allowed reserved values its light
 	/// specs are the bundled copy's, or for an imported stack those of the copy
-	/// this run started from. It carries no signature: open a light client
-	/// from the bundled descriptor.
+	/// this run started from. It carries no signature, so open a light client
+	/// from a signed copy instead: on a stack allowed reserved values the
+	/// bundled one, and on any other stack the copy the stack's reader
+	/// accepted, as `truapi_provider::LightStack::open` says.
 	pub descriptor: String,
 	/// The descriptor's `generation`, which changes when the stack restarts
 	/// its chains. Key cached chain data by it, such as a light client's

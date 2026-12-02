@@ -115,8 +115,11 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// build sets `allowed` only on a stack that names a reserved value. The core
 /// also keeps each chain's `lightSpec` from the bundled copy, or from the
 /// copy an imported stack started from, because a light spec decides which
-/// chain a light client follows. RPC endpoints, `services` and `paraId` are
-/// not pinned, so only reads through a light client are protected.
+/// chain a light client follows. Nothing else is pinned. A newer copy can
+/// still change the RPC endpoints, `services` and `paraId`, so only reads
+/// through a light client are protected. It can also change `network`,
+/// `generation`, `validUntil` and `expiresAt`: a new `network` or `generation`
+/// makes the host restart, and a copy past `expiresAt` shuts the stack down.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and

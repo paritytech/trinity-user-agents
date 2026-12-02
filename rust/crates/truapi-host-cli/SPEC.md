@@ -1835,7 +1835,8 @@ when it is allowed reserved values: pcf-devnet, the one built-in network that
 is, or a `--stack` given with `--allow-reserved-values` (§4.4). The core pins
 such a stack to its first copy, the shipped one or the first one it fetched, as
 `ReservedValuesPolicy` in the truapi crate describes: a newer copy that changes
-a chain's genesis hash, the assets or the contracts is refused, and the light
+the chain roles, a chain's genesis hash, `assets`, `contracts`, `dotns` or
+`coinage` is refused, and the light
 client runs the light specs of the copy the command started from. Before a
 command runs, every endpoint the network routes whose genesis is one of the
 shipped copy's, from a built-in or a `--stack`, is compared with real Polkadot,

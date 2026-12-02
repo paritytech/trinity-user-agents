@@ -158,8 +158,9 @@ struct Cli {
 	stack: Option<String>,
 	/// Let the `--stack` name Polkadot's genesis hashes or the `dot` TLD, as a
 	/// fork of Polkadot does. The core then pins the stack to the first copy
-	/// it fetches: a newer copy that changes a chain's genesis hash, the
-	/// assets or the contracts is refused. Refused for a stack that names
+	/// it fetches: a newer copy that changes the chain roles, a chain's
+	/// genesis hash, `assets`, `contracts`, `dotns` or `coinage` is refused.
+	/// Refused for a stack that names
 	/// neither, and for a built-in network, which has its own policy: only
 	/// pcf-devnet allows them. `HOST_CLI_ALLOW_RESERVED_VALUES` sets it too,
 	/// unless that is blank or a spelling of "no" such as `0` or `false`.
