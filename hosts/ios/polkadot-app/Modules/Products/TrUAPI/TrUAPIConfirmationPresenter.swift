@@ -43,7 +43,7 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
 
     func confirmPermission(
         review: UserConfirmationReview,
-        from _: String
+        from _: PolkadotSigningRequester
     ) async -> TrUAPIPermissionDecision {
         switch review {
         case let .identityDisclosure(identityReview):

@@ -2114,7 +2114,7 @@ impl UserConfirmation for StubPlatform {
 		&self,
 		host: crate::PairingProposalMetadata,
 		review: UserConfirmationReview,
-	) -> Result<crate::platform::PermissionDecision, v01::GenericError> {
+	) -> Result<crate::platform::PermissionDecision, latest::GenericError> {
 		self.paired_hosts.lock().expect("paired host list mutex poisoned").push(host);
 		self.confirm_permission(review).await
 	}
@@ -2123,7 +2123,7 @@ impl UserConfirmation for StubPlatform {
 		&self,
 		host: crate::PairingProposalMetadata,
 		review: UserConfirmationReview,
-	) -> Result<bool, v01::GenericError> {
+	) -> Result<bool, latest::GenericError> {
 		self.paired_hosts.lock().expect("paired host list mutex poisoned").push(host);
 		self.confirm_user_action(review).await
 	}
