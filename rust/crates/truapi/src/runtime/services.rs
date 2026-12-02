@@ -18,7 +18,7 @@ use crate::{
 	Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	host_logic::{dotns_gateway::DotnsIdentity, worker::WorkerLedger},
+	host_logic::dotns_gateway::DotnsIdentity,
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
 		PermissionStatusHost, Platform, PocketPlatform, ScannerPlatform, Stack, TopUpPlatform,
@@ -26,7 +26,7 @@ use crate::{
 	runtime::{
 		bulletin_rpc::BulletinRpc, identity::SessionAccounts, product_manifest::ManifestSource,
 		single_flight::SingleFlight, sso_responder_service::DevicePairingObserver,
-		statement_allowance, statement_store_rpc::StatementStoreRpc,
+		statement_allowance, statement_store_rpc::StatementStoreRpc, worker_manager::WorkerManager,
 	},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,6 +36,7 @@ use crate::{
 	materials::Materials,
 	nft::{HoldingTracker, NftLedger},
 	nft_purse::{NftPurses, NftPursesDeps, StaticReceiveSecret},
+	pgas_claims::PgasClaims,
 };
 use truapi::latest;
 
@@ -87,6 +88,7 @@ pub struct RuntimeServices {
 	/// Host Pocket adapter, installed once at startup by a host with a Pocket
 	/// surface. Unset leaves every product Pocket call `Unsupported`.
 	pocket_platform: OnceLock<Arc<dyn PocketPlatform>>,
+	pocket_faces: OnceLock<Arc<dyn crate::PocketFaceStore>>,
 	/// Funding sessions shared by every product runtime of this host.
 	funding: Arc<crate::runtime::funding::FundingRegistry>,
 	/// Funding providers the host offers, kept current against dotNS.
@@ -130,6 +132,9 @@ pub struct RuntimeServices {
 	/// Durable transaction engine over the core database, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	durable_engine: OnceLock<Arc<DurableTxEngine>>,
+	/// PGAS claims through the durable engine, installed with it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pgas_claims: OnceLock<PgasClaims>,
 	/// The NFT ledger (purse records and item keys) over the core database,
 	/// installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -158,8 +163,7 @@ pub struct RuntimeServices {
 	durable_work_observer: OnceLock<Arc<dyn DurableWorkObserver>>,
 	/// The stack the host runs, fixed for the life of the runtime.
 	stack: Stack,
-	/// Reference counts per product worker.
-	pub worker_ledger: WorkerLedger,
+	workers: Arc<WorkerManager>,
 	/// Shared chainHead-v1 runtime behind the Chain surface.
 	pub chain: ChainRuntime,
 	/// Builds the core's own extrinsics over `chain`.
@@ -237,6 +241,7 @@ impl RuntimeServices {
 			chat_platform,
 			permission_status: OnceLock::new(),
 			pocket_platform: OnceLock::new(),
+			pocket_faces: OnceLock::new(),
 			funding: Arc::new(crate::runtime::funding::FundingRegistry::new(services.clone())),
 			funding_providers: Default::default(),
 			funding_quotes: Default::default(),
@@ -256,6 +261,8 @@ impl RuntimeServices {
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_engine: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
+			pgas_claims: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
 			nft_ledger: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			materials: OnceLock::new(),
@@ -271,7 +278,7 @@ impl RuntimeServices {
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_work_observer: OnceLock::new(),
 			stack,
-			worker_ledger: WorkerLedger::default(),
+			workers: super::worker_manager::new(spawner.clone()),
 			chain,
 			extrinsics,
 			statement_store,
@@ -315,6 +322,11 @@ impl RuntimeServices {
 			checks.people_suffix_answered(&suffix);
 		}
 		Ok(suffix)
+	}
+
+	/// The worker manager shared by host claims and core operations.
+	pub fn workers(&self) -> &WorkerManager {
+		&self.workers
 	}
 
 	/// The stack the host runs.
@@ -396,6 +408,14 @@ impl RuntimeServices {
 	/// The host's balance view, when one is installed.
 	pub fn balance_platform(&self) -> Option<Arc<dyn BalancePlatform>> {
 		self.balance_platform.get().cloned()
+	}
+
+	pub fn install_pocket_face_store(&self, store: Arc<dyn crate::PocketFaceStore>) -> bool {
+		self.pocket_faces.set(store).is_ok()
+	}
+
+	pub fn pocket_face_store(&self) -> Option<&dyn crate::PocketFaceStore> {
+		self.pocket_faces.get().map(Arc::as_ref)
 	}
 
 	/// The host's Pocket adapter, when one is installed.
@@ -492,6 +512,19 @@ impl RuntimeServices {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn durable_engine(&self) -> Option<Arc<DurableTxEngine>> {
 		self.durable_engine.get().cloned()
+	}
+
+	/// Install the PGAS claims of the durable engine. Set-once, like the
+	/// engine they register with. Returns whether this call installed them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_pgas_claims(&self, claims: PgasClaims) -> bool {
+		self.pgas_claims.set(claims).is_ok()
+	}
+
+	/// The PGAS claims of the durable engine, once it is installed.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn pgas_claims(&self) -> Option<PgasClaims> {
+		self.pgas_claims.get().cloned()
 	}
 
 	/// Install the materials on the device. Set-once, like the database they

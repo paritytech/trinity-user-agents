@@ -67,12 +67,12 @@ class ContainerHttpAuthorizationTest {
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
 
-        val product = ProductId.parse("http-policy.paseo").getOrThrow()
+        val product = ProductId.parse("http-policy.testnet").getOrThrow()
         val workers = if (kind == ExecutableKind.WORKER) InstrumentedWorkerHost() else null
         TrUAPIHostRuntime(bridge, config, workers ?: NoWorkers).use { runtime ->
             val claim = workers?.let { runtime.claimWorker(product) }
-            val attempt = workers?.awaitAttempt()
-            val opened = attempt?.openExecution(bridge, null, null)
+            val start = workers?.awaitStart()
+            val opened = start?.let { it.host.openWorkerExecution(it.attempt, bridge) }
                 ?: runtime.openAppExecution(bridge, product)
             opened.use { execution ->
                 val endpoint = execution.startWsBridge()
@@ -136,7 +136,7 @@ class ContainerHttpAuthorizationTest {
 
                         try {
                             assertTrue("product script did not load", reports.ready.await(15, TimeUnit.SECONDS))
-                            if (attempt != null) assertTrue(attempt.moduleStarted())
+                            if (start != null) assertTrue(start.attempt.moduleStarted())
                             val operations = listOf("script", "image", "fetch", "xhr")
                             for (operation in operations) {
                                 execution.setPermissionAuthorizationStatus(

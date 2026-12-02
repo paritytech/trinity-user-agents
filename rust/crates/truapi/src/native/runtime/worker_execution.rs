@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use super::{
-	NativeMaterialsObserver, NativeMaterialsResolution, NativeRendererObserver, NativeSubscription,
+	HostRuntime, NativeMaterialsObserver, NativeMaterialsResolution, NativeRendererObserver,
+	NativeSubscription, SigningHost, Spawner, observe_renderer, resolve_materials,
 };
-use crate::ProductRuntimeError;
+use crate::{ProductRuntimeError, WorkerExecution};
 use truapi::latest;
 
 /// The consumer operations on one shared product execution.
@@ -37,6 +38,10 @@ pub trait NativeWorkerExecution: Send + Sync {
 	) -> Result<(), ProductRuntimeError>;
 
 	/// Observe replacement trees until cancellation. Pocket keeps the latest face for offline use.
+	///
+	/// Uses the newest open connection. Returns [`ProductRuntimeError::NotConnected`] if none
+	/// is open or that connection closes during the call. A shut-down execution returns
+	/// [`ProductRuntimeError::Closed`].
 	fn render(
 		&self,
 		request: latest::ProductRendererRenderRequest,
@@ -60,4 +65,61 @@ pub trait NativeWorkerExecution: Send + Sync {
 		&self,
 		item: latest::HostRendererActionSubscribeItem,
 	) -> Result<(), ProductRuntimeError>;
+}
+
+pub struct WorkerView {
+	pub execution: Arc<WorkerExecution>,
+	pub runtime: Arc<HostRuntime<SigningHost>>,
+	pub spawner: Spawner,
+}
+
+impl NativeWorkerExecution for WorkerView {
+	fn notify_chat_rooms_changed(&self, rooms: Vec<latest::ChatRoom>) {
+		let _ = self.execution.notify_chat_rooms_changed(rooms);
+	}
+
+	fn publish_chat_action(
+		&self,
+		action: latest::HostChatActionSubscribeItem,
+	) -> Result<(), crate::ProductRuntimeError> {
+		self.execution.publish_chat_action(action)
+	}
+
+	fn render(
+		&self,
+		request: latest::ProductRendererRenderRequest,
+		observer: Arc<dyn NativeRendererObserver>,
+	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
+		Ok(observe_renderer(self.execution.render(request)?, observer, self.spawner.clone()))
+	}
+
+	fn resolve_materials(
+		&self,
+		tree: latest::RendererNode,
+		context: latest::RenderContext,
+		float_filterable: bool,
+		observer: Box<dyn NativeMaterialsObserver>,
+	) -> Arc<NativeMaterialsResolution> {
+		let execution = Arc::downgrade(&self.execution);
+		resolve_materials(
+			&self.runtime,
+			tree,
+			context,
+			float_filterable,
+			observer.into(),
+			move |failure| {
+				if let Some(execution) = execution.upgrade() {
+					let _ = execution.publish_renderer_failure(failure);
+				}
+			},
+			&self.spawner,
+		)
+	}
+
+	fn publish_renderer_action(
+		&self,
+		item: latest::HostRendererActionSubscribeItem,
+	) -> Result<(), crate::ProductRuntimeError> {
+		self.execution.publish_renderer_action(item)
+	}
 }

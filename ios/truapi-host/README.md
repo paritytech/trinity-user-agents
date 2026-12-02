@@ -108,7 +108,7 @@ as a `BundledStack`:
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
-`TrUAPIHostRuntime(bridge:runtimeConfig:)` throw
+`TrUAPIHostRuntime(bridge:runtimeConfig:workerEngine:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`. Include this configuration update
 in the embedding app's package upgrade.
 
@@ -123,7 +123,7 @@ Run the package tests in their UIKit host on an iOS simulator (the xcframework h
 
 Pass the worker engine when constructing the runtime. A host that runs its workers in WebViews passes its WebView host: for each start, Swift opens the execution through the supplied attempt, loads the module in its WKWebView and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
 
-Chat and Pocket each hold the result of `claimWorker(productId:)` and observe the ready execution to send Chat actions or render. Each consumer calls `release()` on its own claim. Rust requests disposal of the WKWebView after the final reference ends.
+Chat and Pocket each hold the result of `claimWorker(productId:)`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Rust requests disposal of the WKWebView after the final reference ends.
 
 ## Chat
 
@@ -167,8 +167,8 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     func listRooms() throws -> [ChatRoom] { store.rooms() }
 }
 
-// In the WebView host's start(productId:attempt:) callback.
-let execution = try attempt.openExecution(bridge: bridge, chat: MyChatBridge(store: store))
+// In the WebView host's start(productId:attempt:host:) callback.
+let execution = try host.openWorkerExecution(attempt: attempt, bridge: bridge, chat: MyChatBridge(store: store))
 let endpoint = try execution.startWsBridge()
 ```
 
@@ -191,23 +191,19 @@ untrusted: they may name a message in another room, or one that never existed.
 
 The core keeps the Pocket collection in its database: the cards in the Pocket
 and the newest face of each. Products reach it only from a Worker execution
-with an active session. The host lists the cards it pins in
-`HostRuntimeConfig.pinnedPocketCards` and reads and edits the collection on the
-runtime.
+with an active session. The runtime pins the privileged products' cards on its
+stack's network, which `pinnedPocketCards(networkSuffix:)` lists, and the host
+reads and edits the collection on the runtime.
 
 ```swift
-let config = HostRuntimeConfig(
-    // ...
-    pinnedPocketCards: [PinnedPocketCard(productId: try ProductId("peopl.paseo"), cardId: "humanity", title: "Humanity")]
-)
-
 // Every card, pinned first, now and after each change.
 for try await cards in runtime.pocketCards() { show(cards) }
 
 // A card the user approved, with the face they approved it by.
-try await runtime.addPocketCard(productId: "game.dot", cardId: "loyalty", title: "Loyalty", face: face)
-let removal = try await runtime.removePocketCard(productId: "game.dot", cardId: "loyalty")
-let kept = try await runtime.pocketCardFace(productId: "game.dot", cardId: "loyalty")
+let game = try ProductId("game.paseo")
+try await runtime.addPocketCard(productId: game, cardId: "loyalty", title: "Loyalty", face: face)
+let removal = try await runtime.removePocketCard(productId: game, cardId: "loyalty")
+let kept = try await runtime.pocketCardFace(productId: game, cardId: "loyalty")
 ```
 
 The core keeps the newest face of a card from every Pocket card render, so a
@@ -241,9 +237,9 @@ for one render context; `publishRendererAction` delivers a renderer action
 back to the product; and `sessionChatIdentityKey` reads the session's X25519
 chat identity private key, which must not be logged or persisted. A feature calls
 `runtime.claimWorker(productId:)` when it needs the worker and calls `release()`
-on that claim when its work ends. The runtime delivers the first start and last
-stop to the runtime's worker engine. Two rules the core cannot check are the
-host's to keep: send a render context only for a surface
+on that claim when its work ends. The first claim starts the worker on the
+runtime's worker engine and the last release stops it. Two rules the core
+cannot check are the host's to keep: send a render context only for a surface
 the product's manifest `includes`, and publish a renderer action only from the
 current tree of an open render stream.
 
@@ -338,8 +334,8 @@ final class MyGameBridge: GameHostBridge, @unchecked Sendable {
     }
 }
 
-// In the WebView host's start(productId:attempt:) callback for dim2.
-let execution = try attempt.openExecution(bridge: bridge, game: MyGameBridge(reminders: reminderStore))
+// In the WebView host's start(productId:attempt:host:) callback for dim2.
+let execution = try host.openWorkerExecution(attempt: attempt, bridge: bridge, game: MyGameBridge(reminders: reminderStore))
 ```
 
 The host holds one reminder per product: a `scheduleReminder` replaces the
@@ -454,7 +450,7 @@ has a final status.
                    Product execution
 ```
 
-The bootstrap supplies the execution endpoint to the shared container, which consumes and removes `window.__truapi_localhost` before product scripts run. The container creates one SDK connection for public calls and private permission checks, then exposes a frame channel over it through `window.__HOST_API_TRANSPORT__`. The product's SDK builds its own client over that channel, so frames are encoded by the `@parity/truapi` the product ships. The Rust core handles the wire protocol directly. Outbound responses and host-side capability callbacks (`navigateTo`, `pushNotification`, `cancelNotification`, `devicePermission`, `setExpandedCardFaceShown`, `setExpandedCardBackShown`, `remotePermission`, `authStateChanged`, core storage, chain JSON-RPC, confirmations, preimage, theme, `featureSupported`, `storage`) reach the embedder through `HostCallbacks`.
+The bootstrap supplies the execution endpoint to the shared container, which consumes and removes `window.__truapi_localhost` before product scripts run. The container creates one SDK connection for public calls and private permission checks, then exposes a frame channel over it through `window.__HOST_API_TRANSPORT__`. The product's SDK builds its own client over that channel, so frames are encoded by the `@parity/truapi` the product ships. The Rust core handles the wire protocol directly. Outbound responses and host-side capability callbacks (`navigateTo`, `pushNotification`, `cancelNotification`, `devicePermission`, `setExpandedCardCovered`, `turnExpandedCard`, `remotePermission`, `authStateChanged`, core storage, chain JSON-RPC, confirmations, preimage, theme, `featureSupported`, `storage`) reach the embedder through `HostCallbacks`.
 
 ## Permissions split
 
@@ -680,6 +676,13 @@ final class MyBridge: HostBridge, @unchecked Sendable {
 
 }
 
+// This host runs no workers. One that does boots each worker in `start`, as
+// "Shared product workers" describes.
+final class NoWorkers: WorkerEngine, Sendable {
+    func start(productId: ProductId, attempt: WorkerAttempt, host: NativeTrUApiHostRuntime) {}
+    func stop(productId: ProductId, attemptId: UInt64) {}
+}
+
 let bridge = MyBridge()
 let descriptorURL = Bundle.main.url(forResource: "trinity-stack", withExtension: "json")!
 let runtimeConfig = HostRuntimeConfig(
@@ -692,11 +695,12 @@ let runtimeConfig = HostRuntimeConfig(
         reservedValues: ReservedValuesPolicy(allowed: false)
     )
 )
-let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)
+let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, workerEngine: NoWorkers())
 try runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)
 let execution = try runtime.openAppExecution(
     bridge: bridge,
-    productId: ProductId("my-product.dot")
+    // An id the bundled stack serves: a name under the stack's TLD.
+    productId: ProductId("my-product.paseo")
 )
 // The endpoint stays valid across backgrounding: iOS reclaims a suspended
 // app's listening socket, and the runtime rebinds it on the same port when

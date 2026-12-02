@@ -75,17 +75,15 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Open a URL in the system browser, suspending for any approval on the main actor.
     func navigateTo(url: String) async throws
 
-    /// Uncover (`true`) or cover (`false`) the face under this execution's page. Answers
+    /// Cover (`true`) or uncover (`false`) the card under this execution's page. Answers
     /// `.notPresented` when the product is not under its card and `.userMoving` while the user
     /// moves the card. Defaults to `.unsupported`, so an app without cards says so.
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome
 
-    /// Turn this execution's expanded card so its back (`true`) or its front
-    /// (`false`) is up. Answers `.noBack` when the card has no back to show,
-    /// and the face call's outcomes otherwise, without waiting for the
-    /// animation. Defaults to `.unsupported`, so an app that cannot turn cards
-    /// says so.
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome
+    /// Turn this execution's expanded card so `side` is up. Answers `.noBack` when the card
+    /// has no back to show, and the cover call's outcomes otherwise, without waiting for the
+    /// animation. Defaults to `.unsupported`, so an app that cannot turn cards says so.
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome
 
     /// Deliver a push notification (`HostPushNotificationRequest`)
     /// and return the host-assigned notification id. Run any UI work on the main actor.
@@ -244,7 +242,7 @@ public protocol HostBridge: AnyObject, Sendable {
 }
 
 /// Native Chat storage and UI surface. Implement and pass to
-/// ``TrUAPIHostRuntime/openAppExecution(bridge:productId:chat:game:)``
+/// ``NativeTrUApiHostRuntime/openWorkerExecution(attempt:bridge:chat:game:)``
 /// when the host supports the Chat modality; hosts without it pass nothing.
 /// Native Chat storage and UI surface, called from the process-wide dispatch
 /// pool shared by every product execution: implementations must be safe to
@@ -545,10 +543,10 @@ public extension HostBridge {
     }
     func devicePermissionStatus(request: HostDevicePermissionRequest) async throws
         -> DevicePermissionStatus { .notApplicable }
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
         .unsupported
     }
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome {
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome {
         .unsupported
     }
 
@@ -888,15 +886,15 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
         try await withHostRejection {
-            try await bridge.setExpandedCardFaceShown(shown: shown)
+            try await bridge.setExpandedCardCovered(covered: covered)
         }
     }
 
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome {
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome {
         try await withHostRejection {
-            try await bridge.setExpandedCardBackShown(shown: shown)
+            try await bridge.turnExpandedCard(side: side)
         }
     }
 
@@ -1066,7 +1064,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     public convenience init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
-        workerEngine: NativeWorkerEngine
+        workerEngine: WorkerEngine
     ) throws {
         try self.init(
             bridge: bridge, runtimeConfig: runtimeConfig, notificationCenter: .default, workerEngine: workerEngine
@@ -1077,7 +1075,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
         notificationCenter: NotificationCenter,
-        workerEngine: NativeWorkerEngine
+        workerEngine: WorkerEngine
     ) throws {
         let adapter = HostCallbackAdapter(bridge: bridge)
         callbackRetainer = adapter
@@ -1353,15 +1351,16 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// Open one App connection for a product.
     /// Pass `chat` to install the host's Chat adapter; hosts without the Chat
     /// modality omit it. Pass `game` to hold game reminders, and omit it
-    /// where the host cannot. A Worker opens through its `NativeWorkerAttempt`.
+    /// where the host cannot. A worker opens on its issuing host with its `WorkerAttempt`.
+    /// Throws if the stack does not serve `productId`.
     public func openAppExecution(
         bridge: HostBridge,
         productId: ProductId,
         chat: ChatHostBridge? = nil,
         game: GameHostBridge? = nil
-    ) -> TrUAPIProductExecution {
-        TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
-            inner.openAppExecution(productId: productId, callbacks: callbacks)
+    ) throws -> TrUAPIProductExecution {
+        try TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
+            try inner.openAppExecution(productId: productId, callbacks: callbacks)
         }
     }
 
@@ -1372,9 +1371,9 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         productId: ProductId,
         chat: ChatHostBridge? = nil,
         game: GameHostBridge? = nil
-    ) -> TrUAPIProductExecution {
-        TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
-            inner.openWidgetExecution(productId: productId, callbacks: callbacks)
+    ) throws -> TrUAPIProductExecution {
+        try TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
+            try inner.openWidgetExecution(productId: productId, callbacks: callbacks)
         }
     }
 
@@ -1383,8 +1382,11 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     }
 
     /// Keep the worker running until this consumer releases its claim.
-    public func claimWorker(productId: ProductId) -> NativeWorkerClaim {
-        inner.claimWorker(productId: productId)
+    /// A claim under an id the stack does not serve holds nothing.
+    public func claimWorker(productId: ProductId) -> any WorkerClaim {
+        ProductWorkerClaim(inner.claimWorker(productId: productId)) { [self] in
+            workerExecutionState(productId: productId)
+        }
     }
 
     /// Observe the current startup and its replacements without holding the worker open.
@@ -1821,15 +1823,16 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     }
 }
 
-extension NativeWorkerAttempt {
+extension NativeTrUApiHostRuntime {
     /// Open the execution belonging to this startup, with the product and kind fixed by Rust.
-    public func openExecution(
+    public func openWorkerExecution(
+        attempt: WorkerAttempt,
         bridge: HostBridge,
         chat: ChatHostBridge? = nil,
         game: GameHostBridge? = nil
     ) throws -> TrUAPIProductExecution {
         try TrUAPIProductExecution(bridge: bridge, chat: chat, game: game) { callbacks in
-            try openExecution(callbacks: callbacks)
+            try openWorkerExecution(attempt: attempt, callbacks: callbacks)
         }
     }
 }

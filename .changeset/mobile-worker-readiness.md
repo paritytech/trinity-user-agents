@@ -1,13 +1,17 @@
 ---
-"@parity/truapi-host": minor
+"@parity/truapi-host": major
 ---
 
-Native host SDK breaking change: open a product worker through the startup attempt supplied to the worker engine, which a host running its workers in WebViews implements with its WebView host. Report module start and failure on that attempt. Hosts that previously handled `requestWorkerTransition`, called `openProductExecution` with `Worker`, or reported `workerExited(productId)` must adopt this API. Every native runtime is constructed with a worker engine.
+Native hosts implement `WorkerEngine.start(productId, attempt, host)` and `stop(productId, attemptId)`. In `start`, use the supplied host to call `openWorkerExecution(attempt, callbacks)`. A native WebView host uses the returned execution to connect its worker. Report module startup and failure on `attempt`. This replaces `requestWorkerTransition`, `openProductExecution` with `Worker`, and `workerExited(productId)`. Supply the engine when constructing the runtime. Ship the library with Swift and Kotlin bindings regenerated for it. UniFFI checks the native observation, reload and shutdown method checksums at startup. Raw callers receive the shared `WorkerHold` from `claimWorker`. Swift and Kotlin SDK callers continue to receive a `WorkerClaim`.
 
-Open an app or widget execution with `openAppExecution` or `openWidgetExecution` in place of `openProductExecution`. Both take the product ID and one `ExecutionCallbacks` value that carries the host callbacks with the optional Chat and game ones. The attempt's `openExecution` takes the same value.
+Open apps with `openAppExecution` and widgets with `openWidgetExecution`. Each open operation accepts an `ExecutionCallbacks` value with the host callbacks and optional Chat and game callbacks.
 
-The web runtime does not export `workerExited` and does not read a `workerCrashing` callback.
+Web SDK hosts supply `workerEngine.start(productId, attempt, host)` and `stop(productId, attemptId)` in their runtime options. Replace `subscribeWorkerDemand` and `reportWorker` with `await host.openWorkerExecution(attempt)`, `attempt.moduleStarted()` and `attempt.failed(reason)`. For direct Wasm use, `startWorker(productId, attempt, host)` supplies the issuing host and the shared `WorkerAttempt`. Open the frame channel with `host.openWorkerExecution(attempt, callbacks)`. The module-start report and the product handshake make that attempt ready.
 
-Android and iOS can observe the execution as it starts, reconnects or retries. Rust publishes it after the module starts and its bridge authenticates.
+Native and web observers receive a callable execution when a worker is running. On web, use `state.execution` from `runtime.observeWorker(productId, listener)`. Reload preserves the claim and closes the old execution.
 
-Rust implementations of `WorkerController` implement `start_worker(product_id, attempt_id)` and `stop_worker(product_id)` in place of `request_worker_transition`.
+Rust hosts get their shared `WorkerManager` through `host.workers()` in place of `WorkerLedger`, `HostRuntime::worker_ledger()` and `RuntimeServices::worker_ledger`. Replace manual acquire and release calls with `host.hold_worker(&product_id)`. Dropping its `WorkerHold` releases that claim.
+
+Implement `truapi::WorkerEngine` and install it with `host.workers().install_engine(...)` in place of `host_logic::worker::WorkerController`. In `start(product, attempt)`, use `host.workers().open_execution(&attempt, factory)`. The factory returns the value needed by the engine and its `WorkerTransport`. Use `host.worker_product_runtime(&attempt, sink)` for each product connection. Its handshake marks that connection live and disposing it reports the disconnect. When the attempt retires, the manager closes its transport and asks the engine to stop that worker.
+
+Rust hosts can register a `WorkerCrashObserver` with `host.workers().set_crash_observer(...)` before installing the engine. The third consecutive failure in a streak reaches the host through `HostCallbacks.workerCrashing` on mobile or the optional `workerCrashing` host callback on web.

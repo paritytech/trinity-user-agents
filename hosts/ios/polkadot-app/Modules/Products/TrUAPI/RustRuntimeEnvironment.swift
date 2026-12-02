@@ -48,18 +48,18 @@ struct RustRuntimeEnvironment {
     func makeExpandedCardExecution(
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol,
-        face: any ExpandedCardFaceShowing
+        card: any ExpandedCardCovering
     ) throws -> ExecutionModel {
-        try services.makeExecution(productId: productId, routers: routers, purpose: .expandedCard(runtime, face: face))
+        try services.makeExecution(productId: productId, routers: routers, purpose: .expandedCard(runtime, card: card))
     }
 }
 
 /// What one execution serves, which decides the bridge the core calls back on.
 enum ExecutionPurpose {
     case app(TrUAPIHostRuntime)
-    case expandedCard(TrUAPIHostRuntime, face: any ExpandedCardFaceShowing)
+    case expandedCard(TrUAPIHostRuntime, card: any ExpandedCardCovering)
     /// The product's one worker, serving its chat bot and its Pocket cards.
-    case worker(chatMessaging: any ProductChatMessaging, attempt: NativeWorkerAttempt)
+    case worker(chatMessaging: any ProductChatMessaging, attempt: WorkerAttempt, host: NativeTrUApiHostRuntime)
 }
 
 /// The iOS services shared by app, widget and worker executions.
@@ -108,25 +108,25 @@ struct ProductExecutionServices {
         let bridges = purpose.makeBridges(dependencies: dependencies)
 
         let game = gameReminders == nil ? nil : bridges.host
-        let execution: TrUAPIProductExecution
-        switch purpose {
-        case let .worker(_, attempt):
-            execution = try attempt.openExecution(bridge: bridges.host, chat: bridges.chat, game: game)
-        case let .app(runtime):
-            execution = runtime.openAppExecution(
-                bridge: bridges.host,
-                productId: productId,
-                chat: bridges.chat,
-                game: game
-            )
-        case let .expandedCard(runtime, _):
-            execution = runtime.openWidgetExecution(
-                bridge: bridges.host,
-                productId: productId,
-                chat: bridges.chat,
-                game: game
-            )
-        }
+        let execution: TrUAPIProductExecution =
+            switch purpose {
+            case let .worker(_, attempt, host):
+                try host.openWorkerExecution(attempt: attempt, bridge: bridges.host, chat: bridges.chat, game: game)
+            case let .app(runtime):
+                try runtime.openAppExecution(
+                    bridge: bridges.host,
+                    productId: productId,
+                    chat: bridges.chat,
+                    game: game
+                )
+            case let .expandedCard(runtime, _):
+                try runtime.openWidgetExecution(
+                    bridge: bridges.host,
+                    productId: productId,
+                    chat: bridges.chat,
+                    game: game
+                )
+            }
 
         bridges.host.attach(execution)
 
@@ -182,9 +182,9 @@ private extension ExecutionPurpose {
         switch self {
         case .app:
             return (RustProductExecutionBridge(dependencies: dependencies), nil)
-        case let .expandedCard(_, face):
-            return (RustProductExecutionBridge(dependencies: dependencies, cardFace: face), nil)
-        case let .worker(chatMessaging, _):
+        case let .expandedCard(_, card):
+            return (RustProductExecutionBridge(dependencies: dependencies, card: card), nil)
+        case let .worker(chatMessaging, _, _):
             let chat = RustChatExecutionBridge(dependencies: dependencies, chatMessaging: chatMessaging)
             return (chat, chat)
         }

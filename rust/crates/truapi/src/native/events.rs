@@ -26,6 +26,12 @@ struct NativeChainEvents {
 	early_close_generation: u64,
 }
 
+impl crate::runtime::worker_manager::WorkerChatRooms for NativeEventBus {
+	fn notify_rooms_changed(&self, rooms: Vec<v01::ChatRoom>) {
+		self.notify_chat_rooms_changed(rooms);
+	}
+}
+
 impl NativeEventBus {
 	/// Stream the theme: `current` first, then every host change.
 	pub fn subscribe_theme(

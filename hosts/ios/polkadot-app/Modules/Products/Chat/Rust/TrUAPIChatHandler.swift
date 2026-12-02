@@ -8,14 +8,13 @@ import UIKitExt
 ///
 /// A Chat session claims its product's worker until the session closes.
 ///
-/// Chat-environment context route through that execution: user messages and
-/// events publish chat actions, widget rendering streams typed renderer nodes,
-/// and the product's chat surface serves the core's chat callbacks.
+/// Chat traffic goes through that worker's execution: user messages publish
+/// chat actions, presses publish renderer actions, widget rendering streams
+/// typed renderer nodes, and the product's chat surface serves the core's
+/// chat callbacks.
 ///
-/// An actor so `start`/`dispose` never race on runtime state. Actors are
-/// reentrant, so `dispose()` can interleave while `start` is suspended:
-/// `dispose` flips `disposed` before its first await and `start` re-checks it
-/// after every await, releasing anything it took in the gap.
+/// An actor so `start`, `dispose` and the calls between them never race on
+/// runtime state.
 actor TrUAPIChatHandler: ChatRuntimeProtocol {
     enum ChatSeamError: Error, Equatable {
         case notStarted
@@ -35,9 +34,10 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
     /// What this session holds of the product's worker request, so dispose
     /// gives back exactly what start asked for and never more.
-    private var workerClaim: NativeWorkerClaim?
+    private var workerClaim: (any WorkerClaim)?
     private var roomsForwardingTask: Task<Void, Never>?
-    private var messageDeliveries: [Task<Void, Error>] = []
+    private let pendingMessages = AsyncStream<HostChatActionSubscribeItem>.makeStream()
+    private var messageDeliveryTask: Task<Void, Never>?
     /// Renders still waiting for the worker or drawing, ended by dispose.
     private var renders: [UUID: Task<Void, Never>] = [:]
     private var started = false
@@ -69,38 +69,33 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
         started = true
 
         do {
-            try await startRuntime(messagingSupport: messagingSupport)
+            try startRuntime(messagingSupport: messagingSupport)
         } catch {
-            // Nothing upstream tears us down — `ProductBot` only logs — so a
-            // half-started session would hold its worker reference forever.
+            // Nothing upstream tears this down, `ProductBot` only logs, so a
+            // session that failed to start would keep the chat surface bound.
             await dispose()
             throw error
         }
     }
 
+    /// Returns once the message is queued, not once it is delivered. Chat keeps
+    /// a batch of messages off the screen until its extensions have taken every
+    /// one, and the worker can be a long way from running. Chat records the
+    /// message as processed once this returns, so one still queued when the
+    /// app is killed is not offered again.
     func onUserMessage(text: String, roomId: String?) async throws {
         try checkNotDisposed()
         guard let roomId else { throw ChatSeamError.roomlessChat }
         guard workerClaim != nil else { throw ChatSeamError.notStarted }
+        // A cancelled caller is a chat screen that went away before it recorded
+        // this message as processed, so it offers the message again when it opens.
+        try Task.checkCancellation()
 
-        let previous = messageDeliveries.last
-        let delivery = Task {
-            _ = await previous?.result
-            defer { messageDeliveries.removeFirst() }
-            guard let execution = try await executionWhenRunning() else { throw CancellationError() }
-            try Task.checkCancellation()
-            try execution.publishChatAction(action: HostChatActionSubscribeItem(
-                roomId: roomId,
-                peer: "native",
-                payload: .messagePosted(.text(text: text))
-            ))
-        }
-        messageDeliveries.append(delivery)
-        try await withTaskCancellationHandler {
-            try await delivery.value
-        } onCancel: {
-            delivery.cancel()
-        }
+        pendingMessages.continuation.yield(HostChatActionSubscribeItem(
+            roomId: roomId,
+            peer: "native",
+            payload: .messagePosted(.text(text: text))
+        ))
     }
 
     func renderMessage(
@@ -186,14 +181,12 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
     func dispose() async {
         guard !disposed else { return }
-        // Flipped before the first suspension: any start resuming after this
-        // point observes it and unwinds.
+        // Flipped before the first suspension, so a call that arrives while the
+        // tasks below end is refused.
         disposed = true
 
         roomsForwardingTask?.cancel()
-        for delivery in messageDeliveries {
-            delivery.cancel()
-        }
+        messageDeliveryTask?.cancel()
         for render in renders.values {
             render.cancel()
         }
@@ -211,6 +204,8 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
         await roomsForwardingTask?.value
         roomsForwardingTask = nil
+        await messageDeliveryTask?.value
+        messageDeliveryTask = nil
 
         logger.debug("Rust chat runtime disposed for: \(productId)")
     }
@@ -221,14 +216,16 @@ private extension TrUAPIChatHandler {
     /// and gives up on a start that hangs, so there is nothing to wait for here.
     func startRuntime(
         messagingSupport: ProductsNativeApi.MessagingSupport
-    ) async throws {
+    ) throws {
         // Bound before the worker is asked for, so the core can never reach a
         // surface with no binding.
         context.chat.bind(messagingSupport, owner: self)
 
         let host = try runtime()
-        workerClaim = host.claimWorker(productId: productId)
+        let claim = host.claimWorker(productId: productId)
+        workerClaim = claim
         startRoomsForwarding(host)
+        startMessageDelivery(claim)
 
         logger.debug("Rust chat runtime started for: \(productId)")
     }
@@ -249,7 +246,7 @@ private extension TrUAPIChatHandler {
         return AsyncThrowingStream { continuation in
             let task = Task { [weak self] in
                 do {
-                    guard let execution = try await self?.executionWhenRunning() else { throw CancellationError() }
+                    guard let execution = try await self?.waitForRenderExecution() else { throw CancellationError() }
                     for try await node in try execution.render(request) {
                         continuation.yield(.native(node))
                     }
@@ -268,9 +265,12 @@ private extension TrUAPIChatHandler {
         renders[id] = nil
     }
 
-    func executionWhenRunning() async throws -> NativeWorkerExecution? {
+    func waitForRenderExecution() async throws -> NativeWorkerExecution? {
         try checkNotDisposed()
-        return try await runtime().executionWhenRunning(productId)
+        if let workerClaim { return await workerClaim.waitForExecution() }
+        // A cell can request a render before the Chat session takes its claim.
+        let states = try runtime().workerExecutionState(productId: productId)
+        return await states.first { $0.execution != nil }?.execution
     }
 
     func publishRendererAction(_ context: RenderContext, actionId: String, payload: String?) async throws {
@@ -299,6 +299,22 @@ private extension TrUAPIChatHandler {
                 } catch {
                     guard !Task.isCancelled else { return }
                     logger.error("Rust chat runtime rooms forwarding ended: \(error)")
+                }
+            }
+        }
+    }
+
+    /// One loop for the session, so messages reach the worker in the order they
+    /// were sent.
+    func startMessageDelivery(_ claim: any WorkerClaim) {
+        messageDeliveryTask = Task { [productId, logger, pendingMessages] in
+            defer { pendingMessages.continuation.finish() }
+            for await message in pendingMessages.stream {
+                guard let execution = await claim.waitForExecution(), !Task.isCancelled else { return }
+                do {
+                    try execution.publishChatAction(action: message)
+                } catch {
+                    logger.error("Rust chat runtime failed to deliver a user message to \(productId): \(error)")
                 }
             }
         }

@@ -28,6 +28,5 @@ pub mod session;
 pub mod session_store;
 pub mod sso;
 pub mod statement_store;
-pub mod worker;
 pub mod worker_manifest;
 pub mod x25519_seal;

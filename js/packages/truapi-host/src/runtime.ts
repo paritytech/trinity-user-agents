@@ -81,8 +81,8 @@ export interface ReservedValuesPolicy {
   extraGenesisHashes?: (string | Uint8Array)[];
   /**
    * dotNS TLDs reserved on top of the core's, each written as a stack's TLD
-   * is, without the leading dot. The core's refusal of any other entry names
-   * the TLDs a stack can have.
+   * is, without the leading dot. The core refuses an entry no stack can have:
+   * one that is not a DNS label, or is `li` or `localhost`.
    */
   extraTlds?: string[];
 }
@@ -255,7 +255,12 @@ export interface StackCallbacks {
 
 /** Configuration for one product runtime hosted by the wasm core. */
 export interface ProductRuntimeConfig {
-  /** Stable identifier used to scope product accounts, permissions, and storage. */
+  /**
+   * Stable identifier used to scope product accounts, permissions, and storage.
+   * It is an id the host's stack serves. A pairing or signing host runtime's
+   * `parseProductId` gives it for a name, such as one written under `dot` on
+   * a stack with another TLD.
+   */
   productId: ProductId;
   /** Trusted executable kind selected by the host; defaults to `App`. */
   executionKind?: ExecutableKind;
@@ -313,15 +318,40 @@ export interface RenderSink {
   onError?(error: Error): void;
 }
 
-/**
- * Demand on one product's worker crossed zero. `wanted: true` when the first
- * reference formed, so the host runs the worker; `wanted: false` when the last
- * one left, so the host may stop it.
- */
-export interface WorkerDemandChange {
-  productId: ProductId;
-  wanted: boolean;
+/** Starts and stops a particular instance of a product worker. */
+export interface WorkerEngine {
+  start(
+    productId: ProductId,
+    attempt: WorkerAttempt,
+    host: WorkerHost,
+  ): void | Promise<void>;
+  stop(productId: ProductId, attemptId: bigint): void;
 }
+
+/** The issuing host opens one execution for a current attempt. */
+export interface WorkerHost {
+  openWorkerExecution(attempt: WorkerAttempt): Promise<TrUApiProductProvider>;
+}
+
+/** One worker start and its module reports. */
+export interface WorkerAttempt {
+  readonly id: bigint;
+  moduleStarted(): void;
+  failed(reason: string): void;
+}
+
+/** Operations a consumer may borrow from a running worker. */
+export type WorkerExecution = Required<
+  Pick<
+    TrUApiProductProvider,
+    "publishChatAction" | "publishRendererAction" | "render"
+  >
+>;
+
+/** Availability reported by the shared Rust manager. */
+export type WorkerExecutionState =
+  | { state: "idle" | "pending" }
+  | { state: "running"; execution: WorkerExecution };
 
 export interface TrUApiProductProvider extends WireProvider, CoreAdmin {
   /**

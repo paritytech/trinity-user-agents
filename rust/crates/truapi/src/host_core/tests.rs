@@ -65,7 +65,8 @@ fn a_settings_change_to_account_access_ends_allow_once() {
 		..StubPlatform::default()
 	});
 	let runtime = activated_signing_runtime(platform.clone());
-	let (requester, target) = (ProductId::for_test("myapp.dot"), ProductId::for_test("peopl.dot"));
+	let (requester, target) =
+		(ProductId::for_test("myapp.testnet"), ProductId::for_test("peopl.testnet"));
 	let access = || {
 		futures::executor::block_on(runtime.role.accounts().consent().account_access(
 			&requester,
@@ -78,9 +79,7 @@ fn a_settings_change_to_account_access_ends_allow_once() {
 	let allowed_once = access();
 	futures::executor::block_on(runtime.set_permission_authorization_status(
 		&requester,
-		PermissionAuthorizationRequest::AccountAccess {
-			target_product_id: ProductId::for_test("peopl.dot"),
-		},
+		PermissionAuthorizationRequest::AccountAccess { target_product_id: target.clone() },
 		PermissionAuthorizationStatus::NotDetermined,
 	))
 	.expect("the reset is stored");
@@ -88,6 +87,80 @@ fn a_settings_change_to_account_access_ends_allow_once() {
 	assert_eq!(
 		(allowed_once, access(), platform.account_access_reviews.lock().unwrap().len()),
 		(PermissionAuthorizationStatus::Authorized, PermissionAuthorizationStatus::Denied, 2)
+	);
+}
+
+/// A status under a name the stack serves under another id is one no product
+/// reads: on a `testnet` stack the product `myapp.dot` names runs as
+/// `myapp.testnet`. A host that set one would take that product for changed,
+/// so the permission calls refuse the name, whether it is the product a
+/// status belongs to or a product the request names, and say which id the
+/// product has. An id the stack serves nothing under has only its record,
+/// which the host can still read.
+#[test]
+fn a_permission_call_refuses_a_name_the_stack_serves_under_another_id() {
+	use crate::platform::PermissionAuthorizationRequest;
+	use truapi::latest::{NftPurseOwner, RemotePermission, RemotePermissionRequest};
+
+	let runtime = activated_signing_runtime(Arc::new(StubPlatform::default()));
+	let access = |target: &str| PermissionAuthorizationRequest::AccountAccess {
+		target_product_id: ProductId::for_test(target),
+	};
+	let purse_of = |owner: &str| {
+		PermissionAuthorizationRequest::Remote(RemotePermissionRequest {
+			permission: RemotePermission::NftPurseRead {
+				owner: NftPurseOwner::Product(ProductId::for_test(owner)),
+			},
+		})
+	};
+	let read = |product_id: &str, request: PermissionAuthorizationRequest| {
+		futures::executor::block_on(
+			runtime.permission_authorization_status(&ProductId::for_test(product_id), request),
+		)
+		.map_err(|error| error.reason)
+	};
+	let read_all = |product_id: &str, requests: Vec<PermissionAuthorizationRequest>| {
+		futures::executor::block_on(
+			runtime.permission_authorization_statuses(&ProductId::for_test(product_id), requests),
+		)
+		.map_err(|error| error.reason)
+	};
+	let deny = |product_id: &str, request: PermissionAuthorizationRequest| {
+		futures::executor::block_on(runtime.set_permission_authorization_status(
+			&ProductId::for_test(product_id),
+			request,
+			PermissionAuthorizationStatus::Denied,
+		))
+		.map_err(|error| error.reason)
+	};
+	let refusal = |label: &str| {
+		format!(
+			"the testnet stack serves no product under the id {label}.dot, which names its \
+			 product {label}.testnet"
+		)
+	};
+
+	assert_eq!(
+		(
+			deny("myapp.dot", access("peopl.testnet")),
+			read("myapp.dot", access("peopl.testnet")),
+			read_all("myapp.dot", vec![access("peopl.testnet")]),
+			deny("myapp.testnet", access("peopl.dot")),
+			read("myapp.testnet", access("peopl.dot")),
+			read_all("myapp.testnet", vec![access("peopl.testnet"), access("peopl.dot")]),
+			read("myapp.testnet", purse_of("stash.dot")),
+			read("left.paseo", access("peopl.testnet")),
+		),
+		(
+			Err(refusal("myapp")),
+			Err(refusal("myapp")),
+			Err(refusal("myapp")),
+			Err(refusal("peopl")),
+			Err(refusal("peopl")),
+			Err(refusal("peopl")),
+			Err(refusal("stash")),
+			Ok(PermissionAuthorizationStatus::NotDetermined),
+		)
 	);
 }
 
@@ -387,6 +460,28 @@ fn a_cached_subtree_answers_without_reaching_the_wallet() {
 	// anything that reached for the wallet here would time out instead of
 	// answering, and no statement-store traffic says it did not try.
 	assert!(platform.sent_rpc.lock().expect("rpc list mutex poisoned").is_empty());
+}
+
+/// Kept subtrees are stored by product id, so one can name a product the
+/// stack does not serve. The host's lookup refuses that product rather than
+/// answering from the kept key.
+#[test]
+fn a_kept_subtree_of_an_unserved_product_is_not_returned() {
+	let platform = Arc::new(StubPlatform::default());
+	let (host_config, _) = runtime_config("myapp.dot");
+	let runtime =
+		HostRuntime::<PairingHost>::new(platform.clone(), host_config, Spawner::for_test());
+	let session = crate::test_support::sso_session_info();
+	install_session_after_boot(&runtime, &platform, session.clone());
+	let unserved = ProductId::for_test("foo.testnet");
+	runtime
+		.role
+		.accounts()
+		.cache_product_subtree_for_test(&session, &unserved, [9; 32]);
+
+	let error = futures::executor::block_on(runtime.product_subtree_public_key(&unserved, None))
+		.expect_err("an unserved product has no subtree");
+	assert_eq!(error.reason, "the dot stack serves no product under the id foo.testnet");
 }
 
 #[test]
@@ -851,7 +946,7 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 	);
 	let host = runtime.admin.product_runtime().clone();
 	assert!(
-		runtime.core.session_state().current().is_none(),
+		runtime.activity.core.session_state().current().is_none(),
 		"the fixture must be signed out for this test to mean anything"
 	);
 
@@ -893,13 +988,134 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 }
 
 #[test]
+fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() {
+	struct Engine {
+		starts: std::sync::mpsc::Sender<Arc<crate::WorkerAttempt>>,
+		first_start: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+	}
+	impl crate::WorkerEngine for Engine {
+		fn start(&self, _: &ProductId, attempt: Arc<crate::WorkerAttempt>) {
+			self.starts.send(attempt).unwrap();
+			let gate = self.first_start.lock().unwrap().take();
+			if let Some(gate) = gate {
+				gate.recv().unwrap();
+			}
+		}
+		fn stop(&self, _: &ProductId, _: u64) {}
+	}
+
+	struct Transport;
+	impl crate::WorkerTransport for Transport {
+		fn close(&self) {}
+	}
+
+	let (config, _) = runtime_config("worker.dot");
+	let host = Arc::new(HostRuntime::<PairingHost>::new(
+		Arc::new(StubPlatform::default()),
+		config,
+		Spawner::for_test(),
+	));
+	let (send, starts) = std::sync::mpsc::channel();
+	let (resume, gate) = std::sync::mpsc::channel();
+	assert!(
+		host.workers()
+			.install_engine(Arc::new(Engine { starts: send, first_start: Mutex::new(Some(gate)) }))
+	);
+	let product = ProductId::for_test("worker.dot");
+	let start = std::thread::spawn({
+		let host = host.clone();
+		let product = product.clone();
+		move || host.hold_worker(&product).unwrap()
+	});
+	let attempt = starts.recv().unwrap();
+	let connect = |execution: &Arc<crate::WorkerExecution>| {
+		let sink = Arc::new(RecordingSink::default());
+		let runtime = worker_product_runtime(&host, execution, sink.clone());
+		futures::executor::block_on(truapi::api::System::handshake(
+			runtime.admin.product_runtime().as_ref(),
+			&CallContext::default(),
+			truapi::versioned::system::HostHandshakeRequest::V1(v01::HostHandshakeRequest {
+				codec_version: truapi::WIRE_CODEC_VERSION,
+			}),
+		))
+		.unwrap();
+		(runtime, sink)
+	};
+	let (execution, (first, first_sink)) = host
+		.workers()
+		.open_execution::<_, crate::WorkerOpenError>(&attempt, |execution| {
+			let socket = connect(execution);
+			assert!(attempt.module_started());
+			assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
+			Ok(((execution.clone(), socket), Arc::new(Transport)))
+		})
+		.unwrap();
+	assert_eq!(host.workers().state(&product), crate::WorkerState::Running(execution.clone()));
+	let (second, second_sink) = connect(&execution);
+	let render = || {
+		execution.render(latest::ProductRendererRenderRequest {
+			context: latest::RenderContext::PocketCard { card_id: "weather".into() },
+			payload: vec![],
+		})
+	};
+	let _newest = render().unwrap();
+	assert!(first_sink.frames.lock().unwrap().is_empty());
+	assert_eq!(second_sink.frames.lock().unwrap().len(), 1);
+	drop(second);
+	let _remaining = render().unwrap();
+	assert_eq!(first_sink.frames.lock().unwrap().len(), 1);
+	first.dispose();
+	assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
+	assert!(matches!(render(), Err(ProductRuntimeError::NotConnected)));
+	let pending = host
+		.worker_product_runtime(&attempt, Arc::new(RecordingSink::default()))
+		.unwrap();
+	let tap = Arc::new(RecordingDebugSink::default());
+	pending.set_debug_sink(ChannelId("pending".into()), tap.clone());
+	let send_frame = || {
+		deliver_render_frame(
+			&pending,
+			"old",
+			crate::frame::MESSAGE_TYPE_INTERRUPT,
+			crate::frame::encode_clean_interrupt(),
+		)
+	};
+	let received = || {
+		tap.events
+			.lock()
+			.unwrap()
+			.iter()
+			.filter(|(_, dir, _)| *dir == FrameDirection::In)
+			.count()
+	};
+	send_frame();
+	assert_eq!(received(), 1);
+	host.workers().reload(&product);
+	send_frame();
+	assert_eq!(
+		received(),
+		1,
+		"the retired socket stops serving frames while start is still returning"
+	);
+	resume.send(()).unwrap();
+	let claim = start.join().unwrap();
+	assert!(
+		pending.disposed.load(Ordering::Acquire),
+		"even a socket that never handshook was disposed"
+	);
+	drop(claim);
+	assert!(matches!(render(), Err(ProductRuntimeError::Closed)));
+}
+
+#[test]
 fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	let (runtime, sink) = render_runtime();
 	let services = runtime.admin.product_runtime().connection().services();
 	let product = ProductId::for_test("worker.dot");
-	let owner = crate::WorkerHold::acquire(services, &product);
+	let owner =
+		crate::WorkerHold::acquire(services, &product).expect("the test stack serves the product");
 	let mut render = start_render(&runtime, "loyalty");
-	assert_eq!(services.worker_ledger.count(&product), 1);
+	assert_eq!(services.workers().count(&product), 1);
 
 	deliver_render_frame(
 		&runtime,
@@ -909,11 +1125,11 @@ fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	);
 	assert_eq!(poll_render(&mut render), core::task::Poll::Ready(None));
 	drop(render);
-	assert_eq!(services.worker_ledger.count(&product), 1);
+	assert_eq!(services.workers().count(&product), 1);
 
 	let _replacement = start_render(&runtime, "loyalty");
 	drop(owner);
-	assert_eq!(services.worker_ledger.count(&product), 0);
+	assert_eq!(services.workers().count(&product), 0);
 }
 
 /// A signed-out Worker runtime, which may render, and the sink holding the
@@ -1089,6 +1305,93 @@ fn poll_render(
 	render.poll_next_unpin(&mut cx)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pocket_renders_keep_the_last_delivered_tree_on_each_side() {
+	use futures::executor::block_on;
+	use truapi::latest::{PocketCardSide, RenderContext, RendererNode};
+
+	struct Store(crate::pocket_cards::PocketCards, Spawner);
+	impl PocketFaceStore for Store {
+		fn open_recorder(
+			&self,
+			product: &ProductId,
+			card: &str,
+			side: PocketCardSide,
+			_spawner: &Spawner,
+		) -> PocketFaceRecorder {
+			self.0.open_recorder(product, card, side, &self.1)
+		}
+	}
+
+	let (_dir, db) = crate::store::open_temporary_core_db();
+	let cards = block_on(crate::pocket_cards::PocketCards::open(db, Vec::new())).unwrap();
+	let product = ProductId::for_test("worker.dot");
+	let card = || "stamps".to_string();
+	block_on(cards.add(product.clone(), card(), "Stamps".into(), RendererNode::Nil)).unwrap();
+	let (config, _) = runtime_config(product.as_str());
+	let host = HostRuntime::<PairingHost>::new(
+		Arc::new(StubPlatform::default()),
+		config,
+		Spawner::for_test(),
+	);
+	let sink = Arc::new(RecordingSink::default());
+	let runtime = host.product_runtime(
+		ProductContext::new_with_execution(
+			product.clone(),
+			crate::platform::ExecutableKind::Worker,
+		),
+		sink.clone(),
+	);
+	let (schedule, writes) = std::sync::mpsc::channel();
+	let spawner = Spawner::with_test_scheduler(move |task| schedule.send(task).unwrap());
+	assert!(host.set_pocket_face_store(Arc::new(Store(cards.clone(), spawner))));
+	let image = |bytes| RendererNode::Image {
+		modifiers: Vec::new(),
+		props: v01::ImageProps { source: v01::ImageSource::Inline(bytes), fit: None },
+	};
+	let front = RendererNode::String { text: "Stamps: 3".into() };
+	let back = image(Vec::new());
+	let widget = RendererNode::String { text: "Widget".into() };
+	for (context, trees) in [
+		(
+			RenderContext::PocketCard { card_id: card() },
+			vec![(RendererNode::Nil, RendererNode::Nil), (front.clone(), front.clone())],
+		),
+		(
+			RenderContext::PocketCardBack { card_id: card() },
+			vec![(image(b"<svg/>".to_vec()), back.clone())],
+		),
+		(RenderContext::InputWidget { candidate_id: card() }, vec![(widget.clone(), widget)]),
+	] {
+		let index = sink.frames.lock().unwrap().len();
+		let mut render = runtime
+			.control()
+			.render(latest::ProductRendererRenderRequest { context, payload: vec![] })
+			.unwrap();
+		let request_id = render_request_id(&sink, index);
+		for (tree, delivered) in trees {
+			let item = truapi::versioned::renderer::ProductRendererRenderItem::V1(tree);
+			deliver_render_frame(
+				&runtime,
+				&request_id,
+				crate::frame::MESSAGE_TYPE_RECEIVE,
+				item.encode(),
+			);
+			assert_eq!(poll_render(&mut render), core::task::Poll::Ready(Some(Ok(delivered))));
+		}
+	}
+	crate::test_support::finish(
+		Duration::from_secs(2),
+		futures::future::join_all(writes.try_iter()),
+	);
+	let kept = |side| block_on(cards.face(product.clone(), card(), side)).unwrap();
+	assert_eq!(
+		(kept(PocketCardSide::Front), kept(PocketCardSide::Back)),
+		(Some(front), Some(back))
+	);
+}
+
 #[test]
 fn a_back_press_reaches_only_a_connection_that_drew_that_back() {
 	// A product whose SDK cannot decode a back press would lose every later
@@ -1153,7 +1456,8 @@ fn a_rendered_tree_reaches_the_host_without_refused_inline_image_bytes() {
 		props: v01::ImageProps { source: v01::ImageSource::Inline(bytes), fit: None },
 	};
 
-	let item = truapi::versioned::renderer::ProductRendererRenderItem::V1(image(b"<svg/>".to_vec()));
+	let item =
+		truapi::versioned::renderer::ProductRendererRenderItem::V1(image(b"<svg/>".to_vec()));
 	deliver_render_frame(
 		&runtime,
 		&render_request_id(&sink, 0),
@@ -1447,14 +1751,14 @@ fn retired_worker_operation_calls_cannot_create_or_release_references() {
 	};
 
 	let host = activated_signing_runtime(Arc::new(StubPlatform::default()));
-	let product_id = ProductId::for_test("worker.dot");
+	let product_id = ProductId::for_test("worker.testnet");
 	let product = ProductContext::new_with_execution(
 		product_id.clone(),
 		crate::platform::ExecutableKind::Worker,
 	);
 	let sink = Arc::new(RecordingSink::default());
 	let worker = host.product_runtime(product, sink.clone());
-	let claim = host.hold_worker(&product_id);
+	let claim = host.hold_worker(&product_id).expect("the test stack serves the product");
 	for (method_id, message_type, value) in [
 		(0, MESSAGE_TYPE_REQUEST, (0u8, None::<String>).encode()),
 		(1, MESSAGE_TYPE_REQUEST, (0u8, 1u32).encode()),
@@ -1481,10 +1785,10 @@ fn retired_worker_operation_calls_cannot_create_or_release_references() {
 		};
 		let reply = sink.frames.lock().unwrap().pop();
 		assert_eq!(reply, Some(response.encode()));
-		assert_eq!(host.worker_ledger().count(&product_id), 1);
+		assert_eq!(host.workers().count(&product_id), 1);
 	}
 	drop(claim);
-	assert_eq!(host.worker_ledger().count(&product_id), 0);
+	assert_eq!(host.workers().count(&product_id), 0);
 }
 
 #[test]
@@ -1548,7 +1852,7 @@ fn the_device_pairing_observer_is_installed_once() {
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		crate::test_support::paseo_test_stack(),
+		crate::test_support::dot_test_stack(),
 	)
 	.expect("signing host config is valid");
 	let runtime = HostRuntime::<SigningHost>::new(
@@ -2071,14 +2375,17 @@ fn a_signing_host_takes_a_manifest_miss_to_the_chain() {
 	);
 }
 
-/// Write a value for each of two products, so a clear can show it removed
-/// only the cleared product's. The kept id starts with the cleared one, so
-/// matching on the bare id would remove both.
-fn seed_two_products(platform: &StubPlatform) -> (String, String) {
+/// Write a value for `myapp.<tld>` and for another product under `tld`, so a
+/// clear can show it removed only the cleared product's. The kept id starts
+/// with the cleared one, so matching on the bare id would remove both.
+fn seed_two_products(platform: &StubPlatform, tld: &str) -> (String, String) {
 	use crate::platform::{ProductStorage, ProductStorageKey};
 
-	let cleared = ProductStorageKey::new(ProductId::for_test("myapp.dot"), "theme").encode();
-	let kept = ProductStorageKey::new(ProductId::for_test("myapp.dotapp.dot"), "theme").encode();
+	let stored_by = |product_id: String| {
+		ProductStorageKey::new(ProductId::for_test(&product_id), "theme").encode()
+	};
+	let cleared = stored_by(format!("myapp.{tld}"));
+	let kept = stored_by(format!("myapp.{tld}app.{tld}"));
 	futures::executor::block_on(async {
 		platform.write(cleared.clone(), vec![1]).await.expect("seed write");
 		platform.write(kept.clone(), vec![2]).await.expect("seed write");
@@ -2099,7 +2406,7 @@ fn forgetting_a_product_on_a_pairing_host_clears_its_storage() {
 	let (host_config, _) = runtime_config("myapp.dot");
 	let runtime =
 		HostRuntime::<PairingHost>::new(platform.clone(), host_config, Spawner::for_test());
-	let (cleared, kept) = seed_two_products(&platform);
+	let (cleared, kept) = seed_two_products(&platform, "dot");
 
 	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.dot")))
 		.expect("clear product state");
@@ -2112,10 +2419,43 @@ fn forgetting_a_product_on_a_pairing_host_clears_its_storage() {
 fn forgetting_a_product_on_a_signing_host_clears_its_storage() {
 	let platform = Arc::new(StubPlatform::default());
 	let runtime = activated_signing_runtime(platform.clone());
-	let (cleared, kept) = seed_two_products(&platform);
+	let (cleared, kept) = seed_two_products(&platform, "testnet");
 
-	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.dot")))
+	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.testnet")))
 		.expect("clear product state");
 
 	assert_eq!(stored_values(&platform, [&cleared, &kept]), [None, Some(vec![2])]);
+}
+
+/// A host administers stored state under the id it names, served or not. So
+/// it can clear what was kept under a `dot` id on a stack that serves that
+/// name under its own TLD, and under another network's id, and neither clear
+/// touches the stack's own product of that name.
+#[test]
+fn a_host_clears_what_was_stored_under_an_id_the_stack_does_not_serve() {
+	use crate::platform::{ProductStorage, ProductStorageKey};
+
+	let platform = Arc::new(StubPlatform::default());
+	let runtime = activated_signing_runtime(platform.clone());
+	let stored_by = |product_id: &str| {
+		ProductStorageKey::new(ProductId::for_test(product_id), "theme").encode()
+	};
+	let keys = ["myapp.testnet", "myapp.dot", "left.paseo"].map(stored_by);
+	futures::executor::block_on(async {
+		for key in &keys {
+			platform.write(key.clone(), vec![1]).await.expect("seed write");
+		}
+	});
+	let stored = || {
+		let storage = platform.local_storage.lock().expect("local storage mutex poisoned");
+		keys.clone().map(|key| storage.contains_key(&key))
+	};
+
+	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.dot")))
+		.expect("clear product state");
+	assert_eq!(stored(), [true, false, true]);
+
+	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("left.paseo")))
+		.expect("clear product state");
+	assert_eq!(stored(), [true, false, false]);
 }

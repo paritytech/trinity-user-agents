@@ -89,7 +89,7 @@ Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrU
 
 ## Shared product workers
 
-Pass a `NativeWorkerEngine` as `workerEngine` when creating the runtime. A host that runs its workers in WebViews implements it with its WebView host. Rust asks the host to start one WebView for the first claim on a product. The host opens an execution through that startup attempt, loads the worker module and acknowledges the same execution. Rust publishes the ready execution to Chat and Pocket.
+Pass a `WorkerEngine` as `workerEngine` when creating the runtime. A host that runs its workers in WebViews implements it with its WebView host. Rust asks the host to start one WebView for the first claim on a product. The engine opens the execution on the issuing host using its startup attempt, loads the worker module and acknowledges the same execution. Rust publishes the ready execution to Chat and Pocket.
 
 A consumer calls `claimWorker(productId)` and holds the returned claim for as long as it needs the worker. Call `claim.waitForExecution()` to wait for that product’s ready execution. Collect `workerExecutionState(productId)` to follow startup and retries. The running execution exposes Chat and renderer operations. Call `claim.release()` when the consumer leaves. Releasing the same claim twice is safe. Rust requests WebView disposal when the last claim or core-held reference ends.
 
@@ -143,8 +143,8 @@ val runtime = TrUAPIHostRuntime(
 // Chat needs an active session; without one every Chat call answers `Denied`.
 runtime.activateLocalSession(secret)
 
-// In NativeWorkerEngine.start(productId, attempt):
-val execution = attempt.openExecution(bridge, chat = MyChatBridge(store), game = null)
+// In WorkerEngine.start(productId, attempt, host):
+val execution = host.openWorkerExecution(attempt, bridge, chat = MyChatBridge(store), game = null)
 val endpoint = execution.startWsBridge()
 val bootstrap = LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token)
 ```
@@ -197,7 +197,7 @@ Android intercepts HTTP requests natively, including scripts and images, and cal
 
 The main frame retains `window.__HOST_WEBVIEW_MARK__` for deployed products that use it to select native navigation or storage. New products should use the SDK's container detection.
 
-The Rust core handles the wire protocol directly. Outbound responses and host-side capability callbacks (`navigateTo`, `pushNotification`, `cancelNotification`, `devicePermission`, `setExpandedCardFaceShown`, `setExpandedCardBackShown`, `remotePermission`, `authStateChanged`, core storage, chain JSON-RPC, `confirmUserAction`, `confirmPermission`, preimage lookup, theme, `featureSupported`, `storage`) reach the embedder through `HostBridge`. Bulletin preimage build/sign/submit now happens inside the core, so the host only serves `lookupPreimage`.
+The Rust core handles the wire protocol directly. Outbound responses and host-side capability callbacks (`navigateTo`, `pushNotification`, `cancelNotification`, `devicePermission`, `setExpandedCardCovered`, `turnExpandedCard`, `remotePermission`, `authStateChanged`, core storage, chain JSON-RPC, `confirmUserAction`, `confirmPermission`, preimage lookup, theme, `featureSupported`, `storage`) reach the embedder through `HostBridge`. Bulletin preimage build/sign/submit now happens inside the core, so the host only serves `lookupPreimage`.
 
 ## Permissions split
 

@@ -45,7 +45,7 @@ class WorkerReferenceTest {
         val bridge = InertHostBridge(context)
         val workers = InstrumentedWorkerHost()
         TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
-            val product = ProductId.parse("worker.paseo").getOrThrow()
+            val product = ProductId.parse("worker.testnet").getOrThrow()
             val chat = runtime.claimWorker(product)
             val pocket = runtime.claimWorker(product)
             withTimeout(10_000) {
@@ -65,14 +65,14 @@ class WorkerReferenceTest {
     @Test
     fun chatAndPocketOwnTheWorkerWhileARenderCanStillBeOpenAtLastRelease() = runBlocking {
         directory.mkdirs()
-        val product = ProductId.parse("worker.paseo").getOrThrow()
+        val product = ProductId.parse("worker.testnet").getOrThrow()
         val bridge = InertHostBridge(context)
         val workers = InstrumentedWorkerHost()
         TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
             val chat = runtime.claimWorker(product)
             val pocket = runtime.claimWorker(product)
-            val attempt = workers.awaitAttempt()
-            attempt.openExecution(bridge, null, null).use { execution ->
+            val (attempt, host) = workers.awaitStart()
+            host.openWorkerExecution(attempt, bridge).use { execution ->
                 val endpoint = execution.startWsBridge()
                 val received = Channel<ByteString>(Channel.UNLIMITED)
                 val client = OkHttpClient()

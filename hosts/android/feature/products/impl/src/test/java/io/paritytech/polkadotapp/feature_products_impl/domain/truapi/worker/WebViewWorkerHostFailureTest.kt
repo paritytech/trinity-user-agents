@@ -12,20 +12,23 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
-import uniffi.truapi.NativeWorkerAttempt
+import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WebViewWorkerHostFailureTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
-    private val attempt = mockk<NativeWorkerAttempt>(relaxUnitFun = true) { every { id() } returns 1uL }
+    private val attempt = mockk<WorkerAttempt> {
+        every { id() } returns 1uL
+        every { failed(any()) } returns true
+    }
     private val resolver = mockk<ProductScriptResolver>()
 
     @Test
     fun `script resolution failure is reported to the attempt that requested it`() = runTest {
         coEvery { resolver.resolveWorker(productId) } returns Result.failure(IllegalStateException("unavailable"))
 
-        createHost().start(productId, attempt)
+        createHost().start(productId, attempt, mockk(relaxed = true))
         advanceUntilIdle()
 
         verify(exactly = 1) { attempt.failed("unavailable") }
@@ -40,7 +43,7 @@ class WebViewWorkerHostFailureTest {
         }
         val host = createHost()
 
-        host.start(productId, attempt)
+        host.start(productId, attempt, mockk(relaxed = true))
         advanceUntilIdle()
         host.stop(productId, attempt.id())
         advanceUntilIdle()

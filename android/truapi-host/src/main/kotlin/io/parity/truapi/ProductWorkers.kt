@@ -10,8 +10,9 @@ import kotlinx.coroutines.selects.select
 import uniffi.truapi.ChatRoom
 import uniffi.truapi.HostChatActionSubscribeItem
 import uniffi.truapi.HostRendererActionSubscribeItem
-import uniffi.truapi.NativeWorkerAttempt
-import uniffi.truapi.NativeWorkerClaim
+import uniffi.truapi.NativeTrUApiHostRuntime
+import uniffi.truapi.WorkerAttempt
+import uniffi.truapi.WorkerHold
 import uniffi.truapi.NativeWorkerExecution
 import uniffi.truapi.NativeWorkerExecutionState
 import uniffi.truapi.ProductRendererRenderRequest
@@ -20,15 +21,18 @@ import uniffi.truapi.RenderContext
 import uniffi.truapi.RendererNode
 
 /** Open the execution for this WebView startup attempt. */
-fun NativeWorkerAttempt.openExecution(
+fun NativeTrUApiHostRuntime.openWorkerExecution(
+    attempt: WorkerAttempt,
     bridge: HostBridge,
-    chat: ChatHostBridge?,
-    game: GameHostBridge?,
-): TrUAPIProductExecution = openExecutionWithBridges(bridge, chat, game, ::openExecution)
+    chat: ChatHostBridge? = null,
+    game: GameHostBridge? = null,
+): TrUAPIProductExecution = openExecutionWithBridges(bridge, chat, game) { callbacks ->
+    openWorkerExecution(attempt, callbacks)
+}
 
 /** Keeps a reference to one product's worker until released. */
 class WorkerClaim internal constructor(
-    private val native: NativeWorkerClaim,
+    private val native: WorkerHold,
     private val states: Flow<WorkerExecutionState>,
 ) : AutoCloseable {
     private val released = CompletableDeferred<Unit>()

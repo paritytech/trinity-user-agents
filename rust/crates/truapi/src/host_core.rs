@@ -12,7 +12,7 @@
 use std::{
 	collections::HashMap,
 	sync::{
-		Arc, Mutex,
+		Arc, Mutex, OnceLock,
 		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	time::Duration,
@@ -22,7 +22,8 @@ use crate::platform::{
 	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
 	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
-	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, TopUpPlatform,
+	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, Stack,
+	TopUpPlatform,
 };
 use futures::{
 	StreamExt,
@@ -39,13 +40,13 @@ use truapi::{
 use crate::{
 	Spawner,
 	frame::ProtocolMessage,
-	host_logic::{root_entropy::RootEntropy, worker::WorkerLedger},
+	host_logic::root_entropy::RootEntropy,
 	runtime::{
 		AccountHolder, ActionChannel, AuthorityError, DEFAULT_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		DevicePairingObserver, FundingProviderLink, HostAccounts, HostRole, HostSession,
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
-		SsoAccountHolderService,
+		SsoAccountHolderService, worker_manager::WorkerManager,
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
@@ -60,6 +61,21 @@ use crate::{
 pub trait FrameSink: Send + Sync {
 	/// Emit one SCALE-encoded [`ProtocolMessage`] frame.
 	fn emit_frame(&self, frame: Vec<u8>);
+}
+
+/// Receives each tree delivered by one Pocket render. Dropping it flushes the last face.
+pub type PocketFaceRecorder = Box<dyn FnMut(&latest::RendererNode) + Send>;
+
+/// Storage for the latest rendered faces that Pocket displays offline.
+pub trait PocketFaceStore: Send + Sync {
+	/// Start recording one side of a card until its render ends.
+	fn open_recorder(
+		&self,
+		product_id: &ProductId,
+		card_id: &str,
+		side: latest::PocketCardSide,
+		spawner: &Spawner,
+	) -> PocketFaceRecorder;
 }
 
 /// Dev-only sink that observes host debug events at the core's two frame choke
@@ -231,6 +247,12 @@ impl<Role> HostRuntime<Role> {
 		self.services.install_pocket_platform(platform)
 	}
 
+	/// Install storage for Pocket renders started after this call. Returns whether this
+	/// call installed the store. A host keeps the same store for its lifetime.
+	pub fn set_pocket_face_store(&self, store: Arc<dyn PocketFaceStore>) -> bool {
+		self.services.install_pocket_face_store(store)
+	}
+
 	/// Install the host's [`FundingPlatform`], the native funding overlay.
 	///
 	/// Set-once. Returns whether this call installed it. Call it before
@@ -312,25 +334,25 @@ impl<Role> HostRuntime<Role> {
 		self.services.contact_handle_cache.clear();
 	}
 
-	/// Reference counts per product worker, shared by every connection of
-	/// this host.
-	pub fn worker_ledger(&self) -> &WorkerLedger {
-		&self.services.worker_ledger
+	/// The stack this host runs.
+	pub fn stack(&self) -> &Stack {
+		self.services.stack()
+	}
+
+	/// The worker manager shared by all connections and core operations on this host.
+	pub fn workers(&self) -> &WorkerManager {
+		self.services.workers()
 	}
 
 	/// Hold the product's worker until this reference is dropped.
 	///
 	/// The first reference requests startup and the last release requests a stop.
-	pub fn hold_worker(&self, product_id: &ProductId) -> crate::WorkerHold {
+	/// A product the stack does not serve is logged and gets no hold, since its
+	/// worker can never open.
+	pub fn hold_worker(&self, product_id: &ProductId) -> Option<crate::WorkerHold> {
 		crate::WorkerHold::acquire(&self.services, product_id)
-	}
-
-	/// Report that a worker attempt stopped without being asked to.
-	///
-	/// While something holds the worker and `attempt` is still its current one, the worker is
-	/// started again, with a growing wait when it keeps crashing.
-	pub fn worker_attempt_exited(&self, product_id: &ProductId, attempt: u64) {
-		self.services.worker_attempt_exited(product_id, attempt);
+			.inspect_err(|error| tracing::warn!(%error, "worker reference for an unserved product"))
+			.ok()
 	}
 }
 
@@ -351,6 +373,23 @@ impl<Role: HostRole> HostRuntime<Role> {
 		sink: Arc<dyn FrameSink>,
 	) -> ProductRuntime {
 		self.connect_product(product, ConnectionAdapters::from_services(&self.services), sink)
+	}
+
+	/// Build a transport connection for a worker on this host. A successful product handshake
+	/// makes the connection available to callers. Disposing it removes only that connection.
+	pub fn worker_product_runtime(
+		&self,
+		attempt: &crate::WorkerAttempt,
+		sink: Arc<dyn FrameSink>,
+	) -> Option<ProductRuntime> {
+		if !crate::runtime::worker_manager::belongs_to(attempt, self.workers()) {
+			return None;
+		}
+		let execution = crate::runtime::worker_manager::reserved_execution(attempt)?;
+		if !execution.is_current() {
+			return None;
+		}
+		Some(worker_product_runtime(self, &execution, sink))
 	}
 
 	fn connect_product(
@@ -437,6 +476,10 @@ impl<Role: HostRole> HostRuntime<Role> {
 	/// A device capability also resolves the host application's OS gate, so an
 	/// OS refusal reads as `Denied` whatever is stored. Remote,
 	/// identity-disclosure and account-access decisions have no OS gate.
+	///
+	/// Fails for a `dot` name on a stack with another TLD, as the product or
+	/// in the request, as the two calls below do: the stack keeps that
+	/// product's statuses under its own id.
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.permission_authorization_status", product_id = %product_id))]
 	pub async fn permission_authorization_status(
 		&self,
@@ -544,8 +587,10 @@ impl HostRuntime<PairingHost> {
 	/// product storage, while preserving the active session and unrelated
 	/// products.
 	///
-	/// Stop the product's executions first: a value a running execution
-	/// writes after the clear is kept.
+	/// Clears what is kept under exactly `product_id`, whether or not the
+	/// stack serves it, so a host can drop what an id it no longer runs left
+	/// behind. Stop the product's executions first: a value a running
+	/// execution writes after the clear is kept.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.clear_product_state", %product_id))]
 	pub async fn clear_product_state(
 		&self,
@@ -586,6 +631,9 @@ impl HostRuntime<PairingHost> {
 
 	/// Resolve `product_id`'s hard-subtree public key from the cache, the
 	/// persisted slot, or the Account Holder. `timeout_ms` bounds that wait.
+	///
+	/// `None` while signed out, answered before any other check. Fails for a
+	/// product the stack does not serve, whatever subtree was kept for it.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.product_subtree_public_key"))]
 	pub async fn product_subtree_public_key(
 		&self,
@@ -687,7 +735,8 @@ impl HostRuntime<SigningHost> {
 	}
 
 	/// The product's hard-subtree public key, derived from the active session
-	/// root, or `None` while no session is active.
+	/// root, or `None` while no session is active, answered before any other
+	/// check. Fails for a product the stack does not serve.
 	///
 	/// A signing host holds the root, so it answers this locally where a
 	/// pairing host has to ask the Account Holder.
@@ -1071,7 +1120,9 @@ impl HostRuntime<SigningHost> {
 		};
 		start_materials(&self.services, db.clone());
 		let signer = Arc::new(Arc::downgrade(&self.role));
-		let Some(engine) = start_durable_engine(&self.services, db.clone(), signer) else {
+		let claim_builder = Arc::new(Arc::downgrade(&self.role));
+		let Some(engine) = start_durable_engine(&self.services, db.clone(), signer, claim_builder)
+		else {
 			return;
 		};
 		self.start_nft_purses(db, engine);
@@ -1279,10 +1330,14 @@ impl HostRuntime<SigningHost> {
 	/// clear the values it wrote to product storage, while preserving
 	/// unrelated products.
 	///
-	/// Stop the product's executions first: a value a running execution
-	/// writes after the clear is kept.
+	/// Clears what is kept under exactly `product_id`, whether or not the
+	/// stack serves it. Stop the product's executions first: a value a
+	/// running execution writes after the clear is kept.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.clear_product_state", %product_id))]
-	pub async fn clear_product_state(&self, product_id: &ProductId) -> Result<(), v01::GenericError> {
+	pub async fn clear_product_state(
+		&self,
+		product_id: &ProductId,
+	) -> Result<(), v01::GenericError> {
 		self.role.clear_product_state(product_id);
 		self.services
 			.platform
@@ -1427,31 +1482,34 @@ fn materials(services: &Arc<RuntimeServices>, db: crate::store::Db) -> crate::ma
 	crate::materials::Materials::new(db, Arc::new(bulletin), timer, services.spawner.clone())
 }
 
-/// Installs the durable transaction engine over `db`, reports its pending
-/// work and starts its submissions. `None` when an engine is already
-/// installed.
+/// Installs the durable transaction engine over `db` and the PGAS claims
+/// registered with it, reports its pending work and starts its submissions.
+/// `None` when an engine is already installed.
 #[cfg(not(target_arch = "wasm32"))]
 fn start_durable_engine(
 	services: &Arc<RuntimeServices>,
 	db: crate::store::Db,
 	signer: Arc<dyn crate::nft::ItemSigner>,
+	claim_builder: Arc<dyn crate::pgas_claims::PgasClaimBuilder>,
 ) -> Option<Arc<crate::durable::DurableTxEngine>> {
-	let engine = durable_engine(services, db, signer);
+	let engine = durable_engine(services, db, signer, claim_builder);
 	if !services.install_durable_engine(engine.clone()) {
 		return None;
 	}
+	services.install_pgas_claims(crate::pgas_claims::PgasClaims::new(engine.clone()));
 	forward_durable_work(services, &engine);
 	Some(engine)
 }
 
 /// The durable transaction engine over `db`, reading and submitting through
-/// the runtime's chain connections. It serves NFT transfers when an Asset Hub
-/// genesis is configured.
+/// the runtime's chain connections. It serves PGAS claims, and NFT transfers
+/// when an Asset Hub genesis is configured.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_engine(
 	services: &RuntimeServices,
 	db: crate::store::Db,
 	signer: Arc<dyn crate::nft::ItemSigner>,
+	claim_builder: Arc<dyn crate::pgas_claims::PgasClaimBuilder>,
 ) -> Arc<crate::durable::DurableTxEngine> {
 	use crate::{
 		durable::{DurableDeps, DurableTxEngine},
@@ -1459,7 +1517,7 @@ fn durable_engine(
 	};
 
 	let chain = Arc::new(services.chain.clone());
-	let registry = durable_registry(services, signer);
+	let registry = durable_registry(services, signer, claim_builder);
 	DurableTxEngine::new(DurableDeps {
 		db,
 		registry,
@@ -1472,17 +1530,23 @@ fn durable_engine(
 	})
 }
 
-/// The domains the durable engine serves: NFT transfers, on the
-/// Asset Hub that runs the Scarcity pallet. They need encrypted storage, which
-/// keeps the secrets of imported item keys.
+/// The domains the durable engine serves, on Asset Hub: PGAS claims that
+/// `claim_builder` builds, and NFT transfers on the Scarcity pallet. NFT
+/// transfers need encrypted storage, which keeps the secrets of imported item
+/// keys.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_registry(
 	services: &RuntimeServices,
 	signer: Arc<dyn crate::nft::ItemSigner>,
+	claim_builder: Arc<dyn crate::pgas_claims::PgasClaimBuilder>,
 ) -> crate::durable::DurableRegistry {
-	use crate::nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers};
+	use crate::{
+		nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers},
+		pgas_claims::with_pgas_claims,
+	};
 
-	let registry = crate::durable::DurableRegistry::new();
+	let genesis = services.asset_hub_chain_genesis_hash().into();
+	let registry = with_pgas_claims(crate::durable::DurableRegistry::new(), genesis, claim_builder);
 	let Some(encrypted) = services.encrypted_storage() else {
 		tracing::warn!("no encrypted storage set, NFT transfers are off");
 		return registry;
@@ -1625,6 +1689,33 @@ impl HostRuntime<SigningHost> {
 	}
 }
 
+/// Action streams shared by every connection of a worker execution.
+#[derive(Clone)]
+pub struct ConnectionActions {
+	pub chat: Arc<ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
+	pub renderer: Arc<ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>>,
+	pub renderer_failures:
+		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
+}
+
+impl Default for ConnectionActions {
+	fn default() -> Self {
+		Self {
+			chat: Arc::new(ActionChannel::chat()),
+			renderer: Arc::new(ActionChannel::renderer()),
+			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
+		}
+	}
+}
+
+impl ConnectionActions {
+	pub fn close(&self) {
+		self.chat.close();
+		self.renderer.close();
+		self.renderer_failures.close();
+	}
+}
+
 /// Adapters scoped to one product connection: the platform serving its
 /// syscalls, the optional native Chat adapter, and the connection's
 /// host-fed action streams. Non-native connections use [`Self::from_services`].
@@ -1642,10 +1733,7 @@ pub struct ConnectionAdapters {
 	pub permission_status: Option<Arc<dyn PermissionStatusHost>>,
 	/// SDK and internal network connections must share an execution's one-use grants.
 	pub permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
-	pub chat: Arc<ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
-	pub renderer: Arc<ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>>,
-	pub renderer_failures:
-		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
+	pub actions: ConnectionActions,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -1655,14 +1743,16 @@ pub struct ConnectionAdapters {
 impl ConnectionAdapters {
 	/// Default adapters for a connection without native scoping.
 	pub fn from_services(services: &RuntimeServices) -> Self {
+		Self::with_actions(services, ConnectionActions::default())
+	}
+
+	fn with_actions(services: &RuntimeServices, actions: ConnectionActions) -> Self {
 		Self {
 			platform: services.platform.clone(),
 			chat_platform: services.chat_platform.clone(),
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
-			chat: Arc::new(ActionChannel::chat()),
-			renderer: Arc::new(ActionChannel::renderer()),
-			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
+			actions,
 			pocket_platform: services.pocket_platform(),
 			expanded_card: None,
 			game_platform: services.game_platform(),
@@ -1840,16 +1930,40 @@ fn subtree_timeout(timeout_ms: Option<u32>) -> Duration {
 /// connection and handles byte-frame ingress, response/subscription egress, and
 /// in-flight dispatch cancellation on dispose.
 pub struct ProductRuntime {
-	core: TrUApiCore,
+	worker_socket: OnceLock<Arc<dyn crate::runtime::worker_manager::WorkerSocket>>,
+	activity: Arc<ConnectionActivity>,
 	admin: HostAdmin,
 	transport: Arc<SinkTransport>,
 	host_subscriptions: Arc<HostInitiatedSubscriptionManager>,
-	/// How the funding registry calls this connection, when it is a worker's,
-	/// with the product it calls.
-	funding_link: Option<(ProductId, Arc<dyn FundingProviderLink>)>,
 	disposed: Arc<AtomicBool>,
-	in_flight: Mutex<HashMap<u64, AbortHandle>>,
 	next_dispatch_id: AtomicU64,
+}
+
+struct ConnectionActivity {
+	core: TrUApiCore,
+	funding_link: Option<(ProductId, Arc<dyn FundingProviderLink>)>,
+	in_flight: Mutex<HashMap<u64, AbortHandle>>,
+}
+
+struct WorkerSocket {
+	control: ProductRuntimeControl,
+	activity: Arc<ConnectionActivity>,
+}
+
+impl crate::runtime::worker_manager::WorkerSocket for WorkerSocket {
+	fn render(
+		&self,
+		request: latest::ProductRendererRenderRequest,
+	) -> Result<
+		truapi::Subscription<v01::RendererNode, truapi::CallError<v01::GenericError>>,
+		ProductRuntimeError,
+	> {
+		self.control.render(request)
+	}
+
+	fn dispose(&self) {
+		self.activity.dispose(&self.control);
+	}
 }
 
 /// Host-facing control handle for pushing native events into one concrete
@@ -1866,14 +1980,70 @@ pub struct ProductRuntimeControl {
 /// only a footer context, which a product docks through a v0.2 call, goes out as V2.
 const RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES: u8 = 1;
 
+pub fn worker_product_runtime<Role: HostRole>(
+	host: &HostRuntime<Role>,
+	execution: &Arc<crate::WorkerExecution>,
+	sink: Arc<dyn FrameSink>,
+) -> ProductRuntime {
+	let adapters = ConnectionAdapters::with_actions(
+		&host.services,
+		crate::runtime::worker_manager::actions(execution),
+	);
+	configure_worker_chat(host, execution, adapters.chat_platform.is_some(), None);
+	let product =
+		ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
+	let runtime = host.connect_product(product, adapters, sink);
+	bind_worker_connection(&runtime, execution);
+	runtime
+}
+
+pub fn configure_worker_chat<Role: HostRole>(
+	host: &HostRuntime<Role>,
+	execution: &crate::WorkerExecution,
+	supported: bool,
+	rooms: Option<std::sync::Weak<dyn crate::runtime::worker_manager::WorkerChatRooms>>,
+) {
+	crate::runtime::worker_manager::configure_chat(
+		execution,
+		host.role.host_session().session_state(),
+		supported,
+		rooms,
+	);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn connect_worker(execution: &Arc<crate::WorkerExecution>, runtime: &ProductRuntime) {
+	bind_worker_connection(runtime, execution).connected();
+}
+
+fn bind_worker_connection<'a>(
+	product: &'a ProductRuntime,
+	execution: &Arc<crate::WorkerExecution>,
+) -> &'a Arc<crate::runtime::worker_manager::WorkerConnection> {
+	let revoked = crate::runtime::worker_manager::revocation(execution);
+	product.transport.worker_revoked.get_or_init(|| revoked.clone());
+	let socket = product.worker_socket.get_or_init(|| {
+		Arc::new(WorkerSocket { control: product.control(), activity: product.activity.clone() })
+	});
+	let binding = product.admin.product_runtime.connection().bind_worker(
+		execution,
+		socket,
+		product.disposed.clone(),
+	);
+	if revoked.load(Ordering::Acquire) {
+		product.dispose();
+	}
+	binding
+}
+
 impl ProductRuntimeControl {
-	/// Whether the peer can still receive frames through this connection.
-	pub fn is_connected(&self) -> bool {
-		!self.disposed.load(Ordering::Acquire)
+	/// Whether the product connection behind this control has ended.
+	pub fn is_disposed(&self) -> bool {
+		self.transport.is_closed()
 	}
 
 	fn connection(&self) -> Result<&ProductConnection, ProductRuntimeError> {
-		if !self.is_connected() {
+		if self.is_disposed() {
 			return Err(ProductRuntimeError::Closed);
 		}
 		Ok(&self.connection)
@@ -1933,31 +2103,48 @@ impl ProductRuntimeControl {
 		truapi::Subscription<v01::RendererNode, truapi::CallError<v01::GenericError>>,
 		ProductRuntimeError,
 	> {
-		self.connection()?.renderer_access()?;
-		let mut back = match &request.context {
-			truapi::latest::RenderContext::PocketCardBack { card_id } => {
-				Some((self.connection.clone(), card_id.clone()))
+		use core::task::{Poll, ready};
+		use latest::{PocketCardSide, RenderContext};
+		let connection = self.connection()?;
+		connection.renderer_access()?;
+		let (mut record, mut back) = match &request.context {
+			RenderContext::PocketCard { card_id } => {
+				(connection.record_pocket_face(card_id, PocketCardSide::Front), None)
 			},
-			_ => None,
+			RenderContext::PocketCardBack { card_id } => (
+				connection.record_pocket_face(card_id, PocketCardSide::Back),
+				Some((self.connection.clone(), card_id.clone())),
+			),
+			_ => (None, None),
 		};
 		let request = truapi::versioned::renderer::ProductRendererRenderRequest::from_latest(
 			request,
 			RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES,
 		);
 		let transport: Arc<dyn Transport> = self.transport.clone();
-		let stream = crate::generated::dispatcher::renderer_render(
+		let mut stream = crate::generated::dispatcher::renderer_render(
 			&self.host_subscriptions,
 			transport,
 			request,
 		);
-		let stream = stream.map(move |item| {
-			let first_back = back.take();
-			let mut node = item.map_err(crate::interrupt::interrupt_into_latest)?.into_latest();
-			node.clear_refused_inline_images();
-			if let Some((connection, card_id)) = first_back {
-				connection.mark_back_drawn(card_id);
-			}
-			Ok(node)
+		let stream = futures::stream::poll_fn(move |cx| {
+			let end = match ready!(stream.poll_next_unpin(cx)) {
+				Some(Ok(item)) => {
+					let mut node = item.into_latest();
+					node.clear_refused_inline_images();
+					if let Some((connection, card_id)) = back.take() {
+						connection.mark_back_drawn(card_id);
+					}
+					if let Some(record) = &mut record {
+						record(&node);
+					}
+					return Poll::Ready(Some(Ok(node)));
+				},
+				Some(Err(error)) => Some(Err(crate::interrupt::interrupt_into_latest(error))),
+				None => None,
+			};
+			record.take();
+			Poll::Ready(end)
 		});
 		Ok(truapi::Subscription::new(stream))
 	}
@@ -2164,6 +2351,7 @@ impl ProductRuntime {
 		let admin = HostAdmin { host_session, product_runtime };
 		let disposed = Arc::new(AtomicBool::new(false));
 		let transport = Arc::new(SinkTransport {
+			worker_revoked: OnceLock::new(),
 			sink,
 			disposed: disposed.clone(),
 			has_debug: AtomicBool::new(false),
@@ -2179,13 +2367,16 @@ impl ProductRuntime {
 			(product_id, link)
 		});
 		Self {
-			core,
+			worker_socket: OnceLock::new(),
+			activity: Arc::new(ConnectionActivity {
+				core,
+				funding_link,
+				in_flight: Mutex::default(),
+			}),
 			admin,
 			transport,
 			host_subscriptions,
-			funding_link,
 			disposed,
-			in_flight: Mutex::new(HashMap::new()),
 			next_dispatch_id: AtomicU64::new(0),
 		}
 	}
@@ -2197,7 +2388,7 @@ impl ProductRuntime {
 	/// is aborted and this method still returns `Ok(())`.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.receive_frame"))]
 	pub async fn receive_frame(&self, frame: Vec<u8>) -> Result<(), ProductRuntimeError> {
-		if self.disposed.load(Ordering::Acquire) {
+		if self.transport.is_closed() {
 			return Ok(());
 		}
 
@@ -2216,34 +2407,28 @@ impl ProductRuntime {
 		};
 		let dispatch_id = self.next_dispatch_id.fetch_add(1, Ordering::Relaxed);
 		let (abort_handle, abort_registration) = AbortHandle::new_pair();
-		// Same poison recovery as `self.debug`, and for a concrete reason rather than
-		// symmetry: `dispose` below holds THIS guard across its whole drain loop and
-		// calls `AbortHandle::abort()` inside it, which wakes the task's waker - i.e.
-		// arbitrary out-of-repo executor code, under the lock. One panicking waker
-		// would poison this mutex and every later `receive_frame` would then panic
-		// here, which is exactly the production-host-killing shape the debug tap
-		// above was fixed for.
-		//
 		// Re-check under the disposal lock so a racing dispatch cannot register
 		// after `dispose` has drained the active requests.
 		{
 			let mut in_flight =
-				self.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-			if self.disposed.load(Ordering::Acquire) {
+				self.activity.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+			if self.transport.is_closed() {
 				return Ok(());
 			}
 			in_flight.insert(dispatch_id, abort_handle);
 		}
 
 		let transport: Arc<dyn Transport> = self.transport.clone();
-		let _ = Abortable::new(self.core.dispatch(message, transport), abort_registration).await;
+		let _ = Abortable::new(self.activity.core.dispatch(message, transport), abort_registration)
+			.await;
 
-		self.in_flight
+		self.activity
+			.in_flight
 			.lock()
 			.unwrap_or_else(|poisoned| poisoned.into_inner())
 			.remove(&dispatch_id);
-		if self.disposed.load(Ordering::Acquire) {
-			self.core.cancel_subscriptions();
+		if self.transport.is_closed() {
+			self.activity.core.cancel_subscriptions();
 		}
 		Ok(())
 	}
@@ -2322,32 +2507,45 @@ impl ProductRuntime {
 	/// futures, and cancels active subscriptions.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.dispose"))]
 	pub fn dispose(&self) {
-		// Aborting under the lock can wake code that re-enters disposal.
-		if self.disposed.load(Ordering::Acquire) {
-			return;
-		}
-		{
+		self.activity.dispose(&self.control());
+	}
+}
+
+impl ConnectionActivity {
+	fn dispose(&self, control: &ProductRuntimeControl) {
+		let pending = {
 			let mut in_flight =
 				self.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-			if self.disposed.swap(true, Ordering::AcqRel) {
+			if control.disposed.swap(true, Ordering::AcqRel) {
 				return;
 			}
-			for (_, handle) in in_flight.drain() {
-				handle.abort();
-			}
+			std::mem::take(&mut *in_flight)
+		};
+		for handle in pending.into_values() {
+			handle.abort();
 		}
-		let connection = self.admin.product_runtime.connection();
+		let connection = &control.connection;
+		connection.disconnect_worker();
 		connection.detach_chat();
 		connection.detach_renderer();
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);
 		}
-		self.host_subscriptions.close();
+		control.host_subscriptions.close();
 		self.core.cancel_subscriptions();
 	}
 }
 
+impl Drop for ProductRuntime {
+	fn drop(&mut self) {
+		if self.worker_socket.get().is_some() {
+			self.dispose();
+		}
+	}
+}
+
 struct SinkTransport {
+	worker_revoked: OnceLock<Arc<AtomicBool>>,
 	sink: Arc<dyn FrameSink>,
 	disposed: Arc<AtomicBool>,
 	/// Fast-path flag: `false` (the production default) lets the per-frame
@@ -2358,6 +2556,11 @@ struct SinkTransport {
 }
 
 impl SinkTransport {
+	fn is_closed(&self) -> bool {
+		self.disposed.load(Ordering::Acquire) ||
+			self.worker_revoked.get().is_some_and(|revoked| revoked.load(Ordering::Acquire))
+	}
+
 	/// The installed debug sink and its channel, if any. Lock-free `None` on the
 	/// production path (no sink installed); only locks once one is.
 	fn debug(&self) -> Option<(ChannelId, Arc<dyn DebugSink>)> {
@@ -2408,7 +2611,7 @@ impl SinkTransport {
 
 impl Transport for SinkTransport {
 	fn send(&self, message: ProtocolMessage) {
-		if self.disposed.load(Ordering::Acquire) {
+		if self.is_closed() {
 			return;
 		}
 		let encoded = message.encode();

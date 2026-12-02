@@ -1,0 +1,507 @@
+//! The lifecycle of a host's product workers.
+
+mod execution;
+mod readiness;
+mod worker_hold;
+
+use core::time::Duration;
+use futures::channel::mpsc;
+use std::{
+	collections::{HashMap, VecDeque},
+	sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
+};
+
+use crate::{BackgroundTask, Spawner, platform::ProductId, time::Backoff};
+pub use execution::{
+	WorkerChatRooms, WorkerConnection, WorkerExecution, WorkerSocket, WorkerTransport, actions,
+	close_execution, configure_chat, revocation,
+};
+use readiness::{Observers, Readiness};
+pub use readiness::{
+	WorkerAttempt, WorkerObserver, WorkerOpenError, WorkerState, belongs_to, observe_with,
+	reserved_execution,
+};
+pub use worker_hold::WorkerHold;
+#[cfg(not(target_arch = "wasm32"))]
+pub use worker_hold::empty_hold;
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerTransition {
+	Start,
+	Stop,
+}
+
+/// The operations that require the host's worker engine.
+pub trait WorkerEngine: Send + Sync {
+	/// Launch the product's module for this attempt.
+	fn start(&self, product_id: &ProductId, attempt: Arc<WorkerAttempt>);
+
+	/// Close the execution and dispose this attempt after its start call returns.
+	fn stop(&self, product_id: &ProductId, attempt_id: u64);
+}
+
+/// Host notifications about a claimed worker's repeated failures.
+pub trait WorkerCrashObserver: Send + Sync {
+	/// The worker reached its third consecutive failure in the current crash run.
+	fn worker_crashing(&self, product_id: &ProductId, crashes: u32);
+}
+
+const CRASH_RUN_WINDOW_MS: u64 = 60_000;
+const RESTART_BACKOFF_FIRST: Duration = Duration::from_secs(1);
+const RESTART_BACKOFF_LONGEST: Duration = Duration::from_secs(5 * 60);
+const CRASH_NOTICE_AFTER: u32 = 3;
+const STARTUP_DEADLINE: Duration = Duration::from_secs(90);
+
+enum LedgerEvent {
+	Start(ProductId, u64),
+	Stop(u64),
+	Crashing(ProductId, u32),
+}
+
+#[derive(Clone, Copy)]
+enum Retry {
+	Now,
+	After(Duration),
+}
+
+struct CrashRun {
+	crashes: u32,
+	backoff: Backoff,
+	last_exit_ms: u64,
+}
+
+#[derive(Default)]
+struct Demand {
+	count: usize,
+	attempt_id: u64,
+	readiness: Option<Readiness>,
+	deadline: Option<BackgroundTask>,
+	ran: bool,
+	crash_run: Option<CrashRun>,
+}
+
+impl Demand {
+	fn state(&self) -> WorkerState {
+		self.readiness
+			.as_ref()
+			.and_then(Readiness::running)
+			.map_or(WorkerState::Pending, |execution| WorkerState::Running(execution.clone()))
+	}
+}
+
+// Holding a second reference across start lets shutdown dispose other workers immediately,
+// even when the engine calls back into shutdown before returning from this start.
+struct StartedWorker {
+	execution: OnceLock<Arc<WorkerExecution>>,
+	engine: Arc<dyn WorkerEngine>,
+	product: ProductId,
+	id: u64,
+}
+
+impl Drop for StartedWorker {
+	fn drop(&mut self) {
+		if let Some(execution) = self.execution.get() {
+			close_execution(execution);
+		}
+		self.engine.stop(&self.product, self.id);
+	}
+}
+
+#[derive(Default)]
+struct WorkerLedger {
+	references: HashMap<ProductId, Demand>,
+	started: HashMap<u64, Arc<StartedWorker>>,
+	last_attempt_id: u64,
+	observers: Observers,
+	closed: bool,
+	pending: VecDeque<LedgerEvent>,
+	draining: bool,
+	startup_deadline: Duration,
+}
+
+impl WorkerLedger {
+	fn start(&mut self, product: &ProductId) {
+		self.last_attempt_id += 1;
+		let id = self.last_attempt_id;
+		let demand = self.references.get_mut(product).expect("start requires demand");
+		demand.attempt_id = id;
+		demand.ran = false;
+		demand.readiness = Some(Readiness::default());
+		self.pending.push_back(LedgerEvent::Start(product.clone(), id));
+	}
+
+	fn current(&mut self, product: &ProductId, id: u64) -> Option<&mut Demand> {
+		self.references
+			.get_mut(product)
+			.filter(|demand| demand.attempt_id == id && demand.readiness.is_some())
+	}
+
+	fn state(&self, product: &ProductId) -> WorkerState {
+		self.references.get(product).map_or(WorkerState::Idle, Demand::state)
+	}
+
+	fn retire(&mut self, product: &ProductId) {
+		let demand = self.references.get_mut(product).expect("retiring a claimed worker");
+		let was_running = matches!(demand.state(), WorkerState::Running(_));
+		if demand.readiness.take().is_some() {
+			demand.deadline.take();
+			self.pending.push_back(LedgerEvent::Stop(demand.attempt_id));
+		}
+		if was_running {
+			self.observers.send(product, WorkerState::Pending);
+		}
+	}
+}
+
+/// One manager per host for demand, readiness, observation and retries.
+pub struct WorkerManager {
+	ledger: Mutex<WorkerLedger>,
+	engine: OnceLock<Arc<dyn WorkerEngine>>,
+	crash_observer: OnceLock<Arc<dyn WorkerCrashObserver>>,
+	spawner: Spawner,
+	weak: Weak<Self>,
+}
+
+/// Create a manager whose deadlines and retries run on the host's executor.
+pub fn new(spawner: Spawner) -> Arc<WorkerManager> {
+	Arc::new_cyclic(|weak| WorkerManager {
+		ledger: Mutex::new(WorkerLedger {
+			startup_deadline: STARTUP_DEADLINE,
+			..Default::default()
+		}),
+		engine: OnceLock::new(),
+		crash_observer: OnceLock::new(),
+		spawner,
+		weak: weak.clone(),
+	})
+}
+
+impl WorkerManager {
+	fn ledger(&self) -> MutexGuard<'_, WorkerLedger> {
+		self.ledger.lock().expect("worker ledger mutex poisoned")
+	}
+
+	/// Follow a product from its current state through each change until shutdown.
+	pub fn observe(&self, product: &ProductId) -> mpsc::UnboundedReceiver<WorkerState> {
+		let (sender, receiver) = mpsc::unbounded();
+		let mut ledger = self.ledger();
+		let _ = sender.unbounded_send(ledger.state(product));
+		if !ledger.closed {
+			ledger.observers.register(product, sender);
+		}
+		receiver
+	}
+
+	/// Build and attach the transport for a start issued by this manager.
+	/// A resource created after retirement is closed before this call returns.
+	pub fn open_execution<T, E>(
+		&self,
+		attempt: &WorkerAttempt,
+		build: impl FnOnce(&Arc<WorkerExecution>) -> Result<(T, Arc<dyn WorkerTransport>), E>,
+	) -> Result<T, E>
+	where
+		E: From<WorkerOpenError>,
+	{
+		if !readiness::belongs_to(attempt, self) {
+			return Err(WorkerOpenError::WrongHost.into());
+		}
+		let execution = {
+			let mut ledger = self.ledger();
+			let demand =
+				ledger.current(attempt.product(), attempt.id()).ok_or(WorkerOpenError::Closed)?;
+			let execution =
+				demand.readiness.as_mut().expect("current worker is active").reserve(attempt)?;
+			let started = ledger.started.get(&attempt.id()).expect("engine received this attempt");
+			assert!(started.execution.set(execution.clone()).is_ok());
+			execution
+		};
+		let (result, transport) = build(&execution).inspect_err(|_| {
+			attempt.failed("worker transport setup failed");
+		})?;
+		if execution::attach_transport(&execution, transport) {
+			Ok(result)
+		} else {
+			Err(WorkerOpenError::Closed.into())
+		}
+	}
+
+	/// The current availability of the worker.
+	pub fn state(&self, product: &ProductId) -> WorkerState {
+		self.ledger().state(product)
+	}
+
+	/// Hold the product's worker. Its first consumer starts an attempt.
+	fn acquire(&self, product: &ProductId) {
+		{
+			let mut ledger = self.ledger();
+			if ledger.closed {
+				return;
+			}
+			let demand = ledger.references.entry(product.clone()).or_default();
+			demand.count += 1;
+			if demand.count > 1 {
+				return;
+			}
+			ledger.start(product);
+			ledger.observers.send(product, WorkerState::Pending);
+		}
+		self.drain();
+	}
+
+	/// Release one consumer's hold. The last release disposes the worker.
+	fn release(&self, product: &ProductId) {
+		{
+			let mut ledger = self.ledger();
+			let Some(demand) = ledger.references.get_mut(product) else { return };
+			demand.count -= 1;
+			if demand.count > 0 {
+				return;
+			}
+			let demand = ledger.references.remove(product).expect("last worker hold");
+			if demand.readiness.is_some() {
+				ledger.pending.push_back(LedgerEvent::Stop(demand.attempt_id));
+			}
+			drop(demand);
+			ledger.observers.send(product, WorkerState::Idle);
+		}
+		self.drain();
+	}
+
+	fn fail(
+		&self,
+		product: &ProductId,
+		id: u64,
+		reason: &str,
+		deadline: Option<u64>,
+		now: u64,
+	) -> Option<Retry> {
+		let wait = {
+			let mut ledger = self.ledger();
+			let demand = ledger.current(product, id)?;
+			if deadline.is_some_and(|generation| {
+				!demand.readiness.as_ref().is_some_and(|readiness| readiness.waiting(generation))
+			}) {
+				return None;
+			}
+			let (crashes, wait) = Self::record_crash(demand, now);
+			ledger.retire(product);
+			if crashes == CRASH_NOTICE_AFTER {
+				ledger.pending.push_back(LedgerEvent::Crashing(product.clone(), crashes));
+			}
+			if matches!(wait, Retry::Now) {
+				ledger.start(product);
+			}
+			wait
+		};
+		tracing::warn!(%product, reason = %crate::logging::HostText::new(reason), "a worker attempt failed");
+		self.drain();
+		if let Retry::After(wait) = wait {
+			let manager = self.weak.clone();
+			let product = product.clone();
+			self.spawner.spawn(async move {
+				futures_timer::Delay::new(wait).await;
+				if let Some(manager) = manager.upgrade() {
+					manager.restart(&product, id);
+				}
+			});
+		}
+		Some(wait)
+	}
+
+	fn record_crash(demand: &mut Demand, now: u64) -> (u32, Retry) {
+		if demand.ran &&
+			demand
+				.crash_run
+				.as_ref()
+				.is_some_and(|run| now.saturating_sub(run.last_exit_ms) > CRASH_RUN_WINDOW_MS)
+		{
+			demand.crash_run = None;
+		}
+		let run = demand.crash_run.get_or_insert_with(|| CrashRun {
+			crashes: 0,
+			backoff: Backoff::new(RESTART_BACKOFF_FIRST, RESTART_BACKOFF_LONGEST),
+			last_exit_ms: now,
+		});
+		run.crashes = run.crashes.saturating_add(1);
+		run.last_exit_ms = now;
+		(
+			run.crashes,
+			if run.crashes == 1 { Retry::Now } else { Retry::After(run.backoff.next_pause()) },
+		)
+	}
+
+	fn restart(&self, product: &ProductId, id: u64) {
+		{
+			let mut ledger = self.ledger();
+			let Some(demand) = ledger.references.get(product) else { return };
+			if demand.attempt_id != id || demand.readiness.is_some() {
+				return;
+			}
+			ledger.start(product);
+		}
+		self.drain();
+	}
+
+	fn arm_deadline(&self, product: &ProductId, id: u64, generation: u64) {
+		let weak = self.weak.clone();
+		let target = product.clone();
+		let after = self.ledger().startup_deadline;
+		let task = self.spawner.create_task(async move {
+			futures_timer::Delay::new(after).await;
+			if let Some(manager) = weak.upgrade() {
+				manager.fail(
+					&target,
+					id,
+					"worker startup timed out",
+					Some(generation),
+					crate::current_unix_millis(),
+				);
+			}
+		});
+		let mut ledger = self.ledger();
+		if let Some(demand) = ledger.current(product, id) &&
+			demand.readiness.as_ref().is_some_and(|readiness| readiness.waiting(generation))
+		{
+			demand.deadline = Some(task);
+		}
+	}
+
+	/// Replace a claimed worker after an update, preserving its consumers.
+	pub fn reload(&self, product: &ProductId) {
+		{
+			let mut ledger = self.ledger();
+			let Some(demand) = ledger.references.get_mut(product) else { return };
+			demand.crash_run = None;
+			ledger.retire(product);
+			ledger.start(product);
+		}
+		self.drain();
+	}
+
+	/// Dispose every worker, finish observations and refuse subsequent claims.
+	pub fn shutdown(&self) {
+		let (started, observers) = {
+			let mut ledger = self.ledger();
+			ledger.closed = true;
+			for (product, demand) in core::mem::take(&mut ledger.references) {
+				drop(demand);
+				ledger.observers.send(&product, WorkerState::Idle);
+			}
+			ledger.pending.clear();
+			(core::mem::take(&mut ledger.started), core::mem::take(&mut ledger.observers))
+		};
+		drop(started);
+		drop(observers);
+	}
+
+	/// Install the host's optional crash observer once. Install it before the engine to
+	/// receive notices from starts queued during host construction.
+	#[must_use]
+	pub fn set_crash_observer(&self, observer: Arc<dyn WorkerCrashObserver>) -> bool {
+		self.crash_observer.set(observer).is_ok()
+	}
+
+	/// Install the engine once and deliver requests queued before installation.
+	#[must_use]
+	pub fn install_engine(&self, engine: Arc<dyn WorkerEngine>) -> bool {
+		if self.engine.set(engine).is_err() {
+			return false;
+		}
+		self.drain();
+		true
+	}
+
+	/// Serialize engine calls without holding the ledger lock across a host callback.
+	fn drain(&self) {
+		let Some(engine) = self.engine.get() else { return };
+		{
+			let mut ledger = self.ledger();
+			if ledger.draining {
+				return;
+			}
+			ledger.draining = true;
+		}
+		let mut guard = DrainGuard { manager: self, armed: true };
+		loop {
+			let mut ledger = self.ledger();
+			match ledger.pending.pop_front() {
+				Some(LedgerEvent::Start(product, id)) => {
+					let started = Arc::new(StartedWorker {
+						execution: OnceLock::new(),
+						engine: engine.clone(),
+						product,
+						id,
+					});
+					ledger.started.insert(id, started.clone());
+					let deadline = ledger
+						.current(&started.product, id)
+						.and_then(|demand| demand.readiness.as_ref()?.pending_generation());
+					drop(ledger);
+					if let Some(generation) = deadline {
+						self.arm_deadline(&started.product, id, generation);
+					}
+					let attempt =
+						readiness::new_attempt(started.product.clone(), id, self.weak.clone());
+					engine.start(&started.product, attempt);
+				},
+				Some(LedgerEvent::Stop(id)) => {
+					let started = ledger.started.remove(&id);
+					drop(ledger);
+					drop(started);
+				},
+				Some(LedgerEvent::Crashing(product, crashes)) => {
+					drop(ledger);
+					if let Some(observer) = self.crash_observer.get() {
+						observer.worker_crashing(&product, crashes);
+					}
+				},
+				None => {
+					ledger.draining = false;
+					guard.armed = false;
+					return;
+				},
+			}
+		}
+	}
+
+	/// The number of claims for this product.
+	#[cfg(test)]
+	pub fn count(&self, product: &ProductId) -> usize {
+		self.ledger().references.get(product).map_or(0, |demand| demand.count)
+	}
+
+	/// Whether this attempt has ever reached Running.
+	#[cfg(test)]
+	pub fn ran(&self, product: &ProductId) -> bool {
+		self.ledger().references.get(product).is_some_and(|demand| demand.ran)
+	}
+
+	/// Set the timeout for subsequent startup and reconnect waits.
+	#[cfg(test)]
+	pub fn set_startup_deadline(&self, after: Duration) {
+		self.ledger().startup_deadline = after;
+	}
+
+	/// Whether an engine callback can acquire the worker ledger.
+	#[cfg(test)]
+	pub fn is_unlocked(&self) -> bool {
+		self.ledger.try_lock().is_ok()
+	}
+}
+
+struct DrainGuard<'a> {
+	manager: &'a WorkerManager,
+	armed: bool,
+}
+
+impl Drop for DrainGuard<'_> {
+	fn drop(&mut self) {
+		if self.armed {
+			self.manager.ledger().draining = false;
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests;

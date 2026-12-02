@@ -104,7 +104,7 @@ class RealProductWorkerRefCounter @Inject constructor(
         }
 
         fun acquire(label: String): ProductWorkerReference {
-            refCount.update { it + 1 }
+            synchronized(this) { refCount.update { it + 1 } }
             demand.update { it + 1 }
             Timber.d("Acquired worker for $productId by '$label', refCount=${refCount.value}")
             return Reference(label)
@@ -158,9 +158,13 @@ class RealProductWorkerRefCounter @Inject constructor(
         }
 
         private fun dispose() {
+            // Cancelling the old scope can synchronously acquire another reference.
+            synchronized(this) {
+                if (refCount.value > 0) return
+                workerState.value = WorkerState.NotBooted
+            }
             bootScope?.cancel()
             bootScope = null
-            workerState.value = WorkerState.NotBooted
         }
 
         private inner class Reference(private val label: String) : ProductWorkerReference {

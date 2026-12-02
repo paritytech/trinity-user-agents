@@ -117,7 +117,7 @@ class TrUAPIDiagnosticsTest {
         val runtime = TrUAPIHostRuntime(bridge, config, NoWorkers)
         val execution = runtime.openAppExecution(
             bridge = bridge,
-            productId = ProductId.parse("dotli.dot").getOrThrow(),
+            productId = ProductId.parse("dotli.testnet").getOrThrow(),
         )
         chainProvider.attach(
             onResponse = execution::notifyChainResponse,

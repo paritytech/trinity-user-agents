@@ -26,7 +26,7 @@ fn runtime_factory_for(platform: Arc<StubPlatform>) -> Arc<dyn WsProductRuntimeF
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		crate::test_support::paseo_test_stack(),
+		crate::test_support::dot_test_stack(),
 	)
 	.expect("test signing host config is valid");
 	let runtime = Arc::new(HostRuntime::<SigningHost>::new(platform, config, Spawner::for_test()));
@@ -400,7 +400,7 @@ fn retained_controls_do_not_keep_ended_connections_alive() {
 
 		match ending {
 			"close" => client.block_on(socket.close(None)).expect("close client"),
-			"revoke" => join_aborted_connections(bridge.revoke(&endpoint.token)),
+			"revoke" => bridge.revoke(&endpoint.token).finish(),
 			"shutdown" => bridge.stop(),
 			_ => unreachable!(),
 		}
@@ -458,6 +458,38 @@ fn a_full_handshake_backlog_does_not_lock_out_a_new_connection() {
 }
 
 #[test]
+fn a_socket_callback_can_revoke_its_connection_before_returning() {
+	let bridge = Arc::new(SharedWsBridge::new(no_log()));
+	let token = Arc::new(std::sync::OnceLock::<String>::new());
+	let control = Arc::new(std::sync::OnceLock::<crate::ProductRuntimeControl>::new());
+	let (result, observed) = std::sync::mpsc::channel();
+	let factory = test_runtime_factory();
+	let control_for_factory = control.clone();
+	let runtime = Arc::new(move |sink| {
+		let runtime = factory.product_runtime(sink)?;
+		control_for_factory.set(runtime.control()).ok().unwrap();
+		Some(runtime)
+	});
+	let socket_owner = Arc::downgrade(&bridge);
+	let socket_token = token.clone();
+	let logger = Arc::new(move |marker: &str, _: &str| {
+		if marker == markers::WS_BRIDGE_TEXT_FRAME_IGNORED.target {
+			socket_owner.upgrade().unwrap().revoke(socket_token.get().unwrap());
+			result.send(control.get().unwrap().is_disposed()).unwrap();
+		}
+	});
+	let endpoint = bridge.register(0, runtime, logger).unwrap();
+	let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
+	token.set(endpoint.token).unwrap();
+	let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+	rt.block_on(async {
+		let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+		socket.send(WsMessage::Text("probe".into())).await.unwrap();
+		assert!(observed.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+	});
+}
+
+#[test]
 fn revoking_one_token_leaves_another_operational() {
 	let bridge = start_test_bridge();
 	let revoked = bridge.register(test_runtime_factory(), no_log());
@@ -475,7 +507,7 @@ fn revoking_one_token_leaves_another_operational() {
 			.0
 	});
 
-	bridge.revoke(&revoked.token);
+	bridge.revoke(&revoked.token).finish();
 
 	// Cancellation need not complete a WebSocket close handshake.
 	rt.block_on(async {
@@ -516,7 +548,7 @@ fn revoking_one_token_leaves_another_operational() {
 fn reconnecting_after_revoke_gets_a_fresh_token() {
 	let bridge = start_test_bridge();
 	let first = bridge.register(test_runtime_factory(), no_log());
-	bridge.revoke(&first.token);
+	bridge.revoke(&first.token).finish();
 
 	let second = bridge.register(test_runtime_factory(), no_log());
 	assert_ne!(first.token, second.token);

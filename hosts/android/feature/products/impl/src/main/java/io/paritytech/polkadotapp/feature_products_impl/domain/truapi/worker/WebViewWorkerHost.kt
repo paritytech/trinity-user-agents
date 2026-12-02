@@ -21,8 +21,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
-import uniffi.truapi.NativeWorkerEngine
-import uniffi.truapi.NativeWorkerAttempt
+import uniffi.truapi.WorkerEngine
+import uniffi.truapi.NativeTrUApiHostRuntime
+import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
 import javax.inject.Inject
 
@@ -36,7 +37,7 @@ class WebViewWorkerHost @Inject constructor(
     private val refCounter: Lazy<ProductWorkerRefCounter>,
     private val navigation: ChatWorkerNavigation,
     dispatchers: CoroutineDispatchers,
-) : NativeWorkerEngine {
+) : WorkerEngine {
     private class WebViewWorker(val scope: CoroutineScope) {
         var runtime: WebViewRuntime? = null
     }
@@ -44,14 +45,14 @@ class WebViewWorkerHost @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.main)
     private val workers = mutableMapOf<ULong, WebViewWorker>()
 
-    override fun start(productId: ProductId, attempt: NativeWorkerAttempt) {
+    override fun start(productId: ProductId, attempt: WorkerAttempt, host: NativeTrUApiHostRuntime) {
         scope.launch {
             val id = attempt.id()
             val worker = WebViewWorker(scope.childScope())
             workers[id] = worker
             worker.scope.launch {
                 try {
-                    boot(productId, attempt, worker)
+                    boot(productId, attempt, host, worker)
                     if (!attempt.moduleStarted()) dispose(id)
                 } catch (cause: Exception) {
                     ensureActive()
@@ -67,7 +68,12 @@ class WebViewWorkerHost @Inject constructor(
         scope.launch { dispose(attemptId) }
     }
 
-    private suspend fun boot(productId: ProductId, attempt: NativeWorkerAttempt, worker: WebViewWorker) {
+    private suspend fun boot(
+        productId: ProductId,
+        attempt: WorkerAttempt,
+        host: NativeTrUApiHostRuntime,
+        worker: WebViewWorker,
+    ) {
         val script = scriptResolver.resolveWorker(productId).getOrThrow()
         val workerScript = WorkerScript.of(script.scriptUrl)
         val provider = webViewProviderFactory.create(ChatWebViewConfig(productId, workerScript), worker.scope)
@@ -80,6 +86,7 @@ class WebViewWorkerHost @Inject constructor(
         }
         val chat = if (script.includesChat) ProductChatHostBridge(productId, refCounter.get().chatMessaging(productId)) else null
         val execution = hostBridgeFactory.create(worker.scope).attachWorker(
+            host,
             attempt,
             productId,
             chainDirectory.resolve(),

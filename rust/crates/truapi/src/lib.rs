@@ -43,6 +43,8 @@ use parity_scale_codec::{Decode, Encode};
 pub mod api;
 mod dotns_name;
 pub mod markers;
+mod privileged_product;
+pub use privileged_product::PrivilegedProduct;
 mod product_id;
 pub use product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError};
 pub mod v01;
@@ -93,8 +95,8 @@ pub mod latest {
 		NftPurseClearingReference, NftPurseId, NftPurseIdempotencyKey, NftPurseInfoPage,
 		NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel, NftPursePurse,
 		NftPurseReceiveKey, NftPurseStatus, OperationStartedResult, Parameter, PaymentTopUpSource,
-		PocketCard, ProductAccount, ProductAccountId, ProductProofContext, RawPayload,
-		RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
+		PocketCard, PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext,
+		RawPayload, RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
 		RingLocation, RingLocationJunction, RingVrfKeyDisclosure, RowProps, RuntimeApi,
 		RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size, Statement,
 		StatementProof, StatementTopic, StorageQueryItem, StorageQueryType, StorageResultItem,
@@ -476,6 +478,9 @@ cfg_select! {
 		mod nft_purse;
 
 		#[cfg(not(target_arch = "wasm32"))]
+		mod pgas_claims;
+
+		#[cfg(not(target_arch = "wasm32"))]
 		mod pocket_cards;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -493,18 +498,16 @@ cfg_select! {
 
 		pub use host_core::{
 			ChannelId, DebugEvent, DebugSink, FrameDirection, FrameSink, HostAdmin, HostRuntime,
-			ProductRuntime, ProductRuntimeControl, ProductRuntimeError,
+			PocketFaceRecorder, PocketFaceStore, ProductRuntime, ProductRuntimeControl,
+			ProductRuntimeError,
 		};
 		pub use host_internal::{
 			bulletin::{BitswapError, BulletinCid, BulletinCidError, bitswap_get, preimage_key},
 			extrinsic::Sr25519Signer,
 		};
-		pub use host_logic::{
-			session::{
-				ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
-				encode_external_paired_session,
-			},
-			worker::{WorkerLedger, WorkerTransition},
+		pub use host_logic::session::{
+			ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
+			encode_external_paired_session,
 		};
 		pub use host_rpc_client::HostRpcClient;
 		pub use image_loader::{ImageError, ImageFormat, ImageReference, LoadedImage, check_image};
@@ -539,6 +542,10 @@ cfg_select! {
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
+			worker_manager::{
+				WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerManager,
+				WorkerOpenError, WorkerState, WorkerTransport,
+			},
 		};
 		pub use unix_time::current_unix_millis;
 
@@ -548,8 +555,7 @@ cfg_select! {
 		pub use wasm::{
 			WasmPairingHostRuntime, WasmProductRuntime, WasmRendererSubscription,
 			derive_product_account_public_key, describe_core_storage_key_for_wasm,
-			has_trusted_remote_permissions_for_wasm, product_account_address, set_log_level,
-			wire_schema_hash,
+			product_account_address, set_log_level, wire_schema_hash,
 		};
 	},
 	_ => {},
