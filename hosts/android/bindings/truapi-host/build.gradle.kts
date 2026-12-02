@@ -68,7 +68,7 @@ val syncHostShell by tasks.registering(Sync::class) {
 // run as `stacks/<name>.link` and `stacks/<name>.json` assets, synced from the
 // core so this tree holds no copy of them either.
 val syncStacks by tasks.registering(Sync::class) {
-    from("$truapiDir/stacks") { include("previewnet.*", "paseo-next-v2.*", "polkadot.*") }
+    from("$truapiDir/stacks") { include("previewnet.*", "paseo-next-v2.*", "polkadot.*", "polkadot-test.*") }
     into(stackAssetsDir.map { it.dir("stacks") })
 }
 

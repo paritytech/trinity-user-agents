@@ -162,8 +162,8 @@ Fastlane configuration selection:
 | Safetynet | `io.parity.polkadotapp.safety` | `io.parity.polkadotapp.safety.NotificationServiceExtension` | `match AppStore` |
 | Production | `io.parity.polkadotapp` | `io.parity.polkadotapp.NotificationServiceExtension` | `match AppStore` |
 
-`Safetynet` compiles the Release feature set with the environment flags
-`-DNIGHTLY -DTESTNET_FEATURE`, so it is what Release ships, run against the nightly chains —
+`Safetynet` compiles the Nightly feature set with the environment flags
+`-DSAFETYNET -DTESTNET_FEATURE`, run against the Polkadot mainnet fork —
 under its own identity so it installs next to the production app. `nightly_distribution.yml`
 builds it alongside `Nightly`.
 

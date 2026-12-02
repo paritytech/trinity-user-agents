@@ -44,8 +44,7 @@ android {
             buildConfigField("boolean", "COINAGE_DEBUG_TOOLS", "false")
         }
         getByName("safetynet") {
-            buildConfigField("boolean", "SAFETY_MODE", "true")
-            buildConfigField("String", "TESTNET_ENVIRONMENT", "\"NIGHTLY\"")
+            buildConfigField("String", "TESTNET_ENVIRONMENT", "\"MAINNET_FORK\"")
             buildConfigField("boolean", "SAMPLE_BOT", "false")
             buildConfigField("boolean", "COINAGE_DEBUG_TOOLS", "false")
         }

@@ -21,7 +21,8 @@ class KnownChains(
                     hydration = null
                 )
 
-                TestnetEnvironment.NIGHTLY -> KnownChains(
+                // The mainnet fork reuses the nightly chain ids, which remote config resolves per environment.
+                TestnetEnvironment.NIGHTLY, TestnetEnvironment.MAINNET_FORK -> KnownChains(
                     people = Chain.Ids.NIGHTLY_PEOPLE,
                     assetHub = Chain.Ids.NIGHTLY_ASSET_HUB,
                     bulletIn = Chain.Ids.NIGHTLY_BULLET_IN,

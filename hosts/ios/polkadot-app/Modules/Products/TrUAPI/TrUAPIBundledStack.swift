@@ -52,15 +52,21 @@ enum TrUAPIBundledStack {
 
     static let paseoNextV2 = Definition(resource: "trinity-stack-paseo-next-v2", allowsReservedValues: false)
 
-    /// The only stack allowed Polkadot's reserved values.
+    /// Polkadot itself, allowed its reserved values.
     static let polkadot = Definition(resource: "trinity-stack-polkadot", allowsReservedValues: true)
+
+    /// The Polkadot mainnet fork, which keeps Polkadot's genesis hashes and `dot` TLD, so it is
+    /// allowed the reserved values too.
+    static let polkadotTest = Definition(resource: "trinity-stack-polkadot-test", allowsReservedValues: true)
 
     /// The stack this build runs.
     static var current: Definition {
         #if UNSTABLE
             previewnet
-        #elseif NIGHTLY || SAFETYNET
+        #elseif NIGHTLY
             paseoNextV2
+        #elseif SAFETYNET
+            polkadotTest
         #else
             polkadot
         #endif

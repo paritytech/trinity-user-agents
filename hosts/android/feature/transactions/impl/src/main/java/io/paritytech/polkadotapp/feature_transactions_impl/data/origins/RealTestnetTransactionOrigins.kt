@@ -27,7 +27,7 @@ internal class RealTestnetTransactionOrigins @Inject constructor(
     override fun fundingOrigin(): SignedTransactionOrigin {
         return when (environment) {
             TestnetEnvironment.TESTNET -> alice()
-            TestnetEnvironment.NIGHTLY, TestnetEnvironment.PRODUCTION -> nightly()
+            TestnetEnvironment.NIGHTLY, TestnetEnvironment.MAINNET_FORK, TestnetEnvironment.PRODUCTION -> nightly()
         }
     }
 
