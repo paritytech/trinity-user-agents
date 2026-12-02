@@ -29,7 +29,7 @@ const KEPT_SPEC_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How long a spec that could not be fetched is reported unreachable without
 /// fetching it again, so the chains waiting on it, as every parachain waits on
 /// its relay's, do not each wait out another fetch.
-const UNREACHABLE_SPEC_RETRY: Duration = Duration::from_secs(60);
+const UNREACHABLE_SPEC_RETRY: Duration = Duration::from_mins(1);
 
 /// One stack's chains on the embedded light client, kept running between
 /// uses. It stores no database, so every process syncs from the specs'

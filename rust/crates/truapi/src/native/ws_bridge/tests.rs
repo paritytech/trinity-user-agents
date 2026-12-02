@@ -410,8 +410,8 @@ fn retained_controls_do_not_keep_ended_connections_alive() {
 		client.block_on(async {
 			tokio::time::timeout(std::time::Duration::from_secs(2), async {
 				if ending == "close" {
-					assert!(
-						matches!(socket.next().await, Some(Ok(WsMessage::Close(_)))),
+					std::assert_matches!(
+						socket.next().await, Some(Ok(WsMessage::Close(_))),
 						"a healthy peer must receive its close acknowledgement"
 					);
 				}

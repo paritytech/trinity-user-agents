@@ -203,9 +203,8 @@ impl CliPlatform {
 				)
 			})
 			.unwrap_or((None, None));
-		let product_storage =
-			product_storage_dir.as_deref().map(load_product_storage).unwrap_or_default();
-		let core_storage = core_storage_path.as_deref().map(load_hex_key_map).unwrap_or_default();
+		let product_storage = product_storage_dir.as_deref().map_or_default(load_product_storage);
+		let core_storage = core_storage_path.as_deref().map_or_default(load_hex_key_map);
 		// Anchored to the role-level bootstrap directory rather than the active
 		// user's, so switching users keeps this install's device identity.
 		let device_storage_path = storage.as_ref().map(|paths| {
@@ -223,8 +222,7 @@ impl CliPlatform {
 			}
 			directory.join("device-storage.json")
 		});
-		let device_storage =
-			device_storage_path.as_deref().map(load_hex_key_map).unwrap_or_default();
+		let device_storage = device_storage_path.as_deref().map_or_default(load_hex_key_map);
 
 		let chain = Arc::new(CliChainProvider::new(network));
 		let bitswap = BitswapRpc::new(Arc::clone(&chain), network.genesis().bulletin);

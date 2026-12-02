@@ -269,7 +269,7 @@ impl RuntimeServices {
 			top_up_platform: OnceLock::new(),
 			payment_platform: OnceLock::new(),
 			balance_platform: OnceLock::new(),
-			contacts_platform: contacts_platform.map(OnceLock::from).unwrap_or_default(),
+			contacts_platform: contacts_platform.map_or_default(OnceLock::from),
 			contact_handle_cache: Default::default(),
 			dotns_reads: DotnsReads::new(spawner.clone()),
 			public_profiles,

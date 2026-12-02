@@ -92,10 +92,10 @@ fn deeplink_decoder_accepts_bare_hex_and_rejects_trailing_bytes() {
 		decode_pairing_deeplink(hex_payload).unwrap(),
 		decode_pairing_deeplink(&deeplink).unwrap()
 	);
-	assert!(matches!(
+	std::assert_matches!(
 		decode_pairing_deeplink(&format!("{deeplink}00")).unwrap_err(),
 		PairingDeeplinkDecodeError::TrailingBytes
-	));
+	);
 }
 
 #[test]

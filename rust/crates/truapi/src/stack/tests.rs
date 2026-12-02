@@ -95,7 +95,7 @@ fn a_pointer_that_is_not_a_stack_link_is_refused() {
 
 	let refused =
 		Stack::bundled("https://example.invalid", &bytes, &ReservedValuesPolicy::default());
-	assert!(matches!(refused, Err(StackError::Pointer(_))), "{refused:?}");
+	std::assert_matches!(refused, Err(StackError::Pointer(_)), "{refused:?}");
 }
 
 /// A later copy is checked against the pointer's key, so a pointer without
@@ -121,8 +121,8 @@ fn a_copy_signed_by_another_key_is_refused() {
 
 	let refused = Stack::bundled(&other_key, &bytes, &ReservedValuesPolicy::default())
 		.expect_err("another key's copy");
-	assert!(
-		matches!(&refused, StackError::Descriptor(error) if error.code() == "bad-signature"),
+	std::assert_matches!(
+		&refused, StackError::Descriptor(error) if error.code() == "bad-signature",
 		"{refused:?}"
 	);
 }

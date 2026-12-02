@@ -96,13 +96,11 @@ fn an_ungranted_product_cannot_sign_with_the_account() {
 
 	let error = sign_as(platform, "dim2next.dot").expect_err("no grant names this caller");
 
-	assert!(
-		matches!(
-			error,
-			CallError::Domain(HostSignPayloadError::V1(
-				v01::HostSignPayloadError::PermissionDenied
-			))
-		),
+	std::assert_matches!(
+		error,
+		CallError::Domain(HostSignPayloadError::V1(
+			v01::HostSignPayloadError::PermissionDenied
+		)),
 		"expected PermissionDenied, got {error:?}",
 	);
 }
@@ -345,8 +343,8 @@ fn an_approved_signature_does_not_wait_for_another_prompt() {
 	let signed = runtime
 		.sign_payload(&cx, payload_request(account_id("dim2.dot", 0)))
 		.now_or_never();
-	assert!(
-		matches!(signed, Some(Ok(_))),
+	std::assert_matches!(
+		signed, Some(Ok(_)),
 		"the approved payload signature does not wait: {signed:?}",
 	);
 }
@@ -435,13 +433,11 @@ fn a_cancelled_account_request_stops_waiting_for_the_prompt() {
 		}
 	});
 
-	assert!(
-		matches!(
-			result,
-			Err(CallError::Domain(HostAccountGetError::V1(
-				v01::HostAccountGetError::Unknown { .. }
-			)))
-		),
+	std::assert_matches!(
+		result,
+		Err(CallError::Domain(HostAccountGetError::V1(
+			v01::HostAccountGetError::Unknown { .. }
+		))),
 		"{result:?}"
 	);
 }
