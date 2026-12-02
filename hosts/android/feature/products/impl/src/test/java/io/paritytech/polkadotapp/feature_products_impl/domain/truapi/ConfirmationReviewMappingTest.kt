@@ -14,6 +14,12 @@ import uniffi.truapi.AccountAccessReview
 import uniffi.truapi.AllocatableResource
 import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
+import uniffi.truapi.HonourAction
+import uniffi.truapi.HonourDirection
+import uniffi.truapi.HonourRemovedVote
+import uniffi.truapi.HonourReview
+import uniffi.truapi.HonourSheet
+import uniffi.truapi.HonourSubject
 import uniffi.truapi.HostAccountSignVrfRequest
 import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.HostSignPayloadRequest
@@ -440,6 +446,28 @@ class ConfirmationReviewMappingTest {
         val confirmation = review.toConfirmation(caller) as TrUAPIConfirmation.ResourceAllocation
 
         assertEquals(2, confirmation.resources.size)
+    }
+
+    @Test
+    fun `honour review with product subject`() {
+        val action = HonourAction.Vote(HonourDirection.UP)
+        val sheet = HonourSheet.Confirm(removed = HonourRemovedVote.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u))
+        val review = UserConfirmationReview.Honour(
+            HonourReview(
+                callingProductId = ProductId.parse("caller.dot").getOrThrow(),
+                subject = HonourSubject.Product("chess.dot"),
+                action = action,
+                sheet = sheet,
+            ),
+        )
+
+        val expected = TrUAPIConfirmation.Honour(
+            requesterProductId = ProductId.parse("caller.dot").getOrThrow(),
+            subject = "chess.dot",
+            action = action,
+            sheet = sheet,
+        )
+        assertEquals(expected, review.toConfirmation(caller))
     }
 
     private fun UserConfirmationReview.signingRequest(): SigningRequestBody =

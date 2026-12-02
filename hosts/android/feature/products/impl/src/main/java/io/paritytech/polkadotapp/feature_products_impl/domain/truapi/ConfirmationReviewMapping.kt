@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_transactions.api.data.extensions.Encode
 import uniffi.truapi.AllocatableResource
 import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
+import uniffi.truapi.HonourSubject
 import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.LegacySigningAccount
 import uniffi.truapi.NftPurseDrainDestination
@@ -100,7 +101,15 @@ fun UserConfirmationReview.toConfirmation(callingProductId: ProductId?): TrUAPIC
             destination = v1.destination.toDomain(),
         )
 
-    is UserConfirmationReview.Honour -> throw UnsupportedReviewException("Honour")
+    is UserConfirmationReview.Honour ->
+        TrUAPIConfirmation.Honour(
+            requesterProductId = v1.callingProductId,
+            subject = when (val subject = v1.subject) {
+                is HonourSubject.Product -> subject.v1
+            },
+            action = v1.action,
+            sheet = v1.sheet,
+        )
 }
 
 @OptIn(ExperimentalStdlibApi::class)
