@@ -190,7 +190,8 @@ suite("createMockClient", () => {
   it("passes HOP media to the host only from a node the test stack lists", async () => {
     // A host connects to the node of a HOP file to read it, so the core takes
     // media only from a node the stack lists. A suite lists its node in the
-    // test stack, and the default stack lists none.
+    // test stack, and the default stack lists none. Chat is served only to a
+    // Worker with a session, so both products run as one.
     const listedNode = "wss://hop.test.invalid";
     const withMedia = (node: string) =>
       ({
@@ -245,8 +246,9 @@ suite("createMockClient", () => {
       runtimeConfig: {
         testStack: { ...mockTestStack(), hopNodes: [listedNode] },
       },
+      executionKind: "Worker",
     });
-    const bare = await createMockClient();
+    const bare = await createMockClient({ executionKind: "Worker" });
     try {
       const room = async ({ client }: MockClient) => {
         const created = await client.chat.createRoom({

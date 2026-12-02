@@ -10,3 +10,6 @@ update.
 
 A `createRoom` that changes `productSource` drops the messages, the feed updates and the preview of the room. A delete
 removes the room from the room list, with its messages and its declarations.
+
+`createMockClient` takes an `executionKind`, `"App"` by default, so a unit test can open its product as the `"Worker"`
+that the core serves Chat to.
