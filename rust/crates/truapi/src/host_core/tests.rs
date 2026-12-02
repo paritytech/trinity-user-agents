@@ -1186,6 +1186,58 @@ fn poll_render(
 }
 
 #[test]
+fn only_pocket_redraws_are_recorded_on_their_side() {
+	use truapi::latest::{PocketCardSide, RenderContext, RendererNode};
+
+	struct FaceStore(Arc<Mutex<Vec<(PocketCardSide, RendererNode)>>>);
+	impl PocketFaceStore for FaceStore {
+		fn open_recorder(
+			&self,
+			_product: &ProductId,
+			_card: &str,
+			side: PocketCardSide,
+			_spawner: &Spawner,
+		) -> PocketFaceRecorder {
+			let faces = self.0.clone();
+			Box::new(move |tree| faces.lock().unwrap().push((side, tree.clone())))
+		}
+	}
+
+	let (runtime, sink) = render_runtime();
+	let faces = Arc::new(Mutex::new(Vec::new()));
+	let services = runtime.admin.product_runtime().connection().services();
+	assert!(
+		services.install_pocket_face_store(Arc::new(FaceStore(faces.clone()))),
+		"a fresh runtime must accept the test's face store"
+	);
+
+	let tree = |text: &str| RendererNode::String { text: text.into() };
+	for (context, text) in [
+		(RenderContext::PocketCard { card_id: "stamps".into() }, "Front"),
+		(RenderContext::PocketCardBack { card_id: "stamps".into() }, "Back"),
+		(RenderContext::InputWidget { candidate_id: "stamps".into() }, "Widget"),
+	] {
+		let index = sink.frames.lock().unwrap().len();
+		let mut render = runtime
+			.control()
+			.render(latest::ProductRendererRenderRequest { context, payload: vec![] })
+			.unwrap();
+		let item = truapi::versioned::renderer::ProductRendererRenderItem::V1(tree(text));
+		deliver_render_frame(
+			&runtime,
+			&render_request_id(&sink, index),
+			crate::frame::MESSAGE_TYPE_RECEIVE,
+			item.encode(),
+		);
+		assert_eq!(poll_render(&mut render), core::task::Poll::Ready(Some(Ok(tree(text)))));
+	}
+	assert_eq!(
+		*faces.lock().unwrap(),
+		[(PocketCardSide::Front, tree("Front")), (PocketCardSide::Back, tree("Back"))]
+	);
+}
+
+#[test]
 fn a_back_press_reaches_only_a_connection_that_drew_that_back() {
 	// A product whose SDK cannot decode a back press would lose every later
 	// press, so a connection gets one only for a back it has drawn.
