@@ -398,8 +398,10 @@ impl Stack {
 	}
 
 	/// A stack from genesis hashes a host resolved itself rather than from a
-	/// descriptor, such as a test host's. It names no contracts, and lists no
-	/// HOP nodes before [`Self::with_hop_nodes`].
+	/// descriptor, such as a test host's. It names no contracts. `hop_nodes`
+	/// are the URLs of the HOP nodes the host lists, as a descriptor's `hop`
+	/// service writes them; the core refuses product media on any other node,
+	/// so with none it refuses all of it.
 	///
 	/// Applies the same policy, TLD and reserved-value rules as
 	/// [`Self::bundled`], and refuses an empty id or generation and an
@@ -409,10 +411,12 @@ impl Stack {
 		network: String,
 		tld: String,
 		chains: StackChains,
+		hop_nodes: Vec<String>,
 		reserved_values: &ReservedValuesPolicy,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		Self::from_chains(identity, network, tld, chains, reserved_values)
+		let stack = Self::from_chains(identity, network, tld, chains, reserved_values)?;
+		Ok(Self { hop_nodes, ..stack })
 	}
 
 	/// Checks a stack's identity, TLD and chains under a policy already
@@ -452,14 +456,6 @@ impl Stack {
 			hop_nodes: Vec::new(),
 			checks: None,
 		})
-	}
-
-	/// The stack with `hop_nodes`, the URLs of the HOP nodes its host read
-	/// from the `hop` service of its descriptor, as the descriptor writes them.
-	/// For a stack built from parts, which lists none until its host hands them
-	/// over.
-	pub fn with_hop_nodes(self, hop_nodes: Vec<String>) -> Self {
-		Self { hop_nodes, ..self }
 	}
 
 	/// This stack without its relay chain, for a host that serves none, such
@@ -593,7 +589,7 @@ impl Stack {
 
 	/// The URLs of the HOP nodes the stack lists, as its descriptor writes
 	/// them. Empty when the descriptor lists no `hop` service, and for a stack
-	/// built from parts that [`Self::with_hop_nodes`] gave none.
+	/// built from parts with none.
 	pub fn hop_nodes(&self) -> &[String] {
 		&self.hop_nodes
 	}

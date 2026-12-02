@@ -385,8 +385,15 @@ pub fn test_stack(
 	};
 	let chains = crate::platform::StackChains { relay: None, asset_hub, people, bulletin };
 	let allowed = crate::platform::ReservedValuesPolicy::ALLOWED;
-	crate::platform::Stack::new(identity, "paseo".to_string(), tld.to_string(), chains, &allowed)
-		.expect("test stack is valid")
+	crate::platform::Stack::new(
+		identity,
+		"paseo".to_string(),
+		tld.to_string(),
+		chains,
+		Vec::new(),
+		&allowed,
+	)
+	.expect("test stack is valid")
 }
 
 /// A genesis hash no [`StubPlatform`] serves: `connect` to it always fails.

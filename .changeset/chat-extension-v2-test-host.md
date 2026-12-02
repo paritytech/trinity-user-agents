@@ -13,3 +13,7 @@ removes the room from the room list, with its messages and its declarations.
 
 `createMockClient` takes an `executionKind`, `"App"` by default, so a unit test can open its product as the `"Worker"`
 that the core serves Chat to.
+
+A `testStack` takes `hopNodes`, the HOP node URLs that chat media may name, as a descriptor's `hop` service writes them.
+A test stack without them lists none, and the core refuses every HOP media item on it, as on a stack whose descriptor
+lists no `hop` service.

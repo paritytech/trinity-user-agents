@@ -1096,6 +1096,7 @@ pub fn mock_stack(
 		"mock".to_string(),
 		"paseo".to_string(),
 		chains,
+		Vec::new(),
 		&reserved_values,
 	)
 	.expect("a mock stack names no reserved value")

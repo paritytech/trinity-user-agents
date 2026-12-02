@@ -171,15 +171,15 @@ fn test_stack_from_js(stack: &JsValue) -> Result<Stack, JsValue> {
 		"runtimeConfig.testStack.hopNodes",
 		string_from_js,
 	)?;
-	let stack = Stack::new(
+	Stack::new(
 		identity,
 		get_required_string_at(stack, "network", "runtimeConfig.testStack.network")?,
 		get_required_string_at(stack, "tld", "runtimeConfig.testStack.tld")?,
 		chains,
+		hop_nodes,
 		&reserved_values_from_js(stack, "runtimeConfig.testStack.reservedValues")?,
 	)
-	.map_err(|error| JsValue::from_str(&format!("runtimeConfig.testStack: {error}")))?;
-	Ok(stack.with_hop_nodes(hop_nodes))
+	.map_err(|error| JsValue::from_str(&format!("runtimeConfig.testStack: {error}")))
 }
 
 /// Refuses a field of the config object at `path` outside `fields`. A misspelt
