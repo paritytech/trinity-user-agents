@@ -1624,9 +1624,9 @@ Older releases named the directory by username. On the first start after the
 update, `current-user` still holds the username, so the CLI mounts that
 directory. When the session connects, the transient authentication keys move to
 the account's directory as on any switch, and the user stays signed in. The
-permissions and product KV stay in the old directory, which the CLI does not
-mount again, so products start in the account's directory with no permissions
-and no stored data.
+permissions, auto-signing keys and product KV stay in the old directory, which
+the CLI does not mount again, so products start in the account's directory
+without them.
 
 Remembered pairing scripts are scoped to whichever bootstrap/user directory is
 active. Resolving another user loads that directory's `session.json`.

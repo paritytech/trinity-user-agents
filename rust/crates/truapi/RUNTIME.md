@@ -362,14 +362,14 @@ What the core stores about the chains carries the run it was written in:
 
 The session and the stored permissions are kept.
 
-A ring-VRF registry stored without a run is not read. The registry starts
-empty and the next update replaces it, so every registration and provider
-choice in it is lost. A product that holds an auto-signing key then gets
-`KeyNotRegistered` from `ring_vrf_sign` and the ring-VRF alias calls, on either
-host. On a pairing host these calls fail without asking the phone until the
-product lists its keys, which copies the phone's listing back in, or registers
-them again. On a signing host, whose registry is the only record, they fail
-until the product registers its keys again.
+A ring-VRF registry stored without a run is not read. The registry starts empty
+and the next update replaces it, so every registration and provider choice in it
+is lost. On a signing host, whose registry is the only record, `ring_vrf_sign`
+and the ring-VRF alias calls then fail with `KeyNotRegistered` for every key
+registered before, until its product registers it again. On a pairing host only
+a product that holds an auto-signing key gets `KeyNotRegistered`, without the
+phone being asked, until it lists its keys, which copies the phone's listing
+back in, or registers them again. Other products still ask the phone.
 
 The public-profile cache of a native host does not carry the run. It is keyed
 by username and serves a stored record first, so after a wipe a profile read
