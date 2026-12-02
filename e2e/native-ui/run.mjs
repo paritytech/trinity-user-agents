@@ -17,7 +17,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -33,8 +33,6 @@ const FLOWS = [
   { file: "smoke.yaml", name: "Settings and wallet smoke", timeoutMinutes: 10, screenshots: true },
   { file: "onboarding.yaml", name: "Onboarding restore", timeoutMinutes: 15, screenshots: false },
 ];
-// Maestro keeps a zip of each run's log here as well as in the debug output.
-const MAESTRO_LOGS = join(homedir(), "Library", "Logs", "maestro");
 
 const { values: args } = parseArgs({
   options: {
@@ -75,20 +73,14 @@ const logcat = args.platform === "android" ? streamLogcat() : undefined;
 // Maestro writes outside --out, which CI uploads, and only scrubbed copies reach --out. A job
 // cancelled midway leaves nothing with the phrase in it to upload.
 const work = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "native-ui-"));
-const maestroLogsBefore = new Set(listDir(MAESTRO_LOGS));
 let results;
 try {
   results = FLOWS.map(runFlow);
 } finally {
   logcat?.kill();
   rmSync(work, { recursive: true, force: true });
-  for (const name of listDir(MAESTRO_LOGS)) {
-    if (!maestroLogsBefore.has(name)) rmSync(join(MAESTRO_LOGS, name), { force: true });
-  }
 }
 const passed = results.every((r) => r.passed);
-// A screenshot of the device could show the phrase field if onboarding stopped on it.
-if (!passed && args.platform === "android") saveAndroidDiagnostics({ screenshot: results[1].passed });
 writeFileSync(
   join(out, "report.md"),
   `### Native UI (${args.platform})\n\n${results.map(summary).join("\n")}\n`,
@@ -120,10 +112,14 @@ function runFlow({ file, name, timeoutMinutes, screenshots }) {
     },
   );
   copyScrubbed(raw, join(out, stem), screenshots);
+  const passed = result.status === 0;
+  // Taken before the next flow relaunches the app. A screenshot is kept only where the flow
+  // keeps its own, since one could show the phrase field.
+  if (!passed && args.platform === "android") saveAndroidDiagnostics(join(out, stem), { screenshot: screenshots });
   return {
     name,
     timeoutMinutes,
-    passed: result.status === 0,
+    passed,
     timedOut: result.error?.code === "ETIMEDOUT",
   };
 }
@@ -161,10 +157,6 @@ function copyScrubbed(from, to, screenshots) {
   }
 }
 
-function listDir(dir) {
-  return existsSync(dir) ? readdirSync(dir) : [];
-}
-
 function streamLogcat() {
   const file = openSync(join(out, "logcat.txt"), "w");
   spawnSync(adb, ["logcat", "-c"], { timeout: 10_000 });
@@ -174,11 +166,14 @@ function streamLogcat() {
 }
 
 /** Keeps what the device saw, since a Maestro driver failure leaves no screenshot of its own. */
-function saveAndroidDiagnostics({ screenshot }) {
+function saveAndroidDiagnostics(dir, { screenshot }) {
   // Bounded, since adb waits forever on a device that has gone offline.
   const save = (name, command, encoding = "utf8") => {
     const { stdout } = spawnSync(adb, command, { encoding, maxBuffer: 256 * 1024 * 1024, timeout: 20_000 });
-    if (stdout?.length) writeFileSync(join(out, name), stdout);
+    if (stdout?.length) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, name), stdout);
+    }
   };
   if (screenshot) save("screen.png", ["exec-out", "screencap", "-p"], "buffer");
   save("meminfo.txt", ["shell", "dumpsys", "meminfo"]);
