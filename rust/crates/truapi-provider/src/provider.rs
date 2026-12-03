@@ -367,7 +367,7 @@ const SNAPSHOT_MAX_BYTES: usize = 8_000_000;
 /// over, and the response stream stays open either way, so the call has to end
 /// on its own rather than wait on a stream that never yields.
 #[cfg(feature = "smoldot")]
-const SNAPSHOT_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(60);
+const SNAPSHOT_TIMEOUT: core::time::Duration = core::time::Duration::from_mins(1);
 
 /// How long storage gets to answer before a connect gives up on it and the
 /// chain syncs from the chain-spec checkpoint. A host-supplied store may never
@@ -472,7 +472,7 @@ impl EmbeddedChainProvider {
 	/// Where the host fetches each light spec of the provider's stack; see
 	/// [`LightStack::light_specs`](crate::LightStack::light_specs).
 	pub fn light_specs(&self) -> Vec<crate::LightSpecSource> {
-		self.stack.as_ref().map(|stack| stack.light_specs()).unwrap_or_default()
+		self.stack.as_ref().map_or_default(|stack| stack.light_specs())
 	}
 
 	/// Read what this provider stored for `genesis_hash`. What another stack

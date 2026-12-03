@@ -136,7 +136,7 @@ pub async fn run(command: StackCommand) -> Result<()> {
 fn keygen(out: &Path) -> Result<()> {
 	let mut secret = Zeroizing::new([0u8; 32]);
 	getrandom::getrandom(secret.as_mut()).map_err(|error| anyhow!("no randomness: {error}"))?;
-	if let Some(parent) = out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+	if let Some(parent) = out.parent().filter(|parent| !parent.is_empty()) {
 		fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
 	}
 	let mut options = fs::OpenOptions::new();

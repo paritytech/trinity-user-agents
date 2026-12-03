@@ -634,11 +634,9 @@ fn a_caller_without_a_session_cannot_tell_a_granted_account_from_an_ungranted_on
 	let ungranted = ProductRuntimeHost::new_compat(withholding, Spawner::for_test());
 
 	for host in [&granted, &ungranted] {
-		assert!(
-			matches!(
-				sign_with_wallets_account(host),
-				CallError::Domain(HostSignPayloadError::V1(v01::HostSignPayloadError::Rejected))
-			),
+		std::assert_matches!(
+			sign_with_wallets_account(host),
+			CallError::Domain(HostSignPayloadError::V1(v01::HostSignPayloadError::Rejected)),
 			"a session-less caller learns only that there is no session",
 		);
 	}
@@ -1395,7 +1393,7 @@ fn contacts_pick_is_available_to_an_app_execution() {
 	);
 	let HostContactsPickResponse::V1(response) =
 		pick(&host).expect("an app product may open the picker");
-	assert!(matches!(response.outcome, v01::ContactPickOutcome::Picked { .. }));
+	std::assert_matches!(response.outcome, v01::ContactPickOutcome::Picked { .. });
 }
 
 /// A call naming a handle is the call naming the account by the time anyone
@@ -1961,24 +1959,24 @@ fn chat_post_message_screens_content_before_it_reaches_a_host() {
 		text: None,
 	}))
 	.expect_err("a javascript: file url must not reach the host");
-	assert!(matches!(
+	std::assert_matches!(
 		rejected,
 		CallError::Domain(HostChatPostMessageError::V1(
 			v01::HostChatPostMessageError::Unknown { .. }
 		))
-	));
+	);
 
 	// A body over budget reports the size variant the protocol declares.
 	let too_large = post(v01::ChatMessageContent::Text {
 		text: "x".repeat(crate::platform::CHAT_BODY_MAX_BYTES + 1),
 	})
 	.expect_err("an over-budget body must not reach the host");
-	assert!(matches!(
+	std::assert_matches!(
 		too_large,
 		CallError::Domain(HostChatPostMessageError::V1(
 			v01::HostChatPostMessageError::MessageTooLarge
 		))
-	));
+	);
 
 	// The payload arm of the size variant, which the body arm does not cover.
 	let big_payload = post(v01::ChatMessageContent::Custom(v01::ChatCustomMessage {
@@ -1986,12 +1984,12 @@ fn chat_post_message_screens_content_before_it_reaches_a_host() {
 		payload: vec![0; crate::platform::CHAT_CUSTOM_PAYLOAD_MAX_BYTES + 1],
 	}))
 	.expect_err("an over-budget custom payload must not reach the host");
-	assert!(matches!(
+	std::assert_matches!(
 		big_payload,
 		CallError::Domain(HostChatPostMessageError::V1(
 			v01::HostChatPostMessageError::MessageTooLarge
 		))
-	));
+	);
 
 	// An over-long room id is not an over-large message.
 	let long_room = futures::executor::block_on(Chat::post_message(
@@ -2003,12 +2001,12 @@ fn chat_post_message_screens_content_before_it_reaches_a_host() {
 		}),
 	))
 	.expect_err("an over-long room id must be rejected");
-	assert!(matches!(
+	std::assert_matches!(
 		long_room,
 		CallError::Domain(HostChatPostMessageError::V1(
 			v01::HostChatPostMessageError::Unknown { .. }
 		))
-	));
+	);
 
 	assert!(
 		chat_platform
@@ -2140,8 +2138,8 @@ fn a_room_footer_reaches_the_host_for_the_room_the_product_created() {
 		}),
 	));
 
-	assert!(
-		matches!(rejected, Err(CallError::Domain(_))),
+	std::assert_matches!(
+		rejected, Err(CallError::Domain(_)),
 		"a bidi room id must be a domain error, got {rejected:?}"
 	);
 
@@ -2328,12 +2326,12 @@ fn chat_post_message_screens_the_alt_before_it_reaches_a_host() {
 
 	let too_long = post(card(), Some("x".repeat(crate::platform::CHAT_FIELD_MAX_BYTES + 1)))
 		.expect_err("an over-long alt must be rejected");
-	assert!(matches!(
+	std::assert_matches!(
 		too_long,
 		CallError::Domain(HostChatPostMessageError::V2(
 			v01::HostChatPostMessageError::Unknown { .. }
 		))
-	));
+	);
 
 	assert_eq!(
 		chat_platform.posted_alts.lock().expect("posted alts mutex poisoned").as_slice(),
@@ -2422,13 +2420,11 @@ fn each_spelling_of_a_room_source_names_one_room() {
 				icon: icon.to_string(),
 			}),
 		));
-		assert!(
-			matches!(
-				rejected,
-				Err(CallError::Domain(HostChatCreateRoomError::V1(
-					v01::HostChatCreateRoomError::Unknown { .. }
-				)))
-			),
+		std::assert_matches!(
+			rejected,
+			Err(CallError::Domain(HostChatCreateRoomError::V1(
+				v01::HostChatCreateRoomError::Unknown { .. }
+			))),
 			"{room_id:?}/{icon:?} must be a domain error, got {rejected:?}"
 		);
 	}
@@ -2816,10 +2812,10 @@ fn pocket_list_subscribe_forwards_the_host_list_and_interrupts_on_stream_errors(
 	// A failing platform stream ends the subscription with an interrupt the
 	// product can act on. Dropping it would freeze the product's card list on
 	// its last value with nothing to say the host stopped reporting.
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(items.next()),
 		Some(Err(CallError::HostFailure { .. }))
-	));
+	);
 	assert!(futures::executor::block_on(items.next()).is_none());
 }
 
@@ -2929,14 +2925,14 @@ fn expanded_card_widget_requests_reach_the_host_in_order() {
 	let host = expanded_card_host(crate::platform::ExecutableKind::Widget, Some(card.clone()));
 
 	for covered in [true, false, true] {
-		assert!(matches!(
+		std::assert_matches!(
 			set_card_covered(&host, covered),
 			Ok(HostExpandedCardSetCardCoveredResponse::V1)
-		));
+		);
 	}
 
 	for side in [PocketCardSide::Back, PocketCardSide::Front] {
-		assert!(matches!(turn_card(&host, side), Ok(HostExpandedCardTurnCardResponse::V1)));
+		std::assert_matches!(turn_card(&host, side), Ok(HostExpandedCardTurnCardResponse::V1));
 	}
 
 	assert_eq!(
@@ -2954,8 +2950,8 @@ fn expanded_card_is_denied_to_non_widgets_without_reaching_the_host() {
 		let card = RecordingExpandedCardHost::applying();
 		let host = expanded_card_host(kind, Some(card.clone()));
 
-		assert!(matches!(set_card_covered(&host, true), Err(CallError::Denied)));
-		assert!(matches!(turn_card(&host, PocketCardSide::Back), Err(CallError::Denied)));
+		std::assert_matches!(set_card_covered(&host, true), Err(CallError::Denied));
+		std::assert_matches!(turn_card(&host, PocketCardSide::Back), Err(CallError::Denied));
 		assert!(card.covered().is_empty() && card.turned().is_empty());
 	}
 }
@@ -2967,8 +2963,8 @@ fn expanded_card_is_denied_to_non_widgets_without_reaching_the_host() {
 fn expanded_card_without_an_adapter_is_unsupported() {
 	let host = expanded_card_host(crate::platform::ExecutableKind::Widget, None);
 
-	assert!(matches!(set_card_covered(&host, true), Err(CallError::Unsupported)));
-	assert!(matches!(turn_card(&host, PocketCardSide::Back), Err(CallError::Unsupported)));
+	std::assert_matches!(set_card_covered(&host, true), Err(CallError::Unsupported));
+	std::assert_matches!(turn_card(&host, PocketCardSide::Back), Err(CallError::Unsupported));
 }
 
 /// Each host outcome must reach the product as the answer it branches on;
@@ -2986,22 +2982,22 @@ fn expanded_card_host_outcomes_map_to_wire_answers() {
 		set_card_covered(&host, true)
 	};
 
-	assert!(matches!(
+	std::assert_matches!(
 		answer(Ok(ExpandedCardCoverOutcome::Unsupported)),
 		Err(CallError::Unsupported)
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		answer(Ok(ExpandedCardCoverOutcome::NotPresented)),
 		Err(CallError::Domain(HostExpandedCardSetCardCoveredError::V1(
 			truapi::latest::HostExpandedCardSetCardCoveredError::NotPresented
 		)))
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		answer(Ok(ExpandedCardCoverOutcome::UserMoving)),
 		Err(CallError::Domain(HostExpandedCardSetCardCoveredError::V1(
 			truapi::latest::HostExpandedCardSetCardCoveredError::UserMoving
 		)))
-	));
+	);
 	let Err(CallError::Domain(HostExpandedCardSetCardCoveredError::V1(
 		truapi::latest::HostExpandedCardSetCardCoveredError::Unknown { reason },
 	))) = answer(Err(truapi::latest::GenericError { reason: "drawer crashed".to_string() }))
@@ -3039,15 +3035,15 @@ fn expanded_card_back_outcomes_map_to_wire_answers() {
 		],
 		[Some(Answer::NotPresented), Some(Answer::UserMoving), Some(Answer::NoBack)]
 	);
-	assert!(matches!(
+	std::assert_matches!(
 		answer(Ok(ExpandedCardTurnOutcome::Unsupported)),
 		Err(CallError::Unsupported)
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		answer(Err(truapi::latest::GenericError { reason: "drawer crashed".to_string() })),
 		Err(CallError::Domain(HostExpandedCardTurnCardError::V1(Answer::Unknown { reason })))
 			if reason == "drawer crashed"
-	));
+	);
 }
 
 #[test]
@@ -3064,18 +3060,18 @@ fn pocket_remove_card_normalizes_the_id_and_maps_domain_errors() {
 	);
 	assert_eq!(pocket.removed.lock().expect("removed mutex poisoned").as_slice(), ["loyalty"]);
 
-	assert!(matches!(
+	std::assert_matches!(
 		remove_card(&host, "humanity"),
 		Err(CallError::Domain(HostPocketRemoveCardError::V1(
 			v01::HostPocketRemoveCardError::Privileged
 		)))
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		remove_card(&host, ""),
 		Err(CallError::Domain(HostPocketRemoveCardError::V1(
 			v01::HostPocketRemoveCardError::Unknown { .. }
 		)))
-	));
+	);
 	assert_eq!(
 		pocket.removed.lock().expect("removed mutex poisoned").len(),
 		1,
@@ -3087,15 +3083,15 @@ fn pocket_remove_card_normalizes_the_id_and_maps_domain_errors() {
 fn pocket_is_denied_to_apps_and_sessionless_workers_and_unsupported_without_an_adapter() {
 	let pocket = Arc::new(RecordingPocketPlatform::with_cards(vec![]));
 	let app = pocket_host(crate::platform::ExecutableKind::App, Some(pocket.clone()), true);
-	assert!(matches!(remove_card(&app, "loyalty"), Err(CallError::Denied)));
-	assert!(matches!(first_pocket_item(&app), Some(Err(CallError::Denied))));
+	std::assert_matches!(remove_card(&app, "loyalty"), Err(CallError::Denied));
+	std::assert_matches!(first_pocket_item(&app), Some(Err(CallError::Denied)));
 
 	let no_session = pocket_host(crate::platform::ExecutableKind::Worker, Some(pocket), false);
-	assert!(matches!(remove_card(&no_session, "loyalty"), Err(CallError::Denied)));
+	std::assert_matches!(remove_card(&no_session, "loyalty"), Err(CallError::Denied));
 
 	let no_adapter = pocket_host(crate::platform::ExecutableKind::Worker, None, true);
-	assert!(matches!(remove_card(&no_adapter, "loyalty"), Err(CallError::Unsupported)));
-	assert!(matches!(first_pocket_item(&no_adapter), Some(Err(CallError::Unsupported))));
+	std::assert_matches!(remove_card(&no_adapter, "loyalty"), Err(CallError::Unsupported));
+	std::assert_matches!(first_pocket_item(&no_adapter), Some(Err(CallError::Unsupported)));
 }
 
 /// A game start far enough ahead that no test run reaches it.
@@ -3254,8 +3250,8 @@ fn prompts(platform: &StubPlatform) -> Vec<v01::HostDevicePermissionRequest> {
 #[test]
 fn game_is_unsupported_without_an_adapter_and_open_to_apps_and_workers_without_a_session() {
 	let no_adapter = game_host(crate::platform::ExecutableKind::App, stub_platform(), None);
-	assert!(matches!(remind(&no_adapter, FUTURE_START), Err(CallError::Unsupported)));
-	assert!(matches!(cancel(&no_adapter), Err(CallError::Unsupported)));
+	std::assert_matches!(remind(&no_adapter, FUTURE_START), Err(CallError::Unsupported));
+	std::assert_matches!(cancel(&no_adapter), Err(CallError::Unsupported));
 
 	for kind in [crate::platform::ExecutableKind::App, crate::platform::ExecutableKind::Worker] {
 		let game = Arc::new(RecordingGamePlatform::default());
@@ -3441,8 +3437,8 @@ fn game_is_unsupported_for_every_product_but_the_game() {
 			Some(game.clone()),
 		);
 
-		assert!(matches!(remind(&host, FUTURE_START), Err(CallError::Unsupported)), "{product_id}");
-		assert!(matches!(cancel(&host), Err(CallError::Unsupported)), "{product_id}");
+		std::assert_matches!(remind(&host, FUTURE_START), Err(CallError::Unsupported), "{product_id}");
+		std::assert_matches!(cancel(&host), Err(CallError::Unsupported), "{product_id}");
 		assert_eq!(scheduled(&game), vec![], "{product_id}");
 	}
 
@@ -4328,7 +4324,7 @@ fn a_quote_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 		&intent,
 		card_ask(None),
 		Duration::from_millis(20),
-		Duration::from_secs(600),
+		Duration::from_mins(10),
 	);
 	futures::executor::block_on(tasks.run());
 
@@ -5013,12 +5009,12 @@ fn navigate_to_rejects_invalid_input_without_prompting_or_calling_platform() {
 	] {
 		let request =
 			HostNavigateToRequest::V1(v01::HostNavigateToRequest { url: url.to_string() });
-		assert!(matches!(
+		std::assert_matches!(
 			futures::executor::block_on(host.navigate_to(&cx, request)),
 			Err(CallError::Domain(HostNavigateToError::V1(
 				v01::HostNavigateToError::Unknown { .. }
 			)))
-		));
+		);
 	}
 	assert_eq!(
 		(
@@ -5139,6 +5135,37 @@ fn navigate_to_internal_targets_do_not_consume_open_url_permission() {
 			platform.remote_permission_requests.lock().unwrap().clone(),
 		),
 		(vec![], vec![]),
+	);
+}
+
+#[test]
+fn navigate_to_opens_notification_settings_without_an_open_url_grant() {
+	let platform = Arc::new(StubPlatform {
+		remote_permission_denied: true,
+		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+	let cx = CallContext::default();
+
+	let response = futures::executor::block_on(host.navigate_to(
+		&cx,
+		HostNavigateToRequest::V1(v01::HostNavigateToRequest {
+			url: "polkadotapp://settings/notifications".to_string(),
+		}),
+	));
+
+	assert_eq!(
+		(
+			response,
+			platform.navigations.lock().unwrap().clone(),
+			platform.device_permission_requests.lock().unwrap().clone(),
+		),
+		(
+			Ok(HostNavigateToResponse::V1),
+			vec!["polkadotapp://settings/notifications".to_string()],
+			vec![],
+		),
 	);
 }
 
@@ -5712,10 +5739,10 @@ fn get_account_requires_session() {
 		},
 	});
 	let err = futures::executor::block_on(host.get_account(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected))
-	));
+	);
 }
 
 #[test]
@@ -5734,10 +5761,10 @@ fn get_account_maps_subtree_disconnect_race_to_not_connected() {
 	let err = futures::executor::block_on(host.get_account(&CallContext::default(), request))
 		.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected))
-	));
+	);
 }
 
 /// A paired session without an SSO channel cannot reach the phone, so the
@@ -6028,10 +6055,10 @@ fn get_account_other_product_rejects_when_user_declines() {
 		},
 	});
 	let err = futures::executor::block_on(host.get_account(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::Rejected))
-	));
+	);
 	assert_eq!(
 		platform
 			.account_access_reviews
@@ -6061,7 +6088,7 @@ fn get_account_other_product_maps_confirmation_failure_to_host_failure() {
 		},
 	});
 	let err = futures::executor::block_on(host.get_account(&cx, request)).unwrap_err();
-	assert!(matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed")));
+	std::assert_matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed"));
 }
 
 #[test]
@@ -6216,10 +6243,10 @@ fn get_account_own_product_prompts_and_rejects_on_a_cold_subtree() {
 	let err = futures::executor::block_on(host.get_account(&CallContext::default(), request))
 		.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::Rejected))
-	));
+	);
 }
 
 #[test]
@@ -6364,12 +6391,12 @@ fn remote_authority_call_bounds_a_call_that_never_unwinds() {
 	// for one parked in the un-cancellable statement-store setup. The old
 	// code awaited it after cancelling and hung; it must now be dropped at
 	// the grace and return a bounded timeout.
-	let call = futures::future::pending::<Result<(), AuthorityError>>();
+	let call = core::future::pending::<Result<(), AuthorityError>>();
 
 	let err = futures::executor::block_on(remote_authority_call(&cx, call))
 		.expect_err("a never-unwinding call is bounded by the deadline plus grace");
 
-	assert!(matches!(err, AuthorityError::Cancelled(_)));
+	std::assert_matches!(err, AuthorityError::Cancelled(_));
 }
 
 #[test]
@@ -6426,10 +6453,10 @@ fn get_account_alias_requires_session() {
 		host.get_account_alias(&cx, account_alias_request("myapp.dot")),
 	)
 	.unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetAliasError::V1(v01::HostAccountGetAliasError::Rejected))
-	));
+	);
 }
 
 #[test]
@@ -6478,12 +6505,12 @@ fn create_account_proof_requires_session() {
 		host.create_account_proof(&cx, create_proof_request("myapp.dot")),
 	)
 	.unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountCreateProofError::V1(
 			v01::HostAccountCreateProofError::Rejected
 		))
-	));
+	);
 }
 
 #[test]
@@ -6560,12 +6587,12 @@ fn create_account_proof_maps_not_member_error() {
 		host.create_account_proof(&cx, create_proof_request("myapp.dot")),
 	)
 	.unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountCreateProofError::V1(
 			v01::HostAccountCreateProofError::NotMember
 		))
-	));
+	);
 }
 
 #[test]
@@ -6695,14 +6722,14 @@ fn get_user_id_caches_identity_disclosure_denial() {
 		futures::executor::block_on(host.get_user_id(&cx, HostGetUserIdRequest::V1)).unwrap_err();
 
 	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 1);
-	assert!(matches!(
+	std::assert_matches!(
 		first,
 		CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::PermissionDenied))
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		second,
 		CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::PermissionDenied))
-	));
+	);
 	let status = futures::executor::block_on(
 		host.connection
 			.permission_authorization_status(PermissionAuthorizationRequest::IdentityDisclosure),
@@ -6727,14 +6754,14 @@ fn get_user_id_dismissed_identity_disclosure_stays_not_determined() {
 		futures::executor::block_on(host.get_user_id(&cx, HostGetUserIdRequest::V1)).unwrap_err();
 
 	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 2);
-	assert!(matches!(
+	std::assert_matches!(
 		first,
 		CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::PermissionDenied))
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		second,
 		CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::PermissionDenied))
-	));
+	);
 	let status = futures::executor::block_on(
 		host.connection
 			.permission_authorization_status(PermissionAuthorizationRequest::IdentityDisclosure),
@@ -6756,10 +6783,10 @@ fn get_user_id_checks_identity_disclosure_before_username() {
 	let err =
 		futures::executor::block_on(host.get_user_id(&cx, HostGetUserIdRequest::V1)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::PermissionDenied))
-	));
+	);
 	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -6777,12 +6804,12 @@ fn get_user_id_reports_missing_username_after_identity_disclosure() {
 	let err =
 		futures::executor::block_on(host.get_user_id(&cx, HostGetUserIdRequest::V1)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostGetUserIdError::V1(
 			v01::HostGetUserIdError::Unknown { ref reason }
 		)) if reason == "No primary username for this session"
-	));
+	);
 	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -7574,7 +7601,7 @@ fn resource_allocation_maps_confirmation_failure_to_host_failure() {
 		resource_allocation_request(),
 	))
 	.unwrap_err();
-	assert!(matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed")));
+	std::assert_matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed"));
 }
 
 #[test]
@@ -7751,12 +7778,12 @@ fn resource_allocation_accepts_confirmation_then_returns_sso_response() {
 		]
 	);
 	let message = submitted_remote_message(&platform, &session);
-	assert!(matches!(
+	std::assert_matches!(
 		message.data,
 		crate::host_internal::sso_messages::RemoteMessageData::V1(
 			crate::host_internal::sso_messages::v1::RemoteMessage::ResourceAllocationRequest(_)
 		)
-	));
+	);
 }
 
 /// A paired host is granted nothing when its session drops while the phone is
@@ -8043,13 +8070,11 @@ fn a_transaction_naming_an_unresolvable_handle_is_refused() {
 	)
 	.expect_err("a handle naming nobody refuses the call");
 
-	assert!(
-		matches!(
-			error,
-			CallError::Domain(HostCreateTransactionError::V1(
-				v01::HostCreateTransactionError::UnknownContact
-			))
-		),
+	std::assert_matches!(
+		error,
+		CallError::Domain(HostCreateTransactionError::V1(
+			v01::HostCreateTransactionError::UnknownContact
+		)),
 		"refused as UnknownContact, got {error:?}",
 	);
 	assert!(
@@ -8235,13 +8260,11 @@ fn a_broken_auto_signing_slot_fails_sign_raw_rather_than_prompting() {
 	))
 	.unwrap_err();
 
-	assert!(
-		matches!(
-			&error,
-			CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Unknown {
-				reason
-			})) if reason == "AutoSigning capability is not for the current product subtree"
-		),
+	std::assert_matches!(
+		&error,
+		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Unknown {
+			reason
+		})) if reason == "AutoSigning capability is not for the current product subtree",
 		"the broken capability is reported, not silently downgraded: {error:?}",
 	);
 	assert!(
@@ -8268,10 +8291,10 @@ fn an_unwatermarked_sign_raw_still_prompts_under_a_grant() {
 	))
 	.expect_err("the stub declines the confirmation");
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
+	);
 	assert_eq!(
 		platform
 			.sign_raw_reviews
@@ -8380,12 +8403,12 @@ fn ring_vrf_sign_reports_not_connected_before_foreign_key_policy() {
 	let error = futures::executor::block_on(host.ring_vrf_sign(&CallContext::default(), request))
 		.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		CallError::Domain(HostAccountRingVrfSignError::V1(
 			v01::HostAccountRingVrfSignError::NotConnected
 		))
-	));
+	);
 }
 
 #[test]
@@ -8417,12 +8440,12 @@ fn auto_signing_rejects_persisted_key_for_unexpected_product_subtree() {
 	)
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountSignVrfError::V1(
 			v01::HostAccountSignVrfError::Unknown { reason }
 		)) if reason == "AutoSigning capability is not for the current product subtree"
-	));
+	);
 	assert!(
 		!platform
 			.local_storage
@@ -8455,12 +8478,12 @@ fn auto_signing_rejects_and_erases_legacy_unscoped_secret() {
 	)
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountSignVrfError::V1(
 			v01::HostAccountSignVrfError::Unknown { reason }
 		)) if reason == "legacy unscoped AutoSigning capability was rejected"
-	));
+	);
 	assert!(
 		!platform
 			.local_storage
@@ -8695,7 +8718,7 @@ fn disconnect_submits_disconnected_message_best_effort() {
 	assert_eq!(*platform.session_clears.lock().expect("session clear counter mutex poisoned"), 1);
 	let message = submitted_remote_message(&platform, &session);
 	assert_eq!(message.message_id.len(), 8, "opaque nanoid message id");
-	assert!(matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::Disconnected)));
+	std::assert_matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::Disconnected));
 }
 
 #[test]
@@ -8908,13 +8931,11 @@ fn a_grant_lookup_obeys_the_callers_deadline() {
 	// answers `NotAllowlisted` at once, so the error tag alone would tell a
 	// caller which targets this device has resolved before, which is the
 	// enumeration the denial read was moved after the manifest to prevent.
-	assert!(
-		matches!(
-			result.as_ref().err(),
-			Some(CallError::Domain(HostAccountCreateProofError::V1(
-				v01::HostAccountCreateProofError::NotAllowlisted
-			)))
-		),
+	std::assert_matches!(
+		result.as_ref().err(),
+		Some(CallError::Domain(HostAccountCreateProofError::V1(
+			v01::HostAccountCreateProofError::NotAllowlisted
+		))),
 		"a lookup that runs out of time must answer the uniform refusal, got {:?}",
 		result.as_ref().err()
 	);
@@ -9132,8 +9153,8 @@ fn an_internal_cancellation_never_becomes_the_cancelled_variant() {
 	use truapi::CancellationReason;
 
 	fn assert_domain<E: core::fmt::Debug>(mapper: &str, reason: &str, err: CallError<E>) {
-		assert!(
-			matches!(err, CallError::Domain(_)),
+		std::assert_matches!(
+			err, CallError::Domain(_),
 			"{mapper} must report an internal cancellation ({reason}) through its own \
              domain error, got {err:?}"
 		);
@@ -9218,7 +9239,7 @@ impl crate::platform::ScannerPlatform for StubScannerPlatform {
 			.push((product.product_id.to_string(), request.clone()));
 		if self.park {
 			let _abandoned = SetOnDrop(self.abandoned.clone());
-			futures::future::pending::<()>().await;
+			core::future::pending::<()>().await;
 		}
 		Ok(self.answer.clone())
 	}
@@ -9368,10 +9389,10 @@ fn each_host_answer_reaches_the_product_as_its_own_result() {
 		scanned(receipt, v01::CodeFormat::Code128),
 	] {
 		let host = scanner_host(Some(StubScannerPlatform::answering(refused)));
-		assert!(matches!(
+		std::assert_matches!(
 			scan(&host),
 			Err(CallError::Domain(v01::HostScannerScanError::Unknown { .. }))
-		));
+		);
 	}
 }
 
@@ -9388,10 +9409,10 @@ fn the_host_is_told_the_product_and_never_sees_an_invalid_request() {
 		&CallContext::default(),
 		HostScannerScanRequest::V1(invalid),
 	)));
-	assert!(matches!(
+	std::assert_matches!(
 		result,
 		Err(CallError::Domain(v01::HostScannerScanError::InvalidRequest { .. }))
-	));
+	);
 	assert_eq!(scan(&host), Ok(v01::ScanOutcome::Dismissed));
 	assert_eq!(scanner.asked(), vec![("greenmarket.dot".to_owned(), receipt_request())]);
 }
@@ -9413,10 +9434,10 @@ fn a_second_scan_waits_its_turn_and_a_cancel_frees_the_viewfinder() {
 	cancel.cancel();
 	// The handler reports its own error; the dispatcher answers `Cancelled`
 	// only when the product sent a Cancel frame.
-	assert!(matches!(
+	std::assert_matches!(
 		unwrap_scan(futures::executor::block_on(first)),
 		Err(CallError::Domain(v01::HostScannerScanError::Unknown { .. }))
-	));
+	);
 	assert!(scanner.abandoned.load(Ordering::SeqCst));
 
 	let next_cx = CallContext::default();
@@ -9446,7 +9467,7 @@ impl crate::platform::ContactsPlatform for ParkedContactsPlatform {
 		_product: &ProductContext,
 	) -> Result<crate::platform::HostContactPick, truapi::latest::GenericError> {
 		let _abandoned = SetOnDrop(self.abandoned.clone());
-		futures::future::pending().await
+		core::future::pending().await
 	}
 
 	async fn contact_usernames(
@@ -9454,7 +9475,7 @@ impl crate::platform::ContactsPlatform for ParkedContactsPlatform {
 		_product: &ProductContext,
 	) -> Result<crate::platform::HostContactUsernames, truapi::latest::GenericError> {
 		let _abandoned = SetOnDrop(self.abandoned.clone());
-		futures::future::pending().await
+		core::future::pending().await
 	}
 }
 
@@ -9480,12 +9501,12 @@ fn cancelling_a_contact_pick_stops_waiting_on_the_picker() {
 
 	// The handler reports its own error; the dispatcher answers `Cancelled`
 	// only when the product sent a Cancel frame.
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(pick),
 		Err(CallError::Domain(HostContactsPickError::V1(
 			v01::HostContactsPickError::Unknown { .. }
 		)))
-	));
+	);
 	assert!(abandoned.load(Ordering::SeqCst));
 }
 
@@ -10624,7 +10645,7 @@ fn only_the_assigned_provider_worker_reports() {
 	let app = funding_host(&services, "ramp.dot", true);
 	let other = provider_worker(&services, "other.dot");
 
-	assert!(matches!(
+	std::assert_matches!(
 		(
 			report_funding(
 				&app,
@@ -10645,7 +10666,7 @@ fn only_the_assigned_provider_worker_reports() {
 				)
 			)),
 		)
-	));
+	);
 }
 
 // A session goes only to a funding provider the core knows of, on a quote it
@@ -10705,7 +10726,7 @@ fn answered_quotes(
 	ask: v01::FundingQuoteAsk,
 	deadline: Duration,
 ) -> Vec<crate::platform::FundingQuoteRow> {
-	services.request_funding_quotes_within(intent, ask, deadline, Duration::from_secs(600));
+	services.request_funding_quotes_within(intent, ask, deadline, Duration::from_mins(10));
 	shown_when(services, intent, |rows| {
 		!rows.is_empty() &&
 			rows.iter().all(|row| row.state != crate::platform::FundingQuoteState::Pending)
@@ -11003,7 +11024,7 @@ fn a_provider_listed_while_quotes_are_watched_is_asked_at_once() {
 		&intent,
 		card_ask(None),
 		Duration::from_secs(5),
-		Duration::from_secs(600),
+		Duration::from_mins(10),
 	);
 	assert!(
 		eventually(5, || services
@@ -11053,7 +11074,7 @@ fn a_replaced_quote_request_stops_mid_round() {
 			&intent,
 			card_ask(None),
 			Duration::from_secs(5),
-			Duration::from_secs(60),
+			Duration::from_mins(1),
 		)
 	};
 	let first_id = request();
@@ -11108,7 +11129,7 @@ fn request_card_quotes(services: &Arc<RuntimeServices>, intent: &str, deadline: 
 		intent,
 		card_ask(None),
 		deadline,
-		Duration::from_secs(600),
+		Duration::from_mins(10),
 	)
 }
 
@@ -11426,8 +11447,8 @@ fn ending_quotes_mid_ask_releases_the_worker() {
 	services.request_funding_quotes_within(
 		&intent,
 		card_ask(None),
-		Duration::from_secs(60),
-		Duration::from_secs(600),
+		Duration::from_mins(1),
+		Duration::from_mins(10),
 	);
 	let mid_ask = eventually(5, || services.worker_ledger.count(&ramp) == 1);
 	let pending = services
@@ -11469,8 +11490,8 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 	services.request_funding_quotes_within(
 		&intent,
 		card_ask(None),
-		Duration::from_secs(60),
-		Duration::from_secs(600),
+		Duration::from_mins(1),
+		Duration::from_mins(10),
 	);
 	shown_when(&services, &intent, |rows| {
 		rows.iter()
@@ -11963,7 +11984,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 	report_funding(
 		&worker,
 		&accepted,
-		v01::FundingUpdate::Failed { reason: v01::FundingFailure::Cancelled },
+		v01::FundingUpdate::Failed { reason: v01::FundingFailure::Refunded },
 	)
 	.expect("settled");
 
@@ -11979,7 +12000,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 			offered,
 			answer,
 			calls[2..].to_vec(),
-			services.funding().get(&accepted).map(|session| session.wire_item()),
+			services.funding().ended(&accepted),
 			lapsed,
 			futures::executor::block_on(services.confirm_funding_cancel(&lapsing, None))
 				.expect("confirm"),
@@ -12000,7 +12021,7 @@ fn a_cancel_after_money_moved_is_negotiated_with_the_provider() {
 				ProviderCallSeen::Settle(lapsing.clone(), v01::FundingCancelDecision::Declined),
 			],
 			Some(v01::HostFundingStatusSubscribeItem::Failed {
-				reason: v01::FundingFailure::Cancelled
+				reason: v01::FundingFailure::Refunded
 			}),
 			Some(None),
 			CancelConfirmation::NoOffer,
@@ -12893,12 +12914,12 @@ fn a_docked_card_is_screened_like_a_posted_custom_message() {
 	dock(" register ", vec![1]).expect("set_room_footer docks the card");
 
 	// Then
-	assert!(matches!(
+	std::assert_matches!(
 		oversized,
 		Err(CallError::Domain(HostChatSetRoomFooterError::V2(
 			v01::HostChatSetRoomFooterError::Unknown { .. }
 		)))
-	));
+	);
 	assert_eq!(
 		*chat_platform.room_footers.lock().expect("room footers mutex poisoned"),
 		[(
@@ -12927,7 +12948,7 @@ fn a_footer_action_never_reaches_a_product_that_subscribed_with_v1() {
 	host.connection.publish_renderer_action(card_tap()).unwrap();
 
 	// Then
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	assert_eq!(actions.poll_next_unpin(&mut cx), core::task::Poll::Ready(Some(Ok(card_tap()))));
 }
 
@@ -12946,7 +12967,7 @@ fn a_footer_action_reaches_the_product_that_subscribed_with_v2() {
 	host.connection.publish_renderer_action(footer_tap()).unwrap();
 
 	// Then
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	assert_eq!(actions.poll_next_unpin(&mut cx), core::task::Poll::Ready(Some(Ok(footer_tap()))));
 }
 
@@ -13864,8 +13885,8 @@ fn a_worker_handshake_waits_for_a_session_before_its_sessions_are_handed_over() 
 	assert_eq!(link.calls(1), Vec::new(), "handed its sessions without a session");
 
 	install_pairing_session(&host, session_info());
-	assert!(
-		matches!(link.calls(1).first(), Some(ProviderCallSeen::Assign(assignment)) if assignment.intent == intent),
+	std::assert_matches!(
+		link.calls(1).first(), Some(ProviderCallSeen::Assign(assignment)) if assignment.intent == intent,
 		"not handed its session once signed in"
 	);
 }
@@ -13992,8 +14013,8 @@ fn an_ask_holds_a_bounded_number_of_workers_at_once() {
 	services.request_funding_quotes_within(
 		&intent,
 		card_ask(None),
-		Duration::from_secs(60),
-		Duration::from_secs(600),
+		Duration::from_mins(1),
+		Duration::from_mins(10),
 	);
 	let held = || {
 		providers

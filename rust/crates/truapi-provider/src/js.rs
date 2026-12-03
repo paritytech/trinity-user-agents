@@ -315,11 +315,11 @@ const FIRST_SNAPSHOT_DELAY: core::time::Duration = core::time::Duration::from_se
 /// because the finalized state of a chain stops being newsworthy long before the
 /// snapshot stops costing a round trip and a multi-megabyte write.
 #[cfg(feature = "smoldot")]
-const SNAPSHOT_INTERVAL: core::time::Duration = core::time::Duration::from_secs(60);
+const SNAPSHOT_INTERVAL: core::time::Duration = core::time::Duration::from_mins(1);
 
 /// Longest gap the backoff reaches.
 #[cfg(feature = "smoldot")]
-const SNAPSHOT_INTERVAL_MAX: core::time::Duration = core::time::Duration::from_secs(600);
+const SNAPSHOT_INTERVAL_MAX: core::time::Duration = core::time::Duration::from_mins(10);
 
 /// A built provider; hand out one per page/worker and stack.
 ///

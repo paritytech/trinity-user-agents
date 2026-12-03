@@ -69,6 +69,32 @@ struct ChatInboxServiceTests {
 
         #expect(await callCoordinator.nextIncomingCall()?.messageId == "offer")
     }
+
+    @Test func leftChatMarksContactLeftAndEndsCallWithPeer() async throws {
+        try await fixture.seedChat()
+
+        try await makeInbox().handleIncomingMessages(
+            [leftChatMessage(timestamp: 2_000)],
+            from: fixture.makePeer(),
+            placement: .latest
+        )
+
+        #expect(try await fetchStoredContact().isPeerLeft)
+        #expect(await callCoordinator.nextEndedPeer() == fixture.peerAccountId)
+    }
+
+    @Test func leftChatSentBeforeRejoinIsIgnored() async throws {
+        let peer = try await seedAcceptedChat(acceptedAt: Date(timeIntervalSince1970: 300))
+
+        try await makeInbox().handleIncomingMessages(
+            [leftChatMessage(timestamp: 200_000)],
+            from: peer,
+            placement: .latest
+        )
+
+        #expect(try await row("left") == nil)
+        #expect(try await fetchStoredContact().peerLeftAt == nil)
+    }
 }
 
 private extension ChatInboxServiceTests {
@@ -123,6 +149,34 @@ private extension ChatInboxServiceTests {
         inbox.setupCallCoordinator(callCoordinator)
 
         return inbox
+    }
+
+    func leftChatMessage(timestamp: Chat.Timestamp) -> Chat.RemoteMessage {
+        Chat.RemoteMessage(messageId: "left", timestamp: timestamp, versioned: .v1(.init(content: .leftChat)))
+    }
+
+    func seedAcceptedChat(acceptedAt: Date) async throws -> Chat.Contact {
+        var peer = fixture.makePeer()
+        peer.acceptedAt = acceptedAt
+
+        try await fixture.facade.makeRepo(mapper: ChatContactMapper())
+            .saveOperation({ [peer] }, { [] })
+            .asyncExecute()
+
+        try await fixture.facade.makeRepo(mapper: ChatModelMapper())
+            .saveOperation({ [.newChatWithContact(peer)] }, { [] })
+            .asyncExecute()
+
+        return peer
+    }
+
+    func fetchStoredContact() async throws -> Chat.Contact {
+        let peerId = fixture.peerAccountId
+        let contact = try await fixture.facade.makeRepo(mapper: ChatContactMapper())
+            .fetchOperation(by: { peerId.toHex() }, options: .init())
+            .asyncExecute()
+
+        return try #require(contact)
     }
 
     func textMessage(_ id: Chat.MessageId, timestamp: Chat.Timestamp) -> Chat.RemoteMessage {

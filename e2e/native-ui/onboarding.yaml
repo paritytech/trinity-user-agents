@@ -1,0 +1,67 @@
+appId: ${APP_ID}
+name: Onboarding restore
+---
+# A fresh install restores the test account from its recovery phrase through the onboarding screens.
+- launchApp:
+    clearState: true
+    clearKeychain: true
+    permissions:
+      notifications: allow
+# The app connects to its chains before the first onboarding screen. iOS gives up after a
+# deadline and waits for Try again.
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow:
+          when:
+            visible: Try again
+          commands:
+            - tapOn: Try again
+      - extendedWaitUntil:
+          visible:
+            id: onboarding_theme_continue_button
+          timeout: 100000
+- tapOn:
+    id: onboarding_theme_continue_button
+- extendedWaitUntil:
+    visible:
+      id: onboarding_recover_here
+    timeout: 30000
+- tapOn:
+    id: onboarding_recover_here
+# Android asks how to recover before it shows the phrase field.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn:
+          id: onboarding_import_recovery_phrase
+- extendedWaitUntil:
+    visible:
+      id: recovery_phrase_input
+    timeout: 30000
+- tapOn:
+    id: recovery_phrase_input
+# The label stands in for the text in Maestro's own log lines.
+- inputText:
+    text: ${MAESTRO_MNEMONIC}
+    label: Type the recovery phrase
+- tapOn:
+    id: recovery_phrase_submit_button
+# The app finds the account's username on chain and opens Chats.
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow: flows/dismiss-tips.yaml
+      - extendedWaitUntil:
+          visible:
+            id: chats_new_chat_button
+          timeout: 60000
+- runFlow:
+    file: flows/open-tab.yaml
+    env:
+      TAB: tab_wallet
+      SCREEN: wallet_cash_card
+- extendedWaitUntil:
+    visible: ${USERNAME}
+    timeout: 90000

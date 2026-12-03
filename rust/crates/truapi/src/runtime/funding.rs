@@ -103,7 +103,7 @@ const SWEEP_RETRY_MS: u64 = 30_000;
 /// last read ended without an outcome.
 const FOLLOW_RETRY_FIRST: Duration = Duration::from_secs(1);
 /// Longest wait between those reads.
-const FOLLOW_RETRY_LONGEST: Duration = Duration::from_secs(5 * 60);
+const FOLLOW_RETRY_LONGEST: Duration = Duration::from_mins(5);
 /// How long a top-up or payment the host does not know is waited for after a
 /// report named it, or after the core recorded it with no host call in
 /// flight, before it counts as having moved nothing. A payment the provider
@@ -116,7 +116,7 @@ const ENGINE_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const RESOLVE_RETRY_MS: u64 = 30_000;
 /// How long a provider's worker may take to answer one call before it counts
 /// as unanswered.
-const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const CALL_TIMEOUT: Duration = Duration::from_mins(1);
 /// Wait before handing a worker its sessions again after a call went
 /// unanswered.
 const CATCH_UP_RETRY_MS: u64 = 5_000;
@@ -1479,7 +1479,7 @@ impl FundingRegistry {
 					(before != Some(session)).then(|| (before.cloned(), session.clone()))
 				})
 				.collect();
-			let mut ending = update.map(|update| held.apply(update)).unwrap_or_default();
+			let mut ending = update.map_or_default(|update| held.apply(update));
 			// Each session once, even when an edit and its expiry both name it.
 			let mut announced = HashSet::new();
 			changed.retain(|intent| announced.insert(intent.clone()));
@@ -2421,7 +2421,7 @@ pub fn new_funding_intent() -> String {
 
 // Pauses between retries when loading the sessions fails on resume.
 #[cfg(not(test))]
-const RESUME_RETRY_PAUSES: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
+const RESUME_RETRY_PAUSES: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_mins(1));
 #[cfg(test)]
 const RESUME_RETRY_PAUSES: Backoff =
 	Backoff::new(Duration::from_millis(1), Duration::from_millis(4));

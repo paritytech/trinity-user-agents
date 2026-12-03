@@ -1575,10 +1575,7 @@ pub fn remote_domain_candidates(host: &str) -> Vec<String> {
 	}
 	let mut candidates = vec![normalized.clone()];
 	let mut descendant = normalized.as_str();
-	while let Some((_label, parent)) = descendant.split_once('.') {
-		if !parent.contains('.') {
-			break;
-		}
+	while let Some((_label, parent)) = descendant.split_once('.') && parent.contains('.') {
 		candidates.push(format!("*.{parent}"));
 		descendant = parent;
 	}
