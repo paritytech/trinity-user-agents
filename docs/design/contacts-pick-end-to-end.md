@@ -15,17 +15,8 @@ A product asks for a contact and gets back 32 bytes. The host draws the picker, 
 host-side; the core turns the chosen account into a **handle**, a keyed hash of that account under
 the user's own entropy. The handle is not an address and cannot be turned into one.
 
-The original design also redeemed the handle: the product put it where the recipient goes in its
-call and declared it on the transaction payload, and the core swapped those 32 bytes for the real
-account before signing. That redemption is gone from `create_transaction` as of v0.3. The signed
-transaction came back to the product with the real accounts in it, so the product learned the
-account of every contact it paid and two products paying one contact could link them. The handle
-still does not reveal the account, but nothing product-facing redeems it now. Paying a contact
-needs a call where the host resolves the handle and submits the transaction itself, returning only
-its outcome; that call does not exist yet.
-
-What remains is **pick**: the handle is minted and handed to the product. The product can carry it,
-but a call that still contains it is signed as the 32 bytes it is, so it pays nobody.
+v0.3 removed redemption: `create_transaction` signs the call as given, so a handle in it pays
+nobody. `contacts.pick` still mints and returns a handle.
 
 ## Who holds what
 
@@ -58,22 +49,6 @@ product and every host of this user, and two users have different handles for th
 The product-facing outcome is `Picked / Dismissed / NoContacts`; `Unsupported` is a call error, not
 an outcome. The three are distinct because the retry decision differs — `Dismissed` is worth
 offering again, `NoContacts` is not, and a host with no picker will never have one.
-
-## Half two — redeem (removed in v0.3)
-
-v0.1 and v0.2 `create_transaction` let a product declare `contacts: [handle]` on
-`ProductAccountTxPayload`, and the host replaced each declared 32-byte run with the account it
-resolved to before signing. v0.3 removed the field and the substitution, for the reason in the
-summary: the signed transaction carried the resolved accounts back to the product, so the privacy
-the handle was meant to keep did not hold.
-
-A v0.1 or v0.2 caller still fills the field, and the host ignores it: the call is signed exactly as
-given, so a handle in it pays an address nobody holds. A product that still pays a picked contact
-this way sends a transaction that cannot succeed.
-
-The parts that existed only for redemption are gone with it: the core's handle cache,
-`notify_contacts_changed()`, the substitution pass, and the `UnknownContact` failure. `contacts.pick`
-still mints a handle; nothing in this version redeems one.
 
 ## Where it lives
 

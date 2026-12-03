@@ -307,9 +307,6 @@ pub enum CreateTransactionPayload {
 }
 
 /// A product-account transaction as it crosses to the signing host.
-///
-/// The same shape as [`ProductAccountTxPayload`], which v0.3 made identical to
-/// it: the pairing host relays the call as the product built it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct SsoProductTxPayload {
 	/// Product account that signs.
@@ -326,7 +323,7 @@ pub struct SsoProductTxPayload {
 
 impl SsoProductTxPayload {
 	/// The relayed form of a product transaction.
-	pub fn from_resolved(payload: ProductAccountTxPayload) -> Self {
+	pub fn from_product_payload(payload: ProductAccountTxPayload) -> Self {
 		Self {
 			signer: payload.signer,
 			genesis_hash: payload.genesis_hash,

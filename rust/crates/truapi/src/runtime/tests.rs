@@ -7756,10 +7756,9 @@ fn transfer_naming(recipient: &[u8; 32]) -> Vec<u8> {
 	call
 }
 
-/// A v0.1 or v0.2 caller still declares `contacts`, but v0.3 dropped the
-/// substitution: the call is signed exactly as given, so a handle in it is
-/// signed as the 32 bytes it is and no account is resolved. The product is
-/// told this by the call it gets back carrying its own handle.
+/// A v0.1 or v0.2 caller still declares `contacts`. The host signs the call as
+/// given, so the handle in it reaches the signer as the 32 bytes it is and no
+/// account is resolved.
 #[test]
 fn a_declared_contact_is_signed_as_given() {
 	const ALICE: [u8; 32] = [0xA1; 32];

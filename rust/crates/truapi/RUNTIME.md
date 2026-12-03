@@ -1019,8 +1019,8 @@ for raw bytes signed inside the `<Bytes>` watermark.
   rather than looking like a user who declined, and `contact_usernames`
   defaults to `Unsupported` the same way. The host owns the UI, so no account
   on the list reaches the product. A product gets a handle for the selection,
-  and the game product may also read the usernames. Nothing in this version
-  redeems a handle: `create_transaction` signs its call as given.
+  and the game product may also read the usernames. `create_transaction` signs
+  its call as given, so a handle in it pays nobody.
   The core serves `contacts.usernames` only to the game product, `dim2` on
   every network, and answers `Unsupported` to any other product without
   calling the host. While nobody is signed in it answers a domain error

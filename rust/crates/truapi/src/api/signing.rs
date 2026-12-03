@@ -35,13 +35,8 @@ pub trait Signing: Send + Sync {
 	/// V5 general transaction. Version 0 builds V5 when it includes
 	/// `VerifyMultiSignature`, and a signed V4 transaction otherwise.
 	///
-	/// v0.3 removes the `contacts` field v0.1 and v0.2 callers declared: the host
-	/// resolved each handle to an account before signing, and the returned
-	/// transaction carried those accounts, so a product learned the account of
-	/// every contact it paid. The call is now signed exactly as given, and a call
-	/// that still carries a handle pays the handle's bytes, which no account
-	/// holds. Paying a contact needs a call where the host submits the transaction
-	/// and returns only its outcome.
+	/// The host signs `callData` exactly as given. A contact handle in it is
+	/// signed as the 32 bytes it is and pays nobody.
 	///
 	/// Fails as `ChainUnavailable` when the chain stays unreachable, such as
 	/// during a halt. Nothing was signed, so the call can be retried. Bound the

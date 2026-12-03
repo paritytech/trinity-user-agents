@@ -1,13 +1,11 @@
 //! Versioned wrappers for [`Signing`](crate::api::Signing) methods.
 //!
 //! v0.2 adds `ChainUnavailable` to `create_transaction`'s error. A v0.1
-//! caller gets `Unknown` with the same reason.
+//! caller gets `Unknown` with the same reason. The legacy-account method stays
+//! on v0.1, so a product that calls only it still reaches hosts without v0.2.
+//! It reports `ChainUnavailable` as `Unknown`.
 //!
-//! v0.3 removes `contacts` from `create_transaction`'s request. A v0.1 or v0.2
-//! caller still declares handles, and they are dropped: the host signs the call
-//! as given. The legacy-account method stays on v0.1, so a product that calls
-//! only it still reaches hosts without v0.2. It reports `ChainUnavailable` as
-//! `Unknown`.
+//! v0.3 removes `contacts` from `create_transaction`'s request.
 
 use crate::{
 	v01, v02, v03,

@@ -21,10 +21,6 @@ pub struct TxPayloadExtension {
 /// Contains everything the host needs to construct a signed extrinsic.
 /// The signer is a [`ProductAccountId`]; the host resolves the
 /// corresponding key pair through its account management layer.
-///
-/// v0.3 removed `contacts`, so the latest payload has no such field and
-/// `truapi::latest::ProductAccountTxPayload` is that one. This type keeps its
-/// field so a v0.1 or v0.2 frame still decodes.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct ProductAccountTxPayload {
 	/// Product account that will sign the transaction.
@@ -38,14 +34,8 @@ pub struct ProductAccountTxPayload {
 	/// Version of the transaction extensions in `extensions`, as the runtime
 	/// numbers them.
 	pub tx_ext_version: u8,
-	/// Contact handles `call_data` names, which the host replaces with the
-	/// accounts they resolve to before anything is signed or shown.
-	///
-	/// A product declares them rather than passing offsets: an offset is a
-	/// number it computes about its own encoding and gets wrong silently,
-	/// while a declared handle is either in the call or it is not, and a host
-	/// that cannot find one refuses rather than signing a call that names
-	/// somebody else. A call naming nobody leaves this empty.
+	/// Contact handles the caller declared. The host ignores it and signs the
+	/// call as given.
 	pub contacts: Vec<ContactHandle>,
 }
 

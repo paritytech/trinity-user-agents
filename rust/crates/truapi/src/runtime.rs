@@ -112,9 +112,6 @@ pub use signing_host::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use signing_host::TrackedStatementRenewalTarget;
 use tracing::{instrument, warn};
-// Test modules under `runtime` reach `v01` through this module's glob.
-#[cfg(test)]
-use truapi::v01;
 use truapi::{
 	CallContext, CallError, CancellationReason, Subscription,
 	api::{Chat, Contacts, Funding, FundingProvider, Pocket, Renderer},

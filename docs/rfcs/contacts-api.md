@@ -79,11 +79,7 @@ directly usable.
 
 ## Substitution at signing (removed)
 
-v0.1 and v0.2 of `create_transaction` let a product declare the handles its call named, and the Host replaced exactly those 32-byte runs with the accounts they resolved to. It declared them rather than passing an offset because an offset is a number the product computes about its own encoding and gets wrong silently, while a declared handle is either in the call or it is not. A Host that could not find one refused, and a handle no contact matched refused the same way.
-
-v0.3 removed this. The signed call returned to the product with the real account in it, so the product learned the account of every contact it paid, and two products paying one contact could link it. The privacy the handle was meant to keep did not hold through `create_transaction`. The request no longer carries `contacts`, the Host no longer substitutes, and the core no longer keeps a handle cache or a signal to clear it. A call that still carries a handle is signed as the bytes it is, so it pays nobody.
-
-Paying a contact needs a call where the Host resolves the handle and submits the transaction itself, returning only its outcome; that call is not specified here.
+v0.3 removed substitution: `create_transaction` signs the call as given, so a handle in it pays nobody. Paying a contact needs a call where the Host submits the transaction and returns only its outcome, not specified here.
 
 ## Open questions
 
