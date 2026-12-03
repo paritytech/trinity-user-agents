@@ -181,11 +181,11 @@ impl NetworkSource {
 	/// stack the CLI keeps no copy of is fetched first.
 	async fn load(&self, published: &Published) -> Result<StackRefresh> {
 		let Published { pointer, shipped, reserved_values } = published;
-		let (link, records) = (pointer.to_link(DEFAULT_LINK_BASE), self.records(pointer));
+		let records = self.records(pointer);
 		let refresh = match shipped {
 			Some(shipped) => {
 				StackRefresh::load(
-					&link,
+					pointer.clone(),
 					shipped,
 					reserved_values.clone(),
 					Box::new(records),
@@ -196,7 +196,7 @@ impl NetworkSource {
 			},
 			None => {
 				StackRefresh::import(
-					&link,
+					&pointer.to_link(DEFAULT_LINK_BASE),
 					reserved_values.clone(),
 					Box::new(records),
 					&self.host(pointer.clone(), FETCH_TIMEOUT),

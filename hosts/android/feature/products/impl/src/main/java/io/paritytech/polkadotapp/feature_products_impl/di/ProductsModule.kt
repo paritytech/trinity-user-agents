@@ -11,7 +11,6 @@ import dagger.multibindings.IntoSet
 import dagger.multibindings.Multibinds
 import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.image.ImageLoaderComponentRegistrar
-import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.presentation.AppInitializer
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeepLinkHandler
 import io.paritytech.polkadotapp.common.utils.FeatureOption
@@ -457,8 +456,7 @@ internal interface ProductsModule {
         // opened, so a bad stack disables those links instead of crashing the app at launch.
         @Provides
         @Singleton
-        fun provideStack(@ApplicationContext context: Context, environment: TestnetEnvironment): Stack? =
-            TrUAPIStack.of(environment).openedOrNull(context)
+        fun provideStack(@ApplicationContext context: Context): Stack? = TrUAPIStack.openedOrNull(context)
 
         @Provides
         @Singleton

@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::bail;
 use serde_json::{Value, json};
-use trinity_stack::known_stack;
+use trinity_stack::{DEFAULT_LINK_BASE, known_stack};
 
 use super::*;
 

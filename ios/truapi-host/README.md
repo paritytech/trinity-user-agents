@@ -95,18 +95,16 @@ manifest PR to keep `main` current. SPM pins the resolved revision in the app's
 `xcodebuild -resolvePackageDependencies` after the tag is published.
 
 `HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack`:
+as a `BundledStack` of two byte arrays, each a file the build ships as is:
 
-- `pointer` is the stack's link, `polkadotapp://stack?key=0x…&url=…`. It must
-  carry a key.
-- `descriptor` is the signed descriptor the build bundles, byte for byte as
-  served. The core verifies it under the pointer's key.
-- `reservedValues` is the build's `ReservedValuesPolicy`. Its
-  [doc](../../rust/crates/truapi/src/stack.rs) says what the core reserves and
-  which policies it refuses. Each `extraGenesisHashes` entry must be 32 bytes:
-  the bindings reject any other length before the core sees the config, so the
-  initializer throws the bindings' internal error, which is `fileprivate` and
-  can only be caught as a plain `Error`, without naming the field.
+- `config` is the build config, a `*.build.json` file. It names the stack's
+  link and the build's policy on reserved values, and the core reads both from
+  it. `BuildConfig` in
+  [build_config.rs](../../rust/crates/truapi/src/stack/build_config.rs) has the
+  format, and `truapi-host stack verify --config` checks a config against its
+  descriptor before a build ships them.
+- `descriptor` is the signed descriptor the config names, byte for byte as
+  served. The core verifies it under the key in the config's link.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
@@ -695,15 +693,14 @@ final class MyBridge: HostBridge, @unchecked Sendable {
 }
 
 let bridge = MyBridge()
-let descriptorURL = Bundle.main.url(forResource: "trinity-stack", withExtension: "json")!
+let configURL = Bundle.main.url(forResource: "stack.build", withExtension: "json")!
+let descriptorURL = Bundle.main.url(forResource: "stack", withExtension: "json")!
 let runtimeConfig = HostRuntimeConfig(
     hostName: "My Host",
     hostIcon: "https://host.example/icon.png",
     stack: BundledStack(
-        // The link the bundled descriptor was published under.
-        pointer: "polkadotapp://stack?key=0x…&url=…",
-        descriptor: try Data(contentsOf: descriptorURL),
-        reservedValues: ReservedValuesPolicy(allowed: false)
+        config: try Data(contentsOf: configURL),
+        descriptor: try Data(contentsOf: descriptorURL)
     )
 )
 let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)

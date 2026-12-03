@@ -145,6 +145,10 @@ runs:
         BUILD_NUMBER: ${{ inputs.build_number }}
         MARKETING_VERSION: ${{ inputs.marketing_version }}
         FASTLANE_CONFIGURATION: ${{ inputs.build_configuration }}
+        # Parity's Release builds run the stack in stacks/release.build.json.
+        # Release names no config of its own, and the other configurations
+        # keep the one their xcconfig names.
+        TRINITY_STACK_BUILD_CONFIG: ${{ inputs.build_configuration == 'Release' && format('{0}/stacks/release.build.json', github.workspace) || '' }}
         ASC_KEY_ID: ${{ inputs.asc_key_id }}
         ASC_ISSUER_ID: ${{ inputs.asc_issuer_id }}
         ASC_KEY_BASE64: ${{ inputs.asc_key_base64 }}

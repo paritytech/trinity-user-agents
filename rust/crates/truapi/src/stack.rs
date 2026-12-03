@@ -136,17 +136,14 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// [`StackRefresh::import`]. A host that builds its stack with [`Stack::new`]
 /// and fetches newer copies itself has to refuse such a copy itself.
 #[derive(Clone, Default)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ReservedValuesPolicy {
 	/// Whether the stack may name reserved values. A build that sets it
 	/// reserves no extra values.
 	pub allowed: bool,
 	/// Genesis hashes reserved on top of the core's.
-	#[cfg_attr(not(target_arch = "wasm32"), uniffi(default))]
 	pub extra_genesis_hashes: Vec<[u8; 32]>,
 	/// dotNS TLDs reserved on top of the core's, each written as a stack's TLD
 	/// is, without the leading dot.
-	#[cfg_attr(not(target_arch = "wasm32"), uniffi(default))]
 	pub extra_tlds: Vec<String>,
 }
 
@@ -410,23 +407,23 @@ pub enum StackError {
 
 impl Stack {
 	/// The stack a host build bundles, read from the bundled copy alone:
-	/// `pointer` is the stack's link (`polkadotapp://stack?key=0x…&url=…`),
-	/// `descriptor` the signed copy the build ships, and `reserved_values` the
-	/// build's policy on reserved values. A host starts through
+	/// `pointer` is the stack's pointer, which must carry a key, `descriptor`
+	/// the signed copy the build ships, and `reserved_values` the build's
+	/// policy on reserved values. A host starts through
 	/// [`StackRefresh::load`] instead, which also reads the copy the core
 	/// stored.
 	///
-	/// Fails with a [`StackError`] naming the rule the policy or the copy
-	/// breaks, the policy's first. `validUntil` and `expiresAt` are not
+	/// Fails with a [`StackError`] naming the rule the policy, the pointer or
+	/// the copy breaks, in that order. `validUntil` and `expiresAt` are not
 	/// checked.
 	pub fn bundled(
-		pointer: &str,
+		pointer: &Pointer,
 		descriptor: &[u8],
 		reserved_values: &ReservedValuesPolicy,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		let pointer = signed_pointer(pointer)?;
-		let verified = open(descriptor, &pointer).map_err(StackError::Descriptor)?;
+		require_key(pointer)?;
+		let verified = open(descriptor, pointer).map_err(StackError::Descriptor)?;
 		Self::from_descriptor(pointer.stack_id(), &verified.descriptor, reserved_values)
 	}
 
@@ -708,8 +705,13 @@ fn account_data_store_in(descriptor: &Descriptor) -> Option<[u8; 20]> {
 /// so a link without a key is refused.
 fn signed_pointer(link: &str) -> Result<Pointer, StackError> {
 	let pointer = Pointer::from_link(link).map_err(StackError::Pointer)?;
+	require_key(&pointer)?;
+	Ok(pointer)
+}
+
+fn require_key(pointer: &Pointer) -> Result<(), StackError> {
 	match pointer.key() {
-		Some(_) => Ok(pointer),
+		Some(_) => Ok(()),
 		None => Err(StackError::Unsigned),
 	}
 }

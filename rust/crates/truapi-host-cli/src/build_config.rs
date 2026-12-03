@@ -5,7 +5,6 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use trinity_stack::DEFAULT_LINK_BASE;
 use truapi::platform::{BuildConfig, Stack};
 
 use crate::stack_descriptor::{needs_reserved_values, refused};
@@ -29,8 +28,7 @@ pub fn read(path: &Path) -> Result<BuildConfig> {
 /// longer follow a wipe. `validUntil` and `expiresAt` are not checked.
 pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 	let copy_name = config.descriptor_file_name();
-	let link = config.pointer().to_link(DEFAULT_LINK_BASE);
-	Stack::bundled(&link, copy, config.reserved_values())
+	Stack::bundled(config.pointer(), copy, config.reserved_values())
 		.with_context(|| format!("the core refuses this config with {copy_name}"))?;
 	if config.reserved_values().allowed {
 		let descriptor = trinity_stack::open(copy, config.pointer()).map_err(refused)?.descriptor;
