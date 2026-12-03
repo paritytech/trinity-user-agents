@@ -108,11 +108,10 @@ stack names and links that the `trinity-stack` crate ships. That list also has `
 no config here names.
 
 polkadot-test runs at `polkadot-test.substrate.dev`. It is a fork of Polkadot that the PreviewNet Engine deploys, and
-the engine publishes a signed descriptor for it there. The mainnet-fork config also needs the stack in
-`known-stacks.json`, because the daily refresh only handles the stacks in that list. We add both once the engine's
-owners confirm that the signing key stays the same when the fork is deployed again, and that a new fork keeps the fields
-the core pins for a stack allowed reserved values. Otherwise the build refuses every newer copy until the next build
-ships. That matters most for `contracts.accountDataStore`, which the engine deploys on each instance separately.
+the engine publishes a signed descriptor for it there. Parity's mainnet-fork build is the Safetynet build
+([#2424](https://github.com/paritytech/trinity-user-agents/issues/2424)), and
+[#2442](https://github.com/paritytech/trinity-user-agents/pull/2442) adds polkadot-test to `known-stacks.json` and
+bundles it in both apps. We add the mainnet-fork config once #2442 is merged.
 
 ## Where the descriptor comes from
 
@@ -156,7 +155,8 @@ Each build system gets one setting that holds the path to a config:
 | Gradle       | Gradle property `truapi.stackBuildConfig.<buildType>`            | debug: preview. nightly, safetynet: nightly. release: none        |
 | Web          | env var `TRINITY_STACK_BUILD_CONFIG`, read by the bundler config | set per deployment                                                |
 
-Debug, DevCI, Nightly and Safetynet keep the stacks they run now.
+Debug, DevCI, Nightly and Safetynet keep the stacks they run now. Once #2442 moves Safetynet to polkadot-test, its
+default becomes mainnet-fork.
 
 Release has no default on purpose. Right now Release runs `polkadot` with reserved values allowed, and we don't want a
 build to end up with that just because nobody set a config. So a release build with an empty setting fails.
