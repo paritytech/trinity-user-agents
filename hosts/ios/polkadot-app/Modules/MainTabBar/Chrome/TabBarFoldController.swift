@@ -1,3 +1,4 @@
+// swiftlint:disable file_length
 import UIKit
 import DesignSystem
 import PolkadotUI
@@ -6,6 +7,11 @@ import PolkadotUI
 /// keeps view installation and layout; this decides which state applies and drives the offset.
 @MainActor
 final class TabBarFoldController {
+    /// Key of the pose animation that the render server plays for a quiet tuck.
+    private static let renderServerSettleKey = "renderServerSettle"
+    /// Spacing of the keyframes of a render-server settle, one per display refresh at 60 Hz.
+    private static let renderServerFrameInterval: TimeInterval = 1.0 / 60
+
     private unowned let foldSurface: UIView
 
     /// Bounds of the chrome's own full-bleed view; every distance derives from it.
@@ -43,6 +49,10 @@ final class TabBarFoldController {
     private var foldAnimator: UIViewPropertyAnimator?
     private var foldOffsetWidth: CGFloat?
     private var isFoldInterpolating = false
+    /// Bumped when a render-server settle starts or stops, so the completion of an earlier settle does nothing.
+    private var renderServerSettleGeneration = 0
+    /// When the clock of the render-server settle that runs started. Nil while none runs.
+    private var renderServerSettleClockStart: TimeInterval?
     private let heavyImpact = UIImpactFeedbackGenerator(style: .heavy)
     private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
     private let selectionFeedback = UISelectionFeedbackGenerator()
@@ -98,7 +108,12 @@ final class TabBarFoldController {
 
     /// Moves the chrome toward `state` in sync with a navigation transition. Unlike `apply(state:)`
     /// it runs no animator or display link of its own, so the caller's transition coordinator owns the timing.
+    /// A quiet tuck already playing on the render server keeps playing when the transition also tucks, since
+    /// stopping it would hold the bar still until the incoming screen has built.
     func setInteractiveTarget(_ state: TabBarVisibilityState) {
+        if state == .tucked, renderServerSettleClockStart != nil {
+            return
+        }
         isFoldInterpolating = true
         isTucked = state == .tucked
         stopSettling()
@@ -169,6 +184,11 @@ final class TabBarFoldController {
 
     /// Ends a running settle at its rest when Reduce Motion turns on, so the rest of it does not swing.
     func reduceMotionChanged() {
+        let wasSettlingOnRenderServer = renderServerSettleClockStart != nil
+        stopRenderServerSettle()
+        if wasSettlingOnRenderServer, motion.isSettling {
+            startSettling()
+        }
         guard isReduceMotionEnabled, motion.isSettling else {
             return
         }
@@ -339,8 +359,86 @@ private extension TabBarFoldController {
     }
 
     func stopSettling() {
+        stopRenderServerSettle()
         displayLink?.invalidate()
         displayLink = nil
+    }
+
+    /// Plays a quiet tuck's pose on the render server, sampled from the spring, and fades the Edge glow in over it.
+    /// Main-thread work cannot stall the fold once it has started. The bar lands when the animation's transaction
+    /// completes, not on a timer, since the animation starts at commit and the main thread may be busy until then.
+    func startRenderServerSettle(now: TimeInterval) {
+        _ = motion.tick(now: now)
+        let frames = motion.settleFrames(from: now, interval: Self.renderServerFrameInterval)
+        guard frames.count >= 2, let landed = frames.last else {
+            UIView.performWithoutAnimation { writeTransform(dockletTransform()) }
+            return
+        }
+        renderServerSettleGeneration += 1
+        renderServerSettleClockStart = now
+        let generation = renderServerSettleGeneration
+        let duration = Double(frames.count - 1) * Self.renderServerFrameInterval
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, renderServerSettleGeneration == generation else { return }
+            finishRenderServerSettle()
+        }
+        UIView.performWithoutAnimation { foldSurface.transform = dockletTransform(of: landed) }
+        foldSurface.layer.add(poseAnimation(frames: frames, duration: duration), forKey: Self.renderServerSettleKey)
+        outputs.glow(motion.edgeGlowRect(geometry: geometry), isKeyboardUp ? .fadeOut : .fadeIn(duration))
+        outputs.grabZone(isKeyboardUp ? .zero : motion.grabZoneRect(geometry: geometry))
+        CATransaction.commit()
+    }
+
+    func poseAnimation(frames: [DockletMotion], duration: TimeInterval) -> CAKeyframeAnimation {
+        let animation = CAKeyframeAnimation(keyPath: "transform")
+        animation.values = frames.map { frame in
+            NSValue(caTransform3D: CATransform3DMakeAffineTransform(dockletTransform(of: frame)))
+        }
+        animation.calculationMode = .linear
+        animation.duration = duration
+        return animation
+    }
+
+    /// Lands a render-server settle that ran to its last frame. The spring is ticked over the same times as the
+    /// frames were sampled, so it lands on the same pose.
+    func finishRenderServerSettle() {
+        guard let clockStart = renderServerSettleClockStart else { return }
+        renderServerSettleClockStart = nil
+        motion = motion.settleFrames(from: clockStart, interval: Self.renderServerFrameInterval).last ?? motion
+        UIView.performWithoutAnimation { writeTransform(dockletTransform()) }
+        settleLanded()
+    }
+
+    /// Stops a render-server settle where it is on screen, so the bar carries on from that pose. The spring is ticked
+    /// to the time the animation had reached, and writing the pose sets the glow from it. A settle whose animation has
+    /// already ended but whose completion has not yet run lands instead, so a catch in that gap does not read it as
+    /// unstarted.
+    func stopRenderServerSettle() {
+        guard let clockStart = renderServerSettleClockStart else { return }
+        guard foldSurface.layer.animation(forKey: Self.renderServerSettleKey) != nil else {
+            finishRenderServerSettle()
+            return
+        }
+        renderServerSettleClockStart = nil
+        renderServerSettleGeneration += 1
+        let wasSettling = motion.isSettling
+        _ = motion.tick(now: clockStart + renderServerSettleElapsed())
+        foldSurface.layer.removeAnimation(forKey: Self.renderServerSettleKey)
+        UIView.performWithoutAnimation { writeTransform(dockletTransform()) }
+        if wasSettling, !motion.isSettling {
+            settleLanded()
+        }
+    }
+
+    /// How long the pose animation has run on the render server. Zero until Core Animation has committed it.
+    func renderServerSettleElapsed() -> TimeInterval {
+        guard let beginTime = foldSurface.layer.animation(forKey: Self.renderServerSettleKey)?.beginTime,
+              beginTime > 0 else {
+            return 0
+        }
+        return max(0, CACurrentMediaTime() - beginTime)
     }
 
     func tickSettle(at time: CFTimeInterval) {
@@ -403,11 +501,16 @@ private extension TabBarFoldController {
 
     /// The docklet pose about the centre of the full-bleed chrome, which is where the chrome's transform is anchored.
     func dockletTransform() -> CGAffineTransform {
+        dockletTransform(of: motion, progressDip: peek.progressDip(at: CACurrentMediaTime()))
+    }
+
+    /// The pose of `motion` about the same centre. A sampled frame of a settle passes no peek dip.
+    func dockletTransform(of motion: DockletMotion, progressDip: CGFloat = 0) -> CGAffineTransform {
         let bounds = chromeBounds()
         return motion.transform(
             geometry: geometry,
             anchor: CGPoint(x: bounds.midX, y: bounds.midY),
-            progressDip: peek.progressDip(at: CACurrentMediaTime())
+            progressDip: progressDip
         )
     }
 
@@ -426,9 +529,14 @@ private extension TabBarFoldController {
         pendingTuckKind = kind
         commit(.tucked)
         cancelFoldAnimator()
-        motion.quietSettle(to: .tucked, now: CACurrentMediaTime(), reduceMotion: isReduceMotionEnabled)
+        let now = CACurrentMediaTime()
+        motion.quietSettle(to: .tucked, now: now, reduceMotion: isReduceMotionEnabled)
         syncContentFade()
-        startSettling()
+        if isReduceMotionEnabled {
+            startSettling()
+        } else {
+            startRenderServerSettle(now: now)
+        }
         rescheduleAutoHide()
     }
 
