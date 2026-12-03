@@ -9,17 +9,21 @@ import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningReque
 import io.paritytech.polkadotapp.feature_sso_impl.domain.model.SsoSessionData
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionResponse
 
-/** Answers with the response the SSO peer gets. */
+/**
+ * Answers with the response the SSO peer still needs: none once an approval went out, which the sheet sends
+ * itself so a failed send is shown there and can be retried.
+ */
 class SsoSigningContext(
     sessionData: SsoSessionData,
     override val signingRequestBody: SigningRequestBody,
     override val signingAccount: SigningAccount,
-) : HostPrompt<SsoSessionResponse.Content>(dismissed = signingRequestBody.rejection()), SigningContext {
+    private val respond: suspend (SsoSessionResponse.Content) -> Result<Unit>,
+) : HostPrompt<SsoSessionResponse.Content?>(dismissed = signingRequestBody.rejection()), SigningContext {
     override val requesterName: String = sessionData.name
     override val requesterIconUrl: String = sessionData.icon
 
     override suspend fun approve(sign: suspend () -> Result<SignedTransaction>): Result<Unit> =
-        sign().flatMap(::signedResponse).map(::answer)
+        sign().flatMap(::signedResponse).flatMap { respond(it) }.map { answer(null) }
 
     private fun signedResponse(signedTransaction: SignedTransaction): Result<SsoSessionResponse.Content> =
         when (signedTransaction) {
