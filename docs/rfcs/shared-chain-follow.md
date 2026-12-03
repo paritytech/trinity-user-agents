@@ -10,28 +10,31 @@ status: draft
 
 dotNS lookups in the core share one `chainHead_v1_follow` per chain and borrow a pinned block from it, instead of
 reading over legacy JSON-RPC. That follow sits beside the Subxt follow that transactions and block reads use, so the
-core holds at most two follows per chain and reads every chain over the specified JSON-RPC API. Products are unchanged.
+core holds at most two follows per chain, which is all the light client allows, and an app on the light client runs
+the whole core on it. Products are unchanged.
 
 ## Motivation
 
-dotNS lookups (manifests, identities, public profiles) read Asset Hub over legacy JSON-RPC at the best block. Every
-other read in the core, transactions and block reads through Subxt, already goes through `chainHead_v1_follow`. The
-legacy methods sit outside the JSON-RPC interface spec, which names `chainHead_v1_call` as their replacement, so dotNS
-is the one part of the core still tied to an API we want to leave.
+An app that uses the light client runs all of its chain access on it, with no traditional RPC behind it. The light
+client serves the specified `chainHead_v1_follow` API, and every read in the core, transactions and block reads through
+Subxt, already goes through it except dotNS. dotNS lookups (manifests, identities, public profiles) read Asset Hub over
+legacy JSON-RPC at the best block, which sits outside the JSON-RPC interface spec that names `chainHead_v1_call` as its
+replacement.
 
-dotNS cannot move to chainHead with a follow per lookup. The spec guarantees only 2 follows per connection. Full nodes
-allow 4 and smoldot allows 2, and a burst of lookups fills that and fails the rest, which phones saw in the field until
+dotNS cannot move to chainHead with a follow per lookup. smoldot allows 2 follows per chain, which is also all the spec
+guarantees, and a burst of lookups fills that and fails the rest. Phones saw the same on full nodes, which allow 4, until
 dotNS moved to legacy reads to avoid it.
 
-The core needs dotNS on chainHead without spending a follow per lookup.
+The core needs dotNS on chainHead within the light client's 2 follows.
 
 ### Requirements
 
-1. **Budget.** dotNS lookups hold one follow per chain, whatever the burst.
+1. **Budget.** dotNS lookups hold one follow per chain, whatever the burst, so the core fits in smoldot's 2.
 2. **Consistency.** Every read in a lookup sees the same block.
 3. **Single.** The core's dotNS reads take one code path on every host.
 4. **Additive.** Products see nothing new.
-5. **Specified.** dotNS reads use only methods in the JSON-RPC interface spec.
+5. **Light client.** dotNS reads use only methods in the JSON-RPC interface spec, so they run on the light client
+   like the rest of the core.
 
 ## Approach
 
@@ -61,7 +64,7 @@ The hub lives as long as its connection and keeps its follow while idle, since n
 slot and a follow reopens in about a round trip. When a host closes the core's socket, the next lookup opens a new
 follow.
 
-On the CLI light client two follows is smoldot's whole cap per connection, so nothing else in the core may open a
+On the light client two follows is smoldot's whole cap per connection, so nothing else in the core may open a
 follow. The change adds no trait and no dependency.
 
 ## Trade-offs
@@ -77,8 +80,8 @@ follow. The change adds no trait and no dependency.
   inaccessible, so a lookup burst would fail transaction reads.
 - **Dropped: a separate core connection for the hub.** It gets its own follow cap, so other core code could still
   follow, but every host pays another socket per chain, including phones where full nodes already allow 4 follows.
-- **Dropped: keep legacy reads.** They open no follow and, since smoldot-light 4, are as fast as chainHead on the light
-  client, but they leave dotNS on methods outside the spec.
+- **Dropped: keep legacy reads.** They open no follow, but they keep dotNS on legacy JSON-RPC, outside the spec the rest
+  of the core already uses.
 - **Dropped: one follow shared with products.** Products have their own connections and budgets, and pooling them lets
   one product's leak stop the follow for everyone.
 - **Not covered.** Product connections that use up their follow budget again by re-following after a reconnect.
