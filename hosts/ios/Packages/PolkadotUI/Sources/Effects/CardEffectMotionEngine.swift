@@ -36,7 +36,7 @@ final class CardEffectMotionEngine {
     private let smoothing = 0.33 // larger = snappier
     private let delaySmoothing = 0.05 // smaller = wordmark trails further
 
-    init(
+    private init(
         source: MotionInputProtocol = MotionInput.shared,
         systemState: GPUSystemState? = nil
     ) {
