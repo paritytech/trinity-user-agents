@@ -453,7 +453,7 @@ sequenceDiagram
 
 A tap, a paint reaching a step, an accessibility action and a `SetValue` all join this flow at the animation step: the
 core answers with the rest to animate to, and the host reports when it finishes. The worker hears `Settled` for each of
-them and sends nothing back for the value; it keeps the rest in its own state, which becomes `initial` on the next
+them and sends nothing back for the value. It keeps the rest in its own state. The state resets to `initial` on the next
 stream.
 
 A material argument is a drive target too. The [Materials](materials.md) `Parameter` enum gains one variant, which fills
@@ -504,13 +504,12 @@ its rests.
 
 ### Transitions
 
-A product's state changes often show up as a node that appears, a node that goes, or a colour that changes, such as a
-badge shown when a payment starts, a row removed from a list, or a status turning from pending to paid. Values and
+A product's state changes often show up as a node that appears, a node that goes, or a colour that changes. For example,
+a badge shown when a payment starts, a row removed from a list, or a status turning from pending to paid. Values and
 drives cannot animate these. A drive moves a node the tree keeps, so a node the product drops has nothing left to drive,
 and the host must keep drawing it to animate it out. A node a tree adds has no earlier state for a value to start from.
-A drive sets numbers, so a colour cannot follow it. Without transitions, a product would keep every node that might
-appear in each tree, hidden at opacity 0 and still taking room in the layout, and stack copies of a node in each colour
-to cross-fade between them.
+Without transitions, a product would keep every node that might appear in each tree, hidden at opacity 0 and still
+taking room in the layout, and stack copies of a node in each colour to cross-fade between them.
 
 A transition covers these three changes for one node. The product only sends trees. The host compares each new tree with
 the one before, finds the node by its transition's `id`, and animates the difference. Nothing is reported to the
@@ -584,8 +583,8 @@ Changing:
 - `change` animates the node's resolved layout and drawing when they differ between the two trees: its size, margin and
   padding, its corner radius, its background and border colours, and its opacity, from the previous tree's result to the
   new one. The layout around the node follows it every frame, unlike on enter and exit, where it moves at once.
-- A change of content, such as text, an image or children, jumps, and text is laid out once for the new size rather than
-  reflowed every frame.
+- A change of content, such as text, an image jumps, and text is laid out once for the new size rather than reflowed
+  every frame.
 - A colour moves between the host's resolved colours for the two tokens.
 
 Timing and interruption:
@@ -736,20 +735,32 @@ draws at the values the host has, and accessibility actions still work.
 
 ## Trade-offs
 
-- Values belong to the host, and a tree only starts them. A tree that declared the current value on every send would
-  need to say which rest it answers, or two rests before the worker replies would move the value backwards. A command
-  the product sends when it means to move a value has no echo to reconcile, at the cost of one item kind on the render
-  stream.
+- Values belong to the host, and a tree only starts them. This is needed to avoid reconcilation issues due to async
+  communication between host and worker: a tree that declared the current value on every send would need to say which
+  rest it answers, or two rests before the worker replies would move the value backwards. A command the product sends
+  when it means to move a value has no echo to reconcile, at the cost of one item kind on the render stream.
 - The sources a drive reads and the inputs that move a value are closed sets in this version.
-- Particles are out of scope. Each one needs its own birth and lifetime, which is state the host would own, and nothing
-  here holds host state beyond a value and a stroke. A later proposal can add them as a shader fed by a source that
-  reads the seconds since a value's rest and a mask image that carries each pixel's age, or as an emitter the host
-  simulates.
+
+## Prior art
+
+Three ways a product's motion reaches a native renderer, and what each costs:
+
+|                                            | Telegram widgets, Bot API 10.4                                                                                                                                                                                                                                                                                                                                                                     | WeChat Skyline                                                                                                                                                                                                                                                                         | Renderer motion                                                                                                                                                                                                                                                                    |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| How product logic meets native rendering   | Product JavaScript runs in QuickJS on its own thread against a DOM shim. Every element, style and canvas call is validated against a fixed profile and drawn by the client's renderer. Pointer events, timers and animation frames cross the thread back. 300 ms of JavaScript per second, 500 ms per task, 8 MB, 2000 nodes. Off screen the widget is destroyed and only bot-held state survives. | Product JavaScript builds the tree on a logic thread. Declarative motion is a CSS subset. Per-frame logic is a worklet: product functions in a second JavaScript runtime on the render thread, writing shared values bound to nodes, called synchronously per gesture event and frame. | The product sends a closed-vocabulary tree and `SetValue` commands from its worker. The host owns values and animations, the core decides every outcome in one synchronous call per frame, and discrete events return on the action stream. No product code on the frame path.     |
+| Effort to port existing JavaScript effects | Low for DOM, CSS and Canvas 2D code within 32 KB uncompressed and 4 KB compressed, with no libraries, network, keyboard or 3D transforms. A frame-driven effect runs as written, on the JavaScript thread, with a thread hop per pointer event.                                                                                                                                                    | Low for app logic, which runs unchanged. A per-frame effect is rewritten as a worklet: no DOM, no closures over mutable state, `runOnJS` for anything outside.                                                                                                                         | None of it ports as code. An effect is re-expressed as values, drives, transitions and materials. App logic stays in the worker unchanged.                                                                                                                                         |
+| Extensibility to native features           | Gestures through pointer events, with `touch-action` deciding what the chat keeps and vertical always the chat's. No gyroscope. Canvas 2D only, no WebGL. Haptics. Extending widens the profile and the shim in every client, each widening attack surface on an in-process engine.                                                                                                                | Tap, pan, drag, scale, long press and force press with tag-based negotiation and per-move callbacks. Gyroscope on the logic thread, not in worklets. Canvas on the logic thread, no shader access. Extending is a worklet API added for developers WeChat reviews.                     | Tap and pan with travel and paint, `claim` for negotiation, `Pressed`, the tilt source, materials with shader code from Bulletin and `Driven` arguments, haptics on rests and steps. Extending is an enum variant, a core rule and two host implementations, additive on the wire. |
+| What draws the pixels                      | An HTML engine inside the message bubble, with the chat's palette as CSS variables.                                                                                                                                                                                                                                                                                                                | WeChat's own engine, which imitates the platform's text, scrolling and gestures.                                                                                                                                                                                                       | The platform toolkit, from the host's design system, so text, controls, scrolling, accessibility and animations are the platform's own.                                                                                                                                            |
 
 ## Open questions
 
 - Product-defined motion, where the product computes what the host draws every frame, is out of scope and will be
   proposed separately.
+
+- Particles are out of scope and will be proposed separately. Each one needs its own birth and lifetime, which is state
+  the host would own, and nothing here holds host state beyond a value and a stroke. A later proposal can add them as a
+  shader fed by a source that reads the seconds since a value's rest and a mask image that carries each pixel's age, or
+  as an emitter the host simulates.
 
 ## Appendix: product examples
 
