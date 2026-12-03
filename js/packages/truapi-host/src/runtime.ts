@@ -180,8 +180,10 @@ export interface StackStatus {
   descriptor: string;
   /**
    * The descriptor's `generation`, which changes when the stack restarts its
-   * chains. Key cached chain data by it, such as a light client's database:
-   * data kept under another generation is for chains that are gone.
+   * chains. An operator can leave it unchanged after a wipe that gave a chain a
+   * new genesis hash, so store data cached for a chain, such as a light
+   * client's database, under the generation and that chain's genesis hash: data
+   * stored under another pair is for a chain that is gone.
    */
   generation: string;
   /**

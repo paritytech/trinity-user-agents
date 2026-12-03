@@ -348,7 +348,57 @@ descriptor, `StackStatus` sets `restart_required`, and the host should build the
 runtime again. Any other change needs no restart. `StackStatus` shows a fetched
 descriptor once the core has stored it or failed to store it, at most 30 seconds
 after the fetch, and shows the copy from before the fetch until then. Its rustdoc
-covers the rest, including the `generation` a host keys cached chain data by.
+covers the rest, including what a host keys the chain data it caches by.
+
+#### After a wipe
+
+A wipe keeps a stack's id and replaces its chains. The core tells one run of
+the chains from the next by `StackRun`: the stack's id, the descriptor's
+`generation` and the Asset Hub, People and Bulletin genesis hashes. A runtime
+is built on one run, so the core notices a wipe at its next start.
+
+What the core stores about the chains carries the run it was written in:
+
+- Cached manifests and a pairing host's allowance keys from another run, or
+  stored without a run, are ignored until they are written again. Revoking a
+  product clears such a list of allowance keys whole, so the revoked key cannot
+  come back.
+- The ring-VRF registry is the wallet's own record, so a wipe does not drop it
+  whole. Each ring names its chain. The registry loses all the rings on its
+  run's chains when the stack or its `generation` changed, and otherwise only
+  those on chains whose genesis hash the stack no longer has.
+
+The session and the stored permissions are kept.
+
+A ring-VRF registry stored without a run is not read. The registry starts empty
+and the next update replaces it, so every registration and provider choice in it
+is lost. On a signing host, whose registry is the only record, `ring_vrf_sign`
+and the ring-VRF alias calls then fail with `KeyNotRegistered` for every key
+registered before, until its product registers it again. On a pairing host only
+a product that holds an auto-signing key gets `KeyNotRegistered`, without the
+phone being asked, until it lists its keys, which copies the phone's listing
+back in, or registers them again. Other products still ask the phone.
+
+The public-profile cache of a native host does not carry the run. It is keyed
+by username and serves a stored record first, so after a wipe a profile read
+from the old chains still shows. A record counts as fresh for an hour and is
+read again only after that, or when the caller sets `force_fresh`.
+
+A session is installed with the usernames in its blob, without waiting on
+dotNS, whether it is restored from the slot or passed to
+`activate_external_session`. Installing the session that is already selected
+keeps it, with the usernames it has, or with the blob's when it has none. The
+pairing host then looks the usernames up on every activation, as the signing
+host does.
+
+A lookup that fails changes nothing, so after a wipe a device that is offline
+shows the usernames from before it. A lookup that changes them, including one
+that finds no username and clears them, announces `Connected` again, to
+`account.connection_status_subscribe` and as `AuthState::Connected`. It also
+stores them in the `AuthSession` slot, but only over a blob of the same session,
+so an empty slot and another account's sign-in are left alone. A signing host
+replaces the username its host passed only with one dotNS holds, since the host
+may have it from elsewhere.
 
 ### Core database
 

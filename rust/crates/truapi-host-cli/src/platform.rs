@@ -311,14 +311,16 @@ impl CliPlatform {
 		save_hex_key_map(path, &storage)
 	}
 
+	/// Saves the core storage of the user mounted now. The path stays locked
+	/// until the save is done, so a user switch cannot move the storage to
+	/// another directory in between.
 	fn persist_core_storage(&self) -> Result<(), StorageError> {
-		let Some(path) =
-			self.core_storage_path.lock().expect("core storage path mutex poisoned").clone()
-		else {
+		let path = self.core_storage_path.lock().expect("core storage path mutex poisoned");
+		let Some(path) = path.as_deref() else {
 			return Ok(());
 		};
 		let storage = self.core_storage.lock().expect("core storage mutex poisoned");
-		save_hex_key_map(&path, &storage)
+		save_hex_key_map(path, &storage)
 	}
 
 	/// Current identity-owned state directory (or the pairing bootstrap before
@@ -327,12 +329,16 @@ impl CliPlatform {
 		self.state_dir.lock().expect("state path mutex poisoned").clone()
 	}
 
-	fn switch_pairing_user_storage(&self, user_id: &str) -> Result<(), StorageError> {
+	/// Mounts the directory of the pairing user whose account has the root
+	/// public key `account`. The directory is named by the account, so a
+	/// username that changes, as after a stack wipe, keeps its storage, and
+	/// another account that gets the username has its own.
+	fn switch_pairing_user_storage(&self, account: truapi::Bytes32) -> Result<(), StorageError> {
 		let Some(scope) = &self.pairing_scope else {
 			return Ok(());
 		};
-		let user_id = pairing_storage_name(user_id);
-		let user_id = user_id.as_ref();
+		let user_id = hex::encode(account);
+		let user_id = user_id.as_str();
 		let target_state = scope.network_dir.join(format!("{user_id}_pairing_host"));
 		let current_state = self.state_dir.lock().expect("state path mutex poisoned").clone();
 		if current_state.as_ref() == Some(&target_state) {
@@ -346,8 +352,8 @@ impl CliPlatform {
 		let target_core_path = target_state.join("core-storage.json");
 		let migrating_bootstrap = current_state.as_ref() == Some(&scope.bootstrap_dir);
 
-		// A fresh login writes these values before its username is known.
-		// Carry only that pairing bootstrap across namespaces; permissions,
+		// A fresh login writes these values before its account's directory is
+		// mounted. Carry only that pairing bootstrap across namespaces; permissions,
 		// allowances, and product KV remain isolated to their previous user.
 		let transient_keys = [
 			CoreStorageKey::AuthSession,
@@ -355,28 +361,6 @@ impl CliPlatform {
 			CoreStorageKey::LastProcessedPairingStatement,
 		]
 		.map(|key| Self::core_key(&key));
-		let carried = {
-			// Keep the same path -> storage lock order used by persistence so
-			// an auth transition cannot deadlock with a concurrent core write.
-			let current_path =
-				self.core_storage_path.lock().expect("core storage path mutex poisoned");
-			let mut current = self.core_storage.lock().expect("core storage mutex poisoned");
-			if migrating_bootstrap {
-				current.drain().collect::<Vec<_>>()
-			} else {
-				let carried = transient_keys
-					.iter()
-					.filter_map(|key| current.remove(key).map(|value| (key.clone(), value)))
-					.collect::<Vec<_>>();
-				if let Some(path) = current_path.as_deref() {
-					save_hex_key_map(path, &current)?;
-				}
-				carried
-			}
-		};
-
-		let mut target_core = load_hex_key_map(&target_core_path);
-		target_core.extend(carried);
 		let mut target_products = load_product_storage(&target_product_dir);
 		if migrating_bootstrap {
 			target_products.extend(
@@ -386,19 +370,44 @@ impl CliPlatform {
 				save_product_storage(&target_product_dir, product_id, values)?;
 			}
 		}
-		{
+		let (written, left_behind) = {
+			// Keep the same path -> storage lock order used by persistence so
+			// an auth transition cannot deadlock with a concurrent core write.
 			let mut core_storage_path =
 				self.core_storage_path.lock().expect("core storage path mutex poisoned");
 			let mut core_storage = self.core_storage.lock().expect("core storage mutex poisoned");
-			*core_storage = target_core;
-			*core_storage_path = Some(target_core_path);
-		}
+			let mut target_core = load_hex_key_map(&target_core_path);
+			target_core.extend(
+				core_storage
+					.iter()
+					.filter(|(key, _)| migrating_bootstrap || transient_keys.contains(key))
+					.map(|(key, value)| (key.clone(), value.clone())),
+			);
+			// The account's directory and `current-user` take the values before
+			// the directory they leave gives them up, so a switch cut short
+			// leaves them in both, never in neither. The account is mounted
+			// even when that write fails, so it is never served another's
+			// storage.
+			let written = save_hex_key_map(&target_core_path, &target_core)
+				.and_then(|()| persist_current_pairing_user(&scope.bootstrap_dir, user_id));
+			let previous_path = core_storage_path.replace(target_core_path);
+			let mut previous = std::mem::replace(&mut *core_storage, target_core);
+			previous.retain(|key, _| !transient_keys.contains(key));
+			let left_behind = previous_path
+				.filter(|_| written.is_ok() && !migrating_bootstrap)
+				.map(|path| (path, previous));
+			(written, left_behind)
+		};
 		*self.product_storage.lock().expect("product storage mutex poisoned") = target_products;
 		*self.product_storage_dir.lock().expect("product storage path mutex poisoned") =
 			Some(target_product_dir);
 		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state);
-		self.persist_core_storage()?;
-		persist_current_pairing_user(&scope.bootstrap_dir, user_id)
+		if let Some((path, values)) = left_behind &&
+			let Err(reason) = save_hex_key_map(&path, &values)
+		{
+			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), path = %path.display(), "could not take the session out of the pairing-host directory left behind");
+		}
+		written
 	}
 
 	pub async fn decide(&self, action: &str, detail: String) -> bool {
@@ -801,10 +810,10 @@ impl Features for CliPlatform {
 impl truapi::platform::AuthPresenter for CliPlatform {
 	fn auth_state_changed(&self, state: AuthState) {
 		if let AuthState::Connected(info) = &state &&
-			let Some(user_id) = storage_user_id(info) &&
-			let Err(reason) = self.switch_pairing_user_storage(user_id)
+			let Err(reason) = self.switch_pairing_user_storage(info.public_key)
 		{
-			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), %user_id, "could not switch pairing-host user storage");
+			let account = hex::encode(info.public_key);
+			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), %account, "could not switch pairing-host user storage");
 		}
 		let (connection, event) = match &state {
 			AuthState::Pairing { deeplink } => {
@@ -840,13 +849,6 @@ fn connected_user_id(info: &SessionUiInfo) -> Option<&str> {
 		.as_deref()
 		.filter(|value| !value.is_empty())
 		.or_else(|| info.lite_username.as_deref().filter(|value| !value.is_empty()))
-}
-
-fn storage_user_id(info: &SessionUiInfo) -> Option<&str> {
-	info.lite_username
-		.as_deref()
-		.filter(|value| !value.is_empty())
-		.or_else(|| info.full_username.as_deref().filter(|value| !value.is_empty()))
 }
 
 #[async_trait::async_trait]
@@ -1241,26 +1243,6 @@ fn load_hex_key_map(path: &Path) -> HashMap<Vec<u8>, Vec<u8>> {
 		.into_iter()
 		.filter_map(|(key, value)| hex::decode(key).ok().map(|decoded| (decoded, value)))
 		.collect()
-}
-
-/// Directory-safe name for one paired identity's storage namespace.
-///
-/// The connected id is whatever the dotNS identity yields: a lite username
-/// when there is one, otherwise the free-form `full_username`. Only the former is
-/// guaranteed to satisfy [`crate::sessions::validate_name`], so a display name
-/// like `"Tarik Gul"` is rejected on both the space and the capitals.
-///
-/// Rejecting cannot mean "keep the previous namespace mounted" — that serves one
-/// identity out of another's `state_dir`, core storage and product KV. So an
-/// unusable id is replaced by the hex SHA-256 of its bytes, which isolates the
-/// session regardless of what the chain returns. Hex is `[0-9a-f]`, so the derived
-/// name is itself a legal session name and survives the `validate_name` check on
-/// the read path in [`read_current_pairing_user`].
-fn pairing_storage_name(user_id: &str) -> std::borrow::Cow<'_, str> {
-	if crate::sessions::validate_name(user_id).is_ok() {
-		return std::borrow::Cow::Borrowed(user_id);
-	}
-	std::borrow::Cow::Owned(hex::encode(Sha256::digest(user_id.as_bytes())))
 }
 
 const CURRENT_PAIRING_USER_FILE: &str = "current-user";
