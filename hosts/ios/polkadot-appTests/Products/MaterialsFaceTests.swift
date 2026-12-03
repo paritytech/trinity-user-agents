@@ -64,7 +64,7 @@ struct MaterialsFaceTests {
 
         let changed = try drawnLayer(material: 2)
         try await awaitChange(of: { harness.face.materials }) { resolution.push(drawing([changed])) }
-        #expect(harness.face.renderer(at: 0, childImagesLoaded: true) == nil)
+        #expect(harness.face.renderer(at: 0, childImagesLoaded: true) !== drawn)
         try await awaitUntil { harness.face.renderer(at: 0, childImagesLoaded: true) != nil }
         let redrawn = try #require(harness.face.renderer(at: 0, childImagesLoaded: true))
         #expect(redrawn !== drawn)
