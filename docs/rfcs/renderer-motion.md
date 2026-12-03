@@ -377,17 +377,17 @@ pub struct Keyframe {
     pub at: i32,
     /// The target at `at`, in thousandths of the property's unit.
     pub value: i32,
-    /// How the target reaches `value` from the previous keyframe.
+    /// How the target leaves `value` for the next keyframe's.
     pub curve: KeyframeCurve,
 }
 
-/// The path between two keyframes.
+/// The path from a keyframe to the next, as a timing function in CSS `@keyframes`.
 pub enum KeyframeCurve {
-    /// A straight line from the previous keyframe.
+    /// A straight line to the next keyframe.
     Linear,
-    /// Holds the previous value until `at`, then jumps.
+    /// Holds this keyframe's value until the next, then jumps.
     Step,
-    /// A CSS `cubic-bezier(x1, y1, x2, y2)` from the previous keyframe, with each control point in thousandths.
+    /// A CSS `cubic-bezier(x1, y1, x2, y2)` to the next keyframe, with each control point in thousandths.
     /// `x1` and `x2` lie in 0 to 1000; `y1` and `y2` may leave it, so the target overshoots.
     CubicBezier {
         /// First control point, along the source.
@@ -402,13 +402,12 @@ pub enum KeyframeCurve {
 }
 ```
 
-Each curve covers the stretch from the previous keyframe to its own, so the first keyframe's curve is never read. A
-cubic Bézier maps the share of that stretch the source has covered to the share of the target's change, as CSS
-`cubic-bezier` does, and the core holds the reference evaluation the hosts' tests check. Before the first keyframe and
-after the last, a drive holds the nearest keyframe's target. Drives on one node compose: rotations and offsets add,
-scales multiply, all act after layout about the node's center, and opacity multiplies the node's own. A node rotated
-about X or Y is seen in perspective from three times its longer side, from its center, on every host. A node whose
-effective opacity is 0 takes no touches, so a hidden face cannot be pressed.
+A keyframe's curve covers the stretch to the next keyframe, as in CSS `@keyframes`, so the last keyframe's curve is
+never read. Before the first keyframe and after the last, a drive holds the nearest keyframe's target. Drives compose as
+CSS's `translate`, `rotate` and `scale` do, after layout and about the node's center, with two drives on one property
+adding offsets and rotations and multiplying scales, and opacity multiplying the node's own. A node rotated about X or Y
+is seen in perspective from three times its longer side. The core holds the reference evaluation the hosts' tests check.
+A node whose effective opacity is 0 takes no touches, so a hidden face cannot be pressed.
 
 `Pressed` is a value the host writes for the node that carries the drive, with no inputs, no `SetValue` and no
 `Settled`. It rests at 1 from the moment the host decides a touch is the node's, by the rule it uses for its own buttons
@@ -835,9 +834,9 @@ const shown = (atRest: number) => ({
   source: { value: { id: "turn", period: 2 } },
   property: "Opacity",
   keyframes: [
-    { at: 0, value: atRest },
+    { at: 0, value: atRest, curve: "Step" },
     { at: 0.5, value: 1 - atRest, curve: "Step" },
-    { at: 1.5, value: atRest, curve: "Step" },
+    { at: 1.5, value: atRest },
   ],
 });
 ```
