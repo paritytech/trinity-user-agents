@@ -37,6 +37,7 @@
 		A5B437012E96B82E00CFF21D /* MessageExchangeKit in Frameworks */ = {isa = PBXBuildFile; productRef = A5B437002E96B82E00CFF21D /* MessageExchangeKit */; };
 		A5B5899C2F5F0F4E00A9458D /* OperationExt in Frameworks */ = {isa = PBXBuildFile; productRef = A5B5899B2F5F0F4E00A9458D /* OperationExt */; };
 		A5C0DE022FDB2A5C00000002 /* Revive in Frameworks */ = {isa = PBXBuildFile; productRef = A5C0DE012FDB2A5C00000001 /* Revive */; };
+		A5C9670730C195A300524435 /* Materials in Frameworks */ = {isa = PBXBuildFile; productRef = A5C9670630C195A300524435 /* Materials */; };
 		A5F553C33066BB820077443B /* IssueMonitoring in Frameworks */ = {isa = PBXBuildFile; productRef = A5F553C23066BB820077443B /* IssueMonitoring */; };
 		A5FB979E2F855E9D001A2D6A /* FoundationExt in Frameworks */ = {isa = PBXBuildFile; productRef = A5FB979D2F855E9D001A2D6A /* FoundationExt */; };
 		A5FC5F3830BDB24300A128ED /* GPURendering in Frameworks */ = {isa = PBXBuildFile; productRef = A5FC5F3730BDB24300A128ED /* GPURendering */; };
@@ -93,6 +94,8 @@
 /* Begin PBXFileReference section */
 		0C6EC9592EC629FB00C9B292 /* NotificationServiceExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationServiceExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		65E2C5D62E971DC0004FBA34 /* polkadot-appIntegrationTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "polkadot-appIntegrationTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		A52CFA2830C1955D0070E4DA /* Foundation-iOS.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "Foundation-iOS.xcodeproj"; sourceTree = "<group>"; };
+		A52CFA9730C1955D0070E4DA /* _Pods.xcodeproj */ = {isa = PBXFileReference; path = _Pods.xcodeproj; sourceTree = "<group>"; };
 		A5EDAAD52E93ECAF005DDA62 /* polkadot-app.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "polkadot-app.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		A5EDAAE32E93ECB0005DDA62 /* polkadot-appTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "polkadot-appTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -348,6 +351,7 @@
 				A5B436FF2E96B82700CFF21D /* AppDependencies in Frameworks */,
 				A5A948F02F4CA925001E514C /* Coinage in Frameworks */,
 				A5C0DE022FDB2A5C00000002 /* Revive in Frameworks */,
+				A5C9670730C195A300524435 /* Materials in Frameworks */,
 				D0D0D0022FDA0000000D0002 /* DurableTransactions in Frameworks */,
 				A5A948F22F4CA925001E5150 /* ExtrinsicServiceExt in Frameworks */,
 				0C2A9D532F868F4F00E753AE /* SubstrateSdkExt in Frameworks */,
@@ -389,6 +393,27 @@
 			name = Frameworks;
 			sourceTree = "<group>";
 		};
+		A52CFAA030C1955D0070E4DA /* Products */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A52CFAA230C1955D0070E4DA /* Products */ = {
+			isa = PBXGroup;
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A5C94F8830C1956E00524435 /* Recovered References */ = {
+			isa = PBXGroup;
+			children = (
+				A52CFA9730C1955D0070E4DA /* _Pods.xcodeproj */,
+				A52CFA2830C1955D0070E4DA /* Foundation-iOS.xcodeproj */,
+			);
+			name = "Recovered References";
+			sourceTree = "<group>";
+		};
 		A5EDAACC2E93ECAF005DDA62 = {
 			isa = PBXGroup;
 			children = (
@@ -400,6 +425,7 @@
 				0C6EC95A2EC629FB00C9B292 /* NotificationServiceExtension */,
 				0CEC59AA2F08EBFC0009CC37 /* Frameworks */,
 				A5EDAAD62E93ECAF005DDA62 /* Products */,
+				A5C94F8830C1956E00524435 /* Recovered References */,
 			);
 			sourceTree = "<group>";
 		};
@@ -527,6 +553,7 @@
 				B1A2C3D42F8A000000000002 /* BlurHash */,
 				A5F553C23066BB820077443B /* IssueMonitoring */,
 				A5FC5F3730BDB24300A128ED /* GPURendering */,
+				A5C9670630C195A300524435 /* Materials */,
 			);
 			productName = "polkadot-app";
 			productReference = A5EDAAD52E93ECAF005DDA62 /* polkadot-app.app */;
@@ -596,6 +623,16 @@
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A5EDAAD62E93ECAF005DDA62 /* Products */;
 			projectDirPath = "";
+			projectReferences = (
+				{
+					ProductGroup = A52CFAA230C1955D0070E4DA /* Products */;
+					ProjectRef = A52CFA9730C1955D0070E4DA /* _Pods.xcodeproj */;
+				},
+				{
+					ProductGroup = A52CFAA030C1955D0070E4DA /* Products */;
+					ProjectRef = A52CFA2830C1955D0070E4DA /* Foundation-iOS.xcodeproj */;
+				},
+			);
 			projectRoot = "";
 			targets = (
 				A5EDAAD42E93ECAF005DDA62 /* polkadot-app */,
@@ -1936,6 +1973,10 @@
 		A5C0DE012FDB2A5C00000001 /* Revive */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = Revive;
+		};
+		A5C9670630C195A300524435 /* Materials */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = Materials;
 		};
 		A5F553C23066BB820077443B /* IssueMonitoring */ = {
 			isa = XCSwiftPackageProductDependency;

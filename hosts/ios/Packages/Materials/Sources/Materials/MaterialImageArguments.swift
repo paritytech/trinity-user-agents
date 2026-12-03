@@ -4,7 +4,7 @@ import ImageIO
 import TrUAPIHost
 
 /// Fetches the bytes an image argument names. Throws when they cannot be had.
-protocol MaterialImageLoaderProtocol: Sendable {
+public protocol MaterialImageLoaderProtocol: Sendable {
     func bytes(for source: ImageSource) async throws -> Data
 }
 

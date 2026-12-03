@@ -3,7 +3,7 @@ import simd
 import Testing
 import TrUAPIHost
 
-@testable import polkadot_app
+@testable import Materials
 
 /// The core hands each layer its uniforms by role at std140 offsets. A word in the wrong place reads as a wrong
 /// colour or a frozen highlight with nothing to report it, so the packing is pinned here.

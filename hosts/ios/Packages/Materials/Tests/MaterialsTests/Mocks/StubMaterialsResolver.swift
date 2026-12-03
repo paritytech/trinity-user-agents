@@ -1,6 +1,6 @@
 import Foundation
 import TrUAPIHost
-@testable import polkadot_app
+@testable import Materials
 
 /// Records each resolution a face starts and cancels. A test pushes the materials of a resolution and reads the
 /// reports the face makes against it. The face and the tests both run on the main actor.

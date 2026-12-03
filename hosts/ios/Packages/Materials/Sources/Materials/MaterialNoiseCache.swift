@@ -5,7 +5,7 @@ import TrUAPIHost
 
 /// The noise texture of each recently used seed. Every node and card drawn with a seed shares one texture, and the
 /// generation runs off the caller's executor.
-actor MaterialNoiseCache {
+public actor MaterialNoiseCache {
     typealias Generate = @Sendable (UInt32) -> Data
     typealias Upload = @Sendable (Data) throws -> MTLTexture
 
@@ -44,7 +44,7 @@ actor MaterialNoiseCache {
 
 extension MaterialNoiseCache {
     /// The one cache the app shares. Nil on a device without a Metal GPU.
-    static let shared: MaterialNoiseCache? = GPUContext.shared.map { gpuContext in
+    public static let shared: MaterialNoiseCache? = GPUContext.shared.map { gpuContext in
         MaterialNoiseCache { bytes in
             try gpuContext.texture(r8: bytes, width: noiseSide, height: noiseSide)
         }

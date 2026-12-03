@@ -6,7 +6,7 @@ import StructuredConcurrency
 import StructuredConcurrencyTestSupport
 import Testing
 import TrUAPIHost
-@testable import polkadot_app
+@testable import Materials
 
 /// A face starts one core resolution per tree, reports a node it draws Plain for an app reason once per resolution,
 /// and keeps a node's renderer while its layers stay the same.
@@ -139,7 +139,8 @@ private func makeHarness() throws -> Harness {
         resolver: resolver,
         gpuContext: gpu,
         imageLoader: MissingImageLoader(),
-        noiseCache: noiseCache
+        noiseCache: noiseCache,
+        logger: SilentLogger()
     )
     return Harness(face: face, resolver: resolver, noiseSeeds: noiseSeeds)
 }

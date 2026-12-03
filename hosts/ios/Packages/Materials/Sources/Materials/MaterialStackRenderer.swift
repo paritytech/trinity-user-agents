@@ -25,13 +25,13 @@ enum MaterialStackRendererError: Error {
 
 /// Draws one node's ready layers in order over its base, each layer reading the output of the one before it.
 @Observable
-final class MaterialStackRenderer: GPURenderableProtocol {
-    let family: GPURendererFamily = .materials
-    let wantsContinuousFrames: Bool
-    let wantsMotion: Bool
+public final class MaterialStackRenderer: GPURenderableProtocol {
+    public let family: GPURendererFamily = .materials
+    public let wantsContinuousFrames: Bool
+    public let wantsMotion: Bool
 
     /// How long each layer's pipeline took to get, in milliseconds. A cached pipeline takes next to none.
-    @ObservationIgnored private(set) var compileMilliseconds: [Double] = []
+    @ObservationIgnored public private(set) var compileMilliseconds: [Double] = []
     /// Counts the Bases uploaded. Views observe it to redraw once the first Base is in.
     private(set) var baseRevision = 0
     /// Whether a Base has been uploaded. Until then the renderer draws nothing over its node.
@@ -59,7 +59,7 @@ final class MaterialStackRenderer: GPURenderableProtocol {
         wantsMotion = layers.contains { $0.shader.readsMotion }
     }
 
-    func prepare(context: GPUContextProtocol) async throws {
+    public func prepare(context: GPUContextProtocol) async throws {
         var compiledLayers: [CompiledLayer] = []
         var milliseconds: [Double] = []
         for (index, layer) in layers.enumerated() {
@@ -84,7 +84,7 @@ final class MaterialStackRenderer: GPURenderableProtocol {
         baseRevision += 1
     }
 
-    func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture) {
+    public func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture) {
         guard let base, let noise, let context, let pingPong = scratchTextures(matching: target) else {
             clear(target, into: commandBuffer)
             return

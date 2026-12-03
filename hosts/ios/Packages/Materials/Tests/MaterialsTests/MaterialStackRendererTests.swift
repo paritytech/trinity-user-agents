@@ -6,7 +6,7 @@ import StructuredConcurrencyTestSupport
 import Testing
 import TrUAPIHost
 @testable import GPURendering
-@testable import polkadot_app
+@testable import Materials
 
 /// The renderer drives the core's own orientation Material on the simulator's GPU. The Base decides each row, so the
 /// colours at the top and bottom of the target show which way the Base was drawn.

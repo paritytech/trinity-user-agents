@@ -2,38 +2,41 @@ import Foundation
 import GPURendering
 import IssueMonitoring
 import Observation
+import SDKLogger
 import TrUAPIHost
 
 /// The Materials of one drawn face: the core's resolution of its tree, a prepared renderer for each node whose
 /// layers compiled, and the reports that send a node Plain.
 @Observable
 @MainActor
-final class MaterialsFace {
+public final class MaterialsFace {
     private static let logLimit = 20
 
     let gpuContext: GPUContextProtocol
     /// Bumped for every new tree, so a node's Base is snapshotted again even when its layers are unchanged.
     private(set) var treeRevision = 0
-    private(set) var materials: ResolvedMaterials?
-    private(set) var log: [String] = []
-    private(set) var gpuStats: [Int: GPUFrameStats] = [:]
+    public private(set) var materials: ResolvedMaterials?
+    public private(set) var log: [String] = []
+    public private(set) var gpuStats: [Int: GPUFrameStats] = [:]
 
     private let context: RenderContext
     private let resolver: MaterialsResolving
     private let imageLoader: MaterialImageLoaderProtocol
     private let noiseCache: MaterialNoiseCache
+    private let logger: SDKLoggerProtocol
     private let recorder: any HostEventRecording
     @ObservationIgnored private var resolution: (any MaterialsResolutionProtocol)?
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []
 
-    init(
+    public init(
         context: RenderContext,
         resolver: MaterialsResolving,
         gpuContext: GPUContextProtocol,
         imageLoader: MaterialImageLoaderProtocol,
         noiseCache: MaterialNoiseCache,
+        logger: SDKLoggerProtocol,
         recorder: any HostEventRecording = NoopHostEventRecorder()
     ) {
         self.context = context
@@ -41,6 +44,7 @@ final class MaterialsFace {
         self.gpuContext = gpuContext
         self.imageLoader = imageLoader
         self.noiseCache = noiseCache
+        self.logger = logger
         self.recorder = recorder
     }
 
@@ -51,7 +55,7 @@ final class MaterialsFace {
     }
 
     /// Follows `tree` in place of the tree followed so far.
-    func show(_ tree: RendererNode) {
+    public func show(_ tree: RendererNode) {
         let replaced = resolution
         do {
             let resolution = try resolver.resolveMaterials(
@@ -81,7 +85,7 @@ final class MaterialsFace {
 
     /// The renderer for node `index`, once its image arguments loaded and its layers compiled, and only while the
     /// node draws them.
-    func renderer(at index: Int, childImagesLoaded: Bool) -> MaterialStackRenderer? {
+    public func renderer(at index: Int, childImagesLoaded: Bool) -> MaterialStackRenderer? {
         guard case .layers = model(at: index, childImagesLoaded: childImagesLoaded).draw else { return nil }
         return prepared[index]?.renderer
     }
@@ -96,28 +100,6 @@ final class MaterialsFace {
         prepared[index]?.compile = .overBudget
         prepared[index]?.renderer = nil
         reportFailures()
-    }
-}
-
-extension MaterialsFace {
-    /// A Pocket card's face, or nil where Materials cannot draw, which leaves every Materials node Plain.
-    static func pocketCard(cardId: String, images: ProductImageResolver?, privileged: Bool) -> MaterialsFace? {
-        guard let runtimeProvider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency(),
-              let gpuContext = GPUContext.shared,
-              let noiseCache = MaterialNoiseCache.shared
-        else { return nil }
-        return MaterialsFace(
-            context: .pocketCard(cardId: cardId),
-            resolver: CoreMaterialsResolver(runtimeProvider: runtimeProvider),
-            gpuContext: gpuContext,
-            imageLoader: PocketMaterialImageLoader(
-                runtimeProvider: runtimeProvider,
-                images: images,
-                privileged: privileged
-            ),
-            noiseCache: noiseCache,
-            recorder: IssueMonitoringFactory.createHostEventRecorder()
-        )
     }
 }
 
@@ -205,7 +187,7 @@ private extension MaterialsFace {
     }
 
     func appendLog(_ line: String) {
-        Logger.shared.warning("Materials \(line)")
+        logger.warning("Materials \(line)")
         log = Array((log + [line]).suffix(Self.logLimit))
     }
 
