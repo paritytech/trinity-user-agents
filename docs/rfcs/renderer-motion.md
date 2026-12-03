@@ -42,7 +42,7 @@ property follows it, and the product needs only the outcome.
 ### Model
 
 A body's motion is declared with three modifiers appended to `v01::Modifier`, so every existing variant keeps its wire
-index. Fractional numbers are IEEE 754 single-precision bit patterns, as material parameters are.
+index. Fractional numbers are thousandths, as lengths are.
 
 ```rust
 /// Layout, styling and motion applied to one node.
@@ -361,10 +361,10 @@ pub enum DrivenProperty {
 
 /// The target at one source reading.
 pub struct Keyframe {
-    /// The source reading, as an IEEE 754 single bit pattern.
-    pub at: u32,
-    /// The target at `at`, as an IEEE 754 single bit pattern.
-    pub value: u32,
+    /// The source reading, in thousandths: of a step, of the tilt, of a second, or of the press.
+    pub at: i32,
+    /// The target at `at`, in thousandths of the property's unit.
+    pub value: i32,
     /// How the target reaches `value` from the previous keyframe.
     pub curve: KeyframeCurve,
 }
@@ -375,17 +375,17 @@ pub enum KeyframeCurve {
     Linear,
     /// Holds the previous value until `at`, then jumps.
     Step,
-    /// A CSS `cubic-bezier(x1, y1, x2, y2)` from the previous keyframe, with each control point as an IEEE 754
-    /// single bit pattern. `x1` and `x2` lie in `[0, 1]`; `y1` and `y2` may leave it, so the target overshoots.
+    /// A CSS `cubic-bezier(x1, y1, x2, y2)` from the previous keyframe, with each control point in thousandths.
+    /// `x1` and `x2` lie in 0 to 1000; `y1` and `y2` may leave it, so the target overshoots.
     CubicBezier {
         /// First control point, along the source.
-        x1: u32,
+        x1: i32,
         /// First control point, along the target.
-        y1: u32,
+        y1: i32,
         /// Second control point, along the source.
-        x2: u32,
+        x2: i32,
         /// Second control point, along the target.
-        y2: u32,
+        y2: i32,
     },
 }
 ```
@@ -445,7 +445,7 @@ them and sends nothing back for the value; it keeps the rest in its own state, w
 stream.
 
 A material argument is a drive target too. The [Materials](materials.md) `Parameter` enum gains one variant, which fills
-a `float` parameter every frame:
+a `float` parameter every frame with the keyframes' target over 1000:
 
 ```rust
 pub enum Parameter {
@@ -686,8 +686,8 @@ is dropped, and the tree draws without it rather than failing the stream:
   a `distance` of 0, when it is a paint pan with a `per_step` of 0 or above 1000 or past the fourth paint pan in the
   tree, or when its `commit_at` is above 1000.
 - A drive is dropped when its source names no remaining value, when its source is a value or a clock with a period of 0,
-  when its keyframes are empty, more than 16 or not strictly ascending in `at`, when a number in it is not finite, when
-  a Bézier `x1` or `x2` lies outside `[0, 1]`, or past the first 64 drives.
+  when its keyframes are empty, more than 16 or not strictly ascending in `at`, when a Bézier `x1` or `x2` lies outside
+  0 to 1000, or past the first 64 drives.
 - A `Driven` argument that fails a drive's check makes its `Materials` node fall back with `InvalidStack`, as any wrong
   argument does.
 - A transition is dropped when its id repeats an earlier transition's, or past the first 16 transitions.
