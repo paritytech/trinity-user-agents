@@ -335,10 +335,11 @@ export type WorkerToMain =
       crashes: number;
     }
   | {
-      kind: "startWorker" | "stopWorker";
+      kind: "startWorker";
       productId: ProductId;
       attemptId: bigint;
     }
+  | { kind: "stopWorker"; attemptId: bigint }
   | {
       kind: "workerState";
       observationId: number;

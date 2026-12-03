@@ -90,15 +90,18 @@ enum Signal {
 	Disconnected,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WorkerAttempt {
-	/// The identity used to dispose exactly this attempt.
+	/// The identity used to route messages to this attempt.
 	#[cfg_attr(target_arch = "wasm32", wasm_bindgen(getter))]
 	pub fn id(&self) -> u64 {
 		self.id
 	}
+}
 
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl WorkerAttempt {
 	/// Report that the engine started this attempt's module.
 	#[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = moduleStarted))]
 	pub fn module_started(&self) -> bool {
@@ -116,6 +119,14 @@ impl WorkerAttempt {
 }
 
 impl WorkerAttempt {
+	/// Upgrade the issuing host for this attempt's platform open operation.
+	pub(crate) fn opener(&self) -> Result<Arc<super::BoundWorkerOpener>, WorkerOpenError> {
+		self.manager
+			.upgrade()
+			.and_then(|manager| manager.opener.get()?.upgrade())
+			.ok_or(WorkerOpenError::Closed)
+	}
+
 	/// The product the engine was asked to start.
 	pub fn product(&self) -> &ProductId {
 		&self.product

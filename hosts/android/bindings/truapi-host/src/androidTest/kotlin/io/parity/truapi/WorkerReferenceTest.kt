@@ -71,8 +71,8 @@ class WorkerReferenceTest {
         TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
             val chat = runtime.claimWorker(product)
             val pocket = runtime.claimWorker(product)
-            val (attempt, host) = workers.awaitStart()
-            host.openWorkerExecution(attempt, bridge).use { execution ->
+            val attempt = workers.awaitStart()
+            attempt.openExecution(bridge).use { execution ->
                 val endpoint = execution.startWsBridge()
                 val received = Channel<ByteString>(Channel.UNLIMITED)
                 val client = OkHttpClient()
@@ -108,7 +108,7 @@ class WorkerReferenceTest {
                         assertNull(pocket.waitForExecution())
                         assertFalse(workers.stopped.isDone)
                         chat.release()
-                        assertEquals(attempt.id(), workers.stopped.get(10, TimeUnit.SECONDS))
+                        assertEquals(attempt, workers.stopped.get(10, TimeUnit.SECONDS))
                         assertTrue(render.await().exceptionOrNull() is RendererStreamException)
                     }
                 } finally {

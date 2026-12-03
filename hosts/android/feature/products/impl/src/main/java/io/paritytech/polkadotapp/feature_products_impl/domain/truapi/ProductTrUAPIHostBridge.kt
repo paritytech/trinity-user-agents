@@ -13,7 +13,7 @@ import io.parity.truapi.HostStorage
 import io.parity.truapi.LocalhostBridgeBootstrap
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.TrUAPIProductExecution
-import io.parity.truapi.openWorkerExecution
+import io.parity.truapi.openExecution
 import io.parity.truapi.WebSocketChainProvider
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
@@ -55,7 +55,6 @@ import uniffi.truapi.HostThemeSubscribeItem
 import uniffi.truapi.MarkerClass
 import uniffi.truapi.NftPurseOwner
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
@@ -299,7 +298,6 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     }
 
     suspend fun attachWorker(
-        host: NativeTrUApiHostRuntime,
         attempt: WorkerAttempt,
         productId: ProductId,
         chains: TrUAPIChains,
@@ -307,7 +305,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         chat: ChatHostBridge?,
         onReadyToInject: suspend (bootstrap: String) -> Unit,
     ): Result<TrUAPIProductExecution> = attach(productId, chains, onReadyToInject) {
-        host.openWorkerExecution(attempt, buildBridge(productId, navigationPolicy, null), chat, gameBridge(productId))
+        attempt.openExecution(buildBridge(productId, navigationPolicy, null), chat, gameBridge(productId))
     }
 
     private suspend fun attach(

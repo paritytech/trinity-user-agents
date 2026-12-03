@@ -10,7 +10,6 @@ import kotlinx.coroutines.selects.select
 import uniffi.truapi.ChatRoom
 import uniffi.truapi.HostChatActionSubscribeItem
 import uniffi.truapi.HostRendererActionSubscribeItem
-import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.WorkerHold
 import uniffi.truapi.NativeWorkerExecution
@@ -21,13 +20,12 @@ import uniffi.truapi.RenderContext
 import uniffi.truapi.RendererNode
 
 /** Open the execution for this WebView startup attempt. */
-fun NativeTrUApiHostRuntime.openWorkerExecution(
-    attempt: WorkerAttempt,
+fun WorkerAttempt.openExecution(
     bridge: HostBridge,
     chat: ChatHostBridge? = null,
     game: GameHostBridge? = null,
 ): TrUAPIProductExecution = openExecutionWithBridges(bridge, chat, game) { callbacks ->
-    openWorkerExecution(attempt, callbacks)
+    openExecution(callbacks)
 }
 
 /** Keeps a reference to one product's worker until released. */

@@ -1141,7 +1141,7 @@ export function createWebWorkerPairingHostRuntime(
             msg.attemptId,
             new Error("worker execution is closed"),
           );
-          state.workers.stop(msg.productId, msg.attemptId);
+          state.workers.stop(msg.attemptId);
           break;
         case "publishChatActionResponse":
         case "publishRendererActionResponse":

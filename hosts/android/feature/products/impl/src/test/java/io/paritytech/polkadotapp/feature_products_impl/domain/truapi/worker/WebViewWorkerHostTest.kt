@@ -32,14 +32,13 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
-import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.ProductId
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WebViewWorkerHostTest {
     private val attempt = mockk<WorkerAttempt>(relaxUnitFun = true) {
-        every { id() } returns 1uL
+        every { productId() } returns PRODUCT
         every { moduleStarted() } returns true
         every { failed(any()) } returns true
     }
@@ -53,7 +52,6 @@ class WebViewWorkerHostTest {
     private val policyScopes = mutableListOf<CoroutineScope>()
     private var includesChat = true
     private var attachFailure: Throwable? = null
-    private val runtime = mockk<NativeTrUApiHostRuntime>(relaxed = true)
 
     private var onModuleLoad: ((String) -> Unit) -> Unit = { complete -> complete("") }
 
@@ -74,7 +72,7 @@ class WebViewWorkerHostTest {
     @Test
     fun `a renderer loss reports the acknowledged attempt to the core`() = runTest {
         val host = createHost()
-        host.start(PRODUCT, attempt, runtime)
+        host.start(attempt)
         advanceUntilIdle()
         rendererGoneListeners.getValue(providers.single()).forEach { it() }
         advanceUntilIdle()
@@ -87,14 +85,14 @@ class WebViewWorkerHostTest {
     @Test
     fun `a delayed stop disposes only its own WebView`() = runTest {
         val replacement = mockk<WorkerAttempt> {
-            every { id() } returns 2uL
+            every { productId() } returns PRODUCT
             every { moduleStarted() } returns true
         }
         val host = createHost()
-        host.start(PRODUCT, attempt, runtime)
-        host.start(PRODUCT, replacement, runtime)
+        val launch = host.start(attempt)
+        host.start(replacement)
         advanceUntilIdle()
-        host.stop(PRODUCT, attempt.id())
+        launch.stop()
         advanceUntilIdle()
 
         assertEquals(listOf(false, true), workerScopes.map { it.isActive })
@@ -105,7 +103,7 @@ class WebViewWorkerHostTest {
     fun `an open bridge stays pending until the worker module has loaded`() = runTest {
         lateinit var finish: (String) -> Unit
         onModuleLoad = { finish = it }
-        createHost().start(PRODUCT, attempt, runtime)
+        createHost().start(attempt)
         runCurrent()
 
         verify(exactly = 0) { attempt.moduleStarted() }
@@ -122,7 +120,7 @@ class WebViewWorkerHostTest {
         attachFailure = IllegalStateException("boot failed")
         val host = createHost()
 
-        host.start(PRODUCT, attempt, runtime)
+        host.start(attempt)
         advanceUntilIdle()
 
         verify(exactly = 1) { attempt.failed("boot failed") }
@@ -133,9 +131,9 @@ class WebViewWorkerHostTest {
     fun `a worker the core stopped is not reported exited`() = runTest {
         val host = createHost()
 
-        host.start(PRODUCT, attempt, runtime)
+        val launch = host.start(attempt)
         advanceUntilIdle()
-        host.stop(PRODUCT, attempt.id())
+        launch.stop()
         advanceUntilIdle()
         rendererGoneListeners.getValue(providers.single()).forEach { it() }
         advanceUntilIdle()
@@ -148,7 +146,7 @@ class WebViewWorkerHostTest {
         includesChat = false
         val host = createHost()
 
-        host.start(PRODUCT, attempt, runtime)
+        host.start(attempt)
         advanceUntilIdle()
 
         assertEquals(listOf<ChatHostBridge?>(null), chatBridges)
@@ -158,7 +156,7 @@ class WebViewWorkerHostTest {
     fun `a chat product gets a chat bridge`() = runTest {
         val host = createHost()
 
-        host.start(PRODUCT, attempt, runtime)
+        host.start(attempt)
         advanceUntilIdle()
 
         assertEquals(1, chatBridges.filterNotNull().size)
@@ -168,7 +166,7 @@ class WebViewWorkerHostTest {
     fun `a worker bootstrap does not install host WebView telemetry`() = runTest {
         val host = createHost()
 
-        host.start(PRODUCT, attempt, runtime)
+        host.start(attempt)
         advanceUntilIdle()
 
         verify(exactly = 1) { bootstrapInstaller.installerFor(setOf("https://worker.paseo"), null) }
@@ -181,7 +179,7 @@ class WebViewWorkerHostTest {
     fun `a worker navigates through the chat worker navigation`() = runTest {
         val host = createHost()
 
-        host.start(PRODUCT, attempt, runtime)
+        host.start(attempt)
         advanceUntilIdle()
 
         assertEquals(listOf(workerPolicy) to workerScopes, policies to policyScopes)
@@ -211,9 +209,9 @@ class WebViewWorkerHostTest {
 
     private fun bridge(): ProductTrUAPIHostBridge = mockk {
         val execution = mockk<TrUAPIProductExecution>()
-        coEvery { attachWorker(runtime, any(), any(), any(), any(), any(), any()) } answers {
-            policies += arg<NavigationPolicy>(4)
-            chatBridges += arg<ChatHostBridge?>(5)
+        coEvery { attachWorker(any(), any(), any(), any(), any(), any()) } answers {
+            policies += arg<NavigationPolicy>(3)
+            chatBridges += arg<ChatHostBridge?>(4)
             attachFailure?.let { Result.failure(it) } ?: Result.success(execution)
         }
     }

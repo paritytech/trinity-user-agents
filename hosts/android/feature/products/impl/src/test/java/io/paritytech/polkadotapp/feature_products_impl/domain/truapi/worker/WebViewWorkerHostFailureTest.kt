@@ -19,7 +19,7 @@ import uniffi.truapi.ProductId
 class WebViewWorkerHostFailureTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
     private val attempt = mockk<WorkerAttempt> {
-        every { id() } returns 1uL
+        every { productId() } returns productId
         every { failed(any()) } returns true
     }
     private val resolver = mockk<ProductScriptResolver>()
@@ -28,7 +28,7 @@ class WebViewWorkerHostFailureTest {
     fun `script resolution failure is reported to the attempt that requested it`() = runTest {
         coEvery { resolver.resolveWorker(productId) } returns Result.failure(IllegalStateException("unavailable"))
 
-        createHost().start(productId, attempt, mockk(relaxed = true))
+        createHost().start(attempt)
         advanceUntilIdle()
 
         verify(exactly = 1) { attempt.failed("unavailable") }
@@ -43,9 +43,9 @@ class WebViewWorkerHostFailureTest {
         }
         val host = createHost()
 
-        host.start(productId, attempt, mockk(relaxed = true))
+        val launch = host.start(attempt)
         advanceUntilIdle()
-        host.stop(productId, attempt.id())
+        launch.stop()
         advanceUntilIdle()
 
         verify(exactly = 0) { attempt.failed(any()) }

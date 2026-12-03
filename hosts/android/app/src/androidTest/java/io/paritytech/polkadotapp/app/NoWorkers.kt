@@ -1,13 +1,12 @@
 package io.paritytech.polkadotapp.app
 
-import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.WorkerEngine
-import uniffi.truapi.ProductId
+import uniffi.truapi.WorkerLaunch
 
 /** A worker engine for a runtime whose test starts no worker. */
-internal object NoWorkers : WorkerEngine {
-    override fun start(productId: ProductId, attempt: WorkerAttempt, host: NativeTrUApiHostRuntime) = Unit
+internal object NoWorkers : WorkerEngine, WorkerLaunch {
+    override fun start(attempt: WorkerAttempt): WorkerLaunch = this
 
-    override fun stop(productId: ProductId, attemptId: ULong) = Unit
+    override fun stop() = Unit
 }

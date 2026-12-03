@@ -71,8 +71,8 @@ class ContainerHttpAuthorizationTest {
         val workers = if (kind == ExecutableKind.WORKER) InstrumentedWorkerHost() else null
         TrUAPIHostRuntime(bridge, config, workers ?: NoWorkers).use { runtime ->
             val claim = workers?.let { runtime.claimWorker(product) }
-            val start = workers?.awaitStart()
-            val opened = start?.let { it.host.openWorkerExecution(it.attempt, bridge) }
+            val attempt = workers?.awaitStart()
+            val opened = attempt?.openExecution(bridge)
                 ?: runtime.openAppExecution(bridge, product)
             opened.use { execution ->
                 val endpoint = execution.startWsBridge()
@@ -136,7 +136,7 @@ class ContainerHttpAuthorizationTest {
 
                         try {
                             assertTrue("product script did not load", reports.ready.await(15, TimeUnit.SECONDS))
-                            if (start != null) assertTrue(start.attempt.moduleStarted())
+                            if (attempt != null) assertTrue(attempt.moduleStarted())
                             val operations = listOf("script", "image", "fetch", "xhr")
                             for (operation in operations) {
                                 execution.setPermissionAuthorizationStatus(

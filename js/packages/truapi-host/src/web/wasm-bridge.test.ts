@@ -99,8 +99,7 @@ async function pairingHostStarter(): Promise<
     WasmPairingHostRuntime.create(
       {
         ...createWasmRawCallbacks(createMockHost().callbacks),
-        startWorker: () => {},
-        stopWorker: () => {},
+        startWorker: () => ({ stop() {} }),
       },
       { ...hostConfig, stack },
     );
@@ -136,17 +135,19 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         const Host = module[hostRole];
         type Attempt = InstanceType<typeof module.WorkerAttempt>;
         type Execution = InstanceType<typeof module.WasmWorkerExecution>;
-        type Issuer = InstanceType<typeof module.WasmWorkerHost>;
-        const starts: { attempt: Attempt; host: Issuer }[] = [];
+        const starts: Attempt[] = [];
         const stops: bigint[] = [];
         const callbacks = {
           ...createWasmRawCallbacks(createMockHost().callbacks),
-          startWorker(product: string, attempt: Attempt, host: Issuer) {
-            expect(product).toBe(productId);
-            starts.push({ attempt, host });
-          },
-          stopWorker(_: string, id: bigint) {
-            stops.push(id);
+          startWorker(attempt: Attempt) {
+            expect(attempt.productId).toBe(productId);
+            starts.push(attempt);
+            return {
+              id: attempt.id,
+              stop() {
+                stops.push(this.id);
+              },
+            };
           },
         };
         const host = await Host.create(callbacks, config);
@@ -159,10 +160,10 @@ suite("real WASM core ↔ createMockHost bridge", () => {
           },
         );
         const claim = host.claimWorker(productId);
-        const { attempt: first, host: issuer } = starts[0]!;
-        function connect(issuingHost: Issuer, attempt: Attempt) {
+        const first = starts[0]!;
+        function connect(attempt: Attempt) {
           const channel = new MessageChannel();
-          const core = issuingHost.openWorkerExecution(attempt, {
+          const core = attempt.openExecution({
             emitFrame: (frame: Uint8Array) => channel.port1.postMessage(frame),
           });
           channel.port1.onmessage = (event: MessageEvent) =>
@@ -180,24 +181,19 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         }
         const other = await Host.create(callbacks, config);
         const otherClaim = other.claimWorker(productId);
-        const { attempt: otherAttempt, host: otherIssuer } = starts.pop()!;
+        const otherAttempt = starts.pop()!;
         expect(first).toBeInstanceOf(module.WorkerAttempt);
         expect(otherAttempt.id).toBe(first.id);
-        expect(() =>
-          otherIssuer.openWorkerExecution(first, { emitFrame() {} }),
-        ).toThrow(/different host/);
-        const original = connect(issuer, first);
+        const original = connect(first);
+        const concurrent = connect(otherAttempt);
         (await original.handshake())._unsafeUnwrap();
         expect(first.moduleStarted()).toBe(true);
-        issuer.free();
         expect(first.failed("module exited")).toBe(true);
-        const { attempt: second, host: replacementIssuer } = starts[1]!;
+        const second = starts[1]!;
         expect(second.id).toBeGreaterThan(first.id);
         expect(first.failed("late exit")).toBe(false);
-        expect(() =>
-          replacementIssuer.openWorkerExecution(first, { emitFrame() {} }),
-        ).toThrow(/closed/);
-        const replacement = connect(replacementIssuer, second);
+        expect(() => first.openExecution({ emitFrame() {} })).toThrow(/closed/);
+        const replacement = connect(second);
         expect(second.moduleStarted()).toBe(true);
         (await replacement.handshake())._unsafeUnwrap();
         claim.free();
@@ -213,12 +209,11 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         ]);
         otherClaim.free();
         other.free();
-        expect(() =>
-          otherIssuer.openWorkerExecution(otherAttempt, { emitFrame() {} }),
-        ).toThrow(/worker host is closed/);
+        expect(() => otherAttempt.openExecution({ emitFrame() {} })).toThrow(
+          /closed/,
+        );
         otherAttempt.free();
-        otherIssuer.free();
-        replacementIssuer.free();
+        concurrent.close();
         original.close();
         replacement.close();
         first.free();
@@ -253,8 +248,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const runtime = await WasmPairingHostRuntime.create(
       {
         ...createWasmRawCallbacks(createMockHost().callbacks),
-        startWorker: () => {},
-        stopWorker: () => {},
+        startWorker: () => ({ stop() {} }),
       },
       hostConfig,
     );
@@ -324,8 +318,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
 
     const raw = {
       ...createWasmRawCallbacks(mock.callbacks),
-      startWorker: () => {},
-      stopWorker: () => {},
+      startWorker: () => ({ stop() {} }),
     };
     const { productId, ...hostConfig } = bundledRuntimeConfig();
     const runtime = await WasmPairingHostRuntime.create(raw, hostConfig);
@@ -473,8 +466,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       WasmPairingHostRuntime.create(
         {
           ...createWasmRawCallbacks(mock.callbacks),
-          startWorker: () => {},
-          stopWorker: () => {},
+          startWorker: () => ({ stop() {} }),
           ...stackCallbacks,
         },
         hostConfig,
@@ -528,8 +520,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const runtime = await WasmPairingHostRuntime.create(
       {
         ...createWasmRawCallbacks(createMockHost().callbacks),
-        startWorker: () => {},
-        stopWorker: () => {},
+        startWorker: () => ({ stop() {} }),
         stackChanged: (status: StackStatus) => statuses.push(status),
       },
       hostConfig,
@@ -565,8 +556,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const runtime = await WasmPairingHostRuntime.create(
       {
         ...createWasmRawCallbacks(mock.callbacks),
-        startWorker: () => {},
-        stopWorker: () => {},
+        startWorker: () => ({ stop() {} }),
         stackChanged: (status: StackStatus) => {
           statuses.push(status);
           if (status.mismatches.length > 0) mismatchReported();
@@ -652,8 +642,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       WasmPairingHostRuntime.create(
         {
           ...createWasmRawCallbacks(createMockHost().callbacks),
-          startWorker: () => {},
-          stopWorker: () => {},
+          startWorker: () => ({ stop() {} }),
           stackChanged: (status: StackStatus) => statuses.push(status),
         },
         withoutPairing,
@@ -678,8 +667,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       const runtime = await WasmPairingHostRuntime.create(
         {
           ...createWasmRawCallbacks(mock.callbacks),
-          startWorker: () => {},
-          stopWorker: () => {},
+          startWorker: () => ({ stop() {} }),
         },
         hostConfig,
       );

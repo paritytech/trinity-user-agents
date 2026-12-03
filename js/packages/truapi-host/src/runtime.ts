@@ -318,24 +318,21 @@ export interface RenderSink {
   onError?(error: Error): void;
 }
 
-/** Starts and stops a particular instance of a product worker. */
+/** Starts one product worker and returns its launch immediately. */
 export interface WorkerEngine {
-  start(
-    productId: ProductId,
-    attempt: WorkerAttempt,
-    host: WorkerHost,
-  ): void | Promise<void>;
-  stop(productId: ProductId, attemptId: bigint): void;
+  start(attempt: WorkerAttempt): WorkerLaunch;
 }
 
-/** The issuing host opens one execution for a current attempt. */
-export interface WorkerHost {
-  openWorkerExecution(attempt: WorkerAttempt): Promise<TrUApiProductProvider>;
+/** Owns the platform resources for one start, including startup work still in progress. */
+export interface WorkerLaunch {
+  stop(): void;
 }
 
-/** One worker start and its module reports. */
+/** The product and connection for one start. */
 export interface WorkerAttempt {
-  readonly id: bigint;
+  readonly productId: ProductId;
+  /** Open this attempt’s product channel once, while the attempt is current. */
+  openExecution(): Promise<TrUApiProductProvider>;
   moduleStarted(): void;
   failed(reason: string): void;
 }

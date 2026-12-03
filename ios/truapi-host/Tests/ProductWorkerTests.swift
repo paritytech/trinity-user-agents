@@ -14,8 +14,8 @@ struct ProductWorkerTests {
 
         let chat = runtime.claimWorker(productId: product)
         let pocket = runtime.claimWorker(productId: product)
-        let (attempt, issuingHost) = try #require(await starts.next())
-        let owner = try issuingHost.openWorkerExecution(attempt: attempt, bridge: StubHostBridge())
+        let attempt = try #require(await starts.next())
+        let owner = try attempt.openExecution(bridge: StubHostBridge())
         let socket = try connect(owner)
         defer { socket.cancel(with: .normalClosure, reason: nil) }
         #expect(attempt.moduleStarted())
@@ -27,7 +27,7 @@ struct ProductWorkerTests {
             context: .pocketCard(cardId: "live"), actionId: "tap", payload: Data()
         ))
         withExtendedLifetime(render) { pocket.release() }
-        #expect(await stops.next() == attempt.id())
+        #expect(await stops.next() === attempt)
         var states = runtime.workerExecutionState(productId: product).makeAsyncIterator()
         guard case .idle? = await states.next() else {
             Issue.record("Releasing the last claim must return the worker to idle")
@@ -69,14 +69,23 @@ struct ProductWorkerTests {
 }
 
 private final class RecordingWebViews: WorkerEngine, Sendable {
-    let starts = AsyncStream<(WorkerAttempt, NativeTrUApiHostRuntime)>.makeStream()
-    let stops = AsyncStream<UInt64>.makeStream()
+    let starts = AsyncStream<WorkerAttempt>.makeStream()
+    let stops = AsyncStream<WorkerAttempt>.makeStream()
 
-    func start(productId _: ProductId, attempt: WorkerAttempt, host: NativeTrUApiHostRuntime) {
-        starts.continuation.yield((attempt, host))
+    func start(attempt: WorkerAttempt) -> any WorkerLaunch {
+        starts.continuation.yield(attempt)
+        return Launch(attempt: attempt, stops: stops.continuation)
     }
 
-    func stop(productId _: ProductId, attemptId: UInt64) {
-        stops.continuation.yield(attemptId)
+    private final class Launch: WorkerLaunch {
+        let attempt: WorkerAttempt
+        let stops: AsyncStream<WorkerAttempt>.Continuation
+
+        init(attempt: WorkerAttempt, stops: AsyncStream<WorkerAttempt>.Continuation) {
+            self.attempt = attempt
+            self.stops = stops
+        }
+
+        func stop() { stops.yield(attempt) }
     }
 }

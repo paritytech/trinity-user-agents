@@ -39,9 +39,9 @@ final class StubWorkerRuntime: ProductWorkerRuntime, @unchecked Sendable {
 }
 
 /// A worker engine for a runtime whose test starts no worker.
-final class NoWorkerEngine: WorkerEngine, Sendable {
-    func start(productId _: ProductId, attempt _: WorkerAttempt, host _: NativeTrUApiHostRuntime) {}
-    func stop(productId _: ProductId, attemptId _: UInt64) {}
+final class NoWorkerEngine: WorkerEngine, WorkerLaunch, Sendable {
+    func start(attempt _: WorkerAttempt) -> any WorkerLaunch { self }
+    func stop() {}
 }
 
 /// Each observer advances its iterator in the same task that consumes the returned stream.
