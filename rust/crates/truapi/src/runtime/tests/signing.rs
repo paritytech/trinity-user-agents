@@ -845,7 +845,10 @@ fn legacy_sign_payload_review_names_the_product_account() {
 
 	assert_eq!(
 		*platform.sign_payload_reviews.lock().unwrap(),
-		vec![SignPayloadReview::LegacyAccount { account: account_id("myapp.dot", 0), request }]
+		vec![SignPayloadReview::LegacyAccount {
+			account: account_id("myapp.dot", 0),
+			request: Box::new(request),
+		}]
 	);
 }
 

@@ -396,11 +396,11 @@ impl SignPayloadAuthorityRequest {
 		UserConfirmationReview::SignPayload(match self {
 			Self::Product(request) => SignPayloadReview::Product {
 				calling_product_id: caller.product_id().cloned(),
-				request: HostSignPayloadRequest::clone(request),
+				request: Box::new(HostSignPayloadRequest::clone(request)),
 			},
 			Self::LegacyAccount { product_account, request } => SignPayloadReview::LegacyAccount {
 				account: ProductAccountId::clone(product_account),
-				request: request.clone(),
+				request: Box::new(request.clone()),
 			},
 		})
 	}

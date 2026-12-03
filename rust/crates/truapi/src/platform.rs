@@ -1756,7 +1756,7 @@ pub enum SignPayloadReview {
 		/// `context` grant, and the user is the one who has to see that.
 		calling_product_id: Option<ProductId>,
 		/// Signing request.
-		request: HostSignPayloadRequest,
+		request: Box<HostSignPayloadRequest>,
 	},
 	/// Legacy-account signing request, which only the product's account at
 	/// index 0 may sign.
@@ -1764,7 +1764,7 @@ pub enum SignPayloadReview {
 		/// Account that will sign.
 		account: ProductAccountId,
 		/// Signing request.
-		request: HostSignPayloadWithLegacyAccountRequest,
+		request: Box<HostSignPayloadWithLegacyAccountRequest>,
 	},
 }
 
@@ -1956,8 +1956,6 @@ pub enum NftPurseDrainDestination {
 }
 
 /// Review shown before a user-confirmed core action continues.
-// A uniffi `Enum` cannot box a variant.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum UserConfirmationReview {
