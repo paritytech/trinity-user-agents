@@ -41,6 +41,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
 import uniffi.truapi.AuthState
+import uniffi.truapi.ConfirmationRequester
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
@@ -201,8 +202,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             Timber.tag("truapi.auth").i("%s: %s", callingProductId.value, state.marker())
         }
 
-        override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
-            confirmationLauncher.decide(review, requesterFallback = callingProductId)
+        override suspend fun confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester): Boolean =
+            confirmationLauncher.decide(review, requester)
 
         override suspend fun devicePermission(
             product: ProductExecutionConfig,
@@ -365,20 +366,24 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
  * Confirm-only: the core owns the key and signs after approval, so this
  * answers yes/no and never produces a signature. A review the app cannot
  * describe fails closed, but that is a mapping bug rather than the normal
- * path. [requesterFallback] names the requester for the one review that does
- * not carry a product id itself; null denotes the host.
+ * path. [requester] names who asked, for the reviews that do not carry a
+ * product id themselves.
  */
 internal suspend fun TrUAPIConfirmationLauncher.decide(
     review: UserConfirmationReview,
-    requesterFallback: ProductId? = null,
+    requester: ConfirmationRequester,
 ): Boolean {
-    val confirmation = runCatching { review.toConfirmation(requesterFallback) }
+    val requestingProduct = when (requester) {
+        is ConfirmationRequester.Product -> requester.productId
+        is ConfirmationRequester.PairedHost -> requester.productId
+    }
+    val confirmation = runCatching { review.toConfirmation(requestingProduct) }
         .getOrElse {
             Timber.w(it, "truapi.confirm: could not describe review, rejecting")
             return false
         }
 
-    return awaitDecision(confirmation)
+    return awaitDecision(confirmation, (requester as? ConfirmationRequester.PairedHost)?.host)
 }
 
 // Reports the app theme as a custom theme name with its light or dark variant.

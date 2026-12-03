@@ -30,7 +30,10 @@ class ProductsNavigator @Inject constructor(
 ) : BaseNavigator(navigationHolder), ProductsRouter {
     override suspend fun openSignTransaction() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_transactionSignBottomSheet)
+        isCurrentDestination(R.id.transactionSignBottomSheet)
     }
+
+    override suspend fun closeSignTransaction() = closeIfShowing(R.id.transactionSignBottomSheet)
 
     override fun openSpaBrowser(payload: SpaBrowserPayload) = performNavigation(
         actionId = R.id.action_global_to_spaBrowserFragment,
@@ -94,17 +97,12 @@ class ProductsNavigator @Inject constructor(
         performNavigation(R.id.action_global_to_topUpRequestBottomSheet)
     }
 
-    override suspend fun openResourceAllocationRequestPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_resourceAllocationRequestBottomSheet)
-    }
-
-    override suspend fun openCrossProductProofPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_crossProductProofBottomSheet)
-    }
-
     override suspend fun openTrUAPIConfirmation() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiConfirmationBottomSheet)
+        isCurrentDestination(R.id.truapiConfirmationBottomSheet)
     }
+
+    override suspend fun closeTrUAPIConfirmation() = closeIfShowing(R.id.truapiConfirmationBottomSheet)
 
     override suspend fun openTrUAPIContactPick() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiContactPickBottomSheet)
@@ -189,7 +187,8 @@ class ProductsNavigator @Inject constructor(
      * sheet closes itself when it is shown again, because its answer is already given.
      */
     private suspend fun closeIfShowing(destinationId: Int) = withContext(dispatchers.main) {
-        if (isCurrentDestination(destinationId)) back()
+        // Not back(): that finishes the activity when the pop is refused, as it is while the app is off screen.
+        if (isCurrentDestination(destinationId)) navigationHolder.navController?.popBackStack()
     }
 
     override fun openPocketAddCard(payload: PocketAddCardPayload) = performNavigation(

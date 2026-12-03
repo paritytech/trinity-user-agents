@@ -1,11 +1,15 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductIconUrlLookup
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import uniffi.truapi.PairingProposalMetadata
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -73,31 +77,70 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     // first caller. Released even if the sheet is dismissed: onCleared rejects.
     private val oneAtATime = Mutex()
 
-    suspend fun awaitDecision(confirmation: TrUAPIConfirmation): Boolean = oneAtATime.withLock {
+    /** [pairedHost] is the paired host that relayed the request, when one did. */
+    suspend fun awaitDecision(
+        confirmation: TrUAPIConfirmation,
+        pairedHost: PairingProposalMetadata? = null,
+    ): Boolean = oneAtATime.withLock {
         when (confirmation) {
-            is TrUAPIConfirmation.Signing -> awaitSigningDecision(confirmation)
+            is TrUAPIConfirmation.Signing -> awaitSigningDecision(confirmation, pairedHost)
             is TrUAPIConfirmation.Prompt -> awaitPromptDecision(confirmation)
         }
     }
 
     // The app's own signing sheet, so a core-initiated signature is reviewed the
     // same way a native one is, decoded call and all.
-    private suspend fun awaitSigningDecision(confirmation: TrUAPIConfirmation.Signing): Boolean {
+    private suspend fun awaitSigningDecision(
+        confirmation: TrUAPIConfirmation.Signing,
+        pairedHost: PairingProposalMetadata?,
+    ): Boolean {
         val context = TrUAPISigningContext(
-            requesterName = confirmation.requesterProductId?.value ?: "host",
-            requesterIconUrl = confirmation.requesterProductId?.let { productIconUrlLookup.iconUrlOf(it) }.orEmpty(),
+            requesterName = confirmation.requesterProductId?.value ?: pairedHost?.hostName ?: "host",
+            requesterIconUrl = confirmation.requesterProductId?.let { productIconUrlLookup.iconUrlOf(it) }
+                ?: pairedHost?.hostIcon.orEmpty(),
             signingRequestBody = confirmation.request,
             signingAccount = confirmation.account,
         )
         signingContextHolder.set(context)
-        productsRouter.openSignTransaction()
-        return context.await()
+        return answeredOnScreen(
+            open = productsRouter::openSignTransaction,
+            decide = context::await,
+            withdraw = {
+                context.onAbandoned()
+                productsRouter.closeSignTransaction()
+            },
+        )
     }
 
     private suspend fun awaitPromptDecision(confirmation: TrUAPIConfirmation.Prompt): Boolean {
         val context = TrUAPIConfirmationContext(confirmation)
         holder.set(context)
-        productsRouter.openTrUAPIConfirmation()
-        return context.await()
+        return answeredOnScreen(
+            open = productsRouter::openTrUAPIConfirmation,
+            decide = context::await,
+            withdraw = {
+                context.reject()
+                productsRouter.closeTrUAPIConfirmation()
+            },
+        )
     }
+
+    /**
+     * A sheet that cannot be shown answers no: nobody could ever answer it, and the core would wait on it
+     * with every later confirmation queued behind.
+     *
+     * The core withdraws a request by cancelling its confirmation. Neither sheet can be dismissed unanswered,
+     * so one left open would ask the user about a request nobody waits on.
+     */
+    private suspend fun answeredOnScreen(
+        open: suspend () -> Boolean,
+        decide: suspend () -> Boolean,
+        withdraw: suspend () -> Unit,
+    ): Boolean =
+        try {
+            open() && decide()
+        } catch (withdrawn: CancellationException) {
+            withContext(NonCancellable) { withdraw() }
+            throw withdrawn
+        }
 }
