@@ -205,7 +205,6 @@ export function createHostConnection(
   function ready(connection: Connection): Promise<void> {
     if (connection.verified && now() - connection.checkedAt < 10_000)
       return Promise.resolve();
-<<<<<<< HEAD
     return (connection.checking ??= waitForOpen(connection)
       .then(() => verify(connection))
       .finally(() => {
