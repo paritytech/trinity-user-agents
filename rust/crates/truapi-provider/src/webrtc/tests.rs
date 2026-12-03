@@ -411,6 +411,30 @@ fn bytes_that_arrived_before_a_reset_are_read_before_the_reset_is_reported() {
 }
 
 #[test]
+fn a_write_after_a_reset_waits_until_the_bytes_before_it_are_read() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let mut substream = opened_substream(&connection, &events);
+	events.writable(4, 1024);
+	events.data(4, b"last");
+	events.substream_reset(4);
+	dialer.take_calls();
+
+	// When
+	let early_write = write(&mut substream, &[1, 0xaa]);
+	let first_read = read(&mut substream);
+	let late_write = write(&mut substream, &[1, 0xbb]);
+
+	// Then
+	assert!(matches!(early_write, Poll::Ready(Ok(2))));
+	assert_eq!(first_read.map(Result::unwrap), Poll::Ready(b"last".to_vec()));
+	assert!(matches!(late_write, Poll::Ready(Err(_))));
+	assert_eq!(dialer.take_calls(), vec![]);
+}
+
+#[test]
 fn a_substream_id_the_host_reports_twice_keeps_the_first_substream() {
 	// Given
 	let dialer = FakeDialer::with_certificate();

@@ -347,6 +347,20 @@ impl AsyncWrite for WebRtcSubstream {
 		cx: &mut Context<'_>,
 		buffers: &[io::IoSlice<'_>],
 	) -> Poll<io::Result<usize>> {
+		let written: usize = buffers.iter().map(|buffer| buffer.len()).sum();
+		// A failed write makes the light client drop what it read in the same pass, so while a
+		// reset substream still has unread bytes, writes are dropped and the reset waits for the
+		// read to report it.
+		if self
+			.shared
+			.lock()
+			.expect("WebRTC connection mutex poisoned")
+			.substreams
+			.get(&self.substream_id)
+			.is_some_and(|substream| substream.reset && !substream.incoming.is_empty())
+		{
+			return Poll::Ready(Ok(written));
+		}
 		let has_room = self.with_state(cx, |substream| {
 			if substream.writable_bytes > 0 { Poll::Ready(()) } else { Poll::Pending }
 		});
@@ -356,7 +370,6 @@ impl AsyncWrite for WebRtcSubstream {
 			Poll::Pending => return Poll::Pending,
 		}
 
-		let written: usize = buffers.iter().map(|buffer| buffer.len()).sum();
 		for buffer in buffers {
 			self.outgoing.extend_from_slice(buffer);
 		}
