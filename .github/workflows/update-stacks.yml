@@ -109,6 +109,11 @@ jobs:
             `scripts/update-stacks.sh` writes both together, so rerun it rather than editing either
             file.
 
+            If `test_stacks_build_configs` fails, a refreshed copy no longer passes a host build
+            config in `stacks/`, for instance because it now names a reserved value. Put that
+            stack's previous copy, and its `stacks/light-specs/` file if it has one, back on this
+            branch so the other refreshes can merge.
+
             If `test_built_in_network_hosts` fails, a stack moved an endpoint: confirm the new
             host is a test network before adding it to `TEST_NETWORK_HOSTS` in
             `rust/crates/truapi-host-cli/src/network/tests.rs`.

@@ -123,7 +123,7 @@ stacks/                    generated copies, which host builds bundle, of each s
                            ships for its built-ins; `scripts/update-stacks.sh` writes them from
                            `rust/crates/trinity-stack/known-stacks.json`. Beside them, Parity's
                            host build configs (`*.build.json`), each naming one of those stacks,
-                           which `truapi-host stack verify --config` checks
+                           in the format `truapi-host stack verify --config` checks
 docs/                      design docs, RFCs, feature proposals
 scripts/codegen.sh         regenerate the TS client from the Rust crate
 scripts/battery.sh         run the generated battery against both headless CLI host roles,

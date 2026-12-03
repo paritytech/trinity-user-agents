@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
-use trinity_stack::{DEFAULT_LINK_BASE, Pointer, open};
+use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
 use truapi::platform::{ReservedValuesPolicy, Stack};
 
 use crate::stack_descriptor::{needs_reserved_values, refused};
@@ -96,21 +96,22 @@ impl BuildConfig {
 		config_path.with_file_name(format!("{}.json", self.name))
 	}
 
-	/// Checks that the core starts from this config and `copy`, the bytes of
-	/// its descriptor copy, as a host build hands them over.
+	/// Checks that a build can ship this config with `copy`, the bytes of its
+	/// descriptor copy.
 	///
-	/// Fails when the copy does not verify under the link's key, when the
-	/// policy or the copy breaks a rule the core holds a bundled stack to, and
-	/// when the policy allows reserved values but the stack names none: the
-	/// core pins a stack allowed them to its bundled copy, so a stack with no
-	/// use for the permission would stop following its publisher. `validUntil`
-	/// and `expiresAt` are not checked.
+	/// Fails when the core would refuse the two together: the copy does not
+	/// verify under the link's key, or the policy or the copy breaks a rule
+	/// the core holds a bundled stack to. Also fails when the policy allows
+	/// reserved values but the stack names none, which the core accepts: it
+	/// pins a stack allowed them to its bundled copy, so a testnet allowed
+	/// them would no longer follow a wipe. `validUntil` and `expiresAt` are
+	/// not checked.
 	pub fn check(&self, copy: &[u8]) -> Result<()> {
 		let link = self.pointer.to_link(DEFAULT_LINK_BASE);
 		Stack::bundled(&link, copy, &self.reserved_values)
 			.with_context(|| format!("the core refuses {}.json under this config", self.name))?;
 		if self.reserved_values.allowed {
-			let descriptor = open(copy, &self.pointer).map_err(refused)?.descriptor;
+			let descriptor = trinity_stack::open(copy, &self.pointer).map_err(refused)?.descriptor;
 			if !needs_reserved_values(&self.pointer.stack_id(), &descriptor) {
 				bail!(
 					"{}.json names none of Polkadot's genesis hashes or the dot TLD; set \

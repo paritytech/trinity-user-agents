@@ -1089,8 +1089,9 @@ Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
 fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
 `extraGenesisHashes` and `extraTlds`. `truapi-host stack verify --config
 stacks/nightly.build.json` checks a config and its copy together without the
-network, and exits non-zero when the core would refuse them or the copy has
-expired.
+network, and exits non-zero on anything a build should not ship, such as a copy
+the core would refuse under the config or one past `expiresAt`.
+[SPEC.md](SPEC.md#67-top-level-stack) lists every check.
 
 ## Statement-store allowance
 
