@@ -53,7 +53,7 @@ trait Honour {
 }
 
 enum HonourVoteError {
-    /// `subject` is a development `localhost` id, not a published product.
+    /// `subject` is a development `localhost` id.
     InvalidSubject,
     /// A vote or clear on `subject`, or on the point that holds its vote, has no final status yet.
     InProgress,
@@ -132,7 +132,7 @@ blake2_256("honour/subject/product:" ++ name)
 
 `name` is the full dotNS name, lower-cased, such as `chess.dot`: the label, `.` and the network suffix. A `Person` subject can come later with the prefix `honour/subject/person:`. The subject doesn't contain the product that requests the vote or a category, because each of those would split one subject's score into several.
 
-The core parses the name as a `ProductId` when it decodes the request, so a name that is not a dotNS name fails with `MalformedFrame`, as for any other request field that holds a product id. The Host rejects a development `localhost` id with `InvalidSubject` and shows the name on the sheet.
+The core parses the name as a `ProductId` when it decodes the request, so a name that is not a dotNS name fails with `MalformedFrame`, as for any other request field that contains a product id. The Host rejects a development `localhost` id with `InvalidSubject` and shows the name on the sheet.
 
 ### Vote and clear
 
