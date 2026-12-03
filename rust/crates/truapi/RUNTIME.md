@@ -170,8 +170,7 @@ each product connection. Role-specific operations live only on the matching hand
 `activate_local_session` on the signing handle. Both handles expose
 `clear_product_state` to revoke one product's capability material and remove
 the values it wrote to product storage, through `ProductStorage::clear_product`,
-without touching the session or other products, and `notify_contacts_changed` to drop
-the contact handles the core cached once a contact is removed or blocked. Calling the wrong operation is
+without touching the session or other products. Calling the wrong operation is
 a compile error, not a runtime `Unavailable`. Stop a product's executions
 before clearing its state, since a value written after the clear is kept.
 
@@ -1020,9 +1019,8 @@ for raw bytes signed inside the `<Bytes>` watermark.
   rather than looking like a user who declined, and `contact_usernames`
   defaults to `Unsupported` the same way. The host owns the UI, so no account
   on the list reaches the product. A product gets a handle for the selection,
-  and the game product may also read the usernames. The core caches resolved
-  handles. A host calls `notify_contacts_changed` on its runtime when a contact
-  is removed or blocked.
+  and the game product may also read the usernames. Nothing in this version
+  redeems a handle: `create_transaction` signs its call as given.
   The core serves `contacts.usernames` only to the game product, `dim2` on
   every network, and answers `Unsupported` to any other product without
   calling the host. While nobody is signed in it answers a domain error

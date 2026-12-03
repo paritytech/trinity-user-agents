@@ -986,7 +986,7 @@ impl NamesProducts for PermissionAuthorizationRequest {
 pub enum CrossProductSignatureKind {
 	/// `sign_payload`.
 	Payload,
-	/// `create_transaction` naming no contacts.
+	/// `create_transaction`.
 	Transaction,
 	/// Watermarked `sign_raw`.
 	Raw,
@@ -1956,6 +1956,8 @@ pub enum NftPurseDrainDestination {
 }
 
 /// Review shown before a user-confirmed core action continues.
+// A uniffi `Enum` cannot box a variant.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum UserConfirmationReview {

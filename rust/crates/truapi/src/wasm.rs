@@ -1170,13 +1170,6 @@ impl WasmPairingHostRuntime {
 		self.runtime.notify_session_store_changed();
 	}
 
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution reads the list.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
-	}
-
 	/// Read a permission authorization status for a product.
 	///
 	/// A device capability resolves the host application's OS gate as well as
@@ -1460,13 +1453,6 @@ impl WasmSigningHostRuntime {
 		Ok(())
 	}
 
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution reads the list.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
-	}
-
 	/// Revoke one product's grants from the current local activation and
 	/// clear the values it wrote to product storage.
 	#[wasm_bindgen(js_name = clearProductState)]
@@ -1717,13 +1703,6 @@ impl WasmProductRuntime {
 		platform.install_on(&pairing, &callbacks)?;
 		let core = pairing.product_runtime(product, frame_sink);
 		Ok(Self::from_parts(core, channel.dispose))
-	}
-
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution asks the host.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.inner.core.notify_contacts_changed();
 	}
 
 	/// Push a SCALE-encoded protocol frame into the dispatcher. Responses

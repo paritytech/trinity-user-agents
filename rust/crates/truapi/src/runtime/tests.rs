@@ -20,7 +20,7 @@ use truapi::{
 		Preimage, ResourceAllocation, Scanner, Signing, StatementStore, System, Theme,
 	},
 	latest::PocketCardSide,
-	v02,
+	v01, v02,
 	versioned::{
 		account::{
 			HostAccountConnectionStatusSubscribeItem, HostAccountCreateProofError,
@@ -1051,6 +1051,33 @@ fn usernames(
 	))
 }
 
+/// A connected runtime for `product_id` whose contacts adapter is `contacts`.
+fn host_with_contacts(
+	product_id: &str,
+	contacts: Arc<dyn crate::platform::ContactsPlatform>,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
+	let (host_config, product) = runtime_config(product_id);
+	let services = RuntimeServices::with_platforms(
+		stub_platform() as Arc<dyn Platform>,
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
+		None,
+		Some(contacts),
+	);
+	let pairing_host = PairingHost::new(services.clone(), host_config);
+	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	let host = ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		pairing_host.accounts().clone(),
+		pairing_host.session().clone(),
+		product,
+	);
+	install_pairing_session(&host, session_info());
+	host
+}
+
 /// A host that implements only the required `contacts` method.
 struct LookupOnlyContactsPlatform;
 
@@ -1061,22 +1088,6 @@ impl crate::platform::ContactsPlatform for LookupOnlyContactsPlatform {
 		lookup: &crate::platform::HostContactLookup,
 	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
 		Ok(crate::platform::HostContactMatches { accounts: vec![None; lookup.handles.len()] })
-	}
-}
-
-/// A host whose lookup answers every handle with one fixed account, the way a
-/// buggy or hostile host would.
-struct MisanswerContactsPlatform;
-
-#[async_trait::async_trait]
-impl crate::platform::ContactsPlatform for MisanswerContactsPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
-		Ok(crate::platform::HostContactMatches {
-			accounts: vec![Some([0xEE; 32]); lookup.handles.len()],
-		})
 	}
 }
 
@@ -1501,234 +1512,6 @@ fn contacts_pick_is_available_to_an_app_execution() {
 	std::assert_matches!(response.outcome, v01::ContactPickOutcome::Picked { .. });
 }
 
-/// A call naming a handle is the call naming the account by the time anyone
-/// signs it or is asked about it.
-#[test]
-fn a_declared_handle_becomes_the_account_it_names() {
-	let account = [10u8; 32];
-	let host = contacts_host(
-		"voting.dot",
-		stub_platform(),
-		Some(StubContactsPlatform::picking(account)),
-		true,
-	);
-	let HostContactsPickResponse::V1(response) = pick(&host).expect("the picker opens");
-	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
-		panic!("the user picked someone");
-	};
-
-	// A transfer-shaped call: index, recipient, amount.
-	let mut call = vec![0x04, 0x00];
-	call.extend_from_slice(&handle.bytes);
-	call.extend_from_slice(&[0x07; 8]);
-
-	let substituted =
-		futures::executor::block_on(host.substitute_declared_contacts(call.clone(), &[handle]))
-			.expect("the handle resolves to the contact it was minted for");
-
-	assert_eq!(&substituted[2..34], &account, "the recipient is the account");
-	assert_eq!(&substituted[..2], &call[..2]);
-	assert_eq!(&substituted[34..], &call[34..]);
-}
-
-/// A handle the user just picked resolves from the core's cache, so signing a
-/// payment to them does not read the host's list again.
-#[test]
-fn a_picked_handle_signs_without_reading_the_list() {
-	let contacts = StubContactsPlatform::picking([10u8; 32]);
-	let host = contacts_host("voting.dot", stub_platform(), Some(contacts.clone()), true);
-	let HostContactsPickResponse::V1(response) = pick(&host).expect("the picker opens");
-	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
-		panic!("the user picked someone");
-	};
-	let reads_after_pick = contacts.lookups.load(std::sync::atomic::Ordering::SeqCst);
-
-	futures::executor::block_on(
-		host.substitute_declared_contacts(handle.bytes.to_vec(), &[handle]),
-	)
-	.expect("the cached handle resolves");
-
-	assert_eq!(
-		contacts.lookups.load(std::sync::atomic::Ordering::SeqCst),
-		reads_after_pick,
-		"a cache hit must not read the list"
-	);
-}
-
-/// Once the host says its contacts changed, a contact it removed stops
-/// resolving even though the core had cached their handle.
-#[test]
-fn a_removed_contact_stops_resolving_once_the_host_signals() {
-	let contacts = StubContactsPlatform::picking([10u8; 32]);
-	let host = contacts_host("voting.dot", stub_platform(), Some(contacts.clone()), true);
-	let HostContactsPickResponse::V1(response) = pick(&host).expect("the picker opens");
-	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
-		panic!("the user picked someone");
-	};
-
-	contacts.listed.lock().expect("listed mutex poisoned").clear();
-	host.connection.services.contact_handle_cache.clear();
-
-	assert_eq!(
-		futures::executor::block_on(
-			host.substitute_declared_contacts(handle.bytes.to_vec(), &[handle])
-		),
-		Err(crate::runtime::ContactResolutionError::UnknownContact),
-		"a removed contact must not resolve from a cleared cache"
-	);
-}
-
-/// A handle the host has no contact for is the only revocation this API has,
-/// and it refuses rather than signing a call that names nobody.
-#[test]
-fn a_handle_no_contact_matches_refuses_the_call() {
-	let host = contacts_host(
-		"voting.dot",
-		stub_platform(),
-		Some(StubContactsPlatform::picking([10u8; 32])),
-		true,
-	);
-	let stale = v01::ContactHandle { bytes: [0xEE; 32] };
-	let mut call = vec![0x04, 0x00];
-	call.extend_from_slice(&stale.bytes);
-
-	assert_eq!(
-		futures::executor::block_on(host.substitute_declared_contacts(call, &[stale])),
-		Err(crate::runtime::ContactResolutionError::UnknownContact)
-	);
-}
-
-/// A connected runtime for `product_id` whose contacts adapter is `contacts`.
-fn host_with_contacts(
-	product_id: &str,
-	contacts: Arc<dyn crate::platform::ContactsPlatform>,
-) -> ProductRuntimeHost<RemoteAccountHolder> {
-	let (host_config, product) = runtime_config(product_id);
-	let services = RuntimeServices::with_platforms(
-		stub_platform() as Arc<dyn Platform>,
-		host_config.host.host_info.clone(),
-		host_config.stack.clone(),
-		Spawner::for_test(),
-		None,
-		Some(contacts),
-	);
-	let pairing_host = PairingHost::new(services.clone(), host_config);
-	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
-	let host = ProductRuntimeHost::from_services(
-		services,
-		adapters,
-		pairing_host.accounts().clone(),
-		pairing_host.session().clone(),
-		product,
-	);
-	install_pairing_session(&host, session_info());
-	host
-}
-
-/// The host resolves, but the core checks: an account that does not hash to
-/// the handle it was returned for is no contact, so a host cannot make a
-/// made-up handle pay somebody.
-#[test]
-fn an_account_the_host_returns_for_the_wrong_handle_refuses_the_call() {
-	let host = host_with_contacts("voting.dot", Arc::new(MisanswerContactsPlatform));
-	let forged = v01::ContactHandle { bytes: [0x42; 32] };
-
-	assert_eq!(
-		futures::executor::block_on(
-			host.substitute_declared_contacts(forged.bytes.to_vec(), &[forged])
-		),
-		Err(crate::runtime::ContactResolutionError::UnknownContact)
-	);
-}
-
-/// A handle in the call that the product forgot to declare would be signed as
-/// an address nobody holds, so the call is refused instead.
-#[test]
-fn a_known_handle_left_undeclared_refuses_the_call() {
-	let host = contacts_host(
-		"voting.dot",
-		stub_platform(),
-		Some(StubContactsPlatform::picking([10u8; 32])),
-		true,
-	);
-	let HostContactsPickResponse::V1(response) = pick(&host).expect("the picker opens");
-	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
-		panic!("the user picked someone");
-	};
-	let mut call = vec![0x04, 0x00];
-	call.extend_from_slice(&handle.bytes);
-
-	assert_eq!(
-		futures::executor::block_on(host.substitute_declared_contacts(call, &[])),
-		Err(crate::runtime::ContactResolutionError::UnknownContact)
-	);
-}
-
-/// A lookup that fails says nothing about the contact, so it must not read as
-/// a revoked one: the product can retry rather than drop the handle.
-#[test]
-fn a_failed_host_lookup_is_not_an_unknown_contact() {
-	let host = contacts_host(
-		"voting.dot",
-		stub_platform(),
-		Some(StubContactsPlatform::failing("store offline")),
-		true,
-	);
-	let handle = v01::ContactHandle { bytes: [0x42; 32] };
-
-	assert_eq!(
-		futures::executor::block_on(
-			host.substitute_declared_contacts(handle.bytes.to_vec(), &[handle])
-		),
-		Err(crate::runtime::ContactResolutionError::Host("store offline".to_string()))
-	);
-}
-
-/// Every handle the cache cannot answer goes to the host in one lookup.
-#[test]
-fn uncached_handles_are_resolved_in_one_lookup() {
-	let (alice, bob) = ([10u8; 32], [11u8; 32]);
-	let contacts =
-		StubContactsPlatform::new(vec![alice, bob], crate::platform::HostContactPick::Dismissed);
-	let host = contacts_host("voting.dot", stub_platform(), Some(contacts.clone()), true);
-	let source = session_info()
-		.root_entropy_source
-		.expect("the test session carries an entropy source");
-	let key = crate::runtime::contacts::product_handle_key(
-		&crate::runtime::contacts::user_handle_key(&source),
-		&ProductId::for_test("voting.dot"),
-	);
-	let handles = [alice, bob].map(|account| v01::ContactHandle {
-		bytes: crate::runtime::contacts::contact_handle(&key, &account),
-	});
-	let call: Vec<u8> = handles.iter().flat_map(|handle| handle.bytes).collect();
-
-	let substituted =
-		futures::executor::block_on(host.substitute_declared_contacts(call, &handles))
-			.expect("both handles resolve");
-
-	assert_eq!(&substituted[..32], &alice);
-	assert_eq!(&substituted[32..], &bob);
-	assert_eq!(
-		contacts.lookups.load(std::sync::atomic::Ordering::SeqCst),
-		1,
-		"both misses go to the host together"
-	);
-}
-
-/// A call that declares nobody reaches for no contact list, so a host that
-/// serves no picker still builds ordinary transactions.
-#[test]
-fn a_call_declaring_no_contacts_needs_no_picker() {
-	let host = contacts_host("voting.dot", stub_platform(), None, true);
-	let call = vec![0x04, 0x00, 0x09];
-
-	assert_eq!(
-		futures::executor::block_on(host.substitute_declared_contacts(call.clone(), &[])),
-		Ok(call)
-	);
-}
-
 #[test]
 fn two_products_receive_different_handles_for_one_contact() {
 	// Products cannot join their users' contacts on the handle.
@@ -1750,80 +1533,6 @@ fn two_products_receive_different_handles_for_one_contact() {
 	};
 
 	assert_ne!(handle_for("voting.dot"), handle_for("games.dot"));
-}
-
-/// Runtimes for `products` on one host: one set of services, so one contact
-/// handle cache, and one signed-in session.
-fn contacts_hosts_sharing_services(
-	products: [&str; 2],
-	contacts: Arc<StubContactsPlatform>,
-) -> [ProductRuntimeHost<RemoteAccountHolder>; 2] {
-	let (host_config, _) = runtime_config(products[0]);
-	let services = RuntimeServices::new(
-		stub_platform() as Arc<dyn Platform>,
-		host_config.host.host_info.clone(),
-		host_config.stack.clone(),
-		Spawner::for_test(),
-	);
-	services.install_contacts_platform(contacts);
-	let pairing_host = PairingHost::new(services.clone(), host_config);
-	products.map(|product_id| {
-		let (_, product) = runtime_config(product_id);
-		let host = ProductRuntimeHost::from_services(
-			services.clone(),
-			crate::host_core::ConnectionAdapters::from_services(&services),
-			pairing_host.accounts().clone(),
-			pairing_host.session().clone(),
-			product,
-		);
-		install_pairing_session(&host, session_info());
-		host
-	})
-}
-
-#[test]
-fn a_handle_from_another_product_does_not_resolve() {
-	// Even with the contact cached from the other product's pick and held by
-	// the host: the cache answers only the product it minted for, and the
-	// lookup is keyed for the calling product, so the handle names nobody.
-	let [games, voting] = contacts_hosts_sharing_services(
-		["games.dot", "voting.dot"],
-		StubContactsPlatform::picking([10u8; 32]),
-	);
-	let HostContactsPickResponse::V1(response) = pick(&games).expect("the picker opens");
-	let v01::ContactPickOutcome::Picked { handle: foreign } = response.outcome else {
-		panic!("the user picked someone");
-	};
-
-	assert_eq!(
-		futures::executor::block_on(
-			voting.substitute_declared_contacts(foreign.bytes.to_vec(), &[foreign])
-		),
-		Err(crate::runtime::ContactResolutionError::UnknownContact)
-	);
-}
-
-#[test]
-fn another_products_cached_handle_left_undeclared_does_not_refuse_a_call() {
-	// One product's picks must not decide whether another's call goes through.
-	let [games, voting] = contacts_hosts_sharing_services(
-		["games.dot", "voting.dot"],
-		StubContactsPlatform::picking([10u8; 32]),
-	);
-	let HostContactsPickResponse::V1(response) = pick(&games).expect("the picker opens");
-	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
-		panic!("the user picked someone");
-	};
-	let call = handle.bytes.to_vec();
-
-	assert_eq!(
-		futures::executor::block_on(voting.substitute_declared_contacts(call.clone(), &[])),
-		Ok(call.clone())
-	);
-	assert_eq!(
-		futures::executor::block_on(games.substitute_declared_contacts(call, &[])),
-		Err(crate::runtime::ContactResolutionError::UnknownContact)
-	);
 }
 
 /// Records which `ChatPlatform` methods the runtime actually reached.
@@ -8047,94 +7756,12 @@ fn transfer_naming(recipient: &[u8; 32]) -> Vec<u8> {
 	call
 }
 
-fn transaction_naming(
-	handle: v01::ContactHandle,
-	declared: Vec<v01::ContactHandle>,
-) -> ProductAccountTxPayload {
-	ProductAccountTxPayload::V1(v01::ProductAccountTxPayload {
-		signer: account_id("myapp.dot", 0),
-		genesis_hash: [1; 32],
-		call_data: transfer_naming(&handle.bytes),
-		extensions: vec![],
-		// V4 needs no chain metadata, so the whole assembly is local.
-		tx_ext_version: 0,
-		contacts: declared,
-	})
-}
-
-/// A granted host that also serves a picker, so what a transaction naming a
-/// contact ends up signing is visible with no prompt in the way.
-fn granted_pairing_host_with_contact(
-	account: [u8; 32],
-) -> (Arc<StubPlatform>, ProductRuntimeHost<RemoteAccountHolder>) {
-	let (platform, host) = granted_pairing_host();
-	assert!(
-		host.connection
-			.services
-			.install_contacts_platform(StubContactsPlatform::picking(account)),
-		"the picker installs before anything reads it",
-	);
-	(platform, host)
-}
-
-/// What a granted host goes on to sign names the account. A product declares a
-/// handle, and by the time the call reaches assembly the recipient is an
-/// account the chain can pay, so a handle can never reach a block.
+/// A v0.1 or v0.2 caller still declares `contacts`, but v0.3 dropped the
+/// substitution: the call is signed exactly as given, so a handle in it is
+/// signed as the 32 bytes it is and no account is resolved. The product is
+/// told this by the call it gets back carrying its own handle.
 #[test]
-fn a_signed_transaction_pays_the_account_the_handle_named() {
-	const ALICE: [u8; 32] = [0xA1; 32];
-	let (platform, host) = granted_pairing_host_with_contact(ALICE);
-	let handle = picked_contact(&host);
-	assert_ne!(handle.bytes, ALICE, "the handle is not the account");
-
-	// The fixture serves no metadata for this chain, so assembly fails after the prompt.
-	let _ = futures::executor::block_on(
-		host.create_transaction(&CallContext::default(), transaction_naming(handle, vec![handle])),
-	);
-
-	let reviews = platform
-		.create_transaction_reviews
-		.lock()
-		.expect("create transaction review list mutex poisoned");
-	let [crate::platform::CreateTransactionReview::Product { payload: reviewed, .. }] =
-		reviews.as_slice()
-	else {
-		panic!("one product transaction was reviewed, got {reviews:?}");
-	};
-	assert_eq!(
-		reviewed.call_data,
-		transfer_naming(&ALICE),
-		"the call handed on to signing pays the account, and nothing else moved",
-	);
-}
-
-/// The signed call goes back to the product with the contact's account in it,
-/// so an auto-signing grant does not skip the user when a call names contacts:
-/// otherwise a product could read any handle's account unseen.
-#[test]
-fn a_grant_still_asks_the_user_when_a_call_names_a_contact() {
-	const ALICE: [u8; 32] = [0xA1; 32];
-	let (platform, host) = granted_pairing_host_with_contact(ALICE);
-	let handle = picked_contact(&host);
-
-	// The fixture serves no metadata for this chain, so assembly fails after the prompt.
-	let _ = futures::executor::block_on(
-		host.create_transaction(&CallContext::default(), transaction_naming(handle, vec![handle])),
-	);
-
-	assert_eq!(
-		platform
-			.create_transaction_reviews
-			.lock()
-			.expect("reviews mutex poisoned")
-			.len(),
-		1,
-		"naming a contact asks the user despite the grant"
-	);
-}
-
-#[test]
-fn the_confirmation_shows_the_account_not_the_handle() {
+fn a_declared_contact_is_signed_as_given() {
 	const ALICE: [u8; 32] = [0xA1; 32];
 	let platform =
 		Arc::new(StubPlatform { create_transaction_confirmed: true, ..StubPlatform::default() });
@@ -8145,10 +7772,21 @@ fn the_confirmation_shows_the_account_not_the_handle() {
 		true,
 	);
 	let handle = picked_contact(&host);
+	assert_ne!(handle.bytes, ALICE, "the handle is not the account");
+	let call = transfer_naming(&handle.bytes);
 
-	let _ = futures::executor::block_on(
-		host.create_transaction(&CallContext::default(), transaction_naming(handle, vec![handle])),
-	);
+	// The fixture serves no metadata for this chain, so assembly fails after the prompt.
+	let _ = futures::executor::block_on(host.create_transaction(
+		&CallContext::default(),
+		ProductAccountTxPayload::V1(v01::ProductAccountTxPayload {
+			signer: account_id("myapp.dot", 0),
+			genesis_hash: [1; 32],
+			call_data: call.clone(),
+			extensions: vec![],
+			tx_ext_version: 0,
+			contacts: vec![handle],
+		}),
+	));
 
 	let reviews = platform
 		.create_transaction_reviews
@@ -8159,36 +7797,9 @@ fn the_confirmation_shows_the_account_not_the_handle() {
 	else {
 		panic!("one product transaction was reviewed, got {reviews:?}");
 	};
-	assert_eq!(reviewed.call_data, transfer_naming(&ALICE), "the review names the account",);
-}
-
-/// A handle the host can no longer resolve refuses the whole transaction. A
-/// removed contact and a forged handle look the same here, which is the only
-/// revocation this API has.
-#[test]
-fn a_transaction_naming_an_unresolvable_handle_is_refused() {
-	let (platform, host) = granted_pairing_host_with_contact([0xA1; 32]);
-	let stale = v01::ContactHandle { bytes: [0xEE; 32] };
-
-	let error = futures::executor::block_on(
-		host.create_transaction(&CallContext::default(), transaction_naming(stale, vec![stale])),
-	)
-	.expect_err("a handle naming nobody refuses the call");
-
-	std::assert_matches!(
-		error,
-		CallError::Domain(HostCreateTransactionError::V1(
-			v01::HostCreateTransactionError::UnknownContact
-		)),
-		"refused as UnknownContact, got {error:?}",
-	);
-	assert!(
-		platform
-			.create_transaction_reviews
-			.lock()
-			.expect("create transaction review list mutex poisoned")
-			.is_empty(),
-		"nothing was shown for a call that could not be resolved",
+	assert_eq!(
+		reviewed.call_data, call,
+		"the call handed on to signing is the one the product built, handle bytes and all",
 	);
 }
 

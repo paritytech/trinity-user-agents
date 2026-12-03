@@ -984,7 +984,6 @@ fn a_review_names_the_caller_and_every_product_it_asks_about() {
 					call_data: vec![],
 					extensions: vec![],
 					tx_ext_version: 0,
-					contacts: vec![],
 				},
 			}),
 			both.clone(),

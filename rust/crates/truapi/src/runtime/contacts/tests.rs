@@ -56,28 +56,6 @@ fn a_handle_from_one_product_names_nobody_in_another() {
 }
 
 #[test]
-fn a_cached_handle_from_another_product_is_a_miss() {
-	// The cache is shared by every product runtime of a host.
-	let cache = ContactHandleCache::default();
-	let games = handle_key_in(&product("games.dot"));
-	let handle = games.mint(&BOB);
-	cache.insert(&games, handle, BOB, cache.generation());
-	assert_eq!(cache.get(&handle, &handle_key_in(&product("voting.dot"))), None);
-}
-
-#[test]
-fn another_products_cached_handle_does_not_refuse_a_call() {
-	// One product's picks must not decide whether another's call goes through.
-	let cache = ContactHandleCache::default();
-	let games = handle_key_in(&product("games.dot"));
-	let handle = games.mint(&BOB);
-	cache.insert(&games, handle, BOB, cache.generation());
-
-	assert!(!cache.has_undeclared_handle(&product("voting.dot"), &handle, &[]));
-	assert!(cache.has_undeclared_handle(&product("games.dot"), &handle, &[]));
-}
-
-#[test]
 fn two_contacts_have_different_handles() {
 	assert_ne!(contact_handle(&raw_handle_key(), &ALICE), contact_handle(&raw_handle_key(), &BOB));
 }
@@ -135,75 +113,6 @@ fn the_handle_matches_the_published_host_vector() {
 		hex::encode(contact_handle(&[0x11; 32], &[0x22; 32])),
 		"d48c96fce9805f689b0bfa602feacdf3c7770d27e76c25d980eff0955e3714d2"
 	);
-}
-
-#[test]
-fn a_cached_handle_resolves_without_asking_the_host() {
-	let cache = ContactHandleCache::default();
-	let handle = contact_handle(&raw_handle_key(), &BOB);
-	cache.insert(&handle_key(), handle, BOB, cache.generation());
-	assert_eq!(cache.get(&handle, &handle_key()), Some(BOB));
-}
-
-#[test]
-fn a_cached_handle_from_another_key_is_a_miss() {
-	// An entry left from an earlier session must not answer for this one.
-	let cache = ContactHandleCache::default();
-	let handle = contact_handle(&raw_handle_key(), &BOB);
-	cache.insert(&handle_key(), handle, BOB, cache.generation());
-	assert_eq!(cache.get(&handle, &other_handle_key()), None);
-}
-
-#[test]
-fn clearing_the_cache_forgets_every_handle() {
-	let cache = ContactHandleCache::default();
-	let handle = contact_handle(&raw_handle_key(), &BOB);
-	cache.insert(&handle_key(), handle, BOB, cache.generation());
-	cache.clear();
-	assert_eq!(cache.get(&handle, &handle_key()), None);
-}
-
-#[test]
-fn a_full_cache_empties_rather_than_grows() {
-	let cache = ContactHandleCache::default();
-	for byte in 0..=u16::try_from(HANDLE_CACHE_MAX_ENTRIES).expect("cache size fits in u16") {
-		let account = {
-			let mut account = [0u8; 32];
-			account[..2].copy_from_slice(&byte.to_le_bytes());
-			account
-		};
-		cache.insert(&handle_key(), contact_handle(&raw_handle_key(), &account), account, cache.generation());
-	}
-	assert_eq!(
-		cache.state().entries.len(),
-		1,
-		"the entry that overflowed the bound is the only one left"
-	);
-}
-
-#[test]
-fn an_answer_from_before_a_clear_is_not_cached() {
-	// The race a host lookup runs against a removal: the answer was read
-	// before the host signalled, and must not be written back after.
-	let cache = ContactHandleCache::default();
-	let handle = contact_handle(&raw_handle_key(), &BOB);
-	let before = cache.generation();
-	cache.clear();
-	cache.insert(&handle_key(), handle, BOB, before);
-	assert_eq!(cache.get(&handle, &handle_key()), None);
-}
-
-#[test]
-fn a_known_handle_the_call_does_not_declare_is_caught() {
-	let cache = ContactHandleCache::default();
-	let handle = contact_handle(&raw_handle_key(), &BOB);
-	cache.insert(&handle_key(), handle, BOB, cache.generation());
-	let mut call = vec![0x04, 0x00];
-	call.extend_from_slice(&handle);
-
-	assert!(cache.has_undeclared_handle(&product("voting.dot"), &call, &[]));
-	assert!(!cache.has_undeclared_handle(&product("voting.dot"), &call, &[handle]));
-	assert!(!cache.has_undeclared_handle(&product("voting.dot"), &[0x04, 0x00], &[]));
 }
 
 #[test]

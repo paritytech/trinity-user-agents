@@ -2415,6 +2415,19 @@ fn tx_payload(tx_ext_version: u8) -> v01::ProductAccountTxPayload {
 	}
 }
 
+/// The same payload in the latest protocol version, which the authority layer
+/// now carries.
+fn latest_tx_payload(tx_ext_version: u8) -> truapi::latest::ProductAccountTxPayload {
+	let payload = tx_payload(tx_ext_version);
+	truapi::latest::ProductAccountTxPayload {
+		signer: payload.signer,
+		genesis_hash: payload.genesis_hash,
+		call_data: payload.call_data,
+		extensions: payload.extensions,
+		tx_ext_version: payload.tx_ext_version,
+	}
+}
+
 #[test]
 fn create_transaction_reaches_chain_metadata_resolution() {
 	let platform: Arc<dyn crate::platform::Platform> = Arc::new(StubPlatform {
@@ -2429,7 +2442,7 @@ fn create_transaction_reaches_chain_metadata_resolution() {
 
 	let err = futures::executor::block_on(activation.wallet.create_transaction(
 		relayed(&cx, &session),
-		CreateTransactionAuthorityRequest::Product(served(tx_payload(0))),
+		CreateTransactionAuthorityRequest::Product(served(latest_tx_payload(0))),
 	))
 	.expect_err("fixture cannot resolve metadata");
 	std::assert_matches!(
@@ -2477,7 +2490,7 @@ fn create_transaction_requires_active_session() {
 
 	let err = futures::executor::block_on(activation.wallet.create_transaction(
 		relayed(&cx, &stale_session),
-		CreateTransactionAuthorityRequest::Product(served(tx_payload(0))),
+		CreateTransactionAuthorityRequest::Product(served(latest_tx_payload(0))),
 	))
 	.expect_err("no active session");
 	assert_eq!(err, AuthorityError::Disconnected);
