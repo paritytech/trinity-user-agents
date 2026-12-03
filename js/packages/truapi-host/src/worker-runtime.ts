@@ -36,7 +36,6 @@ import type {
   WorkerPairingHostRuntime,
   WorkerSigningHostRuntime,
   WorkerProductRuntime,
-  WasmWorkerHost,
   WorkerAttempt,
   WasmWorkerExecution,
 } from "./wasm-module.js";
@@ -195,27 +194,26 @@ function buildRawCallbacks(capabilities: OptionalCapabilities) {
     workerCrashing(productId: ProductId, crashes: number): void {
       postToMain({ kind: "workerCrashing", productId, crashes });
     },
-    startWorker(
-      productId: ProductId,
-      attempt: WorkerAttempt,
-      host: WasmWorkerHost,
-    ): void {
-      workerAttempts.set(attempt.id, { attempt, host });
-      postToMain({ kind: "startWorker", productId, attemptId: attempt.id });
-    },
-    stopWorker(productId: ProductId, attemptId: bigint): void {
-      const entry = workerAttempts.get(attemptId);
-      if (!entry) return;
-      workerAttempts.delete(attemptId);
-      stopRendersForTarget(renders, attemptId);
-      entry.execution?.free();
-      postToMain({ kind: "stopWorker", productId, attemptId });
-      if (entry.coreId !== undefined) void disposeCore(entry.coreId);
-      // Opening the execution or reporting a failure may have called stop synchronously.
-      queueMicrotask(() => {
-        entry.attempt.free();
-        entry.host.free();
+    startWorker(attempt: WorkerAttempt) {
+      const attemptId = attempt.id;
+      const entry: WorkerInstance = { attempt };
+      workerAttempts.set(attemptId, entry);
+      postToMain({
+        kind: "startWorker",
+        productId: attempt.productId,
+        attemptId,
       });
+      return {
+        stop() {
+          if (!workerAttempts.delete(attemptId)) return;
+          stopRendersForTarget(renders, attemptId);
+          entry.execution?.free();
+          postToMain({ kind: "stopWorker", attemptId });
+          if (entry.coreId !== undefined) void disposeCore(entry.coreId);
+          // Opening the execution or reporting a failure may have called stop synchronously.
+          queueMicrotask(() => attempt.free());
+        },
+      };
     },
   };
 }
@@ -253,15 +251,12 @@ let host: HostRuntime | null = null;
 /** Set while `init` builds the runtime. */
 let initializing = false;
 const cores = new Map<number, WorkerProductRuntime>();
-const workerAttempts = new Map<
-  bigint,
-  {
-    attempt: WorkerAttempt;
-    host: WasmWorkerHost;
-    coreId?: number;
-    execution?: WasmWorkerExecution;
-  }
->();
+interface WorkerInstance {
+  attempt: WorkerAttempt;
+  coreId?: number;
+  execution?: WasmWorkerExecution;
+}
+const workerAttempts = new Map<bigint, WorkerInstance>();
 function callTarget(id: CallTarget) {
   return typeof id === "bigint"
     ? workerAttempts.get(id)?.execution
@@ -381,8 +376,7 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
         const entry = workerAttempts.get(msg.attemptId);
         if (!entry || (!host && !initializing))
           throw new Error("worker attempt is closed");
-        const core = entry.host.openWorkerExecution(
-          entry.attempt,
+        const core = entry.attempt.openExecution(
           buildCoreCallbacks(msg.coreId),
         );
         entry.coreId = msg.coreId;

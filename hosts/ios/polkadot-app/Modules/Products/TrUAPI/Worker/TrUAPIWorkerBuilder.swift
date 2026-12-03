@@ -24,7 +24,6 @@ struct TrUAPIWorkerBuilder {
         productId: ProductId,
         context: ProductWorkerContext,
         attempt: WorkerAttempt,
-        host: NativeTrUApiHostRuntime,
         services: ProductExecutionServices
     ) async throws -> TrUAPIWorkerRuntime {
         let (source, files) = try await workerSource(for: productId)
@@ -40,7 +39,7 @@ struct TrUAPIWorkerBuilder {
             executionModel: services.makeExecution(
                 productId: productId,
                 routers: context.routers,
-                purpose: .worker(chatMessaging: context.chat, attempt: attempt, host: host)
+                purpose: .worker(chatMessaging: context.chat, attempt: attempt)
             ),
             engineFactory: engine.engineFactory,
             logger: services.logger

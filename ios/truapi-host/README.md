@@ -121,9 +121,9 @@ Run the package tests in their UIKit host on an iOS simulator (the xcframework h
 
 ## Shared product workers
 
-Pass the worker engine when constructing the runtime. A host that runs its workers in WebViews passes its WebView host: for each start, Swift opens the execution through the supplied attempt, loads the module in its WKWebView and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
+Pass the worker engine when constructing the runtime. For each start, the Swift engine returns a `WorkerLaunch` while its task opens the execution through the attempt, loads the module in its WKWebView and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
 
-Chat and Pocket each hold the result of `claimWorker(productId:)`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Rust requests disposal of the WKWebView after the final reference ends.
+Chat and Pocket each hold the result of `claimWorker(productId:)`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Rust calls `stop()` on that launch after the final reference ends.
 
 ## Chat
 
@@ -167,8 +167,8 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     func listRooms() throws -> [ChatRoom] { store.rooms() }
 }
 
-// In the WebView host's start(productId:attempt:host:) callback.
-let execution = try host.openWorkerExecution(attempt: attempt, bridge: bridge, chat: MyChatBridge(store: store))
+// In the WebView host's start(attempt:) callback.
+let execution = try attempt.openExecution(bridge: bridge, chat: MyChatBridge(store: store))
 let endpoint = try execution.startWsBridge()
 ```
 
@@ -334,8 +334,8 @@ final class MyGameBridge: GameHostBridge, @unchecked Sendable {
     }
 }
 
-// In the WebView host's start(productId:attempt:host:) callback for dim2.
-let execution = try host.openWorkerExecution(attempt: attempt, bridge: bridge, game: MyGameBridge(reminders: reminderStore))
+// In the WebView host's start(attempt:) callback for dim2.
+let execution = try attempt.openExecution(bridge: bridge, game: MyGameBridge(reminders: reminderStore))
 ```
 
 The host holds one reminder per product: a `scheduleReminder` replaces the
@@ -678,9 +678,9 @@ final class MyBridge: HostBridge, @unchecked Sendable {
 
 // This host runs no workers. One that does boots each worker in `start`, as
 // "Shared product workers" describes.
-final class NoWorkers: WorkerEngine, Sendable {
-    func start(productId: ProductId, attempt: WorkerAttempt, host: NativeTrUApiHostRuntime) {}
-    func stop(productId: ProductId, attemptId: UInt64) {}
+final class NoWorkers: WorkerEngine, WorkerLaunch, Sendable {
+    func start(attempt: WorkerAttempt) -> any WorkerLaunch { self }
+    func stop() {}
 }
 
 let bridge = MyBridge()

@@ -59,7 +59,7 @@ enum ExecutionPurpose {
     case app(TrUAPIHostRuntime)
     case expandedCard(TrUAPIHostRuntime, card: any ExpandedCardCovering)
     /// The product's one worker, serving its chat bot and its Pocket cards.
-    case worker(chatMessaging: any ProductChatMessaging, attempt: WorkerAttempt, host: NativeTrUApiHostRuntime)
+    case worker(chatMessaging: any ProductChatMessaging, attempt: WorkerAttempt)
 }
 
 /// The iOS services shared by app, widget and worker executions.
@@ -110,8 +110,8 @@ struct ProductExecutionServices {
         let game = gameReminders == nil ? nil : bridges.host
         let execution: TrUAPIProductExecution =
             switch purpose {
-            case let .worker(_, attempt, host):
-                try host.openWorkerExecution(attempt: attempt, bridge: bridges.host, chat: bridges.chat, game: game)
+            case let .worker(_, attempt):
+                try attempt.openExecution(bridge: bridges.host, chat: bridges.chat, game: game)
             case let .app(runtime):
                 try runtime.openAppExecution(
                     bridge: bridges.host,
@@ -184,7 +184,7 @@ private extension ExecutionPurpose {
             return (RustProductExecutionBridge(dependencies: dependencies), nil)
         case let .expandedCard(_, card):
             return (RustProductExecutionBridge(dependencies: dependencies, card: card), nil)
-        case let .worker(chatMessaging, _, _):
+        case let .worker(chatMessaging, _):
             let chat = RustChatExecutionBridge(dependencies: dependencies, chatMessaging: chatMessaging)
             return (chat, chat)
         }

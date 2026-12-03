@@ -272,9 +272,9 @@ func temporaryDatabaseDirectory() throws -> String {
 }
 
 /// A worker engine for a runtime whose test starts no worker.
-final class NoWorkers: WorkerEngine, Sendable {
-    func start(productId _: ProductId, attempt _: WorkerAttempt, host _: NativeTrUApiHostRuntime) {}
-    func stop(productId _: ProductId, attemptId _: UInt64) {}
+final class NoWorkers: WorkerEngine, WorkerLaunch, Sendable {
+    func start(attempt _: WorkerAttempt) -> any WorkerLaunch { self }
+    func stop() {}
 }
 
 final class StubHostBridge: HostBridge, @unchecked Sendable {

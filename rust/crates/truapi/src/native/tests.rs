@@ -1,5 +1,5 @@
 use super::*;
-use crate::WorkerAttempt;
+use crate::{WorkerAttempt, WorkerEngine, WorkerLaunch};
 use std::{
 	collections::HashMap,
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
@@ -114,11 +114,10 @@ pub fn claimed_worker(
 	)
 	.unwrap();
 	let claim = host.claim_worker(ProductId::for_test(product));
-	let worker = host
-		.open_worker_execution(
-			attempts.try_recv().unwrap(),
-			ExecutionCallbacks { host: callbacks, chat, game: None },
-		)
+	let worker = attempts
+		.try_recv()
+		.unwrap()
+		.open_execution(ExecutionCallbacks { host: callbacks, chat, game: None })
 		.unwrap();
 	(host, claim, worker)
 }
@@ -130,16 +129,10 @@ pub fn no_workers() -> Arc<dyn WorkerEngine> {
 }
 
 impl WorkerEngine for mpsc::Sender<Arc<WorkerAttempt>> {
-	fn start(
-		&self,
-		_product_id: ProductId,
-		attempt: Arc<WorkerAttempt>,
-		_host: Arc<NativeTrUApiHostRuntime>,
-	) {
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
 		let _ = self.send(attempt);
+		Arc::new(|| {})
 	}
-
-	fn stop(&self, _product_id: ProductId, _attempt_id: u64) {}
 }
 
 pub struct EventCallbacks {
@@ -3353,7 +3346,9 @@ fn a_native_status_read_follows_the_os_gate() {
 		.open_app_execution(
 			ProductId::for_test("gated.dot"),
 			ExecutionCallbacks {
-				host: Arc::new(EventCallbacks::refusing(latest::HostDevicePermissionRequest::Camera)),
+				host: Arc::new(EventCallbacks::refusing(
+					latest::HostDevicePermissionRequest::Camera,
+				)),
 				chat: None,
 				game: None,
 			},

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-	WorkerAttempt,
-	native::{NativeWorkerExecutionObserver, NativeWorkerExecutionState, WorkerEngine},
+	WorkerAttempt, WorkerEngine, WorkerLaunch,
+	native::{NativeWorkerExecutionObserver, NativeWorkerExecutionState},
 };
 use std::{sync::mpsc, time::Duration};
 
@@ -9,18 +9,13 @@ use std::{sync::mpsc, time::Duration};
 struct RecordingEngine {
 	fail_next_start: AtomicBool,
 	starts: Mutex<Vec<Arc<WorkerAttempt>>>,
-	stops: Mutex<Vec<u64>>,
+	stops: Arc<Mutex<Vec<u64>>>,
 }
 
 impl WorkerEngine for RecordingEngine {
-	fn start(
-		&self,
-		_product_id: ProductId,
-		attempt: Arc<WorkerAttempt>,
-		host: Arc<NativeTrUApiHostRuntime>,
-	) {
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
 		if self.fail_next_start.swap(false, Ordering::Relaxed) {
-			let execution = open(&host, &attempt).unwrap();
+			let execution = open(&attempt).unwrap();
 			attempt.failed("initial boot error");
 			assert!(self.stops.lock().unwrap().is_empty(), "the attempt is still starting");
 			assert!(matches!(
@@ -28,11 +23,10 @@ impl WorkerEngine for RecordingEngine {
 				Err(crate::ProductRuntimeError::Closed)
 			));
 		}
+		let id = attempt.id();
 		self.starts.lock().unwrap().push(attempt);
-	}
-
-	fn stop(&self, _product_id: ProductId, attempt_id: u64) {
-		self.stops.lock().unwrap().push(attempt_id);
+		let stops = self.stops.clone();
+		Arc::new(move || stops.lock().unwrap().push(id))
 	}
 }
 
@@ -59,15 +53,13 @@ fn setup_with(
 	(runtime, views, ProductId::for_test("shared.dot"))
 }
 
-fn open(
-	host: &NativeTrUApiHostRuntime,
-	attempt: &Arc<WorkerAttempt>,
-) -> Result<Arc<NativeProductExecution>, HostRejection> {
+fn open(attempt: &WorkerAttempt) -> Result<Arc<NativeProductExecution>, HostRejection> {
 	let callbacks = Arc::new(EventCallbacks::new());
-	host.open_worker_execution(
-		attempt.clone(),
-		ExecutionCallbacks { host: callbacks.clone(), chat: Some(callbacks), game: None },
-	)
+	attempt.open_execution(ExecutionCallbacks {
+		host: callbacks.clone(),
+		chat: Some(callbacks),
+		game: None,
+	})
 }
 
 struct RenderObserver;
@@ -128,8 +120,8 @@ async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
 	let pocket = host.claim_worker(product.clone());
 	let core_hold = host.runtime.hold_worker(&product).unwrap();
 	let boot = views.latest();
-	let owner = open(&host, &boot).unwrap();
-	assert!(open(&host, &boot).is_err(), "the engine must keep the execution it already opened");
+	let owner = open(&boot).unwrap();
+	assert!(open(&boot).is_err(), "the engine must keep the execution it already opened");
 	assert!(running(&host, &product).is_none());
 	assert!(boot.module_started());
 	assert!(running(&host, &product).is_none(), "acknowledgement alone cannot serve a render");
@@ -175,7 +167,7 @@ async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() 
 		setup_with(HostRuntimeConfig { materials_enabled: true, ..native_host_runtime_config() });
 	let _claim = host.claim_worker(product.clone());
 	let attempt = engine.latest();
-	let owner = open(&host, &attempt).unwrap();
+	let owner = open(&attempt).unwrap();
 	let _socket = connect(&owner).await;
 	assert!(attempt.module_started());
 	let subscribe = |owner: &NativeProductExecution| {
@@ -183,7 +175,10 @@ async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() 
 		let failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
 			admin.product_runtime().as_ref(),
 			&truapi::CallContext::with_request_id("failures".into()),
-			HostRendererFailureSubscribeRequest::from_latest((), HostRendererFailureSubscribeRequest::LATEST),
+			HostRendererFailureSubscribeRequest::from_latest(
+				(),
+				HostRendererFailureSubscribeRequest::LATEST,
+			),
 		));
 		(admin, failures)
 	};
@@ -223,7 +218,7 @@ async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() 
 	let initial = updates.recv_timeout(Duration::from_secs(5)).unwrap();
 	assert!(matches!(initial.nodes.as_slice(), [crate::NodeMaterials::Ready { .. }]));
 	host.reload_worker(product);
-	let replacement = open(&host, &engine.latest()).unwrap();
+	let replacement = open(&engine.latest()).unwrap();
 	let (_admin, mut failures) = subscribe(&replacement);
 	old.report(0, Some(material), latest::MaterialFailure::Unsupported);
 	let offline = updates.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -283,7 +278,7 @@ async fn an_observer_waits_in_pending_while_a_failed_worker_is_retried() {
 	assert!(matches!(next(), NativeWorkerExecutionState::Pending));
 	assert_eq!(views.starts.lock().unwrap().len(), 2);
 	let retry = views.latest();
-	let owner = open(&runtime, &retry).unwrap();
+	let owner = open(&retry).unwrap();
 	let mut socket = connect(&owner).await;
 	assert!(retry.module_started());
 	let NativeWorkerExecutionState::Running { execution } = next() else {
@@ -305,13 +300,13 @@ async fn a_stale_attempt_cannot_open_publish_or_stop_a_replacement() {
 	let (runtime, views, product) = setup();
 	let old_claim = runtime.claim_worker(product.clone());
 	let old = views.latest();
-	let _old_owner = open(&runtime, &old).unwrap();
+	let _old_owner = open(&old).unwrap();
 	old_claim.release();
 	assert!(!old.module_started(), "releasing the last claim cancels the unfinished boot");
 	let _new_claim = runtime.claim_worker(product.clone());
 	let current = views.latest();
-	assert!(open(&runtime, &old).is_err());
-	let current_owner = open(&runtime, &current).unwrap();
+	assert!(open(&old).is_err());
+	let current_owner = open(&current).unwrap();
 	let _socket = connect(&current_owner).await;
 	assert!(!old.module_started());
 	assert!(running(&runtime, &product).is_none());
@@ -343,7 +338,7 @@ async fn signing_out_revokes_open_workers_and_cancels_pending_starts() {
 	let second = ProductId::for_test("second.dot");
 	let _first = runtime.claim_worker(first.clone());
 	let boot = views.latest();
-	let owner = open(&runtime, &boot).unwrap();
+	let owner = open(&boot).unwrap();
 	let _socket = connect(&owner).await;
 	assert!(boot.module_started());
 	let consumer = running(&runtime, &first).unwrap();
@@ -370,18 +365,22 @@ async fn signing_out_revokes_open_workers_and_cancels_pending_starts() {
 		consumer.publish_chat_action(text_chat_action("closed")),
 		Err(crate::ProductRuntimeError::Closed)
 	));
-	assert!(open(&runtime, &pending).is_err());
+	assert!(open(&pending).is_err());
 }
 
 #[test]
-fn opening_on_another_host_leaves_the_issuing_hosts_attempt_available() {
-	let (issuing_host, engine, product) = setup();
-	let (another_host, _, _) = setup();
-	let _claim = issuing_host.claim_worker(product);
-	let attempt = engine.latest();
-	assert!(open(&another_host, &attempt).is_err());
-	let _owner = open(&issuing_host, &attempt).unwrap();
-	assert!(open(&issuing_host, &attempt).is_err());
+fn an_attempt_can_only_open_on_its_issuing_host() {
+	let (first, first_engine, product) = setup();
+	let (second, second_engine, _) = setup();
+	let _first_claim = first.claim_worker(product.clone());
+	let _second_claim = second.claim_worker(product.clone());
+	let expired = first_engine.latest();
+	let current = second_engine.latest();
+	assert_eq!((expired.id(), current.product_id()), (current.id(), product));
+	drop(first);
+	assert!(open(&expired).is_err());
+	let _owner = open(&current).unwrap();
+	assert!(open(&current).is_err());
 }
 
 #[tokio::test]
@@ -389,7 +388,7 @@ async fn dropping_the_runtime_stops_a_worker_even_while_its_execution_is_held() 
 	let (runtime, engine, product) = setup();
 	let _claim = runtime.claim_worker(product);
 	let attempt = engine.latest();
-	let _execution = open(&runtime, &attempt).unwrap();
+	let _execution = open(&attempt).unwrap();
 	drop(runtime);
 	let stopped = engine.stops.lock().unwrap().clone();
 	assert_eq!(stopped, [attempt.id()]);
@@ -399,9 +398,9 @@ async fn dropping_the_runtime_stops_a_worker_even_while_its_execution_is_held() 
 #[derive(Default)]
 struct EndsSessionWhileStarting {
 	runtime: OnceLock<std::sync::Weak<NativeTrUApiHostRuntime>>,
-	starting: AtomicBool,
+	starting: Arc<AtomicBool>,
 	starts: Mutex<Vec<u64>>,
-	stops: Mutex<Vec<EngineStop>>,
+	stops: Arc<Mutex<Vec<EngineStop>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -412,30 +411,27 @@ struct EngineStop {
 }
 
 impl WorkerEngine for EndsSessionWhileStarting {
-	fn start(
-		&self,
-		_product_id: ProductId,
-		attempt: Arc<WorkerAttempt>,
-		_host: Arc<NativeTrUApiHostRuntime>,
-	) {
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		let id = attempt.id();
 		let mut starts = self.starts.lock().unwrap();
-		starts.push(attempt.id());
-		if starts.len() == 1 {
-			return;
-		}
+		starts.push(id);
+		let end_session = starts.len() == 2;
 		drop(starts);
-		self.starting.store(true, Ordering::Relaxed);
-		self.runtime.get().unwrap().upgrade().unwrap().shutdown_product_workers();
-		self.starting.store(false, Ordering::Relaxed);
-	}
-
-	fn stop(&self, _product_id: ProductId, attempt: u64) {
-		let runtime = self.runtime.get().unwrap().upgrade().unwrap();
-		self.stops.lock().unwrap().push(EngineStop {
-			attempt,
-			during_start: self.starting.load(Ordering::Relaxed),
-			session_unlocked: runtime.workers().is_unlocked(),
-		});
+		let runtime = self.runtime.get().unwrap().clone();
+		if end_session {
+			self.starting.store(true, Ordering::Relaxed);
+			runtime.upgrade().unwrap().shutdown_product_workers();
+			self.starting.store(false, Ordering::Relaxed);
+		}
+		let stops = self.stops.clone();
+		let starting = self.starting.clone();
+		Arc::new(move || {
+			stops.lock().unwrap().push(EngineStop {
+				attempt: id,
+				during_start: starting.load(Ordering::Relaxed),
+				session_unlocked: runtime.upgrade().unwrap().workers().is_unlocked(),
+			});
+		})
 	}
 }
 
@@ -472,7 +468,7 @@ async fn a_claimed_worker_stays_pending_until_its_replacement_runs() {
 	assert!(views.starts.lock().unwrap().is_empty());
 	let claim = runtime.claim_worker(product.clone());
 	let old = views.latest();
-	let owner = open(&runtime, &old).unwrap();
+	let owner = open(&old).unwrap();
 	let (send, receive) = mpsc::channel();
 	let _observer = runtime.observe_worker_execution(product.clone(), Arc::new(Observer(send)));
 	let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
@@ -487,7 +483,7 @@ async fn a_claimed_worker_stays_pending_until_its_replacement_runs() {
 		owner.publish_chat_action(text_chat_action("old")),
 		Err(crate::ProductRuntimeError::Closed)
 	));
-	let new_owner = open(&runtime, &update).unwrap();
+	let new_owner = open(&update).unwrap();
 	assert!(update.module_started());
 	let _new_socket = connect(&new_owner).await;
 	assert!(matches!(next(), Running { .. }));
@@ -508,11 +504,8 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 		let _claim = runtime.claim_worker(product.clone());
 		let attempt = views.latest();
 		let callbacks = Arc::new(EventCallbacks::new());
-		let owner = runtime
-			.open_worker_execution(
-				attempt.clone(),
-				ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None },
-			)
+		let owner = attempt
+			.open_execution(ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None })
 			.unwrap();
 		let endpoint = owner.start_ws_bridge(0).unwrap();
 		let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);

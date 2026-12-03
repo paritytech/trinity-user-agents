@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 
 import { asProductId, createClient, createTransport } from "@parity/truapi";
 
-import type { WorkerAttempt, WorkerExecution, WorkerHost } from "./runtime.js";
+import type { WorkerAttempt, WorkerExecution } from "./runtime.js";
 import { createMockHost, mockRuntimeConfig } from "./web/create-mock-host.js";
 import { createWebWorkerPairingHostRuntime } from "./web/index.js";
 import { DEV_ACCOUNTS } from "./testing/dev-accounts.js";
@@ -69,10 +69,7 @@ suite("worker serving a signing host", () => {
     const host = createMockHost();
     const coreStorageReads: string[] = [];
     const { coreStorage } = host.callbacks;
-    const workerStart = Promise.withResolvers<{
-      attempt: WorkerAttempt;
-      host: WorkerHost;
-    }>();
+    const workerStart = Promise.withResolvers<WorkerAttempt>();
     const runtime = await createWebWorkerPairingHostRuntime(
       worker as unknown as Worker,
       {
@@ -91,8 +88,10 @@ suite("worker serving a signing host", () => {
         hostConfig: hostConfig as never,
         role: "signing",
         workerEngine: {
-          start: (_, attempt, host) => workerStart.resolve({ attempt, host }),
-          stop() {},
+          start(attempt) {
+            workerStart.resolve(attempt);
+            return { stop() {} };
+          },
         },
       },
     );
@@ -140,8 +139,8 @@ suite("worker serving a signing host", () => {
     });
     const claim = runtime.claimWorker(productId);
     try {
-      const { attempt, host: issuingHost } = await workerStart.promise;
-      const provider = await issuingHost.openWorkerExecution(attempt);
+      const attempt = await workerStart.promise;
+      const provider = await attempt.openExecution();
       const client = createClient(createTransport(provider));
       attempt.moduleStarted();
       (await client.system.handshake())._unsafeUnwrap();

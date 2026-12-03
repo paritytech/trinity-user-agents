@@ -147,18 +147,16 @@ test(
       {
         hostConfig,
         workerEngine: {
-          start(_, attempt, host) {
+          start(attempt) {
             starts.push(attempt);
             (async () => {
-              const provider = await host.openWorkerExecution(attempt);
+              const provider = await attempt.openExecution();
               productProvider = provider;
               const client = createClient(createTransport(provider));
               attempt.moduleStarted();
               (await client.system.handshake())._unsafeUnwrap();
             })().catch(nextRunning.reject);
-          },
-          stop(_, id) {
-            stops.push(id);
+            return { stop: () => stops.push(attempt) };
           },
         },
       },
@@ -223,10 +221,7 @@ test(
         "running",
         "idle",
       ]);
-      assert.deepEqual(
-        stops,
-        starts.map((attempt) => attempt.id),
-      );
+      assert.deepEqual(stops, starts);
       unsubscribe();
     } finally {
       runtime.dispose();

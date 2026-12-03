@@ -543,8 +543,8 @@ cfg_select! {
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
 			worker_manager::{
-				WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerManager,
-				WorkerOpenError, WorkerState, WorkerTransport,
+				WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch,
+				WorkerManager, WorkerOpenError, WorkerState, WorkerTransport,
 			},
 		};
 		pub use unix_time::current_unix_millis;

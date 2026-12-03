@@ -45,6 +45,8 @@ export interface WorkerProductRuntime {
 
 export interface WorkerAttempt {
   readonly id: bigint;
+  readonly productId: ProductId;
+  openExecution(callbacks: unknown): WorkerProductRuntime;
   moduleStarted(): boolean;
   failed(reason: string): boolean;
   free(): void;
@@ -57,17 +59,9 @@ export interface WasmWorkerExecution extends Pick<
   readonly id: bigint;
 }
 
-export interface WasmWorkerHost {
-  openWorkerExecution(
-    attempt: WorkerAttempt,
-    callbacks: unknown,
-  ): WorkerProductRuntime;
-  free(): void;
-}
-
 /** The long-lived runtime product cores are created from, in either role. */
-export interface WorkerHostRuntime
-  extends PermissionAuthorizationRuntime, WasmWorkerHost {
+export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
+  free(): void;
   productRuntime(
     product: unknown,
     coreCallbacks: unknown,
@@ -168,7 +162,7 @@ export interface WasmModuleShape {
     create(
       callbacks: unknown,
       runtimeConfig: unknown,
-    ): Promise<WorkerProductRuntime & WasmWorkerHost>;
+    ): Promise<WorkerProductRuntime>;
   };
   setLogLevel?: (level: string) => void;
   /**

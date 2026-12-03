@@ -445,15 +445,16 @@ Each host exposes one `WorkerManager` through `host.workers()`. Its private ledg
 counts claims from the host and core operations such as funding. The first claim
 starts a worker and releasing the last claim stops it.
 
-The manager gives its installed `WorkerEngine` a fresh `WorkerAttempt` on each
-start. The engine opens a single execution on the issuing host and reports module
-startup or failure on its attempt. Swift, Kotlin and JavaScript engines receive the
-issuing host in their start callback. UniFFI and wasm-bindgen export the same Rust
-`WorkerAttempt`. The shared open operation checks the host and the attempt before
-creating the transport. The execution owns the attached transport. Native supplies
-an authenticated WebSocket bridge. On web the product connects over a frame
-channel and its handshake marks that connection live.
-A stop names the product and the exact attempt to dispose.
+The manager calls `WorkerEngine.start(attempt)` with a fresh `WorkerAttempt` and
+keeps the returned `WorkerLaunch`. The engine reads the product from the attempt,
+opens its execution, and reports module startup or failure through that same
+attempt. Swift, Kotlin and JavaScript use `attempt.openExecution(callbacks)`.
+UniFFI and wasm-bindgen export the same Rust attempt. Its issuing host checks
+that the attempt is current and accepts one open. The execution owns the
+attached transport. Native supplies an authenticated WebSocket bridge. On web
+the product connects over a frame channel and its handshake marks that
+connection live. On retirement the manager closes the execution and calls
+`stop()` on that launch after `start` returns, including during startup.
 
 Observers receive `Running(execution)` once that attempt's module has started
 and its execution has a live connection. Consumers call the handle Rust publishes.

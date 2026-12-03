@@ -2,17 +2,16 @@ import type { ProductId } from "@parity/truapi";
 import type {
   WorkerAttempt,
   WorkerEngine,
-  WorkerHost,
+  WorkerLaunch,
   TrUApiProductProvider,
 } from "../runtime.js";
 import type { MainToWorker } from "../worker-protocol.js";
 import { errorMessage } from "../error.js";
 
 interface Instance {
-  attempt: WorkerAttempt;
-  productId: ProductId;
   coreId?: number;
   provider?: TrUApiProductProvider;
+  launch?: WorkerLaunch;
 }
 
 const closed = () => new Error("worker execution is closed");
@@ -32,34 +31,26 @@ export class WebWorkerInstances {
     private readonly cancelOpen: (coreId: number) => void,
   ) {}
 
-  private readonly host: WorkerHost = {
-    openWorkerExecution: async (attempt) => {
-      const entry = this.instances.get(attempt.id);
-      if (!entry) throw closed();
-      if (entry.attempt !== attempt)
-        throw new Error("worker attempt belongs to a different host");
-      if (entry.coreId !== undefined)
-        throw new Error("worker execution was already opened");
-      entry.coreId = this.nextCoreId();
-      const provider = await this.openCore(
-        entry.productId,
-        attempt.id,
-        entry.coreId,
-      );
-      if (this.instances.get(attempt.id) !== entry) {
-        provider.dispose();
-        throw closed();
-      }
-      entry.provider = provider;
-      return provider;
-    },
-  };
-
   start(productId: ProductId, id: bigint): void {
     if (this.instances.has(id)) return;
-    const active = () => this.instances.get(id)?.attempt === attempt;
+    const entry: Instance = {};
+    this.instances.set(id, entry);
+    const active = () => this.instances.get(id) === entry;
     const attempt: WorkerAttempt = {
-      id,
+      productId,
+      openExecution: async () => {
+        if (!active()) throw closed();
+        if (entry.coreId !== undefined)
+          throw new Error("worker execution was already opened");
+        entry.coreId = this.nextCoreId();
+        const provider = await this.openCore(productId, id, entry.coreId);
+        if (!active()) {
+          provider.dispose();
+          throw closed();
+        }
+        entry.provider = provider;
+        return provider;
+      },
       moduleStarted: () => {
         if (active()) this.post({ kind: "moduleStarted", attemptId: id });
       },
@@ -68,36 +59,43 @@ export class WebWorkerInstances {
           this.post({ kind: "workerFailed", attemptId: id, reason });
       },
     };
-    this.instances.set(id, { productId, attempt });
     if (!this.engine) {
       attempt.failed("no worker engine was supplied");
       return;
     }
     try {
-      const started = this.engine.start(productId, attempt, this.host);
-      if (started)
-        Promise.resolve(started).catch((error) =>
-          attempt.failed(errorMessage(error)),
-        );
+      const launch = this.engine.start(attempt);
+      if (typeof launch?.stop !== "function")
+        throw new Error("worker engine start must return a launch with stop()");
+      if (active()) entry.launch = launch;
+      else stopLaunch(launch);
     } catch (error) {
       attempt.failed(errorMessage(error));
     }
   }
 
-  stop(productId: ProductId, id: bigint): void {
+  stop(id: bigint): void {
     const entry = this.instances.get(id);
-    if (!entry || entry.productId !== productId) return;
+    if (!entry) return;
     this.instances.delete(id);
     if (entry.coreId !== undefined) this.cancelOpen(entry.coreId);
-    entry.provider?.dispose();
     try {
-      this.engine?.stop(productId, id);
+      entry.provider?.dispose();
     } catch (error) {
-      console.warn("[truapi worker] engine stop failed:", error);
+      console.warn("[truapi worker] provider disposal failed:", error);
     }
+    if (entry.launch) stopLaunch(entry.launch);
   }
 
   close(): void {
-    for (const [id, entry] of this.instances) this.stop(entry.productId, id);
+    for (const id of this.instances.keys()) this.stop(id);
+  }
+}
+
+function stopLaunch(launch: WorkerLaunch): void {
+  try {
+    launch.stop();
+  } catch (error) {
+    console.warn("[truapi worker] engine stop failed:", error);
   }
 }
