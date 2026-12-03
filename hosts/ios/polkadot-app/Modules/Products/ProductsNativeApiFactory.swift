@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import Coinage
 import Products
@@ -96,10 +97,8 @@ final class ProductsNativeApiFactory: ProductsNativeApiMaking {
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol
     ) -> any ProductsNativeApiProtocol {
-        let fundingProvider = FundingDomainProvider(hostProvider: hostProvider)
         let permissionGuard = ProductPermissionGuard.create(
             router: routers.productsRouter,
-            fundingProvider: fundingProvider,
             repository: permissionRepository,
             osAsker: osPermissionAsker
         )
@@ -122,7 +121,8 @@ final class ProductsNativeApiFactory: ProductsNativeApiMaking {
             permissionGuard: permissionGuard,
             paymentApprovalRequester: PaymentApprovalRequesterFactory.create(
                 router: routers.productsRouter,
-                fundingProvider: fundingProvider
+                paymentsSupport: paymentsSupport,
+                chainRegistry: chainRegistry
             ),
             paymentPrivacyConfirmer: PaymentPrivacyConfirmer(router: routers.productsRouter),
             recyclingStrategy: CoinageRecyclingStrategyStore.shared,
@@ -131,6 +131,7 @@ final class ProductsNativeApiFactory: ProductsNativeApiMaking {
             createProofHandler: personhoodHandlerFactory.makeCreateProofHandler(callingProductId: productId),
             aliasHandler: personhoodHandlerFactory.makeAliasHandler(callingProductId: productId),
             signVrfHandler: personhoodHandlerFactory.makeSignVrfHandler(callingProductId: productId),
+            listRingVrfKeysHandler: personhoodHandlerFactory.makeListRingVrfKeysHandler(callingProductId: productId),
             resourceKeyManager: resourceKeyManager,
             sponsorFactory: sponsorFactory,
             themeManager: themeManager,
@@ -152,7 +153,6 @@ private extension ProductsNativeApiFactory {
             routers: routers,
             entropyManager: entropyManager,
             permissionRepository: permissionRepository,
-            fundingProvider: FundingDomainProvider(hostProvider: hostProvider),
             operationQueue: operationQueue,
             logger: logger
         )

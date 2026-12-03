@@ -10,9 +10,9 @@ use super::host_failure;
 use crate::{
 	durable::RegistrationError,
 	nft::{AllocateItemsError, ItemKey, PurseId, StartOperationError},
-	nft_purse::{NftPurses, PurseOwner, drain_needs_confirmation},
+	nft_purse::{NftPurses, drain_needs_confirmation},
 	platform::{NftPurseDrainDestination, NftPurseDrainReview, UserConfirmationReview},
-	runtime::{ProductRuntimeHost, authority::AuthorityError},
+	runtime::{AccountHolder, ProductRuntimeHost, authority::AuthorityError},
 };
 
 /// How one call's error type names the refusals its operation can meet.
@@ -76,14 +76,18 @@ impl<E> OperationRefusals<E> {
 }
 
 /// A drain of `item_count` items out of `from` to `destination`.
-struct Drain {
-	from: PurseId,
-	owner: PurseOwner,
-	item_count: u32,
-	destination: NftPurseDrainDestination,
+pub struct Drain {
+	/// The purse the items leave.
+	pub from: PurseId,
+	/// Who owns that purse.
+	pub owner: latest::NftPurseOwner,
+	/// How many items leave it.
+	pub item_count: u32,
+	/// Where they go.
+	pub destination: NftPurseDrainDestination,
 }
 
-impl ProductRuntimeHost {
+impl<H: AccountHolder> ProductRuntimeHost<H> {
 	/// Registers a rebalance after checking both purses, the key and the
 	/// items, and then confirming a drain of a purse the caller does not own.
 	pub async fn rebalance_nft_purse(
@@ -159,7 +163,7 @@ impl ProductRuntimeHost {
 
 	/// Asks the user to confirm `drain` when the caller does not own its
 	/// purse. A refusal is `denied`.
-	async fn confirm_drain<E>(
+	pub async fn confirm_drain<E>(
 		&self,
 		cx: &CallContext,
 		drain: Drain,
@@ -172,11 +176,11 @@ impl ProductRuntimeHost {
 		let review = UserConfirmationReview::NftPurseDrain(NftPurseDrainReview {
 			calling_product_id: caller.clone(),
 			from_purse: drain.from.0,
-			owner: drain.owner.to_wire(),
+			owner: drain.owner,
 			item_count: drain.item_count,
 			destination: drain.destination,
 		});
-		match self.confirm(cx, review).await {
+		match self.accounts.confirm(cx, review).await {
 			Ok(()) => Ok(()),
 			Err(AuthorityError::Rejected) => Err(CallError::Domain(denied)),
 			Err(error) => Err(host_failure(error)),
@@ -206,7 +210,7 @@ async fn rebalance_drain(
 async fn owner_or_purse_not_found(
 	purses: &NftPurses,
 	purse: PurseId,
-) -> Result<PurseOwner, CallError<latest::HostNftPurseRebalancePurseError>> {
+) -> Result<latest::NftPurseOwner, CallError<latest::HostNftPurseRebalancePurseError>> {
 	purses
 		.owner_of(purse)
 		.await

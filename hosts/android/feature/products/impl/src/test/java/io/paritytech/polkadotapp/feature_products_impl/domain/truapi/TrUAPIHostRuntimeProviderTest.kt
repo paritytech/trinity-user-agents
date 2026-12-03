@@ -8,32 +8,40 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.slot
 import io.mockk.unmockkObject
-import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
+import io.mockk.verify
+import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import uniffi.truapi.BundledStack
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.NativeTrUApiHostRuntime
+import java.io.File
+import java.util.Base64
 
 class TrUAPIHostRuntimeProviderTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
     private val runtimeConfig = slot<HostRuntimeConfig>()
+    private val nativeRuntime = mockk<NativeTrUApiHostRuntime>(relaxed = true)
 
     @Before
     fun captureRuntimeConfig() {
         mockkObject(NativeTrUApiHostRuntime.Companion)
-        every { NativeTrUApiHostRuntime.withRuntimeConfig(any(), capture(runtimeConfig)) } returns mockk(relaxed = true)
+        every { NativeTrUApiHostRuntime.withRuntimeConfig(any(), capture(runtimeConfig)) } returns nativeRuntime
     }
 
     @After
@@ -46,25 +54,67 @@ class TrUAPIHostRuntimeProviderTest {
         assertEquals("1.0.0 (1022)", runtimeConfig.captured.hostVersion)
     }
 
-    private fun TestScope.provider() = TrUAPIHostRuntimeProvider(
+    // Products open through the runtime this hands out, so the core must already have the funding callbacks: a product
+    // asking for funding before them would be told the host does not support it.
+    @Test
+    fun `installs the funding callbacks before handing the runtime out`() = runTest {
+        provider().runtime().getOrThrow()
+
+        verify(exactly = 1) { nativeRuntime.setFundingCallbacks(any()) }
+    }
+
+    // The core derives the wallet's identities under the stack's TLD, so a build on another
+    // network's stack mints keys for that network. Only the Polkadot build may use its reserved values.
+    @Test
+    fun `starts the core on the stack its chain environment bundles`() = runTest {
+        val started = TestnetEnvironment.entries.associateWith { environment ->
+            provider(environment = environment).runtime().getOrThrow()
+            runtimeConfig.captured.stack.let { StartedStack(it.tld(), it.reservedValues.allowed) }
+        }
+
+        assertEquals(
+            mapOf(
+                TestnetEnvironment.TESTNET to StartedStack(tld = "testnet", allowsReservedValues = false),
+                TestnetEnvironment.NIGHTLY to StartedStack(tld = "paseo", allowsReservedValues = false),
+                TestnetEnvironment.PRODUCTION to StartedStack(tld = "dot", allowsReservedValues = true),
+            ),
+            started,
+        )
+    }
+
+    private data class StartedStack(val tld: String, val allowsReservedValues: Boolean)
+
+    private fun BundledStack.tld(): String {
+        val envelope = Json.parseToJsonElement(descriptor.decodeToString()).jsonObject
+        val payload = Base64.getDecoder().decode(envelope.getValue("payload").jsonPrimitive.content)
+        return Json.parseToJsonElement(payload.decodeToString()).jsonObject.getValue("tld").jsonPrimitive.content
+    }
+
+    private fun TestScope.provider(
+        environment: TestnetEnvironment = TestnetEnvironment.NIGHTLY,
+    ) = TrUAPIHostRuntimeProvider(
         context = context(),
-        chainRegistry = mockk(relaxed = true),
-        knownChains = KnownChains(people = "people", assetHub = "asset-hub", bulletIn = "bullet-in", hydration = null),
+        environment = environment,
         chainDirectory = mockk(relaxed = true),
         localSessionSource = mockk { coEvery { resolve() } returns Result.failure(IllegalStateException()) },
         accountRepository = mockk { every { walletAccountFlow() } returns emptyFlow() },
-        dotNsTldProvider = mockk { coEvery { getTld() } returns Result.success(DotNsTld.parse("paseo")!!) },
         encryptedPreferences = mockk(relaxed = true),
         chainHttpClient = mockk(relaxed = true),
         confirmationLauncher = mockk(relaxed = true),
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
         contactsBridge = mockk { every { contactRemovals() } returns emptyFlow() },
+        fundingBridge = mockk(relaxed = true),
+        fundingProviders = mockk(relaxed = true),
         paymentPlatforms = mockk(relaxed = true),
         scannerBridge = mockk(),
         installations = mockk(),
         extensionVersions = mockk(),
+        coreEventLogger = CoreEventLogger { _, _, _, _ -> },
+        deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
+        materialsSwitch = mockk(relaxed = true),
         workerSupervisor = { mockk(relaxed = true) },
+        workerCrashes = WorkerCrashes(),
         dispatchers = testDispatchers(),
     )
 
@@ -75,6 +125,10 @@ class TrUAPIHostRuntimeProviderTest {
             every { packageName } returns "io.parity.polkadotapp"
             every { packageManager.getPackageInfo("io.parity.polkadotapp", 0) } returns packageInfo
             every { noBackupFilesDir } returns tempFolder.root
+            // The stack assets the app ships, so a stack missing from them fails here rather than at launch.
+            every { assets.open(any()) } answers {
+                File(System.getProperty("truapi.stackAssets"), firstArg<String>()).inputStream()
+            }
         }
     }
 }

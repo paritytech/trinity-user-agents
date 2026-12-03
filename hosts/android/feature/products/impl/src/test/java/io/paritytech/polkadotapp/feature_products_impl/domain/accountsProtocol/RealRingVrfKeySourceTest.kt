@@ -1,9 +1,13 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol
 
+import io.mockk.coEvery
+import io.mockk.mockk
 import io.paritytech.polkadotapp.bandersnatch_crypto.BandersnatchEntropy
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.RingVrfEntropyDeriver
+import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
+import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_members_api.data.model.RingCollectionId
 import io.paritytech.polkadotapp.feature_members_api.domain.model.MemberSource
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.LocatedRing
@@ -20,13 +24,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verifyNoInteractions
+import uniffi.truapi.ProductId
 
 private val PEOPLE_RING = ringOf("pop:polkadot.network/people")
 private val OTHER_RING = ringOf("pop:polkadot.network/people-lite")
 
-private val OWN_HANDLE = ProductAccountId("game.dot", DerivationIndex32.fromUInt(7u))
-private val PERSONHOOD_HANDLE = ProductAccountId("peopl.dot", DerivationIndex32.fromUInt(0u))
-private val UNKNOWN_HANDLE = ProductAccountId("stranger.dot", DerivationIndex32.fromUInt(3u))
+private val OWN_HANDLE = ProductAccountId(ProductId.parse("game.dot").getOrThrow(), DerivationIndex32.fromUInt(7u))
+private val PERSONHOOD_HANDLE = ProductAccountId(ProductId.parse("peopl.dot").getOrThrow(), DerivationIndex32.fromUInt(0u))
+private val UNKNOWN_HANDLE = ProductAccountId(ProductId.parse("stranger.dot").getOrThrow(), DerivationIndex32.fromUInt(3u))
 
 private fun ringOf(collection: String) = RingLocation(
     chainId = ByteArray(32) { 1 }.toDataByteArray(),
@@ -48,6 +53,27 @@ class RealRingVrfKeySourceTest {
         ringVrfEntropyDeriver = ringVrfEntropyDeriver,
         membersRingLocator = membersRingLocator,
     )
+
+    // On a fork, the personhood keys are reserved under the fork's TLD, not under `dot`.
+    @Test
+    fun `a fork's reserved personhood keys are under its own TLD`() = runBlocking<Unit> {
+        val tldProvider: DotNsTldProvider = mockk {
+            coEvery { getTld() } returns Result.success(DotNsTld.parse("test")!!)
+        }
+        val registry: RingVrfKeyRegistry = mockk {
+            coEvery { declaredRings(any()) } returns emptyList()
+        }
+        val memberLocator: MembersRingLocator = mockk {
+            coEvery { locateRing(PEOPLE_RING) } returns Result.success(
+                LocatedRing("people", RingCollectionId.paddedString("pop:polkadot.network/people"), metaId = 42L)
+            )
+        }
+        val source = RealRingVrfKeySource(registry, ReservedRingVrfKeys(mockk(), tldProvider), mockk(), memberLocator)
+        val forkPersonhood = ProductAccountId(ProductId.parse("peopl.test").getOrThrow(), DerivationIndex32.fromUInt(0u))
+
+        assertTrue(source.resolveMember(forkPersonhood, PEOPLE_RING).getOrThrow() is MemberSource.Account)
+        assertEquals(RingVrfKeyError.KeyNotRegistered, source.resolveMember(PERSONHOOD_HANDLE, PEOPLE_RING).exceptionOrNull())
+    }
 
     @Test
     fun `registered handle resolves to entropy derived at its own path`() = runBlocking<Unit> {

@@ -14,10 +14,15 @@
 //! Two kinds of event reach the sink a host installs with [`set_host_sink`],
 //! whatever the console level is, because a native host keeps stderr out of its
 //! log files and crash reports. An event whose target starts with
-//! [`HOST_MARKER_PREFIX`] is addressed to the host rather than to the console,
-//! and its target is the marker the host receives. Any warning or error is
-//! forwarded too, under a marker naming its level, so a host's log does not
-//! depend on anyone lowering the level for everything else.
+//! [`markers::HOST_MARKER_PREFIX`] is addressed to the host rather than to the
+//! console, and its target is the marker the host receives. Any warning or
+//! error is forwarded too, under a marker naming its level, so a host's log
+//! does not depend on anyone lowering the level for everything else.
+//!
+//! The same sink carries [`CoreEvent`], which names each field it carries
+//! instead of writing them into a detail line, so a host can hand them to its
+//! reporter as attributes rather than as prose. Both paths refuse a marker the
+//! table does not list.
 //!
 //! On wasm each level maps to the matching `console` method
 //! (`error`/`warn`/`info`/`debug`); on native everything goes to stderr.
@@ -36,6 +41,7 @@ use std::sync::{
 	atomic::{AtomicBool, Ordering},
 };
 
+use crate::markers;
 use tracing::{
 	Event, Id, Level, Subscriber,
 	field::{Field, Visit},
@@ -51,15 +57,81 @@ use tracing_subscriber::{
 
 static RELOAD_HANDLE: OnceLock<reload::Handle<LevelFilter, Registry>> = OnceLock::new();
 static TRACE_SPANS: AtomicBool = AtomicBool::new(false);
-static HOST_SINK: RwLock<Option<HostSink>> = RwLock::new(None);
+static HOST_SINK: RwLock<Option<HostSinkHandle>> = RwLock::new(None);
 
-/// Takes a marker and a detail line for the native host log.
-type HostSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// One attribute of a core event: a stable key and a typed value.
+///
+/// Keys are written in the core's own source and never built from runtime
+/// text, so the set a host can be handed is the set the core names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct CoreAttribute {
+	/// What the value measures.
+	pub key: String,
+	/// The value itself.
+	pub value: CoreAttributeValue,
+}
 
-/// Prefix that marks an event's target as addressed to the host rather than
-/// naming a module. Rust module paths separate with `::`, so a dotted target
-/// cannot collide with one, and the rest of the target names the condition.
-pub const HOST_MARKER_PREFIX: &str = "truapi.";
+/// A core event attribute's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum CoreAttributeValue {
+	/// A label, either one the core chooses from a fixed set or a runtime
+	/// identifier. The builder only bounds its length, so a caller passing a
+	/// runtime identifier gates it first, admitting a short plain value and
+	/// collapsing anything else to a fallback. Free text a provider, a product
+	/// or a manifest wrote does not belong here.
+	Text {
+		/// The label.
+		value: String,
+	},
+	/// A count, or a duration in milliseconds.
+	Count {
+		/// The count.
+		value: u64,
+	},
+	/// A condition that either held or did not.
+	Flag {
+		/// Whether it held.
+		value: bool,
+	},
+}
+
+impl fmt::Display for CoreAttributeValue {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::Text { value } => f.write_str(value),
+			Self::Count { value } => write!(f, "{value}"),
+			Self::Flag { value } => write!(f, "{value}"),
+		}
+	}
+}
+
+/// The sink a host installs, which both kinds of core traffic reach.
+///
+/// A host that keeps only a console implements [`Self::log`] and leaves
+/// [`Self::event`] alone, so a closure of the log signature is a sink on its
+/// own.
+pub trait HostSink: Send + Sync {
+	/// A marker and its free-form detail line.
+	fn log(&self, marker: &str, detail: &str);
+
+	/// A marker and the attributes it carries, each already bounded. Dropping
+	/// them is the default, so a sink carries structured traffic only once it
+	/// asks to.
+	fn event(&self, marker: &str, attributes: Vec<CoreAttribute>) {
+		let _ = (marker, attributes);
+	}
+}
+
+impl<F: Fn(&str, &str) + Send + Sync> HostSink for F {
+	fn log(&self, marker: &str, detail: &str) {
+		self(marker, detail)
+	}
+}
+
+/// An installed [`HostSink`].
+type HostSinkHandle = Arc<dyn HostSink>;
 
 /// Targets this crate family owns, whether a module path (`truapi::chain_runtime`)
 /// or a marker addressed to the host (`truapi.chain.follow_budget_reached`). A
@@ -88,7 +160,7 @@ struct HostSinkReentry;
 
 impl Drop for HostSinkReentry {
 	fn drop(&mut self) {
-		IN_HOST_SINK.with(|inside| inside.set(false));
+		IN_HOST_SINK.set(false);
 	}
 }
 
@@ -106,14 +178,132 @@ const HOST_SINK_EVENT_LEVEL: Level = Level::WARN;
 /// How much of an account a line that leaves the device may name.
 const ACCOUNT_HANDLE_BYTES: usize = 4;
 
-/// A short handle for an account, for a line that leaves the device.
+/// An account named in a log line.
 ///
-/// Enough to tell two accounts apart within one log, and not the identifier
-/// itself. A host ships these lines to a crash reporter, where a whole account
-/// id is a public key that indexes everything that account has ever done. Lines
-/// that stay on the device can name it in full.
-pub fn account_handle(account: &[u8]) -> String {
-	hex::encode(&account[..account.len().min(ACCOUNT_HANDLE_BYTES)])
+/// Both `Display` and `Debug` write a short handle of the account's leading
+/// bytes, so either sigil in a `tracing` field is safe to use. The handle is
+/// enough to tell two accounts apart within one log and is not the identifier
+/// itself. A host ships warnings and errors to a crash reporter, where a whole
+/// account id is a public key that indexes everything that account has ever
+/// done.
+///
+/// A line that stays on the device names the account in full through
+/// [`Account::in_full`], which has to be asked for by name.
+#[derive(Clone, Copy)]
+pub struct Account<'a>(&'a [u8]);
+
+impl<'a> Account<'a> {
+	/// Names `account` in a log line.
+	pub fn new(account: &'a [u8]) -> Self {
+		Self(account)
+	}
+
+	/// The whole account, for a line that stays on the device.
+	pub fn in_full(&self) -> String {
+		hex::encode(self.0)
+	}
+}
+
+impl fmt::Display for Account<'_> {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		for byte in &self.0[..self.0.len().min(ACCOUNT_HANDLE_BYTES)] {
+			write!(f, "{byte:02x}")?;
+		}
+		Ok(())
+	}
+}
+
+impl fmt::Debug for Account<'_> {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		fmt::Display::fmt(self, f)
+	}
+}
+
+/// Longest a host-supplied string may run in a line that leaves the device,
+/// counted after escaping and not counting the quotes around it.
+const HOST_TEXT_MAX_CHARS: usize = 160;
+
+/// Text a host handed the core, named in a log line.
+///
+/// A foreign exception message is written by code the core does not control.
+/// It can run to any length, can carry newlines and the separators a detail
+/// is built from, and the host ships warnings and errors to a crash reporter.
+/// Both `Display` and `Debug` write it quoted and escaped the way a Rust
+/// string literal is written, and stop after a bounded number of characters,
+/// so it stays on one line, cannot be read as the fields beside it, and
+/// cannot reorder what follows it.
+///
+/// Escaping goes through `char::escape_debug`, which covers the categories
+/// `char::is_control` leaves out, the line and paragraph separators and the
+/// bidirectional overrides among them.
+///
+/// The wording of the text is not otherwise rewritten. This bounds its shape,
+/// and it is the one place a rule about its content would go.
+#[derive(Clone, Copy)]
+pub struct HostText<'a>(&'a str);
+
+impl<'a> HostText<'a> {
+	/// Names `text`, which came from a host, in a log line.
+	pub fn new(text: &'a str) -> Self {
+		Self(text)
+	}
+}
+
+impl fmt::Display for HostText<'_> {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_char('"')?;
+		let stopped_early = write_bounded_escaped(f, self.0)?;
+		f.write_char('"')?;
+		if stopped_early {
+			f.write_char('\u{2026}')?;
+		}
+		Ok(())
+	}
+}
+
+/// Writes `text` escaped into `out`, stopping at [`HOST_TEXT_MAX_CHARS`].
+///
+/// Returns whether it stopped early. The bound counts the escape rather than
+/// the character behind it, so what is written is what is bounded and an
+/// escape is never cut in half.
+fn write_bounded_escaped(out: &mut impl fmt::Write, text: &str) -> Result<bool, fmt::Error> {
+	let mut written = 0;
+	for character in text.chars() {
+		let escaped = character.escape_debug();
+		if written + escaped.len() > HOST_TEXT_MAX_CHARS {
+			return Ok(true);
+		}
+		written += escaped.len();
+		for part in escaped {
+			out.write_char(part)?;
+		}
+	}
+	Ok(false)
+}
+
+/// `text`, as a host handed it, bounded and escaped so it is safe to keep.
+///
+/// [`HostText`] makes a host's string safe in the one line that names it.
+/// A string the core stores and hands on travels to places that line cannot
+/// reach: the warnings raised about it later, and the product the error is
+/// returned to. Bounding it where it enters means the value carries its own
+/// bound, so none of those places has to remember.
+///
+/// The result is one line, bounded to the same number of characters as the
+/// log field, plus a mark when something was dropped. It is not quoted,
+/// because it is read by a person rather than by a log parser.
+pub fn bound_host_text(text: &str) -> String {
+	let mut bounded = String::new();
+	if write_bounded_escaped(&mut bounded, text).expect("writing to a String cannot fail") {
+		bounded.push('\u{2026}');
+	}
+	bounded
+}
+
+impl fmt::Debug for HostText<'_> {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		fmt::Display::fmt(self, f)
+	}
 }
 
 /// Longest detail the host sink forwards, in characters.
@@ -136,7 +326,7 @@ pub fn init() {
 
 fn subscriber(
 	filter: reload::Layer<LevelFilter, Registry>,
-	slot: &'static RwLock<Option<HostSink>>,
+	slot: &'static RwLock<Option<HostSinkHandle>>,
 ) -> impl Subscriber {
 	Registry::default().with(ConsoleLayer.with_filter(filter)).with(
 		HostSinkLayer { sink: slot }.with_filter(
@@ -146,9 +336,15 @@ fn subscriber(
 				// another thread which logs; admitting every crate's warnings
 				// would make that loop reachable through any dependency, and
 				// would ship their lines off the device besides.
-				meta.target().starts_with(CRATE_TARGET_PREFIX) &&
-					(meta.target().starts_with(HOST_MARKER_PREFIX) ||
-						*meta.level() <= HOST_SINK_EVENT_LEVEL)
+				if !meta.target().starts_with(CRATE_TARGET_PREFIX) {
+					return false;
+				}
+				if meta.target().starts_with(markers::HOST_MARKER_PREFIX) {
+					return admits_host_marker(meta.target());
+				}
+				// A module path reaches a host only for being a warning, and
+				// arrives under the `truapi.tracing.*` markers the layer builds.
+				*meta.level() <= HOST_SINK_EVENT_LEVEL
 			})
 			.with_max_level_hint(HOST_MARKER_MAX_LEVEL),
 		),
@@ -162,8 +358,191 @@ fn subscriber(
 /// returned registration removes the sink unless a later one replaced it.
 /// Between a registration dropping and the next one installing, no sink is
 /// set, so build one runtime per process.
-pub fn set_host_sink(sink: HostSink) -> HostSinkRegistration {
+pub fn set_host_sink(sink: HostSinkHandle) -> HostSinkRegistration {
 	HostSinkRegistration::install(&HOST_SINK, sink)
+}
+
+/// Longest text attribute a core event carries, in characters.
+///
+/// An attribute is a label the core chose, so this bounds a mistake rather
+/// than a message: prose belongs in a log line, under
+/// [`HOST_SINK_DETAIL_MAX_CHARS`].
+pub const CORE_EVENT_TEXT_MAX_CHARS: usize = 128;
+
+/// Most attributes one core event carries.
+///
+/// A host indexes these, so an event that grew a key per iteration would cost
+/// its marker whatever a host can group or filter by, not just its own line.
+pub const CORE_EVENT_MAX_ATTRIBUTES: usize = 32;
+
+/// Whether `target` is a host-addressed marker the table lists.
+///
+/// Both ways out of the core ask this: the layer that forwards tracing events
+/// and [`CoreEvent::emit`]. A host-addressed target the table does not list is
+/// a mistake rather than something to pass on, because nothing downstream
+/// knows what it carries.
+fn admits_host_marker(target: &str) -> bool {
+	target.starts_with(markers::HOST_MARKER_PREFIX) && markers::class_of(target).is_some()
+}
+
+/// A structured fact the core addresses to a host.
+///
+/// Where a log line spends its detail on prose a host can only store, an event
+/// names each field it carries, so a host hands them to its reporter as
+/// attributes it can group and filter by. The marker is a constant from
+/// [`markers`] and every key is written in the core's own source, so neither
+/// can be built from runtime text.
+///
+/// Values may be: a name the core chose from a fixed set, a runtime string it
+/// built, a count, or a condition. A string a provider, a product or a
+/// manifest wrote is none of those and does not belong in one, for the same
+/// reason it does not belong in a detail line.
+///
+/// An exported marker carries only what the table declares for it, under the
+/// kind it declares. Anything else is dropped on its way in, so a key that
+/// nothing downstream can group by never reaches a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "an event reaches no host until it is emitted"]
+pub struct CoreEvent {
+	marker: markers::Marker,
+	attributes: Vec<CoreAttribute>,
+}
+
+impl CoreEvent {
+	/// An event of `marker`, carrying nothing yet.
+	pub fn new(marker: markers::Marker) -> Self {
+		Self { marker, attributes: Vec::new() }
+	}
+
+	/// The marker it goes out under.
+	pub fn marker(&self) -> markers::Marker {
+		self.marker
+	}
+
+	/// What it carries so far, in the order it was given.
+	pub fn attributes(&self) -> &[CoreAttribute] {
+		&self.attributes
+	}
+
+	/// Carry `key` as one of a closed set of names.
+	///
+	/// The value is a `&'static str`, so it is written in the core's own source
+	/// and cannot be a string the core was handed. It goes out as text.
+	pub fn label(self, key: &'static str, value: impl Into<&'static str>) -> Self {
+		let value = value.into().to_string();
+		self.push(key, markers::AttributeKind::Label, CoreAttributeValue::Text { value })
+	}
+
+	/// Carry `key` as a runtime string, bounded to [`CORE_EVENT_TEXT_MAX_CHARS`].
+	///
+	/// For a name the core chose rather than built, prefer [`Self::label`],
+	/// which the table tells apart from this one.
+	pub fn text(self, key: &'static str, value: impl Into<String>) -> Self {
+		let value = value.into();
+		let value = truncate_to_chars(&value, CORE_EVENT_TEXT_MAX_CHARS).to_string();
+		self.push(key, markers::AttributeKind::Text, CoreAttributeValue::Text { value })
+	}
+
+	/// Carry `key` as a count, or as a duration in milliseconds.
+	pub fn count(self, key: &'static str, value: u64) -> Self {
+		self.push(key, markers::AttributeKind::Count, CoreAttributeValue::Count { value })
+	}
+
+	/// Carry `key` as a condition that either held or did not.
+	pub fn flag(self, key: &'static str, value: bool) -> Self {
+		self.push(key, markers::AttributeKind::Flag, CoreAttributeValue::Flag { value })
+	}
+
+	/// Whether the table lets this event's marker carry `key` as `kind`.
+	///
+	/// Only an exported marker is held to its declaration. A local marker stays
+	/// on the device, where its detail is read rather than grouped, so the table
+	/// does not fix what it carries.
+	///
+	/// Both the class and the declaration are read from the table by target,
+	/// never from the marker this event was handed, because that is how a host
+	/// reads them too. A value claiming a listed target is held to that entry
+	/// whatever its own fields say. An unlisted target is left alone here and
+	/// refused by [`Self::emit`].
+	fn admits(&self, key: &'static str, kind: markers::AttributeKind) -> bool {
+		let Some(listed) = markers::marker_of(self.marker.target) else {
+			return true;
+		};
+		!matches!(listed.class, markers::MarkerClass::Export { .. }) ||
+			listed.declares(key, kind)
+	}
+
+	fn push(
+		mut self,
+		key: &'static str,
+		kind: markers::AttributeKind,
+		value: CoreAttributeValue,
+	) -> Self {
+		debug_assert!(
+			self.admits(key, kind),
+			"{} carries {key} as {kind:?}, which the marker table does not declare for it",
+			self.marker.target,
+		);
+		debug_assert!(
+			self.attributes.len() < CORE_EVENT_MAX_ATTRIBUTES,
+			"{} carries more than {CORE_EVENT_MAX_ATTRIBUTES} attributes",
+			self.marker.target,
+		);
+		if self.admits(key, kind) && self.attributes.len() < CORE_EVENT_MAX_ATTRIBUTES {
+			self.attributes.push(CoreAttribute { key: key.to_string(), value });
+		}
+		self
+	}
+
+	/// Write this event to the core's own console and hand it to the sink a
+	/// host installed. A marker the table does not list is dropped, as it is on
+	/// the tracing path.
+	pub fn emit(self) {
+		let Self { marker, attributes } = self;
+		if !admits_host_marker(marker.target) {
+			return;
+		}
+		// Written before the sink is consulted, so a build with no sink to
+		// install still says what it is doing: the browser host and the CLI
+		// reach a marker only this way.
+		console(&marker, &attributes);
+		if IN_HOST_SINK.with(Cell::get) {
+			return;
+		}
+		// Cloned out so a sink that logs again cannot deadlock on the lock.
+		let sink = HOST_SINK.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+		let Some(sink) = sink else {
+			return;
+		};
+		IN_HOST_SINK.set(true);
+		let _reentry = HostSinkReentry;
+		sink.event(marker.target, attributes);
+	}
+}
+
+/// Write `marker` and its attributes to the core's own console, under the live
+/// level, in the shape the tracing path writes a line.
+///
+/// A marker's class carries the level here, because an event is raised without
+/// one.
+fn console(marker: &markers::Marker, attributes: &[CoreAttribute]) {
+	let level = match marker.class {
+		markers::MarkerClass::Export { severity: markers::Severity::Error } => Level::ERROR,
+		markers::MarkerClass::Export { severity: markers::Severity::Warn } => Level::WARN,
+		_ => Level::INFO,
+	};
+	let live = RELOAD_HANDLE
+		.get()
+		.and_then(reload::Handle::clone_current)
+		.and_then(LevelFilter::into_level);
+	if !live.is_some_and(|live| level <= live) {
+		return;
+	}
+	let mut line = format!("[truapi] {level} {}", marker.target);
+	for CoreAttribute { key, value } in attributes {
+		let _ = write!(line, " {key}={value}");
+	}
+	emit(level, &line);
 }
 
 /// Whether any host still has a sink installed.
@@ -180,13 +559,13 @@ pub(crate) fn host_sink_installed() -> bool {
 /// starting leaves the one already running still logging.
 #[must_use = "dropping the registration puts back the sink it displaced"]
 pub struct HostSinkRegistration {
-	slot: &'static RwLock<Option<HostSink>>,
-	sink: HostSink,
-	displaced: Option<HostSink>,
+	slot: &'static RwLock<Option<HostSinkHandle>>,
+	sink: HostSinkHandle,
+	displaced: Option<HostSinkHandle>,
 }
 
 impl HostSinkRegistration {
-	fn install(slot: &'static RwLock<Option<HostSink>>, sink: HostSink) -> Self {
+	fn install(slot: &'static RwLock<Option<HostSinkHandle>>, sink: HostSinkHandle) -> Self {
 		// `replace` hands the previous sink back rather than dropping it here,
 		// so no host code runs under the write lock.
 		let displaced = slot
@@ -316,7 +695,7 @@ where
 
 /// Hands each event to the sink installed by [`set_host_sink`].
 struct HostSinkLayer {
-	sink: &'static RwLock<Option<HostSink>>,
+	sink: &'static RwLock<Option<HostSinkHandle>>,
 }
 
 impl<S: Subscriber> Layer<S> for HostSinkLayer {
@@ -335,7 +714,7 @@ impl<S: Subscriber> Layer<S> for HostSinkLayer {
 		// A marked target names its own condition, so it is the marker. Anything
 		// else reaches a host only for being a warning, so the marker names the
 		// level and the detail keeps the module that raised it.
-		let (marker, detail) = if meta.target().starts_with(HOST_MARKER_PREFIX) {
+		let (marker, detail) = if meta.target().starts_with(markers::HOST_MARKER_PREFIX) {
 			(meta.target().to_string(), visitor.detail())
 		} else {
 			(
@@ -343,13 +722,17 @@ impl<S: Subscriber> Layer<S> for HostSinkLayer {
 				visitor.describe(meta.target()),
 			)
 		};
-		IN_HOST_SINK.with(|inside| inside.set(true));
+		IN_HOST_SINK.set(true);
 		let _reentry = HostSinkReentry;
-		sink(&marker, truncate_to_chars(&detail, HOST_SINK_DETAIL_MAX_CHARS));
+		sink.log(&marker, truncate_to_chars(&detail, HOST_SINK_DETAIL_MAX_CHARS));
 	}
 }
 
-fn truncate_to_chars(text: &str, max_chars: usize) -> &str {
+/// The first `max_chars` characters of `text`, as a slice.
+///
+/// Bounds what a detail may carry across the boundary, on the tracing path and
+/// on the bridge path alike.
+pub(crate) fn truncate_to_chars(text: &str, max_chars: usize) -> &str {
 	match text.char_indices().nth(max_chars) {
 		Some((end, _)) => &text[..end],
 		None => text,
@@ -445,234 +828,7 @@ fn emit(level: Level, line: &str) {
 
 /// Test helpers for code whose logging reaches the host sink.
 #[cfg(test)]
-pub mod testing {
-	use super::*;
-
-	/// Runs `emit` with the host sink layer on this thread and returns each line
-	/// it forwards as `marker detail`.
-	pub fn host_sink_lines(emit: impl FnOnce()) -> Vec<String> {
-		// A global default stops tracing-core from caching a callsite as never
-		// enabled when a thread with no subscriber registers it first.
-		init();
-		let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
-		let recorded = lines.clone();
-		let sink: HostSink = Arc::new(move |marker, detail| {
-			recorded.lock().unwrap().push(format!("{marker} {detail}"));
-		});
-		// Leaked so each call gets its own slot and parallel tests cannot share a sink.
-		let slot: &'static RwLock<Option<HostSink>> = Box::leak(Box::new(RwLock::new(Some(sink))));
-		tracing::subscriber::with_default(
-			subscriber(reload::Layer::new(LevelFilter::OFF).0, slot),
-			emit,
-		);
-		core::mem::take(&mut *lines.lock().unwrap())
-	}
-
-	/// Calls the sink `registration` holds, wherever the process-wide slot points now.
-	pub fn forward(registration: &HostSinkRegistration, marker: &str, detail: &str) {
-		(registration.sink)(marker, detail);
-	}
-}
+pub mod testing;
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-	use std::sync::Mutex;
-
-	/// The host sink is process-wide, so a test that installs one has to own it
-	/// for the whole of its run or a sibling's teardown reads as its own.
-	static SINK_TESTS: Mutex<()> = Mutex::new(());
-
-	/// The floor must stay at `ERROR` so a host that never calls
-	/// `setLogLevel` still sees protocol violations, and a typo must not be
-	/// able to silence them.
-	/// A marked event reaches the host's sink even though the level filter is
-	/// at its default, which is what an ordinary `warn!` cannot do.
-	#[test]
-	fn a_marked_event_reaches_the_host_sink_at_the_default_level() {
-		let _owned = SINK_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-		init();
-		set_level(DEFAULT_LEVEL);
-		let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
-		let recorder = seen.clone();
-		let _sink = set_host_sink(Arc::new(move |marker: &str, detail: &str| {
-			recorder.lock().unwrap().push((marker.to_string(), detail.to_string()));
-		}));
-
-		tracing::warn!(target: "truapi.test.marker", "something a host operator needs to see");
-		tracing::warn!(target: "truapi::test", "routine crate traffic");
-
-		// Filtered rather than compared whole: other tests in this binary share
-		// the subscriber and can raise their own marked events.
-		let seen = seen.lock().unwrap().clone();
-		assert!(
-			seen.contains(&(
-				"truapi.test.marker".to_string(),
-				"something a host operator needs to see".to_string()
-			)),
-			"the sink missed the marked event with the default ERROR filter in place: {seen:?}",
-		);
-		assert!(
-			!seen.iter().any(|(marker, _)| marker == "truapi::test"),
-			"an unmarked event reached the host sink: {seen:?}",
-		);
-
-		// Leave no sink behind for other tests in this binary.
-		*HOST_SINK.write().unwrap() = None;
-	}
-
-	/// A sink that logs is a host writing its own log, so it must not be able
-	/// to drive the layer back into itself. A global subscriber takes a path
-	/// with no reentrancy guard of its own, so the layer carries one.
-	#[test]
-	fn an_event_raised_inside_the_sink_does_not_re_enter_it() {
-		let _owned = SINK_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-		init();
-		set_level(DEFAULT_LEVEL);
-		let depth = Arc::new(Mutex::new(0usize));
-		let recorder = depth.clone();
-		let _sink = set_host_sink(Arc::new(move |_marker: &str, _detail: &str| {
-			*recorder.lock().unwrap() += 1;
-			// A plain warning, not a marked one: a host shipping these onward
-			// logs on the way, and every warning in the process reaches this
-			// sink, so this is the path that actually recurses in production.
-			tracing::warn!("raised from inside the sink");
-			tracing::info!(target: "truapi.test.echo", "and a marked one");
-		}));
-
-		tracing::info!(target: "truapi.test.reentrancy", "one marked event");
-
-		assert_eq!(*depth.lock().unwrap(), 1, "the event the sink raised re-entered the sink",);
-
-		tracing::warn!("one plain warning");
-
-		assert_eq!(*depth.lock().unwrap(), 2, "the sink re-entered on a plain warning",);
-
-		// Leave no sink behind for other tests in this binary.
-		*HOST_SINK.write().unwrap() = None;
-	}
-
-	/// The host filter has no level opinion of its own, so without a hint it
-	/// would pin the process-wide max level at `TRACE` and cost every `debug!`
-	/// in every crate the static check that cuts it before any dispatch.
-	#[test]
-	fn the_host_filter_does_not_raise_the_process_max_level() {
-		init();
-		set_level(DEFAULT_LEVEL);
-		assert_eq!(LevelFilter::current(), HOST_MARKER_MAX_LEVEL);
-	}
-
-	/// A dependency's warnings are not a host's business, and the reentrancy
-	/// guard is thread-local, so admitting every crate's would let any of them
-	/// drive the sink back into itself from a thread the guard cannot see.
-	#[test]
-	fn a_warning_from_another_crate_does_not_reach_the_host_sink() {
-		let lines = testing::host_sink_lines(|| {
-			tracing::warn!(target: "subxt::backend", "a dependency warning");
-			tracing::warn!(target: "truapi::probe", "a warning of our own");
-		});
-
-		assert!(
-			!lines.iter().any(|line| line.contains("a dependency warning")),
-			"a dependency's warning reached the host sink: {lines:?}",
-		);
-		assert!(
-			lines.iter().any(|line| line.contains("a warning of our own")),
-			"our own warning did not reach the host sink: {lines:?}",
-		);
-	}
-
-	#[test]
-	fn parse_level_defaults_to_the_error_floor() {
-		assert_eq!(DEFAULT_LEVEL, LevelFilter::ERROR);
-		assert_eq!(parse_level("nonsense"), DEFAULT_LEVEL);
-		assert_eq!(parse_level(""), DEFAULT_LEVEL);
-	}
-
-	/// Silencing the channel stays possible, but only on purpose.
-	#[test]
-	fn parse_level_silences_only_on_an_explicit_request() {
-		assert_eq!(parse_level("off"), LevelFilter::OFF);
-		assert_eq!(parse_level("OFF"), LevelFilter::OFF);
-		assert_eq!(parse_level("none"), LevelFilter::OFF);
-	}
-
-	/// The console stays at `ERROR` by default, so warnings reach a native
-	/// host only through the sink, and routine chatter must not.
-	#[test]
-	fn the_host_sink_receives_warnings_and_errors_only() {
-		let lines = testing::host_sink_lines(|| {
-			tracing::info!(target: "truapi::chain", "routine");
-			tracing::warn!(target: "truapi::chain", kind = "Unavailable", "chain call failed");
-			tracing::error!(target: "truapi::chain", "undecodable frame");
-		});
-		assert_eq!(
-			lines,
-			vec![
-				"truapi.tracing.warn truapi::chain: chain call failed {kind=\"Unavailable\"}",
-				"truapi.tracing.error truapi::chain: undecodable frame",
-			]
-		);
-	}
-
-	/// A runtime that is torn down must stop forwarding to its host, but must
-	/// not silence the runtime that replaced it.
-	#[test]
-	fn dropping_a_registration_removes_only_its_own_sink() {
-		static SINK: RwLock<Option<HostSink>> = RwLock::new(None);
-		let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
-		let recording = |name: &'static str| -> HostSink {
-			let recorded = lines.clone();
-			Arc::new(move |_marker, _detail| recorded.lock().unwrap().push(name))
-		};
-		let warn_through_sink = || {
-			let subscriber = Registry::default()
-				.with(HostSinkLayer { sink: &SINK }.with_filter(HOST_SINK_LEVEL));
-			tracing::subscriber::with_default(subscriber, || tracing::warn!("chain call failed"));
-		};
-
-		let first = HostSinkRegistration::install(&SINK, recording("first"));
-		let second = HostSinkRegistration::install(&SINK, recording("second"));
-		drop(first);
-		warn_through_sink();
-		drop(second);
-		warn_through_sink();
-
-		// Dropping the one that does not own the slot changes nothing, and
-		// dropping the owner puts back what it displaced. Restoring is what
-		// lets a host install before the rest of its startup: a runtime that
-		// fails to start leaves the one already running still logging.
-		//
-		// The second line here is the cost of that: `first` was already
-		// dropped, so its sink is put back with nobody behind it. A native
-		// host's sink holds its callbacks weakly and goes quiet when its
-		// runtime does, so a restored sink with no runtime says nothing.
-		assert_eq!(*lines.lock().unwrap(), vec!["second", "first"]);
-	}
-
-	/// A host exception message is unbounded and leaves the device, so the
-	/// sink caps it without splitting a character.
-	#[test]
-	fn the_host_sink_bounds_the_detail_in_characters() {
-		let reason = "\u{e9}".repeat(10_000);
-		let lines = testing::host_sink_lines(|| {
-			tracing::warn!(target: "truapi::chain", "{reason}");
-		});
-
-		let detail: String = format!("truapi::chain: {reason}")
-			.chars()
-			.take(HOST_SINK_DETAIL_MAX_CHARS)
-			.collect();
-		assert_eq!(lines, vec![format!("truapi.tracing.warn {detail}")]);
-	}
-
-	#[test]
-	fn parse_level_reads_each_named_level() {
-		assert_eq!(parse_level("error"), LevelFilter::ERROR);
-		assert_eq!(parse_level("warn"), LevelFilter::WARN);
-		assert_eq!(parse_level("warning"), LevelFilter::WARN);
-		assert_eq!(parse_level("info"), LevelFilter::INFO);
-		assert_eq!(parse_level("debug"), LevelFilter::DEBUG);
-		assert_eq!(parse_level("trace"), LevelFilter::TRACE);
-	}
-}
+mod tests;

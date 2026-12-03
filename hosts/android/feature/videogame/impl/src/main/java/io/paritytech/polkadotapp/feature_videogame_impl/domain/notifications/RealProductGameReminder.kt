@@ -1,21 +1,27 @@
 package io.paritytech.polkadotapp.feature_videogame_impl.domain.notifications
 
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
+import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.feature_products_api.domain.game.ProductGameReminder
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
+import io.paritytech.polkadotapp.feature_products_api.model.ProductIdSerializer
 import io.paritytech.polkadotapp.feature_videogame_impl.VideoGameNotificationPublisher
 import io.paritytech.polkadotapp.feature_videogame_impl.data.notifications.VideoGameSettingsPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import uniffi.truapi.GameReminderPermission
+import uniffi.truapi.HostRemindNextGameResponse
+import uniffi.truapi.ProductId
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 @Serializable
-data class ScheduledProductGame(val productId: String, val startsAtMillis: Long)
+data class ScheduledProductGame(
+    @Serializable(with = ProductIdSerializer::class) val productId: ProductId,
+    val startsAtMillis: Long,
+)
 
 private val PRODUCT_GAME_START_GRACE = 30.seconds
 
@@ -48,21 +54,26 @@ class RealProductGameReminder @Inject constructor(
     fun currentlyScheduled(): List<ScheduledProductGame> = preferences.getScheduledProductGames()
 
     fun scheduledFor(productId: ProductId): ScheduledProductGame? =
-        currentlyScheduled().firstOrNull { it.productId == productId.value }
+        currentlyScheduled().firstOrNull { it.productId == productId }
 
     override fun scheduledStartFor(productId: ProductId): Long? = scheduledFor(productId)?.startsAtMillis
 
-    // An alarm needs both notifications and exact alarms; without exact alarms a notification still reminds.
-    override suspend fun schedule(productId: ProductId, startsAtMillis: Long): Result<Unit> = requestLock.withLock {
-        val leadMillis = startsAtMillis - now()
-        osAccess.requestNotifications().map {
-            osAccess.requestExactAlarms()
-            lock.withLock { add(ScheduledProductGame(productId.value, startsAtMillis)) }
-            if (leadMillis >= CALENDAR_MIN_LEAD.inWholeMilliseconds && osAccess.requestCalendar()) {
-                calendar.addGame(startsAtMillis)
-            }
-        }.onFailure { telemetry.report(GameReminderEvent.NotScheduled(productId, startsAtMillis, GameReminderSkipReason.NOT_AUTHORIZED)) }
-    }
+    override suspend fun schedule(productId: ProductId, startsAtMillis: Long): Result<HostRemindNextGameResponse> =
+        requestLock.withLock {
+            osAccess.requestNotifications()
+                .flatMap { osAccess.requestExactAlarms() }
+                .flatMap { osAccess.requestCalendar() }
+                .map {
+                    lock.withLock { add(ScheduledProductGame(productId, startsAtMillis)) }
+                    calendar.addGame(startsAtMillis)
+                    EVERY_PERMISSION_GRANTED
+                }
+                .onFailure { failure ->
+                    lock.withLock { scheduledFor(productId)?.also(::remove) }
+                    val reason = (failure as? ReminderPermissionRefused)?.skipReason ?: GameReminderSkipReason.FAILED
+                    telemetry.report(GameReminderEvent.NotScheduled(productId, startsAtMillis, reason))
+                }
+        }
 
     override suspend fun cancel(productId: ProductId) {
         cancelHeld(productId)
@@ -112,8 +123,12 @@ class RealProductGameReminder @Inject constructor(
     private fun now() = timeProvider.now().toEpochMilliseconds()
 
     private companion object {
-        val CALENDAR_MIN_LEAD = 1.hours
+        val EVERY_PERMISSION_GRANTED = HostRemindNextGameResponse(
+            alarm = GameReminderPermission.GRANTED,
+            notifications = GameReminderPermission.GRANTED,
+            calendar = GameReminderPermission.GRANTED,
+        )
     }
 }
 
-fun ScheduledProductGame.product(): ProductId = ProductId.fromStoredValue(productId)
+fun ScheduledProductGame.product(): ProductId = productId

@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import Keystore_iOS
 import Testing
@@ -6,8 +7,8 @@ import Testing
 @MainActor
 @Suite("Product game reminder center reporting")
 struct ProductGameReminderReportingTests {
-    private let productId = "game.dot"
-    private let other = "other.dot"
+    private let productId = try! ProductId("game.dot")
+    private let other = try! ProductId("other.dot")
     private let startsAt = Date(timeIntervalSince1970: 2_000_000_000)
 
     private func makeSUT(
@@ -40,6 +41,29 @@ struct ProductGameReminderReportingTests {
                     startsAt: startsAt,
                     occurredAt: startsAt.addingTimeInterval(-3_600),
                     tags: ["host.app_state": "active"]
+                )
+            ]
+        )
+    }
+
+    @Test("A refused schedule drops the held reminder and is reported with its refusal, never as a cancel")
+    func reportsRefusalWithoutCancel() async {
+        let (center, fakes) = makeSUT(now: startsAt.addingTimeInterval(-3_600))
+        await center.schedule(productId: productId, startsAt: startsAt, addCalendarEvent: false)
+        let refusedStart = startsAt.addingTimeInterval(600)
+
+        center.refuse(productId: productId, startsAt: refusedStart, reason: .calendarRefused)
+
+        #expect(center.slots.isEmpty)
+        #expect(fakes.alarm(for: productId).cancelCount == 1)
+        #expect(
+            fakes.recorder.events == [
+                expectedReminderHostEvent(
+                    "not_scheduled",
+                    productId: productId,
+                    startsAt: refusedStart,
+                    occurredAt: startsAt.addingTimeInterval(-3_600),
+                    tags: ["reminder.skip_reason": "calendar_refused"]
                 )
             ]
         )

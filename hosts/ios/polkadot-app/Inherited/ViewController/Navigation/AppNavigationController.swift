@@ -4,6 +4,10 @@ import UIKitExt
 
 protocol HiddableBarWhenPushed: AnyObject {}
 
+protocol NavigationBarHiding: AnyObject {
+    var hidesNavigationBar: Bool { get }
+}
+
 protocol NavigationDependable: AnyObject {
     var navigationControlling: NavigationControlling? { get set }
 }
@@ -104,6 +108,9 @@ class AppNavigationController: UINavigationController {
             tint: tint
         )
     }
+
+    /// Called as the stack is about to show `viewController`, so a subclass can follow the stack.
+    func navigationWillShow(_: UIViewController) {}
 }
 
 // MARK: - Private
@@ -142,7 +149,8 @@ private extension AppNavigationController {
     }
 
     func updateNavigationBarState(in viewController: UIViewController) {
-        let isHidden = (viewController is HiddableBarWhenPushed)
+        let isHidden = viewController is HiddableBarWhenPushed
+            || (viewController as? NavigationBarHiding)?.hidesNavigationBar == true
         setNavigationBarHidden(isHidden, animated: true)
 
         guard
@@ -194,6 +202,7 @@ extension AppNavigationController: UINavigationControllerDelegate {
     ) {
         updateNavigationBarState(in: viewController)
         setupBackButtonItem(for: viewController)
+        navigationWillShow(viewController)
         transitionObserver?.appNavigationController(
             self,
             willShow: viewController,

@@ -8,13 +8,14 @@ use std::sync::Arc;
 
 use futures::{StreamExt, stream::BoxStream};
 use subxt::{ext::scale_value::Value, storage::dynamic, utils::H256};
+use trinity_stack::{Chain, Descriptor, Document};
 use truapi_provider::{ChainSource, EmbeddedChainProvider, platform::ChainProvider};
 
 use crate::{
+	Spawner,
 	chain::{DecodedEntryChanges, StorageWatchError, WatchedHead, WatchedStorage},
 	chain_runtime::{ChainRuntime, RuntimeChainProvider, RuntimeFailure},
 	platform::JsonRpcConnection,
-	subscription::Spawner,
 };
 
 const ASSET_HUB_WS: &str = "wss://paseo-asset-hub-next-rpc.polkadot.io";
@@ -22,7 +23,7 @@ const ASSET_HUB_GENESIS: &str = "4349b00e54897e21196fd331015fc5be0f14e118beb0375
 
 /// Longest wait for one head's report: a finalized head can take several
 /// block times to arrive.
-const REPORT_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(120);
+const REPORT_TIMEOUT: core::time::Duration = core::time::Duration::from_mins(2);
 
 /// Accounts watched in the batch test, which is more than any watch the core
 /// starts today.
@@ -67,12 +68,26 @@ pub fn live_asset_hub(genesis: H256) -> ChainRuntime {
 	ChainRuntime::new(Arc::new(SingleNodeChainProvider(provider)), tokio_spawner())
 }
 
+/// The chain runtime over the first RPC node of each of `chains`, its tasks
+/// on the test's runtime.
+pub fn live_chains<'a>(chains: impl IntoIterator<Item = &'a Chain>) -> ChainRuntime {
+	let provider = chains.into_iter().fold(EmbeddedChainProvider::builder(), |builder, chain| {
+		let url = chain.rpc[0].parse().expect("a stack chain's RPC node is a URL");
+		builder.chain(chain.genesis(), ChainSource::rpc_node(url))
+	});
+	ChainRuntime::new(Arc::new(SingleNodeChainProvider(provider.build())), tokio_spawner())
+}
+
+/// The descriptor of the `paseo-next-v2` stack the repository bundles.
+pub fn bundled_paseo_next_v2() -> Descriptor {
+	let bytes = include_bytes!("../../../../../../stacks/paseo-next-v2.json");
+	let document = Document::parse(bytes).expect("the bundled paseo-next-v2 stack parses");
+	document.descriptor().clone()
+}
+
 /// Runs tasks on the test's tokio runtime.
 pub fn tokio_spawner() -> Spawner {
-	let handle = tokio::runtime::Handle::current();
-	Arc::new(move |task| {
-		handle.spawn(task);
-	})
+	Spawner::new(tokio::runtime::Handle::current())
 }
 
 /// The next report of `changes`, failing the test on an error or a stall.
@@ -101,7 +116,7 @@ async fn first_three_timestamps_at(head: WatchedHead) -> Vec<(u64, u64)> {
 /// Each report is a later block with a later timestamp, so the watch follows
 /// the chain and reports each new value.
 fn assert_increasing(timestamps: &[(u64, u64)]) {
-	for pair in timestamps.windows(2) {
+	for pair in timestamps.array_windows::<2>() {
 		assert!(pair[1].0 > pair[0].0 && pair[1].1 > pair[0].1, "{timestamps:?}");
 	}
 }

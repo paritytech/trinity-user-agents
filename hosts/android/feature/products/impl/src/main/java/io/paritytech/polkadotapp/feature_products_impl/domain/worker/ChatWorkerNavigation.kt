@@ -10,16 +10,16 @@ import io.paritytech.polkadotapp.common.presentation.notification.AppNotifier
 import io.paritytech.polkadotapp.common.presentation.notification.error
 import io.paritytech.polkadotapp.common.presentation.screens.MessageDisplay
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatActiveTracker
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import uniffi.truapi.ProductId
 import javax.inject.Inject
 
 /**
- * Where a chat worker's `navigateTo` goes, on either runtime: through the app's deeplink handler,
+ * Where a chat worker's `navigateTo` goes: through the app's deeplink handler,
  * and only while the person is looking at that product's chat. The script keeps running while the
  * chat is closed, so a background bot could otherwise pull them off any screen.
  */

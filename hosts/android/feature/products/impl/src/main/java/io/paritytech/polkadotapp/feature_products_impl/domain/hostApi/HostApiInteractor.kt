@@ -44,7 +44,6 @@ import io.paritytech.polkadotapp.feature_products_api.domain.deriveEntropy.Deriv
 import io.paritytech.polkadotapp.feature_products_api.domain.sponsoring.PreimageSubmitSponsoring
 import io.paritytech.polkadotapp.feature_products_api.domain.sponsoring.StatementStoreSubmissionSponsoring
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SignedTransaction
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
@@ -84,6 +83,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import timber.log.Timber
+import uniffi.truapi.ProductId
 import javax.inject.Inject
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -173,8 +173,7 @@ class HostApiInteractor @Inject constructor(
     ): Result<SignedTransaction> {
         return signingAccountFor(signingRequestBody).flatMap { signingAccount ->
             productSigningScreenLauncher.awaitDecision(
-                requesterName = callingProductId.value,
-                requesterIconUrl = "",
+                requester = callingProductId,
                 signingRequestBody = signingRequestBody,
                 signingAccount = signingAccount,
             )
@@ -265,7 +264,7 @@ class HostApiInteractor @Inject constructor(
             return Result.failure(ProductPermissionDeniedException(permission))
         }
 
-        return publishNotificationAuthorized(callingProductId, text, deeplink, scheduledAt)
+        return publishNotificationAuthorized(callingProductId, title = null, text, deeplink, scheduledAt)
     }
 
     suspend fun cancelNotification(callingProductId: ProductId, notificationId: NotificationId): Result<Unit> {
@@ -321,7 +320,7 @@ class HostApiInteractor @Inject constructor(
 
     suspend fun requestNftPurseReadDecision(
         callingProductId: ProductId,
-        ownerProductId: String?,
+        ownerProductId: ProductId?,
     ): Result<PermissionDecision> = runCatching {
         permissionRequester.prompt(callingProductId, ProductPermission.NftPurseRead(ownerProductId))
     }
@@ -358,16 +357,17 @@ class HostApiInteractor @Inject constructor(
 
     suspend fun publishNotificationAuthorized(
         callingProductId: ProductId,
+        title: String?,
         text: String,
         deeplink: String?,
         scheduledAt: Instant?
     ): Result<NotificationId> {
         return if (scheduledAt == null) {
             val id = NotificationId.generate(callingProductId)
-            productNotificationPublisher.publishNotification(id.value, text, deeplink)
+            productNotificationPublisher.publishNotification(id, callingProductId, title, text, deeplink, scheduledAt = null)
             Result.success(id)
         } else {
-            productNotificationScheduler.schedule(callingProductId, text, deeplink, scheduledAt)
+            productNotificationScheduler.schedule(callingProductId, title, text, deeplink, scheduledAt)
         }
     }
 

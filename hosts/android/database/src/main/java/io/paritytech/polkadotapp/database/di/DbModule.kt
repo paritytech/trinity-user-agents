@@ -18,13 +18,13 @@ import io.paritytech.polkadotapp.database.dao.ChatRequestDao
 import io.paritytech.polkadotapp.database.dao.ChatRequestSyncStateDao
 import io.paritytech.polkadotapp.database.dao.ChatRoomDao
 import io.paritytech.polkadotapp.database.dao.ChatSearchRecentDao
+import io.paritytech.polkadotapp.database.dao.ChatSeenDao
 import io.paritytech.polkadotapp.database.dao.CoinDao
 import io.paritytech.polkadotapp.database.dao.ContactDao
 import io.paritytech.polkadotapp.database.dao.ContactDeviceDao
 import io.paritytech.polkadotapp.database.dao.ExternalPaymentDao
 import io.paritytech.polkadotapp.database.dao.FileDownloadDao
 import io.paritytech.polkadotapp.database.dao.FileUploadDao
-import io.paritytech.polkadotapp.database.dao.PocketCardDao
 import io.paritytech.polkadotapp.database.dao.ProductDao
 import io.paritytech.polkadotapp.database.dao.ProductFundingOperationDao
 import io.paritytech.polkadotapp.database.dao.ProductIntegrationDao
@@ -173,6 +173,10 @@ class DbModule {
 
     @Provides
     @Singleton
+    fun provideChatSeenDao(appDatabase: AppDatabase): ChatSeenDao = appDatabase.chatSeenDao()
+
+    @Provides
+    @Singleton
     fun provideChatRequestSyncStateDao(appDatabase: AppDatabase): ChatRequestSyncStateDao = appDatabase.chatRequestSyncStateDao()
 
     @Provides
@@ -194,10 +198,6 @@ class DbModule {
     @Provides
     @Singleton
     fun provideProductIntegrationDao(appDatabase: AppDatabase): ProductIntegrationDao = appDatabase.productIntegrationDao()
-
-    @Provides
-    @Singleton
-    fun providePocketCardDao(appDatabase: AppDatabase): PocketCardDao = appDatabase.pocketCardDao()
 
     @Provides
     @Singleton

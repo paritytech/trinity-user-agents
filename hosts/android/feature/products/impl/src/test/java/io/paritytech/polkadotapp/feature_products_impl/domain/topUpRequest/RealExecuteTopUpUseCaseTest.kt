@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.Chain
 import io.paritytech.polkadotapp.chains.network.binding.Balance
 import io.paritytech.polkadotapp.chains.network.binding.intoBalance
+import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
 import io.paritytech.polkadotapp.feature_account_api.domain.model.MetaAccount
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinPrivateKey
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageTransferDetection
@@ -12,9 +13,7 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ClaimReceive
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinageAssetValueUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.OnboardingUseCase
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.serialization.DerivationIndexWire
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.serialization.toDomain
+import io.paritytech.polkadotapp.feature_products_api.model.productIdFromHost
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
 import io.paritytech.polkadotapp.feature_transactions.api.domain.model.TransactionSignerSource
 import io.paritytech.polkadotapp.test_shared.whenever
@@ -27,6 +26,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mock
+import uniffi.truapi.ProductId
 import java.math.BigDecimal
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.ExperimentalTime
@@ -219,7 +219,7 @@ class RealExecuteTopUpUseCaseTest {
         useCase.execute(fixture.operation, resolved(fixture.source)).toList()
 
     private fun onboardOperation(startedAt: Instant = OPENED) = operation(
-        source = PaymentTopUpSource.ProductAccount(DerivationIndexWire.Plain(0u).toDomain().getOrThrow()),
+        source = PaymentTopUpSource.ProductAccount(DerivationIndex32.fromUInt(0u)),
         startedAt = startedAt,
     )
 
@@ -252,8 +252,8 @@ class RealExecuteTopUpUseCaseTest {
         val DOT_TLD: DotNsTld = requireNotNull(DotNsTld.parse("dot"))
 
         val ID = topUpId("topup-1")
-        val PRODUCT: ProductId = ProductId.fromString("alice.dot", DOT_TLD).getOrThrow()
-        val OTHER_PRODUCT: ProductId = ProductId.fromString("bob.dot", DOT_TLD).getOrThrow()
+        val PRODUCT: ProductId = productIdFromHost("alice.dot", DOT_TLD).getOrThrow()
+        val OTHER_PRODUCT: ProductId = productIdFromHost("bob.dot", DOT_TLD).getOrThrow()
         val REQUESTED: Balance = 100.intoBalance()
         val OPENED: Instant = Instant.fromEpochSeconds(1_000_000)
     }
@@ -275,10 +275,10 @@ private class FakeClaimReceivedCoinsUseCase : ClaimReceivedCoinsUseCase {
         coinKeys: List<CoinPrivateKey>,
         groupId: CoinageOperationGroupId,
         retryUntil: Instant,
-    ): Flow<CoinageTransferDetection> {
+    ): Flow<Result<CoinageTransferDetection>> {
         this.groupId = groupId
 
-        return flow { states.forEach { emit(it) } }
+        return flow { states.forEach { emit(Result.success(it)) } }
     }
 }
 

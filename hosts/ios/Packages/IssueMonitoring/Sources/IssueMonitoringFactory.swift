@@ -1,4 +1,7 @@
 import Foundation
+#if SENTRY_ENABLED
+    import Sentry
+#endif
 
 public enum IssueMonitoringFactory {
     /// Returns the reporting service the current build can support. Callers stay
@@ -25,6 +28,7 @@ public enum IssueMonitoringFactory {
     }
 
     /// Log sink for the service `createService(dsn:)` starts, or nil when that service is a no-op.
+    /// The sink writes to the logger of whichever SDK is running when it logs.
     public static func createLogSink(dsn: String) -> HostLogSink? {
         #if SENTRY_ENABLED
             dsn.isEmpty ? nil : SentryHostLogSink()
@@ -47,7 +51,7 @@ public enum IssueMonitoringFactory {
         )
     }
 
-    /// Records typed native host lifecycle events; builds without reporting support receive a no-op recorder.
+    /// Records typed native host events; builds without reporting support receive a no-op recorder.
     public static func createHostEventRecorder() -> HostEventRecording {
         #if SENTRY_ENABLED
             SentryHostEventRecorder()
@@ -72,11 +76,16 @@ public enum IssueMonitoringFactory {
     }
 
     /// Reports through the SDK `IssueMonitoringServiceProtocol.setup()` started; a no-op until then and in Release.
+    ///
+    /// An issue leaves as a host event, so it carries the same origin tags as
+    /// every other host event and reaches the backend through one sender.
     public static func createReporter() -> IssueReporting {
-        #if SENTRY_ENABLED
-            SentryIssueReporter()
-        #else
-            NoopIssueReporter()
-        #endif
+        guard isReportingSupported else { return NoopIssueReporter() }
+
+        return HostEventIssueReporter(
+            recorder: createHostEventRecorder(),
+            origin: .current,
+            monotonicMilliseconds: { HostEventClock.monotonicMilliseconds() }
+        )
     }
 }

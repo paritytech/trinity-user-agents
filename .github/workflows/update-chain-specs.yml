@@ -1,13 +1,14 @@
 name: Refresh Chain Specs
 
-# Refresh the smoldot chain specs bundled in truapi-provider (fresh relay
-# lightSyncState checkpoints and genesis stateRootHash). The refresh only
-# reaches consumers after a new @parity/truapi-provider is published, so this
-# runs weekly rather than hourly.
+# Refresh the smoldot chain specs bundled in truapi-provider. Every run moves the relays' warp-sync
+# checkpoints, so a spec whose genesis is unchanged is refreshed once a week, by the week's first
+# scheduled run that gets to open a PR. A spec whose chain restarted from genesis is refreshed the
+# next day, since a stale genesis stops smoldot from syncing that chain. update-stacks.yml refreshes
+# the stack descriptors in a PR of its own.
 on:
   schedule:
-    # Mondays at 00:00 UTC.
-    - cron: "0 0 * * 1"
+    # Daily at 01:00 UTC.
+    - cron: "0 1 * * *"
   workflow_dispatch:
     inputs:
       skip_bootnode_check:
@@ -21,8 +22,31 @@ permissions:
   pull-requests: write
 
 jobs:
+  branch:
+    name: Find an open refresh PR
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      open: ${{ steps.pull-request.outputs.open }}
+    steps:
+      - name: Find an open refresh PR
+        id: pull-request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          open="$(gh pr list --repo "$GITHUB_REPOSITORY" --head auto/chain-spec-update --state open \
+            --json number --jq length)"
+          if [ "$open" -gt 0 ]; then
+            echo "::notice::the refresh PR from auto/chain-spec-update is open; merge or close it to resume the scheduled refresh"
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          fi
+
   update:
     name: Update Chain Specs
+    needs: branch
+    if: ${{ !cancelled() && needs.branch.result != 'failure' && needs.branch.outputs.open != 'true' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -36,11 +60,26 @@ jobs:
       - name: Refresh chain specs
         run: bash scripts/update-chain-specs.sh
         env:
-          # The weekly refresh keeps its own bootnodes. A dispatch decides.
+          # A scheduled refresh leaves the bootnodes unchanged. A dispatch uses its input.
           SKIP_BOOTNODE_CHECK: ${{ github.event_name == 'schedule' && 'true' || inputs.skip_bootnode_check }}
 
+      - name: Limit checkpoint-only refreshes to one a week
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for spec in $(git diff --name-only --diff-filter=M -- rust/crates/truapi-provider/networks/); do
+            head_genesis="$(git show "HEAD:$spec" | jq -r .genesis.stateRootHash)"
+            if [ "$head_genesis" = "$(jq -r .genesis.stateRootHash "$spec")" ]; then
+              bash scripts/defer-checkpoint-refresh.sh "$spec"
+            fi
+          done
+
+      # A spec that failed to refresh still lets the PR open with the ones that did, and leaves
+      # the run red.
       - name: Check for changes
         id: diff
+        if: ${{ !cancelled() }}
         run: |
           if git diff --quiet rust/crates/truapi-provider/networks/; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -48,29 +87,35 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Write changeset
+        if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
+        run: bash scripts/write-refresh-changeset.sh "$GITHUB_RUN_ID"
+
       - name: Create Pull Request
-        if: steps.diff.outputs.changed == 'true'
+        if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
         with:
-          title: "chore(truapi-provider): refresh bundled chain specs"
+          title: "chore: refresh bundled chain specs"
           body: |
-            Automated refresh of the smoldot chain specs bundled in truapi-provider.
+            Automated refresh of the smoldot chain specs bundled in truapi-provider, with the
+            changeset they need.
 
-            This branch is force-pushed on every run, so the newest head can end up with no
-            checks attached even though earlier ones had them. If none are shown below, push an
-            empty commit before merging rather than assuming the suite passed.
+            The scheduled refresh leaves this branch alone while this PR is open, so a commit
+            pushed to it stays and a queued merge is not disturbed. Merge or close this PR to
+            resume it. A manual run rebuilds the branch from main regardless and drops pushed
+            commits.
+            The newest head can also end up with no checks attached even though earlier ones had
+            them. If none are shown below, push an empty commit before merging rather than
+            assuming the suite passed.
 
-            If `every_catalog_genesis_hash_matches_its_bundled_spec` fails, a chain has been
-            re-genesised and its `genesis_hex` in `rust/crates/truapi-provider/src/networks.rs`
-            needs updating too. The refresh only rewrites the specs, never the catalog constants.
-            The failure names the network and service, and prints the hash the refreshed spec
-            derives to on the left and the stale catalog constant on the right. Copy the left one
-            into `networks.rs`, and update any consumer that pins the old hash.
+            If `paseo_chains_keep_their_genesis` fails, a refreshed public Paseo spec derives to
+            a chain other than Paseo: an endpoint in `scripts/update-chain-specs.sh` serves
+            another chain. Do not merge until that endpoint is replaced.
 
             Merging this publishes a dev snapshot of `@parity/truapi-provider` automatically
             (dev-publish.yml triggers on chain-spec changes landing on main). Consumers still
             need to bump to the new snapshot to pick up the refresh.
           branch: auto/chain-spec-update
-          commit-message: "chore(truapi-provider): refresh bundled chain specs"
+          commit-message: "chore: refresh bundled chain specs"
           delete-branch: true
           labels: dependencies

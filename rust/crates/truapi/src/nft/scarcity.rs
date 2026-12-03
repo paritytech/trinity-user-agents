@@ -2,6 +2,8 @@
 //! the pallet's storage layout stays in here.
 
 mod chain;
+mod holdings;
+mod move_budget;
 mod oracle;
 mod policy;
 #[cfg(test)]
@@ -13,9 +15,11 @@ use std::sync::Arc;
 
 use subxt::utils::H256;
 
-pub use policy::{TRANSFER_POLICY, TRANSFER_WAIT_LIMIT_SECS, TransferParams};
+pub use holdings::ScarcityHoldings;
+pub use move_budget::{DestinationKind, MoveBudget, MoveBudgetSource, ScarcityMoveBudget};
+pub use policy::{TRANSFER_WAIT_LIMIT_SECS, TransferMode, TransferParams, TransferSigner};
 #[cfg(test)]
-pub use testing::ASSET_HUB_PIPELINE;
+pub use testing::{ASSET_HUB_PIPELINE, FixedMoveBudget};
 pub use tracker::{HoldingTracker, HoldingTrackerDeps};
 
 use self::{
@@ -23,7 +27,7 @@ use self::{
 	oracle::ScarcityTransferOracle,
 	policy::{ScarcityTransferPolicy, ScarcityTransferPolicyDeps},
 };
-use super::{ItemSigner, operation::nft_domain};
+use super::{ImportedSecretStore, ItemSigner, operation::nft_domain};
 use crate::{
 	chain::{ChainHeads, ExtrinsicService, WatchedStorage},
 	durable::DurableRegistry,
@@ -37,22 +41,28 @@ pub struct ScarcityTransfersDeps {
 	pub heads: Arc<dyn ChainHeads>,
 	/// Genesis of that chain.
 	pub genesis: H256,
-	/// Signs with item keys.
+	/// Signs with the item keys the host derives.
 	pub signer: Arc<dyn ItemSigner>,
+	/// Holds the secrets of imported item keys.
+	pub imported: ImportedSecretStore,
 	/// Builds the transfers.
 	pub extrinsics: Arc<ExtrinsicService>,
+	/// The fee-less move budget a fee-less transfer is checked against.
+	pub budget: Arc<dyn MoveBudgetSource>,
 }
 
-/// `registry` with the NFT domain, whose transfers the Scarcity oracle decides
-/// and the transfer policy builds.
+/// `registry` with the NFT domain on Asset Hub, whose transfers the Scarcity
+/// oracle decides and the transfer policy builds.
 pub fn with_scarcity_transfers(
 	registry: DurableRegistry,
 	deps: ScarcityTransfersDeps,
 ) -> DurableRegistry {
-	let ScarcityTransfersDeps { storage, heads, genesis, signer, extrinsics } = deps;
+	let ScarcityTransfersDeps { storage, heads, genesis, signer, imported, extrinsics, budget } =
+		deps;
 	let chain = Arc::new(ScarcityStorage::new(storage, heads, genesis));
-	let oracle = Arc::new(ScarcityTransferOracle::new(chain.clone(), genesis));
-	let policy_deps = ScarcityTransferPolicyDeps { chain, signer, extrinsics, genesis };
+	let oracle = Arc::new(ScarcityTransferOracle::new(chain.clone()));
+	let policy_deps =
+		ScarcityTransferPolicyDeps { chain, signer, imported, extrinsics, genesis, budget };
 	let policy = ScarcityTransferPolicy::new(policy_deps);
-	registry.with_domain(nft_domain(), oracle).with_policy(Arc::new(policy))
+	registry.with_domain(nft_domain(), genesis, oracle, Arc::new(policy))
 }

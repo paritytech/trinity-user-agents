@@ -177,6 +177,28 @@ jobs:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DSN_IOS: ${{ secrets.SENTRY_DSN_IOS }}
 
+  # The TestFlight build again, signed ad-hoc and put on the download page. It
+  # waits for TestFlight so it carries the same build number, and only runs
+  # once that build succeeded. A failure here leaves the announcement to say so.
+  adhoc:
+    name: Ad-hoc download
+    needs: [core-lookup, core, testflight]
+    if: ${{ !cancelled() && needs.testflight.outputs.succeeded == 'true' }}
+    uses: ./.github/workflows/ios-nightly-adhoc.yml
+    with:
+      ref: ${{ needs.core-lookup.outputs.sha }}
+      core_artifact: ios-nightly-core-${{ github.run_id }}
+      build_number: ${{ needs.testflight.outputs.build_number }}
+    secrets:
+      FASTLANE_RO_PAT: ${{ secrets.FASTLANE_RO_PAT }}
+      GOOGLE_SERVICE_INFO_DEV_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_DEV_BASE64 }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      MISSION_CONTROL_TOKEN: ${{ secrets.MISSION_CONTROL_TOKEN }}
+      MISSION_CONTROL_URL: ${{ secrets.MISSION_CONTROL_URL }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DSN_IOS: ${{ secrets.SENTRY_DSN_IOS }}
+
   # The same commit as the TestFlight build, published as a release asset so a
   # build is downloadable without being a registered tester. It runs alongside
   # TestFlight, and a failure here leaves the announcement to report the
@@ -314,12 +336,13 @@ jobs:
     # The build shipped to TestFlight before this runs. A relay that is
     # briefly unreachable should not turn that into a failed run.
     continue-on-error: true
-    # The simulator leg is a dependency so its link can be carried, not a
-    # condition: !cancelled() keeps this running when that leg failed, and the
-    # download line says so instead of the announcement being lost with it.
+    # The simulator and ad-hoc legs are dependencies so their links can be
+    # carried, not conditions: !cancelled() keeps this running when either
+    # failed, and its download line says so instead of the announcement being
+    # lost with it.
     # Re-running a failed leg runs this again, so it posts only once per
     # release and leaves an announced night as it is.
-    needs: [testflight, simulator]
+    needs: [testflight, simulator, adhoc]
     if: >-
       ${{ !cancelled() &&
       needs.testflight.outputs.succeeded == 'true' }}
@@ -350,23 +373,49 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions/announce-nightly
+          sparse-checkout: |
+            .github/actions/announce-nightly
+            .github/actions/mark-nightly-announced
 
       # An earlier attempt of this run that announced left a record on the run,
-      # which outlives the attempt, so a re-run of any leg finds it.
+      # which outlives the attempt, so a re-run of any leg finds it. The record
+      # holds the simulator tag that announcement linked, if any.
       - name: Check whether this night was announced
         id: announced
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=nightly-announced" --jq .total_count)"
-          if [ "$count" != 0 ]; then
+          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=nightly-announced" --jq '.artifacts[0].id // empty')"
+          if [ -n "$id" ]; then
             echo "An earlier attempt announced this night; nothing to send."
-            echo "done=true" >> "$GITHUB_OUTPUT"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/announced-record.zip"
+            {
+              echo "done=true"
+              echo "tag=$(unzip -p "$RUNNER_TEMP/announced-record.zip" nightly-announced)"
+            } >> "$GITHUB_OUTPUT"
           else
             echo "done=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # The page's host is internal, so it comes from a secret. A trailing
+      # slash is dropped, and an unset secret posts a sentence, not a broken link.
+      - name: Link the download page
+        id: page
+        env:
+          PAGES_URL: ${{ secrets.MISSION_CONTROL_PAGES_URL }}
+          PUBLISHED: ${{ needs.adhoc.outputs.published == 'true' }}
+        run: |
+          set -euo pipefail
+          base="${PAGES_URL%/}"
+          if [ "${PUBLISHED}" != "true" ]; then
+            line="No download page for this build: the ad-hoc leg did not publish."
+          elif [ -z "${base}" ]; then
+            line="The build is on the download page, whose address is not configured here."
+          else
+            line="[Download page](${base}/ios/nightly)"
+          fi
+          echo "line=${line}" >> "$GITHUB_OUTPUT"
 
       - name: Send nightly release notification
         if: steps.announced.outputs.done != 'true'
@@ -384,22 +433,26 @@ jobs:
           # The TestFlight secret holds a ready-to-render markdown entry, label
           # included, so that an access hint stays out of this public repo. The
           # simulator asset is public, so its link is built here the way the
-          # Android APK's is. Safetynet ships from the app repository and no web
-          # page link is configured, so those two are the whole list.
+          # Android APK's is. The download page's address stays out of this
+          # public repo, so it comes from a secret. Safetynet ships from the app
+          # repository, so those three are the whole list.
           download_links: |
             ${{ secrets.TESTFLIGHT_DISTRIBUTION_LINK }}
             ${{ needs.simulator.outputs.download_url != ''
               && format('[Simulator .app]({0})', needs.simulator.outputs.download_url)
               || 'No simulator bundle for this build: that leg did not finish.' }}
+            ${{ steps.page.outputs.line }}
           relay_url: ${{ secrets.NOTIFICATION_BOT_URL }}
           relay_token: ${{ secrets.NOTIFICATION_BOT_TOKEN }}
           room_ids: ${{ secrets.CI_MATRIX_ROOM_IDS }}
-          release_tag: ${{ needs.simulator.outputs.tag }}
-          github_token: ${{ github.token }}
 
+      # Recorded as soon as the post lands, so a marking that fails below
+      # cannot make a re-run post the night again.
       - name: Record that this night was announced
         if: steps.announced.outputs.done != 'true'
-        run: echo "${GITHUB_RUN_ATTEMPT}" > "$RUNNER_TEMP/nightly-announced"
+        env:
+          TAG: ${{ needs.simulator.outputs.tag }}
+        run: printf '%s\n' "$TAG" > "$RUNNER_TEMP/nightly-announced"
 
       - name: Keep the record on the run
         if: steps.announced.outputs.done != 'true'
@@ -408,3 +461,16 @@ jobs:
           name: nightly-announced
           path: ${{ runner.temp }}/nightly-announced
           retention-days: 30
+
+      # Only the release the room was shown is marked. A re-run marks it when an
+      # earlier attempt posted and then failed here, and never marks a release
+      # a re-run of the simulator leg published after the post.
+      - name: Mark the simulator release as announced
+        if: >-
+          needs.simulator.outputs.tag != ''
+          && (steps.announced.outputs.done != 'true'
+              || steps.announced.outputs.tag == needs.simulator.outputs.tag)
+        uses: ./.github/actions/mark-nightly-announced
+        with:
+          release_tag: ${{ needs.simulator.outputs.tag }}
+          github_token: ${{ github.token }}

@@ -5,55 +5,54 @@ import UIKit
 /// Opens the card's product, at the page the card names, on a screen the card
 /// itself heads.
 ///
-/// The protocol names the widget as what an expanded card runs, so that is the
-/// executable served here. The origin stays the product's base domain, so the
-/// card sees the same grants and storage its worker does.
+/// An expanded card runs the product's widget, or its app when it publishes no
+/// widget. The origin stays the product's base domain, so the card sees the
+/// same grants and storage its worker does.
 @MainActor
-enum PocketCardOpening {
-    static func open(
-        _ card: PocketCardViewModel,
-        origin: PocketCardOrigin?,
-        flowState: SPAFlowState,
-        navigator: ModuleNavigating,
-        pocket: ProductPocketService
-    ) {
-        // A second screen would take the open card's page and leave it blank.
-        guard !pocket.cardHosts.isOnDisplay(card.key) else { return }
+struct PocketCardOpening {
+    let flowState: SPAFlowState
+    let navigator: ModuleNavigating
+    let pocket: ProductPocketService
 
+    func open(_ card: PocketCardViewModel, pageQuery: String = "") {
         guard
-            let url = card.key.launchUrl,
-            let page = flowState.hostProvider.page(url: url),
-            let product = pocket.cardHosts.product(for: card.key, make: { surface in
-                makeView(for: card, page: page, surface: surface, flowState: flowState)
-            })
+            let url = card.key.launchUrl(pageQuery: pageQuery),
+            let page = flowState.hostProvider.page(url: url)
         else { return }
 
-        let screen = PocketCardScreenViewController(card: card, product: product.view, origin: origin)
-        if origin == nil {
-            navigator.presentFullScreen(screen)
-        } else {
-            // The card flies between the Pocket and its screen, so the Pocket stays in the window under it.
-            navigator.presentOverFullScreen(screen, animatedBy: screen)
-        }
-        product.surface.claim(screen)
+        navigator.openWallet { wallet, wasOnScreen in
+            // A second screen would take the open card's page and leave it blank.
+            guard !pocket.cardHosts.isOnDisplay(card.key) else {
+                let widgetURL = debugWidgetURL(for: card.key, pageQuery: pageQuery)
+                pocket.cardHosts.reload(card.key, at: pageQuery) { view in
+                    if let widgetURL { view.navigate(to: widgetURL) } else { view.navigate(to: page) }
+                }
+                return
+            }
 
-        Task { [weak screen] in
-            let shown = await PocketCardFaceOnOpen.faceShown(
-                for: card.key,
-                cards: PublishedPocketCards.makeDefault(products: flowState.productResolver)
-            )
-            screen?.applyOpeningFace(shown: shown)
+            guard
+                let view = pocket.cardHosts.open(card.key, pageQuery: pageQuery, make: {
+                    makeView(for: card, page: page, pageQuery: pageQuery)
+                }),
+                let screen = view.controller as? PocketItemScreen
+            else { return }
+
+            view.origin = wallet.viewControllers.first as? PocketOrigin
+            PocketNavigation.show(screen, on: wallet, animated: wasOnScreen) {}
+
+            Task { [weak view] in
+                let covered = await PocketCardCoverOnOpen.startsCovered(
+                    for: card.key,
+                    cards: PublishedPocketCards.makeDefault(products: flowState.productResolver)
+                )
+                view?.applyOpeningCover(covered: covered)
+            }
         }
     }
 
     /// A link may name a card the Pocket does not hold, which is the one case
     /// the user is told about rather than silently taken into the product.
-    static func open(
-        link: PocketDeeplink,
-        flowState: SPAFlowState,
-        navigator: ModuleNavigating,
-        pocket: ProductPocketService
-    ) {
+    func open(link: PocketDeeplink) {
         let key = PocketCardKey(productId: link.productHost, cardId: link.cardId)
 
         Task { @MainActor in
@@ -62,37 +61,30 @@ enum PocketCardOpening {
                 return
             }
 
-            open(card, origin: nil, flowState: flowState, navigator: navigator, pocket: pocket)
+            open(card, pageQuery: link.pageQuery)
         }
     }
 }
 
 private extension PocketCardOpening {
-    static func makeView(
+    func makeView(
         for card: PocketCardViewModel,
         page: ProductPage,
-        surface: PocketCardSurface,
-        flowState: SPAFlowState
-    ) -> SPAViewProtocol? {
-        let widgetURL = debugWidgetURL(for: card.key)
-        let configuration = SPAConfiguration(
-            title: card.title,
-            isRootScreen: false,
-            showMoreButton: false,
+        pageQuery: String
+    ) -> ExpandedPocketCardViewProtocol? {
+        let widgetURL = debugWidgetURL(for: card.key, pageQuery: pageQuery)
+
+        return ExpandedPocketCardViewFactory.createView(
+            card: card,
             page: page,
             contentSource: widgetURL.map(SPAContentSource.directURL) ?? .dotNs,
-            cardFace: surface
+            flowState: flowState
         )
-
-        // The native runtime cannot load a page by its address.
-        return widgetURL == nil
-            ? SPAViewFactory.createView(configuration: configuration, flowState: flowState)
-            : SPAViewFactory.createRustView(configuration: configuration, flowState: flowState)
     }
 
-    static func debugWidgetURL(for key: PocketCardKey) -> URL? {
+    func debugWidgetURL(for key: PocketCardKey, pageQuery: String) -> URL? {
         #if DEBUG
-            return DebugPocketCards().widgetURL(for: key)
+            return DebugPocketCards().widgetURL(for: key, pageQuery: pageQuery)
         #else
             return nil
         #endif

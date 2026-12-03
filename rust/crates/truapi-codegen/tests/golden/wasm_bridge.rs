@@ -35,12 +35,12 @@ pub struct JsBridge {
     pub subscribe_chat_rooms: Function,
     pub contacts: Function,
     pub pick_contact: Function,
+    pub contact_usernames: Function,
     pub read_core_storage: Function,
     pub write_core_storage: Function,
     pub clear_core_storage: Function,
     pub transaction_extension_versions: Function,
     pub feature_supported: Function,
-    pub supported_chains: Function,
     pub schedule_game_reminder: Function,
     pub cancel_game_reminder: Function,
     pub subscribe_locale: Function,
@@ -53,11 +53,10 @@ pub struct JsBridge {
     pub subscribe_pocket_cards: Function,
     pub remove_pocket_card: Function,
     pub lookup_preimage: Function,
-    pub begin_operation: Function,
-    pub end_operation: Function,
     pub read: Function,
     pub write: Function,
     pub clear: Function,
+    pub clear_product: Function,
     pub subscribe_storage: Function,
     pub scan_code: Function,
     pub subscribe_theme: Function,
@@ -90,6 +89,8 @@ impl JsBridge {
                 .unwrap_or_else(|| missing_callback("contacts")),
             pick_contact: get_optional_function(callbacks, "pickContact")?
                 .unwrap_or_else(|| missing_callback("pickContact")),
+            contact_usernames: get_optional_function(callbacks, "contactUsernames")?
+                .unwrap_or_else(|| missing_callback("contactUsernames")),
             read_core_storage: get_function(callbacks, "readCoreStorage")?,
             write_core_storage: get_function(callbacks, "writeCoreStorage")?,
             clear_core_storage: get_function(callbacks, "clearCoreStorage")?,
@@ -98,7 +99,6 @@ impl JsBridge {
                 "transactionExtensionVersions",
             )?,
             feature_supported: get_function(callbacks, "featureSupported")?,
-            supported_chains: get_function(callbacks, "supportedChains")?,
             schedule_game_reminder: get_optional_function(callbacks, "scheduleGameReminder")?
                 .unwrap_or_else(|| missing_callback("scheduleGameReminder")),
             cancel_game_reminder: get_optional_function(callbacks, "cancelGameReminder")?
@@ -116,11 +116,10 @@ impl JsBridge {
             remove_pocket_card: get_optional_function(callbacks, "removePocketCard")?
                 .unwrap_or_else(|| missing_callback("removePocketCard")),
             lookup_preimage: get_function(callbacks, "lookupPreimage")?,
-            begin_operation: get_function(callbacks, "beginOperation")?,
-            end_operation: get_function(callbacks, "endOperation")?,
             read: get_function(callbacks, "read")?,
             write: get_function(callbacks, "write")?,
             clear: get_function(callbacks, "clear")?,
+            clear_product: get_function(callbacks, "clearProduct")?,
             subscribe_storage: get_function(callbacks, "subscribeStorage")?,
             scan_code: get_optional_function(callbacks, "scanCode")?
                 .unwrap_or_else(|| missing_callback("scanCode")),
@@ -133,7 +132,8 @@ impl JsBridge {
                 && get_optional_function(callbacks, "setChatRoomFooter")?.is_some()
                 && get_optional_function(callbacks, "subscribeChatRooms")?.is_some(),
             contacts_present: get_optional_function(callbacks, "contacts")?.is_some()
-                && get_optional_function(callbacks, "pickContact")?.is_some(),
+                && get_optional_function(callbacks, "pickContact")?.is_some()
+                && get_optional_function(callbacks, "contactUsernames")?.is_some(),
             game_present: get_optional_function(callbacks, "scheduleGameReminder")?.is_some()
                 && get_optional_function(callbacks, "cancelGameReminder")?.is_some(),
             permission_status_present: get_optional_function(callbacks, "devicePermissionStatus")?
@@ -186,22 +186,24 @@ impl crate::platform::AuthPresenter for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::ChatPlatform for WasmPlatform {
     async fn create_chat_room(
         &self,
         product: &crate::platform::ProductContext,
+        room_id: String,
         request: latest::HostChatCreateRoomRequest,
-    ) -> Result<latest::HostChatCreateRoomResponse, latest::HostChatCreateRoomError> {
+    ) -> Result<latest::ChatRoomRegistrationStatus, latest::HostChatCreateRoomError> {
         let bytes = invoke_bytes_return(
             &self.bridge.create_chat_room,
             vec![
                 Uint8Array::from(product.encode().as_slice()).into(),
+                JsValue::from_str(&room_id),
                 Uint8Array::from(request.encode().as_slice()).into(),
             ],
         )
         .await?;
-        Ok(decode_bytes::<latest::HostChatCreateRoomResponse>(
+        Ok(decode_bytes::<latest::ChatRoomRegistrationStatus>(
             bytes,
             "createChatRoom response did not decode",
         )?)
@@ -273,7 +275,7 @@ impl crate::platform::ChatPlatform for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for WasmPlatform {
     async fn contacts(
         &self,
@@ -304,9 +306,24 @@ impl crate::platform::ContactsPlatform for WasmPlatform {
             "pickContact response did not decode",
         )?)
     }
+
+    async fn contact_usernames(
+        &self,
+        _product: &crate::platform::ProductContext,
+    ) -> Result<crate::platform::HostContactUsernames, latest::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.contact_usernames,
+            vec![Uint8Array::from(_product.encode().as_slice()).into()],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::HostContactUsernames>(
+            bytes,
+            "contactUsernames response did not decode",
+        )?)
+    }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::CoreStorage for WasmPlatform {
     async fn read_core_storage(
         &self,
@@ -349,7 +366,7 @@ impl crate::platform::CoreStorage for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::ExtrinsicVersionHost for WasmPlatform {
     async fn transaction_extension_versions(
         &self,
@@ -363,7 +380,7 @@ impl crate::platform::ExtrinsicVersionHost for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::Features for WasmPlatform {
     async fn feature_supported(
         &self,
@@ -379,26 +396,16 @@ impl crate::platform::Features for WasmPlatform {
             "featureSupported response did not decode",
         )?)
     }
-
-    async fn supported_chains(
-        &self,
-    ) -> Result<crate::platform::HostChainSet, latest::GenericError> {
-        let bytes = invoke_bytes_return(&self.bridge.supported_chains, Vec::new()).await?;
-        Ok(decode_bytes::<crate::platform::HostChainSet>(
-            bytes,
-            "supportedChains response did not decode",
-        )?)
-    }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::GamePlatform for WasmPlatform {
     async fn schedule_game_reminder(
         &self,
         product: &crate::platform::ProductContext,
         starts_at: u64,
-    ) -> Result<(), latest::GenericError> {
-        invoke_unit(
+    ) -> Result<latest::HostRemindNextGameResponse, latest::GenericError> {
+        let bytes = invoke_bytes_return(
             &self.bridge.schedule_game_reminder,
             vec![
                 Uint8Array::from(product.encode().as_slice()).into(),
@@ -406,7 +413,10 @@ impl crate::platform::GamePlatform for WasmPlatform {
             ],
         )
         .await?;
-        Ok(())
+        Ok(decode_bytes::<latest::HostRemindNextGameResponse>(
+            bytes,
+            "scheduleGameReminder response did not decode",
+        )?)
     }
 
     async fn cancel_game_reminder(
@@ -434,7 +444,7 @@ impl crate::platform::LocaleHost for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::Navigation for WasmPlatform {
     async fn navigate_to(&self, url: String) -> Result<(), latest::HostNavigateToError> {
         invoke_unit(&self.bridge.navigate_to, vec![JsValue::from_str(&url)]).await?;
@@ -442,7 +452,7 @@ impl crate::platform::Navigation for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::Notifications for WasmPlatform {
     async fn push_notification(
         &self,
@@ -469,7 +479,7 @@ impl crate::platform::Notifications for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::PermissionStatusHost for WasmPlatform {
     async fn device_permission_status(
         &self,
@@ -487,7 +497,7 @@ impl crate::platform::PermissionStatusHost for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::Permissions for WasmPlatform {
     async fn device_permission(
         &self,
@@ -528,7 +538,7 @@ impl crate::platform::Permissions for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::PocketPlatform for WasmPlatform {
     fn subscribe_pocket_cards(
         &self,
@@ -571,45 +581,7 @@ impl crate::platform::PreimageHost for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
-impl crate::platform::ProductOperations for WasmPlatform {
-    async fn begin_operation(
-        &self,
-        product: &crate::platform::ProductContext,
-        label: String,
-    ) -> Result<latest::HostWorkerBeginOperationResponse, latest::HostWorkerOperationError> {
-        let bytes = invoke_bytes_return(
-            &self.bridge.begin_operation,
-            vec![
-                Uint8Array::from(product.encode().as_slice()).into(),
-                JsValue::from_str(&label),
-            ],
-        )
-        .await?;
-        Ok(decode_bytes::<latest::HostWorkerBeginOperationResponse>(
-            bytes,
-            "beginOperation response did not decode",
-        )?)
-    }
-
-    async fn end_operation(
-        &self,
-        product: &crate::platform::ProductContext,
-        id: u32,
-    ) -> Result<(), latest::HostWorkerOperationError> {
-        invoke_unit(
-            &self.bridge.end_operation,
-            vec![
-                Uint8Array::from(product.encode().as_slice()).into(),
-                JsValue::from_f64(f64::from(id)),
-            ],
-        )
-        .await?;
-        Ok(())
-    }
-}
-
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::ProductStorage for WasmPlatform {
     async fn read(
         &self,
@@ -644,6 +616,18 @@ impl crate::platform::ProductStorage for WasmPlatform {
         Ok(())
     }
 
+    async fn clear_product(
+        &self,
+        product_id: truapi::ProductId,
+    ) -> Result<(), truapi::v01::HostLocalStorageReadError> {
+        invoke_unit(
+            &self.bridge.clear_product,
+            vec![JsValue::from_str(product_id.as_str())],
+        )
+        .await?;
+        Ok(())
+    }
+
     fn subscribe_storage(
         &self,
         key: String,
@@ -656,7 +640,7 @@ impl crate::platform::ProductStorage for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::ScannerPlatform for WasmPlatform {
     async fn scan_code(
         &self,
@@ -690,7 +674,7 @@ impl crate::platform::ThemeHost for WasmPlatform {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::UserConfirmation for WasmPlatform {
     async fn confirm_permission(
         &self,

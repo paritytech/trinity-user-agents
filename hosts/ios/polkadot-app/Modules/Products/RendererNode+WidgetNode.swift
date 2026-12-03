@@ -1,4 +1,5 @@
 import BigInt
+import DesignSystem
 import TrUAPIHost
 import PolkadotUI
 import Products
@@ -16,9 +17,9 @@ extension RendererNode {
              .textField:
             return leafWidgetNode(resolver: resolver)
 
-        case let .effect(props, children):
+        case let .materials(_, children):
             return CustomMessageWidgetNode(
-                content: .effect(props.nodeProps, children: children.widgetNodes(resolver: resolver)),
+                content: .box(.init(), children: children.widgetNodes(resolver: resolver)),
                 modifiers: .empty
             )
 
@@ -65,8 +66,9 @@ private extension RendererNode {
             return nil
 
         case let .image(modifiers, props):
+            // An image this host cannot draw keeps the size its modifiers give it.
             return CustomMessageWidgetNode(
-                content: .image(props.nodeProps),
+                content: props.nodeProps.map { .image($0) } ?? .box(.init(), children: []),
                 modifiers: modifiers.toNodeModifiers(resolver: resolver)
             )
 
@@ -82,7 +84,7 @@ private extension RendererNode {
                 return nil
             }
             .joined()
-            let labelStyle = (props.style?.toScale() ?? .bodyM).toLabelStyle
+            let labelStyle = props.style?.labelStyle ?? ScaleTypographyStyle.bodyM.toLabelStyle
             let color = props.color.map { resolver.color(for: $0.toScale()) } ?? resolver.color(for: .textPrimary)
             return CustomMessageWidgetNode(
                 content: .text(.init(text: text, labelStyle: labelStyle, color: color)),
@@ -116,7 +118,7 @@ private extension RendererNode {
         case .box,
              .column,
              .row,
-             .effect:
+             .materials:
             return nil
         }
     }
@@ -261,14 +263,18 @@ private extension ColorToken {
     }
 }
 
-private extension TypographyStyle {
-    func toScale() -> ScaleTypographyStyle {
+private extension TrUAPIHostTypographyStyle {
+    var labelStyle: PolkadotUI.LabelStyle {
         switch self {
-        case .headlineLarge: .titleXL
-        case .titleMediumRegular: .headline
-        case .bodyLargeRegular: .bodyM
-        case .bodyMediumRegular: .bodyS
-        case .bodySmallRegular: .caption
+        case .headlineLarge: .init(typography: .headlineLarge)
+        case .headlineMedium: .init(typography: .headlineMedium)
+        case .headlineSmall: .init(typography: .headlineSmall)
+        case .titleExtraLarge: .init(typography: .titleExtraLarge)
+        case .titleLarge: .init(typography: .titleLarge)
+        case .titleMediumRegular: .init(typography: .titleMedium)
+        case .bodyLargeRegular: ScaleTypographyStyle.bodyM.toLabelStyle
+        case .bodyMediumRegular: ScaleTypographyStyle.bodyS.toLabelStyle
+        case .bodySmallRegular: ScaleTypographyStyle.caption.toLabelStyle
         }
     }
 }
@@ -333,12 +339,13 @@ private extension Arrangement {
 }
 
 private extension ImageProps {
-    var nodeProps: CustomMessageWidgetNode.ImageProps {
-        let nodeSource: CustomMessageWidgetNode.ImageSource =
-            switch source {
-            case let .bulletin(cid): .bulletin(cid: cid)
-            case let .archive(path): .archive(path: path)
-            }
+    var nodeProps: CustomMessageWidgetNode.ImageProps? {
+        let nodeSource: CustomMessageWidgetNode.ImageSource
+        switch source {
+        case let .bulletin(cid): nodeSource = .bulletin(cid: cid)
+        case let .archive(path): nodeSource = .archive(path: path)
+        case .inline: return nil
+        }
         // Unwrapped first on purpose: in a switch over an optional fit, `.none`
         // binds to `Optional.none` and the fit of that same name is never
         // matched, which the compiler reports as a non-exhaustive switch.
@@ -355,16 +362,6 @@ private extension ImageProps {
                 .fill
             }
         return .init(source: nodeSource, fit: nodeFit)
-    }
-}
-
-private extension EffectProps {
-    var nodeProps: CustomMessageWidgetNode.EffectProps {
-        let nodeEffect: CustomMessageWidgetNode.Effect =
-            switch effect {
-            case .rainbow: .rainbow
-            }
-        return .init(effect: nodeEffect)
     }
 }
 

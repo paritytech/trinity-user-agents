@@ -1,19 +1,16 @@
 import Foundation
 import FoundationExt
 import UIKit
-import Keystore_iOS
 import PolkadotUI
 import Products
 
 /// Creates ``ProductBot`` instances for a given product.
 ///
-/// The native path is a thin adapter over the shared ``ProductWorkerManager`` —
-/// the worker itself is assembled by ``DefaultProductWorkerFactory``. The rust
-/// path is a chat seam onto the product's one worker, which
-/// ``TrUAPIWorkerManager`` runs.
+/// A bot is a chat seam onto the product's one worker, which ``TrUAPIWorkerManager``
+/// runs. Until those workers are running, it falls back to a thin adapter over the
+/// shared ``ProductWorkerManager``, whose worker ``DefaultProductWorkerFactory`` assembles.
 final class ProductBotFactory {
     private let productFileProvider: ChatProductFileProviding
-    private let settingsManager: SettingsManagerProtocol
     private let runtimeProvider: TrUAPIHostRuntimeProviding
     private let workers: @Sendable () -> (any TrUAPIWorkerManaging)?
     private let workerManager: ProductWorkerManaging
@@ -26,11 +23,9 @@ final class ProductBotFactory {
         workers: @Sendable @escaping () -> (any TrUAPIWorkerManaging)?,
         workerManager: ProductWorkerManaging,
         productImages: ProductImageSources,
-        settingsManager: SettingsManagerProtocol = SettingsManager.shared,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productFileProvider = productFileProvider
-        self.settingsManager = settingsManager
         self.runtimeProvider = runtimeProvider
         self.workers = workers
         self.workerManager = workerManager
@@ -39,16 +34,16 @@ final class ProductBotFactory {
     }
 
     func create(resolved: ResolvedProduct) -> ProductBot? {
-        guard servesChat(resolved) else { return nil }
+        guard let source = chatSource(resolved) else { return nil }
 
         let product = resolved.product
         let description = resolved.description?.nilIfEmpty
-        let images = productImages.resolver(contentId: { resolved.contentId(for: .worker) })
+        let images = productImages.resolver(contentId: { source.contentId })
         let resolveImage = WidgetImageResolver.cached { await images.resolve($0) }
 
-        if settingsManager.isTrUAPIRuntimeEnabled, let workers = workers() {
+        if let workers = workers() {
             let runtime = TrUAPIChatHandler(
-                productId: product.identifier,
+                productId: product.id,
                 workers: workers,
                 logger: logger
             )
@@ -61,7 +56,7 @@ final class ProductBotFactory {
             )
         }
 
-        let runtime = ManagedChatRuntime(productId: product.identifier, manager: workerManager)
+        let runtime = ManagedChatRuntime(productId: product.id, manager: workerManager)
         return ProductBot(
             product: product,
             description: description,
@@ -79,11 +74,11 @@ private extension ProductBotFactory {
     ///
     /// A script installed by hand through debug settings stands in for a product
     /// that has published no worker at all.
-    func servesChat(_ resolved: ResolvedProduct) -> Bool {
-        if ProductWorkerSource.published(for: resolved, serving: .chat) != nil { return true }
+    func chatSource(_ resolved: ResolvedProduct) -> ProductWorkerSource? {
+        if let published = ProductWorkerSource.published(for: resolved, serving: .chat) { return published }
 
         return ProductWorkerSource.installedByHand(for: resolved) {
             productFileProvider.manualScriptEntryPath(productId: $0)
-        } != nil
+        }
     }
 }

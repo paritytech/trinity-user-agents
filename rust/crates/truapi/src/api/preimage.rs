@@ -3,16 +3,16 @@
 use crate::{
 	CallContext, CallError, Subscription,
 	versioned::preimage::{
-		RemotePreimageLookupSubscribeError, RemotePreimageLookupSubscribeItem,
-		RemotePreimageLookupSubscribeRequest, RemotePreimageSubmitError,
-		RemotePreimageSubmitRequest, RemotePreimageSubmitResponse,
+		PreimageSubmitError, RemotePreimageLookupSubscribeError, RemotePreimageLookupSubscribeItem,
+		RemotePreimageLookupSubscribeRequest, RemotePreimageSubmitRequest,
+		RemotePreimageSubmitResponse,
 	},
 	wire, wire_trait,
 };
 
 /// Preimage lookup and submission methods.
 #[wire_trait(id = 11)]
-#[crate::async_trait]
+#[async_trait::async_trait]
 pub trait Preimage: Send + Sync {
 	/// Subscribe to preimage lookups for a given key.
 	///
@@ -60,7 +60,7 @@ pub trait Preimage: Send + Sync {
 		&self,
 		_cx: &CallContext,
 		_request: RemotePreimageSubmitRequest,
-	) -> Result<RemotePreimageSubmitResponse, CallError<RemotePreimageSubmitError>> {
+	) -> Result<RemotePreimageSubmitResponse, CallError<PreimageSubmitError>> {
 		Err(CallError::unavailable())
 	}
 }

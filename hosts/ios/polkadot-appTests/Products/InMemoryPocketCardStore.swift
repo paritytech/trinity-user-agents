@@ -4,22 +4,22 @@ import Products
 import TrUAPIHost
 @testable import polkadot_app
 
-/// The collection held in memory, standing in for the CoreData one.
+/// The collection held in memory, standing in for the one the core keeps.
 ///
-/// Snapshots are seeded with what is held and sent on every write, the way a
-/// CoreData snapshot subscription behaves, so a test can assert that a surface
-/// followed a write nobody announced.
+/// Snapshots are seeded with what is held and sent on every write, the way the
+/// core's card stream behaves, so a test can assert that a surface followed a
+/// write nobody announced.
 actor InMemoryPocketCardStore: PocketCardStore {
     struct Unavailable: Error {}
 
     private var stored: [PocketCardEntry]
     private var faces: [PocketCardKey: RendererNode] = [:]
-    private let pinned: any PinnedPocketCards
+    private let pinned: InMemoryPinnedCards
     private var readsFail = false
     private var writesFail = false
     private let snapshots: AsyncCurrentValueSubject<[PocketCardEntry]>
 
-    init(_ stored: [PocketCardEntry] = [], pinned: any PinnedPocketCards = InMemoryPinnedCards([])) {
+    init(_ stored: [PocketCardEntry] = [], pinned: InMemoryPinnedCards = InMemoryPinnedCards([])) {
         self.stored = stored
         self.pinned = pinned
         snapshots = AsyncCurrentValueSubject(stored)
@@ -40,7 +40,7 @@ actor InMemoryPocketCardStore: PocketCardStore {
     func cards() async throws -> [PocketCardEntry] {
         if readsFail { throw Unavailable() }
 
-        return await settle(stored)
+        return settle(stored)
     }
 
     nonisolated func observeCards() -> AnyAsyncSequence<[PocketCardEntry]> {
@@ -48,7 +48,7 @@ actor InMemoryPocketCardStore: PocketCardStore {
 
         return snapshots
             .map { [pinned] added in
-                let placed = await pinned.cards()
+                let placed = Self.placed(by: pinned)
                 let placedKeys = Set(placed.map(\.key))
 
                 return placed + added.filter { !placedKeys.contains($0.key) }
@@ -56,16 +56,13 @@ actor InMemoryPocketCardStore: PocketCardStore {
             .eraseToAnyAsyncSequence()
     }
 
-    func removeCard(_ key: PocketCardKey) async throws -> PocketRemoval {
-        guard pinned.pinned(key) == nil else { throw PocketRemoveError.privileged }
+    func removeCard(_ key: PocketCardKey) async throws {
+        guard pinned.pinned(key) == nil else { return }
         if writesFail { throw Unavailable() }
 
-        let before = stored.count
         stored.removeAll { $0.key == key }
         faces[key] = nil
         snapshots.send(stored)
-
-        return stored.count != before ? .removed : .absent
     }
 
     func add(_ card: PocketCardEntry, face: RendererNode) async throws {
@@ -84,29 +81,27 @@ actor InMemoryPocketCardStore: PocketCardStore {
         return await pinned.face(for: key.cardId)
     }
 
-    func cacheFace(_ face: RendererNode, for key: PocketCardKey) async {
-        faces[key] = face
-    }
-
-    private func settle(_ added: [PocketCardEntry]) async -> [PocketCardEntry] {
-        let placed = await pinned.cards()
+    private func settle(_ added: [PocketCardEntry]) -> [PocketCardEntry] {
+        let placed = Self.placed(by: pinned)
         let placedKeys = Set(placed.map(\.key))
 
         return placed + added.filter { !placedKeys.contains($0.key) }
+    }
+
+    private static func placed(by pinned: InMemoryPinnedCards) -> [PocketCardEntry] {
+        pinned.cardsHeld
     }
 }
 
 /// The cards the host itself places, as a test supplies them.
 struct InMemoryPinnedCards: PinnedPocketCards {
-    private let cardsHeld: [PocketCardEntry]
+    let cardsHeld: [PocketCardEntry]
     private let bundledFace: RendererNode?
 
     init(_ cardsHeld: [PocketCardEntry], face: RendererNode? = nil) {
         self.cardsHeld = cardsHeld
         bundledFace = face
     }
-
-    func cards() async -> [PocketCardEntry] { cardsHeld }
 
     func pinned(_ key: PocketCardKey) -> PocketCardEntry? {
         cardsHeld.first { $0.key == key }

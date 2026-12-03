@@ -22,24 +22,25 @@ import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsContentLoader
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
-import io.paritytech.polkadotapp.feature_products_api.model.ExecutableKind
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
+import io.paritytech.polkadotapp.feature_products_impl.domain.browser.firstPartyOrigin
+import io.paritytech.polkadotapp.feature_products_impl.domain.browser.fixedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.CallingProductIdProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.FixedProductId
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.PageLifecycleSource
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.UrlDerivedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.MutableStateFlow
+import uniffi.truapi.ExecutableKind
+import uniffi.truapi.ProductId
+import uniffi.truapi.ProductSource
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Visible WebView provider for SPA browser and Explore environments.
  *
  * Handles WebView lifecycle, DotNs content serving, permission checks, and navigation.
- * Does NOT inject scripts — that responsibility belongs to [PageLoadInjection]
- * which hooks into this provider via [PageLifecycleSource].
+ * Does NOT inject scripts — the TrUAPI session installs its bootstrap at document start.
  *
  * Replaces [SpaProductWebViewProvider] and [SpaExplorerWebViewProvider].
  */
@@ -55,11 +56,10 @@ class BrowserWebViewProvider @AssistedInject constructor(
     @Assisted private val navigationPolicy: NavigationPolicy,
     @Assisted private val allowIframes: Boolean,
     @Assisted private val scope: CoroutineScope,
-    @Assisted private val fixedProductId: ProductId?,
-    @Assisted("firstPartyOrigin") private val firstPartyOrigin: String?,
+    @Assisted source: ProductSource?,
     @Assisted private val servedExecutable: ExecutableKind,
     @Assisted("waitForInitialTheme") private val waitForInitialTheme: Boolean,
-) : WebViewProvider(dispatchers), PageLifecycleSource {
+) : WebViewProvider(dispatchers) {
     @AssistedFactory
     interface Factory {
         fun create(
@@ -67,12 +67,14 @@ class BrowserWebViewProvider @AssistedInject constructor(
             navigationPolicy: NavigationPolicy,
             allowIframes: Boolean,
             scope: CoroutineScope,
-            fixedProductId: ProductId? = null,
-            @Assisted("firstPartyOrigin") firstPartyOrigin: String? = null,
+            source: ProductSource? = null,
             servedExecutable: ExecutableKind = ExecutableKind.APP,
             @Assisted("waitForInitialTheme") waitForInitialTheme: Boolean = false,
         ): BrowserWebViewProvider
     }
+
+    private val fixedProductId = source?.fixedProductId
+    private val firstPartyOrigin = source?.firstPartyOrigin
 
     // A page served from a debug loopback url has no dotNS host to read its product from. The id stays fixed across
     // navigations, so a debug page that navigates to another product's page runs that page as the debug product.
@@ -92,6 +94,8 @@ class BrowserWebViewProvider @AssistedInject constructor(
     val loadProgress: Flow<DotNsLoadProgress> =
         if (fixedProductId != null) servedPageProgress else contentLoader.loadProgress
 
+    val isPageRevealed = MutableStateFlow(!waitForInitialTheme)
+
     private val permissionClient = webViewPermissionClientFactory.create(callingProductIdProvider, firstPartyOrigin)
     private val chromeClient = productWebChromeClientFactory.create(
         logPrefix = "Browser: $initialUrl",
@@ -106,6 +110,7 @@ class BrowserWebViewProvider @AssistedInject constructor(
             setBackgroundColor(Color.TRANSPARENT)
             if (waitForInitialTheme) {
                 alpha = 0f
+                isPageRevealed.value = false
                 // WebView takes touches even when disabled, so a hidden page is shielded by consuming them.
                 setOnTouchListener { _, _ -> true }
                 isFocusable = false
@@ -159,15 +164,16 @@ class BrowserWebViewProvider @AssistedInject constructor(
     }
 
     private fun revealAfterRendering(view: WebView) {
-        if (getWebViewOrNull() !== view || view.alpha == 1f) return
+        if (getWebViewOrNull() !== view || isPageRevealed.value) return
         view.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
             override fun onComplete(requestId: Long) = reveal(view)
         })
     }
 
     private fun reveal(view: WebView) {
-        if (getWebViewOrNull() !== view || view.alpha == 1f) return
+        if (getWebViewOrNull() !== view || isPageRevealed.value) return
         view.alpha = 1f
+        isPageRevealed.value = true
         view.setOnTouchListener(null)
         view.isFocusable = true
         view.isFocusableInTouchMode = true

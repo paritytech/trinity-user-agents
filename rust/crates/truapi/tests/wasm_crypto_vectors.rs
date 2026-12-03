@@ -6,26 +6,23 @@
 use parity_scale_codec::{Decode, Encode};
 use schnorrkel::{ExpansionMode, MiniSecretKey};
 use truapi::{
+	ProductId,
 	host_logic::{
-		entropy::derive_product_entropy,
-		product_account::{
-			derive_product_public_key, derive_product_subtree_keypair,
-			derive_root_keypair_from_entropy, index_bytes,
-		},
+		product_account::{derive_product_public_key, index_bytes},
+		root_entropy::RootEntropy,
 		session::SsoSessionInfo,
 		sso::pairing::{
-			self, AEAD_NONCE_LEN, PairingBootstrap, SsoStatementData, VersionedHandshakeProposal,
+			self, PairingBootstrap, SsoStatementData, VersionedHandshakeProposal,
 			VersionedHandshakeResponse, bootstrap_topic, build_pairing_deeplink,
 			decode_app_handshake_data, decrypt_session_statement_data,
 			decrypt_v2_handshake_response, encrypt_session_statement_data_with_nonce,
 			encrypt_v2_handshake_response, establish_sso_session_info,
 		},
 		statement_store::{build_signed_session_request_statement, decode_verified_statement_data},
+		x25519_seal::AEAD_NONCE_LEN,
 	},
-	platform::{
-		CoreStorageKey, HostDevicePermissionRequest, HostInfo, PairingHostConfig, PlatformInfo,
-		ProductId,
-	},
+	latest::HostDevicePermissionRequest,
+	platform::{CoreStorageKey, HostInfo, PairingHostConfig, PlatformInfo},
 };
 use wasm_bindgen_test::wasm_bindgen_test;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
@@ -52,9 +49,7 @@ fn runtime_config() -> PairingHostConfig {
 			platform: truapi::latest::HostPlatform::Web,
 		},
 		PlatformInfo { kind: Some("Firefox".to_string()), version: Some("192.32".to_string()) },
-		[0xa2; 32],
-		[0xbb; 32],
-		[0xcc; 32],
+		truapi::platform::mock::mock_stack([0xa2; 32], [0xbb; 32], [0xcc; 32]),
 		"polkadotapp".to_string(),
 	)
 	.expect("test runtime config is valid")
@@ -92,16 +87,19 @@ fn sso_session() -> SsoSessionInfo {
 
 #[wasm_bindgen_test]
 fn product_account_and_entropy_vectors_match_mobile() {
-	let product_id = "myapp.dot".parse::<ProductId>().unwrap();
-	let root = derive_root_keypair_from_entropy(&[0xAB; 16]).unwrap();
-	let subtree = derive_product_subtree_keypair(&root, &product_id).unwrap();
+	let product_id = ProductId::for_test("myapp.dot");
+	let subtree = RootEntropy::new([0xAB; 16])
+		.derive_product_subtree_keypair(&product_id)
+		.unwrap();
 	let derived = derive_product_public_key(subtree.public.to_bytes(), index_bytes(0)).unwrap();
 	assert_eq!(
 		hex::encode(derived),
 		"1c1ae478b564572f806ffa6352b4273d612beb01610b19f4e5bf444521cd5b5c"
 	);
 
-	let entropy = derive_product_entropy(&entropy_secret(), &product_id, b"product-key").unwrap();
+	let entropy = RootEntropy::new(entropy_secret())
+		.derive_product_entropy(&product_id, b"product-key")
+		.unwrap();
 	assert_eq!(
 		hex::encode(entropy),
 		"ab1887248c9de3cf4b8c5a255782796d3d35a98c8eb2d7df61a410db8b14da36"
@@ -186,7 +184,7 @@ fn session_crypto_and_statement_proof_vectors_work_on_wasm() {
 #[wasm_bindgen_test]
 fn wasm_core_storage_descriptors_are_strict_and_stable() {
 	let encoded = CoreStorageKey::device_permission_authorization(
-		"product.dot",
+		&ProductId::for_test("product.dot"),
 		&HostDevicePermissionRequest::Camera,
 	)
 	.encode();

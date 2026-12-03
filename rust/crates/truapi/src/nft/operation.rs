@@ -10,15 +10,18 @@ use sp_crypto_hashing::blake2_256;
 use subxt::utils::H256;
 
 use super::{
-	dao::{self, KeyStanding},
+	dao,
 	item::{AllocateItemsError, Allocation, allocate_items_in},
-	keys::{ItemKey, ItemKeyDeriver, ItemSlot},
+	keys::{ItemKey, ItemKeyDeriver},
+	paid_moves::{MovePayments, PaidMoveError, UnplannedSource},
 	purse::PurseId,
-	scarcity::{TRANSFER_WAIT_LIMIT_SECS, TransferParams},
+	scarcity::{TRANSFER_WAIT_LIMIT_SECS, TransferParams, TransferSigner},
+	standing::{IdleItem, ItemRefusal, idle_items},
 };
 use crate::{
 	durable::{
-		DomainId, DurableTxId, DurableTxState, DurableTxStatus, GroupId, PolicyParams, group_exists,
+		DeferredSubmission, DomainId, DurableTxId, DurableTxState, DurableTxStatus, GroupId,
+		group_exists,
 	},
 	installation::InstallationId,
 	store::DbError,
@@ -63,12 +66,42 @@ pub enum StartOperationError {
 	/// The item is handed off or spent by a live transaction.
 	#[error("item {} is in use", hex::encode(.0.0))]
 	ItemUnavailable(ItemKey),
+	/// No key was handed off under the tag.
+	#[error("no key was handed off under this tag")]
+	TagNotFound,
+	/// No operation is registered under the import's key.
+	#[error("no import is registered under this key")]
+	ImportNotFound,
+	/// A move of the import can still land or fail.
+	#[error("the import has moves that are not final yet")]
+	ImportUnsettled,
+	/// Every item the import landed is consumed already.
+	#[error("no item the import landed is idle")]
+	NothingIdle,
 	/// The destination keys could not be allocated.
 	#[error(transparent)]
 	Allocate(#[from] AllocateItemsError),
+	/// The move budget could not be read, or a claim not registered.
+	#[error(transparent)]
+	PaidMoves(#[from] PaidMoveError),
 	/// The database failed.
 	#[error(transparent)]
 	Db(#[from] DbError),
+}
+
+impl From<UnplannedSource> for StartOperationError {
+	fn from(UnplannedSource(source): UnplannedSource) -> Self {
+		Self::ItemUnavailable(source)
+	}
+}
+
+impl From<ItemRefusal> for StartOperationError {
+	fn from(refusal: ItemRefusal) -> Self {
+		match refusal {
+			ItemRefusal::NotFound(key) => Self::ItemNotFound(key),
+			ItemRefusal::Unavailable(key) => Self::ItemUnavailable(key),
+		}
+	}
 }
 
 /// Which items an operation transfers and where they go.
@@ -92,10 +125,10 @@ pub enum TransferType {
 
 impl TransferType {
 	/// The items the transfers spend, in the order they are registered.
-	pub fn inputs(&self) -> Vec<ItemKey> {
+	pub fn inputs(&self) -> BTreeSet<ItemKey> {
 		match self {
-			Self::Local { inputs, .. } => inputs.iter().copied().collect(),
-			Self::Foreign { input, .. } => vec![*input],
+			Self::Local { inputs, .. } => inputs.clone(),
+			Self::Foreign { input, .. } => BTreeSet::from([*input]),
 		}
 	}
 }
@@ -120,51 +153,52 @@ pub struct DestinationKeys<'a> {
 	pub deriver: &'a dyn ItemKeyDeriver,
 }
 
-/// Works out, inside the registration write, the params of each transfer of
-/// `request`, or refuses: the operation exists, an item is not idle in
-/// `from`, or destination keys cannot be allocated.
+/// Works out, inside the registration write, each transfer of `request`,
+/// paid as `payments` says, or refuses: the operation exists, an item is not
+/// idle in `from`, or destination keys cannot be allocated.
 pub fn plan_transfers(
 	tx: &Transaction<'_>,
 	request: &TransferRequest,
 	keys: DestinationKeys<'_>,
-) -> Result<Vec<PolicyParams>, StartOperationError> {
-	validate_operation_unused(tx, &request.operation)?;
-	let sources = idle_items(tx, request.from, &request.transfer.inputs())?;
+	payments: &MovePayments,
+) -> Result<Vec<DeferredSubmission>, StartOperationError> {
+	let sources = validated_transfer_sources(tx, request)?;
 	let destinations = match request.transfer {
 		TransferType::Local { into, .. } => allocate_destinations(tx, into, sources.len(), keys)?,
 		TransferType::Foreign { into, .. } => vec![into],
 	};
 	let give_up_after = current_unix_secs() + TRANSFER_WAIT_LIMIT_SECS;
-	Ok(sources
+	sources
 		.into_iter()
 		.zip(destinations)
-		.map(|(IdleItem { key: source, slot, instance }, destination)| {
-			let signed_state_nonce = None;
-			TransferParams {
+		.map(|(IdleItem { key: source, slot, .. }, destination)| {
+			let payment = payments.payment_of(&source)?;
+			let params = TransferParams {
 				source,
-				slot,
-				instance,
+				signer: TransferSigner::Derived(slot),
 				destination,
-				signed_state_nonce,
+				submitted_attempt: None,
 				give_up_after,
-			}
-			.into()
+				mode: payment.transfer_mode(),
+			};
+			let depends_on = payment.transaction_dependencies();
+			Ok(DeferredSubmission { params: params.into(), depends_on })
 		})
-		.collect())
+		.collect()
 }
 
-/// Refuses `request` when its operation is already registered or one of its
-/// items is not idle in its purse.
-pub fn validate_can_start(
+/// The items `request` moves, idle in its purse, or a refusal: its operation
+/// is already registered or one of its items is not idle in its purse.
+pub fn validated_transfer_sources(
 	conn: &Connection,
 	request: &TransferRequest,
-) -> Result<(), StartOperationError> {
+) -> Result<Vec<IdleItem>, StartOperationError> {
 	validate_operation_unused(conn, &request.operation)?;
-	idle_items(conn, request.from, &request.transfer.inputs()).map(|_| ())
+	idle_items::<StartOperationError>(conn, request.from, &request.transfer.inputs())
 }
 
 /// Refuses `operation` when it is already registered.
-fn validate_operation_unused(
+pub fn validate_operation_unused(
 	conn: &Connection,
 	operation: &OperationKey,
 ) -> Result<(), StartOperationError> {
@@ -174,15 +208,21 @@ fn validate_operation_unused(
 	Ok(())
 }
 
-/// An item that holds an NFT and that nothing spends.
-struct IdleItem {
-	key: ItemKey,
-	slot: ItemSlot,
-	instance: u64,
+/// Refuses the first of `sources` that a live transaction already moves.
+pub fn validate_not_moving(
+	conn: &Connection,
+	sources: &BTreeSet<ItemKey>,
+) -> Result<(), StartOperationError> {
+	let keys: Vec<ItemKey> = sources.iter().copied().collect();
+	let moving = dao::moving_keys(conn, &keys)?;
+	match moving.first() {
+		Some(key) => Err(StartOperationError::ItemUnavailable(*key)),
+		None => Ok(()),
+	}
 }
 
 /// `item_count` fresh keys in `purse`.
-fn allocate_destinations(
+pub fn allocate_destinations(
 	tx: &Transaction<'_>,
 	purse: PurseId,
 	item_count: usize,
@@ -194,32 +234,14 @@ fn allocate_destinations(
 	Ok(allocate_items_in(tx, allocation, keys.deriver)??)
 }
 
-/// Each of `items` with its slot and instance, in order, when every one is
-/// idle in `purse`. Reads every standing in one query.
-fn idle_items(
-	conn: &Connection,
-	purse: PurseId,
-	items: &[ItemKey],
-) -> Result<Vec<IdleItem>, StartOperationError> {
-	let standings = dao::key_standings(conn, purse, items)?;
-	let idle_item = |key: &ItemKey| match standings.get(key) {
-		Some(KeyStanding::Idle { instance, slot }) => {
-			Ok(IdleItem { key: *key, slot: *slot, instance: *instance })
-		},
-		Some(KeyStanding::Spent) => Err(StartOperationError::ItemUnavailable(*key)),
-		None => Err(StartOperationError::ItemNotFound(*key)),
-	};
-	items.iter().map(idle_item).collect()
-}
-
 /// Records that the transfer with each id of `ids` spends the item at the same
 /// position of `items`.
 pub fn record_inputs(
 	tx: &Transaction<'_>,
-	items: &[ItemKey],
+	items: impl IntoIterator<Item = ItemKey>,
 	ids: &[DurableTxId],
 ) -> Result<(), StartOperationError> {
-	let inputs: Vec<_> = items.iter().copied().zip(ids.iter().copied()).collect();
+	let inputs: Vec<_> = items.into_iter().zip(ids.iter().copied()).collect();
 	Ok(dao::insert_inputs(tx, &inputs)?)
 }
 
@@ -267,6 +289,20 @@ pub fn progress_of(transfers: Vec<DurableTxState>) -> Result<Vec<TransferProgres
 	transfers.into_iter().map(transfer_progress).collect()
 }
 
+/// The latest of `transfers` for each key they consume, in the order those
+/// latest moves were registered. A later move of a key replaces an earlier
+/// one, as when a repeated revoke retries a reclaim that failed.
+pub fn latest_per_source(transfers: Vec<TransferProgress>) -> Vec<TransferProgress> {
+	let mut seen = BTreeSet::new();
+	let mut latest: Vec<_> = transfers
+		.into_iter()
+		.rev()
+		.filter(|transfer| seen.insert(transfer.consumed))
+		.collect();
+	latest.reverse();
+	latest
+}
+
 fn transfer_progress(state: DurableTxState) -> Result<TransferProgress, DbError> {
 	let unreadable = |what: String| {
 		DbError::Connection(format!("transfer {:?} has no readable {what}", state.id))
@@ -283,261 +319,4 @@ fn transfer_progress(state: DurableTxState) -> Result<TransferProgress, DbError>
 }
 
 #[cfg(test)]
-mod tests {
-	use core::num::NonZeroU32;
-
-	use futures::{StreamExt, executor::block_on};
-	use tempfile::TempDir;
-
-	use super::*;
-	use crate::{
-		durable::RegistrationError,
-		nft::{HeldItem, NftLedger, PageRequest, PurseTag, testing::test_ledger},
-		store::{Db, open_temporary_core_db},
-	};
-
-	const FROM: PurseId = PurseId(0);
-	const TO: PurseId = PurseId(1);
-	const FOREIGN: ItemKey = ItemKey([0xee; 32]);
-
-	/// A ledger with two purses, and `count` keys of [`FROM`] that hold
-	/// instances 100, 101, ...
-	struct Purses {
-		_dir: TempDir,
-		db: Db,
-		ledger: NftLedger,
-		held: Vec<ItemKey>,
-	}
-
-	fn purses_holding(count: u32) -> Purses {
-		let (dir, db) = open_temporary_core_db();
-		let ledger = test_ledger(db.clone());
-		for name in ["from", "to"] {
-			block_on(ledger.create_purse(name.to_owned(), PurseTag::default())).unwrap();
-		}
-		let count = NonZeroU32::new(count).unwrap();
-		let held = block_on(ledger.allocate_items(FROM, count)).unwrap();
-		let holding = |(index, key): (usize, &ItemKey)| {
-			(*key, Some(HeldItem { collection: 1, item: 1, instance: 100 + index as u64 }))
-		};
-		block_on(ledger.record_holdings(held.iter().enumerate().map(holding).collect())).unwrap();
-		Purses { _dir: dir, db, ledger, held }
-	}
-
-	fn operation(byte: u8) -> OperationKey {
-		OperationKey::new(b"product", [byte; 32])
-	}
-
-	fn rebalance_request(operation: OperationKey, items: &[ItemKey]) -> TransferRequest {
-		let inputs = items.iter().copied().collect();
-		TransferRequest {
-			operation,
-			from: FROM,
-			transfer: TransferType::Local { inputs, into: TO },
-		}
-	}
-
-	fn start_operation(
-		purses: &Purses,
-		request: TransferRequest,
-	) -> Result<(), RegistrationError<StartOperationError>> {
-		block_on(purses.ledger.start_transfers(request))
-	}
-
-	fn available_keys(purses: &Purses, purse: PurseId) -> Vec<ItemKey> {
-		let page = PageRequest { index: 0, size: NonZeroU32::new(100).unwrap() };
-		block_on(purses.ledger.available_items(purse, page)).unwrap().items
-	}
-
-	fn transfers_of(purses: &Purses, operation: &OperationKey) -> Vec<TransferProgress> {
-		block_on(purses.ledger.observe_operation(operation).next()).unwrap().unwrap()
-	}
-
-	fn item_rows(purses: &Purses) -> i64 {
-		let count = |conn: &rusqlite::Connection| {
-			Ok(conn.query_row("SELECT count(*) FROM nft_item", [], |row| row.get(0))?)
-		};
-		block_on(purses.db.read(count)).unwrap()
-	}
-
-	fn set_transfer_status(purses: &Purses, status: &str) {
-		let status = status.to_owned();
-		let update = move |tx: &rusqlite::Transaction<'_>| {
-			tx.execute("UPDATE durable_tx SET status = ?1, failure_kind = 'REJECTED'", [status])?;
-			Ok(())
-		};
-		block_on(purses.db.write(update)).unwrap();
-	}
-
-	#[test]
-	fn a_rebalance_registers_one_waiting_transfer_per_item_into_fresh_keys_of_the_destination() {
-		let purses = purses_holding(2);
-
-		start_operation(&purses, rebalance_request(operation(1), &purses.held)).unwrap();
-
-		let transfers = transfers_of(&purses, &operation(1));
-		let consumed: BTreeSet<_> = transfers.iter().map(|progress| progress.consumed).collect();
-		let minted: Vec<_> = transfers.iter().map(|progress| progress.minted).collect();
-		assert_eq!(consumed, purses.held.iter().copied().collect());
-		assert!(transfers.iter().all(|progress| progress.state == TransferState::Waiting));
-		assert_eq!(item_rows(&purses), 4);
-		assert!(minted.iter().all(|key| !purses.held.contains(key)));
-	}
-
-	#[test]
-	fn an_item_spent_by_a_live_transfer_is_not_available() {
-		let purses = purses_holding(2);
-
-		start_operation(&purses, rebalance_request(operation(1), &purses.held[..1])).unwrap();
-
-		assert_eq!(available_keys(&purses, FROM), purses.held[1..].to_vec());
-	}
-
-	#[test]
-	fn an_item_is_available_again_once_its_transfer_failed() {
-		let purses = purses_holding(1);
-		start_operation(&purses, rebalance_request(operation(1), &purses.held)).unwrap();
-
-		set_transfer_status(&purses, "FAILURE");
-
-		assert_eq!(available_keys(&purses, FROM), purses.held);
-		assert_eq!(transfers_of(&purses, &operation(1))[0].state, TransferState::Failed);
-	}
-
-	#[test]
-	fn a_handed_off_item_is_not_available_whatever_its_transfers_say() {
-		let purses = purses_holding(1);
-		let key = purses.held[0];
-		let hand_off = move |tx: &rusqlite::Transaction<'_>| {
-			tx.execute(
-				"INSERT INTO nft_consumption (key, kind, handoff_tag) VALUES (?1, 'HANDOFF', x'01')",
-				[key.0],
-			)?;
-			Ok(())
-		};
-		block_on(purses.db.write(hand_off)).unwrap();
-
-		let refused = start_operation(&purses, rebalance_request(operation(1), &purses.held));
-
-		assert_eq!(available_keys(&purses, FROM), vec![]);
-		assert!(
-			matches!(refused, Err(RegistrationError::Hook(StartOperationError::ItemUnavailable(item))) if item == key)
-		);
-	}
-
-	#[test]
-	fn a_second_registration_under_the_same_key_is_refused_and_writes_nothing() {
-		let purses = purses_holding(2);
-		start_operation(&purses, rebalance_request(operation(1), &purses.held[..1])).unwrap();
-
-		let again = start_operation(&purses, rebalance_request(operation(1), &purses.held[1..]));
-
-		assert!(matches!(
-			again,
-			Err(RegistrationError::Hook(StartOperationError::OperationExists))
-		));
-		assert_eq!(transfers_of(&purses, &operation(1)).len(), 1);
-		assert_eq!(item_rows(&purses), 3);
-	}
-
-	#[test]
-	fn a_new_operation_over_an_item_in_use_is_refused() {
-		let purses = purses_holding(1);
-		start_operation(&purses, rebalance_request(operation(1), &purses.held)).unwrap();
-
-		let overlapping = start_operation(&purses, rebalance_request(operation(2), &purses.held));
-
-		let in_use = StartOperationError::ItemUnavailable(purses.held[0]);
-		assert!(
-			matches!(overlapping, Err(RegistrationError::Hook(refusal)) if refusal.to_string() == in_use.to_string())
-		);
-	}
-
-	#[test]
-	fn a_refused_operation_allocates_no_destination_key() {
-		let purses = purses_holding(1);
-		let not_held = ItemKey([0x55; 32]);
-
-		let refused =
-			start_operation(&purses, rebalance_request(operation(1), &[purses.held[0], not_held]));
-
-		assert!(
-			matches!(refused, Err(RegistrationError::Hook(StartOperationError::ItemNotFound(item))) if item == not_held)
-		);
-		assert_eq!(item_rows(&purses), 1);
-		assert_eq!(transfers_of(&purses, &operation(1)), vec![]);
-	}
-
-	#[test]
-	fn two_identical_calls_at_once_register_one_operation() {
-		let purses = purses_holding(1);
-
-		let (first, second) = block_on(futures::future::join(
-			purses.ledger.start_transfers(rebalance_request(operation(1), &purses.held)),
-			purses.ledger.start_transfers(rebalance_request(operation(1), &purses.held)),
-		));
-
-		let refused = [&first, &second].iter().filter(|result| result.is_err()).count();
-		assert_eq!(refused, 1);
-		assert_eq!(transfers_of(&purses, &operation(1)).len(), 1);
-	}
-
-	#[test]
-	fn a_transfer_sends_one_item_to_the_foreign_key_without_allocating() {
-		let purses = purses_holding(1);
-		let request = TransferRequest {
-			operation: operation(1),
-			from: FROM,
-			transfer: TransferType::Foreign { input: purses.held[0], into: FOREIGN },
-		};
-
-		start_operation(&purses, request).unwrap();
-
-		let transfers = transfers_of(&purses, &operation(1));
-		assert_eq!(
-			transfers.iter().map(|progress| progress.minted).collect::<Vec<_>>(),
-			vec![FOREIGN]
-		);
-		assert_eq!(item_rows(&purses), 1);
-	}
-
-	#[test]
-	fn an_operation_never_registered_has_no_transfers() {
-		let purses = purses_holding(1);
-
-		assert_eq!(transfers_of(&purses, &operation(9)), vec![]);
-	}
-
-	#[test]
-	fn the_same_idempotency_key_of_another_scope_is_another_operation() {
-		assert_ne!(OperationKey::new(b"one", [1; 32]), OperationKey::new(b"two", [1; 32]));
-	}
-
-	/// A transfer stops waiting a fixed time after it is registered, whatever
-	/// happens to the host meanwhile.
-	#[test]
-	fn each_transfer_is_registered_with_its_wait_limit() {
-		let purses = purses_holding(1);
-		let before = crate::unix_time::current_unix_secs();
-
-		start_operation(&purses, rebalance_request(operation(1), &purses.held)).unwrap();
-
-		let params = stored_params(&purses);
-		let limit = params.give_up_after - before;
-		assert!(
-			(TRANSFER_WAIT_LIMIT_SECS..=TRANSFER_WAIT_LIMIT_SECS + 5).contains(&limit),
-			"{limit}"
-		);
-	}
-
-	/// The one transfer's params, as the policy reads them back.
-	fn stored_params(purses: &Purses) -> TransferParams {
-		let stored = |conn: &rusqlite::Connection| {
-			Ok(conn.query_row("SELECT policy_params FROM durable_tx", [], |row| {
-				row.get::<_, Vec<u8>>(0)
-			})?)
-		};
-		let params = block_on(purses.db.read(stored)).unwrap();
-		TransferParams::try_from(&crate::durable::PolicyParams(params)).unwrap()
-	}
-}
+mod tests;

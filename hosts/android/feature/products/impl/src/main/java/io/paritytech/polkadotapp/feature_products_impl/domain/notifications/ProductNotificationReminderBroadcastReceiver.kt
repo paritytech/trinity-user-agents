@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalTime::class)
+
 package io.paritytech.polkadotapp.feature_products_impl.domain.notifications
 
 import android.content.BroadcastReceiver
@@ -5,10 +7,11 @@ import android.content.Context
 import android.content.Intent
 import dagger.hilt.android.AndroidEntryPoint
 import io.paritytech.polkadotapp.common.utils.launchAsyncJob
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotificationRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.ProductNotificationPublisher
+import uniffi.truapi.ProductId
 import javax.inject.Inject
+import kotlin.time.ExperimentalTime
 
 @AndroidEntryPoint
 class ProductNotificationReminderBroadcastReceiver : BroadcastReceiver() {
@@ -25,6 +28,9 @@ class ProductNotificationReminderBroadcastReceiver : BroadcastReceiver() {
     @Inject
     lateinit var repository: ScheduledProductNotificationRepository
 
+    @Inject
+    lateinit var telemetry: ProductNotificationTelemetry
+
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_POST_PRODUCT_NOTIFICATION) return
 
@@ -32,12 +38,28 @@ class ProductNotificationReminderBroadcastReceiver : BroadcastReceiver() {
         if (!intent.hasExtra(EXTRA_NOTIFICATION_ID)) return
         val notificationIdValue = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0)
 
-        val productId = ProductId.fromStoredValue(productIdValue)
+        val productId = ProductId.parse(productIdValue).getOrNull() ?: return
         val notificationId = NotificationId(notificationIdValue)
 
         launchAsyncJob {
-            val row = repository.find(productId, notificationId) ?: return@launchAsyncJob
-            notificationPublisher.publishNotification(notificationId.value, row.text, row.deeplink)
+            val row = repository.find(productId, notificationId)
+            if (row == null) {
+                telemetry.suppressed(
+                    productId,
+                    notificationId,
+                    scheduledAt = null,
+                    SuppressedReason.BOOKING_MISSING,
+                )
+                return@launchAsyncJob
+            }
+            notificationPublisher.publishNotification(
+                notificationId,
+                productId,
+                row.title,
+                row.text,
+                row.deeplink,
+                row.scheduledAt,
+            )
             repository.delete(productId, notificationId)
         }
     }

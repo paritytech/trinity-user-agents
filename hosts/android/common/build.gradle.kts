@@ -22,7 +22,7 @@ android {
         buildConfigField("boolean", "TESTNET_FUND_ENABLED", "true")
         buildConfigField("boolean", "SAMPLE_BOT", "true")
         buildConfigField("boolean", "SAFETY_MODE", "false")
-        buildConfigField("boolean", "TAB_BAR_CONNECTIVITY_INDICATOR", "false")
+        buildConfigField("boolean", "TAB_BAR_CONNECTIVITY_INDICATOR", "true")
         buildConfigField("boolean", "DEBUG_TOOLS_ENABLED", "true")
     }
 
@@ -30,7 +30,6 @@ android {
         getByName("release") {
             initWith(getByName("release"))
             buildConfigField("boolean", "SAFETY_MODE", "true")
-            buildConfigField("boolean", "TAB_BAR_CONNECTIVITY_INDICATOR", "true")
             buildConfigField("String", "TESTNET_ENVIRONMENT", "\"PRODUCTION\"")
             buildConfigField("boolean", "COINAGE_DEBUG_FEATURES", "false")
             buildConfigField("boolean", "COINAGE_DEBUG_TOOLS", "false")
@@ -46,7 +45,6 @@ android {
         }
         getByName("safetynet") {
             buildConfigField("boolean", "SAFETY_MODE", "true")
-            buildConfigField("boolean", "TAB_BAR_CONNECTIVITY_INDICATOR", "true")
             buildConfigField("String", "TESTNET_ENVIRONMENT", "\"NIGHTLY\"")
             buildConfigField("boolean", "SAMPLE_BOT", "false")
             buildConfigField("boolean", "COINAGE_DEBUG_TOOLS", "false")
@@ -55,6 +53,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":bindings:truapi-host"))
     implementation(libs.hilt.android)
     ksp(libs.hilt.android.compiler)
 
@@ -102,4 +101,16 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
 
     testImplementation(project(":test-shared"))
+}
+
+apply(from = rootProject.file("gradle/truapi-unit-tests.gradle.kts"))
+
+// The stack assets the app ships, which :bindings:truapi-host syncs from the core checkout.
+val stackAssetsDir = project(":bindings:truapi-host").layout.buildDirectory.dir("truapi-stacks")
+
+tasks.withType<Test>().configureEach {
+    // The deeplink tests read those stacks' share hosts, so a refreshed stack reruns them.
+    dependsOn(":bindings:truapi-host:syncStacks")
+    inputs.dir(stackAssetsDir).withPropertyName("stackAssets").withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("truapi.stackAssets", stackAssetsDir.get().asFile.relativeTo(projectDir).path)
 }

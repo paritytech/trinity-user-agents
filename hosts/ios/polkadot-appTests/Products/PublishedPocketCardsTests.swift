@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import Products
 import StructuredConcurrency
@@ -5,12 +6,15 @@ import StructuredConcurrencyTestSupport
 import Testing
 @testable import polkadot_app
 
+private let gameProductId = try! ProductId("game.paseo")
+private let workerContentId = try! ProductId("worker.game.paseo")
+
 struct PublishedPocketCardsTests {
     @Test
     func findsACardTheWorkerPublishes() async throws {
         let cards = PublishedPocketCards(products: gameResolver(worker: workerPublishing([loyalty])))
 
-        let found = try await cards.find(productId: "game.paseo", cardId: PocketCardId(value: "loyalty"))
+        let found = try await cards.find(productId: gameProductId, cardId: PocketCardId(value: "loyalty"))
 
         #expect(found.definition == loyalty)
         #expect(found.productName == "Game")
@@ -22,20 +26,9 @@ struct PublishedPocketCardsTests {
     func namesTheWorkerArchiveTheFaceIsReadFrom() async throws {
         let cards = PublishedPocketCards(products: gameResolver(worker: workerPublishing([loyalty])))
 
-        let found = try await cards.find(productId: "game.paseo", cardId: PocketCardId(value: "loyalty"))
+        let found = try await cards.find(productId: gameProductId, cardId: PocketCardId(value: "loyalty"))
 
-        #expect(found.workerContentId == "worker.game.paseo")
-    }
-
-    /// A deeplink may name the product in any casing dotNS accepts, and the
-    /// collection is keyed by one id only, the one the resolver settled on.
-    @Test
-    func keysTheCardByTheResolvedProductIdRatherThanTheOneAskedFor() async throws {
-        let cards = PublishedPocketCards(products: gameResolver(worker: workerPublishing([loyalty])))
-
-        let found = try await cards.find(productId: "GAME.paseo", cardId: PocketCardId(value: "loyalty"))
-
-        #expect(found.productId == "game.paseo")
+        #expect(found.workerContentId.rawValue == "worker.game.paseo")
     }
 
     @Test
@@ -43,7 +36,7 @@ struct PublishedPocketCardsTests {
         let cards = PublishedPocketCards(products: gameResolver(worker: nil))
 
         await #expect(throws: PocketPublishError.noPocket) {
-            try await cards.find(productId: "game.paseo", cardId: PocketCardId(value: "loyalty"))
+            try await cards.find(productId: gameProductId, cardId: PocketCardId(value: "loyalty"))
         }
     }
 
@@ -52,7 +45,7 @@ struct PublishedPocketCardsTests {
     @Test
     func refusesAWorkerThatDeclaresNoPocket() async {
         let worker = ProductExecutable.Worker(
-            identifier: "worker.game.paseo",
+            identifier: workerContentId,
             appVersion: .zero,
             entrypoint: "worker.js",
             modalities: [.chat]
@@ -60,7 +53,7 @@ struct PublishedPocketCardsTests {
         let cards = PublishedPocketCards(products: gameResolver(worker: worker))
 
         await #expect(throws: PocketPublishError.noPocket) {
-            try await cards.find(productId: "game.paseo", cardId: PocketCardId(value: "loyalty"))
+            try await cards.find(productId: gameProductId, cardId: PocketCardId(value: "loyalty"))
         }
     }
 
@@ -76,7 +69,7 @@ struct PublishedPocketCardsTests {
             debugCards: { _ in [debugLoyalty] }
         )
 
-        let found = try await cards.find(productId: "game.paseo", cardId: PocketCardId(value: "loyalty"))
+        let found = try await cards.find(productId: gameProductId, cardId: PocketCardId(value: "loyalty"))
 
         #expect(found.definition.preview == .archive(path: "faces/loyalty.json"))
     }
@@ -90,7 +83,7 @@ struct PublishedPocketCardsTests {
             debugCards: { _ in [debugLoyalty] }
         )
 
-        let found = try await cards.find(productId: "game.paseo", cardId: PocketCardId(value: "loyalty"))
+        let found = try await cards.find(productId: gameProductId, cardId: PocketCardId(value: "loyalty"))
 
         #expect(found.definition.preview == .url("http://127.0.0.1:5173/pocket/devicehood.json"))
     }
@@ -101,13 +94,13 @@ struct PublishedPocketCardsTests {
     /// Left transient, the card asks the chain again every thirty seconds for
     /// as long as it is on screen, and never draws.
     @Test
-    func refusesAProductWhoseManifestCannotBeRead() async {
-        let cards = PublishedPocketCards(products: StubProductResolver(
-            alwaysFailing: ProductResolutionError.malformedManifest("game.paseo")
+    func refusesAProductWhoseManifestCannotBeRead() async throws {
+        let cards = try PublishedPocketCards(products: StubProductResolver(
+            alwaysFailing: ProductResolutionError.malformedManifest(ProductId("game.paseo"))
         ))
 
         await #expect(throws: PocketPublishError.unreadableProduct) {
-            try await cards.find(productId: "game.paseo", cardId: PocketCardId(value: "loyalty"))
+            try await cards.find(productId: gameProductId, cardId: PocketCardId(value: "loyalty"))
         }
     }
 
@@ -118,7 +111,7 @@ struct PublishedPocketCardsTests {
         let cards = PublishedPocketCards(products: StubProductResolver(alwaysFailing: URLError(.timedOut)))
 
         await #expect(throws: URLError.self) {
-            try await cards.find(productId: "game.paseo", cardId: PocketCardId(value: "loyalty"))
+            try await cards.find(productId: gameProductId, cardId: PocketCardId(value: "loyalty"))
         }
     }
 
@@ -131,7 +124,7 @@ struct PublishedPocketCardsTests {
             debugCards: { _ in [debugLoyalty] }
         )
 
-        let found = try await cards.find(productId: "game.paseo", cardId: PocketCardId(value: "loyalty"))
+        let found = try await cards.find(productId: gameProductId, cardId: PocketCardId(value: "loyalty"))
 
         #expect(found.definition.preview == .url("http://127.0.0.1:5173/pocket/devicehood.json"))
     }
@@ -141,39 +134,44 @@ struct PublishedPocketCardsTests {
         let cards = PublishedPocketCards(products: gameResolver(worker: workerPublishing([loyalty])))
 
         await #expect(throws: PocketPublishError.unknownCard) {
-            try await cards.find(productId: "game.paseo", cardId: PocketCardId(value: "trophy"))
+            try await cards.find(productId: gameProductId, cardId: PocketCardId(value: "trophy"))
         }
     }
 
-    // MARK: - The face a card opens with
+    // MARK: - Whether a card opens covered
 
     @Test
-    func opensACardWithItsFaceAwayWhenItsProductPublishesItSo() async {
-        let cards = PublishedPocketCards(products: gameResolver(worker: workerPublishing([faceAwayLoyalty])))
+    func opensACardCoveredWhenItsProductPublishesItSo() async {
+        let cards = PublishedPocketCards(products: gameResolver(worker: workerPublishing([coveredLoyalty])))
 
-        let faceShown = await PocketCardFaceOnOpen.faceShown(for: loyaltyKey, cards: cards)
+        let startsCovered = await PocketCardCoverOnOpen.startsCovered(for: loyaltyKey, cards: cards)
 
-        #expect(!faceShown)
+        #expect(startsCovered)
     }
 
-    /// A chain read that hangs must not fold the face long after the card
+    /// A chain read that hangs must not cover the face long after the card
     /// opened, nor keep running once the open stops counting on its answer.
     @Test
-    func opensWithItsFaceWhenTheProductDoesNotAnswerInTime() async throws {
+    func opensUncoveredWhenTheProductDoesNotAnswerInTime() async throws {
         let clock = ManualClock()
 
         try await confirmation { lookupStopped in
             let cards = LateCards(clock: clock) { lookupStopped() }
             let opening = Task {
-                await PocketCardFaceOnOpen.faceShown(for: loyaltyKey, cards: cards, timeout: .seconds(5), clock: clock)
+                await PocketCardCoverOnOpen.startsCovered(
+                    for: loyaltyKey,
+                    cards: cards,
+                    timeout: .seconds(5),
+                    clock: clock
+                )
             }
 
             try await withTimeout(.hangGuard) { await clock.resumeSleep(for: .seconds(5)) }
-            let faceShown = try await withTimeout(.hangGuard) {
+            let startsCovered = try await withTimeout(.hangGuard) {
                 await withTaskCancellationHandler { await opening.value } onCancel: { opening.cancel() }
             }
 
-            #expect(faceShown)
+            #expect(!startsCovered)
         }
     }
 }
@@ -186,14 +184,14 @@ private let loyalty = PocketCardDefinition(
     preview: .archive(path: "faces/loyalty.json")
 )
 
-private let faceAwayLoyalty = PocketCardDefinition(
+private let coveredLoyalty = PocketCardDefinition(
     id: PocketCardId(value: "loyalty"),
     title: "Loyalty",
     preview: .archive(path: "faces/loyalty.json"),
-    faceShown: false
+    startsCovered: true
 )
 
-private let loyaltyKey = PocketCardKey(productId: "game.paseo", cardId: PocketCardId(value: "loyalty"))
+private let loyaltyKey = PocketCardKey(productId: gameProductId, cardId: PocketCardId(value: "loyalty"))
 
 private let debugLoyalty = PocketCardDefinition(
     id: PocketCardId(value: "loyalty"),
@@ -203,18 +201,16 @@ private let debugLoyalty = PocketCardDefinition(
 
 private func workerPublishing(_ cards: [PocketCardDefinition]) -> ProductExecutable.Worker {
     ProductExecutable.Worker(
-        identifier: "worker.game.paseo",
+        identifier: workerContentId,
         appVersion: .zero,
         entrypoint: "worker.js",
         modalities: [.pocket(cards)]
     )
 }
 
-/// Answers any id with the one product these tests ask about, including the mixed-casing id one
-/// test deliberately asks under.
 private func gameResolver(worker: ProductExecutable.Worker?) -> StubProductResolver {
     StubProductResolver(alwaysResolvingTo: ResolvedProduct(
-        id: "game.paseo",
+        id: gameProductId,
         displayName: "Game",
         description: nil,
         icon: nil,
@@ -223,7 +219,7 @@ private func gameResolver(worker: ProductExecutable.Worker?) -> StubProductResol
     ))
 }
 
-/// Publishes the card with its face away ten seconds after being asked on
+/// Publishes the card covered ten seconds after being asked on
 /// `clock`, unless cancelled first, which it reports.
 private struct LateCards: PublishedPocketCardsResolving {
     let clock: ManualClock
@@ -236,7 +232,7 @@ private struct LateCards: PublishedPocketCardsResolving {
                 productId: productId,
                 productName: "Game",
                 workerContentId: productId,
-                definition: faceAwayLoyalty
+                definition: coveredLoyalty
             )
         } onCancel: {
             onCancel()

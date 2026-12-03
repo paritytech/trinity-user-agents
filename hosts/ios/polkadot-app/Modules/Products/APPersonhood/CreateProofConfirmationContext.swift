@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import Products
 
@@ -24,6 +25,10 @@ final class CreateProofConfirmationContext {
 
     init(request: CreateProofConfirmationRequest) {
         self.request = request
+    }
+
+    deinit {
+        continuation?.resume(returning: .rejected)
     }
 
     func setContinuation(_ continuation: CheckedContinuation<CreateProofDecision, Never>) {

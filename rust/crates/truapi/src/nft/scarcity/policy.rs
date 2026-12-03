@@ -8,20 +8,19 @@ use subxt::utils::H256;
 
 use super::{
 	chain::{KeyLocks, ScarcityChain, ScarcityNft, TransferContext},
+	move_budget::{MoveBudget, MoveBudgetSource},
 	transfer::NftTransfer,
 };
 use crate::{
 	chain::{ExtrinsicService, MortalExtrinsic},
 	durable::{
-		DurableTxEntry, DurableTxId, PolicyError, PolicyId, PolicyParams, Preparation,
-		ScheduledDurableTx, SubmissionPolicy, VerdictFailureKind,
+		DeferredDurableTx, DependencyStatus, DependencyStatusRecord, DurableTxEntry, DurableTxId,
+		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind,
 	},
-	nft::{ItemKey, ItemSigner, ItemSlot},
+	host_internal::extrinsic::Sr25519Signer,
+	nft::{ImportedSecretStore, ItemKey, ItemSigner, ItemSlot},
 	unix_time::current_unix_secs,
 };
-
-/// The name rows store for this policy.
-pub const TRANSFER_POLICY: &str = "nft.scarcity.transfer";
 
 /// Attempts after which a transfer is given up, so a rejection that repeats
 /// cannot loop forever.
@@ -31,26 +30,56 @@ const MAX_ATTEMPTS: u32 = 5;
 /// end before it is given up, so its item never stays in use for good.
 pub const TRANSFER_WAIT_LIMIT_SECS: u64 = 30 * 60;
 
-/// What the policy stores with each transfer: the key it spends and where
-/// that key sits, the instance it transfers, the key it goes to, and when it
-/// stops waiting. Everything a build needs, so it reads no table.
+/// Who signs a transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum TransferSigner {
+	/// A key the host derives, at this slot.
+	Derived(ItemSlot),
+	/// A key whose secret is in the imported secret store.
+	Imported,
+}
+
+/// What the policy stores with each transfer: the key it spends and where
+/// that key sits, the key it goes to, the attempt it submitted, and when it
+/// stops waiting. Everything a build needs, so it reads no table.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct TransferParams {
 	/// The key the NFT leaves, which signs the transfer.
 	pub source: ItemKey,
-	/// Where `source` sits in the derivation tree.
-	pub slot: ItemSlot,
-	/// The instance the source key holds when the transfer is registered.
-	pub instance: u64,
+	/// How the secret of `source` is found.
+	pub signer: TransferSigner,
 	/// The key it goes to.
 	pub destination: ItemKey,
-	/// The `state_nonce` the live attempt signed over, which the oracle
-	/// proves its landing by. `None` until an attempt is built.
-	pub signed_state_nonce: Option<u64>,
+	/// The live attempt. `None` until the first build, which moves whatever
+	/// instance `source` holds then.
+	pub submitted_attempt: Option<TransferAttempt>,
 	/// Unix time, in seconds of the host's clock, after which a transfer that
 	/// still waits is given up. Fixed at registration, so a restart never
 	/// extends it.
 	pub give_up_after: u64,
+	/// How the NFT moves, decided at registration.
+	pub mode: TransferMode,
+}
+
+/// How a transfer moves its NFT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum TransferMode {
+	/// `Scarcity::transfer` under `AsScarcity`: no fee and nonce 0, valid while
+	/// the NFT has a fee-less move left.
+	FeeLess,
+	/// `Scarcity::transfer_by_holder`, an ordinary signed transaction from the
+	/// item key, with its account nonce, whose fee the key pays.
+	Paid,
+}
+
+/// The live attempt of a transfer. Later attempts move the same instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct TransferAttempt {
+	/// The instance the attempt moves.
+	pub instance: u64,
+	/// The `state_nonce` the attempt signed over, which the oracle proves its
+	/// landing by.
+	pub state_nonce: u64,
 }
 
 impl From<TransferParams> for PolicyParams {
@@ -71,15 +100,20 @@ impl TryFrom<&PolicyParams> for TransferParams {
 pub struct ScarcityTransferPolicyDeps {
 	/// Scarcity storage, read fresh for every batch.
 	pub chain: Arc<dyn ScarcityChain>,
-	/// Signs with the key each transfer spends.
+	/// Signs with the derived keys transfers spend.
 	pub signer: Arc<dyn ItemSigner>,
+	/// Holds the secrets of the imported keys transfers spend.
+	pub imported: ImportedSecretStore,
 	/// Builds each transfer.
 	pub extrinsics: Arc<ExtrinsicService>,
 	/// Genesis of the chain that runs the pallet.
 	pub genesis: H256,
+	/// The fee-less move budget, read once per batch.
+	pub budget: Arc<dyn MoveBudgetSource>,
 }
 
-/// Builds NFT transfers: one fee-less `Scarcity::transfer` per spent key.
+/// Builds NFT transfers: one `Scarcity::transfer` or `Scarcity::transfer_by_holder`
+/// per spent key, as its mode says.
 pub struct ScarcityTransferPolicy {
 	deps: ScarcityTransferPolicyDeps,
 }
@@ -91,15 +125,25 @@ impl ScarcityTransferPolicy {
 	}
 }
 
-/// One scheduled transfer with everything needed to judge and build it.
+/// One deferred transfer with everything needed to judge and build it.
 struct PlannedTransfer {
 	id: DurableTxId,
 	attempts: u32,
 	params: TransferParams,
+	dependencies: Vec<DependencyStatusRecord>,
+}
+
+impl PlannedTransfer {
+	/// Whether a transaction it waited for, its PGAS claim, failed for good.
+	fn has_failed_dependency(&self) -> bool {
+		self.dependencies
+			.iter()
+			.any(|record| record.status == DependencyStatus::IgnoredFailure)
+	}
 }
 
 /// What the chain says about one planned transfer at the best head.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct TransferView {
 	/// What the source key holds.
 	source: Option<ScarcityNft>,
@@ -115,6 +159,8 @@ struct BatchBuild {
 	extrinsics: ExtrinsicService,
 	/// Unix time of the host's clock, which wait limits are measured in.
 	now: u64,
+	/// The fee-less move budget the runtime declares now.
+	budget: MoveBudget,
 }
 
 impl BatchBuild {
@@ -124,47 +170,66 @@ impl BatchBuild {
 		extrinsics: &ExtrinsicService,
 		genesis: H256,
 		context: TransferContext,
+		budget: MoveBudget,
 	) -> Result<Self, PolicyError> {
 		let extrinsics = extrinsics
 			.cache_runtime_at(genesis, context.birth)
 			.await
 			.map_err(policy_error)?;
-		Ok(Self { extrinsics, now: current_unix_secs() })
+		Ok(Self { extrinsics, now: current_unix_secs(), budget })
 	}
 }
 
 /// What the chain says to do with one transfer this time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 enum TransferDecision {
 	/// It can never land.
 	GiveUp,
 	/// Its NFT is not at the source, or the source is locked. It waits and
 	/// is asked about again.
 	Wait,
-	/// Build it, signing over this revision of the instance.
-	Build { state_nonce: u64 },
+	/// Build this transfer of the instance the source holds, at its revision now.
+	Build(NftTransfer),
+}
+
+/// What signing a planned transfer came to.
+enum SignedTransfer {
+	/// Ready to submit.
+	Ready(Preparation),
+	/// The signer is unavailable for now, as when signed out or when a store
+	/// read failed. The transfer waits.
+	Unavailable,
+	/// The transfer can never be signed, because no imported secret is stored
+	/// for its source. It is given up.
+	Unsignable,
 }
 
 #[async_trait::async_trait]
 impl SubmissionPolicy for ScarcityTransferPolicy {
-	fn id(&self) -> PolicyId {
-		PolicyId::new(TRANSFER_POLICY)
-	}
-
-	/// Every proven failure is built again: the next build reads the chain
+	/// Every proven failure is built again, except a paid attempt that failed
+	/// at dispatch, which already cost a fee. The next build reads the chain
 	/// afresh and gives up once the transfer can never land.
-	fn can_retry(&self, _: &DurableTxEntry, _: &PolicyParams, _: VerdictFailureKind) -> bool {
-		true
+	fn can_retry(
+		&self,
+		_: &DurableTxEntry,
+		params: &PolicyParams,
+		kind: VerdictFailureKind,
+	) -> bool {
+		let paid =
+			TransferParams::try_from(params).is_ok_and(|params| params.mode == TransferMode::Paid);
+		!(paid && kind == VerdictFailureKind::DispatchFailed)
 	}
 
 	async fn prepare(
 		&self,
-		batch: &[ScheduledDurableTx],
+		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
 		let planned = planned_transfers(batch);
 		let context = self.deps.chain.transfer_context().await.map_err(policy_error)?;
 		let views = self.read_transfer_views(context.best.hash, &planned).await?;
-		let build = BatchBuild::born_at(&self.deps.extrinsics, self.deps.genesis, context).await?;
+		let budget = self.deps.budget.current_budget().await.map_err(policy_error)?;
+		let build =
+			BatchBuild::born_at(&self.deps.extrinsics, self.deps.genesis, context, budget).await?;
 		let mut prepared = HashMap::new();
 		for (transfer, view) in planned.iter().zip(views) {
 			if let Some(answer) = self.preparation_of(transfer, view, &build).await {
@@ -205,62 +270,111 @@ impl ScarcityTransferPolicy {
 		view: TransferView,
 		build: &BatchBuild,
 	) -> Option<Preparation> {
-		let ready = match decide_from_chain(transfer, view) {
+		let nft_transfer = match decide_from_chain(transfer, view, &build.budget) {
 			TransferDecision::GiveUp => return Some(Preparation::GiveUp),
-			TransferDecision::Wait => None,
-			TransferDecision::Build { state_nonce } => {
-				self.ready_to_submit(transfer, state_nonce, build).await
+			TransferDecision::Wait => return give_up_after_limit(transfer, build.now),
+			TransferDecision::Build(nft_transfer) => nft_transfer,
+		};
+		match self.sign_transfer(transfer, &nft_transfer, build).await {
+			SignedTransfer::Ready(ready) => Some(ready),
+			SignedTransfer::Unsignable => Some(Preparation::GiveUp),
+			SignedTransfer::Unavailable => give_up_after_limit(transfer, build.now),
+		}
+	}
+
+	/// What signing `nft_transfer` for `transfer` came to: ready, with the
+	/// instance and revision it signed recorded in its params, or why not.
+	async fn sign_transfer(
+		&self,
+		transfer: &PlannedTransfer,
+		nft_transfer: &NftTransfer,
+		build: &BatchBuild,
+	) -> SignedTransfer {
+		let signer = match self.signer_for(&transfer.params).await {
+			Ok(Some(signer)) => signer,
+			Ok(None) => return SignedTransfer::Unsignable,
+			Err(error) => return log_unsigned_transfer(error),
+		};
+		let genesis = self.deps.genesis;
+		let signed = match transfer.params.mode {
+			TransferMode::FeeLess => {
+				build.extrinsics.sign_nft_transfer(genesis, &signer, nft_transfer).await
+			},
+			TransferMode::Paid => {
+				build.extrinsics.sign_paid_nft_transfer(genesis, &signer, nft_transfer).await
 			},
 		};
-		ready.or_else(|| give_up_after_limit(transfer, build.now))
+		signed
+			.map(|extrinsic| ready_preparation(transfer, nft_transfer, extrinsic))
+			.map_or_else(log_unsigned_transfer, SignedTransfer::Ready)
 	}
 
-	/// `transfer` signed over `state_nonce` and ready, with that revision
-	/// recorded in its params, or `None` when it could not be signed.
-	async fn ready_to_submit(
+	/// The signer of the source key of `params`, or `None` when it is an
+	/// imported key whose secret is not stored. Fails without a session or
+	/// when the store cannot be read.
+	async fn signer_for(
 		&self,
-		transfer: &PlannedTransfer,
-		state_nonce: u64,
-		build: &BatchBuild,
-	) -> Option<Preparation> {
-		let params = TransferParams { signed_state_nonce: Some(state_nonce), ..transfer.params };
-		self.sign_planned_transfer(transfer, state_nonce, build)
-			.await
-			.inspect_err(|error| tracing::warn!(%error, "NFT transfer not signed"))
-			.ok()
-			.map(|extrinsic| Preparation::Ready { extrinsic, params: Some(params.into()) })
+		params: &TransferParams,
+	) -> Result<Option<Sr25519Signer>, PolicyError> {
+		match params.signer {
+			TransferSigner::Derived(slot) => {
+				self.deps.signer.item_signer(slot).map(Some).map_err(policy_error)
+			},
+			TransferSigner::Imported => self.imported_signer(&params.source).await,
+		}
 	}
 
-	/// `transfer` signed by its source key. Fails without a session.
-	async fn sign_planned_transfer(
+	/// The signer of the imported key `source`, or `None` when its secret is
+	/// not stored.
+	async fn imported_signer(
 		&self,
-		transfer: &PlannedTransfer,
-		state_nonce: u64,
-		build: &BatchBuild,
-	) -> Result<MortalExtrinsic, PolicyError> {
-		let signer = self.deps.signer.item_signer(transfer.params.slot).map_err(policy_error)?;
-		let TransferParams { instance, destination, .. } = transfer.params;
-		let nft_transfer = NftTransfer { instance, state_nonce, destination };
-		build
-			.extrinsics
-			.sign_nft_transfer(self.deps.genesis, &signer, &nft_transfer)
-			.await
+		source: &ItemKey,
+	) -> Result<Option<Sr25519Signer>, PolicyError> {
+		let secret = self.deps.imported.secret_of(source).await.map_err(policy_error)?;
+		secret
+			.map(|secret| Sr25519Signer::from_secret_bytes(secret.as_bytes()))
+			.transpose()
 			.map_err(policy_error)
 	}
+}
+
+/// `transfer` ready to submit as `extrinsic`, with the instance and revision
+/// `nft_transfer` signed recorded in its params.
+fn ready_preparation(
+	transfer: &PlannedTransfer,
+	nft_transfer: &NftTransfer,
+	extrinsic: MortalExtrinsic,
+) -> Preparation {
+	let NftTransfer { instance, state_nonce, .. } = *nft_transfer;
+	let submitted_attempt = Some(TransferAttempt { instance, state_nonce });
+	let params = TransferParams { submitted_attempt, ..transfer.params };
+	Preparation::Ready { extrinsic, params: Some(params.into()) }
+}
+
+/// [`SignedTransfer::Unavailable`], after logging the `error` that kept the
+/// transfer from being signed.
+fn log_unsigned_transfer(error: impl core::fmt::Display) -> SignedTransfer {
+	tracing::warn!(%error, "NFT transfer not signed");
+	SignedTransfer::Unavailable
 }
 
 /// The transfers of `batch` whose params decode. Only registration writes
 /// these params, so a row that does not decode is left out rather than
 /// answered.
-fn planned_transfers(batch: &[ScheduledDurableTx]) -> Vec<PlannedTransfer> {
+fn planned_transfers(batch: &[DeferredDurableTx]) -> Vec<PlannedTransfer> {
 	batch.iter().filter_map(planned_transfer).collect()
 }
 
-/// `scheduled` as a transfer, or `None` when its params do not decode.
-fn planned_transfer(scheduled: &ScheduledDurableTx) -> Option<PlannedTransfer> {
-	TransferParams::try_from(&scheduled.plan.params)
+/// `deferred` as a transfer, or `None` when its params do not decode.
+fn planned_transfer(deferred: &DeferredDurableTx) -> Option<PlannedTransfer> {
+	TransferParams::try_from(&deferred.plan.params)
 		.ok()
-		.map(|params| PlannedTransfer { id: scheduled.id, attempts: scheduled.attempts, params })
+		.map(|params| PlannedTransfer {
+			id: deferred.id,
+			attempts: deferred.attempts,
+			params,
+			dependencies: deferred.dependencies.clone(),
+		})
 }
 
 /// One view per transfer from the three reads, which answer in the same order.
@@ -285,19 +399,47 @@ fn give_up_after_limit(transfer: &PlannedTransfer, now: u64) -> Option<Preparati
 	(now >= transfer.params.give_up_after).then_some(Preparation::GiveUp)
 }
 
-/// What the chain says about `transfer`. A source that does not hold the
-/// instance waits, since a reorg can put it back. An occupied destination
-/// fails at once.
-fn decide_from_chain(transfer: &PlannedTransfer, view: TransferView) -> TransferDecision {
-	if transfer.attempts >= MAX_ATTEMPTS || view.destination.is_some() {
+/// What the chain says about `transfer`, against the move `budget`. A source
+/// that does not hold the instance waits, since a reorg can put it back, and a
+/// transfer with no submitted attempt yet waits for its source to hold any. An
+/// occupied destination, a paid move whose PGAS claim failed and a fee-less
+/// move of an exhausted NFT fail at once. A lock holds back only a fee-less
+/// move: a paid one clears it.
+fn decide_from_chain(
+	transfer: &PlannedTransfer,
+	view: TransferView,
+	budget: &MoveBudget,
+) -> TransferDecision {
+	if can_never_land(transfer, &view) {
 		return TransferDecision::GiveUp;
 	}
-	let held = view.source.filter(|held| held.instance == transfer.params.instance);
-	let Some(held) = held else { return TransferDecision::Wait };
-	if view.locked {
+	let Some(held) = view.source.filter(|held| is_expected_instance(transfer, held)) else {
+		return TransferDecision::Wait;
+	};
+	let fee_less = transfer.params.mode == TransferMode::FeeLess;
+	if fee_less && budget.is_exhausted(held.moves) {
+		return TransferDecision::GiveUp;
+	}
+	if fee_less && view.locked {
 		return TransferDecision::Wait;
 	}
-	TransferDecision::Build { state_nonce: held.state_nonce }
+	let ScarcityNft { instance, state_nonce, .. } = held;
+	let destination = transfer.params.destination;
+	TransferDecision::Build(NftTransfer { instance, state_nonce, destination })
+}
+
+/// Whether `transfer` can never land, whatever its source holds: it used its
+/// attempts, its destination is taken, or it is paid and its claim failed.
+fn can_never_land(transfer: &PlannedTransfer, view: &TransferView) -> bool {
+	let unfunded = transfer.params.mode == TransferMode::Paid && transfer.has_failed_dependency();
+	transfer.attempts >= MAX_ATTEMPTS || view.destination.is_some() || unfunded
+}
+
+/// Whether `held` is the instance `transfer` moves: the one its attempt
+/// signed, or any before its first attempt.
+fn is_expected_instance(transfer: &PlannedTransfer, held: &ScarcityNft) -> bool {
+	let expected = transfer.params.submitted_attempt.map(|attempt| attempt.instance);
+	expected.is_none_or(|instance| held.instance == instance)
 }
 
 fn policy_error(error: impl core::fmt::Display) -> PolicyError {
@@ -305,306 +447,4 @@ fn policy_error(error: impl core::fmt::Display) -> PolicyError {
 }
 
 #[cfg(test)]
-mod tests {
-	use futures::executor::block_on;
-	use subxt::{ext::frame_decode::extrinsics::decode_extrinsic, utils::H256};
-
-	use super::*;
-	use crate::{
-		chain::{
-			DEFAULT_MORTALITY_PERIOD, HashAndNumber, Mortality, StorageWatchError,
-			extrinsic_service_serving,
-		},
-		durable::{DomainId, SubmissionPlan},
-		nft::{
-			PurseId, item_keys_from_entropy,
-			keys::ItemIndex,
-			scarcity::{
-				chain::TransferContext,
-				testing::{ASSET_HUB_METADATA_BYTES, ASSET_HUB_PIPELINE, asset_hub_metadata},
-			},
-			testing::{FixedEntropy, TEST_ENTROPY, TEST_INSTALLATION},
-		},
-		runtime::AuthorityError,
-		unix_time::current_unix_secs,
-	};
-
-	const FINALIZED: HashAndNumber = HashAndNumber { hash: H256([0x0f; 32]), number: 2_138_796 };
-	/// The best head, ahead of [`FINALIZED`]: an NFT minted there is held only here.
-	const BEST: HashAndNumber = HashAndNumber { hash: H256([0x0b; 32]), number: 2_138_800 };
-	const DESTINATION: ItemKey = ItemKey([0x08; 32]);
-	const INSTANCE: u64 = 330;
-	const NOW: u64 = 1_700_000_000;
-	/// The genesis the scripted node's chain is configured with.
-	const GENESIS: H256 = H256([0xab; 32]);
-
-	/// Builds transfers over a scripted node serving the Asset Hub fixture.
-	fn transfer_extrinsics() -> Arc<ExtrinsicService> {
-		Arc::new(extrinsic_service_serving(ASSET_HUB_METADATA_BYTES, ASSET_HUB_PIPELINE))
-	}
-
-	/// Scarcity storage a test writes by hand, held at [`BEST`] only.
-	#[derive(Default)]
-	struct ScriptedScarcity {
-		held: HashMap<ItemKey, ScarcityNft>,
-		locked_until: HashMap<ItemKey, u64>,
-	}
-
-	#[async_trait::async_trait]
-	impl ScarcityChain for ScriptedScarcity {
-		async fn nfts_at(
-			&self,
-			at: H256,
-			keys: &[ItemKey],
-		) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
-			let held = |key: &ItemKey| self.held.get(key).copied().filter(|_| at == BEST.hash);
-			Ok(keys.iter().map(held).collect())
-		}
-
-		async fn locks_at(
-			&self,
-			at: H256,
-			keys: &[ItemKey],
-		) -> Result<KeyLocks, StorageWatchError> {
-			assert_eq!(at, BEST.hash);
-			let until = keys.iter().map(|key| self.locked_until.get(key).copied()).collect();
-			Ok(KeyLocks { now: NOW, until })
-		}
-
-		async fn transfer_context(&self) -> Result<TransferContext, StorageWatchError> {
-			Ok(TransferContext { birth: FINALIZED, best: BEST })
-		}
-	}
-
-	/// What the source key holds when the transfer is still possible.
-	fn held_nft() -> ScarcityNft {
-		ScarcityNft {
-			instance: INSTANCE,
-			collection: 27,
-			item: 13,
-			minted_at: 0,
-			last_moved: 0,
-			state_nonce: 3,
-			moves: 0,
-		}
-	}
-
-	/// A scheduled transfer of the first key of purse 0 to [`DESTINATION`], as
-	/// the ledger registers it.
-	struct RegisteredTransfer {
-		source: ItemKey,
-		scheduled: ScheduledDurableTx,
-	}
-
-	fn registered_transfer(attempts: u32) -> RegisteredTransfer {
-		registered_transfer_until(attempts, current_unix_secs() + TRANSFER_WAIT_LIMIT_SECS)
-	}
-
-	/// [`registered_transfer`] that stops waiting at unix time `give_up_after`.
-	fn registered_transfer_until(attempts: u32, give_up_after: u64) -> RegisteredTransfer {
-		let slot =
-			ItemSlot { purse: PurseId(0), installation: TEST_INSTALLATION, index: ItemIndex(0) };
-		let source = item_keys_from_entropy(&TEST_ENTROPY, &[slot]).unwrap()[0];
-		let params = TransferParams {
-			source,
-			slot,
-			instance: INSTANCE,
-			destination: DESTINATION,
-			signed_state_nonce: None,
-			give_up_after,
-		};
-		let plan = SubmissionPlan { policy: PolicyId::new(TRANSFER_POLICY), params: params.into() };
-		let id = DurableTxId(1);
-		let scheduled =
-			ScheduledDurableTx { id, domain: DomainId::new("nft"), group: None, plan, attempts };
-		RegisteredTransfer { source, scheduled }
-	}
-
-	fn policy(chain: ScriptedScarcity) -> ScarcityTransferPolicy {
-		ScarcityTransferPolicy::new(ScarcityTransferPolicyDeps {
-			chain: Arc::new(chain),
-			signer: Arc::new(FixedEntropy(TEST_ENTROPY.to_vec())),
-			extrinsics: transfer_extrinsics(),
-			genesis: GENESIS,
-		})
-	}
-
-	fn holding(registered: &RegisteredTransfer, nft: ScarcityNft) -> ScriptedScarcity {
-		let held = HashMap::from([(registered.source, nft)]);
-		ScriptedScarcity { held, ..ScriptedScarcity::default() }
-	}
-
-	fn prepare_one(
-		registered: &RegisteredTransfer,
-		chain: ScriptedScarcity,
-	) -> Option<Preparation> {
-		let batch = [registered.scheduled.clone()];
-		let mut prepared = block_on(policy(chain).prepare(&batch)).unwrap();
-		prepared.remove(&registered.scheduled.id)
-	}
-
-	/// An item is available once the best block holds it, so a transfer is judged
-	/// there: an NFT minted at the best head and not finalized yet is built, its
-	/// era born at the finalized head.
-	#[test]
-	fn an_nft_held_at_the_best_head_is_built_born_at_the_finalized_head() {
-		let registered = registered_transfer(0);
-
-		let prepared = prepare_one(&registered, holding(&registered, held_nft()));
-
-		let Some(Preparation::Ready { extrinsic: signed, .. }) = prepared else {
-			panic!("built: {prepared:?}")
-		};
-		assert_eq!(signed.mortality, Mortality::new(FINALIZED, DEFAULT_MORTALITY_PERIOD).unwrap());
-	}
-
-	/// The chain only accepts a transfer signed by the key that holds the NFT,
-	/// so the build signs with the key the params name, derived again at the
-	/// slot registration recorded.
-	#[test]
-	fn a_transfer_is_signed_by_the_key_it_spends() {
-		let registered = registered_transfer(0);
-		let metadata = asset_hub_metadata();
-
-		let prepared = prepare_one(&registered, holding(&registered, held_nft()));
-
-		let Some(Preparation::Ready { extrinsic: signed, .. }) = prepared else {
-			panic!("built: {prepared:?}")
-		};
-		let bytes = signed.extrinsic.bytes();
-		let decoded = decode_extrinsic(&mut &bytes[..], &*metadata, metadata.types()).unwrap();
-		let extensions = decoded.transaction_extension_payload().unwrap();
-		let verify = extensions
-			.iter()
-			.find(|extension| extension.name() == "VerifyMultiSignature")
-			.unwrap();
-		assert!(bytes[verify.range()].ends_with(&registered.source.0));
-	}
-
-	/// The oracle proves a landing by the revision the live attempt signed,
-	/// so every build records it in the transfer's params.
-	#[test]
-	fn a_built_transfer_records_the_revision_it_signed() {
-		let registered = registered_transfer(0);
-
-		let prepared = prepare_one(&registered, holding(&registered, held_nft()));
-
-		let Some(Preparation::Ready { params: Some(params), .. }) = prepared else {
-			panic!("built without params: {prepared:?}")
-		};
-		let recorded = TransferParams::try_from(&params).unwrap().signed_state_nonce;
-		assert_eq!(recorded, Some(held_nft().state_nonce));
-	}
-
-	/// A reorg can briefly show the source key without its NFT, so the transfer
-	/// waits for it to come back rather than failing the operation.
-	#[test]
-	fn a_key_that_does_not_hold_the_instance_waits_for_it() {
-		let registered = registered_transfer(0);
-		let moved_on = ScarcityNft { instance: INSTANCE + 1, ..held_nft() };
-
-		let gone = prepare_one(&registered, ScriptedScarcity::default());
-		let replaced = prepare_one(&registered, holding(&registered, moved_on));
-
-		assert_eq!(gone, None);
-		assert_eq!(replaced, None);
-	}
-
-	/// Waiting is bounded, so an NFT that is gone for good does not keep its
-	/// item in use forever.
-	#[test]
-	fn a_transfer_still_waiting_past_its_limit_is_given_up() {
-		let expired = registered_transfer_until(0, current_unix_secs() - 1);
-		let mut locked = holding(&expired, held_nft());
-		locked.locked_until.insert(expired.source, NOW + 1);
-
-		let without_nft = prepare_one(&expired, ScriptedScarcity::default());
-		let while_locked = prepare_one(&expired, locked);
-
-		assert_eq!(without_nft, Some(Preparation::GiveUp));
-		assert_eq!(while_locked, Some(Preparation::GiveUp));
-	}
-
-	/// The limit only bounds waiting: a transfer the chain allows is still built.
-	#[test]
-	fn a_transfer_past_its_limit_is_still_built_when_nothing_holds_it_back() {
-		let expired = registered_transfer_until(0, current_unix_secs() - 1);
-
-		let prepared = prepare_one(&expired, holding(&expired, held_nft()));
-
-		assert!(matches!(prepared, Some(Preparation::Ready { .. })));
-	}
-
-	#[test]
-	fn an_occupied_destination_is_given_up() {
-		let registered = registered_transfer(0);
-		let mut chain = holding(&registered, held_nft());
-		chain.held.insert(DESTINATION, held_nft());
-
-		let prepared = prepare_one(&registered, chain);
-
-		assert_eq!(prepared, Some(Preparation::GiveUp));
-	}
-
-	#[test]
-	fn a_locked_key_waits_until_its_lock_ends() {
-		let registered = registered_transfer(0);
-		let locked = |until| {
-			let mut chain = holding(&registered, held_nft());
-			chain.locked_until.insert(registered.source, until);
-			chain
-		};
-
-		let while_locked = prepare_one(&registered, locked(NOW + 1));
-		let after_lock = prepare_one(&registered, locked(NOW));
-
-		assert_eq!(while_locked, None);
-		assert!(matches!(after_lock, Some(Preparation::Ready { .. })));
-	}
-
-	#[test]
-	fn a_transfer_is_given_up_after_its_last_attempt() {
-		let registered = registered_transfer(MAX_ATTEMPTS);
-
-		let prepared = prepare_one(&registered, holding(&registered, held_nft()));
-
-		assert_eq!(prepared, Some(Preparation::GiveUp));
-	}
-
-	/// Without a session nothing can be signed, so the transfer waits like any
-	/// other, and its wait limit still frees the item if the user never returns.
-	#[test]
-	fn without_a_session_a_transfer_waits_until_its_limit() {
-		let waiting = registered_transfer(0);
-		let expired = registered_transfer_until(0, current_unix_secs() - 1);
-		let signed_out = |registered: &RegisteredTransfer| {
-			ScarcityTransferPolicy::new(ScarcityTransferPolicyDeps {
-				chain: Arc::new(holding(registered, held_nft())),
-				signer: Arc::new(SignedOut),
-				extrinsics: transfer_extrinsics(),
-				genesis: GENESIS,
-			})
-		};
-		let prepare = |registered: &RegisteredTransfer| {
-			let batch = core::slice::from_ref(&registered.scheduled);
-			block_on(signed_out(registered).prepare(batch))
-				.unwrap()
-				.remove(&registered.scheduled.id)
-		};
-
-		assert_eq!(prepare(&waiting), None);
-		assert_eq!(prepare(&expired), Some(Preparation::GiveUp));
-	}
-
-	/// A signer with no session.
-	struct SignedOut;
-
-	impl ItemSigner for SignedOut {
-		fn item_signer(
-			&self,
-			_: ItemSlot,
-		) -> Result<crate::host_internal::extrinsic::Sr25519Signer, AuthorityError> {
-			Err(AuthorityError::Disconnected)
-		}
-	}
-}
+mod tests;

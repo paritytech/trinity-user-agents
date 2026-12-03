@@ -5,22 +5,33 @@
 //! that tag. Layer 1 stores and matches tags but never reads them.
 
 mod dao;
+mod handoff;
 mod holding;
+mod import;
+mod imported_secrets;
 mod item;
 mod keys;
 mod ledger;
 #[cfg(test)]
 mod live;
 mod operation;
+mod paid_moves;
 mod purse;
+mod reclaim;
+mod recovery;
+mod returns;
 mod scarcity;
+mod standing;
 #[cfg(test)]
 mod testing;
 
-pub use holding::HeldItem;
+pub use handoff::{HandoffError, HandoffRequest, HandoffTag};
+pub use holding::{HeldItem, TrackedHolding};
+pub use import::{ImportRequest, StartImportError};
+pub use imported_secrets::ImportedSecretStore;
 pub use item::{AllocateItemsError, PageRequest};
 pub use keys::{
-	ItemKey, ItemKeyDeriver, ItemSigner, ItemSlot, item_keys_from_entropy, item_signer_from_entropy,
+	ImportedItemKey, ItemKey, ItemKeyDeriver, ItemSecret, ItemSecrets, ItemSigner, ItemSlot,
 };
 pub use ledger::{NftLedger, NftLedgerDeps};
 pub use operation::{
@@ -28,8 +39,18 @@ pub use operation::{
 	TransferType,
 };
 pub use purse::{CreatePurseError, PurseId, PurseRecord, PurseTag, UnknownPurse};
-pub use scarcity::{
-	HoldingTracker, HoldingTrackerDeps, ScarcityTransfersDeps, with_scarcity_transfers,
-};
+pub use reclaim::ReclaimRequest;
+pub use recovery::{AssetHubRecoveryChain, NftRecovery, NftRecoveryDeps, recovery_scan_config};
+pub use returns::ReturnRequest;
 #[cfg(test)]
-pub use testing::{TEST_INSTALLATION, insert_item_row, test_ledger};
+pub use scarcity::ASSET_HUB_PIPELINE;
+pub use scarcity::{
+	HoldingTracker, HoldingTrackerDeps, ScarcityMoveBudget, ScarcityTransfersDeps,
+	with_scarcity_transfers,
+};
+pub use standing::ItemRefusal;
+#[cfg(test)]
+pub use testing::{
+	TEST_INSTALLATION, TEST_MAXIMUM_MOVES, holding_after_moves, insert_item_row, test_ledger,
+	unmoved_holding,
+};

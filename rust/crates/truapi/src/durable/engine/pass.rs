@@ -17,15 +17,15 @@ use crate::{
 		dao,
 		ladder::{PinnedView, RecordedCanonicity, RuleOutcome, evaluate_ladder},
 		model::{DomainId, DurableTxEntry, DurableTxId, DurableTxStatus, Verdict},
-		oracle::{CompletionOracle, LedgerView},
+		oracle::CompletionOracle,
 		search::PinnedChain,
 	},
 	store::DbError,
 };
 
-/// Why one round of a domain decided nothing.
+/// Why a domain was left undecided for a pass.
 #[derive(Debug, thiserror::Error)]
-enum RoundError {
+enum DecideError {
 	#[error(transparent)]
 	Ledger(#[from] DbError),
 	#[error(transparent)]
@@ -39,10 +39,12 @@ struct LiveDomain<'a> {
 }
 
 impl DurableTxEngine {
-	/// Decides what it can of every live transaction. At most one pass runs
-	/// at a time; a call made while one runs returns at once. The ladder runs
-	/// outside any write, and each verdict is a compare-and-set against the
-	/// status it was derived from.
+	/// Decides what it can of every live transaction, then fails every
+	/// unfinished transaction whose dependency marked
+	/// [`Cascade`](crate::durable::OnDependencyFailure::Cascade) failed. At
+	/// most one pass runs at a time; a call made while one runs returns at
+	/// once. The ladder runs outside any write, and each verdict is a
+	/// compare-and-set against the status it was derived from.
 	pub async fn run_pass(&self) {
 		let Some(_running) = self.pass_lock.try_lock() else {
 			return;
@@ -56,25 +58,43 @@ impl DurableTxEngine {
 			.into_iter()
 			.map(|(genesis, domains)| self.decide_chain(genesis, domains));
 		futures::future::join_all(chains).await;
+		self.abandon_cascaded_dependents().await;
 	}
 
-	/// Groups `domains` by the chain their oracle names, so each chain's
-	/// heads are read once.
+	/// Fails every unfinished row whose `Cascade` dependency failed, and the
+	/// rows that cascade from those. Passes run on every head, so it reads
+	/// first and writes only when there is something to fail.
+	async fn abandon_cascaded_dependents(&self) {
+		match self.db.read(dao::cascading_failures).await {
+			Ok(found) if found.is_empty() => return,
+			Ok(_) => {},
+			Err(error) => return warn!(%error, "durable cascade could not read the ledger"),
+		}
+		match self.db.write(dao::abandon_cascading).await {
+			Ok(applied) => applied.iter().for_each(log_cascaded_failure),
+			Err(error) => warn!(%error, "durable cascade could not be written"),
+		}
+	}
+
+	/// Groups `domains` by the chain they live on, so each chain's heads
+	/// are read once.
 	fn group_domains_by_chain(&self, domains: Vec<DomainId>) -> HashMap<H256, Vec<LiveDomain<'_>>> {
 		domains
 			.into_iter()
 			.filter_map(|domain| self.live_domain(domain))
-			.into_group_map_by(|live| live.oracle.chain())
+			.into_group_map()
 	}
 
-	/// `domain` with its oracle. A domain with no oracle has no chain and is
-	/// skipped.
-	fn live_domain(&self, domain: DomainId) -> Option<LiveDomain<'_>> {
-		let Some(oracle) = self.registry.oracle(&domain) else {
-			warn!(domain = domain.as_str(), "durable recovery pass skips a domain with no oracle");
+	/// `domain` with its oracle, keyed by its chain. An unregistered domain
+	/// is skipped.
+	fn live_domain(&self, domain: DomainId) -> Option<(H256, LiveDomain<'_>)> {
+		let (Some(chain), Some(oracle)) =
+			(self.registry.chain(&domain), self.registry.oracle(&domain))
+		else {
+			warn!(domain = domain.as_str(), "durable recovery pass skips an unregistered domain");
 			return None;
 		};
-		Some(LiveDomain { domain, oracle })
+		Some((chain, LiveDomain { domain, oracle }))
 	}
 
 	/// Pins the chain with `genesis` and decides each of its domains.
@@ -90,8 +110,7 @@ impl DurableTxEngine {
 		}
 	}
 
-	/// Two rounds: a verdict written in the first is exactly the evidence a
-	/// predecessor's oracle may need in the second.
+	/// Decides `domain` once, logging why when it could not.
 	async fn decide_domain(
 		&self,
 		domain: &DomainId,
@@ -99,80 +118,58 @@ impl DurableTxEngine {
 		genesis: H256,
 		view: &PinnedChain<'_>,
 	) {
-		for _ in 0..2 {
-			match self.decide_round(domain, oracle, genesis, view).await {
-				Ok(0) => return,
-				Ok(_) => continue,
-				Err(error) => {
-					return warn!(domain = domain.as_str(), %error, "durable recovery round failed");
-				},
-			}
+		if let Err(error) = self.try_decide_domain(domain, oracle, genesis, view).await {
+			warn!(domain = domain.as_str(), %error, "durable recovery of a domain failed");
 		}
 	}
 
-	/// Decides every decidable transaction of `domain` once. Returns how
-	/// many verdicts it wrote.
-	async fn decide_round(
+	/// Asks `oracle` once about every decidable transaction of `domain` and
+	/// writes the verdicts the ladder reaches.
+	async fn try_decide_domain(
 		&self,
 		domain: &DomainId,
 		oracle: &dyn CompletionOracle,
 		genesis: H256,
 		view: &PinnedChain<'_>,
-	) -> Result<usize, RoundError> {
-		let (ledger, decidable) = self.decidable(domain).await?;
+	) -> Result<(), DecideError> {
+		let decidable = self.decidable(domain).await?;
 		if decidable.is_empty() {
-			return Ok(0);
+			return Ok(());
 		}
 		let (scope, canonical) = futures::future::join(
-			oracle.open_pass(&decidable, &ledger, &view.heads()),
+			oracle.open_pass(&decidable, &view.heads()),
 			self.recorded_canonicity(genesis, &decidable),
 		)
 		.await;
 		let scope = scope?;
 
-		let mut written = 0;
 		for tx in &decidable {
 			let recorded = canonical.get(&tx.id).copied().unwrap_or(RecordedCanonicity::Unknown);
-			let outcome = evaluate_ladder(tx, scope.as_ref(), view, recorded).await;
-			if let RuleOutcome::Decided(verdict) = outcome &&
-				self.write_if_changed(tx, verdict).await
+			if let RuleOutcome::Decided(verdict) =
+				evaluate_ladder(tx, scope.as_ref(), view, recorded).await
 			{
-				written += 1;
+				self.write_if_changed(tx, verdict).await;
 			}
 		}
-		Ok(written)
+		Ok(())
 	}
 
-	/// The domain's ledger, and the transactions in it that await a verdict
-	/// and no watch owns.
-	async fn decidable(
-		&self,
-		domain: &DomainId,
-	) -> Result<(LedgerView, Vec<DurableTxEntry>), DbError> {
+	/// The domain's transactions that await a verdict and no watch owns.
+	async fn decidable(&self, domain: &DomainId) -> Result<Vec<DurableTxEntry>, DbError> {
 		let domain = domain.clone();
-		let entries = self.db.read(move |conn| dao::domain_entries(conn, &domain)).await?;
-		let decidable = entries
-			.iter()
-			.filter(|entry| entry.status.awaits_verdict() && !self.ownership.is_owned(entry.id))
-			.cloned()
-			.collect();
-		Ok((LedgerView::new(entries), decidable))
+		let entries = self.db.read(move |conn| dao::undecided_entries(conn, &domain)).await?;
+		Ok(entries.into_iter().filter(|entry| !self.ownership.is_owned(entry.id)).collect())
 	}
 
-	/// Writes `verdict` unless it restates `tx`. Returns whether it wrote a
-	/// new status or success block; a cursor that only moved is not new
-	/// evidence for another round.
-	async fn write_if_changed(&self, tx: &DurableTxEntry, verdict: Verdict) -> bool {
+	/// Writes `verdict` unless it restates `tx`.
+	async fn write_if_changed(&self, tx: &DurableTxEntry, verdict: Verdict) {
 		let scan_moved = verdict.scanned_to.is_some_and(|scanned| Some(scanned) != tx.scanned_to);
-		let restated = DurableTxStatus::from(verdict.status) == tx.status;
-		if restated && !scan_moved {
-			return false;
+		if DurableTxStatus::from(verdict.status) == tx.status && !scan_moved {
+			return;
 		}
-		let wrote = write_verdict(self, tx, verdict).await.unwrap_or_else(|error| {
+		if let Err(error) = write_verdict(self, tx, verdict).await {
 			warn!(id = tx.id.0, %error, "durable verdict write failed");
-			false
-		});
-		wrote && !restated
+		}
 	}
 
 	/// Whether each recorded success block is still canonical. A failed read
@@ -224,360 +221,12 @@ impl DurableTxEngine {
 	}
 }
 
-#[cfg(test)]
-mod tests {
-	use futures::executor::block_on;
-
-	use super::*;
-	use crate::{
-		chain::{DispatchOutcome, HashAndNumber, Heads},
-		chain_runtime::RuntimeFailure,
-		durable::{
-			model::{DurableTxFailureKind, DurableTxStatus, HeadKind},
-			oracle::{DurableRegistry, PassScope, Unobservable},
-			testing::{FakeChain, GENESIS, ScriptedScope, block, engine_with, extrinsic, insert},
-		},
-		store::Db,
-	};
-
-	fn test_domain() -> DomainId {
-		DomainId::new("test")
-	}
-
-	fn status(db: &Db, id: DurableTxId) -> DurableTxStatus {
-		block_on(db.read(move |conn| dao::status(conn, id))).unwrap().unwrap()
-	}
-
-	/// An oracle whose scope is computed from the ledger it is shown.
-	struct ScriptedOracle<F> {
-		scope: F,
-		fails: bool,
-	}
-
-	impl<F> ScriptedOracle<F>
-	where
-		F: Fn(&LedgerView) -> Box<dyn PassScope> + Send + Sync,
-	{
-		fn new(scope: F) -> Arc<Self> {
-			Arc::new(Self { scope, fails: false })
-		}
-	}
-
-	fn says(
-		scope: ScriptedScope,
-	) -> Arc<ScriptedOracle<impl Fn(&LedgerView) -> Box<dyn PassScope> + Send + Sync>> {
-		ScriptedOracle::new(move |_: &LedgerView| Box::new(scope) as Box<dyn PassScope>)
-	}
-
-	#[async_trait::async_trait]
-	impl<F> CompletionOracle for ScriptedOracle<F>
-	where
-		F: Fn(&LedgerView) -> Box<dyn PassScope> + Send + Sync,
-	{
-		fn chain(&self) -> H256 {
-			GENESIS
-		}
-
-		async fn open_pass(
-			&self,
-			_transactions: &[DurableTxEntry],
-			ledger: &LedgerView,
-			_heads: &Heads,
-		) -> Result<Box<dyn PassScope>, RuntimeFailure> {
-			if self.fails {
-				return Err(RuntimeFailure::host_failure("open_pass", "down"));
-			}
-			Ok((self.scope)(ledger))
-		}
-	}
-
-	fn completed_at_finalized() -> ScriptedScope {
-		ScriptedScope { completed_at_finalized: true, ..ScriptedScope::default() }
-	}
-
-	/// Recovery runs on every launch, and usually nothing is live; that must
-	/// cost no chain reads.
-	#[test]
-	fn a_settled_ledger_reads_no_chain() {
-		let chain = FakeChain::new(150, 200);
-		let registry =
-			DurableRegistry::new().with_domain(test_domain(), says(completed_at_finalized()));
-		let (_dir, engine, _timer) = engine_with(&chain, registry);
-
-		block_on(engine.run_pass());
-
-		assert_eq!(chain.state().heads_reads, 0);
-	}
-
-	#[test]
-	fn the_oracles_answer_is_written() {
-		let chain = FakeChain::new(150, 200);
-		let registry =
-			DurableRegistry::new().with_domain(test_domain(), says(completed_at_finalized()));
-		let (_dir, engine, _timer) = engine_with(&chain, registry);
-		let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-
-		block_on(engine.run_pass());
-
-		assert_eq!(status(&engine.db, id), DurableTxStatus::FinalizedSuccess { at: None });
-	}
-
-	/// A watch is following the transaction right now and will decide it
-	/// faster; a pass deciding it too would race the watch's writes.
-	#[test]
-	fn a_transaction_a_watch_owns_gets_no_verdict() {
-		let chain = FakeChain::new(150, 200);
-		let registry =
-			DurableRegistry::new().with_domain(test_domain(), says(completed_at_finalized()));
-		let (_dir, engine, _timer) = engine_with(&chain, registry);
-		let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-		engine.ownership.acquire(id);
-
-		block_on(engine.run_pass());
-
-		assert_eq!(status(&engine.db, id), DurableTxStatus::Pending);
-	}
-
-	/// An app update removed a domain while its rows were live. Nothing can
-	/// decide them any more, but they must not be decided wrongly either.
-	#[test]
-	fn a_domain_without_an_oracle_is_left_alone() {
-		let chain = FakeChain::new(150, 200);
-		let (_dir, engine, _timer) = engine_with(&chain, DurableRegistry::new());
-		let tx = extrinsic(1, 100, 64);
-		chain.include(120, tx.extrinsic.hash(), DispatchOutcome::Succeeded);
-		let id = insert(&engine.db, &DomainId::new("orphan"), tx);
-
-		block_on(engine.run_pass());
-
-		assert_eq!(status(&engine.db, id), DurableTxStatus::Pending);
-		assert_eq!(chain.state().heads_reads, 0);
-	}
-
-	/// Proves completion at the finalized head for the listed transactions.
-	struct CompletedAtFinalized(Vec<DurableTxId>);
-
-	impl PassScope for CompletedAtFinalized {
-		fn proven_completed(&self, tx: &DurableTxEntry, head: HeadKind) -> bool {
-			head == HeadKind::Finalized && self.0.contains(&tx.id)
-		}
-	}
-
-	/// A domain may only be able to infer a transaction's completion from its
-	/// successor's status, as coinage infers a minter from a finalized
-	/// consumer. The second round sees what the first one wrote.
-	#[test]
-	fn a_second_round_sees_what_the_first_wrote() {
-		const PREDECESSOR: DurableTxId = DurableTxId(1);
-		const SUCCESSOR: DurableTxId = DurableTxId(2);
-		let chain = FakeChain::new(150, 200);
-		// The predecessor's completion is only inferred from its successor's
-		// finalized status, as coinage infers a minter from its consumer.
-		let oracle = ScriptedOracle::new(|ledger: &LedgerView| {
-			let mut completed = vec![SUCCESSOR];
-			let successor = ledger.status_of(SUCCESSOR);
-			if matches!(successor, Some(DurableTxStatus::FinalizedSuccess { .. })) {
-				completed.push(PREDECESSOR);
-			}
-			Box::new(CompletedAtFinalized(completed)) as Box<dyn PassScope>
-		});
-		let (_dir, engine, _timer) =
-			engine_with(&chain, DurableRegistry::new().with_domain(test_domain(), oracle));
-		assert_eq!(
-			[
-				insert(&engine.db, &test_domain(), extrinsic(1, 100, 64)),
-				insert(&engine.db, &test_domain(), extrinsic(2, 100, 64))
-			],
-			[PREDECESSOR, SUCCESSOR]
-		);
-
-		block_on(engine.run_pass());
-
-		assert_eq!(status(&engine.db, PREDECESSOR), DurableTxStatus::FinalizedSuccess { at: None });
-		assert_eq!(status(&engine.db, SUCCESSOR), DurableTxStatus::FinalizedSuccess { at: None });
-	}
-
-	#[test]
-	fn two_domains_on_one_chain_read_its_heads_once() {
-		let chain = FakeChain::new(150, 200);
-		let registry = DurableRegistry::new()
-			.with_domain(DomainId::new("a"), Arc::new(Unobservable(GENESIS)))
-			.with_domain(DomainId::new("b"), Arc::new(Unobservable(GENESIS)));
-		let (_dir, engine, _timer) = engine_with(&chain, registry);
-		insert(&engine.db, &DomainId::new("a"), extrinsic(1, 100, 64));
-		insert(&engine.db, &DomainId::new("b"), extrinsic(2, 100, 64));
-
-		block_on(engine.run_pass());
-
-		assert_eq!(chain.state().heads_reads, 1);
-	}
-
-	/// The node is unreachable when the pass starts: without heads nothing can
-	/// be decided, so nothing is written.
-	#[test]
-	fn a_chain_whose_heads_cannot_be_read_gets_no_verdict() {
-		let chain = FakeChain::new(150, 200);
-		chain.state().heads_unavailable = true;
-		let registry =
-			DurableRegistry::new().with_domain(test_domain(), says(completed_at_finalized()));
-		let (_dir, engine, _timer) = engine_with(&chain, registry);
-		let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-
-		block_on(engine.run_pass());
-
-		assert_eq!(status(&engine.db, id), DurableTxStatus::Pending);
-	}
-
-	/// The domain's own chain read fails mid-pass. Even a transaction the
-	/// search could find waits for the next pass instead of being decided on
-	/// half the evidence.
-	#[test]
-	fn an_oracle_that_fails_to_open_leaves_its_domain_untouched() {
-		let chain = FakeChain::new(150, 200);
-		let tx = extrinsic(1, 100, 64);
-		chain.include(120, tx.extrinsic.hash(), DispatchOutcome::Succeeded);
-		let oracle = Arc::new(ScriptedOracle {
-			scope: |_: &LedgerView| Box::new(ScriptedScope::default()) as Box<dyn PassScope>,
-			fails: true,
-		});
-		let (_dir, engine, _timer) =
-			engine_with(&chain, DurableRegistry::new().with_domain(test_domain(), oracle));
-		let id = insert(&engine.db, &test_domain(), tx);
-
-		block_on(engine.run_pass());
-
-		assert_eq!(status(&engine.db, id), DurableTxStatus::Pending);
-	}
-
-	/// The watch saw the transaction in a best block, which a reorg then
-	/// replaced. With nothing else proving it ran, the success is withdrawn.
-	#[test]
-	fn a_record_whose_block_was_reorged_out_is_demoted_and_cleared() {
-		let chain = FakeChain::new(150, 200);
-		let (_dir, engine, _timer) = engine_with(
-			&chain,
-			DurableRegistry::new().with_domain(test_domain(), Arc::new(Unobservable(GENESIS))),
-		);
-		let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-		record_success(&engine.db, id, block(160));
-		chain.state().reorged.insert(160, H256::repeat_byte(0x99));
-
-		block_on(engine.run_pass());
-
-		let entry = block_on(engine.db.read(move |conn| dao::entry(conn, id))).unwrap().unwrap();
-		assert_eq!(entry.status, DurableTxStatus::Pending);
-	}
-
-	/// The node cannot serve the hash at the recorded height, for example after
-	/// a restart. A transport failure must not withdraw a success.
-	#[test]
-	fn an_unreadable_record_height_keeps_the_success() {
-		let chain = FakeChain::new(150, 200);
-		let (_dir, engine, _timer) = engine_with(
-			&chain,
-			DurableRegistry::new().with_domain(test_domain(), Arc::new(Unobservable(GENESIS))),
-		);
-		let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-		record_success(&engine.db, id, block(160));
-		chain.state().unreadable_heights.insert(160);
-
-		block_on(engine.run_pass());
-
-		assert_eq!(status(&engine.db, id), DurableTxStatus::PendingSuccess { at: block(160) });
-	}
-
-	/// A reorg replaced the branch with a shorter one that does not reach the
-	/// recorded block at all.
-	#[test]
-	fn a_chain_shorter_than_the_record_clears_it() {
-		let chain = FakeChain::new(150, 155);
-		let (_dir, engine, _timer) = engine_with(
-			&chain,
-			DurableRegistry::new().with_domain(test_domain(), Arc::new(Unobservable(GENESIS))),
-		);
-		let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-		record_success(&engine.db, id, block(160));
-
-		block_on(engine.run_pass());
-
-		assert_eq!(status(&engine.db, id), DurableTxStatus::Pending);
-	}
-
-	/// The search decides a transaction no oracle can see, end to end over
-	/// the chain's own blocks.
-	#[test]
-	fn a_transaction_found_in_a_finalized_block_finalizes() {
-		let chain = FakeChain::new(150, 200);
-		let tx = extrinsic(1, 100, 64);
-		chain.include(120, tx.extrinsic.hash(), DispatchOutcome::Succeeded);
-		let (_dir, engine, _timer) = engine_with(
-			&chain,
-			DurableRegistry::new().with_domain(test_domain(), Arc::new(Unobservable(GENESIS))),
-		);
-		let id = insert(&engine.db, &test_domain(), tx);
-
-		block_on(engine.run_pass());
-
-		let entry = block_on(engine.db.read(move |conn| dao::entry(conn, id))).unwrap().unwrap();
-		assert_eq!(entry.status, DurableTxStatus::FinalizedSuccess { at: Some(block(120)) });
-	}
-
-	/// Finality stalls while best blocks keep coming. The era has passed on the
-	/// best chain, but only finalized facts may fail a transaction.
-	#[test]
-	fn best_height_alone_never_expires_a_transaction() {
-		let chain = FakeChain::new(150, 400);
-		let (_dir, engine, _timer) = engine_with(
-			&chain,
-			DurableRegistry::new().with_domain(test_domain(), Arc::new(Unobservable(GENESIS))),
-		);
-		let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-
-		block_on(engine.run_pass());
-
-		assert_eq!(status(&engine.db, id), DurableTxStatus::Pending);
-	}
-
-	#[test]
-	fn absence_over_a_closed_window_fails_the_transaction() {
-		let chain = FakeChain::new(200, 210);
-		let (_dir, engine, _timer) = engine_with(
-			&chain,
-			DurableRegistry::new().with_domain(test_domain(), Arc::new(Unobservable(GENESIS))),
-		);
-		let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-
-		block_on(engine.run_pass());
-
-		assert_eq!(status(&engine.db, id), DurableTxStatus::Failure(DurableTxFailureKind::Expired));
-	}
-
-	/// Recovery runs on every finalized head while a transaction stays
-	/// pending. Blocks searched on an earlier pass are finalized and cannot
-	/// change, so the next pass reads only the ones finalized since.
-	#[test]
-	fn a_later_pass_reads_only_the_blocks_finalized_since() {
-		let chain = FakeChain::new(120, 140);
-		let (_dir, engine, _timer) = engine_with(
-			&chain,
-			DurableRegistry::new().with_domain(test_domain(), Arc::new(Unobservable(GENESIS))),
-		);
-		insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-		block_on(engine.run_pass());
-		chain.state().finalized = 123;
-		let reads_before = chain.state().body_reads;
-
-		block_on(engine.run_pass());
-
-		assert_eq!(chain.state().body_reads - reads_before, 3);
-	}
-
-	fn record_success(db: &Db, id: DurableTxId, at: HashAndNumber) {
-		block_on(db.write(move |tx| {
-			let observed = dao::entry(tx, id)?.unwrap();
-			dao::compare_and_set(tx, &observed, DurableTxStatus::PendingSuccess { at }, None)?;
-			Ok(())
-		}))
-		.unwrap();
-	}
+fn log_cascaded_failure(failure: &dao::CascadingFailure) {
+	warn!(
+		id = failure.dependent.0,
+		dependency = failure.dependency.0,
+		"durable transaction abandoned: a dependency it cascades from failed"
+	);
 }
+#[cfg(test)]
+mod tests;

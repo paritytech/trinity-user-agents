@@ -1,48 +1,22 @@
 import Foundation
-import KeyDerivation
 import Products
 import TrUAPIHost
 
-/// Humanity, backed by the governance-reserved personhood product and drawn
-/// from a face bundled with the app until that product streams its own.
-///
-/// The reserved product id is a function of the network's dotNS suffix, so the
-/// card belongs to whichever network the app is on.
+/// The cards the core pins, each drawn from a face bundled with the app until
+/// its product streams its own.
 struct AssetPinnedPocketCards: PinnedPocketCards {
-    private struct Definition {
-        let cardId: String
-        let title: String
-        let backingProduct: (String) -> String
-
-        func card(tld: String) -> PocketCardEntry {
-            PocketCardEntry(
-                key: PocketCardKey(productId: backingProduct(tld), cardId: PocketCardId(value: cardId)),
-                title: title,
-                privileged: true
-            )
-        }
-    }
-
-    private static let definitions = [
-        Definition(cardId: "humanity", title: "Humanity", backingProduct: BuiltInProduct.personhood(for:))
-    ]
-
-    private let tld: String
-
-    init(tld: String) {
-        self.tld = tld
-    }
-
-    func cards() async -> [PocketCardEntry] {
-        Self.definitions.map { $0.card(tld: tld) }
-    }
-
-    /// Answers without awaiting: a removal arrives from the core on a thread it
-    /// cannot spare, and a key already names the product that must back it.
+    /// Read on the network the key's own product names, so it answers without
+    /// knowing the app's network.
     func pinned(_ key: PocketCardKey) -> PocketCardEntry? {
-        Self.definitions
-            .first { $0.cardId == key.cardId.value && $0.backingProduct(tld) == key.productId }
-            .map { $0.card(tld: tld) }
+        guard let tld = key.productId.rawValue.split(separator: ".").last,
+              let cards = try? pinnedPocketCards(networkSuffix: String(tld))
+        else {
+            return nil
+        }
+
+        return cards
+            .first { $0.productId == key.productId && $0.cardId == key.cardId.value }
+            .map { PocketCardEntry(key: key, title: $0.title, privileged: true) }
     }
 
     /// The face shipped with the app, shown until the backing product draws its

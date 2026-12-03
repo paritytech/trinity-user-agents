@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
 import {
   type Model,
   type SpecFile,
@@ -13,25 +12,17 @@ import {
   MAX_DESCRIPTOR_BYTES,
   fetchDescriptor,
   open,
+  knownStacks,
   parse,
   publicKey,
   publish,
   read,
   sameStack,
   stackId,
+  webUrl,
 } from "./index.js";
+import { cases, file, pointerOf } from "./test-fixtures.js";
 
-const VECTORS = new URL(
-  "../../../../rust/crates/trinity-stack/vectors/",
-  import.meta.url,
-);
-const cases = JSON.parse(
-  await readFile(new URL("cases.json", VECTORS), "utf8"),
-);
-const file = async (path: string | null) =>
-  path === null
-    ? undefined
-    : new Uint8Array(await readFile(new URL(path, VECTORS)));
 const codeOf = (run: () => unknown) => {
   try {
     run();
@@ -41,10 +32,6 @@ const codeOf = (run: () => unknown) => {
     return error.code;
   }
 };
-const pointerOf = (pointer: { url: string; key: string | null }) => ({
-  url: pointer.url,
-  key: pointer.key ?? undefined,
-});
 
 // The same files the Rust crate runs, so the wasm build cannot drift from the native one.
 describe("conformance vectors", () => {
@@ -94,6 +81,21 @@ describe("conformance vectors", () => {
       let outcome: unknown;
       try {
         outcome = decodeLink(vector.link);
+      } catch (error) {
+        if (!isTrinityStackError(error)) throw error;
+        outcome = { error: error.code };
+      }
+      expect(outcome).toEqual(vector.expect);
+    });
+  }
+
+  for (const vector of cases.webUrls) {
+    test(`web URL ${vector.name}`, () => {
+      const bytes = new TextEncoder().encode(JSON.stringify(vector.descriptor));
+      const { descriptor } = parse(bytes);
+      let outcome: unknown;
+      try {
+        outcome = { url: webUrl(descriptor, vector.dotnsName) ?? null };
       } catch (error) {
         if (!isTrinityStackError(error)) throw error;
         outcome = { error: error.code };
@@ -402,5 +404,14 @@ describe("links", () => {
     );
     expect(stackId({ url: `${URL_}#top` })).toBe(stackId({ url: URL_ }));
     expect(await store.get(stackId({ url: `${URL_}#top` }))).toEqual(document);
+  });
+
+  // The package and the crate must hand out the same links for the same names.
+  test("knownStacks lists the crate's known stacks", async () => {
+    const crateFile = new URL(
+      "../../../../rust/crates/trinity-stack/known-stacks.json",
+      import.meta.url,
+    );
+    expect(knownStacks).toEqual(await Bun.file(crateFile).json());
   });
 });

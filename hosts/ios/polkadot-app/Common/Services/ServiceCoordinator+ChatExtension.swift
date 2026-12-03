@@ -14,7 +14,7 @@ extension ServiceCoordinator {
         truapiRuntimeProvider: TrUAPIHostRuntimeProviding,
         spaFlowState: SPAFlowState,
         productFileProvider: any ChatProductFileProviding,
-        pocket: ProductPocketService?
+        pocket: ProductPocketService
     ) -> (registry: ChatExtensionsRegistering, workerFacade: ProductWorkerFacade) {
         let productRepositoryFactory = ProductRepositoryFactory()
 
@@ -22,8 +22,7 @@ extension ServiceCoordinator {
         // which lets the facade wire the factory into the manager in `init`.
         let workerFacade = ProductWorkerFacade { workerOperations in
             DefaultProductWorkerFactory(
-                productResolver: spaFlowState.productResolver,
-                dotNsResolver: spaFlowState.dotNsResolver,
+                contentLoader: spaFlowState.contentLoader,
                 productFileProvider: productFileProvider,
                 chainRegistry: ChainRegistryFacade.sharedRegistry,
                 usernameStorage: UsernameStorage(),
@@ -36,7 +35,7 @@ extension ServiceCoordinator {
         let botFactory = ProductBotFactory(
             productFileProvider: productFileProvider,
             runtimeProvider: truapiRuntimeProvider,
-            workers: { pocket?.workers },
+            workers: { pocket.workers },
             workerManager: workerFacade.manager,
             productImages: spaFlowState.productImages
         )
@@ -44,8 +43,7 @@ extension ServiceCoordinator {
         let productBotProvider = ProductBotProvider(
             productProvider: productRepositoryFactory.createProvider(),
             botFactory: botFactory,
-            dotNsResolver: spaFlowState.dotNsResolver,
-            productResolver: spaFlowState.productResolver
+            contentLoader: spaFlowState.contentLoader
         )
 
         let registry = MainActor.assumeIsolated {

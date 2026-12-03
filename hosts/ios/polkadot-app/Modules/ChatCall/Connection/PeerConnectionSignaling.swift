@@ -15,4 +15,5 @@ protocol ChatCallMessageHandling: AnyObject {
     func receive(message: Chat.RemoteMessage) async
     func handleSent(message: Chat.RemoteMessage) async
     func handleDelivered(message: Chat.RemoteMessage) async
+    func closeLocally() async
 }

@@ -1,3 +1,5 @@
+use crate::product_id::ProductId;
+
 use derive_more::Display;
 use parity_scale_codec::{Decode, Encode};
 
@@ -11,7 +13,7 @@ use parity_scale_codec::{Decode, Encode};
 pub struct HostLocalStorageReadRequest {
 	/// Product whose storage is read. `None`, or the caller's own id, means the
 	/// caller, and consults no grant.
-	pub product: Option<String>,
+	pub product: Option<ProductId>,
 	/// Storage key to read.
 	pub key: String,
 }
@@ -25,10 +27,11 @@ pub enum HostLocalStorageReadError {
 	/// The addressed storage belongs to another product that has not granted
 	/// this caller the `storage` scope.
 	///
-	/// One variant answers every reason: the product does not resolve, it
-	/// published no manifest, or its manifest grants this caller nothing.
-	/// Distinguishing them would make the call a probe for which products exist
-	/// and which hold data.
+	/// One variant answers every reason a product the host serves gives no
+	/// access: it does not resolve, it published no manifest, or its manifest
+	/// grants this caller nothing. Distinguishing them would make the call a
+	/// probe for which products exist and which hold data. A product the
+	/// host's stack does not serve fails the call as `MalformedFrame` instead.
 	#[display("the owning product grants no read access to its storage")]
 	AccessNotGranted,
 	/// Catch-all.

@@ -1,20 +1,20 @@
 //! Fixtures shared by the durable engine's tests.
 
 mod harness;
+mod live;
 mod policy;
 
-pub use harness::{ScheduledTxHarness, other_domain, test_domain};
+pub use harness::{DeferredTxHarness, cascading_dependency, other_domain, test_domain};
+pub use live::live_engine;
 pub use policy::{
 	PrepareAnswer, PrepareScript, RetryQuestion, ScriptedPolicy, answer_all_with,
-	extrinsic_for_index, first_builds, insert_retryable, test_plan, test_policy_id, without_plan,
+	extrinsic_for_index, first_build_gated, first_builds, insert_retryable, test_plan,
+	test_submission, without_plan,
 };
 
 use std::{
 	collections::{HashMap, HashSet, VecDeque},
-	sync::{
-		Arc,
-		atomic::{AtomicUsize, Ordering},
-	},
+	sync::Arc,
 };
 
 use futures::{
@@ -33,9 +33,9 @@ use super::{
 	ladder::{PinnedView, SearchResult},
 	model::{
 		DomainId, DurableTxEntry, DurableTxId, DurableTxState, DurableTxStatus, HeadKind,
-		SubmissionPlan,
+		SubmissionPlan, Window,
 	},
-	oracle::{DurableRegistry, PassScope, Unobservable},
+	oracle::{CompletionOracle, DurableRegistry, PassScope, Unobservable},
 };
 use crate::{
 	chain::{
@@ -89,8 +89,8 @@ pub fn entry(id: DurableTxId, birth: u64, period: u64) -> DurableTxEntry {
 		id,
 		domain: DomainId::new("test"),
 		group: None,
-		tx_hash: H256::repeat_byte(id.0 as u8),
-		mortality: Mortality::new(block(birth), period).unwrap(),
+		tx_hash: H256::repeat_byte(u8::try_from(id.0).expect("test id fits in u8")),
+		window: Window { birth, period },
 		status: DurableTxStatus::Pending,
 		scanned_to: None,
 		plan: None,
@@ -159,7 +159,7 @@ impl PinnedView for FakeView {
 
 	async fn search(&self, from: u64, to: u64, _tx_hash: H256) -> SearchResult {
 		self.ranges.lock().push((from, to));
-		self.result
+		self.result.clone()
 	}
 }
 
@@ -286,6 +286,14 @@ impl ChainHeads for FakeChain {
 		Ok(Heads { finalized: state.head(state.finalized), best: state.head(state.best) })
 	}
 
+	async fn finalized_block(&self, _genesis: H256) -> Result<HashAndNumber, RuntimeFailure> {
+		let state = self.state.lock();
+		if state.heads_unavailable {
+			return Err(unavailable("finalized_block"));
+		}
+		Ok(state.head(state.finalized))
+	}
+
 	async fn head_events(
 		&self,
 		_genesis: H256,
@@ -344,7 +352,7 @@ impl BlockBackend for FakeChain {
 		if state.unreadable_outcomes.contains(&at.hash) {
 			return Err(unavailable("dispatch_outcome"));
 		}
-		Ok(state.outcomes.get(&(at.hash, extrinsic_hash)).copied())
+		Ok(state.outcomes.get(&(at.hash, extrinsic_hash)).cloned())
 	}
 }
 
@@ -379,12 +387,32 @@ impl TxSubmitter for FakeChain {
 	}
 }
 
+/// Registers domains whose deferred transactions a test never builds.
+pub trait ServesTestDomains {
+	/// `self` with `domain` on the chain with genesis `chain`, decided by
+	/// `oracle`, with a policy that never answers.
+	fn serving_on(self, domain: DomainId, chain: H256, oracle: Arc<dyn CompletionOracle>) -> Self;
+
+	/// [`Self::serving_on`] the fixtures' chain, [`GENESIS`].
+	fn serving(self, domain: DomainId, oracle: Arc<dyn CompletionOracle>) -> Self;
+}
+
+impl ServesTestDomains for DurableRegistry {
+	fn serving_on(self, domain: DomainId, chain: H256, oracle: Arc<dyn CompletionOracle>) -> Self {
+		self.with_domain(domain, chain, oracle, Arc::new(ScriptedPolicy::never_answering()))
+	}
+
+	fn serving(self, domain: DomainId, oracle: Arc<dyn CompletionOracle>) -> Self {
+		self.serving_on(domain, GENESIS, oracle)
+	}
+}
+
 /// An engine over `chain` serving the `test` domain, decided by the search
 /// alone, with time under the test's control.
 pub fn test_engine(chain: &Arc<FakeChain>) -> (TempDir, Arc<DurableTxEngine>, Arc<ManualTimer>) {
 	engine_with(
 		chain,
-		DurableRegistry::new().with_domain(DomainId::new("test"), Arc::new(Unobservable(GENESIS))),
+		DurableRegistry::new().serving(DomainId::new("test"), Arc::new(Unobservable)),
 	)
 }
 
@@ -393,14 +421,14 @@ pub fn engine_with(
 	chain: &Arc<FakeChain>,
 	registry: DurableRegistry,
 ) -> (TempDir, Arc<DurableTxEngine>, Arc<ManualTimer>) {
-	engine_with_spawner(chain, registry, crate::test_support::test_spawner())
+	engine_with_spawner(chain, registry, crate::Spawner::for_test())
 }
 
 /// [`engine_with`], running its background tasks on `spawner`.
 pub fn engine_with_spawner(
 	chain: &Arc<FakeChain>,
 	registry: DurableRegistry,
-	spawner: crate::subscription::Spawner,
+	spawner: crate::Spawner,
 ) -> (TempDir, Arc<DurableTxEngine>, Arc<ManualTimer>) {
 	let (dir, db) = open_db();
 	let timer = Arc::new(ManualTimer::default());
@@ -437,21 +465,6 @@ pub fn insert_with_plan(
 	futures::executor::block_on(write).unwrap()
 }
 
-/// A spawner running each task on its own thread, counting the tasks that
-/// finished.
-pub fn counting_spawner() -> (crate::subscription::Spawner, Arc<AtomicUsize>) {
-	let finished = Arc::new(AtomicUsize::new(0));
-	let counter = finished.clone();
-	let spawner: crate::subscription::Spawner = Arc::new(move |task| {
-		let counter = counter.clone();
-		std::thread::spawn(move || {
-			futures::executor::block_on(task);
-			counter.fetch_add(1, Ordering::SeqCst);
-		});
-	});
-	(spawner, finished)
-}
-
 /// An engine over `db` serving the domains of `registry`, on a chain that
 /// never moves and with time that only the test moves.
 pub fn engine_on(db: Db, registry: DurableRegistry) -> Arc<DurableTxEngine> {
@@ -464,6 +477,6 @@ pub fn engine_on(db: Db, registry: DurableRegistry) -> Arc<DurableTxEngine> {
 		validator: chain.clone(),
 		submitter: chain,
 		timer: Arc::new(ManualTimer::default()),
-		spawner: crate::test_support::test_spawner(),
+		spawner: crate::Spawner::for_test(),
 	})
 }

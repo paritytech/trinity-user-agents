@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import ChainRegistry
 import Foundation
 import Products
@@ -7,7 +8,7 @@ import Products
 /// are exercised, so the rest are inert stand-ins.
 @MainActor
 func makeChatBridgeDependencies(
-    productId: String = "test.dot"
+    productId: ProductId = try! ProductId("test.dot")
 ) -> RustProductExecutionBridge.Dependencies {
     let defaults = UserDefaults(suiteName: "io.parity.tests.chat-bridge") ?? .standard
     return .init(
@@ -49,7 +50,4 @@ private struct InertHostProvider: ProductHostProviding {
     func page(navigationDestination _: String) -> ProductPage? { nil }
     func resolveHost(label _: String) async throws -> ProductHost? { nil }
     func resolveHost(rawString _: String) async throws -> ProductHost? { nil }
-    func resolvePage(destination: String) async throws -> ProductPage {
-        throw ProductPageResolutionError.destinationNotOnNetwork(destination: destination, tld: "")
-    }
 }

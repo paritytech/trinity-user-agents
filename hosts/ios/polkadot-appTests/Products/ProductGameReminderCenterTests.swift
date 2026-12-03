@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import FoundationExt
 import Testing
@@ -10,8 +11,8 @@ import Products
 @MainActor
 @Suite("Product game reminder center")
 struct ProductGameReminderCenterTests {
-    private let productId = "game.dot"
-    private let other = "other.dot"
+    private let productId = try! ProductId("game.dot")
+    private let other = try! ProductId("other.dot")
     private let startsAt = Date(timeIntervalSince1970: 2_000_000_000)
 
     private func makeSUT(
@@ -86,9 +87,9 @@ struct ProductGameReminderCenterTests {
         #expect(fakes.alarm(for: productId).scheduled.last == reminderCall(later, productId))
     }
 
-    @Test("With the calendar flag and a start exactly an hour away, one calendar event is added")
+    @Test("With the calendar flag and a start twenty minutes away, one calendar event is added")
     func addsCalendarEventOnce() async {
-        let (center, fakes) = makeSUT(now: startsAt.addingTimeInterval(-3_600))
+        let (center, fakes) = makeSUT(now: startsAt.addingTimeInterval(-1_200))
 
         await center.schedule(productId: productId, startsAt: startsAt, addCalendarEvent: true)
         await center.schedule(productId: productId, startsAt: startsAt, addCalendarEvent: true)
@@ -104,11 +105,11 @@ struct ProductGameReminderCenterTests {
     }
 
     @Test(
-        "No calendar event without the flag, for a start under an hour away, or without write access",
-        arguments: [(false, 7_200.0, true), (true, 3_599.0, true), (true, 7_200.0, false)]
+        "No calendar event without the flag or without write access",
+        arguments: [(false, true), (true, false)]
     )
-    func noCalendarEvent(addCalendarEvent: Bool, secondsBeforeStart: TimeInterval, writeAccess: Bool) async {
-        let (center, fakes) = makeSUT(now: startsAt.addingTimeInterval(-secondsBeforeStart))
+    func noCalendarEvent(addCalendarEvent: Bool, writeAccess: Bool) async {
+        let (center, fakes) = makeSUT(now: startsAt.addingTimeInterval(-7_200))
         fakes.calendar.writeAccess = writeAccess
 
         await center.schedule(productId: productId, startsAt: startsAt, addCalendarEvent: addCalendarEvent)

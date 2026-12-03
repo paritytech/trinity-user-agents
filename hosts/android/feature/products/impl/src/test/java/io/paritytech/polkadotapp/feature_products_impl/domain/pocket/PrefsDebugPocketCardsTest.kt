@@ -3,7 +3,6 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.pocket
 import android.content.SharedPreferences
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardId
 import io.paritytech.polkadotapp.feature_products_api.model.PocketCardPreview
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.test_shared.whenever
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -11,10 +10,11 @@ import org.junit.Test
 import org.mockito.Mockito.RETURNS_SELF
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
+import uniffi.truapi.ProductId
 
 class PrefsDebugPocketCardsTest {
     private val prefs: SharedPreferences = mock()
-    private val productId = ProductId.fromStoredValue("game.dot")
+    private val productId = ProductId.parse("game.dot").getOrThrow()
 
     private fun cards(isDebugBuild: Boolean = true) = PrefsDebugPocketCards(prefs, isDebugBuild)
 
@@ -22,9 +22,9 @@ class PrefsDebugPocketCardsTest {
         cardId: String?,
         title: String? = null,
         previewUrl: String? = DEV_FACE,
-        faceShown: Boolean = true,
+        startsCovered: Boolean = false,
     ) {
-        whenever(prefs.getBoolean("game.dot.face_shown", true)).thenReturn(faceShown)
+        whenever(prefs.getBoolean("game.dot.starts_covered", false)).thenReturn(startsCovered)
         whenever(prefs.getString("game.dot.card_id", null)).thenReturn(cardId)
         whenever(prefs.getString("game.dot.title", null)).thenReturn(title)
         whenever(prefs.getString("game.dot.preview_url", null)).thenReturn(previewUrl)
@@ -100,26 +100,26 @@ class PrefsDebugPocketCardsTest {
 
     /** A developer working on the page itself wants it in front, not behind a face. */
     @Test
-    fun `a card told to open with the face away reaches its definition`() {
-        stored(cardId = "loyalty", faceShown = false)
+    fun `a card told to open covered reaches its definition`() {
+        stored(cardId = "loyalty", startsCovered = true)
 
-        assertEquals(false, cards().get(productId)?.toDefinition()?.faceShown)
+        assertEquals(true, cards().get(productId)?.toDefinition()?.startsCovered)
     }
 
     @Test
-    fun `a card opens with the face shown unless told otherwise`() {
+    fun `a card opens uncovered unless told otherwise`() {
         stored(cardId = "loyalty")
 
-        assertEquals(true, cards().get(productId)?.toDefinition()?.faceShown)
+        assertEquals(false, cards().get(productId)?.toDefinition()?.startsCovered)
     }
 
     @Test
-    fun `the face preference is stored beside the card`() {
+    fun `the cover preference is stored beside the card`() {
         val editor = editingPrefs()
 
-        cards().set(productId, DebugPocketCard(PocketCardId("loyalty"), "Loyalty", DEV_FACE, faceShown = false))
+        cards().set(productId, DebugPocketCard(PocketCardId("loyalty"), "Loyalty", DEV_FACE, startsCovered = true))
 
-        verify(editor).putBoolean("game.dot.face_shown", false)
+        verify(editor).putBoolean("game.dot.starts_covered", true)
     }
 
     private fun editingPrefs(): SharedPreferences.Editor =
