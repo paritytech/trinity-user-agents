@@ -65,11 +65,8 @@ fn create_transaction_moves_to_v03_as_a_whole() {
 	);
 }
 
-#[test]
-fn a_v01_or_v02_request_drops_the_contacts_it_declared() {
-	// A caller on an older version still fills the field, and the host ignores
-	// it: the handle bytes are signed as they are.
-	let payload = |contacts| v01::ProductAccountTxPayload {
+fn v01_payload(contacts: Vec<v01::ContactHandle>) -> v01::ProductAccountTxPayload {
+	v01::ProductAccountTxPayload {
 		signer: v01::ProductAccountId {
 			dot_ns_identifier: crate::ProductId::for_test("myapp.dot"),
 			derivation_index: v01::DerivationIndex::Index(0),
@@ -79,7 +76,13 @@ fn a_v01_or_v02_request_drops_the_contacts_it_declared() {
 		extensions: vec![],
 		tx_ext_version: 0,
 		contacts,
-	};
+	}
+}
+
+#[test]
+fn a_v01_or_v02_request_drops_the_contacts_it_declared() {
+	// A caller on an older version still fills the field, and the host ignores
+	// it: the handle bytes are signed as they are.
 	let handle = v01::ContactHandle { bytes: [0xEE; 32] };
 	let expected = v03::ProductAccountTxPayload {
 		signer: v01::ProductAccountId {
@@ -94,10 +97,26 @@ fn a_v01_or_v02_request_drops_the_contacts_it_declared() {
 
 	assert_eq!(
 		(
-			ProductAccountTxPayload::V1(payload(vec![handle])).into_latest(),
-			ProductAccountTxPayload::V2(payload(vec![handle])).into_latest(),
+			ProductAccountTxPayload::V1(v01_payload(vec![handle])).into_latest(),
+			ProductAccountTxPayload::V2(v01_payload(vec![handle])).into_latest(),
 		),
 		(expected.clone(), expected)
+	);
+}
+
+#[test]
+fn only_an_older_caller_that_fills_contacts_declares_them() {
+	// The host warns about exactly these requests, since it ignores the field.
+	let handle = v01::ContactHandle { bytes: [0xEE; 32] };
+	let latest = ProductAccountTxPayload::V1(v01_payload(vec![])).into_latest();
+	assert_eq!(
+		[
+			ProductAccountTxPayload::V1(v01_payload(vec![handle])).declares_contacts(),
+			ProductAccountTxPayload::V2(v01_payload(vec![handle])).declares_contacts(),
+			ProductAccountTxPayload::V1(v01_payload(vec![])).declares_contacts(),
+			ProductAccountTxPayload::V3(latest).declares_contacts(),
+		],
+		[true, true, false, false]
 	);
 }
 
