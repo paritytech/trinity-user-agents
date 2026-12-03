@@ -27,7 +27,7 @@ const LIVE_COLLECTION: &str = r#""0x000001043e000900""#;
 
 fn vote_request() -> HostHonourVoteRequest {
 	HostHonourVoteRequest::V1(v01::HostHonourVoteRequest {
-		subject: v01::HonourSubject::Product("chess.dot".to_owned()),
+		subject: v01::HonourSubject::Product(ProductId::for_test("chess.dot")),
 		direction: v01::HonourDirection::Up,
 	})
 }
@@ -122,7 +122,7 @@ fn clear_without_clear_call_unsupported() {
 	});
 	let (_dir, runtime) = active_runtime(platform.clone());
 	let request = HostHonourClearRequest::V1(v01::HostHonourClearRequest {
-		subject: v01::HonourSubject::Product("chess.dot".to_owned()),
+		subject: v01::HonourSubject::Product(ProductId::for_test("chess.dot")),
 	});
 
 	let cleared = run_with_timeout(Honour::clear(&runtime, &CallContext::default(), request));
@@ -198,7 +198,7 @@ fn notice_decline_without_reason() {
 fn status_subscription_end_after_none() {
 	let (_dir, runtime) = active_runtime(Arc::new(StubPlatform::default()));
 	let request = HostHonourStatusSubscribeRequest::V1(v01::HostHonourStatusSubscribeRequest {
-		subject: v01::HonourSubject::Product("chess.dot".to_owned()),
+		subject: v01::HonourSubject::Product(ProductId::for_test("chess.dot")),
 	});
 
 	let statuses = run_with_timeout(async {

@@ -1,9 +1,15 @@
+use parity_scale_codec::{Decode, Encode};
 use truapi::latest::HonourSubject;
 
 use super::{InvalidSubject, Subject};
 
+/// The subject as the core decodes it from a product's request.
+fn decode_product(name: &str) -> Result<HonourSubject, parity_scale_codec::Error> {
+	HonourSubject::decode(&mut &(0u8, name).encode()[..])
+}
+
 fn product(name: &str) -> HonourSubject {
-	HonourSubject::Product(name.to_owned())
+	decode_product(name).unwrap()
 }
 
 /// Products and the product SDK compute the id on their own to read a score,
@@ -22,9 +28,20 @@ fn product_name_normalization() {
 	assert_eq!(Subject::try_new(&product("Chess.DOT")), Subject::try_new(&product("chess.dot")));
 }
 
+/// A product gets `MalformedFrame` for a name that is not a dotNS name, as for
+/// any other request field that holds a product id.
 #[test]
-fn non_product_name_rejection() {
-	for name in ["", "chess", "localhost", "not a name.dot"] {
-		assert_eq!(Subject::try_new(&product(name)), Err(InvalidSubject { name: name.to_owned() }));
+fn malformed_name_decode_failure() {
+	for name in ["", "chess", "not a name.dot"] {
+		assert!(decode_product(name).is_err());
+	}
+}
+
+#[test]
+fn development_id_rejection() {
+	for name in ["localhost", "localhost:3000"] {
+		let subject = product(name);
+		let HonourSubject::Product(id) = subject.clone();
+		assert_eq!(Subject::try_new(&subject), Err(InvalidSubject { product: id }));
 	}
 }

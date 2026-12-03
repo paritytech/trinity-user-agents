@@ -14,24 +14,22 @@ pub struct Subject {
 	product: ProductId,
 }
 
-/// The subject's product name is not a dotNS name.
+/// The subject is a development `localhost` id, not a published product.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("'{name}' is not a dotNS name")]
+#[error("'{product}' is a development id, not a published product")]
 pub struct InvalidSubject {
-	/// The name as the product sent it.
-	pub name: String,
+	/// The id as the product sent it, normalized.
+	pub product: ProductId,
 }
 
 impl Subject {
-	/// The subject in `subject`, with its name normalized.
+	/// The subject in `subject`, unless it is a development id.
 	pub fn try_new(subject: &HonourSubject) -> Result<Self, InvalidSubject> {
-		let HonourSubject::Product(name) = subject;
-		let product = name
-			.parse::<ProductId>()
-			.ok()
-			.filter(|product| !product.is_localhost())
-			.ok_or_else(|| InvalidSubject { name: name.clone() })?;
-		Ok(Self { product })
+		let HonourSubject::Product(product) = subject;
+		if product.is_localhost() {
+			return Err(InvalidSubject { product: product.clone() });
+		}
+		Ok(Self { product: product.clone() })
 	}
 
 	/// The subject id the chain keys scores by:
@@ -40,9 +38,9 @@ impl Subject {
 		blake2_256(&[PRODUCT_PREFIX, self.product.as_str().as_bytes()].concat())
 	}
 
-	/// The subject with its normalized name, for the user's sheet.
+	/// The subject, for the user's sheet.
 	pub fn to_wire(&self) -> HonourSubject {
-		HonourSubject::Product(self.product.as_str().to_owned())
+		HonourSubject::Product(self.product.clone())
 	}
 }
 

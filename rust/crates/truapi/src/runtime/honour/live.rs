@@ -65,7 +65,7 @@ async fn live_vote_finality_and_point_record() {
 
 	let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
 	let name = format!("honour-live-{}.dot", now.as_secs());
-	let subject = Subject::try_new(&HonourSubject::Product(name.clone())).unwrap();
+	let subject = Subject::try_new(&HonourSubject::Product(name.parse().unwrap())).unwrap();
 	let subject_id = subject.id();
 	let subject_alias = signer.alias(PEOPLE, &subject_context(&subject_id)).unwrap();
 	let point_aliases = (0..=u8::MAX)
