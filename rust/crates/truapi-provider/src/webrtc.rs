@@ -133,7 +133,7 @@ impl WebRtcConnectionEvents {
 	/// The data channel can take `bytes` more bytes, such as once bytes it buffered went out.
 	pub fn writable(&self, substream_id: u32, bytes: u32) {
 		self.with_substream(substream_id, |substream| {
-			substream.credit += i64::from(bytes);
+			substream.writable_bytes = substream.writable_bytes.saturating_add(i64::from(bytes));
 			wake(&mut substream.waker);
 		});
 	}
@@ -342,13 +342,9 @@ impl AsyncWrite for WebRtcSubstream {
 		cx: &mut Context<'_>,
 		buffers: &[io::IoSlice<'_>],
 	) -> Poll<io::Result<usize>> {
-		let has_room =
-			self.with_state(
-				cx,
-				|substream| {
-					if substream.credit > 0 { Poll::Ready(()) } else { Poll::Pending }
-				},
-			);
+		let has_room = self.with_state(cx, |substream| {
+			if substream.writable_bytes > 0 { Poll::Ready(()) } else { Poll::Pending }
+		});
 		match has_room {
 			Poll::Ready(Ok(())) => {},
 			Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
@@ -368,7 +364,7 @@ impl AsyncWrite for WebRtcSubstream {
 			.substreams
 			.get_mut(&self.substream_id)
 		{
-			substream.credit -= i64::try_from(sent).unwrap_or(i64::MAX);
+			substream.writable_bytes -= i64::try_from(sent).unwrap_or(i64::MAX);
 		}
 		// The dialer is called with no lock held, as a host may report events from inside it.
 		for frame in frames {
@@ -437,7 +433,7 @@ struct SubstreamState {
 	incoming: VecDeque<u8>,
 	/// Bytes the data channel can still take. Goes below zero when a whole frame is larger than
 	/// what was left, and the next write then waits for [`WebRtcConnectionEvents::writable`].
-	credit: i64,
+	writable_bytes: i64,
 	reset: bool,
 	waker: Option<Waker>,
 }
