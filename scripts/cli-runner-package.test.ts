@@ -8,6 +8,7 @@ import {
   createTransport,
   decodeWireMessage,
   encodeWireMessage,
+  MESSAGE_TYPE_REQUEST,
   MESSAGE_TYPE_RESPONSE,
   type ProtocolMessage,
   scale,
@@ -17,7 +18,7 @@ import {
   VersionedHostHandshakeResponse,
   VersionedHostHandshakeError,
 } from "@parity/truapi";
-import { PERMISSIONS_AUTHORIZE_REMOTE_PERMISSION, SYSTEM_HANDSHAKE } from "../js/packages/truapi/src/generated/wire-table.ts";
+import { FUNDING_PROVIDER_QUOTE, PERMISSIONS_AUTHORIZE_REMOTE_PERMISSION, SYSTEM_HANDSHAKE } from "../js/packages/truapi/src/generated/wire-table.ts";
 
 function replyToHealth(socket: { send(bytes: Uint8Array): unknown }, request: ProtocolMessage): boolean {
   if (request.payload.traitId !== SYSTEM_HANDSHAKE.trait ||
@@ -468,6 +469,83 @@ it("keeps browser SDK calls and one-use permissions on the same connection", asy
       frames: 8,
       requests: ["/allowed", "/recovered"],
       decisions: [true, false, true, false],
+    });
+  } finally {
+    clearTimeout(timeout);
+    child.kill();
+    server.stop(true);
+  }
+}, 15_000);
+
+it("hands a worker's port the calls the host sends as soon as it connects", async () => {
+  const call = new Uint8Array([7]);
+  let sent = false;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) {
+      if (server.upgrade(request)) return;
+      return new Response("unexpected", { status: 404 });
+    },
+    websocket: {
+      message(socket, message) {
+        const request = decodeWireMessage(
+          new Uint8Array(message as Buffer),
+        )._unsafeUnwrap();
+        if (!replyToHealth(socket, request) || sent) return;
+        // A host-initiated call, sent before the worker's code has run.
+        sent = true;
+        socket.send(
+          encodeWireMessage({
+            requestId: "h:1",
+            payload: {
+              traitId: FUNDING_PROVIDER_QUOTE.trait,
+              methodId: FUNDING_PROVIDER_QUOTE.method,
+              messageType: MESSAGE_TYPE_REQUEST,
+              value: call,
+            },
+          })._unsafeUnwrap(),
+        );
+      },
+    },
+  });
+  const script = join(directory, "port-worker.ts");
+  await writeFile(
+    script,
+    `
+    // Read the port only once the host has had time to call.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const port = window.__HOST_API_PORT__;
+    port.onmessage = ({ data }) => {
+      // The frame starts with its SCALE-encoded request id.
+      console.log(new TextDecoder().decode(data.subarray(1, 4)));
+      process.exit(0);
+    };
+  `,
+  );
+  const child = Bun.spawn([process.execPath, join(directory, "runner.js")], {
+    cwd: tmpdir(),
+    env: {
+      PATH: process.env.PATH,
+      TRUAPI_FRAME_URL: `ws://127.0.0.1:${server.port}/frames`,
+      TRUAPI_PRODUCT_ID: "package-test.dot",
+      TRUAPI_SCRIPT: script,
+      TRUAPI_SCRIPT_EXECUTION: "worker",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const timeout = setTimeout(() => child.kill(), 10_000);
+  try {
+    const [status, output, error] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect({ status, output: output.trim(), sent }, error).toEqual({
+      status: 0,
+      output: "h:1",
+      sent: true,
     });
   } finally {
     clearTimeout(timeout);

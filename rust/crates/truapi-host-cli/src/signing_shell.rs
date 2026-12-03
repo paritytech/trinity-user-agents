@@ -156,6 +156,20 @@ impl ScriptCommand {
 	}
 }
 
+/// What the user does to a funding session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FundingCommand {
+	/// List the sessions the core holds, with where each stands.
+	Sessions,
+	/// Cancel the session with this intent.
+	Cancel(String),
+	/// Close the provider screen open for this session.
+	Close(String),
+	/// Write `value` under `key` of the storage of the provider serving
+	/// `intent`, as the provider's own screen would.
+	Write { intent: String, key: String, value: String },
+}
+
 /// A command accepted by the signing-host command bar or `exec` mode.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShellCommand {
@@ -190,6 +204,8 @@ pub enum ShellCommand {
 	Session(SessionCommand),
 	/// Renew tracked statement-store allowances for the current period.
 	Renew,
+	/// Act on a funding session as the user.
+	Funding(FundingCommand),
 	/// Shut down the signing host.
 	Quit,
 }
@@ -374,6 +390,7 @@ pub fn parse_command(input: &str) -> Result<ShellCommand, CommandParseError> {
 			Ok(ShellCommand::Session(SessionCommand::Switch(first.to_string())))
 		},
 		"/renew" => no_argument(name, argument, ShellCommand::Renew),
+		"/funding" => parse_funding(argument).map(ShellCommand::Funding),
 		"/quit" => no_argument(name, argument, ShellCommand::Quit),
 		_ => Err(format!("unknown command `{name}`; use /help to list commands").into()),
 	}
@@ -410,6 +427,31 @@ pub struct Completion {
 	pub description: &'static str,
 }
 
+const FUNDING_USAGE: &str =
+	"usage: /funding sessions | cancel <intent> | close <intent> | write <intent> <key> <value>";
+
+fn parse_funding(argument: &str) -> Result<FundingCommand, CommandParseError> {
+	let mut parts = argument.trim().splitn(4, char::is_whitespace).map(str::trim);
+	let command = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+		(Some("sessions"), None, ..) => FundingCommand::Sessions,
+		(Some("cancel"), Some(intent), None, _) if !intent.is_empty() => {
+			FundingCommand::Cancel(intent.to_string())
+		},
+		(Some("close"), Some(intent), None, _) if !intent.is_empty() => {
+			FundingCommand::Close(intent.to_string())
+		},
+		(Some("write"), Some(intent), Some(key), Some(value)) if !value.is_empty() => {
+			FundingCommand::Write {
+				intent: intent.to_string(),
+				key: key.to_string(),
+				value: value.to_string(),
+			}
+		},
+		_ => return Err(FUNDING_USAGE.into()),
+	};
+	Ok(command)
+}
+
 const SIGNING_COMMANDS: &[(&str, &str)] = &[
 	("/pair", "paste a pairing QR image or provide a file or URL"),
 	("/devices", "list or remove paired devices"),
@@ -419,6 +461,7 @@ const SIGNING_COMMANDS: &[(&str, &str)] = &[
 	("/product", "show or switch the active product"),
 	("/session", "show, switch, or clear sessions"),
 	("/renew", "renew statement-store allowances now"),
+	("/funding", "list, cancel or act on funding sessions"),
 	("/profile", "read a public profile or upload your avatar"),
 	("/search", "list usernames starting with a prefix"),
 	("/help", "show commands and keyboard shortcuts"),
@@ -921,6 +964,10 @@ pub const HELP_TEXT: &str = "\
 /session --clear <name> permanently clear one session
 /session --clear-all    permanently clear all sessions for this network
 /renew                  renew statement-store allowances now
+/funding sessions       list funding sessions the core holds
+/funding cancel <intent> cancel a funding session
+/funding close <intent>  close the provider screen open for a session
+/funding write <intent> <key> <value> write to the provider's storage, as its screen would
 /help                   show this help
 /clear                  clear the visible transcript
 /copy                   copy the transcript to the clipboard

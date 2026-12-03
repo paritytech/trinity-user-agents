@@ -823,7 +823,7 @@ Scripts under `js/scripts/` include:
   make e2e-chat-cli                     # chat phase only
   scripts/battery.sh --pocket-host      # Pocket phase only
   make e2e-pocket-cli                   # Pocket phase only
-  scripts/battery.sh --funding-host     # funding phase only, on a test-host build
+  scripts/battery.sh --funding-host     # funding phase only
   make e2e-funding-cli                  # funding phase only
   scripts/battery.sh --release          # release binary
   scripts/battery.sh -- --network foo   # arguments after `--` go to every host process
@@ -845,13 +845,7 @@ Scripts under `js/scripts/` include:
   The cases read that transcript, so a pass means the host and the product agree
   rather than resting on the product's word.
 
-  The funding phase builds the host with `--features test-host` and installs
-  a scripted funding overlay: each request the product makes is answered with
-  the next outcome from `TRUAPI_FUNDING_OUTCOMES`
-  (`deliver:900,release:500,fail,dismiss`), and a started session is settled
-  through the core's test hook with no chain behind it. Every overlay request
-  and session change is recorded in `TRUAPI_FUNDING_LOG`, which the cases read.
-  The live on-ramp on Paseo Next is `truapi-host funding-check`.
+  The funding phase is described under [Funding](#funding).
 
   The CLI accepts and logs Game reminders on every execution kind, without
   holding or firing them. The core serves Game to the game product (`dim2`)
@@ -929,6 +923,85 @@ slots. Statement Store registration replaces the oldest slot whose replacement
 cooldown has elapsed, so exhaustion needs every slot to be within that
 cooldown; the signing host rotates auto-managed signer accounts if that
 happens.
+
+## Funding
+
+The signing host serves funding as an app does, with a terminal in place of
+the overlay and provider screens.
+
+1. **Providers.** `TRUAPI_FUNDING_PROVIDER_NAMES` lists the providers the
+   host offers, comma-separated, each a dotNS name without a TLD
+   (`fundtest-provider` is `fundtest-provider.paseo` on Paseo Next v2). The
+   apps take the same list from remote config.
+2. **Manifest.** The core reads each provider's Worker manifest from dotNS.
+   Until it has, the overlay waits, up to 30 seconds.
+3. **Quotes.** A product's `funding.request` opens the overlay. The host takes
+   the core's default route (first rail; for crypto, first token and network),
+   or the crypto route `TRUAPI_FUNDING_SELECT=<network>:<token>` names, and
+   asks the core for quotes. Each quote goes to the approval policy: under
+   `--auto-accept` the first one is picked, otherwise the terminal asks.
+4. **Worker.** The core asks the host to start a provider's worker when it
+   needs one, for a quote or a session. The host serves the provider as a
+   Worker execution on a frame socket of its own and runs its worker under
+   `bun`, through the same runner as `--execution-kind worker`:
+   - by default the bundle the provider publishes: the host reads the
+     `worker.<name>.<tld>` contenthash and the `entrypoint` of its
+     `executable` manifest, fetches the archive as a CAR from the stack's
+     `ipfs-gateway`, checks every block against its CID, and unpacks it under
+     `<state dir>/published-workers/<cid>/`, once per CID;
+   - or, for a provider `TRUAPI_FUNDING_WORKERS` names
+     (`<product id>=<script>`, comma-separated), that local script.
+5. **Screens.** A provider's `presentFrame` prints a link: its App at
+   `https://dot.li/<product><route>`, or the page URL. Under `--auto-accept`
+   the screen finishes at once (a page at its return URL). Otherwise it stays
+   open until the provider closes it or the user types `/funding close`.
+   The user acts with:
+   - `/funding sessions`: list the sessions the core holds;
+   - `/funding cancel <intent>`: cancel a session; a cancel offer from the
+     provider goes to the approval policy;
+   - `/funding close <intent>`: close the open screen;
+   - `/funding write <intent> <key> <value>`: write the provider's storage as
+     its screen would, which its worker hears through `localStorage.subscribe`
+     (`/funding write fs_1 fundtest:action:fs_1 {"kind":"wallet-sent"}` is
+     Send on fundtest's `/wallet`).
+
+   With `--script`, a stdin that is not a terminal takes the same commands.
+6. **Ledger.** With `TRUAPI_FUNDING_LEDGER=<file>`, top-ups and payment
+   requests complete in full once started and are kept in that file across
+   restarts. There is no chain behind it, so use it on test networks only.
+7. **Stop.** When nothing holds a provider's worker any more, the core asks
+   the host to stop it, and the host kills the process. A worker that exits
+   on its own is reported to the core, which starts it again while a session
+   still holds it, waiting longer after each crash.
+
+`TRUAPI_FUNDING_LOG=<file>` records what the host sees (overlays, quotes,
+screens, cancels, session changes, worker starts, stops and exits) as JSON
+lines.
+
+### Run it
+
+```sh
+make e2e-funding-cli
+```
+
+The battery offers `fundtest-provider` from Paseo Next v2 and runs
+`js/scripts/funding-worker.ts` in place of its published worker. It covers
+quotes, a provider screen, top-ups, payments, cancels (stopped and offered),
+the worker starting on demand, stopping and starting again, and a host restart
+with a session still open. It needs `bun`, network access to Paseo Next v2,
+and a signer; set `HOST_CLI_SIGNER_MNEMONIC` to use a development one. The
+battery sets the `TRUAPI_FUNDING_*` variables itself; see the funding phase in
+`scripts/battery.sh`.
+
+### Security
+
+Published workers are not OS-sandboxed. A published bundle runs with a cleared
+environment (no `HOME`, no credentials; `PATH`, Bun's install cache and the
+runner's variables only) and a scratch directory of its own as `TMPDIR`, but
+it can read and write what the user running the host can, and reach the
+network. The host runs one only for a provider named in
+`TRUAPI_FUNDING_PROVIDER_NAMES`, so list only providers you trust. A local
+script from `TRUAPI_FUNDING_WORKERS` runs with the host's environment.
 
 ## Confirmations
 
