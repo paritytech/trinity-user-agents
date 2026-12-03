@@ -89,8 +89,7 @@ flowchart LR
 
 For a stack that may use reserved values, RFC 2 says a refresh at run time must not change some fields, such as its
 genesis hashes, TLD and contracts. The config does not list them, because the core takes them from the bundled
-descriptor when it starts. It already does this for the TLD, and
-[#2202](https://github.com/paritytech/trinity-user-agents/pull/2202) adds the rest.
+descriptor when it starts. The doc comment on `ReservedValuesPolicy` lists each field the core keeps.
 
 The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) would have these configs:
 
