@@ -12,7 +12,7 @@ Each host has one Rust `WorkerManager`. It starts a product’s worker on the fi
 worker can answer calls, and stops it on the last release. The engine supplies the platform-specific code to run the
 worker. [Tracking issue #2383](https://github.com/paritytech/trinity-user-agents/issues/2383)
 
-![Consumer SDK calls in Swift, Kotlin and JavaScript, the shared Rust manager and engine traits, and where each platform runs product code.](assets/core-owned-worker-management/architecture.svg)
+![The five worker calls shared by Swift, Kotlin and JavaScript, the Rust manager and engine traits, and where each platform runs product code.](assets/core-owned-worker-management/architecture.svg)
 
 ## Motivation
 

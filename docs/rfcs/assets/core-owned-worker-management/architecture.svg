@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="1040" viewBox="0 0 1020 1040" font-family="Noto Sans, sans-serif" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="969" viewBox="0 0 1020 969" font-family="Noto Sans, sans-serif" role="img" aria-labelledby="title description">
   <title id="title">Worker architecture across the consumer SDKs, Rust core and engines</title>
-  <desc id="description">Swift and Kotlin on native and @parity/truapi-host/web in JavaScript claim and observe workers through the shared Rust WorkerManager. Its ledger tracks claim counts, readiness, observers and retries. The core or the host can implement the WorkerEngine trait. Today, iOS runs product code in WKWebView and Android in WebView. On the web, dotli runs product JavaScript in a QuickJS VM inside a dedicated Web Worker, separate from the host's Wasm worker. Rust drops its record to stop the returned launch. Future native engines could run WebAssembly with Wasmi or JavaScript with QuickJS inside the Rust core.</desc>
+  <desc id="description">Consumers in Swift, Kotlin and JavaScript use the host to claim, observe or reload a worker. A claim can wait for one running execution or release its hold. State observations use AsyncStream on iOS, Flow on Android and AsyncIterable in @parity/truapi-host/web. All three SDKs call the shared Rust WorkerManager. Its ledger tracks claim counts, readiness, observers and retries. The core or the host can implement the WorkerEngine trait. Today, iOS runs product code in WKWebView and Android in WebView. On the web, dotli runs product JavaScript in a QuickJS VM inside a dedicated Web Worker, separate from the host's Wasm worker. Rust drops its record to stop the returned launch. Future native engines could run WebAssembly with Wasmi or JavaScript with QuickJS inside the Rust core.</desc>
   <style>
 .canvas-ink {fill:#172f40}
 .soft-ink {fill:#365568}
@@ -45,44 +45,32 @@
  @media (prefers-color-scheme: dark) {.inner {fill:#1b3c4b;stroke:#7496a3}}
 </style>
   <g role="group" aria-label="Consumer SDKs">
-    <rect class="card" x="20" y="16" width="980" height="292" rx="9" stroke-width="1.35" />
-    <text class="canvas-ink" x="40" y="46" font-size="21" font-weight="650" text-anchor="start">Consumer SDKs</text>
-    <path d="M21 58 L999 58" class="rule" stroke-width="1" opacity=".6" fill="none" />
-    <text class="canvas-ink" x="140" y="85" font-size="17" font-weight="650" text-anchor="start">Swift (iOS)</text>
-    <text class="canvas-ink" x="465" y="85" font-size="17" font-weight="650" text-anchor="start">Kotlin (Android)</text>
-    <text class="canvas-ink" x="711" y="85" font-size="17" font-weight="650" text-anchor="start">JavaScript</text>
-    <text class="soft-ink" x="811" y="85" font-family="Noto Sans Mono, monospace" font-size="12" font-weight="400" text-anchor="start">@parity/truapi-host/web</text>
-    <path d="M21 97 L999 97" class="rule" stroke-width="1" opacity=".6" fill="none" />
-    <path d="M123 68 L123 266" class="rule" stroke-width="1" opacity=".6" fill="none" />
-    <path d="M448 68 L448 266" class="rule" stroke-width="1" opacity=".6" fill="none" />
-    <path d="M694 68 L694 266" class="rule" stroke-width="1" opacity=".6" fill="none" />
-    <text class="canvas-ink" x="40" y="122" font-size="14" font-weight="650" text-anchor="start">Claim</text>
-    <text class="soft-ink" x="140" y="122" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">claimWorker(productId: id)</text>
-    <text class="soft-ink" x="465" y="122" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">claimWorker(id)</text>
-    <text class="soft-ink" x="711" y="122" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">claimWorker(id)</text>
-    <text class="canvas-ink" x="40" y="150" font-size="14" font-weight="650" text-anchor="start">Observe</text>
-    <text class="soft-ink" x="140" y="150" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">workerExecutionState(productId: id)</text>
-    <text class="soft-ink" x="465" y="150" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">workerExecutionState(id)</text>
-    <text class="soft-ink" x="711" y="150" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">observeWorker(id, listener)</text>
-    <text class="canvas-ink" x="40" y="202" font-size="14" font-weight="650" text-anchor="start">Execution</text>
-    <text class="soft-ink" x="140" y="202" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">await claim.waitForExecution()</text>
-    <text class="soft-ink" x="465" y="202" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">claim.waitForExecution()</text>
-    <text class="soft-ink" x="711" y="202" font-size="14" font-weight="400" text-anchor="start">state.execution when running</text>
-    <text class="canvas-ink" x="40" y="230" font-size="14" font-weight="650" text-anchor="start">Reload</text>
-    <text class="soft-ink" x="140" y="230" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">reloadWorker(productId: id)</text>
-    <text class="soft-ink" x="465" y="230" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">reloadWorker(id)</text>
-    <text class="soft-ink" x="711" y="230" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">reloadWorker(id)</text>
-    <text class="canvas-ink" x="40" y="258" font-size="14" font-weight="650" text-anchor="start">Release</text>
-    <text class="soft-ink" x="140" y="258" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">claim.release()</text>
-    <text class="soft-ink" x="465" y="258" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">claim.release()</text>
-    <text class="soft-ink" x="711" y="258" font-family="Noto Sans Mono, monospace" font-size="14" font-weight="400" text-anchor="start">claim.release()</text>
-    <text class="soft-ink" x="140" y="170" font-size="13" font-weight="400" text-anchor="start">AsyncStream</text>
-    <text class="soft-ink" x="465" y="170" font-size="13" font-weight="400" text-anchor="start">Flow</text>
-    <text class="soft-ink" x="711" y="170" font-size="13" font-weight="400" text-anchor="start">Returns an unsubscribe function</text>
-    <path d="M21 273 L999 273" class="rule" stroke-width="1" opacity=".6" fill="none" />
-    <text class="soft-ink" x="40" y="296" font-size="15" font-weight="400" text-anchor="start">A claim survives reload. Observers receive Idle, Pending or Running(execution).</text>
+    <rect class="card" x="20" y="16" width="980" height="221" rx="9" stroke-width="1.35" />
+    <text class="canvas-ink" x="40" y="46" font-size="21" font-weight="650">Consumer SDKs</text>
+    <path d="M21 58 H999" class="rule" stroke-width="1" opacity=".6" />
+    <g class="canvas-ink" font-family="Noto Sans Mono, monospace" font-size="16">
+      <text x="40" y="83">claim = host.claimWorker(productId)</text>
+      <text x="40" y="109">claim.waitForExecution()</text>
+      <text x="40" y="135">host.workerExecutionState(productId)</text>
+      <text x="40" y="161">host.reloadWorker(productId)</text>
+      <text x="40" y="187">claim.release()</text>
+    </g>
+    <g class="soft-ink" font-size="16">
+      <text x="435" y="83">Take a claim while this consumer needs the worker.</text>
+      <text x="435" y="109">Wait once for the current or next running execution.</text>
+      <text x="435" y="135">Follow Idle, Pending and Running(execution) over time.</text>
+      <text x="435" y="161">Replace the worker while keeping its claims.</text>
+      <text x="435" y="187">Release this claim. The last release stops the worker.</text>
+    </g>
+    <path d="M21 200 H999 M569 206 V231" class="rule" stroke-width="1" opacity=".6" />
+    <g font-size="15">
+      <text class="soft-ink" x="40" y="224">State streams</text>
+      <text class="canvas-ink" x="166" y="224" font-weight="650">Swift (iOS)<tspan class="soft-ink" dx="8" font-weight="400">AsyncStream</tspan></text>
+      <text class="canvas-ink" x="373" y="224" font-weight="650">Kotlin (Android)<tspan class="soft-ink" dx="8" font-weight="400">Flow</tspan></text>
+      <text class="canvas-ink" x="594" y="224" font-weight="650">JavaScript (web)<tspan class="soft-ink" dx="8" font-weight="400">AsyncIterable</tspan></text>
+    </g>
   </g>
-  <g transform="translate(0 176)">
+  <g transform="translate(0 105)">
     <path class="edge" d="M135 132 L135 178" marker-end="url(#arrow)" />
     <path class="edge" d="M149 178 L149 132" marker-end="url(#arrow)" />
     <text class="soft-ink" x="167" y="160" font-size="16" font-weight="400" text-anchor="start">UniFFI</text>
