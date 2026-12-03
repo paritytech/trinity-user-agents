@@ -77,11 +77,13 @@ directly usable.
   identifier any two products can join on); an unkeyed handle, or one keyed on the root account key
   (recoverable by hashing enumerable accounts).
 
-## Substitution at signing
+## Substitution at signing (removed)
 
-A product declares the handles its call names, on the transaction payload, and the Host replaces exactly those 32-byte runs with the accounts they resolve to. It declares them rather than passing an offset because an offset is a number the product computes about its own encoding and gets wrong silently, while a declared handle is either in the call or it is not: a Host that cannot find one refuses, rather than signing a call that names somebody else. A handle no contact matches refuses the same way, which is the only revocation this API has. The core sends the Host only the handles it has not cached, with the key they were minted under; the Host answers an account per handle and the core re-hashes each one, so a wrong answer refuses rather than pays. A Host empties the cache by signalling that its contacts changed. The signed call returns to the product with the real account in it, so a call naming contacts always asks the user, even under an auto-signing grant; a handle in the call that is not declared refuses rather than pays an address nobody holds. `contacts` never crosses to the signing host: the pairing Host relays the substituted call in the existing SSO shape, so host-papp and deployed wallets are unaffected.
+v0.1 and v0.2 of `create_transaction` let a product declare the handles its call named, and the Host replaced exactly those 32-byte runs with the accounts they resolved to. It declared them rather than passing an offset because an offset is a number the product computes about its own encoding and gets wrong silently, while a declared handle is either in the call or it is not. A Host that could not find one refused, and a handle no contact matched refused the same way.
 
-Substitution happens before the confirmation, so the signing overlay is drawn from a call that names an account the Host can put a name to. That is what closes the display gap for the flow that matters: a product renders a neutral chip, and the user sees who they are paying in trusted UI at the moment of consent.
+v0.3 removed this. The signed call returned to the product with the real account in it, so the product learned the account of every contact it paid, and two products paying one contact could link it. The privacy the handle was meant to keep did not hold through `create_transaction`. The request no longer carries `contacts`, the Host no longer substitutes, and the core no longer keeps a handle cache or a signal to clear it. A call that still carries a handle is signed as the bytes it is, so it pays nobody.
+
+Paying a contact needs a call where the Host resolves the handle and submits the transaction itself, returning only its outcome; that call is not specified here.
 
 ## Open questions
 
