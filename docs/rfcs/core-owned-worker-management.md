@@ -97,4 +97,4 @@ for try await tree in try execution.render(request) {
 
 ## Trade-offs
 
-Each engine is responsible for fetching and starting the product module.
+The engine still fetches the product's worker code. Moving that into the core is a separate RFC.
