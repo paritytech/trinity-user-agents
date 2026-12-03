@@ -48,8 +48,8 @@ impl BuildConfig {
 	///
 	/// Fails when the file cannot be read or is not a version 1 config: a
 	/// field it does not define or a missing required one, a `name` outside
-	/// `[a-z0-9][a-z0-9-]*`, a `link` without a key, or an extra genesis hash
-	/// that is not 32 bytes of 0x-prefixed hex.
+	/// `[a-z0-9][a-z0-9-]*`, a `link` that does not parse or carries no key,
+	/// or an extra genesis hash that is not 32 bytes of 0x-prefixed hex.
 	pub fn read(path: &Path) -> Result<Self> {
 		let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
 		Self::parse(&bytes).with_context(|| format!("{} is not a build config", path.display()))
@@ -109,7 +109,7 @@ impl BuildConfig {
 	pub fn check(&self, copy: &[u8]) -> Result<()> {
 		let link = self.pointer.to_link(DEFAULT_LINK_BASE);
 		Stack::bundled(&link, copy, &self.reserved_values)
-			.with_context(|| format!("the core refuses {}.json under this config", self.name))?;
+			.with_context(|| format!("the core refuses this config with {}.json", self.name))?;
 		if self.reserved_values.allowed {
 			let descriptor = trinity_stack::open(copy, &self.pointer).map_err(refused)?.descriptor;
 			if !needs_reserved_values(&self.pointer.stack_id(), &descriptor) {
