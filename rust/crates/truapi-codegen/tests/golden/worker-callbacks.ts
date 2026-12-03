@@ -152,14 +152,16 @@ function rawCallbacks(
       bridge.callbackRequest("clearProduct", [productId]) as ReturnType<
         Required<RawCallbacks>["clearProduct"]
       >,
-    confirmPermission: (review) =>
-      bridge.callbackRequest("confirmPermission", [review]) as ReturnType<
-        Required<RawCallbacks>["confirmPermission"]
-      >,
-    confirmUserAction: (review) =>
-      bridge.callbackRequest("confirmUserAction", [review]) as ReturnType<
-        Required<RawCallbacks>["confirmUserAction"]
-      >,
+    confirmPermission: (review, requester) =>
+      bridge.callbackRequest("confirmPermission", [
+        review,
+        requester,
+      ]) as ReturnType<Required<RawCallbacks>["confirmPermission"]>,
+    confirmUserAction: (review, requester) =>
+      bridge.callbackRequest("confirmUserAction", [
+        review,
+        requester,
+      ]) as ReturnType<Required<RawCallbacks>["confirmUserAction"]>,
   };
 }
 

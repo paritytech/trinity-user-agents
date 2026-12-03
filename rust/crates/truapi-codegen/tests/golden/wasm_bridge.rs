@@ -679,10 +679,14 @@ impl crate::platform::UserConfirmation for WasmPlatform {
     async fn confirm_permission(
         &self,
         review: crate::platform::UserConfirmationReview,
+        requester: crate::platform::ConfirmationRequester,
     ) -> Result<crate::platform::PermissionDecision, latest::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.confirm_permission,
-            vec![Uint8Array::from(review.encode().as_slice()).into()],
+            vec![
+                Uint8Array::from(review.encode().as_slice()).into(),
+                Uint8Array::from(requester.encode().as_slice()).into(),
+            ],
         )
         .await?;
         Ok(decode_bytes::<crate::platform::PermissionDecision>(
@@ -694,10 +698,14 @@ impl crate::platform::UserConfirmation for WasmPlatform {
     async fn confirm_user_action(
         &self,
         review: crate::platform::UserConfirmationReview,
+        requester: crate::platform::ConfirmationRequester,
     ) -> Result<bool, latest::GenericError> {
         Ok(invoke_bool(
             &self.bridge.confirm_user_action,
-            vec![Uint8Array::from(review.encode().as_slice()).into()],
+            vec![
+                Uint8Array::from(review.encode().as_slice()).into(),
+                Uint8Array::from(requester.encode().as_slice()).into(),
+            ],
         )
         .await?)
     }
