@@ -1563,7 +1563,7 @@ The layout may contain compatibility paths as well as identity-owned paths:
       storage/
         <product-file>.json
 
-    <username>_pairing_host/
+    <account>_pairing_host/
       session.json
       core-storage.json
       scripts/
@@ -1597,11 +1597,10 @@ read or write that path's paired-host store.
 Before the first resolved user, pairing state uses
 `<network>/pairing-host`. On connection:
 
-- storage identity prefers the Lite username and falls back to the full
-  username;
+- storage identity is the account: the hex root public key of the session;
 - display identity prefers the full username and falls back to the Lite
   username;
-- the target is `<username>_pairing_host`; and
+- the target is `<account>_pairing_host`; and
 - `pairing-host/current-user` is updated atomically.
 
 For the first bootstrap migration, in-memory bootstrap core and product values
@@ -1616,6 +1615,18 @@ keys move:
 
 The previous user's product KV and other core state remain in that user's
 directory. The new user's existing product/core state is loaded.
+
+When a lookup after a wipe finds a new username for an account, the account
+keeps its directory, with its permissions and product KV. Another account that
+gets the username has its own directory.
+
+Older releases named the directory by username. On the first start after the
+update, `current-user` still holds the username, so the CLI mounts that
+directory. When the session connects, the transient authentication keys move to
+the account's directory as on any switch, and the user stays signed in. The
+permissions, auto-signing keys and product KV stay in the old directory, which
+the CLI does not mount again, so products start in the account's directory
+without them.
 
 Remembered pairing scripts are scoped to whichever bootstrap/user directory is
 active. Resolving another user loads that directory's `session.json`.

@@ -15,6 +15,7 @@ mod records;
 mod refresh;
 mod source;
 
+use parity_scale_codec::{Decode, Encode};
 use trinity_stack::{Chain, Descriptor, Pointer, open};
 use truapi::latest::{
 	ChainIdentifier, RemoteChainInfoError, RemoteChainInfoRequest, RemoteChainInfoResponse,
@@ -208,6 +209,68 @@ pub struct StackIdentity {
 	/// The descriptor's `generation`, which changes whenever the stack
 	/// restarts its chains, as after a wipe. Must not be empty.
 	pub generation: String,
+}
+
+/// One run of a stack's chains, from one wipe to the next: the stack's id, the
+/// descriptor's `generation` and the genesis hashes of the chains the core
+/// reads. Both the generation and the hashes are compared, so a wipe is
+/// noticed when the operator changed either. The relay chain is left out: the
+/// core never reads it, so adding or removing it is not a wipe.
+#[derive(PartialEq, Encode, Decode)]
+pub struct StackRun {
+	stack_id: String,
+	generation: String,
+	asset_hub: [u8; 32],
+	people: [u8; 32],
+	bulletin: [u8; 32],
+}
+
+/// The byte that leads a value [`StackRun::stamp`] wrote, ahead of the run.
+/// A value led by another byte, or too short to hold a run after it, reads as
+/// stored without a run.
+const STAMP_TAG: u8 = 3;
+
+impl StackRun {
+	/// `value` led by this run, for a value read from the chains that is
+	/// stored. [`Self::read_stamped`] gives it back only in the same run.
+	pub fn stamp(&self, value: &[u8]) -> Vec<u8> {
+		let mut stamped = vec![STAMP_TAG];
+		self.encode_to(&mut stamped);
+		stamped.extend_from_slice(value);
+		stamped
+	}
+
+	/// The value [`Self::stamp`] stored in `stamped` in this run, or `None`
+	/// when another run stamped it or nothing did.
+	pub fn read_stamped<'a>(&self, stamped: &'a [u8]) -> Option<&'a [u8]> {
+		Self::split_stamped(stamped)
+			.filter(|(run, _)| run == self)
+			.map(|(_, value)| value)
+	}
+
+	/// The run that stamped `stamped` and the value it leads, or `None` when
+	/// `stamped` carries no stamp.
+	pub fn split_stamped(stamped: &[u8]) -> Option<(Self, &[u8])> {
+		let mut value = stamped.strip_prefix(&[STAMP_TAG])?;
+		Some((Self::decode(&mut value).ok()?, value))
+	}
+
+	/// Whether one of the chains of this run has `genesis_hash`.
+	fn has_chain(&self, genesis_hash: [u8; 32]) -> bool {
+		[self.asset_hub, self.people, self.bulletin].contains(&genesis_hash)
+	}
+
+	/// Whether what `earlier` stored about `chain`, one of its chains, is stale
+	/// in this run: `earlier` ran another stack, the generation changed, which
+	/// restarts every chain, or this run no longer has the chain. A chain
+	/// restarted under the same generation leaves what was stored about the
+	/// others.
+	pub fn lost_since(&self, earlier: &Self, chain: [u8; 32]) -> bool {
+		earlier.has_chain(chain) &&
+			(earlier.stack_id != self.stack_id ||
+				earlier.generation != self.generation ||
+				!self.has_chain(chain))
+	}
 }
 
 /// The genesis hash of each chain role the host serves. Asset Hub, People and
@@ -450,9 +513,16 @@ impl Stack {
 		&self.identity.id
 	}
 
-	/// The run of the stack's chains. See [`StackIdentity::generation`].
+	/// The descriptor's `generation`. See [`StackIdentity::generation`].
 	pub fn generation(&self) -> &str {
 		&self.identity.generation
+	}
+
+	/// The run the stack's chains are in.
+	pub fn run(&self) -> StackRun {
+		let StackChains { asset_hub, people, bulletin, .. } = self.chains;
+		let (stack_id, generation) = (self.identity.id.clone(), self.identity.generation.clone());
+		StackRun { stack_id, generation, asset_hub, people, bulletin }
 	}
 
 	/// The ecosystem `get_chain_info` reports, such as `polkadot` or `paseo`.
