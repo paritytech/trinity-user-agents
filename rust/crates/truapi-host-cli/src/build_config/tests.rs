@@ -1,5 +1,9 @@
-use std::fs;
+use std::{
+	fs,
+	path::{Path, PathBuf},
+};
 
+use anyhow::bail;
 use serde_json::{Value, json};
 use trinity_stack::known_stack;
 
@@ -15,18 +19,19 @@ fn config_of(name: &str, reserved_values: Value) -> Value {
 }
 
 fn parse(config: &Value) -> Result<BuildConfig> {
-	BuildConfig::parse(config.to_string().as_bytes())
+	Ok(BuildConfig::parse(config.to_string().as_bytes())?)
 }
 
-/// The stack the config at `path` names, once it passes [`BuildConfig::check`]
-/// with its copy and carries the link `known-stacks.json` lists for that stack.
+/// The stack the config at `path` names, once it passes [`check`] with its
+/// copy and carries the link `known-stacks.json` lists for that stack.
 fn check_known(path: &Path) -> Result<String> {
-	let config = BuildConfig::read(path)?;
-	if known_stack(&config.name).as_ref() != Some(config.pointer()) {
-		bail!("{} is not a known stack with the link the config carries", config.name);
+	let config = read(path)?;
+	let name = config.name();
+	if known_stack(name).as_ref() != Some(config.pointer()) {
+		bail!("{name} is not a known stack with the link the config carries");
 	}
-	config.check(&fs::read(config.copy_path(path))?)?;
-	Ok(config.name)
+	check(&config, &fs::read(path.with_file_name(config.descriptor_file_name()))?)?;
+	Ok(name.to_owned())
 }
 
 /// Each of Parity's configs has to pass the check a build runs, and name the
@@ -62,81 +67,6 @@ fn test_stacks_build_configs() {
 	assert_eq!(checked, expected);
 }
 
-/// The hosts decode only the fields they expect, so a misspelt field, a
-/// format they do not know or a name that clashes with a config's file name
-/// would ship a build whose policy or copy nobody wrote. Each case changes one
-/// thing in a config that parses.
-#[test]
-fn parse_refuses_a_config_outside_the_format() {
-	let parses = |edit: fn(&mut Value)| {
-		let mut config = config_of("paseo-next-v2", json!({ "allowed": false }));
-		edit(&mut config);
-		parse(&config).is_ok()
-	};
-
-	let parsed = [
-		("as written", parses(|_| {})),
-		(
-			"with extra values",
-			parses(|config| {
-				config["reservedValues"]["extraGenesisHashes"] =
-					json!([format!("0x{}", "ab".repeat(32))]);
-				config["reservedValues"]["extraTlds"] = json!(["test"]);
-			}),
-		),
-		(
-			"misspelt policy field",
-			parses(|config| config["reservedValues"]["extraTLDs"] = json!(["test"])),
-		),
-		("unknown field", parses(|config| config["stacks"] = json!([]))),
-		("version 2", parses(|config| config["$v"] = json!(2))),
-		(
-			"no policy",
-			parses(|config| drop(config.as_object_mut().unwrap().remove("reservedValues"))),
-		),
-		("dot in name", parses(|config| config["name"] = json!("stack.build"))),
-		("capital in name", parses(|config| config["name"] = json!("Paseo"))),
-		("path in name", parses(|config| config["name"] = json!("../polkadot"))),
-		(
-			"keyless link",
-			parses(|config| {
-				config["link"] =
-					json!("polkadotapp://stack?url=https%3A%2F%2Fstack.example%2Fs.json");
-			}),
-		),
-		(
-			"short extra genesis hash",
-			parses(|config| {
-				config["reservedValues"]["extraGenesisHashes"] = json!(["0x1234"]);
-			}),
-		),
-		(
-			"extra genesis hash without 0x",
-			parses(|config| {
-				config["reservedValues"]["extraGenesisHashes"] = json!(["ab".repeat(32)]);
-			}),
-		),
-	];
-
-	assert_eq!(
-		parsed,
-		[
-			("as written", true),
-			("with extra values", true),
-			("misspelt policy field", false),
-			("unknown field", false),
-			("version 2", false),
-			("no policy", false),
-			("dot in name", false),
-			("capital in name", false),
-			("path in name", false),
-			("keyless link", false),
-			("short extra genesis hash", false),
-			("extra genesis hash without 0x", false),
-		]
-	);
-}
-
 /// A config and copy the core would refuse together must fail before a build
 /// ships them, and so must extra values that reserve the stack's own TLD or
 /// genesis hash, which RFC 2 lets a build add. A stack that names no reserved
@@ -146,7 +76,7 @@ fn parse_refuses_a_config_outside_the_format() {
 #[test]
 fn check_refuses_a_config_a_build_should_not_ship() {
 	let starts =
-		|config: Value, copy: &[u8]| parse(&config).and_then(|config| config.check(copy)).is_ok();
+		|config: Value, copy: &[u8]| parse(&config).and_then(|config| check(&config, copy)).is_ok();
 	let paseo_pointer = known_stack("paseo-next-v2").expect("known stack");
 	let paseo = trinity_stack::open(PASEO_NEXT_V2, &paseo_pointer).expect("copy verifies");
 	let asset_hub = paseo.descriptor.chain("AssetHub").expect("paseo has Asset Hub").genesis();

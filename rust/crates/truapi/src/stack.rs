@@ -11,6 +11,7 @@
 //! signing host, People's `NetworkSuffix`, and the refresh reports what
 //! differs from the descriptor.
 
+mod build_config;
 mod held;
 mod pinned;
 mod records;
@@ -25,6 +26,7 @@ use truapi::latest::{
 
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
+pub use build_config::{BuildConfig, BuildConfigError};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};

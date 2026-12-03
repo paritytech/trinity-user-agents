@@ -18,7 +18,7 @@ use trinity_stack::{
 use zeroize::Zeroizing;
 
 use crate::{
-	build_config::BuildConfig,
+	build_config,
 	file_access::{self, FileAccess},
 	network::ensure_built_in_runnable,
 	stack_descriptor::{
@@ -230,10 +230,10 @@ async fn verify(stack: &str, key: Option<&str>) -> Result<()> {
 /// Checks the build config at `path` with its descriptor copy, then prints the copy as
 /// [`verify`] prints a stack.
 fn verify_config(path: &Path) -> Result<()> {
-	let config = BuildConfig::read(path)?;
-	let copy_path = config.copy_path(path);
+	let config = build_config::read(path)?;
+	let copy_path = path.with_file_name(config.descriptor_file_name());
 	let copy = fs::read(&copy_path).with_context(|| format!("read {}", copy_path.display()))?;
-	config.check(&copy)?;
+	build_config::check(&config, &copy)?;
 	print_report(&copy_path.display().to_string(), config.pointer(), &copy)
 }
 
