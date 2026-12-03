@@ -541,13 +541,15 @@ pub struct HostEventRecord {
 	pub attributes: Vec<crate::logging::CoreAttribute>,
 }
 
-/// The record to send for a host signal, or `None` where the table does not
-/// export the marker.
+/// The record to send for a host signal, or `None` where the table keeps the
+/// marker on the device.
 ///
 /// This is the only thing a host asks before it reports, so neither host keeps
-/// a list of its own and one signal lands at one severity on both. A marker
-/// the table keeps on the device, or does not list at all, answers `None` and
-/// the host reports nothing.
+/// a list of its own and one signal lands at one severity on both. The marker
+/// is named rather than spelled, so a host cannot ask about a target the table
+/// does not list and a misspelling is a compile error where it is written. A
+/// marker the table keeps on the device answers `None` and the host reports
+/// nothing.
 ///
 /// An attribute the table does not declare for that marker is dropped rather
 /// than refused, as the core's own builder drops one, so a host that adds a
@@ -565,10 +567,10 @@ pub struct HostEventRecord {
 /// so nothing crossing this boundary can satisfy one.
 #[uniffi::export]
 pub fn export_host_event(
-	marker: String,
+	marker: crate::markers::CoreMarker,
 	attributes: Vec<crate::logging::CoreAttribute>,
 ) -> Option<HostEventRecord> {
-	let listed = crate::markers::marker_of(&marker)?;
+	let listed = marker.marker();
 	let crate::markers::MarkerClass::Export { severity } = listed.class else {
 		return None;
 	};
