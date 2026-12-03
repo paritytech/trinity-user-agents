@@ -27,8 +27,10 @@ pub trait Honour: Send + Sync {
 	/// Returns once the vote is submitted. `statusSubscribe` follows it.
 	///
 	/// ```ts
+	/// import { asProductId } from "@parity/truapi";
+	///
 	/// const result = await truapi.honour.vote({
-	///   subject: { tag: "Product", value: "chess.dot" },
+	///   subject: { tag: "Product", value: asProductId("chess.dot") },
 	///   direction: "Up",
 	/// });
 	/// assert(result.isOk(), "honour.vote failed:", result);
@@ -49,8 +51,10 @@ pub trait Honour: Send + Sync {
 	/// Returns once the clear is submitted. `statusSubscribe` follows it.
 	///
 	/// ```ts
+	/// import { asProductId } from "@parity/truapi";
+	///
 	/// const result = await truapi.honour.clear({
-	///   subject: { tag: "Product", value: "chess.dot" },
+	///   subject: { tag: "Product", value: asProductId("chess.dot") },
 	/// });
 	/// console.log("clear result:", result);
 	/// ```
@@ -71,12 +75,13 @@ pub trait Honour: Send + Sync {
 	/// only with a new vote or clear.
 	///
 	/// ```ts
+	/// import { asProductId } from "@parity/truapi";
 	/// import { firstValueFrom, from } from "rxjs";
 	///
 	/// const status = await firstValueFrom(
 	///   from(
 	///     truapi.honour.statusSubscribe({
-	///       request: { subject: { tag: "Product", value: "chess.dot" } },
+	///       request: { subject: { tag: "Product", value: asProductId("chess.dot") } },
 	///     }),
 	///   ),
 	/// );
