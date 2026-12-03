@@ -42,8 +42,8 @@ class RealRequestPaymentUseCaseTest {
     }
     private val permissionGuard: ProductPermissionGuard = mockk()
     private val strategySettings: CoinageRecyclingStrategySettings = mockk()
-    private val holder = PaymentRequestContextHolder()
     private val router: ProductsRouter = mockk()
+    private val prompts = PaymentRequestPrompts(router)
 
     private val useCase = RealRequestPaymentUseCase(
         externalPaymentService = externalPaymentService,
@@ -51,8 +51,7 @@ class RealRequestPaymentUseCaseTest {
         totalBalanceUseCase = totalBalanceUseCase,
         permissionGuard = permissionGuard,
         recyclingStrategySettings = strategySettings,
-        paymentRequestContextHolder = holder,
-        productsRouter = router,
+        paymentRequestPrompts = prompts,
     )
 
     private val product = ProductId.parse("product.dot").getOrThrow()
@@ -79,7 +78,7 @@ class RealRequestPaymentUseCaseTest {
 
     @Test
     fun `a confirmation that cannot open rejects the payment`() = runBlocking<Unit> {
-        givenProduct(whitelisted = false, strategy = RecyclingStrategyType.MIN_PRIVACY)
+        givenProduct(strategy = RecyclingStrategyType.MIN_PRIVACY)
         coEvery { router.openPaymentRequestPrompt() } returns false
 
         val result = useCase.requestPayment(product, id, planks(10), destination)
@@ -229,10 +228,10 @@ class RealRequestPaymentUseCaseTest {
 
     private fun givenUserAnswers(approve: Boolean) {
         coEvery { router.openPaymentRequestPrompt() } answers {
-            val context = requireNotNull(holder.get())
+            val context = requireNotNull(prompts.current)
             shownSteps += context.steps
 
-            if (approve) context.deliverApproved() else context.deliverRejected()
+            if (approve) context.answer(PaymentRequestContext.Decision.Approved) else context.dismiss()
             true
         }
     }

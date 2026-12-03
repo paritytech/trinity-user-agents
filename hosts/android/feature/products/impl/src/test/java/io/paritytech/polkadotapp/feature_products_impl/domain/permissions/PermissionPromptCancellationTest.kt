@@ -30,9 +30,9 @@ import uniffi.truapi.ProductId
 @OptIn(ExperimentalCoroutinesApi::class)
 class PermissionPromptCancellationTest {
     private val main = UnconfinedTestDispatcher()
-    private val holder = PermissionContextHolder()
     private val router = PromptNavigation()
-    private val requester = RealProductPermissionRequester(holder, router)
+    private val prompts = PermissionPrompts(router)
+    private val requester = RealProductPermissionRequester(prompts)
     private val product = ProductId.parse("product.paseo").getOrThrow()
 
     @Before
@@ -49,7 +49,7 @@ class PermissionPromptCancellationTest {
     fun `late prompt creation does not crash after its request is cancelled`() = runBlocking<Unit> {
         val pending = requestPermission()
         yield()
-        val id = requireNotNull(holder.get()).id
+        val id = requireNotNull(prompts.current).id
 
         pending.cancel()
         yield()
@@ -57,21 +57,21 @@ class PermissionPromptCancellationTest {
         val viewModel = prompt(id)
         yield()
 
-        assertEquals(listOf(null, null, null), listOf(viewModel.state.value, holder.get(), router.currentId))
+        assertEquals(listOf(null, true, null), listOf(viewModel.state.value, prompts.current?.isAnswered, router.currentId))
     }
 
     @Test
     fun `a cancelled prompt cannot approve or close the next request`() = runBlocking<Unit> {
         val first = requestPermission()
         yield()
-        val oldId = requireNotNull(holder.get()).id
+        val oldId = requireNotNull(prompts.current).id
         val oldViewModel = prompt(oldId)
         first.cancel()
         yield()
         first.join()
         val next = requestPermission()
         yield()
-        val nextId = requireNotNull(holder.get()).id
+        val nextId = requireNotNull(prompts.current).id
 
         val lateViewModel = prompt(oldId)
         lateViewModel.onAllowAlwaysClicked()
@@ -89,7 +89,7 @@ class PermissionPromptCancellationTest {
         for (decision in listOf(PermissionDecision.AllowOnce, PermissionDecision.AllowAlways, PermissionDecision.Deny)) {
             val pending = requestPermission()
             yield()
-            val id = requireNotNull(holder.get()).id
+            val id = requireNotNull(prompts.current).id
             val viewModel = prompt(id)
 
             when (decision) {
@@ -99,7 +99,7 @@ class PermissionPromptCancellationTest {
             }
             yield()
 
-            assertEquals(listOf(decision, null, null), listOf(pending.await(), holder.get(), router.currentId))
+            assertEquals(listOf(decision, true, null), listOf(pending.await(), prompts.current?.isAnswered, router.currentId))
             assertEquals(listOf("open:$id", "close:$id"), router.events.takeLast(2))
         }
     }
@@ -110,11 +110,11 @@ class PermissionPromptCancellationTest {
         val refused = requestPermission()
         yield()
 
-        assertEquals(listOf(PermissionDecision.Deny, null), listOf(refused.await(), holder.get()))
+        assertEquals(PermissionDecision.Deny, refused.await())
         router.navigable = true
         val next = requestPermission()
         yield()
-        val nextId = requireNotNull(holder.get()).id
+        val nextId = requireNotNull(prompts.current).id
         prompt(nextId).onAllowOnceClicked()
         yield()
 
@@ -142,14 +142,14 @@ class PermissionPromptCancellationTest {
     fun `resuming a cancelled prompt retries dismissal ignored while backgrounded`() = runBlocking<Unit> {
         val pending = requestPermission()
         yield()
-        val id = requireNotNull(holder.get()).id
+        val id = requireNotNull(prompts.current).id
         val viewModel = prompt(id)
         router.stateSaved = true
 
         pending.cancel()
         yield()
         pending.join()
-        assertEquals(listOf(null, id), listOf(holder.get(), router.currentId))
+        assertEquals(listOf(true, id), listOf(prompts.current?.isAnswered, router.currentId))
         router.stateSaved = false
         viewModel.onResume()
         yield()
@@ -160,32 +160,32 @@ class PermissionPromptCancellationTest {
     private fun verifyCleanup(cancel: Boolean) = runBlocking<Unit> {
         val first = requestPermission()
         yield()
-        val firstContext = requireNotNull(holder.get())
+        val firstContext = requireNotNull(prompts.current)
         val closing = CompletableDeferred<Unit>()
         router.closeGate = closing
-        if (cancel) first.cancel() else firstContext.deliver(PermissionDecision.AllowOnce)
+        if (cancel) first.cancel() else firstContext.answer(PermissionDecision.AllowOnce)
         yield()
         val next = requestPermission()
         yield()
 
         try {
-            assertEquals(listOf(firstContext, false, false), listOf(holder.get(), first.isCompleted, next.isCompleted))
+            assertEquals(listOf(firstContext, false, false), listOf(prompts.current, first.isCompleted, next.isCompleted))
             assertEquals(listOf("open:${firstContext.id}"), router.events)
         } finally {
             closing.complete(Unit)
         }
         yield()
         first.join()
-        val nextContext = requireNotNull(holder.get())
+        val nextContext = requireNotNull(prompts.current)
         assertFalse(firstContext.id == nextContext.id)
         assertEquals(listOf("open:${firstContext.id}", "close:${firstContext.id}", "open:${nextContext.id}"), router.events)
-        nextContext.deliver(PermissionDecision.Deny)
+        nextContext.answer(PermissionDecision.Deny)
         yield()
         assertEquals(PermissionDecision.Deny, next.await())
     }
 
     private fun prompt(id: String?) = PermissionPromptViewModel(
-        SavedStateHandle(mapOf(PermissionPromptBottomSheet.REQUEST_ID to id)), holder, router,
+        SavedStateHandle(mapOf(PermissionPromptBottomSheet.REQUEST_ID to id)), prompts, router,
     ).also { it.onResume() }
 
     private fun CoroutineScope.requestPermission() = async(main, start = CoroutineStart.UNDISPATCHED) {

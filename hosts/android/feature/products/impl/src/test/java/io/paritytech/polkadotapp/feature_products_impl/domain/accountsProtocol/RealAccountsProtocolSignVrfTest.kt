@@ -21,15 +21,14 @@ class RealAccountsProtocolSignVrfTest {
     private val signingScreenLauncher: ProductSigningScreenLauncher = mock()
 
     private val accountsProtocol = RealAccountsProtocol(
-        contextHolder = mock(),
-        productsRouter = mock(),
+        resourceAllocationPrompts = mock(),
         membersRingLocator = mock(),
         membershipProver = mock(),
         bandersnatchSecretsStorage = mock(),
         ringVrfKeyRegistry = mock(),
         ringVrfKeySource = mock(),
         permissionGuard = mock(),
-        crossProductProofContextHolder = mock(),
+        crossProductProofPrompts = mock(),
         productSigningScreenLauncher = signingScreenLauncher,
     )
 

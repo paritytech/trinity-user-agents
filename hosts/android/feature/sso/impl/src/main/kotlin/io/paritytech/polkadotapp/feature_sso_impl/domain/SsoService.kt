@@ -12,9 +12,8 @@ import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.Re
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.RingVrfSignError
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.SignVrfError
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningPrompts
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRouter
 import io.paritytech.polkadotapp.feature_sso_impl.data.repository.SsoHandledRequestRepository
 import io.paritytech.polkadotapp.feature_sso_impl.domain.model.SsoSessionData
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.SsoSessionManager
@@ -32,8 +31,7 @@ import javax.inject.Singleton
 @Singleton
 class SsoService @Inject constructor(
     private val ssoSessionManager: SsoSessionManager,
-    private val signingRouter: SigningRouter,
-    private val signingContextHolder: SigningContextHolder,
+    private val signingPrompts: SigningPrompts,
     private val accountsProtocol: AccountsProtocol,
     private val ssoHandledRequestRepository: SsoHandledRequestRepository,
     private val productRequestAccountResolver: ProductRequestAccountResolver,
@@ -146,14 +144,13 @@ class SsoService @Inject constructor(
     ) {
         val signingContext = SsoSigningContext(
             sessionData = sessionData,
-            request = request,
-            ssoService = this,
             signingRequestBody = signingRequest,
             signingAccount = signingAccount,
         )
+        val response = request.responseWith(signingPrompts.show(signingContext).await())
 
-        signingContextHolder.set(signingContext)
-        if (!signingRouter.openSignTransaction()) signingContext.deliverRejection()
+        sendResponse(response)
+            .onFailure { Timber.e(it, "Failed to deliver the signing response to ${sessionData.name}") }
     }
 
     private suspend fun handleAliasRequest(

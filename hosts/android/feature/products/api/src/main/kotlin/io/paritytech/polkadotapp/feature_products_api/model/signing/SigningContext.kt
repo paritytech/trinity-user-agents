@@ -1,6 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_api.model.signing
 
-interface SigningContext {
+import io.paritytech.polkadotapp.common.domain.prompt.Prompt
+
+/** What the signing sheet shows and answers. A dismissed sheet answers as a rejection. */
+interface SigningContext : Prompt {
     val requesterName: String
     val requesterIconUrl: String
     val signingRequestBody: SigningRequestBody
@@ -14,14 +17,4 @@ interface SigningContext {
      * and signs after it hears yes, so its context answers without calling it.
      */
     suspend fun approve(sign: suspend () -> Result<SignedTransaction>): Result<Unit>
-
-    suspend fun deliverRejection(): Result<Unit>
-
-    /**
-     * The sheet went away without an answer. Runs during `onCleared`, so it
-     * cannot suspend, and it must be safe to call after a decision was already
-     * delivered. No-op by default: a caller awaiting a signature is stranded
-     * either way, but one holding a lock is not.
-     */
-    fun onAbandoned() = Unit
 }

@@ -8,7 +8,6 @@ import io.paritytech.polkadotapp.common.utils.inBackground
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_products_impl.domain.paymentRequest.PaymentRequestContext
-import io.paritytech.polkadotapp.feature_products_impl.domain.paymentRequest.PaymentRequestContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
@@ -24,11 +23,14 @@ import javax.inject.Inject
 class PaymentRequestViewModel @Inject constructor(
     private val router: ProductsRouter,
     private val context: PaymentRequestContext,
-    private val holder: PaymentRequestContextHolder,
     @param:DigitalDollarChainAssetProvider private val chainAssetProvider: ChainAssetProvider,
     private val tokenAmountMapper: TokenAmountMapper,
 ) : BaseViewModel(), PaymentRequestContract {
     private val stepIndex = MutableStateFlow(0)
+
+    init {
+        context.markShown()
+    }
 
     override val state: StateFlow<LoadingState<PaymentRequestUiState>> = stepIndex
         .map { index ->
@@ -46,18 +48,18 @@ class PaymentRequestViewModel @Inject constructor(
         if (stepIndex.value < context.steps.lastIndex) {
             stepIndex.value += 1
         } else {
-            context.deliverApproved()
+            context.answer(PaymentRequestContext.Decision.Approved)
             router.back()
         }
     }
 
     override fun onRejectClicked() = launchUnit {
-        context.deliverRejected()
+        context.dismiss()
         router.back()
     }
 
     override fun onCleared() {
         super.onCleared()
-        holder.clear()
+        context.dismiss()
     }
 }

@@ -18,8 +18,7 @@ interface ProductsRouter : ReturnableRouter, SigningRouter, TabRouter {
     fun openProductChat(productId: ProductId)
     fun openChat(chatId: ChatId)
 
-    // Each prompt opener returns whether the prompt opened. One that did not will never answer,
-    // so its caller has to answer the product itself.
+    // Prompt openers return whether the prompt opened, for HostPrompts.
     suspend fun openPermissionPrompt(requestId: String): Boolean
     suspend fun closePermissionPrompt(requestId: String?)
     suspend fun openPaymentRequestPrompt(): Boolean

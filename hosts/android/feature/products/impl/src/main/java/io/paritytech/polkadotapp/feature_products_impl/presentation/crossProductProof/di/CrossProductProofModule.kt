@@ -5,16 +5,16 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.components.ViewModelComponent
 import io.paritytech.polkadotapp.feature_products_impl.domain.crossProductProof.CrossProductProofContext
-import io.paritytech.polkadotapp.feature_products_impl.domain.crossProductProof.CrossProductProofContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.domain.crossProductProof.CrossProductProofPrompts
 
 @Module
 @InstallIn(ViewModelComponent::class)
 class CrossProductProofModule {
     @Provides
     fun provideCrossProductProofContext(
-        holder: CrossProductProofContextHolder,
+        prompts: CrossProductProofPrompts,
     ): CrossProductProofContext {
-        return requireNotNull(holder.get()) {
+        return requireNotNull(prompts.current) {
             "CrossProductProofContext is not set."
         }
     }
