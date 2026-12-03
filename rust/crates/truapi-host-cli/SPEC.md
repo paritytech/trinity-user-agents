@@ -349,6 +349,12 @@ value when the flag is absent, and a blank value is unset. The option is global.
 `stack` and `update` do not run against it, but still refuse it next to
 `--network`.
 
+`--allow-reserved-values` lets that stack name Polkadot's genesis hashes or the
+`dot` TLD, as a fork of Polkadot does (§14.1). `HOST_CLI_ALLOW_RESERVED_VALUES`
+sets it when the flag is absent. It is refused without a stack, for a `--stack`
+that is a built-in network, which has its own policy, and for a stack that
+names neither. The error names the flag or the variable, whichever set it.
+
 ### 4.5 Global network option
 
 `--network <paseo-next-v2|previewnet|pcf-devnet>` selects the built-in network
@@ -585,7 +591,7 @@ print the rule's code, such as `refused (bad-signature): ...`.
 | `keygen --out <file>` | Creates `<file>` readable by its owner only, refusing an existing file, writes a new 0x-prefixed secret key and prints its public key. |
 | `publish <model> --generation <g> --out <dir>` | Renders the model as a `$v: 1` descriptor, checks it, signs it with `--signing-key-file` when given, and writes `<dir>/.well-known/trinity-stack.json`. With `--url` it checks the URL first and prints the stack's link. |
 | `verify <stack> [--key <k>]` | Reads a link, URL or local file and prints a JSON report: `signed`, `envelope`, `stale`, `expired` and the `descriptor`. Exits non-zero when a rule is broken or the stack is past `expiresAt`; a stale copy only reports. |
-| `bundle <stack> --key <k> --out <file> [--skip-same-projection] [--light-specs <specs>]` | Fetches and verifies a signed stack and writes the copy a host build ships. The existing `<file>` counts as the stored copy, so a lower `sequence` is refused as a rollback, and an expired copy is refused. A fetched copy whose `tld` differs from `<file>`'s is refused, since every derived account changes, and so is one whose `id` differs, since the CLI names the network by it, also when `<file>` was signed with another key; a `<file>` whose `tld` cannot be read is refused too. Remove `<file>` to bundle such a copy on purpose. With `--skip-same-projection`, a fetched copy that a `<file>` that verifies matches in every field the CLI or the core reads (§14.1), its light specs, `expiresAt` and `validUntil` leaves `<file>` untouched and reports it as current; a copy the CLI cannot run on is always written. `scripts/update-stacks.sh` passes it. With `--light-specs`, the light specs the copy names for the relay, People, Asset Hub and Bulletin are fetched, checked against it and written to `<specs>` as a JSON object from `sha256` to spec text; a spec that is not named, cannot be fetched or fails the check writes nothing. The script passes it for each stack with a `stacks/light-specs/<name>.json`, which the binary ships (§14.3). |
+| `bundle <stack> --key <k> --out <file> [--skip-same-projection] [--light-specs <specs>]` | Fetches and verifies a signed stack and writes the copy a host build ships. The existing `<file>` counts as the stored copy, so a lower `sequence` is refused as a rollback, and an expired copy is refused. A fetched copy whose `tld` differs from `<file>`'s is refused, since every derived account changes, and so is one whose `id` differs, since the CLI names the network by it, also when `<file>` was signed with another key; a `<file>` whose `tld` cannot be read is refused too. Remove `<file>` to bundle such a copy on purpose. With `--skip-same-projection`, a fetched copy that a `<file>` that verifies matches in every field the CLI or the core reads (§14.1), its light specs, `expiresAt` and `validUntil`, and every field the core pins for a stack its build allows reserved values, leaves `<file>` untouched and reports it as current; a copy the CLI cannot run on is always written. `scripts/update-stacks.sh` passes it. With `--light-specs`, the light specs the copy names for the relay, People, Asset Hub and Bulletin are fetched, checked against it and written to `<specs>` as a JSON object from `sha256` to spec text; a spec that is not named, cannot be fetched or fails the check writes nothing. The script passes it for each stack with a `stacks/light-specs/<name>.json`, which the binary ships (§14.3). |
 | `link <url> [--key <k>]` | Prints the `polkadotapp://stack` link that carries the pointer, and its QR code. |
 
 `publish` keeps `sequence` in the `--state` file: unchanged content keeps it,
@@ -1238,7 +1244,7 @@ Pairing-host `/logout`:
 
 - invalidates an in-flight login;
 - disconnects the active account-authority session;
-- clears the persisted auth session;
+- clears the persisted auth session and its times;
 - tries to publish the disconnected SSO message;
 - deletes `PairingDeviceIdentity`; and
 - deletes `LastProcessedPairingStatement`.
@@ -1610,6 +1616,7 @@ When switching from one resolved user to another, only transient authentication
 keys move:
 
 - `AuthSession`;
+- `SessionTimes`;
 - `PairingDeviceIdentity`; and
 - `LastProcessedPairingStatement`.
 
@@ -1835,7 +1842,14 @@ the RPC nodes that tell a fork of Polkadot from Polkadot itself:
 
 Only the shipped copy is read, without a fetch; `scripts/update-stacks.sh`
 refreshes it with the built-ins. A fork of Polkadot keeps Polkadot's genesis
-hashes and may use the `dot` TLD, and runs like any other network. Before a
+hashes and may use the `dot` TLD. The core runs a stack that names either only
+when it is allowed reserved values: pcf-devnet, the one built-in network that
+is, or a `--stack` given with `--allow-reserved-values` (§4.4). The core pins
+such a stack to its first copy, the shipped one or the first one it fetched, as
+`ReservedValuesPolicy` in the truapi crate describes: a newer copy that changes
+the chain roles, a chain's genesis hash, `assets`, `contracts`, `dotns` or
+`coinage` is refused, and the light
+client runs the light specs of the copy the command started from. Before a
 command runs, every endpoint the network routes whose genesis is one of the
 shipped copy's, from a built-in or a `--stack`, is compared with real Polkadot,
 in parallel with the other
@@ -1869,7 +1883,8 @@ not answer stops nothing. Each command also refreshes the descriptor in the
 background while it runs, and a host that runs logs when a newer copy changes a
 chain, the network or the `generation` and needs a restart, and when one moves
 an RPC URL, the `dub` service or `dotns.popController`, which the host reads only
-when it starts. A copy that changes the `tld`, or that the CLI cannot run on (for
+when it starts. A copy that changes the `tld`, one that changes a field the core
+pins on a stack allowed reserved values, or one that the CLI cannot run on (for
 instance one without a `dub` service, `dotns.popController` or People, Asset
 Hub or Bulletin, or on the light client one without those light specs), is refused
 with a warning and the copy in use stays. A copy past `expiresAt` is kept, and
@@ -2575,6 +2590,7 @@ ended. This preserves the child status but bypasses later Rust destructors.
 | `TRUAPI_HOST_RELEASE_BASE_URL` | Release host for the installer and the updater, for mirrors and tests. |
 | `HOST_CLI_SIGNER_MNEMONIC` | Mnemonic for `dev`, `signing-host`, `identity-check`, `register-name`, `alloc-check`, `pgas-check` and `attest` when `--mnemonic` is omitted. |
 | `HOST_CLI_STACK` | Default `--stack`: a descriptor URL, a stack link or a local descriptor file (§14.1). Blank is unset; combined with `--network`, it is an error. |
+| `HOST_CLI_ALLOW_RESERVED_VALUES` | Sets `--allow-reserved-values` (§4.4) unless blank, `0`, `false`, `no`, `off`, `n` or `f`. |
 | `HOST_CLI_IDENTITY_BACKEND_TOKEN` | Bearer token for the identity backend's username routes. For registration its subject must be the candidate `peopl.<tld>` account. Unset, the CLI mints one itself through the backend's `auth/challenges` → `auth/token` sr25519 handshake with that identity key. |
 | `XDG_STATE_HOME` | Preferred default state parent. |
 | `HOME` | Fallback default state parent. |

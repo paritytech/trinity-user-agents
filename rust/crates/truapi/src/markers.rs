@@ -225,6 +225,12 @@ markers! {
 	/// error worth exporting carries a marker of its own.
 	TRACING_ERROR = "truapi.tracing.error" => Local;
 
+	// --------------------------------------------------------------- session
+
+	/// A pairing host cleared its stored session because it reached its
+	/// lifetime. Carries nothing.
+	SESSION_EXPIRED = "truapi.session.expired" => Local;
+
 	// --------------------------------------------------------- wire dispatch
 	//
 	// A frame the core could not act on. Every value is a count: a trait or
