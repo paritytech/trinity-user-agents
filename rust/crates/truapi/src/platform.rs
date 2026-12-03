@@ -2057,6 +2057,49 @@ impl NamesProducts for UserConfirmationReview {
 	}
 }
 
+/// Peer-supplied description of the host proposing a pairing.
+///
+/// Sanitized for direct rendering: every value is trimmed, stripped of control
+/// characters and bidirectional overrides, capped at
+/// [`crate::MAX_PAIRING_METADATA_CHARS`] characters, and left `None` when nothing
+/// survives. A value the peer did not send is `None` too.
+///
+/// Sanitized is not verified. Nothing signs this metadata, so a prompt built
+/// from it states what the peer calls itself, never who it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PairingProposalMetadata {
+	/// Human-readable host name.
+	pub host_name: Option<String>,
+	/// Host software version.
+	pub host_version: Option<String>,
+	/// Host icon URL.
+	pub host_icon: Option<String>,
+	/// Platform kind, such as a browser or operating system name.
+	pub platform_type: Option<String>,
+	/// Platform version.
+	pub platform_version: Option<String>,
+}
+
+/// Who asked for an action the user is confirming.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationRequester {
+	/// A product running on this host.
+	Product {
+		/// The product.
+		product_id: ProductId,
+	},
+	/// A paired host relaying a request.
+	PairedHost {
+		/// What the host called itself when it paired, cleaned for display but
+		/// not verified. Empty when the core's own responder serves the pairing.
+		host: PairingProposalMetadata,
+		/// The product the request was relayed for, when it named one.
+		product_id: Option<ProductId>,
+	},
+}
+
 /// Local user confirmation UI for sensitive core-owned operations.
 #[async_trait::async_trait]
 pub trait UserConfirmation: Send + Sync {
@@ -2064,15 +2107,16 @@ pub trait UserConfirmation: Send + Sync {
 	async fn confirm_permission(
 		&self,
 		review: UserConfirmationReview,
+		requester: ConfirmationRequester,
 	) -> Result<PermissionDecision, GenericError> {
-		Ok(if self.confirm_user_action(review).await? {
+		Ok(if self.confirm_user_action(review, requester).await? {
 			PermissionDecision::AllowAlways
 		} else {
 			PermissionDecision::Deny
 		})
 	}
 
-	/// Confirm a reviewed action before the core continues.
+	/// Confirm a reviewed action `requester` asked for before the core continues.
 	///
 	/// The core drops this future when the request behind the review is
 	/// withdrawn, and an answer given afterwards reaches nobody. A host should
@@ -2080,6 +2124,7 @@ pub trait UserConfirmation: Send + Sync {
 	async fn confirm_user_action(
 		&self,
 		review: UserConfirmationReview,
+		requester: ConfirmationRequester,
 	) -> Result<bool, GenericError>;
 }
 

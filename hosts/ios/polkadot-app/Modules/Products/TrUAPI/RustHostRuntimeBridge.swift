@@ -111,13 +111,15 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         chainConnections.close(connectionId: connectionId)
     }
 
-    func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        // TODO: pass the real SSO host identity once it is available at host level.
-        await confirmationPresenter.confirm(review: review, from: "host")
+    func confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester) async throws -> Bool {
+        await confirmationPresenter.confirm(review: review, from: PolkadotSigningRequester(requester: requester))
     }
 
-    func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
-        await confirmationPresenter.confirmPermission(review: review, from: "host")
+    func confirmPermission(
+        review: UserConfirmationReview,
+        requester: ConfirmationRequester
+    ) async throws -> TrUAPIPermissionDecision {
+        await confirmationPresenter.confirmPermission(review: review, from: PolkadotSigningRequester(requester: requester))
     }
 
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {

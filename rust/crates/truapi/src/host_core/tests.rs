@@ -71,6 +71,7 @@ fn a_settings_change_to_account_access_ends_allow_once() {
 		futures::executor::block_on(runtime.role.accounts().consent().account_access(
 			&requester,
 			&target,
+			crate::platform::ConfirmationRequester::Product { product_id: requester.clone() },
 			platform.as_ref(),
 		))
 		.expect("the stub answers every prompt")

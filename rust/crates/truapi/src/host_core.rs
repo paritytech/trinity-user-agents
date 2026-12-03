@@ -1434,14 +1434,18 @@ impl HostRuntime<SigningHost> {
 	}
 
 	/// Bind an external SSO transport to the wallet matching both of its keys.
+	/// The confirmations its requests raise name `paired_host`.
 	pub fn open_sso_service(
 		&self,
 		own_statement_account_id: [u8; 32],
 		own_encryption_public_key: [u8; 32],
+		paired_host: crate::PairingProposalMetadata,
 	) -> Result<SsoAccountHolderService, AuthorityError> {
-		self.role
-			.sso_responder()
-			.open_service(own_statement_account_id, own_encryption_public_key)
+		self.role.sso_responder().open_service(
+			own_statement_account_id,
+			own_encryption_public_key,
+			paired_host,
+		)
 	}
 }
 

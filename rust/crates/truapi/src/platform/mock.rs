@@ -1183,6 +1183,7 @@ impl UserConfirmation for MockPlatform {
 	async fn confirm_user_action(
 		&self,
 		review: UserConfirmationReview,
+		_requester: crate::platform::ConfirmationRequester,
 	) -> Result<bool, latest::GenericError> {
 		self.reviews.lock().expect("reviews poisoned").push(review);
 		if let Some(reason) = &self.config.faults.confirmation_error {

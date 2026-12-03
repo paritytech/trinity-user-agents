@@ -28,12 +28,12 @@ use tokio::{
 use truapi::{
 	BulletinLookup, latest as api,
 	platform::{
-		AuthState, ChainProvider, CoreStorage, CoreStorageKey, CreateTransactionReview,
-		DevicePermissionStatus, Features, JsonRpcConnection, LocaleHost, Navigation,
-		NftPurseDrainDestination, Notifications, PermissionDecision, PermissionStatusHost,
-		Permissions, PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
-		ProviderError, SessionUiInfo, SignPayloadReview, SignRawReview, ThemeHost,
-		UserConfirmation, UserConfirmationReview,
+		AuthState, ChainProvider, ConfirmationRequester, CoreStorage, CoreStorageKey,
+		CreateTransactionReview, DevicePermissionStatus, Features, JsonRpcConnection, LocaleHost,
+		Navigation, NftPurseDrainDestination, Notifications, PermissionDecision,
+		PermissionStatusHost, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
+		ProductStorageKey, ProviderError, SessionUiInfo, SignPayloadReview, SignRawReview,
+		ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 	v01,
 };
@@ -857,6 +857,7 @@ impl UserConfirmation for CliPlatform {
 	async fn confirm_permission(
 		&self,
 		review: UserConfirmationReview,
+		_requester: ConfirmationRequester,
 	) -> Result<PermissionDecision, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
 		Ok(self.decide_with(action, detail, ApprovalKind::Permission).await)
@@ -865,6 +866,7 @@ impl UserConfirmation for CliPlatform {
 	async fn confirm_user_action(
 		&self,
 		review: UserConfirmationReview,
+		_requester: ConfirmationRequester,
 	) -> Result<bool, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
 		Ok(self.decide(action, detail).await)

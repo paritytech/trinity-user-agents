@@ -31,6 +31,7 @@ import {
 import type { GenericError, ProductId } from "@parity/truapi";
 import {
   AuthState,
+  ConfirmationRequester,
   CoreStorageKey,
   DevicePermissionStatus,
   ExtensionVersionMap,
@@ -129,8 +130,14 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
-  confirmPermission(review: Uint8Array): Promise<Uint8Array>;
-  confirmUserAction(review: Uint8Array): Promise<boolean>;
+  confirmPermission(
+    review: Uint8Array,
+    requester: Uint8Array,
+  ): Promise<Uint8Array>;
+  confirmUserAction(
+    review: Uint8Array,
+    requester: Uint8Array,
+  ): Promise<boolean>;
 }
 /** Adapt typed host callbacks into the raw SCALE callback surface the
  *  WASM core invokes. */
@@ -321,15 +328,17 @@ export function createWasmRawCallbacks(
         (item) => sendItem(HostThemeSubscribeItem.enc(item)),
         sendError,
       ),
-    confirmPermission: async (review) =>
+    confirmPermission: async (review, requester) =>
       PermissionDecision.enc(
         await callbacks.userConfirmation.confirmPermission(
           UserConfirmationReview.dec(review),
+          ConfirmationRequester.dec(requester),
         ),
       ),
-    confirmUserAction: async (review) =>
+    confirmUserAction: async (review, requester) =>
       await callbacks.userConfirmation.confirmUserAction(
         UserConfirmationReview.dec(review),
+        ConfirmationRequester.dec(requester),
       ),
   };
 }

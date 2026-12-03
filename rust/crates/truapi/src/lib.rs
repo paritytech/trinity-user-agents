@@ -528,9 +528,9 @@ cfg_select! {
 		pub use native_debug::{DebugSinkError, WsDebugSink};
 		pub use platform::{
 			CoreStorageKeyDescription, CoreStorageKeyDescriptionError, CoreStorageKeyOwner,
-			HostIdentity, PairingHostConfig, PermissionAuthorizationRequest,
-			PermissionAuthorizationStatus, Platform, ProductContext, SigningHostConfig,
-			describe_core_storage_key,
+			HostIdentity, PairingHostConfig, PairingProposalMetadata,
+			PermissionAuthorizationRequest, PermissionAuthorizationStatus, Platform,
+			ProductContext, SigningHostConfig, describe_core_storage_key,
 		};
 		pub use public_profile::{
 			PROFILE_RECORD_KEY, ProfileAvatar, ProfileRecord, ProfileRecordLocation, PublicProfile,
@@ -538,8 +538,8 @@ cfg_select! {
 		};
 		pub use runtime::{
 			AnnouncedPairing, DevicePairingObserver, FundingFeed, MAX_PAIRING_METADATA_CHARS,
-			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, ResponderExit,
-			ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
+			PairedSsoPeer, PairingHost, PairingProposal, ResponderExit, ResumePairingError,
+			SigningHost, StatementRenewalTarget, WorkerHold,
 			contacts::contact_handle,
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},

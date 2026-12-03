@@ -221,7 +221,7 @@ To disable WebRTC, call `execution.setPermissionAuthorizationStatus` with a remo
 
 The vendored Android host retains its native HTTP checks for fetch, XHR and subresources. Its installer adds `nativeHttp: true` to the private bootstrap configuration in every frame before the container runs, disabling duplicate JavaScript HTTP checks. Embedders without native HTTP enforcement must leave this flag unset.
 
-Identity and account access reviews use `confirmPermission(review)`, which also returns `PermissionDecision`. Override it to preserve Allow once. Its compatibility default maps `confirmUserAction`'s Boolean approval to `ALLOW_ALWAYS`; signing and other single-action reviews continue to use that Boolean callback.
+Identity and account access reviews use `confirmPermission(review, requester)`, which also returns `PermissionDecision`. Override it to preserve Allow once. Its compatibility default maps `confirmUserAction`'s Boolean approval to `ALLOW_ALWAYS`; signing and other single-action reviews continue to use that Boolean callback.
 
 ## Device encryption key
 
@@ -414,11 +414,15 @@ class MyBridge(private val webView: WebView) : HostBridge {
     // Switch on the action review variant (SignPayload / SignRaw / CreateTransaction /
     // ResourceAllocation / AccountAccess / ...) to render the prompt with its
     // typed fields.
-    override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean {
+    // `requester` names the product, or the paired host, that asked.
+    override suspend fun confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester): Boolean {
         return withContext(Dispatchers.Main) { /* show prompt; */ false }
     }
 
-    override suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision {
+    override suspend fun confirmPermission(
+        review: UserConfirmationReview,
+        requester: ConfirmationRequester,
+    ): PermissionDecision {
         return withContext(Dispatchers.Main) { /* show permission prompt; */ PermissionDecision.DENY }
     }
 }

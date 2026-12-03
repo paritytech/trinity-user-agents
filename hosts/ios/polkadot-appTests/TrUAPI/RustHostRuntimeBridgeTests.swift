@@ -81,10 +81,48 @@ struct RustHostRuntimeBridgeTests {
         let review = UserConfirmationReview.accountAccess(
             AccountAccessReview(requestingProductId: try! ProductId("a.dot"), targetProductId: try! ProductId("b.dot"))
         )
-        let result = try await bridge.confirmUserAction(review: review)
+        let result = try await bridge.confirmUserAction(review: review, requester: .product(productId: try! ProductId("a.dot")))
 
         #expect(result)
         #expect(presenter.receivedReview == review)
+        #expect(presenter.receivedRequesterName == "a.dot")
+    }
+
+    /// A paired host's request is reviewed under the name and icon that host
+    /// gave when it paired, so the person can tell which device is asking.
+    @Test func pairedHostRequestNamesThePairedHost() async throws {
+        let presenter = MockConfirmationPresenter()
+        let bridge = makeHostBridge(confirmationPresenter: presenter)
+        let review = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: try! ProductId("a.dot")))
+        let desktop = PairingProposalMetadata(
+            hostName: "Polkadot Desktop",
+            hostVersion: nil,
+            hostIcon: "https://desktop.example/icon.png",
+            platformType: nil,
+            platformVersion: nil
+        )
+
+        _ = try await bridge.confirmUserAction(review: review, requester: .pairedHost(host: desktop, productId: nil))
+
+        #expect(presenter.receivedRequesterName == "Polkadot Desktop")
+        #expect(presenter.receivedRequesterIconUrl == URL(string: "https://desktop.example/icon.png"))
+    }
+
+    /// A paired host that gave no name is still shown under the generic host label.
+    @Test func pairedHostWithoutANameFallsBackToTheHostLabel() async throws {
+        let presenter = MockConfirmationPresenter()
+        let bridge = makeHostBridge(confirmationPresenter: presenter)
+        let review = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: try! ProductId("a.dot")))
+        let unnamed = PairingProposalMetadata(
+            hostName: nil,
+            hostVersion: nil,
+            hostIcon: nil,
+            platformType: nil,
+            platformVersion: nil
+        )
+
+        _ = try await bridge.confirmUserAction(review: review, requester: .pairedHost(host: unnamed, productId: nil))
+
         #expect(presenter.receivedRequesterName == "host")
     }
 
@@ -107,11 +145,14 @@ struct RustHostRuntimeBridgeTests {
             IdentityDisclosureReview(productId: try! ProductId("caller.dot"))
         )
 
-        let result = try await bridge.confirmPermission(review: review)
+        let result = try await bridge.confirmPermission(
+            review: review,
+            requester: .product(productId: try! ProductId("caller.dot"))
+        )
 
         #expect(result == decision)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "host")
+        #expect(presenter.receivedRequesterName == "caller.dot")
     }
 
     /// Core storage is the real host-global backend: writes round-trip.

@@ -1,5 +1,5 @@
 use crate::platform::{
-	AuthState, DevicePermissionStatus, PermissionDecision, ProductId, StackFetchRequest,
+	AuthState, ConfirmationRequester, DevicePermissionStatus, PermissionDecision, ProductId, StackFetchRequest,
 	StackFetchResponse, StackStatus, UserConfirmationReview,
 };
 use truapi::latest;
@@ -147,16 +147,18 @@ pub trait HostCallbacks: Send + Sync {
 	/// Close a previously opened chain connection.
 	fn chain_close(&self, connection_id: u32) -> Result<(), HostRejection>;
 
-	/// Confirm one user-reviewed core action.
+	/// Confirm one user-reviewed core action `requester` asked for.
 	async fn confirm_user_action(
 		&self,
 		review: UserConfirmationReview,
+		requester: ConfirmationRequester,
 	) -> Result<bool, HostRejection>;
 
 	/// Preserve the lifetime of consent for identity and account disclosures.
 	async fn confirm_permission(
 		&self,
 		review: UserConfirmationReview,
+		requester: ConfirmationRequester,
 	) -> Result<PermissionDecision, HostRejection>;
 
 	/// Look up one preimage value by key. The native shim emits this as the
