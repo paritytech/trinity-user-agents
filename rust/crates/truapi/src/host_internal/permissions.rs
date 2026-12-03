@@ -560,9 +560,8 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		// Only a genuine user authorization is persisted. A prompt-callback
 		// error is transient (dismissed UI, unavailable UI, IPC timeout), not
 		// a denial, so leave the authorization ask/default.
-		let authorization = match self.prompt.device_permission(self.product, permission).await {
-			Ok(decision) => decision,
-			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+		let Ok(authorization) = self.prompt.device_permission(self.product, permission).await else {
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		self.record_decision(key, authorization, consume).await
 	}
@@ -606,9 +605,8 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			}
 			// See `check_or_prompt_device`: persist only a genuine user decision;
 			// transient callback errors leave the authorization ask/default.
-			let authorization = match self.prompt.remote_permission(self.product, request).await {
-				Ok(decision) => decision,
-				Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+			let Ok(authorization) = self.prompt.remote_permission(self.product, request).await else {
+				return Ok(PermissionAuthorizationStatus::NotDetermined);
 			};
 			return self.record_decision(key, authorization, consume).await;
 		};
@@ -635,13 +633,11 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			});
 		}
 
-		let authorization = match self
+		let Ok(authorization) = self
 			.prompt
 			.remote_permission(self.product, remote_bundle_request(&undecided))
-			.await
-		{
-			Ok(decision) => decision,
-			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+			.await else {
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		match authorization {
 			// Each granted domain is independently reachable afterwards, and

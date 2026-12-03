@@ -122,12 +122,12 @@ fn a_one_time_listen_that_cannot_connect_emits_no_channel() {
 	let mut payments = listen_one_time(&purses.host, key);
 
 	let first = block_on(payments.next());
-	assert!(matches!(
+	std::assert_matches!(
 		first,
 		Some(Err(CallError::Domain(HostNftPurseListenOneTimePaymentError::V1(
 			v01::NftPurseListenOneTimePaymentError::Other(_)
 		))))
-	));
+	);
 	assert_eq!(block_on(payments.next()), None);
 }
 
@@ -227,11 +227,11 @@ fn an_inbox_listen_without_an_identity_account_is_refused() {
 
 	let first = block_on(listen_inbox(&host).next());
 
-	assert!(matches!(
+	std::assert_matches!(
 		first,
 		Some(Err(CallError::Domain(HostNftPurseListenPaymentInboxError::V1(
 			v01::NftPurseListenPaymentInboxError::Other(_)
 		))))
-	));
+	);
 	assert!(sent_methods(&platform).is_empty());
 }

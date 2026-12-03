@@ -6,7 +6,7 @@ use core::time::Duration;
 /// The wait after the first failed read.
 pub const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
 /// The longest wait between failed reads.
-pub const MAX_BACKOFF: Duration = Duration::from_secs(120);
+pub const MAX_BACKOFF: Duration = Duration::from_mins(2);
 /// How long a row the policy did not answer waits before it is asked about
 /// again, unless a change in its domain comes first.
 pub const ASK_AGAIN: Duration = Duration::from_secs(30);
@@ -14,7 +14,7 @@ pub const ASK_AGAIN: Duration = Duration::from_secs(30);
 /// The wait before building a row again after its first attempt.
 pub const REBUILD_COOLDOWN: Duration = Duration::from_secs(5);
 /// The longest wait before building a row again.
-pub const MAX_REBUILD_COOLDOWN: Duration = Duration::from_secs(600);
+pub const MAX_REBUILD_COOLDOWN: Duration = Duration::from_mins(10);
 /// Enough doublings for every base here to pass its cap, and few enough that
 /// the multiplication cannot overflow.
 const MAX_DOUBLINGS: u32 = 10;

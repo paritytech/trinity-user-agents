@@ -44,7 +44,7 @@ const CRASH_RUN_WINDOW_MS: u64 = 60_000;
 /// doubles with each further crash.
 const RESTART_BACKOFF_FIRST: Duration = Duration::from_secs(1);
 /// The longest wait before restarting a crashed worker.
-const RESTART_BACKOFF_LONGEST: Duration = Duration::from_secs(5 * 60);
+const RESTART_BACKOFF_LONGEST: Duration = Duration::from_mins(5);
 /// The crash in a run on which the host is told the worker is not working.
 const CRASH_NOTICE_AFTER: u32 = 3;
 
