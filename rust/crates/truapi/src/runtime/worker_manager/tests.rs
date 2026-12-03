@@ -5,7 +5,7 @@ use super::*;
 /// Observer recording every transition in delivery order.
 #[derive(Default)]
 struct Recorder {
-	seen: Mutex<Vec<(String, WorkerTransition)>>,
+	seen: Arc<Mutex<Vec<(String, WorkerTransition)>>>,
 	latest: Mutex<Option<Arc<WorkerAttempt>>>,
 }
 
@@ -14,26 +14,18 @@ impl Recorder {
 		self.latest.lock().unwrap().clone().expect("engine received a start")
 	}
 
-	fn record(&self, product_id: &ProductId, transition: WorkerTransition) {
-		self.seen
-			.lock()
-			.expect("recorder mutex poisoned")
-			.push((product_id.to_string(), transition));
-	}
-
 	fn seen(&self) -> Vec<(String, WorkerTransition)> {
 		self.seen.lock().expect("recorder mutex poisoned").clone()
 	}
 }
 
 impl WorkerEngine for Recorder {
-	fn start(&self, product_id: &ProductId, attempt: Arc<WorkerAttempt>) {
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		let product = attempt.product().to_string();
 		*self.latest.lock().unwrap() = Some(attempt);
-		self.record(product_id, WorkerTransition::Start);
-	}
-
-	fn stop(&self, product_id: &ProductId, _attempt_id: u64) {
-		self.record(product_id, WorkerTransition::Stop);
+		let seen = self.seen.clone();
+		seen.lock().unwrap().push((product.clone(), WorkerTransition::Start));
+		Arc::new(move || seen.lock().unwrap().push((product.clone(), WorkerTransition::Stop)))
 	}
 }
 
@@ -249,24 +241,26 @@ fn products_are_counted_separately() {
 /// holder that still held a reference.
 struct Reentrant {
 	manager: Weak<WorkerManager>,
-	seen: Mutex<Vec<WorkerTransition>>,
+	seen: Arc<Mutex<Vec<WorkerTransition>>>,
 	/// Cleared after the one re-entrant pair, so the pair it produces does
 	/// not produce another.
-	reenter_on_stop: Mutex<bool>,
+	reenter_on_stop: Arc<Mutex<bool>>,
 }
 
 impl WorkerEngine for Reentrant {
-	fn start(&self, _product_id: &ProductId, _: Arc<WorkerAttempt>) {
-		self.seen.lock().expect("recorder mutex poisoned").push(WorkerTransition::Start);
-	}
-
-	fn stop(&self, product_id: &ProductId, _attempt_id: u64) {
-		self.seen.lock().expect("recorder mutex poisoned").push(WorkerTransition::Stop);
-		if core::mem::take(&mut *self.reenter_on_stop.lock().expect("gate mutex poisoned")) {
-			let manager = self.manager.upgrade().expect("manager outlives its engine");
-			manager.acquire(product_id);
-			manager.release(product_id);
-		}
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		self.seen.lock().unwrap().push(WorkerTransition::Start);
+		let seen = self.seen.clone();
+		let reenter = self.reenter_on_stop.clone();
+		let manager = self.manager.clone();
+		Arc::new(move || {
+			seen.lock().unwrap().push(WorkerTransition::Stop);
+			if core::mem::take(&mut *reenter.lock().unwrap()) {
+				let manager = manager.upgrade().expect("manager outlives its engine");
+				manager.acquire(attempt.product());
+				manager.release(attempt.product());
+			}
+		})
 	}
 }
 
@@ -275,8 +269,8 @@ fn a_reentrant_call_from_the_engine_does_not_deadlock() {
 	let manager = manager();
 	let engine = Arc::new(Reentrant {
 		manager: Arc::downgrade(&manager),
-		seen: Mutex::new(Vec::new()),
-		reenter_on_stop: Mutex::new(true),
+		seen: Arc::default(),
+		reenter_on_stop: Arc::new(Mutex::new(true)),
 	});
 	assert!(manager.install_engine(engine.clone()));
 
@@ -301,17 +295,19 @@ fn a_reentrant_call_from_the_engine_does_not_deadlock() {
 /// callback until released, so another thread can cross zero meanwhile.
 struct Gated {
 	manager: Weak<WorkerManager>,
-	seen: Mutex<Vec<WorkerTransition>>,
+	seen: Arc<Mutex<Vec<WorkerTransition>>>,
 	entered: std::sync::mpsc::SyncSender<()>,
 	gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl WorkerEngine for Gated {
-	fn start(&self, _product_id: &ProductId, attempt: Arc<WorkerAttempt>) {
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
 		self.seen.lock().expect("recorder mutex poisoned").push(WorkerTransition::Start);
+		let seen = self.seen.clone();
+		let launch = Arc::new(move || seen.lock().unwrap().push(WorkerTransition::Stop));
 		let gate = self.gate.lock().expect("gate mutex poisoned").take();
 		let Some(gate) = gate else {
-			return;
+			return launch;
 		};
 		let manager = self.manager.upgrade().unwrap();
 		let (closed, received) = std::sync::mpsc::channel();
@@ -325,10 +321,7 @@ impl WorkerEngine for Gated {
 		});
 		assert_eq!(result, Err(WorkerOpenError::Closed));
 		assert_eq!(received.try_recv(), Ok(false), "a late resource closes before start returns");
-	}
-
-	fn stop(&self, _product_id: &ProductId, _attempt_id: u64) {
-		self.seen.lock().expect("recorder mutex poisoned").push(WorkerTransition::Stop);
+		launch
 	}
 }
 
@@ -339,7 +332,7 @@ fn a_transition_still_being_reported_holds_back_the_next_one() {
 	let manager = manager();
 	let engine = Arc::new(Gated {
 		manager: Arc::downgrade(&manager),
-		seen: Mutex::new(Vec::new()),
+		seen: Arc::default(),
 		entered: entered_tx,
 		gate: Mutex::new(Some(gate_rx)),
 	});
@@ -378,7 +371,7 @@ fn a_transition_still_being_reported_holds_back_the_next_one() {
 /// Counts every transition it is handed, from any thread.
 #[derive(Default)]
 struct Counter {
-	delivered: Mutex<usize>,
+	delivered: Arc<Mutex<usize>>,
 }
 
 impl Counter {
@@ -388,12 +381,10 @@ impl Counter {
 }
 
 impl WorkerEngine for Counter {
-	fn start(&self, _product_id: &ProductId, _: Arc<WorkerAttempt>) {
-		*self.delivered.lock().expect("counter mutex poisoned") += 1;
-	}
-
-	fn stop(&self, _product_id: &ProductId, _attempt_id: u64) {
-		*self.delivered.lock().expect("counter mutex poisoned") += 1;
+	fn start(&self, _: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		*self.delivered.lock().unwrap() += 1;
+		let delivered = self.delivered.clone();
+		Arc::new(move || *delivered.lock().unwrap() += 1)
 	}
 }
 
@@ -476,23 +467,23 @@ fn nothing_stays_queued_once_the_manager_falls_quiet() {
 	}
 }
 
-/// Observer that panics on startup and records the subsequent stop.
-struct PanicsOnStart {
-	seen: Mutex<Vec<WorkerTransition>>,
-}
-
-impl WorkerEngine for PanicsOnStart {
-	fn start(&self, _product_id: &ProductId, _: Arc<WorkerAttempt>) {
-		panic!("engine panics on its first call");
-	}
-
-	fn stop(&self, _product_id: &ProductId, _attempt_id: u64) {
-		self.seen.lock().expect("recorder mutex poisoned").push(WorkerTransition::Stop);
-	}
-}
-
 #[test]
 fn a_panicking_start_releases_its_scoped_claim() {
+	#[derive(Default)]
+	struct Engine {
+		started: Mutex<bool>,
+		stops: Arc<Mutex<Vec<u64>>>,
+	}
+	impl WorkerEngine for Engine {
+		fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+			if !core::mem::replace(&mut *self.started.lock().unwrap(), true) {
+				panic!("engine panics on its first call");
+			}
+			let stops = self.stops.clone();
+			Arc::new(move || stops.lock().unwrap().push(attempt.id()))
+		}
+	}
+
 	let product = ProductId::for_test("a.dot");
 	let (config, _) = crate::test_support::runtime_config(product.as_str());
 	let services = crate::runtime::RuntimeServices::new(
@@ -501,19 +492,18 @@ fn a_panicking_start_releases_its_scoped_claim() {
 		config.stack,
 		Spawner::for_test(),
 	);
-	let engine = Arc::new(PanicsOnStart { seen: Mutex::new(Vec::new()) });
+	let engine = Arc::new(Engine::default());
 	assert!(services.workers().install_engine(engine.clone()));
 
 	let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
 		let _hold = crate::WorkerHold::acquire(&services, &product);
 	}));
 	assert!(unwound.is_err(), "the start panic reaches the caller");
-	let stops = engine.seen.lock().unwrap().clone();
-	assert_eq!(
-		(services.workers().count(&product), stops),
-		(0, vec![WorkerTransition::Stop]),
-		"an interrupted acquisition must release its demand and deliver its stop"
-	);
+	assert_eq!(services.workers().count(&product), 0);
+	let hold = crate::WorkerHold::acquire(&services, &product).unwrap();
+	let replacement = current(services.workers(), &product);
+	drop(hold);
+	assert_eq!(engine.stops.lock().unwrap().as_slice(), [replacement]);
 }
 
 #[test]
@@ -678,25 +668,27 @@ fn observing_an_idle_product_releases_previous_cancelled_observations() {
 
 #[test]
 fn shutdown_finishes_observations_after_disposing_the_worker() {
-	struct Engine(Mutex<mpsc::UnboundedReceiver<WorkerState>>);
+	struct Engine(Arc<Mutex<mpsc::UnboundedReceiver<WorkerState>>>);
 	impl WorkerEngine for Engine {
-		fn start(&self, _: &ProductId, _: Arc<WorkerAttempt>) {}
-		fn stop(&self, _: &ProductId, _: u64) {
-			let mut states = self.0.lock().unwrap();
-			assert_eq!(
-				[states.try_recv(), states.try_recv(), states.try_recv(), states.try_recv()],
-				[
-					Ok(WorkerState::Idle),
-					Ok(WorkerState::Pending),
-					Ok(WorkerState::Idle),
-					Err(mpsc::TryRecvError::Empty)
-				]
-			);
+		fn start(&self, _: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+			let states = self.0.clone();
+			Arc::new(move || {
+				let mut states = states.lock().unwrap();
+				assert_eq!(
+					[states.try_recv(), states.try_recv(), states.try_recv(), states.try_recv()],
+					[
+						Ok(WorkerState::Idle),
+						Ok(WorkerState::Pending),
+						Ok(WorkerState::Idle),
+						Err(mpsc::TryRecvError::Empty)
+					]
+				);
+			})
 		}
 	}
 	let manager = manager();
 	let product = ProductId::for_test("card.dot");
-	let engine = Arc::new(Engine(Mutex::new(manager.observe(&product))));
+	let engine = Arc::new(Engine(Arc::new(Mutex::new(manager.observe(&product)))));
 	assert!(manager.install_engine(engine.clone()));
 	manager.acquire(&product);
 	manager.shutdown();

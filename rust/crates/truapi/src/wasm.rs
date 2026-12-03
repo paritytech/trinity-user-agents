@@ -57,7 +57,7 @@ mod workers;
 
 use generated_bridge::JsBridge;
 use stack::{stack_from_js, stack_status_to_js, start_refresh};
-use workers::OpenWorkerExecution;
+pub(crate) use workers::BoundWorkerOpener;
 
 /// Per-core JS channel: outgoing frames and teardown for one product core.
 struct CoreChannel {
@@ -1233,16 +1233,6 @@ impl WasmPairingHostRuntime {
 		claim_worker(&self.runtime, &raw_product_id)
 	}
 
-	/// Open the product's transport for a worker attempt issued by this host.
-	#[wasm_bindgen(js_name = openWorkerExecution)]
-	pub fn open_worker_execution(
-		&self,
-		attempt: &crate::WorkerAttempt,
-		callbacks: JsValue,
-	) -> Result<WasmProductRuntime, JsValue> {
-		self.runtime.open(attempt, callbacks)
-	}
-
 	/// Replace this product’s worker while its claims remain held.
 	#[wasm_bindgen(js_name = reloadWorker)]
 	pub fn reload_worker(&self, product: &str) -> Result<(), JsValue> {
@@ -1545,16 +1535,6 @@ impl WasmSigningHostRuntime {
 		claim_worker(&self.runtime, &raw_product_id)
 	}
 
-	/// Open the product's transport for a worker attempt issued by this host.
-	#[wasm_bindgen(js_name = openWorkerExecution)]
-	pub fn open_worker_execution(
-		&self,
-		attempt: &crate::WorkerAttempt,
-		callbacks: JsValue,
-	) -> Result<WasmProductRuntime, JsValue> {
-		self.runtime.open(attempt, callbacks)
-	}
-
 	/// Replace this product’s worker while its claims remain held.
 	#[wasm_bindgen(js_name = reloadWorker)]
 	pub fn reload_worker(&self, product: &str) -> Result<(), JsValue> {
@@ -1749,19 +1729,6 @@ impl WasmProductRuntime {
 		let core = pairing.product_runtime(product, frame_sink);
 		let host = WasmPairingHostRuntime { runtime: pairing, stack_refresh: None };
 		Ok(Self::from_parts(core, channel.dispose, CoreOwner::Standalone(host)))
-	}
-
-	/// Open a worker transport on the host owned by a standalone product runtime.
-	#[wasm_bindgen(js_name = openWorkerExecution)]
-	pub fn open_worker_execution(
-		&self,
-		attempt: &crate::WorkerAttempt,
-		callbacks: JsValue,
-	) -> Result<WasmProductRuntime, JsValue> {
-		let CoreOwner::Standalone(host) = &self.inner.owner else {
-			return Err(JsValue::from_str("worker attempts must be opened on their issuing host"));
-		};
-		host.open_worker_execution(attempt, callbacks)
 	}
 
 	/// Notify the runtime that the host's contacts changed, so cached contact

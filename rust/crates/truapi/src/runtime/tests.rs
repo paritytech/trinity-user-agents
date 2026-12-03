@@ -7236,18 +7236,11 @@ fn local_storage_subscribe_interrupts_on_a_platform_stream_failure() {
 /// Records every transition the worker manager requests.
 #[derive(Default)]
 struct DemandRecorder {
-	transitions: Mutex<Vec<(String, WorkerTransition)>>,
+	transitions: Arc<Mutex<Vec<(String, WorkerTransition)>>>,
 	attempts: Mutex<std::collections::HashMap<String, Arc<crate::WorkerAttempt>>>,
 }
 
 impl DemandRecorder {
-	fn record(&self, product_id: &ProductId, transition: WorkerTransition) {
-		self.transitions
-			.lock()
-			.expect("demand recorder mutex poisoned")
-			.push((product_id.to_string(), transition));
-	}
-
 	fn seen(&self) -> Vec<(String, WorkerTransition)> {
 		self.transitions.lock().expect("demand recorder mutex poisoned").clone()
 	}
@@ -7258,16 +7251,14 @@ impl DemandRecorder {
 }
 
 impl crate::WorkerEngine for DemandRecorder {
-	fn start(&self, product_id: &ProductId, attempt: Arc<crate::WorkerAttempt>) {
-		self.attempts
-			.lock()
-			.expect("demand recorder mutex poisoned")
-			.insert(product_id.to_string(), attempt);
-		self.record(product_id, WorkerTransition::Start);
-	}
-
-	fn stop(&self, product_id: &ProductId, _attempt_id: u64) {
-		self.record(product_id, WorkerTransition::Stop);
+	fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+		let product = attempt.product().to_string();
+		self.attempts.lock().unwrap().insert(product.clone(), attempt);
+		let transitions = self.transitions.clone();
+		transitions.lock().unwrap().push((product.clone(), WorkerTransition::Start));
+		Arc::new(move || {
+			transitions.lock().unwrap().push((product.clone(), WorkerTransition::Stop))
+		})
 	}
 }
 
@@ -13332,16 +13323,14 @@ struct EndingWorkerEngine {
 }
 
 impl crate::WorkerEngine for EndingWorkerEngine {
-	fn stop(&self, _product_id: &ProductId, _attempt_id: u64) {}
-
-	fn start(&self, product_id: &ProductId, _: Arc<crate::WorkerAttempt>) {
-		if product_id.as_str() != "ramp.dot" {
-			return;
+	fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+		if attempt.product().as_str() != "ramp.dot" {
+			return Arc::new(|| {});
 		}
 		let (Some(services), Some(intent)) =
 			(self.services.upgrade(), self.ends.lock().expect("ends mutex poisoned").take())
 		else {
-			return;
+			return Arc::new(|| {});
 		};
 		// Ended before the callback returns, on a thread of its own as the
 		// callback runs on the core's executor.
@@ -13357,6 +13346,7 @@ impl crate::WorkerEngine for EndingWorkerEngine {
 		})
 		.join()
 		.expect("ending thread");
+		Arc::new(|| {})
 	}
 }
 

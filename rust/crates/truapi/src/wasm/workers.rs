@@ -1,17 +1,13 @@
-use std::{
-	rc::Rc,
-	sync::{Arc, Weak},
-};
+use std::{rc::Rc, sync::Arc};
 
 use super::*;
 use crate::{
-	WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerManager, WorkerState,
-	WorkerTransport,
+	WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerManager,
+	WorkerState, WorkerTransport, runtime::worker_manager::WorkerExecutionOpener,
 };
 
 pub struct WorkerCallbacks {
 	start: Function,
-	stop: Function,
 	crashing: Option<Function>,
 }
 
@@ -19,7 +15,6 @@ impl WorkerCallbacks {
 	pub fn from_js(callbacks: &JsValue) -> Result<Self, JsValue> {
 		Ok(Self {
 			start: get_function(callbacks, "startWorker")?,
-			stop: get_function(callbacks, "stopWorker")?,
 			crashing: get_optional_function(callbacks, "workerCrashing")?,
 		})
 	}
@@ -30,12 +25,9 @@ impl WorkerCallbacks {
 			let observer = WebCrashObserver(SendWrapper::new(crashing));
 			assert!(manager.set_crash_observer(Arc::new(observer)));
 		}
-		let runtime: Arc<dyn OpenWorkerExecution> = host.clone();
-		let engine = WebWorkerEngine {
-			start: SendWrapper::new(self.start),
-			stop: SendWrapper::new(self.stop),
-			host: WasmWorkerHost(Arc::downgrade(&runtime)),
-		};
+		let opener: Arc<BoundWorkerOpener> = host.clone();
+		manager.bind_opener(&opener);
+		let engine = WebWorkerEngine(SendWrapper::new(self.start));
 		assert!(
 			manager.install_engine(Arc::new(engine)),
 			"each host installs its worker engine once"
@@ -43,10 +35,18 @@ impl WorkerCallbacks {
 	}
 }
 
-struct WebWorkerEngine {
-	start: SendWrapper<Function>,
-	stop: SendWrapper<Function>,
-	host: WasmWorkerHost,
+struct WebWorkerEngine(SendWrapper<Function>);
+
+struct WebWorkerLaunch(SendWrapper<Option<(JsValue, Function)>>);
+
+impl WorkerLaunch for WebWorkerLaunch {
+	fn stop(&self) {
+		if let Some((launch, stop)) = self.0.as_ref() &&
+			let Err(error) = stop.call0(launch)
+		{
+			web_sys::console::error_1(&error);
+		}
+	}
 }
 
 struct WebCrashObserver(SendWrapper<Function>);
@@ -60,32 +60,21 @@ impl WorkerCrashObserver for WebCrashObserver {
 	}
 }
 
-pub trait OpenWorkerExecution: Send + Sync {
-	fn open(
-		&self,
-		attempt: &WorkerAttempt,
-		callbacks: JsValue,
-	) -> Result<WasmProductRuntime, JsValue>;
-}
-
-/// The issuing host passed to a worker engine when a start is requested.
-#[derive(Clone)]
-#[wasm_bindgen]
-pub struct WasmWorkerHost(Weak<dyn OpenWorkerExecution>);
+pub(crate) type BoundWorkerOpener =
+	dyn WorkerExecutionOpener<Callbacks = JsValue, Execution = WasmProductRuntime, Error = JsValue>;
 
 #[wasm_bindgen]
-impl WasmWorkerHost {
-	/// Open the transport for a current attempt issued by this host.
-	#[wasm_bindgen(js_name = openWorkerExecution)]
-	pub fn open_worker_execution(
-		&self,
-		attempt: &WorkerAttempt,
-		callbacks: JsValue,
-	) -> Result<WasmProductRuntime, JsValue> {
-		self.0
-			.upgrade()
-			.ok_or_else(|| JsValue::from_str("worker host is closed"))?
-			.open(attempt, callbacks)
+impl WorkerAttempt {
+	/// The product whose module the engine should start.
+	#[wasm_bindgen(getter, js_name = productId)]
+	pub fn product_id(&self) -> String {
+		self.product().to_string()
+	}
+
+	/// Open the transport on the host that issued this attempt.
+	#[wasm_bindgen(js_name = openExecution)]
+	pub fn open_execution(&self, callbacks: JsValue) -> Result<WasmProductRuntime, JsValue> {
+		self.opener()?.open(self, callbacks)
 	}
 }
 
@@ -118,25 +107,26 @@ pub fn observe(
 }
 
 impl WorkerEngine for WebWorkerEngine {
-	fn start(&self, product: &ProductId, attempt: Arc<WorkerAttempt>) {
-		if let Err(error) = self.start.call3(
-			&JsValue::NULL,
-			&product.as_str().into(),
-			&(*attempt).clone().into(),
-			&self.host.clone().into(),
-		) {
-			attempt.failed(&js_to_string(error));
-		}
-	}
-
-	fn stop(&self, product: &ProductId, id: u64) {
-		if let Err(error) = self.stop.call2(&JsValue::NULL, &product.as_str().into(), &id.into()) {
-			web_sys::console::error_1(&error);
-		}
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		let launched = self
+			.0
+			.call1(&JsValue::NULL, &(*attempt).clone().into())
+			.and_then(|launch| {
+				let stop = get_function(&launch, "stop")?;
+				Ok((launch, stop))
+			})
+			.inspect_err(|error| {
+				attempt.failed(&js_to_string(error.clone()));
+			});
+		Arc::new(WebWorkerLaunch(SendWrapper::new(launched.ok())))
 	}
 }
 
-impl<Role: HostRole + Send + Sync> OpenWorkerExecution for HostRuntime<Role> {
+impl<Role: HostRole + Send + Sync> WorkerExecutionOpener for HostRuntime<Role> {
+	type Callbacks = JsValue;
+	type Execution = WasmProductRuntime;
+	type Error = JsValue;
+
 	fn open(
 		&self,
 		attempt: &WorkerAttempt,
