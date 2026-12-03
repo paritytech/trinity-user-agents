@@ -372,14 +372,11 @@ Seams, all in `feature/products/api/.../domain/pocket/`:
 
 Core side (`feature/products/impl/.../domain/truapi/`):
 - Pocket is core-only, whatever `ProductRuntimeSettings` says: the native runtime has no Pocket surface.
-- Rust calls `WebViewWorkerHost.start(productId, attempt)` to create a hidden WebView. The host
-  opens the worker execution through the attempt, installs the bootstrap and loads the entry module. It reports
-  module startup on the attempt. Chat and Pocket can share that worker. Rust calls `stop(productId, attemptId)`
-  to dispose of its WebView.
-- `TrUAPIPocketFaceStreams` takes one `claimWorker` claim per collected face, opens `render` on
-  `RenderContext.PocketCard`, retries the first `render` while the worker's client is still connecting, and publishes
-  renderer actions. The core serves a product's Pocket calls from its own collection, so the worker's execution takes
-  no Pocket callback.
+- Rust calls `WebViewWorkerHost.start(attempt)`. The host returns a launch while its coroutine builds
+  the hidden WebView, opens the execution through the attempt and starts the entry module. Chat and Pocket can
+  share that worker. Rust calls `stop()` on the returned launch to cancel startup and dispose its WebView.
+- `TrUAPIPocketFaceStreams` holds a claim while a face is collected. It observes `workerExecutionState` and
+  opens the render stream on each running execution. The core serves Pocket calls from its own collection.
 - Deeplinks are classified by the core's `parse_navigate` behind `PocketDeeplinkParser`; card ids and titles are
   screened at manifest load by the core's `screenPocketCardId` and `screenPocketCardTitle`.
 
