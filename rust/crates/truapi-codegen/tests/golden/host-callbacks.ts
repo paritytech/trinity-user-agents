@@ -161,7 +161,8 @@ export type CoreStorageKey =
    */
   | { tag: "AuthSession"; value?: undefined }
   /**
-   * Pairing device identity used during SSO flows.
+   * The pairing host's keys for its current login attempt. The core deletes
+   * the slot once that session is committed.
    */
   | { tag: "PairingDeviceIdentity"; value?: undefined }
   /**
@@ -239,9 +240,10 @@ export type CoreStorageKey =
   /**
    * Cached root manifest of one product, as published to dotNS.
    *
-   * The value carries the manifest JSON alongside the time it was read. The
-   * core honours it for a bounded lifetime, which is what makes a revoked
-   * trust grant eventually take effect.
+   * The value carries the manifest JSON alongside the time it was read and
+   * the `StackRun` it was read in. The core honours it in that run for a
+   * bounded lifetime, which is what makes a revoked trust grant eventually
+   * take effect.
    */
   | { tag: "ProductManifest"; value: { productLabel: string } }
   /**
@@ -264,7 +266,12 @@ export type CoreStorageKey =
    * start does not go back to the bundled copy. A native core keeps this
    * record in its own database instead.
    */
-  | { tag: "StackRecord"; value: { stackId: string } };
+  | { tag: "StackRecord"; value: { stackId: string } }
+  /**
+   * When the pairing host's paired session began. Kept beside
+   * `Self::AuthSession` rather than inside it, and shared the same way.
+   */
+  | { tag: "SessionTimes"; value?: undefined };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -1153,6 +1160,7 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
         17,
         S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
       ] as const,
+      SessionTimes: [18, S._void] as const,
     }),
 );
 

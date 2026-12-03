@@ -13,7 +13,6 @@ import kotlinx.coroutines.CompletableDeferred
  */
 class TrUAPISigningContext(
     override val requesterName: String,
-    // Empty for a product, which the host has no icon for.
     override val requesterIconUrl: String,
     override val signingRequestBody: SigningRequestBody,
     override val signingAccount: SigningAccount,

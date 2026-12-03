@@ -542,37 +542,38 @@ fn pairing_host_config_from_js(
 	value: &JsValue,
 	stack: Stack,
 ) -> Result<PairingHostConfig, JsValue> {
-	let host = get_required_object(value, "host", "runtimeConfig.host")?;
-	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
 	let pairing = get_required_object(value, "pairing", "runtimeConfig.pairing")?;
-
 	PairingHostConfig::new(
-		HostInfo {
-			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
-			icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
-			version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
-			platform: host_platform_from_js(get_optional_string_at(
-				&host,
-				"platform",
-				"runtimeConfig.host.platform",
-			)?)?,
-		},
-		PlatformInfo {
-			kind: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "type", "runtimeConfig.platform.type"))
-				.transpose()?
-				.flatten(),
-			version: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "version", "runtimeConfig.platform.version"))
-				.transpose()?
-				.flatten(),
-		},
+		host_info_from_js(value)?,
+		platform_info_from_js(value)?,
 		stack,
 		get_required_string_at(&pairing, "deeplinkScheme", "runtimeConfig.pairing.deeplinkScheme")?,
 	)
 	.map_err(runtime_config_validation_to_js)
+}
+
+fn host_info_from_js(value: &JsValue) -> Result<HostInfo, JsValue> {
+	let host = get_required_object(value, "host", "runtimeConfig.host")?;
+	Ok(HostInfo {
+		name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
+		icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
+		version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
+		platform: host_platform_from_js(get_optional_string_at(
+			&host,
+			"platform",
+			"runtimeConfig.host.platform",
+		)?)?,
+	})
+}
+
+fn platform_info_from_js(value: &JsValue) -> Result<PlatformInfo, JsValue> {
+	let Some(platform) = get_optional_object(value, "platform", "runtimeConfig.platform")? else {
+		return Ok(PlatformInfo::default());
+	};
+	Ok(PlatformInfo {
+		kind: get_optional_string_at(&platform, "type", "runtimeConfig.platform.type")?,
+		version: get_optional_string_at(&platform, "version", "runtimeConfig.platform.version")?,
+	})
 }
 
 /// Parse the optional `runtimeConfig.host.platform` category. Hosts that do
@@ -597,34 +598,8 @@ fn signing_host_config_from_js(
 	value: &JsValue,
 	stack: Stack,
 ) -> Result<SigningHostConfig, JsValue> {
-	let host = get_required_object(value, "host", "runtimeConfig.host")?;
-	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
-	SigningHostConfig::new(
-		HostInfo {
-			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
-			icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
-			version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
-			platform: host_platform_from_js(get_optional_string_at(
-				&host,
-				"platform",
-				"runtimeConfig.host.platform",
-			)?)?,
-		},
-		PlatformInfo {
-			kind: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "type", "runtimeConfig.platform.type"))
-				.transpose()?
-				.flatten(),
-			version: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "version", "runtimeConfig.platform.version"))
-				.transpose()?
-				.flatten(),
-		},
-		stack,
-	)
-	.map_err(runtime_config_validation_to_js)
+	SigningHostConfig::new(host_info_from_js(value)?, platform_info_from_js(value)?, stack)
+		.map_err(runtime_config_validation_to_js)
 }
 
 fn product_context_from_js(value: &JsValue, stack: &Stack) -> Result<ProductContext, JsValue> {

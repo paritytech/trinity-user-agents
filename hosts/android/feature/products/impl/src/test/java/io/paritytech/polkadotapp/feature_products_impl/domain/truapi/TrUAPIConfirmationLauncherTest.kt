@@ -5,6 +5,7 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
+import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductIconUrlLookup
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.RawPayloadContent
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
@@ -26,10 +27,12 @@ class TrUAPIConfirmationLauncherTest {
         coEvery { openSignTransaction() } returns true
         coEvery { openTrUAPIConfirmation() } returns true
     }
-    private val launcher =
-        TrUAPIConfirmationLauncher(TrUAPIConfirmationContextHolder(), signingContexts, router)
-
     private val product = ProductId.parse("dapp.paseo").getOrThrow()
+    private val iconUrlLookup = mockk<ProductIconUrlLookup> {
+        coEvery { iconUrlOf(product) } returns PRODUCT_ICON_URL
+    }
+    private val launcher =
+        TrUAPIConfirmationLauncher(TrUAPIConfirmationContextHolder(), signingContexts, router, iconUrlLookup)
 
     /**
      * The core withdraws a request by cancelling its confirmation. The user cannot dismiss either sheet without
@@ -81,6 +84,22 @@ class TrUAPIConfirmationLauncherTest {
         decision.cancelAndJoin()
     }
 
+    @Test
+    fun `a product's signing request shows the product's icon`() = runTest {
+        val decision = async(start = CoroutineStart.UNDISPATCHED) { launcher.awaitDecision(signing(requester = product)) }
+
+        assertEquals(PRODUCT_ICON_URL, signingContexts.get()?.requesterIconUrl)
+        decision.cancelAndJoin()
+    }
+
+    @Test
+    fun `a host signing request shows no icon`() = runTest {
+        val decision = async(start = CoroutineStart.UNDISPATCHED) { launcher.awaitDecision(signing(requester = null)) }
+
+        assertEquals("", signingContexts.get()?.requesterIconUrl)
+        decision.cancelAndJoin()
+    }
+
     private fun signing(requester: ProductId?) = TrUAPIConfirmation.Signing(
         requesterProductId = requester,
         request = SigningRequestBody.Raw(
@@ -90,6 +109,7 @@ class TrUAPIConfirmationLauncherTest {
     )
 
     private companion object {
+        const val PRODUCT_ICON_URL = "gateway-link-of-icon"
         val DESKTOP = PairingProposalMetadata(
             hostName = "Desktop",
             hostVersion = null,
