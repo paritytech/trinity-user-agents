@@ -455,7 +455,7 @@ class ConfirmationReviewMappingTest {
         val review = UserConfirmationReview.Honour(
             HonourReview(
                 callingProductId = ProductId.parse("caller.dot").getOrThrow(),
-                subject = HonourSubject.Product("chess.dot"),
+                subject = HonourSubject.Product(ProductId.parse("chess.dot").getOrThrow()),
                 action = action,
                 sheet = sheet,
             ),
