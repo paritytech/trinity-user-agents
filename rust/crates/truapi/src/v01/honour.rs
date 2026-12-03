@@ -40,7 +40,7 @@ pub struct HostHonourVoteRequest {
 /// user's votes with it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourVoteError {
-	/// The subject is a development `localhost` id, not a published product.
+	/// The subject is a development `localhost` id.
 	InvalidSubject,
 	/// A vote or clear on the subject, or on the point it needs, has no final
 	/// status yet. Without a sheet when it is this product's; after one when
@@ -82,7 +82,7 @@ pub struct HostHonourClearRequest {
 /// user has seen a sheet that states it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourClearError {
-	/// The subject is a development `localhost` id, not a published product.
+	/// The subject is a development `localhost` id.
 	InvalidSubject,
 	/// A vote or clear on the subject, or on the point of its vote,
 	/// has no final status yet. Without a sheet when it is this product's;
@@ -165,6 +165,6 @@ pub enum HostHonourStatusSubscribeItem {
 /// Error from [`crate::api::Honour::status_subscribe`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourStatusSubscribeError {
-	/// The subject is a development `localhost` id, not a published product.
+	/// The subject is a development `localhost` id.
 	InvalidSubject,
 }
