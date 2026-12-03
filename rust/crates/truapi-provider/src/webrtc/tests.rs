@@ -411,6 +411,23 @@ fn bytes_that_arrived_before_a_reset_are_read_before_the_reset_is_reported() {
 }
 
 #[test]
+fn a_substream_id_the_host_reports_twice_keeps_the_first_substream() {
+	// Given
+	let dialer = FakeDialer::with_certificate();
+	let connection = connect(&dialer);
+	let events = dialer.events();
+	let mut substream = opened_substream(&connection, &events);
+	events.data(4, b"kept");
+
+	// When
+	events.substream_opened(4, SubstreamDirection::Inbound);
+
+	// Then
+	assert!(next_substream(&connection).is_pending());
+	assert_eq!(read(&mut substream).map(Result::unwrap), Poll::Ready(b"kept".to_vec()));
+}
+
+#[test]
 fn a_dial_the_host_fails_to_start_ends_the_connection_and_is_closed() {
 	// Given
 	let dialer = FakeDialer::failing("dial");

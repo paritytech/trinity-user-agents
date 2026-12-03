@@ -116,6 +116,11 @@ impl WebRtcConnectionEvents {
 	/// The substream may not be written until [`writable`](Self::writable) gives it room.
 	pub fn substream_opened(&self, substream_id: u32, direction: SubstreamDirection) {
 		self.with_state(|state| {
+			// A repeated id would take over the live substream's bytes and writable bytes.
+			if state.substreams.contains_key(&substream_id) {
+				tracing::warn!("WebRTC dialer reported substream {substream_id} opened twice");
+				return;
+			}
 			state.substreams.insert(substream_id, SubstreamState::default());
 			state.opened.push_back((substream_id, direction));
 			wake(&mut state.next_substream_waker);
