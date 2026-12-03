@@ -75,17 +75,15 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Open a URL in the system browser, suspending for any approval on the main actor.
     func navigateTo(url: String) async throws
 
-    /// Uncover (`true`) or cover (`false`) the face under this execution's page. Answers
+    /// Cover (`true`) or uncover (`false`) the card under this execution's page. Answers
     /// `.notPresented` when the product is not under its card and `.userMoving` while the user
     /// moves the card. Defaults to `.unsupported`, so an app without cards says so.
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome
 
-    /// Turn this execution's expanded card so its back (`true`) or its front
-    /// (`false`) is up. Answers `.noBack` when the card has no back to show,
-    /// and the face call's outcomes otherwise, without waiting for the
-    /// animation. Defaults to `.unsupported`, so an app that cannot turn cards
-    /// says so.
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome
+    /// Turn this execution's expanded card so `side` is up. Answers `.noBack` when the card
+    /// has no back to show, and the cover call's outcomes otherwise, without waiting for the
+    /// animation. Defaults to `.unsupported`, so an app that cannot turn cards says so.
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome
 
     /// Deliver a push notification (`HostPushNotificationRequest`)
     /// and return the host-assigned notification id. Run any UI work on the main actor.
@@ -180,7 +178,7 @@ public protocol HostBridge: AnyObject, Sendable {
     /// the per-execution bridge passed to
     /// ``TrUAPIHostRuntime/openProductExecution(bridge:configuration:chat:game:)``.
     /// Can arrive on any thread, including synchronously on the calling
-    /// thread during `acquireWorker`/`releaseWorker`, often the main thread
+    /// thread when a worker claim is acquired or released, often the main thread
     /// and re-entrantly: hand the transition off rather than blocking on
     /// another thread from inside it. Defaults to a no-op for a host that
     /// runs no workers.
@@ -192,13 +190,6 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Can arrive on any thread. Defaults to a no-op.
     func workerCrashing(productId: ProductId, crashes: UInt32)
 
-    /// Begin a pending operation, whose id keeps the product's worker alive
-    /// until it ends. `label` is a log/UI hint, empty when the product gave none.
-    func beginOperation(productId: ProductId, label: String) async throws -> UInt32
-
-    /// End a pending operation. Idempotent: an unknown or already-ended id
-    /// succeeds, so a retry after an ambiguous failure is safe.
-    func endOperation(productId: ProductId, id: UInt32) async throws
 
     /// A device finished pairing with this signing host.
     ///
@@ -323,20 +314,22 @@ public protocol ChatHostBridge: AnyObject, Sendable {
 /// implementations must be safe to enter concurrently.
 ///
 /// The host holds one reminder per product: a schedule replaces the reminder
-/// the same product already holds. The core asks for no per-product consent;
-/// the host asks the OS for what it needs, rings an alarm where the OS allows
-/// one and delivers a notification otherwise, may add the game to the
-/// calendar, keeps the reminder across app kill and reboot, and drops it once
-/// the game starts.
+/// the same product already holds. The core asks for no per-product consent.
+/// On every schedule the host asks the OS for the permission that delivers
+/// the reminder on that device and then for the calendar, adds the game to
+/// the calendar whatever the lead time, keeps the reminder across app kill
+/// and reboot, and drops it once the game starts.
 ///
 /// Both calls throw ``HostRejection`` (or an error conforming to
 /// `LocalizedError`) to decline. A failed schedule reaches the product as a
 /// host failure carrying its reason, a failed cancel as its generic error.
 public protocol GameHostBridge: AnyObject, Sendable {
     /// Hold `startsAt` (Unix milliseconds, UTC) as this product's reminder,
-    /// replacing any it holds. Throw when the OS allows neither alarms nor
-    /// notifications.
-    func scheduleReminder(startsAt: UInt64) async throws
+    /// replacing any it holds, and return what the OS said about each
+    /// permission the host consulted. When the OS refuses the calendar or the
+    /// permission that delivers the reminder, drop the reminder this product
+    /// held and throw.
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse
 
     /// Drop this product's reminder. Dropping none succeeds.
     func cancelReminder() async throws
@@ -569,42 +562,14 @@ public extension HostBridge {
     }
     func devicePermissionStatus(request: HostDevicePermissionRequest) async throws
         -> DevicePermissionStatus { .notApplicable }
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
         .unsupported
     }
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome {
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome {
         .unsupported
     }
-    /// Defaults opt out of worker keep-alive; override to run background work
-    /// past the product's surface. The id is still distinct per call, because
-    /// an `OperationId` names one operation: a host overriding only
-    /// `endOperation`, and the core's own demand accounting, both end the
-    /// wrong ones when every operation shares an id.
-    func beginOperation(productId: ProductId, label: String) async throws -> UInt32 {
-        defaultOperationIds.take()
-    }
 
-    func endOperation(productId: ProductId, id: UInt32) async throws {}
 }
-
-/// Ids handed out by the default `beginOperation`, distinct for the life of
-/// the process.
-private final class DefaultOperationIds: @unchecked Sendable {
-    private let lock = NSLock()
-    private var nextId: UInt32 = 1
-
-    func take() -> UInt32 {
-        lock.lock()
-        defer { lock.unlock() }
-        let id = nextId
-        // Never zero, and never traps: an id is only ever compared, so wrapping
-        // back to one costs nothing.
-        nextId = nextId == UInt32.max ? 1 : nextId + 1
-        return id
-    }
-}
-
-private let defaultOperationIds = DefaultOperationIds()
 
 /// Adapter that bridges the public `ChatHostBridge` to the generated UniFFI
 /// `NativeChatCallbacks` protocol.
@@ -661,7 +626,7 @@ private final class GameCallbackAdapter: NativeGameCallbacks, @unchecked Sendabl
         self.bridge = bridge
     }
 
-    func scheduleReminder(startsAt: UInt64) async throws {
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
         try await withHostRejection { try await bridge.scheduleReminder(startsAt: startsAt) }
     }
 
@@ -944,15 +909,15 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+    func setExpandedCardCovered(covered: Bool) async throws -> ExpandedCardCoverOutcome {
         try await withHostRejection {
-            try await bridge.setExpandedCardFaceShown(shown: shown)
+            try await bridge.setExpandedCardCovered(covered: covered)
         }
     }
 
-    func setExpandedCardBackShown(shown: Bool) async throws -> ExpandedCardTurnOutcome {
+    func turnExpandedCard(side: PocketCardSide) async throws -> ExpandedCardTurnOutcome {
         try await withHostRejection {
-            try await bridge.setExpandedCardBackShown(shown: shown)
+            try await bridge.turnExpandedCard(side: side)
         }
     }
 
@@ -1071,18 +1036,6 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
     func clearProductStorage(productId: ProductId) throws {
         try withStorageError {
             try bridge.clearProductStorage(productId: productId)
-        }
-    }
-
-    func beginOperation(productId: ProductId, label: String) async throws -> UInt32 {
-        try await withHostRejection {
-            try await bridge.beginOperation(productId: productId, label: label)
-        }
-    }
-
-    func endOperation(productId: ProductId, id: UInt32) async throws {
-        try await withHostRejection {
-            try await bridge.endOperation(productId: productId, id: id)
         }
     }
 
@@ -1443,19 +1396,10 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         inner.disconnect()
     }
 
-    /// Take one reference on the product's worker for a modality holder that
-    /// is on screen or in flight. The first one reports `.start` to
-    /// ``HostBridge/requestWorkerTransition(productId:transition:)``, which is
-    /// where the host starts the worker. Pair every call with one
-    /// ``releaseWorker(productId:)``.
-    public func acquireWorker(productId: ProductId) {
-        inner.acquireWorker(productId: productId)
-    }
-
-    /// Release one reference. The last one reports `.stop`, after which the
-    /// host may stop the worker. Releasing with none held is a no-op.
-    public func releaseWorker(productId: ProductId) {
-        inner.releaseWorker(productId: productId)
+    /// Take one reference on the worker until this consumer releases its claim.
+    /// A claim under an id the stack does not serve holds nothing.
+    public func claimWorker(productId: ProductId) -> NativeWorkerClaim {
+        inner.claimWorker(productId: productId)
     }
 
     /// Report that the product's worker stopped without the host asking, as

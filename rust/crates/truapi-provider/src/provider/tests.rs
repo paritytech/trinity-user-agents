@@ -37,8 +37,8 @@ fn a_provider_without_the_catalog_does_not_resolve_from_it() {
 		let Err(error) = futures::executor::block_on(provider.connect(catalog.relay)) else {
 			panic!("an unregistered genesis must not connect");
 		};
-		assert!(
-			matches!(error, crate::ProviderError::UnknownGenesis { genesis } if genesis == catalog.relay),
+		std::assert_matches!(
+			error, crate::ProviderError::UnknownGenesis { genesis } if genesis == catalog.relay,
 			"{error}"
 		);
 		assert!(!provider.is_connected(catalog.relay), "the light client never started");
@@ -60,8 +60,8 @@ fn load_database_refuses_a_chain_the_provider_cannot_connect_to() {
 	let Err(error) = futures::executor::block_on(provider.load_database(catalog.bulletin)) else {
 		panic!("a chain the provider cannot connect to has nothing to load");
 	};
-	assert!(
-		matches!(error, crate::ProviderError::UnknownGenesis { genesis } if genesis == catalog.bulletin),
+	std::assert_matches!(
+		error, crate::ProviderError::UnknownGenesis { genesis } if genesis == catalog.bulletin,
 		"{error}"
 	);
 	assert_eq!(store.loads.load(std::sync::atomic::Ordering::Relaxed), 0);

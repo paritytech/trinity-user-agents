@@ -518,7 +518,7 @@ fn v5_caller_supplied_verify_signature_is_encoded_verbatim_and_unsigned() {
 		.sum::<usize>();
 	assert_eq!(inner[verify_offset], 0, "VerifySignature::Disabled variant survives");
 	assert!(
-		!inner.windows(32).any(|window| window == signer.account_id().0),
+		!inner.array_windows::<32>().any(|window| *window == signer.account_id().0),
 		"an unsigned transaction carries no signer account"
 	);
 }

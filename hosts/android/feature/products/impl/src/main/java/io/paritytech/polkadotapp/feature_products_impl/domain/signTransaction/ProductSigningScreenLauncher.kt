@@ -4,7 +4,9 @@ import io.paritytech.polkadotapp.feature_products_api.model.signing.SignedTransa
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductIconUrlLookup
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
+import uniffi.truapi.ProductId
 import javax.inject.Inject
 
 /**
@@ -15,16 +17,16 @@ import javax.inject.Inject
 class ProductSigningScreenLauncher @Inject constructor(
     private val signingContextHolder: SigningContextHolder,
     private val productsRouter: ProductsRouter,
+    private val productIconUrlLookup: ProductIconUrlLookup,
 ) {
     suspend fun awaitDecision(
-        requesterName: String,
-        requesterIconUrl: String,
+        requester: ProductId,
         signingRequestBody: SigningRequestBody,
         signingAccount: SigningAccount,
     ): Result<SignedTransaction> {
         val context = ProductSigningContext(
-            requesterName = requesterName,
-            requesterIconUrl = requesterIconUrl,
+            requesterName = requester.value,
+            requesterIconUrl = productIconUrlLookup.iconUrlOf(requester),
             signingRequestBody = signingRequestBody,
             signingAccount = signingAccount,
         )

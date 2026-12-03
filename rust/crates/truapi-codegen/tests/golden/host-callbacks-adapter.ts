@@ -23,9 +23,9 @@ import {
   HostPocketRemoveCardRequest,
   HostPushNotificationRequest,
   HostPushNotificationResponse,
+  HostRemindNextGameResponse,
   HostScannerScanRequest,
   HostThemeSubscribeItem,
-  HostWorkerBeginOperationResponse,
   RemotePermissionRequest,
 } from "@parity/truapi";
 import type { GenericError, ProductId } from "@parity/truapi";
@@ -83,7 +83,10 @@ export interface RawCallbacks {
   clearCoreStorage(key: Uint8Array): Promise<void>;
   transactionExtensionVersions(): Promise<Uint8Array>;
   featureSupported(request: Uint8Array): Promise<Uint8Array>;
-  scheduleGameReminder?(product: Uint8Array, startsAt: bigint): Promise<void>;
+  scheduleGameReminder?(
+    product: Uint8Array,
+    startsAt: bigint,
+  ): Promise<Uint8Array>;
   cancelGameReminder?(product: Uint8Array): Promise<void>;
   subscribeLocale(
     sendItem: (item?: Uint8Array) => void,
@@ -112,8 +115,6 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
-  beginOperation(product: Uint8Array, label: string): Promise<Uint8Array>;
-  endOperation(product: Uint8Array, id: number): Promise<void>;
   read(key: string): Promise<Uint8Array | null | undefined>;
   write(key: string, value: Uint8Array): Promise<void>;
   clear(key: string): Promise<void>;
@@ -221,9 +222,11 @@ export function createWasmRawCallbacks(
     ...(game
       ? {
           scheduleGameReminder: async (product, startsAt) =>
-            await game.scheduleGameReminder(
-              ProductContext.dec(product),
-              startsAt,
+            HostRemindNextGameResponse.enc(
+              await game.scheduleGameReminder(
+                ProductContext.dec(product),
+                startsAt,
+              ),
             ),
           cancelGameReminder: async (product) =>
             await game.cancelGameReminder(ProductContext.dec(product)),
@@ -288,18 +291,6 @@ export function createWasmRawCallbacks(
         callbacks.preimage.lookupPreimage(key),
         sendItem,
         sendError,
-      ),
-    beginOperation: async (product, label) =>
-      HostWorkerBeginOperationResponse.enc(
-        await callbacks.productOperations.beginOperation(
-          ProductContext.dec(product),
-          label,
-        ),
-      ),
-    endOperation: async (product, id) =>
-      await callbacks.productOperations.endOperation(
-        ProductContext.dec(product),
-        id,
       ),
     read: async (key) => await callbacks.productStorage.read(key),
     write: async (key, value) =>

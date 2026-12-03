@@ -49,7 +49,7 @@ use spawner::test_spawner;
 /// BIP-39 entropy the local session is activated from.
 const ENTROPY: [u8; 32] = [0xab; 32];
 /// dotNS identifier of the product doing the signing.
-const PRODUCT_ID: &str = "myapp.dot";
+const PRODUCT_ID: &str = "myapp.paseo";
 /// Message the product asks to have signed.
 const MESSAGE: &[u8] = b"keystone";
 /// Content seeded into the mock's preimage store.
@@ -215,11 +215,9 @@ fn the_mock_platform_never_reaches_the_chain_to_sign_raw() {
 	// that is sent the lookup waits out its step budget, seconds longer than
 	// signing takes.
 	let sent_by_activation = first_sent_rpc(&platform, Duration::from_secs(5));
-	assert!(
-		matches!(
-			sent_by_activation.as_slice(),
-			[head] if head.contains(r#""method":"chain_getBlockHash""#)
-		),
+	std::assert_matches!(
+		sent_by_activation.as_slice(),
+		[head] if head.contains(r#""method":"chain_getBlockHash""#),
 		"the username lookup must send one best block request and then wait, or what it sends next can \
 		 land while signing and be counted against it; it sent {sent_by_activation:?}",
 	);
@@ -300,13 +298,11 @@ fn a_declined_confirmation_withholds_the_signature() {
 		truapi::CallError<truapi::versioned::signing::HostSignRawError>,
 	> = Decode::decode(&mut &response.payload.value[..])
 		.expect("sign_raw response decodes at the wire shape");
-	assert!(
-		matches!(
-			decoded,
-			Err(truapi::CallError::Domain(truapi::versioned::signing::HostSignRawError::V1(
-				v01::HostSignPayloadError::Rejected
-			)))
-		),
+	std::assert_matches!(
+		decoded,
+		Err(truapi::CallError::Domain(truapi::versioned::signing::HostSignRawError::V1(
+			v01::HostSignPayloadError::Rejected
+		))),
 		"a declined review still produced {decoded:?}",
 	);
 	assert_eq!(platform.confirmations(), vec![ConfirmKind::SignRaw]);

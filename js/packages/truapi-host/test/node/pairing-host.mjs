@@ -107,7 +107,7 @@ test(
     try {
       await assert.rejects(runtime.activateStoredSession(), /absent/);
       const provider = await runtime.createProvider({
-        productId: "node-entry-test.dot",
+        productId: await runtime.parseProductId("node-entry-test.dot"),
       });
       const client = createClient(createTransport(provider));
 
@@ -125,5 +125,59 @@ test(
     }
     // The README promises dispose() stops the thread that keeps the process up.
     await portsBackTo(baseline);
+  },
+);
+
+test(
+  "the last owner can stop a worker while its render stream is open",
+  { skip: !wasmIsBuilt("web/truapi_server_bg.wasm") && "WASM not built" },
+  async () => {
+    const { createMockHost } = await import("@parity/truapi-host/testing");
+    const runtime = await createNodePairingHostRuntime(
+      createMockHost().callbacks,
+      {
+        hostConfig,
+      },
+    );
+    try {
+      // The stack is on `paseo`, where the name `shared-worker.dot` is the
+      // product `shared-worker.paseo`. The host asks for that id once, so the
+      // demand it hears names the product as the host does.
+      const productId = await runtime.parseProductId("shared-worker.dot");
+      assert.equal(productId, "shared-worker.paseo");
+      const changes = [];
+      runtime.subscribeWorkerDemand((change) => changes.push(change));
+      const chat = runtime.claimWorker(productId);
+      const pocket = runtime.claimWorker(productId);
+      const provider = await runtime.createProvider({
+        productId,
+        executionKind: "Worker",
+      });
+      const opened = Promise.withResolvers();
+      const unsubscribe = provider.subscribe(opened.resolve);
+      const closeRender = provider.render(
+        {
+          context: { tag: "PocketCard", value: { cardId: "loyalty" } },
+          payload: "0x",
+        },
+        { onUpdate() {}, onError: opened.reject },
+      );
+      await opened.promise;
+      unsubscribe();
+
+      pocket.release();
+      pocket.release();
+      await runtime.parseProductId(productId);
+      assert.deepEqual(changes, [{ productId, wanted: true }]);
+      chat.release();
+      await runtime.parseProductId(productId);
+      assert.deepEqual(changes, [
+        { productId, wanted: true },
+        { productId, wanted: false },
+      ]);
+      closeRender();
+    } finally {
+      runtime.dispose();
+    }
   },
 );

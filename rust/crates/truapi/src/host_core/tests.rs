@@ -8,7 +8,6 @@ use crate::{
 		root_entropy::RootEntropy,
 		sso::pairing::{PairingBootstrap, establish_sso_session_info},
 		statement_store::SUBMIT_STATEMENT_METHOD,
-		worker::WorkerTransition,
 		x25519_seal::X25519PrivateKey,
 	},
 	test_support::{StubPlatform, runtime_config, wait_until},
@@ -66,7 +65,8 @@ fn a_settings_change_to_account_access_ends_allow_once() {
 		..StubPlatform::default()
 	});
 	let runtime = activated_signing_runtime(platform.clone());
-	let (requester, target) = (ProductId::for_test("myapp.dot"), ProductId::for_test("peopl.dot"));
+	let (requester, target) =
+		(ProductId::for_test("myapp.testnet"), ProductId::for_test("peopl.testnet"));
 	let access = || {
 		futures::executor::block_on(runtime.role.accounts().consent().account_access(
 			&requester,
@@ -79,9 +79,7 @@ fn a_settings_change_to_account_access_ends_allow_once() {
 	let allowed_once = access();
 	futures::executor::block_on(runtime.set_permission_authorization_status(
 		&requester,
-		PermissionAuthorizationRequest::AccountAccess {
-			target_product_id: ProductId::for_test("peopl.dot"),
-		},
+		PermissionAuthorizationRequest::AccountAccess { target_product_id: target.clone() },
 		PermissionAuthorizationStatus::NotDetermined,
 	))
 	.expect("the reset is stored");
@@ -89,6 +87,80 @@ fn a_settings_change_to_account_access_ends_allow_once() {
 	assert_eq!(
 		(allowed_once, access(), platform.account_access_reviews.lock().unwrap().len()),
 		(PermissionAuthorizationStatus::Authorized, PermissionAuthorizationStatus::Denied, 2)
+	);
+}
+
+/// A status under a name the stack serves under another id is one no product
+/// reads: on a `testnet` stack the product `myapp.dot` names runs as
+/// `myapp.testnet`. A host that set one would take that product for changed,
+/// so the permission calls refuse the name, whether it is the product a
+/// status belongs to or a product the request names, and say which id the
+/// product has. An id the stack serves nothing under has only its record,
+/// which the host can still read.
+#[test]
+fn a_permission_call_refuses_a_name_the_stack_serves_under_another_id() {
+	use crate::platform::PermissionAuthorizationRequest;
+	use truapi::latest::{NftPurseOwner, RemotePermission, RemotePermissionRequest};
+
+	let runtime = activated_signing_runtime(Arc::new(StubPlatform::default()));
+	let access = |target: &str| PermissionAuthorizationRequest::AccountAccess {
+		target_product_id: ProductId::for_test(target),
+	};
+	let purse_of = |owner: &str| {
+		PermissionAuthorizationRequest::Remote(RemotePermissionRequest {
+			permission: RemotePermission::NftPurseRead {
+				owner: NftPurseOwner::Product(ProductId::for_test(owner)),
+			},
+		})
+	};
+	let read = |product_id: &str, request: PermissionAuthorizationRequest| {
+		futures::executor::block_on(
+			runtime.permission_authorization_status(&ProductId::for_test(product_id), request),
+		)
+		.map_err(|error| error.reason)
+	};
+	let read_all = |product_id: &str, requests: Vec<PermissionAuthorizationRequest>| {
+		futures::executor::block_on(
+			runtime.permission_authorization_statuses(&ProductId::for_test(product_id), requests),
+		)
+		.map_err(|error| error.reason)
+	};
+	let deny = |product_id: &str, request: PermissionAuthorizationRequest| {
+		futures::executor::block_on(runtime.set_permission_authorization_status(
+			&ProductId::for_test(product_id),
+			request,
+			PermissionAuthorizationStatus::Denied,
+		))
+		.map_err(|error| error.reason)
+	};
+	let refusal = |label: &str| {
+		format!(
+			"the testnet stack serves no product under the id {label}.dot, which names its \
+			 product {label}.testnet"
+		)
+	};
+
+	assert_eq!(
+		(
+			deny("myapp.dot", access("peopl.testnet")),
+			read("myapp.dot", access("peopl.testnet")),
+			read_all("myapp.dot", vec![access("peopl.testnet")]),
+			deny("myapp.testnet", access("peopl.dot")),
+			read("myapp.testnet", access("peopl.dot")),
+			read_all("myapp.testnet", vec![access("peopl.testnet"), access("peopl.dot")]),
+			read("myapp.testnet", purse_of("stash.dot")),
+			read("left.paseo", access("peopl.testnet")),
+		),
+		(
+			Err(refusal("myapp")),
+			Err(refusal("myapp")),
+			Err(refusal("myapp")),
+			Err(refusal("peopl")),
+			Err(refusal("peopl")),
+			Err(refusal("peopl")),
+			Err(refusal("stash")),
+			Ok(PermissionAuthorizationStatus::NotDetermined),
+		)
 	);
 }
 
@@ -390,6 +462,28 @@ fn a_cached_subtree_answers_without_reaching_the_wallet() {
 	assert!(platform.sent_rpc.lock().expect("rpc list mutex poisoned").is_empty());
 }
 
+/// Kept subtrees are stored by product id, so one can name a product the
+/// stack does not serve. The host's lookup refuses that product rather than
+/// answering from the kept key.
+#[test]
+fn a_kept_subtree_of_an_unserved_product_is_not_returned() {
+	let platform = Arc::new(StubPlatform::default());
+	let (host_config, _) = runtime_config("myapp.dot");
+	let runtime =
+		HostRuntime::<PairingHost>::new(platform.clone(), host_config, Spawner::for_test());
+	let session = crate::test_support::sso_session_info();
+	install_session_after_boot(&runtime, &platform, session.clone());
+	let unserved = ProductId::for_test("foo.testnet");
+	runtime
+		.role
+		.accounts()
+		.cache_product_subtree_for_test(&session, &unserved, [9; 32]);
+
+	let error = futures::executor::block_on(runtime.product_subtree_public_key(&unserved, None))
+		.expect_err("an unserved product has no subtree");
+	assert_eq!(error.reason, "the dot stack serves no product under the id foo.testnet");
+}
+
 #[test]
 fn a_timeout_bounds_the_wait_for_the_account_holder() {
 	let platform = Arc::new(StubPlatform::default());
@@ -620,8 +714,8 @@ fn a_corrupt_inbound_frame_is_tapped_even_though_decode_rejects_it() {
 	// bytes than follow, so decode fails before any field is read.
 	let corrupt = vec![0xff, 0xff, 0xff, 0xff];
 	let outcome = futures::executor::block_on(runtime.receive_frame(corrupt.clone()));
-	assert!(
-		matches!(outcome, Err(ProductRuntimeError::InvalidFrame { .. })),
+	std::assert_matches!(
+		outcome, Err(ProductRuntimeError::InvalidFrame { .. }),
 		"expected decode to reject the frame, got {outcome:?}"
 	);
 
@@ -880,7 +974,7 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 		.publish_renderer_action(published.clone())
 		.expect("a signed-out Worker connection may receive actions");
 
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	let delivered = match actions.poll_next_unpin(&mut cx) {
 		core::task::Poll::Ready(Some(item)) => item,
 		other => panic!("a published renderer action must be ready, got {other:?}"),
@@ -894,59 +988,28 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 }
 
 #[test]
-fn an_open_render_holds_one_worker_reference() {
-	// The core owns the reference: no caller above it acquires or releases.
-	#[derive(Default)]
-	struct RecordingDemand {
-		transitions: Mutex<Vec<(String, WorkerTransition)>>,
-	}
-	impl crate::host_logic::worker::WorkerController for RecordingDemand {
-		fn request_worker_transition(&self, product_id: &ProductId, transition: WorkerTransition) {
-			self.transitions
-				.lock()
-				.expect("transition mutex poisoned")
-				.push((product_id.to_string(), transition));
-		}
-	}
+fn render_lifetime_is_independent_of_the_features_worker_claim() {
+	let (runtime, sink) = render_runtime();
+	let services = runtime.admin.product_runtime().connection().services();
+	let product = ProductId::for_test("worker.dot");
+	let owner =
+		crate::WorkerHold::acquire(services, &product).expect("the test stack serves the product");
+	let mut render = start_render(&runtime, "loyalty");
+	assert_eq!(services.worker_ledger.count(&product), 1);
 
-	let (host_config, _) = runtime_config("worker.dot");
-	let product = ProductContext::new_with_execution(
-		ProductId::for_test("worker.dot"),
-		crate::platform::ExecutableKind::Worker,
+	deliver_render_frame(
+		&runtime,
+		&render_request_id(&sink, 0),
+		crate::frame::MESSAGE_TYPE_INTERRUPT,
+		crate::frame::encode_clean_interrupt(),
 	);
-	let runtime = ProductRuntime::from_platform_with_config(
-		Arc::new(StubPlatform::default()),
-		host_config,
-		product,
-		Spawner::for_test(),
-		Arc::new(RecordingSink::default()),
-	);
-	let services = runtime.admin.product_runtime().connection().services().clone();
-	let demand = Arc::new(RecordingDemand::default());
-	assert!(
-		services.worker_ledger.install_worker_controller(demand.clone()),
-		"the controller installs once"
-	);
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 0);
-
-	let render = runtime
-		.control()
-		.render(truapi::latest::ProductRendererRenderRequest {
-			context: truapi::latest::RenderContext::PocketCard { card_id: "loyalty".into() },
-			payload: vec![],
-		})
-		.expect("a Worker connection may render");
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 1);
-
+	assert_eq!(poll_render(&mut render), core::task::Poll::Ready(None));
 	drop(render);
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 0);
-	assert_eq!(
-		demand.transitions.lock().expect("transition mutex poisoned").as_slice(),
-		[
-			("worker.dot".to_string(), WorkerTransition::Start),
-			("worker.dot".to_string(), WorkerTransition::Stop),
-		]
-	);
+	assert_eq!(services.worker_ledger.count(&product), 1);
+
+	let _replacement = start_render(&runtime, "loyalty");
+	drop(owner);
+	assert_eq!(services.worker_ledger.count(&product), 0);
 }
 
 /// A signed-out Worker runtime, which may render, and the sink holding the
@@ -1118,7 +1181,7 @@ fn deliver_render_frame(
 fn poll_render(
 	render: &mut truapi::Subscription<v01::RendererNode, truapi::CallError<v01::GenericError>>,
 ) -> core::task::Poll<Option<Result<v01::RendererNode, truapi::CallError<v01::GenericError>>>> {
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	render.poll_next_unpin(&mut cx)
 }
 
@@ -1144,7 +1207,7 @@ fn a_back_press_reaches_only_a_connection_that_drew_that_back() {
 			.publish_renderer_action(press(card_id))
 			.expect("a Worker may publish");
 	};
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 
 	publish("stamps");
 	assert!(actions.poll_next_unpin(&mut cx).is_pending(), "a back not yet drawn takes no press");
@@ -1163,7 +1226,7 @@ fn a_back_press_reaches_only_a_connection_that_drew_that_back() {
 		crate::frame::MESSAGE_TYPE_RECEIVE,
 		item.encode(),
 	);
-	assert!(matches!(poll_render(&mut back), core::task::Poll::Ready(Some(Ok(_)))));
+	std::assert_matches!(poll_render(&mut back), core::task::Poll::Ready(Some(Ok(_))));
 	publish("other");
 	publish("stamps");
 
@@ -1186,7 +1249,8 @@ fn a_rendered_tree_reaches_the_host_without_refused_inline_image_bytes() {
 		props: v01::ImageProps { source: v01::ImageSource::Inline(bytes), fit: None },
 	};
 
-	let item = truapi::versioned::renderer::ProductRendererRenderItem::V1(image(b"<svg/>".to_vec()));
+	let item =
+		truapi::versioned::renderer::ProductRendererRenderItem::V1(image(b"<svg/>".to_vec()));
 	deliver_render_frame(
 		&runtime,
 		&render_request_id(&sink, 0),
@@ -1194,129 +1258,40 @@ fn a_rendered_tree_reaches_the_host_without_refused_inline_image_bytes() {
 		item.encode(),
 	);
 
-	assert!(matches!(
+	std::assert_matches!(
 		poll_render(&mut render),
 		core::task::Poll::Ready(Some(Ok(node))) if node == image(Vec::new())
-	));
+	);
 }
 
 #[test]
-fn a_render_the_product_ends_releases_its_worker_reference() {
+fn the_host_receives_the_products_render_error() {
 	let (runtime, sink) = render_runtime();
-	let services = runtime.admin.product_runtime().connection().services().clone();
 	let mut render = start_render(&runtime, "loyalty");
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 1);
+	let error = truapi::latest::GenericError { reason: "the product stopped drawing".to_string() };
+	let interrupt = truapi::CallError::Domain(
+		truapi::versioned::renderer::ProductRendererRenderError::V1(error.clone()),
+	);
 
-	let request_id = render_request_id(&sink, 0);
 	deliver_render_frame(
 		&runtime,
-		&request_id,
+		&render_request_id(&sink, 0),
 		crate::frame::MESSAGE_TYPE_INTERRUPT,
-		crate::frame::encode_clean_interrupt(),
+		Result::<(), _>::Err(interrupt).encode(),
 	);
-	assert!(matches!(poll_render(&mut render), core::task::Poll::Ready(None)));
-
 	assert_eq!(
-		services.worker_ledger.count(&ProductId::for_test("worker.dot")),
-		0,
-		"an ended stream holds no reference, whether or not the handle lives on"
-	);
-	drop(render);
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 0);
-}
-
-#[test]
-fn a_render_the_product_interrupts_releases_its_worker_reference() {
-	let (runtime, sink) = render_runtime();
-	let services = runtime.admin.product_runtime().connection().services().clone();
-	let mut render = start_render(&runtime, "loyalty");
-
-	let request_id = render_request_id(&sink, 0);
-	deliver_render_frame(
-		&runtime,
-		&request_id,
-		crate::frame::MESSAGE_TYPE_INTERRUPT,
-		Result::<(), truapi::CallError<v01::GenericError>>::Err(truapi::CallError::HostFailure {
-			reason: "the product stopped drawing".to_string(),
-		})
-		.encode(),
-	);
-	assert!(matches!(
 		poll_render(&mut render),
-		core::task::Poll::Ready(Some(Err(truapi::CallError::HostFailure { .. })))
-	));
-
-	assert_eq!(
-		services.worker_ledger.count(&ProductId::for_test("worker.dot")),
-		0,
-		"an interrupt ends the stream, so the reference goes with it"
+		core::task::Poll::Ready(Some(Err(truapi::CallError::Domain(error))))
 	);
-	drop(render);
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 0);
 }
 
 #[test]
-fn a_render_refused_for_a_malformed_tree_releases_its_worker_reference() {
-	let (runtime, sink) = render_runtime();
-	let services = runtime.admin.product_runtime().connection().services().clone();
-	let mut render = start_render(&runtime, "loyalty");
-
-	let request_id = render_request_id(&sink, 0);
-	deliver_render_frame(&runtime, &request_id, crate::frame::MESSAGE_TYPE_RECEIVE, vec![0xff]);
-	assert!(matches!(
-		poll_render(&mut render),
-		core::task::Poll::Ready(Some(Err(truapi::CallError::MalformedFrame { .. })))
-	));
-
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 0);
-	drop(render);
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 0);
-}
-
-#[test]
-fn disposing_the_core_releases_an_open_renders_worker_reference() {
+fn closing_the_execution_interrupts_an_open_render() {
 	let (runtime, _sink) = render_runtime();
-	let services = runtime.admin.product_runtime().connection().services().clone();
 	let mut render = start_render(&runtime, "loyalty");
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 1);
 
-	// The render fails rather than finishing, so the host opens it again on
-	// the next connection; the failure is where its reference is released.
 	runtime.dispose();
-	assert!(matches!(poll_render(&mut render), core::task::Poll::Ready(Some(Err(_)))));
-
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 0);
-	drop(render);
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 0);
-}
-
-#[test]
-fn one_render_ending_leaves_the_other_renders_worker_reference() {
-	let (runtime, sink) = render_runtime();
-	let services = runtime.admin.product_runtime().connection().services().clone();
-	let mut first = start_render(&runtime, "loyalty");
-	let second = start_render(&runtime, "rewards");
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 2);
-
-	let request_id = render_request_id(&sink, 0);
-	deliver_render_frame(
-		&runtime,
-		&request_id,
-		crate::frame::MESSAGE_TYPE_INTERRUPT,
-		crate::frame::encode_clean_interrupt(),
-	);
-	assert!(matches!(poll_render(&mut first), core::task::Poll::Ready(None)));
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 1);
-
-	drop(first);
-	assert_eq!(
-		services.worker_ledger.count(&ProductId::for_test("worker.dot")),
-		1,
-		"dropping a stream that already released must not release again"
-	);
-
-	drop(second);
-	assert_eq!(services.worker_ledger.count(&ProductId::for_test("worker.dot")), 0);
+	std::assert_matches!(poll_render(&mut render), core::task::Poll::Ready(Some(Err(_))));
 }
 
 #[test]
@@ -1330,7 +1305,7 @@ fn app_connection_rejects_publishing_a_renderer_action() {
 		Arc::new(RecordingSink::default()),
 	);
 
-	assert!(matches!(
+	std::assert_matches!(
 		runtime.control().publish_renderer_action(
 			truapi::latest::HostRendererActionSubscribeItem {
 				context: truapi::latest::RenderContext::PocketCard { card_id: "card".into() },
@@ -1339,7 +1314,7 @@ fn app_connection_rejects_publishing_a_renderer_action() {
 			}
 		),
 		Err(ProductRuntimeError::Denied)
-	));
+	);
 }
 
 #[test]
@@ -1353,7 +1328,7 @@ fn app_connection_rejects_publishing_a_chat_action() {
 		Arc::new(RecordingSink::default()),
 	);
 
-	assert!(matches!(
+	std::assert_matches!(
 		runtime.control().publish_chat_action(v01::HostChatActionSubscribeItem {
 			room_id: "support".into(),
 			peer: "myapp.dot".into(),
@@ -1364,7 +1339,7 @@ fn app_connection_rejects_publishing_a_chat_action() {
 			}),
 		}),
 		Err(ProductRuntimeError::Denied)
-	));
+	);
 }
 
 #[test]
@@ -1562,89 +1537,51 @@ fn a_dispatch_racing_dispose_does_not_reach_the_platform() {
 }
 
 #[test]
-fn dispose_releases_the_demand_open_operations_hold() {
-	let platform = Arc::new(StubPlatform::default());
+fn retired_worker_operation_calls_cannot_create_or_release_references() {
+	use crate::frame::{
+		MESSAGE_TYPE_REQUEST, MESSAGE_TYPE_RESPONSE, MESSAGE_TYPE_START, PROTOCOL_ERROR_METHOD_ID,
+		PROTOCOL_ERROR_TRAIT_ID, ProtocolErrorV1, VersionedProtocolError,
+	};
+
+	let host = activated_signing_runtime(Arc::new(StubPlatform::default()));
+	let product_id = ProductId::for_test("worker.testnet");
+	let product = ProductContext::new_with_execution(
+		product_id.clone(),
+		crate::platform::ExecutableKind::Worker,
+	);
 	let sink = Arc::new(RecordingSink::default());
-	let (host_config, product) = runtime_config("myapp.dot");
-	let runtime = ProductRuntime::from_platform_with_config(
-		platform,
-		host_config,
-		product,
-		Spawner::for_test(),
-		sink,
-	);
-	let host = runtime.admin.product_runtime().clone();
-
-	futures::executor::block_on(truapi::api::Worker::begin_operation(
-		host.as_ref(),
-		&truapi::CallContext::default(),
-		truapi::versioned::worker::HostWorkerBeginOperationRequest::V1(
-			truapi::latest::HostWorkerBeginOperationRequest { label: None },
-		),
-	))
-	.expect("begin operation");
-	assert_eq!(
-		host.connection()
-			.services()
-			.worker_ledger
-			.count(&ProductId::for_test("myapp.dot")),
-		1
-	);
-
-	runtime.dispose();
-
-	assert_eq!(
-		host.connection()
-			.services()
-			.worker_ledger
-			.count(&ProductId::for_test("myapp.dot")),
-		0,
-		"disposing a connection drops the demand its open operations held"
-	);
-}
-
-#[test]
-fn dispose_ends_the_operations_the_host_is_still_holding() {
-	let platform = Arc::new(StubPlatform::default());
-	let sink = Arc::new(RecordingSink::default());
-	let (host_config, product) = runtime_config("myapp.dot");
-	let runtime = ProductRuntime::from_platform_with_config(
-		platform.clone(),
-		host_config,
-		product,
-		Spawner::for_test(),
-		sink,
-	);
-	let host = runtime.admin.product_runtime().clone();
-
-	futures::executor::block_on(truapi::api::Worker::begin_operation(
-		host.as_ref(),
-		&truapi::CallContext::default(),
-		truapi::versioned::worker::HostWorkerBeginOperationRequest::V1(
-			truapi::latest::HostWorkerBeginOperationRequest { label: None },
-		),
-	))
-	.expect("begin operation");
-
-	runtime.dispose();
-
-	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-	loop {
-		let ended = platform
-			.ended_operations
-			.lock()
-			.expect("ended operations mutex poisoned")
-			.clone();
-		if ended == vec![(ProductId::for_test("myapp.dot"), 1)] {
-			break;
-		}
-		assert!(
-			std::time::Instant::now() < deadline,
-			"the host's own record of the operation is closed, not left to \
-             accumulate; saw {ended:?}"
-		);
-		std::thread::yield_now();
+	let worker = host.product_runtime(product, sink.clone());
+	let claim = host.hold_worker(&product_id).expect("the test stack serves the product");
+	for (method_id, message_type, value) in [
+		(0, MESSAGE_TYPE_REQUEST, (0u8, None::<String>).encode()),
+		(1, MESSAGE_TYPE_REQUEST, (0u8, 1u32).encode()),
+		(2, MESSAGE_TYPE_START, vec![0]),
+	] {
+		let request_id = format!("legacy:{method_id}");
+		let frame = ProtocolMessage {
+			request_id: request_id.clone(),
+			payload: Payload { trait_id: 19, method_id, message_type, value },
+		};
+		futures::executor::block_on(worker.receive_frame(frame.encode())).unwrap();
+		let response = ProtocolMessage {
+			request_id,
+			payload: Payload {
+				trait_id: PROTOCOL_ERROR_TRAIT_ID,
+				method_id: PROTOCOL_ERROR_METHOD_ID,
+				message_type: MESSAGE_TYPE_RESPONSE,
+				value: VersionedProtocolError::V1(ProtocolErrorV1::UnsupportedMessage {
+					trait_id: 19,
+					method_id,
+				})
+				.encode(),
+			},
+		};
+		let reply = sink.frames.lock().unwrap().pop();
+		assert_eq!(reply, Some(response.encode()));
+		assert_eq!(host.worker_ledger().count(&product_id), 1);
 	}
+	drop(claim);
+	assert_eq!(host.worker_ledger().count(&product_id), 0);
 }
 
 #[test]
@@ -1708,7 +1645,7 @@ fn the_device_pairing_observer_is_installed_once() {
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		crate::test_support::paseo_test_stack(),
+		crate::test_support::dot_test_stack(),
 	)
 	.expect("signing host config is valid");
 	let runtime = HostRuntime::<SigningHost>::new(
@@ -1893,8 +1830,8 @@ fn a_material_kept_by_hand_draws_without_bulletin() {
 	let language = crate::ShaderLanguage::GlslEs;
 	let mut resolution = runtime.resolve_materials(&face, &card, language, true, Box::new(|_| {}));
 	let materials = crate::test_support::next(&mut resolution).expect("an update");
-	assert!(
-		matches!(materials.nodes[..], [crate::NodeMaterials::Ready { .. }]),
+	std::assert_matches!(
+		materials.nodes[..], [crate::NodeMaterials::Ready { .. }],
 		"{:?}",
 		materials.nodes
 	);
@@ -1977,7 +1914,7 @@ fn a_material_the_database_does_not_save_is_not_reported_kept() {
 
 	let kept = futures::executor::block_on(runtime.keep_material(text.to_vec()));
 
-	assert!(matches!(kept, Err(crate::KeepMaterialError::NotSaved(_))), "{kept:?}");
+	std::assert_matches!(kept, Err(crate::KeepMaterialError::NotSaved(_)), "{kept:?}");
 }
 
 /// The runtime keeps one set of materials, so every renderer tree shares
@@ -2231,14 +2168,17 @@ fn a_signing_host_takes_a_manifest_miss_to_the_chain() {
 	);
 }
 
-/// Write a value for each of two products, so a clear can show it removed
-/// only the cleared product's. The kept id starts with the cleared one, so
-/// matching on the bare id would remove both.
-fn seed_two_products(platform: &StubPlatform) -> (String, String) {
+/// Write a value for `myapp.<tld>` and for another product under `tld`, so a
+/// clear can show it removed only the cleared product's. The kept id starts
+/// with the cleared one, so matching on the bare id would remove both.
+fn seed_two_products(platform: &StubPlatform, tld: &str) -> (String, String) {
 	use crate::platform::{ProductStorage, ProductStorageKey};
 
-	let cleared = ProductStorageKey::new(ProductId::for_test("myapp.dot"), "theme").encode();
-	let kept = ProductStorageKey::new(ProductId::for_test("myapp.dotapp.dot"), "theme").encode();
+	let stored_by = |product_id: String| {
+		ProductStorageKey::new(ProductId::for_test(&product_id), "theme").encode()
+	};
+	let cleared = stored_by(format!("myapp.{tld}"));
+	let kept = stored_by(format!("myapp.{tld}app.{tld}"));
 	futures::executor::block_on(async {
 		platform.write(cleared.clone(), vec![1]).await.expect("seed write");
 		platform.write(kept.clone(), vec![2]).await.expect("seed write");
@@ -2259,7 +2199,7 @@ fn forgetting_a_product_on_a_pairing_host_clears_its_storage() {
 	let (host_config, _) = runtime_config("myapp.dot");
 	let runtime =
 		HostRuntime::<PairingHost>::new(platform.clone(), host_config, Spawner::for_test());
-	let (cleared, kept) = seed_two_products(&platform);
+	let (cleared, kept) = seed_two_products(&platform, "dot");
 
 	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.dot")))
 		.expect("clear product state");
@@ -2272,10 +2212,43 @@ fn forgetting_a_product_on_a_pairing_host_clears_its_storage() {
 fn forgetting_a_product_on_a_signing_host_clears_its_storage() {
 	let platform = Arc::new(StubPlatform::default());
 	let runtime = activated_signing_runtime(platform.clone());
-	let (cleared, kept) = seed_two_products(&platform);
+	let (cleared, kept) = seed_two_products(&platform, "testnet");
 
-	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.dot")))
+	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.testnet")))
 		.expect("clear product state");
 
 	assert_eq!(stored_values(&platform, [&cleared, &kept]), [None, Some(vec![2])]);
+}
+
+/// A host administers stored state under the id it names, served or not. So
+/// it can clear what was kept under a `dot` id on a stack that serves that
+/// name under its own TLD, and under another network's id, and neither clear
+/// touches the stack's own product of that name.
+#[test]
+fn a_host_clears_what_was_stored_under_an_id_the_stack_does_not_serve() {
+	use crate::platform::{ProductStorage, ProductStorageKey};
+
+	let platform = Arc::new(StubPlatform::default());
+	let runtime = activated_signing_runtime(platform.clone());
+	let stored_by = |product_id: &str| {
+		ProductStorageKey::new(ProductId::for_test(product_id), "theme").encode()
+	};
+	let keys = ["myapp.testnet", "myapp.dot", "left.paseo"].map(stored_by);
+	futures::executor::block_on(async {
+		for key in &keys {
+			platform.write(key.clone(), vec![1]).await.expect("seed write");
+		}
+	});
+	let stored = || {
+		let storage = platform.local_storage.lock().expect("local storage mutex poisoned");
+		keys.clone().map(|key| storage.contains_key(&key))
+	};
+
+	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("myapp.dot")))
+		.expect("clear product state");
+	assert_eq!(stored(), [true, false, true]);
+
+	futures::executor::block_on(runtime.clear_product_state(&ProductId::for_test("left.paseo")))
+		.expect("clear product state");
+	assert_eq!(stored(), [true, false, false]);
 }

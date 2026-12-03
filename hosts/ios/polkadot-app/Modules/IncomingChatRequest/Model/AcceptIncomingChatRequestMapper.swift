@@ -77,9 +77,12 @@ private extension AcceptIncomingChatRequestMapper {
             using: context
         )
 
+        let contact = try entity.contact ?? context.first(for: .contact(for: remote.peerAccountId))
+        contact?.acceptedAt = Date()
+
         try storeRequesterDevice(
             requestId: remote.requestId,
-            on: entity.contact ?? context.first(for: .contact(for: remote.peerAccountId)),
+            on: contact,
             using: context
         )
     }

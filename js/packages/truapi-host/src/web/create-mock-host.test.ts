@@ -363,6 +363,22 @@ describe("createMockHost callbacks", () => {
     ).toBe("AllowAlways");
   });
 
+  it("answers a game reminder having asked the OS for nothing", async () => {
+    const { callbacks } = createMockHost();
+    const game = {
+      productId: asProductId("dim2.dot"),
+      executionKind: "Worker",
+    } satisfies ProductContext;
+
+    expect(
+      await callbacks.game?.scheduleGameReminder(game, 2_000_000_000_000n),
+    ).toEqual({
+      alarm: "NotAsked",
+      notifications: "NotAsked",
+      calendar: "NotAsked",
+    });
+  });
+
   it("records auth-state transitions in order", () => {
     const host = createMockHost();
     host.callbacks.auth.authStateChanged({ tag: "Disconnected" });
@@ -699,6 +715,16 @@ describe("createMockHost TestHostAPI parity", () => {
     });
   });
 
+  it("defaults to a product the configured test stack serves", () => {
+    // The core opens a product only under the stack's own TLD, so a default
+    // fixed to one TLD would not start on a test stack with another.
+    const onFork = { ...mockRuntimeConfig().testStack, tld: "fork" };
+    expect([
+      mockRuntimeConfig().productId,
+      mockRuntimeConfig({ testStack: onFork }).productId,
+    ]).toEqual(["mock.paseo", "mock.fork"]);
+  });
+
   it("keys a remote permission on its tag, not the domains it names", async () => {
     // The Rust mock asserts the same thing. Keying on the domains would make
     // the grant below cover only the exact list it was issued for, so it could
@@ -868,19 +894,13 @@ describe("createMockHost TestHostAPI parity", () => {
     expect(seen[1]).toEqual(ok({ rooms: [...host.getChatRooms()] }));
   });
 
-  it("reset returns the policies and the open operations too", async () => {
+  it("reset restores the original permission policy", async () => {
     // `reset` says it returns the mock to its constructed state. A policy that
     // survives it lets one case govern the next, which is the whole point.
     const host = createMockHost({ devicePermissions: "allow-all" });
     host.setPermissionBehavior("deny-all");
-    await host.callbacks.productOperations.beginOperation(
-      { productId: asProductId("p"), executionKind: { tag: "Unknown" } },
-      "sync",
-    );
-
     host.reset();
 
-    expect(host.getOpenOperations()).toEqual([]);
     expect(
       await host.callbacks.permissions.devicePermission(PRODUCT, "Camera"),
     ).toBe("AllowAlways");

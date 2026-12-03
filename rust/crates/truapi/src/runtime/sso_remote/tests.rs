@@ -50,7 +50,7 @@ fn pending_wait<'a>(
 	RemoteResponseWait {
 		own_statements: stream::pending().boxed(),
 		peer_statements: stream::pending().boxed(),
-		submit: futures::future::pending().boxed(),
+		submit: core::future::pending().boxed(),
 		session,
 		statement_request_id: "request-1",
 		remote_message_id: "request-1",
@@ -81,7 +81,7 @@ fn sso_remote_response_waiter_reports_submit_rejections() {
 	let session = sso_session_info();
 	let err = futures::executor::block_on(wait_for_sso_remote_response(
 		RemoteResponseWait {
-			submit: futures::future::ready(Err(SsoRemoteResponseError::Failure(
+			submit: core::future::ready(Err(SsoRemoteResponseError::Failure(
 				"SSO statement submit failed: no allowance".to_string(),
 			)))
 			.boxed(),
@@ -157,7 +157,7 @@ fn wait_for_subtree(
 		RemoteResponseWait {
 			own_statements: stream::empty().boxed(),
 			peer_statements: stream::iter(pages.into_iter().map(Ok)).boxed(),
-			submit: futures::future::ready(Ok(())).boxed(),
+			submit: core::future::ready(Ok(())).boxed(),
 			..pending_wait(host, &cancel)
 		},
 		reply_matcher::<ProductSubtreeRequest>("request-1"),

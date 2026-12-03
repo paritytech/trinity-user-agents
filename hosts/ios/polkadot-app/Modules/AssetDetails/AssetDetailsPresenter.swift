@@ -4,7 +4,6 @@ import SubstrateSdk
 import PolkadotUI
 import Coinage
 import ChainRegistry
-import Products
 
 @MainActor
 final class AssetDetailsPresenter {
@@ -107,29 +106,17 @@ extension AssetDetailsPresenter: AssetDetailsPresenterProtocol {
     func onTopUp() {
         view?.didReceive(topUpLoading: true)
 
-        interactor?.openTopUpProduct()
+        interactor?.openTopUp()
     }
-
-    #if TESTNET_FEATURE
-        func onTestnetTopUp() {
-            view?.didReceive(testnetTopUpLoading: true)
-
-            interactor?.topUp()
-        }
-    #endif
 }
 
 extension AssetDetailsPresenter: AssetDetailsInteractorOutputProtocol {
-    func didResolveTopUpProduct(_ result: Result<ProductPage, Error>) {
+    func didOpenTopUp(_ result: Result<String?, Error>) {
         view?.didReceive(topUpLoading: false)
 
-        switch result {
-        case let .success(page):
-            wireframe.showProduct(page: page)
-        case let .failure(error):
-            guard !(error is CancellationError) else { return }
-            wireframe.present(error: RampAction.topUp.errorContent(for: error), from: view)
-        }
+        guard case let .failed(error) = FundingOpened(result) else { return }
+
+        wireframe.present(error: error, from: view)
     }
 
     func didReceive(
@@ -143,18 +130,6 @@ extension AssetDetailsPresenter: AssetDetailsInteractorOutputProtocol {
         provideAssetBalance()
         provideCoinageBreakdown()
     }
-
-    #if TESTNET_FEATURE
-        func didCompleteTopUp(_ result: Result<Void, Error>) {
-            view?.didReceive(testnetTopUpLoading: false)
-
-            guard case let .failure(error) = result else {
-                return
-            }
-
-            wireframe.present(error: error, from: view)
-        }
-    #endif
 
     func didReceive(balance: Decimal) {
         self.balance = balance

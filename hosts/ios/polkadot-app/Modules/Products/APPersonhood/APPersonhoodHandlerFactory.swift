@@ -5,25 +5,14 @@ import Individuality
 import KeyDerivation
 import Products
 
-/// Creates per-caller Accounts Protocol handlers (RFC-0004, RFC-0023) with prompt routing baked in.
-protocol APPersonhoodHandlerMaking: Sendable {
-    func makeCreateProofHandler(callingProductId: ProductId?) -> APCreateProofHandling
-    func makeAliasHandler(callingProductId: ProductId?) -> APAliasHandling
-    func makeSignVrfHandler(callingProductId: ProductId?) -> APSignVrfHandling
-    func makeListRingVrfKeysHandler(callingProductId: ProductId?) -> APListRingVrfKeysHandling
-}
-
-/// Single wiring point for Accounts Protocol handlers, shared between
-/// the in-WebView host API and the SSO request handlers. Prompt routing
-/// comes from the caller's router facade so confirmations anchor to that
-/// context's presentation view.
+/// Creates per-caller Accounts Protocol handlers (RFC-0004, RFC-0023). Prompt routing comes from
+/// the caller's router facade so confirmations anchor to that context's presentation view.
 final class APPersonhoodHandlerFactory: @unchecked Sendable {
     private let chainRegistry: ChainRegistryProtocol
     private let routers: ProductRoutersFacadeProtocol
     private let entropyManager: RootEntropyManaging
     private let tldProvider: DotNsTldProviding
     private let permissionRepository: ProductPermissionRepositoryProtocol
-    private let fundingProvider: FundingDomainProviding
     private let operationQueue: OperationQueue
     private let logger: LoggerProtocol
 
@@ -33,7 +22,6 @@ final class APPersonhoodHandlerFactory: @unchecked Sendable {
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
         tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
         permissionRepository: ProductPermissionRepositoryProtocol = ProductPermissionRepository(),
-        fundingProvider: FundingDomainProviding? = nil,
         operationQueue: OperationQueue = OperationManagerFacade.sharedDefaultQueue,
         logger: LoggerProtocol = Logger.shared
     ) {
@@ -42,14 +30,12 @@ final class APPersonhoodHandlerFactory: @unchecked Sendable {
         self.entropyManager = entropyManager
         self.tldProvider = tldProvider
         self.permissionRepository = permissionRepository
-        self.fundingProvider = fundingProvider
-            ?? FundingDomainProvider(hostProvider: ProductHostFactory(tldProvider: tldProvider))
         self.operationQueue = operationQueue
         self.logger = logger
     }
 }
 
-extension APPersonhoodHandlerFactory: APPersonhoodHandlerMaking {
+extension APPersonhoodHandlerFactory {
     func makeCreateProofHandler(callingProductId: ProductId?) -> APCreateProofHandling {
         APCreateProofHandler(
             callingProductId: callingProductId,
@@ -95,10 +81,7 @@ private extension APPersonhoodHandlerFactory {
     func makeAccountAccessHandler() -> AccountAccessPermissionHandling {
         AccountAccessPermissionHandler(
             repository: permissionRepository,
-            requester: ProductPermissionRequesterFactory.create(
-                router: routers.productsRouter,
-                fundingProvider: fundingProvider
-            )
+            requester: ProductPermissionRequesterFactory.create(router: routers.productsRouter)
         )
     }
 

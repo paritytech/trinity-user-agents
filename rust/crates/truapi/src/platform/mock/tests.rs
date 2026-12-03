@@ -216,33 +216,6 @@ fn a_storage_subscription_hears_nothing_from_another_key() {
 }
 
 #[test]
-fn an_operation_is_open_until_its_own_product_ends_it() {
-	let p = MockPlatform::new();
-	let mine = mock_product();
-	let theirs = ProductContext::new(ProductId::for_test("other.dot"));
-
-	let id = block_on(p.begin_operation(&mine, "sync".into())).expect("begin succeeds").id;
-	assert_eq!(
-		p.open_operations(),
-		vec![OpenOperation {
-			product_id: crate::platform::ProductId::for_test("mock.dot"),
-			id,
-			label: "sync".to_string(),
-		}]
-	);
-
-	// Ending is per product: another product holding the same id must not
-	// drop this one's demand.
-	block_on(p.end_operation(&theirs, id)).expect("a foreign end is Ok");
-	assert_eq!(p.open_operations().len(), 1);
-
-	block_on(p.end_operation(&mine, id)).expect("end succeeds");
-	assert!(p.open_operations().is_empty());
-	// Idempotent by contract.
-	block_on(p.end_operation(&mine, id)).expect("a repeat end is Ok");
-}
-
-#[test]
 fn storage_error_injected() {
 	let p = MockPlatform::with_config(MockConfig {
 		faults: MockFaults { storage_error: Some("disk".into()), ..Default::default() },
@@ -680,8 +653,8 @@ fn posting_to_an_unregistered_room_is_an_error() {
 	// surface it.
 	let p = MockPlatform::new();
 	let err = post_text(&p, "never-created", "hi").expect_err("unknown room is rejected");
-	assert!(
-		matches!(err, latest::HostChatPostMessageError::Unknown { reason } if reason.contains("never-created")),
+	std::assert_matches!(
+		err, latest::HostChatPostMessageError::Unknown { reason } if reason.contains("never-created")
 	);
 	assert!(p.posted_chat_messages().is_empty());
 }
@@ -705,8 +678,8 @@ fn an_injected_chat_error_refuses_every_chat_entry_point() {
 		},
 	))
 	.expect_err("room creation carries the injected reason");
-	assert!(
-		matches!(room, latest::HostChatCreateRoomError::Unknown { reason } if reason == "chat down"),
+	std::assert_matches!(
+		room, latest::HostChatCreateRoomError::Unknown { reason } if reason == "chat down"
 	);
 
 	let bot = block_on(p.register_chat_bot(
@@ -718,15 +691,15 @@ fn an_injected_chat_error_refuses_every_chat_entry_point() {
 		},
 	))
 	.expect_err("bot registration carries the injected reason");
-	assert!(
-		matches!(bot, latest::HostChatRegisterBotError::Unknown { reason } if reason == "chat down"),
+	std::assert_matches!(
+		bot, latest::HostChatRegisterBotError::Unknown { reason } if reason == "chat down"
 	);
 
 	// Posting reports the injected reason rather than the unknown-room
 	// rejection it would otherwise hit, so the guard is what refused it.
 	let message = post_text(&p, "lobby", "hi").expect_err("posting carries the injected reason");
-	assert!(
-		matches!(message, latest::HostChatPostMessageError::Unknown { reason } if reason == "chat down"),
+	std::assert_matches!(
+		message, latest::HostChatPostMessageError::Unknown { reason } if reason == "chat down"
 	);
 
 	// The subscription is an entry point too. Handing back a stream that
@@ -851,8 +824,8 @@ fn a_simulated_disconnect_ends_the_response_stream_and_blocks_reconnect() {
 	p.simulate_disconnect();
 
 	assert_eq!(p.chain_status(), ChainStatus::Disconnected);
-	assert!(
-		matches!(responses.next().now_or_never(), Some(None)),
+	std::assert_matches!(
+		responses.next().now_or_never(), Some(None),
 		"the disconnect must end the stream, not leave it pending",
 	);
 	assert!(

@@ -16,12 +16,10 @@ import kotlinx.coroutines.CompletableDeferred
  */
 class TrUAPISigningContext(
     override val requesterName: String,
+    override val requesterIconUrl: String,
     override val signingRequestBody: SigningRequestBody,
     override val signingAccount: SigningAccount,
 ) : SigningContext {
-    // Matches the native host, which has no icon for a product either.
-    override val requesterIconUrl: String = ""
-
     private val decision = CompletableDeferred<Boolean>()
 
     override suspend fun approve(sign: suspend () -> Result<SignedTransaction>): Result<Unit> {

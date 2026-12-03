@@ -18,14 +18,21 @@ pub trait Game: Send + Sync {
 	/// Replaces the reminder this product already holds. Served only to the
 	/// game product: any other product, or a host that cannot hold reminders,
 	/// gets `Unsupported`. A `startsAt` that is not in the future fails with
-	/// `StartsInPast`, and a reminder the host cannot hold fails as a host
-	/// failure carrying its reason.
+	/// `StartsInPast`.
+	///
+	/// The host asks the OS for what delivers the reminder on that device and
+	/// for the calendar, and adds the game to the calendar whatever the lead
+	/// time. A refusal of either, or any other reminder the host cannot hold,
+	/// fails as a host failure carrying its reason, and the host drops the
+	/// reminder the product held. The answer lists what the OS said about each
+	/// permission.
 	///
 	/// ```ts
 	/// const result = await truapi.game.remindNextGame({
 	///   startsAt: BigInt(Date.now() + 60_000),
 	/// });
 	/// assert(result.isOk(), "remindNextGame failed:", result);
+	/// console.log("calendar:", result.value.calendar);
 	/// ```
 	#[wire(id = 0)]
 	async fn remind_next_game(

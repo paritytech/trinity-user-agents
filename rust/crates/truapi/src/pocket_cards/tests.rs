@@ -4,7 +4,12 @@ use futures::{StreamExt, channel::mpsc::unbounded, executor::block_on};
 use tempfile::TempDir;
 
 use super::*;
-use crate::{Spawner, store::open_temporary_core_db, test_support::wait_until, time::ManualTimer};
+use crate::{
+	Spawner,
+	store::open_temporary_core_db,
+	test_support::wait_until,
+	time::{ManualTimer, RealTimer},
+};
 
 const LOYALTY: &str = "loyalty.dot";
 const PERSONHOOD: &str = "personhood.dot";
@@ -277,15 +282,29 @@ fn an_added_card_is_screened_like_a_product_would_address_it() {
 		block_on(cards.add(product(LOYALTY), "   ".into(), "Blank".into(), face("approved")));
 
 	assert_eq!(listed(&cards), vec![entry(LOYALTY, "caf\u{e9}", false)]);
-	assert!(matches!(refused, Err(PocketAddError::Refused { .. })));
+	std::assert_matches!(refused, Err(PocketAddError::Refused { .. }));
 }
 
 #[test]
-fn a_pinned_card_is_screened_like_an_added_one() {
-	let blank = PinnedPocketCard { card_id: "   ".into(), ..humanity() };
+fn every_host_pins_humanity_on_its_own_network() {
+	assert_eq!(
+		PinnedPocketCard::privileged("paseo").unwrap(),
+		vec![PinnedPocketCard {
+			product_id: product("peopl.paseo"),
+			card_id: "humanity".into(),
+			title: "Humanity".into(),
+		}]
+	);
+}
 
-	assert_eq!(humanity().screened().unwrap(), humanity());
-	assert!(blank.screened().is_err());
+#[test]
+fn a_privileged_card_is_one_a_product_could_address() {
+	// The product removes and renders its card by id, so an id that screening
+	// would rewrite leaves the pinned card out of the product's reach.
+	for card in PinnedPocketCard::privileged("dot").unwrap() {
+		assert_eq!(normalize_chat_identifier("cardId", &card.card_id).unwrap(), card.card_id);
+		assert_eq!(validate_chat_name("title", &card.title).unwrap(), card.title);
+	}
 }
 
 #[test]
@@ -399,4 +418,25 @@ fn the_newest_face_is_kept_at_most_every_interval_and_at_once_when_drawing_stops
 	faces.unbounded_send(drawn("4")).unwrap();
 	drop(faces);
 	wait_until(|| kept() == Some(face("4")), "the last face is kept as soon as drawing stops");
+}
+
+#[test]
+fn the_keeper_ends_when_drawing_stopped_before_it_read_the_last_face() {
+	// A render can draw a face and end before the keeper runs, and a panic
+	// in the keeper aborts a release build.
+	let (_dir, cards) = open(Vec::new());
+	add(&cards, LOYALTY, "stamps", "approved");
+	let (faces, drawn) = unbounded();
+	faces.unbounded_send((face("1"), cards.next_draw())).unwrap();
+	drop(faces);
+
+	block_on(cards.keep_faces(
+		product(LOYALTY),
+		"stamps".into(),
+		PocketCardSide::Front,
+		drawn,
+		Arc::new(RealTimer),
+	));
+
+	assert_eq!(kept_face(&cards, LOYALTY, "stamps"), Some(face("1")));
 }
