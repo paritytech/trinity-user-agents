@@ -690,9 +690,10 @@ before children, values before the drives that read them. The limits are per tre
 is dropped, and the tree draws without it rather than failing the stream:
 
 - A value is dropped when its id repeats an earlier value's, when its `period` is 0, when its `min` is above its `max`,
-  or past the first 8 values.
+  or past the first 32 values.
 - An input is dropped when its value already has an input of that kind, when it is a travel pan without an axis or with
-  a `distance` of 0, when it is a paint pan with a `per_step` of 0 or above 1000, or when its `commit_at` is above 1000.
+  a `distance` of 0, when it is a paint pan with a `per_step` of 0 or above 1000 or past the fourth paint pan in the
+  tree, or when its `commit_at` is above 1000.
 - A drive is dropped when its source names no remaining value, when its source is a clock with a period of 0, when its
   keyframes are empty, more than 16 or not strictly ascending in `at`, when a number in it is not finite, when a Bézier
   `x1` or `x2` lies outside `[0, 1]`, or past the first 64 drives.
