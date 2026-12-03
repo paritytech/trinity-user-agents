@@ -1,12 +1,16 @@
 //! Versioned wrappers for [`Signing`](crate::api::Signing) methods.
 //!
 //! v0.2 adds `ChainUnavailable` to `create_transaction`'s error. A v0.1
-//! caller gets `Unknown` with the same reason. The legacy-account method stays
-//! on v0.1, so a product that calls only it still reaches hosts without v0.2.
-//! It reports `ChainUnavailable` as `Unknown`.
+//! caller gets `Unknown` with the same reason.
+//!
+//! v0.3 removes `contacts` from `create_transaction`'s request. A v0.1 or v0.2
+//! caller still declares handles, and they are dropped: the host signs the call
+//! as given. The legacy-account method stays on v0.1, so a product that calls
+//! only it still reaches hosts without v0.2. It reports `ChainUnavailable` as
+//! `Unknown`.
 
 use crate::{
-	v01, v02,
+	v01, v02, v03,
 	versioned::{FromLatest, IntoLatest},
 };
 
@@ -26,28 +30,38 @@ truapi_macros::versioned_type! {
 	pub enum ProductAccountTxPayload {
 		V1 => v01::ProductAccountTxPayload,
 		V2 => v01::ProductAccountTxPayload,
+		V3 => v03::ProductAccountTxPayload,
 	}
 	pub enum HostCreateTransactionResponse {
 		V1 => v01::HostCreateTransactionResponse,
 		V2 => v01::HostCreateTransactionResponse,
+		V3 => v01::HostCreateTransactionResponse,
 	}
 	pub enum HostCreateTransactionError {
 		V1 => v01::HostCreateTransactionError,
 		V2 => v02::HostCreateTransactionError,
+		V3 => v02::HostCreateTransactionError,
 	}
 	pub enum LegacyAccountTxPayload { V1 => v01::LegacyAccountTxPayload }
 	pub enum HostCreateTransactionWithLegacyAccountResponse { V1 => v01::HostCreateTransactionWithLegacyAccountResponse }
 	pub enum HostCreateTransactionWithLegacyAccountError { V1 => v01::HostCreateTransactionError }
 }
 
-// The request and response keep their v0.1 shape. They still gain a V2
-// variant, because a method's version is uniform across its request, response
-// and error.
+// The response and error keep their v0.2 shape. They still gain a V3 variant,
+// because a method's version is uniform across its request, response and
+// error.
 
 impl IntoLatest for ProductAccountTxPayload {
 	fn into_latest(self) -> Self::Latest {
 		match self {
-			Self::V1(payload) | Self::V2(payload) => payload,
+			Self::V1(payload) | Self::V2(payload) => v03::ProductAccountTxPayload {
+				signer: payload.signer,
+				genesis_hash: payload.genesis_hash,
+				call_data: payload.call_data,
+				extensions: payload.extensions,
+				tx_ext_version: payload.tx_ext_version,
+			},
+			Self::V3(latest) => latest,
 		}
 	}
 }
@@ -55,14 +69,20 @@ impl IntoLatest for ProductAccountTxPayload {
 impl IntoLatest for HostCreateTransactionResponse {
 	fn into_latest(self) -> Self::Latest {
 		match self {
-			Self::V1(payload) | Self::V2(payload) => payload,
+			Self::V1(payload) | Self::V2(payload) | Self::V3(payload) => payload,
 		}
 	}
 }
 
 impl FromLatest for HostCreateTransactionResponse {
 	fn from_latest(latest: Self::Latest, target: u8) -> Self {
-		if target >= 2 { Self::V2(latest) } else { Self::V1(latest) }
+		if target >= 3 {
+			Self::V3(latest)
+		} else if target >= 2 {
+			Self::V2(latest)
+		} else {
+			Self::V1(latest)
+		}
 	}
 }
 
@@ -70,14 +90,20 @@ impl IntoLatest for HostCreateTransactionError {
 	fn into_latest(self) -> Self::Latest {
 		match self {
 			Self::V1(error) => error.into(),
-			Self::V2(latest) => latest,
+			Self::V2(latest) | Self::V3(latest) => latest,
 		}
 	}
 }
 
 impl FromLatest for HostCreateTransactionError {
 	fn from_latest(latest: Self::Latest, target: u8) -> Self {
-		if target >= 2 { Self::V2(latest) } else { Self::V1(latest.into_v01()) }
+		if target >= 3 {
+			Self::V3(latest)
+		} else if target >= 2 {
+			Self::V2(latest)
+		} else {
+			Self::V1(latest.into_v01())
+		}
 	}
 }
 

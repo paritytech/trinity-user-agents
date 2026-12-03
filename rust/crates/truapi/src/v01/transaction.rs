@@ -21,8 +21,11 @@ pub struct TxPayloadExtension {
 /// Contains everything the host needs to construct a signed extrinsic.
 /// The signer is a [`ProductAccountId`]; the host resolves the
 /// corresponding key pair through its account management layer.
+///
+/// v0.3 removed `contacts`, so the latest payload has no such field and
+/// `truapi::latest::ProductAccountTxPayload` is that one. This type keeps its
+/// field so a v0.1 or v0.2 frame still decodes.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ProductAccountTxPayload {
 	/// Product account that will sign the transaction.
 	pub signer: ProductAccountId,
