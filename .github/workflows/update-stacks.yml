@@ -63,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           projection='del(.sequence) | .chains |= map(del(.lightSpec.sha256, .lightSpec.url))'
-          for copy in $(git diff --name-only --diff-filter=M -- 'stacks/*.json' ':(exclude)stacks/light-specs/*'); do
+          for copy in $(git diff --name-only --diff-filter=M -- 'stacks/*.json' ':(exclude)stacks/light-specs/*' ':(exclude)stacks/*.build.json'); do
             head_payload="$(git show "HEAD:$copy" | jq -r .payload | base64 -d | jq -S "$projection")"
             if [ "$head_payload" = "$(jq -r .payload "$copy" | base64 -d | jq -S "$projection")" ]; then
               light_specs="stacks/light-specs/$(basename "$copy")"

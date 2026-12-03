@@ -23,7 +23,9 @@ use super::{
 };
 use crate::{
 	chain::ChainAccess,
-	stack_descriptor::{FETCH_TIMEOUT, local_file_id, pointer_of, read_local_descriptor},
+	stack_descriptor::{
+		FETCH_TIMEOUT, local_file_id, needs_reserved_values, pointer_of, read_local_descriptor,
+	},
 };
 
 /// A stack published at a URL: its pointer, for a built-in network the copy
@@ -150,10 +152,14 @@ impl NetworkSource {
 			},
 		};
 		match allow_reserved_values {
-			Some(AllowReservedValues { source }) if !needs_reserved_values(&stack) => bail!(
-				"{value} names none of Polkadot's genesis hashes or the dot TLD; run it without \
-				 {source}, which would pin it to its first copy"
-			),
+			Some(AllowReservedValues { source })
+				if !needs_reserved_values(stack.core.id(), &stack.descriptor) =>
+			{
+				bail!(
+					"{value} names none of Polkadot's genesis hashes or the dot TLD; run it without \
+					 {source}, which would pin it to its first copy"
+				)
+			},
 			Some(_) | None => Ok(stack),
 		}
 	}
@@ -275,15 +281,6 @@ impl Published {
 			reserved_values: network.reserved_values(),
 		}
 	}
-}
-
-/// Whether the core runs `stack` only when it is allowed reserved values, as
-/// a stack that names Polkadot's genesis hashes or the `dot` TLD is.
-fn needs_reserved_values(stack: &Stack) -> bool {
-	let unreserved = ReservedValuesPolicy::default();
-	let started =
-		truapi::platform::Stack::local(stack.core.id().to_owned(), &stack.descriptor, &unreserved);
-	matches!(started, Err(StackError::ReservedTld { .. } | StackError::ReservedGenesis { .. }))
 }
 
 /// `error`, naming the flag that allows a stack Polkadot's reserved values

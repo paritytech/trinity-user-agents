@@ -18,6 +18,7 @@ use trinity_stack::{
 use zeroize::Zeroizing;
 
 use crate::{
+	build_config::BuildConfig,
 	file_access::{self, FileAccess},
 	network::ensure_built_in_runnable,
 	stack_descriptor::{
@@ -66,10 +67,16 @@ pub enum StackCommand {
 	/// monitoring job can rely on the exit code. A stale copy is reported, not failed.
 	Verify {
 		/// A link, a URL or a local file.
-		stack: String,
+		#[arg(required_unless_present = "config")]
+		stack: Option<String>,
 		/// The public key the descriptor must be signed with.
-		#[arg(long)]
+		#[arg(long, conflicts_with = "config")]
 		key: Option<String>,
+		/// A host build config to check, with the descriptor copy it names in the same
+		/// directory, in place of a stack. Also exits non-zero when the core would refuse
+		/// the copy under the config, and reads no network.
+		#[arg(long, conflicts_with = "stack")]
+		config: Option<PathBuf>,
 	},
 	/// Fetch and verify a signed stack, and write the copy a host build ships.
 	///
@@ -113,7 +120,13 @@ pub async fn run(command: StackCommand) -> Result<()> {
 			let secret = secret.as_deref();
 			publish(&model, &generation, &out, secret, state.as_deref(), url.as_deref())
 		},
-		StackCommand::Verify { stack, key } => verify(&stack, key.as_deref()).await,
+		StackCommand::Verify { config: Some(config), .. } => verify_config(&config),
+		StackCommand::Verify { stack: Some(stack), key, config: None } => {
+			verify(&stack, key.as_deref()).await
+		},
+		StackCommand::Verify { stack: None, config: None, .. } => {
+			unreachable!("clap requires a stack or --config")
+		},
 		StackCommand::Bundle { stack, key, out, skip_same_projection, light_specs } => {
 			bundle(&stack, key.as_deref(), &out, skip_same_projection, light_specs.as_deref()).await
 		},
@@ -211,9 +224,24 @@ fn publish(
 
 async fn verify(stack: &str, key: Option<&str>) -> Result<()> {
 	let (pointer, bytes) = read_stack(stack, key).await?;
-	let bytes = bytes.as_slice();
+	print_report(stack, &pointer, &bytes)
+}
+
+/// Checks the build config at `path` with its descriptor copy, then prints the copy as
+/// [`verify`] prints a stack.
+fn verify_config(path: &Path) -> Result<()> {
+	let config = BuildConfig::read(path)?;
+	let copy_path = config.copy_path(path);
+	let copy = fs::read(&copy_path).with_context(|| format!("read {}", copy_path.display()))?;
+	config.check(&copy)?;
+	print_report(&copy_path.display().to_string(), config.pointer(), &copy)
+}
+
+/// Prints the descriptor in `bytes`, read under `pointer` from `stack`, with whether it is
+/// signed, stale or expired. Fails when it breaks a rule or is past `expiresAt`.
+fn print_report(stack: &str, pointer: &Pointer, bytes: &[u8]) -> Result<()> {
 	let accepted =
-		accept(&pointer, None, Fetched::Document(bytes), unix_now() as i64).map_err(refused)?;
+		accept(pointer, None, Fetched::Document(bytes), unix_now() as i64).map_err(refused)?;
 	// `signed` means a signature was checked against a key; `envelope` says the file carries one,
 	// so a signed stack read without `--key` is not mistaken for an unsigned one.
 	let envelope = matches!(Document::parse(bytes), Ok(Document::Envelope { .. }));

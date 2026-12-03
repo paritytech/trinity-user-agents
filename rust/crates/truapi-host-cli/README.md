@@ -1072,6 +1072,26 @@ script passes it for each stack with a `stacks/light-specs/<name>.json`, which
 the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
+A host build config names the one stack a build runs and the build's policy on
+reserved values, and sits next to that stack's descriptor copy. `stacks/` holds
+Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
+
+```json
+{
+  "$v": 1,
+  "name": "paseo-next-v2",
+  "link": "polkadotapp://stack?key=0x…&url=…",
+  "reservedValues": { "allowed": false }
+}
+```
+
+`name` is the copy's file name without `.json`, and `reservedValues` takes the
+fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
+`extraGenesisHashes` and `extraTlds`. `truapi-host stack verify --config
+stacks/nightly.build.json` checks a config and its copy together without the
+network, and exits non-zero when the core would refuse them or the copy has
+expired.
+
 ## Statement-store allowance
 
 The real statement store enforces per-account allowance. Before pairing, the
