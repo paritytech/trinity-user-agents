@@ -32,7 +32,7 @@ Aliases depend only on the person's key and the context. Honour's contexts are t
 /// What a vote is about. The Host shows it on the sheet.
 enum HonourSubject {
     /// A product, by its dotNS name, such as `chess.dot`.
-    Product(String),
+    Product(ProductId),
 }
 
 enum HonourDirection {
@@ -53,7 +53,7 @@ trait Honour {
 }
 
 enum HonourVoteError {
-    /// `subject` is not a valid dotNS name.
+    /// `subject` is a development `localhost` id, not a published product.
     InvalidSubject,
     /// A vote or clear on `subject`, or on the point that holds its vote, has no final status yet.
     InProgress,
@@ -118,8 +118,8 @@ enum HonourFailure {
 Products call them through the SDK:
 
 ```ts
-await truapi.honour.vote({ subject: { Product: "chess.dot" }, direction: "Up" });
-truapi.honour.statusSubscribe({ Product: "chess.dot" }).subscribe((status) => render(status));
+await truapi.honour.vote({ subject: { Product: asProductId("chess.dot") }, direction: "Up" });
+truapi.honour.statusSubscribe({ Product: asProductId("chess.dot") }).subscribe((status) => render(status));
 ```
 
 ### Subject id
@@ -132,7 +132,7 @@ blake2_256("honour/subject/product:" ++ name)
 
 `name` is the full dotNS name, lower-cased, such as `chess.dot`: the label, `.` and the network suffix. A `Person` subject can come later with the prefix `honour/subject/person:`. The subject doesn't contain the product that requests the vote or a category, because each of those would split one subject's score into several.
 
-The Host accepts only a valid dotNS name and shows it on the sheet.
+The core parses the name as a `ProductId` when it decodes the request, so a name that is not a dotNS name fails with `MalformedFrame`, as for any other request field that holds a product id. The Host rejects a development `localhost` id with `InvalidSubject` and shows the name on the sheet.
 
 ### Vote and clear
 
