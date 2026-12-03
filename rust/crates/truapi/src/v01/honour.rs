@@ -1,14 +1,16 @@
 use parity_scale_codec::{Decode, Encode};
 
+use crate::product_id::ProductId;
+
 /// What an Honour vote is about. The host shows it on the sheet.
 ///
-/// The subject id on chain is `blake2_256("honour/subject/product:" ++ name)`
-/// for a product, with the name lower-cased.
+/// The subject id on chain is `blake2_256("honour/subject/product:" ++ id)`
+/// for a product, with its normalized [`ProductId`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HonourSubject {
 	/// A product, by its full dotNS name, such as `chess.dot`.
-	Product(String),
+	Product(ProductId),
 }
 
 /// Which way a vote moves a subject's score.
@@ -38,7 +40,7 @@ pub struct HostHonourVoteRequest {
 /// user's votes with it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourVoteError {
-	/// The subject is not a valid dotNS name.
+	/// The subject is a development `localhost` id, not a published product.
 	InvalidSubject,
 	/// A vote or clear on the subject, or on the point it needs, has no final
 	/// status yet. Without a sheet when it is this product's; after one when
@@ -80,7 +82,7 @@ pub struct HostHonourClearRequest {
 /// user has seen a sheet that states it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourClearError {
-	/// The subject is not a valid dotNS name.
+	/// The subject is a development `localhost` id, not a published product.
 	InvalidSubject,
 	/// A vote or clear on the subject, or on the point of its vote,
 	/// has no final status yet. Without a sheet when it is this product's;
@@ -163,6 +165,6 @@ pub enum HostHonourStatusSubscribeItem {
 /// Error from [`crate::api::Honour::status_subscribe`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourStatusSubscribeError {
-	/// The subject is not a valid dotNS name.
+	/// The subject is a development `localhost` id, not a published product.
 	InvalidSubject,
 }
