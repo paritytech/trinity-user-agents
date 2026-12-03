@@ -3860,13 +3860,13 @@ mod bridge_lines {
 
 	#[test]
 	fn a_long_attribute_is_capped_on_this_path_too() {
-		let io_kind = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
+		let chain = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
 		let events = recorded(
-			CoreEvent::new(markers::WS_BRIDGE_READ_ERROR).text("io", io_kind),
+			CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain),
 		);
 		assert_eq!(events.len(), 1);
 		let CoreAttributeValue::Text { value } = &events[0].1[0].value else {
-			panic!("the io kind did not arrive as text");
+			panic!("the chain did not arrive as text");
 		};
 		assert_eq!(value.chars().count(), CORE_EVENT_TEXT_MAX_CHARS);
 	}
