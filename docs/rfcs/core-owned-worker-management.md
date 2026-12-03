@@ -10,7 +10,7 @@ status: draft
 
 Each host has one Rust `WorkerManager`. It starts a product’s worker on the first claim, publishes an execution when the
 worker can answer calls, and stops it on the last release. The engine supplies the platform-specific code to run the
-worker. [Tracking issue #2383](https://github.com/paritytech/trinity-user-agents/issues/2383)
+worker.
 
 ![The five worker calls shared by Swift, Kotlin and JavaScript, the Rust manager and engine traits, and where each platform runs product code.](assets/core-owned-worker-management/architecture.svg)
 
@@ -43,21 +43,21 @@ pub trait WorkerLaunch: Send + Sync {
 }
 ```
 
-Swift, Kotlin and JavaScript engines call `attempt.openExecution(…)`. Mobile engines attach a WebView using native
-bridge callbacks. On the web, the SDK connects the product worker to the Wasm host through a frame channel. The engine
-calls `attempt.moduleStarted()` when the product module starts and `attempt.failed(reason)` if startup fails or the
-worker later crashes. Only reports for the current attempt can change the worker’s state.
+Swift, Kotlin and JavaScript engines call `attempt.openExecution(…)`. In the current implementations, the iOS and
+Android engines attach a WebView using native bridge callbacks, and the web SDK connects the product worker to the Wasm
+host through a frame channel.
 
-When the manager retires an attempt, it closes its execution and calls `stop()` exactly once on the returned launch. The
-engine cancels pending startup work and disposes the worker it created. If the manager retires the attempt during
-`start`, it stops the launch as soon as `start` returns. An engine that fails before returning a launch cleans up any
-resources it acquired.
+The engine calls `attempt.moduleStarted()` when the product module starts and `attempt.failed(reason)` if startup fails
+or the worker later crashes. Only reports for the current attempt can change the worker’s state.
+
+When the manager retires an attempt, it closes any open execution and calls `launch.stop()` exactly once. The engine
+cancels any pending startup work and disposes any worker it created for that launch. An engine that fails before
+returning a launch cleans up any resources it acquired.
 
 ### Claims and observation
 
 A consumer takes a claim while it needs a product’s worker. Consumers of the same product share one worker and each
-releases its own claim. Observing a worker gives the consumer its current state and subsequent updates. On Android, a
-slow collector receives the latest available state.
+releases its own claim. Observing a worker gives the consumer its current state and subsequent updates.
 
 | Observed state       | Meaning                                                                  |
 | -------------------- | ------------------------------------------------------------------------ |
@@ -97,5 +97,4 @@ for try await tree in try execution.render(request) {
 
 ## Trade-offs
 
-Engines still fetch and start the product module. An engine implemented in Rust could run WebAssembly with Wasmi or
-JavaScript with QuickJS and use the same lifecycle and consumer APIs.
+Each engine is responsible for fetching and starting the product module.
