@@ -1,6 +1,6 @@
 //! Product-facing signing capability adapters.
 
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 use truapi::{
 	CallContext, CallError,
 	api::Signing,
@@ -91,6 +91,9 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 		cx: &CallContext,
 		request: ProductAccountTxPayload,
 	) -> Result<HostCreateTransactionResponse, CallError<HostCreateTransactionError>> {
+		if request.declares_contacts() {
+			warn!("create_transaction: ignoring the deprecated contacts the caller declared");
+		}
 		version(request)
 			.exec(|inner| async move {
 				debug!("create_transaction: requesting signing-host signature");

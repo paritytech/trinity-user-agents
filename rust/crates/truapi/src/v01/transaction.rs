@@ -34,8 +34,8 @@ pub struct ProductAccountTxPayload {
 	/// Version of the transaction extensions in `extensions`, as the runtime
 	/// numbers them.
 	pub tx_ext_version: u8,
-	/// Contact handles the caller declared. Deprecated: v0.3 drops this field
-	/// and signs the call as given, so the host no longer acts on it.
+	/// Contact handles the caller declared. Deprecated: the host ignores them
+	/// and signs the call as given. v0.3 drops the field.
 	pub contacts: Vec<ContactHandle>,
 }
 
@@ -78,8 +78,7 @@ pub enum HostCreateTransactionError {
 		/// Human-readable failure reason.
 		reason: String,
 	},
-	/// A contact handle is unknown, missing from the call, or used without
-	/// being declared. One error for all three, so it does not reveal whether
-	/// a handle is current.
+	/// Deprecated: the host ignores the `contacts` a caller declares, so no
+	/// call fails with this.
 	UnknownContact,
 }

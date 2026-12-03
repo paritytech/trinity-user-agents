@@ -45,6 +45,17 @@ truapi_macros::versioned_type! {
 	pub enum HostCreateTransactionWithLegacyAccountError { V1 => v01::HostCreateTransactionError }
 }
 
+impl ProductAccountTxPayload {
+	/// Whether the caller filled the deprecated `contacts` field, which the host
+	/// ignores.
+	pub fn declares_contacts(&self) -> bool {
+		match self {
+			Self::V1(payload) | Self::V2(payload) => !payload.contacts.is_empty(),
+			Self::V3(_) => false,
+		}
+	}
+}
+
 // The response and error keep their v0.2 shape. They still gain a V3 variant,
 // because a method's version is uniform across its request, response and
 // error.
