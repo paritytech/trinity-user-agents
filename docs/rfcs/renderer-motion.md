@@ -153,13 +153,14 @@ pub enum Moves {
         /// When a step completes. Absent is `OnRelease`.
         settle: Option<Settle>,
     },
-    /// One step per `per_step` per mille of the node painted with `brush`. The painted cells are kept for the node to
-    /// draw and a material to read.
+    /// One step per `per_step` per mille of the node painted with `brush`. The stroke is kept for the node to draw and
+    /// a material to read.
     Paint {
         /// The tip the finger paints with.
         brush: Brush,
-        /// Per mille of the node painted for one step.
-        per_step: u16,
+        /// Per mille of the node painted for one step. Absent never completes a step: the value reads the covered
+        /// share as a fraction of one step.
+        per_step: Option<u16>,
     },
 }
 
@@ -219,7 +220,7 @@ pub enum Animation {
 }
 ```
 
-The product moves a value with one item on the `render` stream, beside the trees:
+The product moves a value, and asks for a painted stroke, with items on the `render` stream beside the trees:
 
 ```rust
 pub enum RendererNode {
@@ -232,6 +233,12 @@ pub enum RendererNode {
         /// How the host moves the value to `value`. Absent jumps.
         animation: Option<Animation>,
     },
+    /// Asks for the stroke painted on the value with this id, answered once with `MotionEvent::Mask` on the value's
+    /// action. Sent on `render` beside trees; inside a tree it draws nothing.
+    SnapshotMask {
+        /// The `Value::id` whose stroke to send.
+        id: String,
+    },
 }
 ```
 
@@ -242,7 +249,7 @@ step down (for example, imagine a slider). A pan moves it continuously, one step
 `per_step` of the node painted, within `max_steps_per_gesture` of where it began. Travel is reversible, so by default
 its steps complete on release: the value rests on the step nearer where the pan began, or on the next one once it has
 covered `commit_at` of the way to it. A travel that settles `OnReach` completes a step the moment the value reaches it,
-and the finger moves nothing more until it lifts; a release before the step still rests by `commit_at`. A painted cell
+and the finger moves nothing more until it lifts; a release before the step still rests by `commit_at`. A painted stroke
 stays painted, so a paint step completes the moment the share reaches it, finger down or not, and a release before that
 rests on the step it has passed. A value moves within `min` and `max`: travel holds at a bound while the finger goes on
 and a release rests inside them, a paint step past a bound does not occur, and a tap or an accessibility action at a
@@ -265,7 +272,9 @@ A value lives as long as its id is in the tree on one render stream:
 - A `SetValue` to the step the value rests on moves nothing and reports nothing.
 - An input during a move takes the value from where the host draws it: a finger catches a value on its way to a rest,
   and a tap counts one step from the rest the value was heading to. The abandoned rest reports nothing.
-- `SetValue` travels on the same stream as trees, so it never overtakes the tree that declares its id.
+- `SnapshotMask` answers with the stroke as the host has it when it processes the item, so a stroke still under a finger
+  is not in it. It is dropped when its id names no value with a paint pan, or when the value declares no action.
+- `SetValue` and `SnapshotMask` travel on the same stream as trees, so neither overtakes the tree that declares its id.
 
 ### Painting
 
@@ -276,8 +285,8 @@ however drives move it, and paints the brush along the path between consecutive 
 - A mask texture at the host's drawing resolution, a round tip of the brush's radius with round joins. It erases the
   node and fills `ImageRef::Mask`, and it is what the person sees.
 - The core's grid of cells over the node, 128 along the longer side and `max(1, round(128 × short / long))` along the
-  other. A cell is painted when its centre lies within the brush's radius of the path. The grid alone decides the share,
-  the painted cells over all cells, so every host counts the same.
+  other. A cell is marked covered when its centre lies within the brush's radius of the path. The grid alone decides the
+  share, the covered cells over all cells, so every host counts the same.
 
 The value follows the share, so a drive from the value can fade a hint or brighten the prize as the cover clears. How
 the rest of the node disappears is the product's drive, such as its `Opacity` from 1 at one step to 0 at the next. Both
@@ -297,7 +306,10 @@ pub enum ImageRef {
 }
 ```
 
-The content under a painted node is in the tree, so the host has it before it is revealed.
+The content under a painted node is in the tree, so the host has it before it is revealed. A pad the person draws on is
+a paint pan with `claim: Any` and no `per_step` over ink-coloured content: the host keeps the stroke for the stream, and
+the product fetches it with `SnapshotMask` when it wants it, such as on a Done button, and shows it again later as an
+`Image` with an inline source.
 
 ### Drives
 
@@ -608,6 +620,11 @@ pub enum MotionEvent {
     },
     /// Something else took the press, and the value returned to where the pan began.
     Cancelled,
+    /// The stroke a `SnapshotMask` asked for.
+    Mask {
+        /// A one-channel PNG at the host's drawing resolution, 1 painted and 0 not.
+        image: Vec<u8>,
+    },
 }
 ```
 
@@ -634,7 +651,7 @@ pub enum MotionFeature {
     Tap,
     /// `Input::Pan` with `Moves::Travel`.
     Travel,
-    /// `Input::Pan` with `Moves::Paint`.
+    /// `Input::Pan` with `Moves::Paint`, and `SnapshotMask`.
     Paint,
     /// `Source::Tilt`.
     Tilt,
@@ -660,6 +677,7 @@ The split, by concern:
 | Stepping a value on a tap or an accessibility action                  | Core  |
 | Counting the share a pan painted, on the grid                         | Core  |
 | Encoding and deduplicating `MotionEvent`s                             | Core  |
+| Encoding the stroke a `SnapshotMask` asks for                         | Host  |
 | Choosing the haptics a frame plays                                    | Core  |
 | Recognizing taps and pans, and sharing touches with the surface       | Host  |
 | Playing an animation to a rest the core chose                         | Host  |
@@ -673,8 +691,9 @@ draws the body, before it draws, and the object answers in that call with the va
 the actions to send. The host reports when an animation finishes, and the core decides whether that is a `Settled`.
 
 A tree that arrives during a touch keeps the touch. The host re-measures the node, maps later samples into its new frame
-and converts further travel at its new size, while the travel counted and the cells painted so far stand. A sample
-outside the node's bounds paints nothing, and `Pressed` follows the finger as it would on any other move.
+and converts further travel at its new size, while the travel counted, the stroke painted and the cells covered so far
+stand. A sample outside the node's bounds paints nothing, and `Pressed` follows the finger as it would on any other
+move.
 
 The core checks each tree before a host draws it, beside its check of inline images, visiting nodes depth first, parents
 before children, values before the drives that read them. The limits are per tree, which is one body. What fails a check
@@ -691,7 +710,8 @@ is dropped, and the tree draws without it rather than failing the stream:
 - A `Driven` argument that fails a drive's check makes its `Materials` node fall back with `InvalidStack`, as any wrong
   argument does.
 - A transition is dropped when its id repeats an earlier transition's, or past the first 16 transitions.
-- A `SetValue` is dropped when its id names no value in the current tree.
+- A `SetValue` is dropped when its id names no value in the current tree, and a `SnapshotMask` when its id names no
+  value with a paint pan or the value declares no action.
 
 Each surface owns at most one axis, along which its own scrolling or dismissal moves:
 
@@ -962,7 +982,7 @@ the cover is erased it moves to 1, which fades out the rest.
 ```
 
 The cover is erased under the finger on the device, and the value is the share erased, so a hint could fade from it. The
-material reads the painted cells to draw flaking edges, and without materials the plain `Cover` is erased the same way.
+material reads the painted stroke to draw flaking edges, and without materials the plain `Cover` is erased the same way.
 The product hears `Settled { value: 1 }` once and keeps the result in its own state, so the cover starts at 1 on the
 next stream. A tap reveal is the same value with `{ tap: {} }` among its inputs, and a dissolve is a material's
 threshold driven from the value through a `Driven` argument.
