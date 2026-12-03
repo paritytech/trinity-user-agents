@@ -72,8 +72,10 @@ pub struct Value {
     pub id: String,
     /// The step the value starts on when its id first appears on a stream. Later trees do not move it.
     pub initial: i32,
-    /// The shape of the value's range. Absent is open: no ends and no wrap.
-    pub range: Option<Range>,
+    /// The lowest step the value may reach. Absent is unbounded.
+    pub min: Option<i32>,
+    /// The highest step the value may reach. Absent is unbounded.
+    pub max: Option<i32>,
     /// How the host moves the value to a rest an input or an accessibility action chose. Absent jumps.
     pub animation: Option<Animation>,
     /// What on this node moves the value. At most one of each kind.
@@ -84,22 +86,6 @@ pub struct Value {
     pub label: Option<String>,
     /// What the host plays as an input moves the value. Absent plays nothing.
     pub haptics: Option<Haptics>,
-}
-
-/// Where a value may be.
-pub enum Range {
-    /// Ends the value holds at. Either may be absent.
-    Ended {
-        /// The lowest step the value may reach.
-        min: Option<i32>,
-        /// The highest step the value may reach.
-        max: Option<i32>,
-    },
-    /// Drives read the value modulo this many steps, and it never ends.
-    Cyclic {
-        /// Steps in one cycle, at least 1.
-        period: u32,
-    },
 }
 
 /// Haptics an input's motion plays.
@@ -258,9 +244,9 @@ its steps complete on release: the value rests on the step nearer where the pan 
 covered `commit_at` of the way to it. A travel that settles `OnReach` completes a step the moment the value reaches it,
 and the finger moves nothing more until it lifts; a release before the step still rests by `commit_at`. A painted cell
 stays painted, so a paint step completes the moment the share reaches it, finger down or not, and a release before that
-rests on the step it has passed. An `Ended` value moves within its ends: travel holds at an end while the finger goes on
-and a release rests inside them, a paint step past an end does not occur, and a tap or an accessibility action at an end
-moves nothing and reports nothing. A `Cyclic` value wraps instead. A value carries at most one `Tap` and one `Pan`.
+rests on the step it has passed. A value moves within `min` and `max`: travel holds at a bound while the finger goes on
+and a release rests inside them, a paint step past a bound does not occur, and a tap or an accessibility action at a
+bound moves nothing and reports nothing. A value carries at most one `Tap` and one `Pan`.
 
 A value's `haptics` play on its inputs. `step` plays only under a finger, never while an animation moves the value, so a
 spring that overshoots its rest does not tick. For a paint pan a step is every `per_step` of the node painted, as for a
@@ -270,12 +256,12 @@ haptics, or where the person turned them off, plays none, and reduced motion doe
 
 A value lives as long as its id is in the tree on one render stream:
 
-- `initial` applies once, without animating and clamped to an `Ended` range, when a tree first carries the id on a
-  stream. A tree that repeats the id leaves the value where the host has it, whatever its `initial`. A tree that leaves
-  the id out discards the value, and a tree that brings it back starts it again.
+- `initial` applies once, without animating and clamped to the bounds, when a tree first carries the id on a stream. A
+  tree that repeats the id leaves the value where the host has it, whatever its `initial`. A tree that leaves the id out
+  discards the value, and a tree that brings it back starts it again.
 - `SetValue` moves the value to its step with its `animation`, from where the host draws it, interrupting a move in
-  progress. The step is clamped to an `Ended` range or wrapped by a `Cyclic` one, as an input's is. One that arrives
-  while a finger holds the value waits until the finger's rest. One that names no value in the current tree is dropped.
+  progress. The step is clamped to the bounds, as an input's is. One that arrives while a finger holds the value waits
+  until the finger's rest. One that names no value in the current tree is dropped.
 - A `SetValue` to the step the value rests on moves nothing and reports nothing.
 - An input during a move takes the value from where the host draws it: a finger catches a value on its way to a rest,
   and a tap counts one step from the rest the value was heading to. The abandoned rest reports nothing.
@@ -328,8 +314,13 @@ pub struct Drive {
 
 /// What a drive reads.
 pub enum Source {
-    /// A `Value::id` in the same tree, modulo the period of a `Cyclic` value.
-    Value(String),
+    /// A value in the same tree, read modulo `period`.
+    Value {
+        /// The `Value::id`.
+        id: String,
+        /// Steps in one cycle of the reading. Absent reads the count as it is.
+        period: Option<u32>,
+    },
     /// The device's tilt about one axis, as a material's `sl_tilt` reads it. `Horizontal` is the tilt left and right,
     /// gamma over 90, from -1 to 1. `Vertical` is the tilt forward and back, beta over 90, from -2 to 2 and not
     /// clipped. Both along the device's own axes.
@@ -689,14 +680,14 @@ The core checks each tree before a host draws it, beside its check of inline ima
 before children, values before the drives that read them. The limits are per tree, which is one body. What fails a check
 is dropped, and the tree draws without it rather than failing the stream:
 
-- A value is dropped when its id repeats an earlier value's, when its `period` is 0, when its `min` is above its `max`,
-  or past the first 32 values.
+- A value is dropped when its id repeats an earlier value's, when its `min` is above its `max`, or past the first 32
+  values.
 - An input is dropped when its value already has an input of that kind, when it is a travel pan without an axis or with
   a `distance` of 0, when it is a paint pan with a `per_step` of 0 or above 1000 or past the fourth paint pan in the
   tree, or when its `commit_at` is above 1000.
-- A drive is dropped when its source names no remaining value, when its source is a clock with a period of 0, when its
-  keyframes are empty, more than 16 or not strictly ascending in `at`, when a number in it is not finite, when a Bézier
-  `x1` or `x2` lies outside `[0, 1]`, or past the first 64 drives.
+- A drive is dropped when its source names no remaining value, when its source is a value or a clock with a period of 0,
+  when its keyframes are empty, more than 16 or not strictly ascending in `at`, when a number in it is not finite, when
+  a Bézier `x1` or `x2` lies outside `[0, 1]`, or past the first 64 drives.
 - A `Driven` argument that fails a drive's check makes its `Materials` node fall back with `InvalidStack`, as any wrong
   argument does.
 - A transition is dropped when its id repeats an earlier transition's, or past the first 16 transitions.
@@ -740,14 +731,14 @@ host ignores it. Each shows what the product declares, what the host does on its
 
 ### Animation on tap
 
-A heart that pops on each tap. The value counts taps, and a period of 1 makes every step replay the same keyframes.
+A heart that pops on each tap. The value counts taps, and the drive reads it with a period of 1, so every step replays
+the same keyframes.
 
 ```tsx
 <Box
   value={{
     id: "like",
     initial: likes,
-    range: { cyclic: { period: 1 } },
     inputs: [{ tap: {} }],
     animation: { timed: [400, "Linear"] },
     action: "like",
@@ -755,7 +746,7 @@ A heart that pops on each tap. The value counts taps, and a period of 1 makes ev
   onValue={(event) => event.tag === "Settled" && setLikes(event.value)}
   drive={[
     {
-      source: { value: "like" },
+      source: { value: { id: "like", period: 1 } },
       property: "Scale",
       keyframes: [
         { at: 0, value: 1 },
@@ -792,7 +783,6 @@ swap at the quarter turn, where the card is edge-on.
   value={{
     id: "turn",
     initial: side,
-    range: { cyclic: { period: 2 } },
     animation: { spring: [500, 150] },
     action: "turn",
     label: "Turn over",
@@ -812,7 +802,7 @@ swap at the quarter turn, where the card is edge-on.
 </Box>;
 
 const turn = (from: number) => ({
-  source: { value: "turn" },
+  source: { value: { id: "turn", period: 2 } },
   property: "RotationY",
   keyframes: [
     { at: 0, value: from },
@@ -820,7 +810,7 @@ const turn = (from: number) => ({
   ],
 });
 const shown = (atRest: number) => ({
-  source: { value: "turn" },
+  source: { value: { id: "turn", period: 2 } },
   property: "Opacity",
   keyframes: [
     { at: 0, value: atRest },
@@ -830,8 +820,9 @@ const shown = (atRest: number) => ({
 });
 ```
 
-The host turns the card under the finger and springs it to the nearest side. A button that calls `setValue` moves the
-value one step, and the host animates the same turn and reports `Settled`, which sets `side`.
+The host turns the card under the finger and springs it to the nearest side. `side` counts turns and the face shown is
+`side % 2`; the drives never see the count, since they read the value with a period of 2. A button that calls `setValue`
+moves the value one step, and the host animates the same turn and reports `Settled`, which sets `side`.
 
 ### Dragging to confirm
 
@@ -844,7 +835,8 @@ moves it one step.
     value={{
       id: "confirm",
       initial: confirmed ? 1 : 0,
-      range: { ended: { min: 0, max: 1 } },
+      min: 0,
+      max: 1,
       animation: { spring: [300, 0] },
       action: "confirm",
       label: "Confirm",
@@ -860,7 +852,7 @@ moves it one step.
     }}
     onValue={(event) => event.tag === "Settled" && event.value === 1 && confirm()}
     drive={{
-      source: { value: "confirm" },
+      source: { value: { id: "confirm" } },
       property: { translation: { axis: "Horizontal", unit: "ParentRoom" } },
       keyframes: [
         { at: 0, value: 0 },
@@ -943,7 +935,8 @@ the cover is erased it moves to 1, which fades out the rest.
     value={{
       id: "cover",
       initial: revealed ? 1 : 0,
-      range: { ended: { min: 0, max: 1 } },
+      min: 0,
+      max: 1,
       animation: { timed: [300, { cubicBezier: [0.42, 0, 0.58, 1] }] },
       action: "cover",
       label: "Reveal",
@@ -951,7 +944,7 @@ the cover is erased it moves to 1, which fades out the rest.
     }}
     onValue={(event) => event.tag === "Settled" && event.value === 1 && setRevealed(true)}
     drive={{
-      source: { value: "cover" },
+      source: { value: { id: "cover" } },
       property: "Opacity",
       keyframes: [
         { at: 0, value: 1 },
