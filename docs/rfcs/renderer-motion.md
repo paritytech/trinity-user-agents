@@ -715,7 +715,9 @@ draws at the values the host has, and accessibility actions still work.
   stream.
 - The sources a drive reads and the inputs that move a value are closed sets in this version.
 - Particles are out of scope. Each one needs its own birth and lifetime, which is state the host would own, and nothing
-  here holds host state beyond a value and a stroke.
+  here holds host state beyond a value and a stroke. A later proposal can add them as a shader fed by a source that
+  reads the seconds since a value's rest and a mask image that carries each pixel's age, or as an emitter the host
+  simulates.
 
 ## Open questions
 
