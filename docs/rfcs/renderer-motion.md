@@ -358,8 +358,11 @@ pub enum DrivenProperty {
     RotationY,
     /// Rotation in the plane, in degrees.
     RotationZ,
-    /// Scale factor about the node's center.
-    Scale,
+    /// Scale factor about the node's center, along one axis or both.
+    Scale {
+        /// The axis to scale along. Absent scales both.
+        axis: Option<Axis>,
+    },
     /// 0 to 1, multiplied with `Modifier::Opacity`.
     Opacity,
     /// An offset along one axis, towards the end or the bottom. In `ParentRoom`, 0 is the start and 1 the far end.
@@ -787,7 +790,7 @@ the same keyframes.
   drive={[
     {
       source: { value: { id: "like", period: 1 } },
-      property: "Scale",
+      property: { scale: {} },
       keyframes: [
         { at: 0, value: 1 },
         { at: 0.3, value: 1.3 },
@@ -796,7 +799,7 @@ the same keyframes.
     },
     {
       source: { pressed: { animation: { spring: [200, 0] } } },
-      property: "Scale",
+      property: { scale: {} },
       keyframes: [
         { at: 0, value: 1 },
         { at: 1, value: 0.9 },
