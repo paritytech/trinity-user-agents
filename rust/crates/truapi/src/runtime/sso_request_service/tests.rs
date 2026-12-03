@@ -1,8 +1,6 @@
 use super::*;
 use crate::{
-	host_logic::session_times::{
-		KEY_ROTATION_INTERVAL_SECS, SESSION_LIFETIME_SECS, SessionTimes, StoredSessionTimes,
-	},
+	host_logic::session_times::{SESSION_LIFETIME_SECS, SessionTimes, StoredSessionTimes},
 	platform::{AuthState, CoreStorage, ProductId},
 	runtime::{HostRole, ProductRuntimeHost, allowances},
 	test_support::{
@@ -232,7 +230,6 @@ fn login_store_notifications_follow_the_persisted_value() {
 			ProductRuntimeHost::new_compat_with_pairing(platform, Spawner::for_test());
 		let host = pairing.session().clone();
 		let session = sso_session_info();
-		let paired_at = current_unix_secs();
 		let generation = host.begin_login_attempt();
 		let (release, pause) = oneshot::channel();
 		*storage.write_pause.lock().unwrap() = Some((CoreStorageKey::AuthSession, pause));
@@ -252,13 +249,12 @@ fn login_store_notifications_follow_the_persisted_value() {
 		let login = block_on(login);
 		let mut values = storage.values.lock().unwrap().clone();
 		let times = values.remove(&CoreStorageKey::SessionTimes.encode());
-		let keys_fresh = matches!(
+		let times_recorded = matches!(
 			SessionTimes::from_stored(times.as_deref(), session.sso.as_ref().unwrap()),
-			StoredSessionTimes::Current(times)
-				if !times.is_rotation_due(paired_at + KEY_ROTATION_INTERVAL_SECS)
+			StoredSessionTimes::Current(_)
 		);
 		assert_eq!(
-			(login, host.session_state.current(), values, keys_fresh),
+			(login, host.session_state.current(), values, times_recorded),
 			(
 				Ok(!changed),
 				(!changed).then_some(session),
@@ -906,7 +902,7 @@ fn a_stored_session_past_its_lifetime_is_cleared_with_its_grants() {
 		let (platform, host) = stored_session_host(storage.clone());
 		let session = sso_session_info();
 		let sso = session.sso.as_ref().unwrap();
-		let times = SessionTimes::paired(sso, current_unix_secs() - age).to_stored();
+		let times = SessionTimes::new(sso, current_unix_secs() - age).to_stored();
 		let stored = BTreeMap::from([
 			(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&session)),
 			(CoreStorageKey::SessionTimes.encode(), times),
@@ -949,7 +945,7 @@ fn a_stored_session_past_its_lifetime_is_cleared_with_its_grants() {
 }
 
 #[test]
-fn a_session_stored_before_times_were_kept_stays_signed_in_and_is_due_for_a_key_change() {
+fn a_session_stored_before_times_were_kept_stays_signed_in_and_starts_its_lifetime() {
 	let storage = Arc::new(CleanupStorage::default());
 	let (_, host) = stored_session_host(storage.clone());
 	let session = sso_session_info();
@@ -975,10 +971,10 @@ fn a_session_stored_before_times_were_kept_stays_signed_in_and_is_due_for_a_key_
 		(
 			host.session_state.current(),
 			values.get(&CoreStorageKey::AuthSession.encode()),
-			times.is_rotation_due(first_seen),
 			times.is_expired(first_seen + SESSION_LIFETIME_SECS - 60),
+			times.is_expired(first_seen + SESSION_LIFETIME_SECS),
 		),
-		(Some(session.clone()), Some(&blob), true, false),
+		(Some(session.clone()), Some(&blob), false, true),
 		"the restore leaves the session blob as it was, and the lifetime starts when the session is first seen"
 	);
 }
@@ -988,7 +984,7 @@ fn times_a_newer_core_wrote_are_left_alone_and_never_end_the_session() {
 	let storage = Arc::new(CleanupStorage::default());
 	let (_, host) = stored_session_host(storage.clone());
 	let session = sso_session_info();
-	let mut newer = SessionTimes::paired(
+	let mut newer = SessionTimes::new(
 		session.sso.as_ref().unwrap(),
 		current_unix_secs() - SESSION_LIFETIME_SECS,
 	)
@@ -1019,7 +1015,7 @@ fn an_expired_restore_leaves_a_session_another_tab_committed_meanwhile() {
 			(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&expired)),
 			(
 				CoreStorageKey::SessionTimes.encode(),
-				SessionTimes::paired(
+				SessionTimes::new(
 					expired.sso.as_ref().unwrap(),
 					current_unix_secs() - SESSION_LIFETIME_SECS,
 				)
@@ -1037,7 +1033,7 @@ fn an_expired_restore_leaves_a_session_another_tab_committed_meanwhile() {
 		if other_tab_wrote_times {
 			storage.values.lock().unwrap().insert(
 				CoreStorageKey::SessionTimes.encode(),
-				SessionTimes::paired(committed.sso.as_ref().unwrap(), current_unix_secs())
+				SessionTimes::new(committed.sso.as_ref().unwrap(), current_unix_secs())
 					.to_stored(),
 			);
 		}
@@ -1062,7 +1058,7 @@ fn a_failed_times_delete_does_not_hold_back_the_session_deletion() {
 		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
 		(
 			CoreStorageKey::SessionTimes.encode(),
-			SessionTimes::paired(signed_out.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
+			SessionTimes::new(signed_out.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
 		),
 	]);
 	*storage.failure.lock().unwrap() = Some(CoreStorageKey::SessionTimes);
@@ -1126,7 +1122,7 @@ fn an_expired_restore_leaves_a_session_committed_while_it_reads_the_times() {
 		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&expired)),
 		(
 			CoreStorageKey::SessionTimes.encode(),
-			SessionTimes::paired(
+			SessionTimes::new(
 				expired.sso.as_ref().unwrap(),
 				current_unix_secs() - SESSION_LIFETIME_SECS,
 			)
@@ -1165,7 +1161,7 @@ fn signing_out_keeps_the_times_of_a_session_committed_after_its_deletion() {
 		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
 		(
 			CoreStorageKey::SessionTimes.encode(),
-			SessionTimes::paired(signed_out.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
+			SessionTimes::new(signed_out.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
 		),
 	]);
 	let committed = other_pairing();
@@ -1173,7 +1169,7 @@ fn signing_out_keeps_the_times_of_a_session_committed_after_its_deletion() {
 		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&committed)),
 		(
 			CoreStorageKey::SessionTimes.encode(),
-			SessionTimes::paired(committed.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
+			SessionTimes::new(committed.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
 		),
 	]);
 	*storage.write_after_clear.lock().unwrap() =

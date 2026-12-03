@@ -1287,9 +1287,8 @@ pub enum CoreStorageKey {
 		/// The stack's `stack_id`, the key in its link.
 		stack_id: String,
 	},
-	/// When the pairing host's paired session began and when its keys last
-	/// changed. Kept beside [`Self::AuthSession`] rather than inside it, and
-	/// shared the same way.
+	/// When the pairing host's paired session began. Kept beside
+	/// [`Self::AuthSession`] rather than inside it, and shared the same way.
 	#[codec(index = 18)]
 	SessionTimes,
 }

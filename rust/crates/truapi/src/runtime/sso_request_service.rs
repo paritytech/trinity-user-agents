@@ -513,7 +513,7 @@ impl SsoRequestService {
 				return Err(StoredSessionActivationError::Expired);
 			},
 			Some((sso, StoredSessionTimes::Replaceable)) => {
-				self.write_session_times(SessionTimes::first_seen(sso, now)).await;
+				self.write_session_times(SessionTimes::new(sso, now)).await;
 			},
 			Some((_, StoredSessionTimes::Current(_) | StoredSessionTimes::Unreadable)) | None => {},
 		}
@@ -558,7 +558,7 @@ impl SsoRequestService {
 		};
 		match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
 			Ok(stored) if stored.as_deref() == Some(blob) => {
-				self.write_session_times(SessionTimes::paired(sso, current_unix_secs())).await;
+				self.write_session_times(SessionTimes::new(sso, current_unix_secs())).await;
 			},
 			Ok(_) => {},
 			Err(error) => warn!(reason = %error.reason, "session times write skipped"),

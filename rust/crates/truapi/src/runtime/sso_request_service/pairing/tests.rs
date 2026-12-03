@@ -1,15 +1,14 @@
 use super::*;
 use crate::{
-	host_logic::session_times::{KEY_ROTATION_INTERVAL_SECS, SessionTimes, StoredSessionTimes},
+	host_logic::session_times::{SessionTimes, StoredSessionTimes},
 	host_rpc_client::HostRpcClient,
 	platform::{AuthState, ChainProvider, CoreStorage, CoreStorageKey},
 	runtime::{HostRole, ProductRuntimeHost, sso_request_service::SsoRequestService},
 	test_support::{
-		MemoryCoreStorage, StubPlatform, core_storage_test_key, pairing_device_from_deeplink, peer_statement_keypair,
-		runtime_config, session_info, signed_test_statement, stub_platform, subscribe_ack_frame,
-		wallet_device_encryption_public_key, wallet_handshake_statement,
+		MemoryCoreStorage, StubPlatform, core_storage_test_key, pairing_device_from_deeplink,
+		peer_statement_keypair, runtime_config, session_info, signed_test_statement, stub_platform,
+		subscribe_ack_frame, wallet_device_encryption_public_key, wallet_handshake_statement,
 	},
-	unix_time::current_unix_secs,
 };
 use truapi::{
 	CallContext,
@@ -464,7 +463,7 @@ fn request_login_surfaces_wallet_failure_status() {
 }
 
 #[test]
-fn successful_pairing_deletes_the_pairing_device_identity_and_records_new_keys() {
+fn successful_pairing_deletes_the_pairing_device_identity_and_records_its_times() {
 	let storage = Arc::new(MemoryCoreStorage::default());
 	let platform = Arc::new(StubPlatform {
 		pairing_success_response: true,
@@ -473,7 +472,6 @@ fn successful_pairing_deletes_the_pairing_device_identity_and_records_new_keys()
 	});
 	let host =
 		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
-	let paired_at = current_unix_secs();
 	let cx = CallContext::default();
 	let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
 
@@ -482,21 +480,20 @@ fn successful_pairing_deletes_the_pairing_device_identity_and_records_new_keys()
 	assert_eq!(response, HostRequestLoginResponse::V1(api::HostRequestLoginResponse::Success));
 	let session = host.test_session_state().current().expect("paired session should be active");
 	let read = |key| futures::executor::block_on(storage.read_core_storage(key)).unwrap();
-	let keys_fresh = matches!(
+	let times_recorded = matches!(
 		SessionTimes::from_stored(
 			read(CoreStorageKey::SessionTimes).as_deref(),
 			session.sso.as_ref().unwrap(),
 		),
-		StoredSessionTimes::Current(times)
-			if !times.is_rotation_due(paired_at + KEY_ROTATION_INTERVAL_SECS)
+		StoredSessionTimes::Current(_)
 	);
 	assert_eq!(
 		(
 			read(CoreStorageKey::PairingDeviceIdentity).is_some(),
-			keys_fresh,
+			times_recorded,
 		),
 		(false, true),
-		"pairing must not leave a second copy of the session keys, and its keys start fresh"
+		"pairing must not leave a second copy of the session keys, and records when it paired"
 	);
 }
 
