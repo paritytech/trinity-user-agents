@@ -28,10 +28,10 @@ The icon of a version 2 `createRoom` (`icon?: ImageSource`), the icon change of 
 PNG, JPEG or WebP bytes of at most 64 KiB, the CID of a Bulletin preimage, or a path in the product's archive. Any other
 value fails the screen and fails `createRoom` with `Unknown`.
 
-Version 1 room creation still accepts the same icon inputs, on the same wire. An inline PNG, JPEG or WebP image sent as
-a `data:` URL with a Base64 payload is preserved and reaches the host as an `ImageSource` with the same bytes. If a
-version 1 request supplies an `https` URL, an inline GIF or AVIF image, or a `data:` URL without a Base64 payload, the
-room is created without a custom icon.
+Version 1 room creation keeps its wire and its icon rules: an icon those rules refuse still fails `createRoom`. Of the
+icons they accept, an inline PNG, JPEG or WebP image sent as a `data:` URL with a Base64 payload is preserved and
+reaches the host as an `ImageSource` with the same bytes. Any other accepted icon, such as an `https` URL, an inline GIF
+or AVIF image, or an image `data:` URL without a Base64 payload, creates the room without a custom icon.
 
 A message body, a room description and an empty-room text may carry U+200B (zero width space) and the tag characters
 of subdivision flags, as text a person writes, also in the text of `postMessage`. The other bidi and control characters
@@ -73,6 +73,9 @@ the default configuration refuses any other itself.
 configuration of a room it hosts. The core calls it once before each change to a room, and a host that cannot read its
 rooms returns an error. `ChatPlatform` also has `set_chat_room_metadata`, `set_chat_room_preview`, `delete_chat_room`
 and `update_chat_feed`. Each answers a `ChatRoomChangeOutcome`, and each has a default that answers `Unsupported`.
+A Rust host that builds its stack from parts passes `Stack::new` the URLs of the HOP nodes it lists, as a descriptor's
+`hop` service writes them, before the reserved values. An empty list lists none, and the core then refuses every HOP
+media item.
 
 The chat host of the `truapi-host` CLI keeps only the default configuration and refuses any other, and it answers
 `Unsupported` to `setRoomMetadata`, `setRoomPreview`, `deleteRoom` and `updateFeed`.

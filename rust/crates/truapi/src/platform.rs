@@ -661,11 +661,12 @@ pub fn validate_chat_image(
 /// Screen the icon text of a v0.1 `create_room` by the rules it shipped
 /// with, [`validate_chat_icon`], and answer the image it names.
 ///
-/// An inline PNG, JPEG or WebP image, as a `data:` URL with a Base64 payload,
-/// that [`validate_chat_image`] accepts becomes its bytes. An empty icon, an
-/// `https` URL, a `data:` URL without a Base64 payload and an inline image that
-/// has no image source, such as a GIF or an AVIF image, mean no icon, so the
-/// product still gets its room.
+/// An icon that [`validate_chat_icon`] refuses is its error. Of the icons it
+/// accepts, an inline PNG, JPEG or WebP image, as a `data:` URL with a Base64
+/// payload, that [`validate_chat_image`] accepts becomes its bytes. Every other
+/// accepted icon means no icon, so the product still gets its room: an empty
+/// icon, an `https` URL, an image `data:` URL without a Base64 payload, and an
+/// inline image that has no image source, such as a GIF or an AVIF image.
 pub fn legacy_chat_room_icon(icon: &str) -> Result<Option<ImageSource>, ChatFieldError> {
 	let icon = validate_chat_icon("icon", icon)?;
 	let image = inline_chat_image_bytes(&icon)
@@ -2621,20 +2622,22 @@ pub trait PreimageHost: Send + Sync {
 /// storage and UI. Optional: a host that omits it leaves Chat requests
 /// answered `Unsupported`. See [`OptionalPlatform`].
 ///
-/// The core bounds and screens the product-supplied fields it forwards. Ids,
-/// names and icons on `register_chat_bot`, `post_chat_message`,
-/// `set_chat_room_footer` and a v1 `create_chat_room` are NFC-normalized and
-/// rejected for control and bidi characters. A v2 `create_chat_room` keeps the
-/// room id source as the product wrote it and refuses one that NFC or trimming
-/// would change; its name is trimmed and screened the same way but keeps its
-/// characters, without NFC. Message bodies are bounded and screened but pass
-/// through byte-for-byte, keeping line breaks and tabs, so a product reads back
-/// the bytes it sent. Counts and byte budgets are enforced, and any URL a host may
-/// fetch or open is restricted to `https` or an inline raster image and
-/// delivered as the parser resolved it. The one exception is the node of a HOP
-/// media item: it must be one of the HOP nodes the stack lists, exactly as the
-/// stack writes it, and reaches the host unchanged. The icon of a v2
-/// `create_chat_room`, the icon of the room metadata and an image badge are an
+/// The core bounds and screens the product-supplied fields it forwards. Ids and
+/// names on `register_chat_bot`, `post_chat_message`, `set_chat_room_footer` and a
+/// v1 `create_chat_room` are NFC-normalized and rejected for control and bidi
+/// characters. The icons of `register_chat_bot` and a v1 `create_chat_room` are
+/// trimmed and rejected for the same characters, without NFC. A v2
+/// `create_chat_room` keeps the room id source as the product wrote it and refuses
+/// one that NFC or trimming would change; its name is trimmed and has the rules of
+/// a display name without NFC, so it keeps the characters the product wrote.
+/// Message bodies are bounded and screened but pass through byte-for-byte, keeping
+/// line breaks and tabs, so a product reads back the bytes it sent. Counts and byte
+/// budgets are enforced, and any URL a host may fetch or open is restricted to
+/// `https` or an inline raster image and delivered as the parser resolved it. The
+/// one exception is the node of a HOP media item: it must be one of the HOP nodes
+/// the stack lists, exactly as the stack writes it, and reaches the host unchanged.
+/// The icon of a v2 `create_chat_room`, the icon of the room metadata and an image
+/// badge are an
 /// [`ImageSource`] that [`validate_chat_image`] accepted, never a URL to fetch.
 ///
 /// The core screens a URL's shape, not its reachability. `https://127.0.0.1`,
