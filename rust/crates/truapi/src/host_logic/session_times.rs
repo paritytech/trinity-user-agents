@@ -5,9 +5,9 @@
 //! it, and the blob is shared by every tab of a browser host, so a new field
 //! there would sign the user out of any tab still running an older core.
 //!
-//! These times only keep an honest pairing host off a session its signing
-//! host has already dropped. They do not stop whoever copied the session, who
-//! can drop or rewrite the slot; the signing host enforces the same limits.
+//! These times only keep an honest pairing host from using a session past its
+//! lifetime. They do not stop whoever copied the session, who can drop or
+//! rewrite the slot.
 //!
 //! [`CoreStorageKey::SessionTimes`]: crate::platform::CoreStorageKey::SessionTimes
 
@@ -36,14 +36,19 @@ enum VersionedSessionTimes {
 	V1(SessionTimes),
 }
 
+/// The codec index of the newest [`VersionedSessionTimes`] layout this core
+/// reads. A stored value whose first byte is above it is a newer core's.
+const NEWEST_VERSION: u8 = 0;
+
 /// What the session times slot holds for one session.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoredSessionTimes {
 	/// The session's own times.
 	Current(SessionTimes),
-	/// Nothing, or another session's times, which the session's own replace.
+	/// Nothing, another session's times, or a damaged value, which the
+	/// session's own replace.
 	Replaceable,
-	/// A value this core cannot read, which it must leave as it is.
+	/// A layout newer than this core reads, which it must leave as it is.
 	Unreadable,
 }
 
@@ -56,15 +61,18 @@ impl SessionTimes {
 
 	/// What `stored`, the slot's value, holds for `session`.
 	pub fn from_stored(stored: Option<&[u8]>, session: &SsoSessionInfo) -> StoredSessionTimes {
-		let Some(mut blob) = stored else {
+		let Some(stored) = stored else {
 			return StoredSessionTimes::Replaceable;
 		};
-		match VersionedSessionTimes::decode_all(&mut blob) {
+		match VersionedSessionTimes::decode_all(&mut &*stored) {
 			Ok(VersionedSessionTimes::V1(times)) if times.session_key == session.ss_public_key => {
 				StoredSessionTimes::Current(times)
 			},
 			Ok(VersionedSessionTimes::V1(_)) => StoredSessionTimes::Replaceable,
-			Err(_) => StoredSessionTimes::Unreadable,
+			Err(_) if stored.first().is_some_and(|&version| version > NEWEST_VERSION) => {
+				StoredSessionTimes::Unreadable
+			},
+			Err(_) => StoredSessionTimes::Replaceable,
 		}
 	}
 

@@ -18,6 +18,7 @@ struct CleanupStorage {
 	values: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
 	pause: Mutex<Option<(CoreStorageKey, oneshot::Receiver<()>)>>,
 	failure: Mutex<Option<CoreStorageKey>>,
+	read_failure: Mutex<Option<CoreStorageKey>>,
 	write_failure: Mutex<Option<CoreStorageKey>>,
 	write_pause: Mutex<Option<(CoreStorageKey, oneshot::Receiver<()>)>>,
 	read_pause: Mutex<Option<ReadPause>>,
@@ -70,6 +71,9 @@ impl CoreStorage for CleanupStorage {
 		if let Some(pause) = pause {
 			let _ = pause.started.send(());
 			let _ = pause.resume.await;
+		}
+		if self.read_failure.lock().unwrap().as_ref() == Some(&key) {
+			return Err(GenericError { reason: "storage read failed".to_string() });
 		}
 		Ok(self.values.lock().unwrap().get(&key.encode()).cloned())
 	}
@@ -888,6 +892,12 @@ fn stored_session_host(
 	(platform, pairing.session().clone())
 }
 
+/// The stored times of `session`, paired `age` seconds ago.
+fn stored_times(session: &SessionInfo, age: u64) -> Vec<u8> {
+	SessionTimes::new(session.sso.as_ref().expect("fixture carries an SSO session"), current_unix_secs() - age)
+		.to_stored()
+}
+
 /// The fixture session under a pairing of its own.
 fn other_pairing() -> SessionInfo {
 	let mut session = sso_session_info();
@@ -902,10 +912,9 @@ fn a_stored_session_past_its_lifetime_is_cleared_with_its_grants() {
 		let (platform, host) = stored_session_host(storage.clone());
 		let session = sso_session_info();
 		let sso = session.sso.as_ref().unwrap();
-		let times = SessionTimes::new(sso, current_unix_secs() - age).to_stored();
 		let stored = BTreeMap::from([
 			(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&session)),
-			(CoreStorageKey::SessionTimes.encode(), times),
+			(CoreStorageKey::SessionTimes.encode(), stored_times(&session, age)),
 			(CoreStorageKey::AutoSigningKeys.encode(), Vec::<()>::new().encode()),
 			(
 				CoreStorageKey::AllowanceKeys { session_id: allowances::session_storage_id(sso) }
@@ -984,11 +993,7 @@ fn times_a_newer_core_wrote_are_left_alone_and_never_end_the_session() {
 	let storage = Arc::new(CleanupStorage::default());
 	let (_, host) = stored_session_host(storage.clone());
 	let session = sso_session_info();
-	let mut newer = SessionTimes::new(
-		session.sso.as_ref().unwrap(),
-		current_unix_secs() - SESSION_LIFETIME_SECS,
-	)
-	.to_stored();
+	let mut newer = stored_times(&session, SESSION_LIFETIME_SECS);
 	newer[0] = 1;
 	let stored = BTreeMap::from([
 		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&session)),
@@ -1015,11 +1020,7 @@ fn an_expired_restore_leaves_a_session_another_tab_committed_meanwhile() {
 			(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&expired)),
 			(
 				CoreStorageKey::SessionTimes.encode(),
-				SessionTimes::new(
-					expired.sso.as_ref().unwrap(),
-					current_unix_secs() - SESSION_LIFETIME_SECS,
-				)
-				.to_stored(),
+				stored_times(&expired, SESSION_LIFETIME_SECS),
 			),
 		]);
 		let (_, release) = storage.pause_activation_between_its_reads();
@@ -1033,8 +1034,7 @@ fn an_expired_restore_leaves_a_session_another_tab_committed_meanwhile() {
 		if other_tab_wrote_times {
 			storage.values.lock().unwrap().insert(
 				CoreStorageKey::SessionTimes.encode(),
-				SessionTimes::new(committed.sso.as_ref().unwrap(), current_unix_secs())
-					.to_stored(),
+				stored_times(&committed, 0),
 			);
 		}
 		let expected = storage.values.lock().unwrap().clone();
@@ -1058,7 +1058,7 @@ fn a_failed_times_delete_does_not_hold_back_the_session_deletion() {
 		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
 		(
 			CoreStorageKey::SessionTimes.encode(),
-			SessionTimes::new(signed_out.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
+			stored_times(&signed_out, 0),
 		),
 	]);
 	*storage.failure.lock().unwrap() = Some(CoreStorageKey::SessionTimes);
@@ -1122,11 +1122,7 @@ fn an_expired_restore_leaves_a_session_committed_while_it_reads_the_times() {
 		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&expired)),
 		(
 			CoreStorageKey::SessionTimes.encode(),
-			SessionTimes::new(
-				expired.sso.as_ref().unwrap(),
-				current_unix_secs() - SESSION_LIFETIME_SECS,
-			)
-			.to_stored(),
+			stored_times(&expired, SESSION_LIFETIME_SECS),
 		),
 	]);
 	let (started, resume) = oneshot::channel();
@@ -1161,7 +1157,7 @@ fn signing_out_keeps_the_times_of_a_session_committed_after_its_deletion() {
 		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
 		(
 			CoreStorageKey::SessionTimes.encode(),
-			SessionTimes::new(signed_out.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
+			stored_times(&signed_out, 0),
 		),
 	]);
 	let committed = other_pairing();
@@ -1169,7 +1165,7 @@ fn signing_out_keeps_the_times_of_a_session_committed_after_its_deletion() {
 		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&committed)),
 		(
 			CoreStorageKey::SessionTimes.encode(),
-			SessionTimes::new(committed.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
+			stored_times(&committed, 0),
 		),
 	]);
 	*storage.write_after_clear.lock().unwrap() =
@@ -1182,4 +1178,33 @@ fn signing_out_keeps_the_times_of_a_session_committed_after_its_deletion() {
 		committed_values,
 		"a sign-out must delete its session's times before the session, not those of a later one"
 	);
+}
+
+#[test]
+fn a_failed_read_or_write_of_the_times_never_ends_the_session() {
+	let session = sso_session_info();
+	let blob = encode_persisted_session(&session);
+	let expired = BTreeMap::from([
+		(CoreStorageKey::AuthSession.encode(), blob.clone()),
+		(CoreStorageKey::SessionTimes.encode(), stored_times(&session, SESSION_LIFETIME_SECS)),
+	]);
+	let without_times = BTreeMap::from([(CoreStorageKey::AuthSession.encode(), blob)]);
+	let fail_reads: fn(&CleanupStorage) =
+		|storage| *storage.read_failure.lock().unwrap() = Some(CoreStorageKey::SessionTimes);
+	let fail_writes: fn(&CleanupStorage) =
+		|storage| *storage.write_failure.lock().unwrap() = Some(CoreStorageKey::SessionTimes);
+	for (stored, fail) in [(expired, fail_reads), (without_times, fail_writes)] {
+		let storage = Arc::new(CleanupStorage::default());
+		let (_, host) = stored_session_host(storage.clone());
+		*storage.values.lock().unwrap() = stored.clone();
+		fail(&storage);
+
+		let restored = block_on(host.activate_stored_session());
+
+		assert_eq!(
+			(restored, host.session_state.current(), storage.values.lock().unwrap().clone()),
+			(Ok(()), Some(session.clone()), stored),
+			"storage that cannot say how old a session is must leave it signed in"
+		);
+	}
 }

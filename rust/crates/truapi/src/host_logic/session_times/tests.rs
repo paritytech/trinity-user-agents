@@ -52,18 +52,37 @@ fn stored_times_belong_to_a_session_only_when_they_name_its_key() {
 }
 
 #[test]
-fn a_value_this_core_cannot_decode_is_unreadable_not_replaceable() {
+fn only_a_newer_layout_is_left_alone() {
+	let mut newer_version = SessionTimes::new(&sso(), PAIRED_AT).to_stored();
+	newer_version[0] = NEWEST_VERSION + 1;
 	let mut trailing = SessionTimes::new(&sso(), PAIRED_AT).to_stored();
 	trailing.push(0);
-	let mut newer_version = SessionTimes::new(&sso(), PAIRED_AT).to_stored();
-	newer_version[0] = 1;
+	let truncated = &SessionTimes::new(&sso(), PAIRED_AT).to_stored()[..8];
 
 	assert_eq!(
 		[
-			SessionTimes::from_stored(Some(&trailing), &sso()),
 			SessionTimes::from_stored(Some(&newer_version), &sso()),
+			SessionTimes::from_stored(Some(&trailing), &sso()),
+			SessionTimes::from_stored(Some(truncated), &sso()),
+			SessionTimes::from_stored(Some(&[]), &sso()),
 		],
-		[StoredSessionTimes::Unreadable, StoredSessionTimes::Unreadable],
-		"a newer core's record must be left for it, not replaced by this core's first sight"
+		[
+			StoredSessionTimes::Unreadable,
+			StoredSessionTimes::Replaceable,
+			StoredSessionTimes::Replaceable,
+			StoredSessionTimes::Replaceable,
+		],
+		"a newer core's record must be left for it, but a damaged one of this layout must be \
+		 replaced, or the session it belongs to never expires"
+	);
+}
+
+#[test]
+fn the_layout_this_core_writes_is_its_newest() {
+	assert_eq!(
+		SessionTimes::new(&sso(), PAIRED_AT).to_stored().first(),
+		Some(&NEWEST_VERSION),
+		"a later layout must move NEWEST_VERSION with it, or a record that fails to decode \
+		 reads as damaged and is overwritten"
 	);
 }

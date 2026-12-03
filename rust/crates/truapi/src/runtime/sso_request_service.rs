@@ -25,6 +25,8 @@ use crate::{
 		session_store::SessionStoreChangeNotifier,
 		session_times::{SessionTimes, StoredSessionTimes},
 	},
+	logging::CoreEvent,
+	markers,
 	platform::{CoreStorageKey, PairingHostConfig, Platform, ProductContext, SessionUiInfo},
 	session_usernames::SessionUsernames,
 	unix_time::current_unix_secs,
@@ -510,6 +512,7 @@ impl SsoRequestService {
 					return Err(StoredSessionActivationError::Changed);
 				}
 				self.drain_session_deletions(&barrier).await;
+				CoreEvent::new(markers::SESSION_EXPIRED).emit();
 				return Err(StoredSessionActivationError::Expired);
 			},
 			Some((sso, StoredSessionTimes::Replaceable)) => {
