@@ -287,6 +287,7 @@ Commands always start with `/`:
 | `/profile` | Resolve the active identity's public avatar metadata from dotNS (signing host). |
 | `/profile <username>` | Resolve another username's public avatar metadata without provisioning an identity (signing host). |
 | `/profile upload <image>` | Publish a local PNG, JPEG, GIF, or WebP image as the active identity's avatar (signing host). |
+| `/profile remove` | Remove the active identity's avatar (signing host). |
 | `/search <prefix>` | List the usernames the network's identity backend holds under a prefix, with what Asset Hub records for each: the `DotnsGateway` pallet's `LiteLabelOwner` and `AccountNames` entries, and the username the dotNS contracts resolve for the account (signing host). Apps only find names whose `AccountNames` entry matches. |
 | `/session` | Show the current session name, path, and user id (signing host). |
 | `/session <name>` | Restore or create an isolated signing-host session, retrying unfinished setup even for the current name. |
@@ -299,18 +300,23 @@ Commands always start with `/`:
 | `/copy` | Copy the retained transcript to the system clipboard. |
 | `/quit` | Shut down cleanly. |
 
-`/profile upload` requires an existing identity with a username. It accepts the
-images the core loads: up to 2 MiB and 4096 pixels on each side. Quote paths
-containing spaces, for example `/profile upload "pictures/my avatar.png"`.
+`/profile upload` and `/profile remove` require an existing identity with a
+username. An upload accepts the images the core loads: up to 2 MiB and 4096
+pixels on each side. Quote paths containing spaces, for example
+`/profile upload "pictures/my avatar.png"`.
 
-The command acts as the identity's Humanity product, `peopl.<network TLD>`. It
+An upload acts as the identity's Humanity product, `peopl.<network TLD>`. It
 calls the core's TrUAPI methods for that product in process, the same calls the
 product makes: a smart contract allowance for account 0, then a preimage upload
 of the image to Bulletin. Both go through the normal permission and confirmation
 flow. It then updates the username's dotNS `profile` text record, signed with the
 identity key. Unrelated entries are kept, and the record is not overwritten if it
-changed during the upload. Profile reads and uploads also work through
+changed during the upload. Profile reads, uploads and removals also work through
 `signing-host exec`, for example `truapi-host signing-host exec '/profile alice.01'`.
+
+`/profile remove` writes the record without its avatar entries, including one in
+a format this version does not understand, under the same allowance and
+signature. It uploads nothing, and fails if the record has no avatar entry.
 
 ### Pasting a pairing QR image
 

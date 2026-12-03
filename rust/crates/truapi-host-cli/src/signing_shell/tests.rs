@@ -5,12 +5,13 @@ const MNEMONIC: &str =
 const DEVICE_ID: &str = "0101010101010101010101010101010101010101010101010101010101010101";
 
 #[test]
-fn profile_commands_distinguish_reads_from_uploads_and_preserve_quoted_paths() {
+fn profile_commands_distinguish_reads_from_writes_and_preserve_quoted_paths() {
 	assert_eq!(
 		[
 			"/profile",
 			"/profile alice.01",
 			r#"/profile upload "pictures/my avatar.png""#,
+			"/profile remove",
 			"/profile upload"
 		]
 		.map(parse_command),
@@ -20,7 +21,8 @@ fn profile_commands_distinguish_reads_from_uploads_and_preserve_quoted_paths() {
 			Ok(ShellCommand::Profile(ProfileCommand::Upload(PathBuf::from(
 				"pictures/my avatar.png"
 			)))),
-			Err("usage: /profile [<username> | upload <image>]".into()),
+			Ok(ShellCommand::Profile(ProfileCommand::Remove)),
+			Err("usage: /profile [<username> | upload <image> | remove]".into()),
 		]
 	);
 }

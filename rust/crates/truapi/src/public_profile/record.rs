@@ -9,6 +9,9 @@ use crate::{BulletinCid, ImageFormat};
 /// Largest record the core decodes, in bytes after base64.
 const MAX_RECORD_BYTES: usize = 16 * 1024;
 
+/// SCALE index of [`ProfileEntry::Avatar`], the first byte of an avatar entry.
+const AVATAR_INDEX: u8 = 0;
+
 /// A person's public profile as published under their dotNS name.
 ///
 /// Entries retain their encoded bytes so unknown kinds and extended payloads survive a rewrite.
@@ -56,6 +59,16 @@ impl ProfileRecord {
 		}
 		self.entries
 			.insert(0, WrapperKeepOpaque::from_value(ProfileEntry::Avatar(avatar)));
+	}
+
+	/// Removes every avatar entry.
+	///
+	/// Includes entries this reader cannot decode, since a newer reader may show them. Every
+	/// other entry keeps its bytes and order. Returns whether an entry was removed.
+	pub fn remove_avatar(&mut self) -> bool {
+		let entry_count = self.entries.len();
+		self.entries.retain(|entry| entry.encoded().first() != Some(&AVATAR_INDEX));
+		self.entries.len() < entry_count
 	}
 
 	fn shown_avatar(&self) -> Option<(usize, ProfileAvatar)> {
