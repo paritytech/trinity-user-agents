@@ -523,10 +523,10 @@ product.
 pub struct Transition {
     /// Matches the node across trees. Unique among the tree's transitions.
     pub id: String,
-    /// How the node appears when a tree first holds the id.
-    pub enter: Option<TransitionEffect>,
-    /// How the node leaves when a tree no longer holds the id.
-    pub exit: Option<TransitionEffect>,
+    /// The pose the node appears from when a tree first holds the id.
+    pub enter: Option<Pose>,
+    /// The pose the node leaves to when a tree no longer holds the id.
+    pub exit: Option<Pose>,
     /// Whether a change of the node's drawn properties between trees animates.
     pub change: bool,
     /// The timing of all three.
@@ -535,14 +535,14 @@ pub struct Transition {
     pub delay_ms: u32,
 }
 
-/// The pose a node enters from or exits to.
-pub enum TransitionEffect {
-    /// Opacity 0.
-    Fade,
-    /// Scaled about its center to this per mille of its size.
-    Scale(u16),
+/// The pose a node enters from or exits to. A part left out is as the tree draws it.
+pub struct Pose {
+    /// Opacity, in thousandths.
+    pub opacity: Option<u16>,
+    /// Scale about the node's center, in thousandths of its size.
+    pub scale: Option<u16>,
     /// Moved along one axis until it lies just past this edge of its parent.
-    Slide(Edge),
+    pub slide: Option<Edge>,
 }
 
 /// An edge of a parent.
@@ -561,11 +561,11 @@ pub enum Edge {
 The host matches a transition by its `id` anywhere in the tree, so a node keeps its identity when it moves to another
 parent. Comparing two trees, the host plays one of three things for each id:
 
-| The id is in              | The host plays                                                                   |
-| ------------------------- | -------------------------------------------------------------------------------- |
-| The new tree only         | `enter`: the node starts in the effect's pose and moves to how the tree draws it |
-| The previous tree only    | `exit`: the node moves from how it last drew to the effect's pose, then goes     |
-| Both, with a drawn change | With `change`, the change; otherwise it jumps                                    |
+| The id is in              | The host plays                                                           |
+| ------------------------- | ------------------------------------------------------------------------ |
+| The new tree only         | `enter`: the node starts in that pose and moves to how the tree draws it |
+| The previous tree only    | `exit`: the node moves from how it last drew to that pose, then goes     |
+| Both, with a drawn change | With `change`, the change; otherwise it jumps                            |
 
 Entering:
 
@@ -597,13 +597,13 @@ Timing and interruption:
   node never jumps back. A node that enters while its previous drawing still exits starts its `enter` from where the
   exit had reached.
 - When a node with a transition enters or leaves inside another that enters or leaves in the same tree, both play, and
-  the inner effect composes with the outer's: opacities and scales multiply, offsets add.
+  the inner pose composes with the outer's: opacities and scales multiply, offsets add.
 - `delay_ms` holds an `enter` in its `from` pose before it plays, so a node inside an entering parent can follow it. An
   `exit` and a `change` play at once.
 
 A transition composes with drives on the same node: opacity and scale multiply, and offsets add. With reduced motion on,
-`enter` and `exit` fade whatever their effect after any delay, and changes jump. A host that cannot animate a change
-draws the new tree as it is.
+`enter` and `exit` fade whatever their pose after any delay, and changes jump. A host that cannot animate a change draws
+the new tree as it is.
 
 ### Events and capabilities
 
@@ -1017,15 +1017,21 @@ fades out when the product clears it. The product only sends trees.
 {
   payment && (
     <Box
-      transition={{ id: "payment", enter: "Fade", exit: "Fade", change: false, animation: { timed: [250, "Linear"] } }}
+      transition={{
+        id: "payment",
+        enter: { opacity: 0 },
+        exit: { opacity: 0 },
+        change: false,
+        animation: { timed: [250, "Linear"] },
+      }}
     >
       <Summary payment={payment} />
       {status !== "none" && (
         <Box
           transition={{
             id: "status",
-            enter: { scale: 600 },
-            exit: "Fade",
+            enter: { opacity: 0, scale: 600 },
+            exit: { opacity: 0 },
             change: true,
             animation: { spring: [350, 200] },
             delayMs: 150,
@@ -1040,7 +1046,7 @@ fades out when the product clears it. The product only sends trees.
 }
 ```
 
-When the card first appears with a pending payment, it fades in over 250 ms and the badge holds at 60 percent for 150
-ms, then grows in inside it. From pending to paid, the badge's background moves from the warning colour to the success
-colour, and the text jumps. From paid to no badge, it fades out while the layout around it closes at once. Nothing
-reaches the product.
+When the card first appears with a pending payment, it fades in over 250 ms and the badge holds invisible at 60 percent
+for 150 ms, then fades and grows in inside it. From pending to paid, the badge's background moves from the warning
+colour to the success colour, and the text jumps. From paid to no badge, it fades out while the layout around it closes
+at once. Nothing reaches the product.
