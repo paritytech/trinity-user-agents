@@ -138,10 +138,7 @@ test(
     const { createMockHost } = await import("@parity/truapi-host/testing");
     const starts = [];
     const stops = [];
-    let productProvider;
-    const states = [];
-    let nextRunning = Promise.withResolvers();
-    const finalIdle = Promise.withResolvers();
+    let nextStart = Promise.withResolvers();
     const runtime = await createNodePairingHostRuntime(
       createMockHost().callbacks,
       {
@@ -149,25 +146,31 @@ test(
         workerEngine: {
           start(attempt) {
             starts.push(attempt);
-            (async () => {
-              const provider = await attempt.openExecution();
-              productProvider = provider;
-              const client = createClient(createTransport(provider));
-              attempt.moduleStarted();
-              (await client.system.handshake())._unsafeUnwrap();
-            })().catch(nextRunning.reject);
+            nextStart.resolve(attempt);
             return { stop: () => stops.push(attempt) };
           },
         },
       },
     );
+    async function connectWorker() {
+      const attempt = await nextStart.promise;
+      nextStart = Promise.withResolvers();
+      const provider = await attempt.openExecution();
+      const client = createClient(createTransport(provider));
+      attempt.moduleStarted();
+      (await client.system.handshake())._unsafeUnwrap();
+      return provider;
+    }
     try {
       const productId = await runtime.parseProductId("shared-worker.dot");
-      const unsubscribe = runtime.observeWorker(productId, (state) => {
-        states.push(state.state);
-        if (state.state === "running") nextRunning.resolve(state.execution);
-        if (state.state === "idle" && starts.length) finalIdle.resolve();
-      });
+      const stream = runtime.workerExecutionState(productId);
+      const states = stream[Symbol.asyncIterator]();
+      const phase = async () => (await states.next()).value?.state;
+      assert.equal(await phase(), "idle");
+      for await (const state of stream) {
+        assert.equal(state.state, "idle");
+        break;
+      }
       const action = {
         context: { tag: "PocketCard", value: { cardId: "loyalty" } },
         actionId: "open",
@@ -175,26 +178,40 @@ test(
       };
       const chat = runtime.claimWorker(productId);
       const pocket = runtime.claimWorker(productId);
-      const first = await nextRunning.promise;
+      assert.equal(await phase(), "pending");
+      const cancelled = [pocket.waitForExecution(), pocket.waitForExecution()];
+      const waiting = [chat.waitForExecution(), chat.waitForExecution()];
+      pocket.release();
+      pocket.release();
+      assert.deepEqual(await Promise.all(cancelled), [undefined, undefined]);
+      assert.equal(await pocket.waitForExecution(), undefined);
+      await connectWorker();
+      const [first, concurrent] = await Promise.all(waiting);
+      assert.equal(await phase(), "running");
       await first.publishRendererAction(action);
-      nextRunning = Promise.withResolvers();
+      await concurrent.publishRendererAction(action);
       runtime.reloadWorker(productId);
-      const second = await nextRunning.promise;
+      const replacing = chat.waitForExecution();
+      assert.equal(await phase(), "pending");
+      await connectWorker();
+      const second = await replacing;
+      assert.equal(await phase(), "running");
       await assert.rejects(
         () => first.publishRendererAction(action),
         /closed/i,
       );
       await second.publishRendererAction(action);
-      nextRunning = Promise.withResolvers();
       starts[1].failed("lost worker");
-      const third = await nextRunning.promise;
+      const recovering = chat.waitForExecution();
+      assert.equal(await phase(), "pending");
+      const productProvider = await connectWorker();
+      const third = await recovering;
+      assert.equal(await phase(), "running");
       starts[0].failed("late failure");
       await assert.rejects(
         () => second.publishRendererAction(action),
         /closed/i,
       );
-      pocket.release();
-      pocket.release();
       await third.publishRendererAction(action);
       const renderOpened = Promise.withResolvers();
       const unsubscribeFrames = productProvider.subscribe(renderOpened.resolve);
@@ -205,24 +222,15 @@ test(
       await renderOpened.promise;
       unsubscribeFrames();
       chat.release();
-      await finalIdle.promise;
+      assert.equal(await phase(), "idle");
       closeRender();
       await assert.rejects(
         () => third.publishRendererAction(action),
         /closed/i,
       );
-      assert.deepEqual(states, [
-        "idle",
-        "pending",
-        "running",
-        "pending",
-        "running",
-        "pending",
-        "running",
-        "idle",
-      ]);
+      assert.equal(starts.length, 3);
       assert.deepEqual(stops, starts);
-      unsubscribe();
+      await states.return();
     } finally {
       runtime.dispose();
     }

@@ -1,4 +1,5 @@
 import { WebWorkerInstances } from "./worker-engine.js";
+import { WorkerObservation } from "./worker-observation.js";
 import type { ProductId } from "@parity/truapi";
 import type {
   ChainConnection,
@@ -9,6 +10,7 @@ import type {
   ExecutableKind,
   RequiredHostCallbacks,
   TrUApiProductProvider,
+  WorkerClaim,
   WorkerEngine,
   WorkerExecution,
   WorkerExecutionState,
@@ -161,14 +163,13 @@ export interface WorkerPairingHostRuntime {
     timeoutMs?: number,
   ): Promise<Uint8Array | undefined>;
   /** Hold one reference until this consumer releases it. Repeated release is safe. */
-  claimWorker(productId: ProductId): { release(): void };
+  claimWorker(productId: ProductId): WorkerClaim;
   /** Replace the current worker for a claimed product. */
   reloadWorker(productId: ProductId): void;
-  /** Observe current availability and subsequent changes until unsubscribe or disposal. */
-  observeWorker(
+  /** Each collector receives the current state and subsequent changes until it exits or the host closes. */
+  workerExecutionState(
     productId: ProductId,
-    listener: (state: WorkerExecutionState) => void,
-  ): () => void;
+  ): AsyncIterable<WorkerExecutionState>;
   setLogLevel(level: LogLevel): void;
   dispose(): void;
 }
@@ -270,7 +271,7 @@ interface RuntimeState {
   renders: Map<number, RenderEntry>;
   workers: WebWorkerInstances;
   hasWorkerEngine: boolean;
-  workerObservers: Map<number, (state: WorkerExecutionState) => void>;
+  workerObservers: Map<number, WorkerObservation>;
   closedError: Error | null;
   logLevel: LogLevel;
   disposed: boolean;
@@ -940,7 +941,7 @@ function teardown(state: RuntimeState, error: Error, fault: boolean): void {
   }
   state.chainConnections.clear();
   state.workers.close();
-  state.workerObservers.clear();
+  for (const observer of state.workerObservers.values()) observer.close();
   releaseDebuggerDial(state);
   if (fault) {
     state.worker.terminate();
@@ -1105,21 +1106,18 @@ export function createWebWorkerPairingHostRuntime(
         case "parseProductIdResponse":
           settlePending(state.pendingProductIds, msg.requestId, msg);
           break;
-        case "workerState":
-          try {
-            const value = msg.state;
-            state.workerObservers.get(msg.observationId)?.(
-              value.state === "running"
-                ? {
-                    state: "running",
-                    execution: buildExecutionCalls(state, value.executionId),
-                  }
-                : value,
-            );
-          } catch (error) {
-            console.warn("[truapi worker] worker observer threw:", error);
-          }
+        case "workerState": {
+          const value = msg.state;
+          state.workerObservers.get(msg.observationId)?.publish(
+            value.state === "running"
+              ? {
+                  state: "running",
+                  execution: buildExecutionCalls(state, value.executionId),
+                }
+              : value,
+          );
           break;
+        }
         case "workerCrashing":
           if (state.disposed) break;
           try {
@@ -1389,6 +1387,32 @@ function openProvider(
 function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
   let nextClaimId = 0;
   let nextObservationId = 0;
+
+  function subscribeWorkerState(productId: ProductId): WorkerObservation {
+    const observationId = ++nextObservationId;
+    const observation = new WorkerObservation(() => {
+      if (state.workerObservers.delete(observationId)) {
+        postUnlessDisposed(state, { kind: "unobserveWorker", observationId });
+      }
+    });
+    if (state.disposed) {
+      observation.close();
+    } else {
+      state.workerObservers.set(observationId, observation);
+      try {
+        state.worker.postMessage({
+          kind: "observeWorker",
+          observationId,
+          productId,
+        } satisfies MainToWorker);
+      } catch (error) {
+        state.workerObservers.delete(observationId);
+        throw error;
+      }
+    }
+    return observation;
+  }
+
   const runtime: WorkerPairingHostRuntime = {
     get coreWireSchemaHash() {
       return state.coreWireSchemaHash;
@@ -1493,31 +1517,38 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
         throw new Error("no worker engine was supplied");
       const claimId = ++nextClaimId;
       postUnlessDisposed(state, { kind: "claimWorker", claimId, productId });
+      const waits = new Set<WorkerObservation>();
       let released = false;
       return {
+        async waitForExecution() {
+          if (released || state.disposed) return;
+          const observation = subscribeWorkerState(productId);
+          waits.add(observation);
+          try {
+            for (;;) {
+              const step = await observation.next();
+              if (step.done || released || state.disposed) return;
+              if (step.value.state === "running") return step.value.execution;
+            }
+          } finally {
+            waits.delete(observation);
+            observation.close();
+          }
+        },
         release() {
           if (released) return;
-          postUnlessDisposed(state, { kind: "releaseWorker", claimId });
           released = true;
+          for (const observation of waits) observation.close();
+          postUnlessDisposed(state, { kind: "releaseWorker", claimId });
         },
       };
     },
     reloadWorker(productId) {
       postUnlessDisposed(state, { kind: "reloadWorker", productId });
     },
-    observeWorker(productId, listener) {
-      if (state.disposed) return () => {};
-      const observationId = ++nextObservationId;
-      state.workerObservers.set(observationId, listener);
-      postUnlessDisposed(state, {
-        kind: "observeWorker",
-        observationId,
-        productId,
-      });
-      return () => {
-        if (state.workerObservers.delete(observationId)) {
-          postUnlessDisposed(state, { kind: "unobserveWorker", observationId });
-        }
+    workerExecutionState(productId) {
+      return {
+        [Symbol.asyncIterator]: () => subscribeWorkerState(productId),
       };
     },
     activateStoredSession(): Promise<void> {
