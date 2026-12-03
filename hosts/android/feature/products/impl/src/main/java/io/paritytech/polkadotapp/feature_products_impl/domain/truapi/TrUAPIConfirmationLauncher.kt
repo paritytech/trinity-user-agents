@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import io.paritytech.polkadotapp.common.domain.prompt.HostPrompt
 import io.paritytech.polkadotapp.common.domain.prompt.HostPrompts
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningPrompts
+import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductIconUrlLookup
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,6 +28,7 @@ class TrUAPIConfirmationPrompts @Inject constructor(
 class TrUAPIConfirmationLauncher @Inject constructor(
     private val prompts: TrUAPIConfirmationPrompts,
     private val signingPrompts: SigningPrompts,
+    private val productIconUrlLookup: ProductIconUrlLookup,
 ) {
     suspend fun awaitDecision(confirmation: TrUAPIConfirmation): Boolean = when (confirmation) {
         // The app's own signing sheet, so a core-initiated signature is reviewed the
@@ -34,6 +36,7 @@ class TrUAPIConfirmationLauncher @Inject constructor(
         is TrUAPIConfirmation.Signing -> signingPrompts.show(
             TrUAPISigningContext(
                 requesterName = confirmation.requesterProductId?.value ?: "host",
+                requesterIconUrl = confirmation.requesterProductId?.let { productIconUrlLookup.iconUrlOf(it) }.orEmpty(),
                 signingRequestBody = confirmation.request,
                 signingAccount = confirmation.account,
             )

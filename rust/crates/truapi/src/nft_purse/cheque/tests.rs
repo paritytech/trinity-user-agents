@@ -69,7 +69,7 @@ fn resealed(cheque: NftPurseCheque, recipient: &X25519Keypair, plaintext: &[u8])
 }
 
 fn available_keys(purses: &NftPurses) -> Vec<ItemKey> {
-	let page = PageRequest { index: 0, size: NonZeroU32::new(100).unwrap() };
+	let page = PageRequest { index: 0, size: const { NonZeroU32::new(100).unwrap() } };
 	block_on(purses.ledger.available_items(FROM, page)).unwrap().items
 }
 
@@ -160,7 +160,7 @@ fn a_cheque_id_is_unique_per_creating_product() {
 	let again = create_test_cheque(&purses, "tickets.dot", &to, &keys[1..2]);
 	let other_product = create_test_cheque(&purses, "other.dot", &to, &keys[2..]);
 
-	assert!(matches!(again, Err(HandoffError::TagInUse(_))));
+	std::assert_matches!(again, Err(HandoffError::TagInUse(_)));
 	assert!(other_product.is_ok());
 }
 
@@ -176,7 +176,7 @@ fn a_cheque_to_a_low_order_key_is_refused_and_spends_nothing() {
 
 	let refused = create_test_cheque(&purses, "tickets.dot", &to, &keys);
 
-	assert!(matches!(refused, Err(HandoffError::Seal(SealError::LowOrderKey(_)))));
+	std::assert_matches!(refused, Err(HandoffError::Seal(SealError::LowOrderKey(_))));
 	assert_eq!(available_keys(&purses), keys);
 }
 
@@ -192,8 +192,8 @@ fn an_item_in_a_cheque_cannot_go_into_another() {
 
 	let refused = create_test_cheque(&purses, "tickets.dot", &second, &keys);
 
-	assert!(
-		matches!(refused, Err(HandoffError::Item(ItemRefusal::Unavailable(key))) if key == keys[0])
+	std::assert_matches!(
+		refused, Err(HandoffError::Item(ItemRefusal::Unavailable(key))) if key == keys[0]
 	);
 }
 
@@ -375,6 +375,6 @@ fn a_refused_cheque_is_not_listed() {
 		&keys[1..],
 	);
 
-	assert!(matches!(reused_id, Err(HandoffError::TagInUse(_))));
+	std::assert_matches!(reused_id, Err(HandoffError::TagInUse(_)));
 	assert_eq!(listed_cheque_ids(&purses, "tickets.dot"), vec![cheque.id]);
 }

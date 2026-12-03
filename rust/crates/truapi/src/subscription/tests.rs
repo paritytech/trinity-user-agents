@@ -315,7 +315,7 @@ fn a_deeply_nested_host_item_is_refused_rather_than_exhausting_the_stack() {
 	let mut bomb = vec![0x01; (MAX_SUBSCRIPTION_DECODE_DEPTH as usize) * 4];
 	bomb.push(0x00);
 	manager.handle_message(host_frame("h:1", 1, bomb));
-	assert!(matches!(futures::executor::block_on(nested.next()), Some(Err(_))));
+	std::assert_matches!(futures::executor::block_on(nested.next()), Some(Err(_)));
 
 	// A payload inside the bound still arrives, on its own subscription.
 	manager.handle_message(host_frame("h:2", 1, NestedItem::Leaf.encode()));
@@ -578,10 +578,10 @@ fn a_closed_connection_fails_open_streams_instead_of_finishing_them() {
 
 	manager.close();
 
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(render.next()),
 		Some(Err(CallError::HostFailure { .. }))
-	));
+	);
 	assert_eq!(futures::executor::block_on(render.next()), None);
 }
 
@@ -594,19 +594,19 @@ fn closing_host_subscriptions_ends_streams_without_sending_stop() {
 
 	manager.close();
 
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(render.next()),
 		Some(Err(CallError::HostFailure { .. }))
-	));
+	);
 	assert_eq!(transport_typed.sent().len(), 1);
 
 	// A start against a closed manager can never be served, so it
 	// interrupts rather than completing as if it had run.
 	let mut after_close = manager.start::<u32, v01::GenericError>(host_ids(), vec![], transport);
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(after_close.next()),
 		Some(Err(CallError::HostFailure { .. }))
-	));
+	);
 	assert_eq!(transport_typed.sent().len(), 1);
 }
 

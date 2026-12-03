@@ -16,12 +16,10 @@ import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningReque
  */
 class TrUAPISigningContext(
     override val requesterName: String,
+    override val requesterIconUrl: String,
     override val signingRequestBody: SigningRequestBody,
     override val signingAccount: SigningAccount,
 ) : HostPrompt<Boolean>(dismissed = false), SigningContext {
-    // Matches the native host, which has no icon for a product either.
-    override val requesterIconUrl: String = ""
-
     override suspend fun approve(sign: suspend () -> Result<SignedTransaction>): Result<Unit> {
         answer(true)
         return Result.success(Unit)

@@ -153,8 +153,7 @@ class RealAccountsProtocol @Inject constructor(
         )
 
         return productSigningScreenLauncher.awaitDecision(
-            requesterName = callingProductId.value,
-            requesterIconUrl = "",
+            requester = callingProductId,
             signingRequestBody = request,
             signingAccount = SigningAccount.Product(account),
         )

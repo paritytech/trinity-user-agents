@@ -742,8 +742,8 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 		.expect("an undecodable deeplink cannot be announced");
 
 		for failure in [answered, announced] {
-			assert!(
-				matches!(failure, NativePairingError::UndecodableDeeplink { .. }),
+			std::assert_matches!(
+				failure, NativePairingError::UndecodableDeeplink { .. },
 				"{deeplink} was not reported as undecodable: {failure:?}"
 			);
 			let reason = pairing_rejection(failure);
@@ -774,8 +774,8 @@ fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 		.expect("no session means no notice to sign");
 
 	for failure in [answered, announced] {
-		assert!(
-			matches!(failure, NativePairingError::Rejected { .. }),
+		std::assert_matches!(
+			failure, NativePairingError::Rejected { .. },
 			"a decodable deeplink was reported as undecodable: {failure:?}"
 		);
 		let reason = pairing_rejection(failure);
@@ -988,7 +988,7 @@ fn native_chat_entrypoint_is_unsupported_without_an_adapter() {
 
 	let result = execution.publish_chat_action(text_chat_action("hello"));
 
-	assert!(matches!(result, Err(crate::ProductRuntimeError::Unsupported)));
+	std::assert_matches!(result, Err(crate::ProductRuntimeError::Unsupported));
 }
 
 #[test]
@@ -1461,7 +1461,7 @@ pub fn ready_rooms(
 	mut rooms: core::pin::Pin<&mut (dyn futures::Stream<Item = RoomListItem> + Send)>,
 	what: &str,
 ) -> v01::HostChatListSubscribeItem {
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	match rooms.as_mut().poll_next(&mut cx) {
 		core::task::Poll::Ready(Some(Ok(item))) => item,
 		other => panic!("{what} must be ready, got {other:?}"),
@@ -1614,7 +1614,7 @@ fn a_posted_action_set_round_trips_to_the_product_that_posted_it() {
 		))
 		.expect("a trigger on a live subscription must be delivered");
 
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	let delivered = match actions.poll_next_unpin(&mut cx) {
 		core::task::Poll::Ready(Some(item)) => item,
 		other => panic!("a published trigger must be ready, got {other:?}"),
@@ -1756,8 +1756,8 @@ fn native_chat_adapter_preserves_bot_status_and_leaves_rooms_alone() {
 
 	// Registering a bot is not a room change. Polled without blocking so an
 	// unexpected replacement fails instead of parking on a live sender.
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
-	assert!(matches!(rooms.as_mut().poll_next(&mut cx), core::task::Poll::Pending));
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+	std::assert_matches!(rooms.as_mut().poll_next(&mut cx), core::task::Poll::Pending);
 
 	// Still live for genuine room changes.
 	events.notify_chat_rooms_changed(vec![v01::ChatRoom {
@@ -2434,7 +2434,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 	let execution = native_product_execution(Arc::new(Noop), "dotli.dot");
 	let _first = execution.start_ws_bridge(0).expect("first start must succeed");
 	let err = execution.start_ws_bridge(0).expect_err("second start must error");
-	assert!(matches!(err, WsBridgeStartError::AlreadyRunning));
+	std::assert_matches!(err, WsBridgeStartError::AlreadyRunning);
 	execution.stop_ws_bridge();
 }
 
@@ -3161,7 +3161,7 @@ fn prepare_disconnect_request_round_trips_with_fresh_ids() {
 	let bytes = runtime.prepare_disconnect_request();
 	let message = RemoteMessage::decode(&mut bytes.as_slice()).expect("valid encoding");
 	assert_eq!(message.message_id.len(), 8, "opaque nanoid message id");
-	assert!(matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::Disconnected)));
+	std::assert_matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::Disconnected));
 	let second = RemoteMessage::decode(&mut runtime.prepare_disconnect_request().as_slice())
 		.expect("valid encoding");
 	assert_ne!(message.message_id, second.message_id, "each disconnect message carries its own id");
@@ -3419,7 +3419,7 @@ fn reads_the_card_faces_the_hosts_conform_to() {
 
 	let node = parse_renderer_node_json(json).expect("devicehood must read as a renderer tree");
 
-	assert!(matches!(node, latest::RendererNode::Column { .. }));
+	std::assert_matches!(node, latest::RendererNode::Column { .. });
 }
 
 /// Face files spell an inline image's bytes as the generated client does, a
@@ -3510,10 +3510,10 @@ fn nested_boxes(depth: usize) -> String {
 #[test]
 fn refuses_a_face_deeper_than_the_core_carries() {
 	assert!(parse_renderer_node_json(nested_boxes(MAX_FACE_DEPTH as usize)).is_ok());
-	assert!(matches!(
+	std::assert_matches!(
 		parse_renderer_node_json(nested_boxes(MAX_FACE_DEPTH as usize + 1)),
 		Err(NativeRendererError::TooDeep { .. })
-	));
+	);
 }
 
 /// `children` wrapped in a `Materials` node with one layer, in the shape the
@@ -3553,7 +3553,7 @@ fn reads_a_materials_node_as_the_client_writes_it() {
 fn refuses_a_material_id_that_is_not_32_bytes() {
 	let json = materials_around(&"07".repeat(31), r#"{"tag":"Nil"}"#);
 
-	assert!(matches!(parse_renderer_node_json(json), Err(NativeRendererError::Malformed { .. })));
+	std::assert_matches!(parse_renderer_node_json(json), Err(NativeRendererError::Malformed { .. }));
 }
 
 /// A `Materials` node holds children like any container, so it cannot hide a
@@ -3562,10 +3562,10 @@ fn refuses_a_material_id_that_is_not_32_bytes() {
 fn counts_depth_through_a_materials_node() {
 	let one_too_deep = nested_boxes(MAX_FACE_DEPTH as usize);
 
-	assert!(matches!(
+	std::assert_matches!(
 		parse_renderer_node_json(materials_around(&"07".repeat(32), &one_too_deep)),
 		Err(NativeRendererError::TooDeep { .. })
-	));
+	);
 }
 
 /// `boxes` boxes around a `Materials` node with one layer.
@@ -3603,10 +3603,10 @@ fn the_deepest_face_with_materials_reads_back_once_kept() {
 		.unwrap(),
 		Some(deepest)
 	);
-	assert!(matches!(
+	std::assert_matches!(
 		parse_renderer_node_json(materials_under_boxes(MAX_FACE_DEPTH as usize - layer_levels + 1)),
 		Err(NativeRendererError::TooDeep { .. })
-	));
+	);
 }
 
 /// A product chooses how deep its preview nests, and a host reads it before
@@ -3625,7 +3625,7 @@ fn a_face_at_the_nesting_bound_is_refused_on_a_small_host_stack() {
 		.join()
 		.expect("host thread survives the read");
 
-	assert!(matches!(read, Err(NativeRendererError::TooDeep { .. })));
+	std::assert_matches!(read, Err(NativeRendererError::TooDeep { .. }));
 }
 
 /// A host that cannot start the reader's thread, short of memory or of
@@ -3636,10 +3636,10 @@ fn a_face_at_the_nesting_bound_is_refused_on_a_small_host_stack() {
 fn a_face_reader_that_cannot_start_is_an_error_not_a_crash() {
 	let no_thread_has_this_much_stack = 1 << 47;
 
-	assert!(matches!(
+	std::assert_matches!(
 		read_face_on_stack(nested_boxes(1), no_thread_has_this_much_stack),
 		Err(NativeRendererError::ReaderUnavailable { .. })
-	));
+	);
 }
 
 /// A title is drawn and an id is addressed, so they cannot share one rule:
@@ -3860,13 +3860,13 @@ mod bridge_lines {
 
 	#[test]
 	fn a_long_attribute_is_capped_on_this_path_too() {
-		let io_kind = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
+		let chain = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
 		let events = recorded(
-			CoreEvent::new(markers::WS_BRIDGE_READ_ERROR).text("io", io_kind),
+			CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain),
 		);
 		assert_eq!(events.len(), 1);
 		let CoreAttributeValue::Text { value } = &events[0].1[0].value else {
-			panic!("the io kind did not arrive as text");
+			panic!("the chain did not arrive as text");
 		};
 		assert_eq!(value.chars().count(), CORE_EVENT_TEXT_MAX_CHARS);
 	}
@@ -4015,15 +4015,15 @@ fn a_stopped_bridge_and_a_closed_execution_keep_their_answers() {
 
 	execution.stop_ws_bridge();
 	let stopped = render_outcome(&execution);
-	assert!(
-		matches!(stopped, Err(crate::ProductRuntimeError::NotConnected)),
+	std::assert_matches!(
+		stopped, Err(crate::ProductRuntimeError::NotConnected),
 		"a stopped bridge answered {stopped:?}"
 	);
 
 	execution.shutdown();
 	let closed = render_outcome(&execution);
-	assert!(
-		matches!(closed, Err(crate::ProductRuntimeError::Closed)),
+	std::assert_matches!(
+		closed, Err(crate::ProductRuntimeError::Closed),
 		"a closed execution answered {closed:?}"
 	);
 }
@@ -4231,7 +4231,7 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 		),
 		(vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
 	);
-	assert!(matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. })));
+	std::assert_matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. }));
 }
 
 /// A host hands the core a key and a value and is told what to send, so the

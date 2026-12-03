@@ -18,16 +18,19 @@ use crate::{
 	Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	host_logic::{dotns_gateway::DotnsIdentity, worker::WorkerLedger},
+	host_logic::worker::WorkerLedger,
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
 		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
 		TopUpPlatform,
 	},
 	runtime::{
-		bulletin_rpc::BulletinRpc, identity::SessionAccounts, product_manifest::ManifestSource,
-		single_flight::SingleFlight, sso_responder_service::DevicePairingObserver,
-		statement_allowance, statement_store_rpc::StatementStoreRpc,
+		bulletin_rpc::BulletinRpc,
+		identity::{LookupOutcome, SessionAccounts},
+		single_flight::SingleFlight,
+		sso_responder_service::DevicePairingObserver,
+		statement_allowance,
+		statement_store_rpc::StatementStoreRpc,
 	},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,12 +57,12 @@ const STATEMENT_CACHE_MAX_ENTRIES: usize = 64;
 #[derive(Clone)]
 pub struct DotnsReads {
 	/// Root manifest reads, by product label.
-	pub root_manifests: SingleFlight<String, Result<Option<String>, ManifestSource>>,
+	pub root_manifests: SingleFlight<String, Result<Option<String>, String>>,
 	/// Worker manifest reads, by product label.
 	pub worker_manifests: SingleFlight<String, Result<Option<String>, String>>,
 	/// Username lookups, by the accounts they read. The keys are never
 	/// written to storage or to a log.
-	pub identities: SingleFlight<SessionAccounts, Option<DotnsIdentity>>,
+	pub identities: SingleFlight<SessionAccounts, LookupOutcome>,
 }
 
 impl DotnsReads {
@@ -266,7 +269,7 @@ impl RuntimeServices {
 			top_up_platform: OnceLock::new(),
 			payment_platform: OnceLock::new(),
 			balance_platform: OnceLock::new(),
-			contacts_platform: contacts_platform.map(OnceLock::from).unwrap_or_default(),
+			contacts_platform: contacts_platform.map_or_default(OnceLock::from),
 			contact_handle_cache: Default::default(),
 			dotns_reads: DotnsReads::new(spawner.clone()),
 			public_profiles,

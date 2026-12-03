@@ -72,11 +72,7 @@ where
 		},
 	)
 	.await;
-	match outcome {
-		Ok(result) => result,
-		// Cancelled during a pause.
-		Err(failure) => Err(failure),
-	}
+	outcome.flatten()
 }
 
 /// The pauses [`retry_while_halted`] takes, in order.

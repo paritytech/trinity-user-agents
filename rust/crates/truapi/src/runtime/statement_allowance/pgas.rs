@@ -38,7 +38,7 @@ use crate::chain::MortalExtrinsic;
 
 /// How long to wait for Asset Hub to import the ring revision a proof is built
 /// against before giving up.
-const RING_REVISION_WAIT: Duration = Duration::from_secs(60);
+const RING_REVISION_WAIT: Duration = Duration::from_mins(1);
 
 /// Longest a single poll sleeps while waiting for a revision to land.
 const RING_REVISION_POLL: Duration = Duration::from_secs(1);

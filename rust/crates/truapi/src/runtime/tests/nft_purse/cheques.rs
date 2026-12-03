@@ -417,7 +417,7 @@ fn a_cheque_is_listed_to_its_creator_only_and_stays_listed_after_a_revoke() {
 
 	let listed = list_cheques_as_product(&purses.host).unwrap();
 
-	let created_at = listed.first().map(|record| record.created_at).unwrap_or_default();
+	let created_at = listed.first().map_or_default(|record| record.created_at);
 	assert!((before..=after).contains(&created_at), "{created_at} not in {before}..={after}");
 	let expected = v01::NftPurseChequeRecord {
 		cheque,

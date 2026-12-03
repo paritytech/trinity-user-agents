@@ -694,8 +694,8 @@ fn a_detail_after_delivered_still_settles() {
 		],
 	);
 
-	assert!(
-		matches!(session.settlement_due(), Some(Settlement::TopUps(top_ups)) if top_ups.len() == 1)
+	std::assert_matches!(
+		session.settlement_due(), Some(Settlement::TopUps(top_ups)) if top_ups.len() == 1
 	);
 }
 

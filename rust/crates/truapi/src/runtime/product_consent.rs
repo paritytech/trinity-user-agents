@@ -106,7 +106,7 @@ impl ProductConsent {
 		let approved = super::until_cancelled(cx, prompt.confirm_user_action(review))
 			.await?
 			.map_err(AuthorityError::ConfirmationFailed)?;
-		if approved { Ok(()) } else { Err(AuthorityError::Rejected) }
+		approved.ok_or(AuthorityError::Rejected)
 	}
 
 	/// Confirm a signature by `connection`'s product with an account `owner` holds,
