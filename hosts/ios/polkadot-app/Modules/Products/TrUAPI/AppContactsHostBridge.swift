@@ -162,45 +162,27 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
     }
 }
 
-/// Tells the core when a contact is removed or blocked, so a contact handle it
-/// cached stops resolving.
-///
-/// Every snapshot also goes to `onSnapshot`, which keeps the bridge's lookup
-/// index current. Only a shrinking set is reported as a removal: a cached handle names someone who was a
-/// contact when it was cached, so a contact added since cannot make it wrong.
+/// Keeps the bridge's lookup index current from the host's contact store.
 final class ContactsChangeNotifier {
     private let queue = DispatchQueue(label: "io.parity.truapi.contacts-change")
     private let onSnapshot: ([Chat.Contact]) -> Void
-    private let onRemoval: () -> Void
-    private var knownAccounts: Set<AccountId>?
     private var subscription: AnyObject?
 
     init(
         dataProviderFactory: ChatContactDataProviderMaking,
         logger: LoggerProtocol,
-        onSnapshot: @escaping ([Chat.Contact]) -> Void = { _ in },
-        onRemoval: @escaping () -> Void
+        onSnapshot: @escaping ([Chat.Contact]) -> Void = { _ in }
     ) {
         self.onSnapshot = onSnapshot
-        self.onRemoval = onRemoval
         subscription = dataProviderFactory.subscribeContactsSnapshot(
             for: NSPredicate.isContact(),
             deliverOn: queue,
             update: { [weak self] contacts in
-                self?.receive(contacts)
+                self?.onSnapshot(contacts)
             },
             failure: { error in
                 logger.error("contacts change subscription failed: \(error)")
             }
         )
-    }
-
-    private func receive(_ contacts: [Chat.Contact]) {
-        onSnapshot(contacts)
-        let current = Set(contacts.filter { !$0.isBlocked }.map(\.accountId))
-        defer { knownAccounts = current }
-
-        guard let knownAccounts, !knownAccounts.isSubset(of: current) else { return }
-        onRemoval()
     }
 }

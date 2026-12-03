@@ -209,9 +209,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             logger: logger,
             onSnapshot: { [weak contactsBridge] contacts in
                 contactsBridge?.update(contacts: contacts)
-            },
-            onRemoval: { [weak runtime] in
-                runtime?.notifyContactsChanged()
             }
         )
         try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))

@@ -140,7 +140,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         runtime.setFunding(fundingBridge)
         fundingProviders.install(runtime, scope)
         runtime.setScanner(scannerBridge)
-        observeContactRemovals(runtime)
+        observeContacts()
         chainProvider.attach(
             onResponse = runtime::notifyChainResponse,
             onClosed = runtime::notifyChainClosed,
@@ -175,11 +175,11 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         return "${packageInfo.versionName.orEmpty()} (${packageInfo.longVersionCode})"
     }
 
-    // The core caches the contact handles it resolves; a removed or blocked
-    // contact has to reach it, or their handle keeps resolving.
-    private fun observeContactRemovals(runtime: TrUAPIHostRuntime) {
+    // Keeps the contacts bridge's lookup snapshot current, so `contacts(lookup)`
+    // answers from the host's latest list rather than a stale one.
+    private fun observeContacts() {
         scope.launch {
-            contactsBridge.contactRemovals().collect { runtime.notifyContactsChanged() }
+            contactsBridge.observeContacts().collect()
         }
     }
 

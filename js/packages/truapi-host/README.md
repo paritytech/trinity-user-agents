@@ -403,12 +403,12 @@ picker and returns the chosen account, or `NoContacts` when there is nobody to
 show. `contactUsernames` returns the dotNS usernames of the unblocked contacts,
 which the core serves only to the game product, or `{ tag: "Unsupported" }`
 when the host cannot list them. `contacts({ handleKey, handles })` resolves the handles a
-transaction names: one entry per handle, in order, the account or `undefined`.
+product names: one entry per handle, in order, the account or `undefined`.
 A contact's handle is BLAKE2b-256 keyed with `handleKey` over its 32-byte
 account (`blake2b(account, { key: handleKey, dkLen: 32 })` in `@noble/hashes`).
-The core re-checks every account returned. It caches what it resolves, so call
-`notifyContactsChanged()` whenever a contact is removed or blocked. Omit blocked
-contacts from both. See the contacts RFC (`docs/rfcs/contacts-api.md`).
+`createTransaction` no longer redeems a handle, so nothing in this version
+calls `contacts`. Omit blocked contacts from both. See the contacts RFC
+(`docs/rfcs/contacts-api.md`).
 
 `scanner.scanCode(product, request)` opens the host's viewfinder. The rules it
 follows are on `ScannerPlatform` in the generated callbacks. The mock test host
@@ -516,7 +516,6 @@ transition below reports the resulting `AuthState` the same way.
 | `activateStoredSession()`       | Await the restore of the `AuthSession` slot before opening providers.        |
 | `activateExternalSession(blob)` | Install a session the host holds itself, without writing it to core storage. |
 | `notifySessionStoreChanged()`   | Tell the core the persisted blob may have changed; it re-reads it.           |
-| `notifyContactsChanged()`       | Tell the core a contact was removed or blocked; it drops cached handles.     |
 | `disconnectSession()`           | Log out: clears the session and notifies the peer.                           |
 | `resetSessionState()`           | Drop the local session without notifying the peer.                           |
 

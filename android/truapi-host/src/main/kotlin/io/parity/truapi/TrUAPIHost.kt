@@ -1175,14 +1175,6 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         return inner.setScannerCallbacks(adapter)
     }
 
-    /**
-     * Tell the core the host's contacts changed. Call it whenever a contact is
-     * removed or blocked, so a contact handle the core cached stops resolving.
-     */
-    fun notifyContactsChanged() {
-        inner.notifyContactsChanged()
-    }
-
     // Co-owns the funding adapter for as long as the runtime holds it.
     private var fundingRetainer: NativeFundingCallbacks? = null
 

@@ -1140,13 +1140,6 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         return inner.setScannerCallbacks(callbacks: adapter)
     }
 
-    /// Tell the core the host's contacts changed. Call it whenever a contact
-    /// is removed or blocked, so a contact handle the core cached stops
-    /// resolving.
-    public func notifyContactsChanged() {
-        inner.notifyContactsChanged()
-    }
-
     /// Install the host's funding overlay, which every funding session is
     /// started from, whoever opened it.
     ///

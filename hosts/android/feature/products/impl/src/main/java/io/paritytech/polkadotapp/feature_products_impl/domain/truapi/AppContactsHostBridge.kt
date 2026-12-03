@@ -9,7 +9,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.ContactDirectory
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.hasEstablishedChat
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import uniffi.truapi.HostContactLookup
@@ -120,14 +120,12 @@ class AppContactsHostBridge @Inject constructor(
         filter { it.hasEstablishedChat() }.mapNotNull { it.username?.takeIf(String::isNotEmpty) }
 
     /**
-     * Emits whenever someone leaves the user's contacts, removed or blocked.
-     * The host passes it on to the core, which drops the contact handles it
-     * cached so a removed contact stops resolving. Collecting it also keeps
-     * this bridge's lookup snapshot current.
+     * Collects the contact directory so this bridge's lookup snapshot stays
+     * current.
      */
-    fun contactRemovals(): Flow<Unit> = directory.observeContacts()
+    fun observeContacts(): Flow<Unit> = directory.observeContacts()
         .onEach(::update)
-        .contactRemovals()
+        .map { }
 }
 
 private const val MAX_HANDLE_INDEXES = 16
@@ -136,17 +134,3 @@ private const val MAX_HANDLE_INDEXES = 16
 internal fun contactHandle(handleKey: ByteArray, account: ByteArray): ByteArray =
     account.blake2b256(key = handleKey)
 
-/**
- * Emits each time the set of accounts shrinks. The first list is a baseline,
- * and additions are ignored: a handle the core cached names someone who was a
- * contact when it was cached, so a newcomer cannot make it wrong.
- */
-internal fun Flow<List<Contact>>.contactRemovals(): Flow<Unit> = flow {
-    var known: Set<AccountId>? = null
-    collect { contacts ->
-        val current = contacts.mapTo(HashSet()) { it.accountId }
-        val previous = known
-        known = current
-        if (previous != null && !current.containsAll(previous)) emit(Unit)
-    }
-}
