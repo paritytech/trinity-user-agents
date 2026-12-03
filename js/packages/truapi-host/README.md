@@ -87,15 +87,18 @@ refresh it.
   page becomes visible again.
 - `stackChanged(status)`: the `StackStatus` at start, and on each change. For a
   host without `fetchStackDescriptor` only `mismatches` changes, when a chain's
-  answer changes it. `restartRequired` means a newer copy changes a chain, the
-  network or the generation, and applies once the runtime is built again. A
-  copy on another TLD than the bundled descriptor is refused, and `lastRefresh`
-  says so. `generation` changes when the stack restarts its chains: key cached
-  chain data by it. `mismatches` lists each chain whose last connection reached
-  one with a different genesis hash from the descriptor's. On a signing host it
-  also lists People's `NetworkSuffix` once the runtime's allowance work has read
-  one that is not the descriptor's `tld`. The suffix is kept in memory only, so
-  a runtime built again lists none until it reads the suffix itself.
+  answer changes it. `restartRequired` means a newer copy changes the genesis
+  hash of the relay, Asset Hub, People or Bulletin chain, the network, the
+  generation or the `accountDataStore` contract, and applies once the runtime
+  is built again. A copy on another TLD than the bundled descriptor is
+  refused, and so is one that changes a field a stack allowed reserved values
+  pins. `lastRefresh` says so. `generation` changes when the stack restarts
+  its chains: key cached chain data by it. `mismatches` lists each chain whose
+  last connection reached one with a different genesis hash from the
+  descriptor's. On a signing host it also lists People's `NetworkSuffix` once
+  the runtime's allowance work has read one that is not the descriptor's
+  `tld`. The suffix is kept in memory only, so a runtime built again lists
+  none until it reads the suffix itself.
 
 After a stack's chains restart from genesis, the same endpoints serve new
 chains with new genesis hashes. To catch that, the core asks every chain
@@ -113,9 +116,12 @@ spec. A `WasmProductRuntime` built on its own also refuses a chain with a
 different hash, but has no status to report it in.
 
 The core keeps the last copy it verified in core storage, under the
-`StackRecord` key, and starts from it when it is newer than the bundled one.
-`create` waits a few seconds at most for that read, then starts from the
-bundled copy.
+`StackRecord` key. It starts from that copy when it is newer than the bundled
+one and passes the checks a fetched copy has to pass. A stored copy the core
+would refuse, such as one that names a value `reservedValues` reserves or
+changes a field the bundled descriptor pins, the TLD among them, is ignored,
+and the core starts from the bundled copy. `create` waits a few seconds at
+most for that read, then starts from the bundled copy.
 
 Without `fetchStackDescriptor` the core stays on the copy it started from. The
 `/web` and `/node` hosts run the core in a worker, `worker-runtime`, that does
@@ -135,6 +141,29 @@ built from it does not refresh: it calls neither stack callback, and
 `stackStatus()` returns `undefined`.
 `mockRuntimeConfig` fills it with the `MOCK_GENESIS` chains, and the Playwright
 fixture builds it from `networks`.
+
+A wipe restarts a stack's chains from new genesis blocks and keeps the stack's
+id, so the host hands the core the same stored data as before. At its next start
+the core notices the wipe from the `generation` and the Asset Hub, People and
+Bulletin genesis hashes, and stops using what it read from the old chains:
+
+- Cached manifests are read again.
+- A pairing host asks for allowance keys again.
+- The ring-VRF registry loses the rings on chains that are gone.
+
+The session and stored permissions stay.
+
+A session restored from storage or passed to `activateExternalSession` comes up
+at once with the usernames in its blob, and the core looks them up on every
+activation. A lookup that fails, as on an offline device, changes nothing, so
+after a wipe the old usernames show until a lookup answers. A lookup that
+changes them, also by finding no username and clearing them, makes
+`account.connectionStatusSubscribe` report `Connected` again, and the host gets
+another `AuthState.Connected`.
+
+Activating the session that is already selected keeps it, with its permissions
+and the requests waiting on it. It also keeps its usernames, unless it has none
+and the activated blob has some.
 
 ## Bundler requirements
 
@@ -488,6 +517,18 @@ callback, `Disconnected` included, so a host waits for the first
 `authStateChanged` instead of treating silence as "signed out". Every
 transition below reports the resulting `AuthState` the same way.
 
+The core records the time a session was paired in the `SessionTimes` slot.
+Back it with the same store as `AuthSession`, shared the same way. When the
+core restores the session in the `AuthSession` slot, at boot and whenever the
+session store changes, it drops a session paired 30 days ago or more, with its
+automatic-signing and allowance grants, and reports `Disconnected`. Its
+`ProductSubtree` slots for products not opened since launch stay, as for any
+session the core clears, and removing them is the host's job, so a session that
+expires at boot leaves all of them. A session stored without times is kept, and its 30 days start at that restore. A session
+given to `activateExternalSession` is the host's to expire. Once a login
+commits, or a stored session is restored, the core deletes the
+`PairingDeviceIdentity` slot, since the session holds the same keys.
+
 | Runtime method                  | Use it to                                                                    |
 | ------------------------------- | ---------------------------------------------------------------------------- |
 | `activateStoredSession()`       | Await the restore of the `AuthSession` slot before opening providers.        |
@@ -507,7 +548,9 @@ const runtime = await createWebWorkerPairingHostRuntime(
 );
 
 // Resolves once product frames may use the restored session; rejects when
-// there was nothing to restore.
+// there was nothing to restore, or the slot changed while it was read. After
+// such a change the session stays selected if the slot still holds it, and
+// another origin's sign-in comes up with its change notification.
 await runtime.activateStoredSession().catch(() => {});
 
 const provider = await runtime.createProvider({ productId: await runtime.parseProductId("first.dot") });
