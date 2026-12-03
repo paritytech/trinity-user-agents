@@ -15,9 +15,6 @@ A product asks for a contact and gets back 32 bytes. The host draws the picker, 
 host-side; the core turns the chosen account into a **handle**, a keyed hash of that account under
 the user's own entropy. The handle is not an address and cannot be turned into one.
 
-v0.3 removed redemption: `create_transaction` signs the call as given, so a handle in it pays
-nobody. `contacts.pick` still mints and returns a handle.
-
 ## Who holds what
 
 ```
@@ -26,7 +23,7 @@ product         handle (32 bytes)                          never an account or t
   │ contacts.pick
   ▼
 core            handle_key = f(root entropy source)      — mints handles
-  │ ContactsPlatform::{contacts(lookup), pick_contact}
+  │ ContactsPlatform::pick_contact
   ▼
 host            the contact list, the names, the picker UI
 ```
@@ -35,7 +32,7 @@ The `handle_key` is derived from the user's root entropy source, not from an acc
 handle cannot be recovered by hashing enumerable accounts. One contact has one handle across every
 product and every host of this user, and two users have different handles for the same contact.
 
-## Half one — pick
+## Pick
 
 1. Product calls `contacts.pick`.
 2. Core checks a session exists and a contacts platform is installed. Neither means `Unsupported`
@@ -56,7 +53,6 @@ offering again, `NoContacts` is not, and a host with no picker will never have o
 | --- | --- |
 | Wire trait | `rust/crates/truapi/src/api/contacts.rs` |
 | `ContactHandle`, `ContactPickOutcome` | `rust/crates/truapi/src/v01/contacts.rs` |
-| `ProductAccountTxPayload` (v0.1/v0.2, with `contacts`; v0.3 without) | `rust/crates/truapi/src/v01/transaction.rs`, `rust/crates/truapi/src/v03/transaction.rs` |
 | Host syscall trait | `rust/crates/truapi/src/platform.rs` (`ContactsPlatform`) |
 | `pick` handler | `rust/crates/truapi/src/runtime.rs` |
 | Minting | `rust/crates/truapi/src/runtime/contacts.rs` |
@@ -67,19 +63,13 @@ offering again, `NoContacts` is not, and a host with no picker will never have o
 
 ## Implementing it on a host
 
-Serve `contacts(lookup)` and `pick_contact(product_id)`. A JS host also serves `contactUsernames`.
-Native hosts get a default for it. Beyond that:
+Serve `pick_contact(product_id)`. A JS host also serves `contactUsernames`, and native hosts get a
+default for it. Beyond that:
 
-- **Hash the same way.** A contact's handle is BLAKE2b-256 keyed with `lookup.handle_key` over the
-  contact's 32 raw account bytes. Key `0x11` × 32 and account `0x22` × 32 give
-  `d48c96fce9805f689b0bfa602feacdf3c7770d27e76c25d980eff0955e3714d2`. The key is per session, so a host that indexes the hash recomputes it
-  when the session changes.
-- **Answer every handle, in order.** One entry per handle, `None` where no contact matches.
 - **Answer `NoContacts` rather than draw an empty sheet.**
-
 - **Drop blocked contacts.** Offering someone the user refused is worse than offering nobody.
 - **Answer a dismissal.** The core blocks on the reply, so a picker the user swipes away must
   resolve as naming nobody rather than leaving the call outstanding.
 - **Name the product.** The user is deciding who to tell, so the sheet says who is asking.
-- **Never send the accounts of the list.** The lookup answers only the handles asked about, and
-  `contact_usernames` hands the core usernames only, which it serves to Jollity alone.
+- **Never send the accounts of the list.** `contact_usernames` hands the core usernames only, which
+  it serves to Jollity alone.

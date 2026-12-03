@@ -34,8 +34,7 @@ pub struct ProductAccountTxPayload {
 	/// Version of the transaction extensions in `extensions`, as the runtime
 	/// numbers them.
 	pub tx_ext_version: u8,
-	/// Contact handles the caller declared. The host ignores it and signs the
-	/// call as given.
+	/// Contact handles the caller declared.
 	pub contacts: Vec<ContactHandle>,
 }
 

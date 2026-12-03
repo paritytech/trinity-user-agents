@@ -35,8 +35,7 @@ pub trait Signing: Send + Sync {
 	/// V5 general transaction. Version 0 builds V5 when it includes
 	/// `VerifyMultiSignature`, and a signed V4 transaction otherwise.
 	///
-	/// The host signs `callData` exactly as given. A contact handle in it is
-	/// signed as the 32 bytes it is and pays nobody.
+	/// The host signs `callData` exactly as given.
 	///
 	/// Fails as `ChainUnavailable` when the chain stays unreachable, such as
 	/// during a halt. Nothing was signed, so the call can be retried. Bound the

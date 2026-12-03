@@ -1020,15 +1020,13 @@ for raw bytes signed inside the `<Bytes>` watermark.
 - `ExpandedCardHost`: show or hide the card face drawn above an opened card's
   Widget, and turn that card to its back or front. It is carried per product connection on `ConnectionAdapters`, so only
   the Widget under a card reaches that card.
-- `ContactsPlatform`: resolve the handles a transaction names to contacts,
-  render the picker that selects one, and list the dotNS usernames of the
-  contacts the picker would offer. `contacts` is the only required method.
-  `pick_contact` defaults to `Unsupported`, so a host serving no picker says so
-  rather than looking like a user who declined, and `contact_usernames`
-  defaults to `Unsupported` the same way. The host owns the UI, so no account
-  on the list reaches the product. A product gets a handle for the selection,
-  and the game product may also read the usernames. `create_transaction` signs
-  its call as given, so a handle in it pays nobody.
+- `ContactsPlatform`: render the picker that selects one contact, and list the
+  dotNS usernames of the contacts the picker would offer. `pick_contact`
+  defaults to `Unsupported`, so a host serving no picker says so rather than
+  looking like a user who declined, and `contact_usernames` defaults to
+  `Unsupported` the same way. The host owns the UI, so no account on the list
+  reaches the product. A product gets a handle for the selection, and the game
+  product may also read the usernames.
   The core serves `contacts.usernames` only to the game product, `dim2` on
   every network, and answers `Unsupported` to any other product without
   calling the host. While nobody is signed in it answers a domain error
