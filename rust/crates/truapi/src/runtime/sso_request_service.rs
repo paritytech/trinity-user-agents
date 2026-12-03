@@ -553,14 +553,15 @@ impl SsoRequestService {
 		}
 	}
 
-	/// Record `session` as paired now, unless the session slot no longer holds
-	/// `blob` because another tab's login has replaced it.
-	async fn record_paired_session_times(&self, session: &SessionInfo, blob: &[u8]) {
+	/// Record `session` as paired now, unless another tab's login has replaced
+	/// it in the session slot.
+	async fn record_paired_session_times(&self, session: &SessionInfo) {
 		let Some(sso) = session.sso.as_ref() else {
 			return;
 		};
+		let blob = encode_persisted_session(session);
 		match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
-			Ok(stored) if stored.as_deref() == Some(blob) => {
+			Ok(stored) if stored == Some(blob) => {
 				self.write_session_times(SessionTimes::new(sso, current_unix_secs())).await;
 			},
 			Ok(_) => {},
@@ -650,7 +651,6 @@ impl SsoRequestService {
 				epoch = latest_epoch;
 			}
 			if self.install_session_if_current(session.clone(), epoch, false, Some(generation)) {
-				self.record_paired_session_times(session, &blob).await;
 				return Ok(true);
 			}
 		}
@@ -789,11 +789,6 @@ impl SsoRequestService {
 		if self.session_state.current().is_none() {
 			self.auth_state.store_disconnected();
 		}
-		if pending_auth_deletion &&
-			let Err(error) = self.platform.clear_core_storage(CoreStorageKey::SessionTimes).await
-		{
-			warn!(reason = %error.reason, "session times delete failed");
-		}
 		let auth_result = if pending_auth_deletion {
 			self.platform
 				.clear_core_storage(CoreStorageKey::AuthSession)
@@ -808,9 +803,25 @@ impl SsoRequestService {
 		} else {
 			Ok(())
 		};
+		if pending_auth_deletion && auth_result.is_ok() {
+			self.clear_times_of_deleted_session().await;
+		}
 		let grants_result = self.owner.finish_cleanup(barrier).await;
 		if let Err(reason) = auth_result.and(grants_result) {
 			warn!(%reason, "session cleanup remains pending");
+		}
+	}
+
+	/// Clear the times of the session just deleted, unless another tab has
+	/// stored a session since, whose times they may already be.
+	async fn clear_times_of_deleted_session(&self) {
+		let result = match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
+			Ok(None) => self.platform.clear_core_storage(CoreStorageKey::SessionTimes).await,
+			Ok(Some(_)) => return,
+			Err(error) => Err(error),
+		};
+		if let Err(error) = result {
+			warn!(reason = %error.reason, "session times delete failed");
 		}
 	}
 

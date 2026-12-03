@@ -251,6 +251,7 @@ fn login_store_notifications_follow_the_persisted_value() {
 		host.notify_session_store_changed();
 		release.send(()).unwrap();
 		let login = block_on(login);
+		block_on(host.record_paired_session_times(&session));
 		let mut values = storage.values.lock().unwrap().clone();
 		let times = values.remove(&CoreStorageKey::SessionTimes.encode());
 		let times_recorded = matches!(
@@ -1207,4 +1208,27 @@ fn a_failed_read_or_write_of_the_times_never_ends_the_session() {
 			"storage that cannot say how old a session is must leave it signed in"
 		);
 	}
+}
+
+#[test]
+fn a_failed_session_delete_keeps_its_times() {
+	let storage = Arc::new(CleanupStorage::default());
+	let (_, host) = stored_session_host(storage.clone());
+	let signed_out = sso_session_info();
+	block_on(host.set_connected_session_for_tests(signed_out.clone()));
+	let stored = BTreeMap::from([
+		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
+		(CoreStorageKey::SessionTimes.encode(), stored_times(&signed_out, SESSION_LIFETIME_SECS)),
+	]);
+	*storage.values.lock().unwrap() = stored.clone();
+	*storage.failure.lock().unwrap() = Some(CoreStorageKey::AuthSession);
+
+	block_on(host.clear_disconnected_session(true, None));
+
+	assert_eq!(
+		storage.values.lock().unwrap().clone(),
+		stored,
+		"a session that outlives its deletion must keep its times, or its next restore starts \
+		 a fresh lifetime"
+	);
 }

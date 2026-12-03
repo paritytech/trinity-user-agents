@@ -521,8 +521,10 @@ The core records the time a session was paired in the `SessionTimes` slot.
 Back it with the same store as `AuthSession`, shared the same way. When the
 core restores the session in the `AuthSession` slot, at boot and whenever the
 session store changes, it drops a session paired 30 days ago or more, with its
-automatic-signing and allowance grants, and reports `Disconnected`. A session
-stored without times is kept, and its 30 days start at that restore. A session
+automatic-signing and allowance grants, and reports `Disconnected`. Its
+`ProductSubtree` slots for products not opened since launch stay, as for any
+session the core clears, and removing them is the host's job, so a session that
+expires at boot leaves all of them. A session stored without times is kept, and its 30 days start at that restore. A session
 given to `activateExternalSession` is the host's to expire. Once a login
 commits, or a stored session is restored, the core deletes the
 `PairingDeviceIdentity` slot, since the session holds the same keys.
