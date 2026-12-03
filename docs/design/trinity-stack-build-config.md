@@ -41,7 +41,8 @@ it.
 ## Proposal
 
 A build config is a small JSON file that names one stack. Each build points at one config. The build copies the config
-and the committed copy of that stack's descriptor into the app, and the app starts the core from the two.
+and the committed copy of that stack's descriptor into the app, and the app passes the bytes of both to the core, which
+reads the config itself.
 
 Descriptor copies keep getting into the repository the way they do now: a scheduled job downloads each one, verifies it
 and opens a pull request. A build only ships what is committed.
@@ -54,8 +55,8 @@ flowchart LR
   C["committed copy<br/>next to the config"]
   CFG["build config<br/>one stack: name, link, policy"]
   B["app build<br/>copies both files"]
-  A["app<br/>the config and one descriptor"]
-  K["core"]
+  A["app<br/>passes both files"]
+  K["core<br/>reads the config"]
   URL --> R --> PR --> C --> B
   CFG --> B
   B --> A --> K
@@ -83,7 +84,8 @@ flowchart LR
 - `reservedValues` has the same fields as the core's `ReservedValuesPolicy`. Only `allowed` is required. RFC 2 lets a
   build add to the reserved values. The two lists do that: they name more genesis hashes and TLDs that the build's stack
   may not use. They make no sense together with `allowed: true`, and the core refuses that combination.
-- The CLI refuses a config with an unknown field, or with a `$v` other than 1.
+- The core refuses a config with an unknown field, or with a `$v` other than 1. It reads `$v` first, so a config in a
+  newer format is refused for its version.
 
 For a stack that may use reserved values, RFC 2 says a refresh at run time must not change some fields, such as its
 genesis hashes, TLD and contracts. The config does not list them, because the core takes them from the bundled
@@ -136,9 +138,9 @@ an app build checks `expiresAt`. The refresh refuses an expired descriptor, and 
 it starts from one, but a copy that expires after the last refresh still gets bundled. RFC 2 has the step refuse an
 expired copy when it fetches one, which the refresh does, and says nothing about a copy that expires afterwards.
 
-During the build, each mobile host copies the config and its descriptor into the place where it keeps its stack files
-today. The config gets the fixed name `stack.build.json` so that the app can find it. A `name` cannot contain a dot, so
-no descriptor can end up with that file name.
+During the build, each mobile host copies the config as `stack.build.json` and the descriptor it names as `stack.json`,
+into the place where it keeps its stack files today. Only the build step reads `name`, to find the descriptor. The app
+reads two files with fixed names and passes their bytes to the core.
 
 ## Selecting a config
 
@@ -177,26 +179,30 @@ a review is up to PCF.
 
 ## What changes in each host
 
+The core reads the config, so a host does only what depends on its platform: it selects a config when it builds, copies
+the config and its descriptor into the app, and passes the bytes of both to the core. `BundledStack`, which a host
+passes in its runtime config and to `Stack.openBundled`, carries those two byte arrays as the build ships them, and the
+core takes the link and the policy from the config. The core's reader is `BuildConfig` in `truapi`.
+
 **iOS.** The xcconfig files in `hosts/ios/Configs/` would set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. Today the "Bundle Trinity stacks" build phase copies the files of three
-stacks. It would copy the selected config and its descriptor instead, and read the descriptor's file name from the
-config with `plutil`. `TrUAPIBundledStack` would then build `BundledStack` from the two files, so it no longer needs its
-switch on `UNSTABLE`, `NIGHTLY` and `SAFETYNET`. If the config cannot be decoded, the app behaves the way it already
-does when the stack resource is missing: everything that needs the core (products, Pocket cards, images loaded by CID)
-fails with an error, and the rest of the app keeps running.
+stacks. It would copy the selected config and its descriptor instead, reading the descriptor's file name from the config
+with `plutil`. `TrUAPIBundledStack` would then read the two files and pass their bytes, so it no longer needs its switch
+on `UNSTABLE`, `NIGHTLY` and `SAFETYNET`. If the core refuses the config, the app behaves the way it already does when
+the stack resource is missing: everything that needs the core (products, Pocket cards, images loaded by CID) fails with
+an error, and the rest of the app keeps running.
 
 **Android.** `:bindings:truapi-host` has one `syncStacks` task today, which copies three stacks into the assets of every
 build type. It would get one task per build type, each copying that build type's config and descriptor into its
-`stacks/` assets. `TrUAPIStack` would read `stacks/stack.build.json`, so it no longer has to map `TestnetEnvironment` to
-a stack.
+`stacks/` assets. `TrUAPIStack` would read the two files and pass their bytes, so it no longer has to map
+`TestnetEnvironment` to a stack.
 
-**Web.** `@parity/truapi-host` runs in the browser and cannot read files, so the page keeps passing the stack to it in
-`ProductRuntimeConfig.stack`. The package only adds the TypeScript type of the config. For a dotli deployment that
-offers one network, the bundler would read `TRINITY_STACK_BUILD_CONFIG` and import that config and its descriptor, and
-the page would build the stack from them. Today dotli takes the link from `.trinity/stacks.json` and the reserved-values
-flag from a table in `loadStack.ts`. Both would come from the config. Its descriptor copies are already committed in
-`.trinity/`, and someone refreshes them by hand with `npm run stacks:update`. What a deployment that offers several
-networks does is up to dotli.
+**Web.** `@parity/truapi-host` runs in the browser and cannot read files, so the page passes the same two byte arrays in
+`ProductRuntimeConfig.stack`, and the core reads the config in the worker. For a dotli deployment that offers one
+network, the bundler would read `TRINITY_STACK_BUILD_CONFIG` and import that config and its descriptor as bytes. Today
+dotli takes the link from `.trinity/stacks.json` and the reserved-values flag from a table in `loadStack.ts`. Both would
+come from the config. Its descriptor copies are already committed in `.trinity/`, and someone refreshes them by hand
+with `npm run stacks:update`. What a deployment that offers several networks does is up to dotli.
 
 polkadot-desktop is not covered here, because [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899)
 only names iOS, Android and web.
@@ -218,7 +224,7 @@ already handles the three cases:
 `truapi-host stack verify` gets a `--config <file>` option, given in place of its stack argument. With it the command
 reads the config and the descriptor next to it and checks them together, without using the network:
 
-- The config is well formed: the name pattern, a link with a key, no unknown fields, and `$v`.
+- The core's reader accepts the config: the name pattern, a link with a key, no unknown fields, and `$v`.
 - The descriptor verifies under the key in the config's link and has not expired.
 - The descriptor passes the config's policy. The command checks this with the core's own `Stack::bundled`, so it fails
   if, for example, a testnet descriptor starts naming a Polkadot genesis hash. Without this check the core would fail to
@@ -226,10 +232,10 @@ reads the config and the descriptor next to it and checks them together, without
 - A config with `allowed: true` is refused if its descriptor does not name any reserved genesis hash or TLD, because
   that stack has no use for the permission. RFC 2 does not ask for this check.
 
-The CLI is the only place that validates the whole format. The readers in the hosts refuse a `$v` they do not know and
-otherwise decode the fields they expect, and the core checks the signature and the policy when it starts. If any of that
-fails, the core does not start. A publisher whose config is outside this repository, such as PCF, can run
-`stack verify --config` in its pipeline to find such a problem before a build.
+The CLI and the apps read the config with the same code, so a config that passes `stack verify --config` is one every
+app reads. In the app, the core checks the config, the signature and the policy when it starts, and does not start if
+any of them fails. A publisher whose config is outside this repository, such as PCF, can run `stack verify --config` in
+its pipeline to find such a problem before a build.
 
 For the configs in `stacks/` we need a test in `truapi-host-cli` that runs the format, signature and policy checks on
 every `stacks/*.build.json`. It leaves out `expiresAt`, because every pull request would otherwise fail on the day a
@@ -265,6 +271,8 @@ A config change is then approved by the teams like any other code.
 
 ## Alternatives we rejected
 
+- **A reader in each host.** Swift, Kotlin and TypeScript would each decode the same format and refuse the same
+  mistakes, and a config the CLI accepts could still fail in one of the apps.
 - **Downloading the descriptor during every app build.** Every build would then need the `truapi-host` binary and
   network access, and a new descriptor would reach a release without going through a pull request.
 - **Several stacks in one config.** #1899 and RFC 2 speak of a build's stacks in the plural, but RFC 2 also says that
