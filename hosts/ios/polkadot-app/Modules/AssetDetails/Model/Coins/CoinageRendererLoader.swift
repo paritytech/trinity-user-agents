@@ -1,4 +1,5 @@
 import Foundation_iOS
+import GPURendering
 import Metal
 import os
 
@@ -38,11 +39,13 @@ final class CoinageRendererLoader: CoinageRendererLoading, @unchecked Sendable {
     }
 
     private let logger: LoggerProtocol
+    private let context: GPUContextProtocol?
     private let state = OSAllocatedUnfairLock(initialState: State.idle)
     private let waiting = OSAllocatedUnfairLock(initialState: [(CoinageMetalRenderer?) -> Void]())
 
-    init(logger: LoggerProtocol = Logger.shared) {
+    init(logger: LoggerProtocol = Logger.shared, context: GPUContextProtocol? = GPUContext.shared) {
         self.logger = logger
+        self.context = context
     }
 
     func sampleCount(for device: MTLDevice?) -> Int {
@@ -70,8 +73,8 @@ final class CoinageRendererLoader: CoinageRendererLoading, @unchecked Sendable {
 
 private extension CoinageRendererLoader {
     func build() {
-        DispatchQueue.global(qos: .userInitiated).async { [self] in
-            let renderer = makeRenderer()
+        Task(priority: .userInitiated) { [self] in
+            let renderer = await makeRenderer()
 
             state.withLockUnchecked { $0 = .ready(renderer) }
 
@@ -93,9 +96,11 @@ private extension CoinageRendererLoader {
     /// so the failure is reported rather than raised: the card keeps its figures and shows no
     /// coins. Worth a line in the log, because the causes (a device without Metal, an asset that
     /// did not ship, a shader that did not compile) are all things we would want to know about.
-    func makeRenderer() -> CoinageMetalRenderer? {
+    func makeRenderer() async -> CoinageMetalRenderer? {
         do {
-            return try CoinageMetalRenderer()
+            guard let context else { throw GPUContextError.noDevice }
+
+            return try await CoinageMetalRenderer(context: context)
         } catch {
             logger.error("Coin renderer unavailable, drawing no coins: \(error)")
 

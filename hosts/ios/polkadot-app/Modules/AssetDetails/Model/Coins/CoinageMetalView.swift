@@ -16,9 +16,12 @@ final class CoinageFieldView: UIView {
     /// How far down the field the surface sits, and then the part of it clear of the bars over
     /// the top and bottom of the scroll view, as a top and a height: where the band may go.
     var onWindow: ((CGFloat, CGFloat, CGFloat) -> Void)?
+    /// Whether any part of the field is on screen, reported only when that changes.
+    var onVisibility: ((Bool) -> Void)?
 
     private var pinned: CGFloat = 0
     private var lastClear: (CGFloat, CGFloat) = (0, 0)
+    private var isVisible = false
     private var offsetWatch: NSKeyValueObservation?
 
     init(surface: CoinageMetalView) {
@@ -36,7 +39,11 @@ final class CoinageFieldView: UIView {
         super.didMoveToWindow()
         offsetWatch = nil
 
-        guard window != nil, let scrollView = enclosingScrollView else { return }
+        guard window != nil else {
+            reportVisibility(false)
+            return
+        }
+        guard let scrollView = enclosingScrollView else { return }
 
         offsetWatch = scrollView.observe(\.contentOffset, options: [.initial, .new]) { [weak self] _, _ in
             self?.follow()
@@ -61,12 +68,15 @@ final class CoinageFieldView: UIView {
         var top: CGFloat = 0
         var clearTop: CGFloat = 0
         var clearBottom = bounds.height
+        var isOnScreen = window != nil
 
         if let scrollView = enclosingScrollView {
             // Against the scroll view's own bounds, not the area under its insets: the bars over
             // the top and bottom are translucent, and what lies under them has to be drawn too.
-            let fieldTop = scrollView.convert(bounds, from: self).minY
+            let fieldFrame = scrollView.convert(bounds, from: self)
+            let fieldTop = fieldFrame.minY
             top = min(max(scrollView.bounds.minY - fieldTop, 0), reach)
+            isOnScreen = isOnScreen && fieldFrame.intersects(scrollView.bounds)
 
             // What is really on screen and clear of the bars, in the field's own coordinates,
             // which is where the band can go. The field may start below the top of the screen,
@@ -92,6 +102,15 @@ final class CoinageFieldView: UIView {
             lastClear = clear
             onWindow?(top, clear.0, clear.1)
         }
+
+        reportVisibility(isOnScreen)
+    }
+
+    private func reportVisibility(_ visible: Bool) {
+        guard visible != isVisible else { return }
+
+        isVisible = visible
+        onVisibility?(visible)
     }
 
     private var enclosingScrollView: UIScrollView? {
