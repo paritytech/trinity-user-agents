@@ -8,102 +8,114 @@ status: draft
 
 ## Summary
 
-dotNS lookups in the core share one `chainHead_v1_follow` per connection and borrow a pinned block from it through a
-lease. With the Subxt follow beside it, the core holds at most two follows per connection, which is all the light client
-allows, and dotNS reads only methods in the JSON-RPC interface spec. Products see no API change.
+The core keeps one shared `chainHead_v1_follow` per connection for its own reads. Core reads borrow a pinned block from
+it through a lease, or take heads from its block events, using only methods in the JSON-RPC interface spec. With the
+Subxt follow that submits transactions beside it, the core holds two follows per connection, which is all the light
+client allows. Products see no API change.
 
 ## Motivation
 
-An app that uses the light client runs all of its chain access on it, with no traditional RPC behind it. dotNS lookups
-(manifests, identities, public profiles) read Asset Hub over legacy JSON-RPC (`chain_getBlockHash`, `state_getStorage`,
-`state_call`) at the best block. smoldot serves these today but warns that they "have loose semantics and cannot be
-properly implemented on a light client" and "will be deprecated and removed in the distant future". The specified
-replacement is a pinned block from `chainHead_v1_follow` read with `chainHead_v1_storage` and `chainHead_v1_call`.
+An app that uses the light client runs all of its chain access on it, with no traditional RPC behind it. Most core reads
+use legacy JSON-RPC: dotNS lookups, heads and block reads, account nonces, transaction validation, storage watches,
+metadata and runtime versions, the EVM dry run, the installation registry, and the allowance and Bulletin reads. smoldot
+serves these and warns that they "have loose semantics and cannot be properly implemented on a light client" and "will
+be deprecated and removed in the distant future". The specified replacement is a pinned block from `chainHead_v1_follow`
+read with `chainHead_v1_storage`, `chainHead_v1_call`, `chainHead_v1_header` and `chainHead_v1_body`.
 
-dotNS cannot move there with a follow per lookup. smoldot allows 2 follows per connection, which is also all the spec
-guarantees, and the core's Subxt follow already holds one. A full node allows 4. A burst of lookups fills either and fails
-the rest with `-32800`.
-
-The core needs dotNS on chainHead within 2 follows per connection.
+Core reads cannot open a follow each. smoldot allows 2 follows per connection, which is also all the spec guarantees,
+and the Subxt follow holds one. A full node allows 4. A burst of reads fills either and fails the rest with `-32800`.
 
 ### Requirements
 
-1. **Budget.** dotNS lookups hold one follow per connection, whatever the burst.
-2. **Consistency.** Every read in one attempt of a lookup sees the same block.
-3. **Single.** The core's dotNS reads take one code path on every host.
+1. **Budget.** Core reads fit the light client's follow budget whatever the burst.
+2. **Consistency.** Every read in one attempt of an operation sees the same block.
+3. **Single.** Each core read takes one code path on every host, since the core cannot tell which backend serves it.
 4. **Additive.** Products see no API or wire change.
-5. **Specified.** dotNS reads use only methods in the JSON-RPC interface spec.
+5. **Specified.** Core chain reads use only methods in the JSON-RPC interface spec.
 
 ## Approach
 
-The core's own Asset Hub connection gets a follow hub that owns one follow, opened with `withRuntime: true` so it can
-serve `chainHead_v1_call`. It uses the follow, storage, call and unpin methods `ChainRuntime` already has, and adds
-leases, an unpin rule, an operation limit, and routing each operation's result from the follow back to its read. The
-hub opens the follow when the first lookup asks for it and drains its events on a background task.
+Each core chain connection gets a follow hub that owns one follow, opened with `withRuntime: true` so it can serve
+`chainHead_v1_call` and track the runtime of each pinned block. It uses the follow, storage, call, header, body and
+unpin methods `ChainRuntime` already has, and reads values and hashes only. The hub opens the follow when the first read
+asks for it and keeps it while idle.
 
-A lookup runs as a closure the hub hands a lease. The lease pins the best block when its first read runs and never
-moves, so every read in the attempt sees one state. It implements the existing `DotnsTransport` and
-`RuntimeApiCaller`, so the manifest, identity and profile code run their reads against a lease in place of a
-`DotnsLookup`. Dropping the lease releases its block.
+### Leases
 
-Each lookup has one 30 s deadline that counts its queue time and every attempt. A lease past it fails only its lookup.
-Identity's retries and the manifest ceiling wrap the lookup as they do now. The deadline keeps every pin under the full
-node's 60 s rule, which stops follows holding older pins first when its pin pool fills, and keeps lease held blocks
-inside smoldot's 31 finalized or pruned pins per follow at any block time of 1 s or more.
+An operation runs as a closure the hub hands a lease. The lease pins the best block, the finalized block, or a hash the
+hub has reported, and never moves, so every read in the attempt sees one state. A hash the hub has not reported, or has
+already unpinned, fails the lease. Dropping the lease releases its block.
 
-The hub unpins a block once it is finalized past or pruned and no lease holds it.
+Each operation has one 30 s deadline that counts its queue time and every attempt, and a lease past it fails only its
+operation. The deadline keeps pins under the full node's 60 s rule and inside smoldot's 31 finalized or pruned pins per
+follow.
 
-Each storage operation reads one key. Storage reads and runtime calls share one limit per follow, sized below the 16
-operations the spec guarantees, since the core cannot tell which backend serves it. A slot is held until the operation
-ends or the follow stops. When a lease ends with operations still running, the hub sends `chainHead_v1_stopOperation`
-for each and frees their slots, since smoldot otherwise keeps retrying a read for up to a minute. Lookups for names a
-product chooses, such as a manifest behind a cross product grant, share a smaller cap inside that limit, so the host's
-own reads always find a slot. One product's burst can slow another product's lookups but never the host's.
+The hub tracks every block the follow reports. It unpins all but the newest `initialized` hash at once, and any other
+block once it is finalized past or pruned and no lease holds it.
 
-An operation that ends in `operationError` or `operationInaccessible` fails its lookup. The two are treated the same on
-purpose, since smoldot already retries an inaccessible read before reporting it. `limitReached` or `-32801` on an
-operation means the follow is stale, since the hub never exceeds its own limit, and the hub handles it as a stop.
+### Operations
 
-When the follow stops, the hub fails the lease's reads and runs the lookup's closure once more on a new follow, with a
-new block, inside the same deadline. The hub opens that follow only when a lease asks for it.
+Storage, call, header and body operations share one limit per follow, below the 16 operations the spec guarantees. A
+storage operation carries all the keys a read needs, and each key counts against the limit. Reads made for a product and
+storage watches each have a smaller cap inside the limit, so the host's own reads always find a slot. When a lease ends
+with operations running, the hub sends `chainHead_v1_stopOperation` for each.
 
-The hub lives as long as its connection and keeps its follow while idle, so a lookup never waits for `initialized`,
-which on the light client waits for the finalized block's runtime. When a host closes the core's socket, the next lookup
-opens a new follow.
+`operationError` and `operationInaccessible` fail the lease. `limitReached`, `-32801`, and `null` from
+`chainHead_v1_header` mean the follow is stale, and the hub handles them as a stop.
+
+### Block events
+
+The hub fans out best and finalized heads from `bestBlockChanged` and `finalized`, with numbers from the header of each
+block it reports. A storage watch reads its keys through a lease on each new head of its kind, best or finalized, with
+one read in flight that skips to the newest head, and reports the values that changed.
+
+### Readers
+
+Every core legacy reader moves to the hub.
+
+| Reader | Through the hub |
+| --- | --- |
+| dotNS manifests, identities, public profiles | Leases implementing `DotnsTransport` and `RuntimeApiCaller` |
+| Heads | Block events |
+| Block header, body and events | Header, body and a storage read on a lease |
+| Inclusion and allowance reads at a block | A lease on the reported hash |
+| Durable transaction search | Bodies read on a lease as each block is reported |
+| Metadata, runtime version, extrinsic building | Runtime calls and the follow's runtime on a lease |
+| Transaction validation | `TaggedTransactionQueue_validate_transaction` on a lease, with the leased hash |
+| Storage watches | Block events and storage reads on a lease |
+| EVM dry run, installation registry, allowance and Bulletin reads | Storage reads and runtime calls on a lease |
+
+Account nonces are the higher of `AccountNonceApi_account_nonce` on a best lease and one past the last nonce the core
+submitted for the account. The core forgets a submitted nonce once its transaction is dropped or expires. Transactions
+submit through the Subxt client. Allowance submission uses `transactionWatch_v1_submitAndWatch`, which needs no follow,
+and treats a retraction as a wait, not a rejection.
+
+### Stops
+
+When the follow stops, the hub fails every lease's reads and runs each operation's closure once more on a new follow,
+with a new block, inside the same deadline. It reopens after a backoff that grows while the follow keeps stopping. Best
+head subscribers wait for the new follow's first `bestBlockChanged`, and finalized head subscribers take its newest
+finalized block and may see a gap.
+
+### Enforcement
 
 The hub and the Subxt client are the only core code that opens a follow, and a test over a scripted core connection
-fails if a third opens. The change adds no trait and no dependency. Tests use the scripted chainHead connection for
-bursts, stops, reruns and stale operations, and the live smoldot test in `truapi-provider` for one lookup end to end.
-The hub logs when a lookup waits for a slot, when the follow stops, and when a lookup fails, since a failed manifest
-lookup reads as a refused grant.
+fails if a third opens. Tests use the scripted chainHead connection for bursts, stops and stale operations, and the live
+smoldot test in `truapi-provider` for one read of each kind. The hub logs when an operation waits for a slot, when the
+follow stops, and when an operation fails.
 
 ## Trade-offs
 
-- **Shared fate.** Any stop ends every lease in flight at once. A full node stops all follows when a block runs more
-  than 128 past finality, and stops them on every new follow until finality catches up, so lookups fail there as
-  transactions already do. smoldot stops a follow on a finality gap, and the rerun then waits for the runtime and may not
-  fit the deadline. One rerun recovers a single stop.
-- **Phones give up parallel reads.** iOS and Android run the core on full nodes, which run at most 16 operations per
-  follow, so a large burst queues behind the hub's limit and phones take the cost with none of the light client benefit.
-  The added wait at cold start is measured before the hub lands.
-- **Dropped: a dotNS path per backend.** Keeping legacy reads on full nodes needs the core to know its backend, a new
-  signal through every host bridge, and a second dotNS path.
-- **Two follows, not one.** dotNS on the Subxt follow would save one, but Subxt puts no limit on its own operations,
-  gives up on `LimitReached` after ten instant retries, and never ends a runtime call the node reports as failed or
-  inaccessible, so a lookup burst would fail transaction reads.
-- **Idle follow.** The held follow streams block events and unpins for the life of the connection, including on phones.
-- **Dropped: a separate core connection for the hub.** It gets its own follow cap, so other core code could still
-  follow, but every host pays another socket per chain.
-- **Dropped: keep legacy reads.** They open no follow, but they keep dotNS on methods outside the spec that smoldot
-  plans to remove.
-- **Dropped: one follow shared with products.** Products have their own connections and budgets, and pooling them lets
-  one product's leak stop the follow for everyone.
-- **Not covered.** The core's other legacy readers: block heads and block reads, account nonces, transaction
-  validation, storage watches, the EVM dry run, the installation registry and statement allowance. The CLI's own dotNS
-  reads for username search and name registration. Product connections that use up their follow budget again by
-  re-following after a reconnect.
-
-## Open questions
-
-- The operation limit and the product cap inside it.
-- How each remaining legacy reader moves to chainHead within the same 2 follows.
+- **One hub per chain.** Every core read on a chain shares one follow, so any stop fails all reads in flight at once.
+- **Finality stalls.** A full node stops every follow while a block runs more than 128 past finality, so core reads fail
+  there and products cannot open until finality catches up.
+- **Phones give up parallel reads.** iOS and Android run the core on full nodes, so a burst queues behind the hub's
+  limit with none of the light client benefit. The wait at cold start is measured before the hub lands.
+- **Storage watches poll.** The spec has no storage subscription, so a watch reads its keys on every head.
+- **Local nonces.** The core sees transactions another wallet submits from the same account only once they land.
+- **Two follows, not one.** Subxt opens its own follow and offers no way to share one, and its operations have no limit.
+- **Dropped: a read path per backend.** It needs the core to know its backend and a second path for every reader.
+- **Dropped: keep legacy reads.** They open no follow, but they keep the core on methods smoldot plans to remove.
+- **Dropped: one follow shared with products.** One product's leak would stop the follow for everyone.
+- **Not covered.** Durable recovery after a restart longer than the follow's view, since no spec method on the light
+  client reaches older blocks. The statement store methods, which sit outside the spec. The CLI's own legacy reads.
