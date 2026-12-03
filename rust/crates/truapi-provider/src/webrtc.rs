@@ -15,7 +15,7 @@ use core::{
 use std::{
 	collections::{HashMap, VecDeque},
 	io,
-	sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+	sync::{Arc, Mutex, Weak},
 };
 
 use futures::io::{AsyncRead, AsyncWrite};
@@ -153,7 +153,7 @@ impl WebRtcConnectionEvents {
 
 	fn with_state(&self, update: impl FnOnce(&mut ConnectionState)) {
 		let Some(shared) = self.shared.upgrade() else { return };
-		let mut state = lock(&shared);
+		let mut state = shared.lock().expect("WebRTC connection mutex poisoned");
 		if !state.reset {
 			update(&mut state);
 		}
@@ -195,7 +195,7 @@ impl WebRtcDialing {
 		let connection =
 			WebRtcConnection { id, shared: Arc::clone(&shared), dialer: Arc::clone(&self.dialer) };
 		let Some(certificate) = self.dialer.local_certificate_sha256() else {
-			lock(&shared).reset();
+			shared.lock().expect("WebRTC connection mutex poisoned").reset();
 			return (connection, [0; 32]);
 		};
 		let events = WebRtcConnectionEvents { shared: Arc::downgrade(&shared) };
@@ -218,7 +218,7 @@ impl WebRtcConnection {
 	///
 	/// [`poll_next_substream`]: Self::poll_next_substream
 	pub fn open_out_substream(&self) {
-		if lock(&self.shared).reset {
+		if self.shared.lock().expect("WebRTC connection mutex poisoned").reset {
 			return;
 		}
 		if let Err(error) = self.dialer.open_out_substream(self.id) {
@@ -231,7 +231,7 @@ impl WebRtcConnection {
 		&self,
 		cx: &mut Context<'_>,
 	) -> Poll<Option<(WebRtcSubstream, SubstreamDirection)>> {
-		let mut state = lock(&self.shared);
+		let mut state = self.shared.lock().expect("WebRTC connection mutex poisoned");
 		if state.reset {
 			return Poll::Ready(None);
 		}
@@ -251,9 +251,11 @@ impl WebRtcConnection {
 }
 
 impl Drop for WebRtcConnection {
+	// Skips the close instead of panicking on a poisoned lock: a panic here while another panic
+	// unwinds aborts the process.
 	fn drop(&mut self) {
 		let was_reset = {
-			let mut state = lock(&self.shared);
+			let Ok(mut state) = self.shared.lock() else { return };
 			let was_reset = state.reset;
 			state.reset();
 			was_reset
@@ -285,7 +287,7 @@ impl WebRtcSubstream {
 		cx: &mut Context<'_>,
 		check: impl FnOnce(&mut SubstreamState) -> Poll<T>,
 	) -> Poll<io::Result<T>> {
-		let mut state = lock(&self.shared);
+		let mut state = self.shared.lock().expect("WebRTC connection mutex poisoned");
 		let substream = match state.substreams.get_mut(&self.substream_id) {
 			Some(substream) if !substream.reset => substream,
 			_ => return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into())),
@@ -307,7 +309,7 @@ impl AsyncRead for WebRtcSubstream {
 		cx: &mut Context<'_>,
 		buffer: &mut [u8],
 	) -> Poll<io::Result<usize>> {
-		let mut state = lock(&self.shared);
+		let mut state = self.shared.lock().expect("WebRTC connection mutex poisoned");
 		let Some(substream) = state.substreams.get_mut(&self.substream_id) else {
 			return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
 		};
@@ -359,7 +361,13 @@ impl AsyncWrite for WebRtcSubstream {
 		}
 		let frames = take_whole_frames(&mut self.outgoing);
 		let sent: usize = frames.iter().map(Vec::len).sum();
-		if let Some(substream) = lock(&self.shared).substreams.get_mut(&self.substream_id) {
+		if let Some(substream) = self
+			.shared
+			.lock()
+			.expect("WebRTC connection mutex poisoned")
+			.substreams
+			.get_mut(&self.substream_id)
+		{
 			substream.credit -= i64::try_from(sent).unwrap_or(i64::MAX);
 		}
 		// The dialer is called with no lock held, as a host may report events from inside it.
@@ -389,9 +397,11 @@ impl AsyncWrite for WebRtcSubstream {
 }
 
 impl Drop for WebRtcSubstream {
+	// Skips the close instead of panicking on a poisoned lock: a panic here while another panic
+	// unwinds aborts the process.
 	fn drop(&mut self) {
 		let was_open = {
-			let mut state = lock(&self.shared);
+			let Ok(mut state) = self.shared.lock() else { return };
 			let removed = state.substreams.remove(&self.substream_id);
 			!state.reset && removed.is_some_and(|substream| !substream.reset)
 		};
@@ -442,7 +452,7 @@ fn end_failed_connection(
 	error: &WebRtcDialerError,
 ) {
 	tracing::warn!("WebRTC dialer `{call}` failed, ending the connection: {error}");
-	lock(shared).reset();
+	shared.lock().expect("WebRTC connection mutex poisoned").reset();
 	dialer.close(connection_id);
 }
 
@@ -450,10 +460,6 @@ fn wake(waker: &mut Option<Waker>) {
 	if let Some(waker) = waker.take() {
 		waker.wake();
 	}
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-	mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Removes every whole libp2p WebRTC frame from the front of `bytes`, each a LEB128 length

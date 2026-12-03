@@ -29,11 +29,15 @@ impl FakeDialer {
 	}
 
 	fn take_calls(&self) -> Vec<Call> {
-		std::mem::take(&mut *lock(&self.calls))
+		std::mem::take(&mut *self.calls.lock().expect("fake dialer mutex poisoned"))
 	}
 
 	fn events(&self) -> WebRtcConnectionEvents {
-		lock(&self.events).clone().expect("a dial reported its events")
+		self.events
+			.lock()
+			.expect("fake dialer mutex poisoned")
+			.clone()
+			.expect("a dial reported its events")
 	}
 
 	fn failing(method: &'static str) -> Arc<Self> {
@@ -64,13 +68,19 @@ impl WebRtcDialer for FakeDialer {
 		target: WebRtcTarget,
 		events: WebRtcConnectionEvents,
 	) -> Result<(), WebRtcDialerError> {
-		lock(&self.calls).push(Call::Dial(connection_id, target));
-		*lock(&self.events) = Some(events);
+		self.calls
+			.lock()
+			.expect("fake dialer mutex poisoned")
+			.push(Call::Dial(connection_id, target));
+		*self.events.lock().expect("fake dialer mutex poisoned") = Some(events);
 		self.outcome("dial")
 	}
 
 	fn open_out_substream(&self, connection_id: u32) -> Result<(), WebRtcDialerError> {
-		lock(&self.calls).push(Call::OpenOutSubstream(connection_id));
+		self.calls
+			.lock()
+			.expect("fake dialer mutex poisoned")
+			.push(Call::OpenOutSubstream(connection_id));
 		self.outcome("open_out_substream")
 	}
 
@@ -80,16 +90,26 @@ impl WebRtcDialer for FakeDialer {
 		substream_id: u32,
 		data: Vec<u8>,
 	) -> Result<(), WebRtcDialerError> {
-		lock(&self.calls).push(Call::Send(connection_id, substream_id, data));
+		self.calls.lock().expect("fake dialer mutex poisoned").push(Call::Send(
+			connection_id,
+			substream_id,
+			data,
+		));
 		self.outcome("send")
 	}
 
 	fn close_substream(&self, connection_id: u32, substream_id: u32) {
-		lock(&self.calls).push(Call::CloseSubstream(connection_id, substream_id));
+		self.calls
+			.lock()
+			.expect("fake dialer mutex poisoned")
+			.push(Call::CloseSubstream(connection_id, substream_id));
 	}
 
 	fn close(&self, connection_id: u32) {
-		lock(&self.calls).push(Call::Close(connection_id));
+		self.calls
+			.lock()
+			.expect("fake dialer mutex poisoned")
+			.push(Call::Close(connection_id));
 	}
 }
 
