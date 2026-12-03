@@ -5085,6 +5085,7 @@ dependencies = [
 [[package]]
 name = "smoldot"
 version = "7.0.0"
+source = "git+https://github.com/paritytech/smoldot?branch=lrubasze%2Fskip-addresses-platform-cannot-dial#6efe888bb5a8f5fa57955487e9bb9a7bbae469bb"
 dependencies = [
  "ark-bls12-381 0.6.0",
  "ark-ec 0.6.0",
@@ -5173,6 +5174,7 @@ dependencies = [
 [[package]]
 name = "smoldot-light"
 version = "5.0.0"
+source = "git+https://github.com/paritytech/smoldot?branch=lrubasze%2Fskip-addresses-platform-cannot-dial#6efe888bb5a8f5fa57955487e9bb9a7bbae469bb"
 dependencies = [
  "async-channel",
  "async-lock",

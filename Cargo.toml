@@ -156,7 +156,7 @@ codegen-units = 16
 # largest remaining win on this path.
 incremental = true
 
-# Local smoldot with `PlatformRef::can_connect_now`, until a smoldot-light release has it.
+# smoldot with `PlatformRef::can_connect_now` (paritytech/smoldot branch), until a smoldot-light release has it.
 [patch.crates-io]
-smoldot = { path = "../smoldot_leader_tab/lib" }
-smoldot-light = { path = "../smoldot_leader_tab/light-base" }
+smoldot = { git = "https://github.com/paritytech/smoldot", branch = "lrubasze/skip-addresses-platform-cannot-dial" }
+smoldot-light = { git = "https://github.com/paritytech/smoldot", branch = "lrubasze/skip-addresses-platform-cannot-dial" }
