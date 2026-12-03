@@ -1063,11 +1063,13 @@ knows the network by, would change; remove the copy to bundle it on purpose),
 and a built-in network's copy the CLI cannot run on over either chain backend.
 With `--skip-same-projection`, which `scripts/update-stacks.sh` passes, a fetched
 copy that differs from the one at `--out` only in fields neither truapi-host nor
-the core reads, and names the same light specs, leaves it in place and reports it
-as current. `--light-specs <file>` also fetches the light specs of the relay,
-People, Asset Hub and Bulletin, checks them against the descriptor and writes
-them to `<file>` by `sha256`; the script passes it for each stack with a
-`stacks/light-specs/<name>.json`, which the binary ships.
+the core reads, and names the same light specs, leaves it in place and reports
+it as current. A change to a field the core pins for a build that allows
+reserved values is written too, whichever stack it is. `--light-specs <file>`
+also fetches the light specs of the relay, People, Asset Hub and Bulletin,
+checks them against the descriptor and writes them to `<file>` by `sha256`; the
+script passes it for each stack with a `stacks/light-specs/<name>.json`, which
+the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
 
 ## Statement-store allowance
@@ -1161,6 +1163,11 @@ A command reaches its chains in one of two ways:
   account derives under the TLD, and neither is one the CLI cannot run on, for
   instance one without a `dub` service, `dotns.popController` or one of the chains
   it serves, or on the light client one without a light spec for a chain it runs.
+  pcf-devnet runs on `dot`, so it is the one built-in network allowed Polkadot's
+  reserved values, and the core pins it to the shipped copy: a published copy that
+  changes the chain roles, a chain's genesis hash, `assets`, `contracts`, `dotns`
+  or `coinage` is not kept until a release ships it, and the light client runs
+  the shipped copy's light specs.
   Each is reported with a warning. A copy past `expiresAt` is kept: the stack has
   shut down, and commands fail until its operator publishes a newer one.
 - **Any other Trinity stack** (`--stack <descriptor URL | stack link | file>` or
@@ -1177,7 +1184,14 @@ was published, so the CLI fetches the descriptor once more and repeats the check
 the copy that brings; without one it is an error. An endpoint that does not answer
 within 3 seconds is logged and left to fail on first use. On the light client the
 light specs are checked instead, and the `NetworkSuffix` is not.
-A fork of Polkadot may keep Polkadot's genesis hashes and use the `dot` TLD. Any endpoint
+A fork of Polkadot may keep Polkadot's genesis hashes and use the `dot` TLD. Such a
+stack runs only with `--allow-reserved-values` (or `HOST_CLI_ALLOW_RESERVED_VALUES`),
+which is refused for a stack that names neither. The core then pins the stack to the
+first copy it fetched: a newer copy that changes the chain roles, a chain's genesis
+hash, `assets`, `contracts`, `dotns` or `coinage` is refused, and the CLI takes it
+only once the stack's
+`stack-record.json` is removed from its state directory. A newer copy's light specs
+are not run either: each command runs those of the copy it started from. Any endpoint
 with one of Polkadot's genesis hashes, from a built-in or a stack, is compared with real
 Polkadot, whose signed descriptor the binary ships as a reference, with every node the
 reference lists for that chain contacted at once. At the lower of the endpoint's and

@@ -4,10 +4,12 @@
 //! [`StackRefresh::load`] starts a stack its build bundles, checked against the
 //! key in its link and the build's [`ReservedValuesPolicy`].
 //! [`StackRefresh::import`] starts one the build ships no copy of. Either keeps
-//! the descriptor current while the core runs. A runtime built on the
-//! resulting [`Stack`] checks the genesis hash of each chain it connects to
-//! and, on a signing host, People's `NetworkSuffix`, and the refresh reports
-//! what differs from the descriptor.
+//! the descriptor current while the core runs, and refuses a copy that changes
+//! a field the first copy pins: the TLD on every stack, and more on a stack
+//! the policy allows reserved values. A runtime built on the resulting
+//! [`Stack`] checks the genesis hash of each chain it connects to and, on a
+//! signing host, People's `NetworkSuffix`, and the refresh reports what
+//! differs from the descriptor.
 
 mod held;
 mod pinned;
@@ -23,6 +25,7 @@ use truapi::latest::{
 
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
+pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
 pub use source::{
@@ -104,21 +107,37 @@ impl<D> From<UnservedProduct> for CallError<D> {
 
 /// A host build's policy on reserved values for its stack.
 ///
-/// The core reserves Polkadot's genesis hashes and the `dot` TLD. A build can
-/// reserve more here and cannot reserve fewer. A stack that names a reserved
-/// value, the core's or the build's, under any chain role starts only when
-/// `allowed` is set.
+/// The core reserves Polkadot's genesis hashes and the `dot` TLD, and a build
+/// can reserve more. A stack that names a reserved value starts only with
+/// `allowed`. With it, the stack is pinned to its first copy, the bundled one
+/// or for an imported stack the first one the core held: a newer copy that
+/// changes its chain roles, genesis hashes, `assets`, `contracts`, `dotns` or
+/// `coinage` is refused. Any other stack would no longer follow a wipe, so a
+/// build sets `allowed` only on a stack that names a reserved value. The core
+/// also keeps each chain's `lightSpec` from the bundled copy, or from the
+/// copy an imported stack started from, because a light spec decides which
+/// chain a light client follows. Every stack also keeps its TLD, and nothing
+/// else is pinned. A newer copy can still change the RPC endpoints,
+/// `services` and `paraId`, so only reads through a light client are
+/// protected. It can also change `network`, `generation`, `validUntil` and
+/// `expiresAt`: a new `network` or `generation` makes the host restart, and a
+/// copy past `expiresAt` marks the stack expired. The core reads none of the
+/// other fields, such as `name`.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and
 /// an extra TLD that no stack can have: one that is not a DNS label, or a
 /// TLD whose names already mean something else. It refuses the policy before
 /// it reads the stack.
+///
+/// The pins hold for a stack the core resolves with [`StackRefresh::load`] or
+/// [`StackRefresh::import`]. A host that builds its stack with [`Stack::new`]
+/// and fetches newer copies itself has to refuse such a copy itself.
 #[derive(Clone, Default)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ReservedValuesPolicy {
-	/// Whether the stack may name reserved values. Only a Polkadot or
-	/// Polkadot-fork build sets it, and then reserves no extra values.
+	/// Whether the stack may name reserved values. A build that sets it
+	/// reserves no extra values.
 	pub allowed: bool,
 	/// Genesis hashes reserved on top of the core's.
 	#[cfg_attr(not(target_arch = "wasm32"), uniffi(default))]
@@ -278,8 +297,9 @@ impl StackRun {
 /// preimage submission over them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackChains {
-	/// The relay chain, which the core never reads itself. `None` for a host
-	/// that serves none, such as the CLI.
+	/// The relay chain. The core reads nothing from it itself, but reports its
+	/// genesis hash through `get_chain_info`, so a new one also asks for a
+	/// restart. `None` for a host that serves none, such as the CLI.
 	pub relay: Option<[u8; 32]>,
 	/// Asset Hub, where the dotNS contracts are deployed. Product manifests and
 	/// session usernames resolve from it.
@@ -380,7 +400,8 @@ pub enum StackError {
 	/// for a stack its build ships no copy of, the first copy the core held.
 	#[display("stack descriptor changes {field}, which its first copy pins")]
 	PinnedFieldChanged {
-		/// The field, as the descriptor spells it.
+		/// What differs: a top-level field by the name the descriptor gives
+		/// it, or a few words for a part of its `chains`.
 		field: &'static str,
 	},
 }

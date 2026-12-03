@@ -58,7 +58,8 @@ pub fn light_spec_genesis(spec: &str) -> [u8; 32] {
 }
 
 /// The stack `descriptor` names under `stack_id`, as the core reads a local
-/// file, connected to over `access`. Fails as [`Stack::new`] does.
+/// file given with `--allow-reserved-values`, connected to over `access`.
+/// Fails as [`Stack::new`] does.
 pub fn stack_on(
 	stack_id: &str,
 	descriptor: Descriptor,

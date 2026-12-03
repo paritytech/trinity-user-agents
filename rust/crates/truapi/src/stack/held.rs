@@ -24,9 +24,11 @@ impl HeldCopy {
 	}
 }
 
-/// What a copy must pass before the core runs it: it verifies under the
-/// stack's pointer, names a stack the core can run, and keeps the pinned
-/// fields.
+/// What a copy must pass before the core runs it.
+///
+/// It verifies under the stack's pointer, names a stack the core can run,
+/// and keeps the pinned fields. On a stack allowed reserved values the copy
+/// the core holds keeps the first copy's light specs.
 #[derive(Clone)]
 pub struct CopyRules {
 	pointer: Pointer,
@@ -80,8 +82,10 @@ impl CopyRules {
 			&verified.descriptor,
 			&self.reserved_values,
 		)?;
-		self.pinned.refuse_change(&verified.descriptor)?;
-		Ok(HeldCopy { descriptor: verified.descriptor, stack })
+		self.pinned.refuse_change(&verified.descriptor, &self.reserved_values)?;
+		let descriptor =
+			self.pinned.keep_first_light_specs(verified.descriptor, &self.reserved_values);
+		Ok(HeldCopy { descriptor, stack })
 	}
 
 	/// The copy in `record`, a record from the stack's store.
