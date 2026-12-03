@@ -64,7 +64,7 @@ pub async fn remove(
 	let mut profile = chain::ChainProfile::connect(runtime, network, username).await?;
 	remove_avatar(&mut profile.backend()).await?;
 	let published = PublicProfile { avatar: None };
-	Ok(format!("Profile published\n{}", format_profile(username, &published)))
+	Ok(format!("Avatar removed\n{}", format_profile(username, &published)))
 }
 
 fn format_profile(username: &str, profile: &PublicProfile) -> String {
