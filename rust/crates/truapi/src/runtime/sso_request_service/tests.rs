@@ -23,7 +23,11 @@ struct CleanupStorage {
 	write_failure: Mutex<Option<CoreStorageKey>>,
 	write_pause: Mutex<Option<(CoreStorageKey, oneshot::Receiver<()>)>>,
 	read_pause: Mutex<Option<ReadPause>>,
+	write_after_clear: Mutex<Option<WriteAfterClear>>,
 }
+
+/// Values another tab writes right after the next clear of the key.
+type WriteAfterClear = (CoreStorageKey, BTreeMap<Vec<u8>, Vec<u8>>);
 
 /// A read of `key`, after `skip` others, that reports it has started and
 /// answers once resumed.
@@ -96,6 +100,10 @@ impl CoreStorage for CleanupStorage {
 			return Err(GenericError { reason: "storage deletion failed".to_string() });
 		}
 		self.values.lock().unwrap().remove(&key.encode());
+		let written = self.write_after_clear.lock().unwrap().take_if(|(cleared, _)| *cleared == key);
+		if let Some((_, written)) = written {
+			self.values.lock().unwrap().extend(written);
+		}
 		Ok(())
 	}
 }
@@ -258,8 +266,9 @@ fn login_store_notifications_follow_the_persisted_value() {
 					CoreStorageKey::AuthSession.encode(),
 					encode_persisted_session(&stored),
 				)]),
-				true,
+				!changed,
 			),
+			"a login that loses the session slot must not record its times over the winner's"
 		);
 	}
 }
@@ -1104,5 +1113,77 @@ fn restoring_a_session_deletes_the_pairing_device_identity_left_beside_it() {
 			.unwrap()
 			.contains_key(&CoreStorageKey::PairingDeviceIdentity.encode()),
 		"the pairing identity is a second copy of the session keys"
+	);
+}
+
+#[test]
+fn an_expired_restore_leaves_a_session_committed_while_it_reads_the_times() {
+	let storage = Arc::new(CleanupStorage::default());
+	let (_, host) = stored_session_host(storage.clone());
+	let expired = sso_session_info();
+	let committed = other_pairing();
+	*storage.values.lock().unwrap() = BTreeMap::from([
+		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&expired)),
+		(
+			CoreStorageKey::SessionTimes.encode(),
+			SessionTimes::paired(
+				expired.sso.as_ref().unwrap(),
+				current_unix_secs() - SESSION_LIFETIME_SECS,
+			)
+			.to_stored(),
+		),
+	]);
+	let (started, resume) = oneshot::channel();
+	let (release, resumed) = oneshot::channel();
+	*storage.read_pause.lock().unwrap() =
+		Some(ReadPause { key: CoreStorageKey::SessionTimes, skip: 0, started, resume: resumed });
+	let mut restore = Box::pin(host.activate_stored_session());
+	assert!(restore.as_mut().now_or_never().is_none());
+	block_on(resume).unwrap();
+	storage
+		.values
+		.lock()
+		.unwrap()
+		.insert(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&committed));
+	let expected = storage.values.lock().unwrap().clone();
+	release.send(()).unwrap();
+
+	assert_eq!(
+		(block_on(restore), storage.values.lock().unwrap().clone()),
+		(Err("stored auth session changed during activation".to_string()), expected),
+		"the expiry check must confirm the session slot after reading the times it acts on"
+	);
+}
+
+#[test]
+fn signing_out_keeps_the_times_of_a_session_committed_after_its_deletion() {
+	let storage = Arc::new(CleanupStorage::default());
+	let (_, host) = stored_session_host(storage.clone());
+	let signed_out = sso_session_info();
+	block_on(host.set_connected_session_for_tests(signed_out.clone()));
+	*storage.values.lock().unwrap() = BTreeMap::from([
+		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&signed_out)),
+		(
+			CoreStorageKey::SessionTimes.encode(),
+			SessionTimes::paired(signed_out.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
+		),
+	]);
+	let committed = other_pairing();
+	let committed_values = BTreeMap::from([
+		(CoreStorageKey::AuthSession.encode(), encode_persisted_session(&committed)),
+		(
+			CoreStorageKey::SessionTimes.encode(),
+			SessionTimes::paired(committed.sso.as_ref().unwrap(), current_unix_secs()).to_stored(),
+		),
+	]);
+	*storage.write_after_clear.lock().unwrap() =
+		Some((CoreStorageKey::AuthSession, committed_values.clone()));
+
+	block_on(host.clear_disconnected_session(true, None));
+
+	assert_eq!(
+		storage.values.lock().unwrap().clone(),
+		committed_values,
+		"a sign-out must delete its session's times before the session, not those of a later one"
 	);
 }

@@ -469,6 +469,11 @@ impl SsoRequestService {
 			},
 		};
 		let session = session_to_install(session, self.session_state.current());
+		let now = current_unix_secs();
+		let stored_times = match session.sso.as_ref() {
+			Some(sso) => self.read_session_times(sso).await.map(|times| (sso, times)),
+			None => None,
+		};
 		let barrier = self.owner.write_barrier().await;
 		self.drain_session_deletions(&barrier).await;
 		if self.session_epoch() != activation_epoch {
@@ -499,17 +504,18 @@ impl SsoRequestService {
 			}
 			return Err(error);
 		}
-		let now = current_unix_secs();
-		if let Some(sso) = session.sso.as_ref() &&
-			self.load_or_record_session_times(sso, now)
-				.await
-				.is_some_and(|times| times.is_expired(now))
-		{
-			if !self.begin_session_clear(true, Some(activation_epoch), None, Some(&session)) {
-				return Err(StoredSessionActivationError::Changed);
-			}
-			self.drain_session_deletions(&barrier).await;
-			return Err(StoredSessionActivationError::Expired);
+		match stored_times {
+			Some((_, StoredSessionTimes::Current(times))) if times.is_expired(now) => {
+				if !self.begin_session_clear(true, Some(activation_epoch), None, Some(&session)) {
+					return Err(StoredSessionActivationError::Changed);
+				}
+				self.drain_session_deletions(&barrier).await;
+				return Err(StoredSessionActivationError::Expired);
+			},
+			Some((sso, StoredSessionTimes::Replaceable)) => {
+				self.write_session_times(SessionTimes::first_seen(sso, now)).await;
+			},
+			Some((_, StoredSessionTimes::Current(_) | StoredSessionTimes::Unreadable)) | None => {},
 		}
 		self.prepare_session_installation(&barrier, &session).await;
 		if self.session_epoch() != activation_epoch {
@@ -524,35 +530,38 @@ impl SsoRequestService {
 		Ok(())
 	}
 
-	/// `sso`'s stored times, recording them as first seen at `now` when the slot
-	/// is empty or holds another session's. `None` when storage cannot say,
-	/// which never ends a session.
-	async fn load_or_record_session_times(
-		&self,
-		sso: &SsoSessionInfo,
-		now: u64,
-	) -> Option<SessionTimes> {
-		let stored = match self.platform.read_core_storage(CoreStorageKey::SessionTimes).await {
-			Ok(stored) => stored,
+	/// What the session times slot holds for `sso`, `None` when storage cannot
+	/// say, which never ends a session.
+	async fn read_session_times(&self, sso: &SsoSessionInfo) -> Option<StoredSessionTimes> {
+		match self.platform.read_core_storage(CoreStorageKey::SessionTimes).await {
+			Ok(stored) => Some(SessionTimes::from_stored(stored.as_deref(), sso)),
 			Err(error) => {
 				warn!(reason = %error.reason, "session times read failed");
-				return None;
+				None
 			},
+		}
+	}
+
+	async fn write_session_times(&self, times: SessionTimes) {
+		if let Err(error) =
+			self.platform.write_core_storage(CoreStorageKey::SessionTimes, times.to_stored()).await
+		{
+			warn!(reason = %error.reason, "session times write failed");
+		}
+	}
+
+	/// Record `session` as paired now, unless the session slot no longer holds
+	/// `blob` because another tab's login has replaced it.
+	async fn record_paired_session_times(&self, session: &SessionInfo, blob: &[u8]) {
+		let Some(sso) = session.sso.as_ref() else {
+			return;
 		};
-		match SessionTimes::from_stored(stored.as_deref(), sso) {
-			StoredSessionTimes::Current(times) => Some(times),
-			StoredSessionTimes::Unreadable => None,
-			StoredSessionTimes::Replaceable => {
-				let times = SessionTimes::first_seen(sso, now);
-				if let Err(error) = self
-					.platform
-					.write_core_storage(CoreStorageKey::SessionTimes, times.to_stored())
-					.await
-				{
-					warn!(reason = %error.reason, "session times write failed");
-				}
-				Some(times)
+		match self.platform.read_core_storage(CoreStorageKey::AuthSession).await {
+			Ok(stored) if stored.as_deref() == Some(blob) => {
+				self.write_session_times(SessionTimes::paired(sso, current_unix_secs())).await;
 			},
+			Ok(_) => {},
+			Err(error) => warn!(reason = %error.reason, "session times write skipped"),
 		}
 	}
 
@@ -619,17 +628,6 @@ impl SsoRequestService {
 		self.platform
 			.write_core_storage(CoreStorageKey::AuthSession, blob.clone())
 			.await?;
-		if let Some(sso) = session.sso.as_ref() &&
-			let Err(error) = self
-				.platform
-				.write_core_storage(
-					CoreStorageKey::SessionTimes,
-					SessionTimes::paired(sso, current_unix_secs()).to_stored(),
-				)
-				.await
-		{
-			warn!(reason = %error.reason, "session times write failed");
-		}
 		while self.is_current_login_attempt(generation) {
 			let latest_epoch = self.session_epoch();
 			if latest_epoch != epoch {
@@ -649,6 +647,7 @@ impl SsoRequestService {
 				epoch = latest_epoch;
 			}
 			if self.install_session_if_current(session.clone(), epoch, false, Some(generation)) {
+				self.record_paired_session_times(session, &blob).await;
 				return Ok(true);
 			}
 		}
@@ -787,6 +786,11 @@ impl SsoRequestService {
 		if self.session_state.current().is_none() {
 			self.auth_state.store_disconnected();
 		}
+		if pending_auth_deletion &&
+			let Err(error) = self.platform.clear_core_storage(CoreStorageKey::SessionTimes).await
+		{
+			warn!(reason = %error.reason, "session times delete failed");
+		}
 		let auth_result = if pending_auth_deletion {
 			self.platform
 				.clear_core_storage(CoreStorageKey::AuthSession)
@@ -801,12 +805,6 @@ impl SsoRequestService {
 		} else {
 			Ok(())
 		};
-		if pending_auth_deletion &&
-			auth_result.is_ok() &&
-			let Err(error) = self.platform.clear_core_storage(CoreStorageKey::SessionTimes).await
-		{
-			warn!(reason = %error.reason, "session times delete failed");
-		}
 		let grants_result = self.owner.finish_cleanup(barrier).await;
 		if let Err(reason) = auth_result.and(grants_result) {
 			warn!(%reason, "session cleanup remains pending");

@@ -2,10 +2,10 @@ use super::*;
 use crate::{
 	host_logic::session_times::{KEY_ROTATION_INTERVAL_SECS, SessionTimes, StoredSessionTimes},
 	host_rpc_client::HostRpcClient,
-	platform::{AuthState, ChainProvider, CoreStorageKey},
+	platform::{AuthState, ChainProvider, CoreStorage, CoreStorageKey},
 	runtime::{HostRole, ProductRuntimeHost, sso_request_service::SsoRequestService},
 	test_support::{
-		StubPlatform, core_storage_test_key, pairing_device_from_deeplink, peer_statement_keypair,
+		MemoryCoreStorage, StubPlatform, core_storage_test_key, pairing_device_from_deeplink, peer_statement_keypair,
 		runtime_config, session_info, signed_test_statement, stub_platform, subscribe_ack_frame,
 		wallet_device_encryption_public_key, wallet_handshake_statement,
 	},
@@ -465,7 +465,12 @@ fn request_login_surfaces_wallet_failure_status() {
 
 #[test]
 fn successful_pairing_deletes_the_pairing_device_identity_and_records_new_keys() {
-	let platform = Arc::new(StubPlatform { pairing_success_response: true, ..Default::default() });
+	let storage = Arc::new(MemoryCoreStorage::default());
+	let platform = Arc::new(StubPlatform {
+		pairing_success_response: true,
+		core_storage_override: Some(storage.clone()),
+		..Default::default()
+	});
 	let host =
 		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let paired_at = current_unix_secs();
@@ -476,10 +481,10 @@ fn successful_pairing_deletes_the_pairing_device_identity_and_records_new_keys()
 
 	assert_eq!(response, HostRequestLoginResponse::V1(api::HostRequestLoginResponse::Success));
 	let session = host.test_session_state().current().expect("paired session should be active");
-	let storage = platform.local_storage.lock().expect("local storage mutex poisoned");
+	let read = |key| futures::executor::block_on(storage.read_core_storage(key)).unwrap();
 	let keys_fresh = matches!(
 		SessionTimes::from_stored(
-			storage.get(&core_storage_test_key(CoreStorageKey::SessionTimes)).map(Vec::as_slice),
+			read(CoreStorageKey::SessionTimes).as_deref(),
 			session.sso.as_ref().unwrap(),
 		),
 		StoredSessionTimes::Current(times)
@@ -487,7 +492,7 @@ fn successful_pairing_deletes_the_pairing_device_identity_and_records_new_keys()
 	);
 	assert_eq!(
 		(
-			storage.contains_key(&core_storage_test_key(CoreStorageKey::PairingDeviceIdentity)),
+			read(CoreStorageKey::PairingDeviceIdentity).is_some(),
 			keys_fresh,
 		),
 		(false, true),
