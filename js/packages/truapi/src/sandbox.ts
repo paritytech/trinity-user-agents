@@ -59,8 +59,6 @@ declare global {
   interface Window {
     /** Frame channel supplied by the embedding host. */
     __HOST_API_TRANSPORT__?: HostTransport;
-    /** The iframe host's `MessagePort`, which a rebuilt client reuses. */
-    __HOST_API_PORT__?: MessagePort;
   }
 }
 
@@ -71,25 +69,12 @@ function hostWindow(): Window | null {
   return typeof window === "undefined" ? null : window;
 }
 
-/** A closed port a host locked in place, so it survived being dropped. */
-let lockedDeadPort: MessagePort | null = null;
+/** The iframe host's `MessagePort`, which a rebuilt client reuses. */
+let hostPort: MessagePort | null = null;
 
-/** The injected port a build may adopt, skipping one already closed. */
-function liveHostPort(): MessagePort | null {
-  const port = hostWindow()?.__HOST_API_PORT__;
-  return port && port !== lockedDeadPort ? port : null;
-}
-
-/** Drop the injected port, or a rebuild re-adopts the closed one. */
+/** Drop the port, or a rebuild re-adopts the closed one. */
 function forgetHostPort(): void {
-  const win = hostWindow();
-  if (!win) return;
-  try {
-    delete win.__HOST_API_PORT__;
-  } catch {
-    // A host may lock the property; the close must still be reported.
-  }
-  lockedDeadPort = win.__HOST_API_PORT__ ?? null;
+  hostPort = null;
 }
 
 function isIframe(): boolean {
@@ -195,7 +180,7 @@ function createIframeCompatibilityProvider(
     onEstablished();
   };
   const adoptPort = (port: MessagePort): void => {
-    win.__HOST_API_PORT__ = port;
+    hostPort = port;
     adopt(createMessagePortProvider(port));
   };
   function onMessage(event: MessageEvent): void {
@@ -222,9 +207,8 @@ function createIframeCompatibilityProvider(
     }
   }
 
-  const existing = liveHostPort();
-  if (existing) {
-    adoptPort(existing);
+  if (hostPort !== null) {
+    adoptPort(hostPort);
   } else {
     win.addEventListener("message", onMessage);
     // The host and product load independently. Repeat the data-free ready
