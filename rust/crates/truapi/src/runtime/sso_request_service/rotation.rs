@@ -21,6 +21,8 @@ use crate::{
 		},
 		session_times::{SessionTimes, StoredSessionTimes},
 	},
+	logging::CoreEvent,
+	markers,
 	platform::CoreStorageKey,
 	runtime::{
 		allowances::session_storage_id,
@@ -97,7 +99,7 @@ impl SsoRequestService {
 			return;
 		};
 		let refused = *self.refused_rotation.lock().expect("refused rotation mutex poisoned") ==
-			Some(sso.ss_public_key);
+			Some(SsoSessionKey::from_session(sso));
 		if refused {
 			return;
 		}
@@ -161,14 +163,13 @@ impl SsoRequestService {
 			(RotationAnswer::Refused(reason), false) => {
 				debug!(%reason, "signing host keeps the session keys until the next restore");
 				*self.refused_rotation.lock().expect("refused rotation mutex poisoned") =
-					Some(sso.ss_public_key);
+					Some(SsoSessionKey::from_session(sso));
 				self.clear_pending_rotation(pending).await;
 			},
 			(RotationAnswer::Replaced, _) |
 			(RotationAnswer::Refused(_) | RotationAnswer::Unanswered(_), true) => {
-				warn!("signing host stopped serving keys whose change it did not serve");
 				self.clear_pending_rotation(pending).await;
-				self.end_replaced_session(sso).await;
+				self.end_session_another_change_replaced(sso).await;
 			},
 		}
 	}
@@ -353,7 +354,12 @@ impl SsoRequestService {
 	/// `sso`'s own stored times; `None` when the slot holds other times or
 	/// cannot be read.
 	async fn current_times(&self, sso: &SsoSessionInfo) -> Option<SessionTimes> {
-		let stored = self.platform.read_core_storage(CoreStorageKey::SessionTimes).await.ok()?;
+		let stored = self
+			.platform
+			.read_core_storage(CoreStorageKey::SessionTimes)
+			.await
+			.inspect_err(|error| warn!(reason = %error.reason, "session times read failed"))
+			.ok()?;
 		match SessionTimes::from_stored(stored.as_deref(), sso) {
 			StoredSessionTimes::Current(times) => Some(times),
 			StoredSessionTimes::Replaceable | StoredSessionTimes::Unreadable => None,
@@ -376,8 +382,16 @@ impl SsoRequestService {
 
 	/// The statement key of the stored paired session, if one can be read.
 	async fn stored_session_key(&self) -> Option<[u8; 32]> {
-		let blob = self.platform.read_core_storage(CoreStorageKey::AuthSession).await.ok()??;
-		decode_persisted_session(&blob).ok()?.sso.map(|sso| sso.ss_public_key)
+		let blob = self
+			.platform
+			.read_core_storage(CoreStorageKey::AuthSession)
+			.await
+			.inspect_err(|error| warn!(reason = %error.reason, "stored session read failed"))
+			.ok()??;
+		let session = decode_persisted_session(&blob)
+			.inspect_err(|error| warn!(%error, "stored session could not be decoded"))
+			.ok()?;
+		session.sso.map(|sso| sso.ss_public_key)
 	}
 
 	/// What the pending rotation slot holds for `sso`; `None` when it cannot be read.
@@ -480,6 +494,32 @@ impl SsoRequestService {
 			*disconnected = None;
 		}
 		taken
+	}
+
+	/// End the session on `sso`'s keys once the signing host served a change
+	/// of them that this instance did not make.
+	///
+	/// That change is usually another instance's, made in the same moment
+	/// from the same store, which stores the session on its new keys once it
+	/// has the answer. This waits up to [`ANSWER_WAIT`] for the store to
+	/// leave `sso`'s keys before ending the session.
+	async fn end_session_another_change_replaced(&self, sso: &SsoSessionInfo) {
+		use futures::StreamExt;
+
+		let mut store_changes = self.session_store_changes.subscribe();
+		let stored_elsewhere = pin!(async {
+			while self.stored_session_key().await == Some(sso.ss_public_key) {
+				if store_changes.next().await.is_none() {
+					core::future::pending::<()>().await;
+				}
+			}
+		});
+		let moved = select(stored_elsewhere, RealTimer.sleep(ANSWER_WAIT)).await;
+		if matches!(moved, Either::Right(_)) {
+			warn!("signing host stopped serving keys whose change this host did not make");
+			CoreEvent::new(markers::SESSION_REPLACED).emit();
+		}
+		self.end_replaced_session(sso).await;
 	}
 
 	/// End the session on `sso`'s keys after its signing host stopped serving

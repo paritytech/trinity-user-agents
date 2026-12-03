@@ -320,6 +320,49 @@ fn keys_another_change_replaced_end_the_session() {
 	);
 }
 
+/// Two instances started different changes together and the signing host
+/// served the other one, which stores the session on its new keys a moment
+/// after this instance hears `Replaced`. Waiting for that store keeps the user
+/// signed in.
+#[test]
+fn a_replaced_change_waits_for_the_instance_whose_change_was_served() {
+	let storage = storage_with(stored_session(
+		3 * KEY_ROTATION_INTERVAL_SECS,
+		2 * KEY_ROTATION_INTERVAL_SECS,
+	));
+	let (platform, host) =
+		pairing_host(storage.clone(), Wallet::Refuses(RotateSessionError::Replaced));
+	block_on(host.set_connected_session_for_tests(sso_session_info()));
+	let pending_key = CoreStorageKey::PendingSessionRotation.encode();
+
+	host.rotate_keys_when_due();
+	wait_until(
+		|| {
+			sent_changes(&platform).len() == 1 &&
+				!storage.values.lock().unwrap().contains_key(&pending_key)
+		},
+		"this instance hears its change was replaced",
+	);
+	let sso = sso_session_info().sso.unwrap();
+	let theirs = PendingSessionRotation::start(&sso, "rotate-theirs".to_string()).unwrap();
+	let their_session = encode_persisted_session(&rotated_session(&theirs));
+	storage
+		.values
+		.lock()
+		.unwrap()
+		.insert(CoreStorageKey::AuthSession.encode(), their_session.clone());
+	host.notify_session_store_changed();
+
+	wait_until(|| host.rotation.try_lock().is_some(), "the change ends");
+	assert_eq!(
+		(
+			storage.values.lock().unwrap().get(&CoreStorageKey::AuthSession.encode()).cloned(),
+			platform.auth_states.lock().unwrap().contains(&AuthState::Disconnected),
+		),
+		(Some(their_session), false)
+	);
+}
+
 #[test]
 fn an_unanswered_change_is_kept_and_sent_again_under_the_same_message_id() {
 	let storage = storage_with(stored_session(
@@ -556,10 +599,10 @@ fn a_refused_change_waits_for_the_next_restore() {
 		2 * KEY_ROTATION_INTERVAL_SECS,
 	));
 	let (platform, host) = pairing_host(storage, Wallet::CannotDecode);
-	host.clone().start_session_store_sync(Spawner::for_test());
-	wait_until(|| sent_changes(&platform).len() == 1, "the restore asks for the change");
+	block_on(host.set_connected_session_for_tests(sso_session_info()));
 
-	std::thread::sleep(3 * ROTATION_CHECK_INTERVAL);
+	block_on(host.rotate_due_keys());
+	block_on(host.rotate_due_keys());
 	let between_restores = sent_changes(&platform).len();
 	block_on(host.activate_stored_session()).unwrap();
 

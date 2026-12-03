@@ -271,6 +271,11 @@ markers! {
 	/// lifetime. Carries nothing.
 	SESSION_EXPIRED = "truapi.session.expired" => Local;
 
+	/// A pairing host ended its session because the signing host stopped
+	/// serving its keys during a key change that nothing on this device
+	/// completed. Carries nothing.
+	SESSION_REPLACED = "truapi.session.replaced" => Local;
+
 	// --------------------------------------------------------- wire dispatch
 	//
 	// A frame the core could not act on. Every value is a count: a trait or

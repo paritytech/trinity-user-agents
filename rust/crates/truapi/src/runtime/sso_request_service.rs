@@ -195,9 +195,9 @@ pub struct SsoRequestService {
 	rotation: futures::lock::Mutex<()>,
 	/// Keys the signing host disconnected while a change of them was pending.
 	disconnected_during_rotation: Mutex<Option<SsoSessionKey>>,
-	/// Statement key whose change the signing host refused, asked again only
+	/// Session whose key change the signing host refused, asked again only
 	/// at the next restore rather than at every periodic check.
-	refused_rotation: Mutex<Option<[u8; 32]>>,
+	refused_rotation: Mutex<Option<SsoSessionKey>>,
 	#[cfg(test)]
 	external_session_activation_pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
 	#[cfg(test)]
@@ -616,9 +616,9 @@ impl SsoRequestService {
 			sync.reconcile(&booting).await;
 			booting.auth_state.announce_current();
 			drop(booting);
+			let mut check = RealTimer.sleep(rotation::ROTATION_CHECK_INTERVAL);
 			loop {
-				let check = RealTimer.sleep(rotation::ROTATION_CHECK_INTERVAL);
-				let changed = select(ticks.next(), check).await;
+				let changed = select(ticks.next(), &mut check).await;
 				let Some(service) = service.upgrade() else {
 					break;
 				};
@@ -626,6 +626,7 @@ impl SsoRequestService {
 					Either::Left((None, _)) => break,
 					Either::Left((Some(()), _)) => sync.reconcile(&service).await,
 					Either::Right(_) => {
+						check = RealTimer.sleep(rotation::ROTATION_CHECK_INTERVAL);
 						service.rotate_keys_when_due();
 						continue;
 					},
