@@ -6,7 +6,7 @@ Native hosts implement `WorkerEngine.start(productId, attempt, host)` and `stop(
 
 Open apps with `openAppExecution` and widgets with `openWidgetExecution`. Each open operation accepts an `ExecutionCallbacks` value with the host callbacks and optional Chat and game callbacks.
 
-Web SDK hosts supply `workerEngine.start(productId, attempt, host)` and `stop(productId, attemptId)` in their runtime options. Replace `subscribeWorkerDemand` and `reportWorker` with `await host.openWorkerExecution(attempt)`, `attempt.moduleStarted()` and `attempt.failed(reason)`. For direct Wasm use, `startWorker(productId, attempt, host)` supplies the issuing host and the shared `WorkerAttempt`. Open the frame channel with `host.openWorkerExecution(attempt, callbacks)`. The module-start report and the product handshake make that attempt ready.
+Web SDK hosts implement `workerEngine.start(attempt)` and return a `WorkerLaunch` with `stop()` immediately. Use `attempt.productId` to select the product and `await attempt.openExecution()` to connect it. Report module startup and failure through `attempt.moduleStarted()` and `attempt.failed(reason)`. For direct Wasm use, return a launch handle from `startWorker(attempt)` and open the frame channel with `attempt.openExecution(callbacks)`. The module-start report and the product handshake make that attempt ready.
 
 Native and web observers receive a callable execution when a worker is running. On web, use `state.execution` from `runtime.observeWorker(productId, listener)`. Reload preserves the claim and closes the old execution.
 

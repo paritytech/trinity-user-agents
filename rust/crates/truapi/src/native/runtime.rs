@@ -3,7 +3,7 @@ mod workers;
 
 pub use worker_execution::NativeWorkerExecution;
 use worker_execution::WorkerView;
-pub use workers::{NativeWorkerExecutionObserver, NativeWorkerExecutionState, WorkerEngine};
+pub use workers::{NativeWorkerExecutionObserver, NativeWorkerExecutionState};
 
 use std::sync::{
 	Arc, Mutex, OnceLock, Weak,
@@ -33,7 +33,8 @@ use super::{
 };
 use crate::{
 	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
-	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner, WorkerManager,
+	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner, WorkerAttempt,
+	WorkerEngine, WorkerManager,
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
@@ -41,7 +42,10 @@ use crate::{
 	},
 	host_logic::root_entropy::RootEntropy,
 	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
-	runtime::{AnnouncedPairing, SsoAccountHolderService, sso_remote::sso_message_id},
+	runtime::{
+		AnnouncedPairing, SsoAccountHolderService, sso_remote::sso_message_id,
+		worker_manager::WorkerExecutionOpener,
+	},
 	store::{Db, core_db_config},
 };
 
@@ -241,7 +245,9 @@ impl NativeTrUApiHostRuntime {
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		});
-		workers::EngineBinding::install(&host, worker_engine);
+		let opener: Arc<BoundWorkerOpener> = host.clone();
+		host.workers().bind_opener(&opener);
+		assert!(host.workers().install_engine(worker_engine));
 		Ok(host)
 	}
 
@@ -743,25 +749,6 @@ impl NativeTrUApiHostRuntime {
 		let product =
 			ProductContext::served_by(self.runtime.stack(), product_id, ExecutableKind::App)?;
 		Ok(self.open_execution(callbacks, product, None))
-	}
-
-	/// Open this host's worker transport for the start supplied to its engine.
-	pub fn open_worker_execution(
-		&self,
-		attempt: Arc<crate::WorkerAttempt>,
-		callbacks: ExecutionCallbacks,
-	) -> Result<Arc<NativeProductExecution>, HostRejection> {
-		self.workers().open_execution(&attempt, |execution| {
-			let product = ProductContext::served_by(
-				self.runtime.stack(),
-				attempt.product().clone(),
-				ExecutableKind::Worker,
-			)
-			.map_err(|error| HostRejection::Rejected { reason: error.to_string() })?;
-			let owner = self.open_execution(callbacks, product, Some(execution.clone()));
-			let transport: Arc<dyn crate::WorkerTransport> = owner.transport.clone();
-			Ok((owner, transport))
-		})
 	}
 
 	/// Open a connection-scoped Widget execution with immutable trusted context.
@@ -1568,6 +1555,52 @@ impl Drop for NativeProductExecution {
 		if self.worker.is_none() {
 			self.shutdown();
 		}
+	}
+}
+
+pub(crate) type BoundWorkerOpener = dyn WorkerExecutionOpener<
+		Callbacks = ExecutionCallbacks,
+		Execution = Arc<NativeProductExecution>,
+		Error = HostRejection,
+	>;
+
+impl WorkerExecutionOpener for NativeTrUApiHostRuntime {
+	type Callbacks = ExecutionCallbacks;
+	type Execution = Arc<NativeProductExecution>;
+	type Error = HostRejection;
+
+	fn open(
+		&self,
+		attempt: &WorkerAttempt,
+		callbacks: ExecutionCallbacks,
+	) -> Result<Self::Execution, HostRejection> {
+		self.workers().open_execution(attempt, |execution| {
+			let product = ProductContext::served_by(
+				self.runtime.stack(),
+				attempt.product().clone(),
+				ExecutableKind::Worker,
+			)
+			.map_err(|error| HostRejection::Rejected { reason: error.to_string() })?;
+			let owner = self.open_execution(callbacks, product, Some(execution.clone()));
+			let transport: Arc<dyn crate::WorkerTransport> = owner.transport.clone();
+			Ok((owner, transport))
+		})
+	}
+}
+
+#[uniffi::export]
+impl WorkerAttempt {
+	/// The product whose module the engine should start.
+	pub fn product_id(&self) -> ProductId {
+		self.product().clone()
+	}
+
+	/// Open the transport on the host that issued this attempt.
+	pub fn open_execution(
+		&self,
+		callbacks: ExecutionCallbacks,
+	) -> Result<Arc<NativeProductExecution>, HostRejection> {
+		self.opener()?.open(self, callbacks)
 	}
 }
 

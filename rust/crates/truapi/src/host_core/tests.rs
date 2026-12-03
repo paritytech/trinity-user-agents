@@ -994,14 +994,14 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 		first_start: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 	}
 	impl crate::WorkerEngine for Engine {
-		fn start(&self, _: &ProductId, attempt: Arc<crate::WorkerAttempt>) {
+		fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
 			self.starts.send(attempt).unwrap();
 			let gate = self.first_start.lock().unwrap().take();
 			if let Some(gate) = gate {
 				gate.recv().unwrap();
 			}
+			Arc::new(|| {})
 		}
-		fn stop(&self, _: &ProductId, _: u64) {}
 	}
 
 	struct Transport;

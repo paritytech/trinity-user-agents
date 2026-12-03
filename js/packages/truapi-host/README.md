@@ -539,28 +539,29 @@ connects its channel to the provider opened for that attempt.
 const runtime = await createWebWorkerPairingHostRuntime(new HostWorker(), callbacks, {
   hostConfig,
   workerEngine: {
-    async start(productId, attempt, host) {
-      const provider = await host.openWorkerExecution(attempt);
-      await launchProductWorker(productId, attempt.id, provider);
-      attempt.moduleStarted();
-    },
-    stop(productId, attemptId) {
-      disposeProductWorker(productId, attemptId);
+    start(attempt) {
+      const worker = createProductWorker(attempt.productId);
+      void attempt.openExecution()
+        .then(provider => worker.start(provider))
+        .then(() => attempt.moduleStarted(), error => attempt.failed(String(error)));
+      return { stop: () => worker.dispose() };
     },
   },
 });
 ```
 
-`launchProductWorker` and `disposeProductWorker` belong to the embedding host. In this example
-the launcher connects the product to its provider and resolves when its entry module has started.
-The SDK reports a rejected start promise to the manager. The product handshake establishes the
-live connection. Stop cancels startup and disposes resources for
-the specified attempt, even if a replacement has started. The core retries a failed attempt
+In this example the embedding host's `createProductWorker` allocates a worker. Its
+`start` connects the provider and resolves when the entry module has started. Return
+a launch handle immediately so the manager can call `stop()` during startup or after
+the module has started. `dispose()` cancels the startup work and releases this worker.
+Report any later worker failure with `attempt.failed(reason)`.
+
+The product handshake establishes the live connection. The core retries a failed attempt
 while the product is claimed. On the third consecutive failure in a streak it calls the
 host’s optional `callbacks.workerCrashing(productId, crashes)`.
 
-Direct Wasm integrations receive `startWorker(productId, attempt, host)` and open the frame
-channel with `host.openWorkerExecution(attempt, callbacks)`.
+Direct Wasm integrations return the launch handle from `startWorker(attempt)` and open
+the frame channel with `attempt.openExecution(callbacks)`.
 
 `runtime.claimWorker(productId)` returns a claim with `release()`. `runtime.observeWorker(productId, listener)`
 delivers the current state and later changes. A running state includes a callable `execution`.

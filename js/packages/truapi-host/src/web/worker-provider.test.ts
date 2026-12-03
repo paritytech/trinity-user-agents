@@ -29,7 +29,6 @@ import type {
   ProductRuntimeConfig,
   TrUApiProductProvider,
   WorkerAttempt,
-  WorkerHost,
   WorkerExecution,
 } from "../runtime.js";
 import { makeHostCallbacks, settle } from "../test-support.js";
@@ -1519,6 +1518,22 @@ describe("worker engine", () => {
     expect(notices).toEqual([[productId, 3]]);
   });
 
+  it("stops the returned launch when the host closes during start", async () => {
+    const worker = new FakeWorker();
+    const stopped: ProductId[] = [];
+    const runtime = await readyRuntime(worker, {
+      workerEngine: {
+        start(attempt) {
+          runtime.dispose();
+          return { stop: () => stopped.push(attempt.productId) };
+        },
+      },
+    });
+    const productId = asProductId("a.dot");
+    worker.emit({ kind: "startWorker", productId, attemptId: 1n });
+    expect(stopped).toEqual([productId]);
+  });
+
   it("opens from the start callback while the host is being constructed", async () => {
     const worker = new FakeWorker();
     const opened = Promise.withResolvers<TrUApiProductProvider>();
@@ -1528,10 +1543,10 @@ describe("worker engine", () => {
       {
         hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()),
         workerEngine: {
-          start(_, attempt, host) {
-            opened.resolve(host.openWorkerExecution(attempt));
+          start(attempt) {
+            opened.resolve(attempt.openExecution());
+            return { stop() {} };
           },
-          stop() {},
         },
       },
     );
@@ -1548,17 +1563,16 @@ describe("worker engine", () => {
     (await creating).dispose();
   });
 
-  it("opens only attempts issued by this host even when two hosts share an attempt ID", async () => {
+  it("opens each attempt on its issuing host when two hosts share a routing ID", async () => {
     const setup = async () => {
       const worker = new FakeWorker();
-      const issued = Promise.withResolvers<{
-        attempt: WorkerAttempt;
-        host: WorkerHost;
-      }>();
+      const issued = Promise.withResolvers<WorkerAttempt>();
       const runtime = await readyRuntime(worker, {
         workerEngine: {
-          start: (_, attempt, host) => issued.resolve({ attempt, host }),
-          stop() {},
+          start(attempt) {
+            issued.resolve(attempt);
+            return { stop() {} };
+          },
         },
       });
       worker.emit({
@@ -1566,24 +1580,28 @@ describe("worker engine", () => {
         productId: asProductId("a.dot"),
         attemptId: 1n,
       });
-      return { ...(await issued.promise), worker, runtime };
+      return { attempt: await issued.promise, worker, runtime };
     };
     const first = await setup();
     const second = await setup();
     try {
-      await expect(
-        second.host.openWorkerExecution(first.attempt),
-      ).rejects.toThrow();
+      const opened = first.attempt.openExecution();
       expect(indexOfKind(second.worker, "openWorkerExecution")).toBe(-1);
-      for (const { host, attempt, worker } of [first, second]) {
-        const opened = host.openWorkerExecution(attempt);
-        const { coreId } = lastMessageOfKind(worker, "openWorkerExecution");
-        worker.emit({ kind: "coreReady", coreId });
-        await opened;
-        await expect(host.openWorkerExecution(attempt)).rejects.toThrow(
-          "already opened",
-        );
-      }
+      first.worker.emit({
+        kind: "coreReady",
+        coreId: lastMessageOfKind(first.worker, "openWorkerExecution").coreId,
+      });
+      await opened;
+      await expect(first.attempt.openExecution()).rejects.toThrow(
+        "already opened",
+      );
+      first.runtime.dispose();
+      const other = second.attempt.openExecution();
+      second.worker.emit({
+        kind: "coreReady",
+        coreId: lastMessageOfKind(second.worker, "openWorkerExecution").coreId,
+      });
+      await other;
     } finally {
       first.runtime.dispose();
       second.runtime.dispose();
@@ -1593,16 +1611,12 @@ describe("worker engine", () => {
   it("keeps a late open and stop scoped to the replaced attempt", async () => {
     const worker = new FakeWorker();
     const attempts: WorkerAttempt[] = [];
-    const hosts: WorkerHost[] = [];
-    const stops: bigint[] = [];
+    const stops: WorkerAttempt[] = [];
     const runtime = await readyRuntime(worker, {
       workerEngine: {
-        start: (_, attempt, host) => {
+        start(attempt) {
           attempts.push(attempt);
-          hosts.push(host);
-        },
-        stop: (_, id) => {
-          stops.push(id);
+          return { stop: () => stops.push(attempt) };
         },
       },
     });
@@ -1616,13 +1630,12 @@ describe("worker engine", () => {
     });
     const { observationId } = lastMessageOfKind(worker, "observeWorker");
     worker.emit({ kind: "startWorker", productId, attemptId: first });
-    const lateOpen = hosts[0]!.openWorkerExecution(attempts[0]!);
+    const lateOpen = attempts[0]!.openExecution();
     const openError = lateOpen.catch((error: unknown) => error);
     const oldCore = lastMessageOfKind(worker, "openWorkerExecution").coreId;
-    worker.emit({ kind: "stopWorker", productId, attemptId: first });
+    worker.emit({ kind: "stopWorker", attemptId: first });
     worker.emit({ kind: "startWorker", productId, attemptId: next });
-    expect(hosts[1]).toBe(hosts[0]);
-    const opened = hosts[1]!.openWorkerExecution(attempts[1]!);
+    const opened = attempts[1]!.openExecution();
     const newCore = lastMessageOfKind(worker, "openWorkerExecution").coreId;
     worker.emit({ kind: "coreReady", coreId: newCore });
     await opened;
@@ -1634,7 +1647,7 @@ describe("worker engine", () => {
     });
     worker.emit({ kind: "coreReady", coreId: oldCore });
     expect(await openError).toBeInstanceOf(Error);
-    expect(attempts.map((attempt) => attempt.id)).toEqual([first, next]);
+    await expect(attempts[0]!.openExecution()).rejects.toThrow("closed");
     expect(executions).toHaveLength(1);
     const published = executions[0]!.publishRendererAction({
       context: { tag: "PocketCard", value: { cardId: "card" } },
@@ -1650,9 +1663,15 @@ describe("worker engine", () => {
     });
     await published;
     claim.release();
+    const post = worker.postMessage.bind(worker);
+    worker.postMessage = (message) => {
+      if (message.kind === "disposeCore") throw new Error("worker gone");
+      post(message);
+    };
+    worker.emit({ kind: "stopWorker", attemptId: next });
     unsubscribe();
     runtime.dispose();
-    expect(stops).toEqual([first, next]);
+    expect(stops).toEqual(attempts);
   });
 });
 
