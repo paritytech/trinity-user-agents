@@ -22,9 +22,10 @@ moves part of the card, a material whose look follows the device's tilt and time
 a tap or a scratch reveals.
 
 A product cannot drive any of them itself, because a rendering frame cannot wait for the product. A worker reaches the
-core asynchronously, today across a process boundary, so a tree redrawn per finger move lags the finger, and every round
-trip a gesture needs adds latency the person feels. Building each effect into the host instead gives every host every
-effect, each with its own rules both platforms must match exactly, and the protocol grows with every new effect.
+core asynchronously, either across a process or thread boundary, so a tree redrawn per finger move lags the finger, and
+every round trip a gesture needs adds latency the person feels. Building each effect into the host instead gives every
+host every effect, each with its own rules both platforms must match exactly, and the protocol grows with every new
+effect.
 
 The use cases however share one shape: something on the device changes every frame (a finger, the tilt, a clock), a node
 property follows it, and the product needs only the outcome.
@@ -40,21 +41,17 @@ property follows it, and the product needs only the outcome.
 
 ### Model
 
-A body's motion is declared with three modifiers appended to `v01::Modifier` at indices 12, 13 and 14, so every existing
-variant keeps its wire index. Fractional numbers are IEEE 754 single-precision bit patterns, as material parameters are.
+A body's motion is declared with three modifiers appended to `v01::Modifier`, so every existing variant keeps its wire
+index. Fractional numbers are IEEE 754 single-precision bit patterns, as material parameters are.
 
 ```rust
 /// Layout, styling and motion applied to one node.
 pub enum Modifier {
-    // Margin to BlendingMode, as in the Unified Renderer.
     /// A number the host keeps on the device, and the inputs on this node that move it.
-    #[codec(index = 12)]
     Value(Value),
     /// A property of this node, computed every frame from a source.
-    #[codec(index = 13)]
     Drive(Drive),
     /// How this node enters, leaves, and changes between trees.
-    #[codec(index = 14)]
     Transition(Transition),
 }
 ```
@@ -75,12 +72,8 @@ pub struct Value {
     pub id: String,
     /// The step the value starts on when its id first appears on a stream. Later trees do not move it.
     pub initial: i32,
-    /// Drives read the value modulo this many steps. Absent does not wrap.
-    pub period: Option<u32>,
-    /// The lowest step the value may reach. Absent is unbounded.
-    pub min: Option<i32>,
-    /// The highest step the value may reach. Absent is unbounded.
-    pub max: Option<i32>,
+    /// The shape of the value's range. Absent is open: no ends and no wrap.
+    pub range: Option<Range>,
     /// How the host moves the value to a rest an input or an accessibility action chose. Absent jumps.
     pub animation: Option<Animation>,
     /// What on this node moves the value. At most one of each kind.
@@ -91,6 +84,22 @@ pub struct Value {
     pub label: Option<String>,
     /// What the host plays as an input moves the value. Absent plays nothing.
     pub haptics: Option<Haptics>,
+}
+
+/// Where a value may be.
+pub enum Range {
+    /// Ends the value holds at. Either may be absent.
+    Ended {
+        /// The lowest step the value may reach.
+        min: Option<i32>,
+        /// The highest step the value may reach.
+        max: Option<i32>,
+    },
+    /// Drives read the value modulo this many steps, and it never ends.
+    Cyclic {
+        /// Steps in one cycle, at least 1.
+        period: u32,
+    },
 }
 
 /// Haptics an input's motion plays.
@@ -224,13 +233,11 @@ pub enum Animation {
 }
 ```
 
-The product moves a value with one item on the `render` stream, at `RendererNode` index 12, beside the trees:
+The product moves a value with one item on the `render` stream, beside the trees:
 
 ```rust
 pub enum RendererNode {
-    // Nil to Image, as in the Unified Renderer; 10 is never reused; Materials is 11.
     /// Moves a value the host keeps. Sent on `render` beside trees; inside a tree it draws nothing.
-    #[codec(index = 12)]
     SetValue {
         /// The `Value::id` to move.
         id: String,
@@ -245,15 +252,15 @@ pub enum RendererNode {
 A value without inputs is a plain animated number: the product moves it with `SetValue` and the host animates to it.
 That covers a state change, and a custom keyframed animation is a value the product steps once while drives shape the
 motion. A tap moves the value one step forward, and the accessibility action named by `label` offers a step up and a
-step down, as a native slider does. A pan moves it continuously, one step per `distance` of travel or per `per_step` of
-the node painted, within `max_steps_per_gesture` of where it began. Travel is reversible, so by default its steps
-complete on release: the value rests on the step nearer where the pan began, or on the next one once it has covered
-`commit_at` of the way to it. A travel that settles `OnReach` completes a step the moment the value reaches it, and the
-finger moves nothing more until it lifts; a release before the step still rests by `commit_at`. A painted cell stays
-painted, so a paint step completes the moment the share reaches it, finger down or not, and a release before that rests
-on the step it has passed. A value moves within `min` and `max`: travel holds at a bound while the finger goes on and a
-release rests inside them, a paint step past a bound does not occur, and a tap or an accessibility action at a bound
-moves nothing and reports nothing. A value carries at most one `Tap` and one `Pan`.
+step down (for example, imagine a slider). A pan moves it continuously, one step per `distance` of travel or per
+`per_step` of the node painted, within `max_steps_per_gesture` of where it began. Travel is reversible, so by default
+its steps complete on release: the value rests on the step nearer where the pan began, or on the next one once it has
+covered `commit_at` of the way to it. A travel that settles `OnReach` completes a step the moment the value reaches it,
+and the finger moves nothing more until it lifts; a release before the step still rests by `commit_at`. A painted cell
+stays painted, so a paint step completes the moment the share reaches it, finger down or not, and a release before that
+rests on the step it has passed. An `Ended` value moves within its ends: travel holds at an end while the finger goes on
+and a release rests inside them, a paint step past an end does not occur, and a tap or an accessibility action at an end
+moves nothing and reports nothing. A `Cyclic` value wraps instead. A value carries at most one `Tap` and one `Pan`.
 
 A value's `haptics` play on its inputs. `step` plays only under a finger, never while an animation moves the value, so a
 spring that overshoots its rest does not tick. For a paint pan a step is every `per_step` of the node painted, as for a
@@ -263,12 +270,12 @@ haptics, or where the person turned them off, plays none, and reduced motion doe
 
 A value lives as long as its id is in the tree on one render stream:
 
-- `initial` applies once, without animating and clamped to the bounds, when a tree first carries the id on a stream. A
-  tree that repeats the id leaves the value where the host has it, whatever its `initial`. A tree that leaves the id out
-  discards the value, and a tree that brings it back starts it again.
+- `initial` applies once, without animating and clamped to an `Ended` range, when a tree first carries the id on a
+  stream. A tree that repeats the id leaves the value where the host has it, whatever its `initial`. A tree that leaves
+  the id out discards the value, and a tree that brings it back starts it again.
 - `SetValue` moves the value to its step with its `animation`, from where the host draws it, interrupting a move in
-  progress. The step is clamped to `min` and `max`, or wraps by `period`, as an input's is. One that arrives while a
-  finger holds the value waits until the finger's rest. One that names no value in the current tree is dropped.
+  progress. The step is clamped to an `Ended` range or wrapped by a `Cyclic` one, as an input's is. One that arrives
+  while a finger holds the value waits until the finger's rest. One that names no value in the current tree is dropped.
 - A `SetValue` to the step the value rests on moves nothing and reports nothing.
 - An input during a move takes the value from where the host draws it: a finger catches a value on its way to a rest,
   and a tap counts one step from the rest the value was heading to. The abandoned rest reports nothing.
@@ -321,7 +328,7 @@ pub struct Drive {
 
 /// What a drive reads.
 pub enum Source {
-    /// A `Value::id` in the same tree, modulo the value's period.
+    /// A `Value::id` in the same tree, modulo the period of a `Cyclic` value.
     Value(String),
     /// The device's tilt about one axis, as a material's `sl_tilt` reads it. `Horizontal` is the tilt left and right,
     /// gamma over 90, from -1 to 1. `Vertical` is the tilt forward and back, beta over 90, from -2 to 2 and not
@@ -682,8 +689,8 @@ The core checks each tree before a host draws it, beside its check of inline ima
 before children, values before the drives that read them. The limits are per tree, which is one body. What fails a check
 is dropped, and the tree draws without it rather than failing the stream:
 
-- A value is dropped when its id repeats an earlier value's, when its `period` is 0, when it has a `period` and a bound,
-  when `min` is above `max`, or past the first 8 values.
+- A value is dropped when its id repeats an earlier value's, when its `period` is 0, when its `min` is above its `max`,
+  or past the first 8 values.
 - An input is dropped when its value already has an input of that kind, when it is a travel pan without an axis or with
   a `distance` of 0, when it is a paint pan with a `per_step` of 0 or above 1000, or when its `commit_at` is above 1000.
 - A drive is dropped when its source names no remaining value, when its source is a clock with a period of 0, when its
@@ -739,7 +746,7 @@ A heart that pops on each tap. The value counts taps, and a period of 1 makes ev
   value={{
     id: "like",
     initial: likes,
-    period: 1,
+    range: { cyclic: { period: 1 } },
     inputs: [{ tap: {} }],
     animation: { timed: [400, "Linear"] },
     action: "like",
@@ -784,7 +791,7 @@ swap at the quarter turn, where the card is edge-on.
   value={{
     id: "turn",
     initial: side,
-    period: 2,
+    range: { cyclic: { period: 2 } },
     animation: { spring: [500, 150] },
     action: "turn",
     label: "Turn over",
@@ -836,8 +843,7 @@ moves it one step.
     value={{
       id: "confirm",
       initial: confirmed ? 1 : 0,
-      min: 0,
-      max: 1,
+      range: { ended: { min: 0, max: 1 } },
       animation: { spring: [300, 0] },
       action: "confirm",
       label: "Confirm",
@@ -847,7 +853,6 @@ moves it one step.
           pan: {
             axis: "Horizontal",
             moves: { travel: { distance: 1000, unit: "ParentRoom", commitAt: 1000, settle: "OnReach" } },
-            maxStepsPerGesture: 1,
           },
         },
       ],
@@ -869,8 +874,8 @@ moves it one step.
 
 The knob confirms the moment it reaches the end, with the finger still down, and reports `Settled { value: 1 }`. A
 release anywhere short of the end springs back to 0 and reports `Settled { value: 0 }`. A pan to the left holds the knob
-at the start. A slider with stops uses the same value with more steps, no bounds but its ends, `OnRelease`, and a `Tick`
-on `step`.
+at the start. A slider with stops uses the same value with more steps, ends at its first and last stop, `OnRelease`, and
+a `Tick` on `step`.
 
 ### A material on tilt and time
 
@@ -937,14 +942,11 @@ the cover is erased it moves to 1, which fades out the rest.
     value={{
       id: "cover",
       initial: revealed ? 1 : 0,
-      min: 0,
-      max: 1,
+      range: { ended: { min: 0, max: 1 } },
       animation: { timed: [300, { cubicBezier: [0.42, 0, 0.58, 1] }] },
       action: "cover",
       label: "Reveal",
-      inputs: [
-        { pan: { moves: { paint: { brush: { round: { radius: 18 } }, perStep: 600 } }, maxStepsPerGesture: 1 } },
-      ],
+      inputs: [{ pan: { moves: { paint: { brush: { round: { radius: 18 } }, perStep: 600 } } } }],
     }}
     onValue={(event) => event.tag === "Settled" && event.value === 1 && setRevealed(true)}
     drive={{
