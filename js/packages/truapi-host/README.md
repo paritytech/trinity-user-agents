@@ -136,6 +136,29 @@ built from it does not refresh: it calls neither stack callback, and
 `mockRuntimeConfig` fills it with the `MOCK_GENESIS` chains, and the Playwright
 fixture builds it from `networks`.
 
+A wipe restarts a stack's chains from new genesis blocks and keeps the stack's
+id, so the host hands the core the same stored data as before. At its next start
+the core notices the wipe from the `generation` and the Asset Hub, People and
+Bulletin genesis hashes, and stops using what it read from the old chains:
+
+- Cached manifests are read again.
+- A pairing host asks for allowance keys again.
+- The ring-VRF registry loses the rings on chains that are gone.
+
+The session and stored permissions stay.
+
+A session restored from storage or passed to `activateExternalSession` comes up
+at once with the usernames in its blob, and the core looks them up on every
+activation. A lookup that fails, as on an offline device, changes nothing, so
+after a wipe the old usernames show until a lookup answers. A lookup that
+changes them, also by finding no username and clearing them, makes
+`account.connectionStatusSubscribe` report `Connected` again, and the host gets
+another `AuthState.Connected`.
+
+Activating the session that is already selected keeps it, with its permissions
+and the requests waiting on it. It also keeps its usernames, unless it has none
+and the activated blob has some.
+
 ## Bundler requirements
 
 The worker imports the WASM glue by a literal specifier, so every bundler
@@ -507,7 +530,9 @@ const runtime = await createWebWorkerPairingHostRuntime(
 );
 
 // Resolves once product frames may use the restored session; rejects when
-// there was nothing to restore.
+// there was nothing to restore, or the slot changed while it was read. After
+// such a change the session stays selected if the slot still holds it, and
+// another origin's sign-in comes up with its change notification.
 await runtime.activateStoredSession().catch(() => {});
 
 const provider = await runtime.createProvider({ productId: await runtime.parseProductId("first.dot") });
