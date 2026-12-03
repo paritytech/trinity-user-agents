@@ -1046,17 +1046,17 @@ fn host_with_contacts(
 }
 
 /// A host that serves no picker.
-struct LookupOnlyContactsPlatform;
+struct PickerlessContactsPlatform;
 
 #[async_trait::async_trait]
-impl crate::platform::ContactsPlatform for LookupOnlyContactsPlatform {}
+impl crate::platform::ContactsPlatform for PickerlessContactsPlatform {}
 
 #[test]
-fn a_host_that_only_resolves_contacts_reports_unsupported() {
+fn a_host_without_a_picker_reports_unsupported() {
 	// `pick_contact` is defaulted. The default is truthful: a product learns
 	// the picker will never work here, rather than a dismissal it would keep
 	// retrying.
-	let host = host_with_contacts("voting.dot", Arc::new(LookupOnlyContactsPlatform));
+	let host = host_with_contacts("voting.dot", Arc::new(PickerlessContactsPlatform));
 
 	assert_eq!(pick(&host).unwrap_err(), CallError::Unsupported);
 }
@@ -1341,7 +1341,7 @@ fn contacts_usernames_signed_out_without_a_platform_is_unsupported() {
 #[test]
 fn a_host_that_does_not_list_usernames_reports_unsupported() {
 	// Given
-	let host = host_with_contacts("dim2.dot", Arc::new(LookupOnlyContactsPlatform));
+	let host = host_with_contacts("dim2.dot", Arc::new(PickerlessContactsPlatform));
 
 	// When
 	let response = usernames(&host);

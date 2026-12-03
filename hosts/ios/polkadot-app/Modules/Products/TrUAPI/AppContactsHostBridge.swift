@@ -8,7 +8,7 @@ import TrUAPIHost
 /// a product gets 32 bytes for the one person the user picked, and the game
 /// product gets usernames only.
 ///
-/// Answers from the latest contact snapshot ``ContactsChangeNotifier`` hands
+/// Answers from the latest contact snapshot ``ContactsSnapshotObserver`` hands
 /// it. Only before the first snapshot arrives does it fetch, and the picker
 /// does that without blocking.
 final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
@@ -120,9 +120,9 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
     }
 }
 
-/// Keeps the bridge's lookup index current from the host's contact store.
-final class ContactsChangeNotifier {
-    private let queue = DispatchQueue(label: "io.parity.truapi.contacts-change")
+/// Hands every snapshot of the host's contact store to `onSnapshot`.
+final class ContactsSnapshotObserver {
+    private let queue = DispatchQueue(label: "io.parity.truapi.contacts-snapshot")
     private let onSnapshot: ([Chat.Contact]) -> Void
     private var subscription: AnyObject?
 
@@ -139,7 +139,7 @@ final class ContactsChangeNotifier {
                 self?.onSnapshot(contacts)
             },
             failure: { error in
-                logger.error("contacts change subscription failed: \(error)")
+                logger.error("contacts snapshot subscription failed: \(error)")
             }
         )
     }

@@ -71,10 +71,10 @@ private let alice = Data(repeating: 0xA1, count: 32)
 private let bob = Data(repeating: 0xB0, count: 32)
 private let carol = Data(repeating: 0xC0, count: 32)
 
-/// The lookup never presents UI, so nothing here is reached.
+/// Listing usernames never presents UI, so nothing here is reached.
 private final class UnusedRouters: ProductRoutersFacadeProtocol {
-    var productsRouter: ProductsRouter { fatalError("lookups present no UI") }
-    var navigationRouter: ProductsNavigationRouting { fatalError("lookups present no UI") }
+    var productsRouter: ProductsRouter { fatalError("listing usernames presents no UI") }
+    var navigationRouter: ProductsNavigationRouting { fatalError("listing usernames presents no UI") }
 
     @MainActor func setPresentationView(_: ControllerBackedProtocol) {}
 }

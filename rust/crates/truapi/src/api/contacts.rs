@@ -30,10 +30,7 @@ pub trait Contacts: Send + Sync {
 	///
 	/// The handle is not an address and cannot be turned into one. A call that
 	/// carries a handle is signed as given, so a product cannot pay the person
-	/// it names through `create_transaction`. Paying a contact needs a call
-	/// where the host resolves the handle and submits the transaction itself,
-	/// returning only its outcome; until that exists, a product pays an
-	/// account it already holds.
+	/// it names through `create_transaction`.
 	///
 	/// ```ts
 	/// const result = await truapi.contacts.pick({});

@@ -4,21 +4,21 @@ import Operation_iOS
 import SubstrateSdk
 @testable import polkadot_app
 
-/// The bridge's lookup index is built from the snapshots the notifier hands it,
-/// so every snapshot the store delivers has to reach it, blocked contacts
-/// included (the bridge drops those itself).
-struct ContactsChangeNotifierTests {
+/// The bridge answers from the snapshots the observer hands it, so every
+/// snapshot the store delivers has to reach it, blocked contacts included (the
+/// bridge drops those itself).
+struct ContactsSnapshotObserverTests {
     @Test("Every snapshot reaches the bridge")
     func everySnapshotIsForwarded() {
         let factory = FakeContactDataProviderFactory()
         var delivered: [[Chat.Contact]] = []
-        let notifier = ContactsChangeNotifier(
+        let observer = ContactsSnapshotObserver(
             dataProviderFactory: factory,
             logger: Logger.shared
         ) { contacts in
             delivered.append(contacts)
         }
-        _ = notifier
+        _ = observer
 
         factory.deliver([makeContact(accountId: alice)])
         factory.deliver([makeContact(accountId: alice), makeContact(accountId: bob, isBlocked: true)])
@@ -39,7 +39,7 @@ private final class FakeContactDataProviderFactory: ChatContactDataProviderMakin
     }
 
     func createAllContactsProvider() -> StreamableProvider<Chat.Contact> {
-        fatalError("not used by the notifier")
+        fatalError("not used by the observer")
     }
 
     func subscribeContactsSnapshot(

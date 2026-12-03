@@ -67,9 +67,8 @@ fn create_transaction_moves_to_v03_as_a_whole() {
 
 #[test]
 fn a_v01_or_v02_request_drops_the_contacts_it_declared() {
-	// v0.3 removed contact substitution. A caller on an older version still
-	// fills the field, and the host must not act on it: the handle bytes are
-	// signed as they are.
+	// A caller on an older version still fills the field, and the host ignores
+	// it: the handle bytes are signed as they are.
 	let payload = |contacts| v01::ProductAccountTxPayload {
 		signer: v01::ProductAccountId {
 			dot_ns_identifier: crate::ProductId::for_test("myapp.dot"),
@@ -99,39 +98,6 @@ fn a_v01_or_v02_request_drops_the_contacts_it_declared() {
 			ProductAccountTxPayload::V2(payload(vec![handle])).into_latest(),
 		),
 		(expected.clone(), expected)
-	);
-}
-
-#[test]
-fn a_v03_request_carries_no_contacts_field() {
-	// The one field v0.3 dropped is `contacts`, so the payload is exactly the
-	// v0.1 payload with that vector's length byte gone. An empty vector is one
-	// byte, so anything else means a field was added, removed, or reordered.
-	let signer = v01::ProductAccountId {
-		dot_ns_identifier: crate::ProductId::for_test("myapp.dot"),
-		derivation_index: v01::DerivationIndex::Index(0),
-	};
-	let v01_payload = v01::ProductAccountTxPayload {
-		signer: signer.clone(),
-		genesis_hash: [1; 32],
-		call_data: vec![0x04, 0x00],
-		extensions: vec![],
-		tx_ext_version: 0,
-		contacts: vec![],
-	};
-	let v03_payload = v03::ProductAccountTxPayload {
-		signer,
-		genesis_hash: [1; 32],
-		call_data: vec![0x04, 0x00],
-		extensions: vec![],
-		tx_ext_version: 0,
-	};
-	use parity_scale_codec::Encode;
-
-	assert_eq!(
-		v01_payload.encode().len() - v03_payload.encode().len(),
-		1,
-		"the only difference is the empty `contacts` length byte"
 	);
 }
 

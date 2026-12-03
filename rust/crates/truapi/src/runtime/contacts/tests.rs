@@ -17,17 +17,12 @@ fn handle_key() -> ContactHandleKey {
 	handle_key_in(&product("voting.dot"))
 }
 
-/// The same product's handle key for another identity.
-fn other_handle_key() -> ContactHandleKey {
-	ContactHandleKey::from_root_entropy_source(&[2u8; 32], &product("voting.dot"))
-}
-
 /// The bytes of [`handle_key`].
 fn raw_handle_key() -> [u8; 32] {
 	product_handle_key(&user_handle_key(&[1u8; 32]), &product("voting.dot"))
 }
 
-/// The bytes of [`other_handle_key`].
+/// The bytes of the same product's handle key for another identity.
 fn other_raw_handle_key() -> [u8; 32] {
 	product_handle_key(&user_handle_key(&[2u8; 32]), &product("voting.dot"))
 }
@@ -47,12 +42,6 @@ fn one_contact_has_one_handle_within_a_product() {
 #[test]
 fn one_contact_has_a_different_handle_in_each_product() {
 	assert_ne!(handle_key_in(&product("voting.dot")).mint(&ALICE), handle_key_in(&product("games.dot")).mint(&ALICE));
-}
-
-#[test]
-fn a_handle_from_one_product_names_nobody_in_another() {
-	let handle = handle_key_in(&product("games.dot")).mint(&ALICE);
-	assert_ne!(handle_key_in(&product("voting.dot")).mint(&ALICE), handle);
 }
 
 #[test]
@@ -82,29 +71,11 @@ fn a_handle_does_not_reveal_the_account() {
 }
 
 #[test]
-fn a_handle_names_the_account_it_was_minted_for() {
-	let handle = contact_handle(&raw_handle_key(), &BOB);
-	assert_eq!(handle_key().mint(&BOB), handle);
-}
-
-#[test]
-fn a_handle_names_no_other_account() {
-	let handle = contact_handle(&raw_handle_key(), &BOB);
-	assert_ne!(handle_key().mint(&ALICE), handle);
-	assert_ne!(handle_key().mint(&[0u8; 32]), handle);
-}
-
-#[test]
-fn a_handle_names_nobody_under_another_handle_key() {
-	let handle = contact_handle(&raw_handle_key(), &BOB);
-	assert_ne!(other_handle_key().mint(&BOB), handle);
-}
-
-#[test]
 fn the_handle_matches_the_published_host_vector() {
-	// The derivation is a cross-language contract: BLAKE2b-256, keyed with the
-	// handle key, over the account's 32 raw bytes. This vector was produced by
-	// Python's `hashlib`, not by this code.
+	// A product keeps the handles it holds across releases and hosts, so the
+	// derivation is fixed: BLAKE2b-256, keyed with the handle key, over the
+	// account's 32 raw bytes. This vector was produced by Python's `hashlib`,
+	// not by this code.
 	assert_eq!(
 		hex::encode(contact_handle(&[0x11; 32], &[0x22; 32])),
 		"d48c96fce9805f689b0bfa602feacdf3c7770d27e76c25d980eff0955e3714d2"

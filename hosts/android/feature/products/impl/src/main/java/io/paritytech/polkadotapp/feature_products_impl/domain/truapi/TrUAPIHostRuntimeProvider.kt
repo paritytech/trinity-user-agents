@@ -175,8 +175,8 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         return "${packageInfo.versionName.orEmpty()} (${packageInfo.longVersionCode})"
     }
 
-    // Keeps the contacts bridge's lookup snapshot current, so `contacts(lookup)`
-    // answers from the host's latest list rather than a stale one.
+    // Keeps the contacts bridge's snapshot current, so the picker and the
+    // usernames answer from the host's latest list rather than a stale one.
     private fun observeContacts() {
         scope.launch {
             contactsBridge.observeContacts().collect()
