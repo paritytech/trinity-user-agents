@@ -2,7 +2,7 @@ import CoreMotion
 import Foundation
 import Testing
 
-@testable import polkadot_app
+@testable import Materials
 
 /// The Material format reads the device's angles in its own convention. Android's values pin the mapping past
 /// vertical, where CoreMotion's roll and pitch stop matching beta and gamma.

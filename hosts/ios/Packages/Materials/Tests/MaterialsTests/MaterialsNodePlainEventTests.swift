@@ -3,7 +3,7 @@ import IssueMonitoring
 import Testing
 import TrUAPIHost
 
-@testable import polkadot_app
+@testable import Materials
 
 /// A node the app sends Plain is a warning, so it is captured and grouped on its name. Dashboards filter on the
 /// reason and the face, which come from closed sets; the material id is detail read once the event is found.

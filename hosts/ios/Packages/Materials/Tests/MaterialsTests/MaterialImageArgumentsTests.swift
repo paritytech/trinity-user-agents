@@ -3,7 +3,7 @@ import Testing
 import TrUAPIHost
 import UIKit
 
-@testable import polkadot_app
+@testable import Materials
 
 /// An image argument reaches its Material only as bytes that loaded and passed the core's image check. One that did
 /// not names its layer and the reason the core is told, so the node goes Plain for the right cause.
@@ -51,10 +51,12 @@ struct MaterialImageArgumentsTests {
 }
 
 private struct StubMaterialImageLoader: MaterialImageLoaderProtocol {
+    struct Missing: Error {}
+
     let images: [ImageSource: Data]
 
     func bytes(for source: ImageSource) async throws -> Data {
-        guard let bytes = images[source] else { throw MaterialImageLoaderError.notReachable(source) }
+        guard let bytes = images[source] else { throw Missing() }
         return bytes
     }
 }

@@ -1,5 +1,6 @@
 import struct TrUAPIHost.ProductId
 import Foundation
+import Materials
 import Observation
 import PolkadotUI
 import Products

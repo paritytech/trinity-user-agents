@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import TrUAPIHost
 
-@testable import polkadot_app
+@testable import Materials
 
 /// A Materials node draws its layers only when the core has them ready, they compiled, and the face is a Pocket
 /// card's. Anything else draws its children Plain, so a person never sees an empty card. A layer that does not

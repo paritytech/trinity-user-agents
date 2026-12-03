@@ -3,6 +3,7 @@ import Foundation
 import GPURendering
 import IssueMonitoring
 import Kingfisher
+import Materials
 import Observation
 import PolkadotUI
 import Products
@@ -142,6 +143,7 @@ private extension DebugPocketFacePreviewViewModel {
             gpuContext: gpuContext,
             imageLoader: DebugPocketFacePreviewMaterialImages(faceURL: faceURL, fetch: fetch),
             noiseCache: noiseCache,
+            logger: Logger.shared,
             recorder: IssueMonitoringFactory.createHostEventRecorder()
         )
         materialsFace.show(tree)

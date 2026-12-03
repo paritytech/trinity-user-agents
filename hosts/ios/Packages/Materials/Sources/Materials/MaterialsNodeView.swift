@@ -3,7 +3,7 @@ import GPURendering
 import PolkadotUI
 import SwiftUI
 
-extension MaterialsFace {
+public extension MaterialsFace {
     /// Draws this face's Materials nodes for the widget view.
     var drawer: WidgetMaterialsDrawer {
         WidgetMaterialsDrawer { [weak self] index, children, imagesLoaded in
@@ -15,13 +15,13 @@ extension MaterialsFace {
     }
 }
 
-extension EnvironmentValues {
+public extension EnvironmentValues {
     /// False while the card's face is out of sight, which stops its Materials nodes drawing; their time starts at zero
     /// when it is back.
     @Entry var materialsVisible = true
 }
 
-extension View {
+public extension View {
     /// Stops this view's Materials drawing while it is scrolled out of its scroll view's visible bounds.
     func materialsHiddenWhenScrolledAway() -> some View {
         modifier(MaterialsScrollVisibility())

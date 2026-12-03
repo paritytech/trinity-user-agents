@@ -4,7 +4,7 @@ import TrUAPIHost
 
 /// The orientation Material's layer as the core writes it: its shaders with the uniforms, texture slots and block
 /// sizes those shaders read. The GPU compiles and draws it.
-final class OrientationLayerFixture {
+enum OrientationLayerFixture {
     static func layer(material byte: UInt8, fragment: String) throws -> ReadyLayer {
         try ReadyLayer(
             material: Data(repeating: byte, count: 32),
@@ -42,7 +42,7 @@ final class OrientationLayerFixture {
 
     static func source(_ name: String) throws -> String {
         let url = try #require(
-            Bundle(for: Self.self).url(forResource: name, withExtension: "msl"),
+            Bundle.module.url(forResource: name, withExtension: "msl"),
             "missing fixture \(name).msl"
         )
         return try String(contentsOf: url, encoding: .utf8)
