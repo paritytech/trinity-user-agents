@@ -5,7 +5,7 @@ use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
 
 use super::{
 	super::{
-		Network, STACK_ENV, StackArg,
+		ALLOW_RESERVED_VALUES_ENV, Network, STACK_ENV, StackArg,
 		testing::{edit_descriptor, serve_light_specs, serve_stack_and_light_specs, test_access},
 	},
 	*,
@@ -25,8 +25,21 @@ fn stack_source(
 	state: &std::path::Path,
 ) -> NetworkSource {
 	let stack = StackArg { value: value.to_string(), source: "--stack" };
-	NetworkSource::new(test_access(chain_backend), None, Some(stack), state.to_path_buf())
+	NetworkSource::new(test_access(chain_backend), None, Some(stack), None, state.to_path_buf())
 		.expect("a stack alone is a source")
+}
+
+/// `--allow-reserved-values`, set by the flag.
+fn flag() -> Option<AllowReservedValues> {
+	Some(AllowReservedValues { source: "--allow-reserved-values" })
+}
+
+/// The source of `--stack value --allow-reserved-values` over RPC, keeping
+/// its state in `state`.
+fn allowed_stack_source(value: &str, state: &std::path::Path) -> NetworkSource {
+	let stack = StackArg { value: value.to_string(), source: "--stack" };
+	NetworkSource::new(ChainAccess::Rpc, None, Some(stack), flag(), state.to_path_buf())
+		.expect("a stack with the flag is a source")
 }
 
 /// `--network` picks a built-in network and a stack any other one, and the
@@ -36,13 +49,91 @@ fn test_network_with_stack_error() {
 	let state = tempfile::tempdir().expect("temporary directory");
 	for source in ["--stack", STACK_ENV] {
 		let network = Some(Network::Previewnet);
-		let given =
-			NetworkSource::new(ChainAccess::Rpc, network, stack_arg(source), state.path().into());
+		let given = NetworkSource::new(
+			ChainAccess::Rpc,
+			network,
+			stack_arg(source),
+			None,
+			state.path().into(),
+		);
 		let Err(error) = given else {
 			panic!("--network accepted with {source}");
 		};
 		assert!(error.to_string().contains(source));
 	}
+}
+
+/// A built-in network has its own policy on reserved values, and a stack
+/// allowed them is pinned to its first copy, so `--allow-reserved-values`
+/// names a stack the build ships no copy of that uses them. On a testnet it
+/// would only stop the stack from following a wipe. The variable that sets
+/// it may stay exported after the fork it was set for, so the error names
+/// where the flag came from.
+#[tokio::test]
+async fn allow_reserved_values_is_refused_where_it_allows_nothing() {
+	let state = tempfile::tempdir().expect("temporary directory");
+	let from_env = Some(AllowReservedValues { source: ALLOW_RESERVED_VALUES_ENV });
+	let built_in = NetworkSource::new(ChainAccess::Rpc, None, None, from_env, state.path().into());
+	let link = Network::PaseoNextV2.pointer().to_link(DEFAULT_LINK_BASE);
+	let by_link = allowed_stack_source(&link, state.path());
+	let testnet = tempfile::NamedTempFile::new().expect("temporary file");
+	std::fs::write(testnet.path(), edit_descriptor(|_| {})).expect("write the descriptor");
+	let testnet = testnet.path().display().to_string();
+	let on_testnet = allowed_stack_source(&testnet, state.path());
+
+	assert_eq!(
+		[
+			built_in.err().map(|error| error.to_string()),
+			by_link.resolve().await.err().map(|error| error.to_string()),
+			on_testnet.resolve().await.err().map(|error| error.to_string()),
+		],
+		[
+			Some(
+				"HOST_CLI_ALLOW_RESERVED_VALUES applies only to a --stack; a built-in network \
+				 has its own policy"
+					.to_string()
+			),
+			Some(format!(
+				"--stack: {link} is the built-in network paseo-next-v2, which has its own policy \
+				 on reserved values; run it without --allow-reserved-values"
+			)),
+			Some(format!(
+				"--stack: {testnet} names none of Polkadot's genesis hashes or the dot TLD; run \
+				 it without --allow-reserved-values, which would pin it to its first copy"
+			)),
+		]
+	);
+}
+
+/// A stack on `dot` presents itself as Polkadot, which only a fork of
+/// Polkadot may do, and RFC 2 lets only a stack its build marks run so. On
+/// the CLI the person running it marks the stack with
+/// `--allow-reserved-values`, and the error without it names the flag.
+#[tokio::test]
+async fn a_stack_on_reserved_values_runs_only_with_the_flag() {
+	let file = tempfile::NamedTempFile::new().expect("temporary file");
+	std::fs::write(file.path(), edit_descriptor(|descriptor| descriptor["tld"] = "dot".into()))
+		.expect("write the descriptor");
+	let path = file.path().display().to_string();
+	let state = tempfile::tempdir().expect("temporary directory");
+
+	let refused = stack_source(&path, ChainBackend::Rpc, state.path()).resolve().await;
+	let allowed = allowed_stack_source(&path, state.path()).resolve().await;
+
+	assert_eq!(
+		(
+			refused.err().map(|error| error.to_string()),
+			allowed.map(|stack| stack.tld().to_owned()).ok()
+		),
+		(
+			Some(
+				"--stack: stack uses the reserved tld dot, which this build does not allow; pass \
+				 --allow-reserved-values to run a fork of Polkadot"
+					.to_string()
+			),
+			Some("dot".to_string())
+		)
+	);
 }
 
 /// The light client takes its chain specs from the stack's descriptor, so a
@@ -133,12 +224,12 @@ async fn a_built_in_network_runs_the_stack_an_app_bundling_it_runs() {
 		let state = tempfile::tempdir().expect("temporary directory");
 		keep_shipped_copy(state.path(), *network);
 		let source =
-			NetworkSource::new(ChainAccess::Rpc, Some(*network), None, state.path().into())
+			NetworkSource::new(ChainAccess::Rpc, Some(*network), None, None, state.path().into())
 				.expect("a built-in network is a source");
 		let link = network.pointer().to_link(DEFAULT_LINK_BASE);
-		let allowed = truapi::platform::ReservedValuesPolicy::ALLOWED;
-		let app = truapi::platform::Stack::bundled(&link, network.bundle(), &allowed)
-			.expect("the bundled copy starts an app");
+		let app =
+			truapi::platform::Stack::bundled(&link, network.bundle(), &network.reserved_values())
+				.expect("the bundled copy starts an app");
 
 		let stack = source.resolve().await.expect("the bundled copy runs");
 
@@ -218,7 +309,8 @@ async fn a_light_spec_that_no_longer_matches_is_fixed_by_a_newer_copy() {
 	// and the one the wrong URL serves never fetched.
 	let light_client = ChainAccess::LightClient { spec_directory: specs.path().to_path_buf() };
 	let stack = StackArg { value: format!("{server}/stack.json"), source: "--stack" };
-	let source = NetworkSource::new(light_client, None, Some(stack), state.path().into()).unwrap();
+	let source =
+		NetworkSource::new(light_client, None, Some(stack), None, state.path().into()).unwrap();
 
 	let stack = source.resolve_checked().await.expect("the newer copy names the right specs");
 
@@ -311,7 +403,8 @@ async fn a_built_in_key_with_another_url_is_fetched_from_that_url() {
 
 /// A newer copy that changes the stack, as a wipe does, cannot replace the
 /// one the core started from while it runs, so the CLI loads the stack again
-/// and the command runs on the new chains.
+/// and the command runs on the new chains. A stack not allowed reserved
+/// values pins only its TLD, so it takes the new genesis hashes.
 #[tokio::test]
 async fn a_newer_copy_that_changes_the_stack_is_run_at_once() {
 	let (server, _) = serve_light_specs().await;
@@ -319,6 +412,12 @@ async fn a_newer_copy_that_changes_the_stack_is_run_at_once() {
 	let mut wiped: serde_json::Value =
 		serde_json::from_slice(&served_copy(&server, 2, "relay.json", "people.json")).unwrap();
 	wiped["generation"] = "after-the-wipe".into();
+	let wiped_people = [0x5e; 32];
+	for chain in wiped["chains"].as_array_mut().expect("chains is an array") {
+		if chain["role"] == "People" {
+			chain["genesisHash"] = format!("0x{}", hex::encode(wiped_people)).into();
+		}
+	}
 	let (server, _) = serve_stack_and_light_specs(vec![serde_json::to_vec(&wiped).unwrap()]).await;
 	let url = format!("{server}/stack.json");
 	let state = tempfile::tempdir().expect("temporary directory");
@@ -326,5 +425,6 @@ async fn a_newer_copy_that_changes_the_stack_is_run_at_once() {
 
 	let stack = stack_source(&url, ChainBackend::Rpc, state.path()).resolve().await.unwrap();
 
-	assert_eq!(stack.core_stack().generation(), "after-the-wipe");
+	let core = stack.core_stack();
+	assert_eq!((core.generation(), core.chains().people), ("after-the-wipe", wiped_people));
 }

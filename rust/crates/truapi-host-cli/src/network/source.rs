@@ -8,13 +8,13 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use anyhow::{Result, anyhow, bail, ensure};
 use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
 use truapi::{
-	platform::{ReservedValuesPolicy, StackRefresh, StackRefreshOutcome},
+	platform::{ReservedValuesPolicy, StackError, StackRefresh, StackRefreshOutcome},
 	time::{RealTimer, SystemClock},
 };
 
 use super::{
-	DescriptorRefresh, Network, NetworkChoice, NetworkSource, PRE_START_FETCH_TIMEOUT, Stack,
-	StackArg,
+	AllowReservedValues, DescriptorRefresh, Network, NetworkChoice, NetworkSource,
+	PRE_START_FETCH_TIMEOUT, Stack, StackArg,
 	built_in::built_in_key,
 	checks::verify_chains,
 	host::CliStackHost,
@@ -26,33 +26,43 @@ use crate::{
 	stack_descriptor::{FETCH_TIMEOUT, local_file_id, pointer_of, read_local_descriptor},
 };
 
-/// A stack published at a URL: its pointer, and for a built-in network the
-/// copy of its descriptor this build ships.
+/// A stack published at a URL: its pointer, for a built-in network the copy
+/// of its descriptor this build ships, and the policy on reserved values the
+/// core runs it under.
 struct Published {
 	pointer: Pointer,
 	shipped: Option<&'static [u8]>,
+	reserved_values: ReservedValuesPolicy,
 }
-
-/// The CLI allows Polkadot's reserved values on every stack, since it runs
-/// Polkadot forks for testing and checks itself that none is Polkadot.
-const RESERVED_VALUES: ReservedValuesPolicy = ReservedValuesPolicy::ALLOWED;
 
 impl NetworkSource {
 	/// `--chain-backend` with `--network` or the stack, keeping each stack's
-	/// state under `state_base`, `<base-path>/v2`. Fails for `--network` with
-	/// a stack, in a message that names where the stack came from.
+	/// state under `state_base`, `<base-path>/v2`. `allow_reserved_values` is
+	/// `--allow-reserved-values` when it was set, which lets a stack this
+	/// build ships no copy of name Polkadot's genesis hashes or the `dot` TLD,
+	/// as a fork of Polkadot does. Fails for `--network` with a stack and for
+	/// `--allow-reserved-values` without one, in a message that names where
+	/// the stack or the flag came from.
 	pub fn new(
 		chain_access: ChainAccess,
 		network: Option<Network>,
 		stack: Option<StackArg>,
+		allow_reserved_values: Option<AllowReservedValues>,
 		state_base: PathBuf,
 	) -> Result<Self> {
 		let network = match (network, stack) {
 			(Some(_), Some(StackArg { source, .. })) => {
 				bail!("--network cannot be used with {source}; unset one of them")
 			},
-			(None, Some(stack)) => NetworkChoice::Stack(stack),
-			(network, None) => NetworkChoice::BuiltIn(network.unwrap_or_default()),
+			(None, Some(stack)) => NetworkChoice::Stack { stack, allow_reserved_values },
+			(network, None) => {
+				if let Some(AllowReservedValues { source }) = allow_reserved_values {
+					bail!(
+						"{source} applies only to a --stack; a built-in network has its own policy"
+					);
+				}
+				NetworkChoice::BuiltIn(network.unwrap_or_default())
+			},
 		};
 		Ok(Self { chain_access, network, state_base })
 	}
@@ -95,28 +105,57 @@ impl NetworkSource {
 	async fn open(&self) -> Result<Stack> {
 		match &self.network {
 			NetworkChoice::BuiltIn(network) => {
-				let published =
-					Published { pointer: network.pointer(), shipped: Some(network.bundle()) };
-				self.open_published(&published).await
+				self.open_published(&Published::built_in(*network, network.pointer())).await
 			},
-			NetworkChoice::Stack(stack_arg) => self
-				.open_stack(&stack_arg.value)
+			NetworkChoice::Stack { stack, allow_reserved_values } => self
+				.open_stack(&stack.value, allow_reserved_values.as_ref())
 				.await
-				.map_err(|error| anyhow!("{}: {error:#}", stack_arg.source)),
+				.map_err(|error| anyhow!("{}: {error:#}", stack.source)),
 		}
 	}
 
 	/// A `--stack` value: a built-in network's link, bare URL or keyless
-	/// link is that network, state included, fetched from the URL given; any
-	/// other link or URL is imported, and anything else is a local
-	/// descriptor file.
-	async fn open_stack(&self, value: &str) -> Result<Stack> {
-		let key = built_in_key(value);
-		let Some(pointer) = pointer_of(value, key.as_deref())? else {
-			return self.local(value).await;
+	/// link is that network, state and policy on reserved values included,
+	/// fetched from the URL given; any other link or URL is imported, and
+	/// anything else is a local descriptor file. Both are allowed reserved
+	/// values when `allow_reserved_values` is set, which is refused for a
+	/// built-in network and for a stack that names no reserved value.
+	async fn open_stack(
+		&self,
+		value: &str,
+		allow_reserved_values: Option<&AllowReservedValues>,
+	) -> Result<Stack> {
+		let reserved_values = ReservedValuesPolicy {
+			allowed: allow_reserved_values.is_some(),
+			..ReservedValuesPolicy::default()
 		};
-		let shipped = Network::of_stack(&pointer.stack_id()).map(Network::bundle);
-		self.open_published(&Published { pointer, shipped }).await
+		let key = built_in_key(value);
+		let stack = match pointer_of(value, key.as_deref())? {
+			None => self.local(value, &reserved_values).await?,
+			Some(pointer) => match Network::of_stack(&pointer.stack_id()) {
+				Some(network) => {
+					if let Some(AllowReservedValues { source }) = allow_reserved_values {
+						bail!(
+							"{value} is the built-in network {}, which has its own policy on \
+							 reserved values; run it without {source}",
+							network.name()
+						);
+					}
+					return self.open_published(&Published::built_in(network, pointer)).await;
+				},
+				None => {
+					self.open_published(&Published { pointer, shipped: None, reserved_values })
+						.await?
+				},
+			},
+		};
+		match allow_reserved_values {
+			Some(AllowReservedValues { source }) if !needs_reserved_values(&stack) => bail!(
+				"{value} names none of Polkadot's genesis hashes or the dot TLD; run it without \
+				 {source}, which would pin it to its first copy"
+			),
+			Some(_) | None => Ok(stack),
+		}
 	}
 
 	/// The stack `published` names, run by the core from the copy it holds.
@@ -135,33 +174,33 @@ impl NetworkSource {
 	/// The core's refresh of `published`, from the copy it holds. An imported
 	/// stack the CLI keeps no copy of is fetched first.
 	async fn load(&self, published: &Published) -> Result<StackRefresh> {
-		let Published { pointer, shipped } = published;
+		let Published { pointer, shipped, reserved_values } = published;
 		let (link, records) = (pointer.to_link(DEFAULT_LINK_BASE), self.records(pointer));
 		let refresh = match shipped {
 			Some(shipped) => {
 				StackRefresh::load(
 					&link,
 					shipped,
-					RESERVED_VALUES,
+					reserved_values.clone(),
 					Box::new(records),
 					Arc::new(RealTimer),
 					Box::new(SystemClock),
 				)
-				.await?
+				.await
 			},
 			None => {
 				StackRefresh::import(
 					&link,
-					RESERVED_VALUES,
+					reserved_values.clone(),
 					Box::new(records),
 					&self.host(pointer.clone(), FETCH_TIMEOUT),
 					Arc::new(RealTimer),
 					Box::new(SystemClock),
 				)
-				.await?
+				.await
 			},
 		};
-		Ok(refresh)
+		refresh.map_err(naming_the_flag)
 	}
 
 	/// `refresh` after one fetch of its descriptor that waits at most
@@ -185,11 +224,13 @@ impl NetworkSource {
 		self.load(published).await
 	}
 
-	/// A local descriptor file, read as it is and never refreshed.
-	async fn local(&self, path: &str) -> Result<Stack> {
+	/// A local descriptor file under `reserved_values`, read as it is and
+	/// never refreshed.
+	async fn local(&self, path: &str, reserved_values: &ReservedValuesPolicy) -> Result<Stack> {
 		let id = local_file_id(path)?;
 		let descriptor = read_local_descriptor(path).await?;
-		let core = truapi::platform::Stack::local(id, &descriptor, &RESERVED_VALUES)?;
+		let core = truapi::platform::Stack::local(id, &descriptor, reserved_values)
+			.map_err(naming_the_flag)?;
 		Stack::new(core, None, descriptor, &self.chain_access)
 	}
 
@@ -221,6 +262,38 @@ impl NetworkSource {
 			ChainAccess::LightClient { .. } => LightSpecs::Required,
 		};
 		CliStackHost::new(pointer, light_specs, timeout)
+	}
+}
+
+impl Published {
+	/// `network`'s stack published at `pointer`, under the network's own
+	/// policy on reserved values.
+	fn built_in(network: Network, pointer: Pointer) -> Self {
+		Self {
+			pointer,
+			shipped: Some(network.bundle()),
+			reserved_values: network.reserved_values(),
+		}
+	}
+}
+
+/// Whether the core runs `stack` only when it is allowed reserved values, as
+/// a stack that names Polkadot's genesis hashes or the `dot` TLD is.
+fn needs_reserved_values(stack: &Stack) -> bool {
+	let unreserved = ReservedValuesPolicy::default();
+	let started =
+		truapi::platform::Stack::local(stack.core.id().to_owned(), &stack.descriptor, &unreserved);
+	matches!(started, Err(StackError::ReservedTld { .. } | StackError::ReservedGenesis { .. }))
+}
+
+/// `error`, naming the flag that allows a stack Polkadot's reserved values
+/// when the stack names one.
+fn naming_the_flag(error: StackError) -> anyhow::Error {
+	match error {
+		StackError::ReservedTld { .. } | StackError::ReservedGenesis { .. } => {
+			anyhow!("{error}; pass --allow-reserved-values to run a fork of Polkadot")
+		},
+		error => error.into(),
 	}
 }
 

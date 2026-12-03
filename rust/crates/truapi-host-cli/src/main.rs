@@ -90,7 +90,10 @@ use crate::{
 	accounts::{ResolveSignerConfig, ResolvedSigner, SignerAccount},
 	chain::{ChainAccess, ChainBackend},
 	file_access::FileAccess,
-	network::{Network, NetworkSource, STACK_ENV, Stack, StackArg},
+	network::{
+		ALLOW_RESERVED_VALUES_ENV, AllowReservedValues, Network, NetworkSource, STACK_ENV, Stack,
+		StackArg,
+	},
 	platform::{ApprovalPolicy, CliPlatform, CliStoragePaths},
 	sessions::{
 		CurrentSession, DEFAULT_SESSION_NAME, PairedHost, PairedHostMetadata, PreparedClear,
@@ -153,6 +156,16 @@ struct Cli {
 	/// `HOST_CLI_STACK` when that is not blank.
 	#[arg(long, global = true, value_name = "STACK")]
 	stack: Option<String>,
+	/// Let the `--stack` name Polkadot's genesis hashes or the `dot` TLD, as a
+	/// fork of Polkadot does. The core then pins the stack to the first copy
+	/// it fetches: a newer copy that changes the chain roles, a chain's
+	/// genesis hash, `assets`, `contracts`, `dotns` or `coinage` is refused.
+	/// Refused for a stack that names
+	/// neither, and for a built-in network, which has its own policy: only
+	/// pcf-devnet allows them. `HOST_CLI_ALLOW_RESERVED_VALUES` sets it too,
+	/// unless that is blank or a spelling of "no" such as `0` or `false`.
+	#[arg(long, global = true)]
+	allow_reserved_values: bool,
 	#[command(subcommand)]
 	command: Command,
 }
@@ -622,7 +635,15 @@ async fn main() -> Result<()> {
 			ChainAccess::LightClient { spec_directory: default_base_path().join("light-specs") }
 		},
 	};
-	let source = NetworkSource::new(chain_access, cli.network, stack, base_path)?;
+	let allow_reserved_values = if cli.allow_reserved_values {
+		Some(AllowReservedValues { source: "--allow-reserved-values" })
+	} else {
+		std::env::var(ALLOW_RESERVED_VALUES_ENV)
+			.is_ok_and(|value| sets_flag(&value))
+			.then_some(AllowReservedValues { source: ALLOW_RESERVED_VALUES_ENV })
+	};
+	let source =
+		NetworkSource::new(chain_access, cli.network, stack, allow_reserved_values, base_path)?;
 
 	// A background check runs alongside the command rather than delaying it, and
 	// reports through `tracing`, which the terminal UI renders in its transcript
@@ -1969,6 +1990,15 @@ fn validate_signing_args(args: &SigningHostArgs) -> Result<()> {
 		);
 	}
 	Ok(())
+}
+
+/// Whether an environment variable's `value` sets a flag: any value but a
+/// blank one or a spelling of "no".
+fn sets_flag(value: &str) -> bool {
+	!matches!(
+		value.trim().to_ascii_lowercase().as_str(),
+		"" | "0" | "false" | "no" | "off" | "n" | "f"
+	)
 }
 
 fn normalized(value: Option<String>) -> Option<String> {
