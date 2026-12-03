@@ -308,8 +308,8 @@ pub enum ImageRef {
 
 The content under a painted node is in the tree, so the host has it before it is revealed. A pad the person draws on is
 a paint pan with `claim: Any` and no `per_step` over ink-coloured content: the host keeps the stroke for the stream, and
-the product fetches it with `SnapshotMask` when it wants it, such as on a Done button, and shows it again later as an
-`Image` with an inline source.
+the product fetches it with `SnapshotMask` when it wants it, on a Done button or on each `Lifted`, and shows it again
+later as an `Image` with an inline source.
 
 ### Drives
 
@@ -415,8 +415,8 @@ on that surface, and at 0 again on the lift, on a cancel, or when the finger lea
 on the node does not end the press, several fingers count as one, and an accessibility action never presses. The reading
 moves between its rests with its `animation`, interrupted from where it draws as a value is.
 
-A pan moves a value, drives follow it every frame, and the value settles. Only `Began` and `Settled` reach the worker,
-on the action stream, and the worker sends nothing back for the value.
+A pan moves a value, drives follow it every frame, and the value settles. Only `Began`, `Lifted` and `Settled` reach the
+worker, on the action stream, and the worker sends nothing back for the value.
 
 ```mermaid
 sequenceDiagram
@@ -437,6 +437,7 @@ sequenceDiagram
   end
   Person->>Host: finger up
   Host->>Core: pan ended: travel, node size
+  Core-->>Worker: Lifted
   Core->>Host: animate "turn" to 1 with its animation
   loop every frame until the animation ends
     Note over Host: plays the animation, evaluates the drives, draws
@@ -617,6 +618,8 @@ pub enum MotionEvent {
         /// The rest, in steps.
         value: i32,
     },
+    /// The finger left the value.
+    Lifted,
     /// Something else took the press, and the value returned to where the pan began.
     Cancelled,
     /// The stroke a `SnapshotMask` asked for.
@@ -626,6 +629,11 @@ pub enum MotionEvent {
     },
 }
 ```
+
+`Began`, `Lifted` and `Cancelled` are about the finger: every `Began` is closed by exactly one of the other two.
+`Settled` is about the value and comes whenever a rest is reached, before `Lifted` for a step reached with the finger
+down and after it for a release whose animation ends later. A cancelled gesture reaches no new rest and sends no
+`Settled`. A tap sends no `Began`.
 
 The payload reaches only the product that declared the action, so an SDK that does not know `MotionEvent` never receives
 one.
