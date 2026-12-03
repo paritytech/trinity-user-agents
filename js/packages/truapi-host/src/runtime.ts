@@ -337,6 +337,12 @@ export interface WorkerAttempt {
   failed(reason: string): void;
 }
 
+export interface WorkerClaim {
+  /** Returns the next ready execution, or undefined when the claim or host closes. */
+  waitForExecution(): Promise<WorkerExecution | undefined>;
+  release(): void;
+}
+
 /** Operations a consumer may borrow from a running worker. */
 export type WorkerExecution = Required<
   Pick<

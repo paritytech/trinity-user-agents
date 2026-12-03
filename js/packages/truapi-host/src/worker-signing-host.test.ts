@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 
 import { asProductId, createClient, createTransport } from "@parity/truapi";
 
-import type { WorkerAttempt, WorkerExecution } from "./runtime.js";
+import type { WorkerAttempt } from "./runtime.js";
 import { createMockHost, mockRuntimeConfig } from "./web/create-mock-host.js";
 import { createWebWorkerPairingHostRuntime } from "./web/index.js";
 import { DEV_ACCOUNTS } from "./testing/dev-accounts.js";
@@ -133,10 +133,6 @@ suite("worker serving a signing host", () => {
 
   it("connects the worker to host Chat and buffers actions until the worker subscribes", async () => {
     const { runtime, host, productId, workerStart } = await signingHost();
-    const running = Promise.withResolvers<WorkerExecution>();
-    const unobserve = runtime.observeWorker(productId, (state) => {
-      if (state.state === "running") running.resolve(state.execution);
-    });
     const claim = runtime.claimWorker(productId);
     try {
       const attempt = await workerStart.promise;
@@ -169,7 +165,9 @@ suite("worker serving a signing host", () => {
           value: { messageId: "message", actionId: "confirm" },
         },
       } as const;
-      await (await running.promise).publishChatAction(action);
+      const execution = await claim.waitForExecution();
+      if (!execution) throw new Error("Chat lost its worker claim");
+      await execution.publishChatAction(action);
       const received = Promise.withResolvers<unknown>();
       const subscription = client.chat.actionSubscribe().subscribe({
         next: received.resolve,
@@ -181,7 +179,6 @@ suite("worker serving a signing host", () => {
         subscription.unsubscribe();
       }
     } finally {
-      unobserve();
       claim.release();
     }
   });

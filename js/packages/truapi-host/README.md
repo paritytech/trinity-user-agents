@@ -563,10 +563,15 @@ host’s optional `callbacks.workerCrashing(productId, crashes)`.
 Direct Wasm integrations return the launch handle from `startWorker(attempt)` and open
 the frame channel with `attempt.openExecution(callbacks)`.
 
-`runtime.claimWorker(productId)` returns a claim with `release()`. `runtime.observeWorker(productId, listener)`
-delivers the current state and later changes. A running state includes a callable `execution`.
-Reload preserves the claim and closes the old execution. The next running state carries the
-replacement execution. The last release returns the product to idle.
+Take a claim with `runtime.claimWorker(productId)` and call `claim.release()` when the consumer is finished.
+Use `await claim.waitForExecution()` to get the next ready execution. It resolves to
+`undefined` if the claim is released or the runtime closes while waiting.
+
+Use `for await (const state of runtime.workerExecutionState(productId))` to observe the
+current state and subsequent changes. Leaving the loop ends that observation. A running
+state carries `state.execution`. Reload preserves the claim and closes the old execution.
+The next running state carries the replacement execution. The last release returns the
+product to idle.
 
 ## Debugging (dev-only)
 

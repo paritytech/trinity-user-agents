@@ -8,7 +8,7 @@ Open apps with `openAppExecution` and widgets with `openWidgetExecution`. Each o
 
 Web SDK hosts implement `workerEngine.start(attempt)` and return a `WorkerLaunch` with `stop()` immediately. Use `attempt.productId` to select the product and `await attempt.openExecution()` to connect it. Report module startup and failure through `attempt.moduleStarted()` and `attempt.failed(reason)`. For direct Wasm use, return a launch handle from `startWorker(attempt)` and open the frame channel with `attempt.openExecution(callbacks)`. The module-start report and the product handshake make that attempt ready.
 
-Native and web observers receive a callable execution when a worker is running. On web, use `state.execution` from `runtime.observeWorker(productId, listener)`. Reload preserves the claim and closes the old execution.
+Native and web observers receive a callable execution when a worker is running. On web, use `await claim.waitForExecution()` or collect `runtime.workerExecutionState(productId)` with `for await` and use `state.execution` when running. Breaking the loop ends that observation. Reload preserves the claim and closes the old execution.
 
 Rust hosts get their shared `WorkerManager` through `host.workers()` in place of `WorkerLedger`, `HostRuntime::worker_ledger()` and `RuntimeServices::worker_ledger`. Replace manual acquire and release calls with `host.hold_worker(&product_id)`. Dropping its `WorkerHold` releases that claim.
 
