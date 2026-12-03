@@ -134,8 +134,8 @@ pub const FUNDING_SESSION: &[Attribute] = &[
 /// `Local`, or `Export(Warn)`, `Export(Error)`. An entry may then declare what
 /// it carries, as `carries { "key": Kind, .. }` and `with SHARED_GROUP` for a
 /// set several markers share. From that one list this emits the constant, its
-/// entry in [`MARKERS`], and its arm in [`class_of`], so a marker cannot be
-/// declared without being listed.
+/// entry in [`MARKERS`], its arm in [`marker_of`] and its variant of
+/// [`CoreMarker`], so a marker cannot be declared without being listed.
 macro_rules! markers {
 	($(
 		$(#[$entry:meta])*
@@ -178,6 +178,46 @@ macro_rules! markers {
 		/// The class of `target`, or `None` when the table does not list it.
 		pub fn class_of(target: &str) -> Option<MarkerClass> {
 			marker_of(target).map(|marker| marker.class)
+		}
+
+		paste::paste! {
+			/// Every marker the table declares, as a name rather than a
+			/// spelling.
+			///
+			/// A caller outside the core names one of these instead of
+			/// writing a dotted target, so a misspelling is a compile
+			/// error where it is written rather than a report that never
+			/// arrives. The variant is the constant's name in camel case,
+			/// and [`CoreMarker::marker`] is the entry it stands for.
+			#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+			#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+			pub enum CoreMarker {
+				$(
+					$(#[$entry])*
+					[<$name:camel>],
+				)*
+			}
+
+			impl CoreMarker {
+				/// Every name the table declares, in the order it declares
+				/// them.
+				///
+				/// The names and the entries come from one repetition, so
+				/// this agrees with [`MARKERS`] unless the macro itself is
+				/// wrong.
+				pub const ALL: &'static [Self] = &[$(Self::[<$name:camel>],)*];
+
+				/// The table entry this names.
+				///
+				/// Total, because the variant came from the table rather
+				/// than from a string a caller built.
+				#[must_use]
+				pub const fn marker(self) -> Marker {
+					match self {
+						$(Self::[<$name:camel>] => $name,)*
+					}
+				}
+			}
 		}
 	};
 }

@@ -142,12 +142,12 @@ pub enum Severity { Warn, Error }
 pub fn core_markers() -> HashMap<String, MarkerClass> { /* ... */ }
 
 /// The record to send for a host's own signal, or nothing where the table
-/// does not export that marker. The severity is the table's rather than the
-/// caller's, and an attribute the table does not declare for the marker is
-/// dropped while the signal is kept.
+/// keeps that marker on the device. The severity is the table's rather than
+/// the caller's, and an attribute the table does not declare for the marker
+/// is dropped while the signal is kept.
 #[uniffi::export]
 pub fn export_host_event(
-    marker: String,
+    marker: CoreMarker,
     attributes: Vec<CoreAttribute>,
 ) -> Option<HostEventRecord> { /* ... */ }
 ```
@@ -156,7 +156,9 @@ pub fn export_host_event(
 
 A host marker needs a target the table can hold. Every target is `truapi.`-prefixed, and a marker recording that something went normally carries no severity, so a host signal reaches this only once it is named in that space and is a warning or an error.
 
-The map is the lookup itself rather than a list a host has to index, so the bindings carry no mirror of the registry struct: only the two enums cross, as `[String: MarkerClass]` in Swift and `Map<String, MarkerClass>` in Kotlin.
+The map is the lookup itself rather than a list a host has to index, so the bindings carry no mirror of the registry struct: only the enums cross, as `[String: MarkerClass]` in Swift and `Map<String, MarkerClass>` in Kotlin.
+
+`CoreMarker` crosses with them. It is a name per entry, emitted from the same list that emits the constants, so a host names a marker rather than spelling its target. A host therefore cannot ask about a target the table does not hold, and a misspelling is a compile error in Swift and Kotlin rather than a report that never arrives.
 
 The web hosts read the same table as `CORE_MARKERS`, a `ReadonlyMap<string, MarkerClass>` that `@parity/truapi-host/markers` exports. It is its own entry point so a package that decides what to forward depends on the table alone and not on the host runtime. `truapi-codegen` links against the registry and writes it out, so the UniFFI surface and the TypeScript one are two spellings of one list.
 
@@ -166,11 +168,11 @@ An unregistered target is caught three times over, in this order:
 
 | Where | What happens |
 |---|---|
-| compile time | every call site names a table constant, so a misspelled marker does not build |
+| compile time | every call site names a table entry, a constant in the core and a `CoreMarker` on a host, so a misspelled marker does not build |
 | `admits_host_marker` | a target the table does not list is refused on either way out of the core, a literal or a runtime-built one alike |
 | host | a target absent from the table it read is treated as `Local` |
 
-That predicate is what actually enforces it. The constants make a typo a build failure rather than a silent drop, and the host check is the backstop for bindings older than the core.
+That predicate is what actually enforces it for a target built at runtime. The names make a typo a build failure rather than a silent drop, on both sides of the bindings. The host check backstops the map, which is keyed by target and so survives bindings older than the core. A name crosses as its position in the table, so the host event path relies on the bindings and the core being built together, which is what shipping them in one artifact gives it.
 
 **What the table decides.** A marker absent from it is local, because lookup is exact. `MarkerClass::Export { severity }` is what keeps a core error an error at Sentry rather than flattening it to a warning. The rule exists once, in the core, whatever the host count.
 
