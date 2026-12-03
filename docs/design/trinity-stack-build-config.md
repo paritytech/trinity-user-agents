@@ -105,9 +105,14 @@ code does now.
 
 The links for paseo-next-v2, previewnet and polkadot are in `rust/crates/trinity-stack/known-stacks.json`, the list of
 stack names and links that the `trinity-stack` crate ships. That list also has `pcf-devnet`, which the CLI bundles and
-no config here names. Nobody publishes a polkadot-test stack yet, so the mainnet-fork config can only be added later. It
-needs the stack's key and URL. The stack also needs an entry in `known-stacks.json`, because the daily refresh only
-handles the stacks in that list.
+no config here names.
+
+polkadot-test runs at `polkadot-test.substrate.dev`. It is a fork of Polkadot that the PreviewNet Engine deploys, and
+the engine publishes a signed descriptor for it there. The mainnet-fork config also needs the stack in
+`known-stacks.json`, because the daily refresh only handles the stacks in that list. We add both once the engine's
+owners confirm that the signing key stays the same when the fork is deployed again, and that a new fork keeps the fields
+the core pins for a stack allowed reserved values. Otherwise the build refuses every newer copy until the next build
+ships. That matters most for `contracts.accountDataStore`, which the engine deploys on each instance separately.
 
 ## Where the descriptor comes from
 
