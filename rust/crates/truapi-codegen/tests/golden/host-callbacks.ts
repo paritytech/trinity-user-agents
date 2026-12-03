@@ -268,9 +268,8 @@ export type CoreStorageKey =
    */
   | { tag: "StackRecord"; value: { stackId: string } }
   /**
-   * When the pairing host's paired session began and when its keys last
-   * changed. Kept beside `Self::AuthSession` rather than inside it, and
-   * shared the same way.
+   * When the pairing host's paired session began. Kept beside
+   * `Self::AuthSession` rather than inside it, and shared the same way.
    */
   | { tag: "SessionTimes"; value?: undefined };
 
