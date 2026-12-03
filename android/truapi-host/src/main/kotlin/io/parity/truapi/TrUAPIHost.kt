@@ -112,8 +112,6 @@ import uniffi.truapi.WsBridgeStartException
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
-import uniffi.truapi.HostContactLookup
-import uniffi.truapi.HostContactMatches
 import uniffi.truapi.HostContactPick
 import uniffi.truapi.HostContactUsernames
 import uniffi.truapi.NativeContactsCallbacks
@@ -805,22 +803,11 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
  * belongs to the host and not to any one product. A runtime without one
  * answers `contacts.pick` with `Unsupported`.
  *
- * No account reaches a product, and the accounts on the list never reach the
- * core: it asks only about the handles a transaction names, and the picker
- * returns the one person the user chose. Usernames reach the core only through
- * [contactUsernames], for the game product. Omit the contacts the
- * user has blocked, from all three.
+ * No account reaches a product: the picker returns the one person the user
+ * chose. Usernames reach the core only through [contactUsernames], for the game
+ * product. Omit the contacts the user has blocked, from both.
  */
 interface ContactsHostBridge {
-    /**
-     * Resolve [HostContactLookup.handles] to contacts: one entry per handle, in
-     * order, `null` where none matches. A contact's handle is BLAKE2b-256 keyed
-     * with [HostContactLookup.handleKey] over its 32-byte account. Runs inline,
-     * so answer from what is already in hand.
-     */
-    @Throws(HostRejection::class)
-    fun contacts(lookup: HostContactLookup): HostContactMatches
-
     /**
      * Present the picker on behalf of [productId] and report what the user
      * did. With no contacts, answer [HostContactPick.NoContacts] instead of
@@ -841,9 +828,6 @@ interface ContactsHostBridge {
 }
 
 private class ContactsCallbackAdapter(private val bridge: ContactsHostBridge) : NativeContactsCallbacks {
-    override fun contacts(lookup: HostContactLookup): HostContactMatches =
-        withHostRejection { bridge.contacts(lookup) }
-
     override suspend fun pickContact(productId: ProductId): HostContactPick =
         withHostRejection { bridge.pickContact(productId) }
 

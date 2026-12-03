@@ -2580,35 +2580,6 @@ pub trait ExpandedCardHost: Send + Sync {
 	) -> Result<ExpandedCardTurnOutcome, GenericError>;
 }
 
-/// Contact handles the core needs turned back into accounts, and the key they
-/// were minted under.
-///
-/// A handle is `BLAKE2b-256(key = handle_key, message = account)`, the account
-/// being its 32 raw bytes. The host holds the accounts, so it is the one that
-/// can match: hash each contact's account under `handle_key` and look the
-/// handles up. The key differs per product and per session, so a host that
-/// keeps the hashes keeps them per key.
-#[derive(Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostContactLookup {
-	/// The key every handle here was minted under. Per session and product,
-	/// and never given to a product.
-	pub handle_key: Bytes32,
-	/// The handles to resolve, in the order the answer must follow.
-	pub handles: Vec<Bytes32>,
-}
-
-/// The host's answer to a [`HostContactLookup`].
-///
-/// A named wrapper because the callback emitter cannot return a bare `Vec`.
-#[derive(Debug, Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostContactMatches {
-	/// One entry per requested handle, in order: the contact's account, or
-	/// `None` when no current contact hashes to it.
-	pub accounts: Vec<Option<Bytes32>>,
-}
-
 /// How a host's contact picker ended.
 #[derive(Debug, Clone, Copy, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2653,31 +2624,18 @@ pub enum HostContactUsernames {
 /// Optional, and listed on [`OptionalPlatform`] as [`ChatPlatform`] is.
 ///
 /// The host owns the UI and the list. It draws the names, so nothing it renders
-/// reaches the product, and the accounts on the list never cross to the core:
-/// the core asks only about the handles a transaction names. Usernames cross
-/// only through [`Self::contact_usernames`], for the game product. A
-/// host omits contacts the user has blocked, from the picker, from lookups and
+/// reaches the product, and the accounts on the list never cross to the core.
+/// Usernames cross only through [`Self::contact_usernames`], for the game
+/// product. A host omits contacts the user has blocked, from the picker and
 /// from usernames alike.
 #[async_trait::async_trait]
 pub trait ContactsPlatform: Send + Sync {
-	/// Resolve `lookup.handles` to the contacts they name.
-	///
-	/// The one method a host has to write. Answer one entry per handle, in
-	/// order, with `None` for a handle no current contact hashes to — a
-	/// removed or blocked contact, or a handle a product made up. The core
-	/// re-hashes every account returned and refuses one that does not match
-	/// its handle, so a wrong answer is caught rather than trusted.
-	async fn contacts(
-		&self,
-		lookup: &HostContactLookup,
-	) -> Result<HostContactMatches, GenericError>;
-
 	/// Present the contact picker on behalf of `product` and return the user's
 	/// choice.
 	///
-	/// Defaults to [`HostContactPick::Unsupported`], so a Rust host that
-	/// implements [`Self::contacts`] alone still compiles and its products get
-	/// a truthful answer rather than a dismissal they would retry forever.
+	/// Defaults to [`HostContactPick::Unsupported`], so a Rust host that serves
+	/// no picker still compiles and its products get a truthful answer rather
+	/// than a dismissal they would retry forever.
 	///
 	/// A JS host reaches the same answer by another route: the generated
 	/// surface types this method optional, but a capability group counts as

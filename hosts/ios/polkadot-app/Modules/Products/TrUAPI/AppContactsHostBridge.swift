@@ -4,15 +4,13 @@ import Products
 import SubstrateSdk
 import TrUAPIHost
 
-/// Resolves the contact handles a transaction names back to accounts, draws the
-/// picker, and lists contact usernames. No account leaves the host: the core
-/// asks about handles, a product gets 32 bytes for the one person the user
-/// picked, and the game product gets usernames only.
+/// Draws the picker and lists contact usernames. No account leaves the host:
+/// a product gets 32 bytes for the one person the user picked, and the game
+/// product gets usernames only.
 ///
 /// Answers from the latest contact snapshot ``ContactsChangeNotifier`` hands
-/// it, plus a handle index kept per handle key, so a lookup is a dictionary read
-/// rather than a store fetch. Only before the first snapshot arrives does it
-/// fetch, and the picker does that without blocking.
+/// it. Only before the first snapshot arrives does it fetch, and the picker
+/// does that without blocking.
 final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
     private let repositoryFactory: ChatContactRepositoryMaking
     private let operationQueue: OperationQueue
@@ -23,10 +21,6 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
     private var accounts: [Data]?
     /// Usernames of the unblocked contacts, from the latest snapshot.
     private var usernames: [String]?
-    /// Handle to account, one index per handle key: the key differs per
-    /// product, and changes with the session. Dropped when the contacts change.
-    private var indexes: [Data: [Data: Data]] = [:]
-    private static let maxHandleIndexes = 16
 
     init(
         repositoryFactory: ChatContactRepositoryMaking,
@@ -38,8 +32,7 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
         self.routerFacade = routerFacade
     }
 
-    /// Take the latest contacts, dropping the handle index built from the old
-    /// ones.
+    /// Take the latest contacts.
     func update(contacts: [Chat.Contact]) {
         let unblocked = Self.unblocked(contacts)
         let unblockedAccounts = unblocked.map(\.accountId)
@@ -47,16 +40,7 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
         lock.lock()
         accounts = unblockedAccounts
         usernames = unblockedUsernames
-        indexes = [:]
         lock.unlock()
-    }
-
-    /// A contact's handle is BLAKE2b-256 keyed with the lookup's handle key
-    /// over its account. The index for that key is built once and reused until
-    /// the contacts change. The core re-checks each account returned.
-    func contacts(lookup: HostContactLookup) throws -> HostContactMatches {
-        let accountsByHandle = try handleIndex(for: lookup.handleKey)
-        return HostContactMatches(accounts: lookup.handles.map { accountsByHandle[$0] })
     }
 
     /// Draws the picker over whatever is on screen and waits for the user.
@@ -92,32 +76,6 @@ final class AppContactsHostBridge: ContactsHostBridge, @unchecked Sendable {
         let snapshot = lock.withLock { usernames }
         let current = try snapshot ?? Self.usernames(of: fetchUnblockedContactsBlocking())
         return .listed(usernames: current)
-    }
-
-    private func handleIndex(for handleKey: Data) throws -> [Data: Data] {
-        lock.lock()
-        if let index = indexes[handleKey] {
-            lock.unlock()
-            return index
-        }
-        let snapshot = accounts
-        lock.unlock()
-
-        // Inline callback with no snapshot yet: the one case that fetches.
-        let current = try snapshot ?? fetchUnblockedContactsBlocking().map(\.accountId)
-        var accountsByHandle: [Data: Data] = [:]
-        for account in current {
-            try accountsByHandle[account.blake2b32WithKey(handleKey)] = account
-        }
-
-        lock.lock()
-        // Kept only if no newer snapshot landed while hashing.
-        if accounts == snapshot {
-            if indexes.count >= Self.maxHandleIndexes { indexes = [:] }
-            indexes[handleKey] = accountsByHandle
-        }
-        lock.unlock()
-        return accountsByHandle
     }
 
     private func currentAccounts() async throws -> [Data] {

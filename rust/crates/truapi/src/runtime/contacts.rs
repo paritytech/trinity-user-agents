@@ -73,23 +73,6 @@ impl ContactHandleKey {
 	pub fn mint(&self, account: &[u8; 32]) -> [u8; 32] {
 		contact_handle(&self.bytes, account)
 	}
-
-	/// The host lookup for the accounts `handles` name.
-	///
-	/// It carries this key, which the host needs to look the handles up.
-	pub fn lookup(&self, handles: Vec<[u8; 32]>) -> crate::platform::HostContactLookup {
-		crate::platform::HostContactLookup { handle_key: self.bytes, handles }
-	}
-
-	/// Whether `account` is the one `handle` names.
-	///
-	/// Run on every account a host returns, so a host that answers with the
-	/// wrong contact, or with anyone at all for a made-up handle, is refused
-	/// rather than trusted: resolution is the host's lookup, but the check
-	/// stays in the core.
-	pub fn matches(&self, handle: &[u8; 32], account: &[u8; 32]) -> bool {
-		&self.mint(account) == handle
-	}
 }
 
 #[cfg(test)]

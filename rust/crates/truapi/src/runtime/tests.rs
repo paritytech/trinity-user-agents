@@ -881,12 +881,8 @@ fn get_chain_info_unserved_identifier_is_not_supported() {
 	);
 }
 
-/// A picker whose contact list and answer are fixed at construction.
+/// A picker whose answer is fixed at construction.
 struct StubContactsPlatform {
-	/// The host's list; a test removes a contact by editing it.
-	listed: Mutex<Vec<[u8; 32]>>,
-	/// How many lookups the core made.
-	lookups: std::sync::atomic::AtomicUsize,
 	pick: crate::platform::HostContactPick,
 	failure: Option<&'static str>,
 	/// Products the picker was opened on behalf of, in order.
@@ -898,14 +894,8 @@ struct StubContactsPlatform {
 }
 
 impl StubContactsPlatform {
-	fn new(listed: Vec<[u8; 32]>, pick: crate::platform::HostContactPick) -> Arc<Self> {
-		Arc::new(Self::answering(listed, pick))
-	}
-
-	fn answering(listed: Vec<[u8; 32]>, pick: crate::platform::HostContactPick) -> Self {
+	fn answering(pick: crate::platform::HostContactPick) -> Self {
 		Self {
-			listed: Mutex::new(listed),
-			lookups: Default::default(),
 			pick,
 			failure: None,
 			asked_for: Mutex::new(Vec::new()),
@@ -917,59 +907,36 @@ impl StubContactsPlatform {
 	fn listing(usernames: &[&str]) -> Arc<Self> {
 		Arc::new(Self {
 			usernames: usernames.iter().map(|username| username.to_string()).collect(),
-			..Self::answering(vec![[10u8; 32]], crate::platform::HostContactPick::Dismissed)
+			..Self::answering(crate::platform::HostContactPick::Dismissed)
 		})
 	}
 
 	fn picking(account: [u8; 32]) -> Arc<Self> {
-		Self::new(vec![account], crate::platform::HostContactPick::Picked { account })
+		Arc::new(Self::answering(crate::platform::HostContactPick::Picked { account }))
 	}
 
 	fn dismissing() -> Arc<Self> {
-		Self::new(vec![[10u8; 32]], crate::platform::HostContactPick::Dismissed)
+		Arc::new(Self::answering(crate::platform::HostContactPick::Dismissed))
 	}
 
 	fn empty() -> Arc<Self> {
-		Self::new(vec![], crate::platform::HostContactPick::NoContacts)
+		Arc::new(Self::answering(crate::platform::HostContactPick::NoContacts))
 	}
 
 	fn without_a_picker() -> Arc<Self> {
-		Self::new(vec![[10u8; 32]], crate::platform::HostContactPick::Unsupported)
+		Arc::new(Self::answering(crate::platform::HostContactPick::Unsupported))
 	}
 
 	fn failing(reason: &'static str) -> Arc<Self> {
 		Arc::new(Self {
 			failure: Some(reason),
-			..Self::answering(vec![[10u8; 32]], crate::platform::HostContactPick::Dismissed)
+			..Self::answering(crate::platform::HostContactPick::Dismissed)
 		})
 	}
 }
 
 #[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for StubContactsPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
-		if let Some(reason) = self.failure {
-			return Err(truapi::latest::GenericError { reason: reason.to_string() });
-		}
-		self.lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-		let listed = self.listed.lock().expect("listed mutex poisoned");
-		Ok(crate::platform::HostContactMatches {
-			accounts: lookup
-				.handles
-				.iter()
-				.map(|handle| {
-					listed.iter().copied().find(|account| {
-						&crate::runtime::contacts::contact_handle(&lookup.handle_key, account) ==
-							handle
-					})
-				})
-				.collect(),
-		})
-	}
-
 	async fn pick_contact(
 		&self,
 		product: &ProductContext,
@@ -1078,24 +1045,17 @@ fn host_with_contacts(
 	host
 }
 
-/// A host that implements only the required `contacts` method.
+/// A host that serves no picker.
 struct LookupOnlyContactsPlatform;
 
 #[async_trait::async_trait]
-impl crate::platform::ContactsPlatform for LookupOnlyContactsPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
-		Ok(crate::platform::HostContactMatches { accounts: vec![None; lookup.handles.len()] })
-	}
-}
+impl crate::platform::ContactsPlatform for LookupOnlyContactsPlatform {}
 
 #[test]
 fn a_host_that_only_resolves_contacts_reports_unsupported() {
-	// `pick_contact` is defaulted so a host needs to write one method. The
-	// default is truthful: a product learns the picker will never work here,
-	// rather than a dismissal it would keep retrying.
+	// `pick_contact` is defaulted. The default is truthful: a product learns
+	// the picker will never work here, rather than a dismissal it would keep
+	// retrying.
 	let host = host_with_contacts("voting.dot", Arc::new(LookupOnlyContactsPlatform));
 
 	assert_eq!(pick(&host).unwrap_err(), CallError::Unsupported);
@@ -9184,13 +9144,6 @@ struct ParkedContactsPlatform {
 
 #[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for ParkedContactsPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
-		Ok(crate::platform::HostContactMatches { accounts: vec![None; lookup.handles.len()] })
-	}
-
 	async fn pick_contact(
 		&self,
 		_product: &ProductContext,

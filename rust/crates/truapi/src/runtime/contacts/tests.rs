@@ -52,7 +52,7 @@ fn one_contact_has_a_different_handle_in_each_product() {
 #[test]
 fn a_handle_from_one_product_names_nobody_in_another() {
 	let handle = handle_key_in(&product("games.dot")).mint(&ALICE);
-	assert!(!handle_key_in(&product("voting.dot")).matches(&handle, &ALICE));
+	assert_ne!(handle_key_in(&product("voting.dot")).mint(&ALICE), handle);
 }
 
 #[test]
@@ -84,31 +84,27 @@ fn a_handle_does_not_reveal_the_account() {
 #[test]
 fn a_handle_names_the_account_it_was_minted_for() {
 	let handle = contact_handle(&raw_handle_key(), &BOB);
-	assert!(handle_key().matches(&handle, &BOB));
+	assert_eq!(handle_key().mint(&BOB), handle);
 }
 
 #[test]
 fn a_handle_names_no_other_account() {
-	// A host answering with the wrong contact, or with somebody for a
-	// handle a product invented, must be caught here.
 	let handle = contact_handle(&raw_handle_key(), &BOB);
-	assert!(!handle_key().matches(&handle, &ALICE));
-	assert!(!handle_key().matches(&[0u8; 32], &BOB));
+	assert_ne!(handle_key().mint(&ALICE), handle);
+	assert_ne!(handle_key().mint(&[0u8; 32]), handle);
 }
 
 #[test]
 fn a_handle_names_nobody_under_another_handle_key() {
 	let handle = contact_handle(&raw_handle_key(), &BOB);
-	assert!(!other_handle_key().matches(&handle, &BOB));
+	assert_ne!(other_handle_key().mint(&BOB), handle);
 }
 
 #[test]
 fn the_handle_matches_the_published_host_vector() {
-	// Hosts compute handles themselves to answer a lookup, so the
-	// derivation is a cross-language contract: BLAKE2b-256, keyed with the
-	// handle key, over the account's 32 raw bytes. This vector is quoted in
-	// the platform docs; it was produced by Python's `hashlib`, not by this
-	// code.
+	// The derivation is a cross-language contract: BLAKE2b-256, keyed with the
+	// handle key, over the account's 32 raw bytes. This vector was produced by
+	// Python's `hashlib`, not by this code.
 	assert_eq!(
 		hex::encode(contact_handle(&[0x11; 32], &[0x22; 32])),
 		"d48c96fce9805f689b0bfa602feacdf3c7770d27e76c25d980eff0955e3714d2"
