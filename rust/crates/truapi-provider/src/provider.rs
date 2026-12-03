@@ -310,9 +310,10 @@ impl EmbeddedChainProvider {
 	/// `genesis_hash` and the source is a light client with no explicit blob.
 	#[cfg(feature = "smoldot")]
 	fn with_seeded_database(&self, genesis_hash: [u8; 32], mut source: ChainSource) -> ChainSource {
-		// Taken, not cloned: a chain consumes a blob only on its first add, so
-		// keeping it would retain megabytes for the life of the provider and
-		// make every later connect re-clone a string smoldot then discards.
+		// Taken, not cloned: a chain consumes a blob only when it is added, and
+		// an add after the chain stops reads a fresh one from storage, so keeping
+		// it would retain megabytes for the life of the provider and make every
+		// connect to the running chain re-clone a string smoldot then discards.
 		// Irrefutable only in the native-bindings build, where ChainSource
 		// has no ws variant.
 		if let ChainSource::LightClient { database_content, .. } = &mut source &&
@@ -493,9 +494,10 @@ impl EmbeddedChainProvider {
 	/// Put a seed back after a connect that never reached `add_chain`.
 	///
 	/// The blob is taken out of the map before connecting, so without this a
-	/// transport failure would drop it and the retry would sync cold. The web
-	/// path reloads before every connect and would recover anyway; a native
-	/// host calls `load_database` once.
+	/// transport failure would drop it and the retry would sync cold. The
+	/// bindings reload from storage before every connect, but a blob registered
+	/// through [`EmbeddedChainProviderBuilder::database`] has no stored copy,
+	/// and the core `connect` reads nothing.
 	#[cfg(feature = "smoldot")]
 	fn return_seed(&self, genesis_hash: [u8; 32], source: ChainSource) {
 		if let ChainSource::LightClient { database_content: Some(blob), .. } = source {
@@ -554,7 +556,7 @@ impl EmbeddedChainProvider {
 		}
 		if self.is_connected(genesis_hash) {
 			// smoldot keys a chain by its genesis hash and discards the blob on
-			// every add after the first, so a seed arriving now cannot take
+			// an add while the chain runs, so a seed arriving now cannot take
 			// effect and the chain would silently stay cold.
 			tracing::warn!(
 				genesis = %hex::encode(genesis_hash),
@@ -709,9 +711,9 @@ impl EmbeddedChainProvider {
 			);
 			return Ok(false);
 		}
-		// The blob is not kept in `seeded_databases`: a chain only consumes one
-		// on its first add, and this chain is live, so nothing could read it
-		// back before the process ends.
+		// The blob is not kept in `seeded_databases`: a chain consumes one only
+		// when it is added, and this chain is live. If it stops and is added
+		// again, that connect reads the blob back from the store.
 		match &self.stack {
 			Some(stack) => {
 				let sealed = database_header(stack).seal(&blob);
