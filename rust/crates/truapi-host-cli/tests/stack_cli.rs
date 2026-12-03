@@ -253,6 +253,44 @@ fn bundle_refuses_an_unsigned_stack() {
 	assert!(stderr(&output).contains("signed stack"), "{}", stderr(&output));
 }
 
+/// A publisher runs `stack verify --config` on its own config before a build, from wherever its
+/// pipeline runs, so the copy is read from beside the config. A copy past `expiresAt` fails as
+/// `verify` fails on one, since the build would ship it.
+#[test]
+fn verify_config_reads_the_copy_beside_the_config() {
+	let dir = tempfile::tempdir().unwrap();
+	let key_file = dir.path().join("key");
+	let key = stdout(&stack(&["keygen", "--out", key_file.to_str().unwrap()]))
+		.trim()
+		.to_owned();
+	let key_file = key_file.to_str().unwrap();
+	let state = dir.path().join("state.json");
+	let state = state.to_str().unwrap();
+	let link = format!("polkadotapp://stack?key={key}&url=https%3A%2F%2Fstack.example%2Fs.json");
+	let config = dir.path().join("production.build.json");
+	let written = serde_json::json!({
+		"$v": 1, "name": "local", "link": link, "reservedValues": { "allowed": false },
+	});
+	fs::write(&config, written.to_string()).unwrap();
+	let copy = dir.path().join("local.json");
+	let verify_with_copy = |document: Vec<u8>| {
+		fs::write(&copy, document).unwrap();
+		let output = stack(&["verify", "--config", config.to_str().unwrap()]);
+		let report: serde_json::Value = serde_json::from_str(&stdout(&output))
+			.unwrap_or_else(|_| panic!("no report: {}", stderr(&output)));
+		(output.status.success(), report["signed"].clone(), report["expired"].clone())
+	};
+
+	let current = publish(dir.path(), &write_model(dir.path(), "Current", None), key_file, state);
+	let expired =
+		publish(dir.path(), &write_model(dir.path(), "Expired", Some(LONG_AGO)), key_file, state);
+
+	assert_eq!(
+		[verify_with_copy(current), verify_with_copy(expired)],
+		[(true, true.into(), false.into()), (false, true.into(), true.into()),]
+	);
+}
+
 /// With `--skip-same-projection`, a bundled copy changes only when a field truapi-host reads or a
 /// build pins, the generation or the validity window does, so a republish that raises only
 /// `sequence` leaves it in place. Without it, other hosts' build steps get every accepted copy,

@@ -42,3 +42,7 @@
 /rust/crates/truapi-provider/networks/*.json  @paritytech/host-sdk-team @paritytech/hosts-team @mordamax
 /stacks/*.json                                @paritytech/host-sdk-team @paritytech/hosts-team @mordamax
 /.changeset/bundled-refresh-*.md              @paritytech/host-sdk-team @paritytech/hosts-team @mordamax
+
+# A host build config names a stack's publisher key and whether the stack may use reserved
+# values, so it needs one of the teams even though the line above matches it too.
+/stacks/*.build.json                          @paritytech/host-sdk-team @paritytech/hosts-team

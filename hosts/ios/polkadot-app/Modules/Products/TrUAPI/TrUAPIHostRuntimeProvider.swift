@@ -223,7 +223,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
 extension TrUAPIHostRuntimeProvider {
     /// Assemble the immutable host-wide config. Every chain fact the core uses
-    /// comes from the stack this build bundles, ``TrUAPIBundledStack/current``.
+    /// comes from the stack this build bundles, ``TrUAPIBundledStack``.
     static func makeRuntimeConfig(
         secret: Data,
         liteUsername: String?,
@@ -240,7 +240,7 @@ extension TrUAPIHostRuntimeProvider {
             hostVersion: version,
             platformType: "ios",
             platformVersion: UIDevice.current.systemVersion,
-            stack: TrUAPIBundledStack.current.load(),
+            stack: TrUAPIBundledStack.load(),
             databaseDirectory: databaseDirectory,
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,

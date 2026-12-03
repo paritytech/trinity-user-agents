@@ -63,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           projection='del(.sequence) | .chains |= map(del(.lightSpec.sha256, .lightSpec.url))'
-          for copy in $(git diff --name-only --diff-filter=M -- 'stacks/*.json' ':(exclude)stacks/light-specs/*'); do
+          for copy in $(git diff --name-only --diff-filter=M -- 'stacks/*.json' ':(exclude)stacks/light-specs/*' ':(exclude)stacks/*.build.json'); do
             head_payload="$(git show "HEAD:$copy" | jq -r .payload | base64 -d | jq -S "$projection")"
             if [ "$head_payload" = "$(jq -r .payload "$copy" | base64 -d | jq -S "$projection")" ]; then
               light_specs="stacks/light-specs/$(basename "$copy")"
@@ -108,6 +108,11 @@ jobs:
             names a light spec that `stacks/light-specs/` does not hold or that fails the check.
             `scripts/update-stacks.sh` writes both together, so rerun it rather than editing either
             file.
+
+            If `test_stacks_build_configs` fails, a refreshed copy no longer passes a host build
+            config in `stacks/`, for instance because it now names a reserved value. Put that
+            stack's previous copy, and its `stacks/light-specs/` file if it has one, back on this
+            branch so the other refreshes can merge.
 
             If `test_built_in_network_hosts` fails, a stack moved an endpoint: confirm the new
             host is a test network before adding it to `TEST_NETWORK_HOSTS` in

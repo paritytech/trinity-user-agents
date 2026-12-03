@@ -204,6 +204,11 @@ People chain exposes the native asset at `0` and the app's main asset at `1`
 | `Release` | production id | — | Mainnet — TestFlight internal testers |
 | `Safetynet` | `…​.safety` | `NIGHTLY` | Nightly chains, Release feature set — the release build proven before release; separate app, installs alongside production |
 
+Each configuration also ships the Trinity stack its build config names, through the `TRINITY_STACK_BUILD_CONFIG`
+build setting: `stacks/preview.build.json` for Debug and DevCI, and `stacks/nightly.build.json` for Nightly and
+Safetynet, as paths relative to the repository root. Release names none, so a Release build or archive fails until one
+is passed. Parity's is `stacks/release.build.json`, and a fork passes its own.
+
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
 distributing — the bundle id, App Group, keychain access group and universal-link
@@ -259,11 +264,12 @@ provisioning profile via the export options when archiving.
 # Generate build-time config (also run automatically by the Xcode build phase)
 ./Runscripts/generate_secrets.sh
 
-# Archive
+# Archive, with the build config the release ships
 xcodebuild -project polkadot-app.xcodeproj \
   -scheme polkadot-app \
   -configuration Release \
   -archivePath build/polkadot-app.xcarchive \
+  TRINITY_STACK_BUILD_CONFIG=stacks/release.build.json \
   archive
 
 # Export a signed .ipa (provide an ExportOptions.plist describing the method,

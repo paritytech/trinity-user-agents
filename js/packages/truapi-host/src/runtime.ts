@@ -57,13 +57,13 @@ export interface ChainConnection {
 export type LogLevel = string;
 
 /**
- * A host build's policy on reserved values for its stack. The core reserves
- * Polkadot's genesis hashes and the `dot` TLD, and a build can reserve more.
- * A stack that names a reserved value starts only when `allowed` is set, and
- * with `allowed` a `stack`, not a `testStack`, is pinned to its bundled
- * descriptor. The core refuses a policy it cannot read or that would reserve
- * less than it says, before it checks the stack. `ReservedValuesPolicy` in
- * `rust/crates/truapi/src/stack.rs` has the rules.
+ * A test stack's policy on reserved values. The core reserves Polkadot's
+ * genesis hashes and the `dot` TLD, and a policy can reserve more. A stack
+ * that names a reserved value starts only when `allowed` is set. The core
+ * refuses a policy it cannot read or that would reserve less than it says,
+ * before it checks the stack. `ReservedValuesPolicy` in
+ * `rust/crates/truapi/src/stack.rs` has the rules. A bundled stack's policy
+ * is in its build config.
  */
 export interface ReservedValuesPolicy {
   /**
@@ -84,20 +84,21 @@ export interface ReservedValuesPolicy {
   extraTlds?: string[];
 }
 
-/** The Trinity stack a host build bundles. */
+/**
+ * The Trinity stack a host build bundles: the bytes of its build config and
+ * of the descriptor copy the config names, as the build ships them. The core
+ * reads the stack's link and the build's policy on reserved values from the
+ * config, and refuses a config it cannot read. `BuildConfig` in
+ * `rust/crates/truapi/src/stack/build_config.rs` has the format.
+ */
 export interface BundledStack {
-  /**
-   * The stack's link, `polkadotapp://stack?key=0x…&url=…`. It must carry a key:
-   * the core refuses an unsigned stack.
-   */
-  pointer: string;
+  /** The build config's bytes, a `*.build.json` file. */
+  config: Uint8Array;
   /**
    * The bundled descriptor's bytes as served: a signed envelope that verifies
-   * under the pointer's key.
+   * under the key in the config's link.
    */
   descriptor: Uint8Array;
-  /** The build's policy on reserved values. Defaults to refusing the core's. */
-  reservedValues?: ReservedValuesPolicy;
 }
 
 /** A fetch of the stack's descriptor for the host to make. */

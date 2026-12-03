@@ -143,29 +143,15 @@ private func makeDatabaseDirectory() throws -> String {
 }
 
 struct TrUAPIHostRuntimeProviderConfigTests {
-    /// The core verifies the bundled descriptor under the build's stack link
-    /// before it starts, so a config the core refuses leaves the app with no
-    /// runtime and no product can open.
+    /// The core reads the build config and verifies the bundled descriptor
+    /// under its link before it starts, so a stack the core refuses leaves the
+    /// app with no runtime and no product can open.
     @Test func runtimeStartsFromTheAssembledConfig() throws {
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
             secret: Data(repeating: 7, count: 32),
             liteUsername: nil,
             databaseDirectory: makeDatabaseDirectory(),
             deviceEncryptionKey: nil
-        )
-
-        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
-    }
-
-    /// Tests run in one build only, so the stacks the other builds run are
-    /// started here as well: a copy refreshed without its link, or a
-    /// reserved-values flag that refuses its stack, fails before it ships.
-    @Test(arguments: [TrUAPIBundledStack.previewnet, TrUAPIBundledStack.paseoNextV2, TrUAPIBundledStack.polkadot])
-    func everyBundledStackStartsTheCore(stack: TrUAPIBundledStack.Definition) throws {
-        let config = try HostRuntimeConfig(
-            hostName: "Polkadot App",
-            stack: stack.load(),
-            databaseDirectory: makeDatabaseDirectory()
         )
 
         _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)

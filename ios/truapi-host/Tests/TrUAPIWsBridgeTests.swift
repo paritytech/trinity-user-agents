@@ -274,8 +274,9 @@ final class StubCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
     }
 }
 
-/// The previewnet stack host builds bundle, read from the repository's
-/// `stacks/`, so the core verifies a real descriptor against its link.
+/// The previewnet stack the preview build bundles: its config and descriptor
+/// read from the repository's `stacks/`, so the core reads a real config and
+/// verifies a real descriptor against its link.
 ///
 /// The tests run on a simulator, which reads the host file system, so the
 /// path comes from this file's location rather than a test bundle resource.
@@ -284,11 +285,9 @@ func previewnetStack() throws -> BundledStack {
         .deletingLastPathComponent()
         .appendingPathComponent("../../../stacks")
         .standardizedFileURL
-    let link = try String(contentsOf: stacks.appendingPathComponent("previewnet.link"), encoding: .utf8)
     return try BundledStack(
-        pointer: link.trimmingCharacters(in: .whitespacesAndNewlines),
-        descriptor: Data(contentsOf: stacks.appendingPathComponent("previewnet.json")),
-        reservedValues: ReservedValuesPolicy(allowed: false)
+        config: Data(contentsOf: stacks.appendingPathComponent("preview.build.json")),
+        descriptor: Data(contentsOf: stacks.appendingPathComponent("previewnet.json"))
     )
 }
 

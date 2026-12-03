@@ -40,18 +40,18 @@ asynchronously.
 `ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack
 the host build runs:
 
-- `pointer`: the stack's link, `polkadotapp://stack?key=0x…&url=…`.
-- `descriptor`: the bytes of the signed copy the build bundles. The core checks
-  it against the pointer's key.
-- `reservedValues`: the build's `ReservedValuesPolicy`. Its doc in
-  [`src/runtime.ts`](src/runtime.ts) says what the core reserves and which
-  policies it refuses.
+- `config`: the bytes of the build config, a `*.build.json` file. The core
+  reads the stack's link and the build's policy on reserved values from it.
+  The [truapi-host CLI README](../../../rust/crates/truapi-host-cli/README.md#trinity-stacks)
+  describes the format.
+- `descriptor`: the bytes of the signed copy the config names. The core checks
+  it against the key in the config's link.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the
-signing host's TLD from the descriptor. It refuses a pointer without a key, a
-descriptor without an Asset Hub, People or Bulletin chain, a field `stack` does
-not have, and the TLDs `li`, which share hosts end in, and `localhost`, whose
-names all resolve to the local machine.
+signing host's TLD from the descriptor. It refuses a config it cannot read, a
+link without a key, a descriptor without an Asset Hub, People or Bulletin
+chain, a field `stack` does not have, and the TLDs `li`, which share hosts end
+in, and `localhost`, whose names all resolve to the local machine.
 
 The core runs products under the stack's TLD. A product can also be named
 under `dot`: on a stack with another TLD that name is the stack's own product,
@@ -118,7 +118,7 @@ different hash, but has no status to report it in.
 The core keeps the last copy it verified in core storage, under the
 `StackRecord` key. It starts from that copy when it is newer than the bundled
 one and passes the checks a fetched copy has to pass. A stored copy the core
-would refuse, such as one that names a value `reservedValues` reserves or
+would refuse, such as one that names a value the build config reserves or
 changes a field the bundled descriptor pins, the TLD among them, is ignored,
 and the core starts from the bundled copy. `create` waits a few seconds at
 most for that read, then starts from the bundled copy.
@@ -131,8 +131,9 @@ host on them sees a refused chain only as failing calls.
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the
 stack. A host that can run more than one stack keeps `coreStorage` and
 `productStorage` apart per stack, for example under a prefix made from
-`stackId(decodeLink(pointer))` of `@parity/trinity-stack`, so a session, a
-permission or a product's data stored on one stack is not read on another.
+`stackId(decodeLink(link))` of `@parity/trinity-stack`, where `link` is the
+build config's, so a session, a permission or a product's data stored on one
+stack is not read on another.
 
 The test host has no descriptor, so it passes `testStack` instead: an `id` and
 a `generation`, the network, the TLD and each chain's genesis hash. Only the

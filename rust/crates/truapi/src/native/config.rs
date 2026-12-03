@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use crate::platform::{
-	ExecutableKind, HostIdentity, HostInfo, PlatformInfo, ProductContext, ProductId,
-	ReservedValuesPolicy, RuntimeConfigValidationError, StackError,
+	BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo, ProductContext,
+	ProductId, RuntimeConfigValidationError, StackError,
 };
 use truapi::{Bytes32, latest::HostPlatform};
 
@@ -48,18 +48,17 @@ pub struct HostRuntimeConfig {
 	pub device_encryption_key: Option<Bytes32>,
 }
 
-/// The stack a host build ships: its pointer, its signed descriptor, and the
-/// build's policy on reserved values.
+/// The stack a host build ships: the bytes of its build config and of the
+/// descriptor copy the config names, as the build ships them. The core reads
+/// the stack's link and the build's policy on reserved values from the config,
+/// as [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
 #[derive(Clone, uniffi::Record)]
 pub struct BundledStack {
-	/// The stack's link, `polkadotapp://stack?key=0x…&url=…`. It must carry a
-	/// key.
-	pub pointer: String,
+	/// The build config's bytes, a `*.build.json` file.
+	pub config: Vec<u8>,
 	/// The bundled descriptor's bytes, as served: a signed envelope that
-	/// verifies under the pointer's key.
+	/// verifies under the key in the config's link.
 	pub descriptor: Vec<u8>,
-	/// The build's policy on reserved values.
-	pub reserved_values: ReservedValuesPolicy,
 }
 
 /// Trusted identity attached by a native host to one executable connection.
@@ -133,6 +132,12 @@ impl From<RuntimeConfigValidationError> for NativeRuntimeConfigError {
 
 impl From<StackError> for NativeRuntimeConfigError {
 	fn from(err: StackError) -> Self {
+		Self::Invalid { reason: err.to_string() }
+	}
+}
+
+impl From<BuildConfigError> for NativeRuntimeConfigError {
+	fn from(err: BuildConfigError) -> Self {
 		Self::Invalid { reason: err.to_string() }
 	}
 }

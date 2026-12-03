@@ -19,7 +19,7 @@ use truapi::latest::GenericError;
 
 use super::{
 	ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse, StackRecords,
-	StackStatus, signed_pointer,
+	StackStatus, require_key,
 	source::{Listing, StackSource},
 };
 use crate::{
@@ -117,16 +117,16 @@ impl GenesisCheck for Shared {
 }
 
 impl StackRefresh {
-	/// Resolves the stack a host build runs. `pointer` is the stack's link
-	/// (`polkadotapp://stack?key=0x…&url=…`), `bundled` the signed copy the
-	/// build ships, and `reserved_values` the build's policy on reserved
-	/// values. The bundled copy, a stored one and every fetched one are held
-	/// to the same policy, so a newer copy that names a reserved value the
-	/// build does not allow is refused and the core keeps the copy it holds.
+	/// Resolves the stack a host build runs. `pointer` is the stack's pointer,
+	/// which must carry a key, `bundled` the signed copy the build ships, and
+	/// `reserved_values` the build's policy on reserved values. The bundled
+	/// copy, a stored one and every fetched one are held to the same policy,
+	/// so a newer copy that names a reserved value the build does not allow is
+	/// refused and the core keeps the copy it holds.
 	///
 	/// Starts from the copy `records` holds when it is newer than `bundled`,
 	/// and never waits on the network. Fails with a [`StackError`] naming the
-	/// rule the policy or `bundled` breaks, the policy's first. A record that
+	/// rule the policy, the pointer or `bundled` breaks, in that order. A record that
 	/// cannot be read, or is not read within a few seconds, is logged and
 	/// ignored.
 	///
@@ -137,7 +137,7 @@ impl StackRefresh {
 	///
 	/// `clock` tells how old a copy is and `timer` waits for the next fetch.
 	pub async fn load(
-		pointer: &str,
+		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
 		records: Box<dyn StackRecords>,
@@ -145,7 +145,7 @@ impl StackRefresh {
 		clock: Box<dyn Clock>,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		let pointer = signed_pointer(pointer)?;
+		require_key(&pointer)?;
 		let stored = stored_record(records.as_ref(), &pointer.stack_id(), timer.as_ref()).await;
 		let source = StackSource::load(
 			pointer,
