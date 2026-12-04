@@ -9,7 +9,9 @@ use crate::product_id::ProductId;
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HonourSubject {
-	/// A product, by its full dotNS name, such as `chess.dot`.
+	/// A product, by any name a [`ProductId`] accepts, such as `chess.dot`. The
+	/// host does not check that dotNS serves the name, and a subname such as
+	/// `app.chess.dot` is a subject of its own.
 	Product(ProductId),
 }
 
