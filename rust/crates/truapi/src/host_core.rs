@@ -1432,6 +1432,8 @@ impl HostRuntime<SigningHost> {
 	}
 
 	/// Notify a paired host that this signing host is ending their SSO session.
+	/// For keys a key change replaced, the session ends on the keys it moved
+	/// to, and the notice goes there.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.disconnect_paired_host"))]
 	pub async fn disconnect_paired_host(
 		&self,

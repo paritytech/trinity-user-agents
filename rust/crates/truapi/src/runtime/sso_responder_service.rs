@@ -590,16 +590,18 @@ impl SsoResponderService {
 		})
 	}
 
-	/// End a paired host's SSO session: its keys are no longer served, and
-	/// the host is told.
+	/// End a paired host's SSO session: its keys, or the keys a key change
+	/// moved its pairing to, are no longer served, and the host is told on
+	/// them.
 	pub async fn disconnect_paired_host(&self, peer: PairedSsoPeer) -> Result<(), String> {
 		let wallet_session = self.wallet_session()?;
-		self.update_peers(&wallet_session, |records, _| records.retire(peer, PairingEnd::Revoked))
+		let revoked = self
+			.update_peers(&wallet_session, |records, _| records.revoke(peer))
 			.await
 			.map_err(|error| error.to_string())?;
 		let session = self
 			.wallet
-			.sso_session(&wallet_session, peer)
+			.sso_session(&wallet_session, revoked.unwrap_or(peer))
 			.map_err(|error| error.to_string())?;
 		publish_disconnected(&self.services, &session).await
 	}
