@@ -307,18 +307,13 @@ pub enum CreateTransactionPayload {
 }
 
 /// A product-account transaction as it crosses to the signing host.
-///
-/// [`ProductAccountTxPayload`] without `contacts`: the pairing host swaps every
-/// declared handle for its account before relaying, so the signing host has no
-/// handle to resolve, and the wire stays the shape host-papp and existing
-/// wallets encode.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct SsoProductTxPayload {
 	/// Product account that signs.
 	pub signer: ProductAccountId,
 	/// Chain the transaction is for.
 	pub genesis_hash: [u8; 32],
-	/// SCALE-encoded call, contacts already substituted.
+	/// SCALE-encoded call.
 	pub call_data: Vec<u8>,
 	/// Extensions the caller supplied.
 	pub extensions: Vec<TxPayloadExtension>,
@@ -327,8 +322,8 @@ pub struct SsoProductTxPayload {
 }
 
 impl SsoProductTxPayload {
-	/// The relayed form of a payload whose contacts are already substituted.
-	pub fn from_resolved(payload: ProductAccountTxPayload) -> Self {
+	/// The relayed form of a product transaction.
+	pub fn from_product_payload(payload: ProductAccountTxPayload) -> Self {
 		Self {
 			signer: payload.signer,
 			genesis_hash: payload.genesis_hash,
@@ -338,8 +333,7 @@ impl SsoProductTxPayload {
 		}
 	}
 
-	/// The payload the signing host reviews and signs. Its contacts were
-	/// resolved on the pairing host, so none are left to substitute.
+	/// The payload the signing host reviews and signs.
 	pub fn into_product_payload(self) -> ProductAccountTxPayload {
 		ProductAccountTxPayload {
 			signer: self.signer,
@@ -347,7 +341,6 @@ impl SsoProductTxPayload {
 			call_data: self.call_data,
 			extensions: self.extensions,
 			tx_ext_version: self.tx_ext_version,
-			contacts: Vec::new(),
 		}
 	}
 }

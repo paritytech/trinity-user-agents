@@ -305,14 +305,6 @@ impl<Role> HostRuntime<Role> {
 		self.services.install_contacts_platform(platform)
 	}
 
-	/// Tell the core the host's contacts changed, so no handle resolves from
-	/// what it cached before. Call it whenever a contact is removed or blocked;
-	/// the next transaction naming a contact reads the list again.
-	#[instrument(skip_all, fields(runtime.method = "host_runtime.notify_contacts_changed"))]
-	pub fn notify_contacts_changed(&self) {
-		self.services.contact_handle_cache.clear();
-	}
-
 	/// The stack this host runs.
 	pub fn stack(&self) -> &Stack {
 		self.services.stack()
@@ -2117,13 +2109,6 @@ impl FundingProviderLink for WorkerFundingLink {
 }
 
 impl ProductRuntime {
-	/// Tell the core the host's contacts changed, so no handle resolves from
-	/// what it cached before. For an embedder that holds only this runtime;
-	/// one holding the host runtime calls it there.
-	pub fn notify_contacts_changed(&self) {
-		self.admin.product_runtime.connection().services().contact_handle_cache.clear();
-	}
-
 	/// Build a product-facing host core around a platform implementation and
 	/// outgoing frame sink.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.from_platform_with_config"))]

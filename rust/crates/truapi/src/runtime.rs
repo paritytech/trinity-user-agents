@@ -74,7 +74,6 @@ pub use actions::ActionChannel;
 use authority::AuthorityCancelError;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
 pub use chat::chat_platform_for;
-pub use contacts::ContactResolutionError;
 pub use funding::{FundingFeed, FundingProviderLink};
 pub use host_session::HostSession;
 pub use remote_account_holder::RemoteAccountHolder;
@@ -116,7 +115,7 @@ use tracing::{instrument, warn};
 use truapi::{
 	CallContext, CallError, CancellationReason, Subscription,
 	api::{Chat, Contacts, Funding, FundingProvider, Pocket, Renderer},
-	latest, v01,
+	latest,
 	versioned::{
 		IntoLatest,
 		chat::{
@@ -908,71 +907,6 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		Err(LegacySignerError::Unavailable)
 	}
 
-	/// Replace declared contact handles with their accounts before review or signing.
-	pub async fn substitute_declared_contacts(
-		&self,
-		call_data: Vec<u8>,
-		declared: &[v01::ContactHandle],
-	) -> Result<Vec<u8>, ContactResolutionError> {
-		let cache = &self.connection.services.contact_handle_cache;
-		let declared_bytes: Vec<[u8; 32]> = declared.iter().map(|handle| handle.bytes).collect();
-		if cache.has_undeclared_handle(self.connection.product_id(), &call_data, &declared_bytes) {
-			return Err(ContactResolutionError::UnknownContact);
-		}
-		if declared.is_empty() {
-			return Ok(call_data);
-		}
-		let (platform, handle_key) = self.contacts_picker().map_err(|error| match error {
-			CallError::Unsupported => ContactResolutionError::Unsupported,
-			CallError::Domain(v01::HostContactsPickError::NotConnected) => {
-				ContactResolutionError::NotConnected
-			},
-			CallError::Domain(v01::HostContactsPickError::Unknown { reason }) => {
-				ContactResolutionError::Host(reason)
-			},
-			other => ContactResolutionError::Host(format!("{other:?}")),
-		})?;
-		let mut resolved: Vec<([u8; 32], Option<[u8; 32]>)> = declared_bytes
-			.iter()
-			.map(|handle| (*handle, cache.get(handle, &handle_key)))
-			.collect();
-		// The host is asked only about handles the cache cannot answer, all
-		// of them in one lookup.
-		let misses: Vec<[u8; 32]> = resolved
-			.iter()
-			.filter(|(_, account)| account.is_none())
-			.map(|(handle, _)| *handle)
-			.collect();
-		if !misses.is_empty() {
-			let generation = cache.generation();
-			let lookup = handle_key.lookup(misses);
-			let matches = platform
-				.contacts(&lookup)
-				.await
-				.map_err(|error| ContactResolutionError::Host(error.reason))?;
-			// One answer per handle, or the answers cannot be paired up.
-			if matches.accounts.len() != lookup.handles.len() {
-				return Err(ContactResolutionError::Host(format!(
-					"contacts lookup answered {} of {} handles",
-					matches.accounts.len(),
-					lookup.handles.len()
-				)));
-			}
-			let mut answers = matches.accounts.into_iter();
-			for (handle, account) in resolved.iter_mut().filter(|(_, account)| account.is_none()) {
-				let answer = answers.next().expect("one answer per miss; qed");
-				// A host answer is checked, not trusted: an account that does
-				// not hash to its handle is treated as no contact at all.
-				*account = answer.filter(|account| handle_key.matches(handle, account));
-				if let Some(account) = account {
-					cache.insert(&handle_key, *handle, *account, generation);
-				}
-			}
-		}
-		crate::host_logic::contact_substitution::substitute(&call_data, &resolved)
-			.map_err(|_| ContactResolutionError::UnknownContact)
-	}
-
 	/// The contact picker for this connection, plus the key its handles are
 	/// minted under.
 	///
@@ -1355,9 +1289,6 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					})
 				};
 
-				// Read before the picker opens: a removal signalled while the user is
-				// choosing must not be undone by caching their choice.
-				let generation = self.connection.services.contact_handle_cache.generation();
 				let outcome =
 					match until_cancelled(cx, platform.pick_contact(&self.connection.product))
 						.await
@@ -1370,10 +1301,6 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					{
 						crate::platform::HostContactPick::Picked { account } => {
 							let handle = handle_key.mint(&account);
-							self.connection
-								.services
-								.contact_handle_cache
-								.insert(&handle_key, handle, account, generation);
 							latest::ContactPickOutcome::Picked {
 								handle: latest::ContactHandle { bytes: handle },
 							}
