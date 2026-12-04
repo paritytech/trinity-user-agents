@@ -43,8 +43,8 @@ asks for it and keeps it while idle.
 ### Leases
 
 An operation runs as a closure the hub hands a lease. The lease pins the best block, the finalized block, or a hash the
-hub has reported, and never moves, so every read in the attempt sees one state. A hash the hub has not reported, or has
-already unpinned, fails the lease. Dropping the lease releases its block.
+hub has reported, and never moves, so every read in the attempt sees one state. A lease on a hash waits within the
+deadline for the hub to report it, and fails if the hub has already unpinned it. Dropping the lease releases its block.
 
 Each operation has one 30 s deadline that counts its queue time and every attempt, and a lease past it fails only its
 operation. The deadline keeps pins under the full node's 60 s rule and inside smoldot's 31 finalized or pruned pins per
@@ -69,21 +69,107 @@ The hub fans out best and finalized heads from `bestBlockChanged` and `finalized
 block it reports. A storage watch reads its keys through a lease on each new head of its kind, best or finalized, with
 one read in flight that skips to the newest head, and reports the values that changed.
 
+### API
+
+```rust
+use core::future::Future;
+use futures::stream::BoxStream;
+use subxt::{ArcMetadata, utils::H256};
+
+use crate::chain::{HashAndNumber, Heads, WatchedHead};
+
+/// One shared chainHead follow on a core chain connection.
+pub struct FollowHub { /* follow, pins, limiter, subscribers */ }
+
+/// The block a lease pins.
+pub enum At {
+    /// The newest best block the hub has reported.
+    Best,
+    /// The newest finalized block the hub has reported.
+    Finalized,
+    /// A block by hash, waited for within the deadline until the hub reports it.
+    Hash(H256),
+}
+
+impl FollowHub {
+    /// Runs `op` on a lease within one deadline, and once more on a new block if the follow stops under it.
+    pub async fn run<T, E, F, Fut>(&self, at: At, op: F) -> Result<T, RunError<E>>
+    where
+        F: FnMut(Lease) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send;
+
+    /// A handle on the same follow whose reads count against the product cap.
+    pub fn for_product(&self) -> FollowHub;
+
+    /// The newest finalized and best heads.
+    pub fn current(&self) -> Heads;
+
+    /// Heads of one kind, starting with the current one and kept open across stops.
+    pub fn heads(&self, kind: WatchedHead) -> BoxStream<'static, HashAndNumber>;
+
+    /// The hash of a finalized block the follow has reported.
+    pub fn finalized_hash(&self, number: u64) -> Option<H256>;
+}
+
+/// A pinned block that stays pinned until the lease drops.
+pub struct Lease { /* block, hub handle */ }
+
+impl Lease {
+    /// The pinned block.
+    pub fn block(&self) -> HashAndNumber;
+    /// The runtime metadata at the pinned block.
+    pub async fn metadata(&self) -> Result<ArcMetadata, HubError>;
+    /// Values for `keys` in one operation, `None` where a key is empty.
+    pub async fn storage(&self, keys: Vec<Vec<u8>>) -> Result<Vec<Option<Vec<u8>>>, HubError>;
+    /// The SCALE encoded result of a runtime call.
+    pub async fn call(&self, function: &str, args: &[u8]) -> Result<Vec<u8>, HubError>;
+    /// The extrinsics in the pinned block.
+    pub async fn body(&self) -> Result<Vec<Vec<u8>>, HubError>;
+}
+
+/// Why a lease read failed.
+pub enum HubError {
+    /// The operation ran past its deadline.
+    Deadline,
+    /// The hub never reported the block, or has unpinned it.
+    UnknownBlock,
+    /// The node could not reach the value.
+    Inaccessible,
+    /// The node reported an error.
+    Failed(String),
+}
+
+/// Why `run` failed.
+pub enum RunError<E> {
+    /// The hub could not serve the operation.
+    Hub(HubError),
+    /// The operation returned its own error.
+    Op(E),
+}
+```
+
+The hub decides a rerun from its own record of a stop under the lease, not from the error `op` returns, so readers
+keep their own error types. `HubError::Deadline` maps to `RuntimeFailureKind::Unavailable` and the others to the
+failures products see today. Dropping a lease sends a release to the hub's task.
+
 ### Readers
 
 Every core legacy reader moves to the hub.
 
 | Reader | Through the hub |
 | --- | --- |
-| dotNS manifests, identities, public profiles | Leases implementing `DotnsTransport` and `RuntimeApiCaller` |
-| Heads | Block events |
-| Block header, body and events | Header, body and a storage read on a lease |
-| Inclusion and allowance reads at a block | A lease on the reported hash |
-| Durable transaction search | Bodies read on a lease as each block is reported |
-| Metadata, runtime version, extrinsic building | Runtime calls and the follow's runtime on a lease |
+| dotNS manifests, identities, public profiles | `run` closures implementing `DotnsTransport` and `RuntimeApiCaller` |
+| Heads | `current` and `heads` |
+| Block header, body and events | `block`, `body` and `storage` on a lease |
+| Inclusion and allowance reads at a block | A lease at `At::Hash` |
+| Durable transaction search | `body` on a lease as each block is reported, and `finalized_hash` to resume |
+| Metadata, runtime version, extrinsic building | `metadata` and `call` on a lease |
 | Transaction validation | `TaggedTransactionQueue_validate_transaction` on a lease, with the leased hash |
-| Storage watches | Block events and storage reads on a lease |
-| EVM dry run, installation registry, allowance and Bulletin reads | Storage reads and runtime calls on a lease |
+| Storage watches | `heads` and `storage` on a lease, with `WatchedStorage` returning metadata |
+| NFT purse scan and installation registry | A finalized lease per batch |
+| EVM dry run, allowance and Bulletin reads | `storage` and `call` on a lease |
+
+Readers already on the Subxt follow stay there: the current block, ring VRF and Bulletin submission.
 
 Account nonces are the higher of `AccountNonceApi_account_nonce` on a best lease and one past the last nonce the core
 submitted for the account. The core forgets a submitted nonce once its transaction is dropped or expires. Transactions
