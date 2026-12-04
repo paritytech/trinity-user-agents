@@ -262,8 +262,7 @@ fun RootNavBar(
                         }
                     }
                     .then(rememberDockletHideSwipe(hideState) { forceShown && !cardState.isOpen })
-                    .pullOutGestures(pullState, forceShown, density)
-                    .grabBandAbove(SWIPE_AREA_EXPANSION),
+                    .pullOutGestures(pullState, forceShown, density),
             ) {
                 ExpandablePanel(visible = appsExpanded) {
                     OpenAppsRow(apps = apps, onAppClick = onAppClick, onAppClose = onAppClose)
