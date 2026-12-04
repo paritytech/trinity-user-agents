@@ -2,9 +2,8 @@
 //! [`WalletAccountHolder::submit_honour`] and
 //! [`WalletAccountHolder::read_honour_status`].
 
-use core::{pin::pin, time::Duration};
+use core::time::Duration;
 
-use futures::future::{self, Either};
 use tracing::warn;
 use truapi::latest::{HonourAction, HonourSubject, HostHonourStatusSubscribeItem};
 
@@ -17,8 +16,8 @@ use crate::{
 		authority_cancellation_error,
 		honour::{
 			BestowCallArgs, ClearCallArgs, HonourAuthExtension, HonourChain, HonourLedger,
-			HonourRecord, HonourRuntime, RegisterError, Subject, UserPoints, point_context,
-			subject_context,
+			HonourRecord, HonourRuntime, RegisterError, UserPoints, point_context, subject_context,
+			subject_id,
 		},
 		statement_allowance::{
 			PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection,
@@ -75,8 +74,7 @@ impl WalletAccountHolder {
 		operation: HonourOperation,
 		prompt: &ReviewPrompt<'_>,
 	) -> Result<(), HonourError> {
-		let subject =
-			Subject::try_new(&operation.subject).map_err(|_| HonourError::InvalidSubject)?;
+		let subject_id = subject_id(&operation.subject).ok_or(HonourError::InvalidSubject)?;
 		let product = honour_caller(&invocation)?;
 		let people = self.services.statement_store.chain_client("Honour").await;
 		let people = people.map_err(|error| {
@@ -92,7 +90,6 @@ impl WalletAccountHolder {
 		}
 		let signer = self.personhood_signer(invocation.session).await?;
 		let alias = |context: [u8; 32]| signer.alias(PersonhoodCollection::People, &context);
-		let subject_id = subject.id();
 		let subject_alias = alias(subject_context(&subject_id))?;
 		let _one_at_a_time = self.honour_submissions.lock().await;
 		// A cancelled call queued behind another one's sheet stops here, before
@@ -112,7 +109,7 @@ impl WalletAccountHolder {
 		let review = |sheet| {
 			UserConfirmationReview::Honour(HonourReview {
 				calling_product_id: product.clone(),
-				subject: subject.to_wire(),
+				subject: operation.subject.clone(),
 				action: operation.action,
 				sheet,
 			})
@@ -194,14 +191,11 @@ impl WalletAccountHolder {
 			.honour_registration_timeout
 			.lock()
 			.expect("Honour registration timeout mutex poisoned");
-		let deadline = futures_timer::Delay::new(timeout);
-		let extrinsic = match future::select(pin!(extrinsic), deadline).await {
-			Either::Left((extrinsic, _)) => extrinsic?,
-			Either::Right(((), _)) => {
-				warn!("Honour transaction was not built in time after the user's confirmation");
-				return Err(HonourError::Unreachable);
-			},
+		let Some(extrinsic) = crate::time::within(timeout, extrinsic).await else {
+			warn!("Honour transaction was not built in time after the user's confirmation");
+			return Err(HonourError::Unreachable);
 		};
+		let extrinsic = extrinsic?;
 		// Outside the deadline: the engine commits a registration even when its
 		// caller stops waiting, so a timeout here would report a cast vote as failed.
 		let record = HonourRecord {
@@ -222,12 +216,12 @@ impl WalletAccountHolder {
 		invocation: AccountInvocation<'_>,
 		subject: HonourSubject,
 	) -> Result<HostHonourStatusSubscribeItem, HonourError> {
-		let subject = Subject::try_new(&subject).map_err(|_| HonourError::InvalidSubject)?;
+		let subject_id = subject_id(&subject).ok_or(HonourError::InvalidSubject)?;
 		let product = honour_caller(&invocation)?;
 		let ledger = self.honour_ledger()?;
 		let signer = self.personhood_signer(invocation.session).await?;
 		let subject_alias =
-			signer.alias(PersonhoodCollection::People, &subject_context(&subject.id()))?;
+			signer.alias(PersonhoodCollection::People, &subject_context(&subject_id))?;
 		let _registration = self.honour_registrations.lock().await;
 		ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)
 	}
