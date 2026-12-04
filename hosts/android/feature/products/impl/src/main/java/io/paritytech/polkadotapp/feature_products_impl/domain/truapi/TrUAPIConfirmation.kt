@@ -2,6 +2,8 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import uniffi.truapi.HonourAction
+import uniffi.truapi.HonourSheet
 import uniffi.truapi.ProductId
 
 /**
@@ -96,4 +98,12 @@ sealed interface TrUAPIConfirmation {
             data object Refund : Destination
         }
     }
+
+    /** Cast or clear the user's Honour vote on a subject, or state why it is not submitted. */
+    data class Honour(
+        override val requesterProductId: ProductId,
+        val subject: String,
+        val action: HonourAction,
+        val sheet: HonourSheet,
+    ) : TrUAPIConfirmation.Prompt
 }
