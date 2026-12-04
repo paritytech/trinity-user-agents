@@ -317,10 +317,12 @@ fn vote_decline_without_registration() {
 }
 
 /// The user's confirmation decides the vote, so the host still submits it
-/// when the product drops the call right after the user confirms, and the
-/// product's next status read reports it.
+/// when the product drops the call as the user confirms, and the product's
+/// next status read reports it.
 #[test]
 fn vote_after_call_drop() {
+	let cx = CallContext::default();
+	let cancel = cx.cancel().clone();
 	let (confirmed, confirmation) = futures::channel::oneshot::channel();
 	let confirmed = std::sync::Mutex::new(Some(confirmed));
 	let platform = Arc::new(StubPlatform {
@@ -328,12 +330,12 @@ fn vote_after_call_drop() {
 			if let Some(confirmed) = confirmed.lock().unwrap().take() {
 				let _ = confirmed.send(());
 			}
+			wait_until(|| cancel.is_cancelled(), "dropping the call did not cancel it");
 		})),
 		..host_with_user_in_ring()
 	});
 	let (_dir, runtime) = active_runtime(platform.clone());
 
-	let cx = CallContext::default();
 	run_with_timeout(async {
 		futures::select_biased! {
 			_ = confirmation.fuse() => {},
