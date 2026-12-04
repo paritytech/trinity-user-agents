@@ -25,8 +25,8 @@ pub trait Honour: Send + Sync {
 	/// once they confirm.
 	///
 	/// Returns once the vote is submitted. `statusSubscribe` follows it. A
-	/// cancel stops the call only until the user confirms: after that the vote
-	/// goes through and `statusSubscribe` reports it.
+	/// cancel stops the call only until the user confirms: after that the host
+	/// still submits the vote, and `statusSubscribe` reports it.
 	///
 	/// ```ts
 	/// import { asProductId } from "@parity/truapi";

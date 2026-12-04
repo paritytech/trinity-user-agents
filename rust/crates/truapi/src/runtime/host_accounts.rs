@@ -1130,8 +1130,8 @@ impl<H: AccountHolder> HostAccounts<H> {
 
 	/// Submit the user's Honour vote or clear through the holder. A local
 	/// holder shows the sheet here; a paired one shows it on the device with
-	/// the key. Once the user confirms, the vote or clear goes through even
-	/// when the product cancels the call.
+	/// the key. Once the user confirms, the host still submits the vote or
+	/// clear when the product cancels the call.
 	pub async fn honour(
 		&self,
 		session: &AuthoritySession,
@@ -1372,7 +1372,6 @@ fn local_invocation<'a>(
 	AccountInvocation { call: cx, session, caller: AccountCaller::Local { product } }
 }
 
-/// Shows `review` to the user of `product` while `session` is current.
 async fn confirm_local<H: AccountHolder>(
 	holder: &H,
 	consent: &ProductConsent,
