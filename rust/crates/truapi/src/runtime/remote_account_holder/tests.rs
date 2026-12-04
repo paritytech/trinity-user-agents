@@ -48,7 +48,7 @@ mod honour {
 
 	/// A paired `myapp.dot` host whose phone answers its one request with
 	/// `answer`, and the stub that records what the host sent.
-	fn paired_host(
+	fn build_paired_host(
 		answer: v1::RemoteMessage,
 	) -> (Arc<StubPlatform>, ProductRuntimeHost<RemoteAccountHolder>, SessionInfo) {
 		let session = sso_session_info();
@@ -81,23 +81,23 @@ mod honour {
 	fn vote_on_paired_host(
 		answer: HonourResponse,
 	) -> (Result<(), CallError<HostHonourVoteError>>, RemoteMessage) {
-		let (platform, host, session) = paired_host(honour_answer(answer));
+		let (platform, host, session) = build_paired_host(honour_answer(answer));
 		let request = HostHonourVoteRequest::V1(v01::HostHonourVoteRequest {
 			subject: subject(),
 			direction: HonourDirection::Up,
 		});
 		let cx = CallContext::with_request_id("honour".to_string());
-		let voted = futures::executor::block_on(Honour::vote(&host, &cx, request)).map(drop);
-		(voted, submitted_remote_message(&platform, &session))
+		let vote_result = futures::executor::block_on(Honour::vote(&host, &cx, request)).map(drop);
+		(vote_result, submitted_remote_message(&platform, &session))
 	}
 
 	/// The phone casts the vote with the personhood key this host lacks, so
 	/// the vote goes to the phone for the product that called it.
 	#[test]
 	fn vote_forwarding_for_calling_product() {
-		let (voted, message) = vote_on_paired_host(Ok(()));
+		let (vote_result, message) = vote_on_paired_host(Ok(()));
 
-		assert_eq!(voted, Ok(()));
+		assert_eq!(vote_result, Ok(()));
 		assert_eq!(
 			message.data,
 			RemoteMessageData::V1(v1::RemoteMessage::HonourRequest(ProductRequest {
@@ -115,29 +115,31 @@ mod honour {
 	/// call rather than a failed vote.
 	#[test]
 	fn phone_vote_error_mapping() {
-		let (voted, _) = vote_on_paired_host(Err(HonourError::NotEligible));
+		let (vote_result, _) = vote_on_paired_host(Err(HonourError::NotEligible));
 		assert_eq!(
-			voted,
+			vote_result,
 			Err(CallError::Domain(HostHonourVoteError::V1(v01::HostHonourVoteError::NotEligible)))
 		);
 
-		let (voted, _) = vote_on_paired_host(Err(HonourError::Unsupported));
-		assert_eq!(voted, Err(CallError::Unsupported));
+		let (vote_result, _) = vote_on_paired_host(Err(HonourError::Unsupported));
+		assert_eq!(vote_result, Err(CallError::Unsupported));
 	}
 
 	/// A clear withdraws the vote on the phone, so it goes to the phone as a
 	/// clear, and the phone's reason comes back as the clear's error.
 	#[test]
 	fn clear_forwarding_for_calling_product() {
-		let (platform, host, session) = paired_host(honour_answer(Err(HonourError::NotVoted)));
+		let (platform, host, session) =
+			build_paired_host(honour_answer(Err(HonourError::NotVoted)));
 		let request =
 			HostHonourClearRequest::V1(v01::HostHonourClearRequest { subject: subject() });
 		let cx = CallContext::with_request_id("honour".to_string());
 
-		let cleared = futures::executor::block_on(Honour::clear(&host, &cx, request)).map(drop);
+		let clear_result =
+			futures::executor::block_on(Honour::clear(&host, &cx, request)).map(drop);
 
 		assert_eq!(
-			cleared,
+			clear_result,
 			Err(CallError::Domain(HostHonourClearError::V1(v01::HostHonourClearError::NotVoted)))
 		);
 		assert_eq!(
@@ -156,7 +158,7 @@ mod honour {
 		let done =
 			HostHonourStatusSubscribeItem::Done { action: HonourAction::Vote(HonourDirection::Up) };
 		let (platform, host, session) =
-			paired_host(v1::RemoteMessage::HonourStatusResponse(Response {
+			build_paired_host(v1::RemoteMessage::HonourStatusResponse(Response {
 				responding_to: "honour".to_string(),
 				payload: Ok(done.clone()),
 			}));

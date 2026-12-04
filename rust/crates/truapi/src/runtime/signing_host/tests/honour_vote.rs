@@ -18,56 +18,20 @@ use crate::{
 		CollectionCandidate, FixedPersonhoodSigner, PersonhoodSigner,
 		collection::PersonhoodCollection,
 	},
-	test_support::wait_until,
+	test_support::{
+		LIVE_COLLECTION, PEOPLE_METADATA, people_chain, people_chain_with_empty_ring, wait_until,
+	},
 };
 
 /// People metadata from before the runtime gained the `Honour` pallet.
 const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
 	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata.scale");
 
-/// People metadata with the `Honour` pallet from before individuality-community
-/// PR 257.
-const PEOPLE_METADATA: &[u8] =
-	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata-v16.scale");
-
-/// A real `Members.Collections` value from the live People chain.
-const LIVE_COLLECTION: &str = r#""0x000001043e000900""#;
-
 fn vote_request() -> HostHonourVoteRequest {
 	HostHonourVoteRequest::V1(v01::HostHonourVoteRequest {
 		subject: v01::HonourSubject::Product(ProductId::for_test("chess.dot")),
 		direction: v01::HonourDirection::Up,
 	})
-}
-
-/// The answers a People chain client needs to open on `metadata`.
-fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
-	vec![
-		(
-			"state_getRuntimeVersion",
-			r#"{"specVersion":1000000,"transactionVersion":1}"#.to_string(),
-		),
-		("chain_getBlockHash", format!(r#""0x{}""#, hex::encode([0u8; 32]))),
-		(
-			"Metadata_metadata_at_version",
-			format!(r#""0x{}""#, hex::encode(Some(metadata.to_vec()).encode())),
-		),
-	]
-}
-
-/// A People chain with `Honour` from before PR 257, whose only People ring
-/// has no keys, so the signed-in user is not a full person.
-fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
-	let mut answers = people_chain(PEOPLE_METADATA);
-	answers.extend([
-		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
-		("state_getStorage", LIVE_COLLECTION.to_string()),
-		// `CurrentRingIndex` is 0, and ring 0 has no keys and no status.
-		("state_getStorage", r#""0x00000000""#.to_string()),
-		("state_getStorage", "null".to_string()),
-		("state_getStorage", "null".to_string()),
-	]);
-	answers
 }
 
 /// The People chain's `Timestamp.Now`, in milliseconds.
@@ -92,7 +56,7 @@ fn people_chain_with_user_in_ring() -> Vec<(&'static str, String)> {
 	let hex_value = |bytes: Vec<u8>| format!(r#""0x{}""#, hex::encode(bytes));
 	let runtime_call = |method| {
 		let output = runtime_call_serving_metadata(PEOPLE_METADATA, method);
-		(method, hex_value(output.expect("the fixture serves the runtime call")))
+		(method, hex_value(output.expect("the fixture does not serve the runtime call")))
 	};
 	let finalized_head = ("chain_getFinalizedHead", hex_value(vec![1; 32]));
 	let zero_hash = format!("0x{}", hex::encode([0u8; 32]));
@@ -177,7 +141,6 @@ fn vote(
 	run_with_timeout(Honour::vote(runtime, &CallContext::default(), vote_request())).map(|_| ())
 }
 
-/// Every Honour sheet the user saw, with the action it was shown for.
 fn honour_sheets(platform: &StubPlatform) -> Vec<(HonourAction, HonourSheet)> {
 	let reviews = platform.honour_reviews.lock().unwrap();
 	reviews.iter().map(|review| (review.action, review.sheet.clone())).collect()
@@ -211,9 +174,9 @@ fn people_chain_without_honour_unsupported() {
 	// With an engine installed, only the missing pallet can answer `Unsupported`.
 	let (_dir, runtime) = active_runtime(platform.clone());
 
-	let voted = vote(&runtime);
+	let vote_result = vote(&runtime);
 
-	assert_eq!(voted, Err(CallError::Unsupported));
+	assert_eq!(vote_result, Err(CallError::Unsupported));
 	assert!(platform.honour_reviews.lock().unwrap().is_empty());
 }
 
@@ -230,9 +193,9 @@ fn clear_without_clear_call_unsupported() {
 		subject: v01::HonourSubject::Product(ProductId::for_test("chess.dot")),
 	});
 
-	let cleared = run_with_timeout(Honour::clear(&runtime, &CallContext::default(), request));
+	let clear_result = run_with_timeout(Honour::clear(&runtime, &CallContext::default(), request));
 
-	assert_eq!(cleared, Err(CallError::Unsupported));
+	assert_eq!(clear_result, Err(CallError::Unsupported));
 	assert!(platform.honour_reviews.lock().unwrap().is_empty());
 }
 
@@ -256,10 +219,10 @@ fn not_eligible_after_notice_sheet() {
 	});
 	let (_dir, runtime) = active_runtime(platform.clone());
 
-	let voted = vote(&runtime);
+	let vote_result = vote(&runtime);
 
 	assert_eq!(
-		voted,
+		vote_result,
 		Err(CallError::Domain(HostHonourVoteError::V1(v01::HostHonourVoteError::NotEligible)))
 	);
 	assert_eq!(
@@ -282,10 +245,10 @@ fn notice_decline_without_reason() {
 	});
 	let (_dir, runtime) = active_runtime(platform.clone());
 
-	let voted = vote(&runtime);
+	let vote_result = vote(&runtime);
 
 	assert_eq!(
-		voted,
+		vote_result,
 		Err(CallError::Domain(HostHonourVoteError::V1(v01::HostHonourVoteError::Declined)))
 	);
 }
@@ -319,11 +282,11 @@ fn vote_confirmation_pending_status() {
 	let platform = Arc::new(host_with_user_in_ring());
 	let (_dir, runtime) = active_runtime(platform.clone());
 
-	let voted = vote(&runtime);
+	let vote_result = vote(&runtime);
 
 	let up = HonourAction::Vote(HonourDirection::Up);
 	assert_eq!(
-		(voted, honour_sheets(&platform), first_status(&runtime)),
+		(vote_result, honour_sheets(&platform), first_status(&runtime)),
 		(
 			Ok(()),
 			vec![(up, HonourSheet::Confirm { removed: None })],
@@ -341,10 +304,10 @@ fn vote_decline_without_registration() {
 	let platform = Arc::new(StubPlatform { honour_declined: true, ..host_with_user_in_ring() });
 	let (_dir, runtime) = active_runtime(platform.clone());
 
-	let voted = vote(&runtime);
+	let vote_result = vote(&runtime);
 
 	assert_eq!(
-		(voted, honour_sheets(&platform), first_status(&runtime)),
+		(vote_result, honour_sheets(&platform), first_status(&runtime)),
 		(
 			Err(CallError::Domain(HostHonourVoteError::V1(v01::HostHonourVoteError::Declined))),
 			vec![(HonourAction::Vote(HonourDirection::Up), HonourSheet::Confirm { removed: None })],
@@ -353,19 +316,32 @@ fn vote_decline_without_registration() {
 	);
 }
 
-/// The user's confirmation decides the vote, so a vote still goes through
-/// when the product cancels the call after the user confirms.
+/// The user's confirmation decides the vote, so the host still submits it
+/// when the product drops the call right after the user confirms, and the
+/// product's next status read reports it.
 #[test]
-fn vote_cancel_after_confirmation() {
-	let cx = CallContext::default();
-	let cancel = cx.cancel().clone();
+fn vote_after_call_drop() {
+	let (confirmed, confirmation) = futures::channel::oneshot::channel();
+	let confirmed = std::sync::Mutex::new(Some(confirmed));
 	let platform = Arc::new(StubPlatform {
-		on_honour_review: Some(Arc::new(move || cancel.cancel())),
+		on_honour_review: Some(Arc::new(move || {
+			if let Some(confirmed) = confirmed.lock().unwrap().take() {
+				let _ = confirmed.send(());
+			}
+		})),
 		..host_with_user_in_ring()
 	});
 	let (_dir, runtime) = active_runtime(platform.clone());
 
-	run_with_timeout(Honour::vote(&runtime, &cx, vote_request())).unwrap_err();
+	let cx = CallContext::default();
+	run_with_timeout(async {
+		futures::select_biased! {
+			_ = confirmation.fuse() => {},
+			_ = Honour::vote(&runtime, &cx, vote_request()).fuse() => {
+				panic!("the vote finished before the user confirmed it")
+			},
+		}
+	});
 	let up = HonourAction::Vote(HonourDirection::Up);
 	let pending = HostHonourStatusSubscribeItem::V1(v01::HostHonourStatusSubscribeItem::Pending {
 		action: up,

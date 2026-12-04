@@ -64,7 +64,6 @@ fn allocation_transcript_includes_single_line_item_failures() {
 }
 
 mod honour {
-	use parity_scale_codec::Encode;
 	use truapi::latest::{HonourAction, HonourDirection, HonourSubject};
 
 	use super::*;
@@ -77,36 +76,8 @@ mod honour {
 			sso_service::Dispatch,
 			tests::{ENTROPY, signing_runtime_on_asset_hub},
 		},
-		test_support::{StubPlatform, UNSERVED_GENESIS},
+		test_support::{StubPlatform, UNSERVED_GENESIS, people_chain_with_empty_ring},
 	};
-
-	/// People metadata with the `Honour` pallet from before
-	/// individuality-community PR 257.
-	const PEOPLE_METADATA: &[u8] =
-		include_bytes!("../../../tests/fixtures/paseo-next-v2-metadata-v16.scale");
-
-	/// A People chain with `Honour` whose only People ring has no keys, so the
-	/// signed-in user is not a full person.
-	fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
-		vec![
-			(
-				"state_getRuntimeVersion",
-				r#"{"specVersion":1000000,"transactionVersion":1}"#.to_string(),
-			),
-			("chain_getBlockHash", format!(r#""0x{}""#, hex::encode([0u8; 32]))),
-			(
-				"Metadata_metadata_at_version",
-				format!(r#""0x{}""#, hex::encode(Some(PEOPLE_METADATA.to_vec()).encode())),
-			),
-			("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
-			// A real `Members.Collections` value from the live People chain.
-			("state_getStorage", r#""0x000001043e000900""#.to_string()),
-			// `CurrentRingIndex` is 0, and ring 0 has no keys and no status.
-			("state_getStorage", r#""0x00000000""#.to_string()),
-			("state_getStorage", "null".to_string()),
-			("state_getStorage", "null".to_string()),
-		]
-	}
 
 	/// The phone casts a paired host's vote, so the user must see the sheet
 	/// for the product on that host, and the host gets the reason only after

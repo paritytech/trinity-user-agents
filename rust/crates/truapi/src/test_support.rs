@@ -68,6 +68,44 @@ pub type RpcResponder = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 /// opened for the chain with this genesis hash.
 pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + Sync>;
 
+/// People metadata with the `Honour` pallet from before individuality-community
+/// PR 257.
+pub const PEOPLE_METADATA: &[u8] =
+	include_bytes!("../tests/fixtures/paseo-next-v2-metadata-v16.scale");
+
+/// A real `Members.Collections` value from the live People chain.
+pub const LIVE_COLLECTION: &str = r#""0x000001043e000900""#;
+
+/// The answers a People chain client needs to open on `metadata`.
+pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
+	vec![
+		(
+			"state_getRuntimeVersion",
+			r#"{"specVersion":1000000,"transactionVersion":1}"#.to_string(),
+		),
+		("chain_getBlockHash", format!(r#""0x{}""#, hex::encode([0u8; 32]))),
+		(
+			"Metadata_metadata_at_version",
+			format!(r#""0x{}""#, hex::encode(Some(metadata.to_vec()).encode())),
+		),
+	]
+}
+
+/// A People chain with `Honour` from before PR 257, whose only People ring
+/// has no keys, so the signed-in user is not a full person.
+pub fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
+	let mut answers = people_chain(PEOPLE_METADATA);
+	answers.extend([
+		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
+		("state_getStorage", LIVE_COLLECTION.to_string()),
+		// `CurrentRingIndex` is 0, and ring 0 has no keys and no status.
+		("state_getStorage", r#""0x00000000""#.to_string()),
+		("state_getStorage", "null".to_string()),
+		("state_getStorage", "null".to_string()),
+	]);
+	answers
+}
+
 /// Block until `condition` holds, failing with `message` after two seconds.
 /// Background runtime tasks run on their own threads, so a test that observes
 /// their effects polls for them instead of assuming an ordering.
