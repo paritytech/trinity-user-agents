@@ -3,7 +3,7 @@
 //! proof.
 
 use parity_scale_codec::{Decode, DecodeAll};
-use scale_info::TypeDef;
+use scale_info::{Field, PortableRegistry, TypeDef, form::PortableForm};
 use sp_crypto_hashing::{blake2_128, twox_128, twox_256};
 use subxt::ext::scale_encode::EncodeAsType;
 use tracing::warn;
@@ -76,27 +76,17 @@ pub struct HonourPallet {
 
 impl HonourPallet {
 	/// The pallet `metadata` describes, or `None` when the runtime has no
-	/// `Honour` pallet. A pallet that lacks an item this host reads is logged
-	/// and also returns `None`.
+	/// `Honour` pallet. A pallet that lacks an item this host reads, or stores
+	/// points in a layout it can't decode, is logged and also returns `None`.
 	pub fn read(metadata: &Metadata) -> Option<Self> {
 		metadata.call_indices(PALLET, "bestow").ok()?;
-		let points = metadata
-			.storage_value_type(PALLET, "Points")
-			.and_then(|type_id| metadata.registry().resolve(type_id));
-		let Some(points) = points else {
-			warn!("the People runtime's Honour pallet has no readable Points storage");
+		let Some(points) = metadata.storage_value_type(PALLET, "Points") else {
+			warn!("the People runtime's Honour pallet has no Points storage");
 			return None;
 		};
-		let runtime = match &points.type_def {
-			TypeDef::Variant(points) => {
-				let variants = points.variants.iter().map(|variant| (variant.index, variant.name.as_str()));
-				if !variants.eq([(0, "Active"), (1, "Cleared")]) {
-					warn!("the People runtime's Honour.Points has variants this host cannot read");
-					return None;
-				}
-				HonourRuntime::WithClear
-			},
-			_ => HonourRuntime::WithoutClear,
+		let Some(runtime) = points_layout(metadata.registry(), points) else {
+			warn!("the People runtime's Honour.Points has a layout this host cannot read");
+			return None;
 		};
 		let point_freeze = metadata
 			.constant_u128(PALLET, "PointFreezeDuration")
@@ -107,6 +97,37 @@ impl HonourPallet {
 			return None;
 		};
 		Some(Self { runtime, point_freeze })
+	}
+}
+
+/// The fields of a vote in `Honour.Points`, in the order [`StoredVote`]
+/// decodes them.
+const VOTE_FIELDS: [&str; 4] = ["subject", "subject_alias", "direction", "last_used_at"];
+
+/// The runtime whose `Honour.Points` values have the type `type_id` of
+/// `registry`, or `None` when [`decode_point`] can't read that type.
+fn points_layout(registry: &PortableRegistry, type_id: u32) -> Option<HonourRuntime> {
+	let has_fields = |fields: &[Field<PortableForm>], expected: &[&str]| {
+		fields
+			.iter()
+			.map(|field| field.name.as_deref())
+			.eq(expected.iter().copied().map(Some))
+	};
+	match &registry.resolve(type_id)?.type_def {
+		TypeDef::Composite(vote) => {
+			has_fields(&vote.fields, &VOTE_FIELDS).then_some(HonourRuntime::WithoutClear)
+		},
+		TypeDef::Variant(point) => {
+			let [active, cleared] = point.variants.as_slice() else {
+				return None;
+			};
+			let readable = (active.index, active.name.as_str()) == (0, "Active") &&
+				has_fields(&active.fields, &VOTE_FIELDS) &&
+				(cleared.index, cleared.name.as_str()) == (1, "Cleared") &&
+				has_fields(&cleared.fields, &["cleared_at"]);
+			readable.then_some(HonourRuntime::WithClear)
+		},
+		_ => None,
 	}
 }
 
@@ -218,10 +239,12 @@ fn decode_point(
 ) -> Result<PointInfo, StatementAllowanceError> {
 	let point = match runtime {
 		HonourRuntime::WithoutClear => StoredVote::decode_all(&mut &bytes[..]).map(PointInfo::from),
-		HonourRuntime::WithClear => StoredPoint::decode_all(&mut &bytes[..]).map(|point| match point {
-			StoredPoint::Active(vote) => vote.into(),
-			StoredPoint::Cleared { cleared_at } => PointInfo::Cleared { cleared_at },
-		}),
+		HonourRuntime::WithClear => {
+			StoredPoint::decode_all(&mut &bytes[..]).map(|point| match point {
+				StoredPoint::Active(vote) => vote.into(),
+				StoredPoint::Cleared { cleared_at } => PointInfo::Cleared { cleared_at },
+			})
+		},
 	};
 	Ok(point.map_err(ChainStateError::HonourPointDecode)?)
 }

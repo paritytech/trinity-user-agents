@@ -1,26 +1,120 @@
+use scale_info::{Registry, TypeInfo, meta_type};
 use truapi::latest::HonourDirection;
 
-use super::{HonourPallet, HonourRuntime, PointInfo, decode_point, point_context, subject_context};
+use super::{
+	HonourPallet, HonourRuntime, PointInfo, decode_point, point_context, points_layout,
+	subject_context,
+};
 use crate::runtime::statement_allowance::extension::Metadata;
 
-/// People metadata with the `Honour` pallet from before individuality-community
-/// PR 257.
+/// People metadata whose `Honour` pallet has no `clear` call and stores every
+/// point as a vote.
 const PEOPLE_METADATA: &[u8] =
 	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata-v16.scale");
 
-/// People metadata from before the runtime gained the `Honour` pallet.
+/// People metadata without the `Honour` pallet.
 const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
 	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata.scale");
 
-/// A runtime from before individuality-community PR 257 stores every point as
-/// a vote and has no `clear`. Reading it as the later layout fails every vote.
+/// `Honour.Points` value types as runtimes declare them.
+mod layouts {
+	#![expect(dead_code, reason = "the tests read only the type information")]
+
+	use scale_info::TypeInfo;
+
+	#[derive(TypeInfo)]
+	pub enum Direction {
+		Honourable,
+		Dishonourable,
+	}
+
+	/// A runtime without `clear`.
+	#[derive(TypeInfo)]
+	pub struct Vote {
+		subject: [u8; 32],
+		subject_alias: [u8; 32],
+		direction: Direction,
+		last_used_at: u64,
+	}
+
+	/// A runtime with `clear`.
+	#[derive(TypeInfo)]
+	pub enum Point {
+		Active {
+			subject: [u8; 32],
+			subject_alias: [u8; 32],
+			direction: Direction,
+			last_used_at: u64,
+		},
+		Cleared {
+			cleared_at: u64,
+		},
+	}
+
+	/// A vote whose subject alias comes before its subject.
+	#[derive(TypeInfo)]
+	pub struct ReorderedVote {
+		subject_alias: [u8; 32],
+		subject: [u8; 32],
+		direction: Direction,
+		last_used_at: u64,
+	}
+
+	/// A point whose cleared variant stores another field.
+	#[derive(TypeInfo)]
+	pub enum RenamedClearPoint {
+		Active {
+			subject: [u8; 32],
+			subject_alias: [u8; 32],
+			direction: Direction,
+			last_used_at: u64,
+		},
+		Cleared {
+			cleared_in_block: u64,
+		},
+	}
+}
+
+/// The runtime [`points_layout`] finds for `Points` values of type `T`.
+fn layout_of<T: TypeInfo + 'static>() -> Option<HonourRuntime> {
+	let mut registry = Registry::new();
+	let type_id = registry.register_type(&meta_type::<T>()).id;
+	points_layout(&registry.into(), type_id)
+}
+
+/// A runtime without `clear` stores every point as a vote. Reading it as the
+/// enum layout fails every vote.
 #[test]
-fn runtime_before_clear_detection() {
+fn runtime_without_clear_detection() {
 	let metadata = Metadata::decode(PEOPLE_METADATA).unwrap();
 
 	assert_eq!(
 		HonourPallet::read(&metadata),
 		Some(HonourPallet { runtime: HonourRuntime::WithoutClear, point_freeze: 86_400 }),
+	);
+}
+
+#[test]
+fn vote_struct_layout_without_clear() {
+	assert_eq!(layout_of::<layouts::Vote>(), Some(HonourRuntime::WithoutClear));
+}
+
+#[test]
+fn point_enum_layout_with_clear() {
+	assert_eq!(layout_of::<layouts::Point>(), Some(HonourRuntime::WithClear));
+}
+
+/// The decoder reads fields by position, so another layout would decode into
+/// wrong votes.
+#[test]
+fn other_points_layout_rejection() {
+	assert_eq!(
+		[
+			layout_of::<layouts::ReorderedVote>(),
+			layout_of::<layouts::RenamedClearPoint>(),
+			layout_of::<u64>(),
+		],
+		[None, None, None],
 	);
 }
 
