@@ -4,6 +4,11 @@
     "ref": "10ed7bdb4dd28f8f9f64261e181af0a528a13eab",
     "source": "https://github.com/paritytech/polkadot-android-community.git"
   },
+  "desktop": {
+    "branch": "main",
+    "ref": "c8e93ecd72a0d2696b622014d47c80f84d3e7635",
+    "source": "https://github.com/paritytech/polkadot-desktop-community.git"
+  },
   "ios": {
     "branch": "develop",
     "ref": "f05fd837045e73b6754be97ea4feca5841aa92e1",
