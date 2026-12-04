@@ -1,6 +1,6 @@
 import enum TrUAPIHost.HonourAction
 import enum TrUAPIHost.HonourNotice
-import enum TrUAPIHost.HonourRemovedVote
+import enum TrUAPIHost.HonourVoteRemoval
 import enum TrUAPIHost.HonourSheet
 import struct TrUAPIHost.ProductId
 import Foundation_iOS
@@ -143,13 +143,13 @@ private extension TrUAPIActionPromptViewFactory {
 
     static func makeHonourStateLine(_ sheet: HonourSheet) -> String {
         switch sheet {
-        case let .confirm(removed): makeConfirmLine(removed)
+        case let .confirm(removal): makeConfirmLine(removal)
         case let .notice(reason): makeNoticeLine(reason)
         }
     }
 
-    static func makeConfirmLine(_ removed: HonourRemovedVote?) -> String {
-        switch removed {
+    static func makeConfirmLine(_ removal: HonourVoteRemoval?) -> String {
+        switch removal {
         case nil:
             String(localized: .Products.actionHonourStateNew)
         case let .thisSubject(.up, voteTime)?:

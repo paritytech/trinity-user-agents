@@ -85,7 +85,7 @@ struct ProductsRouterTests {
                 productId: try! ProductId("caller.dot"),
                 subject: "chess.dot",
                 action: .vote(.up),
-                sheet: .confirm(removed: .otherSubject(direction: .down, voteTime: 7))
+                sheet: .confirm(removal: .otherSubject(direction: .down, voteTime: 7))
             ),
             "chess.dot"
         )
