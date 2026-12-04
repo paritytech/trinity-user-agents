@@ -117,7 +117,8 @@ the descriptor its operator publishes. While the app runs, it fetches the
 descriptor with URLSession on the core's schedule and whenever the app returns
 to the foreground. It passes the current `StackStatus` to
 `stackChanged(status:)`, then the status each time it changes.
-`stackStatus()` reads the current one, and `refreshStack()` fetches at once. A
+`stackStatus()` reads the current one, and `refreshStack()` fetches at once.
+A status's `notice()` picks the one state of it to show the user. A
 runtime without the bridge stays on the copy it started from. What each status
 field means and when a newer copy needs the runtime built again is in
 `StackStatus`'s rustdoc in

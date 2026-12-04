@@ -1,12 +1,14 @@
 import SubstrateSdk
 import TrUAPIHost
 
-/// Writes each status of the stack the core runs to the app's log.
+/// Writes each status of the stack the core runs to the app's log, and shows the user what it needs them to know.
 final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
     private let logger: LoggerProtocol
+    private let notices: StackNoticePresenter
 
-    init(logger: LoggerProtocol) {
+    init(logger: LoggerProtocol, notices: StackNoticePresenter) {
         self.logger = logger
+        self.notices = notices
     }
 
     func stackChanged(status: StackStatus) {
@@ -17,6 +19,11 @@ final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
                 + "restart required \(status.restartRequired), last refresh \(lastRefresh), "
                 + "mismatches \(mismatches)"
         )
+
+        let notice = status.notice()
+        Task { @MainActor [notices] in
+            notices.update(to: notice)
+        }
     }
 }
 

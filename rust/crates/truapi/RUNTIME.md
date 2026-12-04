@@ -353,6 +353,9 @@ descriptor once the core has stored it or failed to store it, at most 30 seconds
 after the fetch, and shows the copy from before the fetch until then. Its rustdoc
 covers the rest, including what a host keys the chain data it caches by.
 
+A native host that tells the user about the stack shows one state at a time,
+the one `StackStatus::notice` picks.
+
 #### After a wipe
 
 A wipe keeps a stack's id and replaces its chains. The core tells one run of
