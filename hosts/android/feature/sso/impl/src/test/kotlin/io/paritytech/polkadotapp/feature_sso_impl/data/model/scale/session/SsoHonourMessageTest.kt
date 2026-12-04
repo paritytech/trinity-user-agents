@@ -18,7 +18,7 @@ class SsoHonourMessageTest {
     @Test
     fun `forwarded vote decoding`() {
         // Message id "r", V1, HonourRequest, calling product "game.dot", Product("chess.dot"), Vote(Down).
-        val encoded = bytes("04 72 00 19 20") + "game.dot".encodeToByteArray() +
+        val encoded = bytes("04 72 00 1b 20") + "game.dot".encodeToByteArray() +
             bytes("00 24") + "chess.dot".encodeToByteArray() + bytes("00 01")
 
         val request = encoded.toSsoSessionRequest(SESSION_ID, requireNotNull(DotNsTld.parse("dot"))).getOrThrow()
@@ -31,7 +31,7 @@ class SsoHonourMessageTest {
     @Test
     fun `forwarded clear decoding`() {
         // Message id "r", V1, HonourRequest, calling product "game.dot", Product("chess.dot"), Clear.
-        val encoded = bytes("04 72 00 19 20") + "game.dot".encodeToByteArray() +
+        val encoded = bytes("04 72 00 1b 20") + "game.dot".encodeToByteArray() +
             bytes("00 24") + "chess.dot".encodeToByteArray() + bytes("01")
 
         val request = encoded.toSsoSessionRequest(SESSION_ID, requireNotNull(DotNsTld.parse("dot"))).getOrThrow()
@@ -42,7 +42,7 @@ class SsoHonourMessageTest {
     @Test
     fun `forwarded status query decoding`() {
         // Message id "r", V1, HonourStatusRequest, calling product "game.dot", Product("chess.dot").
-        val encoded = bytes("04 72 00 1b 20") + "game.dot".encodeToByteArray() +
+        val encoded = bytes("04 72 00 1d 20") + "game.dot".encodeToByteArray() +
             bytes("00 24") + "chess.dot".encodeToByteArray()
 
         val request = encoded.toSsoSessionRequest(SESSION_ID, requireNotNull(DotNsTld.parse("dot"))).getOrThrow()
@@ -60,8 +60,8 @@ class SsoHonourMessageTest {
         val statusAnswer = status.responseWith(SsoSessionResponse.Content.HonourUnsupported(HonourRequestKind.STATUS))
 
         // V1, HonourResponse or HonourStatusResponse, responding to "r", Err, HonourError::Unsupported.
-        assertArrayEquals(bytes("00 1a 04 72 01 0a"), contentBytes(submitAnswer))
-        assertArrayEquals(bytes("00 1c 04 72 01 0a"), contentBytes(statusAnswer))
+        assertArrayEquals(bytes("00 1c 04 72 01 0a"), contentBytes(submitAnswer))
+        assertArrayEquals(bytes("00 1e 04 72 01 0a"), contentBytes(statusAnswer))
     }
 
     private fun request(kind: HonourRequestKind) = SsoSessionRequest(

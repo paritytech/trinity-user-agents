@@ -860,9 +860,6 @@ impl<H: AccountHolder> HostAccounts<H> {
 		if let CreateTransactionAuthorityRequest::Product(payload) = &request &&
 			let Some(kept) = self.kept_signing_key(session, product, &payload.signer).await?
 		{
-			if !payload.contacts.is_empty() {
-				self.confirm(cx, session, connection, request.review(&caller)).await?;
-			}
 			let cx = super::remote_authority_context(cx);
 			return super::remote_authority_call(&cx, async {
 				// A payload this host cannot assemble is an error, not a
@@ -889,7 +886,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		}
 		let review = request.review(&caller);
 		match &request {
-			CreateTransactionAuthorityRequest::Product(payload) if payload.contacts.is_empty() => {
+			CreateTransactionAuthorityRequest::Product(payload) => {
 				self.confirm_signature(
 					cx,
 					session,

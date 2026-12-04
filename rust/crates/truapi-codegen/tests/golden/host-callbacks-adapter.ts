@@ -34,8 +34,6 @@ import {
   CoreStorageKey,
   DevicePermissionStatus,
   ExtensionVersionMap,
-  HostContactLookup,
-  HostContactMatches,
   HostContactPick,
   HostContactUsernames,
   HostScan,
@@ -75,7 +73,6 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
-  contacts?(lookup: Uint8Array): Promise<Uint8Array>;
   pickContact?(product: Uint8Array): Promise<Uint8Array>;
   contactUsernames?(product: Uint8Array): Promise<Uint8Array>;
   readCoreStorage(key: Uint8Array): Promise<Uint8Array | null | undefined>;
@@ -186,10 +183,6 @@ export function createWasmRawCallbacks(
       : {}),
     ...(contacts
       ? {
-          contacts: async (lookup) =>
-            HostContactMatches.enc(
-              await contacts.contacts(HostContactLookup.dec(lookup)),
-            ),
           pickContact: async (product) =>
             HostContactPick.enc(
               await contacts.pickContact(ProductContext.dec(product)),

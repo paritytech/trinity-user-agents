@@ -583,6 +583,8 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 		),
 		(CoreStorageKey::FundingSupport, "FundingSupport", None),
 		(CoreStorageKey::StackRecord { stack_id: "stack".to_string() }, "StackRecord", None),
+		(CoreStorageKey::SessionTimes, "SessionTimes", None),
+		(CoreStorageKey::PendingSessionRotation, "PendingSessionRotation", None),
 		(
 			CoreStorageKey::AppManifest { product_label: "ramp".to_string() },
 			"AppManifest",
@@ -952,10 +954,10 @@ fn a_review_names_the_caller_and_every_product_it_asks_about() {
 		(
 			UserConfirmationReview::SignPayload(SignPayloadReview::Product {
 				calling_product_id: Some(caller()),
-				request: HostSignPayloadRequest {
+				request: Box::new(HostSignPayloadRequest {
 					account: owner.clone(),
 					payload: sign_payload_data(),
-				},
+				}),
 			}),
 			both.clone(),
 		),
@@ -984,7 +986,6 @@ fn a_review_names_the_caller_and_every_product_it_asks_about() {
 					call_data: vec![],
 					extensions: vec![],
 					tx_ext_version: 0,
-					contacts: vec![],
 				},
 			}),
 			both.clone(),
@@ -1044,10 +1045,10 @@ fn a_review_names_the_caller_and_every_product_it_asks_about() {
 		(
 			UserConfirmationReview::SignPayload(SignPayloadReview::LegacyAccount {
 				account: owner.clone(),
-				request: HostSignPayloadWithLegacyAccountRequest {
+				request: Box::new(HostSignPayloadWithLegacyAccountRequest {
 					signer: legacy_signer(),
 					payload: sign_payload_data(),
-				},
+				}),
 			}),
 			vec!["owner.dot"],
 		),

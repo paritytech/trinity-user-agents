@@ -186,28 +186,28 @@ sealed class SsoMessageContent {
     ) : SsoMessageContent()
 
     @Serializable
-    @EnumIndex(25)
+    @EnumIndex(27)
     class HonourRequest(
         val callingProductId: ProductId,
         val operation: HonourOperationScale,
     ) : SsoMessageContent()
 
     @Serializable
-    @EnumIndex(26)
+    @EnumIndex(28)
     class HonourResponse(
         val respondingTo: SsoSessionRequestId,
         val payload: BSResult<HonourSubmittedScale, HonourErrorScale>,
     ) : SsoMessageContent()
 
     @Serializable
-    @EnumIndex(27)
+    @EnumIndex(29)
     class HonourStatusRequest(
         val callingProductId: ProductId,
         val query: HonourStatusQueryScale,
     ) : SsoMessageContent()
 
     @Serializable
-    @EnumIndex(28)
+    @EnumIndex(30)
     class HonourStatusResponse(
         val respondingTo: SsoSessionRequestId,
         val payload: BSResult<HonourStatusScale, HonourErrorScale>,
