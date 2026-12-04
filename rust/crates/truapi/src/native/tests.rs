@@ -2065,6 +2065,72 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	);
 }
 
+/// The app's own features start before its runtime, and must use the stack
+/// the runtime will run: after a wipe that is the copy the last runtime
+/// stored, not the bundled one, or the app would call the old stack's DUB
+/// while its core runs the new chains. The bundled copy stays readable on its
+/// own, for an app that cannot use the stored one.
+#[test]
+fn a_host_reads_the_stack_its_next_runtime_starts_from() {
+	let config = HostRuntimeConfig {
+		stack: native_bundled_paseo_stack(),
+		local_session_secret: None,
+		local_session_lite_username: None,
+		..native_host_runtime_config()
+	};
+	let mut wiped = crate::test_support::published_test_descriptor(
+		2,
+		"second",
+		crate::test_support::TEST_STACK_WIPED_PEOPLE,
+	);
+	wiped["services"] =
+		serde_json::json!([{ "kind": "dub", "urls": ["https://dub.test.invalid/"] }]);
+	let (told, statuses) = mpsc::channel();
+	let published = PublishedStack {
+		document: crate::test_support::sign_test_descriptor(&wiped).1,
+		statuses: told,
+	};
+	let read_before_any_runtime = config
+		.stack
+		.read_status(config.database_directory.clone())
+		.expect("the bundled stack opens");
+	let first = build_runtime(config.clone()).expect("host runtime config should be valid");
+	assert!(
+		first.set_stack_callbacks(Arc::new(published)),
+		"a fresh runtime has no stack callbacks yet, so this install is the first"
+	);
+	std::iter::repeat_with(|| {
+		statuses
+			.recv_timeout(std::time::Duration::from_secs(10))
+			.expect("the host is told the stack's status")
+	})
+	.find(|status| status.restart_required)
+	.expect("the fetched copy waits for the next start");
+	drop(first);
+
+	let read_after_the_fetch = config
+		.stack
+		.read_status(config.database_directory.clone())
+		.expect("the stored stack opens");
+	let bundled_after_the_fetch = config.stack.bundled_status().expect("the bundled stack opens");
+	let next_runtime = build_runtime(config).expect("host runtime config should be valid");
+
+	assert_eq!(
+		(
+			read_before_any_runtime.generation.as_str(),
+			&bundled_after_the_fetch,
+			read_after_the_fetch.services().dub,
+			&read_after_the_fetch,
+		),
+		(
+			"test",
+			&read_before_any_runtime,
+			vec!["https://dub.test.invalid/".to_owned()],
+			&next_runtime.stack_status()
+		)
+	);
+}
+
 /// A record the database refuses must not send the host into a restart: the
 /// next runtime would read the old copy and be told to restart again. The
 /// status says why the copy waits instead.

@@ -47,16 +47,19 @@ struct BackgroundTaskBootstrapperTests {
 
         #expect(readiness == .configUnavailable)
     }
+
+    @Test func notReadyWithoutTheStacksServices() async {
+        let bootstrapper = makeBootstrapper(stackServices: nil)
+
+        let readiness = await bootstrapper.waitWhenReady(deadline: .seconds(5))
+
+        #expect(readiness == .configUnavailable)
+    }
 }
 
 private extension BackgroundTaskBootstrapperTests {
     static let validConfig = RemoteAppConfig(
-        identityBackendUrl: URL(string: "https://example.com"),
-        ipfsGatewayUrl: URL(string: "https://ipfs.example.com"),
-        dotNsResolver: "resolver.example.com",
-        dotNsNameRegistry: nil,
-        coinageInstanceId: 1,
-        accountDataStoreContract: nil,
+        hasChains: true,
         paymentAsset: nil,
         appSharingUrl: nil,
         coinagePrivacyConfig: nil
@@ -66,7 +69,8 @@ private extension BackgroundTaskBootstrapperTests {
         migrator: MockMigrator = MockMigrator(),
         tld: String? = "dot",
         destination: RootDestination = .dashboard,
-        appliedConfig: RemoteAppConfig? = Self.validConfig
+        appliedConfig: RemoteAppConfig? = Self.validConfig,
+        stackServices: AppStackServices? = .stub
     ) -> BackgroundTaskBootstrapper {
         let chainRegistry = MockChainRegistry()
         chainRegistry.chainsOnSubscribe = [
@@ -91,6 +95,7 @@ private extension BackgroundTaskBootstrapperTests {
                 chainRegistryClosure: { chainRegistry },
                 remoteConfigManager: remoteConfigManager,
                 tldProvider: StubDotNsTldProvider(tld: tld),
+                stackServices: StubStackServices(stackServices),
                 appliedConfigReader: { appliedConfig },
                 destinationResolver: MockDecisionResolver(destination: destination)
             ),

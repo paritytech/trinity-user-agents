@@ -356,6 +356,15 @@ covers the rest, including what a host keys the chain data it caches by.
 A native host that tells the user about the stack shows one state at a time,
 the one `StackStatus::notice` picks.
 
+A native host's own features, such as sign-in through the DUB and dotNS
+resolution, take their services and contracts from `StackStatus::services`.
+Before it builds the runtime, the host reads the status that runtime will start
+with from `BundledStack::read_status`, which loads the stack from the same
+database. When that fails, or gives a copy without a service its features need,
+`BundledStack::bundled_status` gives the bundled copy's, read without the
+database, to take what is missing from. The runtime still starts from the
+stored copy, or does not start when the database does not open.
+
 #### After a wipe
 
 A wipe keeps a stack's id and replaces its chains. The core tells one run of

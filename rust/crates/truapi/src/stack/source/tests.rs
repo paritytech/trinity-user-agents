@@ -1136,3 +1136,42 @@ fn a_status_notices_its_most_serious_state() {
 		]
 	);
 }
+
+/// A host's own features call the services and contracts a status names, so
+/// each one has to come from its own entry: a DUB read from the TURN entry,
+/// or a registry read from another dotNS key, sends the app to the wrong
+/// endpoint or contract.
+#[test]
+fn a_status_names_the_services_and_contracts_of_its_descriptor() {
+	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
+	let mut descriptor = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.test.invalid/", "https://dub-2.test.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
+		{ "kind": "hop", "urls": ["https://hop.test.invalid/"] },
+	]);
+	descriptor["dotns"] = serde_json::json!({
+		"registry": address(0xd1),
+		"contentResolver": address(0xd2),
+		"resolver": address(0xd3),
+	});
+	descriptor["contracts"] = serde_json::json!({ "accountDataStore": address(0xa5) });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 7 });
+
+	assert_eq!(
+		stack_status(&descriptor, None).services(),
+		StackServices {
+			dub: vec![
+				"https://dub.test.invalid/".to_owned(),
+				"https://dub-2.test.invalid/".to_owned()
+			],
+			turn: vec!["https://turn.test.invalid/".to_owned()],
+			ipfs_gateway: vec!["https://ipfs.test.invalid/ipfs/".to_owned()],
+			dotns_registry: Some([0xd1; 20]),
+			dotns_content_resolver: Some([0xd2; 20]),
+			account_data_store: Some([0xa5; 20]),
+			coinage_instance: Some(7),
+		}
+	);
+}

@@ -23,27 +23,3 @@ struct StackNoticePresenterTests {
         #expect(display.events == [.shown(.stale), .hidden, .hidden, .hidden, .shown(.restartRequired)])
     }
 }
-
-@MainActor
-private final class RecordingNoticeDisplay: StackNoticeDisplaying {
-    enum Event: Equatable {
-        case shown(StackNotice)
-        case hidden
-    }
-
-    private(set) var events: [Event] = []
-    private var onClose: (() -> Void)?
-
-    func show(_ notice: StackNotice, onClose: @escaping () -> Void) {
-        events.append(.shown(notice))
-        self.onClose = onClose
-    }
-
-    func hide() {
-        events.append(.hidden)
-    }
-
-    func closeByUser() {
-        onClose?()
-    }
-}

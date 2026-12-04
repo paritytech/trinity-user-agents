@@ -52,6 +52,7 @@ final class RootInteractor {
     let resolver: any DecisionResolver<RootDestination>
     let tokenManager: JWTTokenManaging
     let tldProvider: DotNsTldProviding
+    let stackServices: StackServicesProviding
 
     let remoteConfigManager: RemoteConfigManaging
     let productPrewarmer: ProductContentPrewarming
@@ -81,6 +82,7 @@ final class RootInteractor {
         productPrewarmer: ProductContentPrewarming,
         observer: RootSetupObserver,
         tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
+        stackServices: StackServicesProviding = StackServicesStore.shared,
         appliedConfigReader: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         paymentAssetBranding: PaymentAssetBranding = .shared,
         coinagePrivacyConfigStore: CoinagePrivacyConfigStore = .shared,
@@ -96,6 +98,7 @@ final class RootInteractor {
         self.productPrewarmer = productPrewarmer
         self.observer = observer
         self.tldProvider = tldProvider
+        self.stackServices = stackServices
         self.appliedConfigReader = appliedConfigReader
         self.paymentAssetBranding = paymentAssetBranding
         self.coinagePrivacyConfigStore = coinagePrivacyConfigStore
@@ -169,9 +172,9 @@ final class RootInteractor {
             try await waitForChains(chainRegistry)
 
             // The wait tolerates non-invalidity errors, so reaching this point does not by itself
-            // prove a config was applied. If no valid config landed, the force-unwrapping accessors
-            // would trap, so verify the invariant here before setup continues.
-            guard appliedConfigReader()?.isValid == true else {
+            // prove a config was applied. The service accessors trap without the stack's services,
+            // so verify both here before setup continues.
+            guard appliedConfigReader()?.isValid == true, stackServices.services() != nil else {
                 return .configurationBroken
             }
 

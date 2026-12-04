@@ -12,12 +12,7 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     var hangs = false
     private(set) var fetchCallCount = 0
     var remoteConfig = RemoteAppConfig(
-        identityBackendUrl: URL(string: "https://polkadot-app-stg.parity.io/"),
-        ipfsGatewayUrl: nil,
-        dotNsResolver: nil,
-        dotNsNameRegistry: nil,
-        coinageInstanceId: nil,
-        accountDataStoreContract: nil,
+        hasChains: true,
         paymentAsset: nil,
         appSharingUrl: nil,
         coinagePrivacyConfig: nil

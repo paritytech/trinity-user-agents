@@ -4,7 +4,7 @@ import Coinage
 extension AppConfig {
     enum Coinage {
         static var instanceId: CoinageInstanceId {
-            AppConfigProvider.shared.getRemoteConfig()!.coinageInstanceId!
+            StackServicesStore.shared.services()!.coinageInstanceId
         }
     }
 }

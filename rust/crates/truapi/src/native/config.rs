@@ -1,8 +1,16 @@
-use std::path::PathBuf;
+use std::{
+	path::{Path, PathBuf},
+	sync::Arc,
+};
 
-use crate::platform::{
-	BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo, ProductContext,
-	ProductId, RuntimeConfigValidationError, StackError,
+use crate::{
+	platform::{
+		BuildConfig, BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo,
+		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackRefresh,
+		StackStatus,
+	},
+	store::{Db, DbError, core_db_config},
+	time::{RealTimer, SystemClock},
 };
 use truapi::{Bytes32, latest::HostPlatform};
 
@@ -59,6 +67,74 @@ pub struct BundledStack {
 	/// The bundled descriptor's bytes, as served: a signed envelope that
 	/// verifies under the key in the config's link.
 	pub descriptor: Vec<u8>,
+}
+
+#[uniffi::export]
+impl BundledStack {
+	/// The status of the stack a runtime built on this stack and
+	/// `database_directory` starts with.
+	///
+	/// That is the bundled copy, or a newer one the core stored in that
+	/// directory. A host reads it before it builds the runtime, so that its own
+	/// features use the stack its core runs from launch. It fetches nothing:
+	/// the runtime reports each later status to the stack callbacks. Fails as
+	/// building the runtime would, `Invalid` when the config or the copy is
+	/// refused and `DatabaseUnavailable` when the database does not open.
+	pub fn read_status(
+		&self,
+		database_directory: String,
+	) -> Result<StackStatus, NativeRuntimeConfigError> {
+		let core_db = open_core_db(Path::new(&database_directory))?;
+		Ok(self.load(core_db)?.status())
+	}
+
+	/// The status of the bundled copy alone, which a runtime starts with when
+	/// its database holds no newer copy.
+	///
+	/// A host that cannot read the copy [`Self::read_status`] gives, or whose
+	/// own features need a service that copy lacks, can take what is missing
+	/// from this one. The runtime still starts from the stored copy, or does
+	/// not start when the database does not open. Reads no database. Fails
+	/// with `Invalid` when the config or the copy is refused.
+	pub fn bundled_status(&self) -> Result<StackStatus, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		Ok(StackRefresh::bundled_status(
+			config.pointer().clone(),
+			&self.descriptor,
+			config.reserved_values().clone(),
+			&SystemClock,
+		)?)
+	}
+}
+
+impl BundledStack {
+	/// Starts this stack from the newer copy `core_db` holds, or else from the
+	/// bundled one.
+	///
+	/// Blocks the calling thread while it reads `core_db`. Fails with
+	/// `Invalid` when the build config or the bundled copy is refused.
+	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let stack_refresh = futures::executor::block_on(StackRefresh::load(
+			config.pointer().clone(),
+			&self.descriptor,
+			config.reserved_values().clone(),
+			Box::new(core_db),
+			Arc::new(RealTimer),
+			Box::new(SystemClock),
+		))?;
+		Ok(stack_refresh)
+	}
+}
+
+/// Opens the core database in `directory`, creating it and applying pending
+/// migrations.
+///
+/// Blocks the calling thread. Fails with `DatabaseUnavailable`, naming the
+/// directory, when the database does not open.
+pub fn open_core_db(directory: &Path) -> Result<Db, NativeRuntimeConfigError> {
+	futures::executor::block_on(Db::open(core_db_config(directory)))
+		.map_err(|error| NativeRuntimeConfigError::database_unavailable(directory, error))
 }
 
 /// Trusted identity attached by a native host to one executable connection.
@@ -122,6 +198,13 @@ pub enum NativeRuntimeConfigError {
 		/// Why storing the key failed.
 		reason: String,
 	},
+}
+
+impl NativeRuntimeConfigError {
+	/// The core database in `directory` failed to open with `error`.
+	pub fn database_unavailable(directory: &Path, error: DbError) -> Self {
+		Self::DatabaseUnavailable { reason: format!("{}: {error}", directory.display()) }
+	}
 }
 
 impl From<RuntimeConfigValidationError> for NativeRuntimeConfigError {

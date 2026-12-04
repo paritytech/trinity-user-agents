@@ -383,6 +383,30 @@ struct RootInteractorSetupTests {
             "Expected configuration failure when no config was applied"
         )
     }
+
+    @Test("setup fails at the config stage without the stack's services", .timeLimit(.minutes(1)))
+    @MainActor
+    func setupFailsWithoutTheStacksServices() async throws {
+        let spy = RootSetupOutputSpy()
+        let chainRegistry = MockChainRegistry()
+        chainRegistry.chainsOnSubscribe = [
+            makeChain(id: AppConfig.Chains.peopleChain),
+            makeChain(id: AppConfig.Chains.bulletInChain),
+            makeChain(id: AppConfig.Chains.assethubChain)
+        ]
+
+        let interactor = makeInteractor(
+            chainRegistry: chainRegistry,
+            stackServices: StubStackServices(nil)
+        )
+        interactor.presenter = spy
+
+        interactor.setup()
+
+        let kind = await spy.nextFailureKind()
+
+        #expect(kind == .configuration(.config))
+    }
 }
 
 private extension RootInteractorSetupTests {
@@ -393,14 +417,10 @@ private extension RootInteractorSetupTests {
         pathMonitor: NetworkPathMonitoring = MockNetworkPathMonitor(),
         remoteConfigManager: MockRemoteConfigManager = MockRemoteConfigManager(),
         tldProvider: DotNsTldProviding = StubDotNsTldProvider(tld: "dot"),
+        stackServices: StackServicesProviding = StubStackServices(),
         appliedConfigReader: @escaping () -> RemoteAppConfig? = {
             RemoteAppConfig(
-                identityBackendUrl: URL(string: "https://example.com"),
-                ipfsGatewayUrl: URL(string: "https://ipfs.example.com"),
-                dotNsResolver: "resolver.example.com",
-                dotNsNameRegistry: nil,
-                coinageInstanceId: 1,
-                accountDataStoreContract: nil,
+                hasChains: true,
                 paymentAsset: nil,
                 appSharingUrl: nil,
                 coinagePrivacyConfig: nil
@@ -428,6 +448,7 @@ private extension RootInteractorSetupTests {
             productPrewarmer: MockProductContentPrewarmer(),
             observer: RootSetupObserver(pathMonitor: pathMonitor),
             tldProvider: tldProvider,
+            stackServices: stackServices,
             appliedConfigReader: appliedConfigReader,
             clock: clock
         )

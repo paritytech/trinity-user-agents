@@ -20,6 +20,7 @@ struct BackgroundTaskBootstrapDependencies {
     let chainRegistryClosure: ChainRegistryLazyClosure
     let remoteConfigManager: RemoteConfigManaging
     let tldProvider: DotNsTldProviding
+    let stackServices: StackServicesProviding
     let appliedConfigReader: () -> RemoteAppConfig?
     let destinationResolver: any DecisionResolver<RootDestination>
 }
@@ -61,7 +62,10 @@ extension BackgroundTaskBootstrapper: BackgroundTaskBootstrapping, @unchecked Se
 
 private extension BackgroundTaskBootstrapper {
     func evaluateReadiness() -> BackgroundTaskReadiness {
-        guard dependencies.appliedConfigReader()?.isValid == true else {
+        guard
+            dependencies.appliedConfigReader()?.isValid == true,
+            dependencies.stackServices.services() != nil
+        else {
             return .configUnavailable
         }
 

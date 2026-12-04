@@ -13,7 +13,7 @@ use trinity_stack::{
 };
 
 use super::{
-	ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
+	ReplaceCheck, ReservedValuesPolicy, Stack, StackError, StackServices,
 	held::{CopyRules, HeldCopy},
 };
 use crate::chain_runtime::{GenesisHashes, encode_hex};
@@ -140,7 +140,8 @@ pub enum Listing {
 pub struct StackStatus {
 	/// The verified descriptor the core runs, as plain descriptor JSON with
 	/// the fields this core knows. The host's own features read their chains
-	/// and services from it. On a stack allowed reserved values its light
+	/// and services from it, the services and contracts through
+	/// [`Self::services`]. On a stack allowed reserved values its light
 	/// specs are the bundled copy's, or for an imported stack those of the copy
 	/// this run started from. It carries no signature, so a light client
 	/// opens from a signed copy instead. On a stack allowed reserved values
@@ -221,6 +222,19 @@ impl StackStatus {
 			return Some(StackNotice::Misconfigured);
 		}
 		self.stale.then_some(StackNotice::Stale)
+	}
+
+	/// The services and contracts [`Self::descriptor`] names, for the host's
+	/// own features.
+	///
+	/// # Panics
+	///
+	/// When `descriptor` is not one the core wrote, which only a status built
+	/// outside the core can carry.
+	pub fn services(&self) -> StackServices {
+		let descriptor: Descriptor = serde_json::from_str(&self.descriptor)
+			.expect("a status carries the descriptor the core runs");
+		StackServices::from(&descriptor)
 	}
 }
 

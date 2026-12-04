@@ -15,14 +15,17 @@ This guide explains how to configure the app, sign it, and distribute it to
 
 ## 1. How configuration works
 
-Configuration comes from three places:
+Configuration comes from four places:
 
 - **Brand identity** — bundle id, display name, deep-link scheme, universal-link
   domains, legal URLs — in `Configs/brand.xcconfig` (§4).
 - **Build-time secrets** (Sentry DSN) — environment variables baked
   into the app by `generate_secrets.sh` (§2).
-- **Runtime configuration** — the chain set, backend URLs, contract addresses —
-  fetched at launch from Firebase Remote Config (§3). Nothing in this group is
+- **The Trinity stack** the build ships (§4), or a newer copy of it the core
+  has fetched: the identity backend, the IPFS gateway, the DotNS contracts, the
+  `AccountDataStore` contract and the Coinage instance.
+- **Runtime configuration**, fetched at launch from Firebase Remote Config (§3):
+  the chain set and the other settings listed there. Nothing in this group is
   bundled with the app: without a Firebase project serving these keys the app
   stays on its startup screen.
 
@@ -118,8 +121,8 @@ set in `ios-firebase-debug-distribution.yml` (default `polkadotapp-ios`) and can
 overridden per run.
 
 Backend and on-chain endpoints (identity backend, IPFS gateway, DotNS
-contracts) are **not** build-time variables: the app fetches
-them at runtime via Firebase Remote Config — see §3.
+contracts) are **not** separate build-time variables: they come from the Trinity
+stack the build ships (§4).
 
 Keys the app no longer reads are listed in neither table. Retiring their entries in
 the Firebase console is a separate operational step.
@@ -153,15 +156,19 @@ for the chains below to come up before showing any UI. If the fetch fails or the
 chain set is missing, it stays on the startup screen with a "Configuring
 application…" notice.
 
+The identity backend, the IPFS gateway, the DotNS contracts, the `AccountDataStore` contract and the Coinage instance
+are not Remote Config parameters. They come from the Trinity stack the build ships (§4), or from a newer copy of it the
+core has fetched. The app reads them once per launch and asks the user to restart once the core runs a copy that names
+others. A service, the DotNS content resolver or the Coinage instance that copy does not name comes from the bundled
+copy, and a content resolver taken from it brings that copy's DotNS registry along. When the copy cannot be read at all
+the app runs on the bundled copy's for that launch. The identity backend is open source:
+[device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community).
+
 Required for the app to start:
 
 | Parameter | Type | Value |
 |-----------|------|-------|
 | `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. |
-| `identity_backend_url` | string | Base URL of the identity backend. The backend is open source: [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community). |
-| `ipfs_gateway_url` | string | IPFS gateway used to fetch DotNS-published dApp content. |
-| `dot_ns_config` | JSON object | `{"resolverContractAddress": "<hex>", "registryContractAddress": "<hex>"}` — DotNS contracts on the Asset Hub chain (`pallet-revive`). `registryContractAddress` may be omitted or empty, which disables manifest resolution. |
-| `coinage_instance_id` | string | Decimal `UInt32` — the Coinage instance the app pays through. |
 
 Optional — an absent key disables or degrades the feature it drives:
 
@@ -211,7 +218,9 @@ is passed. Parity's is `stacks/release.build.json`, and a fork passes its own.
 
 `TRINITY_STACK_TLD` names that stack's TLD: `testnet` for Debug and DevCI, `paseo` for Nightly and Safetynet, and
 `dot` for Release. Every build claims the `dot.li` share domain, and a build on another TLD also claims `<tld>.li`.
-The "Bundle Trinity stacks" build phase fails when the bundled stack runs a TLD other than the one this setting names.
+The "Bundle Trinity stacks" build phase fails when the bundled stack runs a TLD other than the one this setting names,
+and when it names no `dub`, `turn` or `ipfs-gateway` service, no DotNS `contentResolver` or no Coinage instance, which
+the app cannot run without.
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or

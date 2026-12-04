@@ -157,6 +157,20 @@ impl StackRefresh {
 		Ok(Self::running(source, records, timer, clock))
 	}
 
+	/// The status [`Self::load`] gives when no newer copy than `bundled` is
+	/// stored, read without the store. Fails as `load` does.
+	pub fn bundled_status(
+		pointer: Pointer,
+		bundled: &[u8],
+		reserved_values: ReservedValuesPolicy,
+		clock: &dyn Clock,
+	) -> Result<StackStatus, StackError> {
+		reserved_values.refuse_extras_that_reserve_nothing()?;
+		require_key(&pointer)?;
+		let source = StackSource::load(pointer, bundled, None, reserved_values, unix_now(clock))?;
+		Ok(source.status())
+	}
+
 	/// Resolves a stack its build ships no copy of, from its link.
 	///
 	/// The link may be unsigned, and then trusts whoever serves the

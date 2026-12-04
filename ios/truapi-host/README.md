@@ -118,8 +118,13 @@ descriptor with URLSession on the core's schedule and whenever the app returns
 to the foreground. It passes the current `StackStatus` to
 `stackChanged(status:)`, then the status each time it changes.
 `stackStatus()` reads the current one, and `refreshStack()` fetches at once.
-A status's `notice()` picks the one state of it to show the user. A
-runtime without the bridge stays on the copy it started from. What each status
+A status's `notice()` picks the one state of it to show the user, and its
+`services()` names the services and contracts the app's own features use, such
+as the DUB and the dotNS contracts. `BundledStack.readStatus(databaseDirectory:)`
+gives the status a runtime built on that stack and directory starts with, so the
+app can use them before it builds the runtime, and `bundledStatus()` gives the
+bundled copy's alone, for an app to take what that one lacks from. A runtime without the bridge
+stays on the copy it started from. What each status
 field means and when a newer copy needs the runtime built again is in
 `StackStatus`'s rustdoc in
 [source.rs](../../rust/crates/truapi/src/stack/source.rs).
