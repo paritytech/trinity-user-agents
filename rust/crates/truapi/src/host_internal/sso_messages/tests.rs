@@ -230,7 +230,7 @@ fn honour_message_indices_27_to_30() {
 #[test]
 fn android_honour_unsupported_answer_decoding() {
 	let decode = |bytes: &str| {
-		RemoteMessageData::decode(&mut &hex::decode(bytes).expect("fixture is hex")[..])
+		RemoteMessageData::decode(&mut &hex::decode(bytes).expect("the fixture is not hex")[..])
 			.expect("the Android fixture does not decode")
 	};
 

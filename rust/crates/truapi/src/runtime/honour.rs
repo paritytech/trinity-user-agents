@@ -19,4 +19,4 @@ pub use chain::{
 };
 pub use ledger::{HonourLedger, HonourRecord, RegisterError, with_honour};
 pub use plan::{Reservation, UserPoints};
-pub use subject::Subject;
+pub use subject::subject_id;

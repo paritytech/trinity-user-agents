@@ -23,21 +23,17 @@ use crate::{
 	host_internal::extrinsic::tests::runtime_call_serving_metadata,
 	platform::{HonourNotice, HonourSheet},
 	runtime::{
-		honour::{Subject, point_context, subject_context},
+		honour::{point_context, subject_context, subject_id},
 		statement_allowance::{
 			CollectionCandidate, FixedPersonhoodSigner, PersonhoodSigner,
 			collection::PersonhoodCollection,
 		},
 	},
 	test_support::{
-		LIVE_COLLECTION, PEOPLE_METADATA, people_chain, people_chain_with_empty_ring,
-		recorded_rpc_method_count, wait_until,
+		LIVE_COLLECTION, PEOPLE_METADATA, PEOPLE_METADATA_WITHOUT_HONOUR, people_chain,
+		people_chain_with_empty_ring, recorded_rpc_method_count, wait_until,
 	},
 };
-
-/// People metadata without the `Honour` pallet.
-const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
-	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata.scale");
 
 /// The People chain's `Timestamp.Now`, in milliseconds.
 const CHAIN_NOW_MILLIS: u64 = 1_780_000_000_000;
@@ -107,7 +103,7 @@ fn user_member_key() -> [u8; 32] {
 /// A `state_queryStorageAt` result in which the user's point 0 contains an Up
 /// vote on `chess.dot`, cast a day before [`CHAIN_NOW_MILLIS`].
 fn up_vote_on_chess() -> String {
-	let subject = Subject::try_new(&chess()).expect("chess.dot is a subject").id();
+	let subject = subject_id(&chess()).expect("chess.dot is not a subject");
 	let [point, subject_alias] = with_user_signer(|signer| {
 		[point_context(0), subject_context(&subject)].map(|context| {
 			signer
@@ -205,7 +201,7 @@ fn active_host(
 	let registry = crate::runtime::with_honour(crate::durable::DurableRegistry::new(), people);
 	assert!(services.install_durable_engine(crate::durable::engine_on(db, registry)));
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
-		.expect("activation succeeds");
+		.expect("the activation failed");
 	(dir, authority.clone(), product_runtime(services, authority))
 }
 
@@ -220,14 +216,8 @@ fn active_runtime(
 /// Fails the test when `call` does not finish in 30 seconds, which happens
 /// when it waits on a chain read the stub does not answer.
 fn run_with_timeout<T>(call: impl Future<Output = T>) -> T {
-	futures::executor::block_on(async {
-		futures::select! {
-			result = call.fuse() => result,
-			_ = futures_timer::Delay::new(Duration::from_secs(30)).fuse() => {
-				panic!("the call did not finish in 30 seconds")
-			}
-		}
-	})
+	futures::executor::block_on(crate::time::within(Duration::from_secs(30), call))
+		.expect("the call did not finish in 30 seconds")
 }
 
 /// Polls `call` until `condition` is true, and fails the test when `call`
@@ -258,7 +248,7 @@ fn honour_sheets(platform: &StubPlatform) -> Vec<(HonourAction, HonourSheet)> {
 /// `honour_registration_gate`.
 fn registration_read_waits(platform: &StubPlatform) -> bool {
 	platform.honour_registration_gate.lock().unwrap().is_none() &&
-		platform.rpc_answers_gate.lock().unwrap().is_none()
+		platform.rpc_method_responses_gate.lock().unwrap().is_none()
 }
 
 /// The first status a product subscribed to `chess.dot` receives.
