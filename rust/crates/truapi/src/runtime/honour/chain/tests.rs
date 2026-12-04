@@ -5,16 +5,10 @@ use super::{
 	HonourPallet, HonourRuntime, PointInfo, decode_point, point_context, points_layout,
 	subject_context,
 };
-use crate::runtime::statement_allowance::extension::Metadata;
-
-/// People metadata whose `Honour` pallet has no `clear` call and stores every
-/// point as a vote.
-const PEOPLE_METADATA: &[u8] =
-	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata-v16.scale");
-
-/// People metadata without the `Honour` pallet.
-const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
-	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata.scale");
+use crate::{
+	runtime::statement_allowance::extension::Metadata,
+	test_support::{PEOPLE_METADATA, PEOPLE_METADATA_WITHOUT_HONOUR},
+};
 
 /// `Honour.Points` value types as runtimes declare them.
 mod layouts {

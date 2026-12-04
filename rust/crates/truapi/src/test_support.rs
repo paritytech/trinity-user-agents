@@ -80,7 +80,13 @@ pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + 
 pub const PEOPLE_METADATA: &[u8] =
 	include_bytes!("../tests/fixtures/paseo-next-v2-metadata-v16.scale");
 
+/// People metadata without the `Honour` pallet.
+pub const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
+	include_bytes!("../tests/fixtures/paseo-next-v2-metadata.scale");
+
 /// A real `Members.Collections` value from the live People chain.
+/// Hand-encoding one means encoding `CollectionOwner` and `RingMode` too, and
+/// a wrong guess would make a test pass for the wrong reason.
 pub const LIVE_COLLECTION: &str = r#""0x000001043e000900""#;
 
 /// The answers a People chain client needs to open on `metadata`.
@@ -202,12 +208,9 @@ pub struct StubPlatform {
 	pub on_honour_review: Option<Arc<dyn Fn() + Send + Sync>>,
 	/// Pause the first Honour sheet until the test releases it.
 	pub honour_confirmation_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
-	/// Pause the RPC answers after the user confirms an Honour sheet until the
-	/// test releases them.
+	/// Pause the first RPC answer after the user confirms an Honour sheet until
+	/// the test releases it, through `rpc_method_responses_gate`.
 	pub honour_registration_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
-	/// The `honour_registration_gate` once the user confirms, until the next
-	/// RPC request waits for it.
-	pub rpc_answers_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
@@ -285,8 +288,8 @@ pub struct StubPlatform {
 	/// cannot outrun the response pump. Prefer it whenever a test drives a path
 	/// that decodes metadata or does other work between calls.
 	pub rpc_method_responses: Vec<(&'static str, String)>,
-	/// Hold the first connection's `rpc_method_responses` answers until the
-	/// test releases them.
+	/// Pause the next `rpc_method_responses` answer until the test releases
+	/// it.
 	pub rpc_method_responses_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 	pub sso_response_script: Option<SsoResponseScript>,
 	/// How many SSO subscriptions get dotli's halt error before any is
@@ -1682,7 +1685,6 @@ struct RecordingConnection {
 	rpc_responder: Option<RpcResponder>,
 	method_responses: Vec<(&'static str, String)>,
 	method_responses_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
-	answers_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 	sso_response_script: Option<SsoResponseScript>,
 	sso_halted_subscribes: usize,
 	auth_states: Arc<Mutex<Vec<AuthState>>>,
@@ -2034,26 +2036,21 @@ impl JsonRpcConnection for RecordingConnection {
 			return sso_scripted_responses(self.sent.clone(), script, self.sso_halted_subscribes);
 		}
 		if !self.method_responses.is_empty() {
-			let answers = method_keyed_responses(
-				self.sent.clone(),
-				self.method_responses.clone(),
-				self.answers_gate.clone(),
-			);
-			let gate = self
-				.method_responses_gate
-				.lock()
-				.expect("method responses gate mutex poisoned")
-				.take();
-			return match gate {
-				Some(gate) => Box::pin(
-					stream::once(async move {
-						gate.await.expect("method responses gate was released");
-						answers
-					})
-					.flatten(),
+			let gate = self.method_responses_gate.clone();
+			return Box::pin(
+				method_keyed_responses(self.sent.clone(), self.method_responses.clone()).then(
+					move |answer| {
+						let gate =
+							gate.lock().expect("method responses gate mutex poisoned").take();
+						async move {
+							if let Some(gate) = gate {
+								let _ = gate.await;
+							}
+							answer
+						}
+					},
 				),
-				None => answers,
-			};
+			);
 		}
 		if self.responses.is_empty() {
 			if self.chain_responses_end {
@@ -2118,25 +2115,17 @@ fn response_key(request: &serde_json::Value) -> Option<&str> {
 ///
 /// Waits indefinitely for the next request rather than giving up after a fixed
 /// number of polls, so work between requests cannot race the pump.
-///
-/// Each answer first waits for the gate `answers_gate` contains, if any.
 fn method_keyed_responses(
 	sent: Arc<Mutex<Vec<String>>>,
 	answers: Vec<(&'static str, String)>,
-	answers_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 ) -> BoxStream<'static, String> {
 	Box::pin(stream::unfold(0usize, move |answered| {
 		let sent = sent.clone();
 		let answers = answers.clone();
-		let answers_gate = answers_gate.clone();
 		async move {
 			loop {
 				let request = sent.lock().expect("rpc list mutex poisoned").get(answered).cloned();
 				if let Some(request) = request {
-					let gate = answers_gate.lock().expect("RPC answers gate mutex poisoned").take();
-					if let Some(gate) = gate {
-						let _ = gate.await;
-					}
 					let value: serde_json::Value =
 						serde_json::from_str(&request).expect("request is valid JSON");
 					let id = value["id"].as_str().expect("request carries a string id");
@@ -2257,7 +2246,6 @@ impl ChainProvider for StubPlatform {
 			rpc_responder: self.rpc_responder.clone().or(chain_rpc_responder),
 			method_responses: self.rpc_method_responses.clone(),
 			method_responses_gate: self.rpc_method_responses_gate.clone(),
-			answers_gate: self.rpc_answers_gate.clone(),
 			sso_response_script: self.sso_response_script.clone(),
 			sso_halted_subscribes: self.sso_halted_subscribes,
 			auth_states: self.auth_states.clone(),
@@ -2431,8 +2419,10 @@ impl UserConfirmation for StubPlatform {
 						.lock()
 						.expect("Honour registration gate mutex poisoned");
 					if let Some(gate) = registration_gate.take() {
-						*self.rpc_answers_gate.lock().expect("RPC answers gate mutex poisoned") =
-							Some(gate);
+						*self
+							.rpc_method_responses_gate
+							.lock()
+							.expect("method responses gate mutex poisoned") = Some(gate);
 					}
 				}
 				(None, confirmed)
