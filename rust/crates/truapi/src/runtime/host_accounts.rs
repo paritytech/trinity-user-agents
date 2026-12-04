@@ -44,7 +44,7 @@ use crate::{
 use core::time::Duration;
 use futures::{FutureExt, StreamExt, channel::oneshot, future::BoxFuture, pin_mut};
 use std::sync::Arc;
-use truapi::{CallContext, CancellationReason, latest as api};
+use truapi::{CallContext, CancellationReason, CancellationToken, latest as api};
 use zeroize::Zeroizing;
 
 /// Receives, retains and uses product grants from one selected account holder.
@@ -1143,6 +1143,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 			cx,
 			super::HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		);
+		if let Some(reason) = cx.cancel().reason() {
+			return Err(super::authority_cancellation_error(&cx, reason).into());
+		}
 		let (holder, consent, session) =
 			(self.holder.clone(), self.consent.clone(), session.clone());
 		let (product, platform, task_cx) =
@@ -1165,7 +1168,12 @@ impl<H: AccountHolder> HostAccounts<H> {
 				Err(HonourError::HostFailure { reason: "the Honour task stopped".to_owned() })
 			})
 		});
-		super::remote_authority_call(&cx, outcome).await
+		// A closing product drops this call without a cancel, which would leave
+		// its sheet open and every later vote waiting behind it.
+		let mut cancel_on_drop = CancelOnDrop(Some(cx.cancel().clone()));
+		let result = super::remote_authority_call(&cx, outcome).await;
+		cancel_on_drop.0 = None;
+		result
 	}
 
 	/// The status of the product's latest Honour vote or clear on a subject.
@@ -1376,6 +1384,17 @@ async fn confirm_local<H: AccountHolder>(
 ) -> Result<(), AuthorityError> {
 	holder.require_current_session(session)?;
 	consent.review(cx, AccountCaller::Local { product }, platform, review).await
+}
+
+/// Cancels its token when dropped while it still contains one.
+struct CancelOnDrop(Option<CancellationToken>);
+
+impl Drop for CancelOnDrop {
+	fn drop(&mut self) {
+		if let Some(token) = self.0.take() {
+			token.cancel();
+		}
+	}
 }
 
 #[cfg(test)]

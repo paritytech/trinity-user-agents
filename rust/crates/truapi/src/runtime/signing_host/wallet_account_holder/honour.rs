@@ -11,6 +11,7 @@ use crate::{
 	platform::{HonourNotice, HonourReview, HonourSheet, UserConfirmationReview},
 	runtime::{
 		authority::{AccountHolder, AccountInvocation, ReviewPrompt, honour_caller},
+		authority_cancellation_error,
 		honour::{
 			BestowCallArgs, ClearCallArgs, HonourAuthExtension, HonourChain, HonourLedger,
 			HonourRecord, HonourRuntime, RegisterError, Subject, UserPoints, point_context,
@@ -86,6 +87,11 @@ impl WalletAccountHolder {
 		let subject_id = subject.id();
 		let subject_alias = alias(subject_context(&subject_id))?;
 		let _one_at_a_time = self.honour_submissions.lock().await;
+		// A cancelled call queued behind another one's sheet stops here, before
+		// its chain reads.
+		if let Some(reason) = invocation.call.cancel().reason() {
+			return Err(authority_cancellation_error(invocation.call, reason).into());
+		}
 		let status = ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)?;
 		if matches!(
 			status,
