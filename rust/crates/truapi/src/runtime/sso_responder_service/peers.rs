@@ -23,8 +23,8 @@ use crate::host_logic::session_times::SESSION_LIFETIME_SECS;
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct PeerRecords {
 	/// Unix seconds when these records began. Keys paired before then are
-	/// unknown to them, and are served only while a pairing from then could
-	/// still be.
+	/// unknown to them, and count as paired then, so every pairing ends
+	/// [`SESSION_LIFETIME_SECS`] after it began or after the records did.
 	kept_since: u64,
 	/// Keys this wallet serves.
 	live: Vec<LivePeer>,
@@ -186,36 +186,27 @@ impl PeerRecords {
 	}
 
 	/// Whether `peer` is served at `now`. Keys these records do not know were
-	/// paired before they began: they are served, with their pairing counted
-	/// from `now`, only while a pairing from when the records began could
-	/// still be. Keys whose pairing reached its lifetime are retired as
-	/// expired.
-	pub fn standing(&mut self, peer: PairedSsoPeer, now: u64) -> Standing {
+	/// paired before they began, and count as paired when they began.
+	pub fn standing(&self, peer: PairedSsoPeer, now: u64) -> Standing {
 		if let Some(retired) = self.retired.iter().find(|retired| retired.peer == peer) {
 			return Standing::Ended(retired.ended.clone());
 		}
-		let Some(live) = self.live.iter().find(|live| live.peer == peer).cloned() else {
-			if self.unknown_keys_refused(now) {
-				return Standing::Ended(PairingEnd::Expired);
-			}
-			let live = LivePeer { peer, paired_at: now, replaced: None };
-			self.live.push(live.clone());
-			return Standing::Serve(live);
-		};
+		let live = self.live_or_unknown(peer);
 		if live.is_expired(now) {
-			self.retire(peer, PairingEnd::Expired);
 			return Standing::Ended(PairingEnd::Expired);
 		}
 		Standing::Serve(live)
 	}
 
-	/// Stop serving `peer`, for `ended`.
+	/// Stop serving `peer`, for `ended`. Keys these records do not know are
+	/// retired as paired when the records began.
 	pub fn retire(&mut self, peer: PairedSsoPeer, ended: PairingEnd) {
-		let Some(position) = self.live.iter().position(|live| live.peer == peer) else {
+		if self.retired.iter().any(|retired| retired.peer == peer) {
 			return;
-		};
-		let live = self.live.remove(position);
-		self.retired.push(RetiredPeer { peer, paired_at: live.paired_at, ended });
+		}
+		let paired_at = self.live_or_unknown(peer).paired_at;
+		self.live.retain(|live| live.peer != peer);
+		self.retired.push(RetiredPeer { peer, paired_at, ended });
 	}
 
 	/// Whether `old` can move to `new`, as the change sent under `request_id`
@@ -238,11 +229,7 @@ impl PeerRecords {
 				PairingEnd::Revoked | PairingEnd::Expired => Err(RotationRefusal::PairingEnded),
 			};
 		}
-		let served = match self.live.iter().find(|live| live.peer == old) {
-			Some(live) => !live.is_expired(now),
-			None => !self.unknown_keys_refused(now),
-		};
-		if !served {
+		if self.live_or_unknown(old).is_expired(now) {
 			return Err(RotationRefusal::PairingEnded);
 		}
 		if self.live.iter().any(|live| live.peer == new) ||
@@ -300,16 +287,20 @@ impl PeerRecords {
 		replaced
 	}
 
-	/// Whether keys these records do not know are refused at `now`: a pairing
-	/// from when the records began would have ended by then.
-	fn unknown_keys_refused(&self, now: u64) -> bool {
-		now.saturating_sub(self.kept_since) >= SESSION_LIFETIME_SECS
+	/// `peer`'s live pairing, or for keys these records do not know, one that
+	/// began when the records did.
+	fn live_or_unknown(&self, peer: PairedSsoPeer) -> LivePeer {
+		self.live
+			.iter()
+			.find(|live| live.peer == peer)
+			.cloned()
+			.unwrap_or(LivePeer { peer, paired_at: self.kept_since, replaced: None })
 	}
 
 	/// Retire the live pairings that reached their lifetime by `now`, and
 	/// drop the retired keys whose pairing would have ended by then anyway,
-	/// once keys these records do not know are no longer served either, so a
-	/// dropped key cannot pass for one paired before the records began.
+	/// once keys these records do not know have expired too, so a dropped key
+	/// cannot pass for one paired before the records began.
 	pub fn prune(&mut self, now: u64) {
 		let expired: Vec<PairedSsoPeer> = self
 			.live
