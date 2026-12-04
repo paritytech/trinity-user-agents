@@ -564,29 +564,6 @@ export type HonourNotice =
   | { tag: "NotEligible"; value?: undefined };
 
 /**
- * A vote of the user's that an Honour request removes. Times are seconds
- * since the Unix epoch.
- */
-export type HonourRemovedVote =
-  /**
-   * The vote on this subject, which the request changes in direction or
-   * clears.
-   */
-  | {
-      tag: "ThisSubject";
-      value: { direction: HonourDirection; voteTime: bigint };
-    }
-  /**
-   * A vote on another subject, which a new vote removes to free its point.
-   * The chain stores only that subject's id, so the sheet cannot show its
-   * name.
-   */
-  | {
-      tag: "OtherSubject";
-      value: { direction: HonourDirection; voteTime: bigint };
-    };
-
-/**
  * Sheet the core shows for an Honour vote or clear, on the device with the
  * personhood key.
  */
@@ -620,13 +597,36 @@ export type HonourSheet =
   /**
    * Requests the user's confirmation.
    */
-  | { tag: "Confirm"; value: { removed?: HonourRemovedVote } }
+  | { tag: "Confirm"; value: { removal?: HonourVoteRemoval } }
   /**
    * States why the request is not submitted. The host shows one button,
    * which acknowledges the notice and answers `true`. The product receives
    * the reason only then, and `Declined` for any other answer.
    */
   | { tag: "Notice"; value: { reason: HonourNotice } };
+
+/**
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
+ */
+export type HonourVoteRemoval =
+  /**
+   * The vote on this subject, which the request changes in direction or
+   * clears.
+   */
+  | {
+      tag: "ThisSubject";
+      value: { direction: HonourDirection; voteTime: bigint };
+    }
+  /**
+   * A vote on another subject, which a new vote removes to free its point.
+   * The chain stores only that subject's id, so the sheet cannot show its
+   * name.
+   */
+  | {
+      tag: "OtherSubject";
+      value: { direction: HonourDirection; voteTime: bigint };
+    };
 
 /**
  * How a host's contact picker ended.
@@ -1445,24 +1445,6 @@ export const HonourNotice: S.Codec<HonourNotice> = S.lazy(
 );
 
 /**
- * A vote of the user's that an Honour request removes. Times are seconds
- * since the Unix epoch.
- */
-export const HonourRemovedVote: S.Codec<HonourRemovedVote> = S.lazy(
-  (): S.Codec<HonourRemovedVote> =>
-    S.TaggedUnion({
-      ThisSubject: S.Struct({
-        direction: HonourDirection,
-        voteTime: S.u64,
-      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
-      OtherSubject: S.Struct({
-        direction: HonourDirection,
-        voteTime: S.u64,
-      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
-    }),
-);
-
-/**
  * Sheet the core shows for an Honour vote or clear, on the device with the
  * personhood key.
  */
@@ -1482,12 +1464,30 @@ export const HonourReview: S.Codec<HonourReview> = S.lazy(
 export const HonourSheet: S.Codec<HonourSheet> = S.lazy(
   (): S.Codec<HonourSheet> =>
     S.TaggedUnion({
-      Confirm: S.Struct({ removed: S.Option(HonourRemovedVote) }) as S.Codec<{
-        removed?: HonourRemovedVote;
+      Confirm: S.Struct({ removal: S.Option(HonourVoteRemoval) }) as S.Codec<{
+        removal?: HonourVoteRemoval;
       }>,
       Notice: S.Struct({ reason: HonourNotice }) as S.Codec<{
         reason: HonourNotice;
       }>,
+    }),
+);
+
+/**
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
+ */
+export const HonourVoteRemoval: S.Codec<HonourVoteRemoval> = S.lazy(
+  (): S.Codec<HonourVoteRemoval> =>
+    S.TaggedUnion({
+      ThisSubject: S.Struct({
+        direction: HonourDirection,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
+      OtherSubject: S.Struct({
+        direction: HonourDirection,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
     }),
 );
 

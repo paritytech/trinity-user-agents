@@ -22,13 +22,18 @@ use truapi::{
 use crate::{
 	host_internal::sso_messages::{HonourError, HonourOperation, HonourStatusQuery},
 	runtime::{AccountHolder, ProductRuntimeHost, versioning::version},
+	stream_extensions::StreamExtensions,
 };
 
 /// How long the adapter waits before it queries the holder again about a
-/// vote or clear whose status has not changed. The holder responds at once,
-/// so on a paired host each query is one round trip to the device with the
-/// key.
+/// vote or clear whose status has not changed. The holder answers with the
+/// current status instead of waiting for a change, so the adapter polls; a
+/// read made between a confirmation and its registration waits for the
+/// registration.
+#[cfg(not(test))]
 const STATUS_POLL: Duration = Duration::from_secs(6);
+#[cfg(test)]
+const STATUS_POLL: Duration = Duration::from_millis(1);
 
 #[async_trait::async_trait]
 impl<H: AccountHolder> Honour for ProductRuntimeHost<H> {
@@ -74,28 +79,22 @@ impl<H: AccountHolder> Honour for ProductRuntimeHost<H> {
 					return Subscription::interrupted(CallError::Denied);
 				};
 				let (accounts, cx) = (self.accounts.clone(), cx.clone());
-				// The state is the status last sent, or `None` once the stream ends.
-				let statuses = futures::stream::unfold(Some(None), move |last_sent| {
-					let (accounts, session, cx, subject) =
-						(accounts.clone(), session.clone(), cx.clone(), subject.clone());
+				// The first poll starts at once, every later one `STATUS_POLL` after
+				// the previous one.
+				let polls = futures::stream::unfold(false, move |wait| {
+					let (accounts, session, cx) = (accounts.clone(), session.clone(), cx.clone());
+					let query = HonourStatusQuery { subject: subject.clone() };
 					async move {
-						let last_sent: Option<Status> = last_sent?;
-						loop {
-							if last_sent.is_some() {
-								futures_timer::Delay::new(STATUS_POLL).await;
-							}
-							let query = HonourStatusQuery { subject: subject.clone() };
-							match accounts.honour_status(&session, &cx, query).await {
-								Ok(status) if last_sent.as_ref() == Some(&status) => {},
-								Ok(status) => {
-									let next = (!is_final(&status)).then(|| Some(status.clone()));
-									return Some((Ok(status), next));
-								},
-								Err(error) => return Some((Err(status_error(error)), None)),
-							}
+						if wait {
+							futures_timer::Delay::new(STATUS_POLL).await;
 						}
+						let status = accounts.honour_status(&session, &cx, query).await;
+						Some((status.map_err(status_error), true))
 					}
 				});
+				let statuses = polls
+					.distinct_until_changed()
+					.take_until_inclusive(|status| status.as_ref().map_or(true, is_final));
 				Subscription::new(statuses)
 			})
 			.await
@@ -113,6 +112,7 @@ fn is_final(status: &Status) -> bool {
 fn framework_error<D>(error: HonourError) -> CallError<D> {
 	match error {
 		HonourError::Unsupported => CallError::Unsupported,
+		HonourError::HostFailure { reason } => CallError::HostFailure { reason },
 		error => CallError::HostFailure { reason: error.to_string() },
 	}
 }

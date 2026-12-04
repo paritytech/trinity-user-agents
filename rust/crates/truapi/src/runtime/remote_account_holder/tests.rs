@@ -22,7 +22,10 @@ mod honour {
 	use truapi::{
 		CallError,
 		api::Honour,
-		latest::{HonourAction, HonourDirection, HonourSubject, HostHonourStatusSubscribeItem},
+		latest::{
+			HonourAction, HonourDirection, HonourFailure, HonourSubject,
+			HostHonourStatusSubscribeItem,
+		},
 		v01,
 		versioned::honour::{
 			HostHonourClearError, HostHonourClearRequest, HostHonourStatusSubscribeItem as Status,
@@ -37,7 +40,7 @@ mod honour {
 		},
 		runtime::{ProductRuntimeHost, tests::install_pairing_session},
 		test_support::{
-			StubPlatform, runtime_config, sso_session_info, sso_success_response_script,
+			StubPlatform, runtime_config, sso_response_sequence_script, sso_session_info,
 			submitted_remote_message,
 		},
 	};
@@ -46,20 +49,18 @@ mod honour {
 		HonourSubject::Product(ProductId::for_test("chess.dot"))
 	}
 
-	/// A paired `myapp.dot` host whose phone answers its one request with
-	/// `answer`, and the stub that records what the host sent.
+	/// A paired `myapp.dot` host whose phone answers its requests with
+	/// `answers` in order, and the stub that records what the host sent.
 	fn build_paired_host(
-		answer: v1::RemoteMessage,
+		answers: impl IntoIterator<Item = v1::RemoteMessage>,
 	) -> (Arc<StubPlatform>, ProductRuntimeHost<RemoteAccountHolder>, SessionInfo) {
 		let session = sso_session_info();
+		let phone_messages = answers.into_iter().enumerate().map(|(index, answer)| RemoteMessage {
+			message_id: format!("phone-{index}"),
+			data: RemoteMessageData::V1(answer),
+		});
 		let platform = Arc::new(StubPlatform {
-			sso_response_script: Some(sso_success_response_script(
-				&session,
-				RemoteMessage {
-					message_id: "phone-1".to_string(),
-					data: RemoteMessageData::V1(answer),
-				},
-			)),
+			sso_response_script: Some(sso_response_sequence_script(&session, phone_messages)),
 			..Default::default()
 		});
 		let host = ProductRuntimeHost::new(
@@ -81,7 +82,7 @@ mod honour {
 	fn vote_on_paired_host(
 		answer: HonourResponse,
 	) -> (Result<(), CallError<HostHonourVoteError>>, RemoteMessage) {
-		let (platform, host, session) = build_paired_host(honour_answer(answer));
+		let (platform, host, session) = build_paired_host([honour_answer(answer)]);
 		let request = HostHonourVoteRequest::V1(v01::HostHonourVoteRequest {
 			subject: subject(),
 			direction: HonourDirection::Up,
@@ -130,7 +131,7 @@ mod honour {
 	#[test]
 	fn clear_forwarding_for_calling_product() {
 		let (platform, host, session) =
-			build_paired_host(honour_answer(Err(HonourError::NotVoted)));
+			build_paired_host([honour_answer(Err(HonourError::NotVoted))]);
 		let request =
 			HostHonourClearRequest::V1(v01::HostHonourClearRequest { subject: subject() });
 		let cx = CallContext::with_request_id("honour".to_string());
@@ -158,10 +159,10 @@ mod honour {
 		let done =
 			HostHonourStatusSubscribeItem::Done { action: HonourAction::Vote(HonourDirection::Up) };
 		let (platform, host, session) =
-			build_paired_host(v1::RemoteMessage::HonourStatusResponse(Response {
+			build_paired_host([v1::RemoteMessage::HonourStatusResponse(Response {
 				responding_to: "honour".to_string(),
 				payload: Ok(done.clone()),
-			}));
+			})]);
 		let request = HostHonourStatusSubscribeRequest::V1(v01::HostHonourStatusSubscribeRequest {
 			subject: subject(),
 		});
@@ -179,5 +180,33 @@ mod honour {
 				payload: HonourStatusQuery { subject: subject() },
 			}))
 		);
+	}
+
+	/// A paired host polls the phone while the vote has no final status,
+	/// reports each change once, and stops polling after the final status.
+	#[test]
+	fn status_subscription_from_pending_to_failed() {
+		let action = HonourAction::Vote(HonourDirection::Up);
+		let pending = HostHonourStatusSubscribeItem::Pending { action };
+		let failed =
+			HostHonourStatusSubscribeItem::Failed { action, reason: HonourFailure::Expired };
+		let done = HostHonourStatusSubscribeItem::Done { action };
+		let answers = [&pending, &pending, &failed, &done].map(|status| {
+			v1::RemoteMessage::HonourStatusResponse(Response {
+				responding_to: "honour".to_string(),
+				payload: Ok(status.clone()),
+			})
+		});
+		let (_platform, host, _session) = build_paired_host(answers);
+		let request = HostHonourStatusSubscribeRequest::V1(v01::HostHonourStatusSubscribeRequest {
+			subject: subject(),
+		});
+		let cx = CallContext::with_request_id("honour".to_string());
+
+		let statuses = futures::executor::block_on(async {
+			Honour::status_subscribe(&host, &cx, request).await.collect::<Vec<_>>().await
+		});
+
+		assert_eq!(statuses, [Ok(Status::V1(pending)), Ok(Status::V1(failed))]);
 	}
 }

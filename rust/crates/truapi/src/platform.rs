@@ -1590,7 +1590,9 @@ pub fn remote_domain_candidates(host: &str) -> Vec<String> {
 	}
 	let mut candidates = vec![normalized.clone()];
 	let mut descendant = normalized.as_str();
-	while let Some((_label, parent)) = descendant.split_once('.') && parent.contains('.') {
+	while let Some((_label, parent)) = descendant.split_once('.') &&
+		parent.contains('.')
+	{
 		candidates.push(format!("*.{parent}"));
 		descendant = parent;
 	}
@@ -1928,7 +1930,7 @@ pub enum HonourSheet {
 	/// Requests the user's confirmation.
 	Confirm {
 		/// The user's vote the request removes, if any.
-		removed: Option<HonourRemovedVote>,
+		removal: Option<HonourVoteRemoval>,
 	},
 	/// States why the request is not submitted. The host shows one button,
 	/// which acknowledges the notice and answers `true`. The product receives
@@ -1943,7 +1945,7 @@ pub enum HonourSheet {
 /// since the Unix epoch.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum HonourRemovedVote {
+pub enum HonourVoteRemoval {
 	/// The vote on this subject, which the request changes in direction or
 	/// clears.
 	ThisSubject {

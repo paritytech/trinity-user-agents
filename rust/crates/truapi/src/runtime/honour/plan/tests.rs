@@ -2,7 +2,7 @@ use truapi::latest::HonourDirection::{self, Down, Up};
 
 use super::{PointChoice, Reservation, UserPoints};
 use crate::{
-	platform::{HonourNotice, HonourRemovedVote},
+	platform::{HonourNotice, HonourVoteRemoval},
 	runtime::honour::{HonourRuntime::*, PointInfo},
 };
 
@@ -39,11 +39,11 @@ fn user(points: &[([u8; 32], Option<PointInfo>)]) -> UserPoints<'_> {
 }
 
 fn this_subject(point: u8, direction: HonourDirection, vote_time: u64) -> PointChoice {
-	PointChoice { point, removed: Some(HonourRemovedVote::ThisSubject { direction, vote_time }) }
+	PointChoice { point, removal: Some(HonourVoteRemoval::ThisSubject { direction, vote_time }) }
 }
 
 fn free(point: u8) -> PointChoice {
-	PointChoice { point, removed: None }
+	PointChoice { point, removal: None }
 }
 
 /// The runtime rejects a second vote in the same direction, and any second
@@ -108,7 +108,7 @@ fn oldest_vote_move_without_free_point() {
 		user(&points).plan_vote(&SUBJECT_ALIAS, Up, WithClear),
 		Ok(PointChoice {
 			point: 7,
-			removed: Some(HonourRemovedVote::OtherSubject { direction: Down, vote_time: 0 }),
+			removal: Some(HonourVoteRemoval::OtherSubject { direction: Down, vote_time: 0 }),
 		}),
 	);
 }

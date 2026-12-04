@@ -29,8 +29,8 @@ use truapi::{
 	BulletinLookup, latest as api,
 	platform::{
 		AuthState, ChainProvider, CoreStorage, CoreStorageKey, CreateTransactionReview,
-		DevicePermissionStatus, Features, HonourNotice, HonourRemovedVote, HonourReview,
-		HonourSheet, JsonRpcConnection, LocaleHost, Navigation, NftPurseDrainDestination,
+		DevicePermissionStatus, Features, HonourNotice, HonourReview, HonourSheet,
+		HonourVoteRemoval, JsonRpcConnection, LocaleHost, Navigation, NftPurseDrainDestination,
 		Notifications, PermissionDecision, PermissionStatusHost, Permissions, PreimageHost,
 		ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError, SessionUiInfo,
 		SignPayloadReview, SignRawReview, ThemeHost, UserConfirmation, UserConfirmationReview,
@@ -1024,18 +1024,18 @@ fn honour_review(review: &HonourReview) -> (&'static str, String) {
 			"acknowledge Honour notice",
 			format!("{request_line} Not submitted: {}.", notice_text(reason)),
 		),
-		HonourSheet::Confirm { removed } => {
+		HonourSheet::Confirm { removal } => {
 			let label = match review.action {
 				api::HonourAction::Vote(_) => "cast Honour vote",
 				api::HonourAction::Clear => "clear Honour vote",
 			};
-			let removes = match removed {
+			let removes = match removal {
 				None => String::new(),
-				Some(HonourRemovedVote::ThisSubject { direction, vote_time }) => format!(
+				Some(HonourVoteRemoval::ThisSubject { direction, vote_time }) => format!(
 					" It removes your vote {} on it, cast at Unix time {vote_time}.",
 					direction_word(*direction)
 				),
-				Some(HonourRemovedVote::OtherSubject { direction, vote_time }) => format!(
+				Some(HonourVoteRemoval::OtherSubject { direction, vote_time }) => format!(
 					" It removes your vote {} on another subject, cast at Unix time {vote_time}.",
 					direction_word(*direction)
 				),
