@@ -9,6 +9,9 @@
 //! Their `Disconnected` is published again before it expires, for as long as
 //! their pairing could still be served, so a pairing host that was away still
 //! learns its keys were replaced.
+//!
+//! A refused change is recorded before the pairing host hears of it too, and
+//! refused whenever it is delivered again, since the pairing host gave it up.
 
 use core::{convert::Infallible, time::Duration};
 use std::collections::HashSet;
@@ -107,13 +110,15 @@ impl<'serve> ServedPairing<'serve> {
 	}
 
 	/// Answer the change `request`, sent as `message_id` under statement
-	/// request `request_id`. A served change ends this serve loop, which
-	/// served keys that are now replaced.
+	/// request `request_id`, whose statement expires at `expires_at`. A
+	/// served change ends this serve loop, which served keys that are now
+	/// replaced.
 	pub async fn rotate(
 		&self,
 		message_id: &str,
 		request: &RotateSessionRequest,
 		request_id: &str,
+		expires_at: Option<u64>,
 	) -> Result<Option<ResponderExit>, String> {
 		let device = PairedSsoPeer {
 			statement_account_id: request.statement_account_id,
@@ -121,6 +126,9 @@ impl<'serve> ServedPairing<'serve> {
 		};
 		let answer = self.move_to(device, request, request_id).await;
 		let served = answer.is_ok();
+		if !served {
+			self.refuse_again(request_id, expires_at).await;
+		}
 		let services = &self.responder.services;
 		publish_answer(services, self.session, &rotation_answer(message_id, answer)).await?;
 		if !served {
@@ -132,6 +140,22 @@ impl<'serve> ServedPairing<'serve> {
 		}
 		self.responder.forget_device_allowance(self.peer.peer()).await;
 		Ok(Some(ResponderExit::Rekeyed { device }))
+	}
+
+	/// Refuse the change sent under `request_id` whenever it is delivered
+	/// again, until its statement expires at `expires_at`.
+	async fn refuse_again(&self, request_id: &str, expires_at: Option<u64>) {
+		let old = self.peer.peer();
+		if let Err(error) = self
+			.responder
+			.update_peers(self.wallet_session, |records, now| {
+				let until = expires_at.unwrap_or(now + DEFAULT_SSO_STATEMENT_EXPIRY_SECS);
+				records.refuse(old, request_id, until);
+			})
+			.await
+		{
+			warn!(%error, "could not record a refused session key change");
+		}
 	}
 
 	/// Move the pairing to `device`, as `request` asks, once the new keys can
@@ -392,7 +416,8 @@ fn refusal_answer(refusal: RotationRefusal) -> RotateSessionError {
 		RotationRefusal::Replaced => RotateSessionError::Replaced,
 		RotationRefusal::PairingEnded |
 		RotationRefusal::NewKeysKnown |
-		RotationRefusal::TooSoon => {
+		RotationRefusal::TooSoon |
+		RotationRefusal::RefusedBefore => {
 			RotateSessionError::Rejected { reason: refusal.to_string() }
 		},
 	}

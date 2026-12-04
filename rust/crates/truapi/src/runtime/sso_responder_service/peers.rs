@@ -25,6 +25,11 @@ use crate::host_logic::session_times::{KEY_ROTATION_INTERVAL_SECS, SESSION_LIFET
 /// them once a day; half of that leaves room for the two devices' clocks.
 pub const MIN_KEY_CHANGE_INTERVAL_SECS: u64 = KEY_ROTATION_INTERVAL_SECS / 2;
 
+/// Most refused key changes the records keep. A copy of a session can send
+/// changes without end, and each one refused is kept until its request
+/// expires.
+const MAX_REFUSED_CHANGES: usize = 64;
+
 /// The pairing hosts one wallet serves, and the keys it stopped serving.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct PeerRecords {
@@ -37,6 +42,8 @@ pub struct PeerRecords {
 	/// Keys this wallet no longer serves, kept until their pairing would have
 	/// ended anyway.
 	retired: Vec<RetiredPeer>,
+	/// Key changes refused, kept until their request expires.
+	refused: Vec<RefusedChange>,
 }
 
 /// Keys a wallet serves.
@@ -70,6 +77,19 @@ struct RetiredPeer {
 	paired_at: u64,
 	/// Why the wallet stopped serving them.
 	ended: PairingEnd,
+}
+
+/// A key change a signing host refused. The pairing host gives a refused
+/// change up, so the same request delivered again is refused too, even once
+/// it could be served.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+struct RefusedChange {
+	/// The keys the change would have replaced.
+	peer: PairedSsoPeer,
+	/// Statement request id the change arrived under.
+	request_id: String,
+	/// Unix seconds when its request expires.
+	until: u64,
 }
 
 /// Why a wallet no longer serves a pairing host's keys.
@@ -117,6 +137,9 @@ pub enum RotationRefusal {
 	/// A change made these keys less than [`MIN_KEY_CHANGE_INTERVAL_SECS`] ago.
 	#[display("these keys changed too recently")]
 	TooSoon,
+	/// The same change was refused before.
+	#[display("this change was refused before")]
+	RefusedBefore,
 }
 
 /// Whether a key change still has to be recorded.
@@ -170,7 +193,7 @@ impl LivePeer {
 impl PeerRecords {
 	/// Records that begin at `now`, holding nothing.
 	pub fn new(now: u64) -> Self {
-		Self { kept_since: now, live: Vec::new(), retired: Vec::new() }
+		Self { kept_since: now, live: Vec::new(), retired: Vec::new(), refused: Vec::new() }
 	}
 
 	/// The records in `stored`, the slot's value; new ones beginning at `now`
@@ -221,6 +244,18 @@ impl PeerRecords {
 		self.retired.push(RetiredPeer { peer, paired_at, ended });
 	}
 
+	/// Refuse the change of `old` sent under `request_id` whenever it is
+	/// delivered again, until `until`.
+	pub fn refuse(&mut self, old: PairedSsoPeer, request_id: &str, until: u64) {
+		if self.was_refused(old, request_id) {
+			return;
+		}
+		if self.refused.len() >= MAX_REFUSED_CHANGES {
+			self.refused.remove(0);
+		}
+		self.refused.push(RefusedChange { peer: old, request_id: request_id.to_string(), until });
+	}
+
 	/// Whether `old` can move to `new`, as the change sent under `request_id`
 	/// asks, at `now`, without changing anything.
 	pub fn check_rotation(
@@ -240,6 +275,9 @@ impl PeerRecords {
 				PairingEnd::Replaced { .. } => Err(RotationRefusal::Replaced),
 				PairingEnd::Revoked | PairingEnd::Expired => Err(RotationRefusal::PairingEnded),
 			};
+		}
+		if self.was_refused(old, request_id) {
+			return Err(RotationRefusal::RefusedBefore);
 		}
 		let live = self.live_or_unknown(old);
 		if live.is_expired(now) {
@@ -307,6 +345,12 @@ impl PeerRecords {
 		replaced
 	}
 
+	fn was_refused(&self, old: PairedSsoPeer, request_id: &str) -> bool {
+		self.refused
+			.iter()
+			.any(|refused| refused.peer == old && refused.request_id == request_id)
+	}
+
 	/// `peer`'s live pairing, or for keys these records do not know, one that
 	/// began when the records did.
 	fn live_or_unknown(&self, peer: PairedSsoPeer) -> LivePeer {
@@ -317,10 +361,11 @@ impl PeerRecords {
 			.unwrap_or(LivePeer { peer, paired_at: self.kept_since, replaced: None })
 	}
 
-	/// Retire the live pairings that reached their lifetime by `now`, and
-	/// drop the retired keys whose pairing would have ended by then anyway,
-	/// once keys these records do not know have expired too, so a dropped key
-	/// cannot pass for one paired before the records began.
+	/// Retire the live pairings that reached their lifetime by `now`, drop
+	/// the retired keys whose pairing would have ended by then anyway, once
+	/// keys these records do not know have expired too, so a dropped key
+	/// cannot pass for one paired before the records began, and drop the
+	/// refused changes whose request expired.
 	pub fn prune(&mut self, now: u64) {
 		let expired: Vec<PairedSsoPeer> = self
 			.live
@@ -335,6 +380,7 @@ impl PeerRecords {
 		self.retired.retain(|retired| {
 			now.saturating_sub(retired.paired_at.max(kept_since)) < SESSION_LIFETIME_SECS
 		});
+		self.refused.retain(|refused| refused.until > now);
 	}
 
 	/// Forget everything about `peer`'s keys.

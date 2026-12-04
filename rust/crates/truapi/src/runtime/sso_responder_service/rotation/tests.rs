@@ -565,3 +565,37 @@ fn the_real_resend_is_answered_past_the_refusal_cap() {
 		vec![SsoSessionStatement::RequestAccepted, answer("rotate-1", Ok(())), disconnected()]
 	);
 }
+
+/// The pairing host gives a refused change up and stays on its keys, so the
+/// same request delivered again once the new keys could get an allowance is
+/// refused again, rather than moving the pairing to keys nobody holds.
+#[test]
+fn a_refused_change_is_refused_again_when_delivered_again() {
+	let pairing = Pairing::new(Err("no free slot on wss://people.local".to_string()), 0);
+	let pending = PendingSessionRotation::start(&pairing.host, "rotate-1".to_string()).unwrap();
+	pairing.deliver("rotate-1", change_request(&pending)).unwrap();
+	*pairing.signing_host.sso_responder().rotation_allowance_for_tests.lock().unwrap() =
+		Some(Ok(()));
+
+	let again = pairing.deliver("rotate-1", change_request(&pending));
+
+	assert_eq!(
+		(
+			again,
+			pairing.published("rotate-1").pop(),
+			pairing.observer.rekeyed(),
+			pairing.original_keys_served(),
+		),
+		(
+			Ok(None),
+			Some(answer(
+				"rotate-1",
+				Err(RotateSessionError::Rejected {
+					reason: RotationRefusal::RefusedBefore.to_string(),
+				}),
+			)),
+			Vec::new(),
+			true,
+		)
+	);
+}

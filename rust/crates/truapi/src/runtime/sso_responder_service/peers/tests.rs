@@ -105,6 +105,30 @@ fn a_change_to_the_old_keys_account_is_refused() {
 	);
 }
 
+/// The pairing host gives a refused change up and keeps its old keys, so
+/// the same request delivered again is refused even once it could be
+/// served, until it expires; a new request is served.
+#[test]
+fn a_refused_change_is_refused_again_until_its_request_expires() {
+	let mut records = PeerRecords::new(PAIRED_AT);
+	records.paired(peer(1), PAIRED_AT);
+	let expires = PAIRED_AT + DAY;
+	records.refuse(peer(1), "rotate-1", expires);
+
+	let before_expiry = records.check_rotation(peer(1), peer(2), "rotate-1", expires - 1);
+	let another_request = records.check_rotation(peer(1), peer(2), "rotate-2", expires - 1);
+	records.prune(expires);
+
+	assert_eq!(
+		[
+			before_expiry,
+			another_request,
+			records.check_rotation(peer(1), peer(2), "rotate-1", expires),
+		],
+		[Err(RotationRefusal::RefusedBefore), Ok(RotationCheck::New), Ok(RotationCheck::New)]
+	);
+}
+
 /// Keys paired before these records began count as paired when the records
 /// began, however late they are first seen, so seeing a pairing late does not
 /// extend it past the lifetime the records enforce.
