@@ -27,9 +27,10 @@ use crate::{
 	},
 };
 
-/// The longest a confirmed vote or clear takes to register. Status reads wait
-/// for it, so it stays under their three-minute timeout.
-const HONOUR_REGISTRATION_TIMEOUT: Duration = Duration::from_mins(2);
+/// The longest a confirmed vote or clear takes from the confirmation until
+/// its transaction is built. Status reads wait for it, so it stays under
+/// their three-minute timeout.
+pub(super) const HONOUR_REGISTRATION_TIMEOUT: Duration = Duration::from_mins(2);
 
 impl From<StatementAllowanceError> for HonourError {
 	fn from(error: StatementAllowanceError) -> Self {
@@ -153,7 +154,8 @@ impl WalletAccountHolder {
 
 		prompt(review(HonourSheet::Confirm { removed: planned.removed })).await?;
 		let _registration = self.honour_registrations.lock().await;
-		let registration = async {
+		let point = planned.point;
+		let extrinsic = async {
 			self.require_current_session(invocation.session)?;
 			let revision = ring::read_ring_revision(
 				people.rpc(),
@@ -166,7 +168,6 @@ impl WalletAccountHolder {
 			let call_valid_from = chain.read_now().await?;
 			let target = people.extrinsic_target(&self.services.extrinsics);
 			let builder = target.extrinsics.build_mortal_extrinsic(target.genesis);
-			let point = planned.point;
 			let (builder, contexts) = match operation.action {
 				HonourAction::Vote(direction) => {
 					let (pallet, call) = BestowCallArgs::CALL;
@@ -187,24 +188,31 @@ impl WalletAccountHolder {
 				.build()
 				.await
 				.map_err(StatementAllowanceError::from)?;
-			let record = HonourRecord {
-				action: operation.action,
-				point_alias: points[usize::from(point)].0,
-				subject_alias,
-			};
-			ledger.register(&product, record, extrinsic).await.map_err(|error| match error {
-				RegisterError::InProgress => HonourError::InProgress,
-				RegisterError::Ledger(reason) => HonourError::HostFailure { reason },
-			})
+			Ok::<_, HonourError>(extrinsic)
 		};
-		let deadline = futures_timer::Delay::new(HONOUR_REGISTRATION_TIMEOUT);
-		match future::select(pin!(registration), deadline).await {
-			Either::Left((registration_result, _)) => registration_result,
+		let timeout = *self
+			.honour_registration_timeout
+			.lock()
+			.expect("Honour registration timeout mutex poisoned");
+		let deadline = futures_timer::Delay::new(timeout);
+		let extrinsic = match future::select(pin!(extrinsic), deadline).await {
+			Either::Left((extrinsic, _)) => extrinsic?,
 			Either::Right(((), _)) => {
-				warn!("Honour registration did not finish after the user's confirmation");
-				Err(HonourError::Unreachable)
+				warn!("Honour transaction was not built in time after the user's confirmation");
+				return Err(HonourError::Unreachable);
 			},
-		}
+		};
+		// Outside the deadline: the engine commits a registration even when its
+		// caller stops waiting, so a timeout here would report a cast vote as failed.
+		let record = HonourRecord {
+			action: operation.action,
+			point_alias: points[usize::from(point)].0,
+			subject_alias,
+		};
+		ledger.register(&product, record, extrinsic).await.map_err(|error| match error {
+			RegisterError::InProgress => HonourError::InProgress,
+			RegisterError::Ledger(reason) => HonourError::HostFailure { reason },
+		})
 	}
 
 	/// The status of the latest vote or clear of the calling product on
@@ -222,6 +230,16 @@ impl WalletAccountHolder {
 			signer.alias(PersonhoodCollection::People, &subject_context(&subject.id()))?;
 		let _registration = self.honour_registrations.lock().await;
 		ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)
+	}
+
+	/// Replaces the time a confirmed vote or clear may take until its
+	/// transaction is built.
+	#[cfg(test)]
+	pub(crate) fn set_honour_registration_timeout(&self, timeout: Duration) {
+		*self
+			.honour_registration_timeout
+			.lock()
+			.expect("Honour registration timeout mutex poisoned") = timeout;
 	}
 
 	fn honour_ledger(&self) -> Result<HonourLedger, HonourError> {
