@@ -654,3 +654,31 @@ fn a_change_sent_again_later_is_answered_again() {
 		[answered_once.clone(), answered_once].concat()
 	);
 }
+
+/// A host that missed a key change still holds the pairing's old keys.
+/// Disconnecting them ends the pairing on its new keys, and tells the
+/// pairing host there.
+#[test]
+fn disconnecting_replaced_keys_ends_the_pairing_on_its_new_keys() {
+	let pairing = Pairing::new(Ok(()), 0);
+	let pending = PendingSessionRotation::start(&pairing.host, "rotate-1".to_string()).unwrap();
+	let request = pending.request();
+	let device = PairedSsoPeer {
+		statement_account_id: request.statement_account_id,
+		encryption_public_key: request.encryption_public_key,
+	};
+	pairing.deliver("rotate-1", change_request(&pending)).unwrap();
+	let rotated = pending.rotated(&pairing.host).unwrap();
+
+	block_on(pairing.signing_host.sso_responder().disconnect_paired_host(pairing.peer)).unwrap();
+
+	let told_on_new_keys: Vec<_> = pairing
+		.published_statements()
+		.iter()
+		.filter_map(|statement| decode_sso_session_statement(&rotated, statement, "").ok()?)
+		.collect();
+	assert_eq!(
+		(pairing.resume(device), told_on_new_keys),
+		(Ok(ResponderExit::Revoked), vec![disconnected()])
+	);
+}

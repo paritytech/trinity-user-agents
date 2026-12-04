@@ -244,6 +244,14 @@ impl PeerRecords {
 		self.retired.push(RetiredPeer { peer, paired_at, ended });
 	}
 
+	/// Revoke the pairing `peer`'s keys belong to, on the keys its changes
+	/// moved it to, and return those keys; none when it had ended already.
+	pub fn revoke(&mut self, peer: PairedSsoPeer) -> Option<PairedSsoPeer> {
+		let current = self.current_keys(peer)?;
+		self.retire(current, PairingEnd::Revoked);
+		Some(current)
+	}
+
 	/// Refuse the change of `old` sent under `request_id` whenever it is
 	/// delivered again, until `until`.
 	pub fn refuse(&mut self, old: PairedSsoPeer, request_id: &str, until: u64) {
@@ -343,6 +351,24 @@ impl PeerRecords {
 			current = previous.peer;
 		}
 		replaced
+	}
+
+	/// The keys the pairing on `peer` is on now, after the changes that
+	/// replaced `peer`; none once it ended.
+	fn current_keys(&self, peer: PairedSsoPeer) -> Option<PairedSsoPeer> {
+		let mut current = peer;
+		// Each step leaves one retired entry behind, so a longer walk has met
+		// one twice.
+		for _ in 0..=self.retired.len() {
+			let Some(retired) = self.retired.iter().find(|retired| retired.peer == current) else {
+				return Some(current);
+			};
+			let PairingEnd::Replaced { by, .. } = &retired.ended else {
+				return None;
+			};
+			current = *by;
+		}
+		None
 	}
 
 	fn was_refused(&self, old: PairedSsoPeer, request_id: &str) -> bool {

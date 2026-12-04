@@ -876,6 +876,8 @@ impl NativeTrUApiHostRuntime {
 	}
 
 	/// Tell a paired host this signing host is ending their SSO session.
+	/// For keys a key change replaced, the session ends on the keys it moved
+	/// to, and the notice goes there.
 	///
 	/// Submits the disconnect notice and nothing else. The local side is the
 	/// caller's: cancel that peer's [`Self::resume_pairing`] task, which

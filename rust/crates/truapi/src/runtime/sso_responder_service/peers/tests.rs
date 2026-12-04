@@ -129,6 +129,23 @@ fn a_refused_change_is_refused_again_until_its_request_expires() {
 	);
 }
 
+/// A host that missed a key change still holds the pairing's old keys, and
+/// revoking them ends the pairing on the keys that replaced them.
+#[test]
+fn revoking_replaced_keys_revokes_the_keys_that_replaced_them() {
+	let mut records = PeerRecords::new(PAIRED_AT);
+	records.paired(peer(1), PAIRED_AT);
+	records.rotate(peer(1), peer(2), "rotate-1", PAIRED_AT).unwrap();
+	records.rotate(peer(2), peer(3), "rotate-2", PAIRED_AT + DAY).unwrap();
+
+	let revoked = records.revoke(peer(1));
+
+	assert_eq!(
+		(revoked, served(&records, peer(3), PAIRED_AT + DAY), records.revoke(peer(1))),
+		(Some(peer(3)), Err(PairingEnd::Revoked), None)
+	);
+}
+
 /// Keys paired before these records began count as paired when the records
 /// began, however late they are first seen, so seeing a pairing late does not
 /// extend it past the lifetime the records enforce.
