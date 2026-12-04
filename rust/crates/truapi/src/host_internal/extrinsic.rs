@@ -39,6 +39,7 @@ use truapi::latest::TxPayloadExtension;
 use web_time::Instant;
 
 use crate::{
+	chain::{ExtrinsicVersion, InheritedImplication},
 	chain_runtime::{ChainRuntime, CurrentBlockError, encode_hex},
 	host_logic::product_account::SR25519_SIGNING_CONTEXT,
 };
@@ -115,21 +116,21 @@ impl Signer<SubstrateConfig> for Sr25519Signer {
 	}
 }
 
-/// The V4 signer payload: `call_data ++ Σextra ++ Σadditional_signed`, replaced
-/// by its blake2_256 hash only when it exceeds 256 bytes.
+/// What a V4 signature over pre-encoded parts covers: the
+/// [`InheritedImplication::signer_payload`] of `call_data ++ Σextra ++
+/// Σadditional_signed`.
 ///
 /// Note the order differs from the extrinsic body (which puts `extra` before
 /// the call): the call comes first here, extras next, implicits last.
-fn v4_signer_payload(call_data: &[u8], extensions: &[TxPayloadExtension]) -> Vec<u8> {
-	let mut payload = Vec::with_capacity(call_data.len());
-	payload.extend_from_slice(call_data);
+pub fn v4_signer_payload(call_data: &[u8], extensions: &[TxPayloadExtension]) -> Vec<u8> {
+	let mut implication = call_data.to_vec();
 	for ext in extensions {
-		payload.extend_from_slice(&ext.extra);
+		implication.extend_from_slice(&ext.extra);
 	}
 	for ext in extensions {
-		payload.extend_from_slice(&ext.additional_signed);
+		implication.extend_from_slice(&ext.additional_signed);
 	}
-	if payload.len() > 256 { sp_crypto_hashing::blake2_256(&payload).to_vec() } else { payload }
+	InheritedImplication::new(implication, ExtrinsicVersion::V4).signer_payload()
 }
 
 /// Assemble a signed Extrinsic V4 from caller-supplied, already-SCALE-encoded

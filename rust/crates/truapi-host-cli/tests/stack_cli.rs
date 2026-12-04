@@ -253,10 +253,10 @@ fn bundle_refuses_an_unsigned_stack() {
 	assert!(stderr(&output).contains("signed stack"), "{}", stderr(&output));
 }
 
-/// With `--skip-same-projection`, a bundled copy changes only when a field truapi-host reads,
-/// the generation or the validity window does, so a republish that raises only `sequence`
-/// leaves it in place. Without it, other hosts' build steps get every accepted copy, since
-/// they read fields truapi-host does not.
+/// With `--skip-same-projection`, a bundled copy changes only when a field truapi-host reads or a
+/// build pins, the generation or the validity window does, so a republish that raises only
+/// `sequence` leaves it in place. Without it, other hosts' build steps get every accepted copy,
+/// since they read fields truapi-host does not.
 #[test]
 fn test_bundle_skip_same_projection() {
 	let dir = tempfile::tempdir().unwrap();
@@ -519,9 +519,10 @@ fn test_network_check_url_and_link() {
 }
 
 /// A stack never runs under the `polkadot` namespace, so that the CLI presents none as Polkadot.
-/// A Polkadot fork on the `dot` TLD and Polkadot's genesis resolves under its own
-/// namespace: whether its chains are Polkadot itself is checked against the chains before a command
-/// runs, which `network-check` does not contact.
+/// A Polkadot fork on the `dot` TLD and Polkadot's genesis runs only with `--allow-reserved-values`
+/// or `HOST_CLI_ALLOW_RESERVED_VALUES`, which the error names, and then resolves under its own
+/// namespace: whether its chains are Polkadot itself is checked against the chains before a
+/// command runs, which `network-check` does not contact.
 #[test]
 fn test_network_check_polkadot_values() {
 	let dir = tempfile::tempdir().unwrap();
@@ -535,9 +536,27 @@ fn test_network_check_polkadot_values() {
 		descriptor["chains"][1]["genesisHash"] =
 			"0x67fa177a097bfa18f77ea95ab56e9bcdfeb0e5b8a40e46298bb93e16b6fc5008".into();
 	});
-	let output = network_check(&write_descriptor(dir.path(), &polkadot_fork), &[]);
+	let fork_file = write_descriptor(dir.path(), &polkadot_fork);
+	let refused = network_check(&fork_file, &[]);
+	assert!(
+		stderr(&refused).contains("pass --allow-reserved-values"),
+		"the refusal names the flag that lets the fork run"
+	);
+	let output = network_check(&fork_file, &["--allow-reserved-values"]);
 	let routing: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
 	assert_eq!(routing["network"], "polkadot-fork");
+	let with_env = |value| {
+		host_with_env(
+			&["--stack", &fork_file, "network-check"],
+			&[("HOST_CLI_ALLOW_RESERVED_VALUES", value)],
+		)
+	};
+	let from_env = with_env("1");
+	assert!(from_env.status.success(), "{}", stderr(&from_env));
+	assert!(
+		stderr(&with_env("0")).contains("pass --allow-reserved-values"),
+		"`0` leaves the flag unset, so the fork is refused"
+	);
 }
 
 /// `--network` picks a built-in network and a stack any other one, and the error names where
@@ -606,6 +625,7 @@ fn host_with_env(args: &[&str], env: &[(&str, &str)]) -> Output {
 		.args(args)
 		.env("TRUAPI_HOST_NO_UPDATE", "1")
 		.env("XDG_STATE_HOME", state.path())
-		.env_remove("HOST_CLI_STACK");
+		.env_remove("HOST_CLI_STACK")
+		.env_remove("HOST_CLI_ALLOW_RESERVED_VALUES");
 	command.envs(env.iter().copied()).output().expect("truapi-host did not start")
 }

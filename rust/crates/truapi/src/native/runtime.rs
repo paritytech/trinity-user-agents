@@ -716,12 +716,6 @@ impl NativeTrUApiHostRuntime {
 		self.stack_refresh.refresh_now();
 	}
 
-	/// Tell the core the host's contacts changed. Call it whenever a contact
-	/// is removed or blocked, so a handle the core cached stops resolving.
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
-	}
-
 	/// Open a connection-scoped execution with immutable trusted context.
 	/// `chat_callbacks` installs the host's Chat adapter; hosts without the
 	/// Chat modality pass `None`. `game_callbacks` does the same for game

@@ -7,7 +7,6 @@
 // Links `verifiable` directly, which the browser core loads on demand instead.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attestation;
-pub mod contact_substitution;
 // Only native hosts open a page from a development server.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dev_server;
@@ -26,6 +25,7 @@ pub mod root_entropy;
 pub mod scanner;
 pub mod session;
 pub mod session_store;
+pub mod session_times;
 pub mod sso;
 pub mod statement_store;
 pub mod worker;

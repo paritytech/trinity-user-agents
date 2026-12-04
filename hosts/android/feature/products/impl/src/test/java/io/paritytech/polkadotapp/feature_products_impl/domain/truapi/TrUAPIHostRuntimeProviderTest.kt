@@ -103,7 +103,7 @@ class TrUAPIHostRuntimeProviderTest {
         confirmationLauncher = mockk(relaxed = true),
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
-        contactsBridge = mockk { every { contactRemovals() } returns emptyFlow() },
+        contactsBridge = mockk { every { observeContacts() } returns emptyFlow() },
         fundingBridge = mockk(relaxed = true),
         fundingProviders = mockk(relaxed = true),
         paymentPlatforms = mockk(relaxed = true),
