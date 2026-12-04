@@ -261,8 +261,8 @@ the answer, `establishPairing(deeplink:)` is the answer,
 `resumePairing(peer:)` serves the session for its whole life and belongs in its
 own task, and `disconnectPairedHost(peer:)` ends it. `.peerDisconnected`,
 `.expired` and `.revoked` from `resumePairing` authorise dropping the stored
-pairing; the core ends every pairing 30 days after it began and refuses keys it
-revoked or replaced. `.rekeyed(device:)` means the pairing host moved to new
+pairing; the core ends every pairing 30 days after it began, counting one older
+than its records as beginning with them, and refuses keys it revoked or replaced. `.rekeyed(device:)` means the pairing host moved to new
 keys: store `device` in place of the peer and resume it, as
 `HostBridge.deviceRekeyed(old:new:at:)` also reports. The host persists the
 peer between answering and serving, which is why those are separate calls.
