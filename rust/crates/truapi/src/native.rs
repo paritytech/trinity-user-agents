@@ -559,8 +559,9 @@ pub struct HostEventRecord {
 /// built is worth no more trust than a value a product sent.
 ///
 /// The table records what a marker carries rather than which side raises it,
-/// so a host naming one the core raises is answered like any other. No host
-/// names one today, and an owner column is what would settle it.
+/// so a host naming one the core raises is answered like any other. Which
+/// markers a host raises is settled where its call is written rather than
+/// here.
 ///
 /// A key the table declares as a label is dropped too. A label is written in
 /// the core's own source, and everything arriving here was handed to the core,
