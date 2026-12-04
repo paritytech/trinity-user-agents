@@ -7,8 +7,8 @@ use crate::ProductId;
 
 const PRODUCT_PREFIX: &[u8] = b"honour/subject/product:";
 
-/// A subject the host accepts: a published product, by its dotNS name in
-/// the form [`ProductId`] normalizes it to.
+/// A subject the host accepts: any name a [`ProductId`] accepts except a
+/// development `localhost` id, in the form [`ProductId`] normalizes it to.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Subject {
 	product: ProductId,

@@ -247,8 +247,9 @@ pub enum HonourError {
 	NotEligible,
 	/// The Account Holder cannot read the People chain.
 	Unreachable,
-	/// The People chain has no `Honour` pallet, or no `clear` call for a
-	/// clear.
+	/// The Account Holder cannot serve the request: its People chain has no
+	/// `Honour` pallet or, for a clear, no `clear` call; it runs without a
+	/// durable engine or as a wasm32 build; or its app lacks Honour support.
 	Unsupported,
 	/// The Account Holder failed unexpectedly.
 	#[display("HostFailure: {reason}")]
@@ -262,8 +263,10 @@ pub enum HonourError {
 pub type HonourResponse = Result<(), HonourError>;
 
 /// Requests the status of the latest Honour vote or clear on a subject from
-/// the calling product. The Account Holder responds at once, so a paired host
-/// sends the query again to follow it.
+/// the calling product. The Account Holder answers with the current status
+/// instead of waiting for a change, so a paired host sends the query again to
+/// follow it. A query made between a confirmation and its registration waits
+/// for the registration.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HonourStatusQuery {
 	/// The subject the vote or clear is on.

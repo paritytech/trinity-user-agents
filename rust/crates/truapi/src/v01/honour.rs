@@ -36,10 +36,11 @@ pub struct HostHonourVoteRequest {
 
 /// Error from [`crate::api::Honour::vote`].
 ///
-/// `InvalidSubject`, `Unreachable` and `InProgress` for this product's own
-/// vote or clear come without a sheet. Every other variant comes after the
-/// user has seen a sheet that states it, so a product cannot probe the
-/// user's votes with it.
+/// The errors that depend on the user's votes or personhood come only after
+/// a notice sheet that states them, so a product cannot probe the user's
+/// votes with them. `InvalidSubject` and `InProgress` for this product's own
+/// vote or clear come without a sheet, `Unreachable` with or without one, and
+/// `Declined` without one when the host cannot show a sheet.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourVoteError {
 	/// The subject is a development `localhost` id.
@@ -79,9 +80,11 @@ pub struct HostHonourClearRequest {
 
 /// Error from [`crate::api::Honour::clear`].
 ///
-/// `InvalidSubject`, `Unreachable` and `InProgress` for this product's own
-/// vote or clear come without a sheet. Every other variant comes after the
-/// user has seen a sheet that states it.
+/// The errors that depend on the user's votes or personhood come only after
+/// a notice sheet that states them. `InvalidSubject` and `InProgress` for
+/// this product's own vote or clear come without a sheet, `Unreachable` with
+/// or without one, and `Declined` without one when the host cannot show a
+/// sheet.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourClearError {
 	/// The subject is a development `localhost` id.
@@ -133,12 +136,14 @@ pub enum HonourFailure {
 	DispatchFailed,
 }
 
-/// Status of the latest vote or clear on a subject that this product started
-/// on this host, for the signed-in user. `None`, `Done` and `Failed` change
-/// only with a new vote or clear, so a subscription ends after one of them.
+/// Status of the latest vote or clear by this product on a subject, for the
+/// signed-in user. The ledger lives on the device with the personhood key, so
+/// it covers this product's votes and clears started on that device or on any
+/// host paired with it. `None`, `Done` and `Failed` change only with a new
+/// vote or clear, so a subscription ends after one of them.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourStatusSubscribeItem {
-	/// This host has no vote or clear on the subject from this product.
+	/// The ledger has no vote or clear on the subject from this product.
 	None,
 	/// Submitted and not in a block.
 	Pending {

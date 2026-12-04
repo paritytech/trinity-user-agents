@@ -1,6 +1,6 @@
-//! Honour votes and clears made with the personhood key: the subject a
-//! product names, the People chain's `Honour` state, the point a vote or a
-//! clear uses, and the ledger that follows each one to a final status.
+//! Honour votes and clears made with the personhood key: the subject of a
+//! vote, the People chain's `Honour` state, the point a vote or a clear
+//! uses, and the ledger that follows each one to a final status.
 //!
 //! The account holder on the device with the key runs them; see
 //! `WalletAccountHolder::submit_honour`. They need the durable engine, so a
