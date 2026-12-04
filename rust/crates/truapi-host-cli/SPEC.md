@@ -1214,7 +1214,8 @@ reports why and stops instead of restarting. A remote
 `paired-hosts.json` and allowance renewal. Other peers remain saved and active.
 
 The core ends every pairing 30 days after it began, however often its keys
-changed, and refuses keys it revoked or replaced, so a responder for such a peer
+changed, counting a pairing older than its records as beginning with them, and
+refuses keys it revoked or replaced, so a responder for such a peer
 stops and removes it the same way. When a peer moves to new keys, the core
 registers their statement allowance first, answers the change, and disconnects
 the old keys; the responder then stores the new keys in `paired-hosts.json` in
