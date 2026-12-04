@@ -932,7 +932,9 @@ async fn serve_statement(
 			"sso-responder key change ack",
 		)
 		.await?;
-		return pairing.rotate(&message_id, &request, &incoming.request_id).await;
+		return pairing
+			.rotate(&message_id, &request, &incoming.request_id, incoming.expires_at_unix_secs)
+			.await;
 	}
 	let request_id = incoming.request_id.clone();
 	let request =
