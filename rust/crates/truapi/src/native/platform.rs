@@ -53,15 +53,6 @@ pub struct ContactsCallbackPlatform {
 
 #[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for ContactsCallbackPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, v01::GenericError> {
-		self.contacts
-			.contacts(lookup.clone())
-			.map_err(|error| v01::GenericError { reason: error.to_string() })
-	}
-
 	async fn pick_contact(
 		&self,
 		product: &ProductContext,

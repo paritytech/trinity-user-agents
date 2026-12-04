@@ -4,10 +4,12 @@
 //! [`StackRefresh::load`] starts a stack its build bundles, checked against the
 //! key in its link and the build's [`ReservedValuesPolicy`].
 //! [`StackRefresh::import`] starts one the build ships no copy of. Either keeps
-//! the descriptor current while the core runs. A runtime built on the
-//! resulting [`Stack`] checks the genesis hash of each chain it connects to
-//! and, on a signing host, People's `NetworkSuffix`, and the refresh reports
-//! what differs from the descriptor.
+//! the descriptor current while the core runs, and refuses a copy that changes
+//! a field the first copy pins: the TLD on every stack, and more on a stack
+//! the policy allows reserved values. A runtime built on the resulting
+//! [`Stack`] checks the genesis hash of each chain it connects to and, on a
+//! signing host, People's `NetworkSuffix`, and the refresh reports what
+//! differs from the descriptor.
 
 mod held;
 mod pinned;
@@ -15,6 +17,7 @@ mod records;
 mod refresh;
 mod source;
 
+use parity_scale_codec::{Decode, Encode};
 use trinity_stack::{Chain, Descriptor, Pointer, open};
 use truapi::latest::{
 	ChainIdentifier, RemoteChainInfoError, RemoteChainInfoRequest, RemoteChainInfoResponse,
@@ -22,6 +25,7 @@ use truapi::latest::{
 
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
+pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
 pub use source::{
@@ -106,21 +110,37 @@ impl<D> From<UnservedProduct> for CallError<D> {
 
 /// A host build's policy on reserved values for its stack.
 ///
-/// The core reserves Polkadot's genesis hashes and the `dot` TLD. A build can
-/// reserve more here and cannot reserve fewer. A stack that names a reserved
-/// value, the core's or the build's, under any chain role starts only when
-/// `allowed` is set.
+/// The core reserves Polkadot's genesis hashes and the `dot` TLD, and a build
+/// can reserve more. A stack that names a reserved value starts only with
+/// `allowed`. With it, the stack is pinned to its first copy, the bundled one
+/// or for an imported stack the first one the core held: a newer copy that
+/// changes its chain roles, genesis hashes, `assets`, `contracts`, `dotns` or
+/// `coinage` is refused. Any other stack would no longer follow a wipe, so a
+/// build sets `allowed` only on a stack that names a reserved value. The core
+/// also keeps each chain's `lightSpec` from the bundled copy, or from the
+/// copy an imported stack started from, because a light spec decides which
+/// chain a light client follows. Every stack also keeps its TLD, and nothing
+/// else is pinned. A newer copy can still change the RPC endpoints,
+/// `services` and `paraId`, so only reads through a light client are
+/// protected. It can also change `network`, `generation`, `validUntil` and
+/// `expiresAt`: a new `network` or `generation` makes the host restart, and a
+/// copy past `expiresAt` marks the stack expired. The core reads none of the
+/// other fields, such as `name`.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and
 /// an extra TLD that no stack can have: one that is not a DNS label, or a
 /// TLD whose names already mean something else. It refuses the policy before
 /// it reads the stack.
+///
+/// The pins hold for a stack the core resolves with [`StackRefresh::load`] or
+/// [`StackRefresh::import`]. A host that builds its stack with [`Stack::new`]
+/// and fetches newer copies itself has to refuse such a copy itself.
 #[derive(Clone, Default)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ReservedValuesPolicy {
-	/// Whether the stack may name reserved values. Only a Polkadot or
-	/// Polkadot-fork build sets it, and then reserves no extra values.
+	/// Whether the stack may name reserved values. A build that sets it
+	/// reserves no extra values.
 	pub allowed: bool,
 	/// Genesis hashes reserved on top of the core's.
 	#[cfg_attr(not(target_arch = "wasm32"), uniffi(default))]
@@ -214,13 +234,76 @@ pub struct StackIdentity {
 	pub generation: String,
 }
 
+/// One run of a stack's chains, from one wipe to the next: the stack's id, the
+/// descriptor's `generation` and the genesis hashes of the chains the core
+/// reads. Both the generation and the hashes are compared, so a wipe is
+/// noticed when the operator changed either. The relay chain is left out: the
+/// core never reads it, so adding or removing it is not a wipe.
+#[derive(PartialEq, Encode, Decode)]
+pub struct StackRun {
+	stack_id: String,
+	generation: String,
+	asset_hub: [u8; 32],
+	people: [u8; 32],
+	bulletin: [u8; 32],
+}
+
+/// The byte that leads a value [`StackRun::stamp`] wrote, ahead of the run.
+/// A value led by another byte, or too short to hold a run after it, reads as
+/// stored without a run.
+const STAMP_TAG: u8 = 3;
+
+impl StackRun {
+	/// `value` led by this run, for a value read from the chains that is
+	/// stored. [`Self::read_stamped`] gives it back only in the same run.
+	pub fn stamp(&self, value: &[u8]) -> Vec<u8> {
+		let mut stamped = vec![STAMP_TAG];
+		self.encode_to(&mut stamped);
+		stamped.extend_from_slice(value);
+		stamped
+	}
+
+	/// The value [`Self::stamp`] stored in `stamped` in this run, or `None`
+	/// when another run stamped it or nothing did.
+	pub fn read_stamped<'a>(&self, stamped: &'a [u8]) -> Option<&'a [u8]> {
+		Self::split_stamped(stamped)
+			.filter(|(run, _)| run == self)
+			.map(|(_, value)| value)
+	}
+
+	/// The run that stamped `stamped` and the value it leads, or `None` when
+	/// `stamped` carries no stamp.
+	pub fn split_stamped(stamped: &[u8]) -> Option<(Self, &[u8])> {
+		let mut value = stamped.strip_prefix(&[STAMP_TAG])?;
+		Some((Self::decode(&mut value).ok()?, value))
+	}
+
+	/// Whether one of the chains of this run has `genesis_hash`.
+	fn has_chain(&self, genesis_hash: [u8; 32]) -> bool {
+		[self.asset_hub, self.people, self.bulletin].contains(&genesis_hash)
+	}
+
+	/// Whether what `earlier` stored about `chain`, one of its chains, is stale
+	/// in this run: `earlier` ran another stack, the generation changed, which
+	/// restarts every chain, or this run no longer has the chain. A chain
+	/// restarted under the same generation leaves what was stored about the
+	/// others.
+	pub fn lost_since(&self, earlier: &Self, chain: [u8; 32]) -> bool {
+		earlier.has_chain(chain) &&
+			(earlier.stack_id != self.stack_id ||
+				earlier.generation != self.generation ||
+				!self.has_chain(chain))
+	}
+}
+
 /// The genesis hash of each chain role the host serves. Asset Hub, People and
 /// Bulletin are required: the core reads dotNS and runs SSO and its own
 /// preimage submission over them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackChains {
-	/// The relay chain, which the core never reads itself. `None` for a host
-	/// that serves none, such as the CLI.
+	/// The relay chain. The core reads nothing from it itself, but reports its
+	/// genesis hash through `get_chain_info`, so a new one also asks for a
+	/// restart. `None` for a host that serves none, such as the CLI.
 	pub relay: Option<[u8; 32]>,
 	/// Asset Hub, where the dotNS contracts are deployed. Product manifests and
 	/// session usernames resolve from it.
@@ -321,7 +404,8 @@ pub enum StackError {
 	/// for a stack its build ships no copy of, the first copy the core held.
 	#[display("stack descriptor changes {field}, which its first copy pins")]
 	PinnedFieldChanged {
-		/// The field, as the descriptor spells it.
+		/// What differs: a top-level field by the name the descriptor gives
+		/// it, or a few words for a part of its `chains`.
 		field: &'static str,
 	},
 }
@@ -471,9 +555,16 @@ impl Stack {
 		&self.identity.id
 	}
 
-	/// The run of the stack's chains. See [`StackIdentity::generation`].
+	/// The descriptor's `generation`. See [`StackIdentity::generation`].
 	pub fn generation(&self) -> &str {
 		&self.identity.generation
+	}
+
+	/// The run the stack's chains are in.
+	pub fn run(&self) -> StackRun {
+		let StackChains { asset_hub, people, bulletin, .. } = self.chains;
+		let (stack_id, generation) = (self.identity.id.clone(), self.identity.generation.clone());
+		StackRun { stack_id, generation, asset_hub, people, bulletin }
 	}
 
 	/// The ecosystem `get_chain_info` reports, such as `polkadot` or `paseo`.

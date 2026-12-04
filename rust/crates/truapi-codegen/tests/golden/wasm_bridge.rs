@@ -38,7 +38,6 @@ pub struct JsBridge {
     pub set_chat_room_preview: Function,
     pub delete_chat_room: Function,
     pub update_chat_feed: Function,
-    pub contacts: Function,
     pub pick_contact: Function,
     pub contact_usernames: Function,
     pub read_core_storage: Function,
@@ -100,8 +99,6 @@ impl JsBridge {
                 .unwrap_or_else(|| missing_callback("deleteChatRoom")),
             update_chat_feed: get_optional_function(callbacks, "updateChatFeed")?
                 .unwrap_or_else(|| missing_callback("updateChatFeed")),
-            contacts: get_optional_function(callbacks, "contacts")?
-                .unwrap_or_else(|| missing_callback("contacts")),
             pick_contact: get_optional_function(callbacks, "pickContact")?
                 .unwrap_or_else(|| missing_callback("pickContact")),
             contact_usernames: get_optional_function(callbacks, "contactUsernames")?
@@ -151,8 +148,7 @@ impl JsBridge {
                 && get_optional_function(callbacks, "setChatRoomPreview")?.is_some()
                 && get_optional_function(callbacks, "deleteChatRoom")?.is_some()
                 && get_optional_function(callbacks, "updateChatFeed")?.is_some(),
-            contacts_present: get_optional_function(callbacks, "contacts")?.is_some()
-                && get_optional_function(callbacks, "pickContact")?.is_some()
+            contacts_present: get_optional_function(callbacks, "pickContact")?.is_some()
                 && get_optional_function(callbacks, "contactUsernames")?.is_some(),
             game_present: get_optional_function(callbacks, "scheduleGameReminder")?.is_some()
                 && get_optional_function(callbacks, "cancelGameReminder")?.is_some(),
@@ -394,21 +390,6 @@ impl crate::platform::ChatPlatform for WasmPlatform {
 
 #[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for WasmPlatform {
-    async fn contacts(
-        &self,
-        lookup: &crate::platform::HostContactLookup,
-    ) -> Result<crate::platform::HostContactMatches, latest::GenericError> {
-        let bytes = invoke_bytes_return(
-            &self.bridge.contacts,
-            vec![Uint8Array::from(lookup.encode().as_slice()).into()],
-        )
-        .await?;
-        Ok(decode_bytes::<crate::platform::HostContactMatches>(
-            bytes,
-            "contacts response did not decode",
-        )?)
-    }
-
     async fn pick_contact(
         &self,
         _product: &crate::platform::ProductContext,

@@ -438,25 +438,15 @@ pub trait NativeGameCallbacks: Send + Sync {
 /// implementation to [`NativeTrUApiHostRuntime::set_contacts_callbacks`]; one
 /// without leaves `contacts.pick` answering `Unsupported`.
 ///
-/// The lookup and the usernames run inline, because each is a store read the
-/// host already has in hand. Presenting the picker is async, because it is the
-/// user.
+/// The usernames run inline, because they are a store read the host already
+/// has in hand. Presenting the picker is async, because it is the user.
 ///
-/// No account reaches a product, and the accounts on the list never reach the
-/// core: it asks only about the handles a transaction names, and the picker
-/// returns the one person the user chose. Usernames reach the core only
-/// through [`Self::contact_usernames`], for the game product.
+/// No account reaches a product: the picker returns the one person the user
+/// chose. Usernames reach the core only through [`Self::contact_usernames`],
+/// for the game product.
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeContactsCallbacks: Send + Sync {
-	/// Resolve `lookup.handles` to the contacts they name: one entry per
-	/// handle, in order, `None` where no current, unblocked contact hashes to
-	/// it. See [`crate::platform::HostContactLookup`] for the hash.
-	fn contacts(
-		&self,
-		lookup: crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, HostRejection>;
-
 	/// Present the picker on behalf of `product_id` and report what the user
 	/// did. A host with no contacts answers `NoContacts`
 	/// instead of drawing an empty overlay.

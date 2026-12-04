@@ -6070,6 +6070,7 @@ dependencies = [
  "nanoid",
  "parity-scale-codec",
  "parking_lot",
+ "paste",
  "rand 0.8.7",
  "rusqlite",
  "rusqlite_migration",

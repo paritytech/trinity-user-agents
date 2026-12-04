@@ -7,9 +7,7 @@
 - `flows/`: steps the flows share, such as opening a tab. iOS tucks its docklet away after a few idle seconds, so opening a tab there swipes it back in first. The e2e Android build keeps its docklet on screen.
 - `run.mjs`: runs `smoke.yaml` and then `onboarding.yaml`, and writes a JUnit report and Maestro's debug output per flow and one `report.md` to `--out`. Maestro runs in a temporary folder, and only its text output, with every line that could hold the recovery phrase removed, and the smoke flow's screenshots reach `--out`.
 
-`.github/workflows/host-playground-e2e.yml` runs them on iOS after host-playground, against the same app and account, so they run whenever that workflow's iOS job does. The username they look for is the one the e2e account holds, set next to that step.
-
-The Android flows do not run in CI yet. The CI emulator renders in software, and its process often exits during the tab switch into or out of Settings, so the flow passes there only some of the time.
+`.github/workflows/host-playground-e2e.yml` runs them on both platforms after host-playground, against the same app and account, so they run whenever that workflow does. The username they look for is the one each e2e account holds, set next to the step. The Android emulator there draws in software inside Android (`-gpu guest`), since its host-side renderer crashes the emulator during the flows.
 
 ## Running locally
 

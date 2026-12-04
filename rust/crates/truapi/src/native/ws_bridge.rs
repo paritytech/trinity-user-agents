@@ -43,7 +43,7 @@ use tokio_tungstenite::{
 	},
 };
 
-use super::executor::shared_native_executor;
+use super::{executor::shared_native_executor, io_kind_tag};
 use crate::{
 	FrameSink, ProductRuntime,
 	logging::CoreEvent,
@@ -487,15 +487,15 @@ fn join_aborted_connections(handles: Vec<tokio::task::JoinHandle<()>>) {
 // Only these mean the listening socket itself is gone, as when Android destroys
 // it (EINVAL). Any other error fails one pending connection or is a shortage
 // that passes, so the listener keeps its port.
-/// How a socket error leaves the device. `io::ErrorKind` names what went
-/// wrong as a closed set, where the error's own `Display` is the operating
-/// system's sentence and can carry a path or an address with it.
+/// How a socket error leaves the device. [`io_kind_tag`] names what went
+/// wrong from the closed set of kinds, where the error's own `Display` is the
+/// operating system's sentence and can carry a path or an address with it.
 ///
 /// It writes the same pair as [`with_ws_cause`]'s I/O arm, so one query over
 /// `io` reaches every bridge marker that can fail this way rather than half of
 /// them.
 fn with_socket_cause(event: CoreEvent, err: &io::Error) -> CoreEvent {
-	event.label("kind", "io").text("io", format!("{:?}", err.kind()))
+	event.label("kind", "io").label("io", io_kind_tag(err.kind()))
 }
 
 /// How a WebSocket error leaves the device. Tungstenite builds its `Display`
@@ -505,7 +505,7 @@ fn with_socket_cause(event: CoreEvent, err: &io::Error) -> CoreEvent {
 fn with_ws_cause(event: CoreEvent, err: &WsError) -> CoreEvent {
 	let kind = match err {
 		WsError::Io(error) => {
-			return event.label("kind", "io").text("io", format!("{:?}", error.kind()))
+			return event.label("kind", "io").label("io", io_kind_tag(error.kind()))
 		},
 		WsError::ConnectionClosed => "connection_closed",
 		WsError::AlreadyClosed => "already_closed",

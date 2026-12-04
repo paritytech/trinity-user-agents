@@ -1010,7 +1010,7 @@ and the same path ending in `app-vanilla-nightly.apk`.
 The gp APK is also listed on the download page.
 Each announcement links both APKs and the download page, and lists the pull
 requests the build carries, with breaking changes, the titles carrying `!`,
-listed first and marked `Breaking:`. Both nightlies skip a scheduled night
+listed first and marked `Breaking:`. A re-run never announces the night a second time. Both nightlies skip a scheduled night
 when `main` has not moved past what their last successful run built. `android-debug-distribution.yml` runs
 on every push to `main`, and answers what `main` does right now. It builds the
 pushed commit, the one that landed. A push rather than the pull request's merge

@@ -94,8 +94,9 @@ pub struct NetworkSource {
 enum NetworkChoice {
 	/// `--network`, or paseo-next-v2 when no stack is given.
 	BuiltIn(Network),
-	/// `--stack` or [`STACK_ENV`].
-	Stack(StackArg),
+	/// `--stack` or [`STACK_ENV`], allowed reserved values when
+	/// `--allow-reserved-values` was set for it.
+	Stack { stack: StackArg, allow_reserved_values: Option<AllowReservedValues> },
 }
 
 /// A `--stack` value and where it came from, for error messages.
@@ -104,6 +105,18 @@ pub struct StackArg {
 	/// A descriptor URL, a stack link or a local descriptor file.
 	pub value: String,
 	/// `--stack` or [`STACK_ENV`].
+	pub source: &'static str,
+}
+
+/// Env var that sets `--allow-reserved-values` when the flag is absent.
+///
+/// A blank value and a spelling of "no", such as `0` or `false`, leave it
+/// unset.
+pub const ALLOW_RESERVED_VALUES_ENV: &str = "HOST_CLI_ALLOW_RESERVED_VALUES";
+
+/// `--allow-reserved-values` as set, with its source for error messages.
+pub struct AllowReservedValues {
+	/// `--allow-reserved-values` or [`ALLOW_RESERVED_VALUES_ENV`].
 	pub source: &'static str,
 }
 
@@ -240,8 +253,9 @@ impl Stack {
 
 	/// The stack the core runs on, without the relay the CLI does not serve.
 	///
-	/// It allows Polkadot's reserved values, which the CLI checks itself, so
-	/// use it only on a stack from [`NetworkSource::resolve_checked`].
+	/// A stack allowed Polkadot's reserved values may be Polkadot itself until
+	/// the CLI's own checks tell it is a fork, so use it only on a stack from
+	/// [`NetworkSource::resolve_checked`].
 	pub fn core_stack(&self) -> truapi::platform::Stack {
 		self.core.clone()
 	}

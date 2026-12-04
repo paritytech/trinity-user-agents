@@ -1,9 +1,10 @@
-//! Every marker the core addresses to a host, and whether it may leave the
-//! device.
+//! Every marker the table admits, and whether it may leave the device.
 //!
 //! A marker is a dotted target such as `truapi.chain.follow_budget_reached`.
-//! The core raises it, the host sink hands it to the host, and the host
-//! decides what to do with it by looking it up here rather than by matching a
+//! Most are raised by the core and handed to a host through the sink. Some a
+//! host raises itself and offers back through `export_host_event`. Either
+//! way a host decides what to do with one by looking it up here rather than
+//! by matching a
 //! prefix of its own. A host-addressed target this table does not list has no
 //! class, and nothing downstream knows what its detail carries. Every call
 //! site names a constant from here, so an unlisted target cannot be written by
@@ -46,9 +47,9 @@ pub enum MarkerClass {
 #[strum(serialize_all = "lowercase")]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum Severity {
-	/// Something degraded that the core recovered from or worked around.
+	/// Something degraded that was recovered from or worked around.
 	Warn,
-	/// Something failed that the core could not recover from.
+	/// Something failed that was not recovered from.
 	Error,
 }
 
@@ -85,7 +86,7 @@ pub struct Attribute {
 /// One marker, and what its detail is allowed to carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Marker {
-	/// The dotted target, as raised by the core.
+	/// The dotted target, as raised.
 	pub target: &'static str,
 	/// Whether the marker may leave the device.
 	pub class: MarkerClass,
@@ -128,14 +129,41 @@ pub const FUNDING_SESSION: &[Attribute] = &[
 	Attribute { key: "age_ms", kind: AttributeKind::Count },
 ];
 
+/// Which host a signal came from, named by every marker a host raises: the
+/// platform, which build of the app it is, its version and the system under
+/// it. Each is a value the host holds about itself rather than one it was
+/// handed, so what a product or a provider wrote has no route into one. The
+/// host writes them, so the core cannot vouch for them the way it vouches for
+/// a label, and the bound and the escaping every host string passes through
+/// is the whole of what it does check.
+///
+/// A host sends those of these it has. `host.app_flavor` is one Android
+/// holds and iOS has no equivalent of, so a signal from iOS carries the rest
+/// and the field is absent rather than empty.
+///
+/// Every key here is text or a count and none is a label, because a label is
+/// a standing claim that the core wrote the value in its own source. These
+/// arrive from a host, and `export_host_event` reads an
+/// attribute's kind from the shape of the value it was handed, which can
+/// never be a label. The bound and the escaping every host string passes
+/// through is what stands in for that guarantee here.
+pub const HOST_ORIGIN: &[Attribute] = &[
+	Attribute { key: "host.platform", kind: AttributeKind::Text },
+	Attribute { key: "host.app_variant", kind: AttributeKind::Text },
+	Attribute { key: "host.app_flavor", kind: AttributeKind::Text },
+	Attribute { key: "host.native_app_version", kind: AttributeKind::Text },
+	Attribute { key: "host.os_version", kind: AttributeKind::Text },
+	Attribute { key: "host.app_build", kind: AttributeKind::Count },
+];
+
 /// Declares every marker once.
 ///
 /// Each entry gives a constant, the dotted target it carries, and its class:
 /// `Local`, or `Export(Warn)`, `Export(Error)`. An entry may then declare what
 /// it carries, as `carries { "key": Kind, .. }` and `with SHARED_GROUP` for a
 /// set several markers share. From that one list this emits the constant, its
-/// entry in [`MARKERS`], and its arm in [`class_of`], so a marker cannot be
-/// declared without being listed.
+/// entry in [`MARKERS`], its arm in [`marker_of`] and its variant of
+/// [`CoreMarker`], so a marker cannot be declared without being listed.
 macro_rules! markers {
 	($(
 		$(#[$entry:meta])*
@@ -178,6 +206,46 @@ macro_rules! markers {
 		/// The class of `target`, or `None` when the table does not list it.
 		pub fn class_of(target: &str) -> Option<MarkerClass> {
 			marker_of(target).map(|marker| marker.class)
+		}
+
+		paste::paste! {
+			/// Every marker the table declares, as a name rather than a
+			/// spelling.
+			///
+			/// A caller outside the core names one of these instead of
+			/// writing a dotted target, so a misspelling is a compile
+			/// error where it is written rather than a report that never
+			/// arrives. The variant is the constant's name in camel case,
+			/// and [`CoreMarker::marker`] is the entry it stands for.
+			#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+			#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+			pub enum CoreMarker {
+				$(
+					$(#[$entry])*
+					[<$name:camel>],
+				)*
+			}
+
+			impl CoreMarker {
+				/// Every name the table declares, in the order it declares
+				/// them.
+				///
+				/// The names and the entries come from one repetition, so
+				/// this agrees with [`MARKERS`] unless the macro itself is
+				/// wrong.
+				pub const ALL: &'static [Self] = &[$(Self::[<$name:camel>],)*];
+
+				/// The table entry this names.
+				///
+				/// Total, because the variant came from the table rather
+				/// than from a string a caller built.
+				#[must_use]
+				pub const fn marker(self) -> Marker {
+					match self {
+						$(Self::[<$name:camel>] => $name,)*
+					}
+				}
+			}
 		}
 	};
 }
@@ -224,6 +292,17 @@ markers! {
 	/// message, written for whoever reads a device, so it stays on the device. An
 	/// error worth exporting carries a marker of its own.
 	TRACING_ERROR = "truapi.tracing.error" => Local;
+
+	// --------------------------------------------------------------- session
+
+	/// A pairing host cleared its stored session because it reached its
+	/// lifetime. Carries nothing.
+	SESSION_EXPIRED = "truapi.session.expired" => Local;
+
+	/// A pairing host ended its session because the signing host stopped
+	/// serving its keys during a key change that nothing on this device
+	/// completed. Carries nothing.
+	SESSION_REPLACED = "truapi.session.replaced" => Local;
 
 	// --------------------------------------------------------- wire dispatch
 	//
@@ -302,7 +381,7 @@ markers! {
 	/// not when it should. Carries `op`, either `write` or `remove`, and
 	/// `cause`, the io error's own kind.
 	FUNDING_STORE_RESUME_MARKER_UNWRITTEN = "truapi.funding_store.resume_marker_unwritten" => Export(Error)
-		carries { "op": Label, "cause": Text };
+		carries { "op": Label, "cause": Label };
 
 	// ------------------------------------------------------- funding provider
 	//
@@ -567,7 +646,7 @@ markers! {
 	/// The listener could not accept. Carries `kind` and `io`, the socket
 	/// kind behind it.
 	WS_BRIDGE_ACCEPT_ERROR = "truapi.ws_bridge.accept_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// A frame the product sent could not be handled. Carries `kind`, which
 	/// error the runtime gave, never a decoder's reason or the frame's own bytes.
@@ -578,27 +657,60 @@ markers! {
 	/// kind behind an I/O one. Never a status line or a close reason the peer
 	/// wrote.
 	WS_BRIDGE_HANDSHAKE_ERROR = "truapi.ws_bridge.handshake_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// A read failed. Carries `kind`, which error, and `io`, the socket kind
 	/// behind an I/O one.
 	WS_BRIDGE_READ_ERROR = "truapi.ws_bridge.read_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// A send failed. Carries `kind`, which error, and `io`, the socket kind
 	/// behind an I/O one.
 	WS_BRIDGE_SEND_ERROR = "truapi.ws_bridge.send_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// The listener was lost and the socket was dropped to free its port.
 	/// Carries `kind` and `io`, the socket kind behind it.
 	WS_BRIDGE_LISTENER_LOST = "truapi.ws_bridge.listener_lost" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// The listener could not be rebound. Carries `kind` and `io`, the socket
 	/// kind behind it.
 	WS_BRIDGE_RELISTEN_FAILED = "truapi.ws_bridge.relisten_failed" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
+
+	// --------------------------------------------------------- host signals
+
+	/// A product notification the host meant to book did not reach the system
+	/// and the store together. Carries `product`, which product asked for it,
+	/// `reason`, which step failed, `error_type`, what the system named the
+	/// failure, and `notification_id`. The deeplink, the title and the text
+	/// are the product's and belong in none of them, which the host writing
+	/// the call is what settles, since every key here takes a string the host
+	/// built and the core checks its shape rather than where it came from.
+	///
+	/// A booking the host refused is [`PRODUCT_NOTIFICATION_LIMIT_REACHED`]
+	/// instead, so each carries its own severity.
+	PRODUCT_NOTIFICATION_NOT_SCHEDULED =
+		"truapi.product_notification.not_scheduled" => Export(Error)
+		carries {
+			"product": Text, "reason": Text, "error_type": Text,
+			"notification_id": Count
+		}
+		with HOST_ORIGIN;
+
+	/// A product asked for a notification while the host's own store was
+	/// full, so the host booked nothing. The cap counts every product's
+	/// bookings together, so `product` names which one was refused rather
+	/// than which one filled it, and `booked` is how many the store held.
+	///
+	/// This is the host working rather than failing, and it is a warning
+	/// because the product's intent went unserved and a store sitting full
+	/// is worth seeing. Nothing broke, so it is not an error.
+	PRODUCT_NOTIFICATION_LIMIT_REACHED =
+		"truapi.product_notification.limit_reached" => Export(Warn)
+		carries { "product": Text, "booked": Count }
+		with HOST_ORIGIN;
 }
 
 #[cfg(test)]

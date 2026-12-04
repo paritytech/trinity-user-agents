@@ -21,8 +21,8 @@ use crate::{
 	host_internal::bulletin::preimage_key,
 	host_logic::worker::WorkerTransition,
 	markers::{
-		CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION, Severity,
-		WIRE_UNKNOWN_DISCRIMINANT,
+		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
+		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
 };
 
@@ -3929,9 +3929,9 @@ fn expanded_card_calls_log_registered_markers() {
 		.lock()
 		.expect("logs mutex poisoned")
 		.iter()
-		.map(|(target, _)| crate::markers::class_of(target))
+		.map(|(target, _)| markers::class_of(target))
 		.collect();
-	assert_eq!(classes, vec![Some(crate::markers::MarkerClass::Local); 2]);
+	assert_eq!(classes, vec![Some(markers::MarkerClass::Local); 2]);
 }
 
 /// `depth` boxes around an empty node, three brackets per box.
@@ -4302,13 +4302,13 @@ mod bridge_lines {
 
 	#[test]
 	fn a_long_attribute_is_capped_on_this_path_too() {
-		let io_kind = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
+		let chain = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
 		let events = recorded(
-			CoreEvent::new(markers::WS_BRIDGE_READ_ERROR).text("io", io_kind),
+			CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain),
 		);
 		assert_eq!(events.len(), 1);
 		let CoreAttributeValue::Text { value } = &events[0].1[0].value else {
-			panic!("the io kind did not arrive as text");
+			panic!("the chain did not arrive as text");
 		};
 		assert_eq!(value.chars().count(), CORE_EVENT_TEXT_MAX_CHARS);
 	}
@@ -4383,7 +4383,7 @@ fn render_outcome(execution: &NativeProductExecution) -> Result<(), crate::Produ
 
 fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
 	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
-		marker == crate::markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
+		marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
 			attributes.iter().any(|attribute| {
 				attribute.key == "open" &&
 					attribute.value == crate::logging::CoreAttributeValue::Count { value: open }
@@ -4703,18 +4703,32 @@ fn exported_keys(record: &HostEventRecord) -> Vec<&str> {
 	record.attributes.iter().map(|attribute| attribute.key.as_str()).collect()
 }
 
+/// The names and the table come from one list, so a name cannot stand for an
+/// entry the table does not hold. A host spells no target, which is what makes
+/// an unlisted one unwritable rather than silently unreported.
 #[test]
-fn a_marker_the_table_does_not_list_is_not_exported() {
-	assert!(
-		export_host_event("host.process.started".to_string(), vec![]).is_none(),
-		"a host named a marker nobody declared and was told to send it"
+fn every_name_the_table_offers_stands_for_the_entry_it_lists() {
+	for name in markers::CoreMarker::ALL {
+		let listed = name.marker();
+		assert_eq!(
+			markers::marker_of(listed.target),
+			Some(listed),
+			"{name:?} names {} and the table answers otherwise",
+			listed.target
+		);
+	}
+
+	assert_eq!(
+		markers::CoreMarker::ALL.len(),
+		markers::MARKERS.len(),
+		"a name and an entry stopped being one list"
 	);
 }
 
 #[test]
 fn a_marker_the_table_keeps_on_the_device_is_not_exported() {
 	assert!(
-		export_host_event(crate::markers::CORE_STARTED.target.to_string(), vec![]).is_none(),
+		export_host_event(markers::CoreMarker::CoreStarted, vec![]).is_none(),
 		"a local marker was handed back for a host to send"
 	);
 }
@@ -4724,24 +4738,24 @@ fn a_marker_the_table_keeps_on_the_device_is_not_exported() {
 #[test]
 fn the_severity_is_the_tables_rather_than_the_callers() {
 	let record = export_host_event(
-		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		markers::CoreMarker::ChainCallFailed,
 		vec![host_count("seen", 3)],
 	)
 	.expect("an exported marker is handed back");
 
 	assert_eq!(record.marker, "truapi.chain.call_failed");
-	assert_eq!(record.severity, crate::markers::Severity::Warn);
+	assert_eq!(record.severity, markers::Severity::Warn);
 	assert_eq!(exported_keys(&record), ["seen"]);
 
 	// A second marker at the other severity. One alone cannot tell a table
 	// lookup from a constant, and the constant passes every other test here.
 	let louder = export_host_event(
-		crate::markers::WIRE_UNDECODABLE_FRAME.target.to_string(),
+		markers::CoreMarker::WireUndecodableFrame,
 		vec![host_count("frame_len", 12)],
 	)
 	.expect("an exported marker is handed back");
 
-	assert_eq!(louder.severity, crate::markers::Severity::Error);
+	assert_eq!(louder.severity, markers::Severity::Error);
 }
 
 /// A field a host added before the table names it costs that field and not the
@@ -4749,7 +4763,7 @@ fn the_severity_is_the_tables_rather_than_the_callers() {
 #[test]
 fn an_attribute_the_table_does_not_declare_is_dropped_and_the_rest_kept() {
 	let record = export_host_event(
-		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		markers::CoreMarker::ChainCallFailed,
 		vec![host_count("seen", 1), host_text("invented", "whatever"), host_text("chain", "ab")],
 	)
 	.expect("an exported marker is handed back");
@@ -4762,7 +4776,7 @@ fn an_attribute_the_table_does_not_declare_is_dropped_and_the_rest_kept() {
 #[test]
 fn a_key_declared_as_a_label_cannot_be_filled_by_a_host() {
 	let record = export_host_event(
-		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		markers::CoreMarker::ChainCallFailed,
 		vec![host_text("kind", "unavailable"), host_text("method", "get_head_header")],
 	)
 	.expect("an exported marker is handed back");
@@ -4779,7 +4793,7 @@ fn a_key_declared_as_a_label_cannot_be_filled_by_a_host() {
 #[test]
 fn a_value_whose_shape_is_not_the_declared_kind_is_dropped() {
 	let record = export_host_event(
-		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		markers::CoreMarker::ChainCallFailed,
 		vec![host_text("seen", "3"), host_count("chain", 7)],
 	)
 	.expect("an exported marker is handed back");
@@ -4801,7 +4815,7 @@ fn a_value_whose_shape_is_not_the_declared_kind_is_dropped() {
 fn host_text_is_escaped_and_bounded() {
 	let unruly = format!("one\ntwo\u{202e}{}", "é".repeat(400));
 	let record = export_host_event(
-		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		markers::CoreMarker::ChainCallFailed,
 		vec![host_text("chain", &unruly)],
 	)
 	.expect("an exported marker is handed back");
@@ -4820,6 +4834,114 @@ fn host_text_is_escaped_and_bounded() {
 	);
 }
 
+/// Every marker a host raises, so a new one is held to the same checks
+/// without anyone remembering to add it here.
+const HOST_RAISED: &[(markers::CoreMarker, markers::Marker)] = &[
+	(
+		markers::CoreMarker::ProductNotificationNotScheduled,
+		markers::PRODUCT_NOTIFICATION_NOT_SCHEDULED,
+	),
+	(
+		markers::CoreMarker::ProductNotificationLimitReached,
+		markers::PRODUCT_NOTIFICATION_LIMIT_REACHED,
+	),
+];
+
+/// A value of the shape `kind` admits, or `None` for a kind a host cannot
+/// fill at all.
+fn host_value_of(key: &str, kind: markers::AttributeKind) -> Option<crate::logging::CoreAttribute> {
+	match kind {
+		markers::AttributeKind::Text => Some(host_text(key, "a")),
+		markers::AttributeKind::Count => Some(host_count(key, 1)),
+		markers::AttributeKind::Flag => Some(host_flag(key, true)),
+		markers::AttributeKind::Label => None,
+	}
+}
+
+/// Every key a host marker declares is one a host can fill, entry and group
+/// alike. A label is written in the core's own source, so a key declared as
+/// one is dropped from everything crossing this boundary and the field is
+/// absent rather than wrong.
+#[test]
+fn every_key_a_host_marker_declares_is_one_a_host_can_fill() {
+	for (name, listed) in HOST_RAISED {
+		let declared: Vec<&str> =
+			listed.carries.iter().flat_map(|group| group.iter()).map(|a| a.key).collect();
+		let offered: Vec<_> = listed
+			.carries
+			.iter()
+			.flat_map(|group| group.iter())
+			.map(|a| {
+				host_value_of(a.key, a.kind)
+					.unwrap_or_else(|| panic!("{} declares {} as a kind no host can fill", listed.target, a.key))
+			})
+			.collect();
+
+		let record = export_host_event(*name, offered).expect("an exported marker is handed back");
+		assert_eq!(
+			exported_keys(&record),
+			declared,
+			"{} dropped a key it declares",
+			listed.target
+		);
+	}
+}
+
+/// Every marker a host raises names the shared group, so one host signal
+/// carries the same fields a query groups by as the next. Read against the
+/// group rather than against the entry, because an entry that stopped naming
+/// it would otherwise agree with itself.
+#[test]
+fn every_host_marker_names_the_shared_group() {
+	for (_, listed) in HOST_RAISED {
+		for attribute in markers::HOST_ORIGIN {
+			assert!(
+				listed.declares(attribute.key, attribute.kind),
+				"{} does not carry {}, which a query groups by",
+				listed.target,
+				attribute.key
+			);
+		}
+	}
+}
+
+/// A marker keeps the group's fields only where it names the group, which is
+/// what stops one becoming a field only some signals carry.
+#[test]
+fn a_marker_that_names_no_group_keeps_none_of_its_fields() {
+	let offered = markers::HOST_ORIGIN
+		.iter()
+		.map(|a| host_value_of(a.key, a.kind).expect("the group is fillable"))
+		.collect();
+
+	let elsewhere = export_host_event(markers::CoreMarker::ChainCallFailed, offered)
+		.expect("an exported marker is handed back");
+	assert!(
+		exported_keys(&elsewhere).is_empty(),
+		"a marker naming no group kept {:?}",
+		exported_keys(&elsewhere)
+	);
+}
+
+/// A refusal and a failure are separate entries, so each carries its own
+/// severity and neither can be raised at the other's.
+#[test]
+fn a_refusal_and_a_failure_carry_their_own_severity() {
+	let refused = export_host_event(
+		markers::CoreMarker::ProductNotificationLimitReached,
+		vec![host_text("product", "notes-worker-demo.paseo")],
+	)
+	.expect("an exported marker is handed back");
+	assert_eq!(refused.severity, markers::Severity::Warn);
+
+	let failed = export_host_event(
+		markers::CoreMarker::ProductNotificationNotScheduled,
+		vec![host_text("product", "notes-worker-demo.paseo")],
+	)
+	.expect("an exported marker is handed back");
+	assert_eq!(failed.severity, markers::Severity::Error);
+}
+
 /// The cap counts what the table admitted rather than what the host offered,
 /// so a host sending a cap's worth of keys nobody declared still reports the
 /// one key its marker is grouped by.
@@ -4830,7 +4952,7 @@ fn attributes_the_table_refuses_do_not_crowd_out_one_it_declares() {
 		.collect();
 	offered.push(host_count("seen", 9));
 
-	let record = export_host_event(crate::markers::CHAIN_CALL_FAILED.target.to_string(), offered)
+	let record = export_host_event(markers::CoreMarker::ChainCallFailed, offered)
 		.expect("an exported marker is handed back");
 
 	assert_eq!(exported_keys(&record), ["seen"]);
@@ -4840,7 +4962,7 @@ fn attributes_the_table_refuses_do_not_crowd_out_one_it_declares() {
 #[test]
 fn a_flag_the_table_declares_is_carried() {
 	let record = export_host_event(
-		crate::markers::FUNDING_ENDED_UNEXPECTEDLY.target.to_string(),
+		markers::CoreMarker::FundingEndedUnexpectedly,
 		vec![host_flag("money_moved", true), host_flag("invented", false)],
 	)
 	.expect("an exported marker is handed back");
@@ -4856,12 +4978,12 @@ fn a_flag_the_table_declares_is_carried() {
 #[test]
 fn the_table_does_not_say_which_side_raises_a_marker() {
 	let record = export_host_event(
-		crate::markers::WIRE_UNDECODABLE_FRAME.target.to_string(),
+		markers::CoreMarker::WireUndecodableFrame,
 		vec![host_count("frame_len", 4)],
 	)
 	.expect("a marker only the core raises was handed back to a host");
 
-	assert_eq!(record.severity, crate::markers::Severity::Error);
+	assert_eq!(record.severity, markers::Severity::Error);
 }
 
 /// The record is capped as a core event is, so a host repeating a declared key
@@ -4872,7 +4994,7 @@ fn a_record_carries_no_more_than_the_attribute_cap() {
 		.map(|seen| host_count("seen", seen as u64))
 		.collect();
 	let record =
-		export_host_event(crate::markers::CHAIN_CALL_FAILED.target.to_string(), repeated)
+		export_host_event(markers::CoreMarker::ChainCallFailed, repeated)
 			.expect("an exported marker is handed back");
 
 	assert_eq!(record.attributes.len(), crate::logging::CORE_EVENT_MAX_ATTRIBUTES);
