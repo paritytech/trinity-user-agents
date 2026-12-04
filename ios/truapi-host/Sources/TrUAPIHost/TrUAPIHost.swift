@@ -1108,6 +1108,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
             object: nil,
             queue: nil
         ) { _ in
+            inner.refreshStack()
             DispatchQueue.global().async(flags: .noQoS) {
                 inner.relistenWsBridge()
             }
@@ -1145,6 +1146,33 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// resolving.
     public func notifyContactsChanged() {
         inner.notifyContactsChanged()
+    }
+
+    /// Follow the published descriptor of the stack the runtime runs. While
+    /// the app runs, the runtime fetches it with URLSession on the core's
+    /// schedule and whenever the app returns to the foreground. It reports
+    /// the current status to `stack`, then the status each time it changes.
+    ///
+    /// Set-once: answers whether this call installed it. A runtime without it
+    /// stays on the descriptor it started from. The runtime holds `stack`
+    /// until it is released, so hold the runtime weakly from it.
+    @discardableResult
+    public func setStack(_ stack: StackHostBridge) -> Bool {
+        inner.setStackCallbacks(callbacks: StackCallbackAdapter(bridge: stack))
+    }
+
+    /// The stack the runtime runs: its descriptor, whether it is stale or has
+    /// shut down, whether a newer copy waits for the runtime's next start,
+    /// and where its chains answered differently from the descriptor.
+    public func stackStatus() -> StackStatus {
+        inner.stackStatus()
+    }
+
+    /// Fetch the stack's descriptor now. Returns at once. A status the fetch
+    /// changes arrives through ``StackHostBridge/stackChanged(status:)``.
+    /// Nothing is fetched before ``setStack(_:)``.
+    public func refreshStack() {
+        inner.refreshStack()
     }
 
     /// Install the host's funding overlay, which every funding session is
