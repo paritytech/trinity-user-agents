@@ -1,3 +1,4 @@
+import Foundation
 import SubstrateSdk
 import TrUAPIHost
 
@@ -21,8 +22,11 @@ final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
         )
 
         let notice = status.notice()
-        Task { @MainActor [notices] in
-            notices.update(to: notice)
+        // The main queue keeps the order the core reported in, which separate main-actor tasks do not promise.
+        DispatchQueue.main.async { [notices] in
+            MainActor.assumeIsolated {
+                notices.update(to: notice)
+            }
         }
     }
 }

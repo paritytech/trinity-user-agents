@@ -72,7 +72,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
-        stackNotices: StackNoticePresenter = .shared,
+        stackNotices: StackNoticePresenter,
         logger: CoreEventLoggerProtocol
     ) {
         self.chainRegistry = chainRegistry

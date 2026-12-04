@@ -3516,13 +3516,13 @@
       }
     },
     "stack.notice.chainsOutOfService" : {
-      "comment" : "Notice at the top of the app when chains of the network answer differently from its published details. The argument lists the chains' roles, such as AssetHub and People",
+      "comment" : "Notice at the top of the app when chains of the network answer differently from its published details. The argument lists the chains by name, such as Asset Hub and People Chain",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Out of service: %1$(chains)@."
+            "value" : "Out of service on this network: %1$(chains)@."
           }
         }
       }

@@ -13,14 +13,13 @@ protocol StackNoticeDisplaying: AnyObject {
 /// bring back one the user closed. A notice the user closed stays closed until the app is launched again.
 @MainActor
 final class StackNoticePresenter {
-    nonisolated static let shared = StackNoticePresenter(display: StackNoticeBanner())
+    static let shared = StackNoticePresenter(display: StackNoticeBanner(application: .shared))
 
-    // Set once in the nonisolated init and only used from MainActor-isolated methods.
-    private nonisolated(unsafe) let display: StackNoticeDisplaying
+    private let display: StackNoticeDisplaying
     private var current: StackNotice?
     private var closed: Set<StackNotice> = []
 
-    nonisolated init(display: StackNoticeDisplaying) {
+    init(display: StackNoticeDisplaying) {
         self.display = display
     }
 
@@ -46,27 +45,18 @@ private extension StackNoticePresenter {
     }
 }
 
-/// Shows stack notices pinned to the top of the screen, over whatever the app presents. A notice raised while
-/// the app has no window scene, as in a background launch, shows once one activates.
+/// Shows stack notices pinned to the top of the screen, over whatever the app presents.
 @MainActor
 final class StackNoticeBanner: StackNoticeDisplaying {
+    private let application: UIApplication
     private var window: TopNoticeWindow?
-    private var sceneWait: Task<Void, Never>?
 
-    nonisolated init() {}
+    init(application: UIApplication) {
+        self.application = application
+    }
 
     func show(_ notice: StackNotice, onClose: @escaping () -> Void) {
-        sceneWait?.cancel()
-
-        guard let windowScene = foregroundWindowScene() else {
-            sceneWait = Task { [weak self] in
-                for await _ in NotificationCenter.default.notifications(named: UIScene.didActivateNotification) {
-                    self?.show(notice, onClose: onClose)
-                    return
-                }
-            }
-            return
-        }
+        guard let windowScene = foregroundWindowScene() else { return }
 
         let banner = window ?? TopNoticeWindow(windowScene: windowScene)
         window = banner
@@ -74,14 +64,13 @@ final class StackNoticeBanner: StackNoticeDisplaying {
     }
 
     func hide() {
-        sceneWait?.cancel()
         window?.hide()
     }
 }
 
 private extension StackNoticeBanner {
     func foregroundWindowScene() -> UIWindowScene? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scenes = application.connectedScenes.compactMap { $0 as? UIWindowScene }
         return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
     }
 }

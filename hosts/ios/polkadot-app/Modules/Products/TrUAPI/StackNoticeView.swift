@@ -45,11 +45,22 @@ private extension StackNoticeView {
         case .restartRequired:
             .stackNoticeRestartRequired
         case let .chainsOutOfService(roles):
-            .stackNoticeChainsOutOfService(chains: roles.formatted(.list(type: .and)))
+            .stackNoticeChainsOutOfService(chains: roles.map(Self.chainName).formatted(.list(type: .and)))
         case .misconfigured:
             .stackNoticeMisconfigured
         case .stale:
             .stackNoticeStale
+        }
+    }
+
+    /// The name a user knows a chain by, for the roles the stacks name today. Any other role shows as it is.
+    static func chainName(role: String) -> String {
+        switch role {
+        case "Relay": "Relay Chain"
+        case "AssetHub": "Asset Hub"
+        case "People": "People Chain"
+        case "Bulletin": "Bulletin Chain"
+        default: role
         }
     }
 }
