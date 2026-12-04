@@ -16,7 +16,7 @@ import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
 import uniffi.truapi.HonourAction
 import uniffi.truapi.HonourDirection
-import uniffi.truapi.HonourRemovedVote
+import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.HonourReview
 import uniffi.truapi.HonourSheet
 import uniffi.truapi.HonourSubject
@@ -450,7 +450,7 @@ class ConfirmationReviewMappingTest {
     @Test
     fun `honour review with product subject`() {
         val action = HonourAction.Vote(HonourDirection.UP)
-        val sheet = HonourSheet.Confirm(removed = HonourRemovedVote.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u))
+        val sheet = HonourSheet.Confirm(removal = HonourVoteRemoval.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u))
         val review = UserConfirmationReview.Honour(
             HonourReview(
                 callingProductId = ProductId.parse("caller.dot").getOrThrow(),

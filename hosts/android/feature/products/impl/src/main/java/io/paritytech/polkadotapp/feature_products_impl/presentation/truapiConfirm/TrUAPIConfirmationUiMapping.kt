@@ -5,7 +5,7 @@ import kotlinx.collections.immutable.toImmutableList
 import uniffi.truapi.HonourAction
 import uniffi.truapi.HonourDirection
 import uniffi.truapi.HonourNotice
-import uniffi.truapi.HonourRemovedVote
+import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.HonourSheet
 import kotlin.time.Instant
 import io.paritytech.polkadotapp.common.R as RCommon
@@ -82,22 +82,22 @@ private fun HonourDirection.toRes() = when (this) {
 }
 
 private fun HonourSheet.toDetails(action: HonourAction): List<TrUAPIConfirmationDetail> = when (this) {
-    is HonourSheet.Confirm -> when (val removed = removed) {
+    is HonourSheet.Confirm -> when (val removal = removal) {
         null -> listOf(
             detailRes(RCommon.string.truapi_confirm_label_honour_state, RCommon.string.truapi_confirm_value_honour_new),
         )
-        is HonourRemovedVote.ThisSubject -> buildRemovalDetails(
+        is HonourVoteRemoval.ThisSubject -> buildRemovalDetails(
             labelRes = when (action) {
                 is HonourAction.Vote -> RCommon.string.truapi_confirm_label_honour_replaces
                 HonourAction.Clear -> RCommon.string.truapi_confirm_label_honour_clears
             },
-            direction = removed.direction,
-            voteTime = removed.voteTime,
+            direction = removal.direction,
+            voteTime = removal.voteTime,
         )
-        is HonourRemovedVote.OtherSubject -> buildRemovalDetails(
+        is HonourVoteRemoval.OtherSubject -> buildRemovalDetails(
             labelRes = RCommon.string.truapi_confirm_label_honour_removes_other,
-            direction = removed.direction,
-            voteTime = removed.voteTime,
+            direction = removal.direction,
+            voteTime = removal.voteTime,
         )
     }
     is HonourSheet.Notice -> listOf(

@@ -7,7 +7,7 @@ import org.junit.Test
 import uniffi.truapi.HonourAction
 import uniffi.truapi.HonourDirection
 import uniffi.truapi.HonourNotice
-import uniffi.truapi.HonourRemovedVote
+import uniffi.truapi.HonourVoteRemoval
 import uniffi.truapi.HonourSheet
 import uniffi.truapi.ProductId
 import kotlin.time.Instant
@@ -20,7 +20,7 @@ class TrUAPIConfirmationUiMappingTest {
     fun `honour vote removing other subject vote`() {
         val prompt = honour(
             action = HonourAction.Vote(HonourDirection.UP),
-            sheet = HonourSheet.Confirm(HonourRemovedVote.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u)),
+            sheet = HonourSheet.Confirm(HonourVoteRemoval.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u)),
         )
 
         val expected = TrUAPIConfirmationUiState(
@@ -50,7 +50,7 @@ class TrUAPIConfirmationUiMappingTest {
     fun `honour clear of subject vote`() {
         val prompt = honour(
             action = HonourAction.Clear,
-            sheet = HonourSheet.Confirm(HonourRemovedVote.ThisSubject(direction = HonourDirection.UP, voteTime = 9u)),
+            sheet = HonourSheet.Confirm(HonourVoteRemoval.ThisSubject(direction = HonourDirection.UP, voteTime = 9u)),
         )
 
         val expected = TrUAPIConfirmationUiState(
