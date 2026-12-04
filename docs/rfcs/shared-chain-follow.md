@@ -79,10 +79,19 @@ use core::future::Future;
 use futures::stream::BoxStream;
 use subxt::{ArcMetadata, utils::H256};
 
-use crate::chain::{HashAndNumber, Heads, WatchedHead};
+use crate::{
+    chain::{HashAndNumber, Heads, WatchedHead},
+    chain_runtime::{ChainRuntime, RuntimeFailure},
+};
 
-/// A handle on the one shared chainHead follow of a core chain connection.
+/// A handle on the one shared chainHead follow of a core chain connection, cheap to clone.
+#[derive(Clone)]
 pub struct FollowHub { /* shared hub state, cap */ }
+
+impl ChainRuntime {
+    /// The hub of the core connection to the chain with `genesis`, the only one live for that chain.
+    pub async fn follow_hub(&self, genesis: H256) -> Result<FollowHub, RuntimeFailure>;
+}
 
 /// The block a lease pins.
 #[derive(Clone, Copy, Debug)]
