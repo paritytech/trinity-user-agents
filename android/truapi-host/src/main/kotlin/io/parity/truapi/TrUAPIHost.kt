@@ -415,6 +415,17 @@ interface HostBridge {
     fun devicePaired(device: PairedSsoPeer) {}
 
     /**
+     * The paired device on [old] moved to [new] at [at], in Unix seconds:
+     * replace the stored [old] with [new], keeping what the host records
+     * about the device, and resume [new] from now on. The core no longer
+     * serves [old]. Arrives before the pairing host is told, on the thread
+     * serving it: marshal the work off rather than acting on it inline. A
+     * host that misses it learns the same from [ResponderExit.Rekeyed] when
+     * it resumes [old].
+     */
+    fun deviceRekeyed(old: PairedSsoPeer, new: PairedSsoPeer, at: ULong) {}
+
+    /**
      * Whether the core has durable transactions still awaiting a verdict.
      * While [pending] is true, keep a background task running that awaits
      * [TrUAPIHostRuntime.runDurableRecovery]; false means nothing needs it.
@@ -606,6 +617,11 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     // Infallible across the FFI for the same reason `onCoreLog` is.
     override fun devicePaired(device: PairedSsoPeer) {
         runCatching { bridge.devicePaired(device) }
+    }
+
+    // Infallible across the FFI for the same reason `onCoreLog` is.
+    override fun deviceRekeyed(old: PairedSsoPeer, new: PairedSsoPeer, at: ULong) {
+        runCatching { bridge.deviceRekeyed(old, new, at) }
     }
 
     // Infallible across the FFI for the same reason `onCoreLog` is.
@@ -1453,12 +1469,24 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     /**
      * Serve a paired host's SSO session until it ends.
      *
-     * Runs for the life of the session, so give it its own coroutine. Only
-     * [ResponderExit.PEER_DISCONNECTED] authorises dropping the stored
-     * pairing; after [ResponderExit.SUBSCRIPTION_ENDED] or a thrown error the
-     * peer is still paired and this can be called again.
+     * Runs for the life of the session, so give it its own coroutine.
+     * [ResponderExit.PeerDisconnected], [ResponderExit.Expired] and
+     * [ResponderExit.Revoked] authorise dropping the stored pairing, and
+     * [ResponderExit.Rekeyed] replaces it with its `device`, which is what to
+     * resume next; after [ResponderExit.SubscriptionEnded] or a thrown error
+     * the peer is still paired and this can be called again.
      */
     suspend fun resumePairing(peer: PairedSsoPeer): ResponderExit = inner.resumePairing(peer)
+
+    /**
+     * Whether a paired host's keys are still served: `null` when they are,
+     * or the exit [resumePairing] would return when its pairing ended. A host
+     * serving the peer on its own transport, through `handleSsoRequest`, asks
+     * before serving it and stops when this says so. When this throws, the
+     * peer's standing is unknown: do not serve the peer until a later call
+     * answers.
+     */
+    suspend fun peerStanding(peer: PairedSsoPeer): ResponderExit? = inner.peerStanding(peer)
 
     /**
      * Tell a paired host this signing host is ending their SSO session.
