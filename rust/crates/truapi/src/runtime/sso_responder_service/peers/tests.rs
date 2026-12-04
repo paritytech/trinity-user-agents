@@ -88,6 +88,23 @@ fn a_change_to_known_keys_is_refused() {
 	);
 }
 
+/// A change to its own keys, or to keys on its own statement account, would
+/// leave the pairing replaced by itself. Keys from before the records are in
+/// neither list, so this holds for them too.
+#[test]
+fn a_change_to_the_old_keys_account_is_refused() {
+	let records = PeerRecords::new(PAIRED_AT);
+	let same_account = PairedSsoPeer { encryption_public_key: [9; 32], ..peer(1) };
+
+	assert_eq!(
+		[
+			records.check_rotation(peer(1), peer(1), "rotate-1", PAIRED_AT),
+			records.check_rotation(peer(1), same_account, "rotate-1", PAIRED_AT),
+		],
+		[Err(RotationRefusal::NewKeysKnown), Err(RotationRefusal::NewKeysKnown)]
+	);
+}
+
 /// Keys paired before these records began count as paired when the records
 /// began, however late they are first seen, so seeing a pairing late does not
 /// extend it past the lifetime the records enforce.

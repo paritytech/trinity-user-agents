@@ -110,7 +110,8 @@ pub enum RotationRefusal {
 	/// The pairing on these keys has ended.
 	#[display("pairing has ended")]
 	PairingEnded,
-	/// The new keys already belong to a pairing, live or ended.
+	/// The new keys' statement account is the old keys' or already belongs
+	/// to a pairing, live or ended.
 	#[display("new keys are already known")]
 	NewKeysKnown,
 	/// A change made these keys less than [`MIN_KEY_CHANGE_INTERVAL_SECS`] ago.
@@ -249,8 +250,10 @@ impl PeerRecords {
 		}) {
 			return Err(RotationRefusal::TooSoon);
 		}
-		if self.live.iter().any(|live| live.peer == new) ||
-			self.retired.iter().any(|retired| retired.peer == new)
+		let account = new.statement_account_id;
+		if account == old.statement_account_id ||
+			self.live.iter().any(|live| live.peer.statement_account_id == account) ||
+			self.retired.iter().any(|retired| retired.peer.statement_account_id == account)
 		{
 			return Err(RotationRefusal::NewKeysKnown);
 		}
