@@ -24,14 +24,14 @@ Honour (pallet `Honour` on People) gives every subject one public score that all
 - Every `bestow` or `clear` freezes its point for 24 hours.
 - `Points` is keyed by the person's point alias and stores the subject and the direction of the vote that uses it, in clear.
 
-Aliases depend only on the person's key and the context. Honour's contexts are the same for every product: that is how one vote per subject holds across all of them.
+Aliases depend only on the person's key and the context. Honour's contexts are the same for every product: that is how one vote per subject holds across all of them. So the Host derives every alias and builds every proof, and never gives either to a product: with a point alias, a product could read `Points` and see each vote the user cast with that point.
 
 ## Approach
 
 ```rust
 /// What a vote is about. The Host shows it on the sheet.
 enum HonourSubject {
-    /// A product, by its dotNS name, such as `chess.dot`.
+    /// A product, by any name a `ProductId` accepts, such as `chess.dot`. A subname such as `app.chess.dot` is a subject of its own.
     Product(ProductId),
 }
 
@@ -43,12 +43,16 @@ enum HonourDirection {
 trait Honour {
     /// Asks the user to vote on `subject` and submits the vote once they confirm.
     /// Returns once the transaction is registered. `status_subscribe` follows it.
+    /// One vote or clear per subject runs at a time: while one has no final status, this call fails with `InProgress`.
+    /// A cancel stops the call only until the user confirms. After that the vote goes through, and `status_subscribe` reports it.
     fn vote(subject: HonourSubject, direction: HonourDirection) -> Result<(), CallError<HonourVoteError>>;
 
     /// Asks the user to withdraw their vote on `subject` and submits the clear once they confirm.
+    /// The same rules as `vote` apply.
     fn clear(subject: HonourSubject) -> Result<(), CallError<HonourClearError>>;
 
     /// Streams the status of the latest vote or clear on `subject` that this product started on this Host.
+    /// A new vote or clear on `subject` replaces the one it reports. Each status carries the operation's action, so a product can tell which one it reports.
     fn status_subscribe(subject: HonourSubject) -> Subscription<HonourStatus, CallError<HonourStatusError>>;
 }
 
@@ -130,19 +134,19 @@ The subject id on chain is:
 blake2_256("honour/subject/product:" ++ name)
 ```
 
-`name` is the full dotNS name, lower-cased, such as `chess.dot`: the label, `.` and the network suffix. A `Person` subject can come later with the prefix `honour/subject/person:`. The subject doesn't contain the product that requests the vote or a category, because each of those would split one subject's score into several.
+`name` is the subject's `ProductId` in its normalized form, trimmed and in ASCII lower case, such as `chess.dot`. A `Person` subject can come later with the prefix `honour/subject/person:`. The subject doesn't contain the product that requests the vote or a category, because each of those would split one subject's score into several.
 
-The core parses the name as a `ProductId` when it decodes the request, so a name that is not a dotNS name fails with `MalformedFrame`, as for any other request field that contains a product id. The Host rejects a development `localhost` id with `InvalidSubject` and shows the name on the sheet.
+The core parses the name as a `ProductId` when it decodes the request, so a name that is not a dotNS name fails with `MalformedFrame`, as for any other request field that contains a product id. The Host rejects a development `localhost` id with `InvalidSubject`, doesn't check that dotNS serves the name, and shows the name on the sheet.
 
 ### Vote and clear
 
 - The Host on the device that holds the personhood key derives the subject alias and the 256 point aliases (the point aliases can be cached), and reads `Points` with them.
 - `InvalidSubject`, `Unreachable`, and `InProgress` for an operation of the same product come back without a sheet. Every other error comes after the user has seen a sheet that states it, so a product can't probe the user's votes or personhood by calling repeatedly.
 - A vote in the other direction moves the point that holds the user's vote, after the sheet offers the change.
-- A new vote takes a free point. If no point is free, the sheet preselects the movable point used longest ago, states the vote that point removes, and lets the user pick another. The chain stores only the subject id of that vote, so the sheet shows its direction and time but not its subject.
+- A new vote takes a free point. If no point is free, the Host takes the movable point used longest ago, and the sheet states the vote that point removes. The chain stores only the subject id of that vote, so the sheet shows its direction and time but not its subject.
 - A clear proves over the context of the point that holds the vote.
 - The Host doesn't pick a point that another of the user's votes or clears in progress uses, because the chain would reject the second one after the user confirmed it.
-- Once the user confirms, the Host builds the call, proves it and registers the transaction with the transaction durability engine. The same database write checks that no vote or clear on the subject or on its point is in progress. Then `vote` or `clear` returns.
+- Once the user confirms, the Host builds the call, proves it and registers the transaction with the transaction durability engine. The same database write checks that no vote or clear on the subject or on its point is in progress. Then `vote` or `clear` returns. A product that cancels the call after the user confirms gets `Cancelled`, and the transaction still goes through.
 
 ### Status
 
@@ -153,7 +157,7 @@ A forwarding Host reads each status from the paired device with one request, whi
 ### Failure and recovery
 
 - The engine follows the transaction until a finalized block includes it or its call expires. It moves `InBlock` back to `Pending` when a reorg removes the block. `Done` comes only at finalization.
-- A crash before the registration write submits nothing and leaves the status `None`, so the product can call `vote` again. After the write, the engine resumes tracking on restart.
+- A crash before the registration write submits nothing. The status stays that of the previous vote or clear on the subject, or `None` without one, and its action shows that the new one didn't register, so the product can call `vote` again. After the write, the engine resumes tracking on restart.
 - After an account recovery on a new device, votes stay on chain and the status reports `None`. The Host doesn't read statuses back from the chain: it would have to tell a product the user's vote on any subject it asks about, which is problem 1 below.
 
 ### Permission model
