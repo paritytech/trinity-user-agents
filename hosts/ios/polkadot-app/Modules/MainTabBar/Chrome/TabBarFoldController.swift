@@ -41,6 +41,8 @@ final class TabBarFoldController {
     private var peek = DockletPeek()
     /// The wake-up that starts the peek after its delay.
     private var peekTask: Task<Void, Never>?
+    /// The wake-up that lands a quiet tuck when its render-server copy ends.
+    private var settleCopyTask: Task<Void, Never>?
     /// A finger is on the bar, from the start of a drag to its release.
     private var isDragging = false
     private var displayLink: CADisplayLink?
@@ -69,6 +71,7 @@ final class TabBarFoldController {
             displayLink?.invalidate()
             autoHideTask?.cancel()
             peekTask?.cancel()
+            settleCopyTask?.cancel()
         }
     }
 
@@ -181,6 +184,7 @@ final class TabBarFoldController {
         guard isReduceMotionEnabled, motion.isSettling else {
             return
         }
+        stopSettling()
         motion.snap(to: motion.destination)
         syncContentFade()
         writeTransform(dockletTransform())
@@ -347,22 +351,26 @@ private extension TabBarFoldController {
         displayLink = link
     }
 
-    /// Stops the display link and removes a render-server copy. The copy may have run ahead of the last tick, so
+    /// Stops the display link, or the render-server copy and its wake-up. The copy runs on the spring's clock, so
     /// the settle first moves to the present, which is the pose on screen.
     func stopSettling() {
         displayLink?.invalidate()
         displayLink = nil
+        settleCopyTask?.cancel()
+        settleCopyTask = nil
         if foldSurface.layer.stopDockletSettleCopy() {
             advanceSettle(to: CACurrentMediaTime())
         }
     }
 
     /// Plays the quiet tuck's poses on the render server, on the spring's clock, which the first tick starts.
-    /// The Edge glow fades in over the same time.
+    /// No display link ticks meanwhile: one wake-up at the copy's end lands the settle. The Edge glow fades in
+    /// over the same time.
     func playSettleCopy(from now: TimeInterval) {
         _ = motion.tick(now: now)
         let frames = motion.settleFrames(from: now, interval: Self.settleCopyFrameInterval)
         guard frames.count > 1 else {
+            startSettling()
             return
         }
         let duration = Double(frames.count - 1) * Self.settleCopyFrameInterval
@@ -372,6 +380,18 @@ private extension TabBarFoldController {
             from: now
         )
         outputs.glow(motion.edgeGlowRect(geometry: geometry), isKeyboardUp ? .fadeOut : .fadeIn(duration))
+        settleCopyTask = Task.delayed(by: duration) { [weak self] in
+            self?.settleCopyEnded()
+        }
+    }
+
+    /// Lands the settle once its copy has played. A settle still short of its rest finishes on the display link.
+    func settleCopyEnded() {
+        settleCopyTask = nil
+        stopSettling()
+        if motion.isSettling {
+            startSettling()
+        }
     }
 
     func tickSettle(at time: CFTimeInterval) {
@@ -411,13 +431,10 @@ private extension TabBarFoldController {
     }
 
     /// The only writer of the chrome's transform. The Edge glow and Grab zone follow the same progress. While the
-    /// keyboard is up, neither is shown. While a render-server copy plays, the glow runs its own fade, which a write
-    /// here would cancel.
+    /// keyboard is up, neither is shown.
     func writeTransform(_ transform: CGAffineTransform) {
         foldSurface.transform = transform
-        if !foldSurface.layer.isPlayingDockletSettleCopy {
-            outputs.glow(motion.edgeGlowRect(geometry: geometry), isKeyboardUp ? .fadeOut : glowOpacity)
-        }
+        outputs.glow(motion.edgeGlowRect(geometry: geometry), isKeyboardUp ? .fadeOut : glowOpacity)
         let showsGrabZone = motion.destination == .tucked && !isKeyboardUp
         outputs.grabZone(showsGrabZone ? motion.grabZoneRect(geometry: geometry) : .zero)
     }
@@ -471,13 +488,15 @@ private extension TabBarFoldController {
         pendingTuckKind = kind
         commit(.tucked)
         cancelFoldAnimator()
+        stopSettling()
         let now = CACurrentMediaTime()
         motion.quietSettle(to: .tucked, now: now, reduceMotion: isReduceMotionEnabled)
         syncContentFade()
-        if !isReduceMotionEnabled {
+        if isReduceMotionEnabled {
+            startSettling()
+        } else {
             playSettleCopy(from: now)
         }
-        startSettling()
         rescheduleAutoHide()
     }
 
