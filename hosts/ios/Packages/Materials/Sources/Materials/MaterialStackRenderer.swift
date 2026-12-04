@@ -48,6 +48,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     @ObservationIgnored private var noise: MTLTexture?
     @ObservationIgnored private var base: MTLTexture?
     @ObservationIgnored private var scratch: [MTLTexture] = []
+    @ObservationIgnored private var scratchSize: (width: Int, height: Int)?
 
     /// `images` holds every image argument of `layers`, loaded and checked.
     init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages, noiseCache: MaterialNoiseCache) {
@@ -85,7 +86,10 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     }
 
     public func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture) {
-        guard let base, let noise, let context, let pingPong = scratchTextures(matching: target) else {
+        guard
+            let base, let noise, let context,
+            let pingPong = scratchTextures(matching: target, context: context)
+        else {
             clear(target, into: commandBuffer)
             return
         }
@@ -202,22 +206,18 @@ private extension MaterialStackRenderer {
         commandBuffer.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
     }
 
-    func scratchTextures(matching target: MTLTexture) -> [MTLTexture]? {
-        if let first = scratch.first, first.width == target.width, first.height == target.height {
+    func scratchTextures(matching target: MTLTexture, context: GPUContextProtocol) -> [MTLTexture]? {
+        if let scratchSize, scratchSize.width == target.width, scratchSize.height == target.height {
             return scratch
         }
-        guard let device = context?.device else { return nil }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba32Float,
+        guard let textures = try? context.scratchTextures(
+            for: .materials,
+            count: min(layers.count - 1, 2),
             width: target.width,
-            height: target.height,
-            mipmapped: false
-        )
-        descriptor.usage = [.renderTarget, .shaderRead]
-        descriptor.storageMode = .private
-        let textures = (0 ..< 2).compactMap { _ in device.makeTexture(descriptor: descriptor) }
-        guard textures.count == 2 else { return nil }
+            height: target.height
+        ) else { return nil }
         scratch = textures
+        scratchSize = (target.width, target.height)
         return textures
     }
 }

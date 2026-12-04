@@ -108,6 +108,11 @@ public protocol GPUContextProtocol: AnyObject, Sendable {
     /// A 32-bit float texture of `r32Float`, `rg32Float` or `rgba32Float`, the smallest holding `channels`, with the
     /// image's own RGBA values from 0 to 1, alpha not premultiplied.
     func texture(floatChannels channels: Int, from image: CGImage) throws -> MTLTexture
+
+    /// `rgba32Float` render targets a renderer of `family` draws into and reads back within one frame.
+    /// Renderers of one family and size share them, so nothing may be kept in them between frames.
+    /// They are freed once the last holder lets go.
+    func scratchTextures(for family: GPURendererFamily, count: Int, width: Int, height: Int) throws -> [MTLTexture]
 }
 
 public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
@@ -123,6 +128,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     private let coinageQueue: MTLCommandQueue
     private let pipelines = OSAllocatedUnfairLock(initialState: [GPUPipelineDescription: Task<Pipeline, Error>]())
     private let libraries = OSAllocatedUnfairLock(uncheckedState: [Bundle: MTLLibrary]())
+    private let scratch = OSAllocatedUnfairLock(uncheckedState: [ScratchKey: [WeakTexture]]())
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw GPUContextError.noDevice }
@@ -233,11 +239,36 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
         }
         return texture
     }
+
+    public func scratchTextures(
+        for family: GPURendererFamily,
+        count: Int,
+        width: Int,
+        height: Int
+    ) throws -> [MTLTexture] {
+        guard count > 0 else { return [] }
+        let key = ScratchKey(family: family, width: width, height: height)
+        return try scratch.withLockUnchecked { boxesByKey in
+            boxesByKey = boxesByKey.filter { _, boxes in boxes.contains { $0.texture != nil } }
+            var textures = boxesByKey[key, default: []].compactMap(\.texture)
+            while textures.count < count {
+                try textures.append(makeScratchTexture(width: width, height: height))
+            }
+            boxesByKey[key] = textures.map(WeakTexture.init)
+            return Array(textures.prefix(count))
+        }
+    }
 }
 
 /// Carries a compiled pipeline out of the task that built it. Pipeline states are immutable.
 private struct Pipeline: @unchecked Sendable {
     let state: MTLRenderPipelineState
+}
+
+private struct ScratchKey: Hashable {
+    let family: GPURendererFamily
+    let width: Int
+    let height: Int
 }
 
 private extension GPUContext {
@@ -351,6 +382,21 @@ private extension GPUContext {
             mipmapped: false
         )
         descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor) else {
+            throw GPUContextError.resourceUnavailable("texture")
+        }
+        return texture
+    }
+
+    func makeScratchTexture(width: Int, height: Int) throws -> MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba32Float,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = .private
         guard let texture = device.makeTexture(descriptor: descriptor) else {
             throw GPUContextError.resourceUnavailable("texture")
         }

@@ -44,6 +44,20 @@ struct MaterialNoiseCacheTests {
         #expect(generations.count(of: 1) == 2)
     }
 
+    @Test func anEvictedSeedWhoseTextureIsStillHeldDoesNotGenerateAgain() async throws {
+        let generations = GenerationLog()
+        let cache = try makeCache(generations)
+
+        let held = try await cache.texture(seed: 1)
+        for seed: UInt32 in 2 ... 5 {
+            _ = try await cache.texture(seed: seed)
+        }
+        let again = try await cache.texture(seed: 1)
+
+        #expect(generations.count(of: 1) == 1)
+        #expect(again === held)
+    }
+
     @Test func aFailedUploadIsNotKeptSoTheNextRequestTriesAgain() async throws {
         let generations = GenerationLog()
         let gpuContext = try #require(GPUContext.shared)

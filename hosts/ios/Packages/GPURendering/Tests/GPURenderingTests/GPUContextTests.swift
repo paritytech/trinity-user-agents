@@ -92,6 +92,46 @@ struct GPUContextTests {
         }
         #expect(readBack == [0, 0, 255, 128])
     }
+
+    @Test func aRendererFamilyAndSizeShareItsScratchTextures() throws {
+        let context = try GPUContext()
+
+        let first = try context.scratchTextures(for: .materials, count: 2, width: 8, height: 4)
+        let second = try context.scratchTextures(for: .materials, count: 2, width: 8, height: 4)
+
+        #expect(first.count == 2)
+        #expect(zip(first, second).allSatisfy { $0 === $1 })
+    }
+
+    @Test func aDifferentSizeGetsItsOwnScratchTextures() throws {
+        let context = try GPUContext()
+
+        let small = try context.scratchTextures(for: .materials, count: 1, width: 8, height: 4)
+        let large = try context.scratchTextures(for: .materials, count: 1, width: 16, height: 4)
+
+        #expect(small[0] !== large[0])
+    }
+
+    @Test func noScratchTexturesAreMadeForCountZero() throws {
+        let context = try GPUContext()
+
+        let textures = try context.scratchTextures(for: .materials, count: 0, width: 8, height: 4)
+
+        #expect(textures.isEmpty)
+    }
+
+    @Test func scratchTexturesAreFreedOnceNoRendererHoldsThem() throws {
+        let context = try GPUContext()
+        weak var released: MTLTexture?
+        try autoreleasepool {
+            let textures = try context.scratchTextures(for: .materials, count: 2, width: 8, height: 4)
+            released = textures[0]
+        }
+
+        #expect(released == nil)
+        let again = try context.scratchTextures(for: .materials, count: 2, width: 8, height: 4)
+        #expect(again.count == 2)
+    }
 }
 
 private extension GPUContextTests {

@@ -39,17 +39,35 @@ struct MaterialStackRendererTests {
         #expect(top.red > top.blue)
         #expect(bottom.blue > bottom.red)
     }
+
+    @Test func aTwoLayerStackStillDrawsTheBaseTopRowAtTheTop() async throws {
+        let gpu = try #require(GPUContext.shared)
+        let fragment = try OrientationLayerFixture.source("orientation.fragment")
+        let renderer = try makeRenderer(fragment: fragment, layerCount: 2)
+        try await renderer.prepare(context: gpu)
+        try renderer.setBase(twoRowBase())
+        let target = try makeTarget(on: gpu)
+        let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
+
+        renderer.encode(frame: GPUFrame(time: 0, motion: nil), into: commandBuffer, target: target)
+        try await completed(commandBuffer)
+
+        let top = blueAndRed(of: target, row: 0)
+        let bottom = blueAndRed(of: target, row: 1)
+        #expect(top.red > top.blue)
+        #expect(bottom.blue > bottom.red)
+    }
 }
 
 private extension MaterialStackRendererTests {
-    func makeRenderer(fragment: String) throws -> MaterialStackRenderer {
+    func makeRenderer(fragment: String, layerCount: Int = 1) throws -> MaterialStackRenderer {
         let gpu = try #require(GPUContext.shared)
         let noiseCache = MaterialNoiseCache(
             generate: { _ in Data([0]) },
             upload: { bytes in try gpu.texture(r8: bytes, width: 1, height: 1) }
         )
         return try MaterialStackRenderer(
-            layers: [OrientationLayerFixture.layer(material: 0, fragment: fragment)],
+            layers: (0 ..< layerCount).map { _ in try OrientationLayerFixture.layer(material: 0, fragment: fragment) },
             noiseSeed: 0,
             images: [:],
             noiseCache: noiseCache

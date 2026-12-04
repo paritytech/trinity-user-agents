@@ -16,6 +16,8 @@ public actor MaterialNoiseCache {
     private var textures: [UInt32: Task<MTLTexture, Error>] = [:]
     /// Least recently used first.
     private var recentSeeds: [UInt32] = []
+    /// Held weakly, so a texture evicted from `textures` is reused for as long as a caller still holds it.
+    private var weakTextures: [UInt32: WeakTexture] = [:]
 
     init(generate: @escaping Generate = { materialNoise(seed: $0) }, upload: @escaping Upload) {
         self.generate = generate
@@ -27,14 +29,19 @@ public actor MaterialNoiseCache {
             markUsed(seed)
             return try await existing.value
         }
+        removeReleasedTextures()
+        if let held = weakTextures[seed]?.texture {
+            keep(seed, Task<MTLTexture, Error> { held })
+            return held
+        }
         let generate = generate
         let upload = upload
         let task = Task.detached { try upload(generate(seed)) }
-        textures[seed] = task
-        recentSeeds.append(seed)
-        evictOldest()
+        keep(seed, task)
         do {
-            return try await task.value
+            let texture = try await task.value
+            weakTextures[seed] = WeakTexture(texture)
+            return texture
         } catch {
             forget(seed, ifStill: task)
             throw error
@@ -57,6 +64,16 @@ private extension MaterialNoiseCache {
     func markUsed(_ seed: UInt32) {
         recentSeeds.removeAll { $0 == seed }
         recentSeeds.append(seed)
+    }
+
+    func keep(_ seed: UInt32, _ task: Task<MTLTexture, Error>) {
+        textures[seed] = task
+        recentSeeds.append(seed)
+        evictOldest()
+    }
+
+    func removeReleasedTextures() {
+        weakTextures = weakTextures.filter { $0.value.texture != nil }
     }
 
     /// A failed texture is not kept, so the next request for its seed tries again. The seed may meanwhile have been
