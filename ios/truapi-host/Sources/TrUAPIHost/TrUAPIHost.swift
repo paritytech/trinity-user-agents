@@ -1148,29 +1148,23 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         inner.notifyContactsChanged()
     }
 
-    /// Follow the published descriptor of the stack the runtime runs. While
-    /// the app runs, the runtime fetches it with URLSession on the core's
-    /// schedule and whenever the app returns to the foreground. It reports
-    /// the current status to `stack`, then the status each time it changes.
+    /// Follow the stack's published descriptor, fetched on the core's schedule
+    /// and when the app returns to the foreground.
     ///
-    /// Set-once: answers whether this call installed it. A runtime without it
-    /// stays on the descriptor it started from. The runtime holds `stack`
-    /// until it is released, so hold the runtime weakly from it.
+    /// Only the first call installs; returns whether this one did. The runtime
+    /// keeps `stack` alive, so `stack` must hold the runtime weakly.
     @discardableResult
     public func setStack(_ stack: StackHostBridge) -> Bool {
         inner.setStackCallbacks(callbacks: StackCallbackAdapter(bridge: stack))
     }
 
-    /// The stack the runtime runs: its descriptor, whether it is stale or has
-    /// shut down, whether a newer copy waits for the runtime's next start,
-    /// and where its chains answered differently from the descriptor.
+    /// The current status of the stack the runtime runs.
     public func stackStatus() -> StackStatus {
         inner.stackStatus()
     }
 
-    /// Fetch the stack's descriptor now. Returns at once. A status the fetch
-    /// changes arrives through ``StackHostBridge/stackChanged(status:)``.
-    /// Nothing is fetched before ``setStack(_:)``.
+    /// Fetch the descriptor now without waiting. Does nothing before
+    /// ``setStack(_:)``.
     public func refreshStack() {
         inner.refreshStack()
     }

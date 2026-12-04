@@ -48,8 +48,7 @@ struct StackCallbackAdapterTests {
         #expect(error == .Rejected(reason: "the server answered HTTP 503"))
     }
 
-    /// The descriptor's URL rules hold for the URL the stack's link names, not
-    /// for wherever that server points.
+    /// The descriptor's URL rules cover only the URL in the stack's link.
     @Test
     func aRedirectIsNotFollowed() async throws {
         let elsewhere = "https://elsewhere.example/trinity-stack.json"
@@ -79,8 +78,7 @@ private final class IgnoredStatus: StackHostBridge {
     func stackChanged(status _: StackStatus) {}
 }
 
-/// Answers every request of a session built with it, as `answer` was last
-/// told to, and records each request it saw.
+/// Answers each request with the last `answer` handler and records it.
 private final class StubServer: URLProtocol {
     struct Answer {
         var status: Int
