@@ -682,6 +682,9 @@ export type PermissionAuthorizationRequest =
   | { tag: "IdentityDisclosure"; value?: undefined }
   /**
    * Product-scoped permission to access another product's account context.
+   *
+   * One decision covers every executable of both products, so any executable
+   * id of either names the same decision.
    */
   | { tag: "AccountAccess"; value: { targetProductId: ProductId } }
   /**
