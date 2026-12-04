@@ -1,3 +1,7 @@
+import enum TrUAPIHost.HonourAction
+import enum TrUAPIHost.HonourNotice
+import enum TrUAPIHost.HonourVoteRemoval
+import enum TrUAPIHost.HonourSheet
 import struct TrUAPIHost.ProductId
 import Foundation_iOS
 import PolkadotUI
@@ -21,6 +25,7 @@ enum TrUAPIActionPromptViewFactory {
         let title: String
         let body: String
         let iconName: String
+        var isNotice = false
         switch context.request {
         case let .productSubtree(productId):
             title = String(localized: .Products.actionProductSubtreeTitle)
@@ -36,24 +41,34 @@ enum TrUAPIActionPromptViewFactory {
                 destination: destination
             )
             iconName = "square.stack.3d.up"
+        case let .honour(productId, subject, action, sheet):
+            title = makeHonourTitle(action)
+            body = makeHonourRequestLine(productId: productId.rawValue, subject: subject, action: action)
+                + "\n\n" + makeHonourStateLine(sheet)
+            iconName = makeHonourIconName(action)
+            if case .notice = sheet { isNotice = true }
         }
 
         let icon = UIImage(systemName: iconName, withConfiguration: UIImage.SymbolConfiguration(
             pointSize: 60, weight: .regular
         ))?.withTintColor(.fgPrimary, renderingMode: .alwaysOriginal)
+        let mainTitle = isNotice ? String(localized: .Common.close) : String(localized: .Common.confirm)
 
         return TitleDetailsSheetViewModel(
             graphics: icon,
             title: LocalizableResource { _ in title },
             message: LocalizableResource { _ in .normal(body) },
             mainAction: MessageSheetAction(
-                title: LocalizableResource { _ in String(localized: .Common.confirm) },
+                title: LocalizableResource { _ in mainTitle },
+                // Closing a notice answers true, since the core returns the notice's reason to the product only then.
                 handler: { context.deliver(true) }
             ),
-            secondaryAction: MessageSheetAction(
-                title: LocalizableResource { _ in String(localized: .Common.reject) },
-                handler: { context.deliver(false) }
-            )
+            secondaryAction: isNotice
+                ? nil
+                : MessageSheetAction(
+                    title: LocalizableResource { _ in String(localized: .Common.reject) },
+                    handler: { context.deliver(false) }
+                )
         )
     }
 
@@ -96,5 +111,74 @@ enum TrUAPIActionPromptViewFactory {
                 owner: owner
             ))
         }
+    }
+}
+
+private extension TrUAPIActionPromptViewFactory {
+    static func makeHonourTitle(_ action: HonourAction) -> String {
+        switch action {
+        case .vote: String(localized: .Products.actionHonourVoteTitle)
+        case .clear: String(localized: .Products.actionHonourClearTitle)
+        }
+    }
+
+    static func makeHonourRequestLine(productId: String, subject: String, action: HonourAction) -> String {
+        switch action {
+        case .vote(.up):
+            String(localized: .Products.actionHonourVoteUpBody(productId: productId, subject: subject))
+        case .vote(.down):
+            String(localized: .Products.actionHonourVoteDownBody(productId: productId, subject: subject))
+        case .clear:
+            String(localized: .Products.actionHonourClearBody(productId: productId, subject: subject))
+        }
+    }
+
+    static func makeHonourIconName(_ action: HonourAction) -> String {
+        switch action {
+        case .vote(.up): "hand.thumbsup"
+        case .vote(.down): "hand.thumbsdown"
+        case .clear: "hand.raised.slash"
+        }
+    }
+
+    static func makeHonourStateLine(_ sheet: HonourSheet) -> String {
+        switch sheet {
+        case let .confirm(removal): makeConfirmLine(removal)
+        case let .notice(reason): makeNoticeLine(reason)
+        }
+    }
+
+    static func makeConfirmLine(_ removal: HonourVoteRemoval?) -> String {
+        switch removal {
+        case nil:
+            String(localized: .Products.actionHonourStateNew)
+        case let .thisSubject(.up, voteTime)?:
+            String(localized: .Products.actionHonourStateRemoveThisUp(date: formatDate(voteTime)))
+        case let .thisSubject(.down, voteTime)?:
+            String(localized: .Products.actionHonourStateRemoveThisDown(date: formatDate(voteTime)))
+        case let .otherSubject(.up, voteTime)?:
+            String(localized: .Products.actionHonourStateRemoveOtherUp(date: formatDate(voteTime)))
+        case let .otherSubject(.down, voteTime)?:
+            String(localized: .Products.actionHonourStateRemoveOtherDown(date: formatDate(voteTime)))
+        }
+    }
+
+    static func makeNoticeLine(_ reason: HonourNotice) -> String {
+        switch reason {
+        case .alreadyVoted: String(localized: .Products.actionHonourStateAlready)
+        case let .changeTooSoon(availableAt):
+            String(localized: .Products.actionHonourStateChangeTooSoon(date: formatDate(availableAt)))
+        case let .noPointAvailable(availableAt):
+            String(localized: .Products.actionHonourStateNoPoint(date: formatDate(availableAt)))
+        case .notVoted: String(localized: .Products.actionHonourStateNotVoted)
+        case let .clearTooSoon(availableAt):
+            String(localized: .Products.actionHonourStateClearTooSoon(date: formatDate(availableAt)))
+        case .inProgress: String(localized: .Products.actionHonourStateInProgress)
+        case .notEligible: String(localized: .Products.actionHonourStateNotEligible)
+        }
+    }
+
+    static func formatDate(_ seconds: UInt64) -> String {
+        Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .shortened)
     }
 }
