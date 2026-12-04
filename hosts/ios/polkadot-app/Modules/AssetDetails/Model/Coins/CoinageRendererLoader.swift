@@ -28,8 +28,8 @@ protocol CoinageRendererLoading: AnyObject, Sendable {
 /// with that instance. When the last holder lets go, the renderer is freed, and the next `load`
 /// builds a new one, which costs the asset load again.
 ///
-/// Callers get the renderer when it is ready and draw nothing until then, which is a frame or two
-/// of an empty strip rather than a frozen tap.
+/// Callers get the renderer when it is ready and draw nothing until then. With no holder, that is
+/// a whole build of an empty strip rather than a frozen tap.
 ///
 /// Views take ``shared`` unless a test hands them something else.
 final class CoinageRendererLoader: CoinageRendererLoading, @unchecked Sendable {

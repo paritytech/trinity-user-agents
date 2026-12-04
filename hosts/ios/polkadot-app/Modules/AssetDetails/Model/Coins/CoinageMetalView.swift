@@ -18,6 +18,8 @@ final class CoinageFieldView: UIView {
     var onWindow: ((CGFloat, CGFloat, CGFloat) -> Void)?
     /// Whether any part of the field is on screen, reported only when that changes.
     var onVisibility: ((Bool) -> Void)?
+    /// Whether the field is in a window, reported each time it moves to one or leaves.
+    var onWindowPresence: ((Bool) -> Void)?
 
     private var pinned: CGFloat = 0
     private var lastClear: (CGFloat, CGFloat) = (0, 0)
@@ -38,6 +40,7 @@ final class CoinageFieldView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         offsetWatch = nil
+        onWindowPresence?(window != nil)
 
         guard window != nil else {
             reportVisibility(false)
