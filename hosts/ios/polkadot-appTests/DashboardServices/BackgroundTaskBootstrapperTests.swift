@@ -24,7 +24,7 @@ struct BackgroundTaskBootstrapperTests {
         #expect(readiness == .dashboard)
     }
 
-    @Test func notReadyWithoutCachedTld() async {
+    @Test func notReadyWithoutATld() async {
         let bootstrapper = makeBootstrapper(tld: nil)
 
         let readiness = await bootstrapper.waitWhenReady(deadline: .seconds(5))

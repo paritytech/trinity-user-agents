@@ -2,20 +2,20 @@ import Foundation
 
 public protocol ProductHostProviding: Sendable {
     /// Sync construction from an already-suffixed host string.
-    /// Returns nil while the TLD is unknown, and kicks a background refresh.
+    /// Returns nil when the TLD is unavailable.
     func host(rawString: String) -> ProductHost?
     func host(url: URL) -> ProductHost?
     func host(navigationDestination: String) -> ProductHost?
     func page(url: URL) -> ProductPage?
     func page(navigationDestination: String) -> ProductPage?
 
-    /// Sync construction from a bare label ("browse"); appends the chain TLD first.
+    /// Sync construction from a bare label ("browse"); appends the stack's TLD first.
     func host(label: String) -> ProductHost?
 
-    /// Awaits the TLD, then constructs from a bare label. For gated entry points.
+    /// Constructs from a bare label, and throws when the TLD is unavailable. For gated entry points.
     func resolveHost(label: String) async throws -> ProductHost?
 
-    /// Awaits the TLD, then constructs from an already-suffixed host string.
+    /// Constructs from an already-suffixed host string, and throws when the TLD is unavailable.
     func resolveHost(rawString: String) async throws -> ProductHost?
 }
 
@@ -51,12 +51,12 @@ public final class ProductHostFactory: ProductHostProviding {
     }
 
     public func resolveHost(label: String) async throws -> ProductHost? {
-        let tld = try await tldProvider.currentTldElseResolve()
+        let tld = try tldProvider.currentTldOrError()
         return ProductHost(name: label, root: tld)
     }
 
     public func resolveHost(rawString: String) async throws -> ProductHost? {
-        let tld = try await tldProvider.currentTldElseResolve()
+        let tld = try tldProvider.currentTldOrError()
         return ProductHost.parse(rawString, tld: tld)
     }
 }

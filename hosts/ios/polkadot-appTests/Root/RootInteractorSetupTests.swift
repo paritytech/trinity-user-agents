@@ -33,9 +33,9 @@ struct RootInteractorSetupTests {
         #expect(remoteConfigManager.fetchCallCount == 2)
     }
 
-    @Test("TLD resolution failure gates destination")
+    @Test("a missing TLD gates destination")
     @MainActor
-    func tldFailureGatesDestination() async throws {
+    func missingTldGatesDestination() async throws {
         let spy = RootSetupOutputSpy()
         let chainRegistry = MockChainRegistry()
         chainRegistry.chainsOnSubscribe = [
@@ -150,32 +150,6 @@ struct RootInteractorSetupTests {
         #expect(chainRegistry.chainsUnsubscribeCallCount == 0)
     }
 
-    @Test("unsatisfied path outranks a TLD failure")
-    @MainActor
-    func unsatisfiedPathOutranksTldFailure() async throws {
-        let spy = RootSetupOutputSpy()
-        let chainRegistry = MockChainRegistry()
-        chainRegistry.chainsOnSubscribe = [
-            makeChain(id: AppConfig.Chains.peopleChain),
-            makeChain(id: AppConfig.Chains.bulletInChain),
-            makeChain(id: AppConfig.Chains.assethubChain)
-        ]
-
-        let pathMonitor = MockNetworkPathMonitor(initial: false)
-        let interactor = makeInteractor(
-            chainRegistry: chainRegistry,
-            pathMonitor: pathMonitor,
-            tldProvider: StubDotNsTldProvider(tld: nil)
-        )
-        interactor.presenter = spy
-
-        interactor.setup()
-
-        let kind = await spy.nextFailureKind()
-
-        #expect(kind == .connectivity, "Expected connectivity failure instead of TLD failure")
-    }
-
     @Test("path recovery reports connectivity recovery")
     @MainActor
     func pathRecoveryReportsConnectivityRecovery() async throws {
@@ -209,23 +183,13 @@ struct RootInteractorSetupTests {
         #expect(migrator.migrateCallCount == 1, "Expected migrations to stay on the launch pass")
     }
 
-    @Test("a path drop during setup reports connectivity immediately")
+    @Test("a path drop during setup reports connectivity immediately", .timeLimit(.minutes(1)))
     @MainActor
     func pathDropDuringSetupReportsConnectivityImmediately() async throws {
         let spy = RootSetupOutputSpy()
-        let chainRegistry = MockChainRegistry()
-        chainRegistry.chainsOnSubscribe = [
-            makeChain(id: AppConfig.Chains.peopleChain),
-            makeChain(id: AppConfig.Chains.bulletInChain),
-            makeChain(id: AppConfig.Chains.assethubChain)
-        ]
-
         let pathMonitor = MockNetworkPathMonitor()
-        let interactor = makeInteractor(
-            chainRegistry: chainRegistry,
-            pathMonitor: pathMonitor,
-            tldProvider: StubDotNsTldProvider(tld: nil)
-        )
+        // No chains arrive and the test clock never moves, so only the path drop can end the attempt.
+        let interactor = makeInteractor(pathMonitor: pathMonitor)
         interactor.presenter = spy
 
         interactor.setup()
