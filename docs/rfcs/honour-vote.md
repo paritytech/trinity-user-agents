@@ -44,7 +44,7 @@ trait Honour {
     /// Asks the user to vote on `subject` and submits the vote once they confirm.
     /// Returns once the transaction is registered. `status_subscribe` follows it.
     /// One vote or clear per subject runs at a time: while one has no final status, this call fails with `InProgress`.
-    /// A cancel stops the call only until the user confirms. After that the vote goes through, and `status_subscribe` reports it.
+    /// A cancel stops the call only until the user confirms. After that the Host still submits the vote, and `status_subscribe` reports it.
     fn vote(subject: HonourSubject, direction: HonourDirection) -> Result<(), CallError<HonourVoteError>>;
 
     /// Asks the user to withdraw their vote on `subject` and submits the clear once they confirm.
@@ -52,7 +52,7 @@ trait Honour {
     fn clear(subject: HonourSubject) -> Result<(), CallError<HonourClearError>>;
 
     /// Streams the status of the latest vote or clear on `subject` that this product started on this Host.
-    /// A new vote or clear on `subject` replaces the one it reports. Each status carries the operation's action, so a product can tell which one it reports.
+    /// A new vote or clear on `subject` replaces the one it reports. Each status carries the operation's action.
     fn status_subscribe(subject: HonourSubject) -> Subscription<HonourStatus, CallError<HonourStatusError>>;
 }
 
@@ -146,7 +146,7 @@ The core parses the name as a `ProductId` when it decodes the request, so a name
 - A new vote takes a free point. If no point is free, the Host takes the movable point used longest ago, and the sheet states the vote that point removes. The chain stores only the subject id of that vote, so the sheet shows its direction and time but not its subject.
 - A clear proves over the context of the point that holds the vote.
 - The Host doesn't pick a point that another of the user's votes or clears in progress uses, because the chain would reject the second one after the user confirmed it.
-- Once the user confirms, the Host builds the call, proves it and registers the transaction with the transaction durability engine. The same database write checks that no vote or clear on the subject or on its point is in progress. Then `vote` or `clear` returns. A product that cancels the call after the user confirms gets `Cancelled`, and the transaction still goes through.
+- Once the user confirms, the Host builds the call, proves it and registers the transaction with the transaction durability engine. The same database write checks that no vote or clear on the subject or on its point is in progress. Then `vote` or `clear` returns. A product that cancels the call after the user confirms gets `Cancelled`, and the Host still submits the transaction.
 
 ### Status
 
@@ -157,7 +157,7 @@ A forwarding Host reads each status from the paired device with one request, whi
 ### Failure and recovery
 
 - The engine follows the transaction until a finalized block includes it or its call expires. It moves `InBlock` back to `Pending` when a reorg removes the block. `Done` comes only at finalization.
-- A crash before the registration write submits nothing. The status stays that of the previous vote or clear on the subject, or `None` without one, and its action shows that the new one didn't register, so the product can call `vote` again. After the write, the engine resumes tracking on restart.
+- A crash before the registration write doesn't submit anything. The status stays that of this product's previous vote or clear on the subject, or `None` without one. When the previous action differs from the new one, the product can tell that the new one didn't register and call `vote` again. When they match, for example a vote up after another product cleared the user's earlier vote up, the status alone doesn't tell them apart. After the write, the engine resumes tracking on restart.
 - After an account recovery on a new device, votes stay on chain and the status reports `None`. The Host doesn't read statuses back from the chain: it would have to tell a product the user's vote on any subject it asks about, which is problem 1 below.
 
 ### Permission model
