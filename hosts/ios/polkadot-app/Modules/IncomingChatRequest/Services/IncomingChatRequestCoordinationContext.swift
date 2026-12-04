@@ -77,7 +77,14 @@ actor IncomingChatRequestCoordinationContext {
             return
         }
 
-        if let contact = contactsById[incomingRequest.peerAccountId] {
+        // Read from storage rather than contactsById, which the contacts stream refreshes only after
+        // a write. A burst of requests from one peer, as a full sync delivers, must see the contact
+        // and request the previous one stored, so that only the newest request is kept.
+        let storedContact = try await contactsStorageService
+            .getContact(by: incomingRequest.peerAccountId)
+            .asyncExecute()
+
+        if let contact = storedContact {
             guard contact.ownKeyId == ownKeyId else {
                 throw HandleError.ownKeyIdNotMatch(contact.username)
             }
