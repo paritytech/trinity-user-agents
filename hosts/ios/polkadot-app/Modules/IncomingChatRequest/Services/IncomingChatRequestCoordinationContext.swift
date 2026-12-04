@@ -225,6 +225,10 @@ private extension IncomingChatRequestCoordinationContext {
         } else {
             // peer replaced previous request
             guard remoteRequest.message.timestamp > existingIncomingRequest.timestamp else {
+                // Kept as cancelled so a replay of this older request is not auto-accepted once the newer one is.
+                if try await ensureNoLocalRequest(remoteRequest) {
+                    try await requestStoreService.storeCancelledRequest(remoteRequest)
+                }
                 return
             }
 
