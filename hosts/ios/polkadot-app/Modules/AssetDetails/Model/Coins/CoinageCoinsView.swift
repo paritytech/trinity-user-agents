@@ -241,6 +241,7 @@ extension CoinageCoinsView {
             tilt.stop()
             systemStateToken = nil
             view = nil
+            renderer = nil
         }
 
         func visibilityChanged(_ visible: Bool) {
