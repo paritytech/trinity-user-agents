@@ -6,7 +6,6 @@ final class WalletMainInteractor {
 
     private let pocketPrewarmer: PocketPrewarmer
     private let pocket: ProductPocketService?
-    private let tldProvider: DotNsTldProviding
     private let hostProvider: ProductHostProviding
     private let remoteConfig: RemoteConfigManaging
     private var resolutionTask: Task<Void, Never>?
@@ -16,13 +15,11 @@ final class WalletMainInteractor {
     init(
         pocketPrewarmer: PocketPrewarmer,
         pocket: ProductPocketService?,
-        tldProvider: DotNsTldProviding,
         hostProvider: ProductHostProviding,
         remoteConfig: RemoteConfigManaging
     ) {
         self.pocketPrewarmer = pocketPrewarmer
         self.pocket = pocket
-        self.tldProvider = tldProvider
         self.hostProvider = hostProvider
         self.remoteConfig = remoteConfig
     }
@@ -54,14 +51,12 @@ extension WalletMainInteractor: WalletMainInteractorInputProtocol {
 }
 
 private extension WalletMainInteractor {
-    /// The collectibles page is the stash product on the active network. The
-    /// tab asks once, so the network is waited for rather than given up on.
+    /// The collectibles page is the stash product on the active network.
     func showCollectibles() {
         guard remoteConfig.syncedCollectiblesEnabled() else { return }
 
-        resolutionTask = Task { [weak presenter, tldProvider, hostProvider] in
+        resolutionTask = Task { [weak presenter, hostProvider] in
             guard
-                await tldProvider.tldRetrying() != nil,
                 let host = hostProvider.host(label: AppConfig.DotNs.dotNsCollectibles),
                 let presenter
             else { return }

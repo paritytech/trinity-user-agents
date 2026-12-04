@@ -3,8 +3,8 @@ import KeyDerivation
 import Individuality
 import Products
 
-/// Resolves personhood ring-VRF key managers against the cached DotNs TLD. Throws if the TLD is
-/// missing (can't happen after onboarding, where the TLD is resolved and cached).
+/// Resolves personhood ring-VRF key managers against the build's DotNs TLD. Throws if the TLD is
+/// missing, which the root screen rules out before onboarding.
 protocol BandersnatchManagerRepositoryProtocol {
     func fullPerson() throws -> BandersnatchKeyManager
     func litePerson() throws -> BandersnatchKeyManager

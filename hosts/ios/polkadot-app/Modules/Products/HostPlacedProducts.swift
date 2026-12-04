@@ -12,9 +12,8 @@ enum HostPlacedProducts {
         try hostPlacedChats(networkSuffix: tld)
     }
 
-    /// Read against the candidate's own TLD, so it answers without the chain read that listing
-    /// needs — the trick Pocket's `pinned(key:)` uses. An exact match, not a prefix test, so
-    /// `app.dim2.dot` is a different publisher and is not host-placed.
+    /// Read against the candidate's own TLD, as Pocket's `pinned(key:)` is. An exact match, not a
+    /// prefix test, so `app.dim2.dot` is a different publisher and is not host-placed.
     static func contains(productId: ProductId) -> Bool {
         let labels = productId.rawValue.split(separator: ".")
         guard labels.count > 1, let tld = labels.last else {
@@ -40,7 +39,7 @@ final class HostPlacedProductsProvider: HostPlacedProductsProviding, @unchecked 
 
     func placedProductIds() async -> [ProductId] {
         guard settingsManager.isHostPlacementEnabled,
-              let tld = try? await tldProvider.currentTldElseResolve() else {
+              let tld = tldProvider.currentTld() else {
             return []
         }
 

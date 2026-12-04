@@ -47,7 +47,7 @@ final class DebugProductsViewModel {
             downloadError = nil
 
             do {
-                let suffix = try await tldProvider.resolveTld()
+                let suffix = try tldProvider.currentTldOrError()
                 let product = try Product(
                     id: productIdFromName(name: UUID().uuidString, networkSuffix: suffix),
                     name: name

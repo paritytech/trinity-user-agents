@@ -65,7 +65,6 @@ private extension BackgroundTaskBootstrapper {
             return .configUnavailable
         }
 
-        // Not resolved over the network here: the root screen does that on first launch.
         guard dependencies.tldProvider.currentTld() != nil else {
             return .tldUnavailable
         }

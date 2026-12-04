@@ -76,7 +76,6 @@ final class ServiceCoordinator {
     let networkStatusService: NetworkStatusProviding
     let chainStatusProvider: ChainStatusProviding
     let truapiRuntimeProvider: TrUAPIHostRuntimeProviding
-    let tldProvider: DotNsTldProviding
     /// Held rather than looked up, so the session that started the Pocket is
     /// the one that stops it. Nil in a build without the products feature.
     let pocket: ProductPocketService
@@ -124,7 +123,6 @@ final class ServiceCoordinator {
         networkStatusService: NetworkStatusProviding,
         chainStatusProvider: ChainStatusProviding,
         truapiRuntimeProvider: TrUAPIHostRuntimeProviding,
-        tldProvider: DotNsTldProviding,
         pocket: ProductPocketService,
         logger: LoggerProtocol
     ) {
@@ -156,7 +154,6 @@ final class ServiceCoordinator {
         self.networkStatusService = networkStatusService
         self.chainStatusProvider = chainStatusProvider
         self.truapiRuntimeProvider = truapiRuntimeProvider
-        self.tldProvider = tldProvider
         self.pocket = pocket
         self.logger = logger
         self.paymentsSupport = paymentsSupport
@@ -172,8 +169,7 @@ extension ServiceCoordinator {
     static func createDefault(spaFlowState: SPAFlowState) -> ServiceCoordinator? {
         let walletRepo: WalletManagerRepositoryProtocol = .shared
 
-        // The dashboard is only reachable after onboarding cached the TLD, so built-in accounts
-        // resolve synchronously here.
+        // The dashboard is only reachable when the build has a TLD, which built-in accounts derive under.
         guard
             let mainWallet = try? walletRepo.main(),
             let depositWallet = try? walletRepo.depositWallet()
@@ -439,7 +435,6 @@ extension ServiceCoordinator {
             networkStatusService: networkStatusService,
             chainStatusProvider: chainStatusProvider,
             truapiRuntimeProvider: truapiRuntimeProvider,
-            tldProvider: DotNsTldProviderFacade.shared,
             pocket: pocket,
             logger: logger
         )

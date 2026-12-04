@@ -24,7 +24,7 @@ struct ProductResolverTests {
             screening: .passingThrough
         )
 
-        await #expect(throws: FailingTldProvider.Unreachable.self) {
+        await #expect(throws: DotNsTldError.unavailable) {
             try await resolver.resolve(ProductId("worker.hackm3.dot"))
         }
         #expect(stub.readCount == 0)

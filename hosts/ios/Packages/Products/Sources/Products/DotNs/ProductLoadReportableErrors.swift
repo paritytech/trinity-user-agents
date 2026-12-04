@@ -8,7 +8,6 @@ extension DotNsContractError: ReportableError {
         case .contentHashTooShort: "contentHashTooShort"
         case .unsupportedEip1577Prefix: "unsupportedEip1577Prefix"
         case .contractCallFailed: "contractCallFailed"
-        case .tldNotFound: "tldNotFound"
         }
     }
 }

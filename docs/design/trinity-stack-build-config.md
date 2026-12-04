@@ -188,9 +188,8 @@ On iOS, the xcconfig files in `hosts/ios/Configs/` would set `TRINITY_STACK_BUIL
 `xcodebuild` command line overrides them. Today the "Bundle Trinity stacks" build phase copies the files of three
 stacks. It would copy the selected config and its descriptor instead, reading the descriptor's file name from the config
 with `plutil`. `TrUAPIBundledStack` would then read the two files and pass their bytes, so it no longer needs its switch
-on `UNSTABLE`, `NIGHTLY` and `SAFETYNET`. If the core refuses the config, the app behaves the way it already does when
-the stack resource is missing: everything that needs the core (products, Pocket cards, images loaded by CID) fails with
-an error, and the rest of the app keeps running.
+on `UNSTABLE`, `NIGHTLY` and `SAFETYNET`. If the core refuses the config, the app stops at launch with a configuration
+error, because the wallet derives its keys under the TLD it reads from the bundled stack.
 
 On Android, `:bindings:truapi-host` has one `syncStacks` task today, which copies three stacks into the assets of every
 build type. It would get one task per build type, each copying that build type's config and descriptor into its

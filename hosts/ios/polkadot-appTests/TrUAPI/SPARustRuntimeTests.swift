@@ -26,22 +26,6 @@ private struct StubTldProvider: DotNsTldProviding {
     func currentTld() -> String? {
         "dot"
     }
-
-    func resolveTld() async throws -> String {
-        "dot"
-    }
-
-    func refresh() {}
-
-    func reset() {}
-
-    func currentTldElseResolve() async throws -> String {
-        if let tld = currentTld() {
-            return tld
-        }
-
-        return try await resolveTld()
-    }
 }
 
 private func productPublishingAWidget() throws -> ResolvedProduct {

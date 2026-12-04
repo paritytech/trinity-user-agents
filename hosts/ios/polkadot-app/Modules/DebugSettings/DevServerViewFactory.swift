@@ -8,7 +8,7 @@
     enum DevServerViewFactory {
         /// The core runs the product under the identifier it gave it.
         /// Throws the core's ``DevServerError`` when `address` is not a development server or its
-        /// `product_id` is refused, and the TLD lookup's error when the network has no TLD yet.
+        /// `product_id` is refused, and ``DotNsTldError/unavailable`` when the build's stack could not be opened.
         @MainActor
         static func createView(
             address: String,

@@ -35,8 +35,7 @@ struct HostPlacedRoomPlacer {
     func placeRooms() async {
         guard settingsManager.isHostPlacementEnabled else { return }
 
-        // Bounded: this runs detached, so it must not outlive the reason it was started.
-        guard let tld = await tldProvider.tldRetrying(attempts: Self.tldAttempts) else { return }
+        guard let tld = tldProvider.currentTld() else { return }
 
         do {
             for hostPlaced in try HostPlacedProducts.all(tld: tld) {
@@ -49,9 +48,6 @@ struct HostPlacedRoomPlacer {
 }
 
 private extension HostPlacedRoomPlacer {
-    /// Roughly a minute, after which the rooms are left to the next launch.
-    static var tldAttempts: Int { 20 }
-
     /// A failure costs the placeholder, not the room: the product's own `createRoom` still runs.
     func place(_ hostPlaced: HostPlacedChat) async {
         do {
