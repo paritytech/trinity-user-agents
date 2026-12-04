@@ -3515,6 +3515,66 @@
         }
       }
     },
+    "stack.notice.chainsOutOfService" : {
+      "comment" : "Notice at the top of the app when chains of the network answer differently from its published details. The argument lists the chains by name, such as Asset Hub and People Chain",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Out of service on this network: %1$(chains)@."
+          }
+        }
+      }
+    },
+    "stack.notice.expired" : {
+      "comment" : "Notice at the top of the app when the network the app runs on has shut down",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network has shut down. Features that use it stop working."
+          }
+        }
+      }
+    },
+    "stack.notice.misconfigured" : {
+      "comment" : "Notice at the top of the app when the network's People chain names another TLD than the network's published details",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network is misconfigured. Some features may not work."
+          }
+        }
+      }
+    },
+    "stack.notice.restartRequired" : {
+      "comment" : "Notice at the top of the app when newer network details take effect from the next launch",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The network was updated. Close the app from the app switcher and open it again to use it."
+          }
+        }
+      }
+    },
+    "stack.notice.stale" : {
+      "comment" : "Notice at the top of the app when the network's details are past their validity and no newer ones were taken",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Network details are out of date. The app keeps working on the ones it has."
+          }
+        }
+      }
+    },
     "tab.apps" : {
       "extractionState" : "manual",
       "localizations" : {

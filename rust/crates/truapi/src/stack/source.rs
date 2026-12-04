@@ -185,6 +185,69 @@ pub struct StackStatus {
 	pub mismatches: Vec<StackMismatch>,
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
+impl StackStatus {
+	/// The one state of this status a host shows, or `None` when none needs
+	/// the user.
+	///
+	/// A host that shows one notice at a time shows the most serious: a stack
+	/// that has shut down, then a copy that waits for the next start, chains
+	/// out of service, a fault in the stack and a stale copy, in that order. A
+	/// failed or refused fetch shows only once the copy the core keeps goes
+	/// stale.
+	pub fn notice(&self) -> Option<StackNotice> {
+		if self.expired {
+			return Some(StackNotice::Expired);
+		}
+		if self.restart_required {
+			return Some(StackNotice::RestartRequired);
+		}
+		let roles: Vec<String> = self
+			.mismatches
+			.iter()
+			.filter_map(|mismatch| match mismatch {
+				StackMismatch::GenesisHash { role, .. } => Some(role.clone()),
+				StackMismatch::NetworkSuffix { .. } => None,
+			})
+			.collect();
+		if !roles.is_empty() {
+			return Some(StackNotice::ChainsOutOfService { roles });
+		}
+		if self
+			.mismatches
+			.iter()
+			.any(|mismatch| matches!(mismatch, StackMismatch::NetworkSuffix { .. }))
+		{
+			return Some(StackNotice::Misconfigured);
+		}
+		self.stale.then_some(StackNotice::Stale)
+	}
+}
+
+/// What a host tells the user about the stack it runs, from
+/// [`StackStatus::notice`].
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum StackNotice {
+	/// The stack has shut down, as [`StackStatus::expired`] says.
+	Expired,
+	/// The core stored a newer copy it runs from its next start, as
+	/// [`StackStatus::restart_required`] says.
+	RestartRequired,
+	/// These chains answered with another genesis hash than the descriptor's,
+	/// so the core refused them: the host shows them as out of service.
+	ChainsOutOfService {
+		/// Their roles in the descriptor, in its order.
+		roles: Vec<String>,
+	},
+	/// People's `NetworkSuffix` is not the stack's TLD, a fault in the stack
+	/// that only its operator corrects. People stays in service.
+	Misconfigured,
+	/// The copy is past `validUntil` and no newer one has been fetched. The
+	/// stack keeps running on it.
+	Stale,
+}
+
 /// The stack a host build runs: the copy the core started from, and each
 /// newer copy a fetch brings.
 pub struct StackSource {

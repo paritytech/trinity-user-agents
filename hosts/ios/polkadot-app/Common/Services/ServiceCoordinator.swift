@@ -229,6 +229,7 @@ extension ServiceCoordinator {
             confirmationRouterFacade: ProductRoutersFacade.sso(),
             fundingHandler: fundingService,
             remoteConfig: FirebaseFacade.shared,
+            stackNotices: MainActor.assumeIsolated { StackNoticePresenter.shared },
             logger: logger
         )
         RootDependencyLocator.setDependency(truapiRuntimeProvider as TrUAPIHostRuntimeProviding)
