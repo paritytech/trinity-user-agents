@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import io.mockk.coEvery
-import io.mockk.coVerify
 import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
@@ -23,6 +22,7 @@ import uniffi.truapi.ProductId
 
 class TrUAPIConfirmationLauncherTest {
     private val signingContexts = SigningContextHolder()
+    private val prompts = TrUAPIConfirmationContextHolder()
     private val router: ProductsRouter = mockk(relaxUnitFun = true) {
         coEvery { openSignTransaction() } returns true
         coEvery { openTrUAPIConfirmation() } returns true
@@ -32,30 +32,35 @@ class TrUAPIConfirmationLauncherTest {
         coEvery { iconUrlOf(product) } returns PRODUCT_ICON_URL
     }
     private val launcher =
-        TrUAPIConfirmationLauncher(TrUAPIConfirmationContextHolder(), signingContexts, router, iconUrlLookup)
+        TrUAPIConfirmationLauncher(prompts, signingContexts, router, iconUrlLookup)
 
     /**
-     * The core withdraws a request by cancelling its confirmation. The user cannot dismiss either sheet without
-     * answering, so one left open would collect an approval that authorizes nothing.
+     * The core withdraws a request by cancelling its confirmation. A sheet closes itself once its request has an
+     * answer, and the user cannot dismiss it otherwise, so a withdrawn request is answered no: a sheet left open
+     * would collect an approval that authorizes nothing.
      */
     @Test
-    fun `a withdrawn signing confirmation closes its sheet`() = runTest {
+    fun `a withdrawn signing confirmation is answered no`() = runTest {
         val decision = async(start = CoroutineStart.UNDISPATCHED) { launcher.awaitDecision(signing(requester = product)) }
+        val sheet = checkNotNull(signingContexts.get())
 
         decision.cancelAndJoin()
+        sheet.approve()
 
-        coVerify { router.closeSignTransaction() }
+        assertEquals(false, sheet.await())
     }
 
     @Test
-    fun `a withdrawn prompt closes its sheet`() = runTest {
+    fun `a withdrawn prompt is answered no`() = runTest {
         val decision = async(start = CoroutineStart.UNDISPATCHED) {
             launcher.awaitDecision(TrUAPIConfirmation.ProductSubtree(product))
         }
+        val sheet = checkNotNull(prompts.get())
 
         decision.cancelAndJoin()
+        sheet.approve()
 
-        coVerify { router.closeTrUAPIConfirmation() }
+        assertEquals(false, sheet.await())
     }
 
     /**

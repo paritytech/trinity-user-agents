@@ -51,5 +51,7 @@ class SigningContextHolderTest {
         override suspend fun approve() = Result.success(Unit)
 
         override suspend fun deliverRejection() = Result.success(Unit)
+
+        override suspend fun await() = false
     }
 }

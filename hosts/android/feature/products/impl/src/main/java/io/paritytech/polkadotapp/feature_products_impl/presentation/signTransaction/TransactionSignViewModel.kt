@@ -65,6 +65,9 @@ class TransactionSignViewModel @Inject constructor(
         .inBackground()
         .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
 
+    /** The request's answer. The core gives it too, by withdrawing the request, so the sheet closes on it. */
+    val answered = flowOf { signingContext.await() }
+
     override fun onApproveClicked() = launchUnit {
         if (signing.value) return@launchUnit
 
@@ -76,7 +79,7 @@ class TransactionSignViewModel @Inject constructor(
             .onSuccess {
                 showMessage(RCommon.string.sign_transaction_signed)
 
-                router.back()
+                close()
             }
             .onFailure { showPresentationError(SigningFailedPresentationError(it)) }
 
@@ -91,10 +94,12 @@ class TransactionSignViewModel @Inject constructor(
         signingContext.deliverRejection()
             .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
 
-        router.back()
+        close()
 
         signing.value = false
     }
+
+    fun close() = router.closeSignTransaction()
 
     override fun onDetailsClicked() {
         showingDetails.value = true

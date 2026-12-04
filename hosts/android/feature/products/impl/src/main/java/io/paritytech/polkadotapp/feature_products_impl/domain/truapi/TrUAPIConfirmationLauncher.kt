@@ -3,12 +3,9 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductIconUrlLookup
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import uniffi.truapi.PairingProposalMetadata
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -62,6 +59,9 @@ class TrUAPIConfirmationContextHolder @Inject constructor() {
 /**
  * Opens the confirmation prompt for a core-initiated action and awaits the
  * user's decision.
+ *
+ * A request ends with a no when its sheet cannot be shown, because nobody could answer it, and when the core
+ * withdraws it by cancelling. The sheet closes itself once its request has an answer.
  */
 // Singleton because the holder is: a launcher per bridge would mean one mutex
 // per tab, and up to MAX_LIVE_TABS + Explore bridges racing on the shared holder.
@@ -102,45 +102,20 @@ class TrUAPIConfirmationLauncher @Inject constructor(
             signingAccount = confirmation.account,
         )
         signingContextHolder.set(context)
-        return answeredOnScreen(
-            open = productsRouter::openSignTransaction,
-            decide = context::await,
-            withdraw = {
-                context.onAbandoned()
-                productsRouter.closeSignTransaction()
-            },
-        )
+        return try {
+            productsRouter.openSignTransaction() && context.await()
+        } finally {
+            context.onAbandoned()
+        }
     }
 
     private suspend fun awaitPromptDecision(confirmation: TrUAPIConfirmation.Prompt): Boolean {
         val context = TrUAPIConfirmationContext(confirmation)
         holder.set(context)
-        return answeredOnScreen(
-            open = productsRouter::openTrUAPIConfirmation,
-            decide = context::await,
-            withdraw = {
-                context.reject()
-                productsRouter.closeTrUAPIConfirmation()
-            },
-        )
-    }
-
-    /**
-     * A sheet that cannot be shown answers no: nobody could ever answer it, and the core would wait on it
-     * with every later confirmation queued behind.
-     *
-     * The core withdraws a request by cancelling its confirmation. Neither sheet can be dismissed unanswered,
-     * so one left open would ask the user about a request nobody waits on.
-     */
-    private suspend fun answeredOnScreen(
-        open: suspend () -> Boolean,
-        decide: suspend () -> Boolean,
-        withdraw: suspend () -> Unit,
-    ): Boolean =
-        try {
-            open() && decide()
-        } catch (withdrawn: CancellationException) {
-            withContext(NonCancellable) { withdraw() }
-            throw withdrawn
+        return try {
+            productsRouter.openTrUAPIConfirmation() && context.await()
+        } finally {
+            context.reject()
         }
+    }
 }

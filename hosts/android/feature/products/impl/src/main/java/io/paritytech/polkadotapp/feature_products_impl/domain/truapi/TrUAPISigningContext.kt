@@ -42,5 +42,5 @@ class TrUAPISigningContext(
         decision.complete(false)
     }
 
-    suspend fun await(): Boolean = decision.await()
+    override suspend fun await(): Boolean = decision.await()
 }

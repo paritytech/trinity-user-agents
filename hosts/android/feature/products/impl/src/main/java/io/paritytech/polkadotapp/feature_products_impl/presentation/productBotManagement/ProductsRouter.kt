@@ -12,7 +12,12 @@ import uniffi.truapi.ProductId
 interface ProductsRouter : ReturnableRouter, TabRouter {
     /** Returns whether the sheet is showing. Navigation is ignored while the app is not on screen. */
     suspend fun openSignTransaction(): Boolean
-    suspend fun closeSignTransaction()
+
+    /**
+     * For the sheet to close itself, on the main thread. Does nothing unless the sheet is on top, so a pop
+     * that came late cannot take another screen down.
+     */
+    fun closeSignTransaction()
 
     fun openSpaBrowser(payload: SpaBrowserPayload)
 
@@ -30,7 +35,9 @@ interface ProductsRouter : ReturnableRouter, TabRouter {
      * showing, as [openSignTransaction] does.
      */
     suspend fun openTrUAPIConfirmation(): Boolean
-    suspend fun closeTrUAPIConfirmation()
+
+    /** For the sheet to close itself, as [closeSignTransaction] is. */
+    fun closeTrUAPIConfirmation()
 
     /** Picker for the one contact a product asked the user to name. */
     suspend fun openTrUAPIContactPick()

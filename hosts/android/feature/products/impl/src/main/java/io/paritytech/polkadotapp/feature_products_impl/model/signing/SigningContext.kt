@@ -16,6 +16,9 @@ interface SigningContext {
 
     suspend fun deliverRejection(): Result<Unit>
 
+    /** The request's answer: the user's, or a no once the request is withdrawn. */
+    suspend fun await(): Boolean
+
     /**
      * The sheet went away without an answer. Runs during `onCleared`, so it
      * cannot suspend, and it must be safe to call after a decision was already
