@@ -26,6 +26,7 @@ use truapi::api::{
     Permissions,
     Pocket,
     Preimage,
+    RemoteStorage,
     Renderer,
     ResourceAllocation,
     Scanner,
@@ -68,6 +69,7 @@ where
     register_permissions(dispatcher, host.clone());
     register_pocket(dispatcher, host.clone());
     register_preimage(dispatcher, host.clone());
+    register_remote_storage(dispatcher, host.clone());
     register_renderer(dispatcher, host.clone());
     register_resource_allocation(dispatcher, host.clone());
     register_scanner(dispatcher, host.clone());
@@ -2226,6 +2228,212 @@ where
                     match host.submit(&cx, request).await {
                         Ok(response) => Ok(<versioned::preimage::RemotePreimageSubmitResponse as truapi::versioned::FromLatest>::from_latest(
                             truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+}
+
+fn register_remote_storage<P>(dispatcher: &mut Dispatcher, host: Arc<P>)
+where
+    P: RemoteStorage + Send + Sync + 'static,
+{
+    {
+        let host = host.clone();
+        dispatcher.on_subscription(wire_table::REMOTE_STORAGE_STORE, move |request_id: String, request: versioned::remote_storage::RemoteStorageStoreRequest| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_request_id(request_id);
+                let stream = host.store(&cx, request).await;
+                let stream = futures::StreamExt::map(
+                    stream,
+                    move |item: Result<versioned::remote_storage::RemoteStorageStoreItem, truapi::CallError<versioned::remote_storage::RemoteStorageStoreError>>| {
+                        item.map(|item| {
+                            <versioned::remote_storage::RemoteStorageStoreItem as truapi::versioned::FromLatest>::from_latest(
+                                truapi::versioned::IntoLatest::into_latest(item),
+                                target_version,
+                            )
+                        })
+                        .map_err(|error| downgrade_call_error(error, target_version))
+                    },
+                );
+                Ok(subscription_stream(stream))
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_subscription(wire_table::REMOTE_STORAGE_READ, move |request_id: String, request: versioned::remote_storage::RemoteStorageReadRequest| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_request_id(request_id);
+                let stream = host.read(&cx, request).await;
+                let stream = futures::StreamExt::map(
+                    stream,
+                    move |item: Result<versioned::remote_storage::RemoteStorageReadItem, truapi::CallError<versioned::remote_storage::RemoteStorageReadError>>| {
+                        item.map(|item| {
+                            <versioned::remote_storage::RemoteStorageReadItem as truapi::versioned::FromLatest>::from_latest(
+                                truapi::versioned::IntoLatest::into_latest(item),
+                                target_version,
+                            )
+                        })
+                        .map_err(|error| downgrade_call_error(error, target_version))
+                    },
+                );
+                Ok(subscription_stream(stream))
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::REMOTE_STORAGE_DESCRIBE, move |request_id: String, request: versioned::remote_storage::RemoteStorageDescribeRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::remote_storage::RemoteStorageDescribeResponse, truapi::CallError<versioned::remote_storage::RemoteStorageDescribeError>> =
+                    match host.describe(&cx, request).await {
+                        Ok(response) => Ok(<versioned::remote_storage::RemoteStorageDescribeResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::REMOTE_STORAGE_LIST, move |request_id: String, request: versioned::remote_storage::RemoteStorageListRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::remote_storage::RemoteStorageListResponse, truapi::CallError<versioned::remote_storage::RemoteStorageListError>> =
+                    match host.list(&cx, request).await {
+                        Ok(response) => Ok(<versioned::remote_storage::RemoteStorageListResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::REMOTE_STORAGE_REMOVE, move |request_id: String, request: versioned::remote_storage::RemoteStorageRemoveRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::remote_storage::RemoteStorageRemoveResponse, truapi::CallError<versioned::remote_storage::RemoteStorageRemoveError>> =
+                    match host.remove(&cx, request).await {
+                        Ok(_) => Ok(<versioned::remote_storage::RemoteStorageRemoveResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::REMOTE_STORAGE_GET_PLAN, move |request_id: String, request: versioned::remote_storage::RemoteStorageGetPlanRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::remote_storage::RemoteStorageGetPlanResponse, truapi::CallError<versioned::remote_storage::RemoteStorageGetPlanError>> =
+                    match host.get_plan(&cx, request).await {
+                        Ok(response) => Ok(<versioned::remote_storage::RemoteStorageGetPlanResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::REMOTE_STORAGE_QUOTE_PLAN, move |request_id: String, request: versioned::remote_storage::RemoteStorageQuotePlanRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::remote_storage::RemoteStorageQuotePlanResponse, truapi::CallError<versioned::remote_storage::RemoteStorageQuotePlanError>> =
+                    match host.quote_plan(&cx, request).await {
+                        Ok(response) => Ok(<versioned::remote_storage::RemoteStorageQuotePlanResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::REMOTE_STORAGE_SET_PLAN, move |request_id: String, request: versioned::remote_storage::RemoteStorageSetPlanRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::remote_storage::RemoteStorageSetPlanResponse, truapi::CallError<versioned::remote_storage::RemoteStorageSetPlanError>> =
+                    match host.set_plan(&cx, request).await {
+                        Ok(response) => Ok(<versioned::remote_storage::RemoteStorageSetPlanResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::REMOTE_STORAGE_MOVE, move |request_id: String, request: versioned::remote_storage::RemoteStorageMoveRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::remote_storage::RemoteStorageMoveResponse, truapi::CallError<versioned::remote_storage::RemoteStorageMoveError>> =
+                    match host.r#move(&cx, request).await {
+                        Ok(_) => Ok(<versioned::remote_storage::RemoteStorageMoveResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::REMOTE_STORAGE_STORE_CHUNK, move |request_id: String, request: versioned::remote_storage::RemoteStorageStoreChunkRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::remote_storage::RemoteStorageStoreChunkResponse, truapi::CallError<versioned::remote_storage::RemoteStorageStoreChunkError>> =
+                    match host.store_chunk(&cx, request).await {
+                        Ok(_) => Ok(<versioned::remote_storage::RemoteStorageStoreChunkResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
                             target_version,
                         )),
                         Err(err) => Err(downgrade_call_error(err, target_version)),

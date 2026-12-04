@@ -39,4 +39,6 @@ export type { CreateTransportOptions } from "./client.js";
 export * as scale from "./scale.js";
 export type { CallErrorValue, Codec, HexString } from "./scale.js";
 export { ringCollectionId } from "./ring-collection-id.js";
+export { storeFile } from "./store-file.js";
+export type { StoreFileOptions, StoreFileSource } from "./store-file.js";
 export * from "./generated/index.js";

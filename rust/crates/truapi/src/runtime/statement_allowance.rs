@@ -1168,7 +1168,8 @@ fn decode_bulletin_allowance(
 	})
 }
 
-async fn fetch_block_number(rpc: &RpcClient) -> Result<u32, StatementAllowanceError> {
+/// The number of the chain head `rpc` serves.
+pub async fn fetch_block_number(rpc: &RpcClient) -> Result<u32, StatementAllowanceError> {
 	let header = rpc.call("chain_getHeader", json!([])).await?;
 	let number = header
 		.get("number")

@@ -2772,6 +2772,15 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "itertools"
+version = "0.10.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
@@ -3746,6 +3755,16 @@ dependencies = [
  "fdeflate",
  "flate2",
  "miniz_oxide",
+]
+
+[[package]]
+name = "polkadot-ckb-merkle-mountain-range"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7981f73d570c8a4ef66f433f0b2060827f31130e2b9dbb8ac3f0983d3778d93"
+dependencies = [
+ "cfg-if",
+ "itertools 0.10.5",
 ]
 
 [[package]]
@@ -6032,6 +6051,7 @@ dependencies = [
  "binary-merkle-tree",
  "bip39",
  "blake2b_simd",
+ "chacha20 0.9.1",
  "chacha20poly1305",
  "console_error_panic_hook",
  "const_format",
@@ -6053,6 +6073,7 @@ dependencies = [
  "nanoid",
  "parity-scale-codec",
  "parking_lot",
+ "polkadot-ckb-merkle-mountain-range",
  "rand 0.8.7",
  "rusqlite",
  "rusqlite_migration",

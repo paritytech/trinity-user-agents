@@ -71,6 +71,39 @@ pub struct Stack {
 	tld: String,
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
+	remote_storage: Option<RemoteStorageEndpoint>,
+}
+
+/// Where a stack keeps products' remote storage: the Capacity chain that
+/// holds buckets and agreements, and the storage provider products' buckets
+/// open with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteStorageEndpoint {
+	/// Genesis hash of the Capacity chain, the descriptor's
+	/// `Web3Storage` chain.
+	pub genesis: [u8; 32],
+	/// Base URL of the provider, the descriptor's first `storage-provider` URL,
+	/// without a trailing `/`.
+	pub provider_url: String,
+}
+
+/// The descriptor chain role of the Capacity chain.
+const REMOTE_STORAGE_CHAIN_ROLE: &str = "Web3Storage";
+
+/// The descriptor service kind of a Capacity storage provider.
+const STORAGE_PROVIDER_SERVICE: &str = "storage-provider";
+
+impl RemoteStorageEndpoint {
+	/// The endpoint `descriptor` names, or `None` unless it has both a
+	/// `Web3Storage` chain and a `storage-provider` service.
+	pub fn from_descriptor(descriptor: &Descriptor) -> Option<Self> {
+		let chain = descriptor.chain(REMOTE_STORAGE_CHAIN_ROLE)?;
+		let provider_url = descriptor.service(STORAGE_PROVIDER_SERVICE)?.urls.first()?;
+		Some(Self {
+			genesis: chain.genesis(),
+			provider_url: provider_url.trim_end_matches('/').to_string(),
+		})
+	}
 }
 
 /// A stack's id and the generation of its chains.
@@ -219,7 +252,11 @@ impl Stack {
 			chains,
 			allows_reserved_values,
 		)?;
-		Ok(Self { account_data_store: account_data_store_in(descriptor), ..stack })
+		Ok(Self {
+			account_data_store: account_data_store_in(descriptor),
+			remote_storage: RemoteStorageEndpoint::from_descriptor(descriptor),
+			..stack
+		})
 	}
 
 	/// A stack from genesis hashes a host resolved itself rather than from a
@@ -255,7 +292,7 @@ impl Stack {
 			}
 			refuse_reserved_genesis(relay.into_iter().chain([asset_hub, people, bulletin]))?;
 		}
-		Ok(Self { identity, network, tld, chains, account_data_store: None })
+		Ok(Self { identity, network, tld, chains, account_data_store: None, remote_storage: None })
 	}
 
 	/// The stack's identity. See [`StackIdentity::id`].
@@ -290,6 +327,18 @@ impl Stack {
 	/// all-zero address.
 	pub fn account_data_store(&self) -> Option<[u8; 20]> {
 		self.account_data_store
+	}
+
+	/// Where products' remote storage lives, or `None` when the stack keeps
+	/// none.
+	pub fn remote_storage(&self) -> Option<&RemoteStorageEndpoint> {
+		self.remote_storage.as_ref()
+	}
+
+	/// This stack keeping products' remote storage at `endpoint`, for a host
+	/// that builds its stack with [`Self::new`].
+	pub fn with_remote_storage(self, endpoint: RemoteStorageEndpoint) -> Self {
+		Self { remote_storage: Some(endpoint), ..self }
 	}
 
 	/// The genesis hash of the chain with this role, or `None` when the stack

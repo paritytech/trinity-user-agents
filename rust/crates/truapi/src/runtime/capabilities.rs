@@ -8,6 +8,7 @@ mod nft_purse;
 mod payment;
 mod platform;
 mod preimage;
+mod remote_storage;
 mod resources;
 mod scanner;
 mod signing;

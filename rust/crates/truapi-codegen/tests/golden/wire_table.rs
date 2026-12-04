@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "9e0a34441f8b52b6";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "0b0221f42b3898b7";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -776,6 +776,66 @@ pub const NFT_PURSE_LIST_CHEQUES: MethodIds = MethodIds {
     method_id: 15,
 };
 
+/// Wire discriminants for `remote_storage_store`.
+pub const REMOTE_STORAGE_STORE: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 0,
+};
+
+/// Wire discriminants for `remote_storage_read`.
+pub const REMOTE_STORAGE_READ: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 1,
+};
+
+/// Wire discriminants for `remote_storage_describe`.
+pub const REMOTE_STORAGE_DESCRIBE: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 2,
+};
+
+/// Wire discriminants for `remote_storage_list`.
+pub const REMOTE_STORAGE_LIST: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 3,
+};
+
+/// Wire discriminants for `remote_storage_remove`.
+pub const REMOTE_STORAGE_REMOVE: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 4,
+};
+
+/// Wire discriminants for `remote_storage_get_plan`.
+pub const REMOTE_STORAGE_GET_PLAN: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 5,
+};
+
+/// Wire discriminants for `remote_storage_quote_plan`.
+pub const REMOTE_STORAGE_QUOTE_PLAN: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 6,
+};
+
+/// Wire discriminants for `remote_storage_set_plan`.
+pub const REMOTE_STORAGE_SET_PLAN: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 7,
+};
+
+/// Wire discriminants for `remote_storage_move`.
+pub const REMOTE_STORAGE_MOVE: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 8,
+};
+
+/// Wire discriminants for `remote_storage_store_chunk`.
+pub const REMOTE_STORAGE_STORE_CHUNK: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 9,
+};
+
 /// The full wire table. Trait ids and per-trait method ordering are
 /// part of the wire protocol; only ever append within a trait.
 /// Removed methods leave their slot empty.
@@ -1267,5 +1327,45 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "nft_purse_list_cheques",
         kind: WireKind::Request(NFT_PURSE_LIST_CHEQUES),
+    },
+    WireEntry {
+        method: "remote_storage_store",
+        kind: WireKind::Subscription(REMOTE_STORAGE_STORE),
+    },
+    WireEntry {
+        method: "remote_storage_read",
+        kind: WireKind::Subscription(REMOTE_STORAGE_READ),
+    },
+    WireEntry {
+        method: "remote_storage_describe",
+        kind: WireKind::Request(REMOTE_STORAGE_DESCRIBE),
+    },
+    WireEntry {
+        method: "remote_storage_list",
+        kind: WireKind::Request(REMOTE_STORAGE_LIST),
+    },
+    WireEntry {
+        method: "remote_storage_remove",
+        kind: WireKind::Request(REMOTE_STORAGE_REMOVE),
+    },
+    WireEntry {
+        method: "remote_storage_get_plan",
+        kind: WireKind::Request(REMOTE_STORAGE_GET_PLAN),
+    },
+    WireEntry {
+        method: "remote_storage_quote_plan",
+        kind: WireKind::Request(REMOTE_STORAGE_QUOTE_PLAN),
+    },
+    WireEntry {
+        method: "remote_storage_set_plan",
+        kind: WireKind::Request(REMOTE_STORAGE_SET_PLAN),
+    },
+    WireEntry {
+        method: "remote_storage_move",
+        kind: WireKind::Request(REMOTE_STORAGE_MOVE),
+    },
+    WireEntry {
+        method: "remote_storage_store_chunk",
+        kind: WireKind::Request(REMOTE_STORAGE_STORE_CHUNK),
     },
 ];

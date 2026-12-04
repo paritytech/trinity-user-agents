@@ -66,9 +66,10 @@ pub enum ChainAccess {
 /// Chain provider shared by the host runtime, dotNS reads and Bulletin
 /// preimage lookups.
 ///
-/// Routing is the same on both backends. Each role the network serves (People,
-/// Bulletin and Asset Hub) is routed to its own chain. The all-zero SSO
-/// sentinel and any other genesis are answered by People.
+/// Routing is the same on both backends. Every chain the stack lists is routed
+/// to its own chain, though the light client runs only the relay, People,
+/// Asset Hub and Bulletin. The all-zero SSO sentinel and any other genesis are
+/// answered by People.
 pub struct CliChainProvider {
 	people_genesis: [u8; 32],
 	routed_endpoints: Vec<ChainEndpoint>,
@@ -85,7 +86,7 @@ enum Backend {
 impl CliChainProvider {
 	/// A provider for `network`'s chains over its chain backend.
 	pub fn new(network: &Stack) -> Self {
-		let routed_endpoints: Vec<ChainEndpoint> = network.chains().iter().cloned().collect();
+		let routed_endpoints = network.routed_chains();
 		let backend = match network.share_light_client() {
 			None => Backend::Rpc(Box::new(
 				routed_endpoints

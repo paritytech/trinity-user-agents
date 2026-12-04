@@ -33,7 +33,7 @@ use indoc::{formatdoc, indoc, writedoc};
 
 use crate::rustdoc::*;
 
-use super::{const_name, module_for_trait, wire_method_name};
+use super::{const_name, module_for_trait, rust_ident, wire_method_name};
 
 /// Emit the contents of `dispatcher.rs`.
 pub fn generate_dispatcher(api: &ApiDefinition) -> Result<String> {
@@ -332,6 +332,7 @@ impl MethodEmission {
 	fn write_request_envelope(&self, out: &mut String, host_expr: &str) -> Result<()> {
 		let module = &self.module;
 		let method = &self.name;
+		let call = rust_ident(method);
 		let ids = const_name(&self.wire_name);
 
 		let request_name = &self.request_payload;
@@ -392,7 +393,7 @@ impl MethodEmission {
 					true => formatdoc! {
 						r#"
                         let result: Result<{response_path}, truapi::CallError<{error_path}>> =
-                            match host.{method}(&cx, request).await {{
+                            match host.{call}(&cx, request).await {{
                                 Ok(_) => Ok(<{response_path} as truapi::versioned::FromLatest>::from_latest(
                                     (),
                                     target_version,
@@ -405,7 +406,7 @@ impl MethodEmission {
 					false => formatdoc! {
 						r#"
                         let result: Result<{response_path}, truapi::CallError<{error_path}>> =
-                            match host.{method}(&cx, request).await {{
+                            match host.{call}(&cx, request).await {{
                                 Ok(response) => Ok(<{response_path} as truapi::versioned::FromLatest>::from_latest(
                                     truapi::versioned::IntoLatest::into_latest(response),
                                     target_version,
@@ -424,7 +425,7 @@ impl MethodEmission {
 					16,
 					&formatdoc! {
 						r#"
-                        let result: Result<(), truapi::CallError<{error_path}>> = match host.{method}(&cx, request).await {{
+                        let result: Result<(), truapi::CallError<{error_path}>> = match host.{call}(&cx, request).await {{
                             Ok(()) => Ok(()),
                             Err(err) => Err(downgrade_call_error(err, target_version)),
                         }};
@@ -463,6 +464,7 @@ impl MethodEmission {
 	fn write_subscription_envelope(&self, out: &mut String, host_expr: &str) -> Result<()> {
 		let module = &self.module;
 		let method = &self.name;
+		let call = rust_ident(method);
 		let ids = const_name(&self.wire_name);
 
 		let Some(item_name) = self.item_wrapper.as_deref() else {
@@ -510,7 +512,7 @@ impl MethodEmission {
 
 		let call_args = "&cx, request";
 
-		writeln!(out, "                let stream = host.{method}({call_args}).await;").unwrap();
+		writeln!(out, "                let stream = host.{call}({call_args}).await;").unwrap();
 
 		// A domain error carries its own versions, so it is downgraded with the
 		// items to the version the caller asked in.

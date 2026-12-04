@@ -1894,15 +1894,23 @@ account creation works here.
 There are no endpoint override flags or variables besides `--stack` and
 `HOST_CLI_STACK` (§21).
 
-Every role the network serves (People, Bulletin and Asset Hub) is always routed,
-because host internals require all three: statement-store traffic addressed to the
-People genesis, preimage submission, and PGAS claims plus dotNS username reads
-respectively. The SSO sentinel is
+Every chain the stack lists is routed to its own endpoint: the relay, People,
+Bulletin and Asset Hub, and any other role, such as a product's `Web3Storage`
+chain. People, Bulletin and Asset Hub are required, because host internals use
+all three: statement-store traffic addressed to the People genesis, preimage
+submission, and PGAS claims plus dotNS username reads respectively. The light
+client runs only the relay and those three, so another role is reachable over
+RPC only. The SSO sentinel is
 a separate case (an unmapped genesis) and reaches People through the fallback
 below, not through People's own route.
 
 The all-zero SSO sentinel and every genesis hash not present in the active
 route map fall back to People, on either chain backend (§14.3).
+
+The core stack carries the `Web3Storage` chain and the first `storage-provider`
+URL when the descriptor names both, and both roles install a remote storage
+host: it sends the core's provider requests over HTTP without following
+redirects, and asks about a plan through the approval policy (§9.5).
 
 ### 14.2 Product-frame WebSocket
 

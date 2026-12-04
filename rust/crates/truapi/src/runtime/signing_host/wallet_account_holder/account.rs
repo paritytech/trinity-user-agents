@@ -30,6 +30,7 @@ use crate::{
 			ring_vrf_key_access_granted_or_consent,
 		},
 		remote_authority_call, remote_authority_context,
+		remote_storage::RemoteStorageKey,
 		ring_vrf_registry::apply_ring_vrf_disclosure,
 		signing_host::ring_vrf::{MemberCandidate, context_bytes, create_proof},
 		statement_allowance::collection::PersonhoodCollection,
@@ -745,5 +746,15 @@ impl AccountHolder for WalletAccountHolder {
 		product_id: &ProductId,
 	) -> Result<ContactHandleKey, AuthorityError> {
 		self.with_keys(session, |keys| Ok(keys.contact_handle_key(product_id)))
+	}
+
+	fn remote_storage_key(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+	) -> Result<RemoteStorageKey, AuthorityError> {
+		self.with_keys(session, |keys| {
+			Ok(RemoteStorageKey::from_root_entropy_source(&keys.root_entropy_source(), product_id))
+		})
 	}
 }

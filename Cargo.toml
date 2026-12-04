@@ -24,6 +24,7 @@ base64 = "0.22"
 binary-merkle-tree = { version = "16.1.2", default-features = false }
 bip39 = "2"
 blake2b_simd = { version = "1", default-features = false }
+chacha20 = { version = "0.9", default-features = false }
 chacha20poly1305 = { version = "0.10", default-features = false }
 clap = "4"
 console_error_panic_hook = "0.1"
@@ -60,6 +61,7 @@ nanoid = "0.4"
 parking_lot = "0.12"
 parity-scale-codec = "3"
 pin-project = "1"
+polkadot-ckb-merkle-mountain-range = { version = "0.8.2", default-features = false }
 proc-macro2 = "1"
 qrcode = { version = "0.14.1", default-features = false }
 quote = "1"

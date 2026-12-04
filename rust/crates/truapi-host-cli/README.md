@@ -1259,8 +1259,14 @@ one-shot modes.
 ## Scope / gaps
 
 - **Chain methods** route to real `wss://` nodes from the selected `--network`,
-  or to the light client (`--chain-backend`). Every role the network serves is
-  routed unconditionally.
+  or to the light client (`--chain-backend`). Every chain the stack lists is
+  routed to its own endpoint, including roles such as a product's
+  `Web3Storage` chain, which the light client does not run.
+- **Remote storage** is served by both roles when the stack names a
+  `Web3Storage` chain and a `storage-provider` service. Provider requests go out
+  over HTTP, and a plan is approved like any other confirmation. Nothing funds
+  a product's bucket account yet: transfer to it before the first `setPlan`.
+  The account is logged in full at debug level when the bucket opens.
 - **Ring-VRF product-account aliases and proofs** are implemented by the
   signing host via the `verifiable` crate (`get_account_alias` and
   `create_account_proof`).

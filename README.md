@@ -480,6 +480,83 @@ A stack without the contract leaves recovery off.
 A host without a core database, such as the browser core, answers
 `Unsupported` to the served calls.
 
+### Remote storage
+
+`RemoteStorage` gives a product a persistent filesystem, after the TrUAPI
+host functions design (`designs/storage/capacity/truapi-host-functions.md` in
+technical-design). A product stores a file at a path, reads it by path in
+verified 256 KiB chunks, describes a file or directory, lists a directory a
+page at a time (optionally recursively), moves a file or directory without
+copying content, removes a file, and reads, quotes or sets its plan. The
+filesystem's limits are those of the API: 1024 entries per directory, path
+segments of 1 to 256 bytes, paths of at most 4096 bytes. Removing or moving
+the last entry of a directory removes the directory. Timestamps are seconds
+since the Unix epoch.
+
+`store` pulls the bytes: it emits `NeedChunk` items, and the product answers
+each with `storeChunk`. Path and quota errors come before the first chunk.
+`storeFile(truapi.remoteStorage, path, source)` from `@parity/truapi` answers
+them from a `Blob` or `File` (whose type becomes the content type), a
+`ReadableStream` with a given length, or a `Uint8Array`, reading only as far
+as the host asks, and resolves with the file's version. `store`, `move` and
+`remove` need the `RemoteStorageWrite` permission.
+
+`setPlan` takes the total bytes, the date to stay funded until and the most
+the user may pay, works out whether to open a bucket, extend the agreement,
+top it up, or both, and asks the user to approve the price. A `maxPrice` of 0
+accepts free storage only. A target the provider's terms do not allow fails
+with `NotAvailable` and the furthest date it could reach, and is never
+shortened. `quotePlan` prices the same target without prompting or paying, so
+a product can show the price and pass it to `setPlan` as `maxPrice`. For a
+product with no bucket it asks the provider for signed terms and keeps them
+until they expire, so `setPlan` for that target uses the same provider and
+price. A smaller target is quoted with `startsAt`, the end of the current
+agreement, which `setPlan` does not carry out yet. `getPlan` reports `None`
+without a plan; its `price` is one period at the provider's shortest
+agreement length, and `renews` is false until renewals exist.
+
+The core keeps the tree in web3-storage's `storage-formats` layout
+(`runtime/remote_storage/format.rs`, checked against vectors that crate wrote)
+over one of two backends, and products never learn which. Every directory,
+manifest and content chunk is encrypted before a backend sees it, with a key
+derived, like the storage account, from the session's root entropy source and
+the product id, so every device of the user opens the same files. Directories
+and manifests are sealed with XChaCha20-Poly1305; content chunks are encrypted
+with an XChaCha20 keystream under a nonce per file, kept in the manifest, so
+any chunk decrypts alone and keeps its 256 KiB size.
+
+- **Capacity.** A product is on Capacity once its account owns a bucket. The
+  root directory is the bucket's last leaf, so every device finds it from the
+  bucket alone. A write checks that the root it built on is still the last
+  leaf before it commits, and retries on the newer root, so writes from
+  several devices are ordered. The provider's signed commitment is kept in
+  core storage, and the bucket is checkpointed on chain after a number of
+  writes or some time, whichever comes first. The stack names the Capacity
+  chain as its `Web3Storage` role and the provider as its `storage-provider`
+  service, and the host must install a `RemoteStorageHost`
+  (`HostRuntime::set_remote_storage_host`), which sends the provider requests
+  the core builds and signs, and shows the plan prompt.
+- **Levity.** Every other product starts on Levity, the free backend. Each
+  blob is one Bulletin `store` signed by the product's Bulletin allowance
+  account, the one `Preimage.submit` uses, so both share its quota; reads
+  fetch blobs by content hash with `bitswap_v1_get` and check them. Bulletin
+  has no place for the root yet, so it lives in the product's
+  `RemoteStorageLevity` core storage record with the blobs written and their
+  expiry: only the device that wrote the files finds them. A free plan
+  (`maxPrice` 0, or any target free storage meets) ends at most one retention
+  period ahead; `setPlan` asks the user, extends the authorization, and
+  renews every blob of the tree that would expire before the plan ends.
+
+A target free storage cannot meet goes to Capacity when `maxPrice` allows a
+price and the product has no files on Levity yet; moving files from Levity
+to Capacity is not built, so otherwise it fails with `NotAvailable`. Payment
+is not wired up yet: the bucket account pays agreements from its own balance,
+and a plan with fewer bytes, a lapsed bucket, renewal prompts, reclaiming
+space, files over 16 GiB and finding a Levity tree from a second device are
+not supported. A host opts into remote storage by installing a
+`RemoteStorageHost`, on either backend; only the CLI does, so other hosts
+answer `Unsupported`.
+
 ### Images
 
 Native hosts draw images with `loadImage(reference)`, as described in the

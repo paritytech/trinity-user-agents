@@ -33,6 +33,7 @@
 //! | 24 | `FundingProvider` |
 //! | 25 | `Scanner` |
 //! | 26 | `NftPurse` |
+//! | 27 | `RemoteStorage` |
 
 pub mod account;
 pub mod chain;
@@ -52,6 +53,7 @@ pub mod payment;
 pub mod permissions;
 pub mod pocket;
 pub mod preimage;
+pub mod remote_storage;
 pub mod renderer;
 pub mod resource_allocation;
 pub mod scanner;
@@ -78,6 +80,7 @@ pub use payment::Payment;
 pub use permissions::Permissions;
 pub use pocket::Pocket;
 pub use preimage::Preimage;
+pub use remote_storage::RemoteStorage;
 pub use renderer::Renderer;
 pub use resource_allocation::ResourceAllocation;
 pub use scanner::Scanner;
@@ -106,6 +109,7 @@ pub trait TrUApi:
 	+ Permissions
 	+ Pocket
 	+ Preimage
+	+ RemoteStorage
 	+ Renderer
 	+ ResourceAllocation
 	+ Scanner
@@ -137,6 +141,7 @@ impl<T> TrUApi for T where
 		+ Permissions
 		+ Pocket
 		+ Preimage
+		+ RemoteStorage
 		+ Renderer
 		+ ResourceAllocation
 		+ Scanner

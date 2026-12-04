@@ -94,6 +94,19 @@ pub fn wire_method_name(trait_name: &str, method_name: &str) -> String {
 	format!("{}_{}", snake_case(trait_name), method_name)
 }
 
+/// `name` as a Rust identifier: rustdoc reports a raw identifier such as
+/// `r#move` without its `r#`, so a keyword gets it back.
+pub fn rust_ident(name: &str) -> String {
+	const KEYWORDS: &[&str] = &[
+		"abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "do",
+		"dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl", "in",
+		"let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
+		"return", "static", "struct", "trait", "true", "try", "type", "typeof", "unsafe",
+		"unsized", "use", "virtual", "where", "while", "yield",
+	];
+	if KEYWORDS.contains(&name) { format!("r#{name}") } else { name.to_string() }
+}
+
 /// The `SCREAMING_SNAKE_CASE` const name holding a wire method's ids.
 /// Routed through [`convert_case::Case::UpperSnake`] so it follows the same
 /// casing rules as the TS wire-table emitter (`ts.rs`).

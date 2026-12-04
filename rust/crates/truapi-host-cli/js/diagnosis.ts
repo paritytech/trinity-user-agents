@@ -32,6 +32,10 @@ const SKIPPED_SERVICES = new Map<string, string>([
     "Nft Purse",
     "NFT purses serve four methods so far, only on a signing host, and their examples name purses that may not exist; the truapi runtime tests cover them",
   ],
+  [
+    "Remote Storage",
+    "Remote storage needs a stack with a Capacity chain and storage provider; the truapi runtime tests cover it",
+  ],
 ]);
 const LONG_TIMEOUT_METHODS = new Set([
   "Account/get_account",

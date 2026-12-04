@@ -33,6 +33,7 @@ mod product_config;
 mod profile;
 mod qr_scanner;
 mod register_name;
+mod remote_storage;
 mod scanner;
 mod script_project;
 mod script_runner;
@@ -1301,6 +1302,9 @@ async fn run_pairing_host(
 	}
 	pairing_runtime.set_game_platform(Arc::new(game::CliGameHost));
 	pairing_runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
+	pairing_runtime.set_remote_storage_host(Arc::new(remote_storage::CliRemoteStorageHost::new(
+		storage_platform.clone(),
+	)?));
 	pairing_runtime
 		.set_contacts_platform(contacts::CliContactsHost::from_env(storage_platform.clone()));
 
@@ -1851,6 +1855,9 @@ fn build_signing_runtime(
 	funding_host::CliFundingHost::install_from_env(&runtime);
 	runtime.set_game_platform(Arc::new(game::CliGameHost));
 	runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
+	runtime.set_remote_storage_host(Arc::new(remote_storage::CliRemoteStorageHost::new(
+		platform.clone(),
+	)?));
 	runtime.set_core_db(core_db);
 	runtime.set_installation_provider(installation);
 	runtime.set_encrypted_storage(cleartext_storage);

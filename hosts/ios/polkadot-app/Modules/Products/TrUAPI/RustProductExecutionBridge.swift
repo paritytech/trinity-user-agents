@@ -305,6 +305,9 @@ extension RemotePermission {
         case .statementSubmit: Products.RemotePermissionRequest.statementSubmit.toDomainPermissions()
         case .balanceAccess: [.balanceAccess]
         case let .nftPurseRead(owner): [.nftPurseRead(ownerProductId: owner.productId)]
+        // This host installs no remote storage host, so the core answers
+        // remote storage calls before asking for this permission.
+        case .remoteStorageWrite: preconditionFailure("remote storage is not served by this host")
         }
     }
 }

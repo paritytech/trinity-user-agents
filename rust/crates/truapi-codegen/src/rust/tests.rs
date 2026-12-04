@@ -604,3 +604,13 @@ fn dispatcher_non_versioned_request_parameter_errors() {
 		"unexpected error message: {err}",
 	);
 }
+
+#[test]
+fn a_keyword_method_is_called_as_a_raw_identifier() {
+	assert_eq!(
+		rust_ident("move"),
+		"r#move",
+		"rustdoc names `r#move` plainly, and `host.move(..)` does not compile"
+	);
+	assert_eq!(rust_ident("store"), "store");
+}

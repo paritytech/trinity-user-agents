@@ -50,22 +50,60 @@ async fn a_closed_socket_ends_the_stream_and_a_new_connection_replaces_it() {
 	assert_eq!(replacement.responses().next().await.as_deref(), Some("open"));
 }
 
-/// Over RPC, a catalog chain the network does not route, such as its relay,
-/// must reach People's RPC node rather than start the light client.
-#[tokio::test]
-async fn an_unrouted_catalog_chain_stays_on_rpc() {
-	let network = build_network_with_people_at(&serve_one_frame_per_connection().await);
-	let (_, catalog) = truapi_provider::EmbeddedChainProviderBuilder::new()
-		.add_network(network.namespace())
-		.expect("the default network is bundled");
-	let provider = CliChainProvider::new(&network);
+/// Where People is routed in tests that must not reach it: nothing listens.
+const UNREACHABLE_PEOPLE: &str = "ws://127.0.0.1:1";
 
-	let connection = provider.connect(catalog.relay).await.expect("connect to People");
+/// Whether the chain `genesis` routes to answers with the loopback server's
+/// first frame.
+async fn reaches_loopback_server(provider: &CliChainProvider, genesis: [u8; 32]) -> bool {
+	let Ok(connection) = provider.connect(genesis).await else {
+		return false;
+	};
 	let first =
 		tokio::time::timeout(std::time::Duration::from_secs(5), connection.responses().next())
-			.await
-			.expect("the loopback server answers at once");
-	assert_eq!(first.as_deref(), Some("open"));
+			.await;
+	matches!(first, Ok(Some(frame)) if frame == "open")
+}
+
+/// Over RPC the relay reaches its own node, neither People's nor the light
+/// client, so a product reading the relay gets the relay's state.
+#[tokio::test]
+async fn the_relay_reaches_its_own_rpc_node() {
+	let relay_ws = serve_one_frame_per_connection().await;
+	let network = build_network_with_people_at(UNREACHABLE_PEOPLE)
+		.with_chain_edit("Relay", |chain| chain["rpc"] = serde_json::json!([relay_ws]));
+	let relay = network.descriptor().relay().expect("the default network has a relay").genesis();
+	let provider = CliChainProvider::new(&network);
+
+	assert!(
+		reaches_loopback_server(&provider, relay).await,
+		"a relay answered by People would hand a product another chain's state"
+	);
+}
+
+/// A chain the stack lists in a role the CLI has no use for, such as a
+/// product's own `Web3Storage` chain, reaches its own node. Answered by People
+/// instead, the product would read and broadcast to the wrong chain with no
+/// error.
+#[tokio::test]
+async fn a_chain_in_another_role_reaches_its_own_rpc_node() {
+	const WEB3_STORAGE: [u8; 32] = [0x22; 32];
+	let web3_storage_ws = serve_one_frame_per_connection().await;
+	let network = build_network_with_people_at(UNREACHABLE_PEOPLE).with_edit(|descriptor| {
+		let chains = descriptor["chains"].as_array_mut().expect("chains is not an array");
+		chains.push(serde_json::json!({
+			"role": "Web3Storage",
+			"paraId": 4000,
+			"genesisHash": format!("0x{}", hex::encode(WEB3_STORAGE)),
+			"rpc": [web3_storage_ws],
+		}));
+	});
+	let provider = CliChainProvider::new(&network);
+
+	assert!(
+		reaches_loopback_server(&provider, WEB3_STORAGE).await,
+		"a chain answered by People would hand a product another chain's state"
+	);
 }
 
 const PARACHAIN: [u8; 32] = [0x11; 32];

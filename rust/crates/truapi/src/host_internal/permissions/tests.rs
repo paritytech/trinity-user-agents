@@ -940,6 +940,7 @@ fn every_remote_permission() -> Vec<RemotePermission> {
 		RemotePermission::StatementSubmit,
 		RemotePermission::BalanceAccess,
 		RemotePermission::NftPurseRead { owner: v01::NftPurseOwner::Root },
+		RemotePermission::RemoteStorageWrite,
 	]
 }
 

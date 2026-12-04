@@ -1,9 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use clap::ValueEnum;
-use trinity_stack::Descriptor;
+use trinity_stack::{Chain, Descriptor};
 use truapi::platform::{
-	ChainExtensionVersion, ExtensionVersionMap, StackChains, StackError, StackIdentity,
+	ChainExtensionVersion, ExtensionVersionMap, RemoteStorageEndpoint, StackChains, StackError,
+	StackIdentity,
 };
 
 use crate::{
@@ -119,6 +120,12 @@ pub struct ChainEndpoint {
 	pub ws: String,
 }
 
+impl From<&Chain> for ChainEndpoint {
+	fn from(chain: &Chain) -> Self {
+		Self { genesis: chain.genesis(), ws: chain.rpc[0].clone() }
+	}
+}
+
 impl Stack {
 	/// The product namespace, where the CLI stores this network's state: the
 	/// descriptor's `id` without a trailing `-fork`, so a fork shares its
@@ -148,6 +155,12 @@ impl Stack {
 	/// Each role's endpoint: its genesis hash and first RPC URL.
 	pub fn chains(&self) -> &Roles<ChainEndpoint> {
 		&self.chains
+	}
+
+	/// The endpoint of every chain the descriptor lists, the relay and roles
+	/// such as `Web3Storage` included: the chains a product reaches by genesis.
+	pub fn routed_chains(&self) -> Vec<ChainEndpoint> {
+		self.descriptor.chains.iter().map(ChainEndpoint::from).collect()
 	}
 
 	/// Identity backend base URL including `/api/v1`, from the stack's `dub`
@@ -186,8 +199,9 @@ impl Stack {
 		StackIdentity { id: self.stack_id.clone(), generation: self.descriptor.generation.clone() }
 	}
 
-	/// The stack the core runs on: the descriptor's `network` and TLD, and the
-	/// People, Bulletin and Asset Hub chains the CLI serves. It serves no Relay.
+	/// The stack the core runs on: the descriptor's `network` and TLD, the
+	/// People, Bulletin and Asset Hub chains the CLI serves, and where products'
+	/// remote storage lives when the descriptor names it. It serves no Relay.
 	///
 	/// Allows Polkadot's reserved values, which the CLI checks itself, so call
 	/// it only on a stack from [`NetworkSource::resolve_checked`].
@@ -199,13 +213,17 @@ impl Stack {
 			people: genesis.people,
 			bulletin: genesis.bulletin,
 		};
-		truapi::platform::Stack::new(
+		let stack = truapi::platform::Stack::new(
 			self.identity(),
 			self.descriptor.network.clone(),
 			self.descriptor.tld.clone(),
 			chains,
 			true,
-		)
+		)?;
+		Ok(match RemoteStorageEndpoint::from_descriptor(&self.descriptor) {
+			Some(endpoint) => stack.with_remote_storage(endpoint),
+			None => stack,
+		})
 	}
 
 	/// The chains this network builds as V5 general transactions: People and

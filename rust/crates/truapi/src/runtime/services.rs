@@ -98,6 +98,8 @@ pub struct RuntimeServices {
 	top_up_platform: OnceLock<Arc<dyn TopUpPlatform>>,
 	/// The host's payment engine, once installed.
 	payment_platform: OnceLock<Arc<dyn PaymentPlatform>>,
+	/// Products' remote storage, shared by every product runtime.
+	pub remote_storage: Arc<crate::runtime::remote_storage::RemoteStorageService>,
 	/// The host's balance view, once installed.
 	balance_platform: OnceLock<Arc<dyn BalancePlatform>>,
 	/// Host contacts adapter, installed once at startup by a host with a
@@ -256,6 +258,7 @@ impl RuntimeServices {
 			funding_quotes: Default::default(),
 			top_up_platform: OnceLock::new(),
 			payment_platform: OnceLock::new(),
+			remote_storage: Default::default(),
 			balance_platform: OnceLock::new(),
 			contacts_platform: contacts_platform.map(OnceLock::from).unwrap_or_default(),
 			contact_handle_cache: Default::default(),

@@ -640,6 +640,16 @@ impl<H: AccountHolder> HostAccounts<H> {
 		self.holder.contact_handle_key(session, product_id)
 	}
 
+	/// The remote storage key of `product_id` under the selected account
+	/// holder.
+	pub fn remote_storage_key(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+	) -> Result<super::remote_storage::RemoteStorageKey, AuthorityError> {
+		self.holder.remote_storage_key(session, product_id)
+	}
+
 	/// Seed a subtree without an account-holder exchange.
 	#[cfg(test)]
 	pub fn cache_product_subtree_for_test(
@@ -696,7 +706,13 @@ impl<H: AccountHolder> HostAccounts<H> {
 		let grant = self.grants.auto_signing_key(&current, &product.product_id).await?;
 		self.holder.require_current_session(session)?;
 		let product_id = &product.product_id;
-		Ok(grant.map(|grant| KeptSigningKey { accounts: self, session, product_id, grant, account }))
+		Ok(grant.map(|grant| KeptSigningKey {
+			accounts: self,
+			session,
+			product_id,
+			grant,
+			account,
+		}))
 	}
 
 	/// Sign with a kept product key, or confirm with the user and ask the holder.

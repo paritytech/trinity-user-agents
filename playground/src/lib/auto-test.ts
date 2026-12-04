@@ -36,6 +36,10 @@ const SKIPPED_SERVICES = new Map<string, string>([
   ],
   ["Scanner", "dot.li has no camera viewfinder; it answers Unsupported"],
   ["Nft Purse", "dot.li has no core database; NFT purses answer unavailable"],
+  [
+    "Remote Storage",
+    "dot.li serves no remote storage host; it answers Unsupported",
+  ],
 ]);
 // Methods that trigger a host permission/signing prompt, so they need the
 // longer signing-class timeout to allow for the user to respond.

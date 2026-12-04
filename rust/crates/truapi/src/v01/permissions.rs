@@ -103,6 +103,10 @@ pub enum RemotePermission {
 		/// Whose purses.
 		owner: NftPurseOwner,
 	},
+	/// Storing and removing files in the product's remote storage bucket through
+	/// `remoteStorage.store` and `remoteStorage.remove`.
+	#[display("store files")]
+	RemoteStorageWrite,
 }
 
 /// remote-permission request (RFC 0002).

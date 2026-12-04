@@ -16,8 +16,17 @@ use truapi::{
 	},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+
+use subxt::tx::Signer;
+use tracing::info;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
+
 #[cfg(test)]
 use crate::host_logic::session::SessionInfo;
+use crate::host_internal::bulletin::allowance_signer;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::platform::UserConfirmationReview;
 use crate::{host_internal::sso_messages::RingVrfError, platform::ProductId};
@@ -25,7 +34,10 @@ use crate::{host_internal::sso_messages::RingVrfError, platform::ProductId};
 #[cfg(not(target_arch = "wasm32"))]
 use super::authority::AccountCaller;
 use super::{
-	HostAccounts, ProductConnection,
+	HostAccounts, PREIMAGE_BULLETIN_AUTHORIZATION_WAIT,
+	PREIMAGE_REMOTE_AUTHORITY_RESPONSE_TIMEOUT, ProductConnection, bulletin_allowance_error_reason,
+	remote_authority_call, remote_authority_context_until,
+	statement_allowance::{fetch_bulletin_allowance, rpc::RpcClient, wait_bulletin_authorization},
 	authority::{
 		AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey,
 		CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest, SignRawAuthorityRequest,
@@ -44,6 +56,12 @@ use super::{
 pub struct ProductAccounts<H: AccountHolder> {
 	accounts: Arc<HostAccounts<H>>,
 	connection: Arc<ProductConnection>,
+}
+
+impl<H: AccountHolder> Clone for ProductAccounts<H> {
+	fn clone(&self) -> Self {
+		Self { accounts: self.accounts.clone(), connection: self.connection.clone() }
+	}
 }
 
 impl<H: AccountHolder> ProductAccounts<H> {
@@ -270,6 +288,64 @@ impl<H: AccountHolder> ProductAccounts<H> {
 			.await
 	}
 
+	/// Extend the product's Bulletin authorization before signing a payload of
+	/// `size` bytes it cannot hold, so the chain never rejects a submission the
+	/// host could see coming. Returns the key whose authorization holds it.
+	pub async fn bulletin_allowance_for(
+		&self,
+		cx: &CallContext,
+		deadline: Instant,
+		session: &AuthoritySession,
+		allowance: BulletinAllowanceKey,
+		size: u64,
+	) -> Result<BulletinAllowanceKey, String> {
+		let rpc = RpcClient::new(
+			self.connection
+				.services
+				.bulletin
+				.client("Bulletin authorization")
+				.await
+				.map_err(|error| error.to_string())?,
+		);
+		let target = allowance_signer(&allowance)?.account_id().0;
+		let current = fetch_bulletin_allowance(&rpc, &target)
+			.await
+			.map_err(|error| error.to_string())?;
+		if current.is_some_and(|info| info.can_store(size)) {
+			info!(
+				product = %self.connection.product_id(),
+				size,
+				"Bulletin authorization sufficient for the submission"
+			);
+			return Ok(allowance);
+		}
+		info!(
+			product = %self.connection.product_id(),
+			size,
+			?current,
+			"extending Bulletin authorization before submitting"
+		);
+		let authority_cx = remote_authority_context_until(
+			cx,
+			PREIMAGE_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
+			deadline,
+		);
+		let allowance = remote_authority_call(
+			&authority_cx,
+			self.refresh_bulletin_allowance_key(&authority_cx, session),
+		)
+		.await
+		.map_err(bulletin_allowance_error_reason)?;
+		let replacement = allowance_signer(&allowance)?.account_id().0;
+		let baseline = (replacement == target).then_some(current).flatten();
+		let timeout = PREIMAGE_BULLETIN_AUTHORIZATION_WAIT
+			.min(deadline.saturating_duration_since(Instant::now()));
+		wait_bulletin_authorization(&rpc, &replacement, baseline, size, timeout)
+			.await
+			.map_err(|error| error.to_string())?;
+		Ok(allowance)
+	}
+
 	/// Replace this product's Bulletin key after a submission was refused.
 	pub async fn refresh_bulletin_allowance_key(
 		&self,
@@ -310,5 +386,13 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		session: &AuthoritySession,
 	) -> Result<ContactHandleKey, AuthorityError> {
 		self.accounts.contact_handle_key(session, &self.connection.product.product_id)
+	}
+
+	/// The key of the account that owns this product's remote storage bucket.
+	pub fn remote_storage_key(
+		&self,
+		session: &AuthoritySession,
+	) -> Result<super::remote_storage::RemoteStorageKey, AuthorityError> {
+		self.accounts.remote_storage_key(session, &self.connection.product.product_id)
 	}
 }

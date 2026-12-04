@@ -22,7 +22,8 @@ use crate::platform::{
 	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
 	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
-	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, TopUpPlatform,
+	PocketPlatform, ProductContext, ProductId, RemoteStorageHost, ScannerPlatform,
+	SigningHostConfig, TopUpPlatform,
 };
 use futures::{
 	StreamExt,
@@ -261,6 +262,14 @@ impl<Role> HostRuntime<Role> {
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_game_platform"))]
 	pub fn set_game_platform(&self, platform: Arc<dyn GamePlatform>) -> bool {
 		self.services.install_game_platform(platform)
+	}
+
+	/// Install the host's [`RemoteStorageHost`], which reaches storage
+	/// providers and asks the user to approve plans, before serving any
+	/// product. Set-once; returns whether this call installed it.
+	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_remote_storage_host"))]
+	pub fn set_remote_storage_host(&self, host: Arc<dyn RemoteStorageHost>) -> bool {
+		self.services.remote_storage.install_host(host)
 	}
 
 	/// Install the host's [`TopUpPlatform`], which claims funds into the
@@ -1281,7 +1290,10 @@ impl HostRuntime<SigningHost> {
 	/// Stop the product's executions first: a value a running execution
 	/// writes after the clear is kept.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.clear_product_state", %product_id))]
-	pub async fn clear_product_state(&self, product_id: &ProductId) -> Result<(), v01::GenericError> {
+	pub async fn clear_product_state(
+		&self,
+		product_id: &ProductId,
+	) -> Result<(), v01::GenericError> {
 		self.role.clear_product_state(product_id);
 		self.services
 			.platform

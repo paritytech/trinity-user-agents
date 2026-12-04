@@ -730,6 +730,14 @@ pub trait AccountHolder: Send + Sync + 'static {
 		session: &AuthoritySession,
 		product_id: &ProductId,
 	) -> Result<super::contacts::ContactHandleKey, AuthorityError>;
+
+	/// The key of the account that owns `product_id`'s remote storage bucket,
+	/// alike on both host roles. No product receives it.
+	fn remote_storage_key(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+	) -> Result<super::remote_storage::RemoteStorageKey, AuthorityError>;
 }
 
 /// Build the neutral authority-session snapshot for `session`.

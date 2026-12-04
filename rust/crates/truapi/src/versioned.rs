@@ -67,6 +67,7 @@ pub mod payment;
 pub mod permissions;
 pub mod pocket;
 pub mod preimage;
+pub mod remote_storage;
 pub mod renderer;
 pub mod resource_allocation;
 pub mod scanner;

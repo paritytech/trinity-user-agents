@@ -53,6 +53,7 @@ runtime = [
     "dep:zeroize",
     "dep:getrandom",
     "dep:hkdf",
+    "dep:chacha20",
     "dep:chacha20poly1305",
     "dep:x25519-dalek",
     "dep:sha2",
@@ -86,6 +87,7 @@ runtime = [
     "dep:hash-db",
     "dep:imagesize",
     "dep:mime_guess",
+    "dep:polkadot-ckb-merkle-mountain-range",
 ]
 wasm-signing-host = ["runtime"]
 # Test-host-only shortcuts a shipping host must not carry, such as answering
@@ -130,6 +132,7 @@ substrate-bip39 = { workspace = true, optional = true }
 zeroize = { workspace = true, features = ["alloc", "derive"], optional = true }
 getrandom = { workspace = true, features = ["js"], optional = true }
 hkdf = { workspace = true, optional = true }
+chacha20 = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, features = ["alloc"], optional = true }
 x25519-dalek = { workspace = true, features = ["static_secrets"], optional = true }
 sha2 = { workspace = true, optional = true }
@@ -140,6 +143,8 @@ tracing = { workspace = true, optional = true }
 # not `env-filter` (which drags in `regex`, heavy on wasm).
 tracing-subscriber = { workspace = true, features = ["registry", "std"], optional = true }
 imagesize = { workspace = true, features = ["gif", "jpeg", "png", "webp"], optional = true }
+# Verifies the proofs of a remote storage bucket's last leaf.
+polkadot-ckb-merkle-mountain-range = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 uniffi = { workspace = true }

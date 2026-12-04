@@ -33,9 +33,9 @@ pub use crate::{
 		REMOTE_PERMISSION_TRUSTED_LABELS,
 	},
 	stack::{
-		CoreStorageRecords, ReplaceCheck, Stack, StackChains, StackError, StackFetchRequest,
-		StackFetchResponse, StackHost, StackIdentity, StackRecords, StackRefresh,
-		StackRefreshOutcome, StackStatus,
+		CoreStorageRecords, RemoteStorageEndpoint, ReplaceCheck, Stack, StackChains, StackError,
+		StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackRecords,
+		StackRefresh, StackRefreshOutcome, StackStatus,
 	},
 };
 
@@ -1245,6 +1245,25 @@ pub enum CoreStorageKey {
 		/// The stack's `stack_id`, the key in its link.
 		stack_id: String,
 	},
+	/// The latest commitment a storage provider signed over a product's
+	/// remote storage bucket. Until the next on-chain checkpoint, it is what
+	/// binds the provider to the bucket's data.
+	#[codec(index = 18)]
+	RemoteStorageCommitment {
+		/// Product whose bucket the commitment covers.
+		product_id: ProductId,
+		/// The bucket.
+		bucket_id: u64,
+	},
+	/// What a product's remote storage on Levity is: the root of its file
+	/// tree, the blobs Bulletin keeps for it and until when, and its plan.
+	/// Bulletin has no place for the root, so only the device that wrote it
+	/// finds it.
+	#[codec(index = 19)]
+	RemoteStorageLevity {
+		/// Product whose storage this is.
+		product_id: ProductId,
+	},
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1364,6 +1383,12 @@ pub fn describe_core_storage_key(
 			("AppManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
 		},
 		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
+		CoreStorageKey::RemoteStorageCommitment { product_id, .. } => {
+			("RemoteStorageCommitment", Some(CoreStorageKeyOwner::Product(product_id)))
+		},
+		CoreStorageKey::RemoteStorageLevity { product_id } => {
+			("RemoteStorageLevity", Some(CoreStorageKeyOwner::Product(product_id)))
+		},
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }
@@ -2116,6 +2141,76 @@ pub trait TopUpPlatform: Send + Sync {
 		'static,
 		Result<HostPaymentTopUpStatusSubscribeItem, HostPaymentTopUpStatusSubscribeError>,
 	>;
+}
+
+/// HTTP method of a [`StorageProviderRequest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display)]
+pub enum StorageProviderMethod {
+	/// `GET`.
+	#[display("GET")]
+	Get,
+	/// `PUT`.
+	#[display("PUT")]
+	Put,
+	/// `POST`.
+	#[display("POST")]
+	Post,
+}
+
+/// One HTTP request the core sends a Capacity storage provider.
+#[derive(Debug)]
+pub struct StorageProviderRequest {
+	/// The request method.
+	pub method: StorageProviderMethod,
+	/// Absolute URL, under the provider URL the stack names.
+	pub url: String,
+	/// Header names and values, such as `Authorization` and `Content-Type`.
+	pub headers: Vec<(String, String)>,
+	/// The request body. Empty for `GET`.
+	pub body: Vec<u8>,
+}
+
+/// A provider's answer to a [`StorageProviderRequest`], whatever its status.
+#[derive(Debug)]
+pub struct StorageProviderResponse {
+	/// HTTP status code.
+	pub status: u16,
+	/// The response body.
+	pub body: Vec<u8>,
+}
+
+/// A plan a product asked for, as the user reviews it before paying.
+#[derive(Debug)]
+pub struct RemoteStoragePlanReview {
+	/// The product asking.
+	pub product: ProductContext,
+	/// Total bytes the product will be able to store.
+	pub bytes: u64,
+	/// When the plan stays funded until, in seconds since the Unix epoch.
+	pub funded_until: u64,
+	/// What the user pays, in the chain's smallest unit.
+	pub price: u128,
+}
+
+/// The host side of products' remote storage: the HTTP transport to Capacity
+/// storage providers, and the prompt where the user approves a plan.
+/// Optional: a host that omits it leaves `remoteStorage` answered
+/// `Unsupported`.
+///
+/// The core builds and signs every provider request and verifies every
+/// response, so the host only moves bytes. It does not follow redirects.
+#[async_trait::async_trait]
+pub trait RemoteStorageHost: Send + Sync {
+	/// Send `request` and return the provider's response, whatever its status.
+	async fn request(
+		&self,
+		request: StorageProviderRequest,
+	) -> Result<StorageProviderResponse, GenericError>;
+
+	/// Ask the user to approve paying for `review`. Returns whether they did.
+	///
+	/// The core drops this future when the product withdraws the request.
+	async fn confirm_plan(&self, review: RemoteStoragePlanReview) -> Result<bool, GenericError>;
 }
 
 /// Host-implemented payment engine: pays from the user's balance to an

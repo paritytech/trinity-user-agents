@@ -416,6 +416,7 @@ private fun RemotePermission.toRemoteAccessRequest(): RemotePermissionRequest = 
     RemotePermission.StatementSubmit -> RemotePermissionRequest.StatementSubmit
     RemotePermission.BalanceAccess -> error("balance access has its own prompt")
     is RemotePermission.NftPurseRead -> error("NFT purse reads have their own prompt")
+    RemotePermission.RemoteStorageWrite -> error("remote storage is not served by this host")
 }
 
 /** The owning product, or `null` for purses of the user's own account. */

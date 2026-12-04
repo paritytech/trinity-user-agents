@@ -36,6 +36,7 @@ mod product_consent;
 pub mod product_manifest;
 mod product_subtree;
 mod remote_account_holder;
+mod remote_storage;
 mod renderer;
 mod ring_vrf_registry;
 /// Role-neutral runtime services shared by product-facing runtimes.

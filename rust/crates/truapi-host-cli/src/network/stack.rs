@@ -40,7 +40,7 @@ impl Stack {
 			let chain = descriptor
 				.chain(role)
 				.with_context(|| format!("the {id} stack has no {role} chain"))?;
-			anyhow::Ok(ChainEndpoint { genesis: chain.genesis(), ws: chain.rpc[0].clone() })
+			anyhow::Ok(ChainEndpoint::from(chain))
 		})?;
 		ensure!(
 			DOTNS_TLDS.contains(&descriptor.tld.as_str()),

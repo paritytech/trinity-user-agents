@@ -260,7 +260,23 @@ export type CoreStorageKey =
    * start does not go back to the bundled copy. A native core keeps this
    * record in its own database instead.
    */
-  | { tag: "StackRecord"; value: { stackId: string } };
+  | { tag: "StackRecord"; value: { stackId: string } }
+  /**
+   * The latest commitment a storage provider signed over a product's
+   * remote storage bucket. Until the next on-chain checkpoint, it is what
+   * binds the provider to the bucket's data.
+   */
+  | {
+      tag: "RemoteStorageCommitment";
+      value: { productId: ProductId; bucketId: bigint };
+    }
+  /**
+   * What a product's remote storage on Levity is: the root of its file
+   * tree, the blobs Bulletin keeps for it and until when, and its plan.
+   * Bulletin has no place for the root, so only the device that wrote it
+   * finds it.
+   */
+  | { tag: "RemoteStorageLevity"; value: { productId: ProductId } };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -769,6 +785,31 @@ export interface ProductSubtreeReview {
 }
 
 /**
+ * A plan a product asked for, as the user reviews it before paying.
+ */
+export interface RemoteStoragePlanReview {
+  /**
+   * The product asking.
+   */
+  product: ProductContext;
+
+  /**
+   * Total bytes the product will be able to store.
+   */
+  bytes: bigint;
+
+  /**
+   * When the plan stays funded until, in seconds since the Unix epoch.
+   */
+  fundedUntil: bigint;
+
+  /**
+   * What the user pays, in the chain's smallest unit.
+   */
+  price: bigint;
+}
+
+/**
  * Review shown before allocating resources for a product. Names the
  * beneficiary product so the user knows which product receives the
  * (signing-capable) allowance key they are approving.
@@ -939,6 +980,51 @@ export interface StatementStoreProductSignReview {
    * Exact unsigned statement payload to be signed.
    */
   payload: Uint8Array;
+}
+
+/**
+ * HTTP method of a `StorageProviderRequest`.
+ */
+export type StorageProviderMethod = "Get" | "Put" | "Post";
+
+/**
+ * One HTTP request the core sends a Capacity storage provider.
+ */
+export interface StorageProviderRequest {
+  /**
+   * The request method.
+   */
+  method: StorageProviderMethod;
+
+  /**
+   * Absolute URL, under the provider URL the stack names.
+   */
+  url: string;
+
+  /**
+   * Header names and values, such as `Authorization` and `Content-Type`.
+   */
+  headers: Array<[string, string]>;
+
+  /**
+   * The request body. Empty for `GET`.
+   */
+  body: Uint8Array;
+}
+
+/**
+ * A provider's answer to a `StorageProviderRequest`, whatever its status.
+ */
+export interface StorageProviderResponse {
+  /**
+   * HTTP status code.
+   */
+  status: number;
+
+  /**
+   * The response body.
+   */
+  body: Uint8Array;
 }
 
 /**
@@ -1148,6 +1234,17 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       StackRecord: [
         17,
         S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
+      ] as const,
+      RemoteStorageCommitment: [
+        18,
+        S.Struct({ productId: ProductId, bucketId: S.u64 }) as S.Codec<{
+          productId: ProductId;
+          bucketId: bigint;
+        }>,
+      ] as const,
+      RemoteStorageLevity: [
+        19,
+        S.Struct({ productId: ProductId }) as S.Codec<{ productId: ProductId }>,
       ] as const,
     }),
 );
@@ -1523,6 +1620,19 @@ export const ProductSubtreeReview: S.Codec<ProductSubtreeReview> = S.lazy(
 );
 
 /**
+ * A plan a product asked for, as the user reviews it before paying.
+ */
+export const RemoteStoragePlanReview: S.Codec<RemoteStoragePlanReview> = S.lazy(
+  (): S.Codec<RemoteStoragePlanReview> =>
+    S.Struct({
+      product: ProductContext,
+      bytes: S.u64,
+      fundedUntil: S.u64,
+      price: S.u128,
+    }) as S.Codec<RemoteStoragePlanReview>,
+);
+
+/**
  * Review shown before allocating resources for a product. Names the
  * beneficiary product so the user knows which product receives the
  * (signing-capable) allowance key they are approving.
@@ -1633,6 +1743,37 @@ export const StatementStoreProductSignReview: S.Codec<StatementStoreProductSignR
         payload: S.Bytes(),
       }) as S.Codec<StatementStoreProductSignReview>,
   );
+
+/**
+ * HTTP method of a `StorageProviderRequest`.
+ */
+export const StorageProviderMethod: S.Codec<StorageProviderMethod> = S.lazy(
+  (): S.Codec<StorageProviderMethod> => S.Status("Get", "Put", "Post"),
+);
+
+/**
+ * One HTTP request the core sends a Capacity storage provider.
+ */
+export const StorageProviderRequest: S.Codec<StorageProviderRequest> = S.lazy(
+  (): S.Codec<StorageProviderRequest> =>
+    S.Struct({
+      method: StorageProviderMethod,
+      url: S.str,
+      headers: S.Vector(S.Tuple(S.str, S.str)),
+      body: S.Bytes(),
+    }) as S.Codec<StorageProviderRequest>,
+);
+
+/**
+ * A provider's answer to a `StorageProviderRequest`, whatever its status.
+ */
+export const StorageProviderResponse: S.Codec<StorageProviderResponse> = S.lazy(
+  (): S.Codec<StorageProviderResponse> =>
+    S.Struct({
+      status: S.u16,
+      body: S.Bytes(),
+    }) as S.Codec<StorageProviderResponse>,
+);
 
 /**
  * Permission storage payload, whose targets can be bare manifest labels.
@@ -2427,6 +2568,29 @@ export interface ProductStorage {
   subscribeStorage(
     key: string,
   ): AsyncIterable<Result<HostLocalStorageChangeItem, GenericError>>;
+}
+
+/**
+ * The host side of products' remote storage: the HTTP transport to Capacity
+ * storage providers, and the prompt where the user approves a plan.
+ * Optional: a host that omits it leaves `remoteStorage` answered
+ * `Unsupported`.
+ *
+ * The core builds and signs every provider request and verifies every
+ * response, so the host only moves bytes. It does not follow redirects.
+ */
+export interface RemoteStorageHost {
+  /**
+   * Send `request` and return the provider's response, whatever its status.
+   */
+  request(request: StorageProviderRequest): Promise<StorageProviderResponse>;
+
+  /**
+   * Ask the user to approve paying for `review`. Returns whether they did.
+   *
+   * The core drops this future when the product withdraws the request.
+   */
+  confirmPlan(review: RemoteStoragePlanReview): Promise<boolean>;
 }
 
 /**

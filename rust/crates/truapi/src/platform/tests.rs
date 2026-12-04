@@ -584,6 +584,19 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 		(CoreStorageKey::FundingSupport, "FundingSupport", None),
 		(CoreStorageKey::StackRecord { stack_id: "stack".to_string() }, "StackRecord", None),
 		(
+			CoreStorageKey::RemoteStorageCommitment {
+				product_id: ProductId::for_test("photos.dot"),
+				bucket_id: 7,
+			},
+			"RemoteStorageCommitment",
+			Some(CoreStorageKeyOwner::Product(ProductId::for_test("photos.dot"))),
+		),
+		(
+			CoreStorageKey::RemoteStorageLevity { product_id: ProductId::for_test("photos.dot") },
+			"RemoteStorageLevity",
+			Some(CoreStorageKeyOwner::Product(ProductId::for_test("photos.dot"))),
+		),
+		(
 			CoreStorageKey::AppManifest { product_label: "ramp".to_string() },
 			"AppManifest",
 			Some(CoreStorageKeyOwner::ProductLabel("ramp".to_string())),

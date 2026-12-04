@@ -95,7 +95,8 @@ async fn probe_endpoint(stack: &Stack, endpoint: &ChainEndpoint) -> Result<Endpo
 /// that does not answer within [`super::CHAIN_CHECK_TIMEOUT`], or a People
 /// chain without a readable suffix, is logged.
 async fn verify_endpoints(stack: &Stack, built_in: Option<&BuiltInOrigin>) -> Result<()> {
-	let checks = stack.chains().iter().map(|endpoint| async move {
+	let routed_chains = stack.routed_chains();
+	let checks = routed_chains.iter().map(|endpoint| async move {
 		let report = match within_check_timeout(probe_endpoint(stack, endpoint)).await {
 			Ok(report) => report,
 			Err(error) => {
