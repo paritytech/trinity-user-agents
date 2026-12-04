@@ -80,6 +80,11 @@ pub struct WalletAccountHolder {
 	/// same point.
 	#[cfg(not(target_arch = "wasm32"))]
 	honour_submissions: futures::lock::Mutex<()>,
+	/// Locked by each Honour vote or clear from the user's confirmation until
+	/// its transaction is registered, so a status read reports the confirmed
+	/// one rather than the one before it.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_registrations: futures::lock::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -224,6 +229,8 @@ impl WalletAccountHolder {
 			device_encryption_secret: futures::lock::Mutex::new(None),
 			#[cfg(not(target_arch = "wasm32"))]
 			honour_submissions: futures::lock::Mutex::new(()),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_registrations: futures::lock::Mutex::new(()),
 		}
 	}
 

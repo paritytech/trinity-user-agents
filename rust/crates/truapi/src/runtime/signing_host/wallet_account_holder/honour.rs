@@ -145,6 +145,7 @@ impl WalletAccountHolder {
 		};
 
 		prompt(review(HonourSheet::Confirm { removed: planned.removed })).await?;
+		let _registration = self.honour_registrations.lock().await;
 		self.require_current_session(invocation.session)?;
 
 		let revision = ring::read_ring_revision(
@@ -203,6 +204,7 @@ impl WalletAccountHolder {
 		let signer = self.personhood_signer(invocation.session).await?;
 		let subject_alias =
 			signer.alias(PersonhoodCollection::People, &subject_context(&subject.id()))?;
+		let _registration = self.honour_registrations.lock().await;
 		ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)
 	}
 
