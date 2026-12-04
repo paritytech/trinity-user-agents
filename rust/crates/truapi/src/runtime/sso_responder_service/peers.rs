@@ -17,7 +17,13 @@ use parity_scale_codec::{Decode, DecodeAll, Encode};
 use truapi::latest::GenericError;
 
 use super::PairedSsoPeer;
-use crate::host_logic::session_times::SESSION_LIFETIME_SECS;
+use crate::host_logic::session_times::{KEY_ROTATION_INTERVAL_SECS, SESSION_LIFETIME_SECS};
+
+/// Least time between two changes of one pairing's keys. Each change
+/// registers a statement allowance for its new keys, so this bounds what a
+/// copy of the session can spend by changing keys. A pairing host changes
+/// them once a day; half of that leaves room for the two devices' clocks.
+pub const MIN_KEY_CHANGE_INTERVAL_SECS: u64 = KEY_ROTATION_INTERVAL_SECS / 2;
 
 /// The pairing hosts one wallet serves, and the keys it stopped serving.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -52,6 +58,8 @@ pub struct Replacement {
 	pub peer: PairedSsoPeer,
 	/// Statement request id the change arrived under, which a resend repeats.
 	pub request_id: String,
+	/// Unix seconds when the change was served.
+	pub at: u64,
 }
 
 /// Keys a wallet no longer serves.
@@ -105,6 +113,9 @@ pub enum RotationRefusal {
 	/// The new keys already belong to a pairing, live or ended.
 	#[display("new keys are already known")]
 	NewKeysKnown,
+	/// A change made these keys less than [`MIN_KEY_CHANGE_INTERVAL_SECS`] ago.
+	#[display("these keys changed too recently")]
+	TooSoon,
 }
 
 /// Whether a key change still has to be recorded.
@@ -229,8 +240,14 @@ impl PeerRecords {
 				PairingEnd::Revoked | PairingEnd::Expired => Err(RotationRefusal::PairingEnded),
 			};
 		}
-		if self.live_or_unknown(old).is_expired(now) {
+		let live = self.live_or_unknown(old);
+		if live.is_expired(now) {
 			return Err(RotationRefusal::PairingEnded);
+		}
+		if live.replaced.as_ref().is_some_and(|replaced| {
+			now.saturating_sub(replaced.at) < MIN_KEY_CHANGE_INTERVAL_SECS
+		}) {
+			return Err(RotationRefusal::TooSoon);
 		}
 		if self.live.iter().any(|live| live.peer == new) ||
 			self.retired.iter().any(|retired| retired.peer == new)
@@ -260,7 +277,7 @@ impl PeerRecords {
 		self.live.push(LivePeer {
 			peer: new,
 			paired_at: live.paired_at,
-			replaced: Some(Replacement { peer: old, request_id: request_id.to_string() }),
+			replaced: Some(Replacement { peer: old, request_id: request_id.to_string(), at: now }),
 		});
 		Ok(RotationCheck::New)
 	}
