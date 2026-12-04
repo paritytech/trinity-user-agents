@@ -118,6 +118,70 @@ struct MaterialStackRendererTests {
         try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
         expectRedAboveBlue(target)
     }
+
+    @Test func aBaseSurvivesWhileAnotherSurfaceShowsTheRenderer() async throws {
+        let gpu = try #require(GPUContext.shared)
+        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
+        try await renderer.prepare(context: gpu)
+        renderer.surfaceDidChange(isInWindow: true)
+        renderer.surfaceDidChange(isInWindow: true)
+        try setBase(twoRowBase(), on: renderer)
+
+        renderer.surfaceDidChange(isInWindow: false)
+        #expect(renderer.hasBase == true)
+
+        renderer.surfaceDidChange(isInWindow: false)
+        #expect(renderer.hasBase == false)
+    }
+
+    @Test func aRendererLeftOutOfItsWindowDrawsNothingOverItsNode() async throws {
+        let gpu = try #require(GPUContext.shared)
+        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
+        try await renderer.prepare(context: gpu)
+        renderer.surfaceDidChange(isInWindow: true)
+        try setBase(twoRowBase(), on: renderer)
+        let target = try makeTarget(on: gpu)
+        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
+
+        renderer.surfaceDidChange(isInWindow: false)
+        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
+
+        #expect(renderer.hasBase == false)
+        #expect(pixels(of: target) == [UInt8](repeating: 0, count: 16))
+
+        renderer.surfaceDidChange(isInWindow: false)
+        renderer.surfaceDidChange(isInWindow: true)
+        #expect(renderer.isInWindow == true)
+    }
+
+    @Test func returningToAWindowAsksForANewBaseThatDrawsTheSamePixels() async throws {
+        let gpu = try #require(GPUContext.shared)
+        let fragment = try OrientationLayerFixture.source("orientation.fragment")
+        let renderer = try makeRenderer(fragment: fragment, layerCount: 2, lastLayerReadsTime: true)
+        try await renderer.prepare(context: gpu)
+        renderer.surfaceDidChange(isInWindow: true)
+        let base = try twoRowBase()
+        try setBase(base, on: renderer)
+        let target = try makeTarget(on: gpu)
+        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
+        let framePixels = pixels(of: target)
+
+        renderer.surfaceDidChange(isInWindow: false)
+        renderer.surfaceDidChange(isInWindow: true)
+        #expect(renderer.baseRequests == 1)
+
+        try setBase(base, on: renderer)
+        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
+        #expect(pixels(of: target) == framePixels)
+    }
+
+    @Test func enteringAWindowBeforeAnyBaseDoesNotAskForOne() throws {
+        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
+
+        renderer.surfaceDidChange(isInWindow: true)
+
+        #expect(renderer.baseRequests == 0)
+    }
 }
 
 private extension MaterialStackRendererTests {
@@ -220,5 +284,17 @@ private extension MaterialStackRendererTests {
         var pixel = [UInt8](repeating: 0, count: 4)
         texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(0, row, 1, 1), mipmapLevel: 0)
         return (pixel[0], pixel[2])
+    }
+
+    /// Every byte of a BGRA texture, row by row.
+    func pixels(of texture: MTLTexture) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: texture.width * texture.height * 4)
+        texture.getBytes(
+            &bytes,
+            bytesPerRow: texture.width * 4,
+            from: MTLRegionMake2D(0, 0, texture.width, texture.height),
+            mipmapLevel: 0
+        )
+        return bytes
     }
 }

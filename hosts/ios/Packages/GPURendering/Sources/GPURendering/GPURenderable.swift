@@ -25,11 +25,17 @@ public protocol GPURenderableProtocol: AnyObject {
     func prepare(context: GPUContextProtocol) async throws
 
     func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture)
+
+    /// Called when the surface showing it enters or leaves a window. Out of a window nothing is drawn, so it may
+    /// free what it can rebuild.
+    func surfaceDidChange(isInWindow: Bool)
 }
 
 extension GPURenderableProtocol {
     /// When false, the surface draws once and pauses until its size changes.
     var wantsContinuousFrames: Bool { wantsTime || wantsMotion }
+
+    public func surfaceDidChange(isInWindow _: Bool) {}
 }
 
 /// GPU milliseconds per frame over the recent frames, and the frame rate cap and resolution scale drawn at.

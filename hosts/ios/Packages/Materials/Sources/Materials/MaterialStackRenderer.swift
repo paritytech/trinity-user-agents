@@ -37,14 +37,16 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     @ObservationIgnored public private(set) var compileMilliseconds: [Double] = []
     /// Counts the Bases uploaded. Views observe it to redraw once the first Base is in.
     private(set) var baseRevision = 0
-    /// Whether a Base has been uploaded. Until then the renderer draws nothing over its node.
-    var hasBase: Bool { baseRevision > 0 }
+    /// Counts the times the renderer needs a new Base because it freed the last one.
+    private(set) var baseRequests = 0
+    /// Whether a Base is held now. Until one is, the renderer draws nothing over its node.
+    private(set) var hasBase = false
 
     private static let quadCorners: [SIMD2<Float>] = [SIMD2(-1, -1), SIMD2(1, -1), SIMD2(-1, 1), SIMD2(1, 1)]
 
     private let layers: [ReadyLayer]
     private let noiseSeed: UInt32
-    private let images: MaterialImages
+    @ObservationIgnored private var images: MaterialImages
     private let noiseCache: MaterialNoiseCache
     private let staticLayerCount: Int
     @ObservationIgnored private var context: GPUContextProtocol?
@@ -55,6 +57,10 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     @ObservationIgnored private var scratchSize: (width: Int, height: Int)?
     @ObservationIgnored private var staticImage: MTLTexture?
     @ObservationIgnored private var staticImageBaseRevision: Int?
+    @ObservationIgnored private var surfacesInWindow = 0
+
+    /// Whether at least one surface shows this renderer in a window.
+    var isInWindow: Bool { surfacesInWindow > 0 }
 
     /// `images` holds every image argument of `layers`, loaded and checked.
     init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages, noiseCache: MaterialNoiseCache) {
@@ -67,6 +73,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         staticLayerCount = layers.prefix(while: { !$0.shader.readsTime && !$0.shader.readsMotion }).count
     }
 
+    /// Uploads the images and compiles the layers, and runs only once because success releases the decoded images.
     public func prepare(context: GPUContextProtocol) async throws {
         let layers = layers
         let layerTextures = try Self.uploadImages(images, context: context)
@@ -97,6 +104,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         }
         noise = try await noiseCache.texture(seed: noiseSeed)
         compiled = compiledLayers
+        images = [:]
         compileMilliseconds = milliseconds
         self.context = context
     }
@@ -104,6 +112,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     func setBase(width: Int, height: Int, draw: (CGContext) -> Void) throws {
         guard let context else { throw MaterialStackRendererError.notPrepared }
         base = try context.texture(width: width, height: height, draw: draw)
+        hasBase = true
         baseRevision += 1
     }
 
@@ -123,6 +132,25 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
             }
         }
         try outcome.get()
+    }
+
+    public func surfaceDidChange(isInWindow: Bool) {
+        guard isInWindow else {
+            guard surfacesInWindow > 0 else { return }
+            surfacesInWindow -= 1
+            guard surfacesInWindow == 0 else { return }
+            base = nil
+            hasBase = false
+            scratch = []
+            scratchSize = nil
+            staticImage = nil
+            staticImageBaseRevision = nil
+            return
+        }
+        surfacesInWindow += 1
+        if surfacesInWindow == 1, baseRevision > 0, !hasBase {
+            baseRequests += 1
+        }
     }
 
     public func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture) {

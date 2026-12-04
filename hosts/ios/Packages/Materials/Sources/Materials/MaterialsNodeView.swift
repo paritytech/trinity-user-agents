@@ -56,7 +56,7 @@ struct MaterialsNodeView: View {
 
     var body: some View {
         children
-            .opacity(isSurfaceDrawing ? 0 : 1)
+            .opacity(areLayersCoveringChildren ? 0 : 1)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .overlay { surface }
             .task(id: currentBaseKey) { snapshotBase() }
@@ -68,6 +68,7 @@ private struct BaseKey: Equatable {
     let treeRevision: Int
     let size: CGSize
     let renderer: ObjectIdentifier?
+    let baseRequests: Int
 }
 
 private extension MaterialsNodeView {
@@ -76,16 +77,27 @@ private extension MaterialsNodeView {
     }
 
     var currentBaseKey: BaseKey {
-        BaseKey(treeRevision: face.treeRevision, size: size, renderer: renderer.map(ObjectIdentifier.init))
+        let renderer = renderer
+        return BaseKey(
+            treeRevision: face.treeRevision,
+            size: size,
+            renderer: renderer.map(ObjectIdentifier.init),
+            baseRequests: renderer?.baseRequests ?? 0
+        )
     }
 
-    var isSurfaceDrawing: Bool {
+    /// Stays mounted after its Base is released, because the surface is what notices the window coming back.
+    var isSurfaceMounted: Bool {
+        (renderer?.baseRevision ?? 0) > 0
+    }
+
+    var areLayersCoveringChildren: Bool {
         renderer?.hasBase == true
     }
 
     @ViewBuilder
     var surface: some View {
-        if let renderer, isSurfaceDrawing {
+        if let renderer, isSurfaceMounted {
             GPUSurface(
                 renderable: renderer,
                 context: face.gpuContext,
@@ -103,6 +115,8 @@ private extension MaterialsNodeView {
     /// The Base is the children as the card draws them, so it carries the environment the card gives them.
     func snapshotBase() {
         guard let renderer, size.width > 0, size.height > 0 else { return }
+        // Out of every window the Base stays freed; the return to a window raises baseRequests and reruns this.
+        guard renderer.baseRevision == 0 || renderer.isInWindow else { return }
         let content = children
             .frame(width: size.width, height: size.height)
             .environment(\.appTheme, .berlinNight)

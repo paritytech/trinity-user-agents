@@ -49,6 +49,7 @@ public struct GPUSurface: UIViewRepresentable {
         view.autoResizeDrawable = false
         view.delegate = context.coordinator
         view.onLayout = { [weak coordinator = context.coordinator] in coordinator?.resizeDrawable() }
+        view.onWindowChange = { [weak coordinator = context.coordinator] in coordinator?.update(isInWindow: $0) }
         return view
     }
 
@@ -65,12 +66,20 @@ public struct GPUSurface: UIViewRepresentable {
         view.isPaused = true
         view.delegate = nil
         view.onLayout = nil
+        view.onWindowChange = nil
         coordinator.stop()
     }
 
     @MainActor
     public final class Coordinator: NSObject, MTKViewDelegate {
-        var renderable: GPURenderableProtocol?
+        var renderable: GPURenderableProtocol? {
+            didSet {
+                guard renderable !== oldValue, isInWindow else { return }
+                oldValue?.surfaceDidChange(isInWindow: false)
+                renderable?.surfaceDidChange(isInWindow: true)
+            }
+        }
+
         var onStats: (@MainActor (GPUFrameStats) -> Void)?
         var onPlain: (@MainActor () -> Void)?
 
@@ -82,6 +91,7 @@ public struct GPUSurface: UIViewRepresentable {
         private let motionInput: MotionInputProtocol
         private weak var view: MTKView?
         private var isVisible = true
+        private var isInWindow = false
         private var decision = GPUFramePolicyInputs().decision
         private var hasReportedPlain = false
         private var systemStateToken: ObservationToken?
@@ -132,10 +142,16 @@ public struct GPUSurface: UIViewRepresentable {
 /// An `MTKView` that reports layout, so the surface can size its drawable by the frame policy's resolution scale.
 public final class GPUSurfaceView: MTKView {
     var onLayout: (() -> Void)?
+    var onWindowChange: ((Bool) -> Void)?
 
     override public func layoutSubviews() {
         super.layoutSubviews()
         onLayout?()
+    }
+
+    override public func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindowChange?(window != nil)
     }
 }
 
@@ -143,6 +159,17 @@ extension GPUSurface.Coordinator {
     func update(view: MTKView, isVisible: Bool) {
         self.view = view
         self.isVisible = isVisible
+        apply()
+    }
+
+    func update(isInWindow: Bool) {
+        guard self.isInWindow != isInWindow else { return }
+        self.isInWindow = isInWindow
+        if !isInWindow {
+            view?.isPaused = true
+            view?.releaseDrawables()
+        }
+        renderable?.surfaceDidChange(isInWindow: isInWindow)
         apply()
     }
 
@@ -176,7 +203,7 @@ private extension GPUSurface.Coordinator {
         guard let view, let renderable else { return }
         needsRedraw = true
         appliedBudgetLevel = renderable.budget.level
-        let inputs = systemState.policyInputs(isVisible: isVisible, budgetLevel: appliedBudgetLevel)
+        let inputs = systemState.policyInputs(isVisible: isVisible && isInWindow, budgetLevel: appliedBudgetLevel)
         decision = inputs.decision
         if !decision.isRunning { clock.stop() }
         observesMotion(renderable.wantsMotion && decision.motionEnabled)
