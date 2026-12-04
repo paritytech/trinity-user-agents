@@ -1,7 +1,7 @@
 import Products
 import UIKitExt
 
-/// Presents the payment request sheet; delivers a rejection when no view is attached.
+/// Presents the payment request sheet; delivers a rejection when it cannot be shown.
 extension ProductsRouting {
     @MainActor
     func showPaymentRequest(context: PaymentRequestContext) {
@@ -10,8 +10,6 @@ extension ProductsRouting {
             return
         }
 
-        if !present(view: view) {
-            context.deliverRejected()
-        }
+        present(view: view) { context.deliverRejected() }
     }
 }

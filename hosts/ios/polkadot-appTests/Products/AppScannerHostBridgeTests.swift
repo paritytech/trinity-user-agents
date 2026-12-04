@@ -34,7 +34,7 @@ struct AppScannerHostBridgeTests {
         let window = try makeTestWindow(root: page)
         let bridge = AppScannerHostBridge(
             routerFacade: ProductRoutersFacade(
-                productsRouter: ProductsRouter(),
+                productsRouter: ProductsRouter(queue: ProductPresentationQueue()),
                 navigationRouter: MockNavigationRouter()
             ),
             visibility: ProductVisibility(application: StubApplication(), window: { window }),
@@ -123,12 +123,34 @@ struct AppScannerHostBridgeTests {
         #expect(page.presentedViewController == nil)
     }
 
+    @Test("A scan cancelled while its scanner waits behind another prompt never opens it")
+    func scanCancelledWhileQueuedOpensNothing() async throws {
+        let page = StubProductPage(productId: productId)
+        let window = try makeTestWindow(root: page)
+        let router = ProductsRouter(queue: ProductPresentationQueue())
+        let bridge = makeBridge(page: page, application: StubApplication(), window: window, router: router)
+        let prompt = StubProductPage(productId: productId)
+        router.present(view: prompt) {}
+        try await waitUntil { page.presentedViewController === prompt && !prompt.isBeingPresented }
+
+        let scan = Task { try await bridge.scanCode(productId: productId, executionKind: .worker, request: request) }
+        try await Task.sleep(for: .milliseconds(100))
+        scan.cancel()
+        let answer = try await scan.value
+        prompt.dismiss(animated: true)
+        try await waitUntil { page.presentedViewController == nil }
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(answer == .dismissed)
+        #expect(page.presentedViewController == nil)
+    }
+
     private func makeBridge(
         page: StubProductPage,
         application: StubApplication,
-        window: UIWindow
+        window: UIWindow,
+        router: ProductsRouter = ProductsRouter(queue: ProductPresentationQueue())
     ) -> AppScannerHostBridge {
-        let router = ProductsRouter()
         router.setPresentationView(page)
         return AppScannerHostBridge(
             routerFacade: ProductRoutersFacade(productsRouter: router, navigationRouter: MockNavigationRouter()),
