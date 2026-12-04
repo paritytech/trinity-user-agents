@@ -137,13 +137,12 @@ pub enum HonourFailure {
 }
 
 /// Status of the latest vote or clear by this product on a subject, for the
-/// signed-in user. The ledger lives on the device with the personhood key, so
-/// it covers this product's votes and clears started on that device or on any
-/// host paired with it. `None`, `Done` and `Failed` change only with a new
+/// signed-in user, started on the device with the personhood key or on a host
+/// paired with it. `None`, `Done` and `Failed` change only with a new
 /// vote or clear, so a subscription ends after one of them.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourStatusSubscribeItem {
-	/// The ledger has no vote or clear on the subject from this product.
+	/// This product has no vote or clear on the subject.
 	None,
 	/// Submitted and not in a block.
 	Pending {
