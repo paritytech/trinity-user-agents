@@ -225,10 +225,11 @@ fn a_change_not_signed_by_its_new_keys_is_refused() {
 }
 
 /// The pairing host is told the change cannot be served before it moves to
-/// keys that could not post a single statement.
+/// keys that could not post a single statement, with a fixed reason: the
+/// local failure's text stays on this device.
 #[test]
 fn a_change_whose_keys_get_no_allowance_is_refused() {
-	let pairing = Pairing::new(Err("no free slot".to_string()), 0);
+	let pairing = Pairing::new(Err("no free slot on wss://people.local".to_string()), 0);
 	let pending = PendingSessionRotation::start(&pairing.host, "rotate-1".to_string()).unwrap();
 
 	let exit = pairing.deliver("rotate-1", change_request(&pending));
@@ -239,7 +240,7 @@ fn a_change_whose_keys_get_no_allowance_is_refused() {
 			Ok(None),
 			Some(answer(
 				"rotate-1",
-				Err(RotateSessionError::Rejected { reason: "no free slot".to_string() }),
+				Err(RotateSessionError::Rejected { reason: NO_ALLOWANCE.to_string() }),
 			)),
 			Vec::new(),
 		)

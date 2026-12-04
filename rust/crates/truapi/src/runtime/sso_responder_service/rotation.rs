@@ -46,6 +46,13 @@ pub const REPLACED_KEYS_RETOLD_AFTER_SECS: u64 = DEFAULT_SSO_STATEMENT_EXPIRY_SE
 /// made the served keys is always answered.
 const MAX_ANSWERED_CHANGES: usize = 64;
 
+/// The refusal a pairing host gets when its change could not be recorded.
+const NOT_RECORDED: &str = "the change could not be recorded";
+
+/// The refusal a pairing host gets when its new keys got no statement
+/// allowance.
+const NO_ALLOWANCE: &str = "the new keys got no statement allowance";
+
 /// One served pairing's standing, key changes and replaced keys, for its
 /// serve loop.
 pub struct ServedPairing<'serve> {
@@ -148,7 +155,10 @@ impl<'serve> ServedPairing<'serve> {
 				records.check_rotation(old, device, request_id, now)
 			})
 			.await
-			.map_err(|error| RotateSessionError::Rejected { reason: error.to_string() })?
+			.map_err(|error| {
+				warn!(%error, "could not check a session key change against the peer records");
+				rejected(NOT_RECORDED)
+			})?
 			.map_err(refusal_answer)?;
 		if check == RotationCheck::Recorded {
 			return Ok(());
@@ -156,7 +166,10 @@ impl<'serve> ServedPairing<'serve> {
 		self.responder
 			.allow_device(self.wallet_session, device)
 			.await
-			.map_err(|reason| RotateSessionError::Rejected { reason })?;
+			.map_err(|reason| {
+				warn!(%reason, "new session keys got no statement allowance");
+				rejected(NO_ALLOWANCE)
+			})?;
 		let rotated = self
 			.responder
 			.update_peers(self.wallet_session, |records, now| {
@@ -167,7 +180,10 @@ impl<'serve> ServedPairing<'serve> {
 		let refusal = match rotated {
 			Ok((Ok(_), _)) => None,
 			Ok((Err(refusal), device_live)) => Some((refusal_answer(refusal), device_live)),
-			Err(error) => Some((RotateSessionError::Rejected { reason: error.to_string() }, false)),
+			Err(error) => {
+				warn!(%error, "could not record a session key change");
+				Some((rejected(NOT_RECORDED), false))
+			},
 		};
 		if let Some((refusal, device_live)) = refusal {
 			if !device_live {
@@ -378,6 +394,12 @@ fn refusal_answer(refusal: RotationRefusal) -> RotateSessionError {
 			RotateSessionError::Rejected { reason: refusal.to_string() }
 		},
 	}
+}
+
+/// A refusal sent to the pairing host for `reason`, one of this module's
+/// fixed reasons, so no local error text leaves the device.
+fn rejected(reason: &str) -> RotateSessionError {
+	RotateSessionError::Rejected { reason: reason.to_string() }
 }
 
 /// Whether `request` is signed by the statement key it moves `old` to.
