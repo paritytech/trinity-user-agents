@@ -1083,7 +1083,7 @@ fn a_socket_error_leaves_as_its_kind_and_not_its_sentence() {
 	let carried = event.attributes();
 
 	assert_eq!(text_of(carried, "kind").as_deref(), Some("io"));
-	assert_eq!(text_of(carried, "io").as_deref(), Some("ConnectionReset"));
+	assert_eq!(text_of(carried, "io").as_deref(), Some("connection_reset"));
 	assert!(
 		!carried.iter().any(|attribute| format!("{attribute:?}").contains("/tmp/x")),
 		"{carried:?} carries the error's own sentence"
@@ -1101,11 +1101,88 @@ fn a_websocket_error_leaves_as_its_variant_and_not_what_the_peer_wrote() {
 	let carried = behind_io.attributes();
 
 	assert_eq!(text_of(carried, "kind").as_deref(), Some("io"));
-	assert_eq!(text_of(carried, "io").as_deref(), Some("BrokenPipe"));
+	assert_eq!(text_of(carried, "io").as_deref(), Some("broken_pipe"));
 	assert!(
 		!carried.iter().any(|attribute| format!("{attribute:?}").contains("a path the peer named")),
 		"{carried:?} carries the io sentence"
 	);
+}
+
+/// `ErrorKind` is `#[non_exhaustive]`, so a kind added to the standard library
+/// cannot be a compile error here. It has to arrive under a name of its own
+/// rather than under the `Other` the standard library already defines, or a
+/// query cannot tell "the system said Other" from "this core has no name for
+/// it" and nobody learns a name is worth adding.
+#[test]
+fn a_kind_the_core_does_not_name_stays_apart_from_the_one_the_system_defines() {
+	let spelled_out = io::Error::other("whatever the system said");
+	let event = with_socket_cause(CoreEvent::new(markers::WS_BRIDGE_ACCEPT_ERROR), &spelled_out);
+	assert_eq!(text_of(event.attributes(), "io").as_deref(), Some("other"));
+
+	assert_eq!(crate::native::io_kind_tag(io::ErrorKind::Other), "other");
+	assert_ne!(
+		crate::native::io_kind_tag(io::ErrorKind::Other),
+		UNNAMED_IO_KIND,
+		"a kind the core does not name is indistinguishable from the system's own Other"
+	);
+}
+
+/// What a kind this core does not name arrives as.
+const UNNAMED_IO_KIND: &str = "unnamed";
+
+/// The arm beneath the named kinds is for one the standard library stabilizes
+/// after this core was written, not for one nobody got to. A kind that exists
+/// today and still leaves as `unnamed` is a name the core owes, and a socket
+/// on a phone reaches several of them, so the whole stable set is held here.
+#[test]
+fn every_kind_the_standard_library_has_stabilized_is_named() {
+	for kind in [
+		io::ErrorKind::NotFound,
+		io::ErrorKind::PermissionDenied,
+		io::ErrorKind::ConnectionRefused,
+		io::ErrorKind::ConnectionReset,
+		io::ErrorKind::HostUnreachable,
+		io::ErrorKind::NetworkUnreachable,
+		io::ErrorKind::ConnectionAborted,
+		io::ErrorKind::NotConnected,
+		io::ErrorKind::AddrInUse,
+		io::ErrorKind::AddrNotAvailable,
+		io::ErrorKind::NetworkDown,
+		io::ErrorKind::BrokenPipe,
+		io::ErrorKind::AlreadyExists,
+		io::ErrorKind::WouldBlock,
+		io::ErrorKind::NotADirectory,
+		io::ErrorKind::IsADirectory,
+		io::ErrorKind::DirectoryNotEmpty,
+		io::ErrorKind::ReadOnlyFilesystem,
+		io::ErrorKind::StaleNetworkFileHandle,
+		io::ErrorKind::InvalidInput,
+		io::ErrorKind::InvalidData,
+		io::ErrorKind::TimedOut,
+		io::ErrorKind::WriteZero,
+		io::ErrorKind::StorageFull,
+		io::ErrorKind::NotSeekable,
+		io::ErrorKind::QuotaExceeded,
+		io::ErrorKind::FileTooLarge,
+		io::ErrorKind::ResourceBusy,
+		io::ErrorKind::ExecutableFileBusy,
+		io::ErrorKind::Deadlock,
+		io::ErrorKind::CrossesDevices,
+		io::ErrorKind::TooManyLinks,
+		io::ErrorKind::InvalidFilename,
+		io::ErrorKind::ArgumentListTooLong,
+		io::ErrorKind::Interrupted,
+		io::ErrorKind::Unsupported,
+		io::ErrorKind::UnexpectedEof,
+		io::ErrorKind::OutOfMemory,
+		io::ErrorKind::Other,
+	] {
+		assert_ne!(
+			crate::native::io_kind_tag(kind),
+			UNNAMED_IO_KIND,
+			"{kind:?} has no name in the core, so it leaves as {UNNAMED_IO_KIND}"
+		);
+	}
 }
 
 #[test]
@@ -1181,7 +1258,7 @@ fn every_marker_the_cause_helpers_feed_declares_what_they_write() {
 				text_of(event.attributes(), "kind").as_deref(),
 				text_of(event.attributes(), "io").as_deref()
 			),
-			(Some("io"), Some("BrokenPipe")),
+			(Some("io"), Some("broken_pipe")),
 			"{} does not declare the socket cause the bridge writes",
 			marker.target
 		);
@@ -1198,7 +1275,7 @@ fn every_marker_the_cause_helpers_feed_declares_what_they_write() {
 				text_of(behind_io.attributes(), "kind").as_deref(),
 				text_of(behind_io.attributes(), "io").as_deref()
 			),
-			(Some("io"), Some("BrokenPipe")),
+			(Some("io"), Some("broken_pipe")),
 			"{} does not declare the io cause the bridge writes",
 			marker.target
 		);

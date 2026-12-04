@@ -164,7 +164,8 @@ export type CoreStorageKey =
    */
   | { tag: "AuthSession"; value?: undefined }
   /**
-   * Pairing device identity used during SSO flows.
+   * The pairing host's keys for its current login attempt. The core deletes
+   * the slot once that session is committed.
    */
   | { tag: "PairingDeviceIdentity"; value?: undefined }
   /**
@@ -242,9 +243,10 @@ export type CoreStorageKey =
   /**
    * Cached root manifest of one product, as published to dotNS.
    *
-   * The value carries the manifest JSON alongside the time it was read. The
-   * core honours it for a bounded lifetime, which is what makes a revoked
-   * trust grant eventually take effect.
+   * The value carries the manifest JSON alongside the time it was read and
+   * the `StackRun` it was read in. The core honours it in that run for a
+   * bounded lifetime, which is what makes a revoked trust grant eventually
+   * take effect.
    */
   | { tag: "ProductManifest"; value: { productLabel: string } }
   /**
@@ -267,7 +269,20 @@ export type CoreStorageKey =
    * start does not go back to the bundled copy. A native core keeps this
    * record in its own database instead.
    */
-  | { tag: "StackRecord"; value: { stackId: string } };
+  | { tag: "StackRecord"; value: { stackId: string } }
+  /**
+   * When the pairing host's paired session began and when its keys last
+   * changed. Kept beside `Self::AuthSession` rather than inside it, and
+   * shared the same way.
+   */
+  | { tag: "SessionTimes"; value?: undefined }
+  /**
+   * The pairing host's change to new session keys while the signing host
+   * has not answered it, holding those keys. Kept beside
+   * `Self::AuthSession` and shared the same way, so whichever instance
+   * finds it finishes the same change.
+   */
+  | { tag: "PendingSessionRotation"; value?: undefined };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -612,42 +627,6 @@ export type HonourSheet =
    * the reason only then, and `Declined` for any other answer.
    */
   | { tag: "Notice"; value: { reason: HonourNotice } };
-
-/**
- * Contact handles the core needs turned back into accounts, and the key they
- * were minted under.
- *
- * A handle is `BLAKE2b-256(key = handle_key, message = account)`, the account
- * being its 32 raw bytes. The host holds the accounts, so it is the one that
- * can match: hash each contact's account under `handle_key` and look the
- * handles up. The key differs per product and per session, so a host that
- * keeps the hashes keeps them per key.
- */
-export interface HostContactLookup {
-  /**
-   * The key every handle here was minted under. Per session and product,
-   * and never given to a product.
-   */
-  handleKey: Bytes32;
-
-  /**
-   * The handles to resolve, in the order the answer must follow.
-   */
-  handles: Array<Bytes32>;
-}
-
-/**
- * The host's answer to a `HostContactLookup`.
- *
- * A named wrapper because the callback emitter cannot return a bare `Vec`.
- */
-export interface HostContactMatches {
-  /**
-   * One entry per requested handle, in order: the contact's account, or
-   * ``undefined`` when no current contact hashes to it.
-   */
-  accounts: Array<Bytes32 | undefined>;
-}
 
 /**
  * How a host's contact picker ended.
@@ -1261,6 +1240,8 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
         17,
         S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
       ] as const,
+      SessionTimes: [18, S._void] as const,
+      PendingSessionRotation: [19, S._void] as const,
     }),
 );
 
@@ -1508,36 +1489,6 @@ export const HonourSheet: S.Codec<HonourSheet> = S.lazy(
         reason: HonourNotice;
       }>,
     }),
-);
-
-/**
- * Contact handles the core needs turned back into accounts, and the key they
- * were minted under.
- *
- * A handle is `BLAKE2b-256(key = handle_key, message = account)`, the account
- * being its 32 raw bytes. The host holds the accounts, so it is the one that
- * can match: hash each contact's account under `handle_key` and look the
- * handles up. The key differs per product and per session, so a host that
- * keeps the hashes keeps them per key.
- */
-export const HostContactLookup: S.Codec<HostContactLookup> = S.lazy(
-  (): S.Codec<HostContactLookup> =>
-    S.Struct({
-      handleKey: Bytes32,
-      handles: S.Vector(Bytes32),
-    }) as S.Codec<HostContactLookup>,
-);
-
-/**
- * The host's answer to a `HostContactLookup`.
- *
- * A named wrapper because the callback emitter cannot return a bare `Vec`.
- */
-export const HostContactMatches: S.Codec<HostContactMatches> = S.lazy(
-  (): S.Codec<HostContactMatches> =>
-    S.Struct({
-      accounts: S.Vector(S.Option(Bytes32)),
-    }) as S.Codec<HostContactMatches>,
 );
 
 /**
@@ -1994,31 +1945,19 @@ export interface ChatPlatform {
  * Optional, and listed on `OptionalPlatform` as `ChatPlatform` is.
  *
  * The host owns the UI and the list. It draws the names, so nothing it renders
- * reaches the product, and the accounts on the list never cross to the core:
- * the core asks only about the handles a transaction names. Usernames cross
- * only through `Self::contact_usernames`, for the game product. A
- * host omits contacts the user has blocked, from the picker, from lookups and
+ * reaches the product, and the accounts on the list never cross to the core.
+ * Usernames cross only through `Self::contact_usernames`, for the game
+ * product. A host omits contacts the user has blocked, from the picker and
  * from usernames alike.
  */
 export interface ContactsPlatform {
   /**
-   * Resolve `lookup.handles` to the contacts they name.
-   *
-   * The one method a host has to write. Answer one entry per handle, in
-   * order, with ``undefined`` for a handle no current contact hashes to — a
-   * removed or blocked contact, or a handle a product made up. The core
-   * re-hashes every account returned and refuses one that does not match
-   * its handle, so a wrong answer is caught rather than trusted.
-   */
-  contacts(lookup: HostContactLookup): Promise<HostContactMatches>;
-
-  /**
    * Present the contact picker on behalf of `product` and return the user's
    * choice.
    *
-   * Defaults to `HostContactPick::Unsupported`, so a Rust host that
-   * implements `Self::contacts` alone still compiles and its products get
-   * a truthful answer rather than a dismissal they would retry forever.
+   * Defaults to `HostContactPick::Unsupported`, so a Rust host that serves
+   * no picker still compiles and its products get a truthful answer rather
+   * than a dismissal they would retry forever.
    *
    * A JS host reaches the same answer by another route: the generated
    * surface types this method optional, but a capability group counts as
