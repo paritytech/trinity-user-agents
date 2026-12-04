@@ -1298,6 +1298,14 @@ pub enum CoreStorageKey {
 	/// finds it finishes the same change.
 	#[codec(index = 19)]
 	PendingSessionRotation,
+	/// Allowances the signing host registered for a product that no
+	/// request has yet carried to it: recorded as each registration lands,
+	/// cleared when a request granted the allowance ends with its answer on
+	/// the way to the product. The next request for the same product and
+	/// resource delivers the registered allowance instead of spending
+	/// another of the person's slots.
+	#[codec(index = 20)]
+	UndeliveredGrants,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1419,6 +1427,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
 		CoreStorageKey::SessionTimes => ("SessionTimes", None),
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
+		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }
