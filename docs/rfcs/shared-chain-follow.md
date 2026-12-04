@@ -35,10 +35,11 @@ and the Subxt follow holds one. A full node allows 4. A burst of reads fills eit
 
 ## Approach
 
-Each core chain connection gets a follow hub that owns one follow, opened with `withRuntime: true` so it can serve
-`chainHead_v1_call` and track the runtime of each pinned block. It uses the follow, storage, call, header, body and
-unpin methods `ChainRuntime` already has, and reads values and hashes only. The hub opens the follow when the first read
-asks for it and keeps it while idle.
+Each core chain connection carries a follow hub, and the hub and the connection's Subxt client are the only code that
+opens a follow on it. The hub opens one follow, with `withRuntime: true` so it can serve `chainHead_v1_call` and track
+the runtime of each pinned block. It uses the follow, storage, call, header, body and unpin methods `ChainRuntime`
+already has, and reads values and hashes only. The hub opens the follow when the first read asks for it and keeps it
+while idle.
 
 ### Leases
 
@@ -47,21 +48,23 @@ hub has reported, and never moves, so every read in the attempt sees one state. 
 deadline for the hub to report it, and fails if the hub has already unpinned it. Dropping the lease releases its block.
 
 Each operation has one 30 s deadline that counts its queue time and every attempt, and a lease past it fails only its
-operation. The deadline keeps pins under the full node's 60 s rule and inside smoldot's 31 finalized or pruned pins per
-follow.
+operation. The deadline bounds how long a lease holds a block past finality, which keeps pins under the full node's 60 s
+pin age and inside smoldot's 31 finalized or pruned pins per follow.
 
 The hub tracks every block the follow reports. It unpins all but the newest `initialized` hash at once, and any other
-block once it is finalized past or pruned and no lease holds it.
+block once it has been finalized past or pruned for the length of the deadline and no lease holds it, so a reader that
+learns a hash from a transaction watch can still lease it.
 
 ### Operations
 
-Storage, call, header and body operations share one limit per follow, below the 16 operations the spec guarantees. A
-storage operation carries all the keys a read needs, and each key counts against the limit. Reads made for a product and
-storage watches each have a smaller cap inside the limit, so the host's own reads always find a slot. When a lease ends
-with operations running, the hub sends `chainHead_v1_stopOperation` for each.
+Storage, call and body operations share one limit per follow, below the 16 operations the spec guarantees. Each storage
+key counts against the limit, so the hub splits a read's keys into storage operations no larger than the limit, all on
+the same lease. Reads made for a product have a smaller cap inside the limit, so the host's own reads always find a
+slot. When a lease ends with operations running, the hub sends `chainHead_v1_stopOperation` for each.
 
-`operationError` and `operationInaccessible` fail the lease. `limitReached`, `-32801`, and `null` from
-`chainHead_v1_header` mean the follow is stale, and the hub handles them as a stop.
+`operationError` and `operationInaccessible` fail the lease. `limitReached` and `null` from `chainHead_v1_header` mean
+the follow is stale, `-32801` means the node no longer holds a block the hub pinned, and the hub handles all three as a
+stop.
 
 ### Block events
 
@@ -78,10 +81,11 @@ use subxt::{ArcMetadata, utils::H256};
 
 use crate::chain::{HashAndNumber, Heads, WatchedHead};
 
-/// One shared chainHead follow on a core chain connection.
-pub struct FollowHub { /* follow, pins, limiter, subscribers */ }
+/// A handle on the one shared chainHead follow of a core chain connection.
+pub struct FollowHub { /* shared hub state, cap */ }
 
 /// The block a lease pins.
+#[derive(Clone, Copy, Debug)]
 pub enum At {
     /// The newest best block the hub has reported.
     Best,
@@ -92,7 +96,8 @@ pub enum At {
 }
 
 impl FollowHub {
-    /// Runs `op` on a lease within one deadline, and once more on a new block if the follow stops under it.
+    /// Runs `op` on a lease within one deadline. If the follow stops under it, `op` runs once more on the new follow,
+    /// for `Hash` only if the new follow reports that block, so `op` must be safe to run twice.
     pub async fn run<T, E, F, Fut>(&self, at: At, op: F) -> Result<T, RunError<E>>
     where
         F: FnMut(Lease) -> Fut + Send,
@@ -101,17 +106,18 @@ impl FollowHub {
     /// A handle on the same follow whose reads count against the product cap.
     pub fn for_product(&self) -> FollowHub;
 
-    /// The newest finalized and best heads.
-    pub fn current(&self) -> Heads;
+    /// The newest finalized and best heads, once the follow has reported them.
+    pub async fn current(&self) -> Result<Heads, HubError>;
 
     /// Heads of one kind, starting with the current one and kept open across stops.
     pub fn heads(&self, kind: WatchedHead) -> BoxStream<'static, HashAndNumber>;
 
-    /// The hash of a finalized block the follow has reported.
+    /// The hash of a finalized block the follow has reported, for checking that a block is canonical. The hub may
+    /// have unpinned it.
     pub fn finalized_hash(&self, number: u64) -> Option<H256>;
 }
 
-/// A pinned block that stays pinned until the lease drops.
+/// A pinned block, released when the lease drops, its deadline passes or the follow stops.
 pub struct Lease { /* block, hub handle */ }
 
 impl Lease {
@@ -119,7 +125,7 @@ impl Lease {
     pub fn block(&self) -> HashAndNumber;
     /// The runtime metadata at the pinned block.
     pub async fn metadata(&self) -> Result<ArcMetadata, HubError>;
-    /// Values for `keys` in one operation, `None` where a key is empty.
+    /// Values for `keys`, in operations within the limit, `None` where an entry is absent.
     pub async fn storage(&self, keys: Vec<Vec<u8>>) -> Result<Vec<Option<Vec<u8>>>, HubError>;
     /// The SCALE encoded result of a runtime call.
     pub async fn call(&self, function: &str, args: &[u8]) -> Result<Vec<u8>, HubError>;
@@ -128,10 +134,13 @@ impl Lease {
 }
 
 /// Why a lease read failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubError {
     /// The operation ran past its deadline.
     Deadline,
-    /// The hub never reported the block, or has unpinned it.
+    /// The follow stopped under the lease.
+    Stopped,
+    /// The hub has unpinned the block.
     UnknownBlock,
     /// The node could not reach the value.
     Inaccessible,
@@ -140,17 +149,18 @@ pub enum HubError {
 }
 
 /// Why `run` failed.
+#[derive(Debug)]
 pub enum RunError<E> {
-    /// The hub could not serve the operation.
+    /// The hub could not lease a block or finish the operation in time.
     Hub(HubError),
     /// The operation returned its own error.
     Op(E),
 }
 ```
 
-The hub decides a rerun from its own record of a stop under the lease, not from the error `op` returns, so readers
-keep their own error types. `HubError::Deadline` maps to `RuntimeFailureKind::Unavailable` and the others to the
-failures products see today. Dropping a lease sends a release to the hub's task.
+The hub decides a rerun from its own record of a stop under the lease, not from the error `op` returns, so readers keep
+their own error types. `HubError::Deadline` and `HubError::Stopped` map to `RuntimeFailureKind::Unavailable` and the
+others to the failures products see today. Dropping a lease sends a release to the hub's task.
 
 ### Readers
 
@@ -158,15 +168,16 @@ Every core legacy reader moves to the hub.
 
 | Reader | Through the hub |
 | --- | --- |
-| dotNS manifests, identities, public profiles | `run` closures implementing `DotnsTransport` and `RuntimeApiCaller` |
+| dotNS manifests, identities, public profiles | A lease wrapper implementing `DotnsTransport` and `RuntimeApiCaller`, used inside `run` |
 | Heads | `current` and `heads` |
 | Block header, body and events | `block`, `body` and `storage` on a lease |
 | Inclusion and allowance reads at a block | A lease at `At::Hash` |
-| Durable transaction search | `body` on a lease as each block is reported, and `finalized_hash` to resume |
+| Durable transaction search | `body` on a lease for each finalized block the hub reports, and `finalized_hash` for the canonicity check |
 | Metadata, runtime version, extrinsic building | `metadata` and `call` on a lease |
+| Runtime code hash for the metadata cache | A `hash` storage read of `:code` on the follow the call runs on |
 | Transaction validation | `TaggedTransactionQueue_validate_transaction` on a lease, with the leased hash |
 | Storage watches | `heads` and `storage` on a lease, with `WatchedStorage` returning metadata |
-| NFT purse scan and installation registry | A finalized lease per batch |
+| NFT purse scan and installation registry | A finalized lease per batch, so batches of one scan may read different blocks |
 | EVM dry run, allowance and Bulletin reads | `storage` and `call` on a lease |
 
 Readers already on the Subxt follow stay there: the current block, ring VRF and Bulletin submission.
@@ -178,10 +189,11 @@ and treats a retraction as a wait, not a rejection.
 
 ### Stops
 
-When the follow stops, the hub fails every lease's reads and runs each operation's closure once more on a new follow,
-with a new block, inside the same deadline. It reopens after a backoff that grows while the follow keeps stopping. Best
-head subscribers wait for the new follow's first `bestBlockChanged`, and finalized head subscribers take its newest
-finalized block and may see a gap.
+When the follow stops, the hub fails every lease's reads with `HubError::Stopped` and runs each operation's closure once
+more on a new follow, inside the same deadline. A `Best` or `Finalized` operation reruns on the new follow's block, and
+an `At::Hash` operation reruns only if the new follow reports that hash. The hub reopens after a backoff that grows
+while the follow keeps stopping. Best head subscribers wait for the new follow's first `bestBlockChanged`, and finalized
+head subscribers take its newest finalized block and may see a gap.
 
 ### Enforcement
 
@@ -203,5 +215,6 @@ follow stops, and when an operation fails.
 - **Dropped: a read path per backend.** It needs the core to know its backend and a second path for every reader.
 - **Dropped: keep legacy reads.** They open no follow, but they keep the core on methods smoldot plans to remove.
 - **Dropped: one follow shared with products.** One product's leak would stop the follow for everyone.
-- **Not covered.** Durable recovery after a restart longer than the follow's view, since no spec method on the light
-  client reaches older blocks. The statement store methods, which sit outside the spec. The CLI's own legacy reads.
+- **Not covered.** Durable recovery across a gap in the follow, such as a restart, since no spec method on the light
+  client reaches older blocks. The statement store methods, which stay on the legacy `statement_*` names. Bulletin's
+  `bitswap_v1_get`. The CLI's own legacy reads.
