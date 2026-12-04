@@ -1287,10 +1287,17 @@ pub enum CoreStorageKey {
 		/// The stack's `stack_id`, the key in its link.
 		stack_id: String,
 	},
-	/// When the pairing host's paired session began. Kept beside
-	/// [`Self::AuthSession`] rather than inside it, and shared the same way.
+	/// When the pairing host's paired session began and when its keys last
+	/// changed. Kept beside [`Self::AuthSession`] rather than inside it, and
+	/// shared the same way.
 	#[codec(index = 18)]
 	SessionTimes,
+	/// The pairing host's change to new session keys while the signing host
+	/// has not answered it, holding those keys. Kept beside
+	/// [`Self::AuthSession`] and shared the same way, so whichever instance
+	/// finds it finishes the same change.
+	#[codec(index = 19)]
+	PendingSessionRotation,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1411,6 +1418,7 @@ pub fn describe_core_storage_key(
 		},
 		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
 		CoreStorageKey::SessionTimes => ("SessionTimes", None),
+		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }

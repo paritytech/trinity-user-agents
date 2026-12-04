@@ -14,14 +14,14 @@ use std::collections::BTreeMap;
 use truapi::latest::GenericError;
 
 #[derive(Default)]
-struct CleanupStorage {
-	values: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
+pub(super) struct CleanupStorage {
+	pub(super) values: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
 	pause: Mutex<Option<(CoreStorageKey, oneshot::Receiver<()>)>>,
 	failure: Mutex<Option<CoreStorageKey>>,
 	read_failure: Mutex<Option<CoreStorageKey>>,
-	write_failure: Mutex<Option<CoreStorageKey>>,
+	pub(super) write_failure: Mutex<Option<CoreStorageKey>>,
 	write_pause: Mutex<Option<(CoreStorageKey, oneshot::Receiver<()>)>>,
-	read_pause: Mutex<Option<ReadPause>>,
+	pub(super) read_pause: Mutex<Option<ReadPause>>,
 	write_after_clear: Mutex<Option<WriteAfterClear>>,
 }
 
@@ -30,11 +30,11 @@ type WriteAfterClear = (CoreStorageKey, BTreeMap<Vec<u8>, Vec<u8>>);
 
 /// A read of `key`, after `skip` others, that reports it has started and
 /// answers once resumed.
-struct ReadPause {
-	key: CoreStorageKey,
-	skip: usize,
-	started: oneshot::Sender<()>,
-	resume: oneshot::Receiver<()>,
+pub(super) struct ReadPause {
+	pub(super) key: CoreStorageKey,
+	pub(super) skip: usize,
+	pub(super) started: oneshot::Sender<()>,
+	pub(super) resume: oneshot::Receiver<()>,
 }
 
 impl CleanupStorage {
@@ -895,7 +895,7 @@ fn stored_session_host(
 
 /// The stored times of `session`, paired `age` seconds ago.
 fn stored_times(session: &SessionInfo, age: u64) -> Vec<u8> {
-	SessionTimes::new(session.sso.as_ref().expect("fixture carries an SSO session"), current_unix_secs() - age)
+	SessionTimes::paired(session.sso.as_ref().expect("fixture carries an SSO session"), current_unix_secs() - age)
 		.to_stored()
 }
 
