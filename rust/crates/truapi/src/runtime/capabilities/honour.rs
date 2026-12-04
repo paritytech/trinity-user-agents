@@ -113,6 +113,7 @@ fn is_final(status: &Status) -> bool {
 fn framework_error<D>(error: HonourError) -> CallError<D> {
 	match error {
 		HonourError::Unsupported => CallError::Unsupported,
+		HonourError::HostFailure { reason } => CallError::HostFailure { reason },
 		error => CallError::HostFailure { reason: error.to_string() },
 	}
 }
