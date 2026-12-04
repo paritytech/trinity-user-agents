@@ -863,6 +863,8 @@ impl NativeTrUApiHostRuntime {
 	/// or the exit [`Self::resume_pairing`] would return when its pairing
 	/// ended. A host serving the peer on its own transport, through
 	/// `handle_sso_request`, asks before serving it and stops when this says so.
+	/// A failure leaves the peer's standing unknown, so the host does not
+	/// serve the peer until a later call answers.
 	pub async fn peer_standing(
 		&self,
 		peer: PairedSsoPeer,
