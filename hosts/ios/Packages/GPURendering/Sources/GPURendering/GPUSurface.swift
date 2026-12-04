@@ -78,8 +78,6 @@ public struct GPUSurface: UIViewRepresentable {
         private let systemState: GPUSystemState
         private weak var view: MTKView?
         private var isVisible = true
-        private var budgetLevel = GPUBudgetLevel.full
-        private var budget = GPUBudgetTracker()
         private var decision = GPUFramePolicyInputs().decision
         private var hasReportedPlain = false
         private var systemStateToken: ObservationToken?
@@ -90,6 +88,7 @@ public struct GPUSurface: UIViewRepresentable {
         private var lastReport: CFTimeInterval = 0
         private var contentRevision = 0
         private var needsRedraw = true
+        private var appliedBudgetLevel = GPUBudgetLevel.full
 
         init(context: GPUContextProtocol, systemState: GPUSystemState) {
             self.context = context
@@ -103,6 +102,7 @@ public struct GPUSurface: UIViewRepresentable {
         }
 
         public func draw(in view: MTKView) {
+            followBudgetLevel()
             guard
                 decision.isRunning,
                 let renderable,
@@ -111,10 +111,11 @@ public struct GPUSurface: UIViewRepresentable {
                 let commandBuffer = context.queue(for: renderable.family).makeCommandBuffer()
             else { return }
 
+            let frameMilliseconds = 1_000 / Double(decision.framesPerSecond)
             renderable.encode(frame: nextFrame(), into: commandBuffer, target: drawable.texture)
             commandBuffer.addCompletedHandler { [weak self] finished in
                 let milliseconds = (finished.gpuEndTime - finished.gpuStartTime) * 1_000
-                Task { @MainActor in self?.record(milliseconds) }
+                Task { @MainActor in self?.record(milliseconds, frameMilliseconds: frameMilliseconds) }
             }
             commandBuffer.present(drawable)
             commandBuffer.commit()
@@ -169,7 +170,8 @@ private extension GPUSurface.Coordinator {
     func apply() {
         guard let view, let renderable else { return }
         needsRedraw = true
-        let inputs = systemState.policyInputs(isVisible: isVisible, budgetLevel: budgetLevel)
+        appliedBudgetLevel = renderable.budget.level
+        let inputs = systemState.policyInputs(isVisible: isVisible, budgetLevel: appliedBudgetLevel)
         decision = inputs.decision
         if !decision.isRunning { clock.stop() }
         observesMotion(renderable.wantsMotion && decision.motionEnabled)
@@ -182,6 +184,12 @@ private extension GPUSurface.Coordinator {
         if view.enableSetNeedsDisplay { view.setNeedsDisplay() }
 
         if decision.goesPlain { reportPlainOnce() }
+    }
+
+    /// Applies a budget level this coordinator did not record itself, such as one another surface changed.
+    func followBudgetLevel() {
+        guard let renderable, renderable.budget.level != appliedBudgetLevel else { return }
+        apply()
     }
 
     /// A frame whose inputs did not change would draw the same pixels, so a running surface skips it.
@@ -215,12 +223,14 @@ private extension GPUSurface.Coordinator {
         }
     }
 
-    func record(_ milliseconds: Double) {
+    func record(_ milliseconds: Double, frameMilliseconds: Double) {
         let now = CACurrentMediaTime()
-        if budget.record(gpuMilliseconds: milliseconds, at: now) {
-            budgetLevel = budget.level
-            apply()
-        }
+        renderable?.budget.record(
+            gpuMilliseconds: milliseconds,
+            frameMilliseconds: frameMilliseconds,
+            at: now
+        )
+        followBudgetLevel()
 
         recentMilliseconds.append(milliseconds)
         if recentMilliseconds.count > Self.windowFrames {

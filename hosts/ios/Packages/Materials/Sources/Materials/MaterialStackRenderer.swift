@@ -31,6 +31,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     public let family: GPURendererFamily = .materials
     public let wantsTime: Bool
     public let wantsMotion: Bool
+    @ObservationIgnored public var budget = GPUBudgetTracker()
 
     /// How long each layer's pipeline took to get, in milliseconds. A cached pipeline takes next to none.
     @ObservationIgnored public private(set) var compileMilliseconds: [Double] = []

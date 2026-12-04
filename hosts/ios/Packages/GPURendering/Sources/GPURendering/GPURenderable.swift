@@ -18,6 +18,10 @@ public protocol GPURenderableProtocol: AnyObject {
     /// Whether it reads the device's tilt, orientation or rotation.
     var wantsMotion: Bool { get }
 
+    /// The GPU budget its frames are measured against. It outlives any one surface, so a surface mounted again
+    /// resumes at the level it reached.
+    var budget: GPUBudgetTracker { get set }
+
     func prepare(context: GPUContextProtocol) async throws
 
     func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture)

@@ -110,7 +110,7 @@ struct GPUBudgetTrackerTests {
         var clock = FrameClock()
         clock.record(slowFrames: GPUBudgetTracker.overBudgetFrames * 2, into: &tracker)
 
-        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.calmPeriod) + 2, into: &tracker)
+        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.initialCalmPeriod) + 2, into: &tracker)
 
         #expect(tracker.level == .halfRate)
     }
@@ -120,9 +120,9 @@ struct GPUBudgetTrackerTests {
         var clock = FrameClock()
         clock.record(slowFrames: GPUBudgetTracker.overBudgetFrames, into: &tracker)
 
-        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.calmPeriod) - 2, into: &tracker)
-        tracker.record(gpuMilliseconds: 20, at: clock.tick())
-        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.calmPeriod) - 2, into: &tracker)
+        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.initialCalmPeriod) - 2, into: &tracker)
+        tracker.record(gpuMilliseconds: 20, frameMilliseconds: FrameClock.frameMilliseconds, at: clock.tick())
+        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.initialCalmPeriod) - 2, into: &tracker)
 
         #expect(tracker.level == .halfRate)
     }
@@ -132,15 +132,73 @@ struct GPUBudgetTrackerTests {
         var clock = FrameClock()
         clock.record(slowFrames: GPUBudgetTracker.overBudgetFrames * 4, into: &tracker)
 
-        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.calmPeriod * 3), into: &tracker)
+        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.initialCalmPeriod * 3), into: &tracker)
 
         #expect(tracker.level == .plain)
     }
+
+    @Test func gpuTimeAboveTheFrameIntervalStepsDown() {
+        let levels = [1_000.0 / 60, 1_000.0 / 30].map { frameMilliseconds in
+            levelAfterOverBudgetFrames(gpuMilliseconds: 20, frameMilliseconds: frameMilliseconds)
+        }
+
+        #expect(levels == [.halfRate, .full])
+    }
+
+    @Test func stepDownAfterAStepUpDoublesTheCalmPeriod() {
+        var tracker = GPUBudgetTracker()
+        var clock = FrameClock()
+        clock.record(slowFrames: GPUBudgetTracker.overBudgetFrames, into: &tracker)
+        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.initialCalmPeriod) + 2, into: &tracker)
+        clock.record(slowFrames: GPUBudgetTracker.overBudgetFrames, into: &tracker)
+
+        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.initialCalmPeriod) + 2, into: &tracker)
+        let levelAfterInitialCalmPeriod = tracker.level
+        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.initialCalmPeriod), into: &tracker)
+
+        #expect([levelAfterInitialCalmPeriod, tracker.level] == [.halfRate, .full])
+    }
+
+    @Test func calmPeriodStopsGrowingAtSixtySeconds() {
+        var tracker = GPUBudgetTracker()
+        var clock = FrameClock()
+        let calmLongerThanAnyPeriod: TimeInterval = 120
+
+        for _ in 0 ..< 5 {
+            clock.record(slowFrames: GPUBudgetTracker.overBudgetFrames, into: &tracker)
+            clock.record(fastFrames: clock.frames(lasting: calmLongerThanAnyPeriod), into: &tracker)
+        }
+        clock.record(slowFrames: GPUBudgetTracker.overBudgetFrames, into: &tracker)
+
+        clock.record(fastFrames: clock.frames(lasting: 60) + 2, into: &tracker)
+
+        #expect(tracker.level == .full)
+    }
+
+    @Test func stepDownWithoutAStepUpInBetweenKeepsTheInitialCalmPeriod() {
+        var tracker = GPUBudgetTracker()
+        var clock = FrameClock()
+        clock.record(slowFrames: GPUBudgetTracker.overBudgetFrames * 2, into: &tracker)
+
+        clock.record(fastFrames: clock.frames(lasting: GPUBudgetTracker.initialCalmPeriod) + 2, into: &tracker)
+
+        #expect(tracker.level == .halfRate)
+    }
+}
+
+/// The level after enough over-budget frames to step a fresh tracker down once.
+private func levelAfterOverBudgetFrames(gpuMilliseconds: Double, frameMilliseconds: Double) -> GPUBudgetLevel {
+    var tracker = GPUBudgetTracker()
+    for _ in 0 ..< GPUBudgetTracker.overBudgetFrames {
+        tracker.record(gpuMilliseconds: gpuMilliseconds, frameMilliseconds: frameMilliseconds, at: 0)
+    }
+    return tracker.level
 }
 
 /// Frames a thirtieth of a second apart, so the tests read time from frame counts and not from a clock.
 private struct FrameClock {
     static let interval: TimeInterval = 1.0 / 30
+    static let frameMilliseconds = interval * 1_000
     static let slowMilliseconds = 40.0
     static let fastMilliseconds = 5.0
 
@@ -157,13 +215,21 @@ private struct FrameClock {
 
     mutating func record(slowFrames count: Int, into tracker: inout GPUBudgetTracker) {
         for _ in 0 ..< count {
-            tracker.record(gpuMilliseconds: Self.slowMilliseconds, at: tick())
+            tracker.record(
+                gpuMilliseconds: Self.slowMilliseconds,
+                frameMilliseconds: Self.frameMilliseconds,
+                at: tick()
+            )
         }
     }
 
     mutating func record(fastFrames count: Int, into tracker: inout GPUBudgetTracker) {
         for _ in 0 ..< count {
-            tracker.record(gpuMilliseconds: Self.fastMilliseconds, at: tick())
+            tracker.record(
+                gpuMilliseconds: Self.fastMilliseconds,
+                frameMilliseconds: Self.frameMilliseconds,
+                at: tick()
+            )
         }
     }
 }

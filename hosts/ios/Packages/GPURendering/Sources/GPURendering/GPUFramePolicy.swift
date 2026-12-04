@@ -96,31 +96,35 @@ private extension GPUFramePolicyInputs {
 }
 
 /// Steps a surface down when its frames keep going over the GPU budget, and back up after a calm period.
+/// A frame is over budget when its GPU time exceeds its frame interval, and calm when it is under half of it.
+/// Each step down that directly follows a step up doubles the calm period, up to 60 seconds.
 /// Going plain lasts for the life of the tracker.
 public struct GPUBudgetTracker: Equatable, Sendable {
-    private static let overBudgetMilliseconds = 30.0
     /// A few slow frames are a hitch, not a trend.
     static let overBudgetFrames = 10
-    private static let calmMilliseconds = 15.0
-    static let calmPeriod: TimeInterval = 5
+    static let initialCalmPeriod: TimeInterval = 5
+    private static let maximumCalmPeriod: TimeInterval = 60
 
     public private(set) var level: GPUBudgetLevel = .full
 
     private var consecutiveOverBudget = 0
     private var calmSince: TimeInterval?
+    private var calmPeriod = GPUBudgetTracker.initialCalmPeriod
+    private var lastChangeWasStepUp = false
 
     public init() {}
 
-    /// Returns whether the level changed. `time` is any monotonic clock, in seconds.
+    /// Returns whether the level changed. `time` is any monotonic clock, in seconds. `frameMilliseconds` is the
+    /// frame interval the surface draws at.
     @discardableResult
-    public mutating func record(gpuMilliseconds: Double, at time: TimeInterval) -> Bool {
+    public mutating func record(gpuMilliseconds: Double, frameMilliseconds: Double, at time: TimeInterval) -> Bool {
         guard level != .plain else { return false }
 
-        if gpuMilliseconds > Self.overBudgetMilliseconds {
+        if gpuMilliseconds > frameMilliseconds {
             return recordOverBudget()
         }
         consecutiveOverBudget = 0
-        guard gpuMilliseconds < Self.calmMilliseconds else {
+        guard gpuMilliseconds < frameMilliseconds / 2 else {
             calmSince = nil
             return false
         }
@@ -136,6 +140,10 @@ private extension GPUBudgetTracker {
               let lower = GPUBudgetLevel(rawValue: level.rawValue + 1)
         else { return false }
         consecutiveOverBudget = 0
+        if lastChangeWasStepUp {
+            calmPeriod = min(calmPeriod * 2, Self.maximumCalmPeriod)
+        }
+        lastChangeWasStepUp = false
         level = lower
         return true
     }
@@ -145,10 +153,11 @@ private extension GPUBudgetTracker {
             calmSince = time
             return false
         }
-        guard time - calmSince >= Self.calmPeriod,
+        guard time - calmSince >= calmPeriod,
               let higher = GPUBudgetLevel(rawValue: level.rawValue - 1)
         else { return false }
         self.calmSince = time
+        lastChangeWasStepUp = true
         level = higher
         return true
     }
