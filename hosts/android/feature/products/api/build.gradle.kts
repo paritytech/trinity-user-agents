@@ -13,6 +13,7 @@ android {
 dependencies {
 
     implementation(libs.androidx.compose.runtime)
+    implementation(libs.coil.gif)
 
     api(project(":feature:account:api"))
     api(project(":feature:chats:api"))

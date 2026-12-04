@@ -55,7 +55,8 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
                     messageId: messageId
                 ))
             },
-            resolveImage: resolveImage
+            resolveImage: resolveImage,
+            animatesImages: true
         )
 
         return [SwiftUIContentConfiguration(view: widgetView)]

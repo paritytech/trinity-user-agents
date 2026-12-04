@@ -35,6 +35,10 @@ private struct WidgetImageResolverKey: EnvironmentKey {
     static let defaultValue: WidgetImageResolver? = nil
 }
 
+private struct WidgetAnimatesImagesKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     var widgetActionHandler: WidgetActionHandler? {
         get { self[WidgetActionHandlerKey.self] }
@@ -45,6 +49,11 @@ extension EnvironmentValues {
         get { self[WidgetImageResolverKey.self] }
         set { self[WidgetImageResolverKey.self] = newValue }
     }
+
+    var widgetAnimatesImages: Bool {
+        get { self[WidgetAnimatesImagesKey.self] }
+        set { self[WidgetAnimatesImagesKey.self] = newValue }
+    }
 }
 
 // MARK: - Public Entry Point
@@ -53,21 +62,25 @@ public struct CustomMessageWidgetView: View {
     let node: CustomMessageWidgetNode
     var onAction: WidgetActionHandler?
     var resolveImage: WidgetImageResolver?
+    var animatesImages: Bool
 
     public init(
         node: CustomMessageWidgetNode,
         onAction: WidgetActionHandler? = nil,
-        resolveImage: WidgetImageResolver?
+        resolveImage: WidgetImageResolver?,
+        animatesImages: Bool = false
     ) {
         self.node = node
         self.onAction = onAction
         self.resolveImage = resolveImage
+        self.animatesImages = animatesImages
     }
 
     public var body: some View {
         WidgetNodeContent(node: node)
             .environment(\.widgetActionHandler, onAction)
             .environment(\.widgetImageResolver, resolveImage)
+            .environment(\.widgetAnimatesImages, animatesImages)
     }
 }
 
@@ -112,6 +125,7 @@ private struct NodeImageView: View {
     }
 
     @Environment(\.widgetImageResolver) private var resolveImage
+    @Environment(\.widgetAnimatesImages) private var animatesImages
     @State private var picture: Picture = .loading
 
     var body: some View {
@@ -131,22 +145,14 @@ private struct NodeImageView: View {
         case .loading:
             placeholder(ProgressView())
         case let .loaded(image):
-            switch (modifiers.hasOwnWidth, modifiers.hasOwnHeight) {
-            case (true, true):
-                props.fit.apply(to: Image(uiImage: image))
-            case (false, false):
-                CustomMessageWidgetNode.ImageFit.scaleDown.apply(to: Image(uiImage: image))
-            case let (width, height) where props.fit == .none:
-                Image(uiImage: image)
-                    .frame(
-                        minWidth: 0,
-                        maxWidth: width ? .infinity : nil,
-                        minHeight: 0,
-                        maxHeight: height ? .infinity : nil
-                    )
-                    .clipped()
-            default:
-                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+            if animatesImages, let frames = image.images, frames.count > 1 {
+                let frameDuration = image.duration / Double(frames.count)
+                TimelineView(.animation(minimumInterval: frameDuration)) { timeline in
+                    let index = Int(timeline.date.timeIntervalSinceReferenceDate / frameDuration) % frames.count
+                    sized(frames[index])
+                }
+            } else {
+                sized(image.images?.first ?? image)
             }
         case .unavailable:
             placeholder(
@@ -157,6 +163,27 @@ private struct NodeImageView: View {
                     .foregroundStyle(Color.fgTertiary)
             )
             .accessibilityLabel(String(localized: .chatMediaNoLongerAvailable))
+        }
+    }
+
+    @ViewBuilder
+    private func sized(_ image: UIImage) -> some View {
+        switch (modifiers.hasOwnWidth, modifiers.hasOwnHeight) {
+        case (true, true):
+            props.fit.apply(to: Image(uiImage: image))
+        case (false, false):
+            CustomMessageWidgetNode.ImageFit.scaleDown.apply(to: Image(uiImage: image))
+        case let (width, height) where props.fit == .none:
+            Image(uiImage: image)
+                .frame(
+                    minWidth: 0,
+                    maxWidth: width ? .infinity : nil,
+                    minHeight: 0,
+                    maxHeight: height ? .infinity : nil
+                )
+                .clipped()
+        default:
+            Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
         }
     }
 
