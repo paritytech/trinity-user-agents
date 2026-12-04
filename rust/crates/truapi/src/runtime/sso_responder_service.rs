@@ -567,6 +567,12 @@ impl SsoResponderService {
 	/// exit [`Self::resume_pairing`] would return for them when their pairing
 	/// ended. For a host that serves the peer on its own transport, which
 	/// stops serving the peer when this says so.
+	///
+	/// Fails when the peer records cannot be read or stored, which leaves
+	/// the peer's standing unknown: the host serves it only once a later call
+	/// answers. [`ResumePairingError::Interrupted`] may pass on its own;
+	/// [`ResumePairingError::CannotServe`] lasts until the local session
+	/// changes or a newer core's records can be read again.
 	pub async fn peer_standing(
 		&self,
 		peer: PairedSsoPeer,

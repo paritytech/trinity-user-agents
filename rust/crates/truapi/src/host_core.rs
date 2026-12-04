@@ -1421,7 +1421,8 @@ impl HostRuntime<SigningHost> {
 	/// Whether a paired host's keys are still served: `None` when they are,
 	/// or the exit [`Self::resume_pairing`] would return when its pairing
 	/// ended. A host serving the peer on its own transport stops when this
-	/// says so.
+	/// says so, and serves the peer only once a call answers: a failure leaves
+	/// its standing unknown.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.peer_standing"))]
 	pub async fn peer_standing(
 		&self,

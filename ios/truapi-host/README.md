@@ -269,8 +269,9 @@ peer between answering and serving, which is why those are separate calls.
 
 Only `resumePairing` enforces those limits and answers key changes. A host that
 serves a peer on its own transport, through `handleSsoRequest`, asks
-`peerStanding(peer:)` before serving it and stops on any exit it returns; such a
-transport answers a key change with `Unsupported`.
+`peerStanding(peer:)` before serving it and stops on any exit it returns, or
+when it throws, until a later call answers; such a transport answers a key
+change with `Unsupported`.
 
 Two steps around them are the host's. `establishPairing` signs its answer with
 this host's own SSO statement identity, so `.walletSso` has to be allocated
