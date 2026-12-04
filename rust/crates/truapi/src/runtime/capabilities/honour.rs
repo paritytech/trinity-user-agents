@@ -25,10 +25,14 @@ use crate::{
 };
 
 /// How long the adapter waits before it queries the holder again about a
-/// vote or clear whose status has not changed. The holder responds at once,
-/// so on a paired host each query is one round trip to the device with the
-/// key.
+/// vote or clear whose status has not changed. The holder answers with the
+/// current status instead of waiting for a change, so the adapter polls; a
+/// read made between a confirmation and its registration waits for the
+/// registration.
+#[cfg(not(test))]
 const STATUS_POLL: Duration = Duration::from_secs(6);
+#[cfg(test)]
+const STATUS_POLL: Duration = Duration::from_millis(1);
 
 #[async_trait::async_trait]
 impl<H: AccountHolder> Honour for ProductRuntimeHost<H> {

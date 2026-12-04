@@ -10,8 +10,11 @@ fn method_keyed_responses_do_not_replay_an_exhausted_answer() {
 	let request =
 		|id| format!(r#"{{"jsonrpc":"2.0","id":"{id}","method":"state_getStorage","params":[]}}"#);
 	let sent = Arc::new(Mutex::new(vec![request(1), request(2)]));
-	let mut responses =
-		method_keyed_responses(sent, vec![("state_getStorage", "null".to_string())]);
+	let mut responses = method_keyed_responses(
+		sent,
+		vec![("state_getStorage", "null".to_string())],
+		Arc::default(),
+	);
 
 	futures::executor::block_on(async {
 		responses.next().await.expect("first scripted response");

@@ -1,4 +1,5 @@
 use parity_scale_codec::{Decode, Encode};
+use sp_crypto_hashing::blake2_256;
 use truapi::latest::HonourSubject;
 
 use super::{InvalidSubject, Subject};
@@ -28,13 +29,22 @@ fn product_name_normalization() {
 	assert_eq!(Subject::try_new(&product("Chess.DOT")), Subject::try_new(&product("chess.dot")));
 }
 
-/// A product gets `MalformedFrame` for a name that is not a dotNS name, as for
-/// any other request field that contains a product id.
+/// A product gets `MalformedFrame` for a name [`crate::ProductId`] rejects,
+/// as for any other request field that contains a product id.
 #[test]
 fn malformed_name_decode_failure() {
 	for name in ["", "chess", "not a name.dot"] {
 		assert!(decode_product(name).is_err());
 	}
+}
+
+/// Honour is a generic protocol, so a name outside dotNS is a subject too.
+#[test]
+fn non_dotns_subject_id() {
+	assert_eq!(
+		Subject::try_new(&product("example.com")).map(|subject| subject.id()),
+		Ok(blake2_256(b"honour/subject/product:example.com")),
+	);
 }
 
 #[test]

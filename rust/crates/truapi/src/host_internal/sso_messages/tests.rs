@@ -225,6 +225,31 @@ fn honour_message_indices_27_to_30() {
 	assert_eq!(decoded.payload, status);
 }
 
+/// The Android app answers every forwarded Honour call with `Unsupported`,
+/// encoded as error index 10.
+#[test]
+fn android_honour_unsupported_answer_decoding() {
+	let decode = |bytes: &str| {
+		RemoteMessageData::decode(&mut &hex::decode(bytes).expect("fixture is hex")[..])
+			.expect("the Android fixture does not decode")
+	};
+
+	assert_eq!(
+		decode("001c0472010a"),
+		RemoteMessageData::V1(v1::RemoteMessage::HonourResponse(Response {
+			responding_to: "r".to_owned(),
+			payload: Err(HonourError::Unsupported),
+		}))
+	);
+	assert_eq!(
+		decode("001e0472010a"),
+		RemoteMessageData::V1(v1::RemoteMessage::HonourStatusResponse(Response {
+			responding_to: "r".to_owned(),
+			payload: Err(HonourError::Unsupported),
+		}))
+	);
+}
+
 #[test]
 fn rfc_0024_requests_match_android_scale_fixtures() {
 	let ring = RingLocation {

@@ -2,6 +2,7 @@
 //! recording json-rpc connection, and SSO statement/frame builders.
 
 use std::{
+	collections::VecDeque,
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -74,8 +75,8 @@ pub type RpcResponder = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 /// opened for the chain with this genesis hash.
 pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + Sync>;
 
-/// People metadata with the `Honour` pallet from before individuality-community
-/// PR 257.
+/// People metadata whose `Honour` pallet has no `clear` call and stores every
+/// point as a vote.
 pub const PEOPLE_METADATA: &[u8] =
 	include_bytes!("../tests/fixtures/paseo-next-v2-metadata-v16.scale");
 
@@ -97,8 +98,8 @@ pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
 	]
 }
 
-/// A People chain with `Honour` from before PR 257, whose only People ring
-/// has no keys, so the signed-in user is not a full person.
+/// A People chain whose `Honour` pallet has no `clear` call, and whose only
+/// People ring has no keys, so the signed-in user is not a full person.
 pub fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
 	let mut answers = people_chain(PEOPLE_METADATA);
 	answers.extend([
@@ -199,6 +200,14 @@ pub struct StubPlatform {
 	pub honour_declined: bool,
 	/// Runs as each Honour sheet is shown, before the sheet's answer.
 	pub on_honour_review: Option<Arc<dyn Fn() + Send + Sync>>,
+	/// Pause the first Honour sheet until the test releases it.
+	pub honour_confirmation_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+	/// Pause the RPC answers after the user confirms an Honour sheet until the
+	/// test releases them.
+	pub honour_registration_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+	/// The `honour_registration_gate` once the user confirms, until the next
+	/// RPC request waits for it.
+	pub rpc_answers_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
@@ -378,6 +387,9 @@ impl StubPlatform {
 pub enum SsoResponseScript {
 	/// Peer acknowledges the request and replies with `response`.
 	Success { session: SessionInfo, response: Box<RemoteMessage> },
+	/// Peer acknowledges each request and replies with the next of
+	/// `responses`, one request per connection.
+	Sequence { session: SessionInfo, responses: Arc<Mutex<VecDeque<RemoteMessage>>> },
 	/// Peer acknowledges the request and then sends `Disconnected`.
 	PeerDisconnect { session: SessionInfo },
 }
@@ -991,6 +1003,18 @@ pub fn sso_success_response_script(
 	response: RemoteMessage,
 ) -> SsoResponseScript {
 	SsoResponseScript::Success { session: session.clone(), response: Box::new(response) }
+}
+
+/// Dynamic JSON-RPC response script whose SSO peer answers successive requests
+/// with `responses` in order.
+pub fn sso_response_sequence_script(
+	session: &SessionInfo,
+	responses: impl IntoIterator<Item = RemoteMessage>,
+) -> SsoResponseScript {
+	SsoResponseScript::Sequence {
+		session: session.clone(),
+		responses: Arc::new(Mutex::new(responses.into_iter().collect())),
+	}
 }
 
 /// Dynamic JSON-RPC response script where the SSO peer sends `Disconnected`.
@@ -1658,6 +1682,7 @@ struct RecordingConnection {
 	rpc_responder: Option<RpcResponder>,
 	method_responses: Vec<(&'static str, String)>,
 	method_responses_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
+	answers_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 	sso_response_script: Option<SsoResponseScript>,
 	sso_halted_subscribes: usize,
 	auth_states: Arc<Mutex<Vec<AuthState>>>,
@@ -1706,6 +1731,28 @@ fn retarget_sso_response(mut response: RemoteMessage, message_id: &str) -> Remot
 	response
 }
 
+/// Peer statement frame that answers the connection's submitted request with
+/// `response`.
+fn sso_response_frame(
+	sent: &Arc<Mutex<Vec<String>>>,
+	session: &SessionInfo,
+	response: RemoteMessage,
+) -> String {
+	let (_, request) = submitted_sso_request(sent, session);
+	let response = retarget_sso_response(response, &request.message_id);
+	new_statements_frame(
+		"peer-sub",
+		vec![sso_statement(
+			session,
+			pairing::SsoStatementData::Request {
+				request_id: format!("wallet-response-{}", request.message_id),
+				data: vec![response.encode()],
+			},
+			2,
+		)],
+	)
+}
+
 fn sso_scripted_responses(
 	sent: Arc<Mutex<Vec<String>>>,
 	script: SsoResponseScript,
@@ -1744,6 +1791,7 @@ fn sso_scripted_responses(
 				},
 				3 => match &script {
 					SsoResponseScript::Success { session, .. } |
+					SsoResponseScript::Sequence { session, .. } |
 					SsoResponseScript::PeerDisconnect { session } => {
 						let (statement_request_id, _) = submitted_sso_request(&sent, session);
 						Some((
@@ -1764,25 +1812,15 @@ fn sso_scripted_responses(
 				},
 				4 => match script {
 					SsoResponseScript::Success { session, response } => {
-						let (_, request) = submitted_sso_request(&sent, &session);
-						let response = retarget_sso_response(*response, &request.message_id);
-						Some((
-							new_statements_frame(
-								"peer-sub",
-								vec![sso_statement(
-									&session,
-									pairing::SsoStatementData::Request {
-										request_id: format!(
-											"wallet-response-{}",
-											request.message_id
-										),
-										data: vec![response.encode()],
-									},
-									2,
-								)],
-							),
-							5,
-						))
+						Some((sso_response_frame(&sent, &session, *response), 5))
+					},
+					SsoResponseScript::Sequence { session, responses } => {
+						let response = responses
+							.lock()
+							.expect("response list mutex poisoned")
+							.pop_front()
+							.expect("the SSO script has no response left");
+						Some((sso_response_frame(&sent, &session, response), 5))
 					},
 					SsoResponseScript::PeerDisconnect { session } => {
 						let (_, request) = submitted_sso_request(&sent, &session);
@@ -1996,7 +2034,11 @@ impl JsonRpcConnection for RecordingConnection {
 			return sso_scripted_responses(self.sent.clone(), script, self.sso_halted_subscribes);
 		}
 		if !self.method_responses.is_empty() {
-			let answers = method_keyed_responses(self.sent.clone(), self.method_responses.clone());
+			let answers = method_keyed_responses(
+				self.sent.clone(),
+				self.method_responses.clone(),
+				self.answers_gate.clone(),
+			);
 			let gate = self
 				.method_responses_gate
 				.lock()
@@ -2076,17 +2118,25 @@ fn response_key(request: &serde_json::Value) -> Option<&str> {
 ///
 /// Waits indefinitely for the next request rather than giving up after a fixed
 /// number of polls, so work between requests cannot race the pump.
+///
+/// Each answer first waits for the gate `answers_gate` contains, if any.
 fn method_keyed_responses(
 	sent: Arc<Mutex<Vec<String>>>,
 	answers: Vec<(&'static str, String)>,
+	answers_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 ) -> BoxStream<'static, String> {
 	Box::pin(stream::unfold(0usize, move |answered| {
 		let sent = sent.clone();
 		let answers = answers.clone();
+		let answers_gate = answers_gate.clone();
 		async move {
 			loop {
 				let request = sent.lock().expect("rpc list mutex poisoned").get(answered).cloned();
 				if let Some(request) = request {
+					let gate = answers_gate.lock().expect("RPC answers gate mutex poisoned").take();
+					if let Some(gate) = gate {
+						let _ = gate.await;
+					}
 					let value: serde_json::Value =
 						serde_json::from_str(&request).expect("request is valid JSON");
 					let id = value["id"].as_str().expect("request carries a string id");
@@ -2207,6 +2257,7 @@ impl ChainProvider for StubPlatform {
 			rpc_responder: self.rpc_responder.clone().or(chain_rpc_responder),
 			method_responses: self.rpc_method_responses.clone(),
 			method_responses_gate: self.rpc_method_responses_gate.clone(),
+			answers_gate: self.rpc_answers_gate.clone(),
 			sso_response_script: self.sso_response_script.clone(),
 			sso_halted_subscribes: self.sso_halted_subscribes,
 			auth_states: self.auth_states.clone(),
@@ -2363,7 +2414,28 @@ impl UserConfirmation for StubPlatform {
 				if let Some(hook) = &self.on_honour_review {
 					hook();
 				}
-				(None, !self.honour_declined)
+				let gate = self
+					.honour_confirmation_gate
+					.lock()
+					.expect("Honour confirmation gate mutex poisoned")
+					.take();
+				if let Some(gate) = gate {
+					gate.await.expect("the test dropped the Honour confirmation gate");
+				}
+				let confirmed = !self.honour_declined;
+				if confirmed {
+					// Moved under this lock, so a test that finds both gates empty
+					// knows a request waits for it.
+					let mut registration_gate = self
+						.honour_registration_gate
+						.lock()
+						.expect("Honour registration gate mutex poisoned");
+					if let Some(gate) = registration_gate.take() {
+						*self.rpc_answers_gate.lock().expect("RPC answers gate mutex poisoned") =
+							Some(gate);
+					}
+				}
+				(None, confirmed)
 			},
 		};
 		if let Some(reason) = error {
