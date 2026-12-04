@@ -1,4 +1,8 @@
-use scale_info::{Registry, TypeInfo, meta_type};
+use scale_info::{
+	PortableRegistryBuilder, Type, TypeDefArray, TypeDefPrimitive,
+	build::{Fields, FieldsBuilder, NamedFields, Variants},
+	form::PortableForm,
+};
 use truapi::latest::HonourDirection;
 
 use super::{
@@ -11,69 +15,74 @@ use crate::{
 };
 
 /// `Honour.Points` value types as runtimes declare them.
-mod layouts {
-	#![expect(dead_code, reason = "the tests read only the type information")]
-
-	use scale_info::TypeInfo;
-
-	#[derive(TypeInfo)]
-	pub enum Direction {
-		Honourable,
-		Dishonourable,
-	}
-
+enum Layout {
 	/// A runtime without `clear`.
-	#[derive(TypeInfo)]
-	pub struct Vote {
-		subject: [u8; 32],
-		subject_alias: [u8; 32],
-		direction: Direction,
-		last_used_at: u64,
-	}
-
+	Vote,
 	/// A runtime with `clear`.
-	#[derive(TypeInfo)]
-	pub enum Point {
-		Active {
-			subject: [u8; 32],
-			subject_alias: [u8; 32],
-			direction: Direction,
-			last_used_at: u64,
-		},
-		Cleared {
-			cleared_at: u64,
-		},
-	}
-
+	Point,
 	/// A vote whose subject alias comes before its subject.
-	#[derive(TypeInfo)]
-	pub struct ReorderedVote {
-		subject_alias: [u8; 32],
-		subject: [u8; 32],
-		direction: Direction,
-		last_used_at: u64,
-	}
-
+	AliasFirstVote,
 	/// A point whose cleared variant stores another field.
-	#[derive(TypeInfo)]
-	pub enum RenamedClearPoint {
-		Active {
-			subject: [u8; 32],
-			subject_alias: [u8; 32],
-			direction: Direction,
-			last_used_at: u64,
-		},
-		Cleared {
-			cleared_in_block: u64,
-		},
-	}
+	PointWithOtherClearField,
+	/// A primitive `u64`.
+	U64,
 }
 
-/// The runtime [`points_layout`] finds for `Points` values of type `T`.
-fn layout_of<T: TypeInfo + 'static>() -> Option<HonourRuntime> {
-	let mut registry = Registry::new();
-	let type_id = registry.register_type(&meta_type::<T>()).id;
-	points_layout(&registry.into(), type_id)
+/// The runtime [`points_layout`] finds for `Points` values of `layout`.
+fn layout_of(layout: Layout) -> Option<HonourRuntime> {
+	let mut builder = PortableRegistryBuilder::new();
+	let primitive = |builder: &mut PortableRegistryBuilder, primitive| {
+		builder.register_type(Type::new(Default::default(), [], primitive, vec![]))
+	};
+	let u8_id = primitive(&mut builder, TypeDefPrimitive::U8);
+	let u64_id = primitive(&mut builder, TypeDefPrimitive::U64);
+	let bytes_id = builder.register_type(Type::new(
+		Default::default(),
+		[],
+		TypeDefArray::new(32, u8_id.into()),
+		vec![],
+	));
+	let path = |ident: &str| scale_info::Path::from_segments_unchecked([ident.to_owned()]);
+	let direction_id = builder.register_type(
+		Type::builder_portable().path(path("Direction")).variant(
+			Variants::new()
+				.variant_unit("Honourable".to_owned(), 0)
+				.variant_unit("Dishonourable".to_owned(), 1),
+		),
+	);
+	let field = |fields: FieldsBuilder<PortableForm, NamedFields>, name: &str, ty: u32| {
+		fields.field_portable(|field| field.name(name.to_owned()).ty(ty))
+	};
+	let vote_fields = |alias_first: bool| {
+		let fields = Fields::named();
+		let fields = if alias_first {
+			field(field(fields, "subject_alias", bytes_id), "subject", bytes_id)
+		} else {
+			field(field(fields, "subject", bytes_id), "subject_alias", bytes_id)
+		};
+		field(field(fields, "direction", direction_id), "last_used_at", u64_id)
+	};
+	let point = |cleared_field: &str| {
+		Type::builder_portable().path(path("Point")).variant(
+			Variants::new()
+				.variant("Active".to_owned(), |variant| variant.index(0).fields(vote_fields(false)))
+				.variant("Cleared".to_owned(), |variant| {
+					variant.index(1).fields(field(Fields::named(), cleared_field, u64_id))
+				}),
+		)
+	};
+	let type_id = match layout {
+		Layout::Vote => builder.register_type(
+			Type::builder_portable().path(path("Vote")).composite(vote_fields(false)),
+		),
+		Layout::Point => builder.register_type(point("cleared_at")),
+		Layout::AliasFirstVote => builder.register_type(
+			Type::builder_portable().path(path("Vote")).composite(vote_fields(true)),
+		),
+		Layout::PointWithOtherClearField => builder.register_type(point("cleared_in_block")),
+		Layout::U64 => u64_id,
+	};
+	points_layout(&builder.finish(), type_id)
 }
 
 /// A runtime without `clear` stores every point as a vote. Reading it as the
@@ -90,12 +99,12 @@ fn runtime_without_clear_detection() {
 
 #[test]
 fn vote_struct_layout_without_clear() {
-	assert_eq!(layout_of::<layouts::Vote>(), Some(HonourRuntime::WithoutClear));
+	assert_eq!(layout_of(Layout::Vote), Some(HonourRuntime::WithoutClear));
 }
 
 #[test]
 fn point_enum_layout_with_clear() {
-	assert_eq!(layout_of::<layouts::Point>(), Some(HonourRuntime::WithClear));
+	assert_eq!(layout_of(Layout::Point), Some(HonourRuntime::WithClear));
 }
 
 /// The decoder reads fields by position, so another layout would decode into
@@ -104,9 +113,9 @@ fn point_enum_layout_with_clear() {
 fn other_points_layout_rejection() {
 	assert_eq!(
 		[
-			layout_of::<layouts::ReorderedVote>(),
-			layout_of::<layouts::RenamedClearPoint>(),
-			layout_of::<u64>(),
+			layout_of(Layout::AliasFirstVote),
+			layout_of(Layout::PointWithOtherClearField),
+			layout_of(Layout::U64),
 		],
 		[None, None, None],
 	);
