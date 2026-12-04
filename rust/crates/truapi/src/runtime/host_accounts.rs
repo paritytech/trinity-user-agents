@@ -36,13 +36,13 @@ use crate::{
 		session::SessionInfo,
 	},
 	platform::{
-		CrossProductSignatureKind, PermissionAuthorizationStatus, ProductContext, ProductId,
-		ProductSubtreeReview, ResourceAllocationReview, SignVrfReview,
+		CrossProductSignatureKind, PermissionAuthorizationStatus, Platform, ProductContext,
+		ProductId, ProductSubtreeReview, ResourceAllocationReview, SignVrfReview,
 		StatementStoreProductSignReview, UserConfirmationReview,
 	},
 };
 use core::time::Duration;
-use futures::{FutureExt, StreamExt, future::BoxFuture, pin_mut};
+use futures::{FutureExt, StreamExt, channel::oneshot, future::BoxFuture, pin_mut};
 use std::sync::Arc;
 use truapi::{CallContext, CancellationReason, latest as api};
 use zeroize::Zeroizing;
@@ -674,9 +674,17 @@ impl<H: AccountHolder> HostAccounts<H> {
 		connection: &ProductConnection,
 		review: UserConfirmationReview,
 	) -> Result<(), AuthorityError> {
-		self.holder.require_current_session(session)?;
-		let caller = AccountCaller::Local { product: &connection.product };
-		self.consent.review(cx, caller, connection.platform.as_ref(), review).await
+		let platform = connection.platform.as_ref();
+		confirm_local(
+			&*self.holder,
+			&self.consent,
+			cx,
+			session,
+			&connection.product,
+			platform,
+			review,
+		)
+		.await
 	}
 
 	/// Confirm a signature with one of `owner`'s accounts, once per kind for
@@ -1122,7 +1130,8 @@ impl<H: AccountHolder> HostAccounts<H> {
 
 	/// Submit the user's Honour vote or clear through the holder. A local
 	/// holder shows the sheet here; a paired one shows it on the device with
-	/// the key.
+	/// the key. Once the user confirms, the vote or clear goes through even
+	/// when the product cancels the call.
 	pub async fn honour(
 		&self,
 		session: &AuthoritySession,
@@ -1130,15 +1139,33 @@ impl<H: AccountHolder> HostAccounts<H> {
 		connection: &ProductConnection,
 		operation: HonourOperation,
 	) -> Result<(), HonourError> {
-		let prompt = |review| -> BoxFuture<'_, Result<(), AuthorityError>> {
-			Box::pin(self.confirm(cx, session, connection, review))
-		};
 		let cx = super::remote_authority_context_with_default(
 			cx,
 			super::HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		);
-		let invocation = local_invocation(&cx, session, &connection.product);
-		super::remote_authority_call(&cx, self.holder.honour(invocation, operation, &prompt)).await
+		let (holder, consent, session) =
+			(self.holder.clone(), self.consent.clone(), session.clone());
+		let (product, platform, task_cx) =
+			(connection.product.clone(), connection.platform.clone(), cx.clone());
+		let (sender, outcome) = oneshot::channel();
+		// A cancel ends only this call's wait for the task. The prompt shares
+		// the cancel token, so a cancel before the user confirms still ends it.
+		self.services.spawner.spawn(async move {
+			let prompt = |review| -> BoxFuture<'_, Result<(), AuthorityError>> {
+				let platform = platform.as_ref();
+				Box::pin(confirm_local(
+					&*holder, &consent, &task_cx, &session, &product, platform, review,
+				))
+			};
+			let invocation = local_invocation(&task_cx, &session, &product);
+			let _ = sender.send(holder.honour(invocation, operation, &prompt).await);
+		});
+		let outcome = outcome.map(|outcome| {
+			outcome.unwrap_or_else(|_| {
+				Err(HonourError::HostFailure { reason: "the Honour task stopped".to_owned() })
+			})
+		});
+		super::remote_authority_call(&cx, outcome).await
 	}
 
 	/// The status of the product's latest Honour vote or clear on a subject.
@@ -1335,6 +1362,20 @@ fn local_invocation<'a>(
 	product: &'a ProductContext,
 ) -> AccountInvocation<'a> {
 	AccountInvocation { call: cx, session, caller: AccountCaller::Local { product } }
+}
+
+/// Shows `review` to the user of `product` while `session` is current.
+async fn confirm_local<H: AccountHolder>(
+	holder: &H,
+	consent: &ProductConsent,
+	cx: &CallContext,
+	session: &AuthoritySession,
+	product: &ProductContext,
+	platform: &dyn Platform,
+	review: UserConfirmationReview,
+) -> Result<(), AuthorityError> {
+	holder.require_current_session(session)?;
+	consent.review(cx, AccountCaller::Local { product }, platform, review).await
 }
 
 #[cfg(test)]
