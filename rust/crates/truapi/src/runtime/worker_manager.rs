@@ -14,7 +14,7 @@ use std::{
 use crate::{BackgroundTask, Spawner, platform::ProductId, time::Backoff};
 pub use execution::{
 	WorkerChatRooms, WorkerConnection, WorkerExecution, WorkerSocket, WorkerTransport, actions,
-	close_execution, configure_chat, revocation,
+	configure_chat, revocation,
 };
 use readiness::{Observers, Readiness};
 pub use readiness::{
@@ -93,6 +93,24 @@ enum LedgerEvent {
 	Crashing(ProductId, u32),
 }
 
+enum WorkerFailure<'a> {
+	Engine(&'a str),
+	TransportClosed,
+	TransportSetup,
+	Timeout,
+}
+
+impl std::fmt::Display for WorkerFailure<'_> {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Self::Engine(reason) => crate::logging::HostText::new(reason).fmt(formatter),
+			Self::TransportClosed => formatter.write_str("worker transport closed"),
+			Self::TransportSetup => formatter.write_str("worker transport setup failed"),
+			Self::Timeout => formatter.write_str("worker startup timed out"),
+		}
+	}
+}
+
 #[derive(Clone, Copy)]
 enum Retry {
 	Now,
@@ -137,7 +155,7 @@ struct StartedWorker {
 impl Drop for StartedWorker {
 	fn drop(&mut self) {
 		if let Some(execution) = self.execution.get() {
-			close_execution(execution);
+			execution.close();
 		}
 		if let Some(launch) = self.launch.get() {
 			launch.stop();
@@ -256,7 +274,7 @@ impl WorkerManager {
 			execution
 		};
 		let (result, transport) = build(&execution).inspect_err(|_| {
-			attempt.failed("worker transport setup failed");
+			attempt.report_failure(WorkerFailure::TransportSetup);
 		})?;
 		if execution::attach_transport(&execution, transport) {
 			Ok(result)
@@ -311,7 +329,7 @@ impl WorkerManager {
 		&self,
 		product: &ProductId,
 		id: u64,
-		reason: &str,
+		reason: WorkerFailure<'_>,
 		deadline: Option<u64>,
 		now: u64,
 	) -> Option<Retry> {
@@ -333,7 +351,7 @@ impl WorkerManager {
 			}
 			wait
 		};
-		tracing::warn!(%product, reason = %crate::logging::HostText::new(reason), "a worker attempt failed");
+		tracing::warn!(%product, %reason, "a worker attempt failed");
 		self.drain();
 		if let Retry::After(wait) = wait {
 			let manager = self.weak.clone();
@@ -392,7 +410,7 @@ impl WorkerManager {
 				manager.fail(
 					&target,
 					id,
-					"worker startup timed out",
+					WorkerFailure::Timeout,
 					Some(generation),
 					crate::current_unix_millis(),
 				);

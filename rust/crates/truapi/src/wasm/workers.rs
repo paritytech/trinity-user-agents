@@ -150,10 +150,7 @@ impl<Role: HostRole + Send + Sync> WorkerExecutionOpener for HostRuntime<Role> {
 			let runtime = WasmProductRuntime::from_parts(
 				product,
 				channel.dispose,
-				CoreOwner::Worker {
-					attempt: attempt.clone(),
-					execution: Arc::downgrade(execution),
-				},
+				CoreOwner::Worker(Arc::downgrade(execution)),
 			);
 			let transport = Arc::new(WebTransport(SendWrapper::new(runtime.inner.clone())));
 			Ok((runtime, transport))
@@ -166,7 +163,10 @@ struct WebTransport(SendWrapper<Rc<WasmCoreInner>>);
 
 impl WorkerTransport for WebTransport {
 	fn close(&self) {
-		let _ = self.0.close();
+		let result = self.0.close();
+		if let Some(provider_result) = self.0.provider_close_result.borrow_mut().as_mut() {
+			*provider_result = result;
+		}
 	}
 }
 

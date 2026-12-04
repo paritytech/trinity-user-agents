@@ -9,7 +9,7 @@
 //! single-threaded.
 
 use core::{
-	cell::Cell,
+	cell::RefCell,
 	future::Future,
 	pin::Pin,
 	task::{Context, Poll},
@@ -925,19 +925,19 @@ fn served_product_id(stack: &Stack, name: &str) -> Result<String, JsValue> {
 enum CoreOwner {
 	Host,
 	Standalone(WasmPairingHostRuntime),
-	Worker { attempt: crate::WorkerAttempt, execution: std::sync::Weak<crate::WorkerExecution> },
+	Worker(std::sync::Weak<crate::WorkerExecution>),
 }
 
 struct WasmCoreInner {
 	owner: CoreOwner,
 	core: ProductRuntime,
-	dispose_fn: SendWrapper<Function>,
-	disposed: Cell<bool>,
+	dispose_fn: RefCell<Option<SendWrapper<Function>>>,
+	provider_close_result: RefCell<Option<Result<(), JsValue>>>,
 }
 
 impl WasmCoreInner {
 	fn worker_execution(&self) -> Result<Option<Arc<crate::WorkerExecution>>, JsValue> {
-		let CoreOwner::Worker { execution, .. } = &self.owner else { return Ok(None) };
+		let CoreOwner::Worker(execution) = &self.owner else { return Ok(None) };
 		execution
 			.upgrade()
 			.map(Some)
@@ -945,20 +945,12 @@ impl WasmCoreInner {
 	}
 
 	fn close(&self) -> Result<(), JsValue> {
-		if self.disposed.replace(true) {
-			return Ok(());
-		}
-
+		let Some(dispose) = self.dispose_fn.take() else { return Ok(()) };
 		self.core.dispose();
-		match &self.owner {
-			CoreOwner::Worker { attempt, .. } => {
-				attempt.failed("worker transport closed");
-			},
-			CoreOwner::Standalone(host) => host.runtime.workers().shutdown(),
-			CoreOwner::Host => {},
+		if let CoreOwner::Standalone(host) = &self.owner {
+			host.runtime.workers().shutdown();
 		}
-
-		self.dispose_fn.call0(&JsValue::NULL).map(|_| ())
+		dispose.call0(&JsValue::NULL).map(|_| ())
 	}
 }
 
@@ -1681,8 +1673,8 @@ impl WasmProductRuntime {
 			inner: Rc::new(WasmCoreInner {
 				owner,
 				core,
-				dispose_fn: SendWrapper::new(dispose_fn),
-				disposed: Cell::new(false),
+				dispose_fn: RefCell::new(Some(SendWrapper::new(dispose_fn))),
+				provider_close_result: RefCell::new(None),
 			}),
 		}
 	}
@@ -1807,6 +1799,20 @@ impl WasmProductRuntime {
 	/// Tear down the bridge. Invokes the JS-side `dispose` callback so the
 	/// host can drop its end of the wiring.
 	pub fn dispose(&self) -> Result<(), JsValue> {
+		if self.inner.provider_close_result.borrow().is_some() {
+			return Ok(());
+		}
+		if let CoreOwner::Worker(execution) = &self.inner.owner &&
+			self.inner.dispose_fn.borrow().is_some() &&
+			let Some(execution) = execution.upgrade()
+		{
+			// Manager teardown can synchronously close the JS channel on this call.
+			self.inner.provider_close_result.replace(Some(Ok(())));
+			execution.report_transport_closed();
+			if let Some(result) = self.inner.provider_close_result.take() {
+				result?;
+			}
+		}
 		self.inner.close()
 	}
 

@@ -6,21 +6,25 @@ use std::{sync::mpsc, time::Duration};
 
 #[derive(Default)]
 struct RecordingEngine {
-	fail_next_start: AtomicBool,
+	close_next_start: AtomicBool,
 	starts: Mutex<Vec<Arc<WorkerAttempt>>>,
 	stops: Arc<Mutex<Vec<u64>>>,
 }
 
 impl WorkerEngine for RecordingEngine {
 	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
-		if self.fail_next_start.swap(false, Ordering::Relaxed) {
-			let execution = open(&attempt).unwrap();
-			attempt.failed("initial boot error");
+		if self.close_next_start.swap(false, Ordering::Relaxed) {
+			let owner = open(&attempt).unwrap();
+			let borrowed = owner.worker.as_ref().unwrap().clone();
+			owner.start_ws_bridge(0).unwrap();
+			owner.shutdown();
 			assert!(self.stops.lock().unwrap().is_empty(), "the attempt is still starting");
 			assert!(matches!(
-				execution.publish_chat_action(text_chat_action("retired")),
+				borrowed.publish_chat_action(text_chat_action("retired")),
 				Err(crate::ProductRuntimeError::Closed)
 			));
+			assert!(matches!(owner.start_ws_bridge(0), Err(WsBridgeStartError::Io(_))));
+			assert!(owner.transport.bridge_token.lock().unwrap().is_none());
 		}
 		let id = attempt.id();
 		self.starts.lock().unwrap().push(attempt);
@@ -278,7 +282,7 @@ async fn an_observer_waits_in_pending_while_a_failed_worker_is_retried() {
 	let _subscription = runtime.observe_worker_execution(product.clone(), Arc::new(Observer(send)));
 	let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
 	assert!(matches!(next(), WorkerState::Idle));
-	views.fail_next_start.store(true, Ordering::Relaxed);
+	views.close_next_start.store(true, Ordering::Relaxed);
 	let claim = runtime.claim_worker(product.clone());
 	assert!(matches!(next(), WorkerState::Pending));
 	assert_eq!(views.starts.lock().unwrap().len(), 2);
@@ -585,4 +589,33 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 		assert!(matches!(updates.next(), Some(WorkerState::Running { .. })));
 		assert_eq!(views.starts.lock().unwrap().len(), 1);
 	}
+}
+
+#[tokio::test]
+async fn closing_a_held_workers_transport_replaces_it_immediately() {
+	let (runtime, engine, product) = setup();
+	let claim = runtime.claim_worker(product.clone());
+	let first = engine.latest();
+	let owner = open(&first).unwrap();
+	let _socket = connect(&owner).await;
+	assert!(first.module_started());
+	let retired = running(&runtime, &product).unwrap();
+
+	owner.shutdown();
+	let retry = engine.latest();
+	assert_ne!(retry.id(), first.id());
+	owner.shutdown();
+	assert_eq!(engine.stops.lock().unwrap().as_slice(), [first.id()]);
+	assert!(matches!(
+		retired.publish_chat_action(text_chat_action("retired")),
+		Err(crate::ProductRuntimeError::Closed)
+	));
+	let replacement = open(&retry).unwrap();
+	let _socket = connect(&replacement).await;
+	assert!(retry.module_started());
+	assert!(running(&runtime, &product).is_some());
+
+	claim.release();
+	assert!(matches!(runtime.workers().state(&product), crate::WorkerState::Idle));
+	assert_eq!(engine.stops.lock().unwrap().as_slice(), [first.id(), retry.id()]);
 }

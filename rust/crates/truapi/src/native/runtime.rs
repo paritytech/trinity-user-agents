@@ -1455,7 +1455,7 @@ impl NativeProductExecution {
 	/// foreign object handle.
 	pub fn shutdown(&self) {
 		if let Some(worker) = &self.worker {
-			crate::runtime::worker_manager::close_execution(worker);
+			worker.report_transport_closed();
 		} else {
 			crate::WorkerTransport::close(&*self.transport);
 		}

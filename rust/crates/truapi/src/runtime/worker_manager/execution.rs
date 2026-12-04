@@ -10,7 +10,7 @@ use std::{
 
 use truapi::{CallError, Subscription, latest};
 
-use super::{WorkerAttempt, readiness};
+use super::{WorkerAttempt, WorkerFailure, readiness};
 use crate::{
 	ProductId, ProductRuntimeError, host_core::ConnectionActions,
 	host_logic::session::SessionState, runtime::chat::chat_access_for,
@@ -106,6 +106,31 @@ impl WorkerExecution {
 	/// The product served by this execution.
 	pub fn product(&self) -> &ProductId {
 		self.attempt.product()
+	}
+
+	pub(crate) fn report_transport_closed(&self) {
+		self.attempt.report_failure(WorkerFailure::TransportClosed);
+		// During engine.start the manager defers its queued stop until the launch returns.
+		self.close();
+	}
+
+	pub(super) fn close(&self) {
+		self.revoked.store(true, Ordering::Release);
+		let (connections, resource) = {
+			let mut endpoint = self.endpoint.lock().expect("worker endpoint mutex poisoned");
+			if endpoint.closed {
+				return;
+			}
+			endpoint.closed = true;
+			(std::mem::take(&mut endpoint.connections), endpoint.transport.take())
+		};
+		self.actions.close();
+		for socket in connections.into_iter().filter_map(|connection| connection.socket.upgrade()) {
+			socket.dispose();
+		}
+		if let Some(resource) = resource {
+			resource.close();
+		}
 	}
 
 	/// Whether this attempt can still receive calls.
@@ -296,26 +321,6 @@ pub fn attach_transport(execution: &WorkerExecution, transport: Arc<dyn WorkerTr
 
 pub fn revocation(execution: &WorkerExecution) -> &Arc<AtomicBool> {
 	&execution.revoked
-}
-
-pub fn close_execution(execution: &WorkerExecution) {
-	execution.revoked.store(true, Ordering::Release);
-	let (connections, resource) = {
-		let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
-		if endpoint.closed {
-			return;
-		}
-		endpoint.closed = true;
-		(std::mem::take(&mut endpoint.connections), endpoint.transport.take())
-	};
-	readiness::connection_changed(&execution.attempt, false, || Some(false));
-	execution.actions.close();
-	for socket in connections.into_iter().filter_map(|connection| connection.socket.upgrade()) {
-		socket.dispose();
-	}
-	if let Some(resource) = resource {
-		resource.close();
-	}
 }
 
 pub fn actions(execution: &WorkerExecution) -> ConnectionActions {

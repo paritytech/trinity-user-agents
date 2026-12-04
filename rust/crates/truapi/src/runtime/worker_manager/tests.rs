@@ -39,7 +39,7 @@ fn manager() -> Arc<WorkerManager> {
 }
 
 fn exited(manager: &WorkerManager, product: &ProductId, attempt: u64, now: u64) -> Option<u64> {
-	match manager.fail(product, attempt, "test crash", None, now) {
+	match manager.fail(product, attempt, WorkerFailure::Engine("test crash"), None, now) {
 		Some(Retry::After(wait)) => Some(wait.as_millis() as u64),
 		Some(Retry::Now) | None => None,
 	}
@@ -645,14 +645,14 @@ fn an_expired_deadline_can_only_fail_its_own_wait_for_a_connection() {
 	execution.disconnected();
 	assert!(
 		manager
-			.fail(&product, first.id(), "delayed startup timer", Some(0), 0)
+			.fail(&product, first.id(), WorkerFailure::Timeout, Some(0), 0)
 			.is_none()
 	);
 	assert!(execution.is_current());
-	assert!(manager.fail(&product, first.id(), "reconnect timeout", Some(1), 0).is_some());
+	assert!(manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(1), 0).is_some());
 	assert!(!execution.is_current());
 	let replacement = open(&manager, &engine.latest()).unwrap();
-	assert!(manager.fail(&product, first.id(), "late reconnect timer", Some(1), 1).is_none());
+	assert!(manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(1), 1).is_none());
 	assert!(replacement.is_current());
 }
 
