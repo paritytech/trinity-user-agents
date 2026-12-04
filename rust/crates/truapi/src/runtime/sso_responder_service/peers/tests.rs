@@ -8,7 +8,7 @@ fn peer(byte: u8) -> PairedSsoPeer {
 }
 
 /// Whether `records` serve `peer` at `now`, as the variant name.
-fn served(records: &mut PeerRecords, peer: PairedSsoPeer, now: u64) -> Result<(), PairingEnd> {
+fn served(records: &PeerRecords, peer: PairedSsoPeer, now: u64) -> Result<(), PairingEnd> {
 	match records.standing(peer, now) {
 		Standing::Serve(_) => Ok(()),
 		Standing::Ended(ended) => Err(ended),
@@ -28,9 +28,9 @@ fn a_pairing_that_changes_keys_every_day_still_ends_thirty_days_after_it_began()
 
 	assert_eq!(
 		[
-			served(&mut records, peer(30), PAIRED_AT + SESSION_LIFETIME_SECS - 1),
-			served(&mut records, peer(30), PAIRED_AT + SESSION_LIFETIME_SECS),
-			served(&mut records, peer(30), PAIRED_AT + SESSION_LIFETIME_SECS + 1),
+			served(&records, peer(30), PAIRED_AT + SESSION_LIFETIME_SECS - 1),
+			served(&records, peer(30), PAIRED_AT + SESSION_LIFETIME_SECS),
+			served(&records, peer(30), PAIRED_AT + SESSION_LIFETIME_SECS + 1),
 		],
 		[Ok(()), Err(PairingEnd::Expired), Err(PairingEnd::Expired)]
 	);
@@ -47,9 +47,9 @@ fn replaced_keys_are_refused_and_cannot_change_again() {
 
 	assert_eq!(
 		(
-			served(&mut records, peer(1), PAIRED_AT + DAY),
+			served(&records, peer(1), PAIRED_AT + DAY),
 			records.rotate(peer(1), peer(3), "rotate-2", PAIRED_AT + DAY),
-			served(&mut records, peer(2), PAIRED_AT + DAY),
+			served(&records, peer(2), PAIRED_AT + DAY),
 		),
 		(
 			Err(PairingEnd::Replaced { by: peer(2), request_id: "rotate-1".to_string() }),
@@ -67,7 +67,7 @@ fn revoked_keys_are_refused_and_cannot_change() {
 
 	assert_eq!(
 		(
-			served(&mut records, peer(1), PAIRED_AT),
+			served(&records, peer(1), PAIRED_AT),
 			records.rotate(peer(1), peer(2), "rotate-1", PAIRED_AT),
 		),
 		(Err(PairingEnd::Revoked), Err(RotationRefusal::PairingEnded))
@@ -88,20 +88,53 @@ fn a_change_to_known_keys_is_refused() {
 	);
 }
 
-/// Keys paired before these records began stay served, and their pairing
-/// counts from when they are first seen.
+/// Keys paired before these records began count as paired when the records
+/// began, however late they are first seen, so seeing a pairing late does not
+/// extend it past the lifetime the records enforce.
 #[test]
-fn keys_seen_for_the_first_time_are_served_from_then_on() {
-	let mut records = PeerRecords::new(PAIRED_AT);
+fn keys_paired_before_the_records_end_with_the_records_first_lifetime() {
+	let records = PeerRecords::new(PAIRED_AT);
 
 	assert_eq!(
 		[
-			served(&mut records, peer(1), PAIRED_AT),
-			served(&mut records, peer(1), PAIRED_AT + SESSION_LIFETIME_SECS - 1),
-			served(&mut records, peer(1), PAIRED_AT + SESSION_LIFETIME_SECS),
+			served(&records, peer(1), PAIRED_AT + SESSION_LIFETIME_SECS - 1),
+			served(&records, peer(1), PAIRED_AT + SESSION_LIFETIME_SECS),
 		],
-		[Ok(()), Ok(()), Err(PairingEnd::Expired)]
+		[Ok(()), Err(PairingEnd::Expired)]
 	);
+}
+
+/// A change of keys paired before the records began keeps that start, so
+/// changing keys does not restart a pairing's lifetime.
+#[test]
+fn a_change_of_keys_paired_before_the_records_keeps_their_start() {
+	let mut records = PeerRecords::new(PAIRED_AT);
+
+	records.rotate(peer(1), peer(2), "rotate-1", PAIRED_AT + DAY).unwrap();
+
+	assert_eq!(
+		[
+			served(&records, peer(1), PAIRED_AT + DAY),
+			served(&records, peer(2), PAIRED_AT + SESSION_LIFETIME_SECS - 1),
+			served(&records, peer(2), PAIRED_AT + SESSION_LIFETIME_SECS),
+		],
+		[
+			Err(PairingEnd::Replaced { by: peer(2), request_id: "rotate-1".to_string() }),
+			Ok(()),
+			Err(PairingEnd::Expired),
+		]
+	);
+}
+
+/// Revoking keys these records never saw, such as a pairing older than the
+/// records that ends before it is resumed, still refuses them.
+#[test]
+fn keys_these_records_never_saw_can_be_revoked() {
+	let mut records = PeerRecords::new(PAIRED_AT);
+
+	records.retire(peer(1), PairingEnd::Revoked);
+
+	assert_eq!(served(&records, peer(1), PAIRED_AT + DAY), Err(PairingEnd::Revoked));
 }
 
 /// A retired key is kept only while its pairing could still be served, which
@@ -148,11 +181,11 @@ fn unknown_keys_are_refused_once_no_older_pairing_could_be_served() {
 	let mut records = PeerRecords::new(PAIRED_AT);
 	records.paired(peer(1), PAIRED_AT);
 	let ended = PAIRED_AT + SESSION_LIFETIME_SECS;
-	let expired = served(&mut records, peer(1), ended);
+	let expired = served(&records, peer(1), ended);
 	records.prune(ended);
 
 	assert_eq!(
-		[expired, served(&mut records, peer(1), ended), served(&mut records, peer(2), ended)],
+		[expired, served(&records, peer(1), ended), served(&records, peer(2), ended)],
 		[Err(PairingEnd::Expired), Err(PairingEnd::Expired), Err(PairingEnd::Expired)]
 	);
 }
@@ -187,7 +220,7 @@ fn pairings_past_their_lifetime_leave_the_records() {
 	records.prune(ended);
 
 	assert_eq!(
-		(records.live.len(), records.retired.len(), served(&mut records, peer(1), ended)),
+		(records.live.len(), records.retired.len(), served(&records, peer(1), ended)),
 		(0, 0, Err(PairingEnd::Expired))
 	);
 }
