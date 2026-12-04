@@ -45,6 +45,14 @@ const ANSWER_WAIT: Duration = Duration::from_secs(60);
 #[cfg(test)]
 const ANSWER_WAIT: Duration = Duration::from_millis(500);
 
+/// How long the request sent again after the signing host disconnected the
+/// keys waits for its answer. A signing host that served the change has just
+/// spoken, so it answers fast.
+#[cfg(not(test))]
+const ANSWER_WAIT_AFTER_DISCONNECT: Duration = Duration::from_secs(15);
+#[cfg(test)]
+const ANSWER_WAIT_AFTER_DISCONNECT: Duration = Duration::from_millis(100);
+
 /// How often a selected session's keys are checked between restores, so a
 /// long-running instance changes them too.
 #[cfg(not(test))]
@@ -113,7 +121,7 @@ impl SsoRequestService {
 		let Some(pending) = self.claim_rotation(sso).await else {
 			return;
 		};
-		self.drive_rotation(&session, &pending).await;
+		self.drive_rotation(&session, &pending, ANSWER_WAIT).await;
 	}
 
 	/// The change of `sso` the slot holds, starting one when it holds none.
@@ -142,43 +150,93 @@ impl SsoRequestService {
 		}
 	}
 
-	/// Ask for `pending` once and act on the answer, together with any
-	/// disconnect of `session`'s keys the signing host announced meanwhile.
+	/// Ask for `pending` once, waiting up to `wait` for the answer, and act on
+	/// it together with any disconnect of `session`'s keys the signing host
+	/// announced meanwhile.
 	///
 	/// A signing host that served the change disconnects the keys it
 	/// replaced, so a disconnect ends the session only when the change was not
-	/// served.
-	async fn drive_rotation(&self, session: &SessionInfo, pending: &PendingSessionRotation) {
+	/// served. One that served a change answers its request, so a disconnect
+	/// with no answer is the signing host ending the session.
+	async fn drive_rotation(
+		&self,
+		session: &SessionInfo,
+		pending: &PendingSessionRotation,
+		wait: Duration,
+	) {
 		let Some(sso) = session.sso.as_ref() else {
 			return;
 		};
-		let answer = self.ask_for_rotation(session, pending).await;
+		let answer = self.ask_for_rotation(session, pending, wait).await;
 		let disconnected = self.take_disconnect(SsoSessionKey::from_session(sso));
 		match (answer, disconnected) {
 			(RotationAnswer::Served, _) => self.commit_rotation(session, pending).await,
 			(RotationAnswer::SignedOut, _) => self.clear_pending_rotation(pending).await,
 			(RotationAnswer::Unanswered(reason), false) => {
-				warn!(%reason, "session key change unanswered; sending it again later");
+				self.note_unanswered_rotation(sso, pending, &reason).await;
 			},
 			(RotationAnswer::Refused(reason), false) => {
 				debug!(%reason, "signing host keeps the session keys until the next restore");
-				*self.refused_rotation.lock().expect("refused rotation mutex poisoned") =
-					Some(SsoSessionKey::from_session(sso));
-				self.clear_pending_rotation(pending).await;
+				self.keep_keys_until_next_restore(sso, pending).await;
 			},
-			(RotationAnswer::Replaced, _) |
-			(RotationAnswer::Refused(_) | RotationAnswer::Unanswered(_), true) => {
+			(RotationAnswer::Unanswered(_), true) => {
+				self.clear_pending_rotation(pending).await;
+				self.end_replaced_session(sso).await;
+			},
+			(RotationAnswer::Replaced, _) | (RotationAnswer::Refused(_), true) => {
 				self.clear_pending_rotation(pending).await;
 				self.end_session_another_change_replaced(sso).await;
 			},
 		}
 	}
 
-	/// Send `pending`'s request on `session` and wait a bounded time for its answer.
+	/// Count one more unanswered request in the stored `pending`, and give the
+	/// change up once too many went unanswered.
+	async fn note_unanswered_rotation(
+		&self,
+		sso: &SsoSessionInfo,
+		pending: &PendingSessionRotation,
+		reason: &str,
+	) {
+		let Some(counted) = pending.after_unanswered_request() else {
+			warn!(%reason, "session key change unanswered too often; keeping the session keys");
+			self.keep_keys_until_next_restore(sso, pending).await;
+			return;
+		};
+		warn!(%reason, "session key change unanswered; sending it again later");
+		let stored = self.platform.read_core_storage(CoreStorageKey::PendingSessionRotation).await;
+		let result = match stored {
+			Ok(Some(stored)) if pending.is_held_in(&stored) => {
+				self.platform
+					.write_core_storage(CoreStorageKey::PendingSessionRotation, counted.to_stored())
+					.await
+			},
+			Ok(_) => return,
+			Err(error) => Err(error),
+		};
+		if let Err(error) = result {
+			warn!(reason = %error.reason, "session key change write failed");
+		}
+	}
+
+	/// Leave `sso` on its keys and stop asking to change them until the next
+	/// restore, deleting `pending`.
+	async fn keep_keys_until_next_restore(
+		&self,
+		sso: &SsoSessionInfo,
+		pending: &PendingSessionRotation,
+	) {
+		*self.refused_rotation.lock().expect("refused rotation mutex poisoned") =
+			Some(SsoSessionKey::from_session(sso));
+		self.clear_pending_rotation(pending).await;
+	}
+
+	/// Send `pending`'s request on `session` and wait up to `wait` for its answer.
 	async fn ask_for_rotation(
 		&self,
 		session: &SessionInfo,
 		pending: &PendingSessionRotation,
+		wait: Duration,
 	) -> RotationAnswer {
 		let cx = CallContext::default();
 		let request = self.send_rotation_request(
@@ -187,7 +245,7 @@ impl SsoRequestService {
 			pending.message_id().to_string(),
 			pending.request(),
 		);
-		let answer = match select(pin!(request), RealTimer.sleep(ANSWER_WAIT)).await {
+		let answer = match select(pin!(request), RealTimer.sleep(wait)).await {
 			Either::Left((answer, _)) => answer,
 			Either::Right(_) => return RotationAnswer::Unanswered("no answer in time".to_string()),
 		};
@@ -409,7 +467,7 @@ impl SsoRequestService {
 	async fn clear_pending_rotation(&self, pending: &PendingSessionRotation) {
 		let stored = self.platform.read_core_storage(CoreStorageKey::PendingSessionRotation).await;
 		let result = match stored {
-			Ok(Some(stored)) if stored == pending.to_stored() => {
+			Ok(Some(stored)) if pending.is_held_in(&stored) => {
 				self.platform.clear_core_storage(CoreStorageKey::PendingSessionRotation).await
 			},
 			Ok(_) => return,
@@ -459,7 +517,7 @@ impl SsoRequestService {
 			};
 			match service.stored_rotation(&sso).await {
 				Some(StoredPendingSessionRotation::Pending(pending)) => {
-					service.drive_rotation(&session, &pending).await;
+					service.drive_rotation(&session, &pending, ANSWER_WAIT_AFTER_DISCONNECT).await;
 				},
 				Some(
 					StoredPendingSessionRotation::Replaceable |

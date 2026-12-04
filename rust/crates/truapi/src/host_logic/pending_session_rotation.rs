@@ -5,6 +5,8 @@
 //! run or tab finds it sends the same request again, and the signing host
 //! answers a request it already served with the same answer, so the change
 //! completes on the keys it was started with however often it is interrupted.
+//! A signing host that never answers, such as one that drops a message it
+//! cannot decode, is given up on after [`MAX_UNANSWERED_REQUESTS`].
 //!
 //! [`CoreStorageKey::PendingSessionRotation`]: crate::platform::CoreStorageKey::PendingSessionRotation
 
@@ -21,6 +23,9 @@ use crate::{
 	},
 };
 
+/// How many requests for one change may go unanswered before it is given up.
+pub const MAX_UNANSWERED_REQUESTS: u8 = 3;
+
 /// The new keys of one session's key change and the request that asks for it.
 #[derive(derive_more::Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct PendingSessionRotation {
@@ -33,6 +38,8 @@ pub struct PendingSessionRotation {
 	keys: PairingDeviceIdentity,
 	/// The new statement key's signature carried by the request.
 	signature: [u8; 64],
+	/// How many requests for the change went unanswered.
+	unanswered_requests: u8,
 }
 
 /// The stored form of [`PendingSessionRotation`], so a later layout is a new version
@@ -68,7 +75,13 @@ impl PendingSessionRotation {
 		let signature = secret
 			.sign_simple(SR25519_SIGNING_CONTEXT, &payload, &secret.to_public())
 			.to_bytes();
-		Ok(Self { replaces: session.ss_public_key, message_id, keys, signature })
+		Ok(Self {
+			replaces: session.ss_public_key,
+			message_id,
+			keys,
+			signature,
+			unanswered_requests: 0,
+		})
 	}
 
 	/// What `stored`, the slot's value, holds for `session`.
@@ -93,6 +106,23 @@ impl PendingSessionRotation {
 	/// The slot's value for this change.
 	pub fn to_stored(&self) -> Vec<u8> {
 		VersionedPendingRotation::V1(self.clone()).encode()
+	}
+
+	/// Whether `stored`, the slot's value, holds this change, however many of
+	/// its requests went unanswered since.
+	pub fn is_held_in(&self, stored: &[u8]) -> bool {
+		matches!(
+			VersionedPendingRotation::decode_all(&mut &*stored),
+			Ok(VersionedPendingRotation::V1(held)) if held.message_id == self.message_id
+		)
+	}
+
+	/// This change after one more of its requests went unanswered, or `None`
+	/// once [`MAX_UNANSWERED_REQUESTS`] have, when it is given up.
+	pub fn after_unanswered_request(&self) -> Option<Self> {
+		let unanswered_requests = self.unanswered_requests.saturating_add(1);
+		(unanswered_requests < MAX_UNANSWERED_REQUESTS)
+			.then(|| Self { unanswered_requests, ..self.clone() })
 	}
 
 	/// Message id the request is sent under.

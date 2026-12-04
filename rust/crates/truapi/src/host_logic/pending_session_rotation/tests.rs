@@ -116,3 +116,25 @@ fn a_stored_change_belongs_only_to_the_session_it_replaces() {
 		]
 	);
 }
+
+/// Instances count unanswered requests in the stored change while others
+/// still hold it as it was, so each still recognises the change as its own.
+#[test]
+fn a_change_is_given_up_once_too_many_of_its_requests_go_unanswered() {
+	let session = sso();
+	let pending = PendingSessionRotation::start(&session, "rotate-1".to_string()).unwrap();
+	let other = PendingSessionRotation::start(&session, "rotate-2".to_string()).unwrap();
+
+	let counted: Vec<PendingSessionRotation> =
+		core::iter::successors(Some(pending.clone()), PendingSessionRotation::after_unanswered_request)
+			.collect();
+
+	assert_eq!(
+		(
+			counted.len(),
+			counted.iter().map(|change| pending.is_held_in(&change.to_stored())).collect::<Vec<_>>(),
+			other.is_held_in(&pending.to_stored()),
+		),
+		(usize::from(MAX_UNANSWERED_REQUESTS), vec![true; usize::from(MAX_UNANSWERED_REQUESTS)], false)
+	);
+}

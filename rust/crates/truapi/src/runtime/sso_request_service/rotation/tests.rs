@@ -1,6 +1,7 @@
 use std::{
 	collections::BTreeMap,
 	sync::{Arc, Mutex},
+	time::Instant,
 };
 
 use futures::executor::block_on;
@@ -15,6 +16,7 @@ use crate::{
 	Spawner,
 	host_internal::sso_messages::{RemoteMessage, RemoteMessageData, Response, v1},
 	host_logic::{
+		pending_session_rotation::MAX_UNANSWERED_REQUESTS,
 		session_times::{KEY_ROTATION_INTERVAL_SECS, SESSION_LIFETIME_SECS},
 		sso::pairing::SsoStatementData,
 		statement_store::{SUBMIT_STATEMENT_METHOD, hex_topic},
@@ -380,15 +382,44 @@ fn an_unanswered_change_is_kept_and_sent_again_under_the_same_message_id() {
 			.cloned()
 	};
 
+	let sso = sso_session_info().sso.unwrap();
+
 	block_on(host.rotate_due_keys());
-	let first = pending().expect("the change is kept until it is answered");
+	let StoredPendingSessionRotation::Pending(first) =
+		PendingSessionRotation::from_stored(pending().as_deref(), &sso)
+	else {
+		panic!("the change is kept until it is answered");
+	};
 	block_on(host.rotate_due_keys());
 
 	let sent = sent_changes(&platform);
 	assert_eq!(
-		(sent.len(), sent.first(), pending()),
-		(2, sent.get(1), Some(first)),
+		(sent.len(), sent.first(), pending().is_some_and(|stored| first.is_held_in(&stored))),
+		(2, sent.get(1), true),
 		"a signing host that served the first request answers the second with the same answer"
+	);
+}
+
+/// A signing host that drops a message it cannot decode never answers, so
+/// the change is given up rather than asked for over the session's whole life.
+/// Each request comes from a fresh instance, as after a restart, so the count
+/// has to survive in the store.
+#[test]
+fn a_change_whose_requests_all_go_unanswered_is_given_up() {
+	let stored = stored_session(3 * KEY_ROTATION_INTERVAL_SECS, 2 * KEY_ROTATION_INTERVAL_SECS);
+	let storage = storage_with(stored.clone());
+	let mut sent = 0;
+
+	for _ in 0..MAX_UNANSWERED_REQUESTS {
+		let (platform, host) = pairing_host(storage.clone(), Wallet::Silent);
+		block_on(host.set_connected_session_for_tests(sso_session_info()));
+		block_on(host.rotate_due_keys());
+		sent += sent_changes(&platform).len();
+	}
+
+	assert_eq!(
+		(sent, storage.values.lock().unwrap().clone()),
+		(usize::from(MAX_UNANSWERED_REQUESTS), stored)
 	);
 }
 
@@ -465,6 +496,30 @@ fn a_disconnect_during_an_unanswered_change_ends_the_session_after_the_wait() {
 		|| host.session_state.current().is_none() && storage.values.lock().unwrap().is_empty(),
 		"the session and everything stored for it end after the wait",
 	);
+}
+
+/// A signing host that ends the session while a change of it is pending does
+/// not answer the change, so the user is signed out after one short wait for
+/// that answer, without waiting again for another instance's change.
+#[test]
+fn a_disconnect_that_leaves_the_pending_change_unanswered_ends_the_session_quickly() {
+	let (_, stored) = stored_pending_change();
+	let storage = storage_with(stored);
+	let (platform, host) = pairing_host(storage.clone(), Wallet::Silent);
+	block_on(host.set_connected_session_for_tests(sso_session_info()));
+	let started = Instant::now();
+
+	block_on(host.handle_signing_host_disconnected(fixture_key()));
+
+	wait_until(
+		|| host.session_state.current().is_none() && storage.values.lock().unwrap().is_empty(),
+		"the session and everything stored for it end",
+	);
+	assert!(
+		started.elapsed() < ANSWER_WAIT,
+		"a plain disconnect must not keep the user on a dead session for a full answer wait"
+	);
+	assert_eq!(platform.auth_states.lock().unwrap().last().cloned(), Some(AuthState::Disconnected));
 }
 
 /// Two instances that started different changes together: the signing host
