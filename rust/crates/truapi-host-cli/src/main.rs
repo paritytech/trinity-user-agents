@@ -1622,20 +1622,87 @@ enum SessionOperationError {
 	AllowanceRenewal(GenericError),
 }
 
+/// The paired devices this session serves, one supervisor each, keyed by the
+/// statement account each serves now.
 #[derive(Default)]
 struct ResponderManager {
-	tasks: HashMap<[u8; 32], tokio::task::JoinHandle<()>>,
+	tasks: HashMap<u64, tokio::task::JoinHandle<()>>,
+	serving: ServedDevices,
+}
+
+/// The statement account each supervisor serves now, shared with the
+/// supervisors, which follow their device to new keys while they run.
+#[derive(Clone, Default)]
+struct ServedDevices {
+	accounts: Arc<std::sync::Mutex<HashMap<u64, [u8; 32]>>>,
+	next: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// One supervisor's entry in [`ServedDevices`].
+struct ServedDevice {
+	devices: ServedDevices,
+	id: u64,
+}
+
+impl ServedDevices {
+	/// Register a supervisor for `statement_account_id`, unless one serves it
+	/// already.
+	fn register(&self, statement_account_id: [u8; 32]) -> Option<ServedDevice> {
+		let mut accounts = self.accounts.lock().expect("served devices mutex poisoned");
+		if accounts.values().any(|served| *served == statement_account_id) {
+			return None;
+		}
+		let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+		accounts.insert(id, statement_account_id);
+		Some(ServedDevice { devices: self.clone(), id })
+	}
+
+	fn supervisor_of(&self, statement_account_id: &[u8; 32]) -> Option<u64> {
+		self.accounts
+			.lock()
+			.expect("served devices mutex poisoned")
+			.iter()
+			.find_map(|(id, served)| (served == statement_account_id).then_some(*id))
+	}
+}
+
+impl ServedDevice {
+	/// Serve `statement_account_id` from now on, unless another supervisor
+	/// serves it already, in which case this one stops.
+	fn follow(&self, statement_account_id: [u8; 32]) -> bool {
+		let mut accounts = self.devices.accounts.lock().expect("served devices mutex poisoned");
+		if accounts
+			.iter()
+			.any(|(id, served)| *id != self.id && *served == statement_account_id)
+		{
+			return false;
+		}
+		accounts.insert(self.id, statement_account_id);
+		true
+	}
+}
+
+impl Drop for ServedDevice {
+	fn drop(&mut self) {
+		self.devices
+			.accounts
+			.lock()
+			.expect("served devices mutex poisoned")
+			.remove(&self.id);
+	}
 }
 
 impl ResponderManager {
-	fn insert(&mut self, statement_account_id: [u8; 32], task: tokio::task::JoinHandle<()>) {
-		if let Some(previous) = self.tasks.insert(statement_account_id, task) {
-			previous.abort();
-		}
+	fn insert(&mut self, supervisor: u64, task: tokio::task::JoinHandle<()>) {
+		self.tasks.insert(supervisor, task);
 	}
 
 	fn remove(&mut self, statement_account_id: &[u8; 32]) -> bool {
-		let Some(task) = self.tasks.remove(statement_account_id) else {
+		let Some(task) = self
+			.serving
+			.supervisor_of(statement_account_id)
+			.and_then(|id| self.tasks.remove(&id))
+		else {
 			return false;
 		};
 		task.abort();
@@ -2067,23 +2134,61 @@ const RESPONDER_RETRY_PAUSES: Backoff =
 /// again.
 const RESET_RESTART_PAUSES_AFTER: Duration = Duration::from_secs(30);
 
-/// Serve `host` until it sends `Disconnected`, restarting the responder after
-/// a failure or an ended subscription.
+/// Serve `host` until its pairing ends, restarting the responder after a
+/// failure or an ended subscription, and following the host to new keys when
+/// it changes them.
 ///
 /// Fails without restarting when the session cannot be served at all, such
 /// as without an active local session.
 async fn supervise_responder(
 	runtime: Arc<HostRuntime<SigningHost>>,
-	host: PairedHost,
+	mut host: PairedHost,
 	persisted: Option<(SessionCatalog, SessionProfile)>,
+	served: ServedDevice,
 ) -> Result<(), ResumePairingError> {
-	let peer = paired_sso_peer(&host);
 	let mut pauses = RESPONDER_RETRY_PAUSES;
+	loop {
+		let peer = paired_sso_peer(&host);
+		let exit = serve_until_pairing_ends(&runtime, peer, &mut pauses).await?;
+		if let ResponderExit::Rekeyed { device } = exit {
+			if !served.follow(device.statement_account_id) {
+				return Ok(());
+			}
+			let rekeyed = PairedHost::new(
+				device.statement_account_id,
+				device.encryption_public_key,
+				host.metadata().clone(),
+			);
+			if let Some((catalog, profile)) = &persisted {
+				replace_rekeyed_host(catalog, profile, &host, &rekeyed, &mut pauses).await;
+			}
+			host = rekeyed;
+			continue;
+		}
+		if let Some((catalog, profile)) = &persisted {
+			forget_disconnected_peer(&runtime, peer, catalog, profile, &mut pauses).await;
+		}
+		terminal_ui::output_event(SystemEvent::SigningHostExit { outcome: format!("{exit:?}") });
+		return Ok(());
+	}
+}
+
+/// Serve `peer` until an exit that ends its pairing or moves it to new keys.
+async fn serve_until_pairing_ends(
+	runtime: &HostRuntime<SigningHost>,
+	peer: PairedSsoPeer,
+	pauses: &mut Backoff,
+) -> Result<ResponderExit, ResumePairingError> {
 	retry(
 		|| async {
 			let started = std::time::Instant::now();
 			let event = match runtime.resume_pairing(peer).await {
-				Ok(ResponderExit::PeerDisconnected) => return ControlFlow::Break(Ok(())),
+				Ok(
+					exit @ (ResponderExit::PeerDisconnected |
+					ResponderExit::Expired |
+					ResponderExit::Revoked |
+					ResponderExit::Rekeyed { .. }),
+				) => return ControlFlow::Break(Ok(exit)),
 				Ok(exit @ ResponderExit::SubscriptionEnded) => {
 					SystemEvent::SigningHostExit { outcome: format!("{exit:?}") }
 				},
@@ -2104,14 +2209,36 @@ async fn supervise_responder(
 			pauses.next_pause()
 		},
 	)
-	.await?;
-	if let Some((catalog, profile)) = &persisted {
-		forget_disconnected_peer(&runtime, peer, catalog, profile, &mut pauses).await;
-	}
-	terminal_ui::output_event(SystemEvent::SigningHostExit {
-		outcome: format!("{:?}", ResponderExit::PeerDisconnected),
-	});
-	Ok(())
+	.await
+}
+
+/// Store `rekeyed` in place of `host`, the same device on its new keys.
+async fn replace_rekeyed_host(
+	catalog: &SessionCatalog,
+	profile: &SessionProfile,
+	host: &PairedHost,
+	rekeyed: &PairedHost,
+	pauses: &mut Backoff,
+) {
+	retry(
+		|| {
+			ready(
+				match catalog.store_paired_host(profile, rekeyed.clone()).and_then(|()| {
+					catalog.remove_paired_host(profile, &host.statement_account_id())
+				}) {
+					Ok(_) => ControlFlow::Break(()),
+					Err(error) => ControlFlow::Continue(error),
+				},
+			)
+		},
+		|error| {
+			terminal_ui::output_event(SystemEvent::SigningHostError {
+				reason: format!("failed to store a paired device's new keys: {error}"),
+			});
+			pauses.next_pause()
+		},
+	)
+	.await;
 }
 
 /// Remove a disconnected pairing host from the session and stop renewing its
@@ -2153,9 +2280,12 @@ fn paired_host_catalog(session: &SigningHostSession) -> Option<(SessionCatalog, 
 }
 
 fn start_paired_host_responder(session: &mut SigningHostSession, host: PairedHost) {
-	let statement_account_id = host.statement_account_id();
+	let Some(served) = session.responders.serving.register(host.statement_account_id()) else {
+		return;
+	};
+	let supervisor = served.id;
 	let responder =
-		supervise_responder(session.runtime.clone(), host, paired_host_catalog(session));
+		supervise_responder(session.runtime.clone(), host, paired_host_catalog(session), served);
 	let task = tokio::spawn(async move {
 		if let Err(error) = responder.await {
 			terminal_ui::output_event(SystemEvent::SigningHostError {
@@ -2163,7 +2293,7 @@ fn start_paired_host_responder(session: &mut SigningHostSession, host: PairedHos
 			});
 		}
 	});
-	session.responders.insert(statement_account_id, task);
+	session.responders.insert(supervisor, task);
 	terminal_ui::output_event(SystemEvent::SigningHostResponderStarted);
 }
 
@@ -2877,7 +3007,10 @@ fn mark_current_account_exhausted(session: &SigningHostSession) -> Result<()> {
 
 async fn respond_to_deeplink(session: &mut SigningHostSession, deeplink: String) -> Result<()> {
 	let host = establish_paired_host(session, &deeplink).await?;
-	supervise_responder(session.runtime.clone(), host, paired_host_catalog(session))
+	let served = ServedDevices::default()
+		.register(host.statement_account_id())
+		.expect("a new registry serves no device");
+	supervise_responder(session.runtime.clone(), host, paired_host_catalog(session), served)
 		.await
 		.map_err(|error| {
 			SessionOperationError::Pairing(GenericError { reason: error.to_string() })

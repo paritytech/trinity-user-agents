@@ -478,6 +478,18 @@ impl SsoRequestService {
 		}
 	}
 
+	/// `session` on the keys its pending change moves it to, which a signing
+	/// host that already served the change knows it by.
+	pub async fn session_on_pending_keys(&self, session: &SessionInfo) -> Option<SessionInfo> {
+		let sso = session.sso.as_ref()?;
+		let StoredPendingSessionRotation::Pending(pending) = self.stored_rotation(sso).await?
+		else {
+			return None;
+		};
+		let rotated = pending.rotated(sso).ok()?;
+		Some(SessionInfo { sso: Some(rotated), ..session.clone() })
+	}
+
 	/// Whether a change of the selected session on `key` is stored, so its
 	/// signing host disconnecting `key` may be that change being served.
 	pub async fn change_pending_for(&self, key: SsoSessionKey) -> bool {

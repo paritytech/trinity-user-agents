@@ -1213,6 +1213,13 @@ reports why and stops instead of restarting. A remote
 `Disconnected` protocol message stops retrying and removes only that peer from
 `paired-hosts.json` and allowance renewal. Other peers remain saved and active.
 
+The core ends every pairing 30 days after it began, however often its keys
+changed, and refuses keys it revoked or replaced, so a responder for such a peer
+stops and removes it the same way. When a peer moves to new keys, the core
+registers their statement allowance first, answers the change, and disconnects
+the old keys; the responder then stores the new keys in `paired-hosts.json` in
+place of the old ones and serves them.
+
 Each responder uses a durable, versioned replay ledger scoped by the root
 public key, peer statement account ID, and peer encryption public key. A
 request is acknowledged, then recorded as started before its messages execute

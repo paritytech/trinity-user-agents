@@ -11,7 +11,9 @@
 //! same seam browser hosts use for their confirmation modals; a headless host
 //! implements it with its approval policy.
 
+mod peers;
 mod replay;
+mod rotation;
 
 use crate::runtime::{
 	AccountHolder, SsoAccountHolderService, authority::AuthoritySession,
@@ -27,10 +29,11 @@ use core::{future::Future, ops::ControlFlow, time::Duration};
 
 use futures::{
 	FutureExt, Stream, StreamExt,
-	future::{Fuse, FusedFuture},
+	future::{Either, Fuse, FusedFuture, select},
 	pin_mut,
 };
-use parity_scale_codec::Encode;
+use parity_scale_codec::{Decode, Encode};
+use subxt_rpcs::RpcClient;
 use tracing::{debug, instrument, warn};
 
 use crate::{
@@ -51,6 +54,7 @@ use crate::{
 		statement_store::{build_signed_statement, parse_new_statements_result},
 		x25519_seal::X25519PrivateKey,
 	},
+	platform::CoreStorageKey,
 	runtime::{
 		authority::AuthorityError,
 		services::RuntimeServices,
@@ -61,7 +65,9 @@ use crate::{
 	time::{Backoff, retry},
 	unix_time::current_unix_secs as statement_current_unix_secs,
 };
+use peers::{LivePeer, PairingEnd, PeerRecords, PeerRecordsError, Standing};
 use replay::{ReplayExecution, ReplayRequest, SsoReplayLocks, SsoReplayScope, execute_once};
+use rotation::ServedPairing;
 
 /// Upper bound on undecodable request ids acknowledged within one serve loop.
 const MAX_DECODE_FAILURE_REQUEST_IDS: usize = 1024;
@@ -131,6 +137,28 @@ pub enum ResponderExit {
 	PeerDisconnected,
 	/// The statement subscription ended without a disconnect message; retain the pairing and retry.
 	SubscriptionEnded,
+	/// The pairing reached its 30-day lifetime; its durable pairing may be
+	/// removed, and the pairing host has to pair again.
+	Expired,
+	/// The pairing was ended by either side earlier; its durable pairing may
+	/// be removed.
+	Revoked,
+	/// The pairing host moved the pairing to `device`'s keys, which replace
+	/// these in the durable pairing; serve `device` from now on.
+	Rekeyed {
+		/// The pairing host's new keys.
+		device: PairedSsoPeer,
+	},
+}
+
+impl From<PairingEnd> for ResponderExit {
+	fn from(ended: PairingEnd) -> Self {
+		match ended {
+			PairingEnd::Revoked => Self::Revoked,
+			PairingEnd::Expired => Self::Expired,
+			PairingEnd::Replaced { by, .. } => Self::Rekeyed { device: by },
+		}
+	}
 }
 
 /// Why [`crate::HostRuntime::resume_pairing`] stopped serving.
@@ -154,8 +182,17 @@ pub enum ResumePairingError {
 	},
 }
 
+impl From<PeerRecordsError> for ResumePairingError {
+	fn from(error: PeerRecordsError) -> Self {
+		match error {
+			PeerRecordsError::Storage(_) => Self::Interrupted { reason: error.to_string() },
+			PeerRecordsError::Unreadable => Self::CannotServe { reason: error.to_string() },
+		}
+	}
+}
+
 /// Public key material identifying one pairing host's resumable SSO session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct PairedSsoPeer {
 	/// Pairing host's statement-store account id.
@@ -213,11 +250,21 @@ pub trait DevicePairingObserver: Send + Sync {
 	/// the peer read it: one that cancelled or timed out waiting leaves a
 	/// device here that never connects.
 	fn device_paired(&self, device: PairedSsoPeer);
+
+	/// The paired device on `old` moved to `new`, at `at` in Unix seconds:
+	/// replace the stored `old` with `new`, keeping what the host records about
+	/// the device. This signing host no longer serves `old`.
+	///
+	/// Arrives before the pairing host is told, on the thread serving it, so
+	/// hand the change off rather than acting on it inline. A host that misses
+	/// it learns the same from [`ResponderExit::Rekeyed`] when it resumes `old`.
+	fn device_rekeyed(&self, old: PairedSsoPeer, new: PairedSsoPeer, at: u64);
 }
 
 struct EstablishedPairing {
 	wallet_session: AuthoritySession,
 	session: SsoSessionInfo,
+	peer: LivePeer,
 	replay_scope: SsoReplayScope,
 }
 
@@ -298,6 +345,15 @@ pub struct SsoResponderService {
 	/// Serializes replay-ledger updates within each wallet and peer scope.
 	replay_locks: SsoReplayLocks,
 	unpublished_answers: UnpublishedAnswers,
+	/// Serializes changes to the paired peer records.
+	peer_records: futures::lock::Mutex<()>,
+	/// When this process last told each replaced statement account it is
+	/// disconnected, so several serve loops and restarts tell it once.
+	replaced_keys_told: Mutex<HashMap<[u8; 32], u64>>,
+	/// Stands in for registering a rotated device's statement allowance, which
+	/// needs a live People chain.
+	#[cfg(test)]
+	rotation_allowance_for_tests: Mutex<Option<Result<(), String>>>,
 }
 
 /// Refused answers, published when their request is redelivered instead of
@@ -350,7 +406,59 @@ impl SsoResponderService {
 			consent,
 			replay_locks: SsoReplayLocks::default(),
 			unpublished_answers: UnpublishedAnswers::default(),
+			peer_records: futures::lock::Mutex::new(()),
+			replaced_keys_told: Mutex::new(HashMap::new()),
+			#[cfg(test)]
+			rotation_allowance_for_tests: Mutex::new(None),
 		}
+	}
+
+	/// Change the paired peer records of `wallet_session`'s wallet with
+	/// `change`, given the time, one change at a time, and store them.
+	async fn update_peers<T>(
+		&self,
+		wallet_session: &AuthoritySession,
+		change: impl FnOnce(&mut PeerRecords, u64) -> T,
+	) -> Result<T, PeerRecordsError> {
+		let _changing = self.peer_records.lock().await;
+		let key = CoreStorageKey::PairedPeers { root_public_key: wallet_session.public_key };
+		let platform = self.services.platform.as_ref();
+		let stored = platform
+			.read_core_storage(key.clone())
+			.await
+			.map_err(PeerRecordsError::Storage)?;
+		let now = statement_current_unix_secs();
+		let mut records = PeerRecords::from_stored(stored.as_deref(), now)?;
+		let output = change(&mut records, now);
+		records.prune(now);
+		let updated = records.to_stored();
+		if stored.as_ref() != Some(&updated) {
+			platform
+				.write_core_storage(key, updated)
+				.await
+				.map_err(PeerRecordsError::Storage)?;
+		}
+		Ok(output)
+	}
+
+	/// Whether the `Disconnected` of `replaced`, published at most once per
+	/// interval by this process, is due again at `now`.
+	fn replaced_keys_due(&self, replaced: PairedSsoPeer, now: u64) -> bool {
+		self.replaced_keys_told
+			.lock()
+			.expect("replaced keys mutex poisoned")
+			.get(&replaced.statement_account_id)
+			.is_none_or(|told_at| {
+				now.saturating_sub(*told_at) >= rotation::REPLACED_KEYS_RETOLD_AFTER_SECS
+			})
+	}
+
+	/// Record that `replaced` was told it is disconnected at `now`.
+	fn replaced_keys_told(&self, replaced: PairedSsoPeer, now: u64) {
+		self.replaced_keys_told
+			.lock()
+			.expect("replaced keys mutex poisoned")
+			.insert(replaced.statement_account_id, now);
 	}
 
 	fn account_holder_service(&self, session: AuthoritySession) -> SsoAccountHolderService {
@@ -376,6 +484,7 @@ impl SsoResponderService {
 		serve_session(
 			self,
 			established.session,
+			established.peer,
 			established.replay_scope,
 			established.wallet_session,
 		)
@@ -400,6 +509,10 @@ impl SsoResponderService {
 			.wallet
 			.pairing_answer(&wallet_session, peer, device_enc_pub_key)
 			.map_err(|error| error.to_string())?;
+		let paired = self
+			.update_peers(&wallet_session, |records, now| records.paired(peer, now))
+			.await
+			.map_err(|error| error.to_string())?;
 		submit_handshake_answer(&self.services, &statement, "sso-responder handshake").await?;
 		self.wallet
 			.require_current_session(&wallet_session)
@@ -413,46 +526,76 @@ impl SsoResponderService {
 		Ok(EstablishedPairing {
 			wallet_session: wallet_session.clone(),
 			session,
+			peer: paired,
 			replay_scope: peer.replay_scope(wallet_session.public_key),
 		})
 	}
 
-	/// Resume a previously paired SSO session from its persisted public peer keys.
+	/// Resume a previously paired SSO session from its persisted public peer
+	/// keys, unless its pairing ended: keys that expired, were revoked or were
+	/// replaced are not served, and the exit says which.
 	pub async fn resume_pairing(
 		&self,
 		peer: PairedSsoPeer,
 	) -> Result<ResponderExit, ResumePairingError> {
 		let cannot_serve = |reason| ResumePairingError::CannotServe { reason };
 		let wallet_session = self.wallet_session().map_err(cannot_serve)?;
+		let standing = self
+			.update_peers(&wallet_session, |records, now| records.standing(peer, now))
+			.await
+			.map_err(ResumePairingError::from)?;
+		let live = match standing {
+			Standing::Serve(live) => live,
+			Standing::Ended(ended) => {
+				if matches!(ended, PairingEnd::Replaced { .. }) {
+					self.forget_device_allowance(peer).await;
+				}
+				return Ok(ended.into());
+			},
+		};
 		let session = self
 			.wallet
 			.sso_session(&wallet_session, peer)
 			.map_err(|error| cannot_serve(error.to_string()))?;
 		let replay_scope = peer.replay_scope(wallet_session.public_key);
-		serve_session(self, session, replay_scope, wallet_session)
+		serve_session(self, session, live, replay_scope, wallet_session)
 			.await
 			.map_err(|reason| ResumePairingError::Interrupted { reason })
 	}
 
-	/// Notify a paired host that this signing host is ending their SSO session.
+	/// Whether `peer`'s keys are still served: `None` when they are, or the
+	/// exit [`Self::resume_pairing`] would return for them when their pairing
+	/// ended. For a host that serves the peer on its own transport, which
+	/// stops serving the peer when this says so.
+	pub async fn peer_standing(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Option<ResponderExit>, ResumePairingError> {
+		let wallet_session = self
+			.wallet_session()
+			.map_err(|reason| ResumePairingError::CannotServe { reason })?;
+		let standing = self
+			.update_peers(&wallet_session, |records, now| records.standing(peer, now))
+			.await
+			.map_err(ResumePairingError::from)?;
+		Ok(match standing {
+			Standing::Serve(_) => None,
+			Standing::Ended(ended) => Some(ended.into()),
+		})
+	}
+
+	/// End a paired host's SSO session: its keys are no longer served, and
+	/// the host is told.
 	pub async fn disconnect_paired_host(&self, peer: PairedSsoPeer) -> Result<(), String> {
 		let wallet_session = self.wallet_session()?;
+		self.update_peers(&wallet_session, |records, _| records.retire(peer, PairingEnd::Revoked))
+			.await
+			.map_err(|error| error.to_string())?;
 		let session = self
 			.wallet
 			.sso_session(&wallet_session, peer)
 			.map_err(|error| error.to_string())?;
-		let message_id = sso_message_id();
-		let message = RemoteMessage {
-			message_id: message_id.clone(),
-			data: RemoteMessageData::V1(v1::RemoteMessage::Disconnected),
-		};
-		let statement = build_outgoing_request_statement(
-			&session,
-			message_id,
-			vec![message],
-			fresh_statement_expiry(),
-		)?;
-		publish(&self.services, &statement, "sso-responder disconnect", Resend::Briefly).await
+		publish_disconnected(&self.services, &session).await
 	}
 
 	/// Tell the pairing host that allowance allocation is under way, moving it off
@@ -553,22 +696,48 @@ async fn submit_handshake_answer(
 async fn serve_session(
 	responder: &SsoResponderService,
 	session: SsoSessionInfo,
+	peer: LivePeer,
 	replay_scope: SsoReplayScope,
 	wallet_session: AuthoritySession,
 ) -> Result<ResponderExit, String> {
-	let service = responder.account_holder_service(wallet_session);
+	let service = responder.account_holder_service(wallet_session.clone());
 	let services = &responder.services;
 	let rpc_client = services
 		.statement_store
 		.client("sso-responder session")
 		.await
 		.map_err(|err| err.to_string())?;
+	let pages = statement_pages(services, &rpc_client, &session).await?;
+	let pairing = ServedPairing::new(responder, &wallet_session, &session, &peer);
+	// Boxed as a trait object so the hosts that await a session need not
+	// lay out this future or prove it `Send`.
+	let serving = serve_pages(
+		pages,
+		|message| {
+			service.handle_control(message);
+		},
+		|incoming| serve_statement(responder, &service, &session, replay_scope, &pairing, incoming),
+	)
+	.boxed();
+	let replaced = pairing.tell_replaced_keys(&rpc_client).boxed();
+	let finished = select(serving, replaced).await;
+	match finished {
+		Either::Left((exit, _)) => exit,
+		Either::Right((never, _)) => match never {},
+	}
+}
+
+/// Requests the pairing host sends on `session`, a page at a time.
+async fn statement_pages<'a>(
+	services: &'a RuntimeServices,
+	rpc_client: &RpcClient,
+	session: &'a SsoSessionInfo,
+) -> Result<impl Stream<Item = Result<Vec<IncomingSsoRequest>, String>> + 'a, String> {
 	let subscription =
-		statement_store_rpc::subscribe_match_all(&rpc_client, &[session.session_id_peer])
+		statement_store_rpc::subscribe_match_all(rpc_client, &[session.session_id_peer])
 			.await
 			.map_err(|err| format!("sso-responder subscribe failed: {err}"))?;
-	let session = &session;
-	let pages = futures::stream::unfold(
+	Ok(futures::stream::unfold(
 		(subscription, DecodeFailureRequestIds::new()),
 		move |(mut subscription, mut decode_failure_request_ids)| async move {
 			let item = subscription.next().await?;
@@ -581,18 +750,7 @@ async fn serve_session(
 			};
 			Some((page, (subscription, decode_failure_request_ids)))
 		},
-	);
-	// Boxed as a trait object so the hosts that await a session need not
-	// lay out this future or prove it `Send`.
-	serve_pages(
-		pages,
-		|message| {
-			service.handle_control(message);
-		},
-		|incoming| serve_statement(responder, &service, session, replay_scope, incoming),
-	)
-	.boxed()
-	.await
+	))
 }
 
 /// Queued requests at which reading pauses. A page already read is queued
@@ -749,10 +907,27 @@ async fn serve_statement(
 	service: &SsoAccountHolderService,
 	session: &SsoSessionInfo,
 	replay_scope: SsoReplayScope,
+	pairing: &ServedPairing<'_>,
 	incoming: IncomingSsoRequest,
 ) -> Result<Option<ResponderExit>, String> {
 	service.require_current_session().map_err(|error| error.to_string())?;
+	if let Some(exit) = pairing.standing_now().await.map_err(|error| error.to_string())? {
+		return Ok(Some(exit));
+	}
 	let services = &responder.services;
+	if let Some((message_id, request)) = rotation::requested_rotation(&incoming) {
+		// A key change is answered from the peer records, not the replay
+		// ledger, so a change delivered again gets its recorded answer.
+		acknowledge_request(
+			services,
+			session,
+			incoming.request_id.clone(),
+			SsoResponseCode::Success,
+			"sso-responder key change ack",
+		)
+		.await?;
+		return pairing.rotate(&message_id, &request, &incoming.request_id).await;
+	}
 	let request_id = incoming.request_id.clone();
 	let request =
 		ReplayRequest { id: &request_id, expires_at_unix_secs: incoming.expires_at_unix_secs };
@@ -775,13 +950,17 @@ async fn serve_statement(
 	)
 	.await;
 	responder.unpublished_answers.keep(replay_scope, &request_id, unpublished);
-	Ok(match execution? {
+	let exit = match execution? {
 		ReplayExecution::Duplicate => {
 			publish_kept_answers(responder, session, replay_scope, &request_id).await?;
 			duplicate_exit
 		},
 		ReplayExecution::Executed(exit) => exit,
-	})
+	};
+	if exit == Some(ResponderExit::PeerDisconnected) {
+		pairing.end(PairingEnd::Revoked).await.map_err(|error| error.to_string())?;
+	}
+	Ok(exit)
 }
 
 /// Publish the answers kept for `request_id` when it is delivered again,
@@ -913,6 +1092,25 @@ async fn publish_answer(
 		fresh_statement_expiry(),
 	)?;
 	publish(services, &statement, "sso-responder response", Resend::UntilAnswered).await
+}
+
+/// Tell the pairing host on `session` that this signing host ended it.
+async fn publish_disconnected(
+	services: &RuntimeServices,
+	session: &SsoSessionInfo,
+) -> Result<(), String> {
+	let message_id = sso_message_id();
+	let message = RemoteMessage {
+		message_id: message_id.clone(),
+		data: RemoteMessageData::V1(v1::RemoteMessage::Disconnected),
+	};
+	let statement = build_outgoing_request_statement(
+		session,
+		message_id,
+		vec![message],
+		fresh_statement_expiry(),
+	)?;
+	publish(services, &statement, "sso-responder disconnect", Resend::Briefly).await
 }
 
 async fn acknowledge_request(

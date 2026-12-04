@@ -844,15 +844,31 @@ impl NativeTrUApiHostRuntime {
 	/// Serve a paired host's SSO session until it ends.
 	///
 	/// Runs for the life of the session, so call it off the host's main
-	/// thread. Only [`ResponderExit::PeerDisconnected`] authorizes dropping
-	/// the stored pairing; after [`ResponderExit::SubscriptionEnded`] or an
-	/// error the peer is still paired and the call can be made again.
+	/// thread. [`ResponderExit::PeerDisconnected`], [`ResponderExit::Expired`]
+	/// and [`ResponderExit::Revoked`] authorize dropping the stored pairing,
+	/// and [`ResponderExit::Rekeyed`] replaces it with the keys to resume
+	/// next; after [`ResponderExit::SubscriptionEnded`] or an error the peer is
+	/// still paired and the call can be made again.
 	pub async fn resume_pairing(
 		&self,
 		peer: PairedSsoPeer,
 	) -> Result<ResponderExit, NativePairingError> {
 		self.runtime
 			.resume_pairing(peer)
+			.await
+			.map_err(|error| NativePairingError::Rejected { reason: error.to_string() })
+	}
+
+	/// Whether a paired host's keys are still served: `None` when they are,
+	/// or the exit [`Self::resume_pairing`] would return when its pairing
+	/// ended. A host serving the peer on its own transport, through
+	/// `handle_sso_request`, asks before serving it and stops when this says so.
+	pub async fn peer_standing(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Option<ResponderExit>, NativePairingError> {
+		self.runtime
+			.peer_standing(peer)
 			.await
 			.map_err(|error| NativePairingError::Rejected { reason: error.to_string() })
 	}

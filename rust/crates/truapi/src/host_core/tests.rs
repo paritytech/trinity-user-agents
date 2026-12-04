@@ -1630,11 +1630,15 @@ fn dispose_cancels_active_subscriptions() {
 /// pairings.
 #[test]
 fn the_device_pairing_observer_is_installed_once() {
-	use crate::platform::{HostInfo, PlatformInfo, SigningHostConfig};
+	use crate::{
+		PairedSsoPeer,
+		platform::{HostInfo, PlatformInfo, SigningHostConfig},
+	};
 
 	struct Inert;
 	impl crate::DevicePairingObserver for Inert {
-		fn device_paired(&self, _device: crate::PairedSsoPeer) {}
+		fn device_paired(&self, _device: PairedSsoPeer) {}
+		fn device_rekeyed(&self, _old: PairedSsoPeer, _new: PairedSsoPeer, _at: u64) {}
 	}
 
 	let config = SigningHostConfig::new(

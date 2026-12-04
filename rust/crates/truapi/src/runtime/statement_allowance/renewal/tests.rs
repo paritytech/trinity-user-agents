@@ -398,3 +398,32 @@ fn exhaustion_skips_remaining_targets() {
 		}
 	);
 }
+
+/// A key change is answered only once the new account holds a slot, newly
+/// registered or already allocated; any other outcome, or none at all, leaves
+/// it without one.
+#[test]
+fn a_report_says_whether_one_target_holds_a_slot() {
+	let outcome =
+		|label: &str, status| StatementRenewalOutcome { label: label.to_string(), status };
+	let report = StatementRenewalReport {
+		period: 1,
+		outcomes: vec![
+			outcome(
+				"registered",
+				TargetRenewalStatus::Registered { seq: 0, block_hash: String::new() },
+			),
+			outcome("allocated", TargetRenewalStatus::AlreadyAllocated { seq: 1 }),
+			outcome("exhausted", TargetRenewalStatus::SkippedExhausted),
+			outcome("failed", TargetRenewalStatus::Failed { reason: "no".to_string() }),
+		],
+		pruned: Vec::new(),
+		slots_exhausted: true,
+	};
+
+	assert_eq!(
+		["registered", "allocated", "exhausted", "failed", "absent"]
+			.map(|label| report.registered(label)),
+		[true, true, false, false, false]
+	);
+}
