@@ -10,6 +10,8 @@ use std::{
 
 use truapi::{CallError, Subscription, latest};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::WorkerManager;
 use super::{WorkerAttempt, WorkerFailure, readiness};
 use crate::{
 	ProductId, ProductRuntimeError, host_core::ConnectionActions,
@@ -79,6 +81,44 @@ pub fn configure_chat(
 		.get_or_init(|| Chat { session: Arc::downgrade(&session), supported, rooms });
 }
 
+/// Retire the attempt whose engine permanently closed its transport.
+///
+/// Closing during `WorkerEngine::start` also revokes the endpoint before the launch returns.
+pub fn report_transport_closed(execution: &WorkerExecution) {
+	readiness::report_failure(&execution.attempt, WorkerFailure::TransportClosed);
+	close(execution);
+}
+
+/// Revoke an execution and release its registered channels.
+///
+/// Repeated calls leave an already closed endpoint alone.
+pub fn close(execution: &WorkerExecution) {
+	execution.revoked.store(true, Ordering::Release);
+	let (connections, resource) = {
+		let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
+		if endpoint.closed {
+			return;
+		}
+		endpoint.closed = true;
+		(std::mem::take(&mut endpoint.connections), endpoint.transport.take())
+	};
+	execution.actions.close();
+	for socket in connections.into_iter().filter_map(|connection| connection.socket.upgrade()) {
+		socket.dispose();
+	}
+	if let Some(resource) = resource {
+		resource.close();
+	}
+}
+
+/// Check which host may serve render and material operations on the execution.
+///
+/// Ownership follows the issuing attempt across reconnects and reloads.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn owns_execution(manager: &WorkerManager, execution: &WorkerExecution) -> bool {
+	readiness::belongs_to(&execution.attempt, manager)
+}
+
 impl fmt::Debug for WorkerExecution {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		formatter
@@ -106,31 +146,6 @@ impl WorkerExecution {
 	/// The product served by this execution.
 	pub fn product(&self) -> &ProductId {
 		self.attempt.product()
-	}
-
-	pub(crate) fn report_transport_closed(&self) {
-		self.attempt.report_failure(WorkerFailure::TransportClosed);
-		// During engine.start the manager defers its queued stop until the launch returns.
-		self.close();
-	}
-
-	pub(super) fn close(&self) {
-		self.revoked.store(true, Ordering::Release);
-		let (connections, resource) = {
-			let mut endpoint = self.endpoint.lock().expect("worker endpoint mutex poisoned");
-			if endpoint.closed {
-				return;
-			}
-			endpoint.closed = true;
-			(std::mem::take(&mut endpoint.connections), endpoint.transport.take())
-		};
-		self.actions.close();
-		for socket in connections.into_iter().filter_map(|connection| connection.socket.upgrade()) {
-			socket.dispose();
-		}
-		if let Some(resource) = resource {
-			resource.close();
-		}
 	}
 
 	/// Whether this attempt can still receive calls.
@@ -211,11 +226,6 @@ impl WorkerExecution {
 }
 
 impl WorkerExecution {
-	#[cfg(not(target_arch = "wasm32"))]
-	pub(crate) fn belongs_to(&self, manager: &super::WorkerManager) -> bool {
-		readiness::belongs_to(&self.attempt, manager)
-	}
-
 	/// Deliver a material fallback to the worker that rendered the node.
 	pub fn publish_renderer_failure(
 		&self,

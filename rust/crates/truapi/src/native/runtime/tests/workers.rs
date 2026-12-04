@@ -58,10 +58,12 @@ fn setup_with(
 
 #[test]
 fn a_queued_start_receives_the_host_opener_during_installation() {
+	use crate::runtime::worker_manager::BoundWorkerOpener;
+
 	struct RecordOpener(mpsc::Sender<Arc<BoundWorkerOpener>>);
 	impl WorkerEngine for RecordOpener {
 		fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
-			self.0.send(attempt.opener().unwrap()).unwrap();
+			self.0.send(worker_manager::opener(&attempt).unwrap()).unwrap();
 			Arc::new(|| {})
 		}
 	}
@@ -76,9 +78,12 @@ fn a_queued_start_receives_the_host_opener_during_installation() {
 	let _claim = runtime.hold_worker(&product).unwrap();
 	let (sender, received) = mpsc::channel();
 	let opener: Arc<BoundWorkerOpener> = opener;
-	runtime
-		.workers()
-		.install_host_engine(opener.clone(), Arc::new(RecordOpener(sender)), None);
+	worker_manager::install_host_engine(
+		runtime.workers(),
+		opener.clone(),
+		Arc::new(RecordOpener(sender)),
+		None,
+	);
 	assert!(Arc::ptr_eq(&received.try_recv().unwrap(), &opener));
 }
 

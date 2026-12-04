@@ -57,7 +57,6 @@ mod workers;
 
 use generated_bridge::JsBridge;
 use stack::{stack_from_js, stack_status_to_js, start_refresh};
-pub(crate) use workers::BoundWorkerOpener;
 
 /// Per-core JS channel: outgoing frames and teardown for one product core.
 struct CoreChannel {
@@ -1808,7 +1807,7 @@ impl WasmProductRuntime {
 		{
 			// Manager teardown can synchronously close the JS channel on this call.
 			self.inner.provider_close_result.replace(Some(Ok(())));
-			execution.report_transport_closed();
+			crate::runtime::worker_manager::report_transport_closed(&execution);
 			if let Some(result) = self.inner.provider_close_result.take() {
 				result?;
 			}

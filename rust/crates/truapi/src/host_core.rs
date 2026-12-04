@@ -12,7 +12,7 @@
 use std::{
 	collections::HashMap,
 	sync::{
-		Arc, Mutex, OnceLock,
+		Arc, Mutex, OnceLock, Weak,
 		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	time::Duration,
@@ -38,7 +38,7 @@ use truapi::{
 };
 
 use crate::{
-	Spawner,
+	Spawner, WorkerExecution,
 	frame::ProtocolMessage,
 	host_logic::root_entropy::RootEntropy,
 	runtime::{
@@ -46,7 +46,8 @@ use crate::{
 		DevicePairingObserver, FundingProviderLink, HostAccounts, HostRole, HostSession,
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
-		SsoAccountHolderService, worker_manager::WorkerManager,
+		SsoAccountHolderService,
+		worker_manager::{self, WorkerChatRooms, WorkerConnection, WorkerManager},
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
@@ -390,50 +391,6 @@ impl<Role: HostRole> HostRuntime<Role> {
 			return None;
 		}
 		Some(worker_product_runtime(self, &execution, sink))
-	}
-
-	pub(crate) fn prepare_worker_actions(
-		&self,
-		execution: &crate::WorkerExecution,
-		chat_supported: bool,
-		rooms: Option<std::sync::Weak<dyn crate::runtime::worker_manager::WorkerChatRooms>>,
-	) -> ConnectionActions {
-		crate::runtime::worker_manager::configure_chat(
-			execution,
-			self.role.host_session().session_state(),
-			chat_supported,
-			rooms,
-		);
-		crate::runtime::worker_manager::actions(execution)
-	}
-
-	pub(crate) fn connect_worker(
-		&self,
-		execution: &Arc<crate::WorkerExecution>,
-		adapters: ConnectionAdapters,
-		sink: Arc<dyn FrameSink>,
-	) -> (ProductRuntime, Arc<crate::runtime::worker_manager::WorkerConnection>) {
-		let context =
-			ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
-		let product = self.connect_product(context, adapters, sink);
-		let revoked = crate::runtime::worker_manager::revocation(execution);
-		product.transport.worker_revoked.get_or_init(|| revoked.clone());
-		let socket = product.worker_socket.get_or_init(|| {
-			Arc::new(WorkerSocket {
-				control: product.control(),
-				activity: product.activity.clone(),
-			})
-		});
-		let binding = product
-			.admin
-			.product_runtime
-			.connection()
-			.bind_worker(execution, socket, product.disposed.clone())
-			.clone();
-		if revoked.load(Ordering::Acquire) {
-			product.dispose();
-		}
-		(product, binding)
 	}
 
 	fn connect_product(
@@ -2024,15 +1981,63 @@ pub struct ProductRuntimeControl {
 /// only a footer context, which a product docks through a v0.2 call, goes out as V2.
 const RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES: u8 = 1;
 
+/// Prepare the execution's action queues before opening its first connection.
+///
+/// Host actions published during startup are buffered in these queues.
+pub fn prepare_worker_actions<Role: HostRole>(
+	host: &HostRuntime<Role>,
+	execution: &WorkerExecution,
+	chat_supported: bool,
+	rooms: Option<Weak<dyn WorkerChatRooms>>,
+) -> ConnectionActions {
+	worker_manager::configure_chat(
+		execution,
+		host.role.host_session().session_state(),
+		chat_supported,
+		rooms,
+	);
+	worker_manager::actions(execution)
+}
+
+/// Bind a transport connection to the execution that opened it.
+///
+/// The binding becomes live after the transport authenticates or the product handshakes.
+/// A connection opened during retirement shares its execution's revocation flag.
+pub fn connect_worker<Role: HostRole>(
+	host: &HostRuntime<Role>,
+	execution: &Arc<WorkerExecution>,
+	adapters: ConnectionAdapters,
+	sink: Arc<dyn FrameSink>,
+) -> (ProductRuntime, Arc<WorkerConnection>) {
+	let context =
+		ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
+	let product = host.connect_product(context, adapters, sink);
+	let revoked = worker_manager::revocation(execution);
+	product.transport.worker_revoked.get_or_init(|| revoked.clone());
+	let socket = product.worker_socket.get_or_init(|| {
+		Arc::new(WorkerSocket { control: product.control(), activity: product.activity.clone() })
+	});
+	let binding = crate::runtime::bind_worker(
+		product.admin.product_runtime.connection(),
+		execution,
+		socket,
+		product.disposed.clone(),
+	);
+	if revoked.load(Ordering::Acquire) {
+		product.dispose();
+	}
+	(product, binding)
+}
+
 pub fn worker_product_runtime<Role: HostRole>(
 	host: &HostRuntime<Role>,
 	execution: &Arc<crate::WorkerExecution>,
 	sink: Arc<dyn FrameSink>,
 ) -> ProductRuntime {
 	let actions =
-		host.prepare_worker_actions(execution, host.services.chat_platform.is_some(), None);
+		prepare_worker_actions(host, execution, host.services.chat_platform.is_some(), None);
 	let adapters = ConnectionAdapters::with_actions(&host.services, actions);
-	let (product, _) = host.connect_worker(execution, adapters, sink);
+	let (product, _) = connect_worker(host, execution, adapters, sink);
 	product
 }
 
@@ -2525,7 +2530,7 @@ impl ConnectionActivity {
 			handle.abort();
 		}
 		let connection = &control.connection;
-		connection.disconnect_worker();
+		crate::runtime::disconnect_worker(connection);
 		connection.detach_chat();
 		connection.detach_renderer();
 		if let Some((product_id, link)) = &self.funding_link {

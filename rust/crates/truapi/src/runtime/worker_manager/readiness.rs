@@ -9,7 +9,7 @@ use futures::{StreamExt, channel::mpsc};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use super::{WorkerExecution, WorkerFailure, WorkerManager, execution};
+use super::{BoundWorkerOpener, WorkerExecution, WorkerFailure, WorkerManager, execution};
 use crate::ProductId;
 
 /// The availability of a product's worker to its consumers.
@@ -118,27 +118,33 @@ impl WorkerAttempt {
 
 	/// Retire this attempt and retry it while demand remains.
 	pub fn failed(&self, reason: &str) -> bool {
-		self.report_failure(WorkerFailure::Engine(reason))
+		report_failure(self, WorkerFailure::Engine(reason))
 	}
 }
 
+/// Retire the issuing manager's current attempt and apply its retry policy.
+///
+/// Returns false for a retired attempt or a host that has shut down.
+pub fn report_failure(attempt: &WorkerAttempt, reason: WorkerFailure<'_>) -> bool {
+	attempt.manager.upgrade().is_some_and(|manager| {
+		manager
+			.fail(&attempt.product, attempt.id, reason, None, crate::current_unix_millis())
+			.is_some()
+	})
+}
+
+/// Upgrade the issuing host for this attempt's platform open operation.
+///
+/// Returns `Closed` when the host or its installed opener is unavailable.
+pub fn opener(attempt: &WorkerAttempt) -> Result<Arc<BoundWorkerOpener>, WorkerOpenError> {
+	attempt
+		.manager
+		.upgrade()
+		.and_then(|manager| manager.opener.get()?.upgrade())
+		.ok_or(WorkerOpenError::Closed)
+}
+
 impl WorkerAttempt {
-	pub(super) fn report_failure(&self, reason: WorkerFailure<'_>) -> bool {
-		self.manager.upgrade().is_some_and(|manager| {
-			manager
-				.fail(&self.product, self.id, reason, None, crate::current_unix_millis())
-				.is_some()
-		})
-	}
-
-	/// Upgrade the issuing host for this attempt's platform open operation.
-	pub(crate) fn opener(&self) -> Result<Arc<super::BoundWorkerOpener>, WorkerOpenError> {
-		self.manager
-			.upgrade()
-			.and_then(|manager| manager.opener.get()?.upgrade())
-			.ok_or(WorkerOpenError::Closed)
-	}
-
 	/// The product the engine was asked to start.
 	pub fn product(&self) -> &ProductId {
 		&self.product

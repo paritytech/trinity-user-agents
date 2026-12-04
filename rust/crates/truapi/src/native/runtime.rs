@@ -38,8 +38,9 @@ use crate::{
 	host_logic::root_entropy::RootEntropy,
 	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
 	runtime::{
-		AnnouncedPairing, SsoAccountHolderService, sso_remote::sso_message_id,
-		worker_manager::WorkerExecutionOpener,
+		AnnouncedPairing, SsoAccountHolderService,
+		sso_remote::sso_message_id,
+		worker_manager::{self, WorkerExecutionOpener},
 	},
 	store::{Db, core_db_config},
 };
@@ -236,7 +237,12 @@ impl NativeTrUApiHostRuntime {
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		});
-		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
+		worker_manager::install_host_engine(
+			host.workers(),
+			host.clone(),
+			worker_engine,
+			Some(platform),
+		);
 		Ok(host)
 	}
 
@@ -272,7 +278,8 @@ impl NativeTrUApiHostRuntime {
 			});
 		let actions = worker_execution.as_ref().map_or_else(Default::default, |execution| {
 			let rooms: Arc<dyn crate::runtime::worker_manager::WorkerChatRooms> = events.clone();
-			self.runtime.prepare_worker_actions(
+			crate::host_core::prepare_worker_actions(
+				&self.runtime,
 				execution,
 				chat.is_some(),
 				Some(Arc::downgrade(&rooms)),
@@ -1392,7 +1399,7 @@ impl NativeProductExecution {
 		request: latest::ProductRendererRenderRequest,
 		observer: Arc<dyn NativeRendererObserver>,
 	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
-		self.worker()?.render_for_observer(request, observer, &self.spawner)
+		worker_execution::render_for_observer(self.worker()?, request, observer, &self.spawner)
 	}
 
 	/// Resolve a rendered tree and report any material fallback to the drawing execution.
@@ -1404,7 +1411,8 @@ impl NativeProductExecution {
 		observer: Box<dyn NativeMaterialsObserver>,
 	) -> Arc<NativeMaterialsResolution> {
 		if let Some(worker) = &self.worker {
-			return worker.resolve_materials_for_observer(
+			return worker_execution::resolve_materials_for_observer(
+				worker,
 				&self.runtime,
 				&self.spawner,
 				tree,
@@ -1445,7 +1453,7 @@ impl NativeProductExecution {
 	/// foreign object handle.
 	pub fn shutdown(&self) {
 		if let Some(worker) = &self.worker {
-			worker.report_transport_closed();
+			worker_manager::report_transport_closed(worker);
 		} else {
 			crate::WorkerTransport::close(&*self.transport);
 		}
@@ -1481,7 +1489,8 @@ impl super::ws_bridge::WsProductRuntimeFactory for Weak<NativeExecutionTransport
 			return Some(runtime.product_runtime_with(transport.product.clone(), adapters, sink));
 		};
 		let execution = shared.upgrade()?;
-		let (connection, binding) = runtime.connect_worker(&execution, adapters, sink);
+		let (connection, binding) =
+			crate::host_core::connect_worker(&runtime, &execution, adapters, sink);
 		binding.connected();
 		if !execution.is_current() {
 			connection.dispose();
@@ -1549,12 +1558,6 @@ impl Drop for NativeProductExecution {
 	}
 }
 
-pub(crate) type BoundWorkerOpener = dyn WorkerExecutionOpener<
-		Callbacks = ExecutionCallbacks,
-		Execution = Arc<NativeProductExecution>,
-		Error = HostRejection,
-	>;
-
 impl WorkerExecutionOpener for NativeTrUApiHostRuntime {
 	type Callbacks = ExecutionCallbacks;
 	type Execution = Arc<NativeProductExecution>;
@@ -1591,7 +1594,7 @@ impl WorkerAttempt {
 		&self,
 		callbacks: ExecutionCallbacks,
 	) -> Result<Arc<NativeProductExecution>, HostRejection> {
-		self.opener()?.open(self, callbacks)
+		worker_manager::opener(self)?.open(self, callbacks)
 	}
 }
 

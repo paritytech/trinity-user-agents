@@ -11,16 +11,24 @@ use std::{
 	sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::native::{ExecutionCallbacks, HostRejection, NativeProductExecution};
+#[cfg(target_arch = "wasm32")]
+use crate::wasm::WasmProductRuntime;
 use crate::{BackgroundTask, Spawner, platform::ProductId, time::Backoff};
+#[cfg(not(target_arch = "wasm32"))]
+pub use execution::owns_execution;
 pub use execution::{
 	WorkerChatRooms, WorkerConnection, WorkerExecution, WorkerSocket, WorkerTransport, actions,
-	configure_chat, revocation,
+	configure_chat, report_transport_closed, revocation,
 };
 use readiness::{Observers, Readiness};
 pub use readiness::{
-	WorkerAttempt, WorkerObserver, WorkerOpenError, WorkerState, belongs_to, observe_with,
+	WorkerAttempt, WorkerObserver, WorkerOpenError, WorkerState, belongs_to, observe_with, opener,
 	reserved_execution,
 };
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsValue;
 pub use worker_hold::WorkerHold;
 #[cfg(not(target_arch = "wasm32"))]
 pub use worker_hold::empty_hold;
@@ -57,12 +65,18 @@ impl<F: Fn() + Send + Sync> WorkerLaunch for F {
 	}
 }
 
-/// Opens the platform transport for an attempt on its issuing host.
-pub(crate) trait WorkerExecutionOpener: Send + Sync {
+/// Opens the transport offered by the host that issued a worker attempt.
+///
+/// The associated types describe the platform's channel and error contract.
+pub trait WorkerExecutionOpener: Send + Sync {
+	/// Host callbacks for the platform channel.
 	type Callbacks;
+	/// The owning handle returned to the worker engine.
 	type Execution;
+	/// Failure reported to the engine when the transport cannot open.
 	type Error;
 
+	/// Reserve the attempt's execution and attach its platform transport.
 	fn open(
 		&self,
 		attempt: &WorkerAttempt,
@@ -70,10 +84,18 @@ pub(crate) trait WorkerExecutionOpener: Send + Sync {
 	) -> Result<Self::Execution, Self::Error>;
 }
 
+/// The native host opens a WebSocket endpoint for the engine.
 #[cfg(not(target_arch = "wasm32"))]
-use crate::native::BoundWorkerOpener;
+pub type BoundWorkerOpener = dyn WorkerExecutionOpener<
+		Callbacks = ExecutionCallbacks,
+		Execution = Arc<NativeProductExecution>,
+		Error = HostRejection,
+	>;
+
+/// The Wasm host opens a frame channel for the engine.
 #[cfg(target_arch = "wasm32")]
-use crate::wasm::BoundWorkerOpener;
+pub type BoundWorkerOpener =
+	dyn WorkerExecutionOpener<Callbacks = JsValue, Execution = WasmProductRuntime, Error = JsValue>;
 
 /// Host notifications about a claimed worker's repeated failures.
 pub trait WorkerCrashObserver: Send + Sync {
@@ -155,7 +177,7 @@ struct StartedWorker {
 impl Drop for StartedWorker {
 	fn drop(&mut self) {
 		if let Some(execution) = self.execution.get() {
-			execution.close();
+			execution::close(execution);
 		}
 		if let Some(launch) = self.launch.get() {
 			launch.stop();
@@ -234,6 +256,29 @@ pub fn new(spawner: Spawner) -> Arc<WorkerManager> {
 	})
 }
 
+/// Install the platform callbacks for this manager.
+///
+/// Bind the opener first because a queued start may open an execution before installation returns.
+///
+/// # Panics
+///
+/// The host must install each callback once.
+pub fn install_host_engine(
+	manager: &WorkerManager,
+	opener: Arc<BoundWorkerOpener>,
+	engine: Arc<dyn WorkerEngine>,
+	crash_observer: Option<Arc<dyn WorkerCrashObserver>>,
+) {
+	if let Some(observer) = crash_observer {
+		assert!(manager.set_crash_observer(observer), "a host installs its crash observer once");
+	}
+	assert!(
+		manager.opener.set(Arc::downgrade(&opener)).is_ok(),
+		"a host binds its worker opener once"
+	);
+	assert!(manager.install_engine(engine), "a host installs its worker engine once");
+}
+
 impl WorkerManager {
 	fn ledger(&self) -> MutexGuard<'_, WorkerLedger> {
 		self.ledger.lock().expect("worker ledger mutex poisoned")
@@ -274,7 +319,7 @@ impl WorkerManager {
 			execution
 		};
 		let (result, transport) = build(&execution).inspect_err(|_| {
-			attempt.report_failure(WorkerFailure::TransportSetup);
+			readiness::report_failure(attempt, WorkerFailure::TransportSetup);
 		})?;
 		if execution::attach_transport(&execution, transport) {
 			Ok(result)
@@ -457,20 +502,6 @@ impl WorkerManager {
 	#[must_use]
 	pub fn set_crash_observer(&self, observer: Arc<dyn WorkerCrashObserver>) -> bool {
 		self.crash_observer.set(observer).is_ok()
-	}
-
-	/// Queued starts may open their execution as soon as the engine is installed.
-	pub(crate) fn install_host_engine(
-		&self,
-		opener: Arc<BoundWorkerOpener>,
-		engine: Arc<dyn WorkerEngine>,
-		crash_observer: Option<Arc<dyn WorkerCrashObserver>>,
-	) {
-		if let Some(observer) = crash_observer {
-			assert!(self.set_crash_observer(observer));
-		}
-		assert!(self.opener.set(Arc::downgrade(&opener)).is_ok());
-		assert!(self.install_engine(engine));
 	}
 
 	/// Install the engine once and deliver requests queued before installation.

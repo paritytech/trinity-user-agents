@@ -3,7 +3,8 @@ use std::{rc::Rc, sync::Arc};
 use super::*;
 use crate::{
 	WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerManager,
-	WorkerState, WorkerTransport, runtime::worker_manager::WorkerExecutionOpener,
+	WorkerState, WorkerTransport,
+	runtime::worker_manager::{self, WorkerExecutionOpener},
 };
 
 pub struct WorkerCallbacks {
@@ -24,7 +25,7 @@ impl WorkerCallbacks {
 			Arc::new(WebCrashObserver(SendWrapper::new(callback)))
 		});
 		let engine = Arc::new(WebWorkerEngine(SendWrapper::new(self.start)));
-		host.workers().install_host_engine(host.clone(), engine, crash_observer);
+		worker_manager::install_host_engine(host.workers(), host.clone(), engine, crash_observer);
 	}
 }
 
@@ -53,9 +54,6 @@ impl WorkerCrashObserver for WebCrashObserver {
 	}
 }
 
-pub(crate) type BoundWorkerOpener =
-	dyn WorkerExecutionOpener<Callbacks = JsValue, Execution = WasmProductRuntime, Error = JsValue>;
-
 #[wasm_bindgen]
 impl WorkerAttempt {
 	/// The product whose module the engine should start.
@@ -67,7 +65,7 @@ impl WorkerAttempt {
 	/// Open the transport on the host that issued this attempt.
 	#[wasm_bindgen(js_name = openExecution)]
 	pub fn open_execution(&self, callbacks: JsValue) -> Result<WasmProductRuntime, JsValue> {
-		self.opener()?.open(self, callbacks)
+		worker_manager::opener(self)?.open(self, callbacks)
 	}
 }
 

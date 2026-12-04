@@ -7,9 +7,7 @@ use super::{
 	NativeSubscription, NativeTrUApiHostRuntime, ProductId, SigningHost, Spawner, observe_renderer,
 	resolve_materials,
 };
-use crate::{
-	ProductRuntimeError, WorkerExecution, WorkerObserver, runtime::worker_manager::observe_with,
-};
+use crate::{ProductRuntimeError, WorkerExecution, WorkerObserver, runtime::worker_manager};
 use truapi::latest;
 
 #[uniffi::export]
@@ -20,7 +18,7 @@ impl NativeTrUApiHostRuntime {
 		product_id: ProductId,
 		observer: Arc<dyn WorkerObserver>,
 	) -> Arc<NativeSubscription> {
-		Arc::new(observe_with(self.workers(), &product_id, observer).into())
+		Arc::new(worker_manager::observe_with(self.workers(), &product_id, observer).into())
 	}
 
 	/// Stream redraws from this host's observed execution until cancellation.
@@ -31,7 +29,7 @@ impl NativeTrUApiHostRuntime {
 		observer: Arc<dyn NativeRendererObserver>,
 	) -> Result<Arc<NativeSubscription>, ProductRuntimeError> {
 		self.check_worker_host(&execution)?;
-		execution.render_for_observer(request, observer, &self.spawner)
+		render_for_observer(&execution, request, observer, &self.spawner)
 	}
 
 	/// Resolve a tree's materials and report any fallback to the worker that drew it.
@@ -44,7 +42,8 @@ impl NativeTrUApiHostRuntime {
 		observer: Box<dyn NativeMaterialsObserver>,
 	) -> Result<Arc<NativeMaterialsResolution>, ProductRuntimeError> {
 		self.check_worker_host(&execution)?;
-		Ok(execution.resolve_materials_for_observer(
+		Ok(resolve_materials_for_observer(
+			&execution,
 			&self.runtime,
 			&self.spawner,
 			tree,
@@ -57,42 +56,50 @@ impl NativeTrUApiHostRuntime {
 
 impl NativeTrUApiHostRuntime {
 	fn check_worker_host(&self, execution: &WorkerExecution) -> Result<(), ProductRuntimeError> {
-		if execution.belongs_to(self.workers()) { Ok(()) } else { Err(ProductRuntimeError::Denied) }
+		if worker_manager::owns_execution(self.workers(), execution) {
+			Ok(())
+		} else {
+			Err(ProductRuntimeError::Denied)
+		}
 	}
 }
 
-impl WorkerExecution {
-	pub(super) fn render_for_observer(
-		&self,
-		request: latest::ProductRendererRenderRequest,
-		observer: Arc<dyn NativeRendererObserver>,
-		spawner: &Spawner,
-	) -> Result<Arc<NativeSubscription>, ProductRuntimeError> {
-		Ok(observe_renderer(self.render(request)?, observer, spawner.clone()))
-	}
+/// Subscribe a native observer to redraws from this execution.
+///
+/// Dropping the subscription cancels delivery on the issuing host's spawner.
+pub fn render_for_observer(
+	execution: &WorkerExecution,
+	request: latest::ProductRendererRenderRequest,
+	observer: Arc<dyn NativeRendererObserver>,
+	spawner: &Spawner,
+) -> Result<Arc<NativeSubscription>, ProductRuntimeError> {
+	Ok(observe_renderer(execution.render(request)?, observer, spawner.clone()))
+}
 
-	pub(super) fn resolve_materials_for_observer(
-		self: &Arc<Self>,
-		runtime: &HostRuntime<SigningHost>,
-		spawner: &Spawner,
-		tree: latest::RendererNode,
-		context: latest::RenderContext,
-		float_filterable: bool,
-		observer: Box<dyn NativeMaterialsObserver>,
-	) -> Arc<NativeMaterialsResolution> {
-		let execution = Arc::downgrade(self);
-		resolve_materials(
-			runtime,
-			tree,
-			context,
-			float_filterable,
-			observer.into(),
-			move |failure| {
-				if let Some(execution) = execution.upgrade() {
-					let _ = execution.publish_renderer_failure(failure);
-				}
-			},
-			spawner,
-		)
-	}
+/// Resolve a drawn tree with the issuing host's material services.
+///
+/// Only the execution that produced the tree can receive its fallbacks.
+pub fn resolve_materials_for_observer(
+	execution: &Arc<WorkerExecution>,
+	runtime: &HostRuntime<SigningHost>,
+	spawner: &Spawner,
+	tree: latest::RendererNode,
+	context: latest::RenderContext,
+	float_filterable: bool,
+	observer: Box<dyn NativeMaterialsObserver>,
+) -> Arc<NativeMaterialsResolution> {
+	let execution = Arc::downgrade(execution);
+	resolve_materials(
+		runtime,
+		tree,
+		context,
+		float_filterable,
+		observer.into(),
+		move |failure| {
+			if let Some(execution) = execution.upgrade() {
+				let _ = execution.publish_renderer_failure(failure);
+			}
+		},
+		spawner,
+	)
 }

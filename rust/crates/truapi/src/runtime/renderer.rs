@@ -19,7 +19,10 @@ pub fn renderer_access_for(
 	Ok(())
 }
 
-pub(crate) async fn deliver_render(
+/// Deliver complete redraws until the renderer finishes or reports its first error.
+///
+/// A stream error reaches the error callback once and ends delivery.
+pub async fn deliver_render(
 	mut stream: Subscription<RendererNode, CallError<GenericError>>,
 	mut on_update: impl FnMut(RendererNode),
 	on_complete: impl FnOnce(),
