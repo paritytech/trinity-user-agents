@@ -25,6 +25,7 @@ use super::{
 	public_profile::NativePublicProfileObserver,
 	reject_undecodable_deeplink,
 	renderer::{NativeRendererObserver, NativeSubscription, observe_renderer},
+	sso::PairedSsoOutcome,
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
@@ -33,7 +34,7 @@ use crate::{
 	durable::RecoveryError,
 	host_internal::{
 		permissions::TemporaryPermissions,
-		sso_messages::{RemoteMessage, RemoteMessageData, v1},
+		sso_messages::{RemoteMessage, RemoteMessageData, decode_remote_message, v1},
 	},
 	host_logic::root_entropy::RootEntropy,
 	pocket_cards::{PinnedPocketCard, PocketAddError, PocketCardRemoval, PocketCards},
@@ -1135,6 +1136,60 @@ impl NativeTrUApiHostRuntime {
 			.open_sso_service(own_statement_account_id, own_encryption_public_key)
 			.map(Arc::new)
 			.map_err(|error| HostRejection::Rejected { reason: error.to_string() })
+	}
+
+	/// Answer one SCALE-encoded `RemoteMessage` that `peer` sent on a
+	/// transport this host runs itself, as `resume_pairing` would on the
+	/// core's: an ended pairing is not served, a key change is answered and
+	/// recorded, and the peer's `Disconnected` revokes its keys. `service`
+	/// answers ordinary requests, as `SsoAccountHolderService::handle_sso_request`
+	/// does.
+	pub async fn handle_paired_sso_request(
+		&self,
+		service: Arc<SsoAccountHolderService>,
+		peer: PairedSsoPeer,
+		message: Vec<u8>,
+	) -> Result<PairedSsoOutcome, HostRejection> {
+		let message =
+			decode_remote_message(&message).map_err(|reason| HostRejection::Rejected { reason })?;
+		self.runtime
+			.answer_paired_message(&service, peer, message)
+			.await
+			.map(PairedSsoOutcome::from)
+			.map_err(|error| HostRejection::Rejected { reason: error.reason })
+	}
+
+	/// Answer one SCALE-encoded `RemoteMessage` read on keys `peer`'s pairing
+	/// replaced: the change that made `peer`'s keys, sent again, gets its
+	/// answer and `Disconnected` again, any other change is refused as
+	/// replaced, and nothing else is answered. Post the returned messages on
+	/// the replaced keys' transport.
+	pub async fn answer_on_replaced_keys(
+		&self,
+		peer: PairedSsoPeer,
+		message: Vec<u8>,
+	) -> Result<Vec<Vec<u8>>, HostRejection> {
+		let message =
+			decode_remote_message(&message).map_err(|reason| HostRejection::Rejected { reason })?;
+		self.runtime
+			.answer_on_replaced_keys(peer, message)
+			.await
+			.map(|messages| messages.iter().map(Encode::encode).collect())
+			.map_err(|error| HostRejection::Rejected { reason: error.reason })
+	}
+
+	/// Every key `peer`'s pairing moved away from, newest first. A host
+	/// running its own transport keeps a `Disconnected` from
+	/// [`Self::prepare_disconnect_request`] posted on each, so a pairing host
+	/// that was away learns its keys were replaced.
+	pub async fn replaced_peers(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Vec<PairedSsoPeer>, HostRejection> {
+		self.runtime
+			.replaced_peers(peer)
+			.await
+			.map_err(|error| HostRejection::Rejected { reason: error.reason })
 	}
 
 	/// Build the SCALE-encoded `Disconnected` message a wallet posts over a

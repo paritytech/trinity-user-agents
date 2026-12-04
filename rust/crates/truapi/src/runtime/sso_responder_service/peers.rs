@@ -17,7 +17,10 @@ use parity_scale_codec::{Decode, DecodeAll, Encode};
 use truapi::latest::GenericError;
 
 use super::PairedSsoPeer;
-use crate::host_logic::session_times::SESSION_LIFETIME_SECS;
+use crate::{
+	host_internal::sso_messages::RotateSessionRequest,
+	host_logic::session_times::SESSION_LIFETIME_SECS,
+};
 
 /// The pairing hosts one wallet serves, and the keys it stopped serving.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -136,6 +139,23 @@ pub enum PeerRecordsError {
 enum VersionedPeerRecords {
 	#[codec(index = 0)]
 	V1(PeerRecords),
+}
+
+impl Replacement {
+	/// Whether the change sent under `request_id`, asking for `request`, is
+	/// the one that made `current`'s keys. A key change's request id is its
+	/// message id, which a pairing host also sends it under as the statement
+	/// request id, so both transports name it the same way.
+	pub fn is_same_change(
+		&self,
+		current: PairedSsoPeer,
+		request_id: &str,
+		request: &RotateSessionRequest,
+	) -> bool {
+		request_id == self.request_id &&
+			request.statement_account_id == current.statement_account_id &&
+			request.encryption_public_key == current.encryption_public_key
+	}
 }
 
 impl LivePeer {
@@ -276,6 +296,15 @@ impl PeerRecords {
 			replaced: Some(Replacement { peer: old, request_id: request_id.to_string() }),
 		});
 		Ok(RotationCheck::New)
+	}
+
+	/// The change that moved a pairing still served at `now` onto `peer`'s
+	/// keys, without recording `peer` when these records do not know it.
+	pub fn replacement(&self, peer: PairedSsoPeer, now: u64) -> Option<&Replacement> {
+		self.live
+			.iter()
+			.find(|live| live.peer == peer && !live.is_expired(now))
+			.and_then(LivePeer::replaced)
 	}
 
 	/// Whether any live pairing is on `peer`'s keys.
