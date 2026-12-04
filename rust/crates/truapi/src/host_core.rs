@@ -1430,6 +1430,18 @@ impl HostRuntime<SigningHost> {
 		self.role.sso_responder().peer_standing(peer).await
 	}
 
+	/// Record that `peer` is pairing through a handshake the host runs itself,
+	/// before its answer is sent, so its keys are served for the pairing's
+	/// lifetime: `None` once they are, or the exit [`Self::resume_pairing`]
+	/// would return when these keys' pairing already ended.
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.record_pairing"))]
+	pub async fn record_pairing(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Option<ResponderExit>, ResumePairingError> {
+		self.role.sso_responder().record_pairing(peer).await
+	}
+
 	/// Notify a paired host that this signing host is ending their SSO session.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.disconnect_paired_host"))]
 	pub async fn disconnect_paired_host(

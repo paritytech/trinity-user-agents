@@ -595,6 +595,25 @@ impl SsoResponderService {
 		})
 	}
 
+	/// Record that `peer` pairs now through a handshake the host runs itself:
+	/// `None` when its keys are served from now until the pairing's lifetime
+	/// ends, or the exit [`Self::resume_pairing`] would return when these
+	/// keys' pairing already ended. Keys already served keep the pairing they
+	/// have, so a repeated call changes nothing.
+	pub async fn record_pairing(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Option<ResponderExit>, ResumePairingError> {
+		let wallet_session = self
+			.wallet_session()
+			.map_err(|reason| ResumePairingError::CannotServe { reason })?;
+		let recorded = self
+			.update_peers(&wallet_session, |records, now| records.recorded(peer, now))
+			.await
+			.map_err(ResumePairingError::from)?;
+		Ok(recorded.map(ResponderExit::from))
+	}
+
 	/// End a paired host's SSO session: its keys are no longer served, and
 	/// the host is told.
 	pub async fn disconnect_paired_host(&self, peer: PairedSsoPeer) -> Result<(), String> {

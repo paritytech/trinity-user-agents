@@ -1419,6 +1419,48 @@ use crate::{
 };
 use futures::executor::block_on;
 
+/// A pairing the host made through its own handshake is served once
+/// recorded, even after the records stopped serving keys they do not know,
+/// so a host pairing on its own handshake is not refused as expired.
+#[test]
+fn a_pairing_the_host_made_itself_is_served_once_recorded() {
+	use crate::{host_logic::session_times::SESSION_LIFETIME_SECS, platform::CoreStorage as _};
+
+	let pairing = Pairing::new(Ok(()), 0);
+	let kept_since = statement_current_unix_secs() - SESSION_LIFETIME_SECS;
+	block_on(pairing.platform.write_core_storage(
+		CoreStorageKey::PairedPeers { root_public_key: pairing.wallet_session.public_key },
+		PeerRecords::new(kept_since).to_stored(),
+	))
+	.unwrap();
+	let identity = generate_pairing_device_identity().unwrap();
+	let paired_here = PairedSsoPeer {
+		statement_account_id: identity.statement_store_public_key,
+		encryption_public_key: identity.encryption_public_key,
+	};
+	let sso_responder = pairing.signing_host.sso_responder();
+
+	let before = block_on(sso_responder.peer_standing(paired_here)).unwrap();
+	let recorded = block_on(sso_responder.record_pairing(paired_here)).unwrap();
+	let after = block_on(sso_responder.peer_standing(paired_here)).unwrap();
+
+	assert_eq!((before, recorded, after), (Some(ResponderExit::Expired), None, None));
+}
+
+/// A handshake on keys whose pairing ended learns why, so the host fails it
+/// instead of storing a pairing the core will not serve.
+#[test]
+fn recording_keys_whose_pairing_ended_returns_their_exit() {
+	let pairing = Pairing::new(Ok(()), 0);
+	let sso_responder = pairing.signing_host.sso_responder();
+	block_on(sso_responder.disconnect_paired_host(pairing.peer)).unwrap();
+
+	assert_eq!(
+		block_on(sso_responder.record_pairing(pairing.peer)).unwrap(),
+		Some(ResponderExit::Revoked)
+	);
+}
+
 /// A signing host whose rotated devices get their allowance as `allowance`
 /// says, with a pairing host paired to it: the pairing host's own session and
 /// the signing host's side of it, under a pairing that began `paired_ago`
