@@ -26,8 +26,8 @@ use std::{
 use crate::platform::SigningHostConfig;
 use crate::platform::{
 	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, HostInfo, JsonRpcConnection,
-	PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProviderError,
-	RuntimeConfigValidationError, Stack, StackRefresh,
+	PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProductStorageKey,
+	ProductStorageScope, ProviderError, RuntimeConfigValidationError, Stack, StackRefresh,
 };
 use futures::{
 	channel::mpsc,
@@ -450,6 +450,26 @@ fn invoke_optional_bytes_return(
 			.dyn_into::<Uint8Array>()
 			.map(|array| Some(array.to_vec()))
 			.map_err(|_| expected.to_string())
+	})
+}
+
+fn invoke_string_list_return(
+	fn_: &Function,
+	args: Vec<JsValue>,
+) -> impl Future<Output = Result<Vec<String>, String>> + Send {
+	let fn_ = fn_.clone();
+	SendWrapper::new(async move {
+		let returned = call_js_function(&fn_, &args)?;
+		let resolved = await_optional_promise(returned).await?;
+		let list = resolved
+			.dyn_into::<Array>()
+			.map_err(|_| "callback must resolve to an array of strings".to_string())?;
+		list.iter()
+			.map(|item| {
+				item.as_string()
+					.ok_or_else(|| "callback must resolve to an array of strings".to_string())
+			})
+			.collect()
 	})
 }
 
@@ -1569,16 +1589,34 @@ pub fn product_account_address(public_key: Vec<u8>) -> Result<String, JsValue> {
 	Ok(crate::host_logic::product_account::product_public_key_to_address(public_key))
 }
 
-/// The key the host stores `product_id`'s storage entry `key` under.
+/// The key the host stores `product_id`'s storage entry `key` under while
+/// the wallet whose root entropy is `root_entropy` is signed in, or while
+/// nobody is when it is `undefined`.
 ///
 /// Pure, so a test host can seed an entry where the core will read it without
-/// rebuilding the core's namespacing or its product id normalization.
+/// rebuilding the core's namespacing, its product id normalization or the
+/// wallet's root key. The entropy is the same bytes `activateLocalSession`
+/// takes.
 #[wasm_bindgen(js_name = productStorageKey)]
-pub fn product_storage_key(product_id: String, key: String) -> Result<String, JsValue> {
+pub fn product_storage_key(
+	product_id: String,
+	key: String,
+	root_entropy: Option<Vec<u8>>,
+) -> Result<String, JsValue> {
 	let product_id = product_id
 		.parse::<ProductId>()
 		.map_err(|err| JsValue::from_str(&err.to_string()))?;
-	Ok(crate::platform::ProductStorageKey::new(product_id, key).encode())
+	let scope = match root_entropy {
+		Some(entropy) => ProductStorageScope::Account(
+			RootEntropy::new(entropy)
+				.derive_root_keypair()
+				.map_err(|err| JsValue::from_str(&err.to_string()))?
+				.public
+				.to_bytes(),
+		),
+		None => ProductStorageScope::Anonymous,
+	};
+	Ok(ProductStorageKey::new(product_id, scope, key).encode())
 }
 
 /// The id `testStack` serves the product `productId` names under.

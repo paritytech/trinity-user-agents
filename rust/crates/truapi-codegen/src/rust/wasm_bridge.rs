@@ -52,7 +52,8 @@ pub fn generate_wasm_bridge(
         use super::{{
             WasmPlatform, call_js_function, decode_bytes, decode_js_item, get_function,
             get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
-            invoke_optional_bytes_return, invoke_unit, missing_callback, parse_optional_bytes_item,
+            invoke_optional_bytes_return, invoke_string_list_return, invoke_unit, missing_callback,
+            parse_optional_bytes_item,
         }};
 
         /// JS-side callbacks invoked by the wasm platform bridge. Methods with
@@ -310,6 +311,8 @@ fn emit_result_method(
 				&[format!("{:?}", format!("{raw} must resolve to Uint8Array, null or undefined"))],
 			),
 		)
+	} else if is_string_list(ok) {
+		format!("Ok({}.await?)", bridge_call("invoke_string_list_return", &method.name, &args, &[]),)
 	} else if ctx.is_api_codec(ok) || ctx.is_local_codec(ok) {
 		formatdoc_decode_result(method, ok, &raw, &args, ctx)?
 	} else {
@@ -723,6 +726,10 @@ fn is_bool(ty: &TypeRef) -> bool {
 fn is_string(ty: &TypeRef) -> bool {
 	matches!(ty, TypeRef::Primitive(name) if name == "String" || name == "str") ||
 		matches!(ty, TypeRef::Named { name, args } if name == "String" && args.is_empty())
+}
+
+fn is_string_list(ty: &TypeRef) -> bool {
+	matches!(ty, TypeRef::Vec(inner) if is_string(inner))
 }
 
 fn is_bytes(ty: &TypeRef) -> bool {

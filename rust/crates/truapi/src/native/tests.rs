@@ -7,9 +7,9 @@ use std::{
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
-	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
-	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackStatus, ThemeHost,
-	UserConfirmation, UserConfirmationReview,
+	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
+	ProductStorageScope, ProviderError, StackFetchRequest, StackFetchResponse, StackRefreshOutcome,
+	StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -423,6 +423,12 @@ impl HostCallbacks for EventCallbacks {
 	) -> Result<(), v01::HostLocalStorageReadError> {
 		Ok(())
 	}
+	async fn local_storage_keys(
+		&self,
+		_prefix: String,
+	) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		Ok(Vec::new())
+	}
 	async fn clear_product_storage(
 		&self,
 		_product_id: ProductId,
@@ -555,9 +561,10 @@ fn clearing_a_product_reaches_its_storage_subscriptions_only() {
 	let (_callbacks, _events, platform) = event_platform();
 	let cleared = ProductId::for_test("myapp.dot");
 	let other = ProductId::for_test("myapp.dotapp.dot");
-	let mut own =
-		platform.subscribe_storage(ProductStorageKey::new(cleared.clone(), "progress").encode());
-	let mut others = platform.subscribe_storage(ProductStorageKey::new(other, "progress").encode());
+	let progress =
+		|product_id| ProductStorageKey::new(product_id, ProductStorageScope::Anonymous, "progress");
+	let mut own = platform.subscribe_storage(progress(cleared.clone()).encode());
+	let mut others = platform.subscribe_storage(progress(other).encode());
 	for subscription in [&mut own, &mut others] {
 		futures::executor::block_on(futures::StreamExt::next(subscription));
 	}
@@ -2423,6 +2430,12 @@ fn start_ws_bridge_twice_returns_already_running() {
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
 		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
+		}
 		async fn clear_product_storage(
 			&self,
 			_product_id: ProductId,
@@ -2613,6 +2626,12 @@ fn pending_permission_decision_does_not_stall_bridge() {
 			_key: String,
 		) -> Result<(), v01::HostLocalStorageReadError> {
 			Ok(())
+		}
+		async fn local_storage_keys(
+			&self,
+			_prefix: String,
+		) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+			Ok(Vec::new())
 		}
 		async fn clear_product_storage(
 			&self,

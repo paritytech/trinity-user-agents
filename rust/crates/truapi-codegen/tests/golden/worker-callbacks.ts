@@ -35,6 +35,7 @@ export const CALLBACK_NAMES = [
   "read",
   "write",
   "clear",
+  "keys",
   "clearProduct",
   "scanCode",
   "confirmPermission",
@@ -85,6 +86,7 @@ function rawCallbacks(
     | "read"
     | "write"
     | "clear"
+    | "keys"
     | "clearProduct"
     | "confirmPermission"
     | "confirmUserAction"
@@ -146,6 +148,10 @@ function rawCallbacks(
     clear: (key) =>
       bridge.callbackRequest("clear", [key]) as ReturnType<
         Required<RawCallbacks>["clear"]
+      >,
+    keys: (prefix) =>
+      bridge.callbackRequest("keys", [prefix]) as ReturnType<
+        Required<RawCallbacks>["keys"]
       >,
     clearProduct: (productId) =>
       bridge.callbackRequest("clearProduct", [productId]) as ReturnType<

@@ -123,7 +123,8 @@ export interface TestHostPageOptions {
   /**
    * Product storage held before the product loads, by the product's own keys,
    * stored as UTF-8: what a product reads once at startup has to be there
-   * before it starts.
+   * before it starts. Held for the account signed in at boot and at each
+   * reset, or for the signed-out state when nobody is.
    */
   productStorage?: Record<string, string>;
 }
@@ -420,21 +421,29 @@ export async function startTestHost(
       throw error;
     },
   );
+  // Under the wallet signed in when the seed is written, where the product
+  // reads its values while that wallet stays signed in.
   const seedKey = async (served: ProductId, key: string) =>
-    (await deriveHelpers()).productStorageKey(served, key);
+    (await deriveHelpers()).productStorageKey(served, key, active?.entropy);
   // Before the iframe exists, so a product that reads its storage once at
   // startup finds these entries rather than racing a seed.
-  const seeded = Object.entries(options.productStorage ?? {});
-  const bootStorage: [string, Uint8Array][] = [];
-  for (const [key, value] of seeded) {
-    bootStorage.push([
-      await seedKey(hostProduct, key),
+  const bootStorage = Object.entries(options.productStorage ?? {}).map(
+    ([key, value]): [string, Uint8Array] => [
+      key,
       new TextEncoder().encode(value),
-    ]);
-  }
+    ],
+  );
+  const bootHelpers =
+    bootStorage.length > 0 ? await deriveHelpers() : undefined;
+  // Keyed when written, so a reset after a switch of account still hands the
+  // product its boot storage.
   const writeBootStorage = () => {
-    for (const [storedKey, value] of bootStorage) {
-      host.writeProductStorage(storedKey, value);
+    if (!bootHelpers) return;
+    for (const [key, value] of bootStorage) {
+      host.writeProductStorage(
+        bootHelpers.productStorageKey(hostProduct, key, active?.entropy),
+        value,
+      );
     }
   };
   writeBootStorage();
@@ -626,7 +635,11 @@ interface ProductAccountDerivation {
     derivationIndex: Uint8Array,
   ): Uint8Array;
   productAccountAddress(publicKey: Uint8Array): string;
-  productStorageKey(productId: string, key: string): string;
+  productStorageKey(
+    productId: string,
+    key: string,
+    rootEntropy?: Uint8Array,
+  ): string;
 }
 
 /** The main-thread signing runtime: hands back a product core directly. */

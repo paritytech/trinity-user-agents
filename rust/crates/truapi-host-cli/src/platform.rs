@@ -492,16 +492,23 @@ async fn prompt_decision(action: &str, detail: &str, kind: ApprovalKind) -> Perm
 	kind.parse(&line).unwrap_or(PermissionDecision::Deny)
 }
 
+/// The product whose store holds `key`.
+fn storage_owner(key: &str) -> Result<ProductId, v01::HostLocalStorageReadError> {
+	ProductStorageKey::owner_of(key).ok_or_else(|| v01::HostLocalStorageReadError::Unknown {
+		reason: format!("{key:?} is not a product storage key"),
+	})
+}
+
 #[async_trait::async_trait]
 impl ProductStorage for CliPlatform {
 	async fn read(&self, key: String) -> Result<Option<Vec<u8>>, v01::HostLocalStorageReadError> {
-		let scoped = ProductStorageKey::decode(&key)?;
+		let owner = storage_owner(&key)?;
 		Ok(self
 			.product_storage
 			.lock()
 			.expect("product storage mutex poisoned")
-			.get(scoped.product_id())
-			.and_then(|values| values.get(scoped.key()))
+			.get(&owner)
+			.and_then(|values| values.get(&key))
 			.cloned())
 	}
 
@@ -510,21 +517,30 @@ impl ProductStorage for CliPlatform {
 		key: String,
 		value: Vec<u8>,
 	) -> Result<(), v01::HostLocalStorageReadError> {
-		let scoped = ProductStorageKey::decode(&key)?;
+		let owner = storage_owner(&key)?;
 		let mut storage = self.product_storage.lock().expect("product storage mutex poisoned");
-		let values = storage.entry(scoped.product_id().clone()).or_default();
-		values.insert(scoped.key().to_string(), value);
-		self.persist_product_storage(scoped.product_id(), values)?;
+		let values = storage.entry(owner.clone()).or_default();
+		values.insert(key, value);
+		self.persist_product_storage(&owner, values)?;
 		Ok(())
 	}
 
 	async fn clear(&self, key: String) -> Result<(), v01::HostLocalStorageReadError> {
-		let scoped = ProductStorageKey::decode(&key)?;
+		let owner = storage_owner(&key)?;
 		let mut storage = self.product_storage.lock().expect("product storage mutex poisoned");
-		let values = storage.entry(scoped.product_id().clone()).or_default();
-		values.remove(scoped.key());
-		self.persist_product_storage(scoped.product_id(), values)?;
+		let values = storage.entry(owner.clone()).or_default();
+		values.remove(&key);
+		self.persist_product_storage(&owner, values)?;
 		Ok(())
+	}
+
+	async fn keys(&self, prefix: String) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		let owner = storage_owner(&prefix)?;
+		let storage = self.product_storage.lock().expect("product storage mutex poisoned");
+		let Some(values) = storage.get(&owner) else {
+			return Ok(Vec::new());
+		};
+		Ok(values.keys().filter(|key| key.starts_with(&prefix)).cloned().collect())
 	}
 
 	async fn clear_product(
@@ -543,12 +559,12 @@ impl ProductStorage for CliPlatform {
 	) -> BoxStream<'static, Result<api::HostLocalStorageChangeItem, api::GenericError>> {
 		// TODO: current value only; the CLI never pushes later changes. Needs a
 		// per-key broadcast off write/clear for cross-context storage sync.
-		let value = ProductStorageKey::decode(&key).ok().and_then(|scoped| {
+		let value = ProductStorageKey::owner_of(&key).and_then(|owner| {
 			self.product_storage
 				.lock()
 				.expect("product storage mutex poisoned")
-				.get(scoped.product_id())
-				.and_then(|values| values.get(scoped.key()))
+				.get(&owner)
+				.and_then(|values| values.get(&key))
 				.cloned()
 		});
 		Box::pin(stream::once(async move { Ok(api::HostLocalStorageChangeItem { value }) }))
@@ -1053,6 +1069,9 @@ struct JsonMap {
 	values: HashMap<String, String>,
 }
 
+/// One product's stored values. Version 2 keys each value by the key the core
+/// hands the host, which names its wallet. Version 1 keys each by the
+/// product's own key, which the core reads as an unscoped key.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProductStorageDocument {
@@ -1060,6 +1079,8 @@ struct ProductStorageDocument {
 	product_id: ProductId,
 	values: HashMap<String, String>,
 }
+
+const PRODUCT_STORAGE_DOCUMENT_VERSION: u32 = 2;
 
 fn load_product_storage(directory: &Path) -> HashMap<ProductId, HashMap<String, Vec<u8>>> {
 	let mut products = HashMap::<ProductId, HashMap<String, Vec<u8>>>::new();
@@ -1112,19 +1133,21 @@ fn load_product_storage_file(path: &Path) -> Option<(ProductId, HashMap<String, 
 			tracing::warn!(path = %path.display(), %error, "could not decode product storage");
 		})
 		.ok()?;
-	if document.version != 1 {
-		tracing::warn!(
-			path = %path.display(),
-			version = document.version,
-			"unsupported product storage version"
-		);
-		return None;
-	}
+	// A version 1 document keys each value by the product's own key, which
+	// the core reads under the product's unscoped key and moves into a scope.
+	let key_prefix = match document.version {
+		1 => ProductStorageKey::unscoped_owner_prefix(&document.product_id),
+		PRODUCT_STORAGE_DOCUMENT_VERSION => String::new(),
+		version => {
+			tracing::warn!(path = %path.display(), version, "unsupported product storage version");
+			return None;
+		},
+	};
 
 	let values = document
 		.values
 		.into_iter()
-		.map(|(key, value)| hex::decode(value).map(|bytes| (key, bytes)))
+		.map(|(key, value)| hex::decode(value).map(|bytes| (format!("{key_prefix}{key}"), bytes)))
 		.collect::<Result<HashMap<_, _>, _>>()
 		.inspect_err(|error| {
 			tracing::warn!(
@@ -1143,7 +1166,7 @@ fn save_product_storage(
 	values: &HashMap<String, Vec<u8>>,
 ) -> Result<(), StorageError> {
 	let document = ProductStorageDocument {
-		version: 1,
+		version: PRODUCT_STORAGE_DOCUMENT_VERSION,
 		product_id: product_id.clone(),
 		values: values.iter().map(|(key, value)| (key.clone(), hex::encode(value))).collect(),
 	};

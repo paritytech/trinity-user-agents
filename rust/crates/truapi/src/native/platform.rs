@@ -345,6 +345,10 @@ impl ProductStorage for CallbackPlatform {
 		Ok(())
 	}
 
+	async fn keys(&self, prefix: String) -> Result<Vec<String>, v01::HostLocalStorageReadError> {
+		self.callbacks.local_storage_keys(prefix).await
+	}
+
 	async fn clear_product(
 		&self,
 		product_id: ProductId,

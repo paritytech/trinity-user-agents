@@ -442,6 +442,7 @@ impl SsoRequestService {
 			.reconcile_stored_session(true, false)
 			.await
 			.map_err(|error| error.to_string());
+		self.session_state.mark_restored().await;
 		self.auth_state.announce_current();
 		restored
 	}
@@ -471,6 +472,7 @@ impl SsoRequestService {
 			Ok(Some(blob)) => blob,
 			Ok(None) => {
 				self.clear_disconnected_session(false, Some(activation_epoch)).await;
+				self.session_state.confirm_signed_out();
 				return Err(StoredSessionActivationError::Missing);
 			},
 			Err(error) => {
@@ -483,6 +485,7 @@ impl SsoRequestService {
 			Ok(session) => session,
 			Err(error) => {
 				self.clear_disconnected_session(true, Some(activation_epoch)).await;
+				self.session_state.confirm_signed_out();
 				return Err(StoredSessionActivationError::Invalid(error));
 			},
 		};
@@ -529,6 +532,7 @@ impl SsoRequestService {
 				}
 				self.drain_session_deletions(&barrier).await;
 				CoreEvent::new(markers::SESSION_EXPIRED).emit();
+				self.session_state.confirm_signed_out();
 				return Err(StoredSessionActivationError::Expired);
 			},
 			Some((sso, StoredSessionTimes::Replaceable)) => {
@@ -614,6 +618,7 @@ impl SsoRequestService {
 			let mut ticks = booting.session_store_changes.subscribe();
 			let mut sync = SessionStoreSync::default();
 			sync.reconcile(&booting).await;
+			booting.session_state.mark_restored().await;
 			booting.auth_state.announce_current();
 			drop(booting);
 			let mut check = RealTimer.sleep(rotation::ROTATION_CHECK_INTERVAL);

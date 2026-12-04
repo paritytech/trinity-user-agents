@@ -31,10 +31,17 @@ public enum LocalhostBridgeBootstrap {
 }
 
 /// Product-scoped key-value storage provided by the embedding host.
+///
+/// Every key names the product that owns the value; a backend that keeps one
+/// store per product finds that owner with ``productStorageKeyOwner(key:)``.
 public protocol HostStorageBackend: AnyObject, Sendable {
     func read(key: String) throws -> Data?
     func write(key: String, value: Data) throws
     func clear(key: String) throws
+    /// Every stored key that starts with `prefix`, in any order. `prefix`
+    /// names one product, so a backend that keeps one store per product lists
+    /// that product's store.
+    func keys(prefix: String) throws -> [String]
 }
 
 /// Core-owned host-private storage backend. Keys are SCALE-encoded
@@ -239,13 +246,16 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Remove every value `productId` keeps in product storage. Idempotent.
     /// Runtime-wide, like `durableWorkChanged`: the core calls it from
     /// `TrUAPIHostRuntime.clearProductState`, when the product may have no
-    /// execution and so no bridge of its own. Every key the product owns
-    /// starts with
-    /// `truapi:product-storage:v1:<UTF-8 byte length of the id>:<id>:`, so a
+    /// execution and so no bridge of its own. Every key the product owns for
+    /// a wallet or the signed-out state starts with
+    /// `truapi:product-storage:v2:<UTF-8 byte length of the id>:<id>:`, so a
     /// shared store removes keys with that prefix and a store kept per
-    /// product drops that product's store. Defaults to a rejection, so
-    /// clearing the product's state fails on a host that has not implemented
-    /// it.
+    /// product drops that product's store. The core removes the product's
+    /// unscoped `truapi:product-storage:v1:` keys through this bridge's
+    /// `storage`, so a host whose runtime-wide `storage` holds no product
+    /// values removes those keys here as well.
+    /// Defaults to a rejection, so clearing the product's state fails on a
+    /// host that has not implemented it.
     func clearProductStorage(productId: ProductId) throws
 
     /// Scoped key-value storage for the Rust core.
@@ -1019,6 +1029,12 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
     func localStorageClear(key: String) throws {
         try withStorageError {
             try bridge.storage.clear(key: key)
+        }
+    }
+
+    func localStorageKeys(prefix: String) throws -> [String] {
+        try withStorageError {
+            try bridge.storage.keys(prefix: prefix)
         }
     }
 

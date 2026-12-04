@@ -567,8 +567,7 @@ impl HostRuntime<PairingHost> {
 	) -> Result<(), v01::GenericError> {
 		self.role.clear_product_state(product_id).await?;
 		self.services
-			.platform
-			.clear_product(product_id.clone())
+			.clear_product_storage(product_id)
 			.await
 			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}
@@ -649,6 +648,11 @@ impl HostRuntime<PairingHost> {
 	/// Success means decoding, replacement fencing, and connected-session
 	/// installation have completed. The session's usernames are looked up
 	/// afterwards.
+	///
+	/// A host that holds its session this way activates it before it opens
+	/// product connections. Until then a product's storage calls reach the
+	/// signed-out state's values, and the first product with unscoped values
+	/// gives them to the signed-out state.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_external_session"))]
 	pub async fn activate_external_session(&self, blob: &[u8]) -> Result<(), v01::GenericError> {
 		self.role.session().activate_external_session(blob).await.map_err(Into::into)
@@ -1315,8 +1319,7 @@ impl HostRuntime<SigningHost> {
 	) -> Result<(), v01::GenericError> {
 		self.role.clear_product_state(product_id);
 		self.services
-			.platform
-			.clear_product(product_id.clone())
+			.clear_product_storage(product_id)
 			.await
 			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}

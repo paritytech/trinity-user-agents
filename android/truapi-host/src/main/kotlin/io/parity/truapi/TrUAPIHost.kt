@@ -157,7 +157,9 @@ object TrUAPIHost {
 /**
  * Product-scoped key-value storage the host provides to the Rust core. Throws
  * [HostLocalStorageReadException] to signal quota exhaustion or unknown failure; the
- * variants are the v0.1 `HostLocalStorageReadError` wire shape.
+ * variants are the v0.1 `HostLocalStorageReadError` wire shape. Every key names
+ * the product that owns the value; a store kept per product finds that owner
+ * with `productStorageKeyOwner`.
  */
 interface HostStorage {
     @Throws(HostLocalStorageReadException::class)
@@ -168,6 +170,13 @@ interface HostStorage {
 
     @Throws(HostLocalStorageReadException::class)
     suspend fun clear(key: String)
+
+    /**
+     * Every stored key that starts with [prefix], in any order. [prefix] names
+     * one product, so a store kept per product lists that product's store.
+     */
+    @Throws(HostLocalStorageReadException::class)
+    suspend fun keys(prefix: String): List<String>
 }
 
 /**
@@ -467,11 +476,16 @@ interface HostBridge {
      * Remove every value [productId] keeps in product storage. Idempotent.
      * Runtime-wide, like [durableWorkChanged]: the core calls it from
      * [TrUAPIHostRuntime.clearProductState], when the product may have no
-     * execution and so no bridge of its own. Every key the product owns starts
-     * with `truapi:product-storage:v1:<UTF-8 byte length of the id>:<id>:`,
+     * execution and so no bridge of its own. Every key the product owns for
+     * a wallet or the signed-out state starts with
+     * `truapi:product-storage:v2:<UTF-8 byte length of the id>:<id>:`,
      * so a shared store removes keys with that prefix and a store kept per
-     * product drops that product's store. Defaults to a rejection, so clearing
-     * the product's state fails on a host that has not implemented it.
+     * product drops that product's store. The core removes the product's
+     * unscoped `truapi:product-storage:v1:` keys through this bridge's
+     * [storage], so a host whose runtime-wide [storage] holds no product
+     * values removes those keys here as well.
+     * Defaults to a rejection, so clearing the product's state fails on a
+     * host that has not implemented it.
      */
     @Throws(HostLocalStorageReadException::class)
     suspend fun clearProductStorage(productId: ProductId): Unit =
@@ -717,6 +731,9 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
 
     override suspend fun localStorageClear(key: String) =
         withStorageException { bridge.storage.clear(key) }
+
+    override suspend fun localStorageKeys(prefix: String): List<String> =
+        withStorageException { bridge.storage.keys(prefix) }
 
     override suspend fun clearProductStorage(productId: ProductId) =
         withStorageException { bridge.clearProductStorage(productId) }

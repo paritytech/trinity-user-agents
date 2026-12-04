@@ -785,8 +785,9 @@ session and the pairing state.
 
 Product-local KV is persisted independently under each identity root as
 `storage/<safe-product-slug>--<hash>.json`. Each document records its normalized
-product id and raw product keys. Product and core JSON writes use a flushed
-temporary file and atomic rename.
+product id and each value under the key the core stores it by, which names the
+wallet it belongs to or the signed-out state. Product and core JSON writes use a
+flushed temporary file and atomic rename.
 
 Scripts under `js/scripts/` include:
 

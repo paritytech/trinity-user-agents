@@ -461,6 +461,10 @@ await runtime.activateStoredSession().catch(() => {});
 const provider = await runtime.createProvider({ productId: await runtime.parseProductId("first.dot") });
 ```
 
+A host that holds the session itself calls `activateExternalSession` in place of the restore, also before it opens
+providers. Product storage belongs to whoever is signed in, so a product that reached its storage first would get the
+signed-out state's values, and the first one with unscoped values would give them to the signed-out state.
+
 ### Statement-store traffic of the host's own
 
 A host that runs its own statement-store traffic — P2P chat, device sync — signs with the account its device advertises
