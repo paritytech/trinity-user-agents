@@ -4,11 +4,11 @@
 //! A served change is recorded before the pairing host hears of it, and the
 //! keys it replaced are disconnected right after the answer. From then on the
 //! replaced keys get no service. The same change sent again gets the same
-//! answer, so a pairing host whose answer was lost still completes it, and
-//! any other change of them is refused as [`RotateSessionError::Replaced`].
-//! Their `Disconnected` is published again before it expires, for as long as
-//! their pairing could still be served, so a pairing host that was away still
-//! learns its keys were replaced.
+//! answer each time, so a pairing host whose answer was lost still completes
+//! it, and any other change of them is refused as
+//! [`RotateSessionError::Replaced`]. Their `Disconnected` is published again
+//! before it expires, for as long as their pairing could still be served, so
+//! a pairing host that was away still learns its keys were replaced.
 //!
 //! A refused change is recorded before the pairing host hears of it too, and
 //! refused whenever it is delivered again, since the pairing host gave it up.
@@ -294,14 +294,14 @@ impl<'serve> ServedPairing<'serve> {
 	}
 
 	/// Answer `incoming`, sent on the `replaced` keys `replacement` replaced,
-	/// once per request and answer: the same change to the same keys gets the
-	/// same answer, any other change is refused as replaced, even under the
-	/// same request id, and anything else gets no answer.
+	/// once per statement: the same change to the same keys gets the same
+	/// answer each time it is sent, any other change is refused as replaced,
+	/// even under the same request id, and anything else gets no answer.
 	pub async fn answer_replaced(
 		&self,
 		replaced: &SsoSessionInfo,
 		replacement: &Replacement,
-		answered: &mut HashSet<(String, bool)>,
+		answered: &mut HashSet<AnsweredChange>,
 		incoming: IncomingSsoRequest,
 	) -> Result<(), String> {
 		let Some((message_id, request)) = requested_rotation(&incoming) else {
@@ -312,7 +312,12 @@ impl<'serve> ServedPairing<'serve> {
 			request.statement_account_id == peer.statement_account_id &&
 			request.encryption_public_key == peer.encryption_public_key;
 		let capped = !same_change && answered.len() >= MAX_ANSWERED_CHANGES;
-		if capped || !answered.insert((incoming.request_id.clone(), same_change)) {
+		let statement = AnsweredChange {
+			request_id: incoming.request_id.clone(),
+			expires_at: incoming.expires_at_unix_secs,
+			same_change,
+		};
+		if capped || !answered.insert(statement) {
 			return Ok(());
 		}
 		let answer = if same_change { Ok(()) } else { Err(RotateSessionError::Replaced) };
@@ -397,6 +402,16 @@ impl SsoResponderService {
 	/// host never renews.
 	#[cfg(target_arch = "wasm32")]
 	pub async fn forget_device_allowance(&self, _device: PairedSsoPeer) {}
+}
+
+/// A change answered on replaced keys. A pairing host sends the same request
+/// again in a new statement, with a later expiry, so this tells a resend from
+/// the same statement delivered twice.
+#[derive(PartialEq, Eq, Hash)]
+pub struct AnsweredChange {
+	request_id: String,
+	expires_at: Option<u64>,
+	same_change: bool,
 }
 
 /// The key change `incoming` asks for, with its message id. A statement

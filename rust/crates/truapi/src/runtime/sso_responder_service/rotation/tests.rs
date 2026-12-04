@@ -540,8 +540,13 @@ fn the_real_resend_is_answered_past_the_refusal_cap() {
 	let sso_responder = pairing.signing_host.sso_responder();
 	let serving_new_keys =
 		ServedPairing::new(sso_responder, &pairing.wallet_session, &pairing.responder, &new_live);
-	let mut answered: std::collections::HashSet<(String, bool)> =
-		(0..MAX_ANSWERED_CHANGES).map(|copy| (format!("copy-{copy}"), false)).collect();
+	let mut answered: std::collections::HashSet<AnsweredChange> = (0..MAX_ANSWERED_CHANGES)
+		.map(|copy| AnsweredChange {
+			request_id: format!("copy-{copy}"),
+			expires_at: None,
+			same_change: false,
+		})
+		.collect();
 	let statement = build_outgoing_request_statement(
 		&pairing.host,
 		"rotate-1".to_string(),
@@ -597,5 +602,55 @@ fn a_refused_change_is_refused_again_when_delivered_again() {
 			Vec::new(),
 			true,
 		)
+	);
+}
+
+/// A pairing host that was away when its change was answered sees only the
+/// `Disconnected` that followed the answer, and sends the change again in a
+/// new statement: it is answered again, while the same statement delivered
+/// twice is answered once.
+#[test]
+fn a_change_sent_again_later_is_answered_again() {
+	let pairing = Pairing::new(Ok(()), 0);
+	let pending = PendingSessionRotation::start(&pairing.host, "rotate-1".to_string()).unwrap();
+	pairing.deliver("rotate-1", change_request(&pending)).unwrap();
+	let request = pending.request();
+	let new_live = freshly_paired(PairedSsoPeer {
+		statement_account_id: request.statement_account_id,
+		encryption_public_key: request.encryption_public_key,
+	});
+	let sso_responder = pairing.signing_host.sso_responder();
+	let serving_new_keys =
+		ServedPairing::new(sso_responder, &pairing.wallet_session, &pairing.responder, &new_live);
+	let sent_with_expiry = |expiry| {
+		let statement = build_outgoing_request_statement(
+			&pairing.host,
+			"rotate-1".to_string(),
+			change_request(&pending),
+			expiry,
+		)
+		.unwrap();
+		decode_incoming_sso_request(&pairing.responder, &statement).unwrap().unwrap()
+	};
+	let first = fresh_statement_expiry();
+	let a_minute_later = first + (60 << 32);
+	let before = pairing.published("rotate-1").len();
+
+	let mut answered = std::collections::HashSet::new();
+	for expiry in [first, first, a_minute_later] {
+		block_on(serving_new_keys.answer_replaced(
+			&pairing.responder,
+			&first_change_of(pairing.peer),
+			&mut answered,
+			sent_with_expiry(expiry),
+		))
+		.unwrap();
+	}
+
+	let answered_once =
+		vec![SsoSessionStatement::RequestAccepted, answer("rotate-1", Ok(())), disconnected()];
+	assert_eq!(
+		pairing.published("rotate-1")[before..].to_vec(),
+		[answered_once.clone(), answered_once].concat()
 	);
 }
