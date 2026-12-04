@@ -1,6 +1,7 @@
 import Accelerate
 import CoreGraphics
 import Foundation
+import FoundationExt
 import Metal
 import os
 
@@ -133,7 +134,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     private let pipelines = OSAllocatedUnfairLock(initialState: [GPUPipelineDescription: Task<Pipeline, Error>]())
     private let sourceLibraries = OSAllocatedUnfairLock(initialState: [String: Task<CompiledLibrary, Error>]())
     private let libraries = OSAllocatedUnfairLock(uncheckedState: [Bundle: MTLLibrary]())
-    private let scratch = OSAllocatedUnfairLock(uncheckedState: [ScratchKey: [WeakTexture]]())
+    private let scratch = OSAllocatedUnfairLock(uncheckedState: [ScratchKey: [WeakBox<MTLTexture>]]())
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw GPUContextError.noDevice }
@@ -262,12 +263,12 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
         guard count > 0 else { return [] }
         let key = ScratchKey(family: family, width: width, height: height)
         return try scratch.withLockUnchecked { boxesByKey in
-            boxesByKey = boxesByKey.filter { _, boxes in boxes.contains { $0.texture != nil } }
-            var textures = boxesByKey[key, default: []].compactMap(\.texture)
+            boxesByKey = boxesByKey.filter { _, boxes in boxes.contains { $0.value != nil } }
+            var textures = boxesByKey[key, default: []].compactMap(\.value)
             while textures.count < count {
                 try textures.append(makeScratchTexture(width: width, height: height))
             }
-            boxesByKey[key] = textures.map(WeakTexture.init)
+            boxesByKey[key] = textures.map(WeakBox.init)
             return Array(textures.prefix(count))
         }
     }

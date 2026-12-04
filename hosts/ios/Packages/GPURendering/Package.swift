@@ -12,9 +12,13 @@ let package = Package(
             targets: ["GPURendering"]
         )
     ],
+    dependencies: [
+        .package(path: "../FoundationExt")
+    ],
     targets: [
         .target(
-            name: "GPURendering"
+            name: "GPURendering",
+            dependencies: ["FoundationExt"]
         ),
         .testTarget(
             name: "GPURenderingTests",

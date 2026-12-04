@@ -1,4 +1,5 @@
 import Foundation
+import FoundationExt
 import GPURendering
 import Metal
 import TrUAPIHost
@@ -17,7 +18,7 @@ public actor MaterialNoiseCache {
     /// Least recently used first.
     private var recentSeeds: [UInt32] = []
     /// Held weakly, so a texture evicted from `textures` is reused for as long as a caller still holds it.
-    private var weakTextures: [UInt32: WeakTexture] = [:]
+    private var weakTextures: [UInt32: WeakBox<MTLTexture>] = [:]
 
     init(generate: @escaping Generate = { materialNoise(seed: $0) }, upload: @escaping Upload) {
         self.generate = generate
@@ -30,7 +31,7 @@ public actor MaterialNoiseCache {
             return try await existing.value
         }
         removeReleasedTextures()
-        if let held = weakTextures[seed]?.texture {
+        if let held = weakTextures[seed]?.value {
             keep(seed, Task<MTLTexture, Error> { held })
             return held
         }
@@ -40,7 +41,7 @@ public actor MaterialNoiseCache {
         keep(seed, task)
         do {
             let texture = try await task.value
-            weakTextures[seed] = WeakTexture(texture)
+            weakTextures[seed] = WeakBox(texture)
             return texture
         } catch {
             forget(seed, ifStill: task)
@@ -73,7 +74,7 @@ private extension MaterialNoiseCache {
     }
 
     func removeReleasedTextures() {
-        weakTextures = weakTextures.filter { $0.value.texture != nil }
+        weakTextures = weakTextures.filter { $0.value.value != nil }
     }
 
     /// A failed texture is not kept, so the next request for its seed tries again. The seed may meanwhile have been

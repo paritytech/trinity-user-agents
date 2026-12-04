@@ -15,6 +15,7 @@ let package = Package(
     dependencies: [
         .package(name: "trinity-user-agents", path: "../../../.."),
         .package(path: "../GPURendering"),
+        .package(path: "../FoundationExt"),
         .package(path: "../PolkadotUI"),
         .package(path: "../IssueMonitoring"),
         .package(path: "../StructuredConcurrency"),
@@ -37,6 +38,7 @@ let package = Package(
             dependencies: [
                 .product(name: "TrUAPIHost", package: "trinity-user-agents"),
                 "GPURendering",
+                "FoundationExt",
                 "PolkadotUI",
                 "IssueMonitoring",
                 .product(name: "DesignSystem", package: "polkadot-app-design-system-ios"),
