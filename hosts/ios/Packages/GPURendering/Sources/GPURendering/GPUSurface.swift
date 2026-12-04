@@ -8,6 +8,7 @@ public struct GPUSurface: UIViewRepresentable {
     let renderable: GPURenderableProtocol
     let context: GPUContextProtocol
     let systemState: GPUSystemState
+    let motionInput: MotionInputProtocol
     let isVisible: Bool
     /// Changing it asks for one redraw, for content the renderable changed in place.
     let contentRevision: Int
@@ -19,6 +20,7 @@ public struct GPUSurface: UIViewRepresentable {
         renderable: GPURenderableProtocol,
         context: GPUContextProtocol,
         systemState: GPUSystemState,
+        motionInput: MotionInputProtocol = MotionInput.shared,
         isVisible: Bool = true,
         contentRevision: Int = 0,
         onStats: @escaping @MainActor (GPUFrameStats) -> Void = { _ in },
@@ -27,6 +29,7 @@ public struct GPUSurface: UIViewRepresentable {
         self.renderable = renderable
         self.context = context
         self.systemState = systemState
+        self.motionInput = motionInput
         self.isVisible = isVisible
         self.contentRevision = contentRevision
         self.onStats = onStats
@@ -34,7 +37,7 @@ public struct GPUSurface: UIViewRepresentable {
     }
 
     public func makeCoordinator() -> Coordinator {
-        Coordinator(context: context, systemState: systemState)
+        Coordinator(context: context, systemState: systemState, motionInput: motionInput)
     }
 
     public func makeUIView(context: Context) -> GPUSurfaceView {
@@ -76,6 +79,7 @@ public struct GPUSurface: UIViewRepresentable {
 
         private let context: GPUContextProtocol
         private let systemState: GPUSystemState
+        private let motionInput: MotionInputProtocol
         private weak var view: MTKView?
         private var isVisible = true
         private var decision = GPUFramePolicyInputs().decision
@@ -90,9 +94,10 @@ public struct GPUSurface: UIViewRepresentable {
         private var needsRedraw = true
         private var appliedBudgetLevel = GPUBudgetLevel.full
 
-        init(context: GPUContextProtocol, systemState: GPUSystemState) {
+        init(context: GPUContextProtocol, systemState: GPUSystemState, motionInput: MotionInputProtocol) {
             self.context = context
             self.systemState = systemState
+            self.motionInput = motionInput
             super.init()
             systemStateToken = systemState.observe { [weak self] in self?.apply() }
         }
@@ -215,7 +220,7 @@ private extension GPUSurface.Coordinator {
             return
         }
         guard motionToken == nil else { return }
-        motionToken = MotionInput.shared.observe { [weak self] reading in
+        motionToken = motionInput.observe { [weak self] reading in
             MainActor.assumeIsolated {
                 self?.latestMotion = reading
                 self?.needsRedraw = true
