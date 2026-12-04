@@ -390,7 +390,9 @@ pub fn requested_rotation(incoming: &IncomingSsoRequest) -> Option<(String, Rota
 fn refusal_answer(refusal: RotationRefusal) -> RotateSessionError {
 	match refusal {
 		RotationRefusal::Replaced => RotateSessionError::Replaced,
-		RotationRefusal::PairingEnded | RotationRefusal::NewKeysKnown => {
+		RotationRefusal::PairingEnded |
+		RotationRefusal::NewKeysKnown |
+		RotationRefusal::TooSoon => {
 			RotateSessionError::Rejected { reason: refusal.to_string() }
 		},
 	}

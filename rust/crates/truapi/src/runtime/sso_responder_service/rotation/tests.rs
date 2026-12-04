@@ -144,6 +144,12 @@ impl Pairing {
 	}
 }
 
+/// The change `rotate-1` of `peer`'s keys. Answering on replaced keys reads
+/// only which keys and request it was, not when it was served.
+fn first_change_of(peer: PairedSsoPeer) -> Replacement {
+	Replacement { peer, request_id: "rotate-1".to_string(), at: 0 }
+}
+
 fn change_request(pending: &PendingSessionRotation) -> Vec<RemoteMessage> {
 	vec![RemoteMessage::request(pending.message_id().to_string(), pending.request())]
 }
@@ -258,7 +264,7 @@ fn replaced_keys_get_only_the_same_answer_again() {
 	let pending = PendingSessionRotation::start(&pairing.host, "rotate-1".to_string()).unwrap();
 	pairing.deliver("rotate-1", change_request(&pending)).unwrap();
 	let copy = PendingSessionRotation::start(&pairing.host, "rotate-copy".to_string()).unwrap();
-	let replacement = Replacement { peer: pairing.peer, request_id: "rotate-1".to_string() };
+	let replacement = first_change_of(pairing.peer);
 	let device = pending.request();
 	let new_live = freshly_paired(PairedSsoPeer {
 		statement_account_id: device.statement_account_id,
@@ -548,7 +554,7 @@ fn the_real_resend_is_answered_past_the_refusal_cap() {
 
 	block_on(serving_new_keys.answer_replaced(
 		&pairing.responder,
-		&Replacement { peer: pairing.peer, request_id: "rotate-1".to_string() },
+		&first_change_of(pairing.peer),
 		&mut answered,
 		resend,
 	))

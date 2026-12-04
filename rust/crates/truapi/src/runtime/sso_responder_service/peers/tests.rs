@@ -236,3 +236,35 @@ fn a_pairing_knows_every_key_it_moved_away_from() {
 
 	assert_eq!(records.replaced_keys(peer(3)), vec![peer(2), peer(1)]);
 }
+
+/// Each change registers a statement allowance for its new keys, so keys a
+/// change made cannot change again within the interval, which bounds what a
+/// copy of the session spends. A pairing host changing its keys once a day
+/// never meets the limit, and a resend of the change that made the keys is
+/// still answered.
+#[test]
+fn keys_a_change_made_cannot_change_again_too_soon() {
+	let mut records = PeerRecords::new(PAIRED_AT);
+	records.paired(peer(1), PAIRED_AT);
+	records.rotate(peer(1), peer(2), "rotate-1", PAIRED_AT + DAY).unwrap();
+	let changed_at = PAIRED_AT + DAY;
+
+	assert_eq!(
+		[
+			records.check_rotation(
+				peer(2),
+				peer(3),
+				"rotate-2",
+				changed_at + MIN_KEY_CHANGE_INTERVAL_SECS - 1,
+			),
+			records.check_rotation(
+				peer(2),
+				peer(3),
+				"rotate-2",
+				changed_at + MIN_KEY_CHANGE_INTERVAL_SECS,
+			),
+			records.check_rotation(peer(1), peer(2), "rotate-1", changed_at + 1),
+		],
+		[Err(RotationRefusal::TooSoon), Ok(RotationCheck::New), Ok(RotationCheck::Recorded)]
+	);
+}
