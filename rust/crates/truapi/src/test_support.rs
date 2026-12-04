@@ -153,6 +153,8 @@ pub struct StubPlatform {
 	pub honour_reviews: Arc<Mutex<Vec<crate::platform::HonourReview>>>,
 	/// Every Honour sheet is declined instead of confirmed.
 	pub honour_declined: bool,
+	/// Runs as each Honour sheet is shown, before the sheet's answer.
+	pub on_honour_review: Option<Arc<dyn Fn() + Send + Sync>>,
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
@@ -287,6 +289,8 @@ pub struct StubPlatform {
 	/// manifest cache to answer while the stored permission decision is
 	/// unreadable cannot use the broad knob.
 	pub permission_storage_error: Option<&'static str>,
+	/// The chains this host builds as V5.
+	pub extension_versions: crate::platform::ExtensionVersionMap,
 }
 
 /// One product storage write as the platform saw it: namespaced key and bytes.
@@ -1498,7 +1502,14 @@ impl PlatformPermissions for StubPlatform {
 	}
 }
 
-impl crate::platform::ExtrinsicVersionHost for StubPlatform {}
+#[async_trait::async_trait]
+impl crate::platform::ExtrinsicVersionHost for StubPlatform {
+	async fn transaction_extension_versions(
+		&self,
+	) -> Result<crate::platform::ExtensionVersionMap, v01::GenericError> {
+		Ok(self.extension_versions.clone())
+	}
+}
 
 #[async_trait::async_trait]
 impl PlatformFeatures for StubPlatform {
@@ -2219,6 +2230,9 @@ impl UserConfirmation for StubPlatform {
 					.lock()
 					.expect("Honour review list mutex poisoned")
 					.push(review);
+				if let Some(hook) = &self.on_honour_review {
+					hook();
+				}
 				(None, !self.honour_declined)
 			},
 		};
