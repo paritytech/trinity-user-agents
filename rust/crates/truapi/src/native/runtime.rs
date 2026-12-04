@@ -187,10 +187,6 @@ impl NativeTrUApiHostRuntime {
 			"a freshly built runtime installs its Pocket face store once"
 		);
 		assert!(
-			runtime.workers().set_crash_observer(platform.clone()),
-			"a freshly built runtime installs its worker crash observer once"
-		);
-		assert!(
 			runtime.set_durable_work_observer(platform.clone()),
 			"a freshly built runtime installs its durable work observer once"
 		);
@@ -207,7 +203,7 @@ impl NativeTrUApiHostRuntime {
 			"a freshly built runtime installs its installation provider once"
 		);
 		assert!(
-			runtime.set_encrypted_storage(platform),
+			runtime.set_encrypted_storage(platform.clone()),
 			"a freshly built runtime installs its encrypted storage once"
 		);
 		runtime.start_core_services();
@@ -240,9 +236,7 @@ impl NativeTrUApiHostRuntime {
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		});
-		let opener: Arc<BoundWorkerOpener> = host.clone();
-		host.workers().bind_opener(&opener);
-		assert!(host.workers().install_engine(worker_engine));
+		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
 		Ok(host)
 	}
 
@@ -276,28 +270,24 @@ impl NativeTrUApiHostRuntime {
 			game_callbacks.map(|game| -> Arc<dyn crate::platform::GamePlatform> {
 				Arc::new(GameCallbackPlatform { game })
 			});
+		let actions = worker_execution.as_ref().map_or_else(Default::default, |execution| {
+			let rooms: Arc<dyn crate::runtime::worker_manager::WorkerChatRooms> = events.clone();
+			self.runtime.prepare_worker_actions(
+				execution,
+				chat.is_some(),
+				Some(Arc::downgrade(&rooms)),
+			)
+		});
 		let adapters = crate::host_core::ConnectionAdapters {
 			platform,
 			chat_platform: chat,
 			permission_status: Some(permission_status),
 			permission_grants: Arc::new(TemporaryPermissions::default()),
-			actions: worker_execution
-				.as_deref()
-				.map_or_else(Default::default, crate::runtime::worker_manager::actions),
+			actions,
 			pocket_platform: Some(Arc::new(self.pocket.clone())),
 			expanded_card: Some(expanded_card),
 			game_platform: game,
 		};
-		if let Some(execution) = &worker_execution {
-			let room_events: Arc<dyn crate::runtime::worker_manager::WorkerChatRooms> =
-				events.clone();
-			crate::host_core::configure_worker_chat(
-				&self.runtime,
-				execution,
-				adapters.chat_platform.is_some(),
-				Some(Arc::downgrade(&room_events)),
-			);
-		}
 		let transport = Arc::new(NativeExecutionTransport {
 			runtime: Arc::downgrade(&self.runtime),
 			worker: worker_execution.as_ref().map(Arc::downgrade),
@@ -1486,18 +1476,16 @@ impl super::ws_bridge::WsProductRuntimeFactory for Weak<NativeExecutionTransport
 			return None;
 		}
 		let runtime = transport.runtime.upgrade()?;
-		let connection = runtime.product_runtime_with(
-			transport.product.clone(),
-			transport.adapters.clone(),
-			sink,
-		);
-		if let Some(shared) = &transport.worker {
-			let execution = shared.upgrade()?;
-			crate::host_core::connect_worker(&execution, &connection);
-			if !execution.is_current() {
-				connection.dispose();
-				return None;
-			}
+		let adapters = transport.adapters.clone();
+		let Some(shared) = &transport.worker else {
+			return Some(runtime.product_runtime_with(transport.product.clone(), adapters, sink));
+		};
+		let execution = shared.upgrade()?;
+		let (connection, binding) = runtime.connect_worker(&execution, adapters, sink);
+		binding.connected();
+		if !execution.is_current() {
+			connection.dispose();
+			return None;
 		}
 		Some(connection)
 	}

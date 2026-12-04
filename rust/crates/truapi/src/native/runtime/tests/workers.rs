@@ -56,6 +56,32 @@ fn setup_with(
 	(runtime, views, ProductId::for_test("shared.dot"))
 }
 
+#[test]
+fn a_queued_start_receives_the_host_opener_during_installation() {
+	struct RecordOpener(mpsc::Sender<Arc<BoundWorkerOpener>>);
+	impl WorkerEngine for RecordOpener {
+		fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+			self.0.send(attempt.opener().unwrap()).unwrap();
+			Arc::new(|| {})
+		}
+	}
+
+	let (opener, _, product) = setup();
+	let (config, _) = crate::test_support::runtime_config(product.as_str());
+	let runtime = HostRuntime::<crate::PairingHost>::new(
+		Arc::new(crate::test_support::StubPlatform::default()),
+		config,
+		Spawner::for_test(),
+	);
+	let _claim = runtime.hold_worker(&product).unwrap();
+	let (sender, received) = mpsc::channel();
+	let opener: Arc<BoundWorkerOpener> = opener;
+	runtime
+		.workers()
+		.install_host_engine(opener.clone(), Arc::new(RecordOpener(sender)), None);
+	assert!(Arc::ptr_eq(&received.try_recv().unwrap(), &opener));
+}
+
 fn open(attempt: &WorkerAttempt) -> Result<Arc<NativeProductExecution>, HostRejection> {
 	let callbacks = Arc::new(EventCallbacks::new());
 	attempt.open_execution(ExecutionCallbacks {

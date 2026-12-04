@@ -392,6 +392,50 @@ impl<Role: HostRole> HostRuntime<Role> {
 		Some(worker_product_runtime(self, &execution, sink))
 	}
 
+	pub(crate) fn prepare_worker_actions(
+		&self,
+		execution: &crate::WorkerExecution,
+		chat_supported: bool,
+		rooms: Option<std::sync::Weak<dyn crate::runtime::worker_manager::WorkerChatRooms>>,
+	) -> ConnectionActions {
+		crate::runtime::worker_manager::configure_chat(
+			execution,
+			self.role.host_session().session_state(),
+			chat_supported,
+			rooms,
+		);
+		crate::runtime::worker_manager::actions(execution)
+	}
+
+	pub(crate) fn connect_worker(
+		&self,
+		execution: &Arc<crate::WorkerExecution>,
+		adapters: ConnectionAdapters,
+		sink: Arc<dyn FrameSink>,
+	) -> (ProductRuntime, Arc<crate::runtime::worker_manager::WorkerConnection>) {
+		let context =
+			ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
+		let product = self.connect_product(context, adapters, sink);
+		let revoked = crate::runtime::worker_manager::revocation(execution);
+		product.transport.worker_revoked.get_or_init(|| revoked.clone());
+		let socket = product.worker_socket.get_or_init(|| {
+			Arc::new(WorkerSocket {
+				control: product.control(),
+				activity: product.activity.clone(),
+			})
+		});
+		let binding = product
+			.admin
+			.product_runtime
+			.connection()
+			.bind_worker(execution, socket, product.disposed.clone())
+			.clone();
+		if revoked.load(Ordering::Acquire) {
+			product.dispose();
+		}
+		(product, binding)
+	}
+
 	fn connect_product(
 		&self,
 		product: ProductContext,
@@ -1985,55 +2029,11 @@ pub fn worker_product_runtime<Role: HostRole>(
 	execution: &Arc<crate::WorkerExecution>,
 	sink: Arc<dyn FrameSink>,
 ) -> ProductRuntime {
-	let adapters = ConnectionAdapters::with_actions(
-		&host.services,
-		crate::runtime::worker_manager::actions(execution),
-	);
-	configure_worker_chat(host, execution, adapters.chat_platform.is_some(), None);
-	let product =
-		ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
-	let runtime = host.connect_product(product, adapters, sink);
-	bind_worker_connection(&runtime, execution);
-	runtime
-}
-
-pub fn configure_worker_chat<Role: HostRole>(
-	host: &HostRuntime<Role>,
-	execution: &crate::WorkerExecution,
-	supported: bool,
-	rooms: Option<std::sync::Weak<dyn crate::runtime::worker_manager::WorkerChatRooms>>,
-) {
-	crate::runtime::worker_manager::configure_chat(
-		execution,
-		host.role.host_session().session_state(),
-		supported,
-		rooms,
-	);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn connect_worker(execution: &Arc<crate::WorkerExecution>, runtime: &ProductRuntime) {
-	bind_worker_connection(runtime, execution).connected();
-}
-
-fn bind_worker_connection<'a>(
-	product: &'a ProductRuntime,
-	execution: &Arc<crate::WorkerExecution>,
-) -> &'a Arc<crate::runtime::worker_manager::WorkerConnection> {
-	let revoked = crate::runtime::worker_manager::revocation(execution);
-	product.transport.worker_revoked.get_or_init(|| revoked.clone());
-	let socket = product.worker_socket.get_or_init(|| {
-		Arc::new(WorkerSocket { control: product.control(), activity: product.activity.clone() })
-	});
-	let binding = product.admin.product_runtime.connection().bind_worker(
-		execution,
-		socket,
-		product.disposed.clone(),
-	);
-	if revoked.load(Ordering::Acquire) {
-		product.dispose();
-	}
-	binding
+	let actions =
+		host.prepare_worker_actions(execution, host.services.chat_platform.is_some(), None);
+	let adapters = ConnectionAdapters::with_actions(&host.services, actions);
+	let (product, _) = host.connect_worker(execution, adapters, sink);
+	product
 }
 
 impl ProductRuntimeControl {

@@ -459,12 +459,18 @@ impl WorkerManager {
 		self.crash_observer.set(observer).is_ok()
 	}
 
-	/// Bind the platform transport factory before queued starts are delivered.
-	pub(crate) fn bind_opener(&self, host: &Arc<BoundWorkerOpener>) {
-		assert!(
-			self.opener.set(Arc::downgrade(host)).is_ok(),
-			"a host binds its worker opener once"
-		);
+	/// Queued starts may open their execution as soon as the engine is installed.
+	pub(crate) fn install_host_engine(
+		&self,
+		opener: Arc<BoundWorkerOpener>,
+		engine: Arc<dyn WorkerEngine>,
+		crash_observer: Option<Arc<dyn WorkerCrashObserver>>,
+	) {
+		if let Some(observer) = crash_observer {
+			assert!(self.set_crash_observer(observer));
+		}
+		assert!(self.opener.set(Arc::downgrade(&opener)).is_ok());
+		assert!(self.install_engine(engine));
 	}
 
 	/// Install the engine once and deliver requests queued before installation.

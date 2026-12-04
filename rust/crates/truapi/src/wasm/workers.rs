@@ -20,18 +20,11 @@ impl WorkerCallbacks {
 	}
 
 	pub fn install<Role: HostRole + Send + Sync + 'static>(self, host: &Arc<HostRuntime<Role>>) {
-		let manager = host.workers();
-		if let Some(crashing) = self.crashing {
-			let observer = WebCrashObserver(SendWrapper::new(crashing));
-			assert!(manager.set_crash_observer(Arc::new(observer)));
-		}
-		let opener: Arc<BoundWorkerOpener> = host.clone();
-		manager.bind_opener(&opener);
-		let engine = WebWorkerEngine(SendWrapper::new(self.start));
-		assert!(
-			manager.install_engine(Arc::new(engine)),
-			"each host installs its worker engine once"
-		);
+		let crash_observer = self.crashing.map(|callback| -> Arc<dyn WorkerCrashObserver> {
+			Arc::new(WebCrashObserver(SendWrapper::new(callback)))
+		});
+		let engine = Arc::new(WebWorkerEngine(SendWrapper::new(self.start)));
+		host.workers().install_host_engine(host.clone(), engine, crash_observer);
 	}
 }
 
