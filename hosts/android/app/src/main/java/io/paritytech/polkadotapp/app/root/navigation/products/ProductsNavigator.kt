@@ -28,10 +28,8 @@ class ProductsNavigator @Inject constructor(
     private val navigationHolder: NavigationHolder,
     private val dispatchers: CoroutineDispatchers,
 ) : BaseNavigator(navigationHolder), ProductsRouter {
-    override suspend fun openSignTransaction() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_transactionSignBottomSheet)
-        isCurrentDestination(R.id.transactionSignBottomSheet)
-    }
+    override suspend fun openSignTransaction() =
+        openSheet(R.id.action_global_to_transactionSignBottomSheet, R.id.transactionSignBottomSheet)
 
     override suspend fun closeSignTransaction() = closeIfShowing(R.id.transactionSignBottomSheet)
 
@@ -97,10 +95,8 @@ class ProductsNavigator @Inject constructor(
         performNavigation(R.id.action_global_to_topUpRequestBottomSheet)
     }
 
-    override suspend fun openTrUAPIConfirmation() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_truapiConfirmationBottomSheet)
-        isCurrentDestination(R.id.truapiConfirmationBottomSheet)
-    }
+    override suspend fun openTrUAPIConfirmation() =
+        openSheet(R.id.action_global_to_truapiConfirmationBottomSheet, R.id.truapiConfirmationBottomSheet)
 
     override suspend fun closeTrUAPIConfirmation() = closeIfShowing(R.id.truapiConfirmationBottomSheet)
 
@@ -181,6 +177,15 @@ class ProductsNavigator @Inject constructor(
     }
 
     override suspend fun closeTrUAPIProductScan() = closeIfShowing(R.id.truapiProductScanBottomSheet)
+
+    /**
+     * Returns whether the sheet opened. Navigation does nothing, without an error, while the app is off screen:
+     * the fragment manager has saved its state, or no activity is attached.
+     */
+    private suspend fun openSheet(actionId: Int, destinationId: Int) = withContext(dispatchers.main) {
+        performNavigation(actionId)
+        isCurrentDestination(destinationId)
+    }
 
     /**
      * Closes the prompt only when it is on top, so a sheet over it stays. A prompt under another
