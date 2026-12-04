@@ -29,7 +29,7 @@ use crate::{
 /// The longest a confirmed vote or clear takes from the confirmation until
 /// its transaction is built. Status reads wait for it, so it stays under
 /// their three-minute timeout.
-pub(super) const HONOUR_REGISTRATION_TIMEOUT: Duration = Duration::from_mins(2);
+pub const HONOUR_REGISTRATION_TIMEOUT: Duration = Duration::from_mins(2);
 
 impl From<StatementAllowanceError> for HonourError {
 	fn from(error: StatementAllowanceError) -> Self {
@@ -149,7 +149,7 @@ impl WalletAccountHolder {
 			Err(reason) => return notify(reason).await,
 		};
 
-		prompt(review(HonourSheet::Confirm { removed: planned.removed })).await?;
+		prompt(review(HonourSheet::Confirm { removal: planned.removal })).await?;
 		let _registration = self.honour_registrations.lock().await;
 		let point = planned.point;
 		let extrinsic = async {
@@ -229,7 +229,7 @@ impl WalletAccountHolder {
 	/// Replaces the time a confirmed vote or clear may take until its
 	/// transaction is built.
 	#[cfg(test)]
-	pub(crate) fn set_honour_registration_timeout(&self, timeout: Duration) {
+	pub fn set_honour_registration_timeout(&self, timeout: Duration) {
 		*self
 			.honour_registration_timeout
 			.lock()

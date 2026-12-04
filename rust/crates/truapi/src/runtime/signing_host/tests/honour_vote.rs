@@ -114,8 +114,8 @@ fn up_vote_on_chess() -> String {
 	let key = [twox_128(b"Honour").as_slice(), &twox_128(b"Points"), &blake2_128(&point), &point]
 		.concat();
 	// The pallet's vote struct, whose direction 0 is `Honourable`.
-	let cast_at = CHAIN_NOW_MILLIS / 1000 - 86_400;
-	let vote = [subject.as_slice(), &subject_alias, &[0], &cast_at.to_le_bytes()].concat();
+	let vote_time = CHAIN_NOW_MILLIS / 1000 - 86_400;
+	let vote = [subject.as_slice(), &subject_alias, &[0], &vote_time.to_le_bytes()].concat();
 	let changes = [[format!("0x{}", hex::encode(key)), format!("0x{}", hex::encode(vote))]];
 	serde_json::json!([{ "block": "0x01", "changes": changes }]).to_string()
 }
@@ -441,7 +441,7 @@ fn vote_confirmation_pending_status() {
 	let up = HonourAction::Vote(HonourDirection::Up);
 	assert_eq!(
 		(vote_result, honour_sheets(&platform), first_status(&runtime)),
-		(Ok(()), vec![(up, HonourSheet::Confirm { removed: None })], pending_up_vote()),
+		(Ok(()), vec![(up, HonourSheet::Confirm { removal: None })], pending_up_vote()),
 	);
 }
 
@@ -482,7 +482,7 @@ fn vote_decline_without_registration() {
 		(vote_result, honour_sheets(&platform), first_status(&runtime)),
 		(
 			vote_failure(v01::HostHonourVoteError::Declined),
-			vec![(HonourAction::Vote(HonourDirection::Up), HonourSheet::Confirm { removed: None })],
+			vec![(HonourAction::Vote(HonourDirection::Up), HonourSheet::Confirm { removal: None })],
 			no_status(),
 		)
 	);
@@ -562,21 +562,21 @@ fn status_read_during_registration_wait() {
 	let (_dir, runtime) = active_runtime(platform.clone());
 	let cx = CallContext::default();
 
-	let (status_waited, status, vote_result) = run_with_timeout(async {
+	let (is_status_late, status, vote_result) = run_with_timeout(async {
 		let mut vote = pin!(Honour::vote(&runtime, &cx, vote_request()));
 		wait_during(&mut vote, || registration_read_waits(&platform)).await;
 		let status = pin!(read_first_status(&runtime));
 		let delay = futures_timer::Delay::new(Duration::from_millis(200));
 		let early_status = future::select(status, delay).await;
 		release.send(()).expect("the registration stopped waiting for the gate");
-		let (status_waited, status) = match early_status {
+		let (is_status_late, status) = match early_status {
 			Either::Left((status, _)) => (false, status),
 			Either::Right(((), status)) => (true, status.await),
 		};
-		(status_waited, status, vote.await.map(drop))
+		(is_status_late, status, vote.await.map(drop))
 	});
 
-	assert_eq!((status_waited, status, vote_result), (true, pending_up_vote(), Ok(())));
+	assert_eq!((is_status_late, status, vote_result), (true, pending_up_vote(), Ok(())));
 }
 
 /// The work between the confirmation and the registration has a deadline, so
@@ -635,6 +635,6 @@ fn vote_after_call_drop() {
 
 	assert_eq!(
 		honour_sheets(&platform),
-		[(HonourAction::Vote(HonourDirection::Up), HonourSheet::Confirm { removed: None })]
+		[(HonourAction::Vote(HonourDirection::Up), HonourSheet::Confirm { removal: None })]
 	);
 }

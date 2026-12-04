@@ -4,7 +4,7 @@
 use truapi::latest::HonourDirection;
 
 use super::{HonourRuntime, PointInfo};
-use crate::platform::{HonourNotice, HonourRemovedVote};
+use crate::platform::{HonourNotice, HonourVoteRemoval};
 
 /// The point a vote or clear uses, and the user's vote it removes.
 #[derive(Debug, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub struct PointChoice {
 	/// The point to use.
 	pub point: u8,
 	/// The user's vote that the point contains now, if any.
-	pub removed: Option<HonourRemovedVote>,
+	pub removal: Option<HonourVoteRemoval>,
 }
 
 /// The point and subject aliases of a vote or clear that has no final
@@ -72,7 +72,7 @@ impl UserPoints<'_> {
 			.filter(|(_, (alias, _))| !self.point_in_progress(alias))
 			.map(|(point, (_, info))| (point, info.as_ref()));
 		if let Some((point, _)) = candidates.clone().find(|(_, info)| info.is_none()) {
-			return Ok(PointChoice { point, removed: None });
+			return Ok(PointChoice { point, removal: None });
 		}
 		let used = candidates.filter_map(|(point, info)| Some((point, info?)));
 		let movable = used
@@ -80,10 +80,10 @@ impl UserPoints<'_> {
 			.filter(|(_, info)| self.available_at(info.last_used_at()) <= self.now)
 			.min_by_key(|(_, info)| (matches!(info, PointInfo::Vote { .. }), info.last_used_at()));
 		match movable {
-			Some((point, PointInfo::Cleared { .. })) => Ok(PointChoice { point, removed: None }),
+			Some((point, PointInfo::Cleared { .. })) => Ok(PointChoice { point, removal: None }),
 			Some((point, PointInfo::Vote { direction, last_used_at, .. })) => Ok(PointChoice {
 				point,
-				removed: Some(HonourRemovedVote::OtherSubject {
+				removal: Some(HonourVoteRemoval::OtherSubject {
 					direction: *direction,
 					vote_time: *last_used_at,
 				}),
@@ -123,7 +123,7 @@ impl UserPoints<'_> {
 		}
 		Ok(PointChoice {
 			point: vote.point,
-			removed: Some(HonourRemovedVote::ThisSubject {
+			removal: Some(HonourVoteRemoval::ThisSubject {
 				direction: vote.direction,
 				vote_time: vote.last_used_at,
 			}),

@@ -28,7 +28,7 @@ use crate::{
 
 /// How long a pass waits for a chain's heads before it skips that chain, so
 /// one unresponsive node doesn't stop the passes of the other chains.
-pub(super) const HEADS_READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub const HEADS_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why a domain was left undecided for a pass.
 #[derive(Debug, thiserror::Error)]
