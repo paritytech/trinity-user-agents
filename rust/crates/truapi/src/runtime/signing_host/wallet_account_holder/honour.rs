@@ -2,6 +2,9 @@
 //! [`WalletAccountHolder::submit_honour`] and
 //! [`WalletAccountHolder::read_honour_status`].
 
+use core::{pin::pin, time::Duration};
+
+use futures::future::{self, Either};
 use tracing::warn;
 use truapi::latest::{HonourAction, HonourSubject, HostHonourStatusSubscribeItem};
 
@@ -11,6 +14,7 @@ use crate::{
 	platform::{HonourNotice, HonourReview, HonourSheet, UserConfirmationReview},
 	runtime::{
 		authority::{AccountHolder, AccountInvocation, ReviewPrompt, honour_caller},
+		authority_cancellation_error,
 		honour::{
 			BestowCallArgs, ClearCallArgs, HonourAuthExtension, HonourChain, HonourLedger,
 			HonourRecord, HonourRuntime, RegisterError, Subject, UserPoints, point_context,
@@ -22,6 +26,10 @@ use crate::{
 		},
 	},
 };
+
+/// The longest a confirmed vote or clear takes to register. Status reads wait
+/// for it, so it stays under their three-minute timeout.
+const HONOUR_REGISTRATION_TIMEOUT: Duration = Duration::from_mins(2);
 
 impl From<StatementAllowanceError> for HonourError {
 	fn from(error: StatementAllowanceError) -> Self {
@@ -86,6 +94,11 @@ impl WalletAccountHolder {
 		let subject_id = subject.id();
 		let subject_alias = alias(subject_context(&subject_id))?;
 		let _one_at_a_time = self.honour_submissions.lock().await;
+		// A cancelled call queued behind another one's sheet stops here, before
+		// its chain reads.
+		if let Some(reason) = invocation.call.cancel().reason() {
+			return Err(authority_cancellation_error(invocation.call, reason).into());
+		}
 		let status = ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)?;
 		if matches!(
 			status,
@@ -139,49 +152,59 @@ impl WalletAccountHolder {
 		};
 
 		prompt(review(HonourSheet::Confirm { removed: planned.removed })).await?;
-		self.require_current_session(invocation.session)?;
-
-		let revision = ring::read_ring_revision(
-			people.rpc(),
-			&metadata,
-			PersonhoodCollection::People,
-			ring.ring_index,
-			&ring.block_hash,
-		)
-		.await?;
-		let call_valid_from = chain.read_now().await?;
-		let target = people.extrinsic_target(&self.services.extrinsics);
-		let builder = target.extrinsics.build_mortal_extrinsic(target.genesis);
-		let point = planned.point;
-		let (builder, contexts) = match operation.action {
-			HonourAction::Vote(direction) => {
-				let (pallet, call) = BestowCallArgs::CALL;
-				let args = BestowCallArgs::new(subject_id, point, direction, call_valid_from);
-				let contexts = vec![subject_context(&subject_id), point_context(point)];
-				(builder.with_call_args(pallet, call, args), contexts)
-			},
-			HonourAction::Clear => {
-				let (pallet, call) = ClearCallArgs::CALL;
-				let args = ClearCallArgs::new(point, call_valid_from);
-				(builder.with_call_args(pallet, call, args), vec![point_context(point)])
-			},
+		let _registration = self.honour_registrations.lock().await;
+		let registration = async {
+			self.require_current_session(invocation.session)?;
+			let revision = ring::read_ring_revision(
+				people.rpc(),
+				&metadata,
+				PersonhoodCollection::People,
+				ring.ring_index,
+				&ring.block_hash,
+			)
+			.await?;
+			let call_valid_from = chain.read_now().await?;
+			let target = people.extrinsic_target(&self.services.extrinsics);
+			let builder = target.extrinsics.build_mortal_extrinsic(target.genesis);
+			let point = planned.point;
+			let (builder, contexts) = match operation.action {
+				HonourAction::Vote(direction) => {
+					let (pallet, call) = BestowCallArgs::CALL;
+					let args = BestowCallArgs::new(subject_id, point, direction, call_valid_from);
+					let contexts = vec![subject_context(&subject_id), point_context(point)];
+					(builder.with_call_args(pallet, call, args), contexts)
+				},
+				HonourAction::Clear => {
+					let (pallet, call) = ClearCallArgs::CALL;
+					let args = ClearCallArgs::new(point, call_valid_from);
+					(builder.with_call_args(pallet, call, args), vec![point_context(point)])
+				},
+			};
+			let extension =
+				HonourAuthExtension { signer: &signer, ring: &ring, revision, contexts: &contexts };
+			let extrinsic = builder
+				.with_extension(extension)
+				.build()
+				.await
+				.map_err(StatementAllowanceError::from)?;
+			let record = HonourRecord {
+				action: operation.action,
+				point_alias: points[usize::from(point)].0,
+				subject_alias,
+			};
+			ledger.register(&product, record, extrinsic).await.map_err(|error| match error {
+				RegisterError::InProgress => HonourError::InProgress,
+				RegisterError::Ledger(reason) => HonourError::HostFailure { reason },
+			})
 		};
-		let extension =
-			HonourAuthExtension { signer: &signer, ring: &ring, revision, contexts: &contexts };
-		let extrinsic = builder
-			.with_extension(extension)
-			.build()
-			.await
-			.map_err(StatementAllowanceError::from)?;
-		let record = HonourRecord {
-			action: operation.action,
-			point_alias: points[usize::from(point)].0,
-			subject_alias,
-		};
-		ledger.register(&product, record, extrinsic).await.map_err(|error| match error {
-			RegisterError::InProgress => HonourError::InProgress,
-			RegisterError::Ledger(reason) => HonourError::HostFailure { reason },
-		})
+		let deadline = futures_timer::Delay::new(HONOUR_REGISTRATION_TIMEOUT);
+		match future::select(pin!(registration), deadline).await {
+			Either::Left((registration_result, _)) => registration_result,
+			Either::Right(((), _)) => {
+				warn!("Honour registration did not finish after the user's confirmation");
+				Err(HonourError::Unreachable)
+			},
+		}
 	}
 
 	/// The status of the latest vote or clear of the calling product on
@@ -197,6 +220,7 @@ impl WalletAccountHolder {
 		let signer = self.personhood_signer(invocation.session).await?;
 		let subject_alias =
 			signer.alias(PersonhoodCollection::People, &subject_context(&subject.id()))?;
+		let _registration = self.honour_registrations.lock().await;
 		ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)
 	}
 

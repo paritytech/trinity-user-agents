@@ -24,7 +24,9 @@ pub trait Honour: Send + Sync {
 	/// Shows the user a sheet for a vote on a subject, and submits the vote
 	/// once they confirm.
 	///
-	/// Returns once the vote is submitted. `statusSubscribe` follows it.
+	/// Returns once the vote is submitted. `statusSubscribe` follows it. A
+	/// cancel stops the call only until the user confirms: after that the host
+	/// still submits the vote, and `statusSubscribe` reports it.
 	///
 	/// ```ts
 	/// import { asProductId } from "@parity/truapi";
@@ -48,7 +50,8 @@ pub trait Honour: Send + Sync {
 	/// Shows the user a sheet to withdraw their vote on a subject, and submits
 	/// the clear once they confirm.
 	///
-	/// Returns once the clear is submitted. `statusSubscribe` follows it.
+	/// Returns once the clear is submitted. `statusSubscribe` follows it. As
+	/// with `vote`, a cancel after the user confirms does not stop the clear.
 	///
 	/// ```ts
 	/// import { asProductId } from "@parity/truapi";
