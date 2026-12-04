@@ -45,7 +45,7 @@ enum class HonourDirectionScale {
 
 /** `Ok(())` of a submitted vote or clear. */
 @Serializable
-class HonourSubmittedScale
+class HonourSubmissionScale
 
 @Serializable
 sealed class HonourStatusScale {

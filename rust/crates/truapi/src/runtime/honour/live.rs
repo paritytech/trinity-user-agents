@@ -11,7 +11,7 @@ use truapi::latest::{HonourAction, HonourDirection, HonourSubject, HostHonourSta
 
 use super::{
 	BestowCallArgs, HonourAuthExtension, HonourChain, HonourLedger, HonourRecord, PointInfo,
-	Subject, UserPoints, point_context, subject_context, with_honour,
+	UserPoints, point_context, subject_context, subject_id, with_honour,
 };
 use crate::{
 	ProductId,
@@ -65,8 +65,7 @@ async fn live_vote_finality_and_point_record() {
 
 	let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
 	let name = format!("honour-live-{}.dot", now.as_secs());
-	let subject = Subject::try_new(&HonourSubject::Product(name.parse().unwrap())).unwrap();
-	let subject_id = subject.id();
+	let subject_id = subject_id(&HonourSubject::Product(name.parse().unwrap())).unwrap();
 	let subject_alias = signer.alias(PEOPLE, &subject_context(&subject_id)).unwrap();
 	let point_aliases = (0..=u8::MAX)
 		.map(|point| signer.alias(PEOPLE, &point_context(point)).unwrap())

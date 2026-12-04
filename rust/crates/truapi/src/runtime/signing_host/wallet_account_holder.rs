@@ -85,6 +85,11 @@ pub struct WalletAccountHolder {
 	/// one rather than the one before it.
 	#[cfg(not(target_arch = "wasm32"))]
 	honour_registrations: futures::lock::Mutex<()>,
+	/// How long an Honour vote or clear may take from the user's
+	/// confirmation until its transaction is built, before it fails with
+	/// `Unreachable`.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_registration_timeout: Mutex<core::time::Duration>,
 }
 
 #[derive(Default)]
@@ -231,6 +236,8 @@ impl WalletAccountHolder {
 			honour_submissions: futures::lock::Mutex::new(()),
 			#[cfg(not(target_arch = "wasm32"))]
 			honour_registrations: futures::lock::Mutex::new(()),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_registration_timeout: Mutex::new(honour::HONOUR_REGISTRATION_TIMEOUT),
 		}
 	}
 

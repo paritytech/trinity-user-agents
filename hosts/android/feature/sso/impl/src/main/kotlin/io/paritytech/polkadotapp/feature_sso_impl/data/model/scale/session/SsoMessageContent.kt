@@ -196,7 +196,7 @@ sealed class SsoMessageContent {
     @EnumIndex(28)
     class HonourResponse(
         val respondingTo: SsoSessionRequestId,
-        val payload: BSResult<HonourSubmittedScale, HonourErrorScale>,
+        val payload: BSResult<HonourSubmissionScale, HonourErrorScale>,
     ) : SsoMessageContent()
 
     @Serializable

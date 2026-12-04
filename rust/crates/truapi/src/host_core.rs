@@ -1477,8 +1477,8 @@ fn start_durable_engine(
 }
 
 /// The durable transaction engine over `db`, reading and submitting through
-/// the runtime's chain connections. It serves PGAS claims, and NFT transfers
-/// when an Asset Hub genesis is configured.
+/// the runtime's chain connections. It serves the domains
+/// [`durable_registry`] registers.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_engine(
 	services: &RuntimeServices,

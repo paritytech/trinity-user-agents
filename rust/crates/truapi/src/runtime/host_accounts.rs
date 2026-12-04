@@ -36,8 +36,8 @@ use crate::{
 		session::SessionInfo,
 	},
 	platform::{
-		CrossProductSignatureKind, PermissionAuthorizationStatus, Platform, ProductContext,
-		ProductId, ProductSubtreeReview, ResourceAllocationReview, SignVrfReview,
+		CrossProductSignatureKind, PermissionAuthorizationStatus, ProductContext, ProductId,
+		ProductSubtreeReview, ResourceAllocationReview, SignVrfReview,
 		StatementStoreProductSignReview, UserConfirmationReview,
 	},
 };
@@ -674,17 +674,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 		connection: &ProductConnection,
 		review: UserConfirmationReview,
 	) -> Result<(), AuthorityError> {
-		let platform = connection.platform.as_ref();
-		confirm_local(
-			&*self.holder,
-			&self.consent,
-			cx,
-			session,
-			&connection.product,
-			platform,
-			review,
-		)
-		.await
+		self.holder.require_current_session(session)?;
+		let caller = AccountCaller::Local { product: &connection.product };
+		self.consent.review(cx, caller, connection.platform.as_ref(), review).await
 	}
 
 	/// Confirm a signature with one of `owner`'s accounts, once per kind for
@@ -1130,10 +1122,10 @@ impl<H: AccountHolder> HostAccounts<H> {
 	/// the key. Once the user confirms, the host still submits the vote or
 	/// clear when the product cancels the call.
 	pub async fn honour(
-		&self,
+		self: &Arc<Self>,
 		session: &AuthoritySession,
 		cx: &CallContext,
-		connection: &ProductConnection,
+		connection: &Arc<ProductConnection>,
 		operation: HonourOperation,
 	) -> Result<(), HonourError> {
 		let cx = super::remote_authority_context_with_default(
@@ -1143,22 +1135,17 @@ impl<H: AccountHolder> HostAccounts<H> {
 		if let Some(reason) = cx.cancel().reason() {
 			return Err(super::authority_cancellation_error(&cx, reason).into());
 		}
-		let (holder, consent, session) =
-			(self.holder.clone(), self.consent.clone(), session.clone());
-		let (product, platform, task_cx) =
-			(connection.product.clone(), connection.platform.clone(), cx.clone());
+		let (accounts, connection, session, task_cx) =
+			(self.clone(), connection.clone(), session.clone(), cx.clone());
 		let (sender, outcome) = oneshot::channel();
 		// A cancel ends only this call's wait for the task. The prompt shares
 		// the cancel token, so a cancel before the user confirms still ends it.
 		self.services.spawner.spawn(async move {
 			let prompt = |review| -> BoxFuture<'_, Result<(), AuthorityError>> {
-				let platform = platform.as_ref();
-				Box::pin(confirm_local(
-					&*holder, &consent, &task_cx, &session, &product, platform, review,
-				))
+				Box::pin(accounts.confirm(&task_cx, &session, &connection, review))
 			};
-			let invocation = local_invocation(&task_cx, &session, &product);
-			let _ = sender.send(holder.honour(invocation, operation, &prompt).await);
+			let invocation = local_invocation(&task_cx, &session, &connection.product);
+			let _ = sender.send(accounts.holder.honour(invocation, operation, &prompt).await);
 		});
 		let outcome = outcome.map(|outcome| {
 			outcome.unwrap_or_else(|_| {
@@ -1367,19 +1354,6 @@ fn local_invocation<'a>(
 	product: &'a ProductContext,
 ) -> AccountInvocation<'a> {
 	AccountInvocation { call: cx, session, caller: AccountCaller::Local { product } }
-}
-
-async fn confirm_local<H: AccountHolder>(
-	holder: &H,
-	consent: &ProductConsent,
-	cx: &CallContext,
-	session: &AuthoritySession,
-	product: &ProductContext,
-	platform: &dyn Platform,
-	review: UserConfirmationReview,
-) -> Result<(), AuthorityError> {
-	holder.require_current_session(session)?;
-	consent.review(cx, AccountCaller::Local { product }, platform, review).await
 }
 
 /// Cancels its token when dropped while it still contains one.

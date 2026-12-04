@@ -16,8 +16,8 @@ use crate::{
 /// The host casts and clears votes with the personhood key after the user
 /// confirms them on a sheet. The product receives only the status, never a
 /// proof or an alias. A paired host forwards the calls to the device with the
-/// personhood key. A host without Honour on its People chain answers
-/// `Unsupported`.
+/// personhood key. On a host without Honour on its People chain, `vote` and
+/// `clear` answer `Unsupported` and `statusSubscribe` reports `None`.
 #[wire_trait(id = 27)]
 #[async_trait::async_trait]
 pub trait Honour: Send + Sync {
@@ -70,8 +70,8 @@ pub trait Honour: Send + Sync {
 		Err(CallError::unavailable())
 	}
 
-	/// Follow the latest vote or clear on a subject that this product started
-	/// on this host.
+	/// Follow the latest vote or clear by this product on a subject, started
+	/// on the device with the personhood key or on any host paired with it.
 	///
 	/// Emits the current status first, so a caller that reloads re-attaches,
 	/// then each change. Ends after `None`, `Done` or `Failed`, which change

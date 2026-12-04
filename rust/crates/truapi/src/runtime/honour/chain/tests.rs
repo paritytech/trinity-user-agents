@@ -1,26 +1,123 @@
+use scale_info::{
+	PortableRegistryBuilder, Type, TypeDefArray, TypeDefPrimitive,
+	build::{Fields, FieldsBuilder, NamedFields, Variants},
+	form::PortableForm,
+};
 use truapi::latest::HonourDirection;
 
-use super::{HonourPallet, HonourRuntime, PointInfo, decode_point, point_context, subject_context};
-use crate::runtime::statement_allowance::extension::Metadata;
+use super::{
+	HonourPallet, HonourRuntime, PointInfo, decode_point, point_context, points_layout,
+	subject_context,
+};
+use crate::{
+	runtime::statement_allowance::extension::Metadata,
+	test_support::{PEOPLE_METADATA, PEOPLE_METADATA_WITHOUT_HONOUR},
+};
 
-/// People metadata with the `Honour` pallet from before individuality-community
-/// PR 257.
-const PEOPLE_METADATA: &[u8] =
-	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata-v16.scale");
+/// `Honour.Points` value types as runtimes declare them.
+enum Layout {
+	/// A runtime without `clear`.
+	Vote,
+	/// A runtime with `clear`.
+	Point,
+	/// A vote whose subject alias comes before its subject.
+	AliasFirstVote,
+	/// A point whose cleared variant stores another field.
+	PointWithOtherClearField,
+	/// A primitive `u64`.
+	U64,
+}
 
-/// People metadata from before the runtime gained the `Honour` pallet.
-const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
-	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata.scale");
+/// The runtime [`points_layout`] finds for `Points` values of `layout`.
+fn layout_of(layout: Layout) -> Option<HonourRuntime> {
+	let mut builder = PortableRegistryBuilder::new();
+	let primitive = |builder: &mut PortableRegistryBuilder, primitive| {
+		builder.register_type(Type::new(Default::default(), [], primitive, vec![]))
+	};
+	let u8_id = primitive(&mut builder, TypeDefPrimitive::U8);
+	let u64_id = primitive(&mut builder, TypeDefPrimitive::U64);
+	let bytes_id = builder.register_type(Type::new(
+		Default::default(),
+		[],
+		TypeDefArray::new(32, u8_id.into()),
+		vec![],
+	));
+	let path = |ident: &str| scale_info::Path::from_segments_unchecked([ident.to_owned()]);
+	let direction_id = builder.register_type(
+		Type::builder_portable().path(path("Direction")).variant(
+			Variants::new()
+				.variant_unit("Honourable".to_owned(), 0)
+				.variant_unit("Dishonourable".to_owned(), 1),
+		),
+	);
+	let field = |fields: FieldsBuilder<PortableForm, NamedFields>, name: &str, ty: u32| {
+		fields.field_portable(|field| field.name(name.to_owned()).ty(ty))
+	};
+	let vote_fields = |alias_first: bool| {
+		let fields = Fields::named();
+		let fields = if alias_first {
+			field(field(fields, "subject_alias", bytes_id), "subject", bytes_id)
+		} else {
+			field(field(fields, "subject", bytes_id), "subject_alias", bytes_id)
+		};
+		field(field(fields, "direction", direction_id), "last_used_at", u64_id)
+	};
+	let point = |cleared_field: &str| {
+		Type::builder_portable().path(path("Point")).variant(
+			Variants::new()
+				.variant("Active".to_owned(), |variant| variant.index(0).fields(vote_fields(false)))
+				.variant("Cleared".to_owned(), |variant| {
+					variant.index(1).fields(field(Fields::named(), cleared_field, u64_id))
+				}),
+		)
+	};
+	let type_id = match layout {
+		Layout::Vote => builder.register_type(
+			Type::builder_portable().path(path("Vote")).composite(vote_fields(false)),
+		),
+		Layout::Point => builder.register_type(point("cleared_at")),
+		Layout::AliasFirstVote => builder.register_type(
+			Type::builder_portable().path(path("Vote")).composite(vote_fields(true)),
+		),
+		Layout::PointWithOtherClearField => builder.register_type(point("cleared_in_block")),
+		Layout::U64 => u64_id,
+	};
+	points_layout(&builder.finish(), type_id)
+}
 
-/// A runtime from before individuality-community PR 257 stores every point as
-/// a vote and has no `clear`. Reading it as the later layout fails every vote.
+/// A runtime without `clear` stores every point as a vote. Reading it as the
+/// enum layout fails every vote.
 #[test]
-fn runtime_before_clear_detection() {
+fn runtime_without_clear_detection() {
 	let metadata = Metadata::decode(PEOPLE_METADATA).unwrap();
 
 	assert_eq!(
 		HonourPallet::read(&metadata),
 		Some(HonourPallet { runtime: HonourRuntime::WithoutClear, point_freeze: 86_400 }),
+	);
+}
+
+#[test]
+fn vote_struct_layout_without_clear() {
+	assert_eq!(layout_of(Layout::Vote), Some(HonourRuntime::WithoutClear));
+}
+
+#[test]
+fn point_enum_layout_with_clear() {
+	assert_eq!(layout_of(Layout::Point), Some(HonourRuntime::WithClear));
+}
+
+/// The decoder reads fields by position, so another layout would decode into
+/// wrong votes.
+#[test]
+fn other_points_layout_rejection() {
+	assert_eq!(
+		[
+			layout_of(Layout::AliasFirstVote),
+			layout_of(Layout::PointWithOtherClearField),
+			layout_of(Layout::U64),
+		],
+		[None, None, None],
 	);
 }
 

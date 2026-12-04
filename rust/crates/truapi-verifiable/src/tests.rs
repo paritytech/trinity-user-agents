@@ -60,7 +60,7 @@ fn a_proof_verifies_against_the_ring_commitment() {
 	assert_eq!(
 		BandersnatchVrfVerifiable::validate(
 			DOMAIN,
-			&proof.try_into().expect("the proof fits its bound"),
+			&proof.try_into().expect("the proof exceeds its bound"),
 			&ring_members(&ring),
 			b"context",
 			b"message",
@@ -87,12 +87,12 @@ fn multi_context_proof_alias_per_context() {
 
 	let validated = BandersnatchVrfVerifiable::validate_multi_context(
 		DOMAIN,
-		&proof.try_into().expect("the proof fits its bound"),
+		&proof.try_into().expect("the proof exceeds its bound"),
 		&ring_members(&ring),
 		&[&contexts[0], &contexts[1]],
 		b"message",
 	)
-	.expect("the proof is valid");
+	.expect("the multi-context proof does not validate");
 	let own_aliases: Vec<[u8; 32]> =
 		contexts.iter().map(|context| answer(alias(&[2; 32], context))).collect();
 	assert_eq!((validated.to_vec(), aliases), (own_aliases.clone(), own_aliases));
