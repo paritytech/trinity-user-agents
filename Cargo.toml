@@ -156,3 +156,8 @@ codegen-units = 16
 # Most core edits touch one crate, so reusing the previous compilation is the
 # largest remaining win on this path.
 incremental = true
+
+# smoldot with `PlatformRef::can_connect_now` (paritytech/smoldot branch), until a smoldot-light release has it.
+[patch.crates-io]
+smoldot = { git = "https://github.com/paritytech/smoldot", branch = "lrubasze/skip-addresses-platform-cannot-dial" }
+smoldot-light = { git = "https://github.com/paritytech/smoldot", branch = "lrubasze/skip-addresses-platform-cannot-dial" }

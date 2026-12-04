@@ -47,6 +47,9 @@ use crate::{
 	provider::{EmbeddedChainProvider, EmbeddedChainProviderBuilder},
 };
 
+#[cfg(feature = "smoldot")]
+mod webrtc_dialer;
+
 /// Route the embedded provider's (and smoldot's) `tracing` output to the
 /// browser console at `level` (`error`|`warn`|`info`|`debug`|`trace`; anything
 /// else disables it). Installs the console subscriber on the first call and is
@@ -255,6 +258,29 @@ impl ChainProviderBuilder {
 			.take()
 			.ok_or_else(|| JsError::new("builder was already consumed by build()"))?;
 		self.inner = Some(builder.connection_types(types));
+		Ok(())
+	}
+
+	/// Dial WebRTC peers through `dialer`, a JS object with the `WebRtcDialer`
+	/// methods. Without one the light client dials no WebRTC peer. Passing
+	/// `null` does nothing.
+	///
+	/// Throws when a method is missing.
+	#[cfg(feature = "smoldot")]
+	#[wasm_bindgen(js_name = setWebRtcDialer)]
+	pub fn set_webrtc_dialer(
+		&mut self,
+		#[wasm_bindgen(unchecked_param_type = "WebRtcDialer | null")] dialer: JsValue,
+	) -> Result<(), JsError> {
+		if dialer.is_null() || dialer.is_undefined() {
+			return Ok(());
+		}
+		let dialer = webrtc_dialer::HostWebRtcDialer::new(dialer)?;
+		let builder = self
+			.inner
+			.take()
+			.ok_or_else(|| JsError::new("builder was already consumed by build()"))?;
+		self.inner = Some(builder.webrtc_dialer(Arc::new(dialer)));
 		Ok(())
 	}
 
