@@ -209,10 +209,14 @@ build setting: `stacks/preview.build.json` for Debug and DevCI, and `stacks/nigh
 Safetynet, as paths relative to the repository root. Release names none, so a Release build or archive fails until one
 is passed. Parity's is `stacks/release.build.json`, and a fork passes its own.
 
+`TRINITY_STACK_TLD` names that stack's TLD: `testnet` for Debug and DevCI, `paseo` for Nightly and Safetynet, and
+`dot` for Release. Every build claims the `dot.li` share domain, and a build on another TLD also claims `<tld>.li`.
+The "Bundle Trinity stacks" build phase fails when the bundled stack runs a TLD other than the one this setting names.
+
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
-distributing — the bundle id, App Group, keychain access group and universal-link
-domains of every build derive from it. `Configs/brand.template.xcconfig`
+distributing — the bundle id, App Group, keychain access group and `dot.li`
+universal-link domain of every build derive from it. `Configs/brand.template.xcconfig`
 documents the key contract:
 
 | Key | Used for |
@@ -220,7 +224,7 @@ documents the key contract:
 | `BRAND_DISPLAY_NAME` | App name; some configurations append a suffix (`Configs/base.*.xcconfig`) |
 | `BRAND_BUNDLE_ROOT` | Bundle id root; per-configuration suffixes and the `NotificationServiceExtension` id derive from it |
 | `BRAND_DEEPLINK` | Custom URL scheme base; per-configuration suffixes are appended |
-| `BRAND_SHARE_ROOT`, `BRAND_SHARE_ROOT_TEST` | Universal-link (`applinks:`) domains for production and test builds — host only, no scheme |
+| `BRAND_SHARE_ROOT` | Universal-link (`applinks:`) domain every build claims, host only, no scheme |
 | `BRAND_CASH_SYMBOL`, `BRAND_FIAT_SYMBOL` | Currency symbols shown in the UI |
 | `BRAND_TERMS_HOST`, `BRAND_PRIVACY_HOST` | Terms of use / privacy policy pages — host and path, no scheme |
 | `BRAND_CONTACT_EMAIL` | Support contact shown in the app |

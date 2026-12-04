@@ -16,3 +16,7 @@ DEEPLINK        = $(BRAND_DEEPLINK)
 // The build config this build ships, relative to the repository root. The "Bundle Trinity stacks"
 // build phase copies it and the descriptor it names into the app. A value passed to xcodebuild wins.
 TRINITY_STACK_BUILD_CONFIG = stacks/nightly.build.json
+
+// The TLD of that stack. The app claims its share domain, <tld>.li, beside dot.li, and the
+// "Bundle Trinity stacks" build phase fails when the bundled stack runs another TLD.
+TRINITY_STACK_TLD = paseo

@@ -8,8 +8,6 @@
 	<array>
 		<string>applinks:$(BRAND_SHARE_ROOT)</string>
 		<string>applinks:*.$(BRAND_SHARE_ROOT)</string>
-		<string>applinks:$(BRAND_SHARE_ROOT_TEST)</string>
-		<string>applinks:*.$(BRAND_SHARE_ROOT_TEST)</string>
 	</array>
 	<key>com.apple.developer.devicecheck.appattest-environment</key>
 	<string>production</string>
