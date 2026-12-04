@@ -3,6 +3,7 @@ import Foundation
 import Metal
 import StructuredConcurrency
 import StructuredConcurrencyTestSupport
+import SwiftUI
 import Testing
 import TrUAPIHost
 @testable import GPURendering
@@ -40,7 +41,7 @@ struct MaterialStackRendererTests {
         let gpu = try #require(GPUContext.shared)
         let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
         try await renderer.prepare(context: gpu)
-        try renderer.setBase(twoRowBase())
+        try setBase(twoRowBase(), on: renderer)
         let target = try makeTarget(on: gpu)
         let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
 
@@ -58,7 +59,7 @@ struct MaterialStackRendererTests {
         let fragment = try OrientationLayerFixture.source("orientation.fragment")
         let renderer = try makeRenderer(fragment: fragment, layerCount: 2)
         try await renderer.prepare(context: gpu)
-        try renderer.setBase(twoRowBase())
+        try setBase(twoRowBase(), on: renderer)
         let target = try makeTarget(on: gpu)
         let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
 
@@ -76,7 +77,7 @@ struct MaterialStackRendererTests {
         let fragment = try OrientationLayerFixture.source("orientation.fragment")
         let renderer = try makeRenderer(fragment: fragment, layerCount: 2, lastLayerReadsTime: true)
         try await renderer.prepare(context: gpu)
-        try renderer.setBase(twoRowBase())
+        try setBase(twoRowBase(), on: renderer)
         let target = try makeTarget(on: gpu)
 
         try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
@@ -90,15 +91,32 @@ struct MaterialStackRendererTests {
         let fragment = try OrientationLayerFixture.source("orientation.fragment")
         let renderer = try makeRenderer(fragment: fragment, layerCount: 2, lastLayerReadsTime: true)
         try await renderer.prepare(context: gpu)
-        try renderer.setBase(twoRowBase())
+        try setBase(twoRowBase(), on: renderer)
         let target = try makeTarget(on: gpu)
         try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
 
-        try renderer.setBase(twoRowBase(blueOnTop: true))
+        try setBase(twoRowBase(blueOnTop: true), on: renderer)
         try await drawFrame(of: renderer, into: target, on: gpu, time: 1)
 
         let top = blueAndRed(of: target, row: 0)
         #expect(top.blue > top.red)
+    }
+
+    @MainActor
+    @Test(arguments: [1, 2] as [CGFloat])
+    func aSnapshotOfAViewFillsTheBaseUprightAtEveryScale(scale: CGFloat) async throws {
+        let gpu = try #require(GPUContext.shared)
+        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
+        try await renderer.prepare(context: gpu)
+        let content = VStack(spacing: 0) {
+            Color.red
+            Color.blue
+        }
+        try renderer.setBase(snapshotOf: content, size: CGSize(width: 2, height: 2), scale: scale)
+        let target = try makeTarget(on: gpu)
+
+        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
+        expectRedAboveBlue(target)
     }
 }
 
@@ -123,6 +141,12 @@ private extension MaterialStackRendererTests {
             images: [:],
             noiseCache: noiseCache
         )
+    }
+
+    func setBase(_ image: CGImage, on renderer: MaterialStackRenderer) throws {
+        try renderer.setBase(width: image.width, height: image.height) { bitmap in
+            bitmap.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
     }
 
     /// A 2x2 Base whose top row is red and bottom row is blue, or the reverse when `blueOnTop`. Core Graphics counts

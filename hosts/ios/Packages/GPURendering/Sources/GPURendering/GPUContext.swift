@@ -102,6 +102,10 @@ public protocol GPUContextProtocol: AnyObject, Sendable {
     /// An 8-bit BGRA texture holding straight (unpremultiplied) alpha, drawn through an 8-bit sRGB bitmap first.
     func texture(from image: CGImage) throws -> MTLTexture
 
+    /// An 8-bit BGRA texture holding straight (unpremultiplied) alpha, of what `draw` paints into an 8-bit sRGB
+    /// bitmap of that size.
+    func texture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture
+
     /// A single-channel 8-bit texture holding `bytes`, row after row.
     func texture(r8 bytes: Data, width: Int, height: Int) throws -> MTLTexture
 
@@ -173,8 +177,12 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     }
 
     public func texture(from image: CGImage) throws -> MTLTexture {
-        let width = image.width
-        let height = image.height
+        try texture(width: image.width, height: image.height) { bitmap in
+            bitmap.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+    }
+
+    public func texture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
         let bytesPerRow = width * 4
         guard
             let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
@@ -189,7 +197,8 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
             ),
             let pixels = bitmap.data
         else { throw GPUContextError.bitmapUnavailable }
-        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        draw(bitmap)
 
         return try withExtendedLifetime(bitmap) {
             try Self.unpremultiply(pixels, width: width, height: height, bytesPerRow: bytesPerRow)

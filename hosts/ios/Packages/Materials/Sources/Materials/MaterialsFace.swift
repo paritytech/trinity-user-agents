@@ -94,6 +94,10 @@ public final class MaterialsFace {
         gpuStats[index] = stats
     }
 
+    func baseFailed(at index: Int, error: Error) {
+        appendLog("node \(index) base: \(error)")
+    }
+
     /// Draws node `index` Plain while it keeps these layers, because its surface stayed over the GPU budget.
     func fallBackOverBudget(at index: Int) {
         guard prepared[index]?.compile == .ready else { return }

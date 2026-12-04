@@ -4,6 +4,7 @@ import GPURendering
 import Metal
 import Observation
 import simd
+import SwiftUI
 import TrUAPIHost
 
 /// A layer that cannot be drawn. `layer` is its index in drawing order.
@@ -19,6 +20,7 @@ struct MaterialLayerFailure: Error, CustomStringConvertible {
 enum MaterialStackRendererError: Error {
     case notPrepared
     case scratchUnavailable
+    case snapshotUnavailable
     /// A texture slot names an argument that holds no loaded image.
     case imageMissing(argument: UInt32)
 }
@@ -98,10 +100,28 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         self.context = context
     }
 
-    func setBase(_ image: CGImage) throws {
+    func setBase(width: Int, height: Int, draw: (CGContext) -> Void) throws {
         guard let context else { throw MaterialStackRendererError.notPrepared }
-        base = try context.texture(from: image)
+        base = try context.texture(width: width, height: height, draw: draw)
         baseRevision += 1
+    }
+
+    @MainActor
+    func setBase(snapshotOf content: some View, size: CGSize, scale: CGFloat) throws {
+        let renderer = ImageRenderer(content: content)
+        renderer.proposedSize = ProposedViewSize(size)
+        let pixelWidth = Int((size.width * scale).rounded(.up))
+        let pixelHeight = Int((size.height * scale).rounded(.up))
+        var outcome: Result<Void, Error> = .failure(MaterialStackRendererError.snapshotUnavailable)
+        renderer.render(rasterizationScale: scale) { _, drawContent in
+            outcome = Result {
+                try setBase(width: pixelWidth, height: pixelHeight) { bitmap in
+                    bitmap.scaleBy(x: scale, y: scale)
+                    drawContent(bitmap)
+                }
+            }
+        }
+        try outcome.get()
     }
 
     public func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture) {

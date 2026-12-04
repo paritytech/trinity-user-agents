@@ -103,14 +103,14 @@ private extension MaterialsNodeView {
     /// The Base is the children as the card draws them, so it carries the environment the card gives them.
     func snapshotBase() {
         guard let renderer, size.width > 0, size.height > 0 else { return }
-        let snapshot = ImageRenderer(
-            content: children
-                .frame(width: size.width, height: size.height)
-                .environment(\.appTheme, .berlinNight)
-                .environment(\.colorScheme, .dark)
-        )
-        snapshot.scale = displayScale
-        guard let image = snapshot.cgImage else { return }
-        try? renderer.setBase(image)
+        let content = children
+            .frame(width: size.width, height: size.height)
+            .environment(\.appTheme, .berlinNight)
+            .environment(\.colorScheme, .dark)
+        do {
+            try renderer.setBase(snapshotOf: content, size: size, scale: displayScale)
+        } catch {
+            face.baseFailed(at: index, error: error)
+        }
     }
 }
