@@ -2,7 +2,7 @@
 //! clear reads, and the `bestow` and `clear` calls with their `HonourAuth`
 //! proof.
 
-use parity_scale_codec::Decode;
+use parity_scale_codec::{Decode, DecodeAll};
 use scale_info::TypeDef;
 use sp_crypto_hashing::{blake2_128, twox_128, twox_256};
 use subxt::ext::scale_encode::EncodeAsType;
@@ -87,8 +87,15 @@ impl HonourPallet {
 			warn!("the People runtime's Honour pallet has no readable Points storage");
 			return None;
 		};
-		let runtime = match points.type_def {
-			TypeDef::Variant(_) => HonourRuntime::WithClear,
+		let runtime = match &points.type_def {
+			TypeDef::Variant(points) => {
+				let variants = points.variants.iter().map(|variant| (variant.index, variant.name.as_str()));
+				if !variants.eq([(0, "Active"), (1, "Cleared")]) {
+					warn!("the People runtime's Honour.Points has variants this host cannot read");
+					return None;
+				}
+				HonourRuntime::WithClear
+			},
 			_ => HonourRuntime::WithoutClear,
 		};
 		let point_freeze = metadata
@@ -210,8 +217,8 @@ fn decode_point(
 	bytes: &[u8],
 ) -> Result<PointInfo, StatementAllowanceError> {
 	let point = match runtime {
-		HonourRuntime::WithoutClear => StoredVote::decode(&mut &bytes[..]).map(PointInfo::from),
-		HonourRuntime::WithClear => StoredPoint::decode(&mut &bytes[..]).map(|point| match point {
+		HonourRuntime::WithoutClear => StoredVote::decode_all(&mut &bytes[..]).map(PointInfo::from),
+		HonourRuntime::WithClear => StoredPoint::decode_all(&mut &bytes[..]).map(|point| match point {
 			StoredPoint::Active(vote) => vote.into(),
 			StoredPoint::Cleared { cleared_at } => PointInfo::Cleared { cleared_at },
 		}),

@@ -29,7 +29,7 @@ fn product_name_normalization() {
 }
 
 /// A product gets `MalformedFrame` for a name that is not a dotNS name, as for
-/// any other request field that holds a product id.
+/// any other request field that contains a product id.
 #[test]
 fn malformed_name_decode_failure() {
 	for name in ["", "chess", "not a name.dot"] {

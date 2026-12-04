@@ -85,3 +85,12 @@ fn point_decoding_with_clear() {
 		PointInfo::Cleared { cleared_at: 9 },
 	);
 }
+
+/// A runtime that appends a field to a point would otherwise decode into a
+/// wrong vote without an error.
+#[test]
+fn point_with_trailing_bytes_rejection() {
+	let longer = [&stored_vote()[..], &[0]].concat();
+
+	assert!(decode_point(HonourRuntime::WithoutClear, &longer).is_err());
+}

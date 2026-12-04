@@ -14,9 +14,9 @@ pub struct Subject {
 	product: ProductId,
 }
 
-/// The subject is a development `localhost` id, not a published product.
+/// The subject is a development `localhost` id.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("'{product}' is a development id, not a published product")]
+#[error("'{product}' is a development id")]
 pub struct InvalidSubject {
 	/// The id as the product sent it, normalized.
 	pub product: ProductId,
