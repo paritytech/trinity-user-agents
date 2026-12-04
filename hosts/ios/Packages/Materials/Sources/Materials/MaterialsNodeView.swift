@@ -92,7 +92,7 @@ private extension MaterialsNodeView {
     }
 
     var areLayersCoveringChildren: Bool {
-        renderer?.hasBase == true
+        renderer?.hasDrawnBase == true
     }
 
     @ViewBuilder

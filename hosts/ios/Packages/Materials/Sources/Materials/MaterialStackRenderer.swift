@@ -41,6 +41,9 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     private(set) var baseRequests = 0
     /// Whether a Base is held now. Until one is, the renderer draws nothing over its node.
     private(set) var hasBase = false
+    /// Whether the surface shows a frame drawn from a Base. Until it does the node's children stay visible; a Base that
+    /// replaces a live one keeps it, because the frame before still covers the node.
+    private(set) var hasDrawnBase = false
 
     private static let quadCorners: [SIMD2<Float>] = [SIMD2(-1, -1), SIMD2(1, -1), SIMD2(-1, 1), SIMD2(1, 1)]
 
@@ -141,6 +144,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
             guard surfacesInWindow == 0 else { return }
             base = nil
             hasBase = false
+            hasDrawnBase = false
             scratch = []
             scratchSize = nil
             staticImage = nil
@@ -169,6 +173,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
             scratch: scratch
         )
         guard cachesStaticLayers else {
+            markBaseDrawnWhenCompleted(commandBuffer)
             encodeLayers(0 ..< compiled.count, from: base, to: target, into: commandBuffer, resources: resources)
             return
         }
@@ -180,6 +185,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
             encodeLayers(0 ..< staticLayerCount, from: base, to: image, into: commandBuffer, resources: resources)
             staticImageBaseRevision = baseRevision
         }
+        markBaseDrawnWhenCompleted(commandBuffer)
         encodeLayers(
             staticLayerCount ..< compiled.count,
             from: image,
@@ -385,12 +391,27 @@ private extension MaterialStackRenderer {
     }
 
     func clear(_ target: MTLTexture, into commandBuffer: MTLCommandBuffer) {
+        if hasDrawnBase {
+            hasDrawnBase = false
+        }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         pass.colorAttachments[0].storeAction = .store
         commandBuffer.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+    }
+
+    func markBaseDrawnWhenCompleted(_ commandBuffer: MTLCommandBuffer) {
+        guard !hasDrawnBase else { return }
+        let revision = baseRevision
+        commandBuffer.addCompletedHandler { [weak self] completedBuffer in
+            guard completedBuffer.status == .completed else { return }
+            Task { @MainActor in
+                guard let self, self.hasBase, self.baseRevision == revision else { return }
+                self.hasDrawnBase = true
+            }
+        }
     }
 
     /// The leading static layers are drawn once per Base and target size. A stack with no static layers, or only
