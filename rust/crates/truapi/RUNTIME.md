@@ -456,9 +456,11 @@ the product connects over a frame channel and its handshake marks that
 connection live. On retirement the manager closes the execution and calls
 `stop()` on that launch after `start` returns, including during startup.
 
-Observers receive `Running(execution)` once that attempt's module has started
-and its execution has a live connection. Consumers call the handle Rust publishes.
-It routes renders to the newest live connection for its attempt and retains the
+Observers receive `WorkerState::Running { execution }` once the attempt's module
+has started and its execution has a live connection. UniFFI delivers this same
+`WorkerExecution` to Swift and Kotlin. Consumers pass it to the issuing native
+host to subscribe to redraws or resolve materials for a drawn tree.
+The execution routes renders to its newest live connection and retains the
 action queues across a reconnect. Losing the last live connection publishes `Pending`
 and starts a 90-second deadline. Reconnecting restores the same execution.
 Reload or terminal failure retires the execution and keeps a claimed product

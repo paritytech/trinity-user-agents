@@ -608,11 +608,11 @@ fn readiness_and_late_reports_follow_the_same_attempt_through_reload() {
 		[
 			Idle,
 			Pending,
-			Running(old),
+			Running { execution: old },
 			Pending,
-			Running(current.clone()),
+			Running { execution: current.clone() },
 			Pending,
-			Running(current),
+			Running { execution: current },
 			Idle
 		]
 	);

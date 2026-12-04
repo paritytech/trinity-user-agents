@@ -73,7 +73,6 @@ pub use renderer::{NativeRendererObserver, NativeSubscription};
 pub(crate) use runtime::BoundWorkerOpener;
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-	NativeWorkerExecution, NativeWorkerExecutionObserver, NativeWorkerExecutionState,
 };
 pub use sso::SsoRequestOutcome;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};

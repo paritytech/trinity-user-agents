@@ -14,24 +14,32 @@ use crate::ProductId;
 
 /// The availability of a product's worker to its consumers.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum WorkerState {
 	/// The product has no worker claims.
 	Idle,
 	/// A consumer is waiting for its worker to become available.
 	Pending,
 	/// The identified attempt has started its module and has a live connection.
-	Running(Arc<WorkerExecution>),
+	Running {
+		/// The consumer handle for this attempt.
+		execution: Arc<WorkerExecution>,
+	},
 }
 
-pub trait WorkerObserver: Send + 'static {
+/// Receives the current state at registration and each subsequent change in order.
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export(rust, foreign))]
+pub trait WorkerObserver: Send + Sync + 'static {
+	/// A new live connection can publish `Running` again for the same attempt.
 	fn changed(&self, state: WorkerState);
-	fn finished(&self) {}
+	/// The session has delivered its last state.
+	fn finished(&self);
 }
 
 pub fn observe_with(
 	manager: &WorkerManager,
 	product: &ProductId,
-	observer: impl WorkerObserver,
+	observer: Arc<dyn WorkerObserver>,
 ) -> crate::BackgroundTask {
 	let mut states = manager.observe(product);
 	manager.spawner.create_task(async move {
@@ -155,7 +163,7 @@ impl WorkerAttempt {
 				let execution = execution.clone();
 				demand.ran = true;
 				demand.deadline.take();
-				ledger.observers.send(&self.product, WorkerState::Running(execution));
+				ledger.observers.send(&self.product, WorkerState::Running { execution });
 			}
 		} else if was_running {
 			readiness.generation += 1;

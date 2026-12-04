@@ -85,12 +85,16 @@ impl crate::runtime::worker_manager::WorkerObserver for WebObserver {
 		let (name, value) = match state {
 			WorkerState::Idle => ("idle", JsValue::UNDEFINED),
 			WorkerState::Pending => ("pending", JsValue::UNDEFINED),
-			WorkerState::Running(execution) => ("running", WasmWorkerExecution(execution).into()),
+			WorkerState::Running { execution } => {
+				("running", WasmWorkerExecution(execution).into())
+			},
 		};
 		if let Err(error) = self.0.call2(&JsValue::NULL, &name.into(), &value) {
 			web_sys::console::error_1(&error);
 		}
 	}
+
+	fn finished(&self) {}
 }
 
 pub fn observe(
@@ -98,7 +102,7 @@ pub fn observe(
 	product: &str,
 	listener: Function,
 ) -> Result<WasmWorkerObservation, JsValue> {
-	let observer = WebObserver(SendWrapper::new(listener));
+	let observer = Arc::new(WebObserver(SendWrapper::new(listener)));
 	Ok(WasmWorkerObservation(crate::runtime::worker_manager::observe_with(
 		manager,
 		&product_id_from_js(product)?,

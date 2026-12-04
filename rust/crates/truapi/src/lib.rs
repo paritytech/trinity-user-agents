@@ -544,7 +544,7 @@ cfg_select! {
 			statement_allowance,
 			worker_manager::{
 				WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch,
-				WorkerManager, WorkerOpenError, WorkerState, WorkerTransport,
+				WorkerManager, WorkerObserver, WorkerOpenError, WorkerState, WorkerTransport,
 			},
 		};
 		pub use unix_time::current_unix_millis;

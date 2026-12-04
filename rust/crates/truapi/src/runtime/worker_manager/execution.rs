@@ -49,6 +49,7 @@ struct Chat {
 }
 
 /// The callable endpoint for one worker attempt, shared by every consumer of its running state.
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct WorkerExecution {
 	revoked: Arc<AtomicBool>,
 	attempt: WorkerAttempt,
@@ -140,7 +141,10 @@ impl WorkerExecution {
 			other => other,
 		})
 	}
+}
 
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
+impl WorkerExecution {
 	/// Deliver a host-authored Chat action, buffering it until the worker subscribes.
 	pub fn publish_chat_action(
 		&self,
@@ -165,15 +169,6 @@ impl WorkerExecution {
 		self.actions.renderer.publish(action.into())
 	}
 
-	/// Deliver a material fallback to the worker that rendered the node.
-	pub fn publish_renderer_failure(
-		&self,
-		item: latest::HostRendererFailureSubscribeItem,
-	) -> Result<(), ProductRuntimeError> {
-		self.check_open()?;
-		self.actions.renderer_failures.publish(item.into())
-	}
-
 	/// Forward the host's room update to this execution's Chat subscribers.
 	pub fn notify_chat_rooms_changed(
 		&self,
@@ -187,6 +182,22 @@ impl WorkerExecution {
 			.ok_or(ProductRuntimeError::Unsupported)?;
 		receiver.notify_rooms_changed(rooms);
 		Ok(())
+	}
+}
+
+impl WorkerExecution {
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) fn belongs_to(&self, manager: &super::WorkerManager) -> bool {
+		readiness::belongs_to(&self.attempt, manager)
+	}
+
+	/// Deliver a material fallback to the worker that rendered the node.
+	pub fn publish_renderer_failure(
+		&self,
+		item: latest::HostRendererFailureSubscribeItem,
+	) -> Result<(), ProductRuntimeError> {
+		self.check_open()?;
+		self.actions.renderer_failures.publish(item.into())
 	}
 
 	/// Whether a registered connection can currently receive calls.

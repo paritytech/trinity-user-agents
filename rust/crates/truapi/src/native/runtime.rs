@@ -1,9 +1,4 @@
 mod worker_execution;
-mod workers;
-
-pub use worker_execution::NativeWorkerExecution;
-use worker_execution::WorkerView;
-pub use workers::{NativeWorkerExecutionObserver, NativeWorkerExecutionState};
 
 use std::sync::{
 	Arc, Mutex, OnceLock, Weak,
@@ -313,11 +308,7 @@ impl NativeTrUApiHostRuntime {
 			bridge_token: Mutex::new(None),
 		});
 		Arc::new(NativeProductExecution {
-			worker: worker_execution.map(|execution| WorkerView {
-				execution,
-				runtime: self.runtime.clone(),
-				spawner: self.spawner.clone(),
-			}),
+			worker: worker_execution,
 			runtime: self.runtime.clone(),
 			transport,
 			events,
@@ -1178,7 +1169,7 @@ impl NativeTrUApiHostRuntime {
 /// One native executable connection opened from a process-owned host runtime.
 #[derive(uniffi::Object)]
 pub struct NativeProductExecution {
-	worker: Option<WorkerView>,
+	worker: Option<Arc<crate::WorkerExecution>>,
 	runtime: Arc<HostRuntime<SigningHost>>,
 	transport: Arc<NativeExecutionTransport>,
 	events: Arc<NativeEventBus>,
@@ -1236,11 +1227,11 @@ impl NativeProductExecution {
 			.product_admin_with(self.transport.product.clone(), self.transport.adapters.clone())
 	}
 
-	fn worker(&self) -> Result<&WorkerView, crate::ProductRuntimeError> {
+	fn worker(&self) -> Result<&crate::WorkerExecution, crate::ProductRuntimeError> {
 		if self.is_closed() {
 			return Err(crate::ProductRuntimeError::Closed);
 		}
-		self.worker.as_ref().ok_or(crate::ProductRuntimeError::Denied)
+		self.worker.as_deref().ok_or(crate::ProductRuntimeError::Denied)
 	}
 }
 
@@ -1389,29 +1380,33 @@ impl NativeProductExecution {
 }
 
 #[uniffi::export]
-impl NativeWorkerExecution for NativeProductExecution {
-	fn notify_chat_rooms_changed(&self, rooms: Vec<latest::ChatRoom>) {
+impl NativeProductExecution {
+	/// Deliver the host's complete list of Chat rooms to this execution.
+	pub fn notify_chat_rooms_changed(&self, rooms: Vec<latest::ChatRoom>) {
 		if !self.is_closed() {
 			self.events.notify_chat_rooms_changed(rooms);
 		}
 	}
 
-	fn publish_chat_action(
+	/// Publish a Chat action to the worker.
+	pub fn publish_chat_action(
 		&self,
 		action: latest::HostChatActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.worker()?.publish_chat_action(action)
 	}
 
-	fn render(
+	/// Stream redraws from the current worker connection.
+	pub fn render(
 		&self,
 		request: latest::ProductRendererRenderRequest,
 		observer: Arc<dyn NativeRendererObserver>,
 	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
-		self.worker()?.render(request, observer)
+		self.worker()?.render_for_observer(request, observer, &self.spawner)
 	}
 
-	fn resolve_materials(
+	/// Resolve a rendered tree and report any material fallback to the drawing execution.
+	pub fn resolve_materials(
 		&self,
 		tree: latest::RendererNode,
 		context: latest::RenderContext,
@@ -1419,7 +1414,14 @@ impl NativeWorkerExecution for NativeProductExecution {
 		observer: Box<dyn NativeMaterialsObserver>,
 	) -> Arc<NativeMaterialsResolution> {
 		if let Some(worker) = &self.worker {
-			return worker.resolve_materials(tree, context, float_filterable, observer);
+			return worker.resolve_materials_for_observer(
+				&self.runtime,
+				&self.spawner,
+				tree,
+				context,
+				float_filterable,
+				observer,
+			);
 		}
 		let channel = self.transport.adapters.actions.renderer_failures.clone();
 		resolve_materials(
@@ -1435,7 +1437,8 @@ impl NativeWorkerExecution for NativeProductExecution {
 		)
 	}
 
-	fn publish_renderer_action(
+	/// Publish a renderer action to the worker.
+	pub fn publish_renderer_action(
 		&self,
 		item: latest::HostRendererActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
@@ -1452,7 +1455,7 @@ impl NativeProductExecution {
 	/// foreign object handle.
 	pub fn shutdown(&self) {
 		if let Some(worker) = &self.worker {
-			crate::runtime::worker_manager::close_execution(&worker.execution);
+			crate::runtime::worker_manager::close_execution(worker);
 		} else {
 			crate::WorkerTransport::close(&*self.transport);
 		}

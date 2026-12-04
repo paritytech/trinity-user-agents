@@ -120,7 +120,9 @@ impl Demand {
 		self.readiness
 			.as_ref()
 			.and_then(Readiness::running)
-			.map_or(WorkerState::Pending, |execution| WorkerState::Running(execution.clone()))
+			.map_or(WorkerState::Pending, |execution| WorkerState::Running {
+				execution: execution.clone(),
+			})
 	}
 }
 
@@ -178,7 +180,7 @@ impl WorkerLedger {
 
 	fn retire(&mut self, product: &ProductId) {
 		let demand = self.references.get_mut(product).expect("retiring a claimed worker");
-		let was_running = matches!(demand.state(), WorkerState::Running(_));
+		let was_running = matches!(demand.state(), WorkerState::Running { .. });
 		if demand.readiness.take().is_some() {
 			demand.deadline.take();
 			self.pending.push_back(LedgerEvent::Stop(demand.attempt_id));
