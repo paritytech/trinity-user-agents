@@ -3,10 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use futures::StreamExt;
 use truapi::{CallError, Subscription, latest::ProductRendererRenderItem};
 
-use crate::{BackgroundTask, Spawner, interrupt::interrupt_reason};
+use crate::{BackgroundTask, Spawner, runtime::deliver_render};
 
 /// Observer implemented by a native host to receive renderer tree replacements.
 #[uniffi::export(foreign)]
@@ -57,17 +56,17 @@ impl Spawner {
 }
 
 pub fn observe_renderer(
-	mut stream: Subscription<ProductRendererRenderItem, CallError<truapi::latest::GenericError>>,
+	stream: Subscription<ProductRendererRenderItem, CallError<truapi::latest::GenericError>>,
 	observer: Arc<dyn NativeRendererObserver>,
 	spawner: Spawner,
 ) -> Arc<NativeSubscription> {
 	spawner.spawn_observation(async move {
-		while let Some(item) = stream.next().await {
-			match item {
-				Ok(node) => observer.on_update(node),
-				Err(error) => return observer.on_error(interrupt_reason(error)),
-			}
-		}
-		observer.on_complete();
+		deliver_render(
+			stream,
+			|node| observer.on_update(node),
+			|| observer.on_complete(),
+			|reason| observer.on_error(reason),
+		)
+		.await
 	})
 }

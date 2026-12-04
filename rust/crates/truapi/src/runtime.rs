@@ -87,6 +87,7 @@ use futures::{FutureExt, StreamExt, pin_mut};
 pub use host_accounts::HostAccounts;
 pub use pairing_host::PairingHost;
 use product_accounts::ProductAccounts;
+pub(crate) use renderer::deliver_render;
 pub use renderer::renderer_access_for;
 pub use served::{NamesProducts, Served, serve};
 pub use services::RuntimeServices;

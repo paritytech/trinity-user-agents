@@ -1885,36 +1885,27 @@ fn worker_call_error(error: crate::ProductRuntimeError) -> JsValue {
 }
 
 fn observe_render(
-	mut stream: truapi::Subscription<RendererNode, truapi::CallError<GenericError>>,
+	stream: truapi::Subscription<RendererNode, truapi::CallError<GenericError>>,
 	on_update: Function,
 	on_complete: Function,
 	on_error: Function,
 ) -> WasmRendererSubscription {
-	let on_update = SendWrapper::new(on_update);
-	let on_complete = SendWrapper::new(on_complete);
-	let on_error = SendWrapper::new(on_error);
 	let (abort, registration) = AbortHandle::new_pair();
 	wasm_bindgen_futures::spawn_local(async move {
-		let _ = Abortable::new(
-			async move {
-				while let Some(item) = stream.next().await {
-					match item {
-						Ok(node) => {
-							let bytes = Uint8Array::from(node.encode().as_slice());
-							let _ = on_update.call1(&JsValue::NULL, &bytes);
-						},
-						Err(error) => {
-							let reason = crate::interrupt::interrupt_reason(error);
-							let _ = on_error.call1(&JsValue::NULL, &JsValue::from_str(&reason));
-							return;
-						},
-					}
-				}
+		let delivery = crate::runtime::deliver_render(
+			stream,
+			|node| {
+				let bytes = Uint8Array::from(node.encode().as_slice());
+				let _ = on_update.call1(&JsValue::NULL, &bytes);
+			},
+			|| {
 				let _ = on_complete.call0(&JsValue::NULL);
 			},
-			registration,
-		)
-		.await;
+			|reason| {
+				let _ = on_error.call1(&JsValue::NULL, &JsValue::from_str(&reason));
+			},
+		);
+		let _ = Abortable::new(delivery, registration).await;
 	});
 	WasmRendererSubscription { abort: Some(abort) }
 }
