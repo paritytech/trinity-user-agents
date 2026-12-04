@@ -89,6 +89,7 @@ public struct GPUSurface: UIViewRepresentable {
         private var recentMilliseconds: [Double] = []
         private var lastReport: CFTimeInterval = 0
         private var contentRevision = 0
+        private var needsRedraw = true
 
         init(context: GPUContextProtocol, systemState: GPUSystemState) {
             self.context = context
@@ -105,6 +106,7 @@ public struct GPUSurface: UIViewRepresentable {
             guard
                 decision.isRunning,
                 let renderable,
+                !isUnchangedSinceLastFrame(renderable, in: view),
                 let drawable = view.currentDrawable,
                 let commandBuffer = context.queue(for: renderable.family).makeCommandBuffer()
             else { return }
@@ -116,6 +118,7 @@ public struct GPUSurface: UIViewRepresentable {
             }
             commandBuffer.present(drawable)
             commandBuffer.commit()
+            needsRedraw = false
         }
     }
 }
@@ -143,12 +146,14 @@ extension GPUSurface.Coordinator {
         let size = CGSize(width: (view.bounds.width * scale).rounded(), height: (view.bounds.height * scale).rounded())
         guard view.drawableSize != size else { return }
         view.drawableSize = size
+        needsRedraw = true
         if view.enableSetNeedsDisplay { view.setNeedsDisplay() }
     }
 
     func update(contentRevision revision: Int) {
         guard revision != contentRevision else { return }
         contentRevision = revision
+        needsRedraw = true
         guard let view, view.enableSetNeedsDisplay else { return }
         view.setNeedsDisplay()
     }
@@ -163,6 +168,7 @@ extension GPUSurface.Coordinator {
 private extension GPUSurface.Coordinator {
     func apply() {
         guard let view, let renderable else { return }
+        needsRedraw = true
         let inputs = systemState.policyInputs(isVisible: isVisible, budgetLevel: budgetLevel)
         decision = inputs.decision
         if !decision.isRunning { clock.stop() }
@@ -176,6 +182,11 @@ private extension GPUSurface.Coordinator {
         if view.enableSetNeedsDisplay { view.setNeedsDisplay() }
 
         if decision.goesPlain { reportPlainOnce() }
+    }
+
+    /// A frame whose inputs did not change would draw the same pixels, so a running surface skips it.
+    func isUnchangedSinceLastFrame(_ renderable: GPURenderableProtocol, in view: MTKView) -> Bool {
+        !view.isPaused && !renderable.wantsTime && !needsRedraw
     }
 
     func nextFrame() -> GPUFrame {
@@ -197,7 +208,10 @@ private extension GPUSurface.Coordinator {
         }
         guard motionToken == nil else { return }
         motionToken = MotionInput.shared.observe { [weak self] reading in
-            MainActor.assumeIsolated { self?.latestMotion = reading }
+            MainActor.assumeIsolated {
+                self?.latestMotion = reading
+                self?.needsRedraw = true
+            }
         }
     }
 

@@ -12,8 +12,8 @@ public struct GPUFrame {
 public protocol GPURenderableProtocol: AnyObject {
     var family: GPURendererFamily { get }
 
-    /// When false, the surface draws once and pauses until its size changes.
-    var wantsContinuousFrames: Bool { get }
+    /// Whether it reads the surface's time, so every frame differs.
+    var wantsTime: Bool { get }
 
     /// Whether it reads the device's tilt, orientation or rotation.
     var wantsMotion: Bool { get }
@@ -21,6 +21,11 @@ public protocol GPURenderableProtocol: AnyObject {
     func prepare(context: GPUContextProtocol) async throws
 
     func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture)
+}
+
+extension GPURenderableProtocol {
+    /// When false, the surface draws once and pauses until its size changes.
+    var wantsContinuousFrames: Bool { wantsTime || wantsMotion }
 }
 
 /// GPU milliseconds per frame over the recent frames, and the frame rate cap and resolution scale drawn at.

@@ -70,26 +70,64 @@ struct MaterialStackRendererTests {
         #expect(top.red > top.blue)
         #expect(bottom.blue > bottom.red)
     }
+
+    @Test func aStaticFirstLayerKeepsTheBaseTopRowAtTheTopOnLaterFrames() async throws {
+        let gpu = try #require(GPUContext.shared)
+        let fragment = try OrientationLayerFixture.source("orientation.fragment")
+        let renderer = try makeRenderer(fragment: fragment, layerCount: 2, lastLayerReadsTime: true)
+        try await renderer.prepare(context: gpu)
+        try renderer.setBase(twoRowBase())
+        let target = try makeTarget(on: gpu)
+
+        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
+        expectRedAboveBlue(target)
+        try await drawFrame(of: renderer, into: target, on: gpu, time: 1)
+        expectRedAboveBlue(target)
+    }
+
+    @Test func aNewBaseRedrawsTheStaticLayers() async throws {
+        let gpu = try #require(GPUContext.shared)
+        let fragment = try OrientationLayerFixture.source("orientation.fragment")
+        let renderer = try makeRenderer(fragment: fragment, layerCount: 2, lastLayerReadsTime: true)
+        try await renderer.prepare(context: gpu)
+        try renderer.setBase(twoRowBase())
+        let target = try makeTarget(on: gpu)
+        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
+
+        try renderer.setBase(twoRowBase(blueOnTop: true))
+        try await drawFrame(of: renderer, into: target, on: gpu, time: 1)
+
+        let top = blueAndRed(of: target, row: 0)
+        #expect(top.blue > top.red)
+    }
 }
 
 private extension MaterialStackRendererTests {
-    func makeRenderer(fragment: String, layerCount: Int = 1) throws -> MaterialStackRenderer {
+    func makeRenderer(
+        fragment: String,
+        layerCount: Int = 1,
+        lastLayerReadsTime: Bool = false
+    ) throws -> MaterialStackRenderer {
         let gpu = try #require(GPUContext.shared)
         let noiseCache = MaterialNoiseCache(
             generate: { _ in Data([0]) },
             upload: { bytes in try gpu.texture(r8: bytes, width: 1, height: 1) }
         )
         return try MaterialStackRenderer(
-            layers: (0 ..< layerCount).map { _ in try OrientationLayerFixture.layer(material: 0, fragment: fragment) },
+            layers: (0 ..< layerCount).map { index in
+                var layer = try OrientationLayerFixture.layer(material: 0, fragment: fragment)
+                layer.shader.readsTime = lastLayerReadsTime && index == layerCount - 1
+                return layer
+            },
             noiseSeed: 0,
             images: [:],
             noiseCache: noiseCache
         )
     }
 
-    /// A 2x2 Base whose top row is red and bottom row is blue. Core Graphics counts rows from the bottom, so y 1 is
-    /// the top row.
-    func twoRowBase() throws -> CGImage {
+    /// A 2x2 Base whose top row is red and bottom row is blue, or the reverse when `blueOnTop`. Core Graphics counts
+    /// rows from the bottom, so y 1 is the top row.
+    func twoRowBase(blueOnTop: Bool = false) throws -> CGImage {
         let colourSpace = CGColorSpaceCreateDeviceRGB()
         let context = try #require(CGContext(
             data: nil,
@@ -100,9 +138,11 @@ private extension MaterialStackRendererTests {
             space: colourSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
-        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        let blue = CGColor(red: 0, green: 0, blue: 1, alpha: 1)
+        let red = CGColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.setFillColor(blueOnTop ? red : blue)
         context.fill(CGRect(x: 0, y: 0, width: 2, height: 1))
-        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.setFillColor(blueOnTop ? blue : red)
         context.fill(CGRect(x: 0, y: 1, width: 2, height: 1))
         return try #require(context.makeImage())
     }
@@ -116,6 +156,26 @@ private extension MaterialStackRendererTests {
         )
         descriptor.usage = [.renderTarget, .shaderRead]
         return try #require(gpu.device.makeTexture(descriptor: descriptor))
+    }
+
+    /// Encodes one frame into its own command buffer and waits for the GPU to finish it.
+    func drawFrame(
+        of renderer: MaterialStackRenderer,
+        into target: MTLTexture,
+        on gpu: GPUContext,
+        time: TimeInterval
+    ) async throws {
+        let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
+        renderer.encode(frame: GPUFrame(time: time, motion: nil), into: commandBuffer, target: target)
+        try await completed(commandBuffer)
+    }
+
+    /// For a target drawn from a Base whose top row is red and bottom row is blue.
+    func expectRedAboveBlue(_ target: MTLTexture) {
+        let top = blueAndRed(of: target, row: 0)
+        let bottom = blueAndRed(of: target, row: 1)
+        #expect(top.red > top.blue)
+        #expect(bottom.blue > bottom.red)
     }
 
     /// Commits `commandBuffer`, then returns once the GPU completes it. Fails instead of hanging if it never does.

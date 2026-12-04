@@ -27,7 +27,7 @@ enum MaterialStackRendererError: Error {
 @Observable
 public final class MaterialStackRenderer: GPURenderableProtocol {
     public let family: GPURendererFamily = .materials
-    public let wantsContinuousFrames: Bool
+    public let wantsTime: Bool
     public let wantsMotion: Bool
 
     /// How long each layer's pipeline took to get, in milliseconds. A cached pipeline takes next to none.
@@ -43,12 +43,15 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     private let noiseSeed: UInt32
     private let images: MaterialImages
     private let noiseCache: MaterialNoiseCache
+    private let staticLayerCount: Int
     @ObservationIgnored private var context: GPUContextProtocol?
     @ObservationIgnored private var compiled: [CompiledLayer] = []
     @ObservationIgnored private var noise: MTLTexture?
     @ObservationIgnored private var base: MTLTexture?
     @ObservationIgnored private var scratch: [MTLTexture] = []
     @ObservationIgnored private var scratchSize: (width: Int, height: Int)?
+    @ObservationIgnored private var staticImage: MTLTexture?
+    @ObservationIgnored private var staticImageBaseRevision: Int?
 
     /// `images` holds every image argument of `layers`, loaded and checked.
     init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages, noiseCache: MaterialNoiseCache) {
@@ -56,8 +59,9 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         self.noiseSeed = noiseSeed
         self.images = images
         self.noiseCache = noiseCache
-        wantsContinuousFrames = layers.contains { $0.shader.readsTime || $0.shader.readsMotion }
+        wantsTime = layers.contains { $0.shader.readsTime }
         wantsMotion = layers.contains { $0.shader.readsMotion }
+        staticLayerCount = layers.prefix(while: { !$0.shader.readsTime && !$0.shader.readsMotion }).count
     }
 
     public func prepare(context: GPUContextProtocol) async throws {
@@ -103,38 +107,45 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     public func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture) {
         guard
             let base, let noise, let context,
-            let pingPong = scratchTextures(matching: target, context: context)
+            let scratch = scratchTextures(matching: target, context: context)
         else {
             clear(target, into: commandBuffer)
             return
         }
-        let inputs = MaterialFrameInputs(frame: frame, target: target)
-        var input = base
-        for (index, compiledLayer) in compiled.enumerated() {
-            let output = index == compiled.count - 1 ? target : pingPong[index % 2]
-            let binding = compiledLayer.binding
-            let floatSamplers = binding.shaderFiltered.map { $0 ? context.nearestClamp : context.linearClamp }
-            let textures = binding.slots.enumerated().compactMap { slot, source -> (MTLTexture, MTLSamplerState)? in
-                switch source {
-                case .base:
-                    (base, context.linearClamp)
-                case .input:
-                    (input, floatSamplers[slot])
-                case .noise:
-                    (noise, context.nearestRepeat)
-                case let .image(argument):
-                    compiledLayer.images[argument].map { ($0, floatSamplers[slot]) }
-                }
-            }
-            encode(compiledLayer, into: commandBuffer, output: output, textures: textures, inputs: inputs)
-            input = output
+        let resources = FrameResources(
+            base: base,
+            noise: noise,
+            context: context,
+            inputs: MaterialFrameInputs(frame: frame, target: target),
+            scratch: scratch
+        )
+        guard cachesStaticLayers else {
+            encodeLayers(0 ..< compiled.count, from: base, to: target, into: commandBuffer, resources: resources)
+            return
         }
+        guard let image = staticImageTexture(matching: target, context: context) else {
+            clear(target, into: commandBuffer)
+            return
+        }
+        if staticImageBaseRevision != baseRevision {
+            encodeLayers(0 ..< staticLayerCount, from: base, to: image, into: commandBuffer, resources: resources)
+            staticImageBaseRevision = baseRevision
+        }
+        encodeLayers(
+            staticLayerCount ..< compiled.count,
+            from: image,
+            to: target,
+            into: commandBuffer,
+            resources: resources
+        )
     }
 }
 
 private struct CompiledLayer {
     let binding: MaterialBinding
     let pipeline: MTLRenderPipelineState
+    /// Only the stack's last layer blends over the frame, so only it starts from a cleared texture.
+    let loadAction: MTLLoadAction
     /// By argument index. `prepare` checks every image slot has one.
     let images: [UInt32: MTLTexture]
 }
@@ -148,6 +159,15 @@ private struct LayerCompilation: Sendable {
     let index: Int
     let outcome: Result<CompiledLayer, MaterialLayerFailure>
     let milliseconds: Double
+}
+
+/// What every layer of one frame reads.
+private struct FrameResources {
+    let base: MTLTexture
+    let noise: MTLTexture
+    let context: GPUContextProtocol
+    let inputs: MaterialFrameInputs
+    let scratch: [MTLTexture]
 }
 
 private extension MaterialStackRenderer {
@@ -226,7 +246,59 @@ private extension MaterialStackRenderer {
                 blending: isLastLayer ? .sourceOver : .none
             )
         )
-        return CompiledLayer(binding: binding, pipeline: pipeline, images: textures)
+        return CompiledLayer(
+            binding: binding,
+            pipeline: pipeline,
+            loadAction: isLastLayer ? .clear : .dontCare,
+            images: textures
+        )
+    }
+
+    /// Encodes the layers in `indices` in order. The first reads `source`, the last writes `destination`, and the
+    /// layers between alternate between the scratch textures.
+    func encodeLayers(
+        _ indices: Range<Int>,
+        from source: MTLTexture,
+        to destination: MTLTexture,
+        into commandBuffer: MTLCommandBuffer,
+        resources: FrameResources
+    ) {
+        var input = source
+        for index in indices {
+            let compiledLayer = compiled[index]
+            let writesDestination = index == indices.upperBound - 1
+            let output = writesDestination ? destination : resources.scratch[(index - indices.lowerBound) % 2]
+            encode(
+                compiledLayer,
+                into: commandBuffer,
+                output: output,
+                textures: slotTextures(of: compiledLayer, input: input, resources: resources),
+                inputs: resources.inputs
+            )
+            input = output
+        }
+    }
+
+    func slotTextures(
+        of compiledLayer: CompiledLayer,
+        input: MTLTexture,
+        resources: FrameResources
+    ) -> [(MTLTexture, MTLSamplerState)] {
+        let context = resources.context
+        let binding = compiledLayer.binding
+        let floatSamplers = binding.shaderFiltered.map { $0 ? context.nearestClamp : context.linearClamp }
+        return binding.slots.enumerated().compactMap { slot, source -> (MTLTexture, MTLSamplerState)? in
+            switch source {
+            case .base:
+                (resources.base, context.linearClamp)
+            case .input:
+                (input, floatSamplers[slot])
+            case .noise:
+                (resources.noise, context.nearestRepeat)
+            case let .image(argument):
+                compiledLayer.images[argument].map { ($0, floatSamplers[slot]) }
+            }
+        }
     }
 
     func encode(
@@ -238,7 +310,7 @@ private extension MaterialStackRenderer {
     ) {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = output
-        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].loadAction = compiledLayer.loadAction
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
@@ -272,19 +344,49 @@ private extension MaterialStackRenderer {
         commandBuffer.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
     }
 
+    /// The leading static layers are drawn once per Base and target size. A stack with no static layers, or only
+    /// static layers, draws every layer each frame.
+    var cachesStaticLayers: Bool {
+        staticLayerCount > 0 && staticLayerCount < layers.count
+    }
+
+    /// A cached frame runs two runs of layers one after the other, so it needs as many as the longer run.
+    var scratchCount: Int {
+        guard cachesStaticLayers else { return min(layers.count - 1, 2) }
+        return min(max(staticLayerCount, layers.count - staticLayerCount) - 1, 2)
+    }
+
     func scratchTextures(matching target: MTLTexture, context: GPUContextProtocol) -> [MTLTexture]? {
         if let scratchSize, scratchSize.width == target.width, scratchSize.height == target.height {
             return scratch
         }
         guard let textures = try? context.scratchTextures(
             for: .materials,
-            count: min(layers.count - 1, 2),
+            count: scratchCount,
             width: target.width,
             height: target.height
         ) else { return nil }
         scratch = textures
         scratchSize = (target.width, target.height)
         return textures
+    }
+
+    /// Returns the static image sized to `target`. A new texture invalidates what the old one held.
+    func staticImageTexture(matching target: MTLTexture, context: GPUContextProtocol) -> MTLTexture? {
+        if let staticImage, staticImage.width == target.width, staticImage.height == target.height {
+            return staticImage
+        }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba32Float,
+            width: target.width,
+            height: target.height,
+            mipmapped: false
+        )
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = .private
+        staticImage = context.device.makeTexture(descriptor: descriptor)
+        staticImageBaseRevision = nil
+        return staticImage
     }
 }
 

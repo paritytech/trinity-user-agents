@@ -29,6 +29,8 @@ struct MaterialBinding {
     let slots: [MaterialSlotSource]
     /// In slot order. True where the shader filters a float texture the device cannot filter.
     let shaderFiltered: [Bool]
+    private let vertexBlock: StageBlock
+    private let fragmentBlock: StageBlock
 
     /// `inputIsFloat`: the `input` slot is a 32-bit float texture, true after the first layer.
     init(layer: ReadyLayer, inputIsFloat: Bool, floatFilterable: Bool) {
@@ -39,20 +41,18 @@ struct MaterialBinding {
         shaderFiltered = slots.map { source in
             !floatFilterable && source.isFloat(inputIsFloat: inputIsFloat)
         }
+        vertexBlock = StageBlock(stage: .vertex, layer: layer, shaderFiltered: shaderFiltered)
+        fragmentBlock = StageBlock(stage: .fragment, layer: layer, shaderFiltered: shaderFiltered)
     }
 
     /// The stage's uniform block as 32-bit words. Anything no role fills stays zero.
     func uniformWords(stage: Stage, inputs: MaterialFrameInputs) -> [UInt32] {
-        let size = stage == .vertex ? layer.shader.vertexBlockSize : layer.shader.fragmentBlockSize
-        var block = [UInt32](repeating: 0, count: max(Int(size), 16) / 4)
-        for uniform in layer.shader.uniforms where uniform.stage == stage {
-            let start = Int(uniform.offset) / 4
-            for (position, word) in words(for: uniform.role, inputs: inputs).enumerated()
-                where start + position < block.count {
-                block[start + position] = word
-            }
+        let block = stage == .vertex ? vertexBlock : fragmentBlock
+        var words = block.words
+        for uniform in block.frameUniforms {
+            uniform.write(inputs, into: &words)
         }
-        return block
+        return words
     }
 }
 
@@ -90,38 +90,10 @@ private extension ReadyLayer {
         guard args.indices.contains(Int(position)) else { return nil }
         return args[Int(position)].sampledImage?.image
     }
-}
-
-private extension MaterialBinding {
-    func words(for role: UniformRole, inputs: MaterialFrameInputs) -> [UInt32] {
-        switch role {
-        case .time:
-            [inputs.time].bitWords
-        case .tilt:
-            [inputs.tilt.x, inputs.tilt.y].bitWords
-        case .orientation:
-            [inputs.orientation.x, inputs.orientation.y, inputs.orientation.z].bitWords
-        case .rotation:
-            inputs.rotation.std140Words
-        case .resolution:
-            [inputs.resolution.x, inputs.resolution.y].bitWords
-        case let .argument(position):
-            argumentWords(at: position)
-        case let .samplingMode(slot):
-            [samplingMode(ofSlot: slot)]
-        case .targetFlip:
-            [-1].bitWords
-        }
-    }
-
-    func samplingMode(ofSlot slot: UInt32) -> UInt32 {
-        guard shaderFiltered.indices.contains(Int(slot)) else { return 0 }
-        return shaderFiltered[Int(slot)] ? 1 : 0
-    }
 
     func argumentWords(at position: UInt32) -> [UInt32] {
-        guard layer.args.indices.contains(Int(position)) else { return [] }
-        switch layer.args[Int(position)] {
+        guard args.indices.contains(Int(position)) else { return [] }
+        switch args[Int(position)] {
         case let .float(bits):
             return [bits]
         case let .vec2(words),
@@ -137,17 +109,116 @@ private extension MaterialBinding {
     }
 }
 
-private extension [Float] {
-    var bitWords: [UInt32] {
-        map(\.bitPattern)
+/// One stage's uniform block. The words that never change are written once here. The per-frame uniforms are listed
+/// with the word they start at.
+private struct StageBlock {
+    let words: [UInt32]
+    let frameUniforms: [FrameUniform]
+
+    init(stage: Stage, layer: ReadyLayer, shaderFiltered: [Bool]) {
+        let size = stage == .vertex ? layer.shader.vertexBlockSize : layer.shader.fragmentBlockSize
+        var words = [UInt32](repeating: 0, count: max(Int(size), 16) / 4)
+        var frameUniforms: [FrameUniform] = []
+        for uniform in layer.shader.uniforms where uniform.stage == stage {
+            let start = Int(uniform.offset) / 4
+            if let frameUniform = FrameUniform(role: uniform.role, start: start) {
+                frameUniforms.append(frameUniform)
+                continue
+            }
+            let staticValues = Self.staticWords(for: uniform.role, layer: layer, shaderFiltered: shaderFiltered)
+            for (position, word) in staticValues.enumerated() where start + position < words.count {
+                words[start + position] = word
+            }
+        }
+        self.words = words
+        self.frameUniforms = frameUniforms
     }
 }
 
-private extension simd_float3x3 {
-    /// Column after column, each padded to four floats as std140 lays out a mat3.
-    var std140Words: [UInt32] {
-        [columns.0, columns.1, columns.2].flatMap { column in
-            [column.x, column.y, column.z, 0].bitWords
+private extension StageBlock {
+    static func staticWords(for role: UniformRole, layer: ReadyLayer, shaderFiltered: [Bool]) -> [UInt32] {
+        switch role {
+        case let .argument(position):
+            layer.argumentWords(at: position)
+        case let .samplingMode(slot):
+            [samplingMode(ofSlot: slot, shaderFiltered: shaderFiltered)]
+        case .targetFlip:
+            [Float(-1).bitPattern]
+        case .time,
+             .tilt,
+             .orientation,
+             .rotation,
+             .resolution:
+            []
         }
+    }
+
+    static func samplingMode(ofSlot slot: UInt32, shaderFiltered: [Bool]) -> UInt32 {
+        guard shaderFiltered.indices.contains(Int(slot)) else { return 0 }
+        return shaderFiltered[Int(slot)] ? 1 : 0
+    }
+}
+
+/// A uniform whose words change every frame, with the word its first value lands on.
+private struct FrameUniform {
+    let role: UniformRole
+    let start: Int
+
+    /// Nil for the roles whose words are fixed when the binding is made.
+    init?(role: UniformRole, start: Int) {
+        switch role {
+        case .time,
+             .tilt,
+             .orientation,
+             .rotation,
+             .resolution:
+            self.role = role
+            self.start = start
+        case .argument,
+             .samplingMode,
+             .targetFlip:
+            return nil
+        }
+    }
+
+    /// Words past the end of the block are dropped.
+    func write(_ inputs: MaterialFrameInputs, into words: inout [UInt32]) {
+        switch role {
+        case .time:
+            words.setFloat(inputs.time, at: start)
+        case .tilt:
+            words.setFloat(inputs.tilt.x, at: start)
+            words.setFloat(inputs.tilt.y, at: start + 1)
+        case .orientation:
+            words.setFloat(inputs.orientation.x, at: start)
+            words.setFloat(inputs.orientation.y, at: start + 1)
+            words.setFloat(inputs.orientation.z, at: start + 2)
+        case .rotation:
+            words.setPaddedVector(inputs.rotation.columns.0, at: start)
+            words.setPaddedVector(inputs.rotation.columns.1, at: start + 4)
+            words.setPaddedVector(inputs.rotation.columns.2, at: start + 8)
+        case .resolution:
+            words.setFloat(inputs.resolution.x, at: start)
+            words.setFloat(inputs.resolution.y, at: start + 1)
+        case .argument,
+             .samplingMode,
+             .targetFlip:
+            break
+        }
+    }
+}
+
+private extension [UInt32] {
+    mutating func setFloat(_ value: Float, at index: Int) {
+        guard indices.contains(index) else { return }
+        self[index] = value.bitPattern
+    }
+
+    /// A vec3 padded to four words, as std140 lays out each column of a mat3.
+    mutating func setPaddedVector(_ vector: SIMD3<Float>, at index: Int) {
+        setFloat(vector.x, at: index)
+        setFloat(vector.y, at: index + 1)
+        setFloat(vector.z, at: index + 2)
+        setFloat(0, at: index + 3)
     }
 }
