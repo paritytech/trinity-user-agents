@@ -23,6 +23,19 @@ struct MaterialStackRendererTests {
         }
     }
 
+    @Test func aStackWithBrokenLayersFailsAtTheLowestOne() async throws {
+        let fragment = try OrientationLayerFixture.source("orientation.fragment")
+            .replacingOccurrences(of: "metal::float4", with: "float5")
+        let renderer = try makeRenderer(fragment: fragment, layerCount: 2)
+        let gpu = try #require(GPUContext.shared)
+
+        let failure = try await #require(throws: MaterialLayerFailure.self) {
+            try await renderer.prepare(context: gpu)
+        }
+
+        #expect(failure.layer == 0)
+    }
+
     @Test func theTopRowOfTheBaseDrawsAtTheTop() async throws {
         let gpu = try #require(GPUContext.shared)
         let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))

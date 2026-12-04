@@ -127,6 +127,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     private let materialsQueue: MTLCommandQueue
     private let coinageQueue: MTLCommandQueue
     private let pipelines = OSAllocatedUnfairLock(initialState: [GPUPipelineDescription: Task<Pipeline, Error>]())
+    private let sourceLibraries = OSAllocatedUnfairLock(initialState: [String: Task<CompiledLibrary, Error>]())
     private let libraries = OSAllocatedUnfairLock(uncheckedState: [Bundle: MTLLibrary]())
     private let scratch = OSAllocatedUnfairLock(uncheckedState: [ScratchKey: [WeakTexture]]())
 
@@ -162,10 +163,9 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     }
 
     public func pipeline(_ description: GPUPipelineDescription) async throws -> MTLRenderPipelineState {
-        let device = device
         let compile = pipelines.withLock { pipelines in
             if let existing = pipelines[description] { return existing }
-            let task = Task.detached { try await Self.compile(description, device: device) }
+            let task = Task.detached { try await self.compile(description) }
             pipelines[description] = task
             return task
         }
@@ -223,21 +223,25 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
 
     public func texture(floatChannels channels: Int, from image: CGImage) throws -> MTLTexture {
         let (pixelFormat, kept) = Self.floatFormat(channels: channels)
-        let rgba = try image.floatRGBA()
-        let values = kept == 4 ? rgba : (0 ..< image.width * image.height).flatMap { pixel in
-            rgba[pixel * 4 ..< pixel * 4 + kept]
+        return try image.withFloatRGBA { rgba in
+            let texture = try makeTexture(pixelFormat: pixelFormat, width: image.width, height: image.height)
+            let region = MTLRegionMake2D(0, 0, image.width, image.height)
+            if kept == 4 {
+                texture.replace(region: region, mipmapLevel: 0, withBytes: rgba.data, bytesPerRow: rgba.rowBytes)
+            } else {
+                let values = Self.keptFloats(of: rgba, width: image.width, height: image.height, kept: kept)
+                values.withUnsafeBytes { buffer in
+                    guard let base = buffer.baseAddress else { return }
+                    texture.replace(
+                        region: region,
+                        mipmapLevel: 0,
+                        withBytes: base,
+                        bytesPerRow: image.width * kept * MemoryLayout<Float>.stride
+                    )
+                }
+            }
+            return texture
         }
-        let texture = try makeTexture(pixelFormat: pixelFormat, width: image.width, height: image.height)
-        values.withUnsafeBytes { buffer in
-            guard let base = buffer.baseAddress else { return }
-            texture.replace(
-                region: MTLRegionMake2D(0, 0, image.width, image.height),
-                mipmapLevel: 0,
-                withBytes: base,
-                bytesPerRow: image.width * kept * MemoryLayout<Float>.stride
-            )
-        }
-        return texture
     }
 
     public func scratchTextures(
@@ -265,6 +269,11 @@ private struct Pipeline: @unchecked Sendable {
     let state: MTLRenderPipelineState
 }
 
+/// Carries a compiled library out of the task that built it. Libraries are immutable.
+private struct CompiledLibrary: @unchecked Sendable {
+    let library: MTLLibrary
+}
+
 private struct ScratchKey: Hashable {
     let family: GPURendererFamily
     let width: Int
@@ -272,19 +281,14 @@ private struct ScratchKey: Hashable {
 }
 
 private extension GPUContext {
-    static func compile(_ description: GPUPipelineDescription, device: MTLDevice) async throws -> Pipeline {
+    func compile(_ description: GPUPipelineDescription) async throws -> Pipeline {
         let pipeline = MTLRenderPipelineDescriptor()
-        pipeline.vertexFunction = try await function(
-            description.vertexFunction,
-            source: description.vertexSource,
-            device: device
-        )
+        pipeline.vertexFunction = try await function(description.vertexFunction, source: description.vertexSource)
         pipeline.fragmentFunction = try await function(
             description.fragmentFunction,
-            source: description.fragmentSource,
-            device: device
+            source: description.fragmentSource
         )
-        pipeline.vertexDescriptor = vertexDescriptor(description.vertexLayout)
+        pipeline.vertexDescriptor = Self.vertexDescriptor(description.vertexLayout)
         pipeline.colorAttachments[0].pixelFormat = description.pixelFormat
         description.blending.configure(pipeline.colorAttachments[0])
         do {
@@ -294,12 +298,21 @@ private extension GPUContext {
         }
     }
 
-    static func function(_ name: String, source: String, device: MTLDevice) async throws -> MTLFunction {
-        let options = MTLCompileOptions()
-        options.languageVersion = .version3_1
+    func function(_ name: String, source: String) async throws -> MTLFunction {
+        let device = device
+        let compile = sourceLibraries.withLock { libraries in
+            if let existing = libraries[source] { return existing }
+            let task = Task.detached {
+                let options = MTLCompileOptions()
+                options.languageVersion = .version3_1
+                return try await CompiledLibrary(library: device.makeLibrary(source: source, options: options))
+            }
+            libraries[source] = task
+            return task
+        }
         let library: MTLLibrary
         do {
-            library = try await device.makeLibrary(source: source, options: options)
+            library = try await compile.value.library
         } catch {
             throw GPUContextError.libraryFailed(function: name, reason: "\(error)")
         }
@@ -356,6 +369,22 @@ private extension GPUContext {
         }
     }
 
+    /// The first `kept` floats of every RGBA pixel, row after row with no padding.
+    static func keptFloats(of rgba: vImage_Buffer, width: Int, height: Int, kept: Int) -> [Float] {
+        var values = [Float](repeating: 0, count: width * height * kept)
+        values.withUnsafeMutableBufferPointer { output in
+            for row in 0 ..< height {
+                let input = rgba.data.advanced(by: row * rgba.rowBytes).assumingMemoryBound(to: Float.self)
+                for column in 0 ..< width {
+                    for channel in 0 ..< kept {
+                        output[(row * width + column) * kept + channel] = input[column * 4 + channel]
+                    }
+                }
+            }
+        }
+        return values
+    }
+
     /// The BGRA variant is a C macro that Swift cannot call; the RGBA variant also reads alpha from byte 3,
     /// so it unpremultiplies BGRA the same way.
     static func unpremultiply(
@@ -405,8 +434,8 @@ private extension GPUContext {
 }
 
 private extension CGImage {
-    /// Four floats a pixel, row after row with no padding.
-    func floatRGBA() throws -> [Float] {
+    /// Calls `body` with the image as 32-bit float RGBA, four floats a pixel. The buffer is freed when `body` returns.
+    func withFloatRGBA<Output>(_ body: (vImage_Buffer) throws -> Output) throws -> Output {
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
             .union(.floatComponents)
             .union(.byteOrder32Little)
@@ -423,14 +452,6 @@ private extension CGImage {
         guard vImageBuffer_InitWithCGImage(&buffer, &format, nil, self, vImage_Flags(kvImageNoFlags)) == kvImageNoError
         else { throw GPUContextError.bitmapUnavailable }
         defer { free(buffer.data) }
-
-        let rowValues = width * 4
-        var values: [Float] = []
-        values.reserveCapacity(rowValues * height)
-        for row in 0 ..< height {
-            let start = buffer.data.advanced(by: row * buffer.rowBytes).assumingMemoryBound(to: Float.self)
-            values.append(contentsOf: UnsafeBufferPointer(start: start, count: rowValues))
-        }
-        return values
+        return try body(buffer)
     }
 }

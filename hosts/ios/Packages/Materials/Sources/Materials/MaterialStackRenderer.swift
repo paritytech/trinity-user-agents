@@ -61,17 +61,32 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     }
 
     public func prepare(context: GPUContextProtocol) async throws {
+        let layers = layers
+        let layerTextures = try Self.uploadImages(images, context: context)
+        let compilations = await withTaskGroup(of: LayerCompilation.self) { group in
+            for (index, layer) in layers.enumerated() {
+                group.addTask {
+                    await Self.compileLayer(
+                        layer,
+                        index: index,
+                        isLastLayer: index == layers.count - 1,
+                        textures: layerTextures[index] ?? [:],
+                        context: context
+                    )
+                }
+            }
+            var collected: [LayerCompilation] = []
+            for await compilation in group {
+                collected.append(compilation)
+            }
+            return collected.sorted { $0.index < $1.index }
+        }
+        try Task.checkCancellation()
         var compiledLayers: [CompiledLayer] = []
         var milliseconds: [Double] = []
-        for (index, layer) in layers.enumerated() {
-            let started = Date()
-            do {
-                try await compiledLayers.append(compile(layer, index: index, context: context))
-            } catch {
-                throw MaterialLayerFailure(layer: index, cause: error)
-            }
-            try Task.checkCancellation()
-            milliseconds.append(Date().timeIntervalSince(started) * 1_000)
+        for compilation in compilations {
+            try compiledLayers.append(compilation.outcome.get())
+            milliseconds.append(compilation.milliseconds)
         }
         noise = try await noiseCache.texture(seed: noiseSeed)
         compiled = compiledLayers
@@ -124,15 +139,81 @@ private struct CompiledLayer {
     let images: [UInt32: MTLTexture]
 }
 
+private struct ImageTextureKey: Hashable {
+    let source: ImageSource
+    let channels: Int
+}
+
+private struct LayerCompilation: Sendable {
+    let index: Int
+    let outcome: Result<CompiledLayer, MaterialLayerFailure>
+    let milliseconds: Double
+}
+
 private extension MaterialStackRenderer {
-    func compile(_ layer: ReadyLayer, index: Int, context: GPUContextProtocol) async throws -> CompiledLayer {
+    /// Uploads each distinct image once. Each layer gets the textures of its own image arguments, by argument index.
+    /// A failed upload names the lowest layer that uses the image.
+    static func uploadImages(
+        _ images: MaterialImages,
+        context: GPUContextProtocol
+    ) throws -> [Int: [UInt32: MTLTexture]] {
+        var textures: [ImageTextureKey: MTLTexture] = [:]
+        for (layer, layerImages) in images.sorted(by: { $0.key < $1.key }) {
+            for image in layerImages.values {
+                let key = ImageTextureKey(source: image.source, channels: image.channels)
+                guard textures[key] == nil else { continue }
+                do {
+                    textures[key] = try context.texture(floatChannels: image.channels, from: image.image)
+                } catch {
+                    throw MaterialLayerFailure(layer: layer, cause: error)
+                }
+            }
+        }
+        return images.mapValues { layerImages in
+            layerImages.compactMapValues { textures[ImageTextureKey(source: $0.source, channels: $0.channels)] }
+        }
+    }
+
+    static func compileLayer(
+        _ layer: ReadyLayer,
+        index: Int,
+        isLastLayer: Bool,
+        textures: [UInt32: MTLTexture],
+        context: GPUContextProtocol
+    ) async -> LayerCompilation {
+        let started = Date()
+        let outcome: Result<CompiledLayer, MaterialLayerFailure>
+        do {
+            let compiled = try await compile(
+                layer,
+                index: index,
+                isLastLayer: isLastLayer,
+                textures: textures,
+                context: context
+            )
+            outcome = .success(compiled)
+        } catch {
+            outcome = .failure(MaterialLayerFailure(layer: index, cause: error))
+        }
+        let milliseconds = Date().timeIntervalSince(started) * 1_000
+        return LayerCompilation(index: index, outcome: outcome, milliseconds: milliseconds)
+    }
+
+    static func compile(
+        _ layer: ReadyLayer,
+        index: Int,
+        isLastLayer: Bool,
+        textures: [UInt32: MTLTexture],
+        context: GPUContextProtocol
+    ) async throws -> CompiledLayer {
         let binding = MaterialBinding(
             layer: layer,
             inputIsFloat: index > 0,
             floatFilterable: context.device.supports32BitFloatFiltering
         )
-        let textures = try imageTextures(for: binding, layer: index, context: context)
-        let isLastLayer = index == layers.count - 1
+        for case let .image(argument) in binding.slots where textures[argument] == nil {
+            throw MaterialStackRendererError.imageMissing(argument: argument)
+        }
         let pipeline = try await context.pipeline(
             GPUPipelineDescription(
                 vertexSource: layer.shader.vertex,
@@ -146,21 +227,6 @@ private extension MaterialStackRenderer {
             )
         )
         return CompiledLayer(binding: binding, pipeline: pipeline, images: textures)
-    }
-
-    func imageTextures(
-        for binding: MaterialBinding,
-        layer: Int,
-        context: GPUContextProtocol
-    ) throws -> [UInt32: MTLTexture] {
-        var textures: [UInt32: MTLTexture] = [:]
-        for case let .image(argument) in binding.slots where textures[argument] == nil {
-            guard let image = images[layer]?[argument] else {
-                throw MaterialStackRendererError.imageMissing(argument: argument)
-            }
-            textures[argument] = try context.texture(floatChannels: image.channels, from: image.image)
-        }
-        return textures
     }
 
     func encode(

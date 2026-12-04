@@ -25,6 +25,32 @@ struct GPUContextTests {
         #expect(float !== floatSourceOver)
     }
 
+    /// Layers that share a vertex shader and differ only in fragment must each build their own pipeline.
+    @Test func descriptionsSharingAVertexSourceBuildWithTheirOwnFragments() async throws {
+        let context = try GPUContext()
+        let otherFragment = Self.source.replacingOccurrences(of: "float4(1)", with: "float4(0.5)")
+
+        let shared = try await context.pipeline(Self.description())
+        let other = try await context.pipeline(Self.description(fragmentSource: otherFragment))
+
+        #expect(shared !== other)
+    }
+
+    @Test func aFragmentThatDoesNotCompileThrowsLibraryFailed() async throws {
+        let context = try GPUContext()
+        let broken = Self.source.replacingOccurrences(of: "float4(1)", with: "float4(")
+
+        let error = try await #require(throws: GPUContextError.self) {
+            try await context.pipeline(Self.description(fragmentSource: broken))
+        }
+
+        guard case let .libraryFailed(function, _) = error else {
+            Issue.record("expected libraryFailed, got \(error)")
+            return
+        }
+        #expect(function == "material_fragment")
+    }
+
     /// Only the failure is checked: the package has no shader library to load, so the identity of a
     /// cached library cannot be asserted here.
     @Test func bundleWithoutADefaultLibraryThrows() throws {
@@ -175,12 +201,13 @@ private extension GPUContextTests {
 
     static func description(
         pixelFormat: MTLPixelFormat = .bgra8Unorm,
-        blending: GPUBlending = .none
+        blending: GPUBlending = .none,
+        fragmentSource: String = source
     ) -> GPUPipelineDescription {
         GPUPipelineDescription(
             vertexSource: source,
             vertexFunction: "material_vertex",
-            fragmentSource: source,
+            fragmentSource: fragmentSource,
             fragmentFunction: "material_fragment",
             pixelFormat: pixelFormat,
             vertexLayout: .float2Position,

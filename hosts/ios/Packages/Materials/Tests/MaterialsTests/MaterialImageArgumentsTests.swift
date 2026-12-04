@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import TrUAPIHost
 import UIKit
@@ -40,6 +41,19 @@ struct MaterialImageArgumentsTests {
         #expect(shapes == [0: [1: [3, 3, 2]]])
     }
 
+    @Test func aSourceNamedByTwoLayersIsLoadedOnce() async throws {
+        let png = try #require(Self.png(width: 3, height: 2))
+        let loader = StubMaterialImageLoader(images: [Self.mask: png])
+        let layers = [
+            layer(args: [.samplerFloat(.source(Self.mask))]),
+            layer(args: [.samplerFloat(.source(Self.mask))])
+        ]
+
+        _ = try await layers.materialImages(loader: loader)
+
+        #expect(loader.requests.withLock { $0 } == [Self.mask])
+    }
+
     private static func png(width: Int, height: Int) -> Data? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -54,8 +68,10 @@ private struct StubMaterialImageLoader: MaterialImageLoaderProtocol {
     struct Missing: Error {}
 
     let images: [ImageSource: Data]
+    let requests = OSAllocatedUnfairLock(initialState: [ImageSource]())
 
     func bytes(for source: ImageSource) async throws -> Data {
+        requests.withLock { $0.append(source) }
         guard let bytes = images[source] else { throw Missing() }
         return bytes
     }
