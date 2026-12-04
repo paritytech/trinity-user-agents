@@ -16,12 +16,15 @@ struct IncomingChatRequestNewestTests {
         arguments: [[2, 3, 1], [1, 2, 3], [3, 2, 1], [2, 1, 3]]
     )
     func newestRequestIsKept(timestamps: [UInt64]) async throws {
+        // Given
         let context = try makeContext()
 
+        // When
         for timestamp in timestamps {
             try await context.handle(incomingRequest: makeRemoteRequest(timestamp: timestamp), ownKeyId: ownKeyId)
         }
 
+        // Then
         #expect(try await storedRequestId() == "request-3")
     }
 }
