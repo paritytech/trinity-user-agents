@@ -17,7 +17,7 @@ use crate::{
 	test_support::*,
 };
 use truapi::{
-	api::Account,
+	api::Account, v01,
 	versioned::account::{
 		HostAccountRingVrfSignError, HostAccountRingVrfSignRequest, HostAccountRingVrfSignResponse,
 	},

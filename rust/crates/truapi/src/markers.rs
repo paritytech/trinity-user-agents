@@ -134,8 +134,8 @@ pub const FUNDING_SESSION: &[Attribute] = &[
 /// `Local`, or `Export(Warn)`, `Export(Error)`. An entry may then declare what
 /// it carries, as `carries { "key": Kind, .. }` and `with SHARED_GROUP` for a
 /// set several markers share. From that one list this emits the constant, its
-/// entry in [`MARKERS`], and its arm in [`class_of`], so a marker cannot be
-/// declared without being listed.
+/// entry in [`MARKERS`], its arm in [`marker_of`] and its variant of
+/// [`CoreMarker`], so a marker cannot be declared without being listed.
 macro_rules! markers {
 	($(
 		$(#[$entry:meta])*
@@ -178,6 +178,46 @@ macro_rules! markers {
 		/// The class of `target`, or `None` when the table does not list it.
 		pub fn class_of(target: &str) -> Option<MarkerClass> {
 			marker_of(target).map(|marker| marker.class)
+		}
+
+		paste::paste! {
+			/// Every marker the table declares, as a name rather than a
+			/// spelling.
+			///
+			/// A caller outside the core names one of these instead of
+			/// writing a dotted target, so a misspelling is a compile
+			/// error where it is written rather than a report that never
+			/// arrives. The variant is the constant's name in camel case,
+			/// and [`CoreMarker::marker`] is the entry it stands for.
+			#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+			#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+			pub enum CoreMarker {
+				$(
+					$(#[$entry])*
+					[<$name:camel>],
+				)*
+			}
+
+			impl CoreMarker {
+				/// Every name the table declares, in the order it declares
+				/// them.
+				///
+				/// The names and the entries come from one repetition, so
+				/// this agrees with [`MARKERS`] unless the macro itself is
+				/// wrong.
+				pub const ALL: &'static [Self] = &[$(Self::[<$name:camel>],)*];
+
+				/// The table entry this names.
+				///
+				/// Total, because the variant came from the table rather
+				/// than from a string a caller built.
+				#[must_use]
+				pub const fn marker(self) -> Marker {
+					match self {
+						$(Self::[<$name:camel>] => $name,)*
+					}
+				}
+			}
 		}
 	};
 }
@@ -224,6 +264,17 @@ markers! {
 	/// message, written for whoever reads a device, so it stays on the device. An
 	/// error worth exporting carries a marker of its own.
 	TRACING_ERROR = "truapi.tracing.error" => Local;
+
+	// --------------------------------------------------------------- session
+
+	/// A pairing host cleared its stored session because it reached its
+	/// lifetime. Carries nothing.
+	SESSION_EXPIRED = "truapi.session.expired" => Local;
+
+	/// A pairing host ended its session because the signing host stopped
+	/// serving its keys during a key change that nothing on this device
+	/// completed. Carries nothing.
+	SESSION_REPLACED = "truapi.session.replaced" => Local;
 
 	// --------------------------------------------------------- wire dispatch
 	//
@@ -302,7 +353,7 @@ markers! {
 	/// not when it should. Carries `op`, either `write` or `remove`, and
 	/// `cause`, the io error's own kind.
 	FUNDING_STORE_RESUME_MARKER_UNWRITTEN = "truapi.funding_store.resume_marker_unwritten" => Export(Error)
-		carries { "op": Label, "cause": Text };
+		carries { "op": Label, "cause": Label };
 
 	// ------------------------------------------------------- funding provider
 	//
@@ -567,7 +618,7 @@ markers! {
 	/// The listener could not accept. Carries `kind` and `io`, the socket
 	/// kind behind it.
 	WS_BRIDGE_ACCEPT_ERROR = "truapi.ws_bridge.accept_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// A frame the product sent could not be handled. Carries `kind`, which
 	/// error the runtime gave, never a decoder's reason or the frame's own bytes.
@@ -578,27 +629,27 @@ markers! {
 	/// kind behind an I/O one. Never a status line or a close reason the peer
 	/// wrote.
 	WS_BRIDGE_HANDSHAKE_ERROR = "truapi.ws_bridge.handshake_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// A read failed. Carries `kind`, which error, and `io`, the socket kind
 	/// behind an I/O one.
 	WS_BRIDGE_READ_ERROR = "truapi.ws_bridge.read_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// A send failed. Carries `kind`, which error, and `io`, the socket kind
 	/// behind an I/O one.
 	WS_BRIDGE_SEND_ERROR = "truapi.ws_bridge.send_error" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// The listener was lost and the socket was dropped to free its port.
 	/// Carries `kind` and `io`, the socket kind behind it.
 	WS_BRIDGE_LISTENER_LOST = "truapi.ws_bridge.listener_lost" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 
 	/// The listener could not be rebound. Carries `kind` and `io`, the socket
 	/// kind behind it.
 	WS_BRIDGE_RELISTEN_FAILED = "truapi.ws_bridge.relisten_failed" => Export(Warn)
-		carries { "kind": Label, "io": Text };
+		carries { "kind": Label, "io": Label };
 }
 
 #[cfg(test)]
