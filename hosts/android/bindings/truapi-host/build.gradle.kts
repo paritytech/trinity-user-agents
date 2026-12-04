@@ -64,13 +64,9 @@ val syncHostShell by tasks.registering(Sync::class) {
     into(hostShellDir)
 }
 
-// truapi owns the signed stack descriptors and Parity's build configs too.
-// Each build type ships the config its `truapi.stackBuildConfig.<buildType>`
-// property selects as the `stacks/stack.build.json` asset, and the descriptor
-// copy the config names, `<name>.json` beside it, as `stacks/stack.json`, so
-// this tree holds no copy of either. The app reads those two names and the
-// core reads the stack's link and policy from the config. A build type without
-// a config fails only when a task that reads its stack runs.
+// Each build type ships two files synced from the core, like the host shell:
+// the build config `truapi.stackBuildConfig.<buildType>` points to, and the
+// descriptor copy that config names.
 android.buildTypes.names.forEach { buildType ->
     val variantName = buildType.replaceFirstChar { it.uppercase() }
     val property = "truapi.stackBuildConfig.$buildType"
