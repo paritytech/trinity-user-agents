@@ -562,7 +562,7 @@ async fn a_claimed_worker_stays_pending_until_its_replacement_runs() {
 	let update = views.latest();
 	assert!(matches!(next(), Pending), "reload keeps the existing claim");
 	assert!(matches!(
-		owner.publish_chat_action(text_chat_action("old")),
+		owner.worker.as_ref().unwrap().publish_chat_action(text_chat_action("old")),
 		Err(crate::ProductRuntimeError::Closed)
 	));
 	let new_owner = open(&update).unwrap();

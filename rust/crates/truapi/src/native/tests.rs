@@ -99,13 +99,11 @@ pub fn text_chat_action(text: &str) -> v01::HostChatActionSubscribeItem {
 	}
 }
 
-/// Open a worker through the attempt for its claim, with the product's own callbacks.
-pub fn claimed_worker(
+/// Claim a product's worker and take the attempt its engine was asked to start.
+pub fn claimed_attempt(
 	config: HostRuntimeConfig,
 	product: &str,
-	callbacks: Arc<EventCallbacks>,
-	chat: Option<Arc<dyn NativeChatCallbacks>>,
-) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
+) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<WorkerAttempt>) {
 	let (starts, attempts) = mpsc::channel();
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
@@ -114,12 +112,27 @@ pub fn claimed_worker(
 	)
 	.unwrap();
 	let claim = host.claim_worker(ProductId::for_test(product));
-	let worker = attempts
-		.try_recv()
-		.unwrap()
+	(host, claim, attempts.try_recv().unwrap())
+}
+
+/// Open a worker through the attempt for its claim, with the product's own callbacks.
+pub fn claimed_worker(
+	config: HostRuntimeConfig,
+	product: &str,
+	callbacks: Arc<EventCallbacks>,
+	chat: Option<Arc<dyn NativeChatCallbacks>>,
+) -> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
+	let (host, claim, attempt) = claimed_attempt(config, product);
+	let worker = attempt
 		.open_execution(ExecutionCallbacks { host: callbacks, chat, game: None })
 		.unwrap();
 	(host, claim, worker)
+}
+
+/// The handle observers call an opened attempt's worker through.
+pub fn worker_calls(attempt: &WorkerAttempt) -> Arc<crate::WorkerExecution> {
+	crate::runtime::worker_manager::reserved_execution(attempt)
+		.expect("an opened attempt has its execution")
 }
 
 /// The frame a product sends first on a new connection, which makes that connection live.
@@ -935,23 +948,19 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 }
 
 #[test]
-fn publishing_chat_actions_requires_a_worker_with_a_chat_adapter() {
-	let callbacks = Arc::new(EventCallbacks::new());
-	let (host, _claim, worker) =
-		claimed_worker(native_host_runtime_config(), "chat-product.dot", callbacks.clone(), None);
-	let app = host
-		.open_app_execution(
-			ProductId::for_test("chat-product.dot"),
-			ExecutionCallbacks { host: callbacks.clone(), chat: Some(callbacks), game: None },
-		)
-		.expect("open app execution");
+fn publishing_chat_actions_requires_a_chat_adapter() {
+	let (_host, _claim, attempt) =
+		claimed_attempt(native_host_runtime_config(), "chat-product.dot");
+	let _owner = attempt
+		.open_execution(ExecutionCallbacks {
+			host: Arc::new(EventCallbacks::new()),
+			chat: None,
+			game: None,
+		})
+		.expect("open worker execution");
 	assert!(matches!(
-		worker.publish_chat_action(text_chat_action("worker")),
+		worker_calls(&attempt).publish_chat_action(text_chat_action("worker")),
 		Err(crate::ProductRuntimeError::Unsupported)
-	));
-	assert!(matches!(
-		app.publish_chat_action(text_chat_action("app")),
-		Err(crate::ProductRuntimeError::Denied)
 	));
 }
 
@@ -3886,6 +3895,7 @@ struct WorkerBridge {
 	_claim: Arc<crate::WorkerHold>,
 	callbacks: Arc<EventCallbacks>,
 	execution: Arc<NativeProductExecution>,
+	worker: Arc<crate::WorkerExecution>,
 	url: String,
 }
 
@@ -3896,10 +3906,14 @@ fn worker_bridge() -> WorkerBridge {
 		local_session_lite_username: None,
 		..native_host_runtime_config()
 	};
-	let (host, claim, execution) = claimed_worker(config, "draw.dot", callbacks.clone(), None);
+	let (host, claim, attempt) = claimed_attempt(config, "draw.dot");
+	let execution = attempt
+		.open_execution(ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None })
+		.expect("open worker execution");
+	let worker = worker_calls(&attempt);
 	let endpoint = execution.start_ws_bridge(0).expect("start bridge");
 	let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
-	WorkerBridge { _host: host, _claim: claim, callbacks, execution, url }
+	WorkerBridge { _host: host, _claim: claim, callbacks, execution, worker, url }
 }
 
 struct IgnoredRender;
@@ -3912,7 +3926,7 @@ impl super::NativeRendererObserver for IgnoredRender {
 	fn on_error(&self, _reason: String) {}
 }
 
-fn render_outcome(execution: &NativeProductExecution) -> Result<(), crate::ProductRuntimeError> {
+fn render_outcome(worker: &crate::WorkerExecution) -> Result<(), crate::ProductRuntimeError> {
 	let request = truapi::latest::ProductRendererRenderRequest {
 		context: truapi::latest::RenderContext::ChatMessage {
 			room_id: "room".into(),
@@ -3921,7 +3935,7 @@ fn render_outcome(execution: &NativeProductExecution) -> Result<(), crate::Produ
 		},
 		payload: Vec::new(),
 	};
-	execution.render(request, Arc::new(IgnoredRender)).map(drop)
+	worker.render_for_observer(request, Arc::new(IgnoredRender)).map(drop)
 }
 
 fn bridge_closed_leaving(callbacks: &EventCallbacks, open: usize) -> bool {
@@ -3939,14 +3953,14 @@ fn bridge_closed_leaving(callbacks: &EventCallbacks, open: usize) -> bool {
 fn dial_until_rendering(
 	client: &tokio::runtime::Runtime,
 	url: &str,
-	execution: &NativeProductExecution,
+	worker: &crate::WorkerExecution,
 ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
 	use futures::SinkExt;
 
 	let (mut ws, _) = client.block_on(tokio_tungstenite::connect_async(url)).expect("dial");
 	client.block_on(ws.send(product_handshake())).expect("handshake");
 	crate::test_support::wait_until(
-		|| render_outcome(execution).is_ok(),
+		|| render_outcome(worker).is_ok(),
 		"the dialled connection never served a render",
 	);
 	ws
@@ -3959,7 +3973,7 @@ fn dial_until_rendering(
 fn render_uses_an_open_connection_when_the_newest_hung_up() {
 	let bridge = worker_bridge();
 	let client = bridge_test_runtime();
-	let _first = dial_until_rendering(&client, &bridge.url, &bridge.execution);
+	let _first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 
 	client.block_on(async {
 		let (mut second, _) =
@@ -3971,7 +3985,7 @@ fn render_uses_an_open_connection_when_the_newest_hung_up() {
 		"the second connection never closed",
 	);
 
-	let outcome = render_outcome(&bridge.execution);
+	let outcome = render_outcome(&bridge.worker);
 	assert!(outcome.is_ok(), "a connection is still open, got {outcome:?}");
 }
 
@@ -3982,21 +3996,16 @@ fn render_uses_an_open_connection_when_the_newest_hung_up() {
 fn a_product_that_hung_up_reads_as_not_connected_until_one_dials_in() {
 	let bridge = worker_bridge();
 	let client = bridge_test_runtime();
-	let mut first = dial_until_rendering(&client, &bridge.url, &bridge.execution);
+	let mut first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 
 	client.block_on(first.close(None)).expect("close first");
 	drop(first);
 	crate::test_support::wait_until(
-		|| {
-			matches!(
-				render_outcome(&bridge.execution),
-				Err(crate::ProductRuntimeError::NotConnected)
-			)
-		},
+		|| matches!(render_outcome(&bridge.worker), Err(crate::ProductRuntimeError::NotConnected)),
 		"a hung up product did not read as not connected",
 	);
 
-	let _again = dial_until_rendering(&client, &bridge.url, &bridge.execution);
+	let _again = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 }
 
 /// A stopped bridge and a closed execution give different answers.
@@ -4007,17 +4016,17 @@ fn a_product_that_hung_up_reads_as_not_connected_until_one_dials_in() {
 fn a_stopped_bridge_and_a_closed_execution_keep_their_answers() {
 	let bridge = worker_bridge();
 	let client = bridge_test_runtime();
-	let _first = dial_until_rendering(&client, &bridge.url, &bridge.execution);
+	let _first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 
 	bridge.execution.stop_ws_bridge();
-	let stopped = render_outcome(&bridge.execution);
+	let stopped = render_outcome(&bridge.worker);
 	assert!(
 		matches!(stopped, Err(crate::ProductRuntimeError::NotConnected)),
 		"a stopped bridge answered {stopped:?}"
 	);
 
 	bridge.execution.shutdown();
-	let closed = render_outcome(&bridge.execution);
+	let closed = render_outcome(&bridge.worker);
 	assert!(
 		matches!(closed, Err(crate::ProductRuntimeError::Closed)),
 		"a closed execution answered {closed:?}"
@@ -4061,7 +4070,7 @@ where
 fn render_uses_the_newest_open_connection() {
 	let bridge = worker_bridge();
 	let client = bridge_test_runtime();
-	let _first = dial_until_rendering(&client, &bridge.url, &bridge.execution);
+	let _first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 
 	let (mut second, _) = client
 		.block_on(tokio_tungstenite::connect_async(&bridge.url))
@@ -4070,7 +4079,7 @@ fn render_uses_the_newest_open_connection() {
 		.block_on(futures::SinkExt::send(&mut second, product_handshake()))
 		.expect("handshake");
 	let reached_second = (0..40).any(|_| {
-		let outcome = render_outcome(&bridge.execution);
+		let outcome = render_outcome(&bridge.worker);
 		assert!(outcome.is_ok(), "both connections are open, got {outcome:?}");
 		client
 			.block_on(next_frame_starts_a_render(&mut second, std::time::Duration::from_millis(50)))
@@ -4164,12 +4173,12 @@ fn presses_reach_an_open_connection_after_another_one_closes() {
 	let bridge = worker_bridge();
 	let client = bridge_test_runtime();
 	let wait = std::time::Duration::from_secs(5);
-	let mut first = dial_until_rendering(&client, &bridge.url, &bridge.execution);
+	let mut first = dial_until_rendering(&client, &bridge.url, &bridge.worker);
 	client
 		.block_on(first.send(start_renderer_actions("presses")))
 		.expect("subscribe");
 	bridge
-		.execution
+		.worker
 		.publish_renderer_action(card_press("subscribed"))
 		.expect("publish");
 	assert_eq!(
@@ -4187,7 +4196,7 @@ fn presses_reach_an_open_connection_after_another_one_closes() {
 		"the second connection never closed",
 	);
 
-	bridge.execution.publish_renderer_action(card_press("after")).expect("publish");
+	bridge.worker.publish_renderer_action(card_press("after")).expect("publish");
 	assert_eq!(client.block_on(next_press(&mut first, "presses", wait)), Some("after".to_string()));
 }
 

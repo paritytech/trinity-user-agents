@@ -935,14 +935,6 @@ struct WasmCoreInner {
 }
 
 impl WasmCoreInner {
-	fn worker_execution(&self) -> Result<Option<Arc<crate::WorkerExecution>>, JsValue> {
-		let CoreOwner::Worker(execution) = &self.owner else { return Ok(None) };
-		execution
-			.upgrade()
-			.map(Some)
-			.ok_or_else(|| worker_call_error(crate::ProductRuntimeError::Closed))
-	}
-
 	fn close(&self) -> Result<(), JsValue> {
 		let Some(dispose) = self.dispose_fn.take() else { return Ok(()) };
 		self.core.dispose();
@@ -1822,55 +1814,6 @@ impl WasmProductRuntime {
 	pub async fn disconnect_session(&self) -> Result<(), JsValue> {
 		self.inner.core.disconnect_session().await;
 		Ok(())
-	}
-
-	/// Start the host-initiated render subscription for one body. `request` is
-	/// a SCALE-encoded `ProductRendererRenderRequest`. `onUpdate` receives each
-	/// replacement tree as a SCALE-encoded `RendererNode`. Exactly one terminal
-	/// follows: `onComplete` when the stream ended with the last tree standing,
-	/// or `onError` when the product could not serve the render and the last
-	/// tree is partial. Rejects when this connection may not render.
-	#[wasm_bindgen(js_name = render)]
-	pub fn render(
-		&self,
-		request: Vec<u8>,
-		on_update: Function,
-		on_complete: Function,
-		on_error: Function,
-	) -> Result<WasmRendererSubscription, JsValue> {
-		let request = decode_worker_call(&request, "render request")?;
-		let stream = match self.inner.worker_execution()? {
-			Some(execution) => execution.render(request),
-			None => self.inner.core.control().render(request),
-		}
-		.map_err(worker_call_error)?;
-		Ok(observe_render(stream, on_update, on_complete, on_error))
-	}
-
-	/// Publish one host-authored Chat action into this connection's action
-	/// stream, buffered until the product subscribes. Takes a SCALE-encoded
-	/// `HostChatActionSubscribeItem`.
-	#[wasm_bindgen(js_name = publishChatAction)]
-	pub fn publish_chat_action(&self, action: Vec<u8>) -> Result<(), JsValue> {
-		let action = decode_worker_call(&action, "chat action")?;
-		match self.inner.worker_execution()? {
-			Some(execution) => execution.publish_chat_action(action),
-			None => self.inner.core.control().publish_chat_action(action),
-		}
-		.map_err(worker_call_error)
-	}
-
-	/// Publish one action triggered inside a product-rendered body, buffered
-	/// until the product subscribes. Takes a SCALE-encoded
-	/// `HostRendererActionSubscribeItem`.
-	#[wasm_bindgen(js_name = publishRendererAction)]
-	pub fn publish_renderer_action(&self, item: Vec<u8>) -> Result<(), JsValue> {
-		let item = decode_worker_call(&item, "renderer action")?;
-		match self.inner.worker_execution()? {
-			Some(execution) => execution.publish_renderer_action(item),
-			None => self.inner.core.control().publish_renderer_action(item),
-		}
-		.map_err(worker_call_error)
 	}
 }
 

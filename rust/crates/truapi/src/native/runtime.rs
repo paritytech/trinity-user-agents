@@ -1223,13 +1223,6 @@ impl NativeProductExecution {
 		self.runtime
 			.product_admin_with(self.transport.product.clone(), self.transport.adapters.clone())
 	}
-
-	fn worker(&self) -> Result<&crate::WorkerExecution, crate::ProductRuntimeError> {
-		if self.is_closed() {
-			return Err(crate::ProductRuntimeError::Closed);
-		}
-		self.worker.as_deref().ok_or(crate::ProductRuntimeError::Denied)
-	}
 }
 
 #[uniffi::export]
@@ -1378,30 +1371,6 @@ impl NativeProductExecution {
 
 #[uniffi::export]
 impl NativeProductExecution {
-	/// Deliver the host's complete list of Chat rooms to this execution.
-	pub fn notify_chat_rooms_changed(&self, rooms: Vec<latest::ChatRoom>) {
-		if !self.is_closed() {
-			self.events.notify_chat_rooms_changed(rooms);
-		}
-	}
-
-	/// Publish a Chat action to the worker.
-	pub fn publish_chat_action(
-		&self,
-		action: latest::HostChatActionSubscribeItem,
-	) -> Result<(), crate::ProductRuntimeError> {
-		self.worker()?.publish_chat_action(action)
-	}
-
-	/// Stream redraws from the current worker connection.
-	pub fn render(
-		&self,
-		request: latest::ProductRendererRenderRequest,
-		observer: Arc<dyn NativeRendererObserver>,
-	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
-		self.worker()?.render_for_observer(request, observer)
-	}
-
 	/// Resolve a rendered tree and report any material fallback to the drawing execution.
 	pub fn resolve_materials(
 		&self,
@@ -1433,14 +1402,6 @@ impl NativeProductExecution {
 			},
 			&self.spawner,
 		)
-	}
-
-	/// Publish a renderer action to the worker.
-	pub fn publish_renderer_action(
-		&self,
-		item: latest::HostRendererActionSubscribeItem,
-	) -> Result<(), crate::ProductRuntimeError> {
-		self.worker()?.publish_renderer_action(item)
 	}
 }
 

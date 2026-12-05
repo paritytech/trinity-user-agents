@@ -146,6 +146,9 @@ fn a_renderer_action_reaches_the_product_that_rendered_it() {
 		payload: Vec::new(),
 	};
 	execution
+		.worker
+		.as_ref()
+		.expect("a worker's owning handle holds its execution")
 		.publish_renderer_action(published.clone())
 		.expect("a Worker execution may publish renderer actions");
 
