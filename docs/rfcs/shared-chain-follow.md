@@ -59,8 +59,7 @@ learns a hash from a transaction watch can still lease it.
 
 Storage, call and body operations share one limit per follow, below the 16 operations the spec guarantees. Each storage
 key counts against the limit, so the hub splits a read's keys into storage operations no larger than the limit, all on
-the same lease. Reads made for a product have a smaller cap inside the limit, so the host's own reads always find a
-slot. When a lease ends with operations running, the hub sends `chainHead_v1_stopOperation` for each.
+the same lease. When a lease ends with operations running, the hub sends `chainHead_v1_stopOperation` for each.
 
 `operationError` and `operationInaccessible` fail the lease. `limitReached` and `null` from `chainHead_v1_header` mean
 the follow is stale, `-32801` means the node no longer holds a block the hub pinned, and the hub handles all three as a
@@ -111,9 +110,6 @@ impl FollowHub {
     where
         F: FnMut(Lease) -> Fut + Send,
         Fut: Future<Output = Result<T, E>> + Send;
-
-    /// A handle on the same follow whose reads count against the product cap.
-    pub fn for_product(&self) -> FollowHub;
 
     /// The newest finalized and best heads, once the follow has reported them.
     pub async fn current(&self) -> Result<Heads, HubError>;
@@ -191,10 +187,10 @@ Every core legacy reader moves to the hub.
 
 Readers already on the Subxt follow stay there: the current block, ring VRF and Bulletin submission.
 
-Account nonces are the higher of `AccountNonceApi_account_nonce` on a best lease and one past the last nonce the core
-submitted for the account. The core forgets a submitted nonce once its transaction is dropped or expires. Transactions
-submit through the Subxt client. Allowance submission uses `transactionWatch_v1_submitAndWatch`, which needs no follow,
-and treats a retraction as a wait, not a rejection.
+Account nonces come from `AccountNonceApi_account_nonce` on a best lease. The core submits from one account one
+transaction at a time, so it never needs a nonce only the pool knows. Transactions submit through the Subxt client.
+Allowance submission uses `transactionWatch_v1_submitAndWatch`, which needs no follow, and treats a retraction as a
+wait, not a rejection.
 
 ### Stops
 
@@ -219,7 +215,8 @@ follow stops, and when an operation fails.
 - **Phones give up parallel reads.** iOS and Android run the core on full nodes, so a burst queues behind the hub's
   limit with none of the light client benefit. The wait at cold start is measured before the hub lands.
 - **Storage watches poll.** The spec has no storage subscription, so a watch reads its keys on every head.
-- **Local nonces.** The core sees transactions another wallet submits from the same account only once they land.
+- **Nonces from the chain.** A transaction still in the pool does not count, so a second submission from the same
+  account before the first lands would reuse its nonce.
 - **Two follows, not one.** Subxt opens its own follow and offers no way to share one, and its operations have no limit.
 - **Dropped: a read path per backend.** It needs the core to know its backend and a second path for every reader.
 - **Dropped: keep legacy reads.** They open no follow, but they keep the core on methods smoldot plans to remove.
