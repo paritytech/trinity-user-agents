@@ -69,7 +69,7 @@ pub use pocket::NativePocketObserver;
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
-pub use renderer::{NativeRendererObserver, NativeSubscription};
+pub use renderer::NativeSubscription;
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
 };

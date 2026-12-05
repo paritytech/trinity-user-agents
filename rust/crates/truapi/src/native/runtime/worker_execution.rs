@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use super::{
-	HostRuntime, NativeMaterialsObserver, NativeMaterialsResolution, NativeRendererObserver,
-	NativeSubscription, NativeTrUApiHostRuntime, ProductId, SigningHost, Spawner, observe_renderer,
-	resolve_materials,
+	HostRuntime, NativeMaterialsObserver, NativeMaterialsResolution, NativeSubscription,
+	NativeTrUApiHostRuntime, ProductId, SigningHost, Spawner, resolve_materials,
 };
-use crate::{ProductRuntimeError, WorkerExecution, WorkerObserver, runtime::worker_manager};
+use crate::{
+	ProductRuntimeError, RendererObserver, WorkerExecution, WorkerObserver, runtime::worker_manager,
+};
 use truapi::latest;
 
 #[uniffi::export]
@@ -59,10 +60,9 @@ impl WorkerExecution {
 	pub fn render_for_observer(
 		&self,
 		request: latest::ProductRendererRenderRequest,
-		observer: Arc<dyn NativeRendererObserver>,
+		observer: Arc<dyn RendererObserver>,
 	) -> Result<Arc<NativeSubscription>, ProductRuntimeError> {
-		let manager = self.manager().ok_or(ProductRuntimeError::Closed)?;
-		Ok(observe_renderer(self.render(request)?, observer, manager.spawner()))
+		Ok(Arc::new(self.render_to(request, observer)?.into()))
 	}
 }
 

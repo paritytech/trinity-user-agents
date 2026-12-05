@@ -1,26 +1,8 @@
-//! Native observation of core streams: renderer trees, and the subscription
-//! handle every native observation is cancelled through.
+//! The subscription handle every native observation of a core stream is cancelled through.
 
 use std::sync::{Arc, Mutex};
 
-use truapi::{CallError, Subscription, latest::ProductRendererRenderItem};
-
-use crate::{BackgroundTask, Spawner, runtime::deliver_render};
-
-/// Observer implemented by a native host to receive renderer tree replacements.
-#[uniffi::export(foreign)]
-pub trait NativeRendererObserver: Send + Sync {
-	/// Deliver a complete replacement tree.
-	fn on_update(&self, node: ProductRendererRenderItem);
-
-	/// Report that the renderer stream ended without drawing further trees.
-	/// The last tree delivered stands.
-	fn on_complete(&self);
-
-	/// Report that the product could not serve this render. The last tree
-	/// delivered, if any, is partial and must not be treated as final.
-	fn on_error(&self, reason: String);
-}
+use crate::{BackgroundTask, Spawner};
 
 /// Cancellable native observation of one core stream.
 #[derive(uniffi::Object)]
@@ -53,20 +35,4 @@ impl Spawner {
 	) -> Arc<NativeSubscription> {
 		Arc::new(self.create_task(observation).into())
 	}
-}
-
-pub fn observe_renderer(
-	stream: Subscription<ProductRendererRenderItem, CallError<truapi::latest::GenericError>>,
-	observer: Arc<dyn NativeRendererObserver>,
-	spawner: &Spawner,
-) -> Arc<NativeSubscription> {
-	spawner.spawn_observation(async move {
-		deliver_render(
-			stream,
-			|node| observer.on_update(node),
-			|| observer.on_complete(),
-			|reason| observer.on_error(reason),
-		)
-		.await
-	})
 }

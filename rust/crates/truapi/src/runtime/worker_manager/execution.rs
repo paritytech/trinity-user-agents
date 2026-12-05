@@ -12,8 +12,13 @@ use truapi::{CallError, Subscription, latest};
 
 use super::{WorkerAttempt, WorkerFailure, WorkerManager, readiness};
 use crate::{
-	ProductId, ProductRuntimeError, host_core::ConnectionActions,
-	host_logic::session::SessionState, runtime::chat::chat_access_for,
+	BackgroundTask, ProductId, ProductRuntimeError,
+	host_core::ConnectionActions,
+	host_logic::session::SessionState,
+	runtime::{
+		chat::chat_access_for,
+		renderer::{RendererObserver, deliver_render},
+	},
 };
 
 pub trait WorkerSocket: Send + Sync {
@@ -138,13 +143,6 @@ impl WorkerExecution {
 		self.attempt.product()
 	}
 
-	/// The issuing manager, or `None` once its host has shut down.
-	///
-	/// It stays the same across reconnects and reloads.
-	pub fn manager(&self) -> Option<Arc<WorkerManager>> {
-		self.attempt.manager()
-	}
-
 	/// Whether `manager` issued the attempt this execution serves.
 	///
 	/// Material services belong to one host, so only that host may resolve this worker's trees.
@@ -184,6 +182,20 @@ impl WorkerExecution {
 			ProductRuntimeError::Closed if self.is_current() => ProductRuntimeError::NotConnected,
 			other => other,
 		})
+	}
+
+	/// Deliver this worker's redraws to `observer` until the returned task is dropped.
+	///
+	/// Delivery runs on the issuing host. Returns `Closed` once that host has shut down or
+	/// this attempt is retired, and `NotConnected` while no connection is live.
+	pub fn render_to(
+		&self,
+		request: latest::ProductRendererRenderRequest,
+		observer: Arc<dyn RendererObserver>,
+	) -> Result<BackgroundTask, ProductRuntimeError> {
+		let manager = self.attempt.manager().ok_or(ProductRuntimeError::Closed)?;
+		let stream = self.render(request)?;
+		Ok(manager.spawner.create_task(deliver_render(stream, observer)))
 	}
 }
 

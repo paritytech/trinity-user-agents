@@ -280,11 +280,6 @@ impl WorkerManager {
 		self.ledger.lock().expect("worker ledger mutex poisoned")
 	}
 
-	/// The host executor that runs this manager's deadlines, retries and observations.
-	pub fn spawner(&self) -> &Spawner {
-		&self.spawner
-	}
-
 	/// Follow a product from its current state through each change until shutdown.
 	pub fn observe(&self, product: &ProductId) -> mpsc::UnboundedReceiver<WorkerState> {
 		let (sender, receiver) = mpsc::unbounded();

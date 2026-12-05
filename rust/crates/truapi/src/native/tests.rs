@@ -3918,7 +3918,7 @@ fn worker_bridge() -> WorkerBridge {
 
 struct IgnoredRender;
 
-impl super::NativeRendererObserver for IgnoredRender {
+impl crate::RendererObserver for IgnoredRender {
 	fn on_update(&self, _node: truapi::latest::ProductRendererRenderItem) {}
 
 	fn on_complete(&self) {}

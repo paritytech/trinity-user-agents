@@ -1,5 +1,7 @@
 //! Connection-scoped Renderer policy shared by product and native entrypoints.
 
+use std::sync::Arc;
+
 use futures::StreamExt;
 use truapi::{
 	CallError, Subscription,
@@ -19,20 +21,33 @@ pub fn renderer_access_for(
 	Ok(())
 }
 
+/// Receives the trees a worker draws for one render, then exactly one terminal call.
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export(foreign))]
+pub trait RendererObserver: Send + Sync {
+	/// Deliver a complete replacement tree.
+	fn on_update(&self, node: RendererNode);
+
+	/// Report that the renderer stream ended without drawing further trees.
+	/// The last tree delivered stands.
+	fn on_complete(&self);
+
+	/// Report that the product could not serve this render. The last tree
+	/// delivered, if any, is partial and must not be treated as final.
+	fn on_error(&self, reason: String);
+}
+
 /// Deliver complete redraws until the renderer finishes or reports its first error.
 ///
-/// A stream error reaches the error callback once and ends delivery.
+/// A stream error reaches `on_error` once and ends delivery.
 pub async fn deliver_render(
 	mut stream: Subscription<RendererNode, CallError<GenericError>>,
-	mut on_update: impl FnMut(RendererNode),
-	on_complete: impl FnOnce(),
-	on_error: impl FnOnce(String),
+	observer: Arc<dyn RendererObserver>,
 ) {
 	while let Some(item) = stream.next().await {
 		match item {
-			Ok(node) => on_update(node),
-			Err(error) => return on_error(interrupt_reason(error)),
+			Ok(node) => observer.on_update(node),
+			Err(error) => return observer.on_error(interrupt_reason(error)),
 		}
 	}
-	on_complete();
+	observer.on_complete();
 }

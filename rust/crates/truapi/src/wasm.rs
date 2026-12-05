@@ -31,7 +31,6 @@ use crate::platform::{
 };
 use futures::{
 	channel::mpsc,
-	future::{AbortHandle, Abortable},
 	stream::{self, BoxStream, Stream, StreamExt},
 };
 use js_sys::{Array, Function, Reflect, Uint8Array};
@@ -1826,45 +1825,17 @@ fn worker_call_error(error: crate::ProductRuntimeError) -> JsValue {
 	JsValue::from_str(&error.to_string())
 }
 
-fn observe_render(
-	stream: truapi::Subscription<RendererNode, truapi::CallError<GenericError>>,
-	on_update: Function,
-	on_complete: Function,
-	on_error: Function,
-) -> WasmRendererSubscription {
-	let (abort, registration) = AbortHandle::new_pair();
-	wasm_bindgen_futures::spawn_local(async move {
-		let delivery = crate::runtime::deliver_render(
-			stream,
-			|node| {
-				let bytes = Uint8Array::from(node.encode().as_slice());
-				let _ = on_update.call1(&JsValue::NULL, &bytes);
-			},
-			|| {
-				let _ = on_complete.call0(&JsValue::NULL);
-			},
-			|reason| {
-				let _ = on_error.call1(&JsValue::NULL, &JsValue::from_str(&reason));
-			},
-		);
-		let _ = Abortable::new(delivery, registration).await;
-	});
-	WasmRendererSubscription { abort: Some(abort) }
-}
-
-/// Cancellable observation of one render instance. Dropping the handle on the
-/// JS side does not stop the stream; call `cancel`.
+/// Cancellable observation of one render instance. Delivery stops when `cancel`
+/// is called or the handle is freed.
 #[wasm_bindgen]
 pub struct WasmRendererSubscription {
-	abort: Option<AbortHandle>,
+	task: Option<crate::BackgroundTask>,
 }
 
 #[wasm_bindgen]
 impl WasmRendererSubscription {
 	/// Stop delivering renderer updates. Idempotent.
 	pub fn cancel(&mut self) {
-		if let Some(abort) = self.abort.take() {
-			abort.abort();
-		}
+		self.task.take();
 	}
 }

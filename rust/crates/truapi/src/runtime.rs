@@ -87,7 +87,7 @@ use futures::{FutureExt, StreamExt, pin_mut};
 pub use host_accounts::HostAccounts;
 pub use pairing_host::PairingHost;
 use product_accounts::ProductAccounts;
-pub use renderer::{deliver_render, renderer_access_for};
+pub use renderer::{RendererObserver, renderer_access_for};
 pub use served::{NamesProducts, Served, serve};
 pub use services::RuntimeServices;
 pub use signing_host::{LocalActivation, SigningHost};

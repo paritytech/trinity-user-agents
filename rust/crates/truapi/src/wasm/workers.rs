@@ -173,6 +173,27 @@ impl WorkerTransport for WebTransport {
 	}
 }
 
+struct WebRenderObserver {
+	update: SendWrapper<Function>,
+	complete: SendWrapper<Function>,
+	error: SendWrapper<Function>,
+}
+
+impl crate::RendererObserver for WebRenderObserver {
+	fn on_update(&self, node: RendererNode) {
+		let bytes = Uint8Array::from(node.encode().as_slice());
+		let _ = self.update.call1(&JsValue::NULL, &bytes);
+	}
+
+	fn on_complete(&self) {
+		let _ = self.complete.call0(&JsValue::NULL);
+	}
+
+	fn on_error(&self, reason: String) {
+		let _ = self.error.call1(&JsValue::NULL, &JsValue::from_str(&reason));
+	}
+}
+
 /// Callable worker execution borrowed from a running observation.
 #[wasm_bindgen]
 pub struct WasmWorkerExecution(Arc<WorkerExecution>);
@@ -203,8 +224,13 @@ impl WasmWorkerExecution {
 		error: Function,
 	) -> Result<WasmRendererSubscription, JsValue> {
 		let request = self.decode(&request, "render request")?;
-		let stream = self.0.render(request).map_err(worker_call_error)?;
-		Ok(observe_render(stream, update, complete, error))
+		let observer = Arc::new(WebRenderObserver {
+			update: SendWrapper::new(update),
+			complete: SendWrapper::new(complete),
+			error: SendWrapper::new(error),
+		});
+		let task = self.0.render_to(request, observer).map_err(worker_call_error)?;
+		Ok(WasmRendererSubscription { task: Some(task) })
 	}
 
 	/// Send a Chat action to this worker.
