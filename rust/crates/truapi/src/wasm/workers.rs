@@ -2,8 +2,8 @@ use std::{rc::Rc, sync::Arc};
 
 use super::*;
 use crate::{
-	WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerManager,
-	WorkerState, WorkerTransport,
+	RendererObserver, WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution,
+	WorkerLaunch, WorkerManager, WorkerState, WorkerTransport,
 	runtime::worker_manager::{self, WorkerExecutionOpener},
 };
 
@@ -179,7 +179,7 @@ struct WebRenderObserver {
 	error: SendWrapper<Function>,
 }
 
-impl crate::RendererObserver for WebRenderObserver {
+impl RendererObserver for WebRenderObserver {
 	fn on_update(&self, node: RendererNode) {
 		let bytes = Uint8Array::from(node.encode().as_slice());
 		let _ = self.update.call1(&JsValue::NULL, &bytes);

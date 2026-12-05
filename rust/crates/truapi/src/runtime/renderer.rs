@@ -21,7 +21,9 @@ pub fn renderer_access_for(
 	Ok(())
 }
 
-/// Receives the trees a worker draws for one render, then exactly one terminal call.
+/// Receives the trees a worker draws for one render, then at most one terminal call.
+///
+/// No terminal call follows a cancelled render or a host that shut down.
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export(foreign))]
 pub trait RendererObserver: Send + Sync {
 	/// Deliver a complete replacement tree.

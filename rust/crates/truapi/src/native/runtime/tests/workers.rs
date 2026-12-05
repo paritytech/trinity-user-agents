@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-	WorkerAttempt, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerObserver, WorkerState,
+	RendererObserver, WorkerAttempt, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerObserver,
+	WorkerState,
 };
 use std::{sync::mpsc, time::Duration};
 
@@ -98,7 +99,7 @@ fn open(attempt: &WorkerAttempt) -> Result<Arc<NativeProductExecution>, HostReje
 
 struct RenderObserver;
 
-impl crate::RendererObserver for RenderObserver {
+impl RendererObserver for RenderObserver {
 	fn on_update(&self, _node: latest::RendererNode) {}
 	fn on_complete(&self) {}
 	fn on_error(&self, _reason: String) {}
