@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { CORE_MARKERS } from "./markers.js";
 
 test("a marker the core exports carries the severity hosts alert on", () => {
-  expect(CORE_MARKERS.get("truapi.tracing.error")).toStrictEqual({
+  expect(CORE_MARKERS.get("truapi.wire.unknown_discriminant")).toStrictEqual({
     kind: "export",
     severity: "error",
   });

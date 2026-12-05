@@ -94,12 +94,6 @@ final class DebugSettingsViewLayout: UIView {
         }
     #endif
 
-    private let truApiVersionLabel: Label = .create { (view: Label) in
-        view.typography = .bodyMedium
-        view.textColor = .fgPrimary
-        view.text = "TrUAPI core \(truapiHostVersion())"
-    }
-
     let hostPlacedSwitch = UISwitch()
 
     private let hostPlacedLabel: Label = .create { (view: Label) in
@@ -119,6 +113,12 @@ final class DebugSettingsViewLayout: UIView {
         view.textColor = .fgSecondary
         view.lineBreakMode = .byTruncatingMiddle
         view.text = "Chain ID: \(AppConfig.Chains.peopleChain)"
+    }
+
+    let truapiHostVersionLabel: Label = .create { (view: Label) in
+        view.typography = .bodyMedium
+        view.textColor = .fgSecondary
+        view.text = "TrUAPI Host: \(truapiHostVersion())"
     }
 
     private let scrollView: UIScrollView = .create { scrollView in
@@ -163,6 +163,7 @@ final class DebugSettingsViewLayout: UIView {
 
         var rows: [UIView] = [
             chainLabel,
+            truapiHostVersionLabel,
             clearBackupButton,
             clearReferralButton,
             shareLogsButton,
@@ -184,7 +185,7 @@ final class DebugSettingsViewLayout: UIView {
             ])
         #endif
 
-        rows.append(contentsOf: [strategyDebugRow, truApiVersionLabel, hostPlacedRow])
+        rows.append(contentsOf: [strategyDebugRow, hostPlacedRow])
 
         stackView.addArrangedSubviews(rows)
 

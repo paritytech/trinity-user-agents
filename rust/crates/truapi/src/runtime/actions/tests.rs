@@ -35,10 +35,10 @@ fn full_startup_action_buffer_is_reported() {
 		channel.publish(index.to_string()).unwrap();
 	}
 
-	assert!(matches!(
+	std::assert_matches!(
 		channel.publish("overflow".to_string()),
 		Err(ProductRuntimeError::BufferFull)
-	));
+	);
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn closing_discards_buffered_actions() {
 		Some(Err(CallError::HostFailure { reason })) => assert_eq!(reason, "closed"),
 		other => panic!("a closed channel must interrupt, got {other:?}"),
 	}
-	assert!(matches!(channel.publish("too late".to_string()), Err(ProductRuntimeError::Closed)));
+	std::assert_matches!(channel.publish("too late".to_string()), Err(ProductRuntimeError::Closed));
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn separate_connections_cannot_observe_each_others_actions() {
 	assert_eq!(block_on(second_items.next()), Some(Ok("second only".to_string())));
 
 	second.close();
-	assert!(matches!(second.publish("closed".to_string()), Err(ProductRuntimeError::Closed)));
+	std::assert_matches!(second.publish("closed".to_string()), Err(ProductRuntimeError::Closed));
 }
 
 #[test]

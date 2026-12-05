@@ -38,7 +38,7 @@
                 contentSource: .devServer(url: url, productId: product.productId)
             )
 
-            return SPAViewFactory.createRustView(
+            return SPAViewFactory.createView(
                 configuration: configuration,
                 flowState: flowState
             )

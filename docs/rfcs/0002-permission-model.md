@@ -20,6 +20,9 @@ owner: "@johnthecat"
 > **NOTE (2026-10-20): first-party products get device permissions without a prompt.**
 > Products in `truapi::platform::PrivilegedProduct` get device permissions without a prompt. They still need the OS grant. Stored device decisions are not read or written for them.
 
+> **NOTE (2026-11-27): listed funding providers hold remote permissions without a prompt.**
+> A funding provider the host lists in its funding configuration holds every `RemotePermission` without a prompt, as a privileged product does. Stored remote decisions are not read or written for it. This lasts only while the host lists it: a provider the configuration drops is asked again like any other product. Nothing else extends to it: device permissions, identity disclosure, cross-product account access, signing reviews and the `Context` manifest scope treat it as any other product.
+
 ## Summary
 
 The host callback distinguishes `AllowOnce`, `AllowAlways`, and `Deny`.
@@ -243,8 +246,9 @@ The following business methods gate on a specific permission and MUST internally
 
 `host_navigate_to` consumes `OpenUrl` for external HTTP(S) destinations and
 allowed application schemes (`mailto:`, `tel:`, `sms:`, `maps:`, `polkadotapp:`).
-Internal dotNS, localhost and host-handled Pocket
-navigation consume no grant. Denial is reported as `HostNavigateToError::PermissionDenied`.
+Internal dotNS, localhost and host-handled Pocket navigation, and the
+notification settings link `polkadotapp://settings/notifications`, consume no
+grant. Denial is reported as `HostNavigateToError::PermissionDenied`.
 
 The following business methods relate to signing and require the user's active consent via their own approval flow (e.g. a signing confirmation dialog). They return `PermissionDenied` when the user cancels or denies that confirmation — this is distinct from the remote permission system but is documented here for completeness:
 

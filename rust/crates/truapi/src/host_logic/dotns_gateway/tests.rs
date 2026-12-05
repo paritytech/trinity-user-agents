@@ -458,11 +458,11 @@ fn discovery_separates_a_failed_confirmation_from_a_wrong_contract() {
 	};
 	let err =
 		futures::executor::block_on(discover_pop_controller(&mut transport)).expect_err("failure");
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		DotnsError::DispatcherTarget(DotnsCallError::View(EvmContractError::Simulation(reason)))
 			if reason.to_string() == "Other error: node unreachable"
-	));
+	);
 }
 
 #[test]
@@ -479,11 +479,11 @@ fn registry_reads_propagate_a_transport_failure_instead_of_guessing() {
 		futures::executor::block_on(resolve_labels(&mut transport, &[0xcc; 20], &[0xaa; 32]))
 			.unwrap_err(),
 	] {
-		assert!(matches!(
+		std::assert_matches!(
 			error,
 			DotnsError::ProtocolRegistry(DotnsCallError::View(EvmContractError::Simulation(reason)))
 				if reason.to_string() == "Other error: node unreachable"
-		));
+		);
 	}
 }
 

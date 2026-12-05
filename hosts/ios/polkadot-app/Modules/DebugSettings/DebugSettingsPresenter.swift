@@ -90,7 +90,7 @@ extension DebugSettingsPresenter: DebugSettingsPresenterProtocol {
         interactor.toggleStrategyDebug()
     }
 
-    /// Restarts because the bot list is rebuilt when the product stream emits, which a settings
+    /// Asks for a restart: the bot list is rebuilt when the product stream emits, which a settings
     /// write does not make it do.
     func toggleHostPlacement() {
         interactor.toggleHostPlacement()

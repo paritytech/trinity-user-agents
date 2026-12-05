@@ -77,7 +77,7 @@ impl Node {
 	pub fn new(finalized: u64, best: u64) -> Self {
 		let mut headers: Vec<SubstrateHeader<H256>> = Vec::new();
 		for number in 0..=best {
-			let parent_hash = headers.last().map(header_hash).unwrap_or_default();
+			let parent_hash = headers.last().map_or_default(header_hash);
 			headers.push(header(number, parent_hash));
 		}
 		Self {

@@ -17,7 +17,7 @@ fn a_claim_with_nobody_signed_in_waits_for_a_session() {
 
 	let refused = refused_claim(&wallet);
 
-	assert!(matches!(refused, ClaimBuildError::NoSession), "{refused}");
+	std::assert_matches!(refused, ClaimBuildError::NoSession, "{refused}");
 }
 
 /// The signed-in session reaches the chain: here, an Asset Hub the stub
@@ -29,14 +29,14 @@ fn a_claim_of_the_signed_in_session_is_built_from_the_chain() {
 
 	let refused = refused_claim(&wallet);
 
-	assert!(matches!(refused, ClaimBuildError::Transient(_)), "{refused}");
+	std::assert_matches!(refused, ClaimBuildError::Transient(_), "{refused}");
 }
 
 #[test]
 fn a_person_in_no_ring_cannot_build_a_claim() {
 	let missing = AllowanceAllocationError::MissingPersonhoodMembership { resource: "PGAS" };
 
-	assert!(matches!(ClaimBuildError::from(missing), ClaimBuildError::NoPersonhood));
+	std::assert_matches!(ClaimBuildError::from(missing), ClaimBuildError::NoPersonhood);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn a_day_without_a_free_slot_cannot_build_a_claim() {
 
 	let mapped = ClaimBuildError::from(AllowanceAllocationError::from(full));
 
-	assert!(matches!(mapped, ClaimBuildError::NoFreeSlot { day: 9, max: 4 }), "{mapped}");
+	std::assert_matches!(mapped, ClaimBuildError::NoFreeSlot { day: 9, max: 4 }, "{mapped}");
 }
 
 /// A session that ends while the claim is built waits for the next one.
@@ -55,5 +55,5 @@ fn a_session_lost_while_building_waits_for_a_session() {
 
 	let mapped = ClaimBuildError::from(AllowanceAllocationError::from(lost));
 
-	assert!(matches!(mapped, ClaimBuildError::NoSession), "{mapped}");
+	std::assert_matches!(mapped, ClaimBuildError::NoSession, "{mapped}");
 }

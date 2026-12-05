@@ -17,42 +17,6 @@ enum SPAViewFactory {
         configuration: SPAConfiguration,
         flowState: SPAFlowState
     ) -> SPAViewProtocol? {
-        createRustView(configuration: configuration, flowState: flowState)
-    }
-
-    @MainActor
-    static func createView(
-        page: ProductPage,
-        flowState: SPAFlowState,
-        presentation: SPAPresentation = .pushed,
-        browserTabId: UUID? = nil
-    ) -> SPAViewProtocol? {
-        let configuration = SPAConfiguration(
-            title: nil,
-            isRootScreen: false,
-            showMoreButton: true,
-            page: page,
-            presentation: presentation,
-            browserTabId: browserTabId
-        )
-
-        return createView(
-            configuration: configuration,
-            flowState: flowState
-        )
-    }
-}
-
-// MARK: - Rust runtime assembly
-
-extension SPAViewFactory {
-    /// Internal for the pages loaded by address: the debug playground and a
-    /// debug Pocket card's widget URL.
-    @MainActor
-    static func createRustView(
-        configuration: SPAConfiguration,
-        flowState: SPAFlowState
-    ) -> SPAViewProtocol? {
         let routers = ProductRoutersFacade.spa()
         let wireframe = SPAWireframe()
         let schemeHandlerProxy = SchemeHandlerProxy()
@@ -101,6 +65,28 @@ extension SPAViewFactory {
         }
 
         return view
+    }
+
+    @MainActor
+    static func createView(
+        page: ProductPage,
+        flowState: SPAFlowState,
+        presentation: SPAPresentation = .pushed,
+        browserTabId: UUID? = nil
+    ) -> SPAViewProtocol? {
+        let configuration = SPAConfiguration(
+            title: nil,
+            isRootScreen: false,
+            showMoreButton: true,
+            page: page,
+            presentation: presentation,
+            browserTabId: browserTabId
+        )
+
+        return createView(
+            configuration: configuration,
+            flowState: flowState
+        )
     }
 }
 
