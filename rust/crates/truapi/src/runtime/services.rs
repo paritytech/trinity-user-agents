@@ -18,15 +18,19 @@ use crate::{
 	Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	host_logic::{dotns_gateway::DotnsIdentity, worker::WorkerLedger},
+	host_logic::worker::WorkerLedger,
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
-		PermissionStatusHost, Platform, PocketPlatform, ScannerPlatform, Stack, TopUpPlatform,
+		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
+		TopUpPlatform,
 	},
 	runtime::{
-		bulletin_rpc::BulletinRpc, identity::SessionAccounts, product_manifest::ManifestSource,
-		single_flight::SingleFlight, sso_responder_service::DevicePairingObserver,
-		statement_allowance, statement_store_rpc::StatementStoreRpc,
+		bulletin_rpc::BulletinRpc,
+		identity::{LookupOutcome, SessionAccounts},
+		single_flight::SingleFlight,
+		sso_responder_service::DevicePairingObserver,
+		statement_allowance,
+		statement_store_rpc::StatementStoreRpc,
 	},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,6 +40,7 @@ use crate::{
 	materials::Materials,
 	nft::{HoldingTracker, NftLedger},
 	nft_purse::{NftPurses, NftPursesDeps, StaticReceiveSecret},
+	pgas_claims::PgasClaims,
 };
 use truapi::latest;
 
@@ -52,12 +57,12 @@ const STATEMENT_CACHE_MAX_ENTRIES: usize = 64;
 #[derive(Clone)]
 pub struct DotnsReads {
 	/// Root manifest reads, by product label.
-	pub root_manifests: SingleFlight<String, Result<Option<String>, ManifestSource>>,
+	pub root_manifests: SingleFlight<String, Result<Option<String>, String>>,
 	/// Worker manifest reads, by product label.
 	pub worker_manifests: SingleFlight<String, Result<Option<String>, String>>,
 	/// Username lookups, by the accounts they read. The keys are never
 	/// written to storage or to a log.
-	pub identities: SingleFlight<SessionAccounts, Option<DotnsIdentity>>,
+	pub identities: SingleFlight<SessionAccounts, LookupOutcome>,
 }
 
 impl DotnsReads {
@@ -103,9 +108,6 @@ pub struct RuntimeServices {
 	/// Host contacts adapter, installed once at startup by a host with a
 	/// contact picker. Unset leaves every product contacts call `Unsupported`.
 	contacts_platform: OnceLock<Arc<dyn ContactsPlatform>>,
-	/// Contact handles already resolved, shared by every product runtime of
-	/// this host and emptied when the host says its contacts changed.
-	pub contact_handle_cache: crate::runtime::contacts::ContactHandleCache,
 	/// dotNS reads running now, shared by the callers that overlap them.
 	pub dotns_reads: DotnsReads,
 	/// Public profile resolution and native cache retention shared by host callers.
@@ -130,6 +132,9 @@ pub struct RuntimeServices {
 	/// Durable transaction engine over the core database, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	durable_engine: OnceLock<Arc<DurableTxEngine>>,
+	/// PGAS claims through the durable engine, installed with it.
+	#[cfg(not(target_arch = "wasm32"))]
+	pgas_claims: OnceLock<PgasClaims>,
 	/// The NFT ledger (purse records and item keys) over the core database,
 	/// installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -261,8 +266,7 @@ impl RuntimeServices {
 			top_up_platform: OnceLock::new(),
 			payment_platform: OnceLock::new(),
 			balance_platform: OnceLock::new(),
-			contacts_platform: contacts_platform.map(OnceLock::from).unwrap_or_default(),
-			contact_handle_cache: Default::default(),
+			contacts_platform: contacts_platform.map_or_default(OnceLock::from),
 			dotns_reads: DotnsReads::new(spawner.clone()),
 			public_profiles,
 			game_platform: OnceLock::new(),
@@ -273,6 +277,8 @@ impl RuntimeServices {
 			core_db: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_engine: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
+			pgas_claims: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			nft_ledger: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
@@ -338,6 +344,18 @@ impl RuntimeServices {
 	/// The stack the host runs.
 	pub fn stack(&self) -> &Stack {
 		&self.stack
+	}
+
+	/// Whether `product_id` gets every `RemotePermission` without a prompt:
+	/// a privileged product under an id the stack serves, or a funding
+	/// provider the host lists, for as long as it lists it. Stored decisions
+	/// don't change this.
+	///
+	/// Only remote permissions follow this. Everything else the host trusts a
+	/// product with, such as consent and the `Context` manifest scope, follows
+	/// [`Stack::trusts`].
+	pub fn has_trusted_remote_permissions(&self, product_id: &ProductId) -> bool {
+		self.stack.trusts(product_id) || self.funding_providers.lists(product_id)
 	}
 
 	/// The Asset Hub dotNS reads run against.
@@ -510,6 +528,19 @@ impl RuntimeServices {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn durable_engine(&self) -> Option<Arc<DurableTxEngine>> {
 		self.durable_engine.get().cloned()
+	}
+
+	/// Install the PGAS claims of the durable engine. Set-once, like the
+	/// engine they register with. Returns whether this call installed them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_pgas_claims(&self, claims: PgasClaims) -> bool {
+		self.pgas_claims.set(claims).is_ok()
+	}
+
+	/// The PGAS claims of the durable engine, once it is installed.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn pgas_claims(&self) -> Option<PgasClaims> {
+		self.pgas_claims.get().cloned()
 	}
 
 	/// Install the materials on the device. Set-once, like the database they

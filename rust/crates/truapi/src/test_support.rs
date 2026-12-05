@@ -50,11 +50,17 @@ use truapi::{
 };
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
 
+mod dotns_usernames;
 mod legacy_asset_hub;
+mod memory_core_storage;
 mod scripted_chain;
 mod tests;
 
+pub use dotns_usernames::{
+	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_responder,
+};
 pub use legacy_asset_hub::{legacy_asset_hub_frames, view_output};
+pub use memory_core_storage::MemoryCoreStorage;
 
 pub use scripted_chain::{
 	FollowRefusal, ScriptedChainHead, ScriptedProvider, extract_id, later_notification_sender,
@@ -389,6 +395,12 @@ pub fn test_stack(
 		.expect("test stack is valid")
 }
 
+/// The run of a [`test_stack`] over People `[0; 32]`, Bulletin `[0xbb; 32]`
+/// and `asset_hub`: what a cached manifest must name to be read on it.
+pub fn test_run(asset_hub: [u8; 32]) -> crate::platform::StackRun {
+	test_stack("paseo", [0; 32], [0xbb; 32], asset_hub).run()
+}
+
 /// A genesis hash no [`StubPlatform`] serves: `connect` to it always fails.
 ///
 /// A fixture whose tests script or count chain RPC names it as its Asset Hub,
@@ -396,8 +408,15 @@ pub fn test_stack(
 /// nothing to the stub's chain.
 pub const UNSERVED_GENESIS: [u8; 32] = [0xfe; 32];
 
-/// The stack most runtime tests run on: [`test_stack`] on `paseo` with People
-/// `[0; 32]`, Bulletin `[0xbb; 32]` and Asset Hub `[0xcc; 32]`.
+/// The stack most runtime tests run on: [`test_stack`] on `dot`, the TLD
+/// their products are under, with People `[0; 32]`, Bulletin `[0xbb; 32]` and
+/// Asset Hub `[0xcc; 32]`.
+pub fn dot_test_stack() -> crate::platform::Stack {
+	test_stack("dot", [0; 32], [0xbb; 32], [0xcc; 32])
+}
+
+/// [`dot_test_stack`]'s chains on `paseo`, for a test of a stack with a TLD
+/// of its own.
 pub fn paseo_test_stack() -> crate::platform::Stack {
 	test_stack("paseo", [0; 32], [0xbb; 32], [0xcc; 32])
 }
@@ -548,9 +567,73 @@ pub fn stack_status(
 
 /// The outcome of fetching a copy on another TLD.
 pub fn refused_for_its_tld() -> Option<crate::platform::StackRefreshOutcome> {
+	refused_for_pinned("tld")
+}
+
+/// The outcome of fetching a copy that changes `field`, which the bundled
+/// copy pins.
+pub fn refused_for_pinned(field: &str) -> Option<crate::platform::StackRefreshOutcome> {
 	Some(crate::platform::StackRefreshOutcome::Refused {
-		reason: "stack descriptor changes tld, which the bundled copy pins".to_string(),
+		reason: format!("stack descriptor changes {field}, which its first copy pins"),
 	})
+}
+
+/// The `chains` entry of `descriptor` with this role.
+pub fn test_chain<'a>(
+	descriptor: &'a mut serde_json::Value,
+	role: &str,
+) -> &'a mut serde_json::Value {
+	descriptor["chains"]
+		.as_array_mut()
+		.expect("chains is an array")
+		.iter_mut()
+		.find(|chain| chain["role"] == role)
+		.expect("the test descriptor has the role")
+}
+
+/// A `lightSpec` entry whose digest is 32 bytes of `digest`.
+pub fn test_light_spec(digest: u8) -> serde_json::Value {
+	serde_json::json!({
+		"url": "https://stack.test.invalid/spec.json",
+		"sha256": format!("0x{}", hex::encode([digest; 32])),
+	})
+}
+
+/// A stack on the reserved `dot` TLD as published at `sequence`, which starts
+/// only under a build that allows it reserved values. It sets every field
+/// such a stack pins, two `assets`, `contracts`, `dotns` and `coinage`, and
+/// the relay light spec it runs from the bundled copy. Its chains are
+/// `Collectives`, a role the core never reads, listed ahead of the Relay with
+/// a light spec of its own, then those of [`published_test_descriptor`].
+pub fn reserved_test_descriptor(sequence: u32) -> serde_json::Value {
+	let mut descriptor = test_descriptor("dot", TEST_STACK_PEOPLE, [0xbb; 32], [0xcc; 32]);
+	descriptor["sequence"] = sequence.into();
+	descriptor["generation"] = "first".into();
+	test_chain(&mut descriptor, "Relay")["lightSpec"] = test_light_spec(0x5a);
+	let mut collectives = test_descriptor_chain("Collectives", [0xc0; 32], Some(1001));
+	collectives["lightSpec"] = test_light_spec(0xc5);
+	descriptor["chains"]
+		.as_array_mut()
+		.expect("chains is an array")
+		.insert(0, collectives);
+	descriptor["assets"] = serde_json::json!([
+		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 1984 },
+		{ "role": "fee", "chain": "AssetHub", "pallet": "Assets", "id": 1337 },
+	]);
+	descriptor["contracts"] =
+		serde_json::json!({ "multicall": format!("0x{}", hex::encode([0xc1; 20])) });
+	descriptor["dotns"] =
+		serde_json::json!({ "popController": format!("0x{}", hex::encode([0xd1; 20])) });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 0 });
+	descriptor
+}
+
+/// [`reserved_test_descriptor`] at `sequence` with its dotNS contract at
+/// another address, a field such a stack pins.
+pub fn redeployed_reserved_test_descriptor(sequence: u32) -> serde_json::Value {
+	let mut descriptor = reserved_test_descriptor(sequence);
+	descriptor["dotns"]["popController"] = format!("0x{}", hex::encode([0xee; 20])).into();
+	descriptor
 }
 
 /// `descriptor` signed with [`TEST_STACK_SECRET`], and the pointer link that
@@ -572,21 +655,23 @@ pub fn test_stack_link(secret: Option<&[u8; 32]>) -> String {
 
 /// Runtime configuration used by platform-backed runtime tests.
 pub fn runtime_config(product_id: &str) -> (PairingHostConfig, ProductContext) {
-	(
-		PairingHostConfig::new(
-			HostInfo {
-				name: "Polkadot Web".to_string(),
-				icon: Some("https://example.invalid/dotli.png".to_string()),
-				version: None,
-				platform: truapi::latest::HostPlatform::Web,
-			},
-			PlatformInfo::default(),
-			paseo_test_stack(),
-			"polkadotapp".to_string(),
-		)
-		.expect("test host runtime config is valid"),
-		ProductContext::new(ProductId::for_test(product_id)),
+	(pairing_config_on(dot_test_stack()), ProductContext::new(ProductId::for_test(product_id)))
+}
+
+/// The pairing host of [`runtime_config`] on `stack`.
+pub fn pairing_config_on(stack: crate::platform::Stack) -> PairingHostConfig {
+	PairingHostConfig::new(
+		HostInfo {
+			name: "Polkadot Web".to_string(),
+			icon: Some("https://example.invalid/dotli.png".to_string()),
+			version: None,
+			platform: truapi::latest::HostPlatform::Web,
+		},
+		PlatformInfo::default(),
+		stack,
+		"polkadotapp".to_string(),
 	)
+	.expect("test host runtime config is valid")
 }
 
 /// Basic connected session fixture without SSO channel material.
@@ -637,7 +722,7 @@ pub fn sso_host_and_responder_sessions() -> (SsoSessionInfo, SsoSessionInfo) {
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		paseo_test_stack(),
+		dot_test_stack(),
 		"polkadotapp".to_string(),
 	)
 	.expect("test pairing config is valid");
@@ -666,6 +751,15 @@ pub fn sso_host_and_responder_sessions() -> (SsoSessionInfo, SsoSessionInfo) {
 	)
 	.unwrap();
 	(host_session, responder_session)
+}
+
+/// [`sso_session_info`] without usernames, as for an account that has none.
+pub fn unnamed_sso_session_info() -> crate::host_logic::session::SessionInfo {
+	crate::host_logic::session::SessionInfo {
+		lite_username: None,
+		full_username: None,
+		..sso_session_info()
+	}
 }
 
 /// Connected session fixture with deterministic SSO channel material.
@@ -759,7 +853,9 @@ pub fn submitted_remote_messages(
 		.collect()
 }
 
-fn submitted_sso_request_from_submit(
+/// Statement request id and message of the SSO request in one
+/// `statement_submit` call, decrypted with `session`.
+pub fn submitted_sso_request_from_submit(
 	submit: &str,
 	session: &SessionInfo,
 ) -> (String, RemoteMessage) {
@@ -925,7 +1021,8 @@ pub fn subscribe_ack_frame(request_id: &str, subscription_id: &str) -> String {
 	.to_string()
 }
 
-fn statement_submit_ack_frame(request_id: &str) -> String {
+/// JSON-RPC answer accepting the `statement_submit` call `request_id`.
+pub fn statement_submit_ack_frame(request_id: &str) -> String {
 	// Mirror the real `statement_submit` result shape (`SubmitResult`); `submit`
 	// treats only `new`/`known` as accepted.
 	serde_json::json!({
@@ -968,7 +1065,9 @@ pub fn statement_page_frame(
 	.to_string()
 }
 
-fn sso_statement(
+/// Session statement carrying `data`, encrypted for `session` and signed by
+/// the peer's statement key.
+pub fn sso_statement(
 	session: &crate::host_logic::session::SessionInfo,
 	data: pairing::SsoStatementData,
 	nonce_seed: u8,
@@ -1314,7 +1413,7 @@ impl PlatformCoreStorage for StubPlatform {
 			return storage.read_core_storage(key).await;
 		}
 		if self.core_storage_pending {
-			futures::future::pending::<()>().await;
+			core::future::pending::<()>().await;
 		}
 		if let CoreStorageKey::AuthSession = key {
 			if let Some(reason) = self.session_error {
@@ -1659,7 +1758,7 @@ fn sso_scripted_responses(
 						))
 					},
 				},
-				_ => futures::future::pending().await,
+				_ => core::future::pending().await,
 			}
 		}
 	});
@@ -1700,7 +1799,7 @@ impl JsonRpcConnection for RecordingConnection {
 							let id = wait_for_statement_subscribe_id(sent.clone(), 0).await;
 							Some((subscribe_ack_frame(&id, "pairing-sub"), 1))
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1736,7 +1835,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1771,7 +1870,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1803,7 +1902,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1835,7 +1934,7 @@ impl JsonRpcConnection for RecordingConnection {
 							}
 							panic!("pairing deeplink was not presented");
 						},
-						_ => futures::future::pending().await,
+						_ => core::future::pending().await,
 					}
 				}
 			}));
@@ -1885,7 +1984,7 @@ impl JsonRpcConnection for RecordingConnection {
 				let sent = sent.clone();
 				async move {
 					let Some(response) = responses.get(index).cloned() else {
-						return futures::future::pending().await;
+						return core::future::pending().await;
 					};
 					wait_for_matching_request_id(sent, &response).await;
 					Some((response, index + 1))
@@ -2040,7 +2139,7 @@ impl ChainProvider for StubPlatform {
 		}
 		if self.chain_connect_pending {
 			let _guard = DropFlagGuard(self.pending_connect_dropped.clone());
-			futures::future::pending::<()>().await;
+			core::future::pending::<()>().await;
 		}
 		if let Some(handover) = &self.chain_connect_handover {
 			let _ = handover.clone().await;

@@ -46,6 +46,14 @@ final class ChatAttachmentsViewController: UIViewController, ViewHolder {
         super.viewWillDisappear(animated)
         clearKeyboardHandler()
     }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+
+        if isBeingDismissed || navigationController?.isBeingDismissed == true {
+            presenter.didDismissExternally()
+        }
+    }
 }
 
 private extension ChatAttachmentsViewController {

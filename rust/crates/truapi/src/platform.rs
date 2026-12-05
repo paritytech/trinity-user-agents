@@ -26,16 +26,15 @@ use truapi::Bytes32;
 #[cfg(feature = "mock")]
 pub mod mock;
 
+use crate::runtime::NamesProducts;
 pub use crate::{
-	dotns_name::{DOTNS_TLDS, MAX_DNS_LABEL_LEN, has_dotns_tld, is_dns_label},
-	product_id::{
-		ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError,
-		REMOTE_PERMISSION_TRUSTED_LABELS,
-	},
+	dotns_name::{MAX_DNS_LABEL_LEN, is_dns_label},
+	privileged_product::PrivilegedProduct,
+	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
 	stack::{
-		CoreStorageRecords, ReplaceCheck, ReservedValuesPolicy, Stack, StackChains, StackError,
-		StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
-		StackRecords, StackRefresh, StackRefreshOutcome, StackStatus,
+		CoreStorageRecords, Pinned, ReplaceCheck, ReservedValuesPolicy, Stack, StackChains,
+		StackError, StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
+		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackStatus, UnservedProduct,
 	},
 };
 
@@ -54,11 +53,12 @@ use truapi::{
 		HostPaymentStatusSubscribeItem, HostPaymentTopUpError, HostPaymentTopUpRequest,
 		HostPaymentTopUpStatusSubscribeError, HostPaymentTopUpStatusSubscribeItem, HostPlatform,
 		HostPocketListSubscribeItem, HostPocketRemoveCardError, HostPocketRemoveCardRequest,
-		HostPushNotificationRequest, HostPushNotificationResponse, HostScannerScanRequest,
+		HostPushNotificationRequest, HostPushNotificationResponse, HostRemindNextGameResponse,
+		HostScannerScanRequest,
 		HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
 		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, LegacyAccountTxPayload,
-		NftPurseOwner, ProductAccountId, ProductAccountTxPayload, ProductProofContext,
-		RemotePermission, RemotePermissionRequest, RingLocation,
+		NftPurseOwner, PocketCardSide, ProductAccountId, ProductAccountTxPayload,
+		ProductProofContext, RemotePermission, RemotePermissionRequest, RingLocation,
 	},
 	v01::HostAccountSignVrfRequest,
 };
@@ -213,6 +213,10 @@ impl SigningHostConfig {
 
 impl ProductContext {
 	/// A product context for an app.
+	///
+	/// Does not check the stack, because host administration works on products
+	/// of any network, for example to clear their data. Build a product the core
+	/// will run with [`Self::served_by`].
 	pub fn new(product_id: ProductId) -> Self {
 		Self::new_with_execution(product_id, ExecutableKind::App)
 	}
@@ -220,6 +224,22 @@ impl ProductContext {
 	/// A product context for a host-selected executable kind.
 	pub fn new_with_execution(product_id: ProductId, execution_kind: ExecutableKind) -> Self {
 		Self { product_id, execution_kind }
+	}
+
+	/// The product a host asks the core to run on `stack`.
+	///
+	/// Fails when `product_id` is not an id the stack serves, so the host and
+	/// the core never hold two ids for one product. A name under `dot` on a
+	/// stack with another TLD is refused too: the host passes what
+	/// [`Stack::served_id`] gives for it. Every bridge builds a host-supplied
+	/// product through here.
+	pub fn served_by(
+		stack: &Stack,
+		product_id: ProductId,
+		execution_kind: ExecutableKind,
+	) -> Result<Self, RuntimeConfigValidationError> {
+		stack.require_served(&product_id)?;
+		Ok(Self::new_with_execution(product_id, execution_kind))
 	}
 }
 
@@ -718,6 +738,10 @@ pub enum RuntimeConfigValidationError {
 	#[display("{_0}")]
 	#[from]
 	InvalidProductId(#[error(not(source))] ProductIdError),
+	/// The id is not one the host's stack serves.
+	#[display("{_0}")]
+	#[from]
+	UnservedProduct(UnservedProduct),
 }
 
 const PRODUCT_STORAGE_KEY_PREFIX: &str = "truapi:product-storage:v1:";
@@ -925,6 +949,9 @@ pub enum PermissionAuthorizationRequest {
 	/// Product-scoped permission to disclose the user's primary identity.
 	IdentityDisclosure,
 	/// Product-scoped permission to access another product's account context.
+	///
+	/// One decision covers every executable of both products, so any executable
+	/// id of either names the same decision.
 	AccountAccess {
 		/// Product whose account context may be accessed.
 		target_product_id: ProductId,
@@ -940,6 +967,19 @@ pub enum PermissionAuthorizationRequest {
 	},
 }
 
+/// The products a request names besides the one the status belongs to: the
+/// target of an access or a signature, and the owner of an NFT purse.
+impl NamesProducts for PermissionAuthorizationRequest {
+	fn products(&mut self) -> Vec<&mut ProductId> {
+		match self {
+			Self::AccountAccess { target_product_id } |
+			Self::CrossProductSignature { target_product_id, .. } => vec![target_product_id],
+			Self::Remote(request) => request.products(),
+			Self::Device(_) | Self::IdentityDisclosure => vec![],
+		}
+	}
+}
+
 /// A kind of signature a product makes with another product's account.
 ///
 /// The user approves each kind separately: approving one never lets another
@@ -949,7 +989,7 @@ pub enum PermissionAuthorizationRequest {
 pub enum CrossProductSignatureKind {
 	/// `sign_payload`.
 	Payload,
-	/// `create_transaction` naming no contacts.
+	/// `create_transaction`.
 	Transaction,
 	/// Watermarked `sign_raw`.
 	Raw,
@@ -1140,7 +1180,8 @@ pub enum CoreStorageKey {
 	/// Opaque SSO/auth session blob.
 	#[codec(index = 0)]
 	AuthSession,
-	/// Pairing device identity used during SSO flows.
+	/// The pairing host's keys for its current login attempt. The core deletes
+	/// the slot once that session is committed.
 	PairingDeviceIdentity,
 	/// Persisted authorization for one product-scoped permission request.
 	PermissionAuthorization {
@@ -1179,7 +1220,9 @@ pub enum CoreStorageKey {
 	///
 	/// Hosts must back this slot with storage scoped to the install, outliving
 	/// logout and any per-user namespacing: once it changes, peers addressing
-	/// the previous key can no longer reach this device.
+	/// the previous key can no longer reach this device. A host that runs more
+	/// than one stack gives each stack its own `CoreStorage`, so each has its own
+	/// key.
 	#[codec(index = 9)]
 	DeviceEncryptionKey,
 	/// One product's hard-subtree public key, as the Account Holder answered it
@@ -1212,9 +1255,10 @@ pub enum CoreStorageKey {
 	},
 	/// Cached root manifest of one product, as published to dotNS.
 	///
-	/// The value carries the manifest JSON alongside the time it was read. The
-	/// core honours it for a bounded lifetime, which is what makes a revoked
-	/// trust grant eventually take effect.
+	/// The value carries the manifest JSON alongside the time it was read and
+	/// the [`StackRun`] it was read in. The core honours it in that run for a
+	/// bounded lifetime, which is what makes a revoked trust grant eventually
+	/// take effect.
 	#[codec(index = 12)]
 	ProductManifest {
 		/// Bare product label whose manifest was cached.
@@ -1246,6 +1290,17 @@ pub enum CoreStorageKey {
 		/// The stack's `stack_id`, the key in its link.
 		stack_id: String,
 	},
+	/// When the pairing host's paired session began and when its keys last
+	/// changed. Kept beside [`Self::AuthSession`] rather than inside it, and
+	/// shared the same way.
+	#[codec(index = 18)]
+	SessionTimes,
+	/// The pairing host's change to new session keys while the signing host
+	/// has not answered it, holding those keys. Kept beside
+	/// [`Self::AuthSession`] and shared the same way, so whichever instance
+	/// finds it finishes the same change.
+	#[codec(index = 19)]
+	PendingSessionRotation,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1365,6 +1420,8 @@ pub fn describe_core_storage_key(
 			("AppManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
 		},
 		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
+		CoreStorageKey::SessionTimes => ("SessionTimes", None),
+		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }
@@ -1437,7 +1494,11 @@ impl CoreStorageKey {
 		)
 	}
 
-	/// Persist an account decision under exact executable identities.
+	/// An account decision filed under exact executable identities.
+	///
+	/// Only a refusal here still acts, by blocking the publisher's manifest
+	/// grant. Settings read it when the product has no decision of its own, and
+	/// clear it on every change.
 	pub fn account_access_authorization(
 		product_id: &ProductId,
 		target_product_id: &ProductId,
@@ -1536,10 +1597,7 @@ pub fn remote_domain_candidates(host: &str) -> Vec<String> {
 	}
 	let mut candidates = vec![normalized.clone()];
 	let mut descendant = normalized.as_str();
-	while let Some((_label, parent)) = descendant.split_once('.') {
-		if !parent.contains('.') {
-			break;
-		}
+	while let Some((_label, parent)) = descendant.split_once('.') && parent.contains('.') {
 		candidates.push(format!("*.{parent}"));
 		descendant = parent;
 	}
@@ -1570,6 +1628,12 @@ fn canonical_remote_request(request: &RemotePermissionRequest) -> RemotePermissi
 mod tests;
 
 /// Host-private persistence for core-owned state.
+///
+/// Apart from [`CoreStorageKey::StackRecord`], the keys do not name the
+/// stack, so a host that can run more than one stack keeps a separate store
+/// for each, chosen by the stack's pointer before it starts the core. The same
+/// holds for [`ProductStorage`], the encrypted store and a native host's core
+/// database directory.
 ///
 /// Clearing product-indexed slots is the host's job. The core drops the ones
 /// it is holding when a session ends, but a product it never opened this run
@@ -1713,7 +1777,7 @@ pub enum SignPayloadReview {
 		/// `context` grant, and the user is the one who has to see that.
 		calling_product_id: Option<ProductId>,
 		/// Signing request.
-		request: HostSignPayloadRequest,
+		request: Box<HostSignPayloadRequest>,
 	},
 	/// Legacy-account signing request, which only the product's account at
 	/// index 0 may sign.
@@ -1721,7 +1785,7 @@ pub enum SignPayloadReview {
 		/// Account that will sign.
 		account: ProductAccountId,
 		/// Signing request.
-		request: HostSignPayloadWithLegacyAccountRequest,
+		request: Box<HostSignPayloadWithLegacyAccountRequest>,
 	},
 }
 
@@ -1946,6 +2010,66 @@ pub enum UserConfirmationReview {
 	/// Move items out of an NFT purse the product does not own.
 	#[codec(index = 12)]
 	NftPurseDrain(NftPurseDrainReview),
+}
+
+/// The products a review names to the user: the caller, and the owner of each
+/// account, context or purse it asks about.
+impl NamesProducts for UserConfirmationReview {
+	fn products(&mut self) -> Vec<&mut ProductId> {
+		fn account<'a>(
+			calling: &'a mut Option<ProductId>,
+			account: &'a mut ProductAccountId,
+		) -> Vec<&'a mut ProductId> {
+			calling.iter_mut().chain([&mut account.dot_ns_identifier]).collect()
+		}
+		fn legacy(account: &mut LegacySigningAccount) -> Vec<&mut ProductId> {
+			match account {
+				LegacySigningAccount::Identity => vec![],
+				LegacySigningAccount::Product(account) => vec![&mut account.dot_ns_identifier],
+			}
+		}
+		match self {
+			Self::SignPayload(SignPayloadReview::Product { calling_product_id, request }) => {
+				account(calling_product_id, &mut request.account)
+			},
+			Self::SignPayload(SignPayloadReview::LegacyAccount { account, .. }) => {
+				vec![&mut account.dot_ns_identifier]
+			},
+			Self::SignRaw(SignRawReview::Product { calling_product_id, request, .. }) => {
+				account(calling_product_id, &mut request.account)
+			},
+			Self::SignRaw(SignRawReview::LegacyAccount { account, .. }) => legacy(account),
+			Self::StatementStoreProductSign(review) => {
+				account(&mut review.calling_product_id, &mut review.account)
+			},
+			Self::CreateTransaction(CreateTransactionReview::Product {
+				calling_product_id,
+				payload,
+			}) => account(calling_product_id, &mut payload.signer),
+			Self::CreateTransaction(CreateTransactionReview::LegacyAccount { account, .. }) => {
+				legacy(account)
+			},
+			Self::AccountAlias(review) => {
+				vec![&mut review.calling_product_id, &mut review.context.product_id]
+			},
+			Self::CreateProof(review) => {
+				vec![&mut review.calling_product_id, &mut review.context.product_id]
+			},
+			Self::IdentityDisclosure(review) => vec![&mut review.product_id],
+			Self::ResourceAllocation(review) => vec![&mut review.calling_product_id],
+			Self::AccountAccess(review) => {
+				vec![&mut review.requesting_product_id, &mut review.target_product_id]
+			},
+			Self::SignVrf(review) => {
+				vec![&mut review.calling_product_id, &mut review.request.account.dot_ns_identifier]
+			},
+			Self::ProductSubtree(review) => vec![&mut review.product_id],
+			Self::NftPurseDrain(review) => match &mut review.owner {
+				NftPurseOwner::Product(owner) => vec![&mut review.calling_product_id, owner],
+				NftPurseOwner::Root => vec![&mut review.calling_product_id],
+			},
+		}
+	}
 }
 
 /// Local user confirmation UI for sensitive core-owned operations.
@@ -2352,23 +2476,29 @@ pub trait PocketPlatform: Send + Sync {
 /// See [`OptionalPlatform`].
 ///
 /// The core serves only the game product and refuses a start that is not in
-/// the future before it calls here; it asks for no per-product consent. The
-/// host asks the OS for what the reminder needs, rings an alarm where the OS
-/// allows one and delivers an ordinary notification otherwise, and may add the
-/// game to the user's calendar. A host keeps one reminder per product: a
-/// schedule replaces the reminder the same product already holds and leaves
-/// other products' reminders alone. The host keeps each reminder across app
-/// kill and device reboot and drops it once its game has started.
+/// the future before it calls here. It asks for no per-product consent. The
+/// host asks the OS, on every schedule, for the permission that delivers the
+/// reminder on that device and then for the calendar, and adds the game to the
+/// calendar whatever the lead time. When the OS refuses either, the host fails
+/// the schedule with a reason that names the refusal and drops the reminder
+/// the product held, so it holds none for that product. A host keeps one
+/// reminder per product: a schedule replaces the reminder the same product
+/// already holds and leaves other products' reminders alone. The host keeps
+/// each reminder across app kill and device reboot and drops it once its game
+/// has started.
 #[async_trait::async_trait]
 pub trait GamePlatform: Send + Sync {
 	/// Hold `starts_at` (Unix milliseconds, UTC) as the product's reminder,
-	/// replacing any it holds. An error, including an OS that allows neither
-	/// alarms nor notifications, reaches the product as a host failure.
+	/// replacing any it holds, and answer what the OS said about each
+	/// permission the host consulted.
+	///
+	/// An error, including a refused calendar or a refused reminder
+	/// permission, reaches the product as a host failure carrying its reason.
 	async fn schedule_game_reminder(
 		&self,
 		product: &ProductContext,
 		starts_at: u64,
-	) -> Result<(), GenericError>;
+	) -> Result<HostRemindNextGameResponse, GenericError>;
 
 	/// Drop the product's reminder. Idempotent: dropping none succeeds.
 	async fn cancel_game_reminder(&self, product: &ProductContext) -> Result<(), GenericError>;
@@ -2419,11 +2549,11 @@ pub trait PermissionStatusHost: Send + Sync {
 	) -> Result<DevicePermissionStatus, GenericError>;
 }
 
-/// What the host did with a request to cover or uncover the expanded card face.
+/// What the host did with a request to cover or uncover the expanded card.
 #[derive(Debug, Clone, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum ExpandedCardFaceOutcome {
-	/// The face is now in the requested state, including when it already was.
+pub enum ExpandedCardCoverOutcome {
+	/// The card is now in the requested state, including when it already was.
 	Applied,
 	/// The Widget is not shown under its card right now.
 	NotPresented,
@@ -2456,47 +2586,17 @@ pub enum ExpandedCardTurnOutcome {
 /// `Unsupported`.
 #[async_trait::async_trait]
 pub trait ExpandedCardHost: Send + Sync {
-	/// Uncover (`true`) or cover (`false`) the face under the calling Widget.
-	async fn set_expanded_card_face_shown(
+	/// Cover (`true`) or uncover (`false`) the card under the calling Widget.
+	async fn set_expanded_card_covered(
 		&self,
-		shown: bool,
-	) -> Result<ExpandedCardFaceOutcome, GenericError>;
+		covered: bool,
+	) -> Result<ExpandedCardCoverOutcome, GenericError>;
 
-	/// Turn the card above the calling Widget so its back (`true`) or its
-	/// front (`false`) is up.
-	async fn set_expanded_card_back_shown(
+	/// Turn the card above the calling Widget so `side` is up.
+	async fn turn_expanded_card(
 		&self,
-		shown: bool,
+		side: PocketCardSide,
 	) -> Result<ExpandedCardTurnOutcome, GenericError>;
-}
-
-/// Contact handles the core needs turned back into accounts, and the key they
-/// were minted under.
-///
-/// A handle is `BLAKE2b-256(key = handle_key, message = account)`, the account
-/// being its 32 raw bytes. The host holds the accounts, so it is the one that
-/// can match: hash each contact's account under `handle_key` and look the
-/// handles up. The key differs per product and per session, so a host that
-/// keeps the hashes keeps them per key.
-#[derive(Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostContactLookup {
-	/// The key every handle here was minted under. Per session and product,
-	/// and never given to a product.
-	pub handle_key: Bytes32,
-	/// The handles to resolve, in the order the answer must follow.
-	pub handles: Vec<Bytes32>,
-}
-
-/// The host's answer to a [`HostContactLookup`].
-///
-/// A named wrapper because the callback emitter cannot return a bare `Vec`.
-#[derive(Debug, Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostContactMatches {
-	/// One entry per requested handle, in order: the contact's account, or
-	/// `None` when no current contact hashes to it.
-	pub accounts: Vec<Option<Bytes32>>,
 }
 
 /// How a host's contact picker ended.
@@ -2543,31 +2643,18 @@ pub enum HostContactUsernames {
 /// Optional, and listed on [`OptionalPlatform`] as [`ChatPlatform`] is.
 ///
 /// The host owns the UI and the list. It draws the names, so nothing it renders
-/// reaches the product, and the accounts on the list never cross to the core:
-/// the core asks only about the handles a transaction names. Usernames cross
-/// only through [`Self::contact_usernames`], for the game product. A
-/// host omits contacts the user has blocked, from the picker, from lookups and
+/// reaches the product, and the accounts on the list never cross to the core.
+/// Usernames cross only through [`Self::contact_usernames`], for the game
+/// product. A host omits contacts the user has blocked, from the picker and
 /// from usernames alike.
 #[async_trait::async_trait]
 pub trait ContactsPlatform: Send + Sync {
-	/// Resolve `lookup.handles` to the contacts they name.
-	///
-	/// The one method a host has to write. Answer one entry per handle, in
-	/// order, with `None` for a handle no current contact hashes to — a
-	/// removed or blocked contact, or a handle a product made up. The core
-	/// re-hashes every account returned and refuses one that does not match
-	/// its handle, so a wrong answer is caught rather than trusted.
-	async fn contacts(
-		&self,
-		lookup: &HostContactLookup,
-	) -> Result<HostContactMatches, GenericError>;
-
 	/// Present the contact picker on behalf of `product` and return the user's
 	/// choice.
 	///
-	/// Defaults to [`HostContactPick::Unsupported`], so a Rust host that
-	/// implements [`Self::contacts`] alone still compiles and its products get
-	/// a truthful answer rather than a dismissal they would retry forever.
+	/// Defaults to [`HostContactPick::Unsupported`], so a Rust host that serves
+	/// no picker still compiles and its products get a truthful answer rather
+	/// than a dismissal they would retry forever.
 	///
 	/// A JS host reaches the same answer by another route: the generated
 	/// surface types this method optional, but a capability group counts as

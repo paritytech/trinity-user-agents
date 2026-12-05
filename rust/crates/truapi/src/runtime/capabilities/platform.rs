@@ -41,7 +41,7 @@ use truapi::{
 use crate::{
 	host_internal::product_manifest::Granted,
 	host_logic::{
-		dotns::{NavigateDecision, parse_navigate},
+		dotns::{NOTIFICATION_SETTINGS_URL, NavigateDecision, parse_navigate},
 		features::feature_supported,
 	},
 	runtime::{AccountHolder, PERMISSION_DENIED_REASON, ProductRuntimeHost, versioning::version},
@@ -128,7 +128,7 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 	) -> Result<HostNavigateToResponse, CallError<HostNavigateToError>> {
 		version(request)
 			.exec(|latest::HostNavigateToRequest { url }| async move {
-				let resolved = match parse_navigate(&url) {
+				let resolved = match parse_navigate(&url, self.connection.services.stack()) {
 					NavigateDecision::Reject { reason } => {
 						return Err(CallError::Domain(latest::HostNavigateToError::Unknown {
 							reason,
@@ -142,6 +142,7 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 					NavigateDecision::Localhost { canonical_url, .. } |
 					NavigateDecision::Pocket { canonical_url, .. } |
 					NavigateDecision::PocketCollection { canonical_url, .. } => canonical_url,
+					NavigateDecision::NotificationSettings => NOTIFICATION_SETTINGS_URL.to_owned(),
 					NavigateDecision::External { url } => {
 						let status = self
 							.connection
@@ -258,8 +259,9 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 	) -> Result<RemotePermissionResponse, CallError<RemotePermissionError>> {
 		version(request)
 			.exec(|inner| async move {
+				let inner = self.connection.serve(inner)?;
 				let service = self.connection.permissions_service();
-				match service.check_or_prompt_remote(inner).await {
+				match service.check_or_prompt_remote(inner.into_inner()).await {
 					Ok(decision) => Ok(latest::RemotePermissionResponse {
 						granted: decision == PermissionAuthorizationStatus::Authorized,
 					}),
@@ -290,6 +292,7 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 					|| CallError::Domain(latest::HostLocalStorageReadError::AccessNotGranted);
 				let owner = match product {
 					Some(target) => {
+						let target = self.connection.serve(target)?;
 						if !self
 							.connection
 							.holds_cross_product_scope(&target, Granted::Storage)
@@ -297,7 +300,7 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 						{
 							return Err(access_not_granted());
 						}
-						target
+						target.into_inner()
 					},
 					None => self.connection.product_id().clone(),
 				};
@@ -382,7 +385,7 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 								Some(Err(CallError::HostFailure { reason: error.reason }))
 							},
 						};
-						futures::future::ready(next)
+						core::future::ready(next)
 					});
 				Subscription::new(stream)
 			})
@@ -465,7 +468,8 @@ impl<H: AccountHolder> Notifications for ProductRuntimeHost<H> {
 						reason: format!("notification {reason}"),
 					}));
 				}
-				let trusted = self.connection.product.product_id.has_trusted_remote_permissions();
+				let trusted =
+					self.connection.services.stack().trusts(&self.connection.product.product_id);
 				notification.title = notification
 					.title
 					.filter(|_| trusted)

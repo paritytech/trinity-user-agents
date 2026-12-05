@@ -520,8 +520,9 @@ pub enum HostFundingReportError {
 	/// the session, such as a count past its total or a fact for another
 	/// rail; a text too long, on several lines or with control or invisible
 	/// characters; deposit instructions that name nothing to pay, have
-	/// expired or do not match the quote the user chose; or more `Details`
-	/// or `Deposit` updates than a session keeps.
+	/// expired or do not match the quote the user chose; more `Details`
+	/// or `Deposit` updates than a session keeps; or a `Failed` other than
+	/// `Refunded` on an inbound session whose cancel offer the user accepted.
 	#[codec(index = 4)]
 	InvalidDetail,
 	/// Catch-all.

@@ -41,73 +41,41 @@ use truapi::{
 use crate::{
 	bulletin_lookup::BitswapRpc,
 	chain::CliChainProvider,
+	file_access::{self, FileAccess},
 	stack_descriptor::Roles,
 	terminal_ui::{ApprovalKind, SystemEvent, UiHandle},
 };
 
-static NEXT_STORAGE_TEMP_ID: AtomicU32 = AtomicU32::new(0);
-
 /// A persistence failure with its filesystem operation or serialization cause.
 #[derive(derive_more::Display, derive_more::From, Debug)]
 pub enum StorageError {
-	/// The destination cannot identify a parent directory.
-	#[display("storage path has no parent: {}", path.display())]
-	MissingParent { path: PathBuf },
 	/// The stored value could not be serialized.
 	#[display("{_0}")]
 	#[from]
 	Serialize(serde_json::Error),
-	/// The parent storage directory could not be created.
-	#[display("create storage dir")]
-	CreateStorageDirectory { source: std::io::Error },
-	/// The product's storage directory could not be created.
-	#[display("create product storage directory {}", path.display())]
-	CreateProductDirectory { path: PathBuf, source: std::io::Error },
-	/// A storage file or directory could not be created.
+	/// A storage directory could not be created.
 	#[display("create {}", path.display())]
 	Create { path: PathBuf, source: std::io::Error },
-	/// A storage file could not be written.
-	#[display("write {}", path.display())]
-	Write { path: PathBuf, source: std::io::Error },
-	/// A storage file could not be synchronized.
-	#[display("sync {}", path.display())]
-	Sync { path: PathBuf, source: std::io::Error },
-	/// An existing destination could not be removed.
-	#[cfg(windows)]
-	#[display("replace {}", path.display())]
-	Replace { path: PathBuf, source: std::io::Error },
+	/// A storage file could not be replaced with its new contents.
+	#[display("{_0}")]
+	#[from]
+	Write(file_access::WriteError),
 	/// A storage file could not be removed.
 	#[display("remove {}", path.display())]
 	Remove { path: PathBuf, source: std::io::Error },
-	/// A completed write could not be moved to its destination.
-	#[display("persist {}", path.display())]
-	Persist { path: PathBuf, source: std::io::Error },
 	/// The navigation transcript could not be appended.
 	#[display("could not record navigation in {}", path.display())]
 	RecordNavigation { path: PathBuf, source: std::io::Error },
-	/// The storage directory could not be synchronized.
-	#[cfg(unix)]
-	#[display("sync storage dir {}", path.display())]
-	SyncDirectory { path: PathBuf, source: std::io::Error },
 }
 
 impl std::error::Error for StorageError {
 	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
 		match self {
-			Self::MissingParent { .. } => None,
 			Self::Serialize(source) => std::error::Error::source(source),
-			Self::CreateStorageDirectory { source } |
-			Self::CreateProductDirectory { source, .. } |
+			Self::Write(source) => std::error::Error::source(source),
 			Self::Create { source, .. } |
-			Self::Write { source, .. } |
-			Self::Sync { source, .. } |
 			Self::Remove { source, .. } |
-			Self::Persist { source, .. } |
 			Self::RecordNavigation { source, .. } => Some(source),
-			#[cfg(windows)]
-			Self::Replace { source, .. } => Some(source),
-			#[cfg(unix)]
-			Self::SyncDirectory { source, .. } => Some(source),
 		}
 	}
 }
@@ -221,7 +189,8 @@ impl CliPlatform {
 		let (product_storage_dir, core_storage_path) = storage
 			.as_ref()
 			.map(|paths| {
-				if let Err(err) = fs::create_dir_all(&paths.state_dir) {
+				if let Err(err) = file_access::create_dir_all(&paths.state_dir, FileAccess::Private)
+				{
 					tracing::warn!(
 						path = %paths.state_dir.display(),
 						%err,
@@ -234,9 +203,8 @@ impl CliPlatform {
 				)
 			})
 			.unwrap_or((None, None));
-		let product_storage =
-			product_storage_dir.as_deref().map(load_product_storage).unwrap_or_default();
-		let core_storage = core_storage_path.as_deref().map(load_hex_key_map).unwrap_or_default();
+		let product_storage = product_storage_dir.as_deref().map_or_default(load_product_storage);
+		let core_storage = core_storage_path.as_deref().map_or_default(load_hex_key_map);
 		// Anchored to the role-level bootstrap directory rather than the active
 		// user's, so switching users keeps this install's device identity.
 		let device_storage_path = storage.as_ref().map(|paths| {
@@ -245,7 +213,7 @@ impl CliPlatform {
 				.as_ref()
 				.map(|scope| scope.bootstrap_dir.clone())
 				.unwrap_or_else(|| paths.state_dir.clone());
-			if let Err(err) = fs::create_dir_all(&directory) {
+			if let Err(err) = file_access::create_dir_all(&directory, FileAccess::Private) {
 				tracing::warn!(
 					path = %directory.display(),
 					%err,
@@ -254,8 +222,7 @@ impl CliPlatform {
 			}
 			directory.join("device-storage.json")
 		});
-		let device_storage =
-			device_storage_path.as_deref().map(load_hex_key_map).unwrap_or_default();
+		let device_storage = device_storage_path.as_deref().map_or_default(load_hex_key_map);
 
 		let chain = Arc::new(CliChainProvider::new(network));
 		let bitswap = BitswapRpc::new(Arc::clone(&chain), network.genesis().bulletin);
@@ -344,14 +311,16 @@ impl CliPlatform {
 		save_hex_key_map(path, &storage)
 	}
 
+	/// Saves the core storage of the user mounted now. The path stays locked
+	/// until the save is done, so a user switch cannot move the storage to
+	/// another directory in between.
 	fn persist_core_storage(&self) -> Result<(), StorageError> {
-		let Some(path) =
-			self.core_storage_path.lock().expect("core storage path mutex poisoned").clone()
-		else {
+		let path = self.core_storage_path.lock().expect("core storage path mutex poisoned");
+		let Some(path) = path.as_deref() else {
 			return Ok(());
 		};
 		let storage = self.core_storage.lock().expect("core storage mutex poisoned");
-		save_hex_key_map(&path, &storage)
+		save_hex_key_map(path, &storage)
 	}
 
 	/// Current identity-owned state directory (or the pairing bootstrap before
@@ -360,12 +329,16 @@ impl CliPlatform {
 		self.state_dir.lock().expect("state path mutex poisoned").clone()
 	}
 
-	fn switch_pairing_user_storage(&self, user_id: &str) -> Result<(), StorageError> {
+	/// Mounts the directory of the pairing user whose account has the root
+	/// public key `account`. The directory is named by the account, so a
+	/// username that changes, as after a stack wipe, keeps its storage, and
+	/// another account that gets the username has its own.
+	fn switch_pairing_user_storage(&self, account: truapi::Bytes32) -> Result<(), StorageError> {
 		let Some(scope) = &self.pairing_scope else {
 			return Ok(());
 		};
-		let user_id = pairing_storage_name(user_id);
-		let user_id = user_id.as_ref();
+		let user_id = hex::encode(account);
+		let user_id = user_id.as_str();
 		let target_state = scope.network_dir.join(format!("{user_id}_pairing_host"));
 		let current_state = self.state_dir.lock().expect("state path mutex poisoned").clone();
 		if current_state.as_ref() == Some(&target_state) {
@@ -373,43 +346,22 @@ impl CliPlatform {
 			return Ok(());
 		}
 
-		fs::create_dir_all(&target_state)
+		file_access::create_dir_all(&target_state, FileAccess::Private)
 			.map_err(|source| StorageError::Create { path: target_state.clone(), source })?;
 		let target_product_dir = target_state.join("storage");
 		let target_core_path = target_state.join("core-storage.json");
 		let migrating_bootstrap = current_state.as_ref() == Some(&scope.bootstrap_dir);
 
-		// A fresh login writes these values before its username is known.
-		// Carry only that pairing bootstrap across namespaces; permissions,
+		// A fresh login writes these values before its account's directory is
+		// mounted. Carry only that pairing bootstrap across namespaces; permissions,
 		// allowances, and product KV remain isolated to their previous user.
 		let transient_keys = [
 			CoreStorageKey::AuthSession,
+			CoreStorageKey::SessionTimes,
 			CoreStorageKey::PairingDeviceIdentity,
 			CoreStorageKey::LastProcessedPairingStatement,
 		]
 		.map(|key| Self::core_key(&key));
-		let carried = {
-			// Keep the same path -> storage lock order used by persistence so
-			// an auth transition cannot deadlock with a concurrent core write.
-			let current_path =
-				self.core_storage_path.lock().expect("core storage path mutex poisoned");
-			let mut current = self.core_storage.lock().expect("core storage mutex poisoned");
-			if migrating_bootstrap {
-				current.drain().collect::<Vec<_>>()
-			} else {
-				let carried = transient_keys
-					.iter()
-					.filter_map(|key| current.remove(key).map(|value| (key.clone(), value)))
-					.collect::<Vec<_>>();
-				if let Some(path) = current_path.as_deref() {
-					save_hex_key_map(path, &current)?;
-				}
-				carried
-			}
-		};
-
-		let mut target_core = load_hex_key_map(&target_core_path);
-		target_core.extend(carried);
 		let mut target_products = load_product_storage(&target_product_dir);
 		if migrating_bootstrap {
 			target_products.extend(
@@ -419,19 +371,44 @@ impl CliPlatform {
 				save_product_storage(&target_product_dir, product_id, values)?;
 			}
 		}
-		{
+		let (written, left_behind) = {
+			// Keep the same path -> storage lock order used by persistence so
+			// an auth transition cannot deadlock with a concurrent core write.
 			let mut core_storage_path =
 				self.core_storage_path.lock().expect("core storage path mutex poisoned");
 			let mut core_storage = self.core_storage.lock().expect("core storage mutex poisoned");
-			*core_storage = target_core;
-			*core_storage_path = Some(target_core_path);
-		}
+			let mut target_core = load_hex_key_map(&target_core_path);
+			target_core.extend(
+				core_storage
+					.iter()
+					.filter(|(key, _)| migrating_bootstrap || transient_keys.contains(key))
+					.map(|(key, value)| (key.clone(), value.clone())),
+			);
+			// The account's directory and `current-user` take the values before
+			// the directory they leave gives them up, so a switch cut short
+			// leaves them in both, never in neither. The account is mounted
+			// even when that write fails, so it is never served another's
+			// storage.
+			let written = save_hex_key_map(&target_core_path, &target_core)
+				.and_then(|()| persist_current_pairing_user(&scope.bootstrap_dir, user_id));
+			let previous_path = core_storage_path.replace(target_core_path);
+			let mut previous = std::mem::replace(&mut *core_storage, target_core);
+			previous.retain(|key, _| !transient_keys.contains(key));
+			let left_behind = previous_path
+				.filter(|_| written.is_ok() && !migrating_bootstrap)
+				.map(|path| (path, previous));
+			(written, left_behind)
+		};
 		*self.product_storage.lock().expect("product storage mutex poisoned") = target_products;
 		*self.product_storage_dir.lock().expect("product storage path mutex poisoned") =
 			Some(target_product_dir);
 		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state);
-		self.persist_core_storage()?;
-		persist_current_pairing_user(&scope.bootstrap_dir, user_id)
+		if let Some((path, values)) = left_behind &&
+			let Err(reason) = save_hex_key_map(&path, &values)
+		{
+			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), path = %path.display(), "could not take the session out of the pairing-host directory left behind");
+		}
+		written
 	}
 
 	pub async fn decide(&self, action: &str, detail: String) -> bool {
@@ -835,10 +812,10 @@ impl Features for CliPlatform {
 impl truapi::platform::AuthPresenter for CliPlatform {
 	fn auth_state_changed(&self, state: AuthState) {
 		if let AuthState::Connected(info) = &state &&
-			let Some(user_id) = storage_user_id(info) &&
-			let Err(reason) = self.switch_pairing_user_storage(user_id)
+			let Err(reason) = self.switch_pairing_user_storage(info.public_key)
 		{
-			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), %user_id, "could not switch pairing-host user storage");
+			let account = hex::encode(info.public_key);
+			tracing::warn!(reason = %format!("{:#}", anyhow::Error::new(reason)), %account, "could not switch pairing-host user storage");
 		}
 		let (connection, event) = match &state {
 			AuthState::Pairing { deeplink } => {
@@ -874,13 +851,6 @@ fn connected_user_id(info: &SessionUiInfo) -> Option<&str> {
 		.as_deref()
 		.filter(|value| !value.is_empty())
 		.or_else(|| info.lite_username.as_deref().filter(|value| !value.is_empty()))
-}
-
-fn storage_user_id(info: &SessionUiInfo) -> Option<&str> {
-	info.lite_username
-		.as_deref()
-		.filter(|value| !value.is_empty())
-		.or_else(|| info.full_username.as_deref().filter(|value| !value.is_empty()))
 }
 
 #[async_trait::async_trait]
@@ -1173,17 +1143,15 @@ fn save_product_storage(
 	product_id: &ProductId,
 	values: &HashMap<String, Vec<u8>>,
 ) -> Result<(), StorageError> {
-	fs::create_dir_all(directory).map_err(|source| StorageError::CreateProductDirectory {
-		path: directory.to_path_buf(),
-		source,
-	})?;
 	let document = ProductStorageDocument {
 		version: 1,
 		product_id: product_id.clone(),
 		values: values.iter().map(|(key, value)| (key.clone(), hex::encode(value))).collect(),
 	};
 	let text = serde_json::to_string_pretty(&document)?;
-	atomic_write(&product_storage_path(directory, product_id), text.as_bytes())
+	let path = product_storage_path(directory, product_id);
+	file_access::write_atomically(&path, text.as_bytes(), FileAccess::Private)?;
+	Ok(())
 }
 
 fn product_storage_path(directory: &Path, product_id: &ProductId) -> PathBuf {
@@ -1268,39 +1236,7 @@ fn save_string_map(path: &Path, values: &HashMap<String, Vec<u8>>) -> Result<(),
 		values: values.iter().map(|(key, value)| (key.clone(), hex::encode(value))).collect(),
 	};
 	let text = serde_json::to_string_pretty(&json)?;
-	atomic_write(path, text.as_bytes())
-}
-
-/// Replace a persisted value after its contents have reached the filesystem.
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
-	let parent = match path.parent() {
-		Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
-		Some(parent) => parent,
-		None => return Err(StorageError::MissingParent { path: path.to_path_buf() }),
-	};
-	fs::create_dir_all(parent).map_err(|source| StorageError::CreateStorageDirectory { source })?;
-	let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("storage.json");
-	let temporary_id = NEXT_STORAGE_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-	let temporary =
-		path.with_file_name(format!(".{name}.{}.{temporary_id}.tmp", std::process::id()));
-	let mut file = fs::File::create(&temporary)
-		.map_err(|source| StorageError::Create { path: temporary.clone(), source })?;
-	file.write_all(bytes)
-		.map_err(|source| StorageError::Write { path: temporary.clone(), source })?;
-	file.sync_all()
-		.map_err(|source| StorageError::Sync { path: temporary.clone(), source })?;
-	drop(file);
-	#[cfg(windows)]
-	if path.exists() {
-		fs::remove_file(path)
-			.map_err(|source| StorageError::Replace { path: path.to_path_buf(), source })?;
-	}
-	fs::rename(&temporary, path)
-		.map_err(|source| StorageError::Persist { path: path.to_path_buf(), source })?;
-	#[cfg(unix)]
-	fs::File::open(parent)
-		.and_then(|directory| directory.sync_all())
-		.map_err(|source| StorageError::SyncDirectory { path: parent.to_path_buf(), source })?;
+	file_access::write_atomically(path, text.as_bytes(), FileAccess::Private)?;
 	Ok(())
 }
 
@@ -1309,26 +1245,6 @@ fn load_hex_key_map(path: &Path) -> HashMap<Vec<u8>, Vec<u8>> {
 		.into_iter()
 		.filter_map(|(key, value)| hex::decode(key).ok().map(|decoded| (decoded, value)))
 		.collect()
-}
-
-/// Directory-safe name for one paired identity's storage namespace.
-///
-/// The connected id is whatever the dotNS identity yields: a lite username
-/// when there is one, otherwise the free-form `full_username`. Only the former is
-/// guaranteed to satisfy [`crate::sessions::validate_name`], so a display name
-/// like `"Tarik Gul"` is rejected on both the space and the capitals.
-///
-/// Rejecting cannot mean "keep the previous namespace mounted" — that serves one
-/// identity out of another's `state_dir`, core storage and product KV. So an
-/// unusable id is replaced by the hex SHA-256 of its bytes, which isolates the
-/// session regardless of what the chain returns. Hex is `[0-9a-f]`, so the derived
-/// name is itself a legal session name and survives the `validate_name` check on
-/// the read path in [`read_current_pairing_user`].
-fn pairing_storage_name(user_id: &str) -> std::borrow::Cow<'_, str> {
-	if crate::sessions::validate_name(user_id).is_ok() {
-		return std::borrow::Cow::Borrowed(user_id);
-	}
-	std::borrow::Cow::Owned(hex::encode(Sha256::digest(user_id.as_bytes())))
 }
 
 const CURRENT_PAIRING_USER_FILE: &str = "current-user";
@@ -1343,14 +1259,9 @@ fn read_current_pairing_user(bootstrap_dir: &Path) -> Option<String> {
 }
 
 fn persist_current_pairing_user(bootstrap_dir: &Path, user_id: &str) -> Result<(), StorageError> {
-	fs::create_dir_all(bootstrap_dir)
-		.map_err(|source| StorageError::Create { path: bootstrap_dir.to_path_buf(), source })?;
 	let path = bootstrap_dir.join(CURRENT_PAIRING_USER_FILE);
-	let temporary =
-		bootstrap_dir.join(format!(".{CURRENT_PAIRING_USER_FILE}.{}.tmp", std::process::id()));
-	fs::write(&temporary, format!("{user_id}\n"))
-		.map_err(|source| StorageError::Write { path: temporary.clone(), source })?;
-	fs::rename(&temporary, &path).map_err(|source| StorageError::Persist { path, source })
+	file_access::write_atomically(&path, format!("{user_id}\n").as_bytes(), FileAccess::Private)?;
+	Ok(())
 }
 
 fn save_hex_key_map(path: &Path, values: &HashMap<Vec<u8>, Vec<u8>>) -> Result<(), StorageError> {

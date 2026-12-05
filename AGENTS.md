@@ -10,9 +10,12 @@ rust/crates/
                          (canonical), plus the runtime hosts implement (default `runtime`
                          feature); ships as WASM (browser/node); its `platform` module
                          holds the host syscall traits (storage, navigation, consent, ...),
+                         its `privileged_product` module names the products every host trusts
+                         (Humanity, Jollity, Collectibles),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
-                         bundles, its `chain` module builds the core's own extrinsics through
+                         bundles or from one it imports by link, its `chain` module
+                         builds the core's own extrinsics through
                          `ExtrinsicService` and reads and writes contracts through
                          `EvmContractCaller` with signer-bound prepared transactions;
                          on native targets, its `durable` module follows presigned
@@ -25,9 +28,14 @@ rust/crates/
                          Asset Hub, and backup recovery after a reinstall) and `nft_purse`
                          (the NFT purses RFC over them) modules keep NFT purses in the
                          same database, transfer items as deferred durable transactions,
+                         paid from a PGAS claim once an NFT has no fee-less move left,
                          and receive cheques over the statement store; recovery reads the
                          seed's installations through `installation_registry` and scans
-                         keys with the generic `gap_scan`, which coinage can reuse; its `public_profile` domain resolves and caches
+                         keys with the generic `gap_scan`, which coinage can reuse; its
+                         `pgas_claims` module claims PGAS as deferred durable transactions
+                         for NFT transfers to depend on, at most one active claim per
+                         destination, each built from the signed-in session;
+                         its `public_profile` domain resolves and caches
                          profile records, and its `image_loader` reads the images they name
                          from Bulletin by CID and checks them; its `materials` module keeps
                          the materials renderer trees name in the same database, read from
@@ -353,10 +361,11 @@ Two ways to lose work that involve no pushing at all:
   the core's marker table decides. Its `Adding a signal` subsection shows what
   a host event looks like on each host, how a core log line is registered and
   raised, and how to check one in Sentry.
-- A funding fact the core emits is a `CoreEvent` under an exported
-  `truapi.funding.*` marker whose entry in `markers.rs` documents its
-  attributes, built in `runtime/funding_telemetry.rs`; the `Funding events`
-  section of the same doc says what one may carry and how it reaches Sentry.
+- A funding fact the core emits is a `CoreEvent` under a `truapi.funding.*`
+  marker whose entry in `markers.rs` documents its attributes, built in
+  `runtime/funding_telemetry.rs`. The table keeps every one of them on the
+  device bar `ended_unexpectedly`, and the `Funding events` section of the
+  same doc says what one may carry and where it lands.
 
 ## Scope of a change
 
