@@ -1489,9 +1489,7 @@ impl super::ws_bridge::WsProductRuntimeFactory for Weak<NativeExecutionTransport
 			return Some(runtime.product_runtime_with(transport.product.clone(), adapters, sink));
 		};
 		let execution = shared.upgrade()?;
-		let (connection, binding) =
-			crate::host_core::connect_worker(&runtime, &execution, adapters, sink);
-		binding.connected();
+		let connection = crate::host_core::connect_worker(&runtime, &execution, adapters, sink);
 		if !execution.is_current() {
 			connection.dispose();
 			return None;

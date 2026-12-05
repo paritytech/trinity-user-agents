@@ -451,9 +451,9 @@ opens its execution, and reports module startup or failure through that same
 attempt. Swift, Kotlin and JavaScript use `attempt.openExecution(callbacks)`.
 UniFFI and wasm-bindgen export the same Rust attempt. Its issuing host checks
 that the attempt is current and accepts one open. The execution owns the
-attached transport. Native supplies an authenticated WebSocket bridge. On web
-the product connects over a frame channel and its handshake marks that
-connection live. On retirement the manager closes the execution and calls
+attached transport. Native supplies an authenticated WebSocket bridge and web a
+frame channel. On both, the product's handshake marks its connection live. On
+retirement the manager closes the execution and calls
 `stop()` on that launch after `start` returns, including during startup.
 
 Observers receive `WorkerState::Running { execution }` once the attempt's module

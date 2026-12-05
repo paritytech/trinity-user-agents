@@ -472,11 +472,10 @@ pub fn bind_worker(
 	execution: &Arc<crate::WorkerExecution>,
 	socket: &Arc<dyn worker_manager::WorkerSocket>,
 	disposed: Arc<std::sync::atomic::AtomicBool>,
-) -> Arc<worker_manager::WorkerConnection> {
+) {
 	connection
 		.worker_transport
-		.get_or_init(|| worker_manager::WorkerConnection::new(execution, socket, disposed))
-		.clone()
+		.get_or_init(|| worker_manager::WorkerConnection::new(execution, socket, disposed));
 }
 
 /// Report the loss of this socket if it belongs to a worker.

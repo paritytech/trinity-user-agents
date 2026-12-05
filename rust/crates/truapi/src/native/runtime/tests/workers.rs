@@ -107,14 +107,28 @@ impl NativeRendererObserver for RenderObserver {
 type ClientSocket =
 	tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(owner: &Arc<NativeProductExecution>) -> ClientSocket {
+/// Open a socket on the bridge at `url` and complete the product handshake over it.
+async fn dial(url: &str) -> ClientSocket {
+	let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+	send_handshake(&mut socket, truapi::WIRE_CODEC_VERSION).await;
+	socket
+}
+
+/// Returns once the host has answered, so the connection's state is settled.
+async fn send_handshake(socket: &mut ClientSocket, codec_version: u8) {
+	use futures::SinkExt;
+
+	socket.send(handshake_frame(codec_version)).await.unwrap();
+	let _response = socket.next().await.unwrap().unwrap();
+}
+
+fn bridge_url(owner: &Arc<NativeProductExecution>) -> String {
 	let endpoint = owner.start_ws_bridge(0).unwrap();
-	let (socket, _) = tokio_tungstenite::connect_async(format!(
-		"ws://127.0.0.1:{}/?t={}",
-		endpoint.port, endpoint.token
-	))
-	.await
-	.unwrap();
+	format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token)
+}
+
+async fn connect(owner: &Arc<NativeProductExecution>) -> ClientSocket {
+	let socket = dial(&bridge_url(owner)).await;
 	crate::test_support::wait_until(
 		|| owner.worker.as_ref().unwrap().is_connected(),
 		"authenticated socket installed product control",
@@ -565,6 +579,26 @@ async fn a_claimed_worker_stays_pending_until_its_replacement_runs() {
 	);
 }
 
+/// A socket alone does not make a worker ready.
+///
+/// The host calls a worker only over a connection whose product agreed the codec, so a product
+/// that speaks another one must not be handed renders it cannot decode.
+#[tokio::test]
+async fn a_worker_is_ready_only_once_its_product_handshakes() {
+	let (runtime, views, product) = setup();
+	let _claim = runtime.claim_worker(product.clone());
+	let attempt = views.latest();
+	let owner = open(&attempt).unwrap();
+	assert!(attempt.module_started());
+	let (mut socket, _) = tokio_tungstenite::connect_async(bridge_url(&owner)).await.unwrap();
+
+	send_handshake(&mut socket, truapi::WIRE_CODEC_VERSION + 1).await;
+	assert_eq!(running(&runtime, &product), None, "a refused handshake leaves the worker pending");
+
+	send_handshake(&mut socket, truapi::WIRE_CODEC_VERSION).await;
+	assert!(running(&runtime, &product).is_some(), "an accepted handshake makes it ready");
+}
+
 #[tokio::test]
 async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 	for close_newest in [false, true] {
@@ -575,8 +609,7 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 		let owner = attempt
 			.open_execution(ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None })
 			.unwrap();
-		let endpoint = owner.start_ws_bridge(0).unwrap();
-		let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
+		let url = bridge_url(&owner);
 		let (send, receive) = mpsc::channel();
 		let _observing =
 			runtime.observe_worker_execution(product.clone(), Arc::new(Observer(send)));
@@ -584,10 +617,9 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 			core::iter::from_fn(|| receive.recv_timeout(Duration::from_secs(5)).unwrap());
 		assert!(matches!(updates.next(), Some(WorkerState::Pending)));
 		assert!(attempt.module_started());
-		let connect = || tokio_tungstenite::connect_async(url.as_str());
-		let (first, _) = connect().await.unwrap();
+		let first = dial(&url).await;
 		assert!(matches!(updates.next(), Some(WorkerState::Running { .. })));
-		let (second, _) = connect().await.unwrap();
+		let second = dial(&url).await;
 		assert!(matches!(updates.next(), Some(WorkerState::Running { .. })));
 		let (mut closing, mut survivor) =
 			if close_newest { (second, first) } else { (first, second) };
@@ -608,7 +640,7 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 		survivor.close(None).await.unwrap();
 		let unavailable = updates.find(|state| !matches!(state, WorkerState::Running { .. }));
 		assert!(matches!(unavailable, Some(WorkerState::Pending)));
-		let (_restored, _) = connect().await.unwrap();
+		let _restored = dial(&url).await;
 		assert!(matches!(updates.next(), Some(WorkerState::Running { .. })));
 		assert_eq!(views.starts.lock().unwrap().len(), 1);
 	}

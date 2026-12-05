@@ -47,7 +47,7 @@ use crate::{
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
 		SsoAccountHolderService,
-		worker_manager::{self, WorkerChatRooms, WorkerConnection, WorkerManager},
+		worker_manager::{self, WorkerChatRooms, WorkerManager},
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
@@ -2001,14 +2001,14 @@ pub fn prepare_worker_actions<Role: HostRole>(
 
 /// Bind a transport connection to the execution that opened it.
 ///
-/// The binding becomes live after the transport authenticates or the product handshakes.
+/// The connection becomes live when the product handshakes.
 /// A connection opened during retirement shares its execution's revocation flag.
 pub fn connect_worker<Role: HostRole>(
 	host: &HostRuntime<Role>,
 	execution: &Arc<WorkerExecution>,
 	adapters: ConnectionAdapters,
 	sink: Arc<dyn FrameSink>,
-) -> (ProductRuntime, Arc<WorkerConnection>) {
+) -> ProductRuntime {
 	let context =
 		ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
 	let product = host.connect_product(context, adapters, sink);
@@ -2017,7 +2017,7 @@ pub fn connect_worker<Role: HostRole>(
 	let socket = product.worker_socket.get_or_init(|| {
 		Arc::new(WorkerSocket { control: product.control(), activity: product.activity.clone() })
 	});
-	let binding = crate::runtime::bind_worker(
+	crate::runtime::bind_worker(
 		product.admin.product_runtime.connection(),
 		execution,
 		socket,
@@ -2026,7 +2026,7 @@ pub fn connect_worker<Role: HostRole>(
 	if revoked.load(Ordering::Acquire) {
 		product.dispose();
 	}
-	(product, binding)
+	product
 }
 
 pub fn worker_product_runtime<Role: HostRole>(
@@ -2037,8 +2037,7 @@ pub fn worker_product_runtime<Role: HostRole>(
 	let actions =
 		prepare_worker_actions(host, execution, host.services.chat_platform.is_some(), None);
 	let adapters = ConnectionAdapters::with_actions(&host.services, actions);
-	let (product, _) = connect_worker(host, execution, adapters, sink);
-	product
+	connect_worker(host, execution, adapters, sink)
 }
 
 impl ProductRuntimeControl {
