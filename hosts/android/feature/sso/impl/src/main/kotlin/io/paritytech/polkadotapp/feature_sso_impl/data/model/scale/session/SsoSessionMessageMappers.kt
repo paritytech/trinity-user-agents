@@ -33,6 +33,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRawLe
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRawPayload
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
 import io.paritytech.polkadotapp.feature_products_api.model.signing.createTransaction.TxPayload
+import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.HonourRequestKind
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionId
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionRequest
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionRequestId
@@ -169,6 +170,12 @@ private fun SsoMessageContent.toRequestContent(tld: DotNsTld): SsoSessionRequest
             message = message.value,
         )
         is SsoMessageContent.RingVrfSignResponse -> error("RingVrfSignResponse is a response-only message type")
+        is SsoMessageContent.HonourRequest ->
+            SsoSessionRequest.Content.HonourRequest(callingProductId, HonourRequestKind.SUBMIT)
+        is SsoMessageContent.HonourResponse -> error("HonourResponse is a response-only message type")
+        is SsoMessageContent.HonourStatusRequest ->
+            SsoSessionRequest.Content.HonourRequest(callingProductId, HonourRequestKind.STATUS)
+        is SsoMessageContent.HonourStatusResponse -> error("HonourStatusResponse is a response-only message type")
     }
 }
 
@@ -225,6 +232,7 @@ private fun SsoSessionRequest.Content.toMessageContent(): SsoMessageContent {
             keyHandle = keyHandle.toScale(),
             message = message.toDataByteArray(),
         )
+        is SsoSessionRequest.Content.HonourRequest -> error("Honour requests come only from a paired host")
     }
 }
 
@@ -270,6 +278,10 @@ private fun SsoSessionResponse.Content.toMessageContent(respondingTo: SsoSession
             respondingTo = respondingTo,
             productPublicKey = BSResult.Err(error),
         )
+        is SsoSessionResponse.Content.HonourUnsupported -> when (kind) {
+            HonourRequestKind.SUBMIT -> SsoMessageContent.HonourResponse(respondingTo, BSResult.Err(HonourErrorScale.Unsupported))
+            HonourRequestKind.STATUS -> SsoMessageContent.HonourStatusResponse(respondingTo, BSResult.Err(HonourErrorScale.Unsupported))
+        }
     }
 }
 

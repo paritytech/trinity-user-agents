@@ -179,6 +179,77 @@ fn late_remote_message_variants_match_host_papp_order() {
 	assert_eq!(RingVrfError::Unknown { reason: String::new() }.encode()[0], 6);
 }
 
+/// A paired host and its phone run different builds, so the Honour messages
+/// retain their indices and their responses decode on the other side.
+#[test]
+fn honour_message_indices_27_to_30() {
+	let subject = truapi::latest::HonourSubject::Product(ProductId::for_test("chess.dot"));
+	let caller = ProductId::for_test("caller.dot");
+	let operation = ProductRequest {
+		calling_product_id: caller.clone(),
+		payload: HonourOperation {
+			subject: subject.clone(),
+			action: truapi::latest::HonourAction::Vote(truapi::latest::HonourDirection::Up),
+		},
+	};
+	let query =
+		ProductRequest { calling_product_id: caller, payload: HonourStatusQuery { subject } };
+	let response: HonourResponse = Err(HonourError::ChangeTooSoon { available_at: 7 });
+	let status: HonourStatusResponse = Ok(truapi::latest::HostHonourStatusSubscribeItem::None);
+	let response_message = ProductRequest::<HonourOperation>::response_into_message(Response {
+		responding_to: "1".to_owned(),
+		payload: response.clone(),
+	});
+	let status_message = ProductRequest::<HonourStatusQuery>::response_into_message(Response {
+		responding_to: "2".to_owned(),
+		payload: status.clone(),
+	});
+	let encoded = |message: &v1::RemoteMessage| {
+		RemoteMessage { message_id: String::new(), data: RemoteMessageData::V1(message.clone()) }
+			.encode()
+	};
+
+	assert_eq!(RemoteMessage::request(String::new(), operation).encode()[..3], [0, 0, 27]);
+	assert_eq!(encoded(&response_message)[..3], [0, 0, 28]);
+	assert_eq!(RemoteMessage::request(String::new(), query).encode()[..3], [0, 0, 29]);
+	assert_eq!(encoded(&status_message)[..3], [0, 0, 30]);
+	let decoded = ProductRequest::<HonourOperation>::response_from_message(
+		v1::RemoteMessage::decode(&mut &response_message.encode()[..]).unwrap(),
+	)
+	.unwrap();
+	assert_eq!(decoded.payload, response);
+	let decoded = ProductRequest::<HonourStatusQuery>::response_from_message(
+		v1::RemoteMessage::decode(&mut &status_message.encode()[..]).unwrap(),
+	)
+	.unwrap();
+	assert_eq!(decoded.payload, status);
+}
+
+/// The Android app answers every forwarded Honour call with `Unsupported`,
+/// encoded as error index 10.
+#[test]
+fn android_honour_unsupported_answer_decoding() {
+	let decode = |bytes: &str| {
+		RemoteMessageData::decode(&mut &hex::decode(bytes).expect("the fixture is not hex")[..])
+			.expect("the Android fixture does not decode")
+	};
+
+	assert_eq!(
+		decode("001c0472010a"),
+		RemoteMessageData::V1(v1::RemoteMessage::HonourResponse(Response {
+			responding_to: "r".to_owned(),
+			payload: Err(HonourError::Unsupported),
+		}))
+	);
+	assert_eq!(
+		decode("001e0472010a"),
+		RemoteMessageData::V1(v1::RemoteMessage::HonourStatusResponse(Response {
+			responding_to: "r".to_owned(),
+			payload: Err(HonourError::Unsupported),
+		}))
+	);
+}
+
 #[test]
 fn rfc_0024_requests_match_android_scale_fixtures() {
 	let ring = RingLocation {

@@ -68,6 +68,38 @@ pub fn prove(
 	})
 }
 
+/// One proof that `member` belongs to the ring `members` of the ring domain
+/// of size `domain`, in every context of `contexts` (32-byte contexts,
+/// concatenated) and over `message`, with the member's alias in each context
+/// in their order: `Result<(Vec<u8>, Vec<[u8; 32]>), String>`.
+#[wasm_bindgen]
+pub fn prove_multi_context(
+	entropy: &[u8],
+	domain: u32,
+	member: &[u8],
+	members: &[u8],
+	contexts: &[u8],
+	message: &[u8],
+) -> Vec<u8> {
+	with_secret(entropy, |secret| {
+		let domain = RingDomainSize::try_from(domain).map_err(describe)?;
+		let member: [u8; 32] = member.try_into().map_err(describe)?;
+		let (members, []) = members.as_chunks::<32>() else {
+			return Err("ring members are not 32-byte keys".to_owned());
+		};
+		let (contexts, []) = contexts.as_chunks::<32>() else {
+			return Err("contexts are not 32 bytes each".to_owned());
+		};
+		let contexts: Vec<&[u8]> = contexts.iter().map(|context| context.as_slice()).collect();
+		let commitment = BandersnatchVrfVerifiable::open(domain, &member, members.iter().copied())
+			.map_err(describe)?;
+		let (proof, aliases) =
+			BandersnatchVrfVerifiable::create_multi_context(commitment, secret, &contexts, message)
+				.map_err(describe)?;
+		Ok((proof.into_inner(), aliases.into_iter().collect::<Vec<[u8; 32]>>()))
+	})
+}
+
 fn with_secret<T: Encode>(
 	entropy: &[u8],
 	operation: impl FnOnce(&Secret) -> Result<T, String>,

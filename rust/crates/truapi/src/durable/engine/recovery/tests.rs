@@ -11,6 +11,7 @@ use crate::{
 	chain::{HeadEvent, Heads},
 	chain_runtime::RuntimeFailure,
 	durable::{
+		engine::pass::HEADS_READ_TIMEOUT,
 		model::{DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxStatus, HeadKind},
 		oracle::{CompletionOracle, DurableRegistry, PassScope},
 		policy::Preparation,
@@ -207,6 +208,62 @@ fn a_lost_chain_does_not_stop_recovery_on_another_chain() {
 	assert_eq!(
 		block_on(engine.status(other)).unwrap(),
 		Some(DurableTxStatus::FinalizedSuccess { at: None })
+	);
+}
+
+/// A registry with the `test` domain on [`GENESIS`], decided by `oracle`,
+/// and the `other` domain on [`OTHER_GENESIS`], which no pass decides.
+fn two_chain_registry(oracle: Arc<CountingOracle>) -> DurableRegistry {
+	DurableRegistry::new().serving(test_domain(), oracle).serving_on(
+		DomainId::new("other"),
+		OTHER_GENESIS,
+		CountingOracle::new(usize::MAX),
+	)
+}
+
+/// A node that never opens its head subscription doesn't stop another
+/// chain's heads from driving passes.
+#[test]
+fn heads_beside_unresponsive_chain() {
+	let chain = FakeChain::new(130, 140);
+	chain.state().unresponsive.insert(OTHER_GENESIS);
+	let heads = chain.script_heads();
+	let oracle = CountingOracle::new(2);
+	let (_dir, engine, _timer) = engine_with(&chain, two_chain_registry(oracle.clone()));
+	insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
+	let running = run_in_background(&engine);
+	wait_until(|| oracle.opened.load(Ordering::SeqCst) == 1, "the first pass runs at once");
+
+	heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
+
+	wait_until(|| running.is_finished(), "recovery returns");
+	assert_eq!(running.join().unwrap(), Ok(()));
+}
+
+/// A node that stops answering while a row on its chain is live doesn't
+/// stall the passes of another chain: a pass stops waiting for its heads.
+#[test]
+fn live_row_beside_unresponsive_chain() {
+	let chain = FakeChain::new(130, 140);
+	chain.state().unresponsive.insert(OTHER_GENESIS);
+	let heads = chain.script_heads();
+	let oracle = CountingOracle::new(2);
+	let (_dir, engine, timer) = engine_with(&chain, two_chain_registry(oracle.clone()));
+	let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
+	insert(&engine.db, &DomainId::new("other"), extrinsic(2, 100, 64));
+	let _running = run_in_background(&engine);
+	wait_until(
+		|| chain.state().heads_reads == 2 && oracle.opened.load(Ordering::SeqCst) == 1,
+		"the first pass reads the heads of both chains",
+	);
+
+	timer.advance(HEADS_READ_TIMEOUT);
+	heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
+
+	let finalized = Some(DurableTxStatus::FinalizedSuccess { at: None });
+	wait_until(
+		|| block_on(engine.status(id)).unwrap() == finalized,
+		"the row on the answering chain completes",
 	);
 }
 

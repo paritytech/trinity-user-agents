@@ -138,6 +138,9 @@ pub enum ChainStateError {
 	/// Bulletin authorization storage failed to decode.
 	#[error("authorization: {0}")]
 	AuthorizationDecode(#[source] parity_scale_codec::Error),
+	/// `Honour.Points` storage failed to decode.
+	#[error("Honour point: {0}")]
+	HonourPointDecode(#[source] parity_scale_codec::Error),
 	/// Statement allowance storage failed to decode.
 	#[error("statement allowance: {0}")]
 	StatementAllowanceDecode(#[source] parity_scale_codec::Error),

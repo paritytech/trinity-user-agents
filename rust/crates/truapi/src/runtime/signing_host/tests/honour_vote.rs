@@ -1,0 +1,640 @@
+use super::*;
+
+use core::{pin::pin, time::Duration};
+use std::sync::Mutex;
+
+use futures::{
+	FutureExt, StreamExt,
+	channel::oneshot,
+	future::{self, Either},
+};
+use parity_scale_codec::Encode;
+use sp_crypto_hashing::{blake2_128, twox_128};
+use truapi::{
+	api::Honour,
+	latest::{HonourAction, HonourDirection},
+	versioned::honour::{
+		HostHonourClearRequest, HostHonourStatusSubscribeItem, HostHonourStatusSubscribeRequest,
+		HostHonourVoteError, HostHonourVoteRequest,
+	},
+};
+
+use crate::{
+	host_internal::extrinsic::tests::runtime_call_serving_metadata,
+	platform::{HonourNotice, HonourSheet},
+	runtime::{
+		honour::{point_context, subject_context, subject_id},
+		statement_allowance::{
+			CollectionCandidate, FixedPersonhoodSigner, PersonhoodSigner,
+			collection::PersonhoodCollection,
+		},
+	},
+	test_support::{
+		LIVE_COLLECTION, PEOPLE_METADATA, PEOPLE_METADATA_WITHOUT_HONOUR, people_chain,
+		people_chain_with_empty_ring, recorded_rpc_method_count, wait_until,
+	},
+};
+
+/// The People chain's `Timestamp.Now`, in milliseconds.
+const CHAIN_NOW_MILLIS: u64 = 1_780_000_000_000;
+
+/// A `state_queryStorageAt` result in which no point of the user is used.
+const NO_POINTS: &str = r#"[{"block":"0x01","changes":[]}]"#;
+
+fn chess() -> v01::HonourSubject {
+	v01::HonourSubject::Product(ProductId::for_test("chess.dot"))
+}
+
+fn vote_request() -> HostHonourVoteRequest {
+	HostHonourVoteRequest::V1(v01::HostHonourVoteRequest {
+		subject: chess(),
+		direction: v01::HonourDirection::Up,
+	})
+}
+
+fn clear_request() -> HostHonourClearRequest {
+	HostHonourClearRequest::V1(v01::HostHonourClearRequest { subject: chess() })
+}
+
+fn status_request() -> HostHonourStatusSubscribeRequest {
+	HostHonourStatusSubscribeRequest::V1(v01::HostHonourStatusSubscribeRequest { subject: chess() })
+}
+
+/// Whether `result` is the failure of a call whose product cancelled it.
+fn is_cancellation<T, D>(result: &Result<T, CallError<D>>) -> bool {
+	matches!(result, Err(CallError::HostFailure { reason }) if reason.contains("cancelled"))
+}
+
+fn vote_failure(error: v01::HostHonourVoteError) -> Result<(), CallError<HostHonourVoteError>> {
+	Err(CallError::Domain(HostHonourVoteError::V1(error)))
+}
+
+fn no_status() -> HostHonourStatusSubscribeItem {
+	HostHonourStatusSubscribeItem::V1(v01::HostHonourStatusSubscribeItem::None)
+}
+
+fn pending_up_vote() -> HostHonourStatusSubscribeItem {
+	HostHonourStatusSubscribeItem::V1(v01::HostHonourStatusSubscribeItem::Pending {
+		action: HonourAction::Vote(HonourDirection::Up),
+	})
+}
+
+/// `bytes` as a JSON-RPC result.
+fn hex_value(bytes: impl AsRef<[u8]>) -> String {
+	format!(r#""0x{}""#, hex::encode(bytes))
+}
+
+/// `use_signer`'s result over the signed-in user's full-person ring keys.
+fn with_user_signer<T>(use_signer: impl FnOnce(&FixedPersonhoodSigner<'_>) -> T) -> T {
+	let entropy =
+		RootEntropy::new(ENTROPY).derive_full_person_ring_vrf_entropy(TEST_NETWORK_SUFFIX);
+	let candidates = [CollectionCandidate { collection: PersonhoodCollection::People, entropy }];
+	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates))
+		.expect("the ring VRF prover failed to load");
+	use_signer(&signer)
+}
+
+/// The signed-in user's full-person ring key.
+fn user_member_key() -> [u8; 32] {
+	with_user_signer(|signer| signer.member(PersonhoodCollection::People))
+		.expect("the member key failed to derive")
+}
+
+/// A `state_queryStorageAt` result in which the user's point 0 contains an Up
+/// vote on `chess.dot`, cast a day before [`CHAIN_NOW_MILLIS`].
+fn up_vote_on_chess() -> String {
+	let subject = subject_id(&chess()).expect("chess.dot is not a subject");
+	let [point, subject_alias] = with_user_signer(|signer| {
+		[point_context(0), subject_context(&subject)].map(|context| {
+			signer
+				.alias(PersonhoodCollection::People, &context)
+				.expect("the alias failed to derive")
+		})
+	});
+	let key = [twox_128(b"Honour").as_slice(), &twox_128(b"Points"), &blake2_128(&point), &point]
+		.concat();
+	// The pallet's vote struct, whose direction 0 is `Honourable`.
+	let vote_time = CHAIN_NOW_MILLIS / 1000 - 86_400;
+	let vote = [subject.as_slice(), &subject_alias, &[0], &vote_time.to_le_bytes()].concat();
+	let changes = [[format!("0x{}", hex::encode(key)), format!("0x{}", hex::encode(vote))]];
+	serde_json::json!([{ "block": "0x01", "changes": changes }]).to_string()
+}
+
+/// The People chain's answers to the reads of a vote up to its sheet: the
+/// only People ring contains the user's key, and the user's points are
+/// `points`, a `state_queryStorageAt` result.
+fn reads_until_sheet(points: &str) -> Vec<(&'static str, String)> {
+	vec![
+		("chain_getFinalizedHead", hex_value([1; 32])),
+		("state_getStorage", LIVE_COLLECTION.to_string()),
+		// `CurrentRingIndex` is 0, and ring 0 has one page with the user's key
+		// and no status.
+		("state_getStorage", r#""0x00000000""#.to_string()),
+		("state_getStorage", hex_value(vec![user_member_key()].encode())),
+		("state_getStorage", "null".to_string()),
+		("state_getStorage", "null".to_string()),
+		("state_queryStorageAt", points.to_string()),
+		("state_getStorage", hex_value(CHAIN_NOW_MILLIS.encode())),
+	]
+}
+
+/// The People chain's answers to the reads of a confirmed vote up to its
+/// registration.
+fn reads_until_registration() -> Vec<(&'static str, String)> {
+	let runtime_call = |method| {
+		let output = runtime_call_serving_metadata(PEOPLE_METADATA, method);
+		(method, hex_value(output.expect("the fixture does not serve the runtime call")))
+	};
+	let zero_hash = format!("0x{}", hex::encode([0u8; 32]));
+	let birth_header = serde_json::json!({
+		"parentHash": zero_hash,
+		"number": "0x1",
+		"stateRoot": zero_hash,
+		"extrinsicsRoot": zero_hash,
+		"digest": {"logs": []},
+	});
+	vec![
+		// Ring 0 has no root, so its revision is 0, and the time the call is
+		// valid from.
+		("state_getStorage", "null".to_string()),
+		("state_getStorage", hex_value(CHAIN_NOW_MILLIS.encode())),
+		// The extrinsic's birth block and its runtime.
+		("chain_getFinalizedHead", hex_value([1; 32])),
+		("chain_getHeader", birth_header.to_string()),
+		runtime_call("Core_version"),
+		runtime_call("Metadata_metadata_versions"),
+		runtime_call("Metadata_metadata_at_version"),
+	]
+}
+
+/// A host whose People chain, after its client opens, answers `answers`. The
+/// chain's `Honour` pallet has no `clear` call, and the host builds People
+/// extrinsics as V5, which `Honour.bestow` must be.
+fn host_on(answers: impl IntoIterator<Item = (&'static str, String)>) -> StubPlatform {
+	let mut rpc_method_responses = people_chain(PEOPLE_METADATA);
+	rpc_method_responses.extend(answers);
+	// The test stack's People chain.
+	let people =
+		crate::platform::ChainExtensionVersion { genesis_hash: [0; 32], extension_version: 0 };
+	StubPlatform {
+		rpc_method_responses,
+		extension_versions: crate::platform::ExtensionVersionMap { chains: vec![people] },
+		..Default::default()
+	}
+}
+
+/// A host on whose People chain the only People ring contains the user's key
+/// and every point of the user is free. It serves every read of one vote up
+/// to its registration.
+fn host_with_user_in_ring() -> StubPlatform {
+	host_on(reads_until_sheet(NO_POINTS).into_iter().chain(reads_until_registration()))
+}
+
+/// A signing host with a signed-in user and a durable engine serving Honour,
+/// which the returned directory contains, and a product runtime on it.
+fn active_host(
+	platform: Arc<StubPlatform>,
+) -> (tempfile::TempDir, Arc<SigningHost>, ProductRuntimeHost<WalletAccountHolder>) {
+	let (services, authority) = signing_runtime_with_platform(platform);
+	let (dir, db) = crate::store::open_temporary_core_db();
+	let people = services.stack().chains().people.into();
+	let registry = crate::runtime::with_honour(crate::durable::DurableRegistry::new(), people);
+	assert!(services.install_durable_engine(crate::durable::engine_on(db, registry)));
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+		.expect("the activation failed");
+	(dir, authority.clone(), product_runtime(services, authority))
+}
+
+/// A product runtime as [`active_host`] builds it.
+fn active_runtime(
+	platform: Arc<StubPlatform>,
+) -> (tempfile::TempDir, ProductRuntimeHost<WalletAccountHolder>) {
+	let (dir, _, runtime) = active_host(platform);
+	(dir, runtime)
+}
+
+/// Fails the test when `call` does not finish in 30 seconds, which happens
+/// when it waits on a chain read the stub does not answer.
+fn run_with_timeout<T>(call: impl Future<Output = T>) -> T {
+	futures::executor::block_on(crate::time::within(Duration::from_secs(30), call))
+		.expect("the call did not finish in 30 seconds")
+}
+
+/// Polls `call` until `condition` is true, and fails the test when `call`
+/// finishes first.
+async fn wait_during(call: &mut (impl Future + Unpin), condition: impl Fn() -> bool) {
+	let condition = async {
+		while !condition() {
+			futures_timer::Delay::new(Duration::from_millis(1)).await;
+		}
+	};
+	if let Either::Left(_) = future::select(call, pin!(condition)).await {
+		panic!("the call finished before the condition was true");
+	}
+}
+
+fn vote(
+	runtime: &ProductRuntimeHost<WalletAccountHolder>,
+) -> Result<(), CallError<HostHonourVoteError>> {
+	run_with_timeout(Honour::vote(runtime, &CallContext::default(), vote_request())).map(drop)
+}
+
+fn honour_sheets(platform: &StubPlatform) -> Vec<(HonourAction, HonourSheet)> {
+	let reviews = platform.honour_reviews.lock().unwrap();
+	reviews.iter().map(|review| (review.action, review.sheet.clone())).collect()
+}
+
+/// Whether the first read after the user's confirmation waits for
+/// `honour_registration_gate`.
+fn registration_read_waits(platform: &StubPlatform) -> bool {
+	platform.honour_registration_gate.lock().unwrap().is_none() &&
+		platform.rpc_method_responses_gate.lock().unwrap().is_none()
+}
+
+/// The first status a product subscribed to `chess.dot` receives.
+async fn read_first_status(
+	runtime: &ProductRuntimeHost<WalletAccountHolder>,
+) -> HostHonourStatusSubscribeItem {
+	Honour::status_subscribe(runtime, &CallContext::default(), status_request())
+		.await
+		.next()
+		.await
+		.expect("the subscription ended without a status")
+		.expect("the status failed to read")
+}
+
+fn first_status(
+	runtime: &ProductRuntimeHost<WalletAccountHolder>,
+) -> HostHonourStatusSubscribeItem {
+	run_with_timeout(read_first_status(runtime))
+}
+
+/// A product can tell a host that cannot vote from a vote that failed, and
+/// the user sees no sheet for a vote the host cannot cast.
+#[test]
+fn people_chain_without_honour_unsupported() {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: people_chain(PEOPLE_METADATA_WITHOUT_HONOUR),
+		..Default::default()
+	});
+	// With an engine installed, only the missing pallet can answer `Unsupported`.
+	let (_dir, runtime) = active_runtime(platform.clone());
+
+	let vote_result = vote(&runtime);
+
+	assert_eq!(vote_result, Err(CallError::Unsupported));
+	assert!(platform.honour_reviews.lock().unwrap().is_empty());
+}
+
+/// A runtime without `clear` cannot withdraw a vote, so the user sees no
+/// sheet for a clear.
+#[test]
+fn clear_without_clear_call_unsupported() {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: people_chain(PEOPLE_METADATA),
+		..Default::default()
+	});
+	let (_dir, runtime) = active_runtime(platform.clone());
+
+	let clear_result =
+		run_with_timeout(Honour::clear(&runtime, &CallContext::default(), clear_request()));
+
+	assert_eq!(clear_result, Err(CallError::Unsupported));
+	assert!(platform.honour_reviews.lock().unwrap().is_empty());
+}
+
+/// Without a signed-in session there is no key to vote with, so a vote fails
+/// with `Denied`.
+#[test]
+fn vote_without_session_denial() {
+	let (services, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
+	let runtime = product_runtime(services, authority);
+
+	assert_eq!(vote(&runtime), Err(CallError::Denied));
+}
+
+#[test]
+fn clear_without_session_denial() {
+	let (services, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
+	let runtime = product_runtime(services, authority);
+
+	let clear_result =
+		run_with_timeout(Honour::clear(&runtime, &CallContext::default(), clear_request()));
+
+	assert_eq!(clear_result, Err(CallError::Denied));
+}
+
+/// Without a signed-in session no vote of the product exists, so the
+/// subscription ends after `Denied`.
+#[test]
+fn status_subscription_without_session_denial() {
+	let (services, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
+	let runtime = product_runtime(services, authority);
+
+	let statuses = run_with_timeout(async {
+		Honour::status_subscribe(&runtime, &CallContext::default(), status_request())
+			.await
+			.collect::<Vec<_>>()
+			.await
+	});
+
+	assert_eq!(statuses, [Err(CallError::Denied)]);
+}
+
+/// A product learns that the user is not a full person only after the user
+/// saw a sheet that states it, so calling `vote` does not probe personhood.
+#[test]
+fn not_eligible_after_notice_sheet() {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: people_chain_with_empty_ring(),
+		..Default::default()
+	});
+	let (_dir, runtime) = active_runtime(platform.clone());
+
+	let vote_result = vote(&runtime);
+
+	assert_eq!(vote_result, vote_failure(v01::HostHonourVoteError::NotEligible));
+	assert_eq!(
+		honour_sheets(&platform),
+		[(
+			HonourAction::Vote(HonourDirection::Up),
+			HonourSheet::Notice { reason: HonourNotice::NotEligible },
+		)]
+	);
+}
+
+/// A host that declines without showing the notice must not hand the product
+/// the reason, or a product could probe personhood through such a host.
+#[test]
+fn notice_decline_without_reason() {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: people_chain_with_empty_ring(),
+		honour_declined: true,
+		..Default::default()
+	});
+	let (_dir, runtime) = active_runtime(platform.clone());
+
+	let vote_result = vote(&runtime);
+
+	assert_eq!(vote_result, vote_failure(v01::HostHonourVoteError::Declined));
+}
+
+/// A product learns that the user already voted on the subject only after the
+/// user saw a notice that states it, so calling `vote` does not probe votes.
+#[test]
+fn already_voted_after_notice_sheet() {
+	let platform = Arc::new(host_on(reads_until_sheet(&up_vote_on_chess())));
+	let (_dir, runtime) = active_runtime(platform.clone());
+
+	let vote_result = vote(&runtime);
+
+	assert_eq!(vote_result, vote_failure(v01::HostHonourVoteError::AlreadyVoted));
+	assert_eq!(
+		honour_sheets(&platform),
+		[(
+			HonourAction::Vote(HonourDirection::Up),
+			HonourSheet::Notice { reason: HonourNotice::AlreadyVoted },
+		)]
+	);
+}
+
+/// A declined notice of a vote on the user's votes hands the product
+/// `Declined` rather than the reason.
+#[test]
+fn already_voted_notice_decline() {
+	let platform = Arc::new(StubPlatform {
+		honour_declined: true,
+		..host_on(reads_until_sheet(&up_vote_on_chess()))
+	});
+	let (_dir, runtime) = active_runtime(platform.clone());
+
+	let vote_result = vote(&runtime);
+
+	assert_eq!(vote_result, vote_failure(v01::HostHonourVoteError::Declined));
+}
+
+/// A product subscribes after its own vote or clear, so with none on this
+/// host the subscription reports `None` and ends instead of polling forever.
+#[test]
+fn status_subscription_end_after_none() {
+	let (_dir, runtime) = active_runtime(Arc::new(StubPlatform::default()));
+
+	let statuses = run_with_timeout(async {
+		Honour::status_subscribe(&runtime, &CallContext::default(), status_request())
+			.await
+			.collect::<Vec<_>>()
+			.await
+	});
+
+	assert_eq!(statuses, [Ok(no_status())]);
+}
+
+/// A vote the user confirms is registered, so a product that subscribes
+/// after its vote sees it pending instead of `None`.
+#[test]
+fn vote_confirmation_pending_status() {
+	let platform = Arc::new(host_with_user_in_ring());
+	let (_dir, runtime) = active_runtime(platform.clone());
+
+	let vote_result = vote(&runtime);
+
+	let up = HonourAction::Vote(HonourDirection::Up);
+	assert_eq!(
+		(vote_result, honour_sheets(&platform), first_status(&runtime)),
+		(Ok(()), vec![(up, HonourSheet::Confirm { removal: None })], pending_up_vote()),
+	);
+}
+
+/// The chain may not show a pending vote yet, so a second vote on its subject
+/// gets `InProgress` and the user sees no sheet for it.
+#[test]
+fn vote_during_pending_vote_in_progress() {
+	// The second vote opens a People chain client of its own, and these reads
+	// serve it should it read.
+	let platform = Arc::new(host_on(
+		reads_until_sheet(NO_POINTS)
+			.into_iter()
+			.chain(reads_until_registration())
+			.chain(people_chain(PEOPLE_METADATA))
+			.chain(reads_until_sheet(NO_POINTS)),
+	));
+	let (_dir, runtime) = active_runtime(platform.clone());
+	assert_eq!(vote(&runtime), Ok(()));
+
+	let second_vote_result = vote(&runtime);
+
+	assert_eq!(
+		(second_vote_result, honour_sheets(&platform).len()),
+		(vote_failure(v01::HostHonourVoteError::InProgress), 1),
+	);
+}
+
+/// A vote the user declines on the confirm sheet is not submitted, so the
+/// product learns `Declined` and finds no vote on the subject.
+#[test]
+fn vote_decline_without_registration() {
+	let platform = Arc::new(StubPlatform { honour_declined: true, ..host_with_user_in_ring() });
+	let (_dir, runtime) = active_runtime(platform.clone());
+
+	let vote_result = vote(&runtime);
+
+	assert_eq!(
+		(vote_result, honour_sheets(&platform), first_status(&runtime)),
+		(
+			vote_failure(v01::HostHonourVoteError::Declined),
+			vec![(HonourAction::Vote(HonourDirection::Up), HonourSheet::Confirm { removal: None })],
+			no_status(),
+		)
+	);
+}
+
+/// A cancel while the sheet is open ends it, so a confirmation that comes
+/// after the cancel doesn't cast the vote.
+#[test]
+fn vote_cancel_before_confirmation() {
+	let (release, gate) = oneshot::channel();
+	let platform = Arc::new(StubPlatform {
+		honour_confirmation_gate: Mutex::new(Some(gate)),
+		..host_with_user_in_ring()
+	});
+	let (_dir, runtime) = active_runtime(platform.clone());
+	let cx = CallContext::default();
+
+	let vote_result = run_with_timeout(async {
+		let mut vote = pin!(Honour::vote(&runtime, &cx, vote_request()));
+		wait_during(&mut vote, || !honour_sheets(&platform).is_empty()).await;
+		cx.cancel().cancel();
+		// The cancel may already have closed the sheet and dropped the gate.
+		let _ = release.send(());
+		vote.await
+	});
+
+	assert!(is_cancellation(&vote_result));
+	assert_eq!(first_status(&runtime), no_status());
+}
+
+/// A call cancelled while it waits behind another call's open sheet stops
+/// before it reads the user's points.
+#[test]
+fn queued_vote_cancel_before_points_read() {
+	let (release, gate) = oneshot::channel();
+	let reads = reads_until_sheet(NO_POINTS);
+	let platform = Arc::new(StubPlatform {
+		honour_declined: true,
+		honour_confirmation_gate: Mutex::new(Some(gate)),
+		// The second client and reads serve the queued call, should it read.
+		..host_on(reads.clone().into_iter().chain(people_chain(PEOPLE_METADATA)).chain(reads))
+	});
+	let (_dir, runtime) = active_runtime(platform.clone());
+	let (first_cx, queued_cx) = (CallContext::default(), CallContext::default());
+
+	let (first_result, queued_result) = run_with_timeout(async {
+		let mut first = pin!(Honour::vote(&runtime, &first_cx, vote_request()));
+		wait_during(&mut first, || !honour_sheets(&platform).is_empty()).await;
+		let mut queued = pin!(Honour::vote(&runtime, &queued_cx, vote_request()));
+		// The first poll starts the call's task, which waits behind the sheet.
+		assert!(futures::poll!(&mut queued).is_pending());
+		queued_cx.cancel().cancel();
+		release.send(()).expect("the sheet closed before its answer");
+		futures::join!(first, queued)
+	});
+
+	assert!(is_cancellation(&queued_result));
+	assert_eq!(
+		(
+			first_result.map(drop),
+			honour_sheets(&platform).len(),
+			recorded_rpc_method_count(&platform.sent_rpc, "state_queryStorageAt"),
+		),
+		(vote_failure(v01::HostHonourVoteError::Declined), 1, 1),
+	);
+}
+
+/// A status read during a confirmed vote's registration reports that vote,
+/// not the status before it.
+#[test]
+fn status_read_during_registration_wait() {
+	let (release, gate) = oneshot::channel();
+	let platform = Arc::new(StubPlatform {
+		honour_registration_gate: Mutex::new(Some(gate)),
+		..host_with_user_in_ring()
+	});
+	let (_dir, runtime) = active_runtime(platform.clone());
+	let cx = CallContext::default();
+
+	let (is_status_late, status, vote_result) = run_with_timeout(async {
+		let mut vote = pin!(Honour::vote(&runtime, &cx, vote_request()));
+		wait_during(&mut vote, || registration_read_waits(&platform)).await;
+		let status = pin!(read_first_status(&runtime));
+		let delay = futures_timer::Delay::new(Duration::from_millis(200));
+		let early_status = future::select(status, delay).await;
+		release.send(()).expect("the registration stopped waiting for the gate");
+		let (is_status_late, status) = match early_status {
+			Either::Left((status, _)) => (false, status),
+			Either::Right(((), status)) => (true, status.await),
+		};
+		(is_status_late, status, vote.await.map(drop))
+	});
+
+	assert_eq!((is_status_late, status, vote_result), (true, pending_up_vote(), Ok(())));
+}
+
+/// The work between the confirmation and the registration has a deadline, so
+/// a People chain that stops answering fails the vote instead of stalling the
+/// product and every status read.
+#[test]
+fn registration_timeout_unreachable() {
+	let (_release, gate) = oneshot::channel::<()>();
+	let platform = Arc::new(StubPlatform {
+		honour_registration_gate: Mutex::new(Some(gate)),
+		..host_with_user_in_ring()
+	});
+	let (_dir, host, runtime) = active_host(platform);
+	host.wallet.set_honour_registration_timeout(Duration::from_millis(100));
+
+	let vote_result = vote(&runtime);
+
+	assert_eq!(
+		(vote_result, first_status(&runtime)),
+		(vote_failure(v01::HostHonourVoteError::Unreachable), no_status()),
+	);
+}
+
+/// The user's confirmation decides the vote, so the host still submits it
+/// when the product drops the call as the user confirms, and the product's
+/// next status read reports it.
+#[test]
+fn vote_after_call_drop() {
+	let cx = CallContext::default();
+	let cancel = cx.cancel().clone();
+	let (confirmed, confirmation) = oneshot::channel();
+	let confirmed = Mutex::new(Some(confirmed));
+	let platform = Arc::new(StubPlatform {
+		on_honour_review: Some(Arc::new(move || {
+			if let Some(confirmed) = confirmed.lock().unwrap().take() {
+				let _ = confirmed.send(());
+			}
+			wait_until(|| cancel.is_cancelled(), "dropping the call did not cancel it");
+		})),
+		..host_with_user_in_ring()
+	});
+	let (_dir, runtime) = active_runtime(platform.clone());
+
+	run_with_timeout(async {
+		futures::select_biased! {
+			_ = confirmation.fuse() => {},
+			_ = Honour::vote(&runtime, &cx, vote_request()).fuse() => {
+				panic!("the vote finished before the user confirmed it")
+			},
+		}
+	});
+	wait_until(
+		|| first_status(&runtime) == pending_up_vote(),
+		"the confirmed vote was not registered",
+	);
+
+	assert_eq!(
+		honour_sheets(&platform),
+		[(HonourAction::Vote(HonourDirection::Up), HonourSheet::Confirm { removal: None })]
+	);
+}

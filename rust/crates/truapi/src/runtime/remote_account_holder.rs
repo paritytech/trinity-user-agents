@@ -8,8 +8,8 @@ use super::{
 	authority::{
 		AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, Allowance,
 		AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
-		CreateTransactionAuthorityRequest, GrantKeeping, SignPayloadAuthorityRequest,
-		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution,
+		CreateTransactionAuthorityRequest, GrantKeeping, ReviewPrompt, SignPayloadAuthorityRequest,
+		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution, honour_caller,
 		require_current_session,
 	},
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure, validate_owner_listing},
@@ -22,7 +22,8 @@ use crate::{
 	host_internal::{
 		sso_messages::{
 			CreateTransactionLegacyPayload, CreateTransactionPayload, CreateTransactionRequest,
-			CreateTransactionWithLegacyAccountRequest, OnExistingAllowancePolicy, ProductRequest,
+			CreateTransactionWithLegacyAccountRequest, HonourError, HonourOperation,
+			HonourStatusQuery, HonourStatusResponse, OnExistingAllowancePolicy, ProductRequest,
 			ProductSubtreeRequest, ResourceAllocationRequest, RingVrfError,
 			SignRawWithLegacyAccountRequest, SignRequest, SsoAllocatedResource,
 			SsoAllocationOutcome, SsoProductTxPayload,
@@ -434,6 +435,27 @@ impl AccountHolder for RemoteAccountHolder {
 		request: Served<latest::HostAccountRingVrfSignRequest>,
 	) -> Result<latest::HostAccountRingVrfSignResponse, RingVrfError> {
 		self.call_product(&invocation, request.into_inner()).await
+	}
+
+	async fn honour(
+		&self,
+		invocation: AccountInvocation<'_>,
+		operation: HonourOperation,
+		_prompt: &ReviewPrompt<'_>,
+	) -> Result<(), HonourError> {
+		let calling_product_id = honour_caller(&invocation)?;
+		self.call(&invocation, ProductRequest { calling_product_id, payload: operation })
+			.await?
+	}
+
+	async fn honour_status(
+		&self,
+		invocation: AccountInvocation<'_>,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		let calling_product_id = honour_caller(&invocation)?;
+		self.call(&invocation, ProductRequest { calling_product_id, payload: query })
+			.await?
 	}
 
 	async fn sign_statement_store_product_payload(

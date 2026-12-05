@@ -6,6 +6,8 @@ mod allowance_renewal;
 #[cfg(not(target_arch = "wasm32"))]
 mod data_store;
 #[cfg(not(target_arch = "wasm32"))]
+mod honour;
+#[cfg(not(target_arch = "wasm32"))]
 mod item_key_range;
 mod pairing;
 #[cfg(not(target_arch = "wasm32"))]
@@ -73,6 +75,21 @@ pub struct WalletAccountHolder {
 	/// otherwise each generate a secret and persist it, leaving peers
 	/// addressing an overwritten key.
 	device_encryption_secret: futures::lock::Mutex<Option<[u8; 32]>>,
+	/// Locked by each Honour vote or clear from reading the votes in progress
+	/// until its transaction is registered, so two of them never pick the
+	/// same point.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_submissions: futures::lock::Mutex<()>,
+	/// Locked by each Honour vote or clear from the user's confirmation until
+	/// its transaction is registered, so a status read reports the confirmed
+	/// one rather than the one before it.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_registrations: futures::lock::Mutex<()>,
+	/// How long an Honour vote or clear may take from the user's
+	/// confirmation until its transaction is built, before it fails with
+	/// `Unreachable`.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_registration_timeout: Mutex<core::time::Duration>,
 }
 
 #[derive(Default)]
@@ -165,6 +182,28 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 		self.wallet.require_current_session(self.session)?;
 		Ok(proof)
 	}
+
+	fn prove_multi_context(
+		&self,
+		ring: &RingParams,
+		contexts: &[[u8; 32]],
+		message: &[u8],
+	) -> Result<Vec<u8>, StatementAllowanceError> {
+		// Proved outside the wallet lock, as `prove` is.
+		let entropy = self.wallet.with_keys::<_, AuthorityError>(self.session, |keys| {
+			Ok(keys.personhood_entropy(ring.collection))
+		})?;
+		let proof = proof::ring_vrf_multi_context_proof(
+			&self.vrf,
+			proof::domain_for_ring_exponent(ring.exponent)?,
+			&entropy,
+			&ring.members,
+			contexts,
+			message,
+		)?;
+		self.wallet.require_current_session(self.session)?;
+		Ok(proof)
+	}
 }
 
 /// Validated activation material, installed only after host grants are invalidated.
@@ -193,6 +232,12 @@ impl WalletAccountHolder {
 			lifecycle: Mutex::new(WalletState::default()),
 			session_state: SessionState::new(),
 			device_encryption_secret: futures::lock::Mutex::new(None),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_submissions: futures::lock::Mutex::new(()),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_registrations: futures::lock::Mutex::new(()),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_registration_timeout: Mutex::new(honour::HONOUR_REGISTRATION_TIMEOUT),
 		}
 	}
 
