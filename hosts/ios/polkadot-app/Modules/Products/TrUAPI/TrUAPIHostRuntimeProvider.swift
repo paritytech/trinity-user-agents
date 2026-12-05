@@ -42,7 +42,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let coreStorage: TrUAPILocalStoring
     private let confirmationRouterFacade: ProductRoutersFacadeProtocol
     private let backedUpInstallation = TrUAPIBackedUpInstallation()
-    private let tldProvider: DotNsTldProviding
     private let fundingHandler: FundingCoreEventHandling
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
@@ -51,7 +50,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
     private let lock = NSLock()
     private var cachedRuntime: TrUAPIHostRuntime?
-    private var contactsChangeNotifier: ContactsChangeNotifier?
+    private var contactsSnapshotObserver: ContactsSnapshotObserver?
     private var fundingProvidersObservation: Task<Void, Never>?
 
     /// Set once at startup, before any product opens. The runtime is built on
@@ -69,7 +68,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         coreStorage: TrUAPILocalStoring,
         confirmationRouterFacade: ProductRoutersFacadeProtocol,
         fundingHandler: FundingCoreEventHandling,
-        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
@@ -81,7 +79,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.coreStorage = coreStorage
         self.confirmationRouterFacade = confirmationRouterFacade
         self.fundingHandler = fundingHandler
-        self.tldProvider = tldProvider
         self.remoteConfig = remoteConfig
         self.appliedConfig = appliedConfig
         self.deviceEncryptionKeys = deviceEncryptionKeys
@@ -117,7 +114,11 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         let bridge = RustPaymentsBridge(
             payments: ProductPayments(
                 support: paymentsSupport,
-                approvalRequester: PaymentApprovalRequesterFactory.create(router: productsRouter),
+                approvalRequester: PaymentApprovalRequesterFactory.create(
+                    router: productsRouter,
+                    paymentsSupport: paymentsSupport,
+                    chainRegistry: chainRegistry
+                ),
                 privacyConfirmer: PaymentPrivacyConfirmer(router: productsRouter),
                 recyclingStrategy: CoinageRecyclingStrategyStore.shared
             ),
@@ -151,12 +152,10 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         }
 
         let secret = try entropyManager.fetchRootEntropy()
-        let networkSuffix = try tldProvider.currentTldOrError()
         let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
         let runtimeConfig = try Self.makeRuntimeConfig(
             secret: secret,
             liteUsername: settingsManager.string(for: .username),
-            networkSuffix: networkSuffix,
             databaseDirectory: Self.coreDatabaseDirectory(),
             deviceEncryptionKey: handedOverKey
         )
@@ -205,14 +204,11 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             fundingHandler?.workerCrashing(productId: productId)
         }
         listFundingProviders(on: runtime)
-        contactsChangeNotifier = ContactsChangeNotifier(
+        contactsSnapshotObserver = ContactsSnapshotObserver(
             dataProviderFactory: ChatContactDataProviderFactory(),
             logger: logger,
             onSnapshot: { [weak contactsBridge] contacts in
                 contactsBridge?.update(contacts: contacts)
-            },
-            onRemoval: { [weak runtime] in
-                runtime?.notifyContactsChanged()
             }
         )
         try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))
@@ -223,21 +219,11 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 }
 
 extension TrUAPIHostRuntimeProvider {
-    /// Release builds draw every `Materials` node plain until a slow or crashing material can be switched off.
-    #if FEATURE_MATERIALS
-        static let drawsMaterials = true
-    #else
-        static let drawsMaterials = false
-    #endif
-
     /// Assemble the immutable host-wide config. Every chain fact the core uses
     /// comes from the stack this build bundles, ``TrUAPIBundledStack/current``.
-    /// `networkSuffix` is the dotNS TLD the app's own built-in accounts derive
-    /// from, which names the products backing the pinned Pocket cards.
     static func makeRuntimeConfig(
         secret: Data,
         liteUsername: String?,
-        networkSuffix: String,
         databaseDirectory: String,
         deviceEncryptionKey: Data?
     ) throws -> HostRuntimeConfig {
@@ -253,8 +239,6 @@ extension TrUAPIHostRuntimeProvider {
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.current.load(),
             databaseDirectory: databaseDirectory,
-            pinnedPocketCards: AssetPinnedPocketCards(tld: networkSuffix).cards(),
-            materialsEnabled: drawsMaterials,
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,
             deviceEncryptionKey: deviceEncryptionKey
