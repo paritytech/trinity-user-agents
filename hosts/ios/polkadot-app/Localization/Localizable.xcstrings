@@ -2058,7 +2058,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Delete"
+            "value" : "Leave"
           }
         }
       }
@@ -2069,7 +2069,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Are you sure you want to leave the chat with %1$(username)@"
+            "value" : "Are you sure you want to leave the chat with %1$(username)@?\nPayments you sent that haven't been claimed can't be reclaimed after you leave."
           }
         }
       }
@@ -2799,6 +2799,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This is taking longer than usual"
+          }
+        }
+      }
+    },
+    "searchAccount.peerLeft.subtitle" : {
+      "comment" : "Subtitle on a wallet send row whose chat the peer left; the row is disabled",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left the chat"
           }
         }
       }
@@ -3951,6 +3963,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wallet creation failed with error %@. Please, contact support"
+          }
+        }
+      }
+    },
+    "wallet.main.backToPocket" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back to Pocket"
           }
         }
       }

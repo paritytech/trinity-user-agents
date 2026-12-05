@@ -15,8 +15,6 @@ export interface WorkerRendererSubscription {
 /** One product-scoped core inside the worker. */
 export interface WorkerProductRuntime {
   receiveFrame(frame: Uint8Array): Promise<void>;
-  /** Drop cached contact handles after a contact is removed or blocked. */
-  notifyContactsChanged(): void;
   dispose(): void;
   free(): void;
   /** Throws when the connection may not reach Chat. */
@@ -53,9 +51,13 @@ export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
     coreCallbacks: unknown,
   ): WorkerProductRuntime;
   disconnectSession(): Promise<void>;
-  notifyContactsChanged(): void;
   /** Only on a core built with `test-host`. */
   setSubmitPreimagesLocally?(local: boolean): void;
+  /**
+   * The id the host's stack serves the product `name` names under. Throws for
+   * a name it does not serve.
+   */
+  parseProductId(name: string): ProductId;
   /** Free the returned handle to release this consumer's reference. */
   claimWorker(productId: ProductId): { free(): void } | undefined;
   /**

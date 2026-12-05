@@ -24,8 +24,8 @@ use crate::{
 	test_support::{
 		StubPlatform, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish, on_testnet,
 		published_test_descriptor, published_test_descriptor_at, recorded_rpc_method_count,
-		refused_for_its_tld, sign_test_descriptor, stack_status, stored_test_record, wait_until,
-		without_bulletin,
+		redeployed_reserved_test_descriptor, refused_for_its_tld, reserved_test_descriptor,
+		sign_test_descriptor, stack_status, stored_test_record, wait_until, without_bulletin,
 	},
 	time::ManualTimer,
 };
@@ -83,7 +83,7 @@ struct MemoryRecords {
 impl StackRecords for Arc<MemoryRecords> {
 	async fn read_stack_record(&self, stack_id: &str) -> Result<Option<Vec<u8>>, GenericError> {
 		if self.read_stuck.load(Ordering::SeqCst) {
-			return futures::future::pending().await;
+			return core::future::pending().await;
 		}
 		Ok(self.records.lock().expect("records mutex poisoned").get(stack_id).cloned())
 	}
@@ -95,7 +95,7 @@ impl StackRecords for Arc<MemoryRecords> {
 		check: ReplaceCheck,
 	) -> Result<(), GenericError> {
 		if self.stuck.load(Ordering::SeqCst) {
-			return futures::future::pending().await;
+			return core::future::pending().await;
 		}
 		if self.disk_full.load(Ordering::SeqCst) {
 			return Err("disk full".to_string().into());
@@ -126,7 +126,7 @@ impl StackHost for QueuedHost {
 		let response = self.responses.lock().expect("responses mutex poisoned").pop_front();
 		match response {
 			Some(response) => response,
-			None => futures::future::pending().await,
+			None => core::future::pending().await,
 		}
 	}
 
@@ -222,11 +222,22 @@ fn load(
 	timer: Arc<ManualTimer>,
 	clock: Arc<ManualClock>,
 ) -> StackRefresh {
-	let (link, bundled) = sign_test_descriptor(&bundled());
+	load_stack(&bundled(), ReservedValuesPolicy::default(), records, timer, clock)
+}
+
+/// The refresh of a build that bundles `bundled` under `reserved_values`.
+fn load_stack(
+	bundled: &serde_json::Value,
+	reserved_values: ReservedValuesPolicy,
+	records: Arc<MemoryRecords>,
+	timer: Arc<ManualTimer>,
+	clock: Arc<ManualClock>,
+) -> StackRefresh {
+	let (link, bundled) = sign_test_descriptor(bundled);
 	futures::executor::block_on(StackRefresh::load(
 		&link,
 		&bundled,
-		ReservedValuesPolicy::default(),
+		reserved_values,
 		Box::new(records),
 		timer,
 		Box::new(clock),
@@ -239,9 +250,20 @@ fn start(
 	records: Arc<MemoryRecords>,
 	responses: Vec<Result<StackFetchResponse, GenericError>>,
 ) -> Started {
+	start_stack(&bundled(), ReservedValuesPolicy::default(), records, responses)
+}
+
+/// A core of a build that bundles `bundled` under `reserved_values`, whose
+/// host answers fetches with `responses`.
+fn start_stack(
+	bundled: &serde_json::Value,
+	reserved_values: ReservedValuesPolicy,
+	records: Arc<MemoryRecords>,
+	responses: Vec<Result<StackFetchResponse, GenericError>>,
+) -> Started {
 	let timer = Arc::new(ManualTimer::default());
 	let clock = manual_clock();
-	let refresh = load(records, timer.clone(), clock.clone());
+	let refresh = load_stack(bundled, reserved_values, records, timer.clone(), clock.clone());
 	start_loaded(refresh, timer, clock, responses)
 }
 
@@ -301,7 +323,7 @@ fn people_gave(answered: [u8; 32]) -> Vec<StackMismatch> {
 #[test]
 fn a_policy_fault_is_reported_before_the_link() {
 	let policy = ReservedValuesPolicy {
-		extra_tlds: vec!["kusama".to_string()],
+		extra_tlds: vec!["li".to_string()],
 		..ReservedValuesPolicy::default()
 	};
 
@@ -314,10 +336,7 @@ fn a_policy_fault_is_reported_before_the_link() {
 		Box::new(manual_clock()),
 	));
 
-	assert_eq!(
-		refused.err(),
-		Some(StackError::UnsupportedReservedTld { tld: "kusama".to_string() })
-	);
+	assert_eq!(refused.err(), Some(StackError::UnsupportedReservedTld { tld: "li".to_string() }));
 }
 
 /// A host that is offline at launch still runs: the stack comes from the
@@ -544,6 +563,41 @@ fn an_ignored_record_with_a_higher_sequence_does_not_keep_a_newer_copy_out() {
 	assert_eq!(told, [follows_the_wipe.clone(), follows_the_wipe]);
 }
 
+/// On a stack allowed reserved values the core also ignores a record that
+/// changes a field the bundled copy pins. With a higher `sequence` than the
+/// published copy it must not keep that copy out of the store either.
+#[test]
+fn a_record_that_changes_a_reserved_pin_does_not_keep_a_newer_copy_out() {
+	let bundled = reserved_test_descriptor(1);
+	let mut regenerated = reserved_test_descriptor(3);
+	regenerated["generation"] = "second".into();
+	let records = holding(stored_test_record(&redeployed_reserved_test_descriptor(5), 0));
+	let start = || {
+		let published = vec![published(&regenerated)];
+		start_stack(&bundled, ReservedValuesPolicy::ALLOWED, records.clone(), published)
+	};
+
+	let started = start();
+	let at_start = started.next_status();
+	let after_fetch = started.next_status();
+	let rebuilt = start();
+	let rebuilt_at_start = rebuilt.next_status();
+	rebuilt.refresh.refresh_now();
+
+	assert_eq!(
+		[at_start, after_fetch, rebuilt_at_start, rebuilt.next_status()],
+		[
+			stack_status(&bundled, None),
+			StackStatus {
+				restart_required: true,
+				..stack_status(&bundled, Some(StackRefreshOutcome::Current))
+			},
+			stack_status(&regenerated, None),
+			stack_status(&regenerated, Some(StackRefreshOutcome::Current)),
+		]
+	);
+}
+
 /// A browser host's storage may never answer. Building the runtime must not
 /// wait on it for ever: the core starts from the bundled copy.
 #[test]
@@ -687,7 +741,7 @@ fn the_loop_sleeps_until_the_next_fetch_is_due() {
 	let _after_fetch = started.next_status();
 	started.wait_for_sleeps(2);
 
-	assert_eq!(started.timer.remaining().last(), Some(&Duration::from_secs(60 * 60)));
+	assert_eq!(started.timer.remaining().last(), Some(&Duration::from_hours(1)));
 }
 
 /// A stack can be wiped while the app stays open. The host asks for nothing,
@@ -706,7 +760,7 @@ fn a_copy_an_hour_old_is_fetched_again() {
 	// The fetch's timeout, the store's timeout, then the wait for the hour.
 	started.wait_for_sleeps(3);
 
-	started.advance(Duration::from_secs(60 * 60));
+	started.advance(Duration::from_hours(1));
 	let after_the_wipe = started.next_status();
 
 	assert_eq!(
@@ -746,7 +800,7 @@ fn the_refresh_starts_once() {
 	assert!(!started.refresh.start(Box::new(second), &Spawner::for_test()));
 }
 
-const FIVE_MINUTES: Duration = Duration::from_secs(5 * 60);
+const FIVE_MINUTES: Duration = Duration::from_mins(5);
 
 /// A stack can be wiped while the app stays open, and the hour until the next
 /// fetch is a long time to keep a chain out of use. The host hears of the
@@ -901,7 +955,7 @@ fn the_host_is_told_when_a_chain_answers_as_named_again() {
 			started.fetches.load(Ordering::SeqCst),
 			started.timer.remaining().last(),
 		),
-		(Vec::new(), 1, Some(&Duration::from_secs(60 * 60)))
+		(Vec::new(), 1, Some(&Duration::from_hours(1)))
 	);
 }
 
@@ -1170,13 +1224,11 @@ fn read_after_testnet_was_listed(
 fn a_people_suffix_of_the_wrong_length_leaves_the_listing_as_it_was() {
 	let (read, listed) = read_after_testnet_was_listed(Some(""));
 
-	assert!(
-		matches!(
-			read,
-			Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength {
-				len: 0
-			})))
-		),
+	std::assert_matches!(
+		read,
+		Some(Err(StatementAllowanceError::Slot(SlotError::InvalidNetworkSuffixLength {
+			len: 0
+		}))),
 		"the empty suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
@@ -1188,8 +1240,8 @@ fn a_people_suffix_of_the_wrong_length_leaves_the_listing_as_it_was() {
 fn a_people_suffix_that_is_missing_leaves_the_listing_as_it_was() {
 	let (read, listed) = read_after_testnet_was_listed(None);
 
-	assert!(
-		matches!(read, Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix)))),
+	std::assert_matches!(
+		read, Some(Err(StatementAllowanceError::Slot(SlotError::MissingNetworkSuffix))),
 		"the missing suffix fails the read: {read:?}"
 	);
 	assert_eq!(listed, testnet_suffix_listed());
@@ -1290,4 +1342,253 @@ fn the_refreshed_stack_equals_the_bundled_one() {
 		Stack::bundled(&link, &bundled, &ReservedValuesPolicy::default())
 			.expect("bundled copy is valid")
 	);
+}
+
+/// A host for [`StackRefresh::import`] and [`StackRefresh::fetch_now`] that
+/// answers fetches with `responses`, and the count of fetches it was asked for.
+fn fetching_host(
+	responses: Vec<Result<StackFetchResponse, GenericError>>,
+) -> (QueuedHost, Arc<AtomicUsize>) {
+	let (told, _statuses) = channel();
+	let fetches = Arc::<AtomicUsize>::default();
+	let host = QueuedHost {
+		fetches: fetches.clone(),
+		responses: Mutex::new(responses.into()),
+		statuses: Mutex::new(told),
+	};
+	(host, fetches)
+}
+
+fn import(
+	link: &str,
+	records: Arc<MemoryRecords>,
+	host: &QueuedHost,
+) -> Result<StackRefresh, StackError> {
+	futures::executor::block_on(StackRefresh::import(
+		link,
+		ReservedValuesPolicy::default(),
+		Box::new(records),
+		host,
+		Arc::new(ManualTimer::default()),
+		Box::new(manual_clock()),
+	))
+}
+
+/// A stack the build ships no copy of has to be fetched before its first use,
+/// and is stored so the next start does not wait on its server.
+#[test]
+fn an_imported_stack_with_no_stored_copy_is_fetched_first_and_stored() {
+	let records = Arc::<MemoryRecords>::default();
+	let (host, fetches) = fetching_host(vec![published(&bundled())]);
+	let (link, _) = sign_test_descriptor(&bundled());
+
+	let refresh = import(&link, records.clone(), &host).expect("the fetched copy is valid");
+
+	assert_eq!(
+		(refresh.status(), fetches.load(Ordering::SeqCst), stored(&records).is_some()),
+		(stack_status(&bundled(), Some(StackRefreshOutcome::Current)), 1, true)
+	);
+}
+
+/// An imported stack starts from its stored copy, as a bundled one does, so a
+/// server that is down stops nothing.
+#[test]
+fn an_imported_stack_starts_from_its_stored_copy_without_fetching() {
+	let records = holding(stored_test_record(&published_test_descriptor_at(2), START as i64));
+	let (host, fetches) = fetching_host(Vec::new());
+	let (link, _) = sign_test_descriptor(&bundled());
+
+	let refresh = import(&link, records, &host).expect("the stored copy is valid");
+
+	assert_eq!(
+		(refresh.status(), fetches.load(Ordering::SeqCst)),
+		(stack_status(&published_test_descriptor_at(2), None), 0)
+	);
+}
+
+/// With neither a stored copy nor an answer there is nothing to run, and the
+/// host is told why the fetch failed.
+#[test]
+fn an_imported_stack_that_cannot_be_fetched_is_refused_with_the_reason() {
+	let (host, _) = fetching_host(vec![unreachable()]);
+	let (link, _) = sign_test_descriptor(&bundled());
+
+	let refused = import(&link, Arc::default(), &host).err();
+
+	assert_eq!(refused, Some(StackError::Unreachable { reason: "connection refused".to_string() }));
+}
+
+/// A stack without a key trusts whoever serves it. It runs under the id of
+/// its URL, which its record is stored under too.
+#[test]
+fn an_unsigned_stack_is_imported_under_the_id_of_its_url() {
+	let records = Arc::<MemoryRecords>::default();
+	let unsigned = Ok(StackFetchResponse::Document {
+		bytes: serde_json::to_vec(&bundled()).unwrap(),
+		etag: None,
+	});
+	let (host, _) = fetching_host(vec![unsigned]);
+	let link = crate::test_support::test_stack_link(None);
+	let url_id = Pointer::from_link(&link).expect("test link is a stack link").stack_id();
+
+	let refresh = import(&link, records.clone(), &host).expect("an unsigned copy is imported");
+
+	let stored_under_url = records.records.lock().unwrap().contains_key(&url_id);
+	assert_eq!((refresh.stack().id().to_string(), stored_under_url), (url_id, true));
+}
+
+/// Accounts derive under the TLD, so the first copy pins it for an imported
+/// stack as the bundled copy does for a built-in one.
+#[test]
+fn the_first_imported_copy_pins_the_tld() {
+	let (host, _) = fetching_host(vec![published(&bundled())]);
+	let (link, _) = sign_test_descriptor(&bundled());
+	let refresh = import(&link, Arc::default(), &host).expect("the fetched copy is valid");
+	let (moved, _) = fetching_host(vec![published(&on_testnet(published_test_descriptor_at(2)))]);
+
+	let status = futures::executor::block_on(refresh.fetch_now(&moved));
+
+	assert_eq!(status.last_refresh, refused_for_its_tld());
+}
+
+/// The stored copy of a stack allowed reserved values pins it. Started once
+/// without them, as a CLI command run without `--allow-reserved-values` does,
+/// the stack is refused instead of fetched again, so a copy its server serves
+/// then cannot replace the one that pins it. That holds for a copy that names
+/// the `dot` TLD and for one that names one of Polkadot's genesis hashes.
+#[test]
+fn a_stored_copy_that_needs_reserved_values_is_refused_without_them_and_kept() {
+	let polkadot_people = crate::stack::POLKADOT_PEOPLE_GENESIS;
+	let refused_and_kept = |stored_copy: serde_json::Value| {
+		let record = stored_test_record(&stored_copy, START as i64);
+		let records = holding(record.clone());
+		let (host, fetches) = fetching_host(vec![published(&bundled())]);
+		let (link, _) = sign_test_descriptor(&bundled());
+		let refused = import(&link, records.clone(), &host).err();
+		(refused, fetches.load(Ordering::SeqCst), stored(&records) == Some(record))
+	};
+
+	assert_eq!(
+		[
+			refused_and_kept(reserved_test_descriptor(2)),
+			refused_and_kept(published_test_descriptor(2, "first", polkadot_people)),
+		],
+		[
+			(Some(StackError::ReservedTld { tld: "dot".to_string() }), 0, true),
+			(Some(StackError::ReservedGenesis { genesis_hash: polkadot_people }), 0, true),
+		]
+	);
+}
+
+/// A record read that never answers says nothing about a stored copy, so the
+/// import counts it as none once the wait is over and fetches the stack
+/// rather than never start.
+#[test]
+fn an_imported_stack_whose_record_read_never_finishes_is_fetched() {
+	let records = Arc::<MemoryRecords>::default();
+	records.read_stuck.store(true, Ordering::SeqCst);
+	let timer = Arc::new(ManualTimer::default());
+	let (host, fetches) = fetching_host(vec![published(&bundled())]);
+	let (link, _) = sign_test_descriptor(&bundled());
+	let mut import = Box::pin(StackRefresh::import(
+		&link,
+		ReservedValuesPolicy::default(),
+		Box::new(records),
+		&host,
+		timer.clone(),
+		Box::new(manual_clock()),
+	));
+
+	assert!(import.as_mut().now_or_never().is_none(), "the import waits on the read");
+	timer.advance(RECORD_READ_TIMEOUT);
+	let imported = import.now_or_never().expect("the import ends once the wait is over");
+
+	assert_eq!(
+		(imported.map(|refresh| refresh.status()).ok(), fetches.load(Ordering::SeqCst)),
+		(Some(stack_status(&bundled(), Some(StackRefreshOutcome::Current))), 1)
+	);
+}
+
+/// A chain that answers with another genesis hash may have restarted, so the
+/// host fetches the descriptor before it refuses the stack, and a newer copy
+/// that changes the stack is run from the next start.
+#[test]
+fn fetch_now_stores_a_newer_copy_and_asks_for_a_restart() {
+	let records = Arc::<MemoryRecords>::default();
+	let refresh = load(records.clone(), Arc::default(), manual_clock());
+	let wiped = published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE);
+	let (host, _) = fetching_host(vec![published(&wiped)]);
+
+	let status = futures::executor::block_on(refresh.fetch_now(&host));
+	let restarted = load(records, Arc::default(), manual_clock());
+
+	assert_eq!(
+		(status.restart_required, restarted.stack().generation().to_string()),
+		(true, "second".to_string())
+	);
+}
+
+/// A failed fetch leaves the core on the copy it holds.
+#[test]
+fn fetch_now_keeps_the_copy_when_the_fetch_fails() {
+	let refresh = load(Arc::default(), Arc::default(), manual_clock());
+	let (host, _) = fetching_host(vec![unreachable()]);
+
+	let status = futures::executor::block_on(refresh.fetch_now(&host));
+
+	assert_eq!(status, stack_status(&bundled(), unreachable_because("connection refused")));
+}
+
+/// RFC 1 gives a stack without a key no rollback protection, so a copy with
+/// a lower `sequence` is taken and stored, and the next start runs it.
+#[test]
+fn an_unsigned_copy_with_a_lower_sequence_is_taken_and_kept() {
+	let unsigned = |sequence: u32| {
+		let bytes = serde_json::to_vec(&published_test_descriptor_at(sequence)).unwrap();
+		Ok(StackFetchResponse::Document { bytes, etag: None })
+	};
+	let records = Arc::<MemoryRecords>::default();
+	let link = crate::test_support::test_stack_link(None);
+	let (first, _) = fetching_host(vec![unsigned(5)]);
+	let refresh = import(&link, records.clone(), &first).expect("an unsigned copy is imported");
+	let (older, _) = fetching_host(vec![unsigned(4)]);
+
+	let status = futures::executor::block_on(refresh.fetch_now(&older));
+	let (no_fetch, _) = fetching_host(Vec::new());
+	let restarted = import(&link, records, &no_fetch).expect("the stored copy runs");
+
+	assert_eq!(
+		(status.last_refresh, restarted.descriptor().sequence),
+		(Some(StackRefreshOutcome::Current), 4)
+	);
+}
+
+/// A first copy that could not be stored is reported, so the host knows the
+/// next start fetches again.
+#[test]
+fn an_imported_copy_that_could_not_be_stored_is_reported() {
+	let records = Arc::<MemoryRecords>::default();
+	records.disk_full.store(true, Ordering::SeqCst);
+	let (host, _) = fetching_host(vec![published(&bundled())]);
+	let (link, _) = sign_test_descriptor(&bundled());
+
+	let refresh = import(&link, records, &host).expect("the fetched copy runs");
+
+	assert_eq!(
+		refresh.status().last_refresh,
+		Some(StackRefreshOutcome::NotStored { reason: "disk full".to_string() })
+	);
+}
+
+/// A bundled copy was never fetched, so the first refresh is due at once,
+/// and a fetch makes the next one due an hour later.
+#[test]
+fn a_fetch_is_due_for_a_copy_never_fetched_and_not_right_after_one() {
+	let refresh = load(Arc::default(), Arc::default(), manual_clock());
+	let due_at_start = refresh.fetch_is_due();
+	let (host, _) = fetching_host(vec![published(&bundled())]);
+
+	let _ = futures::executor::block_on(refresh.fetch_now(&host));
+
+	assert_eq!((due_at_start, refresh.fetch_is_due()), (true, false));
 }

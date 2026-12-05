@@ -206,7 +206,7 @@ without it. JSON values are stored as Remote Config strings.
 | `dot_ns_config` | JSON object | dApps, usernames, funding | `feature/dotns`, `feature/dotns-gateway` | `{ "resolverContractAddress", "registryContractAddress", "popControllerAddress", "popResolverAddress" }` — hex contract addresses of the DotNS deployment. `registryContractAddress` may be omitted; then only legacy name resolution works. |
 | `identity_backend_url` | string (URL) | username registration, Proof-of-Unique-Device | `app` — `RemoteConfigIdentityBackendUrlProvider` | Base URL of your deployment of [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community). Every identity-backend request is rewritten to this host at runtime. |
 | `transaction_extension_versions` | JSON object | signing on People Chain / Asset Hub | `feature/transactions` | Map `chainId → transaction extension version` (number). A chain missing from the map uses version `0`. |
-| `funding_config` | JSON object | on-ramp / off-ramp funding dApps | `feature/products` | `{ "onrampUrl": "…", "offrampUrl": "…" }` — URLs or DotNS names of the on-ramp and off-ramp products (`https://` is assumed when the scheme is missing). Both fields are required. |
+| `funding_config` | JSON object | funding overlay providers | `feature/products` — `RemoteConfigFundingProvidersConfig` | `{ "providers": ["ramp.dot", "other.dot"] }` — dotNS names of the funding providers the overlay offers; the host lists only these, and the core resolves each one's manifest and Worker from dotNS. Missing or empty means no published provider. A name that is not a valid product id is skipped. Other fields in the object (`onrampUrl`, `offrampUrl`) are not read by Android. |
 | `cross_chain_transfers` | JSON object | cross-chain transfers | `feature/cross-chain-transfers` | `{ "chains": [...], "customTeleports": [...] }` — XCM transfer directions. Schema: `feature/cross-chain-transfers/impl/.../data/model/DynamicCrossChainConfigRemote.kt`. |
 | `coinage_instance_id` | string (unsigned integer) | Coinage | `feature/coinage` | Instance id of the Coinage deployment. |
 | `account_data_store_config` | JSON object | Coinage | `feature/coinage` | `{ "contractAddress": "0x…" }` — the account data store contract. |
@@ -372,10 +372,10 @@ instead. Change them there if your fork needs a different cut.
 
 | Field | `debug` | `nightly` | `safetynet` | `release` | Effect |
 |-------|---------|-----------|-------------|-----------|--------|
-| `TESTNET_ENVIRONMENT` | `TESTNET` | `NIGHTLY` | `NIGHTLY` | `PRODUCTION` | Chain environment. Only `PRODUCTION` reads the `chains` Remote Config key; the others read `chains_v2` (§4.1). Also picks the Trinity stack the TrUAPI core runs (`TESTNET` previewnet, `NIGHTLY` paseo-next-v2, `PRODUCTION` Polkadot) and enables the faucet top-up outside `PRODUCTION`. |
+| `TESTNET_ENVIRONMENT` | `TESTNET` | `NIGHTLY` | `NIGHTLY` | `PRODUCTION` | Chain environment. Only `PRODUCTION` reads the `chains` Remote Config key; the others read `chains_v2` (§4.1). Also picks the Trinity stack the TrUAPI core runs (`TESTNET` previewnet, `NIGHTLY` paseo-next-v2, `PRODUCTION` Polkadot). |
 | `SAFETY_MODE` | off | off | on | on | On hides the full feature set: arbitrary `.dot` products, browse tab, full tab bar, all chat extensions, linked devices, product settings, personhood, collectibles. |
 | `TAB_BAR_CONNECTIVITY_INDICATOR` | on | on | on | on | Chain-health indicators in the tab bar. The docklet has four item slots, so the browse tab shows only when this is off; it is the switch that brings the browse tab back. |
-| `COINAGE_DEBUG_FEATURES` | on | on | on | off | "Debug features" card under the balance card (breakdown, faucet top-up, log sharing). |
+| `COINAGE_DEBUG_FEATURES` | on | on | on | off | "Debug features" card under the balance card (breakdown, log sharing). |
 | `TESTNET_FUND_ENABLED` | on | on | on | off | Log-sharing action on the Coinage card. |
 | `SAMPLE_BOT` | on | off | off | off | Sample bot chat pre-created for a new account. |
 

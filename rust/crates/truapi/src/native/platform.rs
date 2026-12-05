@@ -17,7 +17,6 @@ use crate::{
 use futures::{
 	FutureExt,
 	channel::mpsc,
-	future,
 	stream::{self, BoxStream, StreamExt},
 };
 use parity_scale_codec::Encode;
@@ -54,15 +53,6 @@ pub struct ContactsCallbackPlatform {
 
 #[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for ContactsCallbackPlatform {
-	async fn contacts(
-		&self,
-		lookup: &crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, v01::GenericError> {
-		self.contacts
-			.contacts(lookup.clone())
-			.map_err(|error| v01::GenericError { reason: error.to_string() })
-	}
-
 	async fn pick_contact(
 		&self,
 		product: &ProductContext,
@@ -238,34 +228,31 @@ impl crate::platform::PermissionStatusHost for CallbackPlatform {
 
 #[async_trait::async_trait]
 impl crate::platform::ExpandedCardHost for CallbackPlatform {
-	async fn set_expanded_card_face_shown(
+	async fn set_expanded_card_covered(
 		&self,
-		shown: bool,
-	) -> Result<crate::platform::ExpandedCardFaceOutcome, v01::GenericError> {
+		covered: bool,
+	) -> Result<crate::platform::ExpandedCardCoverOutcome, v01::GenericError> {
 		self.callbacks.on_core_log(
-			markers::NATIVE_SET_EXPANDED_CARD_FACE_SHOWN.target.to_string(),
-			format!("{shown}"),
+			markers::NATIVE_SET_EXPANDED_CARD_COVERED.target.to_string(),
+			format!("{covered}"),
 		);
 
 		self.callbacks
-			.set_expanded_card_face_shown(shown)
+			.set_expanded_card_covered(covered)
 			.await
 			.map_err(v01::GenericError::from)
 	}
 
-	async fn set_expanded_card_back_shown(
+	async fn turn_expanded_card(
 		&self,
-		shown: bool,
+		side: latest::PocketCardSide,
 	) -> Result<crate::platform::ExpandedCardTurnOutcome, v01::GenericError> {
 		self.callbacks.on_core_log(
-			markers::NATIVE_SET_EXPANDED_CARD_BACK_SHOWN.target.to_string(),
-			format!("{shown}"),
+			markers::NATIVE_TURN_EXPANDED_CARD.target.to_string(),
+			format!("{side:?}"),
 		);
 
-		self.callbacks
-			.set_expanded_card_back_shown(shown)
-			.await
-			.map_err(v01::GenericError::from)
+		self.callbacks.turn_expanded_card(side).await.map_err(v01::GenericError::from)
 	}
 }
 
@@ -614,7 +601,7 @@ impl PreimageHost for CallbackPlatform {
 				.then(move |key| lookup_until_found(callbacks.clone(), key))
 				.map(|found| found.map(Some).map_err(v01::GenericError::from));
 			let current = current.map_err(v01::GenericError::from);
-			stream::once(future::ready(current)).chain(stream::select(rx.map(Ok), found))
+			stream::once(core::future::ready(current)).chain(stream::select(rx.map(Ok), found))
 		}
 		.flatten_stream()
 		.boxed()
@@ -769,7 +756,7 @@ impl crate::platform::GamePlatform for GameCallbackPlatform {
 		&self,
 		_product: &ProductContext,
 		starts_at: u64,
-	) -> Result<(), v01::GenericError> {
+	) -> Result<latest::HostRemindNextGameResponse, v01::GenericError> {
 		self.game.schedule_reminder(starts_at).await.map_err(v01::GenericError::from)
 	}
 
