@@ -219,6 +219,13 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 }
 
 extension TrUAPIHostRuntimeProvider {
+    /// Release builds draw every `Materials` node plain until a slow or crashing material can be switched off.
+    #if FEATURE_MATERIALS
+        static let drawsMaterials = true
+    #else
+        static let drawsMaterials = false
+    #endif
+
     /// Assemble the immutable host-wide config. Every chain fact the core uses
     /// comes from the stack this build bundles, ``TrUAPIBundledStack/current``.
     static func makeRuntimeConfig(
@@ -239,6 +246,7 @@ extension TrUAPIHostRuntimeProvider {
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.current.load(),
             databaseDirectory: databaseDirectory,
+            materialsEnabled: drawsMaterials,
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,
             deviceEncryptionKey: deviceEncryptionKey
