@@ -64,9 +64,20 @@ class MaterialsGl @Inject constructor(@ApplicationContext private val appContext
     internal var floatTargets = false
         private set
 
+    private var strainMonitors = 0
     private var attached = 0
     private val stepDown = StepDown()
     private val watchStrain = Runnable { watchStrain() }
+
+    /** Keeps thermal and power monitoring active until closed, even with no surfaces attached. */
+    fun monitorStrain(): AutoCloseable {
+        handler.post {
+            strainMonitors++
+            handler.removeCallbacks(watchStrain)
+            watchStrain()
+        }
+        return AutoCloseable { handler.post { strainMonitors-- } }
+    }
 
     internal val applicationContext: Context get() = appContext
 
@@ -115,7 +126,7 @@ class MaterialsGl @Inject constructor(@ApplicationContext private val appContext
         val strained = power != null &&
             (power.isPowerSaveMode || power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
         allPlain.value = stepDown.update(SystemClock.elapsedRealtime().milliseconds, strained)
-        if (attached > 0 || allPlain.value) handler.postDelayed(watchStrain, STRAIN_POLL_MILLIS)
+        if (attached > 0 || strainMonitors > 0 || allPlain.value) handler.postDelayed(watchStrain, STRAIN_POLL_MILLIS)
     }
 
     private fun setUp() {
