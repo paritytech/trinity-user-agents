@@ -8,8 +8,7 @@ enum ChatProductEngineFactoryError: Error {
     case invalidProductUrl(productId: ProductId)
 }
 
-/// Scheme-handler + WKWebView engine assembly for chat product runtimes,
-/// shared by the native (`ProductBotFactory`) and rust chat paths.
+/// Scheme-handler + WKWebView engine assembly for a product's worker.
 enum ChatProductEngineFactory {
     struct EngineContext {
         let productUrl: URL
