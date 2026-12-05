@@ -48,7 +48,6 @@ private func workersRunning(_ execution: MockProductExecution) -> StubWorkerMana
 private func makeFooterDecoder(runtime: TrUAPIChatHandler) -> ProductMessageDecoder {
     ProductMessageDecoder(
         runtime: runtime,
-        tokenResolver: StubWidgetDesignTokenResolver(),
         description: nil,
         resolveImage: WidgetImageResolver { _ in nil },
         logger: Logger.shared

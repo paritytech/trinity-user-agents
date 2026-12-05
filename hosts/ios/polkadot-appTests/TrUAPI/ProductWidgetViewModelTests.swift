@@ -73,7 +73,6 @@ struct ProductWidgetViewModelTests {
             messageType: "t",
             messageData: Data(),
             runtime: runtime,
-            tokenResolver: StubWidgetDesignTokenResolver(),
             logger: Logger.shared,
             retryDelay: .milliseconds(10)
         )
