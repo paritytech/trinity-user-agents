@@ -52,12 +52,24 @@ private extension IncomingChatRequestBlockedContactTests {
         store: MockChatRequestStoreService,
         contact: Chat.Contact
     ) async throws -> IncomingChatRequestCoordinationContext {
+        let facade = UserDataStorageTestFacade()
+        try await facade.databaseService.performWrite { context in
+            let contactEntity = CDChatContact(context: context)
+            try ChatContactMapper().populate(entity: contactEntity, from: contact, using: context)
+
+            if let chatRequest = contact.chatRequest {
+                let requestEntity = CDChatRequest(context: context)
+                try ChatRequestMapper().populate(entity: requestEntity, from: chatRequest, using: context)
+                requestEntity.contact = contactEntity
+            }
+        }
+
         let context = IncomingChatRequestCoordinationContext(
             discoveryOwnKeyIds: [],
             matchOwnKeyIds: [],
             requestStoreService: store,
             contactsStorageService: ContactsLocalStorageService(
-                storageFacade: UserDataStorageTestFacade(),
+                storageFacade: facade,
                 logger: MockLogger()
             ),
             remoteContactResolver: MockRemoteContactResolver(result: .success(nil)),

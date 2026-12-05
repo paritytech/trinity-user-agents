@@ -38,6 +38,15 @@ extension ReplaceIncomingChatRequestMapper: CoreDataMapperProtocol {
             throw MappingError.noContact
         }
 
+        // The pending request this one replaces is retired, so its invite neither stays unread nor reads as pending.
+        if let replaced = contact.chatRequest, replaced.status == Chat.RequestStatus.incoming(.new).rawValue {
+            replaced.status = Chat.RequestStatus.incoming(.cancelled).rawValue
+
+            if let replacedMessage = replaced.message {
+                context.delete(replacedMessage)
+            }
+        }
+
         try ChatRequestMapper().populate(
             entity: entity,
             from: .init(
