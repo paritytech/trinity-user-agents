@@ -47,11 +47,6 @@ impl WorkerHold {
 	}
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn empty_hold(product: ProductId) -> WorkerHold {
-	WorkerHold { manager: Weak::new(), released: AtomicBool::new(true), product }
-}
-
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WorkerHold {

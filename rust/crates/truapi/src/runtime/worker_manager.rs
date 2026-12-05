@@ -28,8 +28,6 @@ pub use readiness::{
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsValue;
 pub use worker_hold::WorkerHold;
-#[cfg(not(target_arch = "wasm32"))]
-pub use worker_hold::empty_hold;
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -755,13 +755,9 @@ impl NativeTrUApiHostRuntime {
 	/// Claim a product's worker while this consumer needs it.
 	///
 	/// Each call returns a separate claim on the worker. A product the stack
-	/// does not serve is logged, and its claim holds nothing.
-	pub fn claim_worker(&self, product_id: ProductId) -> Arc<crate::WorkerHold> {
-		Arc::new(
-			self.runtime
-				.hold_worker(&product_id)
-				.unwrap_or_else(|| crate::runtime::worker_manager::empty_hold(product_id)),
-		)
+	/// does not serve is logged and returns no claim.
+	pub fn claim_worker(&self, product_id: ProductId) -> Option<Arc<crate::WorkerHold>> {
+		self.runtime.hold_worker(&product_id).map(Arc::new)
 	}
 
 	/// Restart the product after an update if at least one consumer still needs it.

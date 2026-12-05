@@ -111,7 +111,7 @@ pub fn claimed_attempt(
 		Arc::new(starts),
 	)
 	.unwrap();
-	let claim = host.claim_worker(ProductId::for_test(product));
+	let claim = host.claim_worker(ProductId::for_test(product)).unwrap();
 	(host, claim, attempts.try_recv().unwrap())
 }
 

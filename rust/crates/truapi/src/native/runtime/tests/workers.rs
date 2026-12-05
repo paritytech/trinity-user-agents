@@ -164,7 +164,7 @@ async fn render_over(
 #[tokio::test]
 async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
 	let (host, views, product) = setup();
-	let chat = host.claim_worker(product.clone());
+	let chat = host.claim_worker(product.clone()).unwrap();
 	let pocket = host.claim_worker(product.clone());
 	let core_hold = host.runtime.hold_worker(&product).unwrap();
 	let boot = views.latest();
@@ -350,7 +350,7 @@ async fn an_observer_waits_in_pending_while_a_failed_worker_is_retried() {
 #[tokio::test]
 async fn a_stale_attempt_cannot_open_publish_or_stop_a_replacement() {
 	let (runtime, views, product) = setup();
-	let old_claim = runtime.claim_worker(product.clone());
+	let old_claim = runtime.claim_worker(product.clone()).unwrap();
 	let old = views.latest();
 	let _old_owner = open(&old).unwrap();
 	old_claim.release();
@@ -548,7 +548,7 @@ async fn a_claimed_worker_stays_pending_until_its_replacement_runs() {
 	let (runtime, views, product) = setup();
 	runtime.reload_worker(product.clone());
 	assert!(views.starts.lock().unwrap().is_empty());
-	let claim = runtime.claim_worker(product.clone());
+	let claim = runtime.claim_worker(product.clone()).unwrap();
 	let old = views.latest();
 	let owner = open(&old).unwrap();
 	let (send, receive) = mpsc::channel();
@@ -649,7 +649,7 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 #[tokio::test]
 async fn closing_a_held_workers_transport_replaces_it_immediately() {
 	let (runtime, engine, product) = setup();
-	let claim = runtime.claim_worker(product.clone());
+	let claim = runtime.claim_worker(product.clone()).unwrap();
 	let first = engine.latest();
 	let owner = open(&first).unwrap();
 	let _socket = connect(&owner).await;

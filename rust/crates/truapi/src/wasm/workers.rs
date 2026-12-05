@@ -71,6 +71,14 @@ impl WorkerAttempt {
 
 struct WebObserver(SendWrapper<Function>);
 
+impl WebObserver {
+	fn notify(&self, name: &str, value: &JsValue) {
+		if let Err(error) = self.0.call2(&JsValue::NULL, &name.into(), value) {
+			web_sys::console::error_1(&error);
+		}
+	}
+}
+
 impl crate::runtime::worker_manager::WorkerObserver for WebObserver {
 	fn changed(&self, state: WorkerState) {
 		let (name, value) = match state {
@@ -80,14 +88,18 @@ impl crate::runtime::worker_manager::WorkerObserver for WebObserver {
 				("running", WasmWorkerExecution(execution).into())
 			},
 		};
-		if let Err(error) = self.0.call2(&JsValue::NULL, &name.into(), &value) {
-			web_sys::console::error_1(&error);
-		}
+		self.notify(name, &value);
 	}
 
-	fn finished(&self) {}
+	fn finished(&self) {
+		self.notify("finished", &JsValue::UNDEFINED);
+	}
 }
 
+/// Follow a product's worker for a JavaScript listener.
+///
+/// The listener is called with `"idle"`, `"pending"`, or `"running"` and its execution, and
+/// last with `"finished"` once the host shuts down.
 pub fn observe(
 	manager: &WorkerManager,
 	product: &str,

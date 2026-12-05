@@ -458,8 +458,10 @@ retirement the manager closes the execution and calls
 
 Observers receive `WorkerState::Running { execution }` once the attempt's module
 has started and its execution has a live connection. UniFFI delivers this same
-`WorkerExecution` to Swift and Kotlin. Consumers pass it to the issuing native
-host to subscribe to redraws or resolve materials for a drawn tree.
+`WorkerExecution` to Swift and Kotlin. Consumers render and publish actions
+through it, on every target; the engine's own handle carries only the transport.
+A native consumer passes it to the issuing host to resolve materials for a drawn
+tree.
 The execution routes renders to its newest live connection and retains the
 action queues across a reconnect. Losing the last live connection publishes `Pending`
 and starts a 90-second deadline. Reconnecting restores the same execution.
@@ -607,7 +609,7 @@ for the id first: a wasm pairing or signing host runtime's `parseProductId`, or
 host gets served ids from `parse_navigate` and `parse_product_share_host` and
 builds any other id under the stack's TLD. Every other id a host passes is
 taken as written, and a worker claim under an id the stack does not serve
-holds nothing. The subtree lookup, `HostAccounts::derive_entropy`, every key the
+returns no claim. The subtree lookup, `HostAccounts::derive_entropy`, every key the
 signing wallet derives for a product other than its contact handle key, which
 only a connection's own product reaches, the manifest readers and worker
 references refuse an id the stack does not serve.

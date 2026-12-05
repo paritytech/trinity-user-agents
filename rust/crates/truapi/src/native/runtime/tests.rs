@@ -599,12 +599,12 @@ fn a_worker_claim_for_an_unserved_product_starts_nothing() {
 	)
 	.expect("host runtime config should be valid");
 
-	let starts = ["shared.elsewhere", "shared.dot", "shared.paseo"].map(|product| {
-		let _claim = host.claim_worker(ProductId::for_test(product));
-		attempts.try_iter().count()
+	let claims = ["shared.elsewhere", "shared.dot", "shared.paseo"].map(|product| {
+		let claim = host.claim_worker(ProductId::for_test(product));
+		(claim.is_some(), attempts.try_iter().count())
 	});
 
-	assert_eq!(starts, [0, 0, 1]);
+	assert_eq!(claims, [(false, 0), (false, 0), (true, 1)]);
 }
 
 /// The sink a runtime installs carries events as well as lines, so a host that
