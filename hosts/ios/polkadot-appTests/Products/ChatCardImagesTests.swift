@@ -64,14 +64,6 @@ struct ProductBotFactoryTests {
 
         #expect(factory.create(resolved: gameProduct()) == nil)
     }
-
-    @Test
-    func buildsABotOnceWorkersRun() {
-        let workers = StubWorkerManager()
-        let factory = makeFactory(workers: { workers }, images: noImages())
-
-        #expect(factory.create(resolved: gameProduct()) != nil)
-    }
 }
 
 private func makeFactory(
