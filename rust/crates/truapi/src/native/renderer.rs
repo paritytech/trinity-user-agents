@@ -58,7 +58,7 @@ impl Spawner {
 pub fn observe_renderer(
 	stream: Subscription<ProductRendererRenderItem, CallError<truapi::latest::GenericError>>,
 	observer: Arc<dyn NativeRendererObserver>,
-	spawner: Spawner,
+	spawner: &Spawner,
 ) -> Arc<NativeSubscription> {
 	spawner.spawn_observation(async move {
 		deliver_render(

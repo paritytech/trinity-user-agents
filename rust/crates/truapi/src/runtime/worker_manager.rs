@@ -16,8 +16,6 @@ use crate::native::{ExecutionCallbacks, HostRejection, NativeProductExecution};
 #[cfg(target_arch = "wasm32")]
 use crate::wasm::WasmProductRuntime;
 use crate::{BackgroundTask, Spawner, platform::ProductId, time::Backoff};
-#[cfg(not(target_arch = "wasm32"))]
-pub use execution::owns_execution;
 pub use execution::{
 	WorkerChatRooms, WorkerConnection, WorkerExecution, WorkerSocket, WorkerTransport, actions,
 	configure_chat, report_transport_closed, revocation,
@@ -282,6 +280,11 @@ pub fn install_host_engine(
 impl WorkerManager {
 	fn ledger(&self) -> MutexGuard<'_, WorkerLedger> {
 		self.ledger.lock().expect("worker ledger mutex poisoned")
+	}
+
+	/// The host executor that runs this manager's deadlines, retries and observations.
+	pub fn spawner(&self) -> &Spawner {
+		&self.spawner
 	}
 
 	/// Follow a product from its current state through each change until shutdown.

@@ -123,14 +123,12 @@ async fn connect(owner: &Arc<NativeProductExecution>) -> ClientSocket {
 }
 
 async fn render_over(
-	host: &NativeTrUApiHostRuntime,
-	execution: Arc<WorkerExecution>,
+	execution: &WorkerExecution,
 	socket: &mut ClientSocket,
 ) -> Arc<NativeSubscription> {
 	use parity_scale_codec::Decode;
-	let subscription = host
-		.render_worker(
-			execution,
+	let subscription = execution
+		.render_for_observer(
 			latest::ProductRendererRenderRequest {
 				context: latest::RenderContext::PocketCard { card_id: "weather".into() },
 				payload: vec![],
@@ -176,7 +174,7 @@ async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
 	chat.release();
 	drop(chat);
 	assert!(views.stops.lock().unwrap().is_empty());
-	let _render = render_over(&host, consumer.clone(), &mut socket).await;
+	let _render = render_over(&consumer, &mut socket).await;
 	drop(pocket);
 	assert!(running(&host, &product).is_some(), "the core hold keeps the same worker running");
 	drop(core_hold);
@@ -324,7 +322,7 @@ async fn an_observer_waits_in_pending_while_a_failed_worker_is_retried() {
 	let WorkerState::Running { execution } = next() else {
 		panic!("a consumer waiting through the failed start must receive the retry's execution");
 	};
-	let _render = render_over(&runtime, execution.clone(), &mut socket).await;
+	let _render = render_over(&execution, &mut socket).await;
 	retry.failed("renderer lost");
 	assert!(matches!(
 		execution.publish_chat_action(text_chat_action("retired")),
@@ -424,7 +422,7 @@ fn an_attempt_can_only_open_on_its_issuing_host() {
 }
 
 #[tokio::test]
-async fn only_the_issuing_host_can_deliver_a_workers_render_and_materials() {
+async fn only_the_issuing_host_resolves_a_workers_materials() {
 	let (first, engine, product) = setup();
 	let (other, other_engine, _) = setup();
 	let _other_claim = other.claim_worker(product.clone());
@@ -439,12 +437,6 @@ async fn only_the_issuing_host_can_deliver_a_workers_render_and_materials() {
 	assert!(attempt.module_started());
 	let execution = running(&first, &product).unwrap();
 	let context = latest::RenderContext::PocketCard { card_id: "weather".into() };
-	let request =
-		latest::ProductRendererRenderRequest { context: context.clone(), payload: vec![] };
-	assert!(matches!(
-		other.render_worker(execution.clone(), request, Arc::new(RenderObserver)),
-		Err(crate::ProductRuntimeError::Denied)
-	));
 	let (sender, _) = mpsc::channel();
 	assert!(matches!(
 		other.resolve_worker_materials(
@@ -456,7 +448,7 @@ async fn only_the_issuing_host_can_deliver_a_workers_render_and_materials() {
 		),
 		Err(crate::ProductRuntimeError::Denied)
 	));
-	let _render = render_over(&first, execution, &mut socket).await;
+	let _render = render_over(&execution, &mut socket).await;
 }
 
 #[tokio::test]
@@ -612,7 +604,7 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 			"the bridge has closed one of the two sockets",
 		);
 		let execution = running(&runtime, &product).expect("one socket is still live");
-		let _render = render_over(&runtime, execution, &mut survivor).await;
+		let _render = render_over(&execution, &mut survivor).await;
 		survivor.close(None).await.unwrap();
 		let unavailable = updates.find(|state| !matches!(state, WorkerState::Running { .. }));
 		assert!(matches!(unavailable, Some(WorkerState::Pending)));

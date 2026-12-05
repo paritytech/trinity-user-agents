@@ -126,7 +126,7 @@ impl WorkerAttempt {
 ///
 /// Returns false for a retired attempt or a host that has shut down.
 pub fn report_failure(attempt: &WorkerAttempt, reason: WorkerFailure<'_>) -> bool {
-	attempt.manager.upgrade().is_some_and(|manager| {
+	attempt.manager().is_some_and(|manager| {
 		manager
 			.fail(&attempt.product, attempt.id, reason, None, crate::current_unix_millis())
 			.is_some()
@@ -138,8 +138,7 @@ pub fn report_failure(attempt: &WorkerAttempt, reason: WorkerFailure<'_>) -> boo
 /// Returns `Closed` when the host or its installed opener is unavailable.
 pub fn opener(attempt: &WorkerAttempt) -> Result<Arc<BoundWorkerOpener>, WorkerOpenError> {
 	attempt
-		.manager
-		.upgrade()
+		.manager()
 		.and_then(|manager| manager.opener.get()?.upgrade())
 		.ok_or(WorkerOpenError::Closed)
 }
@@ -150,8 +149,13 @@ impl WorkerAttempt {
 		&self.product
 	}
 
+	/// The issuing manager, or `None` once its host has shut down.
+	pub fn manager(&self) -> Option<Arc<WorkerManager>> {
+		self.manager.upgrade()
+	}
+
 	fn report(&self, signal: Signal, connection: impl FnOnce(bool) -> Option<bool>) -> bool {
-		let Some(manager) = self.manager.upgrade() else { return false };
+		let Some(manager) = self.manager() else { return false };
 		let mut ledger = manager.ledger();
 		let Some(demand) = ledger.current(&self.product, self.id) else { return false };
 		let readiness = demand.readiness.as_mut().expect("current worker is active");
@@ -187,7 +191,7 @@ impl WorkerAttempt {
 }
 
 pub fn reserved_execution(attempt: &WorkerAttempt) -> Option<Arc<WorkerExecution>> {
-	let manager = attempt.manager.upgrade()?;
+	let manager = attempt.manager()?;
 	manager
 		.ledger()
 		.current(attempt.product(), attempt.id())?

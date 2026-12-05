@@ -1399,7 +1399,7 @@ impl NativeProductExecution {
 		request: latest::ProductRendererRenderRequest,
 		observer: Arc<dyn NativeRendererObserver>,
 	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
-		worker_execution::render_for_observer(self.worker()?, request, observer, &self.spawner)
+		self.worker()?.render_for_observer(request, observer)
 	}
 
 	/// Resolve a rendered tree and report any material fallback to the drawing execution.

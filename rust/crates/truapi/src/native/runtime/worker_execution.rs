@@ -21,17 +21,6 @@ impl NativeTrUApiHostRuntime {
 		Arc::new(worker_manager::observe_with(self.workers(), &product_id, observer).into())
 	}
 
-	/// Stream redraws from this host's observed execution until cancellation.
-	pub fn render_worker(
-		&self,
-		execution: Arc<WorkerExecution>,
-		request: latest::ProductRendererRenderRequest,
-		observer: Arc<dyn NativeRendererObserver>,
-	) -> Result<Arc<NativeSubscription>, ProductRuntimeError> {
-		self.check_worker_host(&execution)?;
-		render_for_observer(&execution, request, observer, &self.spawner)
-	}
-
 	/// Resolve a tree's materials and report any fallback to the worker that drew it.
 	pub fn resolve_worker_materials(
 		&self,
@@ -56,24 +45,27 @@ impl NativeTrUApiHostRuntime {
 
 impl NativeTrUApiHostRuntime {
 	fn check_worker_host(&self, execution: &WorkerExecution) -> Result<(), ProductRuntimeError> {
-		if worker_manager::owns_execution(self.workers(), execution) {
-			Ok(())
-		} else {
-			Err(ProductRuntimeError::Denied)
-		}
+		let issued_here = execution
+			.manager()
+			.is_some_and(|issuer| std::ptr::eq(Arc::as_ptr(&issuer), self.workers()));
+		if issued_here { Ok(()) } else { Err(ProductRuntimeError::Denied) }
 	}
 }
 
-/// Subscribe a native observer to redraws from this execution.
-///
-/// Dropping the subscription cancels delivery on the issuing host's spawner.
-pub fn render_for_observer(
-	execution: &WorkerExecution,
-	request: latest::ProductRendererRenderRequest,
-	observer: Arc<dyn NativeRendererObserver>,
-	spawner: &Spawner,
-) -> Result<Arc<NativeSubscription>, ProductRuntimeError> {
-	Ok(observe_renderer(execution.render(request)?, observer, spawner.clone()))
+#[uniffi::export]
+impl WorkerExecution {
+	/// Stream this worker's redraws to `observer` until the subscription is cancelled.
+	///
+	/// Delivery runs on the issuing host. Returns `Closed` once that host has shut down.
+	#[uniffi::method(name = "render")]
+	pub fn render_for_observer(
+		&self,
+		request: latest::ProductRendererRenderRequest,
+		observer: Arc<dyn NativeRendererObserver>,
+	) -> Result<Arc<NativeSubscription>, ProductRuntimeError> {
+		let manager = self.manager().ok_or(ProductRuntimeError::Closed)?;
+		Ok(observe_renderer(self.render(request)?, observer, manager.spawner()))
+	}
 }
 
 /// Resolve a drawn tree with the issuing host's material services.

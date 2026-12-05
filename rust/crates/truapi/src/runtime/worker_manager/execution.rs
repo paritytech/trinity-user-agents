@@ -10,9 +10,7 @@ use std::{
 
 use truapi::{CallError, Subscription, latest};
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::WorkerManager;
-use super::{WorkerAttempt, WorkerFailure, readiness};
+use super::{WorkerAttempt, WorkerFailure, WorkerManager, readiness};
 use crate::{
 	ProductId, ProductRuntimeError, host_core::ConnectionActions,
 	host_logic::session::SessionState, runtime::chat::chat_access_for,
@@ -111,14 +109,6 @@ pub fn close(execution: &WorkerExecution) {
 	}
 }
 
-/// Check which host may serve render and material operations on the execution.
-///
-/// Ownership follows the issuing attempt across reconnects and reloads.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn owns_execution(manager: &WorkerManager, execution: &WorkerExecution) -> bool {
-	readiness::belongs_to(&execution.attempt, manager)
-}
-
 impl fmt::Debug for WorkerExecution {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		formatter
@@ -146,6 +136,13 @@ impl WorkerExecution {
 	/// The product served by this execution.
 	pub fn product(&self) -> &ProductId {
 		self.attempt.product()
+	}
+
+	/// The issuing manager, or `None` once its host has shut down.
+	///
+	/// It stays the same across reconnects and reloads.
+	pub fn manager(&self) -> Option<Arc<WorkerManager>> {
+		self.attempt.manager()
 	}
 
 	/// Whether this attempt can still receive calls.
