@@ -705,6 +705,32 @@ fn the_account_data_store_comes_from_the_descriptor() {
 	assert_eq!(account_data_store(None), None);
 }
 
+/// A multicall request goes to the Multicall3 contract on the stack's own
+/// Asset Hub, so the address comes from the stack's descriptor alone, and a
+/// stack that names none has none.
+#[test]
+fn the_multicall3_address_comes_from_the_descriptor() {
+	let multicall3 = |dotns: Option<serde_json::Value>| {
+		let mut descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		if let Some(dotns) = dotns {
+			descriptor["dotns"] = dotns;
+		}
+		bundled(&descriptor, &ReservedValuesPolicy::default())
+			.expect("stack is valid")
+			.multicall3()
+	};
+	let address = format!("0x{}", "22".repeat(20));
+
+	assert_eq!(
+		[
+			multicall3(Some(serde_json::json!({ "multicall3": &address }))),
+			multicall3(Some(serde_json::json!({ "popController": &address }))),
+			multicall3(None),
+		],
+		[Some([0x22; 20]), None, None]
+	);
+}
+
 /// A local descriptor file has no pointer, so the tool that reads it names
 /// the stack.
 #[test]

@@ -15,17 +15,20 @@ use parity_scale_codec::Encode;
 use super::*;
 
 use crate::{
-	chain::EvmContractError,
+	chain::{EvmContractError, MulticallError},
 	chain_runtime::RuntimeFailure,
 	host_logic::dotns_gateway::{
 		DotnsCallError, DotnsPopController, DotnsRegistry, dispatcher_address_key,
 	},
+	multicall3_client::{Call3, CallResult, aggregate3Call},
 };
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
 	Spawner, platform::HostInfo, runtime::services::RuntimeServices, test_support::StubPlatform,
 };
+
+const MULTICALL3: [u8; 20] = [0x99; 20];
 
 struct ProfileContracts {
 	deployed: bool,
@@ -34,6 +37,9 @@ struct ProfileContracts {
 	resolver: Address,
 	text: Option<Result<String, EvmContractError>>,
 	batches: usize,
+	multicall_fails: bool,
+	/// The number of calls in each multicall request.
+	multicalls: Vec<usize>,
 }
 
 impl ProfileContracts {
@@ -45,6 +51,8 @@ impl ProfileContracts {
 			resolver: Address::repeat_byte(0x44),
 			text: Some(text),
 			batches: 0,
+			multicall_fails: false,
+			multicalls: Vec::new(),
 		}
 	}
 }
@@ -71,6 +79,23 @@ impl DotnsTransport for ProfileContracts {
 	}
 
 	async fn view(&mut self, dest: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
+		if dest == &MULTICALL3 {
+			if self.multicall_fails {
+				return Err(EvmContractError::Dispatch { detail: "0x00".to_string() });
+			}
+			let calls = aggregate3Call::abi_decode(&input).unwrap().calls;
+			self.multicalls.push(calls.len());
+			let mut results = Vec::new();
+			for Call3 { target, allowFailure, callData } in calls {
+				assert!(allowFailure, "a view that fails must not fail the other views");
+				let result = self.view(&target.into_array(), callData.into()).await;
+				results.push(CallResult {
+					success: result.is_ok(),
+					returnData: result.unwrap_or_default().into(),
+				});
+			}
+			return Ok(aggregate3Call::abi_encode_returns(&results));
+		}
 		if dest == &[0x11; 20] &&
 			DotnsPopController::protocolRegistryCall::abi_decode(&input).is_ok()
 		{
@@ -120,7 +145,7 @@ async fn a_default_reverse_resolver_does_not_hide_the_public_profile() {
 	let mut transport = ProfileContracts::new(Ok(STANDARD.encode(record.encode())));
 
 	assert_eq!(
-		PublicProfilesService::read_record_from(&mut transport, "alice.01")
+		PublicProfilesService::read_record_from(&mut transport, None, "alice.01")
 			.await
 			.unwrap(),
 		record
@@ -131,7 +156,7 @@ async fn a_default_reverse_resolver_does_not_hide_the_public_profile() {
 async fn a_profile_location_uses_the_deployments_contracts_and_tld() {
 	let mut transport = ProfileContracts::new(Ok(String::new()));
 
-	let location = ProfileRecordLocation::resolve(&mut transport, "alice.01").await;
+	let location = ProfileRecordLocation::resolve(&mut transport, None, "alice.01").await;
 	assert_eq!(
 		(location.unwrap(), transport.batches),
 		(
@@ -142,6 +167,51 @@ async fn a_profile_location_uses_the_deployments_contracts_and_tld() {
 			}),
 			1
 		)
+	);
+}
+
+/// The two component reads do not depend on each other, so a stack with a
+/// Multicall3 contract sends them as one request. `tld()` stays a separate
+/// view, because the lookup reads its revert as an answer.
+#[tokio::test]
+async fn a_profile_location_reads_its_components_in_one_multicall_request() {
+	let mut transport = ProfileContracts::new(Ok(String::new()));
+	let multicall3 = Multicall3Client::new(MULTICALL3);
+
+	let location =
+		ProfileRecordLocation::resolve(&mut transport, Some(&multicall3), "alice.01").await;
+	assert_eq!(
+		(location.unwrap(), transport.batches, transport.multicalls),
+		(
+			Some(ProfileRecordLocation {
+				node: username_node(".paseo", "alice.01"),
+				registry: [0x33; 20],
+				resolver: [0x44; 20],
+			}),
+			0,
+			vec![2]
+		)
+	);
+}
+
+/// A multicall request that fails as a whole leaves both components unknown,
+/// so the lookup fails and keeps the failed request as its source.
+#[tokio::test]
+async fn a_failed_multicall_request_fails_the_profile_location() {
+	let mut transport =
+		ProfileContracts { multicall_fails: true, ..ProfileContracts::new(Ok(String::new())) };
+	let multicall3 = Multicall3Client::new(MULTICALL3);
+
+	let error = ProfileRecordLocation::resolve(&mut transport, Some(&multicall3), "alice.01")
+		.await
+		.unwrap_err();
+	let source = core::error::Error::source(&error).expect("dotNS error is retained");
+
+	std::assert_matches!(
+		source.downcast_ref::<Box<DotnsError>>().map(Box::as_ref),
+		Some(DotnsError::Multicall(MulticallError::CallError(
+			EvmContractError::Dispatch { detail }
+		))) if detail == "0x00"
 	);
 }
 
@@ -157,7 +227,10 @@ async fn missing_profile_contracts_skip_the_tld_fallback() {
 			..ProfileContracts::new(Ok(String::new()))
 		};
 
-		assert_eq!(ProfileRecordLocation::resolve(&mut transport, "alice.01").await.unwrap(), None);
+		assert_eq!(
+			ProfileRecordLocation::resolve(&mut transport, None, "alice.01").await.unwrap(),
+			None
+		);
 	}
 }
 
@@ -168,7 +241,7 @@ async fn an_absent_gateway_or_record_has_an_empty_profile() {
 			ProfileContracts { deployed, ..ProfileContracts::new(Ok(String::new())) };
 
 		assert_eq!(
-			PublicProfilesService::read_record_from(&mut transport, "alice.01")
+			PublicProfilesService::read_record_from(&mut transport, None, "alice.01")
 				.await
 				.unwrap(),
 			ProfileRecord::default()
@@ -182,7 +255,10 @@ async fn profiles_accept_the_usernames_the_identity_reader_returns() {
 		let mut transport =
 			ProfileContracts { deployed: false, ..ProfileContracts::new(Ok(String::new())) };
 
-		assert_eq!(ProfileRecordLocation::resolve(&mut transport, username).await.unwrap(), None);
+		assert_eq!(
+			ProfileRecordLocation::resolve(&mut transport, None, username).await.unwrap(),
+			None
+		);
 	}
 }
 
@@ -192,7 +268,7 @@ async fn a_profile_location_rejects_invalid_usernames_even_without_a_gateway() {
 		ProfileContracts { deployed: false, ..ProfileContracts::new(Ok(String::new())) };
 
 	std::assert_matches!(
-		ProfileRecordLocation::resolve(&mut transport, "alice.1").await,
+		ProfileRecordLocation::resolve(&mut transport, None, "alice.1").await,
 		Err(PublicProfileError::InvalidUsername)
 	);
 }
@@ -210,7 +286,7 @@ async fn a_failed_content_read_is_not_an_absent_record() {
 		};
 		let expected = failure.to_string();
 		let mut transport = ProfileContracts::new(Err(failure));
-		let location = ProfileRecordLocation::resolve(&mut transport, "alice.01")
+		let location = ProfileRecordLocation::resolve(&mut transport, None, "alice.01")
 			.await
 			.unwrap()
 			.unwrap();
@@ -228,7 +304,7 @@ async fn a_profile_failure_retains_the_contract_error_source() {
 	let mut transport = ProfileContracts::new(Err(EvmContractError::Reverted {
 		detail: "profile unavailable".into(),
 	}));
-	let error = PublicProfilesService::read_record_from(&mut transport, "alice.01")
+	let error = PublicProfilesService::read_record_from(&mut transport, None, "alice.01")
 		.await
 		.unwrap_err();
 	let source = core::error::Error::source(&error).expect("dotNS error is retained");
@@ -256,7 +332,7 @@ async fn a_profile_failure_retains_the_database_error_source() {
 #[tokio::test]
 async fn raw_profile_text_keeps_malformed_data_visible_to_writers() {
 	let mut transport = ProfileContracts::new(Ok("not a profile".to_string()));
-	let location = ProfileRecordLocation::resolve(&mut transport, "alice.01")
+	let location = ProfileRecordLocation::resolve(&mut transport, None, "alice.01")
 		.await
 		.unwrap()
 		.unwrap();

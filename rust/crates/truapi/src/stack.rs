@@ -65,6 +65,9 @@ const RESERVED_GENESIS_HASHES: [[u8; 32]; 4] = [
 /// The `contracts` name of the contract each seed registers its installations in.
 const ACCOUNT_DATA_STORE_CONTRACT: &str = "accountDataStore";
 
+/// The `dotns` key of the Multicall3 contract.
+const MULTICALL3_DOTNS_KEY: &str = "multicall3";
+
 /// Polkadot's dotNS TLD. The RFC-0022 identities derived under it are a
 /// person's Polkadot identities.
 const RESERVED_TLD: &str = "dot";
@@ -209,6 +212,7 @@ pub struct Stack {
 	tld: String,
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
+	multicall3: Option<[u8; 20]>,
 	#[debug(skip)]
 	#[partial_eq(skip)]
 	checks: Option<StackChecks>,
@@ -470,7 +474,11 @@ impl Stack {
 			chains,
 			reserved_values,
 		)?;
-		Ok(Self { account_data_store: account_data_store_in(descriptor), ..stack })
+		Ok(Self {
+			account_data_store: account_data_store_in(descriptor),
+			multicall3: descriptor.dotns_address(MULTICALL3_DOTNS_KEY),
+			..stack
+		})
 	}
 
 	/// A stack from genesis hashes a host resolved itself rather than from a
@@ -518,7 +526,15 @@ impl Stack {
 		}
 		reserved_values.refuse_tld(&tld)?;
 		reserved_values.refuse_genesis(relay.into_iter().chain([asset_hub, people, bulletin]))?;
-		Ok(Self { identity, network, tld, chains, account_data_store: None, checks: None })
+		Ok(Self {
+			identity,
+			network,
+			tld,
+			chains,
+			account_data_store: None,
+			multicall3: None,
+			checks: None,
+		})
 	}
 
 	/// This stack without its relay chain, for a host that serves none, such
@@ -655,6 +671,12 @@ impl Stack {
 	/// all-zero address.
 	pub fn account_data_store(&self) -> Option<[u8; 20]> {
 		self.account_data_store
+	}
+
+	/// The Multicall3 contract on Asset Hub, which runs several contract calls
+	/// in one request. `None` when the descriptor names none.
+	pub fn multicall3(&self) -> Option<[u8; 20]> {
+		self.multicall3
 	}
 
 	/// The genesis hash of the chain with this role, or `None` when the stack

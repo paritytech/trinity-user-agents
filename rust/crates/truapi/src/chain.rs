@@ -35,7 +35,10 @@ mod subxt_chain;
 mod tx_submitter;
 mod tx_validator;
 
-pub use crate::evm_contract::{EvmContractCaller, EvmContractError, PreparedEvmTransaction};
+pub use crate::{
+	evm_contract::{EvmContractCaller, EvmContractError, PreparedEvmTransaction},
+	multicall3_client::{ContractCall, Multicall3Client, MulticallError},
+};
 pub use account_nonces::AccountNonces;
 pub use block_backend::{BlockBackend, DispatchOutcome};
 pub use extrinsic::{

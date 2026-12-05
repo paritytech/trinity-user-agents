@@ -199,6 +199,31 @@ fn a_moved_account_data_store_runs_from_the_next_start() {
 	);
 }
 
+/// The running stack holds the Multicall3 address the core sends its
+/// multicall requests to, so a copy that moves it also runs from the next
+/// start.
+#[test]
+fn a_moved_multicall3_address_runs_from_the_next_start() {
+	let bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
+	let mut moved = published_test_descriptor(2, "first", TEST_STACK_PEOPLE);
+	moved["dotns"] = serde_json::json!({ "multicall3": format!("0x{}", "22".repeat(20)) });
+	let mut source = load(&bundled, None);
+
+	serve(&mut source, &moved, START).expect("the newer copy is stored");
+	source.record_stored();
+
+	assert_eq!(
+		(source.stack().multicall3(), source.status()),
+		(
+			None,
+			StackStatus {
+				restart_required: true,
+				..stack_status(&bundled, Some(StackRefreshOutcome::Current))
+			}
+		)
+	);
+}
+
 /// A host told to restart before the record is stored would start from the
 /// old copy, fetch the new one and be told to restart again, for as long as
 /// the store fails.

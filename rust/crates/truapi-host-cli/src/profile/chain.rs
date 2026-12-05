@@ -45,7 +45,7 @@ impl ChainProfile {
 			.identity_signer()
 			.map_err(|error| anyhow!("no identity to sign as: {}", error.reason))?;
 		let mut reader = AssetHubReader::connect(network).await?;
-		let location = ProfileRecordLocation::resolve(&mut reader, username)
+		let location = ProfileRecordLocation::resolve(&mut reader, network.multicall3(), username)
 			.await?
 			.context("dotNS is not deployed on Asset Hub")?;
 		let owner = read_view(

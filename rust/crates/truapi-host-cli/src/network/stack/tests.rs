@@ -198,6 +198,20 @@ fn test_stack_missing_dub_or_pop_controller_error() {
 	assert!(error.to_string().contains("no dotns.popController"));
 }
 
+/// A profile lookup sends a multicall request only on a stack that names the
+/// Multicall3 contract, so the stack has a client exactly when it names one.
+#[test]
+fn test_stack_has_a_multicall3_client_when_it_names_the_contract() {
+	let has_client = |descriptor: Descriptor| {
+		read_stack(descriptor).expect("the stack is valid").multicall3().is_some()
+	};
+	let without_multicall3 = edit_stack(|descriptor| {
+		descriptor["dotns"].as_object_mut().unwrap().remove("multicall3");
+	});
+
+	assert_eq!([has_client(edit_stack(|_| {})), has_client(without_multicall3)], [true, false]);
+}
+
 /// Every built-in network runs on the light client, whether or not
 /// `truapi-provider` bundles its specs: the descriptor names them.
 #[test]

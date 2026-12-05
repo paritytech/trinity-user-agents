@@ -25,7 +25,7 @@ use tracing::warn;
 use crate::{
 	chain_runtime::RuntimeFailure,
 	chain::{
-		EvmContractError, ExtensionError, InheritedImplication, SubstrateSigner,
+		EvmContractError, ExtensionError, InheritedImplication, MulticallError, SubstrateSigner,
 		TransactionExtension,
 	},
 	dotns_views::{network_tld, protocol_component, tld_node},
@@ -422,6 +422,9 @@ pub enum DotnsError {
 	/// A text record could not be read.
 	#[error("ContentResolver.text()")]
 	TextRecord(#[source] DotnsCallError),
+	/// A multicall request failed as a whole.
+	#[error("Multicall3.aggregate3()")]
+	Multicall(#[source] MulticallError),
 	/// The stored dispatcher address has the wrong width.
 	#[error("DotnsGateway.DispatcherAddress is {actual} bytes")]
 	DispatcherAddressLength {

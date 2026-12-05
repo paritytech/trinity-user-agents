@@ -1809,13 +1809,14 @@ Every network comes from a Trinity stack descriptor
 | Identity backend | the `dub` service's first URL with `/api/v1` appended |
 | Reserved-identity suffix | `tld` |
 | `DotnsPopController` | `dotns.popController` |
+| Multicall3 contract, when the stack names one | `dotns.multicall3` |
 | Light specs (§14.3) | `lightSpec.sha256` of the relay, People, Asset Hub and Bulletin |
 
 The fields the CLI reads are these, `id` (the product namespace), `generation`,
 and the full `rpc` list of People, Asset Hub and Bulletin; the full list is
 compared because the Polkadot comparison below contacts the reference's nodes.
-The core of every host also reads `contracts`, which the host builds bundle from
-the same copies, so it counts as read too. A published copy that changes none of
+The core of every host also reads `contracts` and `dotns.multicall3`, which the
+host builds bundle from the same copies, so they count as read too. A published copy that changes none of
 these makes no notice print (below), whatever its light specs: a relay's spec
 rotates with every fresh checkpoint, and the light client fetches the one the
 descriptor names itself.

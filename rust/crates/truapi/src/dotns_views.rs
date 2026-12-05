@@ -5,7 +5,7 @@ use alloy_primitives::B256;
 use alloy_sol_types::SolCall;
 
 use crate::{
-	chain::EvmContractError,
+	chain::{ContractCall, EvmContractError, Multicall3Client, MulticallError},
 	host_logic::dotns_gateway::{
 		DotnsCallError, DotnsError, DotnsPopController, DotnsRegistry, DotnsTransport,
 		ProtocolRegistry, discover_pop_controller, namehash_under,
@@ -33,6 +33,25 @@ pub fn decode_view<Call: SolCall>(
 	output: Result<Vec<u8>, EvmContractError>,
 ) -> Result<Call::Return, DotnsCallError> {
 	Ok(Call::abi_decode_returns_validate(&output?)?)
+}
+
+/// Reads independent contract views for one destination in one request,
+/// through the Multicall3 contract.
+///
+/// Returns what [`Multicall3Client::aggregate3`] returns for one call per
+/// input, each with `allow_failure`.
+pub async fn multicall<T: DotnsTransport + ?Sized>(
+	transport: &mut T,
+	client: &Multicall3Client,
+	dest: &[u8; 20],
+	inputs: Vec<Vec<u8>>,
+) -> Result<Vec<Result<Vec<u8>, EvmContractError>>, MulticallError> {
+	let calls: Vec<ContractCall> = inputs
+		.into_iter()
+		.map(|input| ContractCall { contract: *dest, input, allow_failure: true })
+		.collect();
+	let read = async |contract: &[u8; 20], input: Vec<u8>| transport.view(contract, input).await;
+	client.aggregate3(read, calls).await
 }
 
 /// Resolves the deployment's protocol registry.

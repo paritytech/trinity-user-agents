@@ -112,7 +112,7 @@ fn test_reads_same_by_field() {
 	let people = |edit: fn(&mut serde_json::Value)| {
 		move |descriptor: &mut serde_json::Value| edit(&mut descriptor["chains"][1])
 	};
-	let differs: [(&str, DescriptorEdit); 9] = [
+	let differs: [(&str, DescriptorEdit); 10] = [
 		("id", Box::new(|descriptor| descriptor["id"] = "other".into())),
 		("tld", Box::new(|descriptor| descriptor["tld"] = "testnet".into())),
 		("generation", Box::new(|descriptor| descriptor["generation"] = "g2".into())),
@@ -126,6 +126,12 @@ fn test_reads_same_by_field() {
 			"popController",
 			Box::new(|descriptor| {
 				descriptor["dotns"]["popController"] = format!("0x{}", "cd".repeat(20)).into();
+			}),
+		),
+		(
+			"multicall3",
+			Box::new(|descriptor| {
+				descriptor["dotns"]["multicall3"] = format!("0x{}", "ef".repeat(20)).into();
 			}),
 		),
 		(
@@ -176,6 +182,7 @@ fn test_reads_same_by_field() {
 			("generation", true, true),
 			("dub", true, true),
 			("popController", true, true),
+			("multicall3", true, true),
 			("contracts", true, true),
 			("role genesis", true, true),
 			("role rpc", true, true),
