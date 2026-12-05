@@ -145,6 +145,13 @@ impl WorkerExecution {
 		self.attempt.manager()
 	}
 
+	/// Whether `manager` issued the attempt this execution serves.
+	///
+	/// Material services belong to one host, so only that host may resolve this worker's trees.
+	pub fn issued_by(&self, manager: &WorkerManager) -> bool {
+		readiness::belongs_to(&self.attempt, manager)
+	}
+
 	/// Whether this attempt can still receive calls.
 	pub fn is_current(&self) -> bool {
 		!self.revoked.load(Ordering::Acquire)

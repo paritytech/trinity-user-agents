@@ -447,14 +447,14 @@ async fn only_the_issuing_host_resolves_a_workers_materials() {
 	let _claim = first.claim_worker(product.clone());
 	let attempt = engine.latest();
 	let owner = open(&attempt).unwrap();
-	let mut socket = connect(&owner).await;
+	let _socket = connect(&owner).await;
 	assert!(attempt.module_started());
 	let execution = running(&first, &product).unwrap();
 	let context = latest::RenderContext::PocketCard { card_id: "weather".into() };
 	let (sender, _) = mpsc::channel();
 	assert!(matches!(
 		other.resolve_worker_materials(
-			execution.clone(),
+			execution,
 			latest::RendererNode::Nil,
 			context,
 			true,
@@ -462,7 +462,6 @@ async fn only_the_issuing_host_resolves_a_workers_materials() {
 		),
 		Err(crate::ProductRuntimeError::Denied)
 	));
-	let _render = render_over(&execution, &mut socket).await;
 }
 
 #[tokio::test]
@@ -589,14 +588,21 @@ async fn a_worker_is_ready_only_once_its_product_handshakes() {
 	let _claim = runtime.claim_worker(product.clone());
 	let attempt = views.latest();
 	let owner = open(&attempt).unwrap();
-	assert!(attempt.module_started());
+	assert!(attempt.module_started(), "the first report for a current attempt is accepted");
 	let (mut socket, _) = tokio_tungstenite::connect_async(bridge_url(&owner)).await.unwrap();
 
 	send_handshake(&mut socket, truapi::WIRE_CODEC_VERSION + 1).await;
-	assert_eq!(running(&runtime, &product), None, "a refused handshake leaves the worker pending");
+	assert_eq!(
+		running(&runtime, &product),
+		None,
+		"a product that refused the codec cannot decode a render"
+	);
 
 	send_handshake(&mut socket, truapi::WIRE_CODEC_VERSION).await;
-	assert!(running(&runtime, &product).is_some(), "an accepted handshake makes it ready");
+	assert!(
+		running(&runtime, &product).is_some(),
+		"a product that agreed the codec can take the host's calls"
+	);
 }
 
 #[tokio::test]

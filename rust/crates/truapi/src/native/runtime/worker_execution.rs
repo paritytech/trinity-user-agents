@@ -45,10 +45,7 @@ impl NativeTrUApiHostRuntime {
 
 impl NativeTrUApiHostRuntime {
 	fn check_worker_host(&self, execution: &WorkerExecution) -> Result<(), ProductRuntimeError> {
-		let issued_here = execution
-			.manager()
-			.is_some_and(|issuer| std::ptr::eq(Arc::as_ptr(&issuer), self.workers()));
-		if issued_here { Ok(()) } else { Err(ProductRuntimeError::Denied) }
+		if execution.issued_by(self.workers()) { Ok(()) } else { Err(ProductRuntimeError::Denied) }
 	}
 }
 
@@ -56,7 +53,8 @@ impl NativeTrUApiHostRuntime {
 impl WorkerExecution {
 	/// Stream this worker's redraws to `observer` until the subscription is cancelled.
 	///
-	/// Delivery runs on the issuing host. Returns `Closed` once that host has shut down.
+	/// Delivery runs on the issuing host. Returns `Closed` once that host has shut down or the
+	/// worker's attempt is retired, and `NotConnected` while no connection is live.
 	#[uniffi::method(name = "render")]
 	pub fn render_for_observer(
 		&self,
