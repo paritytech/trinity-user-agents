@@ -1,15 +1,14 @@
 import Foundation
 import os
-import Products
 import AsyncExtensions
 
 /// The chat calls a product's bot can make. All the core's chat bridge needs:
 /// `ChatHostBridge`'s fourth callback, `registerBot`, is rejected outright.
 protocol ProductChatMessaging: Sendable {
-    func sendMessage(_ message: ProductBotMessage, roomId: String?) async throws -> String
-    func createRoom(_ request: CreateRoomRequest) async throws -> CreateRoomResult
+    func sendMessage(_ content: Chat.LocalMessage.Content, roomId: String) async throws -> String
+    func createRoom(roomId: String, name: String?, icon: String?) async throws -> Chat.RoomCreationStatus
     func setRoomFooter(roomId: String, footer: Chat.RoomFooter) async throws
-    func subscribeRooms() async throws -> AnyAsyncSequence<[RoomInfo]>
+    func subscribeRooms() async throws -> AnyAsyncSequence<[Chat.RoomMetadata]>
 }
 
 /// Serves those calls from a chat binding.
@@ -21,40 +20,22 @@ protocol BoundProductChatMessaging: ProductChatMessaging {
 }
 
 extension BoundProductChatMessaging {
-    func sendMessage(_ message: ProductBotMessage, roomId: String?) async throws -> String {
+    func sendMessage(_ content: Chat.LocalMessage.Content, roomId: String) async throws -> String {
         let (context, bot) = try requireMessaging()
-        let content = message.toChatMessageContent()
 
-        let chatMessage: Chat.LocalMessage =
-            if let roomId {
-                try await context.sendNewMessage(
-                    from: bot,
-                    roomId: roomId,
-                    newContent: content,
-                    messageDeliveryDelay: messageDeliveryDelay
-                )
-            } else {
-                try await context.sendNewMessage(
-                    from: bot,
-                    newContent: content,
-                    messageDeliveryDelay: messageDeliveryDelay
-                )
-            }
+        let chatMessage = try await context.sendNewMessage(
+            from: bot,
+            roomId: roomId,
+            newContent: content,
+            messageDeliveryDelay: messageDeliveryDelay
+        )
 
         return chatMessage.messageId
     }
 
-    func createRoom(_ request: CreateRoomRequest) async throws -> CreateRoomResult {
+    func createRoom(roomId: String, name: String?, icon: String?) async throws -> Chat.RoomCreationStatus {
         let (context, bot) = try requireMessaging()
-
-        let status = try await context.createRoom(
-            for: bot,
-            roomId: request.roomId,
-            name: request.name,
-            icon: request.icon
-        )
-
-        return CreateRoomResult(status: status)
+        return try await context.createRoom(for: bot, roomId: roomId, name: name, icon: icon)
     }
 
     func setRoomFooter(roomId: String, footer: Chat.RoomFooter) async throws {
@@ -62,7 +43,7 @@ extension BoundProductChatMessaging {
         try await context.setRoomFooter(for: bot, roomId: roomId, footer: footer)
     }
 
-    func subscribeRooms() async throws -> AnyAsyncSequence<[RoomInfo]> {
+    func subscribeRooms() async throws -> AnyAsyncSequence<[Chat.RoomMetadata]> {
         let (context, bot) = try requireMessaging()
         return await context.subscribeRooms(for: bot)
     }
@@ -114,24 +95,6 @@ final class ProductChatSurface: BoundProductChatMessaging, @unchecked Sendable {
             guard binding?.owner == owner else { return }
 
             binding = nil
-        }
-    }
-}
-
-extension ProductBotMessage {
-    func toChatMessageContent() -> Chat.LocalMessage.Content {
-        switch self {
-        case let .text(text):
-            .text(text)
-        case let .custom(messageType, data, alt):
-            .customRendered(
-                Chat.LocalMessage.Content.CustomRenderedData(
-                    decoderId: MessageDecoderIdentifier.product.rawValue,
-                    data: data,
-                    identifier: messageType,
-                    alt: alt
-                )
-            )
         }
     }
 }
