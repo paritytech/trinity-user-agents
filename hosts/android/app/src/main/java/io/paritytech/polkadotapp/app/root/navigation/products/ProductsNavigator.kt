@@ -29,7 +29,7 @@ class ProductsNavigator @Inject constructor(
     private val dispatchers: CoroutineDispatchers,
 ) : BaseNavigator(navigationHolder), ProductsRouter {
     override suspend fun openSignTransaction() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_transactionSignBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_transactionSignBottomSheet)
     }
 
     override fun openSpaBrowser(payload: SpaBrowserPayload) = performNavigation(
@@ -70,7 +70,7 @@ class ProductsNavigator @Inject constructor(
     }
 
     override suspend fun openPermissionPrompt(requestId: String) = withContext(dispatchers.main) {
-        performNavigation(
+        tryPerformNavigation(
             R.id.action_global_to_permissionPromptBottomSheet,
             bundleOf(PermissionPromptBottomSheet.REQUEST_ID to requestId),
         )
@@ -87,27 +87,27 @@ class ProductsNavigator @Inject constructor(
     }
 
     override suspend fun openPaymentRequestPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_paymentRequestBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_paymentRequestBottomSheet)
     }
 
     override suspend fun openTopUpRequestPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_topUpRequestBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_topUpRequestBottomSheet)
     }
 
     override suspend fun openResourceAllocationRequestPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_resourceAllocationRequestBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_resourceAllocationRequestBottomSheet)
     }
 
     override suspend fun openCrossProductProofPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_crossProductProofBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_crossProductProofBottomSheet)
     }
 
     override suspend fun openTrUAPIConfirmation() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_truapiConfirmationBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_truapiConfirmationBottomSheet)
     }
 
     override suspend fun openTrUAPIContactPick() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_truapiContactPickBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_truapiContactPickBottomSheet)
     }
 
     override suspend fun openFundingOverlay(intentId: FundingIntentId) = withContext(dispatchers.main) {
@@ -179,7 +179,7 @@ class ProductsNavigator @Inject constructor(
     override suspend fun closeTrUAPIContactPick() = closeIfShowing(R.id.truapiContactPickBottomSheet)
 
     override suspend fun openTrUAPIProductScan() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_truapiProductScanBottomSheet)
+        tryPerformNavigation(R.id.action_global_to_truapiProductScanBottomSheet)
     }
 
     override suspend fun closeTrUAPIProductScan() = closeIfShowing(R.id.truapiProductScanBottomSheet)

@@ -73,6 +73,9 @@ abstract class BaseNavigator(private val navigationHolder: NavigationHolder) : R
         navController?.performNavigation(actionId, args, navOptions)
     }
 
+    protected fun tryPerformNavigation(@IdRes actionId: Int, args: Bundle? = null): Boolean =
+        navigationHolder.navController?.performNavigation(actionId, args) ?: false
+
     protected fun performNavigationToGraph(
         @IdRes actionId: Int,
         @IdRes graphId: Int,
@@ -101,9 +104,9 @@ abstract class BaseNavigator(private val navigationHolder: NavigationHolder) : R
         @IdRes actionId: Int,
         args: Bundle? = null,
         navOptions: NavOptions? = null
-    ) {
-        currentDestination?.getAction(actionId)?.let {
-            navigate(actionId, args, navOptions)
-        }
+    ): Boolean {
+        if (currentDestination?.getAction(actionId) == null) return false
+        navigate(actionId, args, navOptions)
+        return true
     }
 }

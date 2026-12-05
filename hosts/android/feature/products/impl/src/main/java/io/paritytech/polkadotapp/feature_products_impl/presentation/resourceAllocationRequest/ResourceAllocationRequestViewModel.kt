@@ -11,7 +11,6 @@ import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.ApAllocatableResource
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.ApAllocationOutcome
 import io.paritytech.polkadotapp.feature_products_impl.domain.resourceAllocationRequest.ResourceAllocationRequestContext
-import io.paritytech.polkadotapp.feature_products_impl.domain.resourceAllocationRequest.ResourceAllocationRequestContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.domain.resourceAllocationRequest.ResourceAllocationRequestInteractor
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.collections.immutable.toImmutableList
@@ -27,7 +26,6 @@ import io.paritytech.polkadotapp.common.R as RCommon
 class ResourceAllocationRequestViewModel @Inject constructor(
     private val router: ProductsRouter,
     private val context: ResourceAllocationRequestContext,
-    private val holder: ResourceAllocationRequestContextHolder,
     private val interactor: ResourceAllocationRequestInteractor,
 ) : BaseViewModel(), ResourceAllocationRequestContract {
     override val stalenessReport = StalenessReport(this)
@@ -35,6 +33,10 @@ class ResourceAllocationRequestViewModel @Inject constructor(
     private val resourceLabels = context.resources.map { it.labelRes() }.toImmutableList()
 
     private val allocating = MutableStateFlow(false)
+
+    init {
+        context.markShown()
+    }
 
     override val state: StateFlow<LoadingState<ResourceAllocationRequestUiState>> = allocating
         .map { isAllocating ->
@@ -54,24 +56,23 @@ class ResourceAllocationRequestViewModel @Inject constructor(
 
         launchWithDiagnostics(stalenessReport) {
             interactor.allocateAll(context.productId, context.resources, context.onExisting)
-                .onSuccess(context::deliver)
+                .onSuccess(context::answer)
                 // The product is waiting on this prompt alone, so an unexpected failure still has to answer it
-                .onFailure { context.deliverAll(ApAllocationOutcome.NotAvailable) }
+                .onFailure { context.answerAll(ApAllocationOutcome.NotAvailable) }
 
             router.back()
         }
     }
 
     override fun onRejectClicked() = launchUnit {
-        context.deliverAll(ApAllocationOutcome.Rejected)
+        context.answerAll(ApAllocationOutcome.Rejected)
         router.back()
     }
 
     override fun onCleared() {
         super.onCleared()
         // This prompt owns the allocation, so once it is gone nobody else is left to answer the product
-        context.deliverAll(ApAllocationOutcome.NotAvailable)
-        holder.clear()
+        context.dismiss()
     }
 }
 

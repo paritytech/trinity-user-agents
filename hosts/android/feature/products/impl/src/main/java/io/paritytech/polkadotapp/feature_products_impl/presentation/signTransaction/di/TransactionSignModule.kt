@@ -6,7 +6,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.components.ViewModelComponent
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContext
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningPrompts
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.CreateTransactionInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.IdentityAccountSigningSource
@@ -22,9 +22,9 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.Tr
 class TransactionSignModule {
     @Provides
     fun provideSigningContext(
-        signingContextHolder: SigningContextHolder,
+        signingPrompts: SigningPrompts,
     ): SigningContext {
-        return requireNotNull(signingContextHolder.get()) {
+        return requireNotNull(signingPrompts.current) {
             "SigningContext is not set. The signing screen was likely restored after process death."
         }
     }

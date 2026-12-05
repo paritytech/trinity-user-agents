@@ -8,7 +8,6 @@ import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpAcknowledgement
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpRequestContext
-import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpRequestContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
@@ -21,7 +20,6 @@ import javax.inject.Inject
 class TopUpRequestViewModel @Inject constructor(
     private val router: ProductsRouter,
     private val context: TopUpRequestContext,
-    private val holder: TopUpRequestContextHolder,
     @param:DigitalDollarChainAssetProvider private val chainAssetProvider: ChainAssetProvider,
     private val tokenAmountMapper: TokenAmountMapper,
 ) : BaseViewModel() {
@@ -29,19 +27,20 @@ class TopUpRequestViewModel @Inject constructor(
         field = MutableStateFlow<LoadingState<TopUpRequestUiState>>(LoadingState.Loading)
 
     init {
+        context.markShown()
         launchUnit {
             state.value = mapAcknowledgement(context.acknowledgement).asLoaded()
         }
     }
 
     fun onDismissClicked() = launchUnit {
-        context.deliverDismissed()
+        context.dismiss()
         router.back()
     }
 
     override fun onCleared() {
         super.onCleared()
-        holder.clear()
+        context.dismiss()
     }
 
     private suspend fun mapAcknowledgement(acknowledgement: TopUpAcknowledgement): TopUpRequestUiState =

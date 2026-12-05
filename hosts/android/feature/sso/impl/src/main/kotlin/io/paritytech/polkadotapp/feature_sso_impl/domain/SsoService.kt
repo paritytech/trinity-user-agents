@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_sso_impl.domain
 
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
-import io.paritytech.polkadotapp.common.utils.flowOfAll
 import io.paritytech.polkadotapp.feature_products_api.domain.ProductAccountIdProvider
 import io.paritytech.polkadotapp.feature_products_api.domain.ProductRequestAccountResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.AccountsProtocol
@@ -12,9 +11,8 @@ import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.Re
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.RingVrfSignError
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.SignVrfError
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningPrompts
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRouter
 import io.paritytech.polkadotapp.feature_sso_impl.data.repository.SsoHandledRequestRepository
 import io.paritytech.polkadotapp.feature_sso_impl.domain.model.SsoSessionData
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.SsoSessionManager
@@ -23,8 +21,10 @@ import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessio
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionResponse
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionResponse.Companion.responseWith
 import io.paritytech.polkadotapp.feature_sso_impl.domain.signTransaction.SsoSigningContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -32,20 +32,20 @@ import javax.inject.Singleton
 @Singleton
 class SsoService @Inject constructor(
     private val ssoSessionManager: SsoSessionManager,
-    private val signingRouter: SigningRouter,
-    private val signingContextHolder: SigningContextHolder,
+    private val signingPrompts: SigningPrompts,
     private val accountsProtocol: AccountsProtocol,
     private val ssoHandledRequestRepository: SsoHandledRequestRepository,
     private val productRequestAccountResolver: ProductRequestAccountResolver,
     private val productAccountIdProvider: ProductAccountIdProvider,
 ) {
-    fun watchSsoEvents(): Flow<SsoSessionRequest> {
-        return flowOfAll {
-            ssoSessionManager.init()
+    // A signing sheet waits for its answer on its own coroutine, so later requests are handled while it is open.
+    fun watchSsoEvents(): Flow<SsoSessionRequest> = channelFlow {
+        ssoSessionManager.init()
 
-            ssoSessionManager.allMessages
+        ssoSessionManager.allMessages.collect { request ->
+            handleRequest(this, request)
+            send(request)
         }
-            .onEach { request -> handleRequest(request) }
     }
 
     suspend fun disconnectSession(sessionId: SsoSessionId) {
@@ -59,7 +59,7 @@ class SsoService @Inject constructor(
 
     // CommunicationSession may re-deliver requests that the other side never cleaned up, so we
     // de-duplicate by request id (persisted across restarts) and process each one at most once.
-    private suspend fun handleRequest(request: SsoSessionRequest) {
+    private suspend fun handleRequest(scope: CoroutineScope, request: SsoSessionRequest) {
         if (ssoHandledRequestRepository.wasHandled(request)) {
             Timber.d("Skipping already handled SSO request ${request.requestId}")
             return
@@ -75,10 +75,10 @@ class SsoService @Inject constructor(
 
         when (val content = request.content) {
             is SsoSessionRequest.Content.Disconnected -> handleDisconnected(request, sessionName)
-            is SsoSessionRequest.Content.SigningRequest -> handleSigningRequest(request, content.request, session.sessionData, sessionName)
-            is SsoSessionRequest.Content.CreateTransactionRequest -> handleSigningRequest(request, content.request, session.sessionData, sessionName)
-            is SsoSessionRequest.Content.CreateTransactionLegacyRequest -> handleLegacySigningRequest(request, content.request, session.sessionData, sessionName)
-            is SsoSessionRequest.Content.SignRawLegacyRequest -> handleLegacySigningRequest(request, content.request, session.sessionData, sessionName)
+            is SsoSessionRequest.Content.SigningRequest -> handleSigningRequest(scope, request, content.request, session.sessionData, sessionName)
+            is SsoSessionRequest.Content.CreateTransactionRequest -> handleSigningRequest(scope, request, content.request, session.sessionData, sessionName)
+            is SsoSessionRequest.Content.CreateTransactionLegacyRequest -> handleLegacySigningRequest(scope, request, content.request, session.sessionData, sessionName)
+            is SsoSessionRequest.Content.SignRawLegacyRequest -> handleLegacySigningRequest(scope, request, content.request, session.sessionData, sessionName)
             is SsoSessionRequest.Content.AliasRequest -> handleAliasRequest(request, content, sessionName)
             is SsoSessionRequest.Content.RegisterRingVrfKeyRequest -> handleRegisterRingVrfKeyRequest(request, content, sessionName)
             is SsoSessionRequest.Content.ListRingVrfKeysRequest -> handleListRingVrfKeysRequest(request, content, sessionName)
@@ -97,7 +97,8 @@ class SsoService @Inject constructor(
         ssoSessionManager.deleteSession(request.sessionId)
     }
 
-    private suspend fun handleSigningRequest(
+    private fun handleSigningRequest(
+        scope: CoroutineScope,
         request: SsoSessionRequest,
         signingRequest: SigningRequestBody.ProductAccountSigning,
         sessionData: SsoSessionData,
@@ -106,6 +107,7 @@ class SsoService @Inject constructor(
         Timber.d("SigningRequest received from $sessionName")
 
         openSigningScreen(
+            scope = scope,
             request = request,
             signingRequest = signingRequest,
             signingAccount = SigningAccount.Product(signingRequest.account),
@@ -118,13 +120,14 @@ class SsoService @Inject constructor(
      * if it isn't an account we control, reject the request without opening the signing screen.
      */
     private suspend fun handleLegacySigningRequest(
+        scope: CoroutineScope,
         request: SsoSessionRequest,
         signingRequest: SigningRequestBody.LegacyAccountSigning,
         sessionData: SsoSessionData,
         sessionName: String,
     ) {
         productRequestAccountResolver.resolve(signingRequest.account)
-            .onSuccess { signingAccount -> openSigningScreen(request, signingRequest, signingAccount, sessionData) }
+            .onSuccess { signingAccount -> openSigningScreen(scope, request, signingRequest, signingAccount, sessionData) }
             .onFailure { error ->
                 Timber.w(error, "Rejecting legacy signing request from $sessionName: account not resolved")
 
@@ -138,7 +141,8 @@ class SsoService @Inject constructor(
             }
     }
 
-    private suspend fun openSigningScreen(
+    private fun openSigningScreen(
+        scope: CoroutineScope,
         request: SsoSessionRequest,
         signingRequest: SigningRequestBody,
         signingAccount: SigningAccount,
@@ -146,14 +150,17 @@ class SsoService @Inject constructor(
     ) {
         val signingContext = SsoSigningContext(
             sessionData = sessionData,
-            request = request,
-            ssoService = this,
             signingRequestBody = signingRequest,
             signingAccount = signingAccount,
+            respond = { content -> sendResponse(request.responseWith(content)) },
         )
 
-        signingContextHolder.set(signingContext)
-        signingRouter.openSignTransaction()
+        scope.launch {
+            val rejection = signingPrompts.show(signingContext).await() ?: return@launch
+
+            sendResponse(request.responseWith(rejection))
+                .onFailure { Timber.e(it, "Failed to deliver the signing rejection to ${sessionData.name}") }
+        }
     }
 
     private suspend fun handleAliasRequest(

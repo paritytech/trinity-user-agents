@@ -41,27 +41,25 @@ import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccou
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
 import io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol.registry.RingVrfKeyRegistry
 import io.paritytech.polkadotapp.feature_products_impl.domain.crossProductProof.CrossProductProofContext
-import io.paritytech.polkadotapp.feature_products_impl.domain.crossProductProof.CrossProductProofContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.domain.crossProductProof.CrossProductProofPrompts
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionGuard
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import io.paritytech.polkadotapp.feature_products_impl.domain.resourceAllocationRequest.ResourceAllocationRequestContext
-import io.paritytech.polkadotapp.feature_products_impl.domain.resourceAllocationRequest.ResourceAllocationRequestContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.domain.resourceAllocationRequest.ResourceAllocationRequestPrompts
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.ProductSigningScreenLauncher
-import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import uniffi.truapi.ProductId
 import java.util.concurrent.CancellationException
 import javax.inject.Inject
 
 class RealAccountsProtocol @Inject constructor(
-    private val contextHolder: ResourceAllocationRequestContextHolder,
-    private val productsRouter: ProductsRouter,
+    private val resourceAllocationPrompts: ResourceAllocationRequestPrompts,
     private val membersRingLocator: MembersRingLocator,
     private val membershipProver: MembershipProver,
     private val bandersnatchSecretsStorage: BandersnatchSecretsStorage,
     private val ringVrfKeyRegistry: RingVrfKeyRegistry,
     private val ringVrfKeySource: RingVrfKeySource,
     private val permissionGuard: ProductPermissionGuard,
-    private val crossProductProofContextHolder: CrossProductProofContextHolder,
+    private val crossProductProofPrompts: CrossProductProofPrompts,
     private val productSigningScreenLauncher: ProductSigningScreenLauncher,
 ) : AccountsProtocol {
     override suspend fun registerRingVrfKey(
@@ -244,9 +242,7 @@ class RealAccountsProtocol @Inject constructor(
             suffix = suffix,
             message = message.toDataByteArray(),
         )
-        crossProductProofContextHolder.set(proofContext)
-        productsRouter.openCrossProductProofPrompt()
-        return proofContext.awaitDecision() is CrossProductProofContext.Decision.Approved
+        return crossProductProofPrompts.show(proofContext).await() is CrossProductProofContext.Decision.Approved
     }
 
     private suspend fun MemberSource.contextualAlias(context: BandersnatchContext): ContextualAlias = when (this) {
@@ -342,10 +338,8 @@ class RealAccountsProtocol @Inject constructor(
             resources = resources,
             onExisting = onExisting,
         )
-        contextHolder.set(context)
-        productsRouter.openResourceAllocationRequestPrompt()
 
-        return context.awaitOutcomes()
+        return resourceAllocationPrompts.show(context).await()
     }
 }
 

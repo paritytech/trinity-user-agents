@@ -43,17 +43,17 @@ class TrUAPIProductScans @Inject constructor(
         request: HostScannerScanRequest,
     ): HostScan = ask(ProductScanRequest(productId, executionKind, request))
 
-    override suspend fun canShow(question: ProductScanRequest): Boolean = withContext(dispatchers.main) {
-        when (question.executionKind) {
+    override suspend fun canShow(prompt: TrUAPIPrompt<ProductScanRequest, HostScan>): Boolean = withContext(dispatchers.main) {
+        when (prompt.question.executionKind) {
             ExecutableKind.WORKER ->
                 contextManager.getActivity()?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true
-            ExecutableKind.APP, ExecutableKind.WIDGET -> pageOnScreen(question.productId)
+            ExecutableKind.APP, ExecutableKind.WIDGET -> pageOnScreen(prompt.question.productId)
         }
     }
 
-    override suspend fun open() = productsRouter.openTrUAPIProductScan()
+    override suspend fun open(prompt: TrUAPIPrompt<ProductScanRequest, HostScan>) = productsRouter.openTrUAPIProductScan()
 
-    override suspend fun close() = productsRouter.closeTrUAPIProductScan()
+    override suspend fun close(prompt: TrUAPIPrompt<ProductScanRequest, HostScan>) = productsRouter.closeTrUAPIProductScan()
 
     // A host screen closing over the page, such as the last scanner, holds focus for a moment.
     private suspend fun pageOnScreen(productId: ProductId) = withTimeoutOrNull(FOCUS_RETURN_TIMEOUT) {

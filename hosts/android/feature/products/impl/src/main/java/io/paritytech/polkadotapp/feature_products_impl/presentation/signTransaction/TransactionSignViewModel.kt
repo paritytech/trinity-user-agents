@@ -4,7 +4,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.presentation.ui.errors.SigningFailedPresentationError
-import io.paritytech.polkadotapp.common.presentation.ui.errors.UnexpectedPresentationError
 import io.paritytech.polkadotapp.common.utils.combineResults
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.inBackground
@@ -13,7 +12,6 @@ import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.asDisplayString
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContext
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.ParsedSigningContent
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.TransactionSignInteractor
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
@@ -30,11 +28,14 @@ import io.paritytech.polkadotapp.common.R as RCommon
 class TransactionSignViewModel @Inject constructor(
     private val router: ProductsRouter,
     private val interactor: TransactionSignInteractor,
-    private val signingContextHolder: SigningContextHolder,
     private val signingContext: SigningContext,
 ) : BaseViewModel(), TransactionSignContract {
     private val signing = MutableStateFlow(false)
     private val showingDetails = MutableStateFlow(false)
+
+    init {
+        signingContext.markShown()
+    }
 
     private val parsedSigningContentFlow = flowOf {
         interactor.parseSigningContent()
@@ -83,17 +84,11 @@ class TransactionSignViewModel @Inject constructor(
         signing.value = false
     }
 
-    override fun onRejectClicked() = launchUnit {
-        signing.value = true
-
+    override fun onRejectClicked() {
         Timber.d("Reject clicked for ${signingContext.requesterName}")
 
-        signingContext.deliverRejection()
-            .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
-
+        signingContext.dismiss()
         router.back()
-
-        signing.value = false
     }
 
     override fun onDetailsClicked() {
@@ -107,8 +102,7 @@ class TransactionSignViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
 
-        signingContext.onAbandoned()
-        signingContextHolder.clear(signingContext)
+        signingContext.dismiss()
     }
 
     private fun SigningAccount.toUi(): SigningAccountUi {
