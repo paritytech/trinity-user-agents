@@ -24,7 +24,6 @@ final class ProductBot: ChatExtensionBot {
 
     lazy var messageDecoder = ProductMessageDecoder(
         runtime: runtime,
-        tokenResolver: WidgetDesignTokenResolver(),
         description: description,
         resolveImage: resolveImage,
         logger: logger

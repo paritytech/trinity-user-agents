@@ -354,7 +354,10 @@ extension ServiceCoordinator {
 
         let notificationBadgeSyncService = NotificationBadgeSyncService(logger: logger)
 
-        let messageExpansionService = createCompactedMessageExpansionService(logger: logger)
+        let messageExpansionService = createCompactedMessageExpansionService(
+            inboxService: chatCoordinator.inboxService,
+            logger: logger
+        )
         let statementRenewalLoop = StatementRenewalLoop(
             durabilityRenewal: durabilityRenewal,
             backgroundExecutor: ConnectionRetainingExecutor(provider: ChainRegistryFacade.sharedRegistry)

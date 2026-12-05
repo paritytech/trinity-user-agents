@@ -102,7 +102,7 @@ fn canonical_address(parsed: &Url, value: &str) -> bool {
 
 /// The host exactly as written in a hierarchical URL.
 fn written_host(value: &str) -> &str {
-	let after_scheme = value.split_once("://").map_or("", |(_, rest)| rest);
+	let after_scheme = value.split_once("://").map_or_default(|(_, rest)| rest);
 	let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or_default();
 	let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
 	match host_and_port.find(']') {

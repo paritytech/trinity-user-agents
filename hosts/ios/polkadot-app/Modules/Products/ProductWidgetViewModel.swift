@@ -8,7 +8,6 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
 
     private let messageId: String
     private let render: () async -> AsyncThrowingStream<ChatRendererOutput, Error>
-    private let tokenResolver: any WidgetDesignTokenResolving
     private let logger: LoggerProtocol
     /// Not private: tests await this instead of a wall clock. Under a loaded
     /// runner a fixed sleep expires before the loop reopens the stream, which
@@ -32,7 +31,6 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
         messageType: String,
         messageData: Data,
         runtime: ChatRuntimeProtocol,
-        tokenResolver: any WidgetDesignTokenResolving,
         logger: LoggerProtocol,
         retryDelay: Duration = .seconds(1)
     ) {
@@ -46,7 +44,6 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
                     messageData: messageData
                 )
             },
-            tokenResolver: tokenResolver,
             logger: logger,
             retryDelay: retryDelay
         )
@@ -56,13 +53,11 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
     init(
         messageId: String,
         render: @escaping () async -> AsyncThrowingStream<ChatRendererOutput, Error>,
-        tokenResolver: any WidgetDesignTokenResolving,
         logger: LoggerProtocol,
         retryDelay: Duration = .seconds(1)
     ) {
         self.messageId = messageId
         self.render = render
-        self.tokenResolver = tokenResolver
         self.logger = logger
         self.retryDelay = retryDelay
 
@@ -126,7 +121,7 @@ private extension ProductWidgetViewModel {
                 let resolved: CustomMessageWidgetNode? =
                     switch output {
                     case let .native(node):
-                        node.toWidgetNode(resolver: tokenResolver)
+                        node.toWidgetNode()
                     }
                 await MainActor.run { self.node = resolved }
                 drew = true

@@ -32,8 +32,10 @@
         <attribute name="imageData" optional="YES" attributeType="Binary"/>
         <attribute name="isBlocked" optional="YES" attributeType="Boolean" usesScalarValueType="YES"/>
         <attribute name="lastOwnToken" optional="YES" attributeType="Binary"/>
+        <attribute name="modifiedAt" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
         <attribute name="ownEncryptionKeyId" optional="YES" attributeType="String"/>
         <attribute name="ownSignKeyId" optional="YES" attributeType="String"/>
+        <attribute name="peerLeftAt" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
         <attribute name="pendingDevicesFanOut" optional="YES" attributeType="Boolean" defaultValueString="NO" usesScalarValueType="YES"/>
         <attribute name="pin" optional="YES" attributeType="String"/>
         <attribute name="publicKey" attributeType="Binary"/>
@@ -264,6 +266,13 @@
     </entity>
     <entity name="CDSSOHandledRequest" representedClassName="CDSSOHandledRequest" syncable="YES" codeGenerationType="class">
         <attribute name="identifier" attributeType="String"/>
+    </entity>
+    <entity name="CDProductOperation" representedClassName="CDProductOperation" syncable="YES" codeGenerationType="class">
+        <attribute name="identifier" attributeType="String"/>
+        <attribute name="label" optional="YES" attributeType="String"/>
+        <attribute name="operationId" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="productId" attributeType="String"/>
+        <attribute name="startedAt" attributeType="Date" usesScalarValueType="NO"/>
     </entity>
     <entity name="CDCoin" representedClassName="CDCoin" syncable="YES" codeGenerationType="class">
         <attribute name="age" optional="YES" attributeType="Integer 16" usesScalarValueType="NO"/>

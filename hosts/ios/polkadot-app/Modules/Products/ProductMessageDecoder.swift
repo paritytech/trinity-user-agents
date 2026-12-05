@@ -9,7 +9,6 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
     let resolveImage: WidgetImageResolver
 
     private let runtime: ChatRuntimeProtocol
-    private let tokenResolver: any WidgetDesignTokenResolving
     private let description: String?
     private let logger: LoggerProtocol
     private var viewModels: [String: ProductWidgetViewModel] = [:]
@@ -17,13 +16,11 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
 
     init(
         runtime: ChatRuntimeProtocol,
-        tokenResolver: any WidgetDesignTokenResolving,
         description: String?,
         resolveImage: WidgetImageResolver,
         logger: LoggerProtocol
     ) {
         self.runtime = runtime
-        self.tokenResolver = tokenResolver
         self.description = description
         self.resolveImage = resolveImage
         self.logger = logger
@@ -36,7 +33,6 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
             messageType: context.identifier,
             messageData: data,
             runtime: runtime,
-            tokenResolver: tokenResolver,
             logger: logger
         )
         viewModels[context.messageId] = viewModel
@@ -77,7 +73,6 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
             viewModel = ProductWidgetViewModel(
                 messageId: roomId,
                 render: { await handler.renderRoomFooter(roomId: roomId, messageType: messageType, payload: payload) },
-                tokenResolver: tokenResolver,
                 logger: logger
             )
             roomFooterCards[roomId] = (footer, viewModel)

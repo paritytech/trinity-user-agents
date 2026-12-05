@@ -51,9 +51,9 @@ final class MessageExchangeCoordinatorFactory {
 
 extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
     enum Constants {
-        static let maxChatStatementSize = 500 * 1_024
-        static let maxSSOStatementSize = 500 * 1_024
-        static let maxDeviceSyncStatementSize = 500 * 1_024
+        static let maxChatStatementSize = 50 * 1_024
+        static let maxSSOStatementSize = 50 * 1_024
+        static let maxDeviceSyncStatementSize = 50 * 1_024
     }
 
     func makeChatCoordinator() throws -> MessageExchangeChatCoordinating {
