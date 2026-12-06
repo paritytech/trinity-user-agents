@@ -30,7 +30,7 @@ pub enum DotnsAppRelease {
 		owner: [u8; 20],
 		/// The application version label, not the content identity.
 		app_version: String,
-		/// Raw validated executable metadata for the host's runtime selection.
+		/// Executable JSON checked for schema version, App kind, and version label only.
 		executable_manifest: String,
 	},
 }

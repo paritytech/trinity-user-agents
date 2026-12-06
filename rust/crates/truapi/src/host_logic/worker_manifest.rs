@@ -22,6 +22,8 @@ const APP_KIND: &str = "app";
 /// Manifest schema version this core parses.
 const SUPPORTED_SCHEMA_VERSION: u32 = 1;
 
+const APP_RELEASE_METADATA_MAX_SCHEMA_VERSION: u32 = 2;
+
 /// What a product's `worker.<product_id>.<tld>` subname publishes, as far as
 /// this core reads it: whether, and how, the worker serves Funding. The host
 /// loads the worker itself.
@@ -160,9 +162,10 @@ pub fn check_app_manifest(json: &str) -> Result<(), ExecutableManifestError> {
 	common(json, APP_KIND, SUPPORTED_SCHEMA_VERSION).map(drop)
 }
 
-/// Read common App release metadata without interpreting its runtime.
+/// Read the common App release fields. Schema 2 keeps those fields but uses
+/// host-owned runtime metadata that this lookup returns without interpreting.
 pub fn app_release_version(json: &str) -> Result<String, ExecutableManifestError> {
-	Ok(match common(json, APP_KIND, 2)?.app_version {
+	Ok(match common(json, APP_KIND, APP_RELEASE_METADATA_MAX_SCHEMA_VERSION)?.app_version {
 		AppVersion::Release(major, minor, patch) => format!("{major}.{minor}.{patch}"),
 		AppVersion::Build(major, minor, patch, build) => format!("{major}.{minor}.{patch}.{build}"),
 	})
