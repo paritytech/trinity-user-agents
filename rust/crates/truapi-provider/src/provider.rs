@@ -713,7 +713,7 @@ impl EmbeddedChainProvider {
 		let resolved = self.resolve(genesis_hash)?;
 		let _snapshot = self.snapshot_pipe(genesis_hash).lock_owned().await;
 		let resolved = self.seed_resolved(genesis_hash, resolved);
-		let connection = self.connect_resolved(genesis_hash, resolved, false).await?;
+		let connection = self.connect_resolved(resolved, genesis_hash, false).await?;
 		let mut responses = connection.responses();
 		let id = "truapi-provider:finalizedDatabase";
 		connection.send(format!(
@@ -778,16 +778,23 @@ impl ChainProvider for EmbeddedChainProvider {
 		genesis_hash: [u8; 32],
 	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
 		let resolved = self.resolve_seeded(genesis_hash)?;
-		self.connect_resolved(genesis_hash, resolved, true).await
+		self.connect_resolved(
+			resolved,
+			#[cfg(feature = "smoldot")]
+			genesis_hash,
+			#[cfg(feature = "smoldot")]
+			true,
+		)
+		.await
 	}
 }
 
 impl EmbeddedChainProvider {
 	async fn connect_resolved(
 		&self,
-		genesis_hash: [u8; 32],
 		resolved: ResolvedChain,
-		#[cfg_attr(not(feature = "smoldot"), allow(unused_variables))] host_connection: bool,
+		#[cfg(feature = "smoldot")] genesis_hash: [u8; 32],
+		#[cfg(feature = "smoldot")] host_connection: bool,
 	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
 		match resolved.source {
 			#[cfg(feature = "ws")]
