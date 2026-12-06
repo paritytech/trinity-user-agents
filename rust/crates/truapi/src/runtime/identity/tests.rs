@@ -17,20 +17,11 @@ use crate::{
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::{SolCall, SolInterface};
 use futures::{StreamExt, channel::mpsc, stream::BoxStream};
-<<<<<<< ours
-use std::sync::{Arc, Mutex};
-||||||| base
-use parity_scale_codec::{Decode, Encode};
-use serde_json::{Value as JsonValue, json};
-use std::sync::{Arc, Mutex};
-=======
-use parity_scale_codec::{Decode, Encode};
 use serde_json::{Value as JsonValue, json};
 use std::sync::{
 	Arc, Mutex,
 	atomic::{AtomicUsize, Ordering},
 };
->>>>>>> theirs
 
 const DISPATCHER: [u8; 20] = [0xd1; 20];
 const CONTROLLER: [u8; 20] = [0xc0; 20];
@@ -128,14 +119,8 @@ struct ScriptedAssetHub {
 	sent: Arc<Mutex<Vec<String>>>,
 	sender: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>,
 	receiver: Arc<Mutex<Option<mpsc::UnboundedReceiver<String>>>>,
-<<<<<<< ours
-||||||| base
-	next_operation: Arc<Mutex<u64>>,
-=======
-	next_operation: Arc<Mutex<u64>>,
 	lookup: ScriptedLookup,
 	lookup_requests: Arc<AtomicUsize>,
->>>>>>> theirs
 }
 
 impl ScriptedAssetHub {
@@ -145,14 +130,8 @@ impl ScriptedAssetHub {
 			sent: Arc::new(Mutex::new(Vec::new())),
 			sender: Arc::new(Mutex::new(Some(sender))),
 			receiver: Arc::new(Mutex::new(Some(receiver))),
-<<<<<<< ours
-||||||| base
-			next_operation: Arc::new(Mutex::new(0)),
-=======
-			next_operation: Arc::new(Mutex::new(0)),
 			lookup: ScriptedLookup::Labels,
 			lookup_requests: Arc::new(AtomicUsize::new(0)),
->>>>>>> theirs
 		}
 	}
 
@@ -161,217 +140,54 @@ impl ScriptedAssetHub {
 			sent: self.sent.clone(),
 			sender: self.sender.clone(),
 			receiver: self.receiver.clone(),
-<<<<<<< ours
-||||||| base
-			next_operation: self.next_operation.clone(),
-=======
-			next_operation: self.next_operation.clone(),
 			lookup: self.lookup,
 			lookup_requests: self.lookup_requests.clone(),
->>>>>>> theirs
 		}
 	}
 
 	fn frames(&self, request: &str) -> Vec<String> {
-<<<<<<< ours
-		crate::test_support::legacy_asset_hub_frames(
+		let mut offline = false;
+		let frames = crate::test_support::legacy_asset_hub_frames(
 			request,
-			|key| (key == dispatcher_address_key()).then(|| DISPATCHER.to_vec()),
-			view_output,
-		)
-||||||| base
-		let request: JsonValue = serde_json::from_str(request).unwrap();
-		let id = request.get("id").cloned().unwrap_or(JsonValue::Null);
-		let method = request["method"].as_str().unwrap();
-		let response =
-			|result: JsonValue| json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
-		let follow_event = |result: JsonValue| {
-			json!({
-				"jsonrpc": "2.0",
-				"method": "chainHead_v1_followEvent",
-				"params": {"subscription": FOLLOW_ID, "result": result}
-			})
-			.to_string()
-		};
-		let mut next_operation = self.next_operation.lock().unwrap();
-		match method {
-			"chainHead_v1_follow" => {
-				*self.follow_with_runtime.lock().unwrap() = request["params"][0].as_bool();
-				vec![
-					response(json!(FOLLOW_ID)),
-					follow_event(json!({
-						"event": "initialized",
-						"finalizedBlockHashes": [BEST_HASH],
-						"finalizedBlockRuntime": null
-					})),
-					follow_event(json!({
-						"event": "bestBlockChanged",
-						"bestBlockHash": BEST_HASH
-					})),
-				]
+			|key| {
+				(key == dispatcher_address_key() &&
+					!matches!(self.lookup, ScriptedLookup::GatewayMissing))
+				.then(|| DISPATCHER.to_vec())
 			},
-			"chainHead_v1_storage" => {
-				*next_operation += 1;
-				let operation_id = format!("storage-{}", *next_operation);
-				assert_eq!([&request["params"][0], &request["params"][1]], [FOLLOW_ID, BEST_HASH]);
-				let key = request["params"][2][0]["key"].as_str().unwrap();
-				let key_bytes = hex::decode(key.trim_start_matches("0x")).unwrap();
-				let mut frames =
-					vec![response(json!({"result": "started", "operationId": operation_id}))];
-				if key_bytes == dispatcher_address_key() {
-					frames.push(follow_event(json!({
-						"event": "operationStorageItems",
-						"operationId": operation_id,
-						"items": [{"key": key, "value": format!("0x{}", hex::encode(DISPATCHER))}]
-					})));
-				}
-				frames.push(follow_event(json!({
-					"event": "operationStorageDone",
-					"operationId": operation_id
-				})));
-				frames
-			},
-			"chainHead_v1_call" => {
-				*next_operation += 1;
-				let operation_id = format!("call-{}", *next_operation);
-				assert_eq!([&request["params"][0], &request["params"][1]], [FOLLOW_ID, BEST_HASH]);
-				assert_eq!(request["params"][2].as_str(), Some("ReviveApi_call"));
-				let args =
-					hex::decode(request["params"][3].as_str().unwrap().trim_start_matches("0x"))
-						.unwrap();
-				// origin[32] ‖ dest[20] ‖ value u128 ‖ None ‖ None ‖ Vec(input).
-				assert_eq!(&args[..32], &[0xEE; 32]);
-				assert_eq!(&args[52..70], &[0u8; 18], "zero value, no gas or deposit limit");
-				let dest: [u8; 20] = args[32..52].try_into().unwrap();
-				let input = Vec::<u8>::decode(&mut &args[70..]).unwrap();
-				vec![
-					response(json!({"result": "started", "operationId": operation_id})),
-					follow_event(json!({
-						"event": "operationCallDone",
-						"operationId": operation_id,
-						"output": format!("0x{}", hex::encode(view_output(&dest, &input)))
-					})),
-				]
-			},
-			"chainHead_v1_unpin" | "chainHead_v1_unfollow" => vec![response(JsonValue::Null)],
-			other => panic!("unscripted method {other}"),
-		}
-=======
-		let request: JsonValue = serde_json::from_str(request).unwrap();
-		let id = request.get("id").cloned().unwrap_or(JsonValue::Null);
-		let method = request["method"].as_str().unwrap();
-		let response =
-			|result: JsonValue| json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
-		let follow_event = |result: JsonValue| {
-			json!({
-				"jsonrpc": "2.0",
-				"method": "chainHead_v1_followEvent",
-				"params": {"subscription": FOLLOW_ID, "result": result}
-			})
-			.to_string()
-		};
-		let mut next_operation = self.next_operation.lock().unwrap();
-		match method {
-			"chainHead_v1_follow" => {
-				*self.follow_with_runtime.lock().unwrap() = request["params"][0].as_bool();
-				vec![
-					response(json!(FOLLOW_ID)),
-					follow_event(json!({
-						"event": "initialized",
-						"finalizedBlockHashes": [BEST_HASH],
-						"finalizedBlockRuntime": null
-					})),
-					follow_event(json!({
-						"event": "bestBlockChanged",
-						"bestBlockHash": BEST_HASH
-					})),
-				]
-			},
-			"chainHead_v1_storage" => {
-				*next_operation += 1;
-				let operation_id = format!("storage-{}", *next_operation);
-				assert_eq!([&request["params"][0], &request["params"][1]], [FOLLOW_ID, BEST_HASH]);
-				let key = request["params"][2][0]["key"].as_str().unwrap();
-				let key_bytes = hex::decode(key.trim_start_matches("0x")).unwrap();
-				let mut frames =
-					vec![response(json!({"result": "started", "operationId": operation_id}))];
-				if key_bytes == dispatcher_address_key() &&
-					!matches!(self.lookup, ScriptedLookup::GatewayMissing)
-				{
-					frames.push(follow_event(json!({
-						"event": "operationStorageItems",
-						"operationId": operation_id,
-						"items": [{"key": key, "value": format!("0x{}", hex::encode(DISPATCHER))}]
-					})));
-				}
-				frames.push(follow_event(json!({
-					"event": "operationStorageDone",
-					"operationId": operation_id
-				})));
-				frames
-			},
-			"chainHead_v1_call" => {
-				*next_operation += 1;
-				let operation_id = format!("call-{}", *next_operation);
-				assert_eq!([&request["params"][0], &request["params"][1]], [FOLLOW_ID, BEST_HASH]);
-				assert_eq!(request["params"][2].as_str(), Some("ReviveApi_call"));
-				let args =
-					hex::decode(request["params"][3].as_str().unwrap().trim_start_matches("0x"))
-						.unwrap();
-				// origin[32] ‖ dest[20] ‖ value u128 ‖ None ‖ None ‖ Vec(input).
-				assert_eq!(&args[..32], &[0xEE; 32]);
-				assert_eq!(&args[52..70], &[0u8; 18], "zero value, no gas or deposit limit");
-				let dest: [u8; 20] = args[32..52].try_into().unwrap();
-				let input = Vec::<u8>::decode(&mut &args[70..]).unwrap();
-				if dest == FACTORY && StoreFactory::getLabelStoreCall::abi_decode(&input).is_ok() {
+			|dest, input| {
+				let label_store =
+					*dest == FACTORY && StoreFactory::getLabelStoreCall::abi_decode(input).is_ok();
+				if label_store {
 					self.lookup_requests.fetch_add(1, Ordering::SeqCst);
-					if matches!(self.lookup, ScriptedLookup::Unavailable) {
-						return vec![
-							json!({
-								"jsonrpc": "2.0",
-								"id": id,
-								"error": {"code": -32000, "message": "identity lookup offline"}
-							})
-							.to_string(),
-						];
-					}
+					offline = matches!(self.lookup, ScriptedLookup::Unavailable);
 				}
-				let output = if matches!(self.lookup, ScriptedLookup::NoRecord) &&
-					((dest == CONTROLLER &&
-						DotnsPopController::pendingClaimsCall::abi_decode(&input).is_ok()) ||
-						(dest == FACTORY &&
-							StoreFactory::getLabelStoreCall::abi_decode(&input).is_ok()))
-				{
-					let data = if dest == CONTROLLER {
-						DotnsPopController::pendingClaimsCall::abi_encode_returns(&Vec::new())
-					} else {
-						StoreFactory::getLabelStoreCall::abi_encode_returns(&Address::ZERO)
-					};
-					ContractResult {
-						_weight_consumed: Weight::default(),
-						weight_required: Weight::default(),
-						storage_deposit: StorageDeposit::Charge(0),
-						max_storage_deposit: StorageDeposit::Charge(0),
-						_gas_consumed: 0,
-						result: Ok(ExecReturnValue { flags: 0, data }),
-					}
-					.encode()
-				} else {
-					view_output(&dest, &input)
-				};
-				vec![
-					response(json!({"result": "started", "operationId": operation_id})),
-					follow_event(json!({
-						"event": "operationCallDone",
-						"operationId": operation_id,
-						"output": format!("0x{}", hex::encode(output))
-					})),
-				]
+				let pending_claims = *dest == CONTROLLER &&
+					DotnsPopController::pendingClaimsCall::abi_decode(input).is_ok();
+				match self.lookup {
+					ScriptedLookup::NoRecord if label_store => crate::test_support::view_output(
+						StoreFactory::getLabelStoreCall::abi_encode_returns(&Address::ZERO),
+						false,
+					),
+					ScriptedLookup::NoRecord if pending_claims => crate::test_support::view_output(
+						DotnsPopController::pendingClaimsCall::abi_encode_returns(&Vec::new()),
+						false,
+					),
+					_ => view_output(dest, input),
+				}
 			},
-			"chainHead_v1_unpin" | "chainHead_v1_unfollow" => vec![response(JsonValue::Null)],
-			other => panic!("unscripted method {other}"),
+		);
+		if !offline {
+			return frames;
 		}
->>>>>>> theirs
+		let request: JsonValue = serde_json::from_str(request).unwrap();
+		vec![
+			json!({
+				"jsonrpc": "2.0",
+				"id": request["id"],
+				"error": {"code": -32000, "message": "identity lookup offline"}
+			})
+			.to_string(),
+		]
 	}
 }
 
@@ -477,7 +293,6 @@ fn root_key_resolves_when_identity_account_labels_are_unissued() {
 		(Some("alice.01"), Some("myproject"))
 	);
 }
-<<<<<<< ours
 
 /// Two lookups of one session that overlap read dotNS once between them.
 #[test]
@@ -503,8 +318,8 @@ fn overlapping_lookups_of_one_session_read_dotns_once() {
 	};
 
 	assert_eq!(reads_for(2), reads_for(1));
-||||||| base
-=======
+}
+
 fn unnamed_session() -> SessionInfo {
 	let mut session = crate::test_support::sso_session_info();
 	session.identity_account_id = Some(ACCOUNT);
@@ -518,9 +333,15 @@ fn lookup_failure_preserves_owner_and_does_not_try_root_account() {
 	let mut provider = ScriptedAssetHub::new();
 	provider.lookup = ScriptedLookup::Unavailable;
 	let provider = Arc::new(provider);
-	let chain = ChainRuntime::new(provider.clone(), thread_per_subscription_spawner());
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let session = unnamed_session();
-	futures::executor::block_on(lookup_session_identity(&chain, [0xcc; 32], &session)).unwrap_err();
+	futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		&session,
+	))
+	.unwrap_err();
 	assert_eq!(provider.lookup_requests.load(Ordering::SeqCst), IDENTITY_LOOKUP_MAX_ATTEMPTS,);
 }
 
@@ -529,12 +350,17 @@ fn successful_empty_lookup_is_not_unavailability() {
 	let mut provider = ScriptedAssetHub::new();
 	provider.lookup = ScriptedLookup::NoRecord;
 	let provider = Arc::new(provider);
-	let chain = ChainRuntime::new(provider.clone(), thread_per_subscription_spawner());
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let mut session = unnamed_session();
 	session.public_key = ACCOUNT;
 	let original = session.clone();
-	let identity =
-		futures::executor::block_on(lookup_session_identity(&chain, [0xcc; 32], &session)).unwrap();
+	let identity = futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		&session,
+	))
+	.unwrap();
 	assert_eq!(identity, None);
 	assert_eq!(session, original);
 	assert_eq!(
@@ -548,11 +374,16 @@ fn successful_empty_lookup_is_not_unavailability() {
 fn missing_gateway_is_unavailable_not_missing_username() {
 	let mut provider = ScriptedAssetHub::new();
 	provider.lookup = ScriptedLookup::GatewayMissing;
-	let chain = ChainRuntime::new(Arc::new(provider), thread_per_subscription_spawner());
+	let chain = ChainRuntime::new(Arc::new(provider), Spawner::for_test());
 	let session = unnamed_session();
 	let original = session.clone();
-	let error = futures::executor::block_on(lookup_session_identity(&chain, [0xcc; 32], &session))
-		.unwrap_err();
+	let error = futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		&session,
+	))
+	.unwrap_err();
 	assert!(error.contains("gateway is not deployed"), "{error}");
 	assert_eq!(session, original);
 }
@@ -560,26 +391,34 @@ fn missing_gateway_is_unavailable_not_missing_username() {
 #[test]
 fn cached_username_stays_on_its_session_without_chain_lookup() {
 	let provider = Arc::new(ScriptedAssetHub::new());
-	let chain = ChainRuntime::new(provider.clone(), thread_per_subscription_spawner());
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let mut session = unnamed_session();
 	session.lite_username = Some("alice.01".to_string());
 	let original = session.clone();
-	let resolved =
-		futures::executor::block_on(resolve_session_identity_with_chain(&chain, [0; 32], session));
+	let resolved = futures::executor::block_on(resolve_session_identity_with_chain(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0; 32],
+		session,
+	));
 	assert_eq!(resolved, original);
 	assert_eq!(provider.lookup_requests.load(Ordering::SeqCst), 0);
 }
+
 #[test]
 fn unavailable_lookup_keeps_installation_session_unchanged() {
 	let mut provider = ScriptedAssetHub::new();
 	provider.lookup = ScriptedLookup::Unavailable;
 	let provider = Arc::new(provider);
-	let chain = ChainRuntime::new(provider.clone(), thread_per_subscription_spawner());
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let session = unnamed_session();
 	let original = session.clone();
 
 	let resolved = futures::executor::block_on(resolve_session_identity_with_chain(
-		&chain, [0xcc; 32], session,
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		session,
 	));
 
 	assert_eq!(resolved, original, "failed discovery must not replace the session owner");
@@ -589,10 +428,15 @@ fn unavailable_lookup_keeps_installation_session_unchanged() {
 #[test]
 fn missing_asset_hub_is_unavailable_not_missing_username() {
 	let provider = Arc::new(ScriptedAssetHub::new());
-	let chain = ChainRuntime::new(provider.clone(), thread_per_subscription_spawner());
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	let session = unnamed_session();
-	let error = futures::executor::block_on(lookup_session_identity(&chain, [0; 32], &session))
-		.unwrap_err();
+	let error = futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0; 32],
+		&session,
+	))
+	.unwrap_err();
 
 	assert!(error.contains("no Asset Hub configured"), "{error}");
 	assert!(provider.sent.lock().unwrap().is_empty());
@@ -602,14 +446,18 @@ fn missing_asset_hub_is_unavailable_not_missing_username() {
 fn explicit_lookup_does_not_hide_unavailability_behind_cached_username() {
 	let mut provider = ScriptedAssetHub::new();
 	provider.lookup = ScriptedLookup::GatewayMissing;
-	let chain = ChainRuntime::new(Arc::new(provider), thread_per_subscription_spawner());
+	let chain = ChainRuntime::new(Arc::new(provider), Spawner::for_test());
 	let mut session = unnamed_session();
 	session.lite_username = Some("alice.01".to_string());
 	let original = session.clone();
-	let error = futures::executor::block_on(lookup_session_identity(&chain, [0xcc; 32], &session))
-		.unwrap_err();
+	let error = futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		&session,
+	))
+	.unwrap_err();
 
 	assert!(error.contains("gateway is not deployed"), "{error}");
 	assert_eq!(session, original);
->>>>>>> theirs
 }

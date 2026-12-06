@@ -591,13 +591,12 @@ fn cancelled_incoming_caller_does_not_cancel_owned_native_custody() {
 		let mut caller_context = fixture.context.clone();
 		let queued = Arc::new(Mutex::new(Vec::new()));
 		let queue = queued.clone();
-		caller_context.services = RuntimeServices::with_chat_platform(
+		caller_context.services = RuntimeServices::with_platforms(
 			platform.clone(),
 			fixture.context.services.host_info.clone(),
-			[2; 32],
-			[3; 32],
-			[4; 32],
-			Arc::new(move |job| queue.lock().push(job)),
+			crate::test_support::test_stack("testnet", [2; 32], [3; 32], [4; 32]),
+			crate::Spawner::with_test_scheduler(move |job| queue.lock().push(job)),
+			None,
 			None,
 			Some(service),
 		);

@@ -23,11 +23,10 @@ use crate::{
 	platform::{ProductId, UserConfirmationReview},
 };
 
-use super::authority::AccountCaller;
 use super::{
 	HostAccounts, ProductConnection,
 	authority::{
-		AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey,
+		AccountCaller, AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey,
 		CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest, SignRawAuthorityRequest,
 		StatementStoreAllowanceKey,
 	},
@@ -307,7 +306,8 @@ impl<H: AccountHolder> ProductAccounts<H> {
 	/// Whether this product's pending operation survived wallet and product
 	/// resets since `revision` was read.
 	pub fn grant_is_current(&self, session: &AuthoritySession, revision: u64) -> bool {
-		self.accounts.grant_is_current(session, revision, &self.connection.product.product_id)
+		self.accounts
+			.grant_is_current(session, revision, &self.connection.product.product_id)
 	}
 
 	/// Allocate resources for this product that the user confirmed under `revision`.

@@ -105,13 +105,11 @@ impl BackendAuth<'_> {
 	fn client_id(&self) -> Result<[u8; 32]> {
 		self.ensure_current()?;
 		match self {
-			Self::Entropy { entropy, network_suffix } => {
-				Ok(entropy
-					.derive_identity_keypair(network_suffix)
-					.map_err(BackendIdentityDerivationError::from)?
-					.public
-					.to_bytes())
-			},
+			Self::Entropy { entropy, network_suffix } => Ok(entropy
+				.derive_identity_keypair(network_suffix)
+				.map_err(BackendIdentityDerivationError::from)?
+				.public
+				.to_bytes()),
 			Self::Session { context, .. } => {
 				decode_backend_account_id(&context.identity_account_id)
 			},

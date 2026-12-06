@@ -321,8 +321,12 @@ fn a_dial_the_user_refuses_is_not_granted() {
 	let platform = Arc::new(StubPlatform { remote_permission_denied: true, ..Default::default() });
 	let asked = platform.remote_permission_requests.clone();
 	let (host_config, product) = runtime_config("dotli.dot");
-	let core =
-		TrUApiCore::from_platform_with_config(platform, host_config, product, test_spawner());
+	let core = TrUApiCore::from_platform_with_config(
+		platform,
+		host_config,
+		product,
+		crate::Spawner::for_test(),
+	);
 	let ids = request_ids("jam_peer_transport_dial").expect("registered peer transport");
 	let frame = ProtocolMessage {
 		request_id: "p:peer".into(),

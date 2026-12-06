@@ -48,10 +48,10 @@ use truapi::latest;
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, ChatPlatform, CoreStorage, CoreStorageKey, Features,
 	HopProvider, HostScan, JsonRpcConnection, LocaleHost, NativeChatFileExportRequest,
-	NativeChatFilePickRequest, NativeChatFilesHost, NativeChatPickedFile, Navigation, Notifications,
-	PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductOperations,
-	ProductStorage, ProductStorageKey, ProviderError, ScannerPlatform, ThemeHost, UserConfirmation,
-	UserConfirmationReview,
+	NativeChatFilePickRequest, NativeChatFilesHost, NativeChatPickedFile, Navigation,
+	Notifications, PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId,
+	ProductOperations, ProductStorage, ProductStorageKey, ProviderError, ScannerPlatform,
+	ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use async_trait::async_trait;
 

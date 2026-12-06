@@ -56,7 +56,7 @@ fn a_withheld_resource_is_refused_while_the_others_are_granted() {
 #[test]
 fn withholding_product_statement_allowances_covers_every_index_until_cleared() {
 	let (services, activation) = signing_runtime_with_platform(granting_platform());
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	activation.set_grant_allowances_unchecked(true);
 	activation.set_withheld_resources(vec!["ProductStatementStoreAllowance".to_string()]);

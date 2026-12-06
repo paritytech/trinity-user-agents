@@ -37,6 +37,8 @@ pub struct JsBridge {
     pub contacts: Function,
     pub pick_contact: Function,
     pub contact_usernames: Function,
+    pub pick_contacts: Function,
+    pub place_contact_labels: Function,
     pub read_core_storage: Function,
     pub write_core_storage: Function,
     pub clear_core_storage: Function,
@@ -120,6 +122,10 @@ impl JsBridge {
                 .unwrap_or_else(|| missing_callback("pickContact")),
             contact_usernames: get_optional_function(callbacks, "contactUsernames")?
                 .unwrap_or_else(|| missing_callback("contactUsernames")),
+            pick_contacts: get_optional_function(callbacks, "pickContacts")?
+                .unwrap_or_else(|| missing_callback("pickContacts")),
+            place_contact_labels: get_optional_function(callbacks, "placeContactLabels")?
+                .unwrap_or_else(|| missing_callback("placeContactLabels")),
             read_core_storage: get_function(callbacks, "readCoreStorage")?,
             write_core_storage: get_function(callbacks, "writeCoreStorage")?,
             clear_core_storage: get_function(callbacks, "clearCoreStorage")?,
@@ -204,7 +210,9 @@ impl JsBridge {
             coinage_wallet_present: get_optional_function(callbacks, "nativeCoinage")?.is_some(),
             contacts_present: get_optional_function(callbacks, "contacts")?.is_some()
                 && get_optional_function(callbacks, "pickContact")?.is_some()
-                && get_optional_function(callbacks, "contactUsernames")?.is_some(),
+                && get_optional_function(callbacks, "contactUsernames")?.is_some()
+                && get_optional_function(callbacks, "pickContacts")?.is_some()
+                && get_optional_function(callbacks, "placeContactLabels")?.is_some(),
             game_present: get_optional_function(callbacks, "scheduleGameReminder")?.is_some()
                 && get_optional_function(callbacks, "cancelGameReminder")?.is_some(),
             identity_backend_present: get_optional_function(
@@ -286,8 +294,9 @@ impl crate::platform::ChatPlatform for WasmPlatform {
         &self,
         product: &crate::platform::ProductContext,
         room_id: String,
-        request: latest::HostChatCreateRoomRequest,
-    ) -> Result<latest::ChatRoomRegistrationStatus, latest::HostChatCreateRoomError> {
+        request: truapi::latest::HostChatCreateRoomRequest,
+    ) -> Result<truapi::v02::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
+    {
         let bytes = invoke_bytes_return(
             &self.bridge.create_chat_room,
             vec![
@@ -296,8 +305,9 @@ impl crate::platform::ChatPlatform for WasmPlatform {
                 Uint8Array::from(request.encode().as_slice()).into(),
             ],
         )
-        .await?;
-        Ok(decode_bytes::<latest::ChatRoomRegistrationStatus>(
+        .await
+        .map_err(|reason| truapi::latest::HostChatCreateRoomError::Unknown { reason })?;
+        Ok(decode_bytes::<truapi::v02::ChatRoomRegistrationStatus>(
             bytes,
             "createChatRoom response did not decode",
         )
@@ -432,7 +442,7 @@ impl crate::platform::ContactsPlatform for WasmPlatform {
     async fn contact_usernames(
         &self,
         _product: &crate::platform::ProductContext,
-    ) -> Result<crate::platform::HostContactUsernames, latest::GenericError> {
+    ) -> Result<crate::platform::HostContactUsernames, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.contact_usernames,
             vec![Uint8Array::from(_product.encode().as_slice()).into()],
@@ -442,6 +452,41 @@ impl crate::platform::ContactsPlatform for WasmPlatform {
             bytes,
             "contactUsernames response did not decode",
         )?)
+    }
+
+    async fn pick_contacts(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _selection: crate::platform::ContactSelection,
+    ) -> Result<crate::platform::HostContactsPick, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.pick_contacts,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_selection.encode().as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::HostContactsPick>(
+            bytes,
+            "pickContacts response did not decode",
+        )?)
+    }
+
+    async fn place_contact_labels(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _placed: crate::platform::PlacedContactLabels,
+    ) -> Result<bool, truapi::latest::HostContactsPlaceLabelsError> {
+        Ok(invoke_bool(
+            &self.bridge.place_contact_labels,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_placed.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|reason| truapi::latest::HostContactsPlaceLabelsError::Unknown { reason })?)
     }
 }
 
@@ -1024,7 +1069,8 @@ impl crate::platform::ProductStorage for WasmPlatform {
             &self.bridge.clear_product,
             vec![JsValue::from_str(product_id.as_str())],
         )
-        .await?;
+        .await
+        .map_err(|reason| truapi::v01::HostLocalStorageReadError::Unknown { reason })?;
         Ok(())
     }
 

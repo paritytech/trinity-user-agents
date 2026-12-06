@@ -153,7 +153,7 @@ pub fn signing_runtime_on_asset_hub(
 		config.stack.clone(),
 		Spawner::for_test(),
 	);
-	let signing_host = SigningHost::new(services.clone());
+	let signing_host = SigningHost::new(services.clone(), None);
 	(services, signing_host)
 }
 
@@ -262,7 +262,7 @@ fn host_info_reports_the_truapi_release_the_runtime_was_built_from() {
 
 #[test]
 fn host_info_response_decodes_with_the_extended_client_schema() {
-	let host = ProductRuntimeHost::new_compat(stub_platform(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(stub_platform(), crate::Spawner::for_test());
 	let response = futures::executor::block_on(
 		host.host_info(&CallContext::default(), truapi::versioned::system::HostInfoRequest::V1),
 	)
@@ -925,23 +925,8 @@ fn contacts_host(
 	let services = RuntimeServices::new(
 		platform as Arc<dyn Platform>,
 		host_config.host.host_info.clone(),
-<<<<<<< ours
 		host_config.stack.clone(),
 		Spawner::for_test(),
-||||||| base
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-		None,
-=======
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-		None,
-		None,
->>>>>>> theirs
 	);
 	if let Some(contacts) = contacts {
 		services.install_contacts_platform(contacts);
@@ -971,7 +956,6 @@ fn pick(
 	))
 }
 
-<<<<<<< ours
 fn usernames(
 	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Result<HostContactsUsernamesResponse, CallError<HostContactsUsernamesError>> {
@@ -980,8 +964,8 @@ fn usernames(
 		&CallContext::default(),
 		HostContactsUsernamesRequest::V1(v01::HostContactsUsernamesRequest {}),
 	))
-||||||| base
-=======
+}
+
 struct AudienceContactsPlatform {
 	directory: Arc<StubContactsPlatform>,
 	outcome: parking_lot::Mutex<crate::platform::HostContactsPick>,
@@ -1065,8 +1049,8 @@ impl crate::platform::ContactsPlatform for AudienceContactsPlatform {
 	}
 }
 
-fn pick_many(
-	host: &ProductRuntimeHost,
+fn pick_many<H: AccountHolder>(
+	host: &ProductRuntimeHost<H>,
 	selected: Vec<truapi::latest::ContactHandle>,
 ) -> Result<HostContactsPickManyResponse, CallError<HostContactsPickManyError>> {
 	futures::executor::block_on(Contacts::pick_many(
@@ -1078,23 +1062,29 @@ fn pick_many(
 
 fn local_contacts_host(
 	contacts: Arc<AudienceContactsPlatform>,
-) -> (ProductRuntimeHost, Arc<SigningHostRole>) {
-	let mut host = contacts_host("seity.dot", stub_platform(), Some(contacts), false);
-	let authority = SigningHostRole::new(host.connection.services.clone(), "dot".into(), None);
-	futures::executor::block_on(authority.activate_local_session(vec![0xAB; 16])).unwrap();
-	host.accounts = ProductAccounts::new(authority.clone(), host.connection.product.clone());
-	host.host_session = authority.clone();
-	Arc::get_mut(&mut host.connection).expect("unshared fixture").session_state =
-		authority.session_state();
-	(host, authority)
+) -> (ProductRuntimeHost<signing_host::WalletAccountHolder>, Arc<SigningHost>) {
+	let (host_config, _) = runtime_config("seity.dot");
+	let services = RuntimeServices::with_platforms(
+		stub_platform() as Arc<dyn Platform>,
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
+		None,
+		Some(contacts),
+		None,
+	);
+	let authority = SigningHost::new(services.clone(), None);
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+		.unwrap();
+	(product_runtime_for(services, authority.clone(), "seity.dot"), authority)
 }
 
-fn revoke_contact_authority(authority: &SigningHostRole, product: Option<&str>) {
+fn revoke_contact_authority(authority: &SigningHost, product: Option<&str>) {
 	futures::executor::block_on(async {
 		if let Some(product) = product {
 			authority.clear_product_state(&ProductId::for_test(product)).await.unwrap();
 		} else {
-			authority.activate_local_session(vec![0xAB; 16]).await.unwrap();
+			authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		}
 	});
 }
@@ -1133,7 +1123,10 @@ fn local_contact_selection_preserves_directory_and_authority_fences() {
 					truapi::latest::HostContactsPickManyError::Unknown { .. }
 				)))
 			));
-			assert_eq!(host.connection.services.contact_handle_cache.get(&handle.bytes, &handles), None);
+			assert_eq!(
+				host.connection.services.contact_handle_cache.get(&handle.bytes, &handles),
+				None
+			);
 			let HostContactsPickManyResponse::V1(response) = pick_many(&host, vec![]).unwrap();
 			assert_eq!(
 				response.outcome,
@@ -1150,7 +1143,10 @@ fn local_contact_selection_preserves_directory_and_authority_fences() {
 					truapi::latest::HostContactsPickManyError::NotConnected,
 				)))
 			);
-			assert_eq!(host.connection.services.contact_handle_cache.get(&handle.bytes, &handles), None);
+			assert_eq!(
+				host.connection.services.contact_handle_cache.get(&handle.bytes, &handles),
+				None
+			);
 		}
 	}
 }
@@ -1555,7 +1551,6 @@ fn contact_label_cancellation_withdraws_the_surface_without_disconnecting() {
 	assert_eq!(labels.len(), 2);
 	assert_eq!(labels[0].labels.len(), 1);
 	assert!(labels[1].labels.is_empty());
->>>>>>> theirs
 }
 
 /// A host that implements only the required `contacts` method.
@@ -1592,54 +1587,7 @@ fn a_host_that_only_resolves_contacts_reports_unsupported() {
 	// `pick_contact` is defaulted so a host needs to write one method. The
 	// default is truthful: a product learns the picker will never work here,
 	// rather than a dismissal it would keep retrying.
-<<<<<<< ours
 	let host = host_with_contacts("voting.dot", Arc::new(LookupOnlyContactsPlatform));
-||||||| base
-	let (host_config, product) = runtime_config("voting.dot");
-	let services = RuntimeServices::with_chat_platform(
-		stub_platform() as Arc<dyn Platform>,
-		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-		None,
-	);
-	services.install_contacts_platform(Arc::new(LookupOnlyContactsPlatform));
-	let pairing_host = PairingHost::new(services.clone(), host_config);
-	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
-	let host = ProductRuntimeHost::from_services(
-		services,
-		adapters,
-		pairing_host.clone(),
-		pairing_host.session().clone(),
-		product,
-	);
-	install_pairing_session(&host, session_info());
-=======
-	let (host_config, product) = runtime_config("voting.dot");
-	let services = RuntimeServices::with_chat_platform(
-		stub_platform() as Arc<dyn Platform>,
-		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-		None,
-		None,
-	);
-	services.install_contacts_platform(Arc::new(LookupOnlyContactsPlatform));
-	let pairing_host = PairingHost::new(services.clone(), host_config);
-	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
-	let host = ProductRuntimeHost::from_services(
-		services,
-		adapters,
-		pairing_host.clone(),
-		pairing_host.session().clone(),
-		product,
-	);
-	install_pairing_session(&host, session_info());
->>>>>>> theirs
 
 	assert_eq!(pick(&host).unwrap_err(), CallError::Unsupported);
 	assert_eq!(
@@ -2200,12 +2148,8 @@ fn host_with_contacts(
 		host_config.stack.clone(),
 		Spawner::for_test(),
 		None,
-<<<<<<< ours
 		Some(contacts),
-||||||| base
-=======
 		None,
->>>>>>> theirs
 	);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
@@ -3844,15 +3788,15 @@ impl crate::platform::GamePlatform for RecordingGamePlatform {
 	}
 }
 
-fn profile_host(profile: Option<Arc<RecordingProfilePlatform>>) -> ProductRuntimeHost {
+fn profile_host(
+	profile: Option<Arc<RecordingProfilePlatform>>,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, product) = runtime_config("egui-chat.dot");
 	let services = RuntimeServices::new(
 		stub_platform(),
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
+		host_config.stack.clone(),
+		crate::Spawner::for_test(),
 	);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
@@ -3861,14 +3805,14 @@ fn profile_host(profile: Option<Arc<RecordingProfilePlatform>>) -> ProductRuntim
 	ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	)
 }
 
 fn present_profile(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	reference: &str,
 ) -> Result<HostProfilePresentResponse, CallError<HostProfilePresentError>> {
 	futures::executor::block_on(Profile::present(
@@ -3929,15 +3873,13 @@ fn profile_host_on(
 	platform: Arc<crate::test_support::StubPlatform>,
 	product: ProductContext,
 	profile: Option<Arc<dyn crate::platform::ProfilePlatform>>,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, _) = runtime_config(product.product_id.as_str());
 	let services = RuntimeServices::new(
 		platform,
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
+		host_config.stack.clone(),
+		crate::Spawner::for_test(),
 	);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
@@ -3945,14 +3887,14 @@ fn profile_host_on(
 	ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	)
 }
 
 fn disclose(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	reference: &str,
 ) -> Result<HostProfileDiscloseResponse, CallError<HostProfileDiscloseError>> {
 	futures::executor::block_on(Profile::disclose(
@@ -3965,7 +3907,7 @@ fn disclose(
 }
 
 fn retract(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Result<HostProfileRetractResponse, CallError<HostProfileRetractError>> {
 	futures::executor::block_on(Profile::retract(
 		host,
@@ -3975,7 +3917,7 @@ fn retract(
 }
 
 fn present_contact(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	peer_identity: [u8; 32],
 ) -> Result<HostProfilePresentContactResponse, CallError<HostProfilePresentContactError>> {
 	futures::executor::block_on(Profile::present_contact(
@@ -3988,7 +3930,7 @@ fn present_contact(
 }
 
 fn own_profile_status(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Result<HostProfileOwnStatusResponse, CallError<HostProfileOwnStatusError>> {
 	futures::executor::block_on(Profile::own_status(
 		host,
@@ -3998,7 +3940,7 @@ fn own_profile_status(
 }
 
 fn present_own_profile(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 ) -> Result<HostProfilePresentOwnResponse, CallError<HostProfilePresentOwnError>> {
 	futures::executor::block_on(Profile::present_own(
 		host,
@@ -4103,7 +4045,10 @@ const CONTACTS_REFERENCE: &str = "seity-contacts:v1:5c9584ba6e565351723d57394780
 const WALLET: [u8; 32] = [0x57; 32];
 
 /// Sign `host` in as the wallet with root key `root_public_key`.
-fn signed_in(host: ProductRuntimeHost, root_public_key: [u8; 32]) -> ProductRuntimeHost {
+fn signed_in(
+	host: ProductRuntimeHost<RemoteAccountHolder>,
+	root_public_key: [u8; 32],
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	host.test_session_state().set_session(crate::host_logic::session::SessionInfo {
 		public_key: root_public_key,
 		..session_info()
@@ -4111,7 +4056,10 @@ fn signed_in(host: ProductRuntimeHost, root_public_key: [u8; 32]) -> ProductRunt
 	host
 }
 
-fn app_host(platform: &Arc<StubPlatform>, product_id: &str) -> ProductRuntimeHost {
+fn app_host(
+	platform: &Arc<StubPlatform>,
+	product_id: &str,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	signed_in(
 		profile_host_on(
 			platform.clone(),
@@ -4122,7 +4070,7 @@ fn app_host(platform: &Arc<StubPlatform>, product_id: &str) -> ProductRuntimeHos
 	)
 }
 
-fn owner_of(host: &ProductRuntimeHost) -> profile::ProfileOwner {
+fn owner_of(host: &ProductRuntimeHost<RemoteAccountHolder>) -> profile::ProfileOwner {
 	host.profile_owner().expect("signed in")
 }
 
@@ -4202,7 +4150,7 @@ fn a_disclosure_stored_before_revisions_still_reads() {
 	);
 }
 
-fn picked_handle(host: &ProductRuntimeHost) -> truapi::latest::ContactHandle {
+fn picked_handle(host: &ProductRuntimeHost<RemoteAccountHolder>) -> truapi::latest::ContactHandle {
 	let HostContactsPickResponse::V1(response) = pick(host).expect("picker succeeds");
 	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
 		panic!("fixture picks a contact");
@@ -4211,7 +4159,7 @@ fn picked_handle(host: &ProductRuntimeHost) -> truapi::latest::ContactHandle {
 }
 
 fn disclose_audiences(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	audiences: Vec<truapi::latest::ProfileAudience>,
 ) -> Result<HostProfileDiscloseResponse, CallError<HostProfileDiscloseError>> {
 	futures::executor::block_on(Profile::disclose(
@@ -4296,7 +4244,7 @@ fn profile_audiences_are_independent_and_invalid_handles_leave_the_disclosure_un
 }
 
 fn present_selected_contact(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	contact: truapi::latest::ProfileContact,
 ) -> Result<HostProfilePresentContactResponse, CallError<HostProfilePresentContactError>> {
 	futures::executor::block_on(Profile::present_contact(
@@ -4922,15 +4870,13 @@ fn avatar_host(
 	platform: &Arc<StubPlatform>,
 	product: ProductContext,
 	avatars: &Arc<RecordingAvatarHost>,
-) -> ProductRuntimeHost {
+) -> ProductRuntimeHost<RemoteAccountHolder> {
 	let (host_config, _) = runtime_config(product.product_id.as_str());
 	let services = RuntimeServices::new(
 		platform.clone(),
 		host_config.host.host_info.clone(),
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
+		host_config.stack.clone(),
+		crate::Spawner::for_test(),
 	);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
@@ -4938,7 +4884,7 @@ fn avatar_host(
 	ProductRuntimeHost::from_services(
 		services,
 		adapters,
-		pairing_host.clone(),
+		pairing_host.accounts().clone(),
 		pairing_host.session().clone(),
 		product,
 	)
@@ -4990,7 +4936,7 @@ fn placed_avatars(avatars: Vec<crate::platform::PlacedAvatar>) -> crate::platfor
 
 /// Place as a v0.1 caller, answered as the dispatcher answers one.
 fn place_avatars(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	request: v01::HostProfilePlaceContactAvatarsRequest,
 ) -> Result<HostProfilePlaceContactAvatarsResponse, CallError<HostProfilePlaceContactAvatarsError>>
 {
@@ -5009,7 +4955,7 @@ fn place_avatars(
 
 /// Place as a v0.2 caller, which may add the user's own avatar.
 fn place_profile_avatars(
-	host: &ProductRuntimeHost,
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
 	request: v02::HostProfilePlaceContactAvatarsRequest,
 ) -> Result<HostProfilePlaceContactAvatarsResponse, CallError<HostProfilePlaceContactAvatarsError>>
 {
@@ -5171,7 +5117,7 @@ fn profile_session_change_clears_and_forgets_a_stationary_peer_avatar() {
 	assert_eq!(avatars.wait_for(2)[1], ("egui-chat.dot".into(), placed_avatars(Vec::new()),));
 	host.test_session_state()
 		.set_session(SessionInfo { public_key: WALLET, ..session_info() });
-	let spawner: crate::Spawner = Arc::new(futures::executor::block_on);
+	let spawner = crate::Spawner::with_test_scheduler(futures::executor::block_on);
 	host.connection.services.contact_avatars.redraw_owner(owner, &spawner);
 	assert_eq!(avatars.placements().len(), 2);
 }
@@ -6735,7 +6681,9 @@ fn showing_overlay(
 	answer: futures::channel::oneshot::Receiver<crate::platform::FundingPresentOutcome>,
 ) -> (
 	String,
-	std::thread::JoinHandle<Result<crate::host_logic::funding::FundingSession, super::funding::OpenFundingError>>,
+	std::thread::JoinHandle<
+		Result<crate::host_logic::funding::FundingSession, super::funding::OpenFundingError>,
+	>,
 ) {
 	let platform = GatedFundingPlatform::new(services, Some(answer));
 	assert!(services.funding().install_platform(platform.clone()));
@@ -7204,7 +7152,7 @@ fn jam_peers_not_granted() -> CallError<HostJamPeerTransportDialError> {
 fn jam_peer_dials_follow_the_stored_decision_without_prompting() {
 	futures::executor::block_on(async {
 		let platform = stub_platform();
-		let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
 		for (genesis, status) in [
 			([0x11; 32], PermissionAuthorizationStatus::Authorized),
 			([0x22; 32], PermissionAuthorizationStatus::Denied),
@@ -7241,7 +7189,7 @@ fn an_undetermined_genesis_prompts_once_per_execution() {
 		});
 		// A light client dialing six validators at once is asked once, and a
 		// one-use answer covers the rest of the execution.
-		let first = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let first = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
 		let dials =
 			futures::future::join_all((0..6).map(|_| first.connection.require_jam_peers(genesis)))
 				.await;
@@ -7250,9 +7198,9 @@ fn an_undetermined_genesis_prompts_once_per_execution() {
 
 		// The next execution holds no one-use grant, so it asks again; a
 		// lasting answer is persisted for the product and not asked again.
-		let second = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let second = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
 		assert_eq!(second.connection.require_jam_peers(genesis).await, Ok(()));
-		let third = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let third = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
 		assert_eq!(third.connection.require_jam_peers(genesis).await, Ok(()));
 
 		assert_eq!(
@@ -7270,7 +7218,7 @@ fn jam_peer_one_time_grant_is_revoked_by_canonical_permission_authority() {
 			remote_permission_decisions: Mutex::new([PermissionDecision::AllowOnce].into()),
 			..Default::default()
 		});
-		let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
 		assert_eq!(host.connection.require_jam_peers(genesis).await, Ok(()));
 
 		host.connection
@@ -7299,7 +7247,7 @@ fn each_genesis_is_a_separate_jam_peers_decision() {
 			),
 			..Default::default()
 		});
-		let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
 
 		assert_eq!(host.connection.require_jam_peers(granted).await, Ok(()));
 		// A grant for one chain says nothing about another: it prompts, and
@@ -8036,7 +7984,7 @@ fn notification_activation_unsupported_does_not_request_permission() {
 		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
 		..Default::default()
 	});
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
 	let cx = CallContext::default();
 	let unsupported =
 		v01::GenericError { reason: "notification activation is unsupported".to_string() };
@@ -8081,7 +8029,7 @@ fn notification_activation_rejects_oversized_platform_batch() {
 			}),
 			..Default::default()
 		});
-		let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
 		let response =
 			futures::executor::block_on(host.activation_events(
 				&CallContext::default(),
@@ -8354,7 +8302,7 @@ fn get_account_answers_when_host_storage_never_returns() {
 	let host = ProductRuntimeHost::new(
 		Arc::new(StubPlatform { core_storage_pending: true, ..Default::default() }),
 		runtime_config("myapp.dot"),
-		test_spawner(),
+		crate::Spawner::for_test(),
 	);
 	host.test_session_state().set_session(sso_session_info());
 	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
@@ -8978,7 +8926,7 @@ fn get_user_id_rejects_a_cached_name_after_owner_changes_during_consent() {
 			identity_disclosure_confirmation_gate: parking_lot::Mutex::new(Some(gate)),
 			..Default::default()
 		});
-		let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+		let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
 		let original = session_info();
 		install_pairing_session(&host, original.clone());
 		let cx = CallContext::default();
@@ -9008,7 +8956,7 @@ fn get_user_id_accepts_refreshed_names_for_the_same_pairing_identity() {
 			identity_disclosure_confirmation_gate: parking_lot::Mutex::new(Some(gate)),
 			..Default::default()
 		});
-		let host = ProductRuntimeHost::new_compat(platform, test_spawner());
+		let host = ProductRuntimeHost::new_compat(platform, crate::Spawner::for_test());
 		let mut session = session_info();
 		session.full_username = None;
 		session.lite_username = None;
@@ -9034,17 +8982,21 @@ fn get_user_id_local_consent_respects_product_and_account_revocation() {
 			identity_disclosure_confirmation_gate: parking_lot::Mutex::new(Some(gate)),
 			..Default::default()
 		});
-		let mut host = contacts_host("seity.dot", platform, None, false);
-		let authority = SigningHostRole::new(host.connection.services.clone(), "dot".into(), None);
-		futures::executor::block_on(authority.activate_local_session(vec![0xAB; 16])).unwrap();
+		let (host_config, _) = runtime_config("seity.dot");
+		let services = RuntimeServices::new(
+			platform as Arc<dyn Platform>,
+			host_config.host.host_info.clone(),
+			host_config.stack.clone(),
+			Spawner::for_test(),
+		);
+		let authority = SigningHost::new(services.clone(), None);
+		futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+			.unwrap();
 		let state = authority.session_state();
 		let mut session = state.current().unwrap();
 		session.full_username = Some("alice.dot".into());
 		state.set_session(session);
-		host.accounts = ProductAccounts::new(authority.clone(), host.connection.product.clone());
-		host.host_session = authority.clone();
-		Arc::get_mut(&mut host.connection).expect("unshared fixture").session_state =
-			authority.session_state();
+		let host = product_runtime_for(services, authority.clone(), "seity.dot");
 		let cx = CallContext::default();
 		let mut disclosure = Box::pin(host.get_user_id(&cx, HostGetUserIdRequest::V1));
 		assert!(disclosure.as_mut().now_or_never().is_none());
@@ -10084,7 +10036,7 @@ fn resource_allocation_rejects_without_session() {
 #[test]
 fn resource_allocation_remembers_denial_without_provisioning() {
 	let platform = stub_platform();
-	let host = ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+	let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	futures::executor::block_on(async {
 		let response = ResourceAllocation::request(
@@ -11828,23 +11780,8 @@ fn scanner_host_for(
 	let services = RuntimeServices::new(
 		stub_platform() as Arc<dyn Platform>,
 		host_config.host.host_info.clone(),
-<<<<<<< ours
 		host_config.stack.clone(),
 		Spawner::for_test(),
-||||||| base
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-		None,
-=======
-		host_config.people_chain_genesis_hash,
-		host_config.bulletin_chain_genesis_hash,
-		host_config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-		None,
-		None,
->>>>>>> theirs
 	);
 	if let Some(scanner) = scanner {
 		services.install_scanner_platform(scanner);
@@ -12161,11 +12098,12 @@ const RAMP_MANIFEST: &str = r#"{"$v":1,"appVersion":[1,0,0],"kind":"worker","ent
 
 /// Offer `provider_id` as a funding provider publishing `manifest`.
 fn offer_provider(services: &Arc<RuntimeServices>, provider_id: &str, manifest: &str) {
-	services
-		.set_funding_providers(vec![crate::host_logic::funding_providers::FundingProviderEntry {
+	services.set_funding_providers(vec![
+		crate::host_logic::funding_providers::FundingProviderEntry {
 			product_id: ProductId::for_test(provider_id),
 			worker_manifest: Some(manifest.to_string()),
-		}]);
+		},
+	]);
 }
 
 /// A provider's worker connection, signed in.
@@ -13266,15 +13204,14 @@ fn quotes_resolve_row_by_row_and_a_silent_provider_times_out() {
 	let platform =
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_platform(platform.clone()));
-	services
-		.set_funding_providers(
-			["ramp.dot", "slow.dot"]
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-				})
-				.to_vec(),
-		);
+	services.set_funding_providers(
+		["ramp.dot", "slow.dot"]
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -13342,11 +13279,12 @@ fn quotes_resolve_row_by_row_and_a_silent_provider_times_out() {
 fn an_ask_without_a_country_takes_the_detected_one() {
 	let services = funding_services();
 	assert!(services.funding().install_platform(RecordingFundingPlatform::in_country("pt")));
-	services
-		.set_funding_providers(vec![crate::host_logic::funding_providers::FundingProviderEntry {
+	services.set_funding_providers(vec![
+		crate::host_logic::funding_providers::FundingProviderEntry {
 			product_id: ProductId::for_test("ramp.dot"),
 			worker_manifest: Some(RAMP_MANIFEST.to_string()),
-		}]);
+		},
+	]);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -13389,15 +13327,14 @@ fn the_quote_list_marks_the_best_and_refreshes_until_a_provider_is_chosen() {
 	let platform =
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_platform(platform.clone()));
-	services
-		.set_funding_providers(
-			["ramp.dot", "cheap.dot"]
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-				})
-				.to_vec(),
-		);
+	services.set_funding_providers(
+		["ramp.dot", "cheap.dot"]
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -13509,11 +13446,12 @@ fn a_provider_listed_while_quotes_are_watched_is_asked_at_once() {
 			.is_some_and(|rows| rows.is_empty())),
 		"no provider listed yet"
 	);
-	services
-		.set_funding_providers(vec![crate::host_logic::funding_providers::FundingProviderEntry {
+	services.set_funding_providers(vec![
+		crate::host_logic::funding_providers::FundingProviderEntry {
 			product_id: ProductId::for_test("ramp.dot"),
 			worker_manifest: Some(RAMP_MANIFEST.to_string()),
-		}]);
+		},
+	]);
 
 	let rows = shown_when(&services, &intent, |rows| {
 		rows.iter()
@@ -13577,15 +13515,14 @@ fn auto_start_session() -> (Arc<RuntimeServices>, Arc<RecordingFundingPlatform>,
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_feed(platform.clone()));
 	assert!(services.funding().install_platform(platform.clone()));
-	services
-		.set_funding_providers(
-			["ramp.dot", "slow.dot"]
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-				})
-				.to_vec(),
-		);
+	services.set_funding_providers(
+		["ramp.dot", "slow.dot"]
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -13952,8 +13889,7 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 		product_id: ProductId::for_test(provider_id),
 		worker_manifest: Some(RAMP_MANIFEST.to_string()),
 	};
-	services
-		.set_funding_providers(vec![entry("ramp.dot"), entry("other.dot")]);
+	services.set_funding_providers(vec![entry("ramp.dot"), entry("other.dot")]);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -14009,17 +13945,16 @@ fn quotes_ask_providers_routing_the_rail_and_learn_what_they_serve() {
 			.replace(r#""assets":["EUR"]}"#, r#""assets":["EUR"],"countries":["DE"]}"#);
 		let crypto_only =
 			RAMP_MANIFEST.replace(r#"{"mode":"CARD","directions":["In"],"assets":["EUR"]},"#, "");
-		services
-			.set_funding_providers(vec![
-				crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test("ramp.dot"),
-					worker_manifest: Some(germany_only),
-				},
-				crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test("chain.dot"),
-					worker_manifest: Some(crypto_only),
-				},
-			]);
+		services.set_funding_providers(vec![
+			crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test("ramp.dot"),
+				worker_manifest: Some(germany_only),
+			},
+			crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test("chain.dot"),
+				worker_manifest: Some(crypto_only),
+			},
+		]);
 		let intent = futures::executor::block_on(services.open_funding(
 			None,
 			new_intent(),
@@ -14739,7 +14674,7 @@ fn product_account_source() -> v01::PaymentTopUpSource {
 
 fn paired_top_up_host(
 	result: crate::host_internal::sso_messages::PaymentTopUpResponse,
-) -> (ProductRuntimeHost, Arc<StubPlatform>) {
+) -> (ProductRuntimeHost<RemoteAccountHolder>, Arc<StubPlatform>) {
 	let session = sso_session_info();
 	let platform = Arc::new(StubPlatform {
 		sso_response_script: Some(sso_success_response_script(
@@ -14754,8 +14689,11 @@ fn paired_top_up_host(
 		)),
 		..Default::default()
 	});
-	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("wallet.dot"), test_spawner());
+	let host = ProductRuntimeHost::new(
+		platform.clone(),
+		runtime_config("wallet.dot"),
+		crate::Spawner::for_test(),
+	);
 	install_pairing_session(&host, session);
 	(host, platform)
 }
@@ -16116,15 +16054,14 @@ fn a_session_ended_while_workers_start_lets_its_worker_go() {
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	let first = served_session(&before, 10);
-	before
-		.set_funding_providers(
-			["ramp.dot", "other.dot"]
-				.map(|provider| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(provider),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-				})
-				.to_vec(),
-		);
+	before.set_funding_providers(
+		["ramp.dot", "other.dot"]
+			.map(|provider| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(provider),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let second = futures::executor::block_on(before.open_funding(
 		None,
 		new_intent(),
@@ -16532,16 +16469,15 @@ fn an_ask_holds_a_bounded_number_of_workers_at_once() {
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	let providers: Vec<String> = (0..12).map(|index| format!("ramp{index}.dot")).collect();
-	services
-		.set_funding_providers(
-			providers
-				.iter()
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-				})
-				.collect(),
-		);
+	services.set_funding_providers(
+		providers
+			.iter()
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.collect(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -16882,7 +16818,8 @@ fn provider_frames_report_their_lifecycle() {
 			)
 		})
 		.collect();
-	let row = |name: &str, target: &str, value| (format!("truapi.funding.{name}"), text(target), value);
+	let row =
+		|name: &str, target: &str, value| (format!("truapi.funding.{name}"), text(target), value);
 	assert_eq!(
 		frames,
 		[

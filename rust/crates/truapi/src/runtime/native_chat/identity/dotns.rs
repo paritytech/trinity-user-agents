@@ -285,6 +285,18 @@ mod tests {
 			}
 			Ok(word)
 		}
+
+		async fn views(
+			&mut self,
+			dest: &[u8; 20],
+			inputs: Vec<Vec<u8>>,
+		) -> Vec<Result<Vec<u8>, EvmContractError>> {
+			let mut outputs = Vec::with_capacity(inputs.len());
+			for input in inputs {
+				outputs.push(self.view(dest, input).await);
+			}
+			outputs
+		}
 	}
 
 	#[test]

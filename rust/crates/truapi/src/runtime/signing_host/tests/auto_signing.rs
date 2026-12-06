@@ -336,7 +336,8 @@ fn a_kept_key_proof_finished_after_a_product_reset_is_refused() {
 	futures::pin_mut!(proof);
 	assert!(proof.as_mut().now_or_never().is_none(), "the proof waits on its ring");
 
-	activation.clear_product_state(&ProductId::for_test("myapp.dot"));
+	futures::executor::block_on(activation.clear_product_state(&ProductId::for_test("myapp.dot")))
+		.unwrap();
 	release.send(()).unwrap();
 
 	assert_eq!(

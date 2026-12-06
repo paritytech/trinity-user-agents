@@ -4,12 +4,12 @@ use super::{
 	ProductConnection,
 	allowances::{AllowanceResource, current_unix_secs},
 	authority::{
-		PaymentTopUpAuthorityError, ProductDeviceChatAuthorityError,
-		ProductDeviceChatAuthorityRequest, WalletServices,
 		AccountCaller, AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation,
 		Allowance, AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
-		CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest, SignRawAuthorityRequest,
-		StatementStoreAllowanceKey, SubtreeResolution,
+		CreateTransactionAuthorityRequest, PaymentTopUpAuthorityError,
+		ProductDeviceChatAuthorityError, ProductDeviceChatAuthorityRequest,
+		SignPayloadAuthorityRequest, SignRawAuthorityRequest, StatementStoreAllowanceKey,
+		SubtreeResolution, WalletServices,
 	},
 	host_grants::{HostGrantGuard, HostGrantStore},
 	product_consent::ProductConsent,
@@ -180,7 +180,8 @@ impl<H: AccountHolder> HostAccounts<H> {
 		session: &AuthoritySession,
 		request: ProductDeviceChatAuthorityRequest,
 	) -> Result<api::HostProductDeviceChatResponse, ProductDeviceChatAuthorityError> {
-		let services = self.wallet_services().ok_or(ProductDeviceChatAuthorityError::Disconnected)?;
+		let services =
+			self.wallet_services().ok_or(ProductDeviceChatAuthorityError::Disconnected)?;
 		services.product_device_chat(cx, session, request).await
 	}
 
@@ -209,7 +210,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 		product_id: &ProductId,
 		peer_identity: [u8; 32],
 	) -> Option<String> {
-		self.wallet_services()?.contact_username(session, product_id, peer_identity).await
+		self.wallet_services()?
+			.contact_username(session, product_id, peer_identity)
+			.await
 	}
 
 	/// This runtime's account-access decisions and operation reviews.
@@ -840,7 +843,13 @@ impl<H: AccountHolder> HostAccounts<H> {
 		let grant = self.grants.auto_signing_key(&current, &product.product_id).await?;
 		self.holder.require_current_session(session)?;
 		let product_id = &product.product_id;
-		Ok(grant.map(|grant| KeptSigningKey { accounts: self, session, product_id, grant, account }))
+		Ok(grant.map(|grant| KeptSigningKey {
+			accounts: self,
+			session,
+			product_id,
+			grant,
+			account,
+		}))
 	}
 
 	/// Sign with a kept product key, or confirm with the user and ask the holder.

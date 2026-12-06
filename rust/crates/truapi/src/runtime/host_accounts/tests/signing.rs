@@ -52,7 +52,8 @@ fn keeps_auto_signing(authority: &SigningHost, product_id: &str) -> bool {
 fn product_clear_revokes_only_current_activation_grant_and_fences_stale_work() {
 	let platform =
 		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
-	let (services, authority) = signing_runtime_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
+	let (services, authority) =
+		signing_runtime_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.unwrap();
 	let authority_session = authority.accounts().current_session().unwrap();
@@ -68,7 +69,7 @@ fn product_clear_revokes_only_current_activation_grant_and_fences_stale_work() {
 	.unwrap()
 	.unwrap();
 	let subtree = RootEntropy::new(ENTROPY).derive_product_subtree_keypair(&myapp).unwrap();
-	authority.clear_product_state(&myapp);
+	futures::executor::block_on(authority.clear_product_state(&myapp)).unwrap();
 	let current_session = authority.accounts().current_session().unwrap();
 	let own = keeps_auto_signing(&authority, "myapp.dot");
 	let other = keeps_auto_signing(&authority, "other.dot");
@@ -91,7 +92,8 @@ fn product_clear_revokes_only_current_activation_grant_and_fences_stale_work() {
 fn a_product_reset_leaves_another_products_kept_key_signing() {
 	let platform =
 		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
-	let (services, authority) = signing_runtime_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
+	let (services, authority) =
+		signing_runtime_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.unwrap();
 	let products =
@@ -117,7 +119,7 @@ fn a_product_reset_leaves_another_products_kept_key_signing() {
 	};
 	let reset_key = kept_before_reset(reset, &reset_account);
 	let other_key = kept_before_reset(other, &other_account);
-	authority.clear_product_state(&reset.product_id);
+	futures::executor::block_on(authority.clear_product_state(&reset.product_id)).unwrap();
 	assert_eq!(
 		(
 			reset_key.sign_with(|_| Ok::<_, AuthorityError>(())),
@@ -135,7 +137,8 @@ fn product_reset_during_allocation_review_cannot_restore_native_grants() {
 		resource_allocation_confirmation_gate: std::sync::Mutex::new(Some(gate)),
 		..StubPlatform::default()
 	});
-	let (services, authority) = signing_runtime_on_asset_hub(platform.clone(), crate::test_support::UNSERVED_GENESIS);
+	let (services, authority) =
+		signing_runtime_on_asset_hub(platform.clone(), crate::test_support::UNSERVED_GENESIS);
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.unwrap();
 	let runtime = product_runtime_for(services, authority.clone(), PRODUCT_ID);
@@ -149,7 +152,8 @@ fn product_reset_during_allocation_review_cannot_restore_native_grants() {
 	);
 	futures::pin_mut!(allocation);
 	assert!(allocation.as_mut().now_or_never().is_none());
-	authority.clear_product_state(&ProductId::for_test("myapp.dot"));
+	futures::executor::block_on(authority.clear_product_state(&ProductId::for_test("myapp.dot")))
+		.unwrap();
 	release.send(()).unwrap();
 	let result = futures::executor::block_on(allocation);
 	let status = keeps_auto_signing(&authority, "myapp.dot");
@@ -262,12 +266,47 @@ fn clearing_a_product_forgets_only_its_key() {
 	remember(&signing_host, PRODUCT_ID, PERIOD);
 	remember(&signing_host, "other.dot", PERIOD);
 
-	signing_host.clear_product_state(&ProductId::for_test(PRODUCT_ID));
+	futures::executor::block_on(signing_host.clear_product_state(&ProductId::for_test(PRODUCT_ID)))
+		.unwrap();
 
 	assert_eq!(
 		(remembered(&signing_host, PRODUCT_ID), remembered(&signing_host, "other.dot")),
 		(None, Some(SECRET)),
 		"clearing a product's state must forget its key and keep the others"
+	);
+}
+
+/// A product reset fences only that product's allowance-cache commits begun
+/// before it; resetting an unrelated product leaves them valid.
+#[test]
+fn product_revocation_fences_allowance_cache_commits() {
+	let signing_host = active_signing_host(Arc::new(StubPlatform::default()));
+	let session = signing_host.session_state().current().unwrap();
+	let retain = |revision| {
+		futures::executor::block_on(signing_host.accounts().grants.retain_allowance(
+			&session,
+			revision,
+			&ProductId::for_test(PRODUCT_ID),
+			&Allowance::StatementStore { key: secret_key(), period: Some(PERIOD) },
+		))
+		.map(|_| ())
+	};
+	let stale_revision = grant_revision(signing_host.accounts());
+	futures::executor::block_on(signing_host.clear_product_state(&ProductId::for_test(PRODUCT_ID)))
+		.unwrap();
+	assert_eq!(
+		(retain(stale_revision), remembered(&signing_host, PRODUCT_ID)),
+		(Err(AuthorityError::Disconnected), None)
+	);
+
+	let fresh_revision = grant_revision(signing_host.accounts());
+	futures::executor::block_on(
+		signing_host.clear_product_state(&ProductId::for_test("unrelated.dot")),
+	)
+	.unwrap();
+	assert_eq!(
+		(retain(fresh_revision), remembered(&signing_host, PRODUCT_ID)),
+		(Ok(()), Some(SECRET))
 	);
 }
 
@@ -337,7 +376,8 @@ fn submit_answered(
 			.collect(),
 		..Default::default()
 	});
-	let (services, signing_host) = signing_runtime_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
+	let (services, signing_host) =
+		signing_runtime_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS);
 	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	remember(&signing_host, PRODUCT_ID, PERIOD);

@@ -23,10 +23,7 @@ use crate::{
 		},
 		session::SessionInfo,
 	},
-	runtime::{
-		dotns_lookup::DotnsLookup,
-		services::DotnsReads,
-	},
+	runtime::{dotns_lookup::DotnsLookup, services::DotnsReads},
 	session_usernames::SessionUsernames,
 };
 
@@ -222,8 +219,7 @@ async fn lookup_dotns_identity(
 	asset_hub_chain_genesis_hash: [u8; 32],
 	account_id: [u8; 32],
 ) -> Result<Option<DotnsIdentity>, IdentityLookupError> {
-	let mut lookup = DotnsLookup::at_best_block(chain, asset_hub_chain_genesis_hash)
-	.await?;
+	let mut lookup = DotnsLookup::at_best_block(chain, asset_hub_chain_genesis_hash).await?;
 	let Some(controller) = discover_pop_controller(&mut lookup).await? else {
 		return Err(IdentityLookupError::Unavailable(
 			"dotNS gateway is not deployed on the configured Asset Hub",
@@ -240,10 +236,9 @@ pub(super) async fn lookup_local_identity(
 	account: [u8; 32],
 ) -> Result<Option<DotnsIdentity>, String> {
 	let operation = async {
-		let mut lookup =
-			DotnsLookup::at_best_block(chain, genesis)
-				.await
-				.map_err(|error| error.reason())?;
+		let mut lookup = DotnsLookup::at_best_block(chain, genesis)
+			.await
+			.map_err(|error| error.reason())?;
 		let controller = discover_pop_controller(&mut lookup)
 			.await
 			.map_err(|error| error.reason())?

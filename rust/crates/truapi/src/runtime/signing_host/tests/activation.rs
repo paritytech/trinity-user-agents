@@ -9,50 +9,6 @@ fn pending_account_access_tracks_wallet_activation() {
 	use futures::FutureExt;
 	use truapi::versioned::account::HostAccountGetError;
 
-<<<<<<< ours
-	for change in ["lock", "reactivate", "reset"] {
-		let (release, gate) = futures::channel::oneshot::channel();
-		let platform = Arc::new(StubPlatform {
-			account_access_confirmation_gate: std::sync::Mutex::new(Some(gate)),
-			permission_confirmation_decisions: std::sync::Mutex::new(
-				[crate::platform::PermissionDecision::AllowOnce].into(),
-			),
-			..StubPlatform::default()
-		});
-		let (services, authority) = signing_runtime_with_platform(platform.clone());
-		futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
-			.unwrap();
-		let session = authority.accounts().current_session().unwrap();
-		let runtime = product_runtime(services, authority.clone());
-		let cx = CallContext::default();
-		let account = runtime.get_account(
-			&cx,
-			HostAccountGetRequest::V1(v01::HostAccountGetRequest {
-				product_account_id: v01::ProductAccountId {
-					dot_ns_identifier: ProductId::for_test("peopl.dot"),
-					derivation_index: v01::DerivationIndex::Index(0),
-||||||| base
-	for change in ["lock", "reactivate", "reset"] {
-		let (release, gate) = futures::channel::oneshot::channel();
-		let platform = Arc::new(StubPlatform {
-			account_access_confirmation_gate: std::sync::Mutex::new(Some(gate)),
-			permission_confirmation_decisions: std::sync::Mutex::new(
-				[crate::platform::PermissionDecision::AllowOnce].into(),
-			),
-			..StubPlatform::default()
-		});
-		let (services, authority) = signing_runtime_with_platform(platform.clone());
-		futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec())).unwrap();
-		let session = authority.current_session().unwrap();
-		let runtime = product_runtime(services, authority.clone());
-		let cx = CallContext::default();
-		let account = runtime.get_account(
-			&cx,
-			HostAccountGetRequest::V1(v01::HostAccountGetRequest {
-				product_account_id: v01::ProductAccountId {
-					dot_ns_identifier: ProductId::for_test("peopl.dot"),
-					derivation_index: v01::DerivationIndex::Index(0),
-=======
 	for change in ["lock", "reactivate", "switch", "reset"] {
 		for decision in [PermissionDecision::AllowOnce, PermissionDecision::AllowAlways] {
 			let (release, gate) = futures::channel::oneshot::channel();
@@ -62,9 +18,11 @@ fn pending_account_access_tracks_wallet_activation() {
 				..StubPlatform::default()
 			});
 			let (services, authority) = signing_runtime_with_platform(platform.clone());
-			futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
-				.unwrap();
-			let session = authority.current_session().unwrap();
+			futures::executor::block_on(
+				authority.activate_local_session(RootEntropy::new(ENTROPY)),
+			)
+			.unwrap();
+			let session = authority.accounts().current_session().unwrap();
 			let runtime = product_runtime(services, authority.clone());
 			let request = || {
 				HostAccountGetRequest::V1(v01::HostAccountGetRequest {
@@ -81,43 +39,17 @@ fn pending_account_access_tracks_wallet_activation() {
 			match change {
 				"lock" => futures::executor::block_on(authority.disconnect()),
 				"reactivate" => {
-					futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
-						.unwrap();
+					futures::executor::block_on(
+						authority.activate_local_session(RootEntropy::new(ENTROPY)),
+					)
+					.unwrap();
 				},
 				"switch" => {
-					futures::executor::block_on(authority.activate_local_session(vec![0xCD; 16]))
-						.unwrap();
->>>>>>> theirs
-				},
-<<<<<<< ours
-			}),
-		);
-		futures::pin_mut!(account);
-		assert!(account.as_mut().now_or_never().is_none());
-		match change {
-			"lock" => futures::executor::block_on(authority.disconnect()),
-			"reactivate" => {
-				futures::executor::block_on(
-					authority.activate_local_session(RootEntropy::new(ENTROPY)),
-				)
-				.unwrap();
-			},
-			"reset" => authority.clear_product_state(&ProductId::for_test("myapp.dot")),
-			_ => unreachable!(),
-||||||| base
-			}),
-		);
-		futures::pin_mut!(account);
-		assert!(account.as_mut().now_or_never().is_none());
-		match change {
-			"lock" => futures::executor::block_on(authority.disconnect()),
-			"reactivate" => {
-				futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
+					futures::executor::block_on(
+						authority.activate_local_session(RootEntropy::new([0xCD; 16])),
+					)
 					.unwrap();
-			},
-			"reset" => authority.clear_product_state(&ProductId::for_test("myapp.dot")),
-			_ => unreachable!(),
-=======
+				},
 				"reset" => futures::executor::block_on(
 					authority.clear_product_state(&ProductId::for_test("myapp.dot")),
 				)
@@ -133,7 +65,7 @@ fn pending_account_access_tracks_wallet_activation() {
 			assert_eq!(
 				(
 					futures::executor::block_on(account).map(|_| ()),
-					authority.current_session().map(|current| current.validation_id) ==
+					authority.accounts().current_session().map(|current| current.validation_id) ==
 						Some(session.validation_id),
 					platform.account_access_reviews.lock().unwrap().len(),
 				),
@@ -154,8 +86,10 @@ fn pending_account_access_tracks_wallet_activation() {
 
 			// No late answer may authorize a new request, even with the same wallet.
 			if change == "lock" {
-				futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
-					.unwrap();
+				futures::executor::block_on(
+					authority.activate_local_session(RootEntropy::new(ENTROPY)),
+				)
+				.unwrap();
 			}
 			*platform.permission_confirmation_decisions.lock().unwrap() =
 				[PermissionDecision::Deny].into();
@@ -184,18 +118,22 @@ fn account_consent_rejects_an_activation_replaced_before_its_first_poll() {
 				..StubPlatform::default()
 			});
 			let (_services, authority) = signing_runtime_with_platform(platform.clone());
-			futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
-				.unwrap();
-			let session = authority.current_session().unwrap();
+			futures::executor::block_on(
+				authority.activate_local_session(RootEntropy::new(ENTROPY)),
+			)
+			.unwrap();
+			let session = authority.accounts().current_session().unwrap();
 			let requester = ProductId::for_test("myapp.dot");
 			let target = ProductId::for_test("peopl.dot");
-			let is_current = || authority.session_is_current(&session, None);
-			let consent = authority.consent();
+			let is_current = || authority.accounts().session_is_current(&session);
+			let consent = authority.accounts().consent();
 			let pending =
 				consent.account_access(&requester, &target, platform.as_ref(), &is_current);
 
-			futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec()))
-				.unwrap();
+			futures::executor::block_on(
+				authority.activate_local_session(RootEntropy::new(ENTROPY)),
+			)
+			.unwrap();
 			assert!(matches!(
 				futures::executor::block_on(pending),
 				Err(AccountAccessError::Superseded),
@@ -212,56 +150,19 @@ fn account_consent_rejects_an_activation_replaced_before_its_first_poll() {
 				PermissionAuthorizationStatus::NotDetermined,
 			);
 
-			let current = authority.current_session().unwrap();
+			let current = authority.accounts().current_session().unwrap();
 			assert_eq!(
 				futures::executor::block_on(consent.account_access(
 					&requester,
 					&target,
 					platform.as_ref(),
-					|| authority.session_is_current(&current, None),
+					|| authority.accounts().session_is_current(&current),
 				))
 				.unwrap(),
 				PermissionAuthorizationStatus::Authorized,
 			);
 			assert_eq!(platform.account_access_reviews.lock().unwrap().len(), 1);
->>>>>>> theirs
 		}
-<<<<<<< ours
-		release.send(()).unwrap();
-		let expected = if change == "reset" {
-			Ok(())
-		} else {
-			Err(CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected)))
-		};
-		assert_eq!(
-			(
-				futures::executor::block_on(account).map(|_| ()),
-				authority.accounts().current_session().map(|current| current.validation_id) ==
-					Some(session.validation_id),
-				platform.account_access_reviews.lock().unwrap().len(),
-			),
-			(expected, change == "reset", 1),
-			"{change}",
-		);
-||||||| base
-		release.send(()).unwrap();
-		let expected = if change == "reset" {
-			Ok(())
-		} else {
-			Err(CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected)))
-		};
-		assert_eq!(
-			(
-				futures::executor::block_on(account).map(|_| ()),
-				authority.current_session().map(|current| current.validation_id) ==
-					Some(session.validation_id),
-				platform.account_access_reviews.lock().unwrap().len(),
-			),
-			(expected, change == "reset", 1),
-			"{change}",
-		);
-=======
->>>>>>> theirs
 	}
 }
 
@@ -275,62 +176,11 @@ fn a_local_session_projects_the_install_wide_device_key() {
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.unwrap();
 
-<<<<<<< ours
 	let install_secret = futures::executor::block_on(authority.device_encryption_secret()).unwrap();
 	let auth_states = platform.auth_states.lock().unwrap();
 	let Some(AuthState::Connected(ui_info)) = auth_states.last() else {
 		panic!("activation should end connected: {auth_states:?}");
 	};
-||||||| base
-	let (release, gate) = futures::channel::oneshot::channel();
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		resource_allocation_confirmation_gate: std::sync::Mutex::new(Some(gate)),
-		..StubPlatform::default()
-	});
-	let (services, authority) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec())).unwrap();
-	let runtime = product_runtime(services, authority.clone());
-	let cx = CallContext::default();
-	let allocation = ResourceAllocation::request(
-		&runtime,
-		&cx,
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	);
-	futures::pin_mut!(allocation);
-	assert!(allocation.as_mut().now_or_never().is_none());
-	authority.clear_product_state(&ProductId::for_test("myapp.dot"));
-	release.send(()).unwrap();
-	let result = futures::executor::block_on(allocation);
-	let status = keeps_auto_signing(&authority, "myapp.dot");
-=======
-	let (release, gate) = futures::channel::oneshot::channel();
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		resource_allocation_confirmation_gate: std::sync::Mutex::new(Some(gate)),
-		..StubPlatform::default()
-	});
-	let (services, authority) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec())).unwrap();
-	let runtime = product_runtime(services, authority.clone());
-	let cx = CallContext::default();
-	let allocation = ResourceAllocation::request(
-		&runtime,
-		&cx,
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	);
-	futures::pin_mut!(allocation);
-	assert!(allocation.as_mut().now_or_never().is_none());
-	futures::executor::block_on(authority.clear_product_state(&ProductId::for_test("myapp.dot")))
-		.unwrap();
-	release.send(()).unwrap();
-	let result = futures::executor::block_on(allocation);
-	let status = keeps_auto_signing(&authority, "myapp.dot");
->>>>>>> theirs
 	assert_eq!(
 		(
 			ui_info.device_enc_public_key,
@@ -365,50 +215,6 @@ fn an_active_session_keeps_its_device_key() {
 /// Allow once lasts for the activation, as in release 0.30, for an account read
 /// and for ring-key access alike, and neither survives lifecycle changes.
 #[test]
-<<<<<<< ours
-fn lock_wallet_switch_and_product_reset_forget_allow_once() {
-	let platform = Arc::new(StubPlatform {
-		permission_confirmation_decisions: std::sync::Mutex::new(
-			[crate::platform::PermissionDecision::AllowOnce; 4].into(),
-		),
-		..StubPlatform::default()
-	});
-	let (services, authority) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
-		.unwrap();
-	let runtime = product_runtime(services, authority.clone());
-	let prompts_after_request = || {
-		futures::executor::block_on(runtime.get_account(
-			&CallContext::default(),
-			HostAccountGetRequest::V1(v01::HostAccountGetRequest {
-				product_account_id: v01::ProductAccountId {
-					dot_ns_identifier: ProductId::for_test("peopl.dot"),
-					derivation_index: v01::DerivationIndex::Index(0),
-				},
-			}),
-		))
-||||||| base
-fn lock_wallet_switch_and_product_reset_forget_allow_once() {
-	let platform = Arc::new(StubPlatform {
-		permission_confirmation_decisions: std::sync::Mutex::new(
-			[crate::platform::PermissionDecision::AllowOnce; 4].into(),
-		),
-		..StubPlatform::default()
-	});
-	let (services, authority) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec())).unwrap();
-	let runtime = product_runtime(services, authority.clone());
-	let prompts_after_request = || {
-		futures::executor::block_on(runtime.get_account(
-			&CallContext::default(),
-			HostAccountGetRequest::V1(v01::HostAccountGetRequest {
-				product_account_id: v01::ProductAccountId {
-					dot_ns_identifier: ProductId::for_test("peopl.dot"),
-					derivation_index: v01::DerivationIndex::Index(0),
-				},
-			}),
-		))
-=======
 fn account_access_allow_once_lasts_for_the_activation() {
 	for retained in [false, true] {
 		let platform = Arc::new(StubPlatform {
@@ -418,17 +224,18 @@ fn account_access_allow_once_lasts_for_the_activation() {
 			..StubPlatform::default()
 		});
 		let (services, authority) = signing_runtime_with_platform(platform.clone());
-		futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec())).unwrap();
+		futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+			.unwrap();
 		let runtime = product_runtime(services, authority.clone());
 		let prompts_after_request = || {
 			if retained {
-				let session = authority.current_session().unwrap();
+				let session = authority.accounts().current_session().unwrap();
 				assert_eq!(
-					futures::executor::block_on(authority.consent().account_access(
+					futures::executor::block_on(authority.accounts().consent().account_access(
 						&ProductId::for_test("myapp.dot"),
 						&ProductId::for_test("peopl.dot"),
 						platform.as_ref(),
-						|| authority.session_is_current(&session, None),
+						|| authority.accounts().session_is_current(&session),
 					))
 					.unwrap(),
 					crate::platform::PermissionAuthorizationStatus::Authorized,
@@ -449,46 +256,19 @@ fn account_access_allow_once_lasts_for_the_activation() {
 		};
 		let mut prompts = vec![prompts_after_request(), prompts_after_request()];
 		futures::executor::block_on(authority.disconnect());
-		futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec())).unwrap();
+		futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+			.unwrap();
 		prompts.push(prompts_after_request());
-		futures::executor::block_on(authority.activate_local_session(vec![0xCD; 16])).unwrap();
+		futures::executor::block_on(authority.activate_local_session(RootEntropy::new([0xCD; 16])))
+			.unwrap();
 		prompts.push(prompts_after_request());
 		futures::executor::block_on(
 			authority.clear_product_state(&ProductId::for_test("myapp.dot")),
 		)
->>>>>>> theirs
 		.unwrap();
-<<<<<<< ours
-		platform.account_access_reviews.lock().unwrap().len()
-	};
-	let mut prompts = vec![prompts_after_request(), prompts_after_request()];
-	futures::executor::block_on(authority.disconnect());
-	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
-		.unwrap();
-	prompts.push(prompts_after_request());
-	futures::executor::block_on(authority.activate_local_session(RootEntropy::new([0xCD; 16])))
-		.unwrap();
-	prompts.push(prompts_after_request());
-	authority.clear_product_state(&ProductId::for_test("myapp.dot"));
-	prompts.push(prompts_after_request());
-	assert_eq!(prompts, vec![1, 1, 2, 3, 4]);
-||||||| base
-		platform.account_access_reviews.lock().unwrap().len()
-	};
-	let mut prompts = vec![prompts_after_request(), prompts_after_request()];
-	futures::executor::block_on(authority.disconnect());
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec())).unwrap();
-	prompts.push(prompts_after_request());
-	futures::executor::block_on(authority.activate_local_session(vec![0xCD; 16])).unwrap();
-	prompts.push(prompts_after_request());
-	authority.clear_product_state(&ProductId::for_test("myapp.dot"));
-	prompts.push(prompts_after_request());
-	assert_eq!(prompts, vec![1, 1, 2, 3, 4]);
-=======
 		prompts.push(prompts_after_request());
 		assert_eq!(prompts, vec![1, 1, 2, 3, 4], "retained ring-key access: {retained}");
 	}
->>>>>>> theirs
 }
 
 /// Senders seal `Static` cheques to the user's chat key, so the static receive

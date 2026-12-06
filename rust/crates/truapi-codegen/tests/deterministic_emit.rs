@@ -19,8 +19,8 @@ fn nightly_toolchain() -> String {
 
 /// Build the protocol definitions with the same nightly used by codegen.
 fn produce_rustdoc_json(workspace_root: &Path) -> PathBuf {
-	let target_dir = workspace_root
-		.join("target/codegen-test-rustdoc/truapi_--no-default-features_--features_host-api");
+	let target_dir =
+		workspace_root.join("target/codegen-test-rustdoc/truapi_--no-default-features");
 	let toolchain = nightly_toolchain();
 	let output = Command::new("cargo")
 		.arg(format!("+{toolchain}"))
@@ -29,8 +29,6 @@ fn produce_rustdoc_json(workspace_root: &Path) -> PathBuf {
 			"-p",
 			"truapi",
 			"--no-default-features",
-			"--features",
-			"host-api",
 			"--target-dir",
 		])
 		.arg(&target_dir)

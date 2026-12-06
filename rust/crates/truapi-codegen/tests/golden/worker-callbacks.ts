@@ -20,6 +20,8 @@ export const CALLBACK_NAMES = [
   "contacts",
   "pickContact",
   "contactUsernames",
+  "pickContacts",
+  "placeContactLabels",
   "readCoreStorage",
   "writeCoreStorage",
   "clearCoreStorage",
@@ -56,6 +58,9 @@ export const CALLBACK_NAMES = [
   "write",
   "clear",
   "clearProduct",
+  "presentProfile",
+  "presentContactProfile",
+  "placeContactAvatars",
   "scanCode",
   "confirmPermission",
   "confirmUserAction",
@@ -98,6 +103,15 @@ function rawCallbacks(
     | "clearCoreStorage"
     | "transactionExtensionVersions"
     | "featureSupported"
+    | "allowedHopEndpoints"
+    | "localizeTimestamps"
+    | "pickChatFiles"
+    | "readChatFile"
+    | "releaseChatFile"
+    | "beginChatFileExport"
+    | "writeChatFileExport"
+    | "finishChatFileExport"
+    | "cancelChatFileExport"
     | "navigateTo"
     | "pushNotification"
     | "cancelNotification"
@@ -141,6 +155,46 @@ function rawCallbacks(
     featureSupported: (request) =>
       bridge.callbackRequest("featureSupported", [request]) as ReturnType<
         Required<RawCallbacks>["featureSupported"]
+      >,
+    allowedHopEndpoints: (bulletinGenesisHash) =>
+      bridge.callbackRequest("allowedHopEndpoints", [
+        bulletinGenesisHash,
+      ]) as ReturnType<Required<RawCallbacks>["allowedHopEndpoints"]>,
+    localizeTimestamps: (request) =>
+      bridge.callbackRequest("localizeTimestamps", [request]) as ReturnType<
+        Required<RawCallbacks>["localizeTimestamps"]
+      >,
+    pickChatFiles: (request) =>
+      bridge.callbackRequest("pickChatFiles", [request]) as ReturnType<
+        Required<RawCallbacks>["pickChatFiles"]
+      >,
+    readChatFile: (sourceId, offset, length) =>
+      bridge.callbackRequest("readChatFile", [
+        sourceId,
+        offset,
+        length,
+      ]) as ReturnType<Required<RawCallbacks>["readChatFile"]>,
+    releaseChatFile: (sourceId) =>
+      bridge.callbackRequest("releaseChatFile", [sourceId]) as ReturnType<
+        Required<RawCallbacks>["releaseChatFile"]
+      >,
+    beginChatFileExport: (request) =>
+      bridge.callbackRequest("beginChatFileExport", [request]) as ReturnType<
+        Required<RawCallbacks>["beginChatFileExport"]
+      >,
+    writeChatFileExport: (exportId, offset, data) =>
+      bridge.callbackRequest("writeChatFileExport", [
+        exportId,
+        offset,
+        data,
+      ]) as ReturnType<Required<RawCallbacks>["writeChatFileExport"]>,
+    finishChatFileExport: (exportId) =>
+      bridge.callbackRequest("finishChatFileExport", [exportId]) as ReturnType<
+        Required<RawCallbacks>["finishChatFileExport"]
+      >,
+    cancelChatFileExport: (exportId) =>
+      bridge.callbackRequest("cancelChatFileExport", [exportId]) as ReturnType<
+        Required<RawCallbacks>["cancelChatFileExport"]
       >,
     navigateTo: (url) =>
       bridge.callbackRequest("navigateTo", [url]) as ReturnType<
@@ -304,7 +358,14 @@ function coinageWalletRawCallbacks(
 function contactsRawCallbacks(
   bridge: WorkerCallbackBridge,
 ): Required<
-  Pick<RawCallbacks, "contacts" | "pickContact" | "contactUsernames">
+  Pick<
+    RawCallbacks,
+    | "contacts"
+    | "pickContact"
+    | "contactUsernames"
+    | "pickContacts"
+    | "placeContactLabels"
+  >
 > {
   return {
     contacts: (lookup) =>
@@ -319,6 +380,16 @@ function contactsRawCallbacks(
       bridge.callbackRequest("contactUsernames", [product]) as ReturnType<
         Required<RawCallbacks>["contactUsernames"]
       >,
+    pickContacts: (product, selection) =>
+      bridge.callbackRequest("pickContacts", [
+        product,
+        selection,
+      ]) as ReturnType<Required<RawCallbacks>["pickContacts"]>,
+    placeContactLabels: (product, placed) =>
+      bridge.callbackRequest("placeContactLabels", [
+        product,
+        placed,
+      ]) as ReturnType<Required<RawCallbacks>["placeContactLabels"]>,
   };
 }
 

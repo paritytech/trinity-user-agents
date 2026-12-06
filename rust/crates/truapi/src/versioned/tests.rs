@@ -17,9 +17,7 @@ truapi_macros::versioned_type! {
 	}
 
 	enum LaterMethodProbe { V2 => ProbeV2 }
-}
 
-truapi_macros::versioned_type! {
 	enum RetiredPrefixProbe {
 		V3 => ProbeV1,
 	}

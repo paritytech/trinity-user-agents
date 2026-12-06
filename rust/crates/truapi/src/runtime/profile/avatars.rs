@@ -59,7 +59,9 @@ impl<H: AccountHolder> PlacementAccounts for ProductPlacementAccounts<H> {
 	}
 
 	fn session_is_current(&self, session: &AuthoritySession) -> bool {
-		self.accounts.upgrade().is_some_and(|accounts| accounts.session_is_current(session))
+		self.accounts
+			.upgrade()
+			.is_some_and(|accounts| accounts.session_is_current(session))
 	}
 
 	fn contact_handle_key(
@@ -166,8 +168,10 @@ impl ContactAvatarPlacement {
 		request: HostProfilePlaceContactAvatarsRequest,
 		authority: Option<Arc<dyn PlacementAccounts>>,
 	) -> Result<(), HostProfilePlaceContactAvatarsError> {
-		let authority = authority
-			.map(|authority| PlacementAuthority { session: authority.current_session(), authority });
+		let authority = authority.map(|authority| PlacementAuthority {
+			session: authority.current_session(),
+			authority,
+		});
 		let generation = self
 			.services
 			.upgrade()
@@ -361,10 +365,14 @@ impl ContactAvatarPlacement {
 					.filter(|session| session.public_key == owner.root_public_key),
 			) {
 				if let Ok(handle_key) = authority.contact_handle_key(&session) {
-					let resolved =
-						resolve_contact_accounts(services, platform.as_ref(), &handle_key, &requested)
-							.await
-							.unwrap_or_default();
+					let resolved = resolve_contact_accounts(
+						services,
+						platform.as_ref(),
+						&handle_key,
+						&requested,
+					)
+					.await
+					.unwrap_or_default();
 					if authority.session_is_current(&session) { resolved } else { Vec::new() }
 				} else {
 					Vec::new()

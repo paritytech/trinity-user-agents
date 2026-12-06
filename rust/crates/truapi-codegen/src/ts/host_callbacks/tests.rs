@@ -183,5 +183,8 @@ fn host_callbacks_encode_and_decode_the_latest_registration_status() {
 	let adapter = fs::read_to_string(directory.path().join("host-callbacks-adapter.ts")).unwrap();
 	assert!(adapter.contains("ChatRoomRegistrationStatus.enc(await "), "{adapter}");
 	let bridge = crate::rust::generate_wasm_bridge(&platform, &api).unwrap();
-	assert!(bridge.contains("decode_bytes::<latest::ChatRoomRegistrationStatus>"), "{bridge}");
+	assert!(
+		bridge.contains("decode_bytes::<truapi::latest::ChatRoomRegistrationStatus>"),
+		"{bridge}"
+	);
 }

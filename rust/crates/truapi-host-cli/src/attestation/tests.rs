@@ -279,7 +279,7 @@ async fn serve_auth_retry(listener: TcpListener) -> Result<Vec<String>> {
 
 #[test]
 fn backend_auth_challenge_uses_the_network_uid() -> Result<()> {
-	let entropy = [17u8; 16];
+	let entropy = RootEntropy::new([17u8; 16]);
 	let challenge = b"candidate-bound challenge";
 	let paseo = BackendAuth::Entropy { entropy: &entropy, network_suffix: "paseo" };
 	let preview = BackendAuth::Entropy { entropy: &entropy, network_suffix: "testnet" };
@@ -287,7 +287,7 @@ fn backend_auth_challenge_uses_the_network_uid() -> Result<()> {
 	let preview_account = preview.sign_challenge(challenge)?.0;
 	assert_eq!(paseo_account, paseo.client_id()?);
 	assert_eq!(preview_account, preview.client_id()?);
-	assert_eq!(paseo_account, derive_identity_keypair(&entropy, "paseo")?.public.to_bytes(),);
+	assert_eq!(paseo_account, entropy.derive_identity_keypair("paseo")?.public.to_bytes(),);
 	assert_ne!(paseo_account, preview_account);
 	Ok(())
 }

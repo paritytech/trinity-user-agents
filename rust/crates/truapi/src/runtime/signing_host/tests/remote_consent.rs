@@ -173,8 +173,8 @@ fn payment_top_up_requires_current_wallet_session_without_chat_grants() {
 				v01::HostPaymentTopUpError::Unknown { .. }
 			)))
 		));
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
-		let session = authority.current_session().unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		let session = authority.accounts().current_session().unwrap();
 		// An active wallet reaches source validation, not a Chat/signing prompt.
 		assert_eq!(
 			runtime.top_up(&CallContext::default(), request()).await,
@@ -189,9 +189,10 @@ fn payment_top_up_requires_current_wallet_session_without_chat_grants() {
 		assert_eq!(platform.identity_disclosure_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
 		authority.disconnect().await;
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		assert_eq!(
 			authority
+				.accounts()
 				.payment_top_up(
 					&CallContext::default(),
 					&session,
@@ -215,9 +216,9 @@ fn concurrent_implicit_allowance_approval_reuses_the_new_grant() {
 	*platform.resource_allocation_confirmation_gate.lock().expect("gate") = Some(gate);
 	let (services, authority) = signing_runtime_with_platform(platform.clone());
 	futures::executor::block_on(async {
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let runtime = product_runtime(services, authority.clone());
-		let session = authority.current_session().unwrap();
+		let session = authority.accounts().current_session().unwrap();
 		let first = runtime.require_statement_store_allowance(&session, None);
 		futures::pin_mut!(first);
 		assert!(first.as_mut().now_or_never().is_none());
@@ -252,9 +253,9 @@ fn statement_allowance_decisions_survive_runtime_restart_and_remain_scoped() {
 	};
 	futures::executor::block_on(async {
 		let (services, authority) = signing_runtime_with_platform(platform.clone());
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let first = product_runtime(services, authority.clone());
-		let session = authority.current_session().unwrap();
+		let session = authority.accounts().current_session().unwrap();
 		first
 			.require_statement_store_allowance(&session, selector.clone())
 			.await
@@ -263,9 +264,9 @@ fn statement_allowance_decisions_survive_runtime_restart_and_remain_scoped() {
 		drop(authority);
 
 		let (services, authority) = signing_runtime_with_platform(platform.clone());
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let restarted = product_runtime(services.clone(), authority.clone());
-		let session = authority.current_session().unwrap();
+		let session = authority.accounts().current_session().unwrap();
 		restarted
 			.require_statement_store_allowance(&session, selector.clone())
 			.await
@@ -305,7 +306,7 @@ fn statement_allowance_decisions_survive_runtime_restart_and_remain_scoped() {
 		let other_artifact = ProductRuntimeHost::from_services(
 			services,
 			adapters,
-			authority.clone(),
+			authority.accounts().clone(),
 			authority,
 			ProductContext::new(ProductId::for_test("myapp.dot")),
 		);
@@ -369,9 +370,9 @@ fn explicit_statement_increases_each_prompt_and_initial_approval_also_grants_ens
 	});
 	let (services, authority) = signing_runtime_with_platform(platform.clone());
 	futures::executor::block_on(async {
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let runtime = product_runtime(services, authority.clone());
-		let session = authority.current_session().unwrap();
+		let session = authority.accounts().current_session().unwrap();
 		for expected_reviews in 1..=2 {
 			// Chain availability is independent of consent: a failed
 			// provisioning attempt must not force a second grant prompt.
@@ -404,7 +405,7 @@ fn cancelling_an_explicit_increase_preserves_the_implicit_allowance_grant() {
 	let platform = Arc::new(StubPlatform::default());
 	let (services, authority) = signing_runtime_with_platform(platform.clone());
 	futures::executor::block_on(async {
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let runtime = product_runtime(services, authority.clone());
 		let grant =
 			PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index: None };
@@ -431,7 +432,10 @@ fn cancelling_an_explicit_increase_preserves_the_implicit_allowance_grant() {
 			PermissionAuthorizationStatus::Authorized
 		);
 		runtime
-			.require_statement_store_allowance(&authority.current_session().unwrap(), None)
+			.require_statement_store_allowance(
+				&authority.accounts().current_session().unwrap(),
+				None,
+			)
 			.await
 			.unwrap();
 		assert_eq!(platform.resource_allocation_reviews.lock().expect("reviews").len(), 1);
@@ -452,7 +456,7 @@ fn administration_during_explicit_review_wins_over_the_confirmation() {
 		*platform.resource_allocation_confirmation_gate.lock().expect("gate") = Some(gate);
 		let (services, authority) = signing_runtime_with_platform(platform.clone());
 		futures::executor::block_on(async {
-			authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+			authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 			let runtime = product_runtime(services, authority);
 			let grant =
 				PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index: None };
@@ -498,13 +502,13 @@ fn statement_allowance_storage_failure_never_prompts_or_allocates() {
 	});
 	let (services, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
 	futures::executor::block_on(async {
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
 		adapters.platform = platform.clone();
 		let runtime = ProductRuntimeHost::from_services(
 			services,
 			adapters,
-			authority.clone(),
+			authority.accounts().clone(),
 			authority,
 			ProductContext::new(ProductId::for_test("myapp.dot")),
 		);
@@ -532,9 +536,9 @@ fn statement_consent_cannot_survive_same_account_reactivation() {
 		*platform.resource_allocation_confirmation_gate.lock().expect("gate lock") = Some(gate);
 		let (services, authority) = signing_runtime_with_platform(platform.clone());
 		futures::executor::block_on(async {
-			authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+			authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 			let runtime = product_runtime(services, authority.clone());
-			let session = authority.current_session().unwrap();
+			let session = authority.accounts().current_session().unwrap();
 			let consent = async {
 				if explicit {
 					ResourceAllocation::request(
@@ -556,7 +560,7 @@ fn statement_consent_cannot_survive_same_account_reactivation() {
 			futures::pin_mut!(consent);
 			assert!(consent.as_mut().now_or_never().is_none());
 			authority.disconnect().await;
-			authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+			authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 			release.send(()).unwrap();
 			assert!(consent.await.is_err());
 			assert_eq!(
@@ -581,7 +585,7 @@ fn lock_and_wallet_replacement_release_native_custody_and_fence_old_authority() 
 	futures::executor::block_on(async {
 		use truapi::latest::{HostProductDeviceChatError, HostProductDeviceChatRequest};
 		let (services, authority) = signing_runtime();
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		crate::host_internal::permissions::PermissionsService::new(
 			services.platform.as_ref(),
 			services.platform.as_ref(),
@@ -596,7 +600,7 @@ fn lock_and_wallet_replacement_release_native_custody_and_fence_old_authority() 
 		)
 		.await
 		.unwrap();
-		let session = authority.current_session().unwrap();
+		let session = authority.accounts().current_session().unwrap();
 		let context = authority.native_chat_context(&session).unwrap();
 		let first = authority
 			.native_chat
@@ -625,8 +629,8 @@ fn lock_and_wallet_replacement_release_native_custody_and_fence_old_authority() 
 			Err(HostProductDeviceChatError::NotConnected)
 		);
 
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
-		let session = authority.current_session().unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		let session = authority.accounts().current_session().unwrap();
 		let context = authority.native_chat_context(&session).unwrap();
 		let restored = authority
 			.native_chat
@@ -641,7 +645,7 @@ fn lock_and_wallet_replacement_release_native_custody_and_fence_old_authority() 
 		let wallet = authority.native_chat.wallet(&context).await.unwrap();
 		let lifetime = Arc::downgrade(&wallet);
 		drop(wallet);
-		authority.activate_local_session(vec![0xCD; 16]).await.unwrap();
+		authority.activate_local_session(RootEntropy::new([0xCD; 16])).await.unwrap();
 		assert!(lifetime.upgrade().is_none());
 		assert_eq!(context.require_current(), Err(HostProductDeviceChatError::NotConnected));
 	});
@@ -658,7 +662,7 @@ fn product_review_revalidation_preserves_unrelated_work_and_fences_revocation() 
 		*platform.resource_allocation_confirmation_gate.lock().unwrap() = Some(gate);
 		let (services, authority) = signing_runtime_with_platform(platform);
 		futures::executor::block_on(async {
-			authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+			authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 			let grant_owner = authority.session_state().current().unwrap();
 			let runtime = product_runtime(services, authority.clone());
 			let cx = CallContext::default();
@@ -689,7 +693,8 @@ fn product_review_revalidation_preserves_unrelated_work_and_fences_revocation() 
 				assert!(result.is_err(), "{change:?}: {result:?}");
 				assert!(
 					authority
-						.grants
+						.accounts()
+						.grants()
 						.auto_signing_key(&grant_owner, &ProductId::for_test("myapp.dot"),)
 						.await
 						.expect("kept keys are readable")
@@ -704,16 +709,17 @@ fn product_review_revalidation_preserves_unrelated_work_and_fences_revocation() 
 fn chat_context_rejects_logout_and_same_wallet_reactivation() {
 	futures::executor::block_on(async {
 		let (_, authority) = signing_runtime();
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
-		let session = authority.current_session().unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		let session = authority.accounts().current_session().unwrap();
 		let context = authority.native_chat_context(&session).unwrap();
 		assert!((context.session_valid)());
 		authority.disconnect().await;
 		assert!(!(context.session_valid)());
-		authority.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		assert!(!(context.session_valid)());
 		assert!(matches!(
 			authority
+				.accounts()
 				.product_device_chat(
 					&CallContext::default(),
 					&session,
@@ -726,7 +732,7 @@ fn chat_context_rejects_logout_and_same_wallet_reactivation() {
 				.await,
 			Err(ProductDeviceChatAuthorityError::Disconnected)
 		));
-		let current = authority.current_session().unwrap();
+		let current = authority.accounts().current_session().unwrap();
 		assert!((authority.native_chat_context(&current).unwrap().session_valid)());
 	});
 }
@@ -736,7 +742,7 @@ fn product_chat_username_grant_does_not_authorize_chat() {
 	futures::executor::block_on(async {
 		let platform = Arc::new(StubPlatform::default());
 		let (services, activation) = signing_runtime_with_platform(platform.clone());
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let runtime = product_runtime(services, activation);
 		runtime
 			.connection
@@ -789,7 +795,7 @@ fn product_chat_consent_is_cached_and_revocation_blocks_chat() {
 		let platform =
 			Arc::new(StubPlatform { chat_authority_confirmed: true, ..StubPlatform::default() });
 		let (services, activation) = signing_runtime_with_platform(platform.clone());
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let runtime = product_runtime(services, activation);
 		let cx = CallContext::default();
 		let initialize = HostProductDeviceChatRequest::V2(
@@ -831,7 +837,7 @@ fn product_chat_allow_once_lasts_for_the_session_without_persisting() {
 			.expect("permission confirmation mutex poisoned")
 			.push_back(crate::platform::PermissionDecision::AllowOnce);
 		let (services, activation) = signing_runtime_with_platform(platform.clone());
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let runtime = product_runtime(services.clone(), activation.clone());
 		let cx = CallContext::default();
 		let chat =
@@ -897,7 +903,7 @@ fn product_chat_allow_once_does_not_survive_wallet_reactivation() {
 			.expect("permission confirmation mutex poisoned")
 			.push_back(crate::platform::PermissionDecision::AllowOnce);
 		let (services, activation) = signing_runtime_with_platform(platform.clone());
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let runtime = product_runtime(services, activation.clone());
 		let cx = CallContext::default();
 		let initialize = HostProductDeviceChatRequest::V2(
@@ -905,7 +911,7 @@ fn product_chat_allow_once_does_not_survive_wallet_reactivation() {
 		);
 		runtime.product_device_chat(&cx, initialize.clone()).await.unwrap();
 		activation.disconnect().await;
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		assert!(matches!(
 			runtime.product_device_chat(&cx, initialize).await,
 			Err(CallError::Domain(HostProductDeviceChatError::V1(
@@ -922,7 +928,7 @@ fn product_chat_authority_validation_does_not_require_statement_delivery() {
 		let platform =
 			Arc::new(StubPlatform { chat_authority_confirmed: true, ..StubPlatform::default() });
 		let (services, activation) = signing_runtime_with_platform(platform);
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
 		let runtime = product_runtime(services, activation);
 		runtime
 			.connection
@@ -964,14 +970,14 @@ fn product_chat_authority_validation_does_not_require_statement_delivery() {
 }
 
 async fn sso_chat(
-	service: &SigningHostSsoService,
+	service: &SsoAccountHolderService,
 	payload: SsoProductDeviceChatOperation,
 ) -> ProductDeviceChatResponse {
 	sso_chat_as(service, "myapp.dot", payload).await
 }
 
 async fn sso_chat_as(
-	service: &SigningHostSsoService,
+	service: &SsoAccountHolderService,
 	calling_product_id: &str,
 	payload: SsoProductDeviceChatOperation,
 ) -> ProductDeviceChatResponse {
@@ -979,7 +985,7 @@ async fn sso_chat_as(
 		"chat-consent".to_string(),
 		ProductRequest { calling_product_id: ProductId::for_test(calling_product_id), payload },
 	);
-	let Dispatch::Response(answer) = service.answer(message).await else {
+	let Ok(Dispatch::Response(answer)) = service.answer(message).await else {
 		panic!("expected SSO response");
 	};
 	let RemoteMessageData::V1(v1::RemoteMessage::ProductDeviceChatResponse(response)) =
@@ -995,8 +1001,8 @@ fn sso_chat_username_grant_does_not_authorize_chat() {
 	futures::executor::block_on(async {
 		let platform = Arc::new(StubPlatform::default());
 		let (_, activation) = signing_runtime_with_platform(platform.clone());
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
-		let service = SigningHostSsoService::new(activation);
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		let service = sso_service(&activation);
 		let product = crate::platform::ProductContext::new_with_execution(
 			ProductId::for_test("myapp.dot"),
 			crate::platform::ExecutableKind::Worker,
@@ -1049,8 +1055,8 @@ fn sso_chat_consent_is_cached_and_revocation_blocks_chat() {
 		let platform =
 			Arc::new(StubPlatform { chat_authority_confirmed: true, ..StubPlatform::default() });
 		let (_, activation) = signing_runtime_with_platform(platform.clone());
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
-		let service = SigningHostSsoService::new(activation);
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		let service = sso_service(&activation);
 		let product = crate::platform::ProductContext::new_with_execution(
 			ProductId::for_test("myapp.dot"),
 			crate::platform::ExecutableKind::Worker,
@@ -1094,8 +1100,8 @@ fn sso_chat_allow_once_lasts_for_the_session_without_persisting() {
 			.expect("permission confirmation mutex poisoned")
 			.push_back(crate::platform::PermissionDecision::AllowOnce);
 		let (_, activation) = signing_runtime_with_platform(platform.clone());
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
-		let service = SigningHostSsoService::new(activation);
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		let service = sso_service(&activation);
 		let initialize = SsoProductDeviceChatOperation::V3(
 			truapi::latest::HostProductDeviceChatRequest::Initialize,
 		);
@@ -1149,8 +1155,8 @@ fn sso_chat_keys_consent_and_device_on_the_attested_product() {
 		let platform =
 			Arc::new(StubPlatform { chat_authority_confirmed: true, ..StubPlatform::default() });
 		let (_, activation) = signing_runtime_with_platform(platform.clone());
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
-		let service = SigningHostSsoService::new(activation);
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		let service = sso_service(&activation);
 		let refused = crate::platform::ProductContext::new_with_execution(
 			ProductId::for_test("refused.dot"),
 			crate::platform::ExecutableKind::Worker,
@@ -1200,8 +1206,8 @@ fn sso_chat_authority_validation_does_not_require_statement_delivery() {
 		let platform =
 			Arc::new(StubPlatform { chat_authority_confirmed: true, ..StubPlatform::default() });
 		let (_, activation) = signing_runtime_with_platform(platform.clone());
-		activation.activate_local_session(ENTROPY.to_vec()).await.unwrap();
-		let service = SigningHostSsoService::new(activation);
+		activation.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		let service = sso_service(&activation);
 		let product = crate::platform::ProductContext::new_with_execution(
 			ProductId::for_test("myapp.dot"),
 			crate::platform::ExecutableKind::Worker,

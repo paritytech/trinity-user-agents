@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
 	runtime::{authority::AuthoritySession, services::RuntimeServices},
-	test_support::{StubPlatform, test_spawner},
+	test_support::StubPlatform,
 };
 use futures::executor::block_on;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,10 +18,8 @@ pub(super) fn context(platform: Arc<StubPlatform>) -> NativeChatContext {
 				version: None,
 				platform: latest::HostPlatform::Unknown,
 			},
-			[2; 32],
-			[3; 32],
-			[4; 32],
-			test_spawner(),
+			crate::test_support::test_stack("testnet", [2; 32], [3; 32], [4; 32]),
+			crate::Spawner::for_test(),
 		),
 		session: AuthoritySession {
 			public_key: [1; 32],
@@ -30,7 +28,7 @@ pub(super) fn context(platform: Arc<StubPlatform>) -> NativeChatContext {
 			full_username: None,
 			validation_id: vec![1],
 		},
-		entropy: Zeroizing::new(vec![0x44; 16]),
+		entropy: Arc::new(crate::host_logic::root_entropy::RootEntropy::new([0x44; 16])),
 		session_valid: Arc::new(|| true),
 		chat_session_granted: Arc::new(|_| false),
 		network_suffix: "testnet".into(),

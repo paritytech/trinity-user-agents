@@ -1243,7 +1243,8 @@ fn a_rendered_tree_reaches_the_host_without_refused_inline_image_bytes() {
 		props: v01::ImageProps { source: v01::ImageSource::Inline(bytes), fit: None },
 	};
 
-	let item = truapi::versioned::renderer::ProductRendererRenderItem::V1(image(b"<svg/>".to_vec()));
+	let item =
+		truapi::versioned::renderer::ProductRendererRenderItem::V1(image(b"<svg/>".to_vec()));
 	deliver_render_frame(
 		&runtime,
 		&render_request_id(&sink, 0),

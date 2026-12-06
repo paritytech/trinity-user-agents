@@ -17,7 +17,7 @@ use std::{
 
 use parity_scale_codec::{Decode, Encode};
 use truapi::{
-	CallError, FrameSink, PairingHostRuntime, ProductRuntime,
+	CallError, FrameSink, HostRuntime, PairingHost, ProductRuntime,
 	frame::{MESSAGE_TYPE_REQUEST, Payload, ProtocolMessage, request_ids},
 	latest,
 	platform::{
@@ -90,7 +90,7 @@ struct Product {
 impl Product {
 	fn open(platform: Arc<MockPlatform>) -> Self {
 		let (host_config, _) = test_runtime_config();
-		let host = PairingHostRuntime::new(platform, host_config, test_spawner());
+		let host = HostRuntime::<PairingHost>::new(platform, host_config, test_spawner());
 		let responses = Arc::new(Responses::default());
 		let product = ProductContext::new("jam.paseo".parse().unwrap());
 		Self {

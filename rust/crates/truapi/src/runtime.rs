@@ -79,9 +79,8 @@ use std::{
 };
 
 pub use actions::ActionChannel;
-use authority::AuthorityCancelError;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
-use authority::ProductDeviceChatAuthorityError;
+use authority::{AuthorityCancelError, ProductDeviceChatAuthorityError};
 pub use chat::chat_platform_for;
 pub use contacts::ContactResolutionError;
 pub use funding::{FundingFeed, FundingProviderLink};
@@ -1133,14 +1132,15 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			.accounts
 			.current_session()
 			.ok_or(CallError::Domain(latest::HostContactsPickError::NotConnected))?;
-		let handle_key = self.accounts.contact_handle_key(&session).map_err(|error| match error {
-			AuthorityError::Disconnected => {
-				CallError::Domain(latest::HostContactsPickError::NotConnected)
-			},
-			other => CallError::Domain(latest::HostContactsPickError::Unknown {
-				reason: other.to_string(),
-			}),
-		})?;
+		let handle_key =
+			self.accounts.contact_handle_key(&session).map_err(|error| match error {
+				AuthorityError::Disconnected => {
+					CallError::Domain(latest::HostContactsPickError::NotConnected)
+				},
+				other => CallError::Domain(latest::HostContactsPickError::Unknown {
+					reason: other.to_string(),
+				}),
+			})?;
 		Ok((platform, handle_key))
 	}
 }
@@ -1648,7 +1648,10 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 		{
 			crate::platform::HostContactPick::Picked { account } => {
 				let handle = handles.mint(&account);
-				self.connection.services.contact_handle_cache.insert(&handles, handle, account, generation);
+				self.connection
+					.services
+					.contact_handle_cache
+					.insert(&handles, handle, account, generation);
 				v01::ContactPickOutcome::Picked { handle: v01::ContactHandle { bytes: handle } }
 			},
 			crate::platform::HostContactPick::Dismissed => v01::ContactPickOutcome::Dismissed,
@@ -1748,7 +1751,10 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					.into_iter()
 					.map(|account| {
 						let bytes = handles.mint(&account);
-						self.connection.services.contact_handle_cache.insert(&handles, bytes, account, generation);
+						self.connection
+							.services
+							.contact_handle_cache
+							.insert(&handles, bytes, account, generation);
 						ContactHandle { bytes }
 					})
 					.collect();
@@ -1912,7 +1918,9 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					until_cancelled(cx, platform.contact_usernames(&self.connection.product))
 						.await
 						.map_err(|cancelled| {
-							CallError::Domain(latest::GenericError { reason: cancelled.to_string() })
+							CallError::Domain(latest::GenericError {
+								reason: cancelled.to_string(),
+							})
 						})?
 						.map_err(CallError::Domain)?;
 				match listing {

@@ -107,12 +107,12 @@ pub mod latest {
 		NftPurseReceiveKey, NftPurseStatus, OperationStartedResult, Parameter, PaymentTopUpSource,
 		PocketCard, ProductAccount, ProductAccountId, ProductProofContext, RawPayload,
 		ReceivingEvent, ReceivingEventKind, ReceivingReceiptKind, ReceivingWatch,
-		RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError, RingLocation,
-		RingLocationJunction, RingVrfKeyDisclosure, RowProps, RuntimeApi, RuntimeSpec, RuntimeType,
-		ScanOutcome, Shape, SignedStatement, Size, Statement, StatementProof, StatementTopic,
-		StorageQueryItem, StorageQueryType, StorageResultItem, TextFieldProps, TextProps, ThemeName,
-		ThemeVariant, TxPayloadExtension, TypographyStyle, VerticalAlignment, VrfSignature,
-		X25519PublicKey,
+		RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
+		RingLocation, RingLocationJunction, RingVrfKeyDisclosure, RowProps, RuntimeApi,
+		RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size, Statement,
+		StatementProof, StatementTopic, StorageQueryItem, StorageQueryType, StorageResultItem,
+		TextFieldProps, TextProps, ThemeName, ThemeVariant, TxPayloadExtension, TypographyStyle,
+		VerticalAlignment, VrfSignature, X25519PublicKey,
 	};
 
 	pub use crate::v02::{
@@ -140,12 +140,12 @@ pub mod latest {
 	pub use crate::versioned::{
 		account::latest::*, chain::latest::*, chat::latest::*, coin_payment::latest::*,
 		contacts::latest::*, entropy::latest::*, expanded_card::latest::*, funding::latest::*,
-		funding_provider::latest::*, game::latest::*, local_storage::latest::*, locale::latest::*,
-		nft_purse::latest::*, notifications::latest::*, payment::latest::*, permissions::latest::*,
-		pocket::latest::*, preimage::latest::*, renderer::latest::*,
+		funding_provider::latest::*, game::latest::*, jam_peer_transport::latest::*,
+		local_storage::latest::*, locale::latest::*, nft_purse::latest::*,
+		notifications::latest::*, payment::latest::*, permissions::latest::*, pocket::latest::*,
+		preimage::latest::*, profile::latest::*, renderer::latest::*,
 		resource_allocation::latest::*, scanner::latest::*, signing::latest::*,
 		statement_store::latest::*, system::latest::*, theme::latest::*, worker::latest::*,
-		jam_peer_transport::latest::*, profile::latest::*,
 	};
 
 	/// Latest payload type of a versioned envelope.
@@ -559,18 +559,18 @@ cfg_select! {
 			PROFILE_RECORD_KEY, ProfileAvatar, ProfileRecord, ProfileRecordLocation, PublicProfile,
 			PublicProfileError, PublicProfileResolutionOptions,
 		};
+		#[cfg(any(test, not(target_arch = "wasm32")))]
+		pub use runtime::StatementRenewalTarget;
 		pub use runtime::{
-			AnnouncedPairing, DevicePairingObserver, FundingFeed, MAX_PAIRING_METADATA_CHARS,
-			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, ResponderExit,
-			ResumePairingError, SigningHost, StatementRenewalTarget,
+			AnnouncedPairing, DevicePairingObserver, FundingFeed, LocalIdentity,
+			LocalIdentityContext, MAX_PAIRING_METADATA_CHARS, NativeChatContact,
+			NativeChatContactsSnapshot, PairedSsoPeer, PairingHost, PairingProposal,
+			PairingProposalMetadata, ResponderExit, ResumePairingError, SigningHost,
+			WalletAllowanceSnapshot,
 			contacts::contact_handle,
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
-		};
-		pub use runtime::{
-			LocalIdentity, LocalIdentityContext, NativeChatContact, NativeChatContactsSnapshot,
-			WalletAllowanceSnapshot,
 		};
 		pub use unix_time::current_unix_millis;
 

@@ -195,7 +195,6 @@ fn native_permission_revocation_cancels_pending_prompt_and_all_sibling_execution
 
 #[test]
 fn native_permission_revocation_clears_sibling_one_use_grants() {
-	use truapi::api::Permissions;
 	block_on(async {
 		let callbacks = Arc::new(EventCallbacks {
 			remote_permission_result: Ok(PermissionDecision::AllowOnce),

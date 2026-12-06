@@ -8,10 +8,10 @@ mod native_wallet;
 
 use super::*;
 use crate::{
+	Spawner,
 	host_logic::statement_store::decode_verified_statement_data,
 	platform::CoreStorageKey,
 	runtime::{authority::AuthoritySession, services::RuntimeServices},
-	Spawner,
 	test_support::{StubPlatform, core_storage_test_key, wait_until},
 	versioned::IntoLatest,
 };
@@ -40,7 +40,7 @@ impl SessionTasks {
 
 	fn spawner(&self) -> Spawner {
 		let tasks = self.tasks.clone();
-		Arc::new(move |future| {
+		Spawner::with_test_scheduler(move |future| {
 			let (abort, registration) = AbortHandle::new_pair();
 			let thread = std::thread::spawn(move || {
 				let _ = block_on(Abortable::new(future, registration));
@@ -100,7 +100,7 @@ impl Fixture {
 		let tasks = SessionTasks::new();
 		let live = tasks.live.clone();
 		let context = NativeChatContext {
-			services: RuntimeServices::with_chat_platform(
+			services: RuntimeServices::with_platforms(
 				platform.clone(),
 				crate::platform::HostInfo {
 					name: "Native actor test".into(),
@@ -108,10 +108,9 @@ impl Fixture {
 					version: None,
 					platform: HostPlatform::Unknown,
 				},
-				[2; 32],
-				[3; 32],
-				[4; 32],
+				crate::test_support::test_stack("testnet", [2; 32], [3; 32], [4; 32]),
 				tasks.spawner(),
+				None,
 				None,
 				native_wallet,
 			),
@@ -122,7 +121,7 @@ impl Fixture {
 				full_username: None,
 				validation_id: vec![1],
 			},
-			entropy: Zeroizing::new(vec![0x44; 16]),
+			entropy: Arc::new(crate::host_logic::root_entropy::RootEntropy::new([0x44; 16])),
 			session_valid: Arc::new(move || live.load(Ordering::Acquire)),
 			chat_session_granted: Arc::new(|_| false),
 			network_suffix: "testnet".into(),

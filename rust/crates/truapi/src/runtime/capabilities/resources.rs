@@ -243,9 +243,11 @@ impl<H: AccountHolder> ResourceAllocation for ProductRuntimeHost<H> {
 				self.accounts
 					.allocate_confirmed_resources(cx, &session, grant_revision, inner)
 					.await
-					.map_err(|error| CallError::Domain(latest::ResourceAllocationError::Unknown {
-						reason: error.to_string(),
-					}))
+					.map_err(|error| {
+						CallError::Domain(latest::ResourceAllocationError::Unknown {
+							reason: error.to_string(),
+						})
+					})
 			})
 			.await
 	}

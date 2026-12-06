@@ -46,6 +46,7 @@ import {
   HostContactMatches,
   HostContactPick,
   HostContactUsernames,
+  HostContactsPick,
   HostScan,
   NativeChatFileExportRequest,
   NativeChatFilePickRequest,
@@ -109,6 +110,14 @@ export interface RawCallbacks {
   contacts?(lookup: Uint8Array): Promise<Uint8Array>;
   pickContact?(product: Uint8Array): Promise<Uint8Array>;
   contactUsernames?(product: Uint8Array): Promise<Uint8Array>;
+  pickContacts?(
+    product: Uint8Array,
+    selection: Uint8Array,
+  ): Promise<Uint8Array>;
+  placeContactLabels?(
+    product: Uint8Array,
+    placed: Uint8Array,
+  ): Promise<boolean>;
   readCoreStorage(key: Uint8Array): Promise<Uint8Array | null | undefined>;
   writeCoreStorage(key: Uint8Array, value: Uint8Array): Promise<void>;
   clearCoreStorage(key: Uint8Array): Promise<void>;
@@ -284,6 +293,18 @@ export function createWasmRawCallbacks(
           contactUsernames: async (product) =>
             HostContactUsernames.enc(
               await contacts.contactUsernames(ProductContext.dec(product)),
+            ),
+          pickContacts: async (product, selection) =>
+            HostContactsPick.enc(
+              await contacts.pickContacts(
+                ProductContext.dec(product),
+                ContactSelection.dec(selection),
+              ),
+            ),
+          placeContactLabels: async (product, placed) =>
+            await contacts.placeContactLabels(
+              ProductContext.dec(product),
+              PlacedContactLabels.dec(placed),
             ),
         }
       : {}),

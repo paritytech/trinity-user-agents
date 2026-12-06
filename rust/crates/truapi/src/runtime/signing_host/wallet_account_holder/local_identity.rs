@@ -166,7 +166,8 @@ impl WalletAccountHolder {
 		// on first use, and its operations below are then synchronous.
 		let vrf = crate::runtime::vrf::load().await.map_err(error)?;
 		self.with_keys(&session, |keys| {
-			let vrf_entropy = keys.entropy.derive_lite_person_ring_vrf_entropy(&keys.network_suffix);
+			let vrf_entropy =
+				keys.entropy.derive_lite_person_ring_vrf_entropy(&keys.network_suffix);
 			let registration = attestation::build_lite_registration_with(
 				&keys.entropy,
 				&keys.network_suffix,
@@ -237,7 +238,9 @@ mod tests {
 		assert_eq!(format!("0x{}", hex::encode(&proof[..32])), context.identity_account_id);
 		wallet.clear();
 		assert!(wallet.local_identity_auth_proof(&context.activation_id, b"challenge").is_err());
-		let activation = wallet.prepare_activation(vec![7; 32], None).unwrap();
+		let activation = wallet
+			.prepare_activation(crate::host_logic::root_entropy::RootEntropy::new([7; 32]), None)
+			.unwrap();
 		wallet.install(activation);
 		assert!(wallet.check_identity_activation(&context.activation_id).is_err());
 		let current = wallet.local_identity_context().unwrap();

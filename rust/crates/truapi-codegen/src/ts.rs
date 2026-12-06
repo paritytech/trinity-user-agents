@@ -1281,7 +1281,11 @@ fn generate_client_view(
 					.iter()
 					.flat_map(|name| {
 						versions.iter().filter_map(|version| {
-							wrappers[name].variants.range(..=*version).next_back().map(|(_, variant)| variant)
+							wrappers[name]
+								.variants
+								.range(..=*version)
+								.next_back()
+								.map(|(_, variant)| variant)
 						})
 					})
 					.any(|variant| match &variant.kind {

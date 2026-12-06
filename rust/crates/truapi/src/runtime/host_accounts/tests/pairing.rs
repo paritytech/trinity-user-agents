@@ -2,6 +2,9 @@
 
 use super::grant_revision;
 use crate::{
+	host_internal::sso_messages::{
+		RemoteMessage, RemoteMessageData, Response, SsoAllocatedResource, SsoAllocationOutcome, v1,
+	},
 	host_logic::root_entropy::RootEntropy,
 	platform::CoreStorageKey,
 	runtime::{
@@ -688,6 +691,338 @@ async fn register_vrf_key(
 		.ring_vrf_registry
 		.register(session.public_key, handle, ring, public_key)
 		.await
+}
+
+/// The pairing host's SSO session `session` installed on `host`, as the
+/// authority session its account operations take.
+fn installed_authority_session(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	pairing_host: &PairingHost,
+	session: &SessionInfo,
+) -> AuthoritySession {
+	host.test_session_state().set_session(session.clone());
+	pairing_host
+		.accounts()
+		.current_session()
+		.expect("the installed session is current")
+}
+
+fn allocation_response(
+	session: &SessionInfo,
+	responding_to: &str,
+	outcomes: Vec<SsoAllocationOutcome>,
+) -> Arc<StubPlatform> {
+	Arc::new(StubPlatform {
+		sso_response_script: Some(sso_success_response_script(
+			session,
+			RemoteMessage {
+				message_id: format!("wallet-{responding_to}"),
+				data: RemoteMessageData::V1(v1::RemoteMessage::ResourceAllocationResponse(
+					Response { responding_to: responding_to.to_string(), payload: Ok(outcomes) },
+				)),
+			},
+		)),
+		..Default::default()
+	})
+}
+
+fn root_secret(entropy: [u8; 16]) -> [u8; 64] {
+	RootEntropy::new(entropy).derive_root_keypair().unwrap().secret.to_bytes()
+}
+
+#[test]
+fn product_account_allocation_neither_creates_nor_replaces_delegated_allowance_keys() {
+	for delegated in [false, true] {
+		let session = sso_session_info();
+		let platform = allocation_response(
+			&session,
+			"product-allocation",
+			vec![
+				SsoAllocationOutcome::Allocated(
+					SsoAllocatedResource::ProductStatementStoreAllowance,
+				),
+				SsoAllocationOutcome::Rejected,
+				SsoAllocationOutcome::NotAvailable,
+				SsoAllocationOutcome::Allocated(SsoAllocatedResource::SmartContractAllowance),
+			],
+		);
+		let (config, product) = runtime_config("myapp.dot");
+		let (host, pairing_host) = ProductRuntimeHost::new_pairing_for_tests(
+			platform,
+			config,
+			product.clone(),
+			Spawner::for_test(),
+		);
+		let authority_session = installed_authority_session(&host, &pairing_host, &session);
+		let revision = grant_revision(pairing_host.accounts());
+		let product_id = product.product_id.clone();
+		let other_product = ProductId::for_test("other.dot");
+		let secret = root_secret([0xAB; 16]);
+
+		futures::executor::block_on(async {
+			for owner in [&product_id, &other_product] {
+				if delegated || owner == &other_product {
+					retain_allowance_key(
+						&pairing_host,
+						AllowanceResource::StatementStore,
+						&session,
+						revision,
+						owner,
+						secret.to_vec(),
+					)
+					.await
+					.unwrap();
+				}
+			}
+			let mapped = pairing_host
+				.accounts()
+				.allocate_confirmed_resources(
+					&CallContext::with_request_id("product-allocation".to_string()),
+					&authority_session,
+					revision,
+					&product,
+					latest::HostRequestResourceAllocationRequest {
+						resources: vec![
+							latest::AllocatableResource::ProductStatementStoreAllowance(
+								latest::DerivationIndex::Index(0),
+							),
+							latest::AllocatableResource::AutoSigning,
+							latest::AllocatableResource::BulletinAllowance,
+							latest::AllocatableResource::SmartContractAllowance(
+								latest::DerivationIndex::Index(0),
+							),
+						],
+					},
+				)
+				.await
+				.unwrap();
+			assert_eq!(
+				mapped.outcomes,
+				vec![
+					latest::AllocationOutcome::Allocated,
+					latest::AllocationOutcome::Rejected,
+					latest::AllocationOutcome::NotAvailable,
+					latest::AllocationOutcome::Allocated,
+				],
+			);
+			for (owner, expected) in
+				[(&product_id, delegated.then_some(secret)), (&other_product, Some(secret))]
+			{
+				let cached = cached_allowance_key(
+					&pairing_host,
+					AllowanceResource::StatementStore,
+					&session,
+					revision,
+					owner,
+				)
+				.await
+				.unwrap();
+				assert_eq!(cached.map(|allowance| *allowance.as_secret_bytes()), expected);
+			}
+		});
+	}
+}
+
+#[test]
+fn remote_payment_and_chat_preserve_authority_cancellation() {
+	use crate::{
+		host_internal::sso_messages::PaymentTopUpRequest,
+		runtime::authority::{
+			AuthorityCancelError, PaymentTopUpAuthorityError, ProductDeviceChatAuthorityError,
+			ProductDeviceChatAuthorityRequest,
+		},
+	};
+	use truapi::{CancellationReason, CancellationToken};
+
+	for reason in [
+		CancellationReason::Cancelled,
+		CancellationReason::TimedOut { timeout: std::time::Duration::from_secs(30) },
+	] {
+		let (config, product) = runtime_config("myapp.dot");
+		let (host, pairing_host) = ProductRuntimeHost::new_pairing_for_tests(
+			Arc::new(StubPlatform::default()),
+			config,
+			product,
+			Spawner::for_test(),
+		);
+		let session = installed_authority_session(&host, &pairing_host, &sso_session_info());
+		let cancel = CancellationToken::default();
+		cancel.cancel_with_reason(reason.clone());
+		let cx = CallContext::with_parts("cancelled-remote-call".to_string(), cancel);
+		let expected =
+			AuthorityError::Cancelled(AuthorityCancelError::new(cx.request_id(), reason));
+
+		futures::executor::block_on(async {
+			let payment_error = pairing_host
+				.accounts()
+				.payment_top_up(
+					&cx,
+					&session,
+					PaymentTopUpRequest {
+						calling_product_id: ProductId::for_test("myapp.dot"),
+						payload: truapi::versioned::payment::HostPaymentTopUpRequest::V2(
+							latest::HostPaymentTopUpRequest {
+								into: None,
+								amount: 1,
+								source: latest::PaymentTopUpSource::Coins {
+									sr25519_secret_keys: Vec::new(),
+								},
+								id: [1; 32],
+								funding: None,
+							},
+						),
+					},
+				)
+				.await
+				.unwrap_err();
+			assert_eq!(payment_error, PaymentTopUpAuthorityError::Authority(expected.clone()));
+
+			let chat_error = pairing_host
+				.accounts()
+				.product_device_chat(
+					&cx,
+					&session,
+					ProductDeviceChatAuthorityRequest {
+						calling_product_id: ProductId::for_test("myapp.dot"),
+						operation: latest::HostProductDeviceChatRequest::Initialize,
+						session_consent: false,
+					},
+				)
+				.await
+				.unwrap_err();
+			assert_eq!(
+				chat_error,
+				ProductDeviceChatAuthorityError::Unavailable(expected.to_string()),
+			);
+		});
+	}
+}
+
+#[test]
+fn remote_allocation_keeps_delegated_keys_private_and_product_scoped() {
+	let session = sso_session_info();
+	let other_product = ProductId::for_test("other.dot");
+	let statement_key = root_secret([0xAB; 16]);
+	let bulletin_key = root_secret([0xCD; 16]);
+	let platform = allocation_response(
+		&session,
+		"delegated-allocation",
+		vec![
+			SsoAllocationOutcome::Allocated(SsoAllocatedResource::StatementStoreAllowance {
+				slot_account_key: statement_key.to_vec(),
+			}),
+			SsoAllocationOutcome::Rejected,
+			SsoAllocationOutcome::Allocated(SsoAllocatedResource::BulletinAllowance {
+				slot_account_key: bulletin_key.to_vec(),
+			}),
+			SsoAllocationOutcome::NotAvailable,
+		],
+	);
+	let (config, product) = runtime_config("myapp.dot");
+	let product_id = product.product_id.clone();
+	let (host, pairing_host) = ProductRuntimeHost::new_pairing_for_tests(
+		platform.clone(),
+		config,
+		product.clone(),
+		Spawner::for_test(),
+	);
+	let authority_session = installed_authority_session(&host, &pairing_host, &session);
+	let revision = grant_revision(pairing_host.accounts());
+
+	futures::executor::block_on(async {
+		let response = pairing_host
+			.accounts()
+			.allocate_confirmed_resources(
+				&CallContext::with_request_id("delegated-allocation".to_string()),
+				&authority_session,
+				revision,
+				&product,
+				latest::HostRequestResourceAllocationRequest {
+					resources: vec![
+						latest::AllocatableResource::StatementStoreAllowance,
+						latest::AllocatableResource::AutoSigning,
+						latest::AllocatableResource::BulletinAllowance,
+						latest::AllocatableResource::SmartContractAllowance(
+							latest::DerivationIndex::Index(0),
+						),
+					],
+				},
+			)
+			.await
+			.unwrap();
+		assert_eq!(
+			response.outcomes,
+			vec![
+				latest::AllocationOutcome::Allocated,
+				latest::AllocationOutcome::Rejected,
+				latest::AllocationOutcome::Allocated,
+				latest::AllocationOutcome::NotAvailable,
+			],
+		);
+
+		let (config, product) = runtime_config("myapp.dot");
+		let (restored_host, restored_pairing_host) = ProductRuntimeHost::new_pairing_for_tests(
+			platform,
+			config,
+			product,
+			Spawner::for_test(),
+		);
+		restored_host.test_session_state().set_session(session.clone());
+		for pairing in [&pairing_host, &restored_pairing_host] {
+			let revision = grant_revision(pairing.accounts());
+			for (resource, expected) in [
+				(AllowanceResource::StatementStore, statement_key),
+				(AllowanceResource::Bulletin, bulletin_key),
+			] {
+				let cached =
+					cached_allowance_key(pairing, resource, &session, revision, &product_id)
+						.await
+						.unwrap()
+						.expect("allocated key is retained in memory and storage");
+				assert_eq!(cached.as_secret_bytes(), &expected);
+				assert!(
+					cached_allowance_key(pairing, resource, &session, revision, &other_product)
+						.await
+						.unwrap()
+						.is_none(),
+					"allocation must not grant another product authority",
+				);
+			}
+		}
+	});
+}
+
+#[test]
+fn remote_allocation_rejects_a_product_revision_revoked_before_submission() {
+	let platform = Arc::new(StubPlatform::default());
+	let (config, product) = runtime_config("myapp.dot");
+	let (host, pairing_host) = ProductRuntimeHost::new_pairing_for_tests(
+		platform.clone(),
+		config,
+		product.clone(),
+		Spawner::for_test(),
+	);
+	let session = installed_authority_session(&host, &pairing_host, &sso_session_info());
+	let revision = grant_revision(pairing_host.accounts());
+
+	futures::executor::block_on(async {
+		pairing_host.clear_product_state(&product.product_id).await.unwrap();
+		let error = pairing_host
+			.accounts()
+			.allocate_confirmed_resources(
+				&CallContext::default(),
+				&session,
+				revision,
+				&product,
+				latest::HostRequestResourceAllocationRequest {
+					resources: vec![latest::AllocatableResource::StatementStoreAllowance],
+				},
+			)
+			.await
+			.unwrap_err();
+		assert_eq!(error, AuthorityError::Disconnected);
+		assert!(platform.sent_rpc.lock().unwrap().is_empty());
+	});
 }
 
 fn cache_sizes(pairing_host: &PairingHost) -> (usize, usize, usize, usize) {

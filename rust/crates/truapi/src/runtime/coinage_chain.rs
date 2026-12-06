@@ -15,11 +15,11 @@ mod tests;
 mod transaction;
 
 use crate::{
+	Spawner,
 	chain::ExtrinsicService,
 	host_logic::root_entropy::RootEntropy,
 	host_rpc_client::HostRpcClient,
 	platform::{JsonRpcConnection, Platform},
-	Spawner,
 };
 use async_trait::async_trait;
 use core::time::Duration;

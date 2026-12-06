@@ -72,7 +72,7 @@ async fn try_open(storage: Arc<DurableSlot>) -> Result<Arc<HostCoinageStore>, St
 		[1; 32],
 		[2; 32],
 		Zeroizing::new([3; 32]),
-		crate::test_support::test_spawner(),
+		crate::Spawner::for_test(),
 		false,
 	)
 	.await
@@ -88,7 +88,7 @@ fn recovery_open_never_creates_a_missing_purse() {
 				[1; 32],
 				[2; 32],
 				Zeroizing::new([3; 32]),
-				crate::test_support::test_spawner(),
+				crate::Spawner::for_test(),
 				true,
 			)
 			.await,
@@ -103,7 +103,7 @@ fn recovery_open_never_creates_a_missing_purse() {
 			[1; 32],
 			[2; 32],
 			Zeroizing::new([3; 32]),
-			crate::test_support::test_spawner(),
+			crate::Spawner::for_test(),
 			true,
 		)
 		.await
@@ -423,7 +423,7 @@ fn legacy_purse_snapshot_cannot_rebind_reserved_indices_to_current_keys() {
 			[1; 32],
 			[2; 32],
 			Zeroizing::new([3; 32]),
-			crate::test_support::test_spawner(),
+			crate::Spawner::for_test(),
 			false,
 		)
 		.await;
@@ -466,7 +466,7 @@ fn authentication_binds_wallet_network_version_and_rejects_corruption() {
 					root,
 					genesis,
 					Zeroizing::new(key),
-					crate::test_support::test_spawner(),
+					crate::Spawner::for_test(),
 					false,
 				)
 				.await,
@@ -492,7 +492,7 @@ fn authenticated_but_inconsistent_and_unbounded_snapshots_fail_closed() {
 				[1; 32],
 				[2; 32],
 				Zeroizing::new([3; 32]),
-				crate::test_support::test_spawner(),
+				crate::Spawner::for_test(),
 				false,
 			)
 			.await,

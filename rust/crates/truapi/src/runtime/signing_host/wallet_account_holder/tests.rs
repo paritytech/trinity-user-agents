@@ -54,14 +54,8 @@ fn reserved_identities_follow_the_network_and_collection_order() {
 		let session = wallet.current_session().unwrap();
 		let signer = futures::executor::block_on(wallet.personhood_signer(&session)).unwrap();
 		let members = PersonhoodCollection::ALL
-<<<<<<< ours
-			.map(|collection| (collection, signer.member(collection).unwrap()));
-		let root_entropy = RootEntropy::new([7; 32]);
-||||||| base
-			.map(|collection| (collection, signer.member(collection).unwrap()));
-=======
 			.map(|collection| (collection, signer.member(collection, 0).unwrap()));
->>>>>>> theirs
+		let root_entropy = RootEntropy::new([7; 32]);
 		let expected = [(PersonhoodCollection::People, 0), (PersonhoodCollection::LitePeople, 1)]
 			.map(|(collection, index)| {
 				let entropy = root_entropy
@@ -78,7 +72,6 @@ fn reserved_identities_follow_the_network_and_collection_order() {
 	}
 }
 
-<<<<<<< ours
 /// A registry entry whose key this wallet does not derive is refused, so the
 /// wallet never signs under a public key it does not hold.
 #[test]
@@ -115,13 +108,17 @@ fn direct_signing_rejects_registry_public_key_mismatched_with_wallet() {
 		error,
 		RingVrfError::Unknown { reason } if reason.contains("does not match the active wallet")
 	));
-||||||| base
-=======
+}
+
 #[test]
 fn migrated_lite_candidates_remain_primary_first_and_session_bound() {
 	futures::executor::block_on(async {
 		let wallet = wallet("paseo");
-		wallet.install(wallet.prepare_activation(vec![7; 32], Some("alice.paseo".into())).unwrap());
+		wallet.install(
+			wallet
+				.prepare_activation(RootEntropy::new([7; 32]), Some("alice.paseo".into()))
+				.unwrap(),
+		);
 		let session = wallet.current_session().unwrap();
 		let signer = wallet.personhood_signer(&session).await.unwrap();
 		assert_eq!(signer.key_count(PersonhoodCollection::People), 1);
@@ -130,14 +127,14 @@ fn migrated_lite_candidates_remain_primary_first_and_session_bound() {
 			signer.member(PersonhoodCollection::LitePeople, 0).unwrap(),
 			signer
 				.vrf
-				.member(&derive_lite_person_ring_vrf_entropy(&[7; 32], "paseo"))
+				.member(&RootEntropy::new([7; 32]).derive_lite_person_ring_vrf_entropy("paseo"))
 				.unwrap()
 		);
 		assert_eq!(
 			signer.member(PersonhoodCollection::LitePeople, 1).unwrap(),
 			signer
 				.vrf
-				.member(&derive_lite_person_ring_vrf_entropy(&[7; 32], "dot"))
+				.member(&RootEntropy::new([7; 32]).derive_lite_person_ring_vrf_entropy("dot"))
 				.unwrap()
 		);
 		assert_ne!(
@@ -153,7 +150,11 @@ fn migrated_lite_candidates_remain_primary_first_and_session_bound() {
 fn legacy_lite_import_is_reserved_idempotent_and_root_scoped() {
 	futures::executor::block_on(async {
 		let wallet = wallet("paseo");
-		wallet.install(wallet.prepare_activation(vec![7; 32], Some("alice.paseo".into())).unwrap());
+		wallet.install(
+			wallet
+				.prepare_activation(RootEntropy::new([7; 32]), Some("alice.paseo".into()))
+				.unwrap(),
+		);
 		let owner = ProductId::for_test("peopl.paseo");
 		let handle = ProductAccountId {
 			dot_ns_identifier: owner.clone(),
@@ -179,9 +180,12 @@ fn legacy_lite_import_is_reserved_idempotent_and_root_scoped() {
 		let vrf = vrf::load().await.unwrap();
 		assert_eq!(
 			entry.public_key,
-			Some(vrf.member(&derive_lite_person_ring_vrf_entropy(&[7; 32], "dot")).unwrap())
+			Some(
+				vrf.member(&RootEntropy::new([7; 32]).derive_lite_person_ring_vrf_entropy("dot"))
+					.unwrap()
+			)
 		);
-		wallet.install(wallet.prepare_activation(vec![8; 32], None).unwrap());
+		wallet.install(wallet.prepare_activation(RootEntropy::new([8; 32]), None).unwrap());
 		let other = wallet.current_session().unwrap();
 		assert!(
 			wallet
@@ -200,5 +204,4 @@ fn legacy_lite_import_is_reserved_idempotent_and_root_scoped() {
 			1
 		);
 	});
->>>>>>> theirs
 }

@@ -213,7 +213,10 @@ pub struct ContactHandleKey {
 
 impl ContactHandleKey {
 	/// The handle key of `product_id` under the session's root entropy source.
-	pub fn from_root_entropy_source(root_entropy_source: &[u8; 32], product_id: &ProductId) -> Self {
+	pub fn from_root_entropy_source(
+		root_entropy_source: &[u8; 32],
+		product_id: &ProductId,
+	) -> Self {
 		Self {
 			bytes: product_handle_key(&user_handle_key(root_entropy_source), product_id),
 			product_id: product_id.clone(),

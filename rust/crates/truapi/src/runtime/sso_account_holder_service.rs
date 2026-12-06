@@ -43,8 +43,8 @@ use crate::{
 	runtime::{
 		authority::{
 			AccountHolder, AuthorityError, AuthoritySession, CreateTransactionAuthorityRequest,
-			SignPayloadAuthorityRequest, SignRawAuthorityRequest,
-			ProductDeviceChatAuthorityRequest, chat_requires_preimage_submit,
+			ProductDeviceChatAuthorityRequest, SignPayloadAuthorityRequest,
+			SignRawAuthorityRequest, chat_requires_preimage_submit,
 		},
 		sso_service::{Dispatch, SsoReply, SsoRequestContext, SsoWithdrawals},
 	},
@@ -554,7 +554,8 @@ impl SsoAccountHolderService {
 				payload: request.payload.clone(),
 			});
 		self.confirmed(cx.account_invocation(Some(&calling_product_id)), review, |invocation| {
-			self.wallet.sign_statement_store_product_payload(invocation, account, request.payload)
+			self.wallet
+				.sign_statement_store_product_payload(invocation, account, request.payload)
 		})
 		.await
 		.map_err(|error| error.to_string())
@@ -624,8 +625,7 @@ impl SsoAccountHolderService {
 		{
 			return Err(WireError::V1(api::HostProductDeviceChatError::AccessNotGranted));
 		}
-		if !self.accounts.grant_is_current(&cx.session, grant_revision, &calling_product_id)
-		{
+		if !self.accounts.grant_is_current(&cx.session, grant_revision, &calling_product_id) {
 			return Err(WireError::V1(api::HostProductDeviceChatError::NotConnected));
 		}
 		self.accounts

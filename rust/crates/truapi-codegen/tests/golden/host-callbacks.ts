@@ -11,6 +11,7 @@ import {
   AvatarRect,
   Bytes32,
   CodeFormat,
+  DerivationIndex,
   ExecutableKind,
   FundingDirection,
   FundingQuote,
@@ -290,7 +291,86 @@ export type CoreStorageKey =
    * start does not go back to the bundled copy. A native core keeps this
    * record in its own database instead.
    */
-  | { tag: "StackRecord"; value: { stackId: string } };
+  | { tag: "StackRecord"; value: { stackId: string } }
+  /**
+   * Wallet-owned encrypted inventory, operation journal and claim recovery.
+   */
+  | {
+      tag: "MainPurseCoinage";
+      value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array };
+    }
+  /**
+   * Wallet-owned encrypted native Chat device and migration history.
+   */
+  | {
+      tag: "NativeChatDevice";
+      value: {
+        rootPublicKey: Uint8Array;
+        genesisHash: Uint8Array;
+        productId: string;
+      };
+    }
+  /**
+   * Bounded encrypted attachment chunk, indexed by its owning product.
+   */
+  | {
+      tag: "NativeChatFileChunk";
+      value: {
+        rootPublicKey: Uint8Array;
+        genesisHash: Uint8Array;
+        productId: string;
+        attachmentId: Uint8Array;
+        chunkIndex: number;
+      };
+    }
+  /**
+   * Wallet-owned installed Chat products; restoration rechecks current grants.
+   */
+  | {
+      tag: "NativeChatProducts";
+      value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array };
+    }
+  /**
+   * Wallet-owned profile reference disclosed on a Chat network.
+   */
+  | {
+      tag: "ProfileDisclosure";
+      value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array };
+    }
+  /**
+   * Bearer profile references received by one product's contacts.
+   */
+  | {
+      tag: "ProfileReferencesReceived";
+      value: {
+        rootPublicKey: Uint8Array;
+        genesisHash: Uint8Array;
+        productId: string;
+      };
+    }
+  /**
+   * Wallet-wide personal profile grants and replay tombstones.
+   */
+  | {
+      tag: "ProfilePersonalReferencesReceived";
+      value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array };
+    }
+  /**
+   * Bounded receiving ledger; revoke receiving before product/account removal.
+   */
+  | { tag: "NotificationReceiving"; value?: undefined }
+  /**
+   * Historical funding sessions, preserved for migration and recovery.
+   */
+  | { tag: "FundingSessions"; value?: undefined }
+  /**
+   * Unreadable historical funding blobs, retained rather than overwritten.
+   */
+  | { tag: "FundingSessionsUnreadable"; value?: undefined }
+  /**
+   * Historical compacted funding sessions; never trimmed.
+   */
+  | { tag: "FundingSessionPack"; value?: undefined };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -610,6 +690,27 @@ export type HostContactUsernames =
   /**
    * This host resolves contacts but does not list their usernames. The core
    * answers the product `Unsupported`.
+   */
+  | { tag: "Unsupported"; value?: undefined };
+
+/**
+ * The user's complete selection in a host-owned multi-contact picker.
+ */
+export type HostContactsPick =
+  /**
+   * Confirmed accounts, including an empty selection. Never sent to products.
+   */
+  | { tag: "Picked"; value: { accounts: Array<Bytes32> } }
+  /**
+   * The user cancelled without changing the selection.
+   */
+  | { tag: "Dismissed"; value?: undefined }
+  /**
+   * There are no contacts to show.
+   */
+  | { tag: "NoContacts"; value?: undefined }
+  /**
+   * This host cannot present a multi-contact picker.
    */
   | { tag: "Unsupported"; value?: undefined };
 
@@ -1799,6 +1900,14 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
         S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
       ] as const,
       FundingSupport: [15, S._void] as const,
+      AppManifest: [
+        24,
+        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
+      ] as const,
+      StackRecord: [
+        25,
+        S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
+      ] as const,
       MainPurseCoinage: [
         13,
         S.Struct({
@@ -1867,15 +1976,10 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
           genesisHash: S.Bytes(32),
         }) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>,
       ] as const,
-      FundingSupport: [15, S._void] as const,
-      AppManifest: [
-        16,
-        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
-      ] as const,
-      StackRecord: [
-        17,
-        S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
-      ] as const,
+      NotificationReceiving: [20, S._void] as const,
+      FundingSessions: [21, S._void] as const,
+      FundingSessionsUnreadable: [22, S._void] as const,
+      FundingSessionPack: [23, S._void] as const,
     }),
 );
 
@@ -2107,6 +2211,21 @@ export const HostContactUsernames: S.Codec<HostContactUsernames> = S.lazy(
       Listed: S.Struct({ usernames: S.Vector(S.str) }) as S.Codec<{
         usernames: Array<string>;
       }>,
+      Unsupported: S._void,
+    }),
+);
+
+/**
+ * The user's complete selection in a host-owned multi-contact picker.
+ */
+export const HostContactsPick: S.Codec<HostContactsPick> = S.lazy(
+  (): S.Codec<HostContactsPick> =>
+    S.TaggedUnion({
+      Picked: S.Struct({ accounts: S.Vector(Bytes32) }) as S.Codec<{
+        accounts: Array<Bytes32>;
+      }>,
+      Dismissed: S._void,
+      NoContacts: S._void,
       Unsupported: S._void,
     }),
 );
@@ -2969,6 +3088,30 @@ export interface ContactsPlatform {
    * the other two contacts callbacks, or the whole group counts as absent.
    */
   contactUsernames?(product: ProductContext): Promise<HostContactUsernames>;
+
+  /**
+   * Edit the complete selection in host-owned UI. Cancellation is not an
+   * empty confirmed selection. Accounts and names stay host-side.
+   */
+  pickContacts?(
+    product: ProductContext,
+    selection: ContactSelection,
+  ): Promise<HostContactsPick>;
+
+  /**
+   * Draw names from the host's contact directory, with an account fallback
+   * when no username exists. Profile sharing must not affect labels.
+   *
+   * Replace the connection's previous placement, and clear it on navigation
+   * or disconnect. On directory invalidation, clear stale names and refresh
+   * the live placement from current contacts. No per-contact result is returned.
+   * Returns whether this host supports label placement, never whether any
+   * individual contact resolved. JS adapters return false for omitted UI.
+   */
+  placeContactLabels?(
+    product: ProductContext,
+    placed: PlacedContactLabels,
+  ): Promise<boolean>;
 }
 
 /**

@@ -22,7 +22,7 @@ fn snapshot() -> Snapshot {
 
 fn extrinsics() -> ExtrinsicService {
 	let platform = Arc::new(crate::test_support::StubPlatform::default());
-	ExtrinsicService::from_provider(platform.clone(), crate::test_support::test_spawner(), platform)
+	ExtrinsicService::from_provider(platform.clone(), crate::Spawner::for_test(), platform)
 }
 
 /// Independent legacy reference bytes, used only to verify the service's
@@ -270,7 +270,7 @@ fn instance_runtime_never_guesses_an_asset_and_rejects_other_assets() {
 
 #[test]
 fn read_only_denominations_use_the_selected_finalized_instance_and_reject_invalid_units() {
-	use crate::test_support::{StubPlatform, test_spawner};
+	use crate::test_support::StubPlatform;
 	use futures::executor::block_on;
 
 	block_on(async {
@@ -352,7 +352,7 @@ fn read_only_denominations_use_the_selected_finalized_instance_and_reject_invali
 			[4; 32],
 			Some(0),
 			&|| true,
-			test_spawner(),
+			crate::Spawner::for_test(),
 		)
 		.await
 		.unwrap();
@@ -367,7 +367,7 @@ fn read_only_denominations_use_the_selected_finalized_instance_and_reject_invali
 				[4; 32],
 				Some(1),
 				&|| true,
-				test_spawner(),
+				crate::Spawner::for_test(),
 			)
 			.await
 			.is_err()
@@ -379,7 +379,7 @@ fn read_only_denominations_use_the_selected_finalized_instance_and_reject_invali
 					[4; 32],
 					Some(0),
 					&|| true,
-					test_spawner(),
+					crate::Spawner::for_test(),
 				)
 				.await
 				.is_err()
@@ -391,7 +391,7 @@ fn read_only_denominations_use_the_selected_finalized_instance_and_reject_invali
 				[4; 32],
 				Some(0),
 				&|| false,
-				test_spawner(),
+				crate::Spawner::for_test(),
 			)
 			.await
 			.is_err()

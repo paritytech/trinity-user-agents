@@ -24,10 +24,7 @@ fn native_wallet_dependency_survives_failure_and_product_replacement() {
 	};
 	use parking_lot::Mutex;
 	use std::sync::atomic::AtomicU8;
-	use truapi::{
-		api::Payment,
-		versioned::payment::{HostPaymentTopUpError, HostPaymentTopUpRequest},
-	};
+	use truapi::versioned::payment::{HostPaymentTopUpError, HostPaymentTopUpRequest};
 
 	struct Wallet {
 		state: AtomicU8,
@@ -350,7 +347,7 @@ impl crate::NativeMaterialsObserver for Updates {
 fn materials_host() -> Arc<NativeTrUApiHostRuntime> {
 	let mut config = native_host_runtime_config();
 	config.materials_enabled = true;
-	NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
+	NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config, None)
 		.expect("host runtime config should be valid")
 }
 

@@ -260,7 +260,6 @@ impl<Role> HostRuntime<Role> {
 		self.services.install_profile_platform(platform)
 	}
 
-
 	/// Install the host's [`FundingPlatform`], the native funding overlay.
 	///
 	/// Set-once. Returns whether this call installed it. Call it before
@@ -1328,7 +1327,9 @@ impl HostRuntime<SigningHost> {
 		username_base: &str,
 		verifier: [u8; 32],
 	) -> Result<String, v01::GenericError> {
-		self.role.local_lite_registration_body(activation_id, username_base, verifier).await
+		self.role
+			.local_lite_registration_body(activation_id, username_base, verifier)
+			.await
 	}
 
 	/// Refresh identity metadata only for the captured wallet activation.
@@ -1413,7 +1414,10 @@ impl HostRuntime<SigningHost> {
 	/// Stop the product's executions first: a value a running execution
 	/// writes after the clear is kept.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.clear_product_state", %product_id))]
-	pub async fn clear_product_state(&self, product_id: &ProductId) -> Result<(), v01::GenericError> {
+	pub async fn clear_product_state(
+		&self,
+		product_id: &ProductId,
+	) -> Result<(), v01::GenericError> {
 		self.role
 			.clear_product_state(product_id)
 			.await

@@ -78,7 +78,7 @@ fn signing_host_runtime_on(
 		crate::test_support::paseo_test_stack(),
 		Spawner::for_test(),
 	);
-	let signing_host = SigningHost::new(services.clone());
+	let signing_host = SigningHost::new(services.clone(), None);
 	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let host = ProductRuntimeHost::from_services(
@@ -392,8 +392,11 @@ fn statement_store_create_proof_authorized_signs_with_allowance_key() {
 #[test]
 fn statement_store_create_proof_authorized_refuses_without_allowance_approval() {
 	let platform = Arc::new(StubPlatform::default());
-	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+	let host = ProductRuntimeHost::new(
+		platform.clone(),
+		runtime_config("myapp.dot"),
+		crate::Spawner::for_test(),
+	);
 	host.test_session_state().set_session(sso_session_info());
 	let request = RemoteStatementStoreCreateProofAuthorizedRequest::V1(statement());
 

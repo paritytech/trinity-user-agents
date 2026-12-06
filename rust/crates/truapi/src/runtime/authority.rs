@@ -13,10 +13,10 @@ use truapi::{
 		HostAccountRegisterRingVrfKeyResponse, HostAccountRingVrfSignRequest,
 		HostAccountRingVrfSignResponse, HostAccountSignVrfError, HostAccountSignVrfRequest,
 		HostCreateTransactionResponse, HostProductDeviceChatError, HostProductDeviceChatRequest,
-		HostProductDeviceChatResponse, HostRequestResourceAllocationRequest, HostSignPayloadRequest,
-		HostSignPayloadResponse, HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
-		HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload, ProductAccountId,
-		ProductAccountTxPayload, VrfSignature,
+		HostProductDeviceChatResponse, HostRequestResourceAllocationRequest,
+		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountRequest,
+		HostSignRawRequest, HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload,
+		ProductAccountId, ProductAccountTxPayload, VrfSignature,
 	},
 };
 

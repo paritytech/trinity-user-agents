@@ -41,12 +41,18 @@ fn the_handle_key_mints_under_the_product_key() {
 fn one_contact_has_one_handle_within_a_product() {
 	// Stable across the user's hosts: the same root source and product give
 	// the same handle.
-	assert_eq!(handle_key_in(&product("voting.dot")).mint(&ALICE), handle_key_in(&product("voting.dot")).mint(&ALICE));
+	assert_eq!(
+		handle_key_in(&product("voting.dot")).mint(&ALICE),
+		handle_key_in(&product("voting.dot")).mint(&ALICE)
+	);
 }
 
 #[test]
 fn one_contact_has_a_different_handle_in_each_product() {
-	assert_ne!(handle_key_in(&product("voting.dot")).mint(&ALICE), handle_key_in(&product("games.dot")).mint(&ALICE));
+	assert_ne!(
+		handle_key_in(&product("voting.dot")).mint(&ALICE),
+		handle_key_in(&product("games.dot")).mint(&ALICE)
+	);
 }
 
 #[test]
@@ -86,7 +92,10 @@ fn two_contacts_have_different_handles() {
 fn two_users_have_different_handles_for_one_contact() {
 	// Keyed per identity, so the same person is a different pseudonym to a
 	// different user.
-	assert_ne!(contact_handle(&raw_handle_key(), &ALICE), contact_handle(&other_raw_handle_key(), &ALICE));
+	assert_ne!(
+		contact_handle(&raw_handle_key(), &ALICE),
+		contact_handle(&other_raw_handle_key(), &ALICE)
+	);
 }
 
 #[test]
@@ -172,7 +181,12 @@ fn a_full_cache_empties_rather_than_grows() {
 			account[..2].copy_from_slice(&byte.to_le_bytes());
 			account
 		};
-		cache.insert(&handle_key(), contact_handle(&raw_handle_key(), &account), account, cache.generation());
+		cache.insert(
+			&handle_key(),
+			contact_handle(&raw_handle_key(), &account),
+			account,
+			cache.generation(),
+		);
 	}
 	assert_eq!(
 		cache.state().entries.len(),

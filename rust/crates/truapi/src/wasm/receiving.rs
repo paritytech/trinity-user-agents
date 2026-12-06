@@ -120,9 +120,12 @@ impl WasmNotificationReceiver {
 			load: SendWrapper::new(get_function(&callbacks, "readReceivingState")?),
 			save: SendWrapper::new(get_function(&callbacks, "writeReceivingState")?),
 		};
-		let spawner: crate::Spawner =
-			Arc::new(|future| wasm_bindgen_futures::spawn_local(future));
-		Ok(Self { service: Arc::new(ReceivingService::from_backend(Arc::new(backend), spawner)) })
+		Ok(Self {
+			service: Arc::new(ReceivingService::from_backend(
+				Arc::new(backend),
+				crate::Spawner::default(),
+			)),
+		})
 	}
 
 	/// Execute actions 2..7 under the immutable authority captured by the trusted

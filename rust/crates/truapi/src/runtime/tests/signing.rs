@@ -7,8 +7,11 @@ fn signing_cancelled_during_permission_review_cannot_persist_a_late_grant() {
 		remote_permission_gate: Mutex::new(Some(gate)),
 		..Default::default()
 	});
-	let host =
-		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+	let host = ProductRuntimeHost::new(
+		platform.clone(),
+		runtime_config("myapp.dot"),
+		crate::Spawner::for_test(),
+	);
 	install_pairing_session(&host, sso_session_info());
 	let cx = CallContext::with_parts(
 		"cancel-permission-review".to_string(),

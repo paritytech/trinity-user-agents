@@ -108,7 +108,7 @@ fn signing_fixture(platform: Arc<StubPlatform>) -> (Arc<RuntimeServices>, Arc<Si
 		config.stack.clone(),
 		Spawner::for_test(),
 	);
-	let signing_host = SigningHost::new(services.clone());
+	let signing_host = SigningHost::new(services.clone(), None);
 	futures::executor::block_on(signing_host.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	(services, signing_host)
@@ -616,7 +616,10 @@ fn native_product_reset_does_not_invalidate_remote_allocation_review() {
 	let answer = service.answer(allocation_request("remote-reset"));
 	futures::pin_mut!(answer);
 	assert!(answer.as_mut().now_or_never().is_none());
-	signing_host.clear_product_state(&ProductId::for_test("myapp.dot"));
+	futures::executor::block_on(
+		signing_host.clear_product_state(&ProductId::for_test("myapp.dot")),
+	)
+	.unwrap();
 	release.send(()).unwrap();
 	let Ok(Dispatch::Response(answer)) = futures::executor::block_on(answer) else {
 		panic!("expected an allocation response")
@@ -1282,7 +1285,7 @@ fn encrypted_chat_accepts_narrow_initialize_and_rejects_retired_operations() {
 	});
 	let (_, signing_host) = signing_fixture(platform.clone());
 	futures::executor::block_on(async {
-		let service = SigningHostSsoService::new(signing_host);
+		let service = sso_service(&signing_host);
 		let (pairing, responder) = sso_host_and_responder_sessions();
 		for (message_id, operation, retired) in [
 			(
@@ -1313,7 +1316,7 @@ fn encrypted_chat_accepts_narrow_initialize_and_rejects_retired_operations() {
 			let incoming = sso_messages::decode_incoming_sso_request(&responder, &statement)
 				.unwrap()
 				.unwrap();
-			let Dispatch::Response(answer) =
+			let Ok(Dispatch::Response(answer)) =
 				service.answer(incoming.messages.into_iter().next().unwrap()).await
 			else {
 				panic!("expected Chat response");
@@ -1373,7 +1376,7 @@ fn encrypted_payment_top_up_reaches_wallet_validation_without_chat_grants() {
 		Arc::new(StubPlatform { chain_connect_error: Some("offline"), ..Default::default() });
 	let (_, signing_host) = signing_fixture(platform.clone());
 	futures::executor::block_on(async {
-		let service = SigningHostSsoService::new(signing_host.clone());
+		let service = sso_service(&signing_host);
 		let (pairing, responder) = sso_host_and_responder_sessions();
 		let request = PaymentTopUpRequest {
 			calling_product_id: ProductId::for_test("MYAPP.DOT"),
@@ -1399,7 +1402,7 @@ fn encrypted_payment_top_up_reaches_wallet_validation_without_chat_grants() {
 		let incoming = sso_messages::decode_incoming_sso_request(&responder, &statement)
 			.unwrap()
 			.unwrap();
-		let Dispatch::Response(answer) =
+		let Ok(Dispatch::Response(answer)) =
 			service.answer(incoming.messages.into_iter().next().unwrap()).await
 		else {
 			panic!("expected top-up response");
@@ -1444,7 +1447,7 @@ fn encrypted_payment_top_up_reaches_wallet_validation_without_chat_grants() {
 				}),
 			},
 		);
-		let Dispatch::Response(answer) = service.answer(request).await else {
+		let Ok(Dispatch::Response(answer)) = service.answer(request).await else {
 			panic!("expected disconnected top-up response");
 		};
 		let RemoteMessageData::V1(data) = answer.message.data;

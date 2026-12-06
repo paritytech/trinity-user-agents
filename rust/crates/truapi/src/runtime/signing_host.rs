@@ -32,12 +32,13 @@ use super::{
 	ring_vrf_registry::RingVrfRegistryStore,
 	sso_responder_service::SsoResponderService,
 };
-use crate::host_internal::sso_messages::{
-	OnExistingAllowancePolicy, PaymentTopUpRequest, RingVrfError,
-};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::runtime::statement_allowance;
-use crate::{host_logic::session::SessionState, runtime::auth_state::AuthStateMachine};
+use crate::{
+	host_internal::sso_messages::{OnExistingAllowancePolicy, PaymentTopUpRequest, RingVrfError},
+	host_logic::session::SessionState,
+	runtime::auth_state::AuthStateMachine,
+};
 use ring_vrf::{ChainRingResolver, RingResolver};
 
 /// The network suffix the unit tests configure their signing host for. `dot`
@@ -129,7 +130,12 @@ impl SigningHost {
 		));
 		let host = Arc::new(Self {
 			services: services.clone(),
-			sso_responder: SsoResponderService::new(services, wallet.clone(), accounts.clone(), consent),
+			sso_responder: SsoResponderService::new(
+				services,
+				wallet.clone(),
+				accounts.clone(),
+				consent,
+			),
 			auth_state: AuthStateMachine::new(platform),
 			accounts,
 			wallet,

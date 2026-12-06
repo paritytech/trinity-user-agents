@@ -7,9 +7,7 @@ use truapi::latest::GenericError;
 
 use super::WalletAccountHolder;
 use crate::{
-	host_logic::{
-		product_account::index_bytes,
-	},
+	host_logic::product_account::index_bytes,
 	runtime::{
 		authority::{AccountHolder, AuthorityError},
 		statement_allowance::{
@@ -64,21 +62,25 @@ impl WalletAccountHolder {
 				known_labels.insert(identity, (None, "Wallet identity / SSO".to_string()));
 				let mut products = Vec::with_capacity(validated_products.len());
 				for product_id in &validated_products {
-					let pgas = keys.entropy.derive_product_keypair(product_id, index_bytes(0))?
+					let pgas = keys
+						.entropy
+						.derive_product_keypair(product_id, index_bytes(0))?
 						.public
 						.to_bytes();
 					let bulletin = keys
 						.entropy
 						.derive_sr25519_hard_path(&["allowance", "bulletin", product_id.as_str()])?
-					.public
-					.to_bytes();
-					let statement = keys.entropy.derive_sr25519_hard_path(&[
-						"allowance",
-						"statement-store",
-						product_id.as_str(),
-					])?
-					.public
-					.to_bytes();
+						.public
+						.to_bytes();
+					let statement = keys
+						.entropy
+						.derive_sr25519_hard_path(&[
+							"allowance",
+							"statement-store",
+							product_id.as_str(),
+						])?
+						.public
+						.to_bytes();
 					known_labels.insert(
 						statement,
 						(Some(product_id.to_string()), format!("Product: {product_id}")),
@@ -94,7 +96,9 @@ impl WalletAccountHolder {
 			.map_err(error)?;
 		let guard = || {
 			self.check_identity_activation(activation_id).map_err(|error| error.reason)?;
-			self.require_current_session(&session).map(drop).map_err(|error| error.to_string())
+			self.require_current_session(&session)
+				.map(drop)
+				.map_err(|error| error.to_string())
 		};
 		// Read strictly without pruning or rewriting attribution history.
 		guard().map_err(error)?;

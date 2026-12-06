@@ -164,7 +164,12 @@ impl<'a> BridgeCtx<'a> {
 		let local_types =
 			definition.types.iter().map(|ty| ty.name.as_str()).collect::<BTreeSet<_>>();
 		let local_codec_types = collect_local_bridge_payload_types(definition);
-		Self { api_types, api_type_paths: &definition.api_type_paths, local_types, local_codec_types }
+		Self {
+			api_types,
+			api_type_paths: &definition.api_type_paths,
+			local_types,
+			local_codec_types,
+		}
 	}
 
 	fn is_api_codec(&self, ty: &TypeRef) -> bool {

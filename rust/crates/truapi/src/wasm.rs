@@ -29,7 +29,7 @@ use crate::platform::{
 	RuntimeConfigValidationError, ScannerPlatform, Stack, StackRefresh,
 };
 #[cfg(feature = "wasm-signing-host")]
-use crate::platform::{CoinageWalletHost, IdentityBackendHost, SigningHostConfig};
+use crate::platform::{CoinageWalletHost, SigningHostConfig};
 use futures::{
 	channel::mpsc,
 	future::{AbortHandle, Abortable},
@@ -54,8 +54,8 @@ use crate::{
 };
 
 mod generated_bridge;
-mod stack;
 mod receiving;
+mod stack;
 
 pub use receiving::WasmNotificationReceiver;
 
@@ -151,7 +151,9 @@ impl WasmPlatform {
 
 	#[cfg(feature = "wasm-signing-host")]
 	fn native_wallet(self: &Arc<Self>) -> Option<Arc<dyn CoinageWalletHost>> {
-		self.bridge.has_coinage_wallet().then(|| self.clone() as Arc<dyn CoinageWalletHost>)
+		self.bridge
+			.has_coinage_wallet()
+			.then(|| self.clone() as Arc<dyn CoinageWalletHost>)
 	}
 
 	fn install_on<Role>(
@@ -703,12 +705,6 @@ fn signing_host_config_from_js(
 ) -> Result<SigningHostConfig, JsValue> {
 	let host = get_required_object(value, "host", "runtimeConfig.host")?;
 	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
-	let people = get_required_object(value, "people", "runtimeConfig.people")?;
-	let bulletin = get_required_object(value, "bulletin", "runtimeConfig.bulletin")?;
-	let asset_hub = get_required_object(value, "assetHub", "runtimeConfig.assetHub")?;
-	let network_suffix =
-		get_required_string_at(value, "networkSuffix", "runtimeConfig.networkSuffix")?;
-
 	let mut config = SigningHostConfig::new(
 		HostInfo {
 			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
@@ -908,7 +904,6 @@ fn get_required_bytes32_at(value: &JsValue, name: &str, path: &str) -> Result<[u
 		.ok_or_else(|| JsValue::from_str(&format!("{path} is required")))
 }
 
-#[cfg(feature = "test-host")]
 fn parse_hex32(value: &str) -> Result<[u8; 32], String> {
 	let raw = value.strip_prefix("0x").unwrap_or(value);
 	if raw.len() != 64 {

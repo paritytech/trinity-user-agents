@@ -79,10 +79,8 @@ fn top_up_caller_drop_keeps_owned_custody_and_reordered_offline_retry() {
 		caller_context.services = crate::runtime::services::RuntimeServices::new(
 			context.services.platform.clone(),
 			context.services.host_info.clone(),
-			[2; 32],
-			[3; 32],
-			[4; 32],
-			Arc::new(move |job| capture.lock().push(job)),
+			crate::test_support::test_stack("testnet", [2; 32], [3; 32], [4; 32]),
+			crate::Spawner::with_test_scheduler(move |job| capture.lock().push(job)),
 		);
 		let entries = vec![source(41), source(42)];
 		let mut call = Box::pin(wallet.top_up(&caller_context, "chat.dot", request(&entries, 0)));
@@ -165,7 +163,7 @@ fn claimer(
 	chain: Arc<AmbiguousChain>,
 ) -> ExternalSecretClaimService {
 	ExternalSecretClaimService::new(
-		&context.entropy,
+		context.entropy.expose_secret(),
 		Arc::new(CoinAllocator::new(wallet.store.clone())),
 		wallet.store.clone(),
 		wallet.store.clone(),
@@ -435,10 +433,8 @@ fn wallet_recovery_without_existing_purse_does_not_activate_allocator_or_chat() 
 		context.services = crate::runtime::services::RuntimeServices::new(
 			platform.clone(),
 			context.services.host_info.clone(),
-			[2; 32],
-			[3; 32],
-			[4; 32],
-			Arc::new(move |job| capture.lock().push(job)),
+			crate::test_support::test_stack("testnet", [2; 32], [3; 32], [4; 32]),
+			crate::Spawner::with_test_scheduler(move |job| capture.lock().push(job)),
 		);
 		let registry = crate::runtime::native_chat::NativeChatRegistry::default();
 
