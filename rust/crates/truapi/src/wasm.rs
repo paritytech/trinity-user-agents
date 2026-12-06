@@ -53,6 +53,7 @@ use crate::{
 };
 
 mod generated_bridge;
+mod pairing_migration;
 mod stack;
 
 use generated_bridge::JsBridge;

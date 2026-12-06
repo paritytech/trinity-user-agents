@@ -33,6 +33,24 @@ A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
 core storage, which answers asynchronously.
 
+**Pairing migration.** For a trusted host restoring a legacy desktop
+profile, `stageLegacyPairing` accepts the exact decrypted device and
+X25519 V2 session, the expected peer identity, and the source Asset Hub,
+People and Bulletin genesis hashes. An optional decrypted Bulletin map must
+be from that same profile read and include the exact session's BLAKE2b-256
+fingerprint. Legacy AutoSigning keys are not imported.
+
+The method returns opaque `[encodedKey, value]` records without writing or
+activating them. Stop the old coordinator and commit all records to empty,
+encrypted slots for the selected stack in one transaction. Then call
+`activateStoredSession` and use the typed `authStateChanged` callback. The host
+owns the journal and must not reimport after an explicit disconnect.
+
+`exportActivePairing` returns only the current canonical session or
+`undefined`. Treat all migrated or exported values as credentials and clear
+temporary byte buffers. For new pairings, `startPairing` and `cancelPairing`
+use the existing pairing flow and the same state callback.
+
 `ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
 
 - `pointer`: the stack's link, `polkadotapp://stack?key=0x…&url=…`.

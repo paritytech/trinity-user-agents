@@ -195,6 +195,24 @@ async fn read_entries(
 	}
 }
 
+/// Stage an entire legacy session's validated Bulletin slots in the same encoding
+/// used during allocation. The caller commits into a new, empty profile scope.
+pub fn stage_bulletin_allowances(
+	run: &StackRun,
+	session: &SessionInfo,
+	slots: Vec<(ProductId, super::authority::BulletinAllowanceKey)>,
+) -> Result<(CoreStorageKey, Vec<u8>), AuthorityError> {
+	let entries = slots
+		.into_iter()
+		.map(|(product_id, key)| StoredAllowanceEntry {
+			product_id,
+			resource: AllowanceResource::Bulletin,
+			slot_account_key: key.as_secret_bytes().to_vec(),
+		})
+		.collect();
+	Ok((storage_key(session)?, encode_entries(run, entries)))
+}
+
 /// `entries` as stored in `run`, which [`read_entries`] reads back in it.
 fn encode_entries(run: &StackRun, entries: Vec<StoredAllowanceEntry>) -> Vec<u8> {
 	run.stamp(&entries.encode())
