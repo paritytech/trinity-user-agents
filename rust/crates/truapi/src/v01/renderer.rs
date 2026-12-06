@@ -382,8 +382,8 @@ pub struct ButtonProps {
 }
 
 /// Where image bytes come from: a place the host fetches them from, or the
-/// tree itself. The tree carries no URL. Fetched bytes are PNG, JPEG, WebP or
-/// SVG; inline bytes leave out SVG.
+/// tree itself. The tree carries no URL. Fetched bytes are PNG, JPEG, GIF,
+/// WebP or SVG; inline bytes leave out SVG.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
 #[serde(tag = "tag", content = "value")]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]

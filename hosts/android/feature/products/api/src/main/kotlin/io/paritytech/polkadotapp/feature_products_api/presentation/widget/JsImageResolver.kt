@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_api.presentation.widget
 
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import io.paritytech.polkadotapp.feature_products_api.model.JsImageSource
 
 /** Turns an image source into something the image loader can fetch, or null for one the host cannot. */
@@ -16,3 +17,6 @@ fun interface JsImageResolver {
 }
 
 val LocalJsImageResolver = compositionLocalOf<JsImageResolver> { JsImageResolver { null } }
+
+/** True where an animated GIF or WebP plays. Elsewhere the first frame shows. */
+val LocalJsImageAnimates = staticCompositionLocalOf { false }

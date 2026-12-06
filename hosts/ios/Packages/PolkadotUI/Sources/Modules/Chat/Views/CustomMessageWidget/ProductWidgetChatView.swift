@@ -9,23 +9,31 @@ public struct ProductWidgetChatView: View, Hashable {
     let nodeProvider: any WidgetNodeProviding
     let onAction: WidgetActionHandler?
     let resolveImage: WidgetImageResolver
+    let animatesImages: Bool
 
     public init(
         messageId: String,
         nodeProvider: any WidgetNodeProviding,
         onAction: WidgetActionHandler?,
-        resolveImage: WidgetImageResolver
+        resolveImage: WidgetImageResolver,
+        animatesImages: Bool = false
     ) {
         self.messageId = messageId
         self.nodeProvider = nodeProvider
         self.onAction = onAction
         self.resolveImage = resolveImage
+        self.animatesImages = animatesImages
     }
 
     public var body: some View {
         if let node = nodeProvider.node {
-            CustomMessageWidgetView(node: node, onAction: onAction, resolveImage: resolveImage)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            CustomMessageWidgetView(
+                node: node,
+                onAction: onAction,
+                resolveImage: resolveImage,
+                animatesImages: animatesImages
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, minHeight: 44)

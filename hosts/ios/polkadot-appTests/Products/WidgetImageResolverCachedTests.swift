@@ -1,9 +1,11 @@
 import Foundation
+import ImageIO
 import Kingfisher
 import PolkadotUI
 import SVGKit
 import Testing
 import UIKit
+import UniformTypeIdentifiers
 @testable import polkadot_app
 
 /// A card image that cannot be shown draws a placeholder rather than an
@@ -75,6 +77,30 @@ struct WidgetImageResolverCachedTests {
         #expect(readBack?.size == CGSize(width: 20, height: 10))
     }
 
+    /// A chat message plays every frame, so a disk cache read back must keep
+    /// them, not only the first one.
+    @Test
+    func loadsEveryFrameOfAnAnimatedGIF() async throws {
+        let file = URL.temporaryDirectory.appending(path: "test-picture-\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try writeTestGIF(to: file, colors: [.red, .green, .blue], frameDelay: 0.1)
+        let cache = ImageCache(name: "gif-\(UUID().uuidString)")
+        defer { cache.clearDiskCache() }
+        let images = WidgetImageResolver.cached(
+            logger: MockLogger(),
+            options: { _ in [.targetCache(cache), .waitForCache] },
+            locate: { _ in file }
+        )
+
+        let drawn = try #require(await images(.archive(path: "art/spinner.gif")))
+        cache.clearMemoryCache()
+        let readBack = try #require(await images(.archive(path: "art/spinner.gif")))
+
+        #expect(drawn.images?.count == 3)
+        #expect(abs(drawn.duration - 0.3) < 0.01)
+        #expect(readBack.images?.count == 3)
+    }
+
     /// Bytes no decoder reads are a failure, not an empty picture, and are not
     /// kept: the next draw of the same address reads it again.
     @Test
@@ -131,6 +157,27 @@ func testPicturePNG(size: CGSize) -> Data {
         UIColor.red.setFill()
         context.fill(CGRect(origin: .zero, size: size))
     }
+}
+
+private func writeTestGIF(to file: URL, colors: [UIColor], frameDelay: Double) throws {
+    let destination = try #require(
+        CGImageDestinationCreateWithURL(file as CFURL, UTType.gif.identifier as CFString, colors.count, nil)
+    )
+    let frameProperties = [
+        kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFDelayTime as String: frameDelay]
+    ] as CFDictionary
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let size = CGSize(width: 3, height: 2)
+    for color in colors {
+        let frame = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            color.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let cgImage = try #require(frame.cgImage)
+        CGImageDestinationAddImage(destination, cgImage, frameProperties)
+    }
+    try #require(CGImageDestinationFinalize(destination))
 }
 
 /// Answers every request with a small picture after a pause, so loads that

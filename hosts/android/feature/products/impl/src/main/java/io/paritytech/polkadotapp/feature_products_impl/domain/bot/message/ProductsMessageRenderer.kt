@@ -30,6 +30,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.productRoomId
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsImageResolver
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsWidgetRenderer
+import io.paritytech.polkadotapp.feature_products_api.presentation.widget.LocalJsImageAnimates
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.LocalJsImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
@@ -119,7 +120,10 @@ class ProductsMessageRenderer(
                 )
             }
             is LoadingState.Loaded -> {
-                CompositionLocalProvider(LocalJsImageResolver provides imageResolver) {
+                CompositionLocalProvider(
+                    LocalJsImageResolver provides imageResolver,
+                    LocalJsImageAnimates provides true,
+                ) {
                     JsWidgetRenderer(
                         widget = currentState.data,
                         jsEventHandler = viewModel::handleUiEvent,
