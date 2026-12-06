@@ -335,6 +335,19 @@ when the host cannot list them. Omit blocked contacts from both. See the contact
 generated callbacks. The mock test host serves a scanner only when created with `createMockHost({ scanner: answer })`,
 and `setScanAnswer(answer)` changes the next answer.
 
+## Stateless host codecs
+
+The raw WASM glue exports three helpers that need no runtime, session, or chain connection:
+
+- `bulletinCidFromPreimageKey(key)` converts the exact 32-byte Bulletin preimage digest to its canonical CIDv1 string.
+  It does not hash the key again, fetch the preimage, or verify returned content.
+- `encodeSs58Address(accountId, prefix)` encodes a 32-byte account ID with the supplied SS58 prefix.
+- `decodeSs58Address(address, expectedPrefix?)` verifies a canonical SS58 account address and returns its 32 bytes.
+  If provided, `expectedPrefix` must match the encoded prefix.
+
+The address helpers reject reserved prefixes, malformed addresses, and invalid checksums. Keep
+`productAccountAddress` for product accounts, whose prefix is fixed by the host specification.
+
 ## Generated WASM artefacts
 
 The ignored bundle under `dist/wasm/web/` is built with host-owned chain access. Hosts wire their JSON-RPC provider

@@ -46,6 +46,7 @@ runtime = [
     "dep:url",
     "dep:nanoid",
     "dep:blake2b_simd",
+    "dep:bs58",
     "dep:alloy-primitives",
     "dep:alloy-sol-types",
     "dep:schnorrkel",
@@ -170,6 +171,7 @@ hash-db = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+bs58 = { version = "0.5", optional = true }
 futures-timer = { workspace = true, features = ["wasm-bindgen"], optional = true }
 js-sys = { workspace = true, optional = true }
 subxt = { workspace = true, features = ["web"], optional = true }
