@@ -630,7 +630,7 @@ async fn submit_registration(
 	let backend_base = config.network.identity_backend();
 	let url = format!("{backend_base}/usernames");
 	let body =
-		reg.request_body(config.username_base, config.reserved_username.as_deref(), signed_at);
+		reg.request_body(&config.username_base, config.reserved_username.as_deref(), signed_at);
 	let response = send_with_backend_auth(
 		client,
 		backend_base,
