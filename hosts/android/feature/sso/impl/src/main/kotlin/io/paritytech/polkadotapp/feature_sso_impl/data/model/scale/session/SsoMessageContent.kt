@@ -184,4 +184,32 @@ sealed class SsoMessageContent {
         val respondingTo: SsoSessionRequestId,
         val payload: BSResult<DataByteArray, SsoRingVrfErrorScale>,
     ) : SsoMessageContent()
+
+    @Serializable
+    @EnumIndex(27)
+    class HonourRequest(
+        val callingProductId: ProductId,
+        val operation: HonourOperationScale,
+    ) : SsoMessageContent()
+
+    @Serializable
+    @EnumIndex(28)
+    class HonourResponse(
+        val respondingTo: SsoSessionRequestId,
+        val payload: BSResult<HonourSubmissionScale, HonourErrorScale>,
+    ) : SsoMessageContent()
+
+    @Serializable
+    @EnumIndex(29)
+    class HonourStatusRequest(
+        val callingProductId: ProductId,
+        val query: HonourStatusQueryScale,
+    ) : SsoMessageContent()
+
+    @Serializable
+    @EnumIndex(30)
+    class HonourStatusResponse(
+        val respondingTo: SsoSessionRequestId,
+        val payload: BSResult<HonourStatusScale, HonourErrorScale>,
+    ) : SsoMessageContent()
 }

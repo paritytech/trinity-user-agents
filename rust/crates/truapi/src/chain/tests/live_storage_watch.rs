@@ -63,7 +63,13 @@ fn live_chain_runtime(genesis: H256) -> Arc<dyn WatchedStorage> {
 /// `LIVE_ASSET_HUB_WS` names, its tasks on the test's runtime.
 pub fn live_asset_hub(genesis: H256) -> ChainRuntime {
 	let url = std::env::var("LIVE_ASSET_HUB_WS").unwrap_or_else(|_| ASSET_HUB_WS.into());
-	let source = ChainSource::rpc_node(url.parse().expect("LIVE_ASSET_HUB_WS is a URL"));
+	live_chain(&url, genesis)
+}
+
+/// The chain runtime over the node at `url` serving the chain with
+/// `genesis`, its tasks on the test's runtime.
+pub fn live_chain(url: &str, genesis: H256) -> ChainRuntime {
+	let source = ChainSource::rpc_node(url.parse().expect("a live node URL"));
 	let provider = EmbeddedChainProvider::builder().chain(genesis.0, source).build();
 	ChainRuntime::new(Arc::new(SingleNodeChainProvider(provider)), tokio_spawner())
 }

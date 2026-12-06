@@ -103,7 +103,7 @@ impl DurableTxEngine {
 		if let ControlFlow::Break(ended) = self.after_pass(&lost).await {
 			return ended;
 		}
-		let mut triggers = self.triggers(wakes, built).await;
+		let mut triggers = self.triggers(wakes, built);
 		loop {
 			next_trigger(&mut triggers, &mut lost).await;
 			self.run_pass().await;
@@ -115,11 +115,16 @@ impl DurableTxEngine {
 
 	/// Every head of every registered chain, every wake, and `built`.
 	/// Heads are subscribed only after the first pass, so a ledger that is
-	/// already settled needs no head at all.
-	async fn triggers(&self, wakes: mpsc::Receiver<()>, built: Triggers) -> Triggers {
+	/// already settled needs no head at all. Each chain's heads join once its
+	/// subscription opens, so a chain that is slow to connect doesn't delay the
+	/// heads of the others; a pass bounds its own wait on such a chain by
+	/// [`HEADS_READ_TIMEOUT`](super::pass::HEADS_READ_TIMEOUT).
+	fn triggers(self: &Arc<Self>, wakes: mpsc::Receiver<()>, built: Triggers) -> Triggers {
 		let mut sources = vec![wakes.map(|()| Trigger::Pass).boxed(), built];
 		for genesis in self.registry.chains() {
-			sources.push(self.head_triggers(genesis).await);
+			let engine = self.clone();
+			let heads = async move { engine.head_triggers(genesis).await };
+			sources.push(stream::once(heads).flatten().boxed());
 		}
 		stream::select_all(sources).boxed()
 	}

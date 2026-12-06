@@ -87,6 +87,7 @@ class SsoService @Inject constructor(
             is SsoSessionRequest.Content.SignVrfRequest -> handleSignVrfRequest(request, content, sessionName)
             is SsoSessionRequest.Content.ResourceAllocationRequest -> handleResourceAllocationRequest(request, content, sessionName)
             is SsoSessionRequest.Content.ProductSubtreeRequest -> handleProductSubtreeRequest(request, content, sessionName)
+            is SsoSessionRequest.Content.HonourRequest -> handleHonourRequest(request, content, sessionName)
         }
 
         ssoHandledRequestRepository.markHandled(request)
@@ -272,6 +273,16 @@ class SsoService @Inject constructor(
 
         val response = request.responseWith(responseContent)
         sendResponse(response)
+    }
+
+    private suspend fun handleHonourRequest(
+        request: SsoSessionRequest,
+        content: SsoSessionRequest.Content.HonourRequest,
+        sessionName: String,
+    ) {
+        Timber.d("Honour ${content.kind} request received from $sessionName for ${content.callingProduct}")
+
+        sendResponse(request.responseWith(SsoSessionResponse.Content.HonourUnsupported(content.kind)))
     }
 
     // RFC-0022: consent-free — the product subtree public key is not secret material, and the

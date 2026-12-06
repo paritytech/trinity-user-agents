@@ -20,7 +20,10 @@ use super::{
 use crate::{
 	host_internal::{
 		extrinsic::{Sr25519Signer, build_signed_transaction, local_transaction_metadata},
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{
+			HonourError, HonourOperation, HonourStatusQuery, HonourStatusResponse,
+			OnExistingAllowancePolicy, RingVrfError,
+		},
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
@@ -39,9 +42,9 @@ use crate::{
 	},
 };
 use core::time::Duration;
-use futures::{FutureExt, StreamExt, pin_mut};
+use futures::{FutureExt, StreamExt, channel::oneshot, future::BoxFuture, pin_mut};
 use std::sync::Arc;
-use truapi::{CallContext, CancellationReason, latest as api};
+use truapi::{CallContext, CancellationReason, CancellationToken, latest as api};
 use zeroize::Zeroizing;
 
 /// Receives, retains and uses product grants from one selected account holder.
@@ -1114,6 +1117,62 @@ impl<H: AccountHolder> HostAccounts<H> {
 		.await
 	}
 
+	/// Submit the user's Honour vote or clear through the holder. A local
+	/// holder shows the sheet here; a paired one shows it on the device with
+	/// the key. Once the user confirms, the host still submits the vote or
+	/// clear when the product cancels the call.
+	pub async fn honour(
+		self: &Arc<Self>,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &Arc<ProductConnection>,
+		operation: HonourOperation,
+	) -> Result<(), HonourError> {
+		let cx = super::remote_authority_context_with_default(
+			cx,
+			super::HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
+		);
+		if let Some(reason) = cx.cancel().reason() {
+			return Err(super::authority_cancellation_error(&cx, reason).into());
+		}
+		let (accounts, connection, session, task_cx) =
+			(self.clone(), connection.clone(), session.clone(), cx.clone());
+		let (sender, outcome) = oneshot::channel();
+		// A cancel ends only this call's wait for the task. The prompt shares
+		// the cancel token, so a cancel before the user confirms still ends it.
+		self.services.spawner.spawn(async move {
+			let prompt = |review| -> BoxFuture<'_, Result<(), AuthorityError>> {
+				Box::pin(accounts.confirm(&task_cx, &session, &connection, review))
+			};
+			let invocation = local_invocation(&task_cx, &session, &connection.product);
+			let _ = sender.send(accounts.holder.honour(invocation, operation, &prompt).await);
+		});
+		let outcome = outcome.map(|outcome| {
+			outcome.unwrap_or_else(|_| {
+				Err(HonourError::HostFailure { reason: "the Honour task stopped".to_owned() })
+			})
+		});
+		// A closing product drops this call without a cancel, which would leave
+		// its sheet open and every later vote waiting behind it.
+		let mut cancel_on_drop = CancelOnDrop(Some(cx.cancel().clone()));
+		let result = super::remote_authority_call(&cx, outcome).await;
+		cancel_on_drop.0 = None;
+		result
+	}
+
+	/// The status of the product's latest Honour vote or clear on a subject.
+	pub async fn honour_status(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &ProductConnection,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		let cx = super::remote_authority_context(cx);
+		let invocation = local_invocation(&cx, session, &connection.product);
+		super::remote_authority_call(&cx, self.holder.honour_status(invocation, query)).await
+	}
+
 	/// Create a ring proof with a kept key, or ask the holder.
 	///
 	/// The manifest check runs before the account-holder deadline, so a lookup
@@ -1295,6 +1354,17 @@ fn local_invocation<'a>(
 	product: &'a ProductContext,
 ) -> AccountInvocation<'a> {
 	AccountInvocation { call: cx, session, caller: AccountCaller::Local { product } }
+}
+
+/// Cancels its token when dropped while it still contains one.
+struct CancelOnDrop(Option<CancellationToken>);
+
+impl Drop for CancelOnDrop {
+	fn drop(&mut self) {
+		if let Some(token) = self.0.take() {
+			token.cancel();
+		}
+	}
 }
 
 #[cfg(test)]

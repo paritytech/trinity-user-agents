@@ -14,6 +14,9 @@ import {
   FundingDirection,
   FundingQuote,
   FundingQuoteRefusal,
+  HonourAction,
+  HonourDirection,
+  HonourSubject,
   HostAccountSignVrfRequest,
   HostDevicePermissionRequest,
   HostSignPayloadRequest,
@@ -525,6 +528,107 @@ export type FundingQuoteUnavailable =
   | { tag: "Timeout"; value?: undefined };
 
 /**
+ * Why an Honour request is not submitted.
+ */
+export type HonourNotice =
+  /**
+   * The user has a vote on the subject in this direction, or in either
+   * direction on a People runtime without `clear`.
+   */
+  | { tag: "AlreadyVoted"; value?: undefined }
+  /**
+   * The user's vote on the subject is in the other direction and its point
+   * is frozen.
+   */
+  | { tag: "ChangeTooSoon"; value: { availableAt: bigint } }
+  /**
+   * Every point is frozen or used by a vote in progress.
+   */
+  | { tag: "NoPointAvailable"; value: { availableAt: bigint } }
+  /**
+   * The user has no vote on the subject to clear.
+   */
+  | { tag: "NotVoted"; value?: undefined }
+  /**
+   * The point with the vote is frozen.
+   */
+  | { tag: "ClearTooSoon"; value: { availableAt: bigint } }
+  /**
+   * A vote or clear on the subject or on its point, from another product
+   * or another call, has no final status yet.
+   */
+  | { tag: "InProgress"; value?: undefined }
+  /**
+   * The user is not a full person, so cannot vote.
+   */
+  | { tag: "NotEligible"; value?: undefined };
+
+/**
+ * Sheet the core shows for an Honour vote or clear, on the device with the
+ * personhood key.
+ */
+export interface HonourReview {
+  /**
+   * Product the vote or clear is requested from.
+   */
+  callingProductId: ProductId;
+
+  /**
+   * The subject, with its name as the host normalized it.
+   */
+  subject: HonourSubject;
+
+  /**
+   * What the request does.
+   */
+  action: HonourAction;
+
+  /**
+   * Whether the sheet requests confirmation or states why the request is
+   * not submitted.
+   */
+  sheet: HonourSheet;
+}
+
+/**
+ * What an Honour sheet requests or states.
+ */
+export type HonourSheet =
+  /**
+   * Requests the user's confirmation.
+   */
+  | { tag: "Confirm"; value: { removal?: HonourVoteRemoval } }
+  /**
+   * States why the request is not submitted. The host shows one button,
+   * which acknowledges the notice and answers `true`. The product receives
+   * the reason only then, and `Declined` for any other answer.
+   */
+  | { tag: "Notice"; value: { reason: HonourNotice } };
+
+/**
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
+ */
+export type HonourVoteRemoval =
+  /**
+   * The vote on this subject, which the request changes in direction or
+   * clears.
+   */
+  | {
+      tag: "ThisSubject";
+      value: { direction: HonourDirection; voteTime: bigint };
+    }
+  /**
+   * A vote on another subject, which a new vote removes to free its point.
+   * The chain stores only that subject's id, so the sheet cannot show its
+   * name.
+   */
+  | {
+      tag: "OtherSubject";
+      value: { direction: HonourDirection; voteTime: bigint };
+    };
+
+/**
  * How a host's contact picker ended.
  */
 export type HostContactPick =
@@ -1006,7 +1110,11 @@ export type UserConfirmationReview =
   /**
    * Move items out of an NFT purse the product does not own.
    */
-  | { tag: "NftPurseDrain"; value: NftPurseDrainReview };
+  | { tag: "NftPurseDrain"; value: NftPurseDrainReview }
+  /**
+   * Cast or clear the user's Honour vote for the requesting product.
+   */
+  | { tag: "Honour"; value: HonourReview };
 
 /**
  * Review shown before a product asks to access another product account.
@@ -1314,6 +1422,75 @@ export const FundingQuoteUnavailable: S.Codec<FundingQuoteUnavailable> = S.lazy(
         reason: FundingQuoteRefusal;
       }>,
       Timeout: S._void,
+    }),
+);
+
+/**
+ * Why an Honour request is not submitted.
+ */
+export const HonourNotice: S.Codec<HonourNotice> = S.lazy(
+  (): S.Codec<HonourNotice> =>
+    S.TaggedUnion({
+      AlreadyVoted: S._void,
+      ChangeTooSoon: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      NoPointAvailable: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      NotVoted: S._void,
+      ClearTooSoon: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      InProgress: S._void,
+      NotEligible: S._void,
+    }),
+);
+
+/**
+ * Sheet the core shows for an Honour vote or clear, on the device with the
+ * personhood key.
+ */
+export const HonourReview: S.Codec<HonourReview> = S.lazy(
+  (): S.Codec<HonourReview> =>
+    S.Struct({
+      callingProductId: ProductId,
+      subject: HonourSubject,
+      action: HonourAction,
+      sheet: HonourSheet,
+    }) as S.Codec<HonourReview>,
+);
+
+/**
+ * What an Honour sheet requests or states.
+ */
+export const HonourSheet: S.Codec<HonourSheet> = S.lazy(
+  (): S.Codec<HonourSheet> =>
+    S.TaggedUnion({
+      Confirm: S.Struct({ removal: S.Option(HonourVoteRemoval) }) as S.Codec<{
+        removal?: HonourVoteRemoval;
+      }>,
+      Notice: S.Struct({ reason: HonourNotice }) as S.Codec<{
+        reason: HonourNotice;
+      }>,
+    }),
+);
+
+/**
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
+ */
+export const HonourVoteRemoval: S.Codec<HonourVoteRemoval> = S.lazy(
+  (): S.Codec<HonourVoteRemoval> =>
+    S.TaggedUnion({
+      ThisSubject: S.Struct({
+        direction: HonourDirection,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
+      OtherSubject: S.Struct({
+        direction: HonourDirection,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
     }),
 );
 
@@ -1628,6 +1805,7 @@ export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
       SignVrf: [10, SignVrfReview] as const,
       ProductSubtree: [11, ProductSubtreeReview] as const,
       NftPurseDrain: [12, NftPurseDrainReview] as const,
+      Honour: [13, HonourReview] as const,
     }),
 );
 

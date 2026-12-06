@@ -3,7 +3,7 @@
 //! Caller origin separates local host permissions from remote wallet consent.
 
 use super::{allowances::AllowanceResource, served::Served};
-use crate::platform::{ProductContext, ProductId};
+use crate::platform::{ProductContext, ProductId, UserConfirmationReview};
 use truapi::{
 	CallContext, CancellationReason,
 	latest::{
@@ -22,7 +22,10 @@ use truapi::{
 use crate::{
 	host_internal::{
 		extrinsic::LocalTransactionError,
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{
+			HonourError, HonourOperation, HonourStatusQuery, HonourStatusResponse,
+			OnExistingAllowancePolicy, RingVrfError,
+		},
 		transaction::ExtrinsicPayloadError,
 	},
 	host_logic::{
@@ -300,6 +303,25 @@ impl From<AuthorityError> for RingVrfError {
 			other => RingVrfError::Unknown { reason: other.to_string() },
 		}
 	}
+}
+
+impl From<AuthorityError> for HonourError {
+	fn from(err: AuthorityError) -> Self {
+		match err {
+			AuthorityError::Rejected => Self::Declined,
+			AuthorityError::ChainUnavailable { .. } => Self::Unreachable,
+			AuthorityError::NotSupported { .. } => Self::Unsupported,
+			err => Self::HostFailure { reason: err.to_string() },
+		}
+	}
+}
+
+/// The product an Honour request is for. Fails when the transport carries no
+/// product.
+pub fn honour_caller(invocation: &AccountInvocation<'_>) -> Result<ProductId, HonourError> {
+	invocation.caller.product_id().cloned().ok_or_else(|| HonourError::HostFailure {
+		reason: "the caller is not a product".to_owned(),
+	})
 }
 
 impl From<AuthorityError> for HostAccountSignVrfError {
@@ -721,6 +743,28 @@ pub trait AccountHolder: Send + Sync + 'static {
 		request: Served<HostAccountRingVrfSignRequest>,
 	) -> Result<HostAccountRingVrfSignResponse, RingVrfError>;
 
+	/// Submit the user's Honour vote or clear with the personhood key.
+	///
+	/// The holder on the device with the key reads the user's points, shows
+	/// the sheet it builds from them through `prompt`, then registers the
+	/// transaction with the durable engine. A user who declines yields
+	/// [`HonourError::Declined`]. A paired holder forwards the request and
+	/// does not use `prompt`.
+	async fn honour(
+		&self,
+		invocation: AccountInvocation<'_>,
+		operation: HonourOperation,
+		prompt: &ReviewPrompt<'_>,
+	) -> Result<(), HonourError>;
+
+	/// The status of the caller's latest Honour vote or clear on the subject
+	/// in `query`.
+	async fn honour_status(
+		&self,
+		invocation: AccountInvocation<'_>,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse;
+
 	/// Sign exact statement-store proof bytes with a product-derived account.
 	async fn sign_statement_store_product_payload(
 		&self,
@@ -747,6 +791,13 @@ pub trait AccountHolder: Send + Sync + 'static {
 		product_id: &ProductId,
 	) -> Result<super::contacts::ContactHandleKey, AuthorityError>;
 }
+
+/// Shows a review to the user and succeeds once they confirm it. Fails with
+/// [`AuthorityError::Rejected`] when they decline.
+pub type ReviewPrompt<'a> = dyn Fn(UserConfirmationReview) -> futures::future::BoxFuture<'a, Result<(), AuthorityError>>
+	+ Send
+	+ Sync
+	+ 'a;
 
 /// Build the neutral authority-session snapshot for `session`.
 pub fn authority_session(session: &SessionInfo) -> AuthoritySession {

@@ -99,6 +99,8 @@ fun UserConfirmationReview.toConfirmation(callingProductId: ProductId?): TrUAPIC
             itemCount = v1.itemCount,
             destination = v1.destination.toDomain(),
         )
+
+    is UserConfirmationReview.Honour -> throw UnsupportedReviewException("Honour")
 }
 
 @OptIn(ExperimentalStdlibApi::class)

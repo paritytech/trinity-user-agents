@@ -4,6 +4,7 @@ mod account;
 mod chain;
 mod expanded_card;
 mod game;
+mod honour;
 mod nft_purse;
 mod payment;
 mod platform;

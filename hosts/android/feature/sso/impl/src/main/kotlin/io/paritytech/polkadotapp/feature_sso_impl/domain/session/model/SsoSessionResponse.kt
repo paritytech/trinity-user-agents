@@ -77,5 +77,7 @@ class SsoSessionResponse private constructor(
         class ProductSubtreeResult(val productPublicKey: EncodedPublicKey) : Content()
 
         class FailedToGetProductSubtree(val error: String) : Content()
+
+        class HonourUnsupported(val kind: HonourRequestKind) : Content()
     }
 }
