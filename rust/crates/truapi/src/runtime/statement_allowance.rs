@@ -204,6 +204,18 @@ async fn fetch_metadata_at_version(
 /// Fetch and decode the runtime metadata through the legacy `state_getMetadata`.
 async fn fetch_legacy_metadata(rpc: &RpcClient) -> Result<Metadata, StatementAllowanceError> {
 	let value = rpc.call("state_getMetadata", json!([])).await?;
+	decode_rpc_metadata(value)
+}
+
+/// Fetch metadata at the same pinned block as the storage it describes.
+pub async fn fetch_metadata_at(
+	rpc: &RpcClient,
+	at: &str,
+) -> Result<Metadata, StatementAllowanceError> {
+	decode_rpc_metadata(rpc.call("state_getMetadata", json!([at])).await?)
+}
+
+fn decode_rpc_metadata(value: Value) -> Result<Metadata, StatementAllowanceError> {
 	let hex_str = value.as_str().ok_or(MetadataError::MetadataResultNotString)?;
 	let bytes = hex::decode(hex_str.strip_prefix("0x").unwrap_or(hex_str))
 		.map_err(MetadataError::MetadataHex)?;
@@ -1043,10 +1055,29 @@ pub async fn wait_statement_allowance_at_best(
 
 /// `sp_statement_store::StatementAllowance`; the store rejects every statement
 /// while either limit is 0.
-#[derive(Decode)]
-struct StatementAllowance {
-	max_count: u32,
-	max_size: u32,
+#[derive(Decode, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatementAllowance {
+	/// Maximum number of live statements for the account.
+	pub max_count: u32,
+	/// Maximum aggregate size.
+	pub max_size: u32,
+}
+
+/// Read a statement-store allowance at a pinned block without claiming it.
+pub async fn read_statement_allowance_at(
+	rpc: &RpcClient,
+	target: &[u8; 32],
+	at: &str,
+) -> Result<Option<StatementAllowance>, StatementAllowanceError> {
+	use parity_scale_codec::DecodeAll;
+	rpc.get_storage_at(&statement_allowance_key(target), at)
+		.await?
+		.map(|bytes| {
+			StatementAllowance::decode_all(&mut bytes.as_slice())
+				.map_err(|error| ChainStateError::StatementAllowanceDecode(error).into())
+		})
+		.transpose()
 }
 
 /// `sp_statement_store::statement_allowance_key`: where the statement store

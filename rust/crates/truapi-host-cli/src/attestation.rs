@@ -629,23 +629,8 @@ async fn submit_registration(
 ) -> Result<()> {
 	let backend_base = config.network.identity_backend();
 	let url = format!("{backend_base}/usernames");
-	let mut dotns = json!({
-		"signature": hex0x(&reg.dotns_signature),
-		"signedAt": signed_at,
-	});
-	if let Some(reserved) = config.reserved_username.as_deref() {
-		dotns["reservedUsername"] = json!(reserved);
-	}
-	let body = json!({
-		"username": config.username_base,
-		"candidateAccountId": reg.candidate_account_id,
-		"candidateSignature": hex0x(&reg.candidate_signature),
-		"ringVrfKey": hex0x(&reg.ring_vrf_key),
-		"proofOfOwnership": hex0x(&reg.proof_of_ownership),
-		"identifierKey": hex0x(&reg.identifier_key),
-		"consumerRegistrationSignature": hex0x(&reg.consumer_registration_signature),
-		"dotns": dotns,
-	});
+	let body =
+		reg.request_body(&config.username_base, config.reserved_username.as_deref(), signed_at);
 	let response = send_with_backend_auth(
 		client,
 		backend_base,
@@ -669,10 +654,6 @@ async fn submit_registration(
 		return Ok(());
 	}
 	bail!("username registration failed ({status}): {text}");
-}
-
-fn hex0x(bytes: &[u8]) -> String {
-	format!("0x{}", hex::encode(bytes))
 }
 
 async fn wait_for_lite_username(

@@ -8,6 +8,7 @@ mod data_store;
 #[cfg(not(target_arch = "wasm32"))]
 mod item_key_range;
 mod pairing;
+mod personhood;
 #[cfg(not(target_arch = "wasm32"))]
 mod pgas_claim;
 #[cfg(test)]
@@ -16,6 +17,9 @@ mod tests;
 pub use allowance_renewal::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use allowance_renewal::{StatementRenewalError, TrackedStatementRenewalTarget};
+pub use personhood::{
+	LiteMembership, Observation, PeopleAllowance, WalletAllowanceView, WalletPersonhood,
+};
 
 use std::sync::{Arc, Mutex};
 use truapi::latest::ProductAccountId;

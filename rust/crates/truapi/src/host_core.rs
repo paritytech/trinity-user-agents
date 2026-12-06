@@ -697,6 +697,11 @@ impl PairingHostAdmin for HostRuntime<PairingHost> {
 }
 
 impl HostRuntime<SigningHost> {
+	/// Capture host-owned personhood operations for the active local wallet.
+	pub fn wallet_personhood(&self) -> Option<crate::WalletPersonhood> {
+		self.role.wallet_personhood()
+	}
+
 	/// Answer resource allocation as granted without performing it.
 	///
 	/// For test hosts only, with the `test-host` feature enabled.

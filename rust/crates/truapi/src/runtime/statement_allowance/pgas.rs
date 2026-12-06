@@ -110,6 +110,7 @@ fn current_generation_key() -> Vec<u8> {
 async fn read_current_generation(
 	rpc: &RpcClient,
 	metadata: &Metadata,
+	at: Option<&str>,
 ) -> Result<u32, StatementAllowanceError> {
 	// Missing entries and absent values both read as `None`, so distinguish them
 	// before accepting the runtime's default generation.
@@ -120,7 +121,11 @@ async fn read_current_generation(
 		}
 		.into());
 	}
-	match rpc.get_storage(&current_generation_key()).await? {
+	let value = match at {
+		Some(at) => rpc.get_storage_at(&current_generation_key(), at).await?,
+		None => rpc.get_storage(&current_generation_key()).await?,
+	};
+	match value {
 		Some(bytes) => u32::decode_all(&mut &bytes[..])
 			.map_err(PgasError::GenerationDecode)
 			.map_err(Into::into),
@@ -171,6 +176,39 @@ fn pgas_balance_key(asset_id: u32, who: &[u8; 32]) -> Vec<u8> {
 		&blake2_128_concat(who),
 	]
 	.concat()
+}
+
+/// PGAS quantities in atomic units. Decimal strings preserve all 128 bits through JS.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PgasBalance {
+	/// Raw balance; absent when no asset account is stored.
+	pub balance: Option<String>,
+	/// Amount minted by one claim.
+	pub claim_amount: String,
+	/// Asset identifier in the metadata supplied for this block.
+	pub asset_id: u32,
+}
+
+/// Inspect a target and the claim size at one pinned Asset Hub block.
+pub async fn read_balance_at(
+	rpc: &RpcClient,
+	metadata: &Metadata,
+	target: &[u8; 32],
+	at: &str,
+) -> Result<PgasBalance, StatementAllowanceError> {
+	let asset_id = metadata.constant_u32("Pgas", "PgasAssetId")?;
+	let claim_amount = metadata.constant_u128("Pgas", "PgasClaimAmount")?.to_string();
+	let balance = rpc
+		.get_storage_at(&pgas_balance_key(asset_id, target), at)
+		.await?
+		.map(|bytes| {
+			u128::decode(&mut bytes.as_slice())
+				.map(|amount| amount.to_string())
+				.map_err(PgasError::BalanceDecode)
+		})
+		.transpose()?;
+	Ok(PgasBalance { balance, claim_amount, asset_id })
 }
 
 /// Whether `target` already holds a full claim's worth of PGAS.
@@ -299,8 +337,9 @@ pub async fn build_pgas_claim_extrinsic(
 
 /// What Asset Hub's held ring roots say about the revision a proof was built
 /// against.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RevisionStatus {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RevisionStatus {
 	/// Asset Hub holds it, so the proof can be verified.
 	Imported,
 	/// Asset Hub holds a newer root, so it will never verify this one.
@@ -324,6 +363,47 @@ fn revision_status(held: &[u32], revision: u32) -> RevisionStatus {
 	}
 }
 
+/// Inspect the subscriber's generation and known roots at a single block, without polling or
+/// submitting.
+pub async fn read_revision_status_at(
+	rpc: &RpcClient,
+	metadata: &Metadata,
+	collection: PersonhoodCollection,
+	ring_index: u32,
+	revision: u32,
+	at: &str,
+) -> Result<RevisionStatus, StatementAllowanceError> {
+	read_revision_status(rpc, metadata, collection, ring_index, revision, Some(at)).await
+}
+
+async fn read_revision_status(
+	rpc: &RpcClient,
+	metadata: &Metadata,
+	collection: PersonhoodCollection,
+	ring_index: u32,
+	revision: u32,
+	at: Option<&str>,
+) -> Result<RevisionStatus, StatementAllowanceError> {
+	let value_type = metadata.storage_value_type("MembersSubscriber", "RingRoots").ok_or(
+		MetadataError::MissingStorageType { pallet: "MembersSubscriber", entry: "RingRoots" },
+	)?;
+	let generation = read_current_generation(rpc, metadata, at).await?;
+	let key = ring_roots_key(generation, collection, ring_index);
+	let value = match at {
+		Some(at) => rpc.get_storage_at(&key, at).await?,
+		None => rpc.get_storage(&key).await?,
+	};
+	let Some(bytes) = value else { return Ok(RevisionStatus::Pending) };
+	let records = Vec::<RingCommitmentRecord>::decode_as_type(
+		&mut bytes.as_slice(),
+		value_type,
+		metadata.registry(),
+	)
+	.map_err(|source| ring::RingError::DecodeAsType { context: "subscriber ring roots", source })?;
+	let held: Vec<_> = records.into_iter().map(|record| record.revision).collect();
+	Ok(revision_status(&held, revision))
+}
+
 /// Wait until Asset Hub has imported `revision` of `ring_index`.
 ///
 /// Public so a host can check propagation before offering a claim, and so the
@@ -340,35 +420,15 @@ pub async fn await_ring_revision(
 	ring_index: u32,
 	revision: u32,
 ) -> Result<(), StatementAllowanceError> {
-	let value_type = metadata.storage_value_type("MembersSubscriber", "RingRoots").ok_or(
-		MetadataError::MissingStorageType { pallet: "MembersSubscriber", entry: "RingRoots" },
-	)?;
 	let started = Instant::now();
 	loop {
-		// A rebuild can land during this wait, leaving cached-generation polls
-		// on roots that will never return.
-		let generation = read_current_generation(rpc, metadata).await?;
-		if let Some(bytes) =
-			rpc.get_storage(&ring_roots_key(generation, collection, ring_index)).await?
-		{
-			let mut input = bytes.as_slice();
-			let records = Vec::<RingCommitmentRecord>::decode_as_type(
-				&mut input,
-				value_type,
-				metadata.registry(),
-			)
-			.map_err(|source| ring::RingError::DecodeAsType {
-				context: "subscriber ring roots",
-				source,
-			})?;
-			let held: Vec<u32> = records.iter().map(|record| record.revision).collect();
-			match revision_status(&held, revision) {
-				RevisionStatus::Imported => return Ok(()),
-				RevisionStatus::Pruned => {
-					return Err(PgasError::RingRevisionPruned { ring_index, revision }.into());
-				},
-				RevisionStatus::Pending => {},
-			}
+		// Read the generation each time: a subscriber rebuild can land between polls.
+		match read_revision_status(rpc, metadata, collection, ring_index, revision, None).await? {
+			RevisionStatus::Imported => return Ok(()),
+			RevisionStatus::Pruned => {
+				return Err(PgasError::RingRevisionPruned { ring_index, revision }.into());
+			},
+			RevisionStatus::Pending => {},
 		}
 		wait_before_next_ring_revision_poll(started, ring_index, revision).await?;
 	}

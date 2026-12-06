@@ -4,8 +4,6 @@
 //! storage, URL handler, notification center). Everything else lives here so
 //! iOS, Android, and web hosts share one canonical implementation.
 
-// Links `verifiable` directly, which the browser core loads on demand instead.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod attestation;
 // Only native hosts open a page from a development server.
 #[cfg(not(target_arch = "wasm32"))]
