@@ -50,8 +50,9 @@ pub async fn multicall<T: DotnsTransport + ?Sized>(
 		.into_iter()
 		.map(|input| ContractCall { contract: *dest, input, allow_failure: true })
 		.collect();
-	let read = async |contract: &[u8; 20], input: Vec<u8>| transport.view(contract, input).await;
-	client.aggregate3(read, calls).await
+	client
+		.aggregate3(async |contract, input| transport.view(contract, input).await, calls)
+		.await
 }
 
 /// Resolves the deployment's protocol registry.

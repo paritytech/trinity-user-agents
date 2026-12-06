@@ -1816,10 +1816,10 @@ The fields the CLI reads are these, `id` (the product namespace), `generation`,
 and the full `rpc` list of People, Asset Hub and Bulletin; the full list is
 compared because the Polkadot comparison below contacts the reference's nodes.
 The core of every host also reads `contracts` and `dotns.multicall3`, which the
-host builds bundle from the same copies, so they count as read too. A published copy that changes none of
-these makes no notice print (below), whatever its light specs: a relay's spec
-rotates with every fresh checkpoint, and the light client fetches the one the
-descriptor names itself.
+host builds bundle from the same copies, so they count as read too. A published
+copy that changes none of these makes no notice print (below), whatever its
+light specs: a relay's spec rotates with every fresh checkpoint, and the light
+client fetches the one the descriptor names itself.
 
 A descriptor that lacks one of the three roles, gives two of them the same
 genesis hash (the host routes each role by its genesis), has a `tld` that is not a
@@ -1882,9 +1882,10 @@ newer one, every command fetches again. A newer copy the fetch stores is run at
 once; without one the command runs on the copy it holds, so a server that does
 not answer stops nothing. Each command also refreshes the descriptor in the
 background while it runs, and a host that runs logs when a newer copy changes a
-chain, the network or the `generation` and needs a restart, and when one moves
-an RPC URL, the `dub` service or `dotns.popController`, which the host reads only
-when it starts. A copy that changes the `tld`, one that changes a field the core
+chain, the network, the `generation`, the `accountDataStore` contract or the
+Multicall3 contract and needs a restart, and when one moves an RPC URL, the
+`dub` service or `dotns.popController`, which the host reads only when it
+starts. A copy that changes the `tld`, one that changes a field the core
 pins on a stack allowed reserved values, or one that the CLI cannot run on (for
 instance one without a `dub` service, `dotns.popController` or People, Asset
 Hub or Bulletin, or on the light client one without those light specs), is refused

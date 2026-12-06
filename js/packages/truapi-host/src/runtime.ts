@@ -198,11 +198,11 @@ export interface StackStatus {
   expired: boolean;
   /**
    * The core stored a newer copy that changes the genesis hash of the relay,
-   * Asset Hub, People or Bulletin chain, the network, the generation or the
-   * `accountDataStore` contract. It runs that copy from its next start, so
-   * build the runtime again to follow it. A copy that changes a field the
-   * bundled descriptor pins, such as the TLD, never sets it: the core refuses
-   * that copy.
+   * Asset Hub, People or Bulletin chain, the network, the generation, the
+   * `accountDataStore` contract or the Multicall3 contract. It runs that copy
+   * from its next start, so build the runtime again to follow it. A copy that
+   * changes a field the bundled descriptor pins, such as the TLD, never sets
+   * it: the core refuses that copy.
    */
   restartRequired: boolean;
   /**
