@@ -33,10 +33,6 @@ type SocketCallbacks = (
 	Closure<dyn FnMut(CloseEvent)>,
 );
 
-/// The socket and its live JS callbacks, wrapped so the connect future (which
-/// the trait requires to be `Send`) can hold them across the handshake await.
-type StagedSocket = SendWrapper<(WebSocket, SocketCallbacks)>;
-
 /// Open a browser WebSocket connection to `url`.
 pub async fn connect(url: Url) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
 	let OpenedSocket { staged, handshake_rx, responses_tx, responses_rx } = open_socket(&url)?;
@@ -54,10 +50,8 @@ pub async fn connect(url: Url) -> Result<Box<dyn JsonRpcConnection>, ProviderErr
 		},
 	}
 
-	let (socket, callbacks) = staged.take();
 	Ok(Box::new(WebWsConnection {
-		socket: SendWrapper::new(socket),
-		_callbacks: SendWrapper::new(callbacks),
+		socket: staged,
 		responses_close: responses_tx,
 		responses: Mutex::new(Some(responses_rx.boxed())),
 		closed: AtomicBool::new(false),
@@ -66,7 +60,7 @@ pub async fn connect(url: Url) -> Result<Box<dyn JsonRpcConnection>, ProviderErr
 
 /// A socket just created, before its handshake has settled.
 struct OpenedSocket {
-	staged: StagedSocket,
+	staged: SendWrapper<BrowserSocket>,
 	handshake_rx: oneshot::Receiver<Result<(), String>>,
 	responses_tx: mpsc::UnboundedSender<String>,
 	responses_rx: mpsc::UnboundedReceiver<String>,
@@ -146,18 +140,44 @@ fn open_socket(url: &Url) -> Result<OpenedSocket, ProviderError> {
 	socket.set_onclose(Some(onclose.as_ref().unchecked_ref()));
 
 	Ok(OpenedSocket {
-		staged: SendWrapper::new((socket, (onmessage, onopen, onerror, onclose))),
+		staged: SendWrapper::new(BrowserSocket {
+			socket,
+			_callbacks: (onmessage, onopen, onerror, onclose),
+		}),
 		handshake_rx,
 		responses_tx,
 		responses_rx,
 	})
 }
 
+/// Own the handlers before and after the handshake. Gecko can dispatch
+/// `close` after `error` has already rejected the connect future.
+struct BrowserSocket {
+	socket: WebSocket,
+	_callbacks: SocketCallbacks,
+}
+
+impl BrowserSocket {
+	fn close(&self) {
+		self.socket.set_onmessage(None);
+		self.socket.set_onopen(None);
+		self.socket.set_onerror(None);
+		self.socket.set_onclose(None);
+		if self.socket.ready_state() < WebSocket::CLOSING {
+			let _ = self.socket.close();
+		}
+	}
+}
+
+impl Drop for BrowserSocket {
+	fn drop(&mut self) {
+		self.close();
+	}
+}
+
 /// A live browser WebSocket connection exposed as a raw JSON-RPC pipe.
 struct WebWsConnection {
-	socket: SendWrapper<WebSocket>,
-	/// Keeps the JS event callbacks alive for the socket's lifetime.
-	_callbacks: SendWrapper<SocketCallbacks>,
+	socket: SendWrapper<BrowserSocket>,
 	/// Sender half of the responses channel, kept to end the stream on close.
 	responses_close: mpsc::UnboundedSender<String>,
 	responses: Mutex<Option<BoxStream<'static, String>>>,
@@ -169,7 +189,7 @@ impl JsonRpcConnection for WebWsConnection {
 		if self.closed.load(Ordering::SeqCst) {
 			return;
 		}
-		if let Err(err) = self.socket.send_with_str(&request) {
+		if let Err(err) = self.socket.socket.send_with_str(&request) {
 			// A send failure on a browser WebSocket means the socket is dead.
 			// End the responses stream so the consumer — which correlates by
 			// id — sees a disconnect instead of hanging on a request that will
@@ -191,7 +211,7 @@ impl JsonRpcConnection for WebWsConnection {
 		if self.closed.swap(true, Ordering::SeqCst) {
 			return;
 		}
-		let _ = self.socket.close();
+		self.socket.close();
 		self.responses_close.close_channel();
 		self.responses.lock().expect("responses mutex poisoned").take();
 	}

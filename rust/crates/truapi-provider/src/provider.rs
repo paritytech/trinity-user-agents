@@ -74,6 +74,8 @@ impl EmbeddedChainProviderBuilder {
 	/// earlier one.
 	pub fn chain(mut self, genesis_hash: [u8; 32], source: ChainSource) -> Self {
 		self.chains.insert(genesis_hash, source);
+		#[cfg(feature = "smoldot")]
+		self.relays.remove(&genesis_hash);
 		self
 	}
 
@@ -168,6 +170,8 @@ impl EmbeddedChainProviderBuilder {
 			saving_stopped: core::sync::atomic::AtomicBool::new(false),
 			#[cfg(feature = "smoldot")]
 			light: crate::light::LightState::new(self.connection_types, self.keep_chains_running),
+			#[cfg(feature = "smoldot")]
+			snapshot_pipe: futures::lock::Mutex::new(()),
 			#[cfg(feature = "networks")]
 			catalog: self.catalog,
 			#[cfg(feature = "smoldot")]
@@ -217,6 +221,9 @@ pub struct EmbeddedChainProvider {
 	saving_stopped: core::sync::atomic::AtomicBool,
 	#[cfg(feature = "smoldot")]
 	light: crate::light::LightState,
+	/// The single private pipe used for snapshots, outside the host pipe limit.
+	#[cfg(feature = "smoldot")]
+	snapshot_pipe: futures::lock::Mutex<()>,
 	#[cfg(feature = "networks")]
 	catalog: bool,
 	#[cfg(feature = "smoldot")]
@@ -691,7 +698,8 @@ impl EmbeddedChainProvider {
 
 		use crate::error::FrameForId;
 
-		let connection = self.connect(genesis_hash).await?;
+		let _snapshot = self.snapshot_pipe.lock().await;
+		let connection = self.connect_with_budget(genesis_hash, false).await?;
 		let mut responses = connection.responses();
 		let id = "truapi-provider:finalizedDatabase";
 		connection.send(format!(
@@ -755,6 +763,16 @@ impl ChainProvider for EmbeddedChainProvider {
 		&self,
 		genesis_hash: [u8; 32],
 	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
+		self.connect_with_budget(genesis_hash, true).await
+	}
+}
+
+impl EmbeddedChainProvider {
+	async fn connect_with_budget(
+		&self,
+		genesis_hash: [u8; 32],
+		#[cfg_attr(not(feature = "smoldot"), allow(unused_variables))] host_connection: bool,
+	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
 		let resolved = self.resolve_seeded(genesis_hash)?;
 		match resolved.source {
 			#[cfg(feature = "ws")]
@@ -766,7 +784,10 @@ impl ChainProvider for EmbeddedChainProvider {
 					tracing::info!(network, service, "connecting via light client");
 				}
 				let relay = resolved.relay;
-				let connected = self.light.connect(genesis_hash, &source, relay.as_ref()).await;
+				let connected = self
+					.light
+					.connect(genesis_hash, &source, relay.as_ref(), host_connection)
+					.await;
 				if connected.is_err() {
 					self.return_seed(genesis_hash, source);
 					// A relay that is running took its seed on the add that

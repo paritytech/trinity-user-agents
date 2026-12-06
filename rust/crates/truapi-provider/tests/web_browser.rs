@@ -66,6 +66,35 @@ async fn handshake_failure_is_an_error() {
 	assert!(error.to_string().contains("WebSocket"), "unexpected: {error}");
 }
 
+#[cfg(feature = "smoldot")]
+#[wasm_bindgen_test]
+async fn a_failed_handshake_does_not_leave_an_uncaught_socket_callback() {
+	use std::{cell::Cell, rc::Rc, time::Duration};
+	use wasm_bindgen::{JsCast, closure::Closure};
+
+	let global: web_sys::EventTarget = js_sys::global().unchecked_into();
+	let uncaught = Rc::new(Cell::new(false));
+	let record_error = Closure::<dyn Fn(web_sys::Event)>::new({
+		let uncaught = Rc::clone(&uncaught);
+		move |event: web_sys::Event| {
+			uncaught.set(true);
+			event.prevent_default();
+		}
+	});
+	let listener = record_error.as_ref().unchecked_ref();
+	global
+		.add_event_listener_with_callback("error", listener)
+		.expect("listen for errors");
+	let result = provider("ws://127.0.0.1:1").connect(GENESIS).await;
+	// Let any close event queued after the failure run before removing the listener.
+	futures_timer::Delay::new(Duration::from_millis(50)).await;
+	global
+		.remove_event_listener_with_callback("error", listener)
+		.expect("remove listener");
+	assert!(matches!(result, Err(truapi_provider::ProviderError::Handshake { .. })));
+	assert!(!uncaught.get(), "the failed handshake leaked an uncaught JS exception");
+}
+
 #[wasm_bindgen_test]
 async fn round_trip_and_close_against_gateway() {
 	let Some(url) = gateway_url("round_trip_and_close_against_gateway") else {

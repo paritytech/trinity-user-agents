@@ -81,6 +81,22 @@ const provider = builder.build();
   are stored under the same stack and genesis hash and replace the new
   provider's state.
 
+For custom light specs that the host supplies itself, register the relay and
+parachain explicitly. Choose statement-store networking separately for each
+chain. The provider applies that choice on the first connection, including a
+relay brought up by a parachain.
+
+```js
+builder.addLightChain(relayGenesis, relaySpecJson, false);
+builder.addLightParachain(peopleGenesis, peopleSpecJson, relayGenesis, true);
+```
+
+Use these methods only for specs your host trusts, since the spec can change
+bootnodes or the sync checkpoint. `addLightSpec` still verifies the exact
+bytes named in the descriptor. A custom registration does not change the
+descriptor. The statement-store flag defaults to `true` for custom specs,
+and the catalog and descriptor still choose it for their own specs.
+
 Warm start is opt-in, because this package stores nothing itself. Hand
 `setStorage` a client to storage you already own:
 
@@ -125,7 +141,8 @@ those stored with `stack` undefined.
 
 `setDatabaseContent(genesisHash, blob)` seeds one chain for this run and beats
 anything the client would load for it. `saveDatabase(genesisHash)` forces a write
-at a moment the host chooses.
+at a moment the host chooses. Snapshot reads use one private connection, even
+when all 32 host connections are in use.
 
 The light client dials peers over `wss://`, and over plain `ws://` to localhost
 and to other hosts. A page whose browser blocks some of those can turn them off:
@@ -134,10 +151,16 @@ and to other hosts. A page whose browser blocks some of those can turn them off:
 builder.setConnectionTypes({ unsecure: false }); // mixed content on an https page
 ```
 
-A light-client connection holds its requests until the chain first syncs, then
-sends them in order. Chain-spec queries, statement-store and Bitswap calls are
-answered at once. To show sync
-progress, watch the chain once something is connected to it:
+These flags filter connection types, not network routes. The browser opens
+WebSockets under the embedding realm's network policy. A host that requires
+proxy routing must configure and verify that policy for its provider worker.
+
+A light-client connection holds ordinary requests until the chain first syncs
+and then sends them in order. Chain-spec queries, statement-store and Bitswap
+calls, and `chainHead_v1_follow` and `chainHead_v1_unfollow` do not wait.
+A follow acknowledgement starts a subscription. It does not mean the chain
+is ready or that an initialized event has arrived. To show sync progress,
+watch the chain once something is connected to it:
 
 ```js
 const watch = provider.lifecycle(chains.relay);
