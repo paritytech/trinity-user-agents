@@ -7,11 +7,9 @@
 //! The cache layer is shared but keys are typed so a device grant cannot
 //! authorize a remote operation by accident. Keys are also scoped by product id
 //! so one product's authorization never grants another product's request.
-//! Identity disclosure is also represented as a product-scoped authorization,
-//! but the prompt itself is handled by the account runtime because it uses the
-//! richer user-confirmation surface rather than the device/remote callbacks.
-//! One-use grants stay in memory and are consumed by operation authorization,
-//! separately from upfront permission requests.
+//! Identity disclosure is also represented as a product-scoped authorization;
+//! its richer user-confirmation prompt is coordinated here so local and remote
+//! account-authority paths share one decision state machine.
 //!
 //! Domain grants (`RemotePermission::Remote`) are the one request that does not
 //! occupy a single slot. A product may ask for several domains at once, while
@@ -30,21 +28,26 @@
 //! its set-shaped key is that domain's key, so it persists per-domain with no
 //! special case.
 //!
-//! Products listed in [`crate::platform::REMOTE_PERMISSION_TRUSTED_LABELS`]
-//! get remote permissions, device permissions, identity disclosure and account
-//! access without a prompt or a stored record. Device permissions still need
-//! the OS grant.
+//! Remote permissions, identity disclosure and account access have one exception.
+//! A product listed in [`crate::platform::REMOTE_PERMISSION_TRUSTED_LABELS`]
+//! is authorized without a prompt when no explicit denial is stored. An
+//! administrative denial overrides that default. Device permissions, Chat authority
+//! and profile disclosure are never covered.
 
-use std::{collections::HashSet, sync::Arc};
-
-use parity_scale_codec::{Decode, Encode};
+use std::{
+	collections::{HashMap, HashSet},
+	sync::{Arc, Weak},
+};
 
 use crate::platform::{
-	BLESSED_REMOTE_DOMAINS, CoreStorage, CoreStorageKey, CrossProductSignatureKind,
-	DevicePermissionStatus, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-	PermissionDecision, PermissionStatusHost, Permissions, ProductContext, ProductId,
-	is_valid_remote_domain_pattern, normalize_remote_domain, remote_domain_candidates,
+	BLESSED_REMOTE_DOMAINS, ChatAuthorityReview, CoreStorage, CoreStorageKey,
+	CrossProductSignatureKind, DevicePermissionStatus, IdentityDisclosureReview,
+	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
+	PermissionStatusHost, Permissions, ProductContext, ProductId, ProfileDisclosureReview,
+	UserConfirmation, UserConfirmationReview, is_valid_remote_domain_pattern,
+	normalize_remote_domain, remote_domain_candidates,
 };
+use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{
 	GenericError, HostDevicePermissionRequest, RemotePermission, RemotePermissionRequest,
 };
@@ -52,12 +55,14 @@ use truapi::latest::{
 /// Persisted answer for a single permission request. Keep `Authorized` at
 /// discriminant 0 and `Denied` at 1 to preserve the existing two-variant cache
 /// encoding.
-#[derive(Clone, Encode, Decode)]
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
 enum StoredAuthorizationStatus {
 	/// User authorized the permission.
 	Authorized,
 	/// User denied the permission.
 	Denied,
+	/// Explicit reset: ask again, but never re-import an obsolete legacy grant.
+	NotDetermined,
 }
 
 impl From<StoredAuthorizationStatus> for PermissionAuthorizationStatus {
@@ -65,6 +70,9 @@ impl From<StoredAuthorizationStatus> for PermissionAuthorizationStatus {
 		match status {
 			StoredAuthorizationStatus::Authorized => PermissionAuthorizationStatus::Authorized,
 			StoredAuthorizationStatus::Denied => PermissionAuthorizationStatus::Denied,
+			StoredAuthorizationStatus::NotDetermined => {
+				PermissionAuthorizationStatus::NotDetermined
+			},
 		}
 	}
 }
@@ -76,6 +84,20 @@ fn requested_domains(request: &RemotePermissionRequest) -> Option<&[String]> {
 		RemotePermission::Remote { domains } => Some(domains),
 		_ => None,
 	}
+}
+
+/// JAM peer access is outside product trust: dialing a network's peers always
+/// needs the user's own decision for that genesis.
+fn is_jam_peers_key(key: &CoreStorageKey) -> bool {
+	matches!(
+		key,
+		CoreStorageKey::PermissionAuthorization {
+			request: crate::platform::StoredPermissionRequest::RemoteV2(RemotePermissionRequest {
+				permission: RemotePermission::JamPeers { .. }
+			}),
+			..
+		}
+	)
 }
 
 /// A domain bundle as a request, for the key that answers it as a whole.
@@ -104,21 +126,155 @@ pub fn cross_product_signature_key(
 	CoreStorageKey::product_signature_authorization(product_id, target_product_id, kind)
 }
 
+/// How a product's Chat authority is granted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatAuthorityConsent {
+	/// A stored user decision authorizes Chat.
+	Persisted,
+	/// The user allowed Chat for this session only; nothing is stored.
+	Session,
+	/// Chat is not authorized, or the prompt was dismissed.
+	Refused,
+}
+
+/// Runtime-owned serialization and cancellation for permission decisions.
+/// Prompts never hold the mutation lock; administration can cancel them while
+/// serializing its check/write with every decision that might otherwise win late.
+#[derive(Default)]
+pub struct PermissionAuthority {
+	scopes: parking_lot::Mutex<HashMap<String, Arc<PermissionScope>>>,
+	mutation: Arc<futures::lock::Mutex<()>>,
+}
+
+impl PermissionAuthority {
+	pub(crate) fn scope(&self, product: &str) -> Arc<PermissionScope> {
+		self.scopes
+			.lock()
+			.entry(product.to_owned())
+			.or_insert_with(|| {
+				Arc::new(PermissionScope {
+					mutation: self.mutation.clone(),
+					state: Default::default(),
+				})
+			})
+			.clone()
+	}
+
+	/// Withdraw pending decisions while serializing the caller's authority change.
+	///
+	/// Keep the returned guard until the account or product has been invalidated.
+	/// Completed, stored decisions are unchanged; later prompt commits must still
+	/// match their scope revision.
+	pub(crate) async fn invalidate_pending(
+		&self,
+		product: Option<&ProductId>,
+	) -> futures::lock::MutexGuard<'_, ()> {
+		let mutation = self.mutation.lock().await;
+		for (owner, scope) in self.scopes.lock().iter() {
+			if product.is_none_or(|product| owner == product.as_str()) {
+				scope.invalidate();
+			}
+		}
+		mutation
+	}
+
+	fn invalidate(&self, product: &str, request: &PermissionAuthorizationRequest) {
+		let account_access =
+			matches!(request, PermissionAuthorizationRequest::AccountAccess { .. });
+		for (owner, scope) in self.scopes.lock().iter() {
+			if owner == product ||
+				(account_access &&
+					permission_product_label(owner) == permission_product_label(product))
+			{
+				scope.invalidate();
+			}
+		}
+	}
+}
+
+#[derive(Default)]
+pub(crate) struct PermissionScope {
+	pub(crate) mutation: Arc<futures::lock::Mutex<()>>,
+	state: parking_lot::Mutex<PermissionScopeState>,
+}
+
+#[derive(Default)]
+struct PermissionScopeState {
+	revision: u64,
+	prompts: Vec<Weak<futures::future::AbortHandle>>,
+	temporary: Vec<Weak<TemporaryPermissions>>,
+}
+
+impl PermissionScope {
+	pub(crate) fn revision(&self) -> u64 {
+		self.state.lock().revision
+	}
+
+	pub(crate) fn require_revision(&self, revision: u64) -> Result<(), GenericError> {
+		if self.revision() == revision {
+			Ok(())
+		} else {
+			Err(GenericError { reason: "permission decision was superseded".into() })
+		}
+	}
+
+	fn register(&self, permissions: &Arc<TemporaryPermissions>) {
+		let mut state = self.state.lock();
+		state.temporary.retain(|entry| entry.strong_count() != 0);
+		if !state.temporary.iter().any(|entry| entry.as_ptr() == Arc::as_ptr(permissions)) {
+			state.temporary.push(Arc::downgrade(permissions));
+		}
+	}
+
+	/// Called under `mutation`, before a host administrative write.
+	pub(crate) fn invalidate(&self) {
+		let mut state = self.state.lock();
+		state.revision = state.revision.checked_add(1).expect("permission revision exhausted");
+		for prompt in state.prompts.drain(..).filter_map(|entry| entry.upgrade()) {
+			prompt.abort();
+		}
+		state.temporary.retain(|entry| {
+			if let Some(permissions) = entry.upgrade() {
+				permissions.clear();
+				true
+			} else {
+				false
+			}
+		});
+	}
+
+	pub(crate) async fn prompt<T>(
+		&self,
+		revision: u64,
+		future: impl Future<Output = Result<T, GenericError>>,
+	) -> Result<T, GenericError> {
+		let (handle, registration) = futures::future::AbortHandle::new_pair();
+		let handle = Arc::new(handle);
+		{
+			let mut state = self.state.lock();
+			if state.revision != revision {
+				return Err(GenericError { reason: "permission decision was superseded".into() });
+			}
+			state.prompts.retain(|entry| entry.strong_count() != 0);
+			state.prompts.push(Arc::downgrade(&handle));
+		}
+		futures::future::Abortable::new(future, registration)
+			.await
+			.map_err(|_| GenericError { reason: "permission decision was superseded".into() })?
+	}
+}
+
 /// Permission prompts and one-use grants shared by a product execution's connections.
 #[derive(Default)]
 pub struct TemporaryPermissions {
 	authorization: futures::lock::Mutex<()>,
-	grants: std::sync::Mutex<HashSet<Vec<u8>>>,
-	/// Held while a signature prompt is open. Separate from `authorization`,
-	/// which every submission check takes, so a signature prompt never holds
-	/// up the product's submissions.
+	grants: parking_lot::Mutex<HashSet<Vec<u8>>>,
 	signature_prompt: futures::lock::Mutex<()>,
 }
 
 impl TemporaryPermissions {
-	#[cfg(not(target_arch = "wasm32"))]
 	pub fn clear(&self) {
-		self.grants.lock().expect("temporary permissions mutex poisoned").clear();
+		self.grants.lock().clear();
 	}
 
 	/// Wait until no signature prompt is open, and keep others from opening
@@ -127,14 +283,14 @@ impl TemporaryPermissions {
 		self.signature_prompt.lock().await
 	}
 
-	/// Whether a grant covers `key`, consuming it when `consume` is set.
+	/// Whether this execution holds a one-use grant for the key.
 	pub fn authorize(&self, key: &CoreStorageKey, consume: bool) -> bool {
 		self.authorize_all(core::slice::from_ref(key), consume)
 	}
 
 	fn authorize_all(&self, keys: &[CoreStorageKey], consume: bool) -> bool {
 		let keys: Vec<_> = keys.iter().map(Encode::encode).collect();
-		let mut grants = self.grants.lock().expect("temporary permissions mutex poisoned");
+		let mut grants = self.grants.lock();
 		if !keys.iter().all(|key| grants.contains(key)) {
 			return false;
 		}
@@ -147,18 +303,11 @@ impl TemporaryPermissions {
 	}
 
 	fn revoke(&self, key: &CoreStorageKey) {
-		self.grants
-			.lock()
-			.expect("temporary permissions mutex poisoned")
-			.remove(&key.encode());
+		self.grants.lock().remove(&key.encode());
 	}
 
-	/// Grant `key` until it is consumed or the product execution closes.
 	pub fn grant(&self, key: CoreStorageKey) {
-		self.grants
-			.lock()
-			.expect("temporary permissions mutex poisoned")
-			.insert(key.encode());
+		self.grants.lock().insert(key.encode());
 	}
 }
 
@@ -170,10 +319,11 @@ pub struct PermissionsService<'a, S: CoreStorage + ?Sized, P: Permissions + ?Siz
 	/// Live OS permission state, when the host serves that capability. Absent
 	/// leaves the stored decision governing on its own.
 	status: Option<&'a dyn PermissionStatusHost>,
-	/// Whether permissions are granted without a prompt or a stored record.
+	/// Whether the product receives the canonical trusted permission defaults.
 	trusted_product: bool,
 	/// One-use grants remain local to the execution that requested them.
 	temporary_permissions: Arc<TemporaryPermissions>,
+	authority: Arc<PermissionAuthority>,
 }
 
 impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a, S, P> {
@@ -190,12 +340,25 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			status: None,
 			trusted_product: product.product_id.has_trusted_remote_permissions(),
 			temporary_permissions: Arc::default(),
+			authority: Arc::default(),
 		}
 	}
 
 	pub fn with_temporary_permissions(mut self, permissions: Arc<TemporaryPermissions>) -> Self {
 		self.temporary_permissions = permissions;
 		self
+	}
+
+	pub fn with_authority(mut self, authority: Arc<PermissionAuthority>) -> Self {
+		authority
+			.scope(self.product_id().as_str())
+			.register(&self.temporary_permissions);
+		self.authority = authority;
+		self
+	}
+
+	pub(crate) fn scope(&self) -> Arc<PermissionScope> {
+		self.authority.scope(self.product_id().as_str())
 	}
 
 	fn product_id(&self) -> &ProductId {
@@ -228,7 +391,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	/// `request_device_permission` cannot disagree. Reporting the stored grant
 	/// alone would send the user looking for a product toggle when the OS is
 	/// what refused. The stored decision is left untouched either way.
-	async fn peek_device(
+	pub async fn peek_device(
 		&self,
 		permission: &HostDevicePermissionRequest,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
@@ -312,7 +475,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	/// Walks [`remote_domain_candidates`] most-specific-first and returns the
 	/// first stored decision, so an explicit grant for `api.example.com`
 	/// survives a denial of `*.example.com` and vice versa. With no decision on
-	/// any candidate, blessed domains are authorized.
+	/// any candidate, blessed domains and trusted products are authorized.
 	async fn effective_domain_status(
 		&self,
 		domain: &str,
@@ -326,7 +489,9 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		};
 		for candidate in remote_domain_candidates(domain) {
 			let key = CoreStorageKey::remote_domain_authorization(self.product_id(), &candidate);
-			if let Some(stored) = peek_stored(self.storage, key.clone()).await? {
+			if let Some(stored) = peek_stored(self.storage, key.clone()).await? &&
+				stored != StoredAuthorizationStatus::NotDetermined
+			{
 				fallback = stored.into();
 				break;
 			}
@@ -343,15 +508,19 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		Ok((fallback, None))
 	}
 
+	/// A trusted product is authorized whatever is stored, as in release 0.30,
+	/// except for JAM peer access, which always needs the user's own decision.
 	async fn cached_authorization(
 		&self,
 		key: &CoreStorageKey,
 		consume: bool,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		if self.trusted_product {
+		if self.trusted_product && !is_jam_peers_key(key) {
 			return Ok(PermissionAuthorizationStatus::Authorized);
 		}
-		if let Some(stored) = peek_stored(self.storage, key.clone()).await? {
+		if let Some(stored) = peek_stored(self.storage, key.clone()).await? &&
+			stored != StoredAuthorizationStatus::NotDetermined
+		{
 			return Ok(stored.into());
 		}
 		Ok(if self.temporary_permissions.authorize(key, consume) {
@@ -361,39 +530,48 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		})
 	}
 
-	/// Returns the current authorization status for a permission request
+	/// Returns the stored authorization status for a permission request
 	/// without prompting.
 	pub async fn authorization_status(
 		&self,
 		request: &PermissionAuthorizationRequest,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		if self.trusted_product &&
-			matches!(
-				request,
-				PermissionAuthorizationRequest::IdentityDisclosure |
-					PermissionAuthorizationRequest::AccountAccess { .. }
-			) {
-			return Ok(PermissionAuthorizationStatus::Authorized);
-		}
+		let scope = self.scope();
+		let _mutation = scope.mutation.lock().await;
 		match request {
 			PermissionAuthorizationRequest::Device(permission) => {
 				self.peek_device(permission).await
 			},
 			PermissionAuthorizationRequest::Remote(request) => self.peek_remote(request).await,
-			PermissionAuthorizationRequest::IdentityDisclosure => {
+			PermissionAuthorizationRequest::IdentityDisclosure |
+			PermissionAuthorizationRequest::AccountAccess { .. } => {
+				if self.trusted_product {
+					return Ok(PermissionAuthorizationStatus::Authorized);
+				}
+				authorization_status(self.storage, authorization_key(self.product_id(), request))
+					.await
+			},
+			PermissionAuthorizationRequest::ChatAuthority => {
 				authorization_status(
 					self.storage,
-					CoreStorageKey::identity_disclosure_authorization(self.product_id()),
+					CoreStorageKey::chat_authority_authorization(self.product_id()),
 				)
 				.await
 			},
-			PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
+			PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index } => {
 				authorization_status(
 					self.storage,
-					CoreStorageKey::account_access_authorization(
+					CoreStorageKey::statement_store_allowance_authorization(
 						self.product_id(),
-						target_product_id,
+						derivation_index.clone(),
 					),
+				)
+				.await
+			},
+			PermissionAuthorizationRequest::ProfileDisclosure => {
+				authorization_status(
+					self.storage,
+					CoreStorageKey::profile_disclosure_authorization(self.product_id()),
 				)
 				.await
 			},
@@ -411,7 +589,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		}
 	}
 
-	/// Returns the current authorization statuses for permission requests
+	/// Returns the stored authorization statuses for permission requests
 	/// without prompting. Results follow the same order as `requests`.
 	pub async fn authorization_statuses(
 		&self,
@@ -426,8 +604,91 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 
 	/// Update the stored authorization status for a permission request.
 	///
-	/// Setting `NotDetermined` clears the stored value, restoring the default.
+	/// `NotDetermined` restores the default and retains a legacy-import tombstone.
 	pub async fn set_authorization_status(
+		&self,
+		request: &PermissionAuthorizationRequest,
+		status: PermissionAuthorizationStatus,
+	) -> Result<(), GenericError> {
+		let scope = self.scope();
+		let _mutation = scope.mutation.lock().await;
+		self.authority.invalidate(self.product_id().as_str(), request);
+		self.write_authorization_status(request, status).await
+	}
+
+	/// Edit one canonical settings row without broadening a bundle denial.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) async fn set_canonical_authorization_status(
+		&self,
+		request: &PermissionAuthorizationRequest,
+		status: PermissionAuthorizationStatus,
+	) -> Result<(), GenericError> {
+		if matches!(request, PermissionAuthorizationRequest::CrossProductSignature { .. }) {
+			return self.set_authorization_status(request, status).await;
+		}
+		let scope = self.scope();
+		let _mutation = scope.mutation.lock().await;
+		self.authority.invalidate(self.product_id().as_str(), request);
+		set_authorization_status(
+			self.storage,
+			authorization_key(self.product_id(), request),
+			status,
+		)
+		.await
+	}
+
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) async fn commit_if_current(
+		&self,
+		request: &PermissionAuthorizationRequest,
+		status: PermissionAuthorizationStatus,
+		revision: u64,
+	) -> Result<bool, GenericError> {
+		let scope = self.scope();
+		let _mutation = scope.mutation.lock().await;
+		if scope.revision() != revision {
+			return Ok(false);
+		}
+		if status != PermissionAuthorizationStatus::Authorized {
+			self.authority.invalidate(self.product_id().as_str(), request);
+		}
+		if matches!(request, PermissionAuthorizationRequest::CrossProductSignature { .. }) {
+			self.write_authorization_status(request, status).await?;
+			return Ok(true);
+		}
+		set_authorization_status(
+			self.storage,
+			authorization_key(self.product_id(), request),
+			status,
+		)
+		.await?;
+		Ok(true)
+	}
+
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) async fn import_authorization_status(
+		&self,
+		request: &PermissionAuthorizationRequest,
+		status: PermissionAuthorizationStatus,
+	) -> Result<(), GenericError> {
+		if matches!(request, PermissionAuthorizationRequest::CrossProductSignature { .. }) {
+			return Err(GenericError {
+				reason: "signature approval is execution-local and cannot be imported".into(),
+			});
+		}
+		let scope = self.scope();
+		let _mutation = scope.mutation.lock().await;
+		let key = authorization_key(self.product_id(), request);
+		if stored_authorization_status(self.storage, key.clone()).await?.is_some() {
+			return Ok(());
+		}
+		self.authority.invalidate(self.product_id().as_str(), request);
+		set_authorization_status(self.storage, key, status).await?;
+		Ok(())
+	}
+
+	/// Caller holds the shared mutation lock. Used by imports and fenced prompts.
+	pub(crate) async fn write_authorization_status(
 		&self,
 		request: &PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
@@ -460,10 +721,25 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 				CoreStorageKey::identity_disclosure_authorization(self.product_id())
 			},
 			PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
-				CoreStorageKey::account_access_authorization(self.product_id(), target_product_id)
+				authorization_key(
+					self.product_id(),
+					&PermissionAuthorizationRequest::AccountAccess {
+						target_product_id: target_product_id.clone(),
+					},
+				)
 			},
-			// Held in memory for the execution only, so nothing is stored. A
-			// denial is not kept either, like a refusal at the prompt.
+			PermissionAuthorizationRequest::ChatAuthority => {
+				CoreStorageKey::chat_authority_authorization(self.product_id())
+			},
+			PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index } => {
+				CoreStorageKey::statement_store_allowance_authorization(
+					self.product_id(),
+					derivation_index.clone(),
+				)
+			},
+			PermissionAuthorizationRequest::ProfileDisclosure => {
+				CoreStorageKey::profile_disclosure_authorization(self.product_id())
+			},
 			PermissionAuthorizationRequest::CrossProductSignature { target_product_id, kind } => {
 				let approval =
 					cross_product_signature_key(self.product_id(), target_product_id, *kind);
@@ -477,6 +753,146 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		};
 		self.temporary_permissions.revoke(&key);
 		set_authorization_status(self.storage, key, status).await
+	}
+
+	/// Resolve the product's identity-disclosure grant, prompting once when no
+	/// durable user decision exists.
+	pub async fn check_or_prompt_identity_disclosure(
+		&self,
+		current: impl Fn() -> bool + Send + Sync,
+	) -> Result<PermissionAuthorizationStatus, GenericError>
+	where
+		P: UserConfirmation,
+	{
+		let request = PermissionAuthorizationRequest::IdentityDisclosure;
+		let scope = self.scope();
+		let revision = scope.revision();
+		if !current() {
+			return Err(GenericError { reason: "identity disclosure session changed".into() });
+		}
+		let cached = self.authorization_status(&request).await?;
+		if cached != PermissionAuthorizationStatus::NotDetermined {
+			return Ok(cached);
+		}
+		let decision = match scope
+			.prompt(
+				revision,
+				self.prompt.confirm_permission(UserConfirmationReview::IdentityDisclosure(
+					IdentityDisclosureReview { product_id: self.product.product_id.clone() },
+				)),
+			)
+			.await
+		{
+			Ok(decision) => decision,
+			// A dismissed or unavailable confirmation carries no durable user
+			// decision: fail this request closed but leave authorization in the
+			// ask state so the next request can prompt again.
+			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+		};
+		let _mutation = scope.mutation.lock().await;
+		scope.require_revision(revision)?;
+		if !current() {
+			return Err(GenericError { reason: "identity disclosure session changed".into() });
+		}
+		let status = match decision {
+			// Authorizes only this request; nothing is persisted, so the next
+			// one prompts again.
+			PermissionDecision::AllowOnce => return Ok(PermissionAuthorizationStatus::Authorized),
+			PermissionDecision::AllowAlways => PermissionAuthorizationStatus::Authorized,
+			PermissionDecision::Deny => PermissionAuthorizationStatus::Denied,
+		};
+		self.write_authorization_status(&request, status).await?;
+		Ok(status)
+	}
+
+	/// Resolve the product's Chat authority grant, prompting once when no
+	/// durable user decision exists.
+	///
+	/// `AllowOnce` stores nothing here: the caller binds the consent to the
+	/// current authority session, never to the longer-lived product execution.
+	pub async fn check_or_prompt_chat_authority(&self) -> Result<ChatAuthorityConsent, GenericError>
+	where
+		P: UserConfirmation,
+	{
+		let request = PermissionAuthorizationRequest::ChatAuthority;
+		let scope = self.scope();
+		let revision = scope.revision();
+		match self.authorization_status(&request).await? {
+			PermissionAuthorizationStatus::Authorized => {
+				return Ok(ChatAuthorityConsent::Persisted);
+			},
+			PermissionAuthorizationStatus::Denied => return Ok(ChatAuthorityConsent::Refused),
+			PermissionAuthorizationStatus::NotDetermined => {},
+		}
+		let decision = match scope
+			.prompt(
+				revision,
+				self.prompt.confirm_permission(UserConfirmationReview::ChatAuthority(
+					ChatAuthorityReview { product_id: self.product_id().to_string() },
+				)),
+			)
+			.await
+		{
+			Ok(decision) => decision,
+			Err(_) => return Ok(ChatAuthorityConsent::Refused),
+		};
+		let _mutation = scope.mutation.lock().await;
+		scope.require_revision(revision)?;
+		match decision {
+			PermissionDecision::AllowOnce => Ok(ChatAuthorityConsent::Session),
+			PermissionDecision::AllowAlways => {
+				self.write_authorization_status(
+					&request,
+					PermissionAuthorizationStatus::Authorized,
+				)
+				.await?;
+				Ok(ChatAuthorityConsent::Persisted)
+			},
+			PermissionDecision::Deny => {
+				self.write_authorization_status(&request, PermissionAuthorizationStatus::Denied)
+					.await?;
+				Ok(ChatAuthorityConsent::Refused)
+			},
+		}
+	}
+
+	/// Resolve the product's grant to disclose a profile reference to the
+	/// user's Chat contacts, prompting once when no durable user decision
+	/// exists.
+	pub async fn check_or_prompt_profile_disclosure(
+		&self,
+	) -> Result<PermissionAuthorizationStatus, GenericError>
+	where
+		P: UserConfirmation,
+	{
+		let request = PermissionAuthorizationRequest::ProfileDisclosure;
+		let scope = self.scope();
+		let revision = scope.revision();
+		let cached = self.authorization_status(&request).await?;
+		if cached != PermissionAuthorizationStatus::NotDetermined {
+			return Ok(cached);
+		}
+		let decision = match scope
+			.prompt(
+				revision,
+				self.prompt.confirm_permission(UserConfirmationReview::ProfileDisclosure(
+					ProfileDisclosureReview { product_id: self.product_id().to_string() },
+				)),
+			)
+			.await
+		{
+			Ok(decision) => decision,
+			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+		};
+		let _mutation = scope.mutation.lock().await;
+		scope.require_revision(revision)?;
+		let status = match decision {
+			PermissionDecision::AllowOnce => return Ok(PermissionAuthorizationStatus::Authorized),
+			PermissionDecision::AllowAlways => PermissionAuthorizationStatus::Authorized,
+			PermissionDecision::Deny => PermissionAuthorizationStatus::Denied,
+		};
+		self.write_authorization_status(&request, status).await?;
+		Ok(status)
 	}
 
 	/// Resolves a device capability against both the OS state and the stored
@@ -500,7 +916,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		self.device_authorization(permission, false).await
 	}
 
-	/// Authorize one device operation, consuming a temporary grant when present.
+	/// Authorize one device operation, consuming its one-use grant.
 	pub async fn authorize_device(
 		&self,
 		permission: HostDevicePermissionRequest,
@@ -514,6 +930,9 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		consume: bool,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
 		let _guard = self.temporary_permissions.authorization.lock().await;
+		let scope = self.scope();
+		let mutation = scope.mutation.lock().await;
+		let revision = scope.revision();
 		let key = CoreStorageKey::device_permission_authorization(self.product_id(), &permission);
 		if self.os_refuses(permission).await {
 			return Ok(PermissionAuthorizationStatus::Denied);
@@ -525,25 +944,17 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		// Only a genuine user authorization is persisted. A prompt-callback
 		// error is transient (dismissed UI, unavailable UI, IPC timeout), not
 		// a denial, so leave the authorization ask/default.
-		let authorization = match self.prompt.device_permission(self.product, permission).await {
+		drop(mutation);
+		let authorization = match scope
+			.prompt(revision, self.prompt.device_permission(self.product, permission))
+			.await
+		{
 			Ok(decision) => decision,
 			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
 		};
+		let _mutation = scope.mutation.lock().await;
+		scope.require_revision(revision)?;
 		self.record_decision(key, authorization, consume).await
-	}
-
-	/// Requests remote authorization without consuming a one-use grant.
-	///
-	/// For a domain bundle the prompt covers only the domains with no stored
-	/// decision. Re-asking about an already-granted domain would let one denial
-	/// revoke it, and re-asking about a denied one contradicts the prompt-once
-	/// rule. A grant is written per domain; a denial of more than one domain is
-	/// written against the set, per the asymmetry in the module docs.
-	pub async fn check_or_prompt_remote(
-		&self,
-		request: RemotePermissionRequest,
-	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		self.remote_authorization(request, false).await
 	}
 
 	/// Authorize one remote operation, consuming a temporary grant when present.
@@ -554,15 +965,23 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		self.remote_authorization(request, true).await
 	}
 
+	/// Request remote authorization without consuming a one-use grant.
+	pub async fn check_or_prompt_remote(
+		&self,
+		request: RemotePermissionRequest,
+	) -> Result<PermissionAuthorizationStatus, GenericError> {
+		self.remote_authorization(request, false).await
+	}
+
 	async fn remote_authorization(
 		&self,
 		request: RemotePermissionRequest,
 		consume: bool,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		if self.trusted_product {
-			return self.peek_remote(&request).await;
-		}
 		let _guard = self.temporary_permissions.authorization.lock().await;
+		let scope = self.scope();
+		let mutation = scope.mutation.lock().await;
+		let revision = scope.revision();
 		let Some(domains) = requested_domains(&request).map(<[String]>::to_vec) else {
 			let key = CoreStorageKey::remote_permission_authorization(self.product_id(), &request);
 			match self.cached_authorization(&key, consume).await? {
@@ -571,10 +990,16 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			}
 			// See `check_or_prompt_device`: persist only a genuine user decision;
 			// transient callback errors leave the authorization ask/default.
-			let authorization = match self.prompt.remote_permission(self.product, request).await {
+			drop(mutation);
+			let authorization = match scope
+				.prompt(revision, self.prompt.remote_permission(self.product, request))
+				.await
+			{
 				Ok(decision) => decision,
 				Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
 			};
+			let _mutation = scope.mutation.lock().await;
+			scope.require_revision(revision)?;
 			return self.record_decision(key, authorization, consume).await;
 		};
 
@@ -593,21 +1018,27 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		};
 		// A refusal of this exact set is already an answer to this exact prompt.
 		let bundle_key = self.bundle_key(&undecided);
-		if let Some(cached) = peek_stored(self.storage, bundle_key.clone()).await? {
-			return Ok(match cached {
-				StoredAuthorizationStatus::Authorized => authorize(),
-				StoredAuthorizationStatus::Denied => PermissionAuthorizationStatus::Denied,
-			});
+		match peek_stored(self.storage, bundle_key.clone()).await? {
+			Some(StoredAuthorizationStatus::Authorized) => return Ok(authorize()),
+			Some(StoredAuthorizationStatus::Denied) => {
+				return Ok(PermissionAuthorizationStatus::Denied);
+			},
+			Some(StoredAuthorizationStatus::NotDetermined) | None => {},
 		}
 
-		let authorization = match self
-			.prompt
-			.remote_permission(self.product, remote_bundle_request(&undecided))
+		drop(mutation);
+		let authorization = match scope
+			.prompt(
+				revision,
+				self.prompt.remote_permission(self.product, remote_bundle_request(&undecided)),
+			)
 			.await
 		{
 			Ok(decision) => decision,
 			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
 		};
+		let _mutation = scope.mutation.lock().await;
+		scope.require_revision(revision)?;
 		match authorization {
 			// Each granted domain is independently reachable afterwards, and
 			// enforcement only ever looks one host up, so a grant fans out.
@@ -662,6 +1093,67 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	}
 }
 
+/// Canonical key for host administration, matching the product-call paths.
+pub(crate) fn authorization_key(
+	product: &ProductId,
+	request: &PermissionAuthorizationRequest,
+) -> CoreStorageKey {
+	match request {
+		PermissionAuthorizationRequest::Device(permission) => {
+			CoreStorageKey::device_permission_authorization(product, permission)
+		},
+		PermissionAuthorizationRequest::Remote(remote) => {
+			CoreStorageKey::remote_permission_authorization(product, remote)
+		},
+		PermissionAuthorizationRequest::IdentityDisclosure => {
+			CoreStorageKey::identity_disclosure_authorization(product)
+		},
+		PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
+			CoreStorageKey::product_account_access_authorization(product, target_product_id)
+		},
+		PermissionAuthorizationRequest::ChatAuthority => {
+			CoreStorageKey::chat_authority_authorization(product)
+		},
+		PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index } => {
+			CoreStorageKey::statement_store_allowance_authorization(
+				product,
+				derivation_index.clone(),
+			)
+		},
+		PermissionAuthorizationRequest::ProfileDisclosure => {
+			CoreStorageKey::profile_disclosure_authorization(product)
+		},
+		PermissionAuthorizationRequest::CrossProductSignature { target_product_id, kind } => {
+			CoreStorageKey::product_signature_authorization(product, target_product_id, *kind)
+		},
+	}
+}
+
+// Persisted administration keys may already contain a bare label rather than
+// a ProductId. Keep that label stable when comparing or resetting these keys.
+fn permission_product_label(product: &str) -> &str {
+	product.rsplit_once('.').map_or(product, |(above_tld, _)| {
+		above_tld.rsplit_once('.').map_or(above_tld, |(_, label)| label)
+	})
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn stored_authorization_status<S: CoreStorage + ?Sized>(
+	storage: &S,
+	key: CoreStorageKey,
+) -> Result<Option<PermissionAuthorizationStatus>, GenericError> {
+	let Some(raw) = storage.read_core_storage(key).await? else {
+		return Ok(None);
+	};
+	let mut input = raw.as_slice();
+	let status = StoredAuthorizationStatus::decode(&mut input)
+		.map_err(|_| GenericError { reason: "invalid stored permission decision".into() })?;
+	if !input.is_empty() {
+		return Err(GenericError { reason: "trailing stored permission decision bytes".into() });
+	}
+	Ok(Some(status.into()))
+}
+
 /// Read the decision stored under an encoded permission scope.
 pub async fn authorization_status<S: CoreStorage + ?Sized>(
 	storage: &S,
@@ -689,17 +1181,14 @@ pub async fn set_authorization_status<S: CoreStorage + ?Sized>(
 	key: CoreStorageKey,
 	status: PermissionAuthorizationStatus,
 ) -> Result<(), GenericError> {
-	match status_into_stored(status) {
-		Some(stored) => storage.write_core_storage(key, stored.encode()).await,
-		None => storage.clear_core_storage(key).await,
-	}
+	storage.write_core_storage(key, status_into_stored(status).encode()).await
 }
 
-fn status_into_stored(status: PermissionAuthorizationStatus) -> Option<StoredAuthorizationStatus> {
+fn status_into_stored(status: PermissionAuthorizationStatus) -> StoredAuthorizationStatus {
 	match status {
-		PermissionAuthorizationStatus::NotDetermined => None,
-		PermissionAuthorizationStatus::Denied => Some(StoredAuthorizationStatus::Denied),
-		PermissionAuthorizationStatus::Authorized => Some(StoredAuthorizationStatus::Authorized),
+		PermissionAuthorizationStatus::NotDetermined => StoredAuthorizationStatus::NotDetermined,
+		PermissionAuthorizationStatus::Denied => StoredAuthorizationStatus::Denied,
+		PermissionAuthorizationStatus::Authorized => StoredAuthorizationStatus::Authorized,
 	}
 }
 

@@ -117,3 +117,23 @@ fn finalized_head_returns_the_hash() {
 	assert_eq!(head, "0xfeed");
 	assert_eq!(scripted.calls(), vec![("chain_getFinalizedHead".to_string(), "[]".to_string())],);
 }
+
+#[test]
+fn inspection_batches_require_complete_unambiguous_pinned_values() {
+	let keys = vec!["0xaa".to_string(), "0xbb".to_string()];
+	let valid = json!([{"block": "0xat", "changes": [["0xbb", null], ["0xaa", "0x01"]]}]);
+	assert_eq!(
+		super::decode_storage_batch_at(&keys, "0xat", valid).unwrap(),
+		vec![Some(vec![1]), None],
+	);
+	for invalid in [
+		json!([]),
+		json!([{"block": "0xother", "changes": [["0xaa", null], ["0xbb", null]]}]),
+		json!([{"block": "0xat", "changes": [["0xaa", null]]}]),
+		json!([{"block": "0xat", "changes": [["0xaa", null], ["0xaa", null]]}]),
+		json!([{"block": "0xat", "changes": [["0xaa", null], ["0xcc", null]]}]),
+		json!([{"block": "0xat", "changes": [["0xaa", 0], ["0xbb", null]]}]),
+	] {
+		assert!(super::decode_storage_batch_at(&keys, "0xat", invalid).is_err());
+	}
+}

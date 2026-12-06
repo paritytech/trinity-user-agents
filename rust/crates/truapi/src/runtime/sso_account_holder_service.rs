@@ -3,6 +3,11 @@
 use std::sync::Arc;
 
 use futures::StreamExt;
+
+use crate::platform::{
+	ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus, ProductContext,
+	StatementStoreProductSignReview,
+};
 use tracing::warn;
 use truapi::latest as api;
 
@@ -14,24 +19,32 @@ use super::{
 };
 use crate::{
 	host_internal::{
+		permissions::{ChatAuthorityConsent, PermissionsService},
 		sso_messages::{
 			CreateAccountProofResponse, CreateTransactionLegacyPayload, CreateTransactionPayload,
 			CreateTransactionRequest, CreateTransactionResponse,
 			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse,
-			ListRingVrfKeysResponse, ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
-			RegisterRingVrfKeyResponse, RemoteMessage, ResourceAllocationRequest,
-			ResourceAllocationResponse, RingVrfSignResponse, SignRawWithLegacyAccountRequest,
-			SignRawWithLegacyAccountResponse, SignRequest, SignResponse, SignVrfResponse,
-			SsoAllocatedResource, SsoAllocationOutcome,
+			ListRingVrfKeysResponse, PaymentTopUpError, PaymentTopUpRequest, PaymentTopUpResponse,
+			ProductDeviceChatResponse, ProductRequest, ProductSubtreeRequest,
+			ProductSubtreeResponse, RegisterRingVrfKeyResponse, RemoteMessage,
+			ResourceAllocationRequest, ResourceAllocationResponse, RingVrfSignResponse,
+			SignRawWithLegacyAccountRequest, SignRawWithLegacyAccountResponse, SignRequest,
+			SignResponse, SignVrfResponse, SsoAllocatedResource, SsoAllocationOutcome,
+			SsoProductDeviceChatOperation, StatementStoreProductSignRequest,
+			StatementStoreProductSignResponse,
 		},
 		sso_wire::ResponseOutcome,
 	},
-	host_logic::product_account::product_public_key_to_address,
+	host_logic::{
+		product_account::product_public_key_to_address,
+		statement_store::validate_unsigned_statement_signing_payload,
+	},
 	platform::{Platform, ResourceAllocationReview, SignVrfReview, UserConfirmationReview},
 	runtime::{
 		authority::{
 			AccountHolder, AuthorityError, AuthoritySession, CreateTransactionAuthorityRequest,
 			SignPayloadAuthorityRequest, SignRawAuthorityRequest,
+			ProductDeviceChatAuthorityRequest, chat_requires_preimage_submit,
 		},
 		sso_service::{Dispatch, SsoReply, SsoRequestContext, SsoWithdrawals},
 	},
@@ -41,6 +54,8 @@ use crate::{
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct SsoAccountHolderService {
 	wallet: Arc<WalletAccountHolder>,
+	/// The wallet's host accounts, which serve Chat and top-up for the peer.
+	accounts: Arc<super::HostAccounts<WalletAccountHolder>>,
 	consent: Arc<ProductConsent>,
 	platform: Arc<dyn Platform>,
 	session: AuthoritySession,
@@ -52,11 +67,19 @@ impl SsoAccountHolderService {
 	/// each of its requests through `consent` with prompts on `platform`.
 	pub fn new(
 		wallet: Arc<WalletAccountHolder>,
+		accounts: Arc<super::HostAccounts<WalletAccountHolder>>,
 		consent: Arc<ProductConsent>,
 		platform: Arc<dyn Platform>,
 		session: AuthoritySession,
 	) -> Self {
-		Self { wallet, consent, platform, session, withdrawals: SsoWithdrawals::default() }
+		Self {
+			wallet,
+			accounts,
+			consent,
+			platform,
+			session,
+			withdrawals: SsoWithdrawals::default(),
+		}
 	}
 
 	/// Run the wallet's `operation` only once the user confirms the paired host's request.
@@ -267,6 +290,18 @@ fn resource_allocation_outcome(
 
 #[truapi_macros::sso_service]
 impl SsoAccountHolderService {
+	/// Incoming funding uses only supplied secrets, not any outgoing-spend grant.
+	async fn payment_top_up(
+		&self,
+		cx: &SsoRequestContext,
+		request: PaymentTopUpRequest,
+	) -> PaymentTopUpResponse {
+		self.accounts
+			.payment_top_up(&cx.call, &cx.session, request)
+			.await
+			.map_err(|error| PaymentTopUpError(error.into()))
+	}
+
 	/// Sign a payload or raw bytes with a product account.
 	async fn sign(&self, cx: &SsoRequestContext, request: SignRequest) -> SignResponse {
 		let payload = self.serve_sign(cx, request).await;
@@ -335,6 +370,9 @@ impl SsoAccountHolderService {
 							},
 							AccountGrant::SmartContract => {
 								SsoAllocatedResource::SmartContractAllowance
+							},
+							AccountGrant::ProductStatementStore => {
+								SsoAllocatedResource::ProductStatementStoreAllowance
 							},
 							AccountGrant::AutoSigning(key) => SsoAllocatedResource::AutoSigning {
 								product_root_private_key: *key.as_secret_bytes(),
@@ -495,6 +533,120 @@ impl SsoAccountHolderService {
 				request.payload,
 			)
 			.await
+	}
+	/// Sign a canonical unsigned Statement Store payload with a product account.
+	async fn statement_store_product_sign(
+		&self,
+		cx: &SsoRequestContext,
+		request: StatementStoreProductSignRequest,
+	) -> StatementStoreProductSignResponse {
+		let calling_product_id = request.calling_product_id;
+		let account = request.account;
+		if account.dot_ns_identifier != calling_product_id {
+			return Err("product account does not belong to the calling product".to_string());
+		}
+		validate_unsigned_statement_signing_payload(&request.payload)
+			.map_err(|error| error.to_string())?;
+		self.confirm(
+			cx,
+			UserConfirmationReview::StatementStoreProductSign(StatementStoreProductSignReview {
+				calling_product_id: Some(calling_product_id.clone()),
+				account: account.clone(),
+				payload: request.payload.clone(),
+			}),
+		)
+		.await?;
+		self.wallet
+			.sign_statement_store_product_payload(
+				cx.account_invocation(Some(&calling_product_id)),
+				account,
+				request.payload,
+			)
+			.await
+			.map_err(|error| error.to_string())
+	}
+
+	/// Execute the same narrow Chat authority operations as local products.
+	async fn product_device_chat(
+		&self,
+		cx: &SsoRequestContext,
+		request: ProductRequest<SsoProductDeviceChatOperation>,
+	) -> ProductDeviceChatResponse {
+		use truapi::versioned::account::{
+			HostProductDeviceChatError as WireError, HostProductDeviceChatResponse as WireResponse,
+		};
+
+		let grant_revision = self.accounts.grants().lifecycle().revision();
+		self.wallet
+			.require_current_session(&cx.session)
+			.map_err(|_| WireError::V1(api::HostProductDeviceChatError::NotConnected))?;
+		let calling_product_id = request.calling_product_id;
+		let operation = match request.payload {
+			SsoProductDeviceChatOperation::V3(operation) => operation,
+			SsoProductDeviceChatOperation::V2(_) => {
+				return Err(WireError::V1(api::HostProductDeviceChatError::InvalidRequest));
+			},
+		};
+		// Upstream `PermissionsService` takes the validated product context; the
+		// SSO chat path carries only the calling product's id, and Chat is
+		// served by the worker execution kind.
+		let calling_product =
+			ProductContext::new_with_execution(calling_product_id.clone(), ExecutableKind::Worker);
+		let permissions = PermissionsService::new(
+			self.platform.as_ref(),
+			self.platform.as_ref(),
+			&calling_product,
+		);
+		let storage_unavailable =
+			|_| WireError::V1(api::HostProductDeviceChatError::StorageUnavailable);
+		// A session-only grant lives with the signing session, since each SSO
+		// request builds its own permissions service.
+		let consent = if permissions
+			.authorization_status(&PermissionAuthorizationRequest::ChatAuthority)
+			.await
+			.map_err(storage_unavailable)? ==
+			PermissionAuthorizationStatus::NotDetermined &&
+			self.accounts.chat_session_granted(&cx.session, &calling_product_id)
+		{
+			ChatAuthorityConsent::Session
+		} else {
+			permissions
+				.check_or_prompt_chat_authority()
+				.await
+				.map_err(storage_unavailable)?
+		};
+		if consent == ChatAuthorityConsent::Refused {
+			return Err(WireError::V1(api::HostProductDeviceChatError::AccessNotGranted));
+		}
+		if chat_requires_preimage_submit(&operation) &&
+			permissions
+				.check_or_prompt_remote(api::RemotePermissionRequest {
+					permission: api::RemotePermission::PreimageSubmit,
+				})
+				.await
+				.map_err(|_| {
+					WireError::V1(api::HostProductDeviceChatError::StorageUnavailable)
+				})? != PermissionAuthorizationStatus::Authorized
+		{
+			return Err(WireError::V1(api::HostProductDeviceChatError::AccessNotGranted));
+		}
+		if !self.accounts.grant_is_current(&cx.session, grant_revision, &calling_product_id)
+		{
+			return Err(WireError::V1(api::HostProductDeviceChatError::NotConnected));
+		}
+		self.accounts
+			.product_device_chat(
+				&cx.call,
+				&cx.session,
+				ProductDeviceChatAuthorityRequest {
+					calling_product_id,
+					operation,
+					session_consent: consent == ChatAuthorityConsent::Session,
+				},
+			)
+			.await
+			.map(WireResponse::V2)
+			.map_err(|error| WireError::V1(error.into()))
 	}
 }
 

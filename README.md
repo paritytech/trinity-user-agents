@@ -1,20 +1,39 @@
 # TrUAPI
 
-TrUAPI (Triangle User-Agent Programming Interface) is the API surface that hosts like the Polkadot Desktop Browser expose to the products that run inside them. One Rust crate defines the contract, a code generator produces a typed TypeScript client, and hosts and products implement against the same shared types.
+TrUAPI (Triangle User-Agent Programming Interface) is the API surface that hosts like the Polkadot Desktop Browser
+expose to the products that run inside them. One Rust crate defines the contract, a code generator produces a typed
+TypeScript client, and hosts and products implement against the same shared types.
 
-> [!WARNING]
-> The following is a prototype, reference implementation, and proof-of-concept. This open source code is provided for research, experimentation, and developer education only. This code has not been audited, is actively experimental, and may contain bugs, vulnerabilities, or incomplete features. Use at your own risk.
+> [!WARNING] The following is a prototype, reference implementation, and proof-of-concept. This open source code is
+> provided for research, experimentation, and developer education only. This code has not been audited, is actively
+> experimental, and may contain bugs, vulnerabilities, or incomplete features. Use at your own risk.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](./LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/paritytech/trinity-user-agents/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/paritytech/trinity-user-agents/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-rustdoc-blue?style=flat-square)](https://paritytech.github.io/trinity-user-agents)
 [![Playground](https://img.shields.io/badge/playground-live-success?style=flat-square)](https://truapi-playground.paseo.li/)
 
+## Epoca integration source
+
+This branch integrates the published TrUAPI 0.26 source
+[`14b1e2a4`](https://github.com/paritytech/trinity-user-agents/commit/14b1e2a499c606363340d02702b35c63a8c0a0c7)
+with Epoca's JAM, Chat and Profile integration at
+[`05f5c8ce`](https://github.com/paritytech/trinity-user-agents/commit/05f5c8ce7e962ce440e9d89a600e333fc2072a84).
+It is not the unmodified published 0.26 package.
+
+`System.hostInfo` also includes the trailing `truapiVersion` string introduced by
+[`d61da555`](https://github.com/paritytech/trinity-user-agents/commit/d61da555f331dd03f7d96cfcab7fcf42ad624b3b).
+The deployed Playground requires that field even though it reports SDK version
+0.26.0; the published 0.26 tag alone does not include it. The remaining unreleased
+upstream changes are not part of this backport.
+
 
 ## Documentation
 
 - [TrUAPI reference](https://docs.polkadot.com/reference/apps/protocol/truapi/)
 - [Rust API reference](https://paritytech.github.io/trinity-user-agents/)
+- [Draft: Host-owned native Chat and main-purse payments](docs/rfcs/native-chat-main-purse.md)
+- [Draft: Profile disclosure audiences and host-rendered contacts](docs/rfcs/profile-disclosure.md)
 - [Labels](docs/labels.md)
 - [Building the apps for development](docs/local-app-builds.md)
 - [Moving an e2e suite to the TrUAPI test host](docs/migration/test-host.md)
@@ -25,13 +44,19 @@ TrUAPI (Triangle User-Agent Programming Interface) is the API surface that hosts
 
 Browse the published Rust API docs at [paritytech.github.io/trinity-user-agents](https://paritytech.github.io/trinity-user-agents).
 
-The interactive playground lets you browse every method, edit request payloads, and call or subscribe to them live against a connected host. It also drives an end-to-end **Diagnosis** that produces a per-host pass/fail report ([playground/README.md → Diagnosis](playground/README.md#diagnosis)). The explorer aggregates those reports into a cross-host **Compatibility** matrix ([explorer/README.md → Host compatibility matrix](explorer/README.md#host-compatibility-matrix)).
+The interactive playground lets you browse every method, edit request payloads, and call or subscribe to them live
+against a connected host. It also drives an end-to-end **Diagnosis** that produces a per-host pass/fail report
+([playground/README.md → Diagnosis](playground/README.md#diagnosis)). The explorer aggregates those reports into a
+cross-host **Compatibility** matrix
+([explorer/README.md → Host compatibility matrix](explorer/README.md#host-compatibility-matrix)).
 
-**Live:** [truapi-playground.paseo.li](https://truapi-playground.paseo.li/) (open from inside the Polkadot Desktop Browser)
+**Live:** [truapi-playground.paseo.li](https://truapi-playground.paseo.li/) (open from inside the Polkadot Desktop
+Browser)
 
 ## Install the CLI
 
-`truapi-host` runs a TrUAPI host on your machine, so you can develop and test a product without a phone or a desktop host build:
+`truapi-host` runs a TrUAPI host on your machine, so you can develop and test a product without a phone or a desktop
+host build:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/paritytech/trinity-user-agents/main/scripts/truapi-host-installer.sh | bash
@@ -49,6 +74,12 @@ session name requires at least six lowercase ASCII letters after digits and
 separators are omitted. A new `/session foo` fails immediately as too short;
 existing saved accounts and aliases still restore normally.
 
+CLI approval reviews belong to their waiting request. Cancelling a signing
+request withdraws both its chain-permission prerequisite and its signature
+review; disconnecting its product socket also removes the review. Withdrawn
+queued reviews are skipped, late answers cannot authorize them, and the command
+draft is restored before the next request is reviewed.
+
 The signing host registers its built-in full and lite personhood keys when an
 authorized product first lists `peopl.<network suffix>` (for example,
 `peopl.paseo`). The first listing reads People-chain metadata; later listings
@@ -57,9 +88,34 @@ handles discoverable; proof creation still checks permission and ring membership
 The `listRingVrfKeys` example checks that both built-in keys are discoverable
 under `peopl.paseo` on Paseo.
 
-Product scripts and `truapi-host dev` use the same web API permission checks from `js/container`. Dev loads the container through a blocking script tag in your existing browser. Scripts run in Bun and retain filesystem, environment and process access.
+Local signing-host product clearing revokes only that product's grants and
+in-flight authority. Unrelated products and account-scoped authority remain valid.
+Reactivating, replacing or clearing the account still invalidates every prior
+authority snapshot. Resource reviews and allowance-cache commits revalidate
+the relevant product and account before granting or retaining authority.
+Contact resolution, picking and labels use the same product-scoped authority
+check. Independent directory-mutation fences still apply: product clearing
+invalidates the shared contact directory, so an interrupted selection must be
+retried without treating an unrelated product clear as account disconnection.
+Labels invalidated while drawing are withdrawn before the call returns;
+directory-only invalidation reports an interruption, not `NotConnected`.
 
-To build from source, run `make headless install` with stable Rust, nightly Rust with rustfmt, Node.js 22 or newer, and
+Preimage lookups that miss the core's cache read the selected network's Bulletin
+node through `bitswap_v1_get`. The CLI verifies the returned bytes against the
+requested key and keeps missing lookups subscribed until the blob arrives.
+
+Bulletin submissions read the nonce and runtime metadata from current best-block
+state, but bind the 64-block mortal signature to a finalized checkpoint. A best
+block abandoned after dry-run therefore cannot invalidate the mortality anchor.
+If finality lags beyond that window, submission fails before broadcast rather
+than silently signing against an expired checkpoint. Existing submission
+deadlines and bounded rejection retries are unchanged.
+
+Product scripts and `truapi-host dev` use the same web API permission checks from `js/container`. Dev loads the
+container through a blocking script tag in your existing browser. Scripts run in Bun and retain filesystem, environment
+and process access.
+
+To build from source, run `make headless install` with stable Rust, the nightly pinned in `nightly-toolchain` with rustfmt, Node.js 22 or newer, and
 Bun installed. The target installs missing workspace build tools and regenerates the Rust and TypeScript sources before
 compiling. CI tests this command in both a fresh checkout and one with stale generated files, then runs a product script
 through the installed CLI. Code generation and the workspace documentation check reject rustdoc warnings. These checks
@@ -68,7 +124,9 @@ source checkout.
 
 ## Usage
 
-`@parity/truapi` is the low-level generated protocol client. Product apps should normally use a higher-level product SDK, such as [`paritytech/product-sdk`](https://github.com/paritytech/product-sdk), while SDK and host-integration layers can depend on this package directly.
+`@parity/truapi` is the low-level generated protocol client. Product apps should normally use a higher-level product
+SDK, such as [`paritytech/product-sdk`](https://github.com/paritytech/product-sdk), while SDK and host-integration
+layers can depend on this package directly.
 
 ```bash
 npm install @parity/truapi
@@ -121,14 +179,116 @@ requests after a bounded deadline; pass `requestTimeoutMs` to `createTransport` 
 
 See [`js/packages/truapi/README.md`](js/packages/truapi/README.md) for the full client reference.
 
-The [permission model](docs/rfcs/0002-permission-model.md) separates outbound domain access from `OpenUrl` external navigation and requires `Notifications` for push delivery. Hosts preserve the user's `AllowOnce`, `AllowAlways`, or `Deny` choice; Rust owns one-use grants for Rust-backed executions.
-Android permission prompts belong to one request and close when it finishes or is cancelled,
-including cancellation while the app is backgrounded.
+`account.deviceChat` is the Host-owned native Chat cryptographic and custody boundary
+(`Account::product_device_chat` in Rust). Account method 12 initializes a private device, binds authenticated peers,
+opens supplied native ciphertext, and prepares ordinary messages or reviewed Coinage payments. Products own ordinary
+Chat transport, subscriptions and acknowledgments. Retired method 11 and its raw Open/Seal/proof operations are
+unsupported, including over SSO. Guest and Host must upgrade together.
 
-The shared Rust core asks trusted products (`peopl`, `dim2` and `stash`,
-on every supported network) only for legacy-account signing other than
-watermarked raw bytes. All other operations it handles bypass permission prompts
-and recorded decisions. Device permissions still need the OS grant.
+The signing Host owns the device secret, encrypted roster/outbox, payment WAL, and spendable memos. Chat-authority
+permission is not spending permission: every outgoing main-purse payment requires a separate trusted Host review. Stable
+retries resume the same recipient/amount operation; incoming batches require durable custody and complete claim plans
+before acknowledgment. Delivery acknowledgment and finalized clearing are separate states.
+
+Signing hosts can use the host-private `getNativeChatContacts()` directory for trusted Contacts UI. It restores
+authenticated, ready peers from authorized native Chat products, scopes them to the active wallet and People chain,
+and never exposes a product or SSO directory method. Actors opened on this version are durably indexed; historical
+unindexed Chat products must be opened once before their peers can appear. Pairing hosts do not supply this directory.
+
+Contacts trait 20 retains the single picker at method 0, adds `pickMany({ selected })` at method 1, and
+`placeLabels({ surfaceWidth, surfaceHeight, slots })` at method 2. Multi-select confirmation returns only
+wallet-scoped handles, including a confirmed empty selection; dismissal never edits the audience. Host-owned
+labels show directory usernames or account fallbacks independently of Profile photos, without returning names,
+accounts or per-slot availability. Selections and placements are bounded to 256 entries; unresolved initial
+selections fail closed. Hosts implement `pickContacts(product, ContactSelection)` and
+`placeContactLabels(product, PlacedContactLabels)` through the canonical native/WASM/worker callbacks.
+
+Profile V2 presentation opens host-owned feedback even when no live contact reference has arrived.
+`PresentedContactProfile.shared` holds the reference and freshness timestamp when present; `None` requests an
+empty-profile view. The host receives the verified contact name, while the product receives the same success reply
+for shared and absent information. Storage failures and invalid handles are not presented as an empty profile.
+
+The [native Chat/main-purse RFC](docs/rfcs/native-chat-main-purse.md) specifies the method 12 request/response and
+compatibility contract, device eligibility, custody-before-ACK rule, and delivery versus clearing semantics. It is a
+draft for review in #709, not an approved standard or a release claim. It builds on
+[RFC 0017's](docs/rfcs/0017-coinage-payment.md) main-purse custody model without implementing its general
+purse/receivable/cheque APIs. Chat amounts are `u64` cents of the trusted selected Coinage asset; RFC 0017's `u32`
+dotUSD-cent `Balance` is not an interchangeable type. Method 12 provides payment cards, not a product-visible wallet
+balance.
+
+The Coinage engine uses the current iOS MAIN_PURSE/page-0 paths: `//coinage//4294967295//0/<index>` (soft item) and
+`//coinage-ring-vrf//4294967295//0//<index>` (hard item). Snapshot version 3 rejects legacy `//pps` snapshots without
+modifying them; old counters, reservations and pending memos must not be reinterpreted under the new keys. Native iOS
+CoreData/Keychain and Host snapshots are still separate: do not operate both allocators for the same wallet. Same-wallet
+integration requires explicit state reconciliation and a single allocator owner. Competing native and Rust allocators
+able to spend the same inventory are a release blocker, not an acceptable temporary integration state. Runtime storage
+keys and asset-instance encoding come from metadata. Instance-scoped runtimes require a trusted `coinage_instance_id`;
+the encrypted wallet binds that selection permanently, so a configuration change cannot retarget pending claims or
+payments.
+
+After unlock, Host-owned recovery resumes accepted wallet commitments independently of an open guest or Chat grants.
+It does not subscribe to ordinary Chat traffic or receive new messages for a closed product. Logout or session replacement
+fences the old recovery work. This is in-process wallet recovery, not OS wake support or a background Chat receiver.
+
+Native push-token announcements are validated as private metadata, including when batched with iOS acceptance controls.
+Their timestamps are checked and their digests bind replay detection; token credentials are discarded rather than
+persisted or exposed to the guest. This actor has no mobile push provider and does not wake a backgrounded native
+client.
+
+Native requests and acknowledgments use the sender's own outgoing identity or device session; responses do not reuse the
+original requester's session. Authenticated request replay repairs queued acknowledgments from the old reversed route
+without replacing message or payment commitments. Outgoing payment readiness requires at least one active, keyed peer
+device to acknowledge the legacy-device revocation update. Payment envelopes include only those acknowledged devices, so
+an offline advertised device does not block an eligible recipient. Payment acknowledgments must come from a recipient of
+the committed envelope. Authenticated roster changes reset eligibility; retries preserve the payment identity and exact
+memo when rewrapping for the updated recipients. Ordinary chat does not require these revocation acknowledgments.
+Incoming payments instead require an authenticated admitted sender and durable memo custody and claim plans before
+acknowledgment; they do not use that outgoing readiness gate.
+
+Native HOP history is expanded privately, including nested compacted batches; all payment claim plans and file
+references are durable before either HOP or statement acknowledgment. Attachments use trusted Host selection/export,
+bounded encrypted chunk storage, resumable uploads/downloads and immutable retry IDs/ciphertexts. Guests receive
+metadata, progress and opaque file IDs, never claim tickets, URLs, source handles or file bytes. Uploads require the
+existing Bulletin allowance and Preimage-submit permission; this grants no Coinage spending authority. HOP connections
+use the live trusted Bulletin WSS allowlist, not arbitrary guest endpoints.
+
+Protocol/storage fixtures cover acceptance loss, restart and download after pool deletion. This is not evidence of a
+funded native-device round trip. Attachment-bearing first-contact welcomes and call signaling remain rejected.
+
+Native Chat wire, cryptography, attachment codecs, and secret-zeroization changes are included in the workspace's
+`truapi-chat-v2` crate. Building the Host requires neither a local Cargo override nor an unpublished guest SDK checkout.
+Distributing the runtime also requires the exact modified Corresponding Source, not only the base repository URLs in the
+notices.
+
+The [permission model](docs/rfcs/0002-permission-model.md) separates outbound domain access from `OpenUrl` external
+navigation and requires `Notifications` for push delivery. Hosts preserve the user's `AllowOnce`, `AllowAlways`, or
+`Deny` choice; Rust owns one-use grants for Rust-backed executions. Android permission prompts belong to one request and
+close when it finishes or is cancelled, including cancellation while the app is backgrounded.
+
+Background receiving appends actions 2–7 to Notifications without changing send/cancel.
+The resident Rust service owns consent, revision-fenced watches, authenticated delivery,
+receipts and activation; each product execution supplies an immutable verified authority.
+The browser's single-writer `WasmNotificationReceiver` uses the same service without
+starting a wallet or product runtime. Enrollment needs a host receiving adapter and
+separate consent; unsupported hosts report that explicitly. Logout revokes locally
+without waiting for a relay. See the [host receiving contract](js/packages/truapi-host/README.md)
+and [product notification helpers](js/packages/truapi/README.md). These hooks do not
+establish OS/provider delivery guarantees or replace the separate PolkaVM runtime.
+Relay revocation and synchronization acknowledgements use the full receiving
+authority, so retained records from a previous account or verified artifact cannot
+revoke the current enrollment.
+
+The shared Rust core auto-grants remote permissions to trusted products (`peopl`, `dim2` and `stash`,
+on every supported network) only when no stored decision overrides that default. Recorded denials still apply.
+Device permissions, identity disclosure, account access and Chat authority retain their separate consent checks.
+
+Public `RemotePermission` uses the released `BalanceAccess = 5` and the integration's
+`JamPeers = 6`. Former JAM requests carrying tag 5 plus a genesis are rejected,
+not interpreted as balance access. Product callers must use the regenerated codec.
+Private persisted permissions retain the historical `JamPeers = 5`, with
+`BalanceAccess = 6`; dedicated storage codecs keep existing grants and denials
+isolated. The retired preimage confirmation review leaves index 8 unused; the
+remaining confirmation-review indices do not shift.
 
 ## Repository layout
 
@@ -137,9 +297,11 @@ rust/crates/
   truapi/                Rust traits, versioned envelopes, latest payload re-exports, and the
                          host runtime (feature `runtime`): dispatcher, typed SCALE logic,
                          chain signing, WASM surface, host syscall traits
+  truapi-client/         generated transport-neutral no-std client codecs and execution catalogs
   truapi-codegen/        rustdoc JSON to TypeScript client + Rust dispatcher
   truapi-macros/         TrUAPI wire annotations and inter-host SSO proc macros
   truapi-provider/       Network provider backends (WebSocket RPC or smoldot light-client) and chain-access traits
+  truapi-polkavm-host/   Optional native composition of truapi and a pinned PolkaVM runtime
   truapi-verifiable/     Ring-VRF operations over `verifiable`; a lazily loaded WASM module in the browser
   trinity-stack/         Trinity stack descriptors: parse, verify, sign, links, reader state,
                          refresh policy, the known stacks' links; conformance vectors and
@@ -189,6 +351,22 @@ scripts/ci-gates.py        Evaluate .github/hosts.json, what each host is built 
                            ci.yml change gates
 ```
 
+The PolkaVM application runtime, GPU/UI wire contracts, and browser runtime
+live in
+[`paritytech/polkavm-host-runtime`](https://github.com/paritytech/polkavm-host-runtime).
+Native hosts that need both runtimes link the optional `truapi-polkavm-host`
+composition crate; the base `truapi` remains PolkaVM-free. Browser hosts
+consume `@parity/polkavm-browser-runtime` directly; browser assets are not
+shipped from this repository.
+The native composition pins release `v0.3.2-rc.9` at immutable source revision
+`959ad63f7312a2f4598b9f718ccc2516927cbbff`; `Cargo.toml`, `Cargo.lock`, and
+`truapi-polkavm-host`'s public provenance constants identify the same runtime.
+
+The native JAM peer transport's live fixture targets JAM-TEST-INSTANCE.
+Run `cargo test -p truapi --features mock --test live_jam_test_instance -- --include-ignored`
+with network access to its six validators; see the
+[peer transport contract](rust/crates/truapi/RUNTIME.md#jam-peer-transport).
+
 Taking a screenshot opens **Report app issue** wherever the shake-opened Debug
 menu is, which is every build except the store submission: `DEBUG_TOOLS_ENABLED`
 on Android, false only for the `release` build type, and `TESTNET_FEATURE` on
@@ -198,19 +376,19 @@ The modal includes a snapshot of the app screen, a description, and ZIP logs.
 Send uploads the report through [issue-proxy](https://github.com/paritytech/issue-proxy).
 Configure these Firebase Remote Config string parameters for each mobile environment:
 
-| Parameter | Value |
-| --- | --- |
-| `issue_proxy_url` | Full HTTPS endpoint, including `/v1/issues` |
+| Parameter             | Value                                                     |
+| --------------------- | --------------------------------------------------------- |
+| `issue_proxy_url`     | Full HTTPS endpoint, including `/v1/issues`               |
 | `issue_proxy_api_key` | The proxy's `ISSUE_PROXY_API_KEY`, sent as a bearer token |
 
-Both hosts use the app's existing Remote Config readiness path before reading
-the URL and key. There are no bundled defaults; missing configuration shows an
-error. Remote Config values are readable by clients, so the GitHub credential
-stays on the proxy and must never be placed here. The thank-you popup appears only after HTTP 201. Uploads
-include PNG screenshots up to 10 MiB and ZIP logs, with a 25 MiB limit for the
-whole multipart request. The Debug menu and **Share logs** remain available.
+Both hosts use the app's existing Remote Config readiness path before reading the URL and key. There are no bundled
+defaults; missing configuration shows an error. Remote Config values are readable by clients, so the GitHub credential
+stays on the proxy and must never be placed here. The thank-you popup appears only after HTTP 201. Uploads include PNG
+screenshots up to 10 MiB and ZIP logs, with a 25 MiB limit for the whole multipart request. The Debug menu and **Share
+logs** remain available.
 
-See the [proc-macro guide](rust/crates/truapi-macros/README.md) for typed SSO handlers, their shared response envelope, and the macro implementation modules.
+See the [proc-macro guide](rust/crates/truapi-macros/README.md) for typed SSO handlers, their shared response envelope,
+and the macro implementation modules.
 
 The Swift host adapter (the `TrUAPIHost` SPM package over the truapi
 UniFFI core) lives under [`ios/truapi-host/`](ios/truapi-host), with its SPM
@@ -226,6 +404,12 @@ The [container permission boundary](js/container/README.md) documents the protec
 operations and the built-ins that remain mutable for product compatibility.
 Native bindings expose the canonical Rust domain and protocol value types;
 native-only adapter types are limited to lifecycle and callback behavior.
+Native hosts must create an app-private directory excluded from device backups
+and pass its path as `HostRuntimeConfig.database_directory` (`databaseDirectory`
+in Swift and Kotlin). The shared core opens SQLite once; product executions keep
+their own callbacks and consent scope while sharing that database. The store is
+not compiled into the browser WASM bundles. See the
+[core database contract](rust/crates/truapi/RUNTIME.md#core-database).
 The core requests product worker transitions through `requestWorkerTransition`
 (`request_worker_transition` in Rust). `Start` requires the worker to run;
 `Stop` permits it to stop when no references remain.
@@ -245,10 +429,17 @@ encoding for `with_signed_transaction`.
 
 ### JS Host SDKs
 
-JS hosts integrate the Rust core through [`@parity/truapi-host`](js/packages/truapi-host),
-a single package with tree-shakeable subpath entries:
+JS hosts integrate the Rust core through [`@parity/truapi-host`](js/packages/truapi-host), a single package with
+tree-shakeable subpath entries:
 
 - `@parity/truapi-host` (the `.` entry) exposes shared host runtime types and generated callback contracts.
+- `@parity/truapi-host/web` wires the WASM provider into a browser host: the iframe MessageChannel handshake
+  (`createIframeHost`) plus `createWebWorkerProvider`.
+- `@parity/truapi-host/worker-runtime` is the Web Worker entrypoint so the WASM core can run off the page main thread.
+
+`createWorkerHostRuntime` shares the native core while `createProvider(product, callbacks)` binds platform callbacks to
+one product execution. The host UI disposes that execution's pending consent when its provider closes; wallet
+authentication and storage remain core-owned. See the [host SDK](js/packages/truapi-host/README.md) for lifecycle details.
 - `@parity/truapi-host/markers` carries `CORE_MARKERS`, the core's table of which log markers may
   leave the device, on its own entry so reading telemetry policy pulls in no host runtime.
 - `@parity/truapi-host/web` wires the WASM provider into a browser host: the iframe
@@ -576,7 +767,7 @@ so `make dev` leaves the board empty with no error.
 ## How it works
 
 1. The protocol is defined as Rust traits in [`rust/crates/truapi/`](rust/crates/truapi/), with each trait tagged `#[wire_trait(id = N)]` and each method tagged `#[wire(id = N)]` for a stable byte-level `(trait, method)` dispatch table. Every method's doc comment must carry a ` ```ts ` example, which codegen extracts into the playground's EXAMPLE tab; the build fails if any method is missing one.
-2. `truapi-codegen` reads rustdoc JSON for that crate and generates the TypeScript client under git-ignored paths in `js/packages/truapi/`. The client keeps historical payload codecs only for wire versions its methods send or receive. Host callbacks use the latest protocol payloads.
+2. `truapi-codegen` reads rustdoc JSON for that crate and generates the TypeScript client under git-ignored paths in `js/packages/truapi/`, the Rust host dispatcher, and the transport-neutral `no_std` Rust client, which exports typed method markers plus complete App, Widget, Worker, and Worker-only catalogs from the same wire schema. The client keeps historical payload codecs only for wire versions its methods send or receive. Host callbacks use the latest protocol payloads.
 3. Higher-level SDKs wrap the typed client; the transport encodes SCALE frames and ships them over WebSocket, `MessagePort`, or `postMessage` in iframe mode to the host.
 4. The host decodes the frame and dispatches to the matching trait method. Runtime handlers execute inside `version(request).exec(...)` using `latest` payloads. The helper converts responses, subscription items, and domain errors to the request version, including early failures and subscription interruptions, before the host encodes and sends them.
 
@@ -602,8 +793,12 @@ make check    # full suite: build, fmt, clippy, test, TS tests, playground build
 make wasm     # rebuild truapi WASM artifacts under js/packages/truapi-host/dist/wasm/
 ```
 
-CI regenerates the shared bindings before building and testing both npm
-packages, so generated client and host callback changes are checked together.
+CI regenerates the shared bindings before building and testing both npm packages, so generated client and host callback
+changes are checked together.
+
+CLI transcript tests share process-wide UI output. Match captured events by
+request identity rather than queue position: other tests may emit unrelated
+logs through the installed UI while the suite runs in parallel.
 
 CI and `make check` enforce Rust formatting, including the runtime module tree, and Prettier formatting for the JS host package. Run `make fmt` and `npm run format --prefix js/packages/truapi-host` to apply the same rules locally. Use `make fmt-check` or `format:check` for the JS package to check without writing. Rust uses the nightly in `nightly-toolchain` and the [Polkadot SDK formatting rules](https://github.com/paritytech/polkadot-sdk/blob/master/.rustfmt.toml) with edition 2024.
 
@@ -625,15 +820,12 @@ SSO transport for local end-to-end work. See [Install the CLI](#install-the-cli)
 to get it, and the [`truapi-host-cli` guide](rust/crates/truapi-host-cli/README.md)
 for its commands and controls.
 
-CLI reserved identities follow the selected network's dotNS suffix. Old account
-and pairing stores are left unused as the CLI starts fresh under its
-[versioned state directory](rust/crates/truapi-host-cli/README.md#state-directory).
+CLI reserved identities follow the selected network's dotNS suffix. Old account and pairing stores are left unused as
+the CLI starts fresh under its [versioned state directory](rust/crates/truapi-host-cli/README.md#state-directory).
 
-`scripts/battery.sh` drives that CLI from source over every code-generated
-example and writes both committed compatibility reports:
-`explorer/diagnosis-reports/spa/signing-host-cli.md` from a direct signing-host
-run, and `spa/pairing-host-cli.md` from a pairing host that the script pairs with a
-signing host it starts itself.
+`scripts/battery.sh` drives that CLI from source over every code-generated example and writes both committed
+compatibility reports: `explorer/diagnosis-reports/spa/signing-host-cli.md` from a direct signing-host run, and
+`spa/pairing-host-cli.md` from a pairing host that the script pairs with a signing host it starts itself.
 
 ```bash
 scripts/battery.sh                  # both phases
@@ -706,9 +898,8 @@ cd playground
 truapi-host dev -- yarn dev
 ```
 
-`truapi-host dev` starts a signing host on `127.0.0.1:9955`, waits for its
-signer, then runs the wrapped command with the host already live. The product
-reaches it through a development-only `<script>` tag:
+`truapi-host dev` starts a signing host on `127.0.0.1:9955`, waits for its signer, then runs the wrapped command with
+the host already live. The product reaches it through a development-only `<script>` tag:
 
 ```jsx
 {process.env.NODE_ENV === "development" && (
@@ -743,23 +934,19 @@ connections are accepted only from loopback peers, and browser WebSocket
 origins must also name localhost or a loopback IP. WebSocket is not subject to
 CORS, and confirmations here are auto-approved.
 
-The CLI owns the wrapped command's process group on Unix. On shutdown it sends
-SIGTERM to the group, waits up to five seconds, then sends SIGKILL if a
-descendant still remains. This prevents a package-manager child from keeping a
-development port open. A natural child exit keeps its status, while SIGINT or
-SIGTERM cleanup exits with status 130.
+The CLI owns the wrapped command's process group on Unix. On shutdown it sends SIGTERM to the group, waits up to five
+seconds, then sends SIGKILL if a descendant still remains. This prevents a package-manager child from keeping a
+development port open. A natural child exit keeps its status, while SIGINT or SIGTERM cleanup exits with status 130.
 
-A host that should outlive the dev server, or one whose confirmations you want
-to approve by hand in its terminal UI, is the existing command with your dev
-server started separately:
+A host that should outlive the dev server, or one whose confirmations you want to approve by hand in its terminal UI, is
+the existing command with your dev server started separately:
 
 ```bash
 truapi-host signing-host --frame-listen 127.0.0.1:9955 --product-id localhost:3000
 ```
 
-To run the playground inside a real host instead, start it with `yarn dev` and
-open `https://dot.li/localhost:3000` in the Polkadot Desktop Host. See
-[`playground/README.md`](playground/README.md) for deployment.
+To run the playground inside a real host instead, start it with `yarn dev` and open `https://dot.li/localhost:3000` in
+the Polkadot Desktop Host. See [`playground/README.md`](playground/README.md) for deployment.
 
 ### Bundle size
 
@@ -782,9 +969,8 @@ node scripts/bundle-size.mjs --assets "<the job's list>" [--baseline <snapshot.j
 
 ### Refreshing a vendored host tree
 
-The host trees under `hosts/` are snapshots of the repositories they were
-imported from, and those repositories keep moving. `hosts/imports.json` records
-where each tree came from and at which revision.
+The host trees under `hosts/` are snapshots of the repositories they were imported from, and those repositories keep
+moving. `hosts/imports.json` records where each tree came from and at which revision.
 
 ```bash
 scripts/refresh-host-import.sh status ios     # how far behind, and what differs
@@ -800,8 +986,8 @@ source by blob hash in both directions. A difference no adaptation accounts for
 is upstream work that was dropped; an adaptation that left no difference either
 did not apply or has been adopted upstream.
 
-A clean apply is staged for review. A conflicted one is left unmerged, so git
-refuses to commit it until someone decides which side is right.
+A clean apply is staged for review. A conflicted one is left unmerged, so git refuses to commit it until someone decides
+which side is right.
 
 Drift is picked up on a schedule. `.github/workflows/backport-host.yml` opens a
 pull request carrying a single `BACKPORT-<host>.md`, which names the range, the
@@ -875,8 +1061,7 @@ xcrun simctl install booted polkadot-app.app
 xcrun simctl launch booted io.parity.polkadotapp.develop
 ```
 
-It is an arm64 simulator slice, so it needs an Apple Silicon Mac and cannot be
-installed on a device.
+It is an arm64 simulator slice, so it needs an Apple Silicon Mac and cannot be installed on a device.
 
 ### A product from your Mac on a phone
 
@@ -890,14 +1075,12 @@ Label a pull request `ci:ios-device` and `ios-device-preview.yml` produces a
 signed ad-hoc archive attached to the run, named for the commit it was built
 from. It uploads nowhere: not to Apple, not to any distribution service.
 
-The commit is stamped into the app before the build rather than after, because
-editing a signed bundle invalidates its signature and the archive would then
-refuse to install. The job checks the stamp survived and that every
-seal in the bundle, including the nested extension, still validates.
+The commit is stamped into the app before the build rather than after, because editing a signed bundle invalidates its
+signature and the archive would then refuse to install. The job checks the stamp survived and that every seal in the
+bundle, including the nested extension, still validates.
 
-Installing it needs the device's UDID in the ad-hoc provisioning profile, which
-is Apple bookkeeping rather than CI. The workflows that register a device and
-regenerate the profile are held until the cutover, tracked on #764; the device
+Installing it needs the device's UDID in the ad-hoc provisioning profile, which is Apple bookkeeping rather than CI. The
+workflows that register a device and regenerate the profile are held until the cutover, tracked on #764; the device
 preview itself is tracked on #681.
 
 ### An Android build that installs on a phone
@@ -908,11 +1091,9 @@ installs on any phone rather than only on registered devices, and it is signed
 with the shared develop key so a new build replaces the last one rather than
 asking to be uninstalled first.
 
-It builds the flavour that ships. The other one substitutes stubs for Google
-auth, Firebase auth, push and backup, so a preview built from it cannot sign in.
-A pull request opened from a fork cannot reach the configuration and signing key
-this needs, and is told so rather than handed a build that misleads. Push the
-branch to this repository to get one.
+It builds the flavour that ships. The other one substitutes stubs for Google auth, Firebase auth, push and backup, so a
+preview built from it cannot sign in. A pull request opened from a fork cannot reach the configuration and signing key
+this needs, and is told so rather than handed a build that misleads. Push the branch to this repository to get one.
 
 Every Gradle build in the repository, the vendored Android app included,
 resolves Maven Central through Google's mirror of it in place of Central.
@@ -959,19 +1140,15 @@ event's token never matches that binding. A manual run of either with
 `deliver` off builds and checks any branch without sending it to testers or
 publishing it.
 
-Both authenticate by federation. The run proves its identity with its OIDC
-token and receives a short lived credential, so no long lived key for that
-project is stored here. Both check the delivery target before building, since
-an hour is an expensive place to discover a renamed tester group. That check
-cannot prove the upload will be permitted: listing groups is available to a
-role that cannot write, and only an upload proves an upload.
+Both authenticate by federation. The run proves its identity with its OIDC token and receives a short lived credential,
+so no long lived key for that project is stored here. Both check the delivery target before building, since an hour is
+an expensive place to discover a renamed tester group. That check cannot prove the upload will be permitted: listing
+groups is available to a role that cannot write, and only an upload proves an upload.
 
-Both verify the certificate that signed the APK rather than only that one did,
-because a rotated keystore otherwise produces a build every tester's device
-rejects on install, behind a green run.
+Both verify the certificate that signed the APK rather than only that one did, because a rotated keystore otherwise
+produces a build every tester's device rejects on install, behind a green run.
 
-Release distribution stays in the app repository. It signs with a release
-keystore this repository does not hold.
+Release distribution stays in the app repository. It signs with a release keystore this repository does not hold.
 
 #### What they read
 
@@ -991,10 +1168,9 @@ bundle id the Android app names as the APNs topic for chat pushes to iOS
 contacts. It defaults to `io.parity.polkadotapp`, matching the iOS nightly;
 debug builds append `.develop` and safetynet `.safety`, as the iOS builds do.
 
-`GOOGLE_PROJECT_ID` carries an `L` suffix. It is interpolated into a Java
-`long` literal, and a twelve digit project number overflows an `int` without
-one. Everything the app needs at runtime beyond these comes from Firebase
-Remote Config, keyed on an `environment` signal the build sets.
+`GOOGLE_PROJECT_ID` carries an `L` suffix. It is interpolated into a Java `long` literal, and a twelve digit project
+number overflows an `int` without one. Everything the app needs at runtime beyond these comes from Firebase Remote
+Config, keyed on an `environment` signal the build sets.
 
 ### Instrumented tests
 
@@ -1008,16 +1184,13 @@ It is not part of the required set, so a red run reports rather than blocks.
 
 ### Credentials, checked before a release needs them
 
-Certificates, provisioning profiles and store keys expire, and a release is the
-most expensive place to discover it. `validate-signing-credentials.yml` runs on
-weekday mornings, authenticates each platform, and proves the credential is
-live without building or publishing: Android reuses the delivery check the
-nightly runs before it builds, and iOS reads one page of applications through
-the store key then fetches the signing material read only.
+Certificates, provisioning profiles and store keys expire, and a release is the most expensive place to discover it.
+`validate-signing-credentials.yml` runs on weekday mornings, authenticates each platform, and proves the credential is
+live without building or publishing: Android reuses the delivery check the nightly runs before it builds, and iOS reads
+one page of applications through the store key then fetches the signing material read only.
 
-Each job removes what it materialised, and the last verdict is carried into the
-pull request summary, so it is visible before someone starts a release rather
-than after. A workflow that has never run reports as never run, not as healthy.
+Each job removes what it materialised, and the last verdict is carried into the pull request summary, so it is visible
+before someone starts a release rather than after. A workflow that has never run reports as never run, not as healthy.
 
 ### Chat diagnosis on Android
 
@@ -1054,14 +1227,12 @@ make codegen      # regenerate the TS client and refresh the playground snapshot
 make playground   # rebuild the playground against the refreshed snapshot
 ```
 
-This repopulates the ignored generated TS under `js/packages/truapi/`, including the playground metadata.
-`make dev` and `make e2e-dotli` run this generation step unconditionally before starting their local stacks.
-The full `make e2e-dotli` diagnosis builds and launches the local
-`truapi-host signing-host` CLI to answer dotli's pairing QR and auto-approve
-remote signing requests. It does not require the external signer-bot service.
-When `HOST_CLI_SIGNER_MNEMONIC` is absent, the CLI manages a reusable isolated
-test identity under `.e2e-dotli/`. Set `E2E_DOTLI_SIGNING_HOST_BASE_PATH` to
-use a different state directory while debugging.
+This repopulates the ignored generated TS under `js/packages/truapi/`, including the playground metadata. `make dev` and
+`make e2e-dotli` run this generation step unconditionally before starting their local stacks. The full `make e2e-dotli`
+diagnosis builds and launches the local `truapi-host signing-host` CLI to answer dotli's pairing QR and auto-approve
+remote signing requests. It does not require the external signer-bot service. When `HOST_CLI_SIGNER_MNEMONIC` is absent,
+the CLI manages a reusable isolated test identity under `.e2e-dotli/`. Set `E2E_DOTLI_SIGNING_HOST_BASE_PATH` to use a
+different state directory while debugging.
 
 ## Protocol versions
 
@@ -1082,16 +1253,13 @@ Pushes to `main` build and deploy:
 
 ## Release
 
-See [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md) for how to ship
-`@parity/truapi` and `@parity/truapi-host` to npm, and the iOS host and
-Android host artifacts alongside them. A release also opens a bump issue on each
-repository listed in [`.github/consumers.json`](.github/consumers.json) that pins
-one of the published packages.
+See [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md) for how to ship `@parity/truapi` and `@parity/truapi-host` to
+npm, and the iOS host and Android host artifacts alongside them. A release also opens a bump issue on each repository
+listed in [`.github/consumers.json`](.github/consumers.json) that pins one of the published packages.
 
-CI requires changesets for published build inputs and rejects version bumps
-with unconsumed changesets, including in the merge queue. The daily
-`Registry drift` workflow reports manifest versions missing from npm; see the
-release guide for opt-outs and recovery.
+CI requires changesets for published build inputs and rejects version bumps with unconsumed changesets, including in the
+merge queue. The daily `Registry drift` workflow reports manifest versions missing from npm; see the release guide for
+opt-outs and recovery.
 
 ## Contributing
 
@@ -1099,4 +1267,8 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for issue reports, feature proposals, a
 
 ## License
 
-[MIT](./LICENSE)
+Original project code retains its [MIT license](./LICENSE). The Coinage extraction and native Chat integration include
+AGPL-3.0-only code; the combined signing runtime, CLI and distributed Host WASM are **not MIT-only**. See
+[the complete AGPL license](./LICENSE-AGPL-3.0) and [Coinage provenance](./rust/crates/truapi-coinage/NOTICE).
+Distributors and network operators must provide the applicable Corresponding Source, including local modifications and
+build instructions. This does not relicense upstream AGPL code as MIT.

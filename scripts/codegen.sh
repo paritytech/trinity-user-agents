@@ -29,6 +29,8 @@
 #
 # The client surface defaults to the latest wire version any versioned
 # wrapper exposes; pass `--client-version V<N>` to pin to an older one.
+# The codec version defaults to truapi::WIRE_CODEC_VERSION in the generator;
+# do not pin normal generation separately from the Host's handshake constant.
 #
 # Run from the repo root.
 
@@ -47,22 +49,24 @@ unset DYLD_LIBRARY_PATH
 
 RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -D warnings -Z unstable-options --output-format json"
 export RUSTDOCFLAGS
+DOC_DIR="${CARGO_TARGET_DIR:-target}/doc"
 
 cargo +"$NIGHTLY_TOOLCHAIN" doc -p truapi --no-deps --no-default-features
-cp target/doc/truapi.json target/doc/truapi_protocol.json
+cp "$DOC_DIR/truapi.json" "$DOC_DIR/truapi_protocol.json"
 cargo run -p truapi-codegen -- \
-  --input target/doc/truapi_protocol.json \
+  --input "$DOC_DIR/truapi_protocol.json" \
   --output js/packages/truapi/src/generated \
   --rust-output rust/crates/truapi/src/generated
 cargo +"$NIGHTLY_TOOLCHAIN" doc -p truapi -p truapi-provider --no-deps
 cargo run -p truapi-codegen -- \
-  --input target/doc/truapi_protocol.json \
+  --input "$DOC_DIR/truapi_protocol.json" \
   --output js/packages/truapi/src/generated \
   --playground-output js/packages/truapi/src/playground \
   --client-examples-output playground/test/generated/examples \
   --rust-output rust/crates/truapi/src/generated \
-  --platform-input target/doc/truapi.json \
-  --platform-input target/doc/truapi_provider.json \
+  --rust-client-output rust/crates/truapi-client/src/generated.rs \
+  --platform-input "$DOC_DIR/truapi.json" \
+  --platform-input "$DOC_DIR/truapi_provider.json" \
   --platform-ts-output js/packages/truapi-host/src/generated \
   --platform-wasm-adapter-output js/packages/truapi-host/src/generated \
   --platform-rust-output rust/crates/truapi/src/wasm \
@@ -70,6 +74,7 @@ cargo run -p truapi-codegen -- \
   --markers-ts-output js/packages/truapi-host/src/generated
 
 rustfmt +"$NIGHTLY_TOOLCHAIN" --edition 2024 \
+  rust/crates/truapi-client/src/generated.rs \
   rust/crates/truapi/src/generated/dispatcher.rs \
   rust/crates/truapi/src/generated/wire_table.rs \
   rust/crates/truapi/src/wasm/generated_bridge.rs
@@ -121,6 +126,7 @@ echo "Generated client at js/packages/truapi/src/generated/"
 echo "Generated playground metadata at js/packages/truapi/src/playground/codegen/"
 echo "Generated client examples at playground/test/generated/examples/"
 echo "Generated Rust dispatcher at rust/crates/truapi/src/generated/"
+echo "Generated no-std Rust client catalog at rust/crates/truapi-client/src/generated.rs"
 echo "Generated host-callbacks WASM adapter at js/packages/truapi-host/src/generated/"
 echo "Generated Rust WASM bridge at rust/crates/truapi/src/wasm/generated_bridge.rs"
 echo "Generated marker table at js/packages/truapi-host/src/generated/markers.ts"

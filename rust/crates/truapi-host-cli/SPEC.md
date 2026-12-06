@@ -1289,6 +1289,9 @@ Explicit mnemonic mode:
 - uses the raw BIP-39 entropy, not the PBKDF2 seed;
 - does not read or write an account record;
 - has no cached username;
+- resolves the current username with the same read-only dotNS-first,
+  assigned-identity-backend lookup as mnemonic import; an absent dotNS mirror
+  does not discard a registered username;
 - reports the session as `ephemeral`; and
 - disables commands that switch or import managed sessions.
 
@@ -1712,6 +1715,13 @@ log level produces a warning and falls back to the selected override or `info`.
 There is no session-wide process lock. Account and paired-host mutations use
 separate lock files, but simultaneous processes can still race on session,
 core, product, and current selection files.
+
+Current permission decisions use the fresh schema namespace; historical grants
+are not imported. Raw historical feature storage remains untouched. A legacy
+CLI directory without explicit source provenance cannot safely distinguish
+feature Chat slots 14/15 from released generic slots. Do not reinterpret those
+bytes or guess a migration: recovering that state requires trusted provenance
+and the strict Epoca-0.26 key converter.
 
 ## 14. Network and transport
 
@@ -2203,7 +2213,7 @@ only product and message length.
 
 ### 17.2 Auto-accept
 
-`--auto-accept` approves actions and returns Allow always for permissions. It emits:
+`--auto-accept` approves non-payment actions and returns Allow always for permissions. It emits:
 
 ```text
 ✓ Approved <action> automatically
@@ -2211,6 +2221,8 @@ only product and message length.
 ```
 
 It does not bypass product-id validation or core authorization rules.
+Main-purse Chat payments always require an interactive review and are denied
+without one. Automatic approval never selects or exports native Chat files.
 
 ### 17.3 Sensitive state and output
 

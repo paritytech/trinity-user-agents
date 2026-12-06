@@ -128,7 +128,7 @@ pub enum SlotError {
 }
 
 /// A `StatementStore` allowance slot value as the chain stores it.
-#[derive(Clone, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, scale_decode::DecodeAsType)]
 pub struct StatementStoreAllowanceEntry {
 	/// Account the slot allows.
 	pub account_id: [u8; 32],
@@ -211,44 +211,48 @@ pub fn derive_long_term_storage_context(
 pub fn slot_alias(
 	signer: &dyn PersonhoodSigner,
 	collection: PersonhoodCollection,
+	key_index: usize,
 	network_suffix: &[u8],
 	period: u32,
 	seq: u32,
 ) -> Result<[u8; 32], StatementAllowanceError> {
 	let context = derive_slot_context(network_suffix, period, seq);
-	alias_in_context(signer, collection, &context, "statement-store slot")
+	alias_in_context(signer, collection, key_index, &context, "statement-store slot")
 }
 
 /// The PGAS claim alias for the selected collection at `(day, slot_index)`.
 pub fn pgas_alias(
 	signer: &dyn PersonhoodSigner,
 	collection: PersonhoodCollection,
+	key_index: usize,
 	network_suffix: &[u8],
 	day: u32,
 	slot_index: u32,
 ) -> Result<[u8; 32], StatementAllowanceError> {
 	let context = derive_pgas_context(network_suffix, day, slot_index);
-	alias_in_context(signer, collection, &context, "PGAS claim slot")
+	alias_in_context(signer, collection, key_index, &context, "PGAS claim slot")
 }
 
-fn long_term_storage_alias(
+pub(super) fn long_term_storage_alias(
 	signer: &dyn PersonhoodSigner,
 	collection: PersonhoodCollection,
+	key_index: usize,
 	network_suffix: &[u8],
 	period: u32,
 	counter: u8,
 ) -> Result<[u8; 32], StatementAllowanceError> {
 	let context = derive_long_term_storage_context(network_suffix, period, counter);
-	alias_in_context(signer, collection, &context, "long-term-storage slot")
+	alias_in_context(signer, collection, key_index, &context, "long-term-storage slot")
 }
 
 fn alias_in_context(
 	signer: &dyn PersonhoodSigner,
 	collection: PersonhoodCollection,
+	key_index: usize,
 	context: &[u8],
 	name: &'static str,
 ) -> Result<[u8; 32], StatementAllowanceError> {
-	signer.alias(collection, context).map_err(|error| match error {
+	signer.alias(collection, key_index, context).map_err(|error| match error {
 		StatementAllowanceError::Proof(ProofError::Vrf(error)) => {
 			SlotError::AliasInContext { context: name, error }.into()
 		},
@@ -258,7 +262,7 @@ fn alias_in_context(
 
 /// `Resources.StatementStoreAllowances[period][alias]` storage key.
 /// key1 = Identity(u32be period); key2 = Blake2_128Concat(alias).
-fn statement_store_allowance_key(period: u32, alias: &[u8; 32]) -> Vec<u8> {
+pub(super) fn statement_store_allowance_key(period: u32, alias: &[u8; 32]) -> Vec<u8> {
 	[
 		twox_128(b"Resources").as_slice(),
 		twox_128(b"StatementStoreAllowances").as_slice(),
@@ -271,7 +275,7 @@ fn statement_store_allowance_key(period: u32, alias: &[u8; 32]) -> Vec<u8> {
 /// `Pgas.ClaimedGasAliases[day][alias]` storage key on Asset Hub.
 /// key1 = Identity(u32be day); key2 = Blake2_128Concat(alias). Presence alone
 /// marks the slot spent; the value is unit.
-fn claimed_gas_alias_key(day: u32, alias: &[u8; 32]) -> Vec<u8> {
+pub(super) fn claimed_gas_alias_key(day: u32, alias: &[u8; 32]) -> Vec<u8> {
 	[
 		twox_128(b"Pgas").as_slice(),
 		twox_128(b"ClaimedGasAliases").as_slice(),
@@ -283,7 +287,7 @@ fn claimed_gas_alias_key(day: u32, alias: &[u8; 32]) -> Vec<u8> {
 
 /// `Resources.SpentLongTermStorageAliases[period][alias]` storage key.
 /// key1 = Identity(u32be period); key2 = Blake2_128Concat(alias).
-fn spent_long_term_storage_alias_key(period: u32, alias: &[u8; 32]) -> Vec<u8> {
+pub(super) fn spent_long_term_storage_alias_key(period: u32, alias: &[u8; 32]) -> Vec<u8> {
 	[
 		twox_128(b"Resources").as_slice(),
 		twox_128(b"SpentLongTermStorageAliases").as_slice(),
@@ -364,7 +368,7 @@ pub fn replaceable_slot(
 }
 
 /// `Timestamp.Now` storage key.
-fn timestamp_now_key() -> Vec<u8> {
+pub(super) fn timestamp_now_key() -> Vec<u8> {
 	[twox_128(b"Timestamp").as_slice(), twox_128(b"Now").as_slice()].concat()
 }
 
@@ -450,6 +454,8 @@ pub enum SlotSelection {
 pub struct SlotScan<'a> {
 	/// Collection whose alias space and slot budget are scanned.
 	pub collection: PersonhoodCollection,
+	/// Key ordinal within the collection, shared with the selected ring.
+	pub key_index: usize,
 	/// Authorizes aliases for the selected collection.
 	pub signer: &'a dyn PersonhoodSigner,
 	/// Runtime-wide suffix used for product-scoped aliases.
@@ -471,12 +477,20 @@ pub async fn scan_slot_excluding(
 	metadata: &Metadata,
 	scan: SlotScan<'_>,
 ) -> Result<SlotSelection, StatementAllowanceError> {
-	let SlotScan { collection, signer, network_suffix, period, target, excluded, reuse_existing } =
-		scan;
+	let SlotScan {
+		collection,
+		key_index,
+		signer,
+		network_suffix,
+		period,
+		target,
+		excluded,
+		reuse_existing,
+	} = scan;
 	let max = max_slots(rpc, metadata, collection).await?;
 	let mut keys = Vec::with_capacity(max as usize);
 	for seq in 0..max {
-		let alias = slot_alias(signer, collection, network_suffix, period, seq)?;
+		let alias = slot_alias(signer, collection, key_index, network_suffix, period, seq)?;
 		keys.push(statement_store_allowance_key(period, &alias));
 	}
 	let entries = rpc.get_storage_many(&keys).await?;
@@ -528,26 +542,30 @@ pub fn max_pgas_claims(
 ///
 /// `ClaimedGasAliases` records spent aliases with a unit value, so presence is
 /// the whole answer and nothing is decoded.
+#[allow(clippy::too_many_arguments)]
 pub async fn scan_pgas_slot_excluding(
 	rpc: &RpcClient,
 	metadata: &Metadata,
 	collection: PersonhoodCollection,
+	key_index: usize,
 	signer: &dyn PersonhoodSigner,
 	network_suffix: &[u8],
 	day: u32,
 	excluded: &[u32],
 ) -> Result<u32, StatementAllowanceError> {
 	let max = max_pgas_claims(metadata, collection)?;
-	scan_pgas_slot_in(rpc, signer, collection, network_suffix, day, max, excluded).await
+	scan_pgas_slot_in(rpc, signer, collection, key_index, network_suffix, day, max, excluded).await
 }
 
 /// The scan itself, over a known slot count.
 ///
 /// Split from the constant read so it can be exercised without Asset Hub metadata.
+#[allow(clippy::too_many_arguments)]
 async fn scan_pgas_slot_in(
 	rpc: &RpcClient,
 	signer: &dyn PersonhoodSigner,
 	collection: PersonhoodCollection,
+	key_index: usize,
 	network_suffix: &[u8],
 	day: u32,
 	max: u32,
@@ -564,7 +582,7 @@ async fn scan_pgas_slot_in(
 		}
 		let mut keys = Vec::with_capacity(batch.len());
 		for &slot_index in &batch {
-			let alias = pgas_alias(signer, collection, network_suffix, day, slot_index)?;
+			let alias = pgas_alias(signer, collection, key_index, network_suffix, day, slot_index)?;
 			keys.push(claimed_gas_alias_key(day, &alias));
 		}
 		let claimed = rpc.get_storage_many(&keys).await?;
@@ -597,11 +615,13 @@ pub async fn pgas_slot_is_claimed_at(
 
 /// Scan long-term-storage aliases `0..max` for `period`, returning the first
 /// free counter not listed in `excluded`.
+#[allow(clippy::too_many_arguments)]
 pub async fn scan_long_term_storage_counter_excluding(
 	rpc: &RpcClient,
 	metadata: &Metadata,
 	signer: &dyn PersonhoodSigner,
 	collection: PersonhoodCollection,
+	key_index: usize,
 	network_suffix: &[u8],
 	period: u32,
 	excluded: &[u8],
@@ -611,7 +631,14 @@ pub async fn scan_long_term_storage_counter_excluding(
 		if excluded.contains(&counter) {
 			continue;
 		}
-		let alias = long_term_storage_alias(signer, collection, network_suffix, period, counter)?;
+		let alias = long_term_storage_alias(
+			signer,
+			collection,
+			key_index,
+			network_suffix,
+			period,
+			counter,
+		)?;
 		let key = spent_long_term_storage_alias_key(period, &alias);
 		if rpc.get_storage(&key).await?.is_none() {
 			return Ok(counter);

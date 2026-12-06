@@ -10,8 +10,9 @@ use crate::{
 	platform::{PlatformDefinition, PlatformInner, PlatformMethod, PlatformTrait},
 	platform_callbacks::{
 		callback_namespace, collect_local_bridge_payload_types, composed_traits,
-		optional_trait_names, platform_trait_names, raw_callback_field_name, raw_callback_name,
-		raw_callback_wire_name, snake_case, stream_item, trait_object_return_name,
+		is_scale_vector_result, optional_trait_names, platform_trait_names,
+		raw_callback_field_name, raw_callback_name, raw_callback_wire_name, snake_case,
+		stream_item, trait_object_return_name,
 	},
 	rustdoc::{
 		ApiDefinition, STRING_NEWTYPES, TypeDef, TypeDefKind, TypeRef, VariantFields,
@@ -46,13 +47,13 @@ pub fn generate_wasm_bridge(
         use futures::stream::BoxStream;
         use js_sys::{{Function, Uint8Array}};
         use parity_scale_codec::Encode;
-        use truapi::latest;
         use wasm_bindgen::JsValue;
 
         use super::{{
             WasmPlatform, call_js_function, decode_bytes, decode_js_item, get_function,
             get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
-            invoke_optional_bytes_return, invoke_unit, missing_callback, parse_optional_bytes_item,
+            invoke_optional_bytes_return, invoke_optional_string_return, invoke_unit, missing_callback, parse_optional_bytes_item,
+            absent_optional_callback,
         }};
 
         /// JS-side callbacks invoked by the wasm platform bridge. Methods with
@@ -63,7 +64,7 @@ pub fn generate_wasm_bridge(
         /// Callbacks of an optional capability trait are replaced by a throwing
         /// stub when the host omits the group. The core never reaches them: it
         /// only holds an adapter for a capability whose `has_*` accessor is
-        /// true, and answers the rest with `Unsupported`.
+        /// true, and applies each omitted capability's absence behavior.
         pub struct JsBridge {{
         "#,
 	)
@@ -88,12 +89,16 @@ pub fn generate_wasm_bridge(
 	.unwrap();
 	for field in bridge_fields(&traits, &trait_names, &optional_traits) {
 		if field.optional {
+			let fallback = if field.absent_is_none {
+				"absent_optional_callback()".to_string()
+			} else {
+				format!("missing_callback({:?})", field.raw_name)
+			};
 			writeln!(
                 out,
-                "            {}: get_optional_function(callbacks, \"{}\")?\n                .unwrap_or_else(|| missing_callback(\"{}\")),",
-                field.field_name, field.raw_name, field.raw_name
-            )
-            .unwrap();
+                "            {}: get_optional_function(callbacks, {:?})?\n                .unwrap_or_else(|| {}),",
+                field.field_name, field.raw_name, fallback
+            ).unwrap();
 		} else {
 			writeln!(
 				out,
@@ -148,6 +153,7 @@ pub fn generate_wasm_bridge(
 
 struct BridgeCtx<'a> {
 	api_types: BTreeMap<&'a str, &'a TypeDef>,
+	api_type_paths: &'a BTreeMap<String, String>,
 	local_types: BTreeSet<&'a str>,
 	local_codec_types: BTreeSet<&'a str>,
 }
@@ -158,7 +164,7 @@ impl<'a> BridgeCtx<'a> {
 		let local_types =
 			definition.types.iter().map(|ty| ty.name.as_str()).collect::<BTreeSet<_>>();
 		let local_codec_types = collect_local_bridge_payload_types(definition);
-		Self { api_types, local_types, local_codec_types }
+		Self { api_types, api_type_paths: &definition.api_type_paths, local_types, local_codec_types }
 	}
 
 	fn is_api_codec(&self, ty: &TypeRef) -> bool {
@@ -170,6 +176,12 @@ impl<'a> BridgeCtx<'a> {
 
 	fn is_local_codec(&self, ty: &TypeRef) -> bool {
 		matches!(ty, TypeRef::Named { name, .. } if self.local_codec_types.contains(name.as_str()))
+	}
+
+	fn is_encoded_codec(&self, ty: &TypeRef) -> bool {
+		self.is_api_codec(ty) ||
+			self.is_local_codec(ty) ||
+			matches!(ty, TypeRef::Vec(inner) if self.is_encoded_codec(inner))
 	}
 
 	fn alias_primitive(&self, ty: &TypeRef) -> Option<&'a str> {
@@ -198,6 +210,7 @@ struct BridgeField {
 	field_name: String,
 	raw_name: String,
 	optional: bool,
+	absent_is_none: bool,
 	namespace: Option<String>,
 }
 
@@ -226,7 +239,12 @@ fn bridge_fields(
 			fields.push(BridgeField {
 				field_name: raw_callback_field_name(trait_def, method, platform_trait_names),
 				raw_name: raw_callback_wire_name(trait_def, method, platform_trait_names),
-				optional,
+				optional: optional || method.has_default,
+				absent_is_none: method.has_default &&
+					matches!(
+						&method.return_shape.inner,
+						PlatformInner::Result { ok: TypeRef::Option(_), .. }
+					),
 				namespace: namespace.clone(),
 			});
 		}
@@ -290,19 +308,28 @@ fn emit_result_method(
 	let args = js_arg_vec(method, ctx)?;
 	let ret = format!("Result<{}, {}>", rust_type(ok, ctx)?, rust_type(err, ctx)?);
 	let params = rust_params(method, ctx)?;
+	let map_err = error_mapper(err, ctx)?;
 	let body = if is_unit(ok) {
 		formatdoc! {
-			"{call}.await?;
+			"{call}.await{map_err}?;
 			Ok(())",
 			call = bridge_call("invoke_unit", &method.name, &args, &[]),
 		}
 	} else if is_bool(ok) {
-		format!("Ok({}.await?)", bridge_call("invoke_bool", &method.name, &args, &[]),)
+		format!("Ok({}.await{map_err}?)", bridge_call("invoke_bool", &method.name, &args, &[]),)
 	} else if is_bytes(ok) {
-		format!("Ok({}.await?)", bridge_call("invoke_bytes_return", &method.name, &args, &[]),)
+		format!(
+			"Ok({}.await{map_err}?)",
+			bridge_call("invoke_bytes_return", &method.name, &args, &[]),
+		)
+	} else if matches!(ok, TypeRef::Option(inner) if is_string(inner)) {
+		format!(
+			"Ok({}.await{map_err}?)",
+			bridge_call("invoke_optional_string_return", &method.name, &args, &[]),
+		)
 	} else if is_optional_bytes(ok) {
 		format!(
-			"Ok({}.await?)",
+			"Ok({}.await{map_err}?)",
 			bridge_call(
 				"invoke_optional_bytes_return",
 				&method.name,
@@ -310,8 +337,25 @@ fn emit_result_method(
 				&[format!("{:?}", format!("{raw} must resolve to Uint8Array, null or undefined"))],
 			),
 		)
-	} else if ctx.is_api_codec(ok) || ctx.is_local_codec(ok) {
-		formatdoc_decode_result(method, ok, &raw, &args, ctx)?
+	} else if let TypeRef::Option(inner) = ok &&
+		ctx.is_encoded_codec(inner)
+	{
+		let call = bridge_call(
+			"invoke_optional_bytes_return",
+			&method.name,
+			&args,
+			&[format!("{:?}", format!("{raw} must resolve to Uint8Array, null or undefined"))],
+		);
+		let inner_type = rust_type(inner, ctx)?;
+		formatdoc! {
+			r#"
+            let bytes = {call}.await{map_err}?;
+            bytes.map(|bytes| decode_bytes::<{inner_type}>(bytes, "{raw} response did not decode"){decode_err}).transpose()
+            "#,
+			decode_err = if map_err.is_empty() { ".map_err(Into::into)" } else { map_err.as_str() },
+		}
+	} else if ctx.is_encoded_codec(ok) || is_scale_vector_result(ok) {
+		formatdoc_decode_result(method, ok, &raw, &args, &map_err, ctx)?
 	} else {
 		bail!("unsupported wasm bridge result type for `{raw}`: {ok:?}");
 	};
@@ -394,16 +438,17 @@ fn formatdoc_decode_result(
 	ok: &TypeRef,
 	raw: &str,
 	args: &str,
+	map_err: &str,
 	ctx: &BridgeCtx<'_>,
 ) -> Result<String> {
 	let ty = rust_type(ok, ctx)?;
 	let call = bridge_call("invoke_bytes_return", &method.name, args, &[]);
 	Ok(formatdoc! {
-		"let bytes = {call}.await?;
+		"let bytes = {call}.await{map_err}?;
         Ok(decode_bytes::<{ty}>(
             bytes,
             {message:?},
-        )?)",
+        ){map_err}?)",
 		message = format!("{raw} response did not decode"),
 	})
 }
@@ -414,7 +459,15 @@ fn rust_params(method: &PlatformMethod, ctx: &BridgeCtx<'_>) -> Result<String> {
 		.iter()
 		.map(|param| {
 			let reference = if param.borrowed { "&" } else { "" };
-			Ok(format!("{}: {reference}{}", param.name, rust_type(&param.type_ref, ctx)?))
+			Ok(format!(
+				"{}: {reference}{}",
+				param.name,
+				if param.borrowed && is_string(&param.type_ref) {
+					"str".to_owned()
+				} else {
+					rust_type(&param.type_ref, ctx)?
+				}
+			))
 		})
 		.collect::<Result<Vec<_>>>()
 		.map(|params| params.join(", "))
@@ -474,7 +527,10 @@ fn rust_type(ty: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<String> {
 		},
 		TypeRef::Named { name, args } if ctx.api_types.contains_key(name.as_str()) => {
 			if args.is_empty() {
-				Ok(protocol_type_path(name))
+				Ok(match ctx.api_type_paths.get(name) {
+					Some(path) => path.clone(),
+					None => protocol_type_path(name),
+				})
 			} else {
 				bail!("generic API type `{name}` is not supported in wasm bridge")
 			}
@@ -536,8 +592,20 @@ fn js_arg_expr(name: &str, ty: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<String> 
 	if is_bytes(ty) {
 		return Ok(format!("Uint8Array::from({name}.as_slice()).into()"));
 	}
-	if ctx.is_api_codec(ty) || ctx.is_local_codec(ty) {
+	if ctx.is_encoded_codec(ty) {
 		return Ok(format!("Uint8Array::from({name}.encode().as_slice()).into()"));
+	}
+	if let TypeRef::Option(inner) = ty {
+		if ctx.is_encoded_codec(inner) {
+			return Ok(format!(
+				"{name}.as_ref().map_or(JsValue::UNDEFINED, |value| Uint8Array::from(value.encode().as_slice()).into())"
+			));
+		}
+		if is_bytes(inner) {
+			return Ok(format!(
+				"{name}.as_ref().map_or(JsValue::UNDEFINED, |value| Uint8Array::from(value.as_slice()).into())"
+			));
+		}
 	}
 	if let Some(primitive) = ctx.alias_primitive(ty) {
 		if primitive == "str" {
@@ -633,6 +701,9 @@ fn validate_error_type(err: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<()> {
 	validate_error_name(name, ctx, &mut seen)
 }
 
+/// `seen` holds the envelopes on the path from the root, not every name
+/// visited: two versions of one envelope may carry the same payload, which is
+/// sharing, not recursion.
 fn validate_error_name<'a>(
 	name: &'a str,
 	ctx: &BridgeCtx<'a>,
@@ -644,23 +715,23 @@ fn validate_error_name<'a>(
 	if !seen.insert(name) {
 		bail!("platform error type `{name}` contains a recursive alias/envelope");
 	}
+	let result = validate_error_def(name, ctx, seen);
+	seen.remove(name);
+	result
+}
+
+fn validate_error_def<'a>(
+	name: &'a str,
+	ctx: &BridgeCtx<'a>,
+	seen: &mut BTreeSet<&'a str>,
+) -> Result<()> {
 	let Some(type_def) = resolve_alias_type(name, ctx) else {
 		bail!("platform error type `{name}` is not present in the API definition");
 	};
 	let TypeDefKind::Enum(variants) = &type_def.kind else {
 		bail!("platform error type `{name}` must resolve to an enum");
 	};
-	let has_unknown_reason = variants.iter().any(|variant| {
-		variant.name == "Unknown" &&
-			matches!(
-				&variant.fields,
-				VariantFields::Named(fields)
-					if fields.iter().any(|field| {
-						field.name == "reason" && is_string(&field.type_ref)
-					})
-			)
-	});
-	if !has_unknown_reason {
+	if !has_unknown_reason(variants) {
 		let versioned_payloads = variants
 			.iter()
 			.filter_map(|variant| match &variant.fields {
@@ -669,16 +740,42 @@ fn validate_error_name<'a>(
 			})
 			.collect::<Vec<_>>();
 		if !versioned_payloads.is_empty() && versioned_payloads.len() == variants.len() {
-			// Each version walks its own path: two versions sharing one
-			// payload type are siblings, not a cycle.
 			for payload in versioned_payloads {
-				validate_error_name(named_type_name(payload)?, ctx, &mut seen.clone())?;
+				validate_error_name(named_type_name(payload)?, ctx, seen)?;
 			}
 			return Ok(());
 		}
 		bail!("platform error type `{name}` must define `Unknown {{ reason: String }}`");
 	}
 	Ok(())
+}
+
+fn has_unknown_reason(variants: &[crate::rustdoc::VariantDef]) -> bool {
+	variants.iter().any(|variant| {
+		variant.name == "Unknown" &&
+			matches!(
+				&variant.fields,
+				VariantFields::Named(fields)
+					if fields.iter().any(|field| {
+						field.name == "reason" && is_string(&field.type_ref)
+					})
+			)
+	})
+}
+
+/// A callback's string failure as the method's error. `GenericError` and
+/// versioned envelopes convert through `From<String>`; a protocol DTO named
+/// under `latest` or a `vNN` module has no such conversion, so the failure
+/// becomes its `Unknown { reason }`, which validation requires it to define.
+/// The decision follows the emitted path, not `api_types`: a DTO and its
+/// versioned envelope share a simple name there.
+fn error_mapper(err: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<String> {
+	let name = named_type_name(err)?;
+	let path = rust_type(err, ctx)?;
+	if name == "GenericError" || path.starts_with("truapi::versioned::") {
+		return Ok(String::new());
+	}
+	Ok(format!(".map_err(|reason| {path}::Unknown {{ reason }})"))
 }
 
 fn resolve_alias_type<'a>(name: &'a str, ctx: &BridgeCtx<'a>) -> Option<&'a TypeDef> {
@@ -701,7 +798,7 @@ fn resolve_alias_type<'a>(name: &'a str, ctx: &BridgeCtx<'a>) -> Option<&'a Type
 fn protocol_type_path(name: &str) -> String {
 	match split_versioned_type_name(name) {
 		Some((version, simple_name)) => format!("truapi::v{version:02}::{simple_name}"),
-		None => format!("latest::{name}"),
+		None => format!("truapi::latest::{name}"),
 	}
 }
 
@@ -744,4 +841,89 @@ fn indent_body(body: &str, spaces: usize) -> String {
 		.map(|line| if line.is_empty() { String::new() } else { format!("{indent}{line}") })
 		.collect::<Vec<_>>()
 		.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::platform::{PlatformParam, PlatformReturn};
+
+	fn context() -> BridgeCtx<'static> {
+		static API_TYPE_PATHS: BTreeMap<String, String> = BTreeMap::new();
+		BridgeCtx {
+			api_types: BTreeMap::new(),
+			api_type_paths: &API_TYPE_PATHS,
+			local_types: ["ReceivingAuthority"].into_iter().collect(),
+			local_codec_types: ["ReceivingAuthority"].into_iter().collect(),
+		}
+	}
+
+	fn authority_type() -> TypeRef {
+		TypeRef::Named { name: "ReceivingAuthority".into(), args: Vec::new() }
+	}
+
+	#[test]
+	fn optional_codec_result_propagates_callback_failure_before_decode() {
+		let ok = TypeRef::Option(Box::new(authority_type()));
+		let error = TypeRef::Named { name: "GenericError".into(), args: Vec::new() };
+		let method = PlatformMethod {
+			name: "receiver_authority".into(),
+			docs: None,
+			params: vec![PlatformParam {
+				name: "product".into(),
+				type_ref: TypeRef::Primitive("str".into()),
+				borrowed: true,
+			}],
+			return_shape: PlatformReturn {
+				is_async: true,
+				inner: PlatformInner::Result { ok: ok.clone(), err: error.clone() },
+			},
+			has_default: true,
+		};
+		let output = emit_result_method(&method, &ok, &error, &context()).unwrap();
+		assert!(output.contains("product: &str"), "{output}");
+		assert!(output.contains(".await?;"), "{output}");
+		assert!(
+			output
+				.contains("bytes.map(|bytes| decode_bytes::<crate::platform::ReceivingAuthority>"),
+			"{output}"
+		);
+		assert!(output.contains(".transpose()"), "{output}");
+	}
+
+	#[test]
+	fn optional_and_vector_codec_arguments_use_matching_scale_payloads() {
+		let context = context();
+		let vector = TypeRef::Vec(Box::new(authority_type()));
+		assert_eq!(
+			js_arg_expr("watches", &vector, &context).unwrap(),
+			"Uint8Array::from(watches.encode().as_slice()).into()"
+		);
+		let optional = TypeRef::Option(Box::new(authority_type()));
+		let output = js_arg_expr("authority", &optional, &context).unwrap();
+		assert!(output.contains("map_or(JsValue::UNDEFINED"));
+		assert!(output.contains("value.encode()"));
+	}
+
+	#[test]
+	fn optional_default_authority_is_absent_not_successful_enrollment() {
+		let method = PlatformMethod {
+			name: "receiver_authority".into(),
+			docs: None,
+			params: Vec::new(),
+			return_shape: PlatformReturn {
+				is_async: true,
+				inner: PlatformInner::Result {
+					ok: TypeRef::Option(Box::new(authority_type())),
+					err: TypeRef::Named { name: "GenericError".into(), args: Vec::new() },
+				},
+			},
+			has_default: true,
+		};
+		let notifications =
+			PlatformTrait { name: "Notifications".into(), docs: None, methods: vec![method] };
+		let fields = bridge_fields(&[&notifications], &BTreeSet::new(), &BTreeSet::new());
+		assert!(fields[0].optional);
+		assert!(fields[0].absent_is_none);
+	}
 }

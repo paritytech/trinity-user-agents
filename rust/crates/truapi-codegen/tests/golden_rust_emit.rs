@@ -2,11 +2,11 @@
 //!
 //! `cargo rustdoc` runs once per package, under the nightly named in the
 //! repository's `nightly-toolchain` file, into a dedicated
-//! `target/codegen-test-rustdoc/<package>` directory, off the shared
-//! `target/doc/<package>.json` path that a concurrent `cargo doc` would
-//! claim. Every test reads the same JSON, so the build is paid once per
-//! package per run. That toolchain is required; if it is not installed the
-//! test panics rather than silently passing (`rustup toolchain install
+//! `codegen-test-rustdoc/<package>` directory under `CARGO_TARGET_DIR` (or
+//! the workspace's `target`), away from the shared `doc/<package>.json` path
+//! a concurrent `cargo doc` would claim. Every test reads the same JSON, so
+//! the build is paid once per package per run. That toolchain is required; if
+//! it is not installed the test panics rather than silently passing (`rustup toolchain install
 //! "$(cat nightly-toolchain)"`). `TRUAPI_NIGHTLY_TOOLCHAIN` overrides it.
 
 use std::{
@@ -57,7 +57,11 @@ fn quoted_strings_in_const_array(src: &str, const_name: &str) -> Vec<String> {
 /// Path to the rustdoc JSON of `truapi`'s protocol definitions alone, the
 /// input codegen reads the API from, building it on first use.
 fn produce_rustdoc_json(workspace_root: &Path) -> PathBuf {
-	produce_rustdoc_json_for_package(workspace_root, "truapi", &["--no-default-features"])
+	produce_rustdoc_json_for_package(
+		workspace_root,
+		"truapi",
+		&["--no-default-features", "--features", "host-api"],
+	)
 }
 
 /// Path to `package`'s rustdoc JSON built with `cargo_args`, building it on
@@ -83,7 +87,9 @@ fn produce_rustdoc_json_for_package(
 		return json.clone();
 	}
 
-	let target_dir = workspace_root.join("target/codegen-test-rustdoc").join(key.replace(' ', "_"));
+	let target_dir = workspace_target_dir(workspace_root)
+		.join("codegen-test-rustdoc")
+		.join(key.replace(' ', "_"));
 	let json = run_rustdoc_json(workspace_root, &target_dir, package, cargo_args);
 	built.insert(key, json.clone());
 	json
@@ -135,8 +141,13 @@ fn workspace_root() -> PathBuf {
 		.to_path_buf()
 }
 
+fn workspace_target_dir(workspace: &Path) -> PathBuf {
+	std::env::var_os("CARGO_TARGET_DIR")
+		.map_or_else(|| workspace.join("target"), |target| workspace.join(target))
+}
+
 fn workspace_tempdir(workspace: &Path) -> tempfile::TempDir {
-	let parent = workspace.join("target/codegen-test-tmp");
+	let parent = workspace_target_dir(workspace).join("codegen-test-tmp");
 	fs::create_dir_all(&parent).expect("create workspace codegen temp directory");
 	tempfile::Builder::new()
 		.prefix("golden-")

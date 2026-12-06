@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn hop_dialing_requires_exact_secure_endpoint_membership() {
+	let allowed = vec!["wss://hop.example/rpc".to_string()];
+	assert!(ensure_allowed_hop_endpoint(&allowed[0], &allowed).is_ok());
+	for endpoint in [
+		"wss://hop.example/rpc/",
+		"wss://HOP.example/rpc",
+		"wss://hop.example:443/rpc",
+		"wss://hop.example/rpc?other=1",
+		"wss://hop.example.evil/rpc",
+	] {
+		assert!(ensure_allowed_hop_endpoint(endpoint, &allowed).is_err());
+	}
+	// Even malformed trusted configuration must not weaken the dial policy.
+	for endpoint in [
+		"ws://hop.example/rpc",
+		"https://hop.example/rpc",
+		"wss://user:secret@hop.example/rpc",
+		"wss://@hop.example/rpc",
+		"wss://hop.example\\rpc",
+		"wss://hop.example/rpc#fragment",
+		"wss://hop.example/\nrpc",
+		" wss://hop.example/rpc",
+	] {
+		assert!(ensure_allowed_hop_endpoint(endpoint, &[endpoint.to_string()]).is_err());
+	}
+}
+
 fn file_with_url(url: &str) -> ChatMessageContent {
 	ChatMessageContent::File(ChatFile {
 		url: url.to_string(),
@@ -610,19 +638,19 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 }
 
 #[test]
-fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
+fn fresh_permission_and_manifest_scopes_keep_their_string_encoding() {
 	let caller = ProductId::for_test("app.caller.dot");
 	let target = ProductId::for_test("worker.target.dot");
 	let cases = [
 		(
 			CoreStorageKey::account_access_authorization(&caller, &target),
-			(2u8, "app.caller.dot", 3u8, "worker.target.dot").encode(),
+			(128u8, "app.caller.dot", 3u8, "worker.target.dot").encode(),
 			"PermissionAuthorization",
 			CoreStorageKeyOwner::Product(caller.clone()),
 		),
 		(
 			CoreStorageKey::product_account_access_authorization(&caller, &target),
-			(2u8, "caller", 3u8, "target").encode(),
+			(128u8, "caller", 3u8, "target").encode(),
 			"PermissionAuthorization",
 			CoreStorageKeyOwner::ProductLabel("caller".to_string()),
 		),
@@ -632,7 +660,7 @@ fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
 				&target,
 				CrossProductSignatureKind::Raw,
 			),
-			(2u8, "caller", 4u8, "target", 2u8).encode(),
+			(128u8, "caller", 4u8, "target", 2u8).encode(),
 			"PermissionAuthorization",
 			CoreStorageKeyOwner::ProductLabel("caller".to_string()),
 		),
@@ -649,6 +677,27 @@ fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
 		assert_eq!(
 			describe_core_storage_key(&encoded),
 			Ok(CoreStorageKeyDescription { kind, owner: Some(owner) })
+		);
+	}
+}
+
+#[test]
+fn previous_permission_storage_keys_cannot_decode_as_fresh_consent() {
+	for request in [
+		PermissionAuthorizationRequest::ChatAuthority,
+		PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index: None },
+		PermissionAuthorizationRequest::ProfileDisclosure,
+		PermissionAuthorizationRequest::IdentityDisclosure,
+	] {
+		let key =
+			CoreStorageKey::permission_authorization(&ProductId::for_test("app.dot"), request);
+		let mut old_encoding = key.encode();
+		assert_eq!(old_encoding[0], 128);
+		old_encoding[0] = 2;
+		assert!(CoreStorageKey::decode(&mut old_encoding.as_slice()).is_err());
+		assert_eq!(
+			describe_core_storage_key(&old_encoding),
+			Err(CoreStorageKeyDescriptionError::InvalidEncoding),
 		);
 	}
 }
@@ -687,6 +736,43 @@ fn permission_authorization_keys_separate_product_and_request_variants() {
 	assert_ne!(identity, other_product_identity);
 	assert_ne!(account_access, other_target);
 	assert_ne!(account_access, camera);
+}
+
+#[test]
+fn remote_permission_keys_separate_released_and_prototype_legacy_grants() {
+	let product = ProductId::for_test("product.dot");
+	for (permission, current_index, legacy_index) in [
+		(RemotePermission::BalanceAccess, 5u8, 5u8),
+		(RemotePermission::NftPurseRead { owner: crate::v01::NftPurseOwner::Root }, 6, 6),
+		(RemotePermission::JamPeers { genesis: [7; 32] }, 111, 5),
+	] {
+		let request = RemotePermissionRequest { permission };
+		let current = CoreStorageKey::remote_permission_authorization(&product, &request);
+		let mut expected = (128u8, product.as_str(), 111u8).encode();
+		let mut payload = request.encode();
+		assert_eq!(payload[0], current_index);
+		expected.extend_from_slice(&payload);
+		assert_eq!(current.encode(), expected);
+		assert_eq!(CoreStorageKey::decode(&mut expected.as_slice()), Ok(current.clone()));
+
+		let mut legacy_encoding = (2u8, product.as_str(), 1u8).encode();
+		legacy_encoding.extend_from_slice(&payload);
+		assert!(CoreStorageKey::decode(&mut legacy_encoding.as_slice()).is_err());
+		assert_ne!(current.encode(), legacy_encoding);
+
+		payload[0] = legacy_index;
+		let mut prototype_encoding = (2u8, product.as_str(), 1u8).encode();
+		prototype_encoding.extend_from_slice(&payload);
+		assert_ne!(current.encode(), prototype_encoding);
+		assert!(CoreStorageKey::decode(&mut prototype_encoding.as_slice()).is_err());
+		assert_eq!(
+			CoreStorageKey::permission_authorization(
+				&product,
+				PermissionAuthorizationRequest::Remote(request),
+			),
+			current,
+		);
+	}
 }
 
 #[test]
@@ -917,4 +1003,39 @@ fn review_discriminants_do_not_move() {
 	.map(|review| review.encode()[0]);
 
 	assert_eq!(discriminants, [9, 11]);
+}
+
+#[test]
+fn stored_permission_settings_targets_use_the_explicit_query_network() {
+	let request = StoredPermissionRequest::AccountAccess { target: "other".into() };
+	for network in ["dot", "paseo", "testnet"] {
+		let product = ProductId::from_name("app.settings", network).unwrap();
+		assert_eq!(
+			request.authorization_request(&product),
+			Some(PermissionAuthorizationRequest::AccountAccess {
+				target_product_id: ProductId::from_name("other", network).unwrap(),
+			}),
+		);
+	}
+	assert_eq!(request.authorization_request(&ProductId::for_test("localhost:3000")), None);
+	assert_eq!(
+		StoredPermissionRequest::AccountAccess { target: "../other".into() }
+			.authorization_request(&ProductId::for_test("settings.dot")),
+		None,
+	);
+}
+
+#[test]
+fn retired_remote_settings_payloads_cannot_become_current_requests() {
+	let product = ProductId::for_test("settings.dot");
+	let remote =
+		RemotePermissionRequest { permission: RemotePermission::JamPeers { genesis: [7; 32] } };
+	assert_eq!(
+		StoredPermissionRequest::Remote(remote.clone()).authorization_request(&product),
+		None
+	);
+	assert_eq!(
+		StoredPermissionRequest::RemoteV2(remote.clone()).authorization_request(&product),
+		Some(PermissionAuthorizationRequest::Remote(remote)),
+	);
 }

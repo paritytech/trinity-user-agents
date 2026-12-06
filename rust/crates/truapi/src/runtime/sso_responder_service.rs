@@ -294,6 +294,7 @@ fn sanitize_pairing_metadata(value: String) -> Option<String> {
 pub struct SsoResponderService {
 	services: Arc<RuntimeServices>,
 	wallet: Arc<WalletAccountHolder>,
+	accounts: Arc<super::HostAccounts<WalletAccountHolder>>,
 	consent: Arc<ProductConsent>,
 	/// Serializes replay-ledger updates within each wallet and peer scope.
 	replay_locks: SsoReplayLocks,
@@ -342,11 +343,13 @@ impl SsoResponderService {
 	pub fn new(
 		services: Arc<RuntimeServices>,
 		wallet: Arc<WalletAccountHolder>,
+		accounts: Arc<super::HostAccounts<WalletAccountHolder>>,
 		consent: Arc<ProductConsent>,
 	) -> Self {
 		Self {
 			services,
 			wallet,
+			accounts,
 			consent,
 			replay_locks: SsoReplayLocks::default(),
 			unpublished_answers: UnpublishedAnswers::default(),
@@ -356,6 +359,7 @@ impl SsoResponderService {
 	fn account_holder_service(&self, session: AuthoritySession) -> SsoAccountHolderService {
 		SsoAccountHolderService::new(
 			self.wallet.clone(),
+			self.accounts.clone(),
 			self.consent.clone(),
 			self.services.platform.clone(),
 			session,

@@ -712,26 +712,34 @@ impl SsoRequestService {
 		key.matches(&self.session_state)
 	}
 
-	/// Resolve missing identity information for the selected session.
-	async fn refresh_current_session_identity(&self) -> Option<AuthoritySession> {
+	/// Resolve missing identity information for the selected session. A
+	/// lookup failure is an error, never an absent username.
+	pub(crate) async fn refresh_current_session_identity(
+		&self,
+	) -> Result<Option<AuthoritySession>, String> {
 		let (current, epoch) = {
 			let selection = self.selection.lock().expect("session selection mutex poisoned");
-			(self.session_state.current()?, selection.session_epoch)
+			let Some(current) = self.session_state.current() else {
+				return Ok(None);
+			};
+			(current, selection.session_epoch)
 		};
 		if current.has_username() {
-			return Some(authority_session(&current));
+			return Ok(Some(authority_session(&current)));
 		}
 
-		let resolved = resolve_session_identity_with_chain(
+		let identity = super::identity::lookup_session_identity(
 			&self.dotns_reads,
 			&self.chain,
 			self.host_config.stack.chains().asset_hub,
-			current.clone(),
+			&current,
 		)
-		.await;
-		if resolved == current {
-			return self.current_session();
-		}
+		.await?;
+		let Some(identity) = identity else {
+			return Ok(self.current_session());
+		};
+		let (lite_username, full_username) = identity.into_usernames();
+		let resolved = SessionInfo { lite_username, full_username, ..current.clone() };
 
 		let barrier = self.owner.write_barrier().await;
 		self.drain_session_deletions(&barrier).await;
@@ -740,7 +748,7 @@ impl SsoRequestService {
 			if selection.session_epoch != epoch ||
 				!self.session_state.replace_session_if_current(&current, resolved.clone())
 			{
-				return self.current_session();
+				return Ok(self.current_session());
 			}
 		}
 		self.auth_state.connected(&Self::session_ui_info(&resolved));
@@ -752,7 +760,7 @@ impl SsoRequestService {
 			warn!(reason = %err.reason, "refreshed session identity persist failed");
 		}
 		self.drain_session_deletions(&barrier).await;
-		self.current_session()
+		Ok(self.current_session())
 	}
 }
 
@@ -838,7 +846,8 @@ impl HostSession for SsoRequestService {
 
 	async fn primary_username(&self) -> Option<String> {
 		self.refresh_current_session_identity()
-			.await?
+			.await
+			.ok()??
 			.primary_username()
 			.map(str::to_string)
 	}

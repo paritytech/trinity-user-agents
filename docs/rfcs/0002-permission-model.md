@@ -9,7 +9,7 @@ owner: "@johnthecat"
 > This RFC below specifies batched remote-permission requests (`remote_permission` taking a `Vec<RemotePermission>`). That part has been rolled back: `remote_permission` again accepts a single `RemotePermission`. After the initial implementation it became clear that the batched API is hard to justify to the end user — a single prompt covering several distinct grants produces bad UX (the user cannot reason about or selectively approve what they are consenting to). The rest of this RFC (device permissions, lifecycle, persistence, implicit triggering) still stands; only the batching of remote permissions is reverted.
 
 > **NOTE (2026-08-18): first-party products hold remote permissions without a prompt.**
-> The lifecycle below specifies that every permission is prompted on first request. That holds for device permissions, identity disclosure and cross-product account access, but not for remote permissions requested by a product on the trusted list in `truapi::platform::REMOTE_PERMISSION_TRUSTED_LABELS`. Those products hold every `RemotePermission` variant — domain access, WebRTC, chain submit, preimage submit, statement submit — without a prompt, because they ship alongside the host and their remote access belongs to the host's own trust boundary. The grant is not persisted, so a `Denied` written through the permission administration surface still outranks it and revokes the access; clearing that denial restores the auto-grant. An empty `Remote` domain bundle remains denied, since it grants nothing. The list holds bare product labels with no TLD, so one entry covers the product on every network. This is an interim mechanism: the allowlist is intended to move into the product manifest, per RFC 0024.
+> The lifecycle below specifies that every permission is prompted on first request. That does not hold for a product on the trusted list in `truapi::platform::REMOTE_PERMISSION_TRUSTED_LABELS`. Those products hold every `RemotePermission` variant except `JamPeers` — domain access, WebRTC, chain submit, preimage submit, statement submit — as well as device permissions, identity disclosure and cross-product account access, without a prompt, because they ship alongside the host and belong to its own trust boundary. The grant is not persisted and is not a user toggle: a `Denied` written through the permission administration surface does not revoke it. Only an OS refusal of a device capability still denies it. `JamPeers` is outside the trust boundary and always needs the user's decision for that genesis. An empty `Remote` domain bundle remains denied, since it grants nothing. The list holds bare product labels with no TLD, so one entry covers the product on every network. This is an interim mechanism: the allowlist is intended to move into the product manifest, per RFC 0024.
 
 > **NOTE (2026-09-18): external navigation uses `OpenUrl`, matching legacy Swift.**
 > This revises [#434](https://github.com/paritytech/trinity-user-agents/pull/434), which gated external HTTP(S) navigation by destination domain and exempted application schemes. External `host_navigate_to` calls now require `DevicePermission::OpenUrl`, including allowed application schemes. `AllowAlways` covers future handoffs to any external destination; `AllowOnce` covers one handoff. Domain permissions continue to govern outbound network requests. Internal dotNS, localhost and host-handled Pocket navigation remain exempt.
@@ -26,6 +26,24 @@ The host callback distinguishes `AllowOnce`, `AllowAlways`, and `Deny`.
 One-use grants stay in memory for the product execution and are consumed by
 the operation that needs them. Requesting permission upfront does not consume
 the grant. Product-facing permission responses remain boolean.
+
+Native host settings read the canonical core store, not a second permission
+repository. The host-internal native runtime enumerates existing encoded core
+keys, so decisions saved before this integration remain visible. Legacy host
+records are imported only where no canonical record exists; import check and
+write share the same mutation fence as prompts and settings. A reset still
+means “ask again”, but retains a tombstone that prevents an obsolete legacy
+grant from being imported after revocation or restart. Permission scope remains
+product plus request, independent of the active wallet account.
+
+A native settings edit supersedes pending prompt results across executions of
+the affected product. Revocation/reset also clears their one-use grants and
+closes their live native executions; shells dispose the associated WebViews and
+device resources rather than automatically reconnecting the old execution.
+Unrelated products keep running, and a deliberate fresh execution observes the
+new decision. Enumeration and persistence failures are errors shown in settings,
+not an empty grant list or a successful revocation. Multi-domain denials remain
+bundle-specific and are not flattened into stronger per-domain denials.
 
 The Host API currently has two underdefined permission calls — `host_device_permission` and `remote_permission` — that lack coverage for several device capabilities (NFC, Clipboard, OpenUrl, Biometrics), do not support batched remote-permission requests, and have no specified lifecycle for when prompts occur or how decisions are persisted. This RFC defines the complete set of device and remote permissions, updates the `remote_permission` signature to accept a batch, specifies lasting and one-use permission decisions, and establishes that business methods (`host_sign_raw`, `host_sign_payload`, `host_create_transaction`, `host_create_transaction_with_non_product_account`, `remote_statement_store_submit`, `remote_preimage_submit`, `remote_chain_transaction_broadcast`) implicitly trigger permission prompts if permission has not yet been granted.
 
@@ -139,7 +157,12 @@ enum RemotePermission {
   PreimageSubmit,
   // Submit statements to the statement store via
   // remote_statement_store_submit.
-  StatementSubmit
+  StatementSubmit,
+  // Bidirectional JAMNP-S QUIC/WebTransport peer messaging via
+  // jam_peer_transport_dial. The product names endpoints and peer keys;
+  // every byte received is untrusted. Decided per product and full genesis,
+  // without granting account access or signing authority.
+  JamPeers { genesis: [u8; 32] }
 }
 ```
 
@@ -238,6 +261,7 @@ The following business methods gate on a specific permission and MUST internally
 | `remote_chain_transaction_broadcast` | `RemotePermission::ChainSubmit`           |
 | `remote_preimage_submit`             | `RemotePermission::PreimageSubmit`        |
 | `remote_statement_store_submit`      | `RemotePermission::StatementSubmit`       |
+| `jam_peer_transport_dial`            | `RemotePermission::JamPeers { genesis }`  |
 | `host_navigate_to`                   | `DevicePermission::OpenUrl`               |
 | `send_push_notification`             | `DevicePermission::Notifications`         |
 
@@ -281,7 +305,8 @@ enum RemotePermission {
   WebRTC,
   ChainSubmit,
   PreimageSubmit,
-  StatementSubmit
+  StatementSubmit,
+  JamPeers { genesis: [u8; 32] }
 }
 
 // Single-permission device request (unchanged semantics, updated type name)
@@ -328,7 +353,7 @@ This RFC introduces breaking changes:
 
 3. **New `DevicePermission` variants**: `NFC`, `Clipboard`, `OpenUrl`, and `Biometrics` are new enum variants appended after the existing four. Older hosts that receive an unrecognized variant SHOULD return `false` (permission not granted) rather than an error, to allow graceful degradation.
 
-4. **New `RemotePermission` variants**: `PreimageSubmit` and `StatementSubmit` are new variants. Older hosts that receive an unrecognized variant in a batch SHOULD treat it as denied and return `false`.
+4. **New `RemotePermission` variants**: `PreimageSubmit`, `StatementSubmit` and `JamPeers` are new variants, appended so earlier indices are unchanged. Older hosts that receive an unrecognized variant in a batch SHOULD treat it as denied and return `false`.
 
 Migration is straightforward for implementors following semantic versioning: bump the major version, update type names, and wrap single-permission calls in a `vec![...]`.
 

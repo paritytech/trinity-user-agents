@@ -4,6 +4,10 @@
 //! allowed, as derivation recipes where possible so entries stay valid when
 //! the host rotates to a new root entropy. A pass resolves them against the
 //! active wallet and runs the chain-pure pass in `statement_allowance::renewal`.
+//!
+//! Product allowances are renewed in the background like every other target
+//! until the user clears the product's state, which drops them from the
+//! ledger so renewal cannot outlive the product's grants.
 
 use crate::{
 	host_logic::product_account::ProductAccountError,
@@ -20,17 +24,16 @@ use tracing::warn;
 #[cfg(not(target_arch = "wasm32"))]
 use tracing::{debug, info};
 
-use super::WalletAccountHolder;
 #[cfg(not(target_arch = "wasm32"))]
-use super::{PersonhoodCollection, WalletKeys};
+use super::PersonhoodCollection;
+use super::{WalletAccountHolder, WalletKeys};
+use crate::runtime::statement_allowance::renewal::ResolvedRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::runtime::{
 	allowances::current_unix_secs,
 	statement_allowance::{
 		self, fetch_metadata, find_including_rings,
-		renewal::{
-			RenewalChainContext, ResolvedRenewalTarget, StatementRenewalReport, renew_targets,
-		},
+		renewal::{RenewalChainContext, StatementRenewalReport, renew_targets},
 	},
 };
 use truapi::latest::GenericError;
@@ -94,6 +97,56 @@ pub enum StatementRenewalTarget {
 		/// Human-readable name used in logs and reports.
 		label: String,
 	},
+}
+
+impl StatementRenewalTarget {
+	/// The account a product's own key registered directly, at `index`.
+	pub(super) fn product_account(
+		product_id: &ProductId,
+		index: &truapi::latest::DerivationIndex,
+		account_id: [u8; 32],
+	) -> Self {
+		Self::Account { account_id, label: product_account_label(product_id, index) }
+	}
+
+	/// Whether renewing this target serves `product_id`'s grants.
+	fn serves(&self, product_id: &ProductId) -> bool {
+		match self {
+			Self::ProductStatementAllowance { product_id: owner } => owner == product_id,
+			Self::Account { label, .. } => label
+				.strip_prefix("product-account:")
+				.and_then(|rest| rest.rsplit_once(':'))
+				.is_some_and(|(owner, _)| owner == product_id.as_str()),
+			Self::WalletSso => false,
+		}
+	}
+
+	/// Whether this target keeps the allowance one grant authorizes: the
+	/// allowance account (`None`) or the product account at an index.
+	fn renews_grant(
+		&self,
+		product_id: &ProductId,
+		derivation_index: Option<&truapi::latest::DerivationIndex>,
+	) -> bool {
+		match (self, derivation_index) {
+			(Self::ProductStatementAllowance { product_id: owner }, None) => owner == product_id,
+			(Self::Account { label, .. }, Some(index)) => {
+				*label == product_account_label(product_id, index)
+			},
+			_ => false,
+		}
+	}
+}
+
+fn product_account_label(
+	product_id: &ProductId,
+	index: &truapi::latest::DerivationIndex,
+) -> String {
+	let index = match index {
+		truapi::latest::DerivationIndex::Index(index) => index.to_string(),
+		truapi::latest::DerivationIndex::Raw(raw) => hex::encode(raw),
+	};
+	format!("product-account:{product_id}:{index}")
 }
 
 /// Renewal recipes follow the active wallet; fixed accounts belong to their recorded owner.
@@ -211,7 +264,6 @@ fn decode_entries(
 }
 
 /// Stable labels identify pruned entries even without an active wallet.
-#[cfg(not(target_arch = "wasm32"))]
 fn target_label(target: &StatementRenewalTarget) -> String {
 	match target {
 		StatementRenewalTarget::ProductStatementAllowance { product_id } => {
@@ -222,7 +274,6 @@ fn target_label(target: &StatementRenewalTarget) -> String {
 	}
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn resolve_target(
 	keys: &WalletKeys,
 	target: &StatementRenewalTarget,
@@ -244,16 +295,83 @@ fn resolve_target(
 }
 
 impl WalletAccountHolder {
+	/// Resolve attribution without refreshing, pruning, or rewriting the ledger.
+	pub(super) async fn inspection_labels(
+		&self,
+		session: &AuthoritySession,
+	) -> Result<crate::runtime::statement_allowance::inspection::AccountLabels, String> {
+		let _guard = self.renewal.ledger_lock().lock().await;
+		self.require_current_session(session).map_err(|error| error.to_string())?;
+		let bytes = self
+			.services
+			.platform
+			.read_core_storage(CoreStorageKey::StatementRenewalTargets)
+			.await
+			.map_err(|error| format!("renewal ledger read failed: {}", error.reason))?;
+		let entries = bytes
+			.as_deref()
+			.map(decode_entries)
+			.transpose()
+			.map_err(|error| error.to_string())?
+			.unwrap_or_default();
+		self.with_keys::<_, StatementRenewalError>(session, |keys| {
+			let owner = keys.root_public_key()?;
+			let mut labels = crate::runtime::statement_allowance::inspection::AccountLabels::new();
+			for entry in entries {
+				if entry.owner.is_some_and(|recorded| recorded != owner) {
+					continue;
+				}
+				let resolved = resolve_target(keys, &entry.target)?;
+				let product = match entry.target {
+					StatementRenewalTarget::ProductStatementAllowance { product_id } => {
+						Some(product_id.to_string())
+					},
+					_ => None,
+				};
+				labels.insert(resolved.account_id, (product, resolved.label));
+			}
+			Ok(labels)
+		})
+		.map_err(|error| error.to_string())
+	}
+
 	/// Keep an allocation's renewal record bound to its original wallet.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn track_statement_renewal_targets_for(
 		&self,
 		session: &AuthoritySession,
 		targets: Vec<StatementRenewalTarget>,
 	) -> Result<(), StatementRenewalError> {
+		self.track_targets(session, targets, None).await
+	}
+
+	/// Track `target` for `product_id` only while the product's state is still
+	/// the one `revision` observed. The check runs under the ledger lock that
+	/// [`Self::untrack_product_renewal`] takes, so a reset either removes the
+	/// entry afterwards or this refuses to write it.
+	pub(super) async fn track_product_renewal_for(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+		revision: u64,
+		target: StatementRenewalTarget,
+	) -> Result<(), StatementRenewalError> {
+		self.track_targets(session, vec![target], Some((product_id, revision))).await
+	}
+
+	async fn track_targets(
+		&self,
+		session: &AuthoritySession,
+		targets: Vec<StatementRenewalTarget>,
+		product: Option<(&ProductId, u64)>,
+	) -> Result<(), StatementRenewalError> {
 		let _guard = self.renewal.ledger_lock().lock().await;
 		self.require_current_session(session)?;
 		let mut entries = read_entries(self.services.platform.as_ref()).await?;
 		self.require_current_session(session)?;
+		if let Some((product_id, revision)) = product {
+			self.require_product_revision(session, product_id, revision)?;
+		}
 		let mut changed = false;
 		for target in targets {
 			let entry = TrackedStatementRenewalTarget::new(target, session.public_key);
@@ -265,6 +383,40 @@ impl WalletAccountHolder {
 		if changed {
 			write_entries(self.services.platform.as_ref(), &entries).await?;
 			self.require_current_session(session)?;
+		}
+		Ok(())
+	}
+
+	/// Stop renewing every allowance kept for `product_id`, whichever identity
+	/// recorded it. Clearing a product's state calls this so background
+	/// renewal never outlives the grants the user withdrew.
+	pub async fn untrack_product_renewal(
+		&self,
+		product_id: &ProductId,
+	) -> Result<(), StatementRenewalError> {
+		self.untrack_where(|target| target.serves(product_id)).await
+	}
+
+	/// Stop renewing the allowance one withdrawn grant had authorized.
+	pub async fn untrack_product_allowance_renewal(
+		&self,
+		product_id: &ProductId,
+		derivation_index: Option<&truapi::latest::DerivationIndex>,
+	) -> Result<(), StatementRenewalError> {
+		self.untrack_where(|target| target.renews_grant(product_id, derivation_index))
+			.await
+	}
+
+	async fn untrack_where(
+		&self,
+		drop: impl Fn(&StatementRenewalTarget) -> bool,
+	) -> Result<(), StatementRenewalError> {
+		let _guard = self.renewal.ledger_lock().lock().await;
+		let mut entries = read_entries(self.services.platform.as_ref()).await?;
+		let original_len = entries.len();
+		entries.retain(|entry| !drop(&entry.target));
+		if entries.len() != original_len {
+			write_entries(self.services.platform.as_ref(), &entries).await?;
 		}
 		Ok(())
 	}

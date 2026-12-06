@@ -13,6 +13,113 @@ use futures::stream::StreamExt;
 use std::sync::{Arc, atomic::Ordering};
 use truapi::v01;
 
+#[test]
+fn native_wallet_dependency_survives_failure_and_product_replacement() {
+	use crate::{
+		native::NativeCoinageCallbackResult,
+		platform::{
+			NativeCoinageFailure, NativeCoinageOperation, NativeCoinageRequest,
+			NativeCoinageResponse, NativeCoinageTopUpOutcome,
+		},
+	};
+	use parking_lot::Mutex;
+	use std::sync::atomic::AtomicU8;
+	use truapi::{
+		api::Payment,
+		versioned::payment::{HostPaymentTopUpError, HostPaymentTopUpRequest},
+	};
+
+	struct Wallet {
+		state: AtomicU8,
+		products: Mutex<Vec<String>>,
+	}
+	#[async_trait::async_trait]
+	impl NativeCoinageCallbacks for Wallet {
+		async fn native_coinage(
+			&self,
+			request: NativeCoinageRequest,
+		) -> Result<NativeCoinageCallbackResult, HostRejection> {
+			let request = zeroize::Zeroizing::new(request);
+			if matches!(request.operation, NativeCoinageOperation::Reconcile) {
+				return Ok(NativeCoinageCallbackResult { response: NativeCoinageResponse::Done });
+			}
+			let NativeCoinageOperation::TopUp { product_id, .. } = &request.operation else {
+				panic!("top-up must reach native custody without a Rust inventory scan");
+			};
+			self.products.lock().push(product_id.clone());
+			let response = match self.state.load(Ordering::Acquire) {
+				0 => NativeCoinageResponse::Failed { reason: NativeCoinageFailure::Unavailable },
+				1 => {
+					return Err(HostRejection::Rejected { reason: "private-native-error".into() });
+				},
+				_ => {
+					NativeCoinageResponse::TopUp { outcome: NativeCoinageTopUpOutcome::NotClaimed }
+				},
+			};
+			Ok(NativeCoinageCallbackResult { response })
+		}
+	}
+
+	let wallet = Arc::new(Wallet { state: AtomicU8::new(0), products: Mutex::new(Vec::new()) });
+	let host = NativeTrUApiHostRuntime::with_runtime_config(
+		Arc::new(EventCallbacks::new()),
+		native_host_runtime_config(),
+		Some(wallet.clone()),
+	)
+	.expect("runtime installs native custody before activation");
+	futures::executor::block_on(async {
+		let open = || {
+			host.open_product_execution(
+				Arc::new(EventCallbacks::new()),
+				None,
+				None,
+				native_execution_config("wallet.dot", ExecutableKind::Worker),
+			)
+			.expect("product opens without supplying wallet callbacks")
+		};
+		let execution = open();
+		let source = schnorrkel::MiniSecretKey::from_bytes(&[9; 32])
+			.unwrap()
+			.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519);
+		let request = || {
+			HostPaymentTopUpRequest::V1(v01::HostPaymentTopUpRequest {
+				id: [0x74; 32],
+				into: None,
+				amount: 1,
+				source: v01::PaymentTopUpSource::Coins {
+					sr25519_secret_keys: vec![source.secret.to_bytes()],
+				},
+			})
+		};
+		let admin = execution.admin();
+		for state in [0, 1] {
+			wallet.state.store(state, Ordering::Release);
+			let result =
+				admin.product_runtime().top_up(&truapi::CallContext::default(), request()).await;
+			let Err(truapi::CallError::Domain(HostPaymentTopUpError::V1(
+				v01::HostPaymentTopUpError::Unknown { reason },
+			))) = result
+			else {
+				panic!("unavailable or failing native custody must fail closed");
+			};
+			assert!(!reason.contains("private-native-error"));
+		}
+		// Replacing all product callbacks cannot reset or replace native custody.
+		let replacement = open();
+		wallet.state.store(2, Ordering::Release);
+		assert!(matches!(
+			replacement
+				.admin()
+				.product_runtime()
+				.top_up(&truapi::CallContext::default(), request())
+				.await,
+			Err(truapi::CallError::Domain(HostPaymentTopUpError::V1(
+				v01::HostPaymentTopUpError::InsufficientFunds
+			)))
+		));
+		assert_eq!(wallet.products.lock().as_slice(), &["wallet.dot", "wallet.dot", "wallet.dot"],);
+	});
+}
 /// The runtime owns its log sink, so core warnings reach the callbacks it was built with.
 #[test]
 fn the_runtime_forwards_core_warnings_to_its_callbacks() {
@@ -20,7 +127,7 @@ fn the_runtime_forwards_core_warnings_to_its_callbacks() {
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
+	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config, None)
 		.expect("host runtime config should be valid");
 
 	crate::logging::testing::forward(
@@ -42,7 +149,7 @@ fn a_worker_write_reaches_a_storage_subscription_in_the_products_other_execution
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
+	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config, None)
 		.expect("host runtime config should be valid");
 	let screen = host
 		.open_product_execution(
@@ -85,7 +192,7 @@ fn a_host_pushed_storage_change_reaches_the_products_subscription() {
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
+	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config, None)
 		.expect("host runtime config should be valid");
 	let execution = host
 		.open_product_execution(
@@ -125,6 +232,7 @@ fn the_native_runtime_installs_the_pairing_observer() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 
@@ -136,6 +244,7 @@ fn process_runtime_shares_authority_and_replaces_one_chat_execution_per_product(
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	let app = host
@@ -187,6 +296,7 @@ fn a_renderer_action_reaches_the_product_that_rendered_it() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	let execution = host
@@ -321,6 +431,7 @@ fn an_expanded_card_request_reaches_only_the_execution_that_made_it() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	let open_widget = |product_id: &str| {
@@ -370,6 +481,7 @@ fn product_execution_routes_chain_events_to_shared_and_scoped_services() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	let execution = host
@@ -403,6 +515,7 @@ fn an_execution_close_does_not_invalidate_shared_bus_connects() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	let execution = host
@@ -438,6 +551,7 @@ fn an_unknown_close_still_invalidates_the_executions_own_connects() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	let execution = host
@@ -464,6 +578,7 @@ fn native_execution_authorizes_device_permission_from_stored_decision() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		native_host_runtime_config(),
+		None,
 	)
 	.unwrap();
 	let execution = host
@@ -504,6 +619,7 @@ fn native_execution_shares_one_use_permissions_across_connections_only() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		native_host_runtime_config(),
+		None,
 	)
 	.unwrap();
 	let open = || {
@@ -581,6 +697,7 @@ fn the_runtime_opens_the_core_database_at_startup() {
 			database_directory: dir.path().to_string_lossy().into_owned(),
 			..native_host_runtime_config()
 		},
+		None,
 	)
 	.expect("host runtime config should be valid");
 
@@ -620,6 +737,7 @@ fn durable_work_left_by_a_previous_process_is_reported_at_startup() {
 			database_directory: dir.path().to_string_lossy().into_owned(),
 			..native_host_runtime_config()
 		},
+		None,
 	)
 	.expect("host runtime config should be valid");
 
@@ -634,6 +752,7 @@ fn durable_recovery_returns_once_nothing_is_live() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 
@@ -653,6 +772,7 @@ fn a_missing_database_directory_fails_runtime_creation() {
 			database_directory: missing.to_string_lossy().into_owned(),
 			..native_host_runtime_config()
 		},
+		None,
 	);
 
 	assert!(matches!(result, Err(NativeRuntimeConfigError::DatabaseUnavailable { .. })));

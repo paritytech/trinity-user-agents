@@ -315,6 +315,7 @@ fn statement_store_create_proof_authorized_signs_with_allowance_key() {
 	let payload = statement_payload(statement.clone());
 	let (allowance_secret, expected_signer) = allowance_key(11);
 	let platform = Arc::new(StubPlatform {
+		resource_allocation_confirmed: true,
         sso_response_script: Some(sso_success_response_script(
             &session,
             crate::host_internal::sso_messages::RemoteMessage {
@@ -353,6 +354,22 @@ fn statement_store_create_proof_authorized_signs_with_allowance_key() {
 	};
 	assert_eq!(signer, expected_signer);
 	assert_sr25519_signature(signer, signature, &payload);
+	assert_eq!(
+		*platform.resource_allocation_reviews.lock().unwrap(),
+		vec![crate::platform::ResourceAllocationReview {
+			calling_product_id: ProductId::for_test("myapp.dot"),
+			resources: vec![latest::AllocatableResource::StatementStoreAllowance],
+		}]
+	);
+	assert_eq!(
+		futures::executor::block_on(host.connection.permission_authorization_status(
+			crate::platform::PermissionAuthorizationRequest::StatementStoreAllowance {
+				derivation_index: None,
+			},
+		))
+		.unwrap(),
+		crate::platform::PermissionAuthorizationStatus::Authorized,
+	);
 
 	let message = submitted_remote_message(&platform, &session);
 	let crate::host_internal::sso_messages::RemoteMessageData::V1(
@@ -370,6 +387,45 @@ fn statement_store_create_proof_authorized_signs_with_allowance_key() {
 		request.resources,
 		vec![truapi::latest::AllocatableResource::StatementStoreAllowance]
 	);
+}
+
+#[test]
+fn statement_store_create_proof_authorized_refuses_without_allowance_approval() {
+	let platform = Arc::new(StubPlatform::default());
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), test_spawner());
+	host.test_session_state().set_session(sso_session_info());
+	let request = RemoteStatementStoreCreateProofAuthorizedRequest::V1(statement());
+
+	let result = futures::executor::block_on(StatementStore::create_proof_authorized(
+		&host,
+		&CallContext::default(),
+		request,
+	));
+
+	assert_eq!(
+		result,
+		Err(CallError::Domain(RemoteStatementStoreCreateProofAuthorizedError::V1(
+			latest::RemoteStatementStoreCreateProofError::UnableToSign,
+		)))
+	);
+	assert_eq!(
+		*platform.resource_allocation_reviews.lock().unwrap(),
+		vec![crate::platform::ResourceAllocationReview {
+			calling_product_id: ProductId::for_test("myapp.dot"),
+			resources: vec![latest::AllocatableResource::StatementStoreAllowance],
+		}]
+	);
+	assert_eq!(
+		futures::executor::block_on(host.connection.permission_authorization_status(
+			crate::platform::PermissionAuthorizationRequest::StatementStoreAllowance {
+				derivation_index: None,
+			},
+		))
+		.unwrap(),
+		crate::platform::PermissionAuthorizationStatus::Denied,
+	);
+	assert!(platform.sent_rpc.lock().unwrap().is_empty());
 }
 
 #[test]

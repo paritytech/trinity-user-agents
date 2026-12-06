@@ -26,6 +26,8 @@ pub struct PlatformDefinition {
 	/// sorted alphabetically by name. Emitted alongside the trait interfaces
 	/// so the generated TS does not have to import them from the API client.
 	pub types: Vec<TypeDef>,
+	/// Public API paths actually used by platform signatures, including version pins.
+	pub api_type_paths: BTreeMap<String, String>,
 	/// Composite super-trait (`Platform: Storage + Navigation + ...`), if any.
 	pub super_trait: Option<PlatformSuperTrait>,
 	/// Composite super-trait of capabilities a host may omit
@@ -117,6 +119,7 @@ pub fn extract_all(krates: &[Crate]) -> Result<PlatformDefinition> {
 	let mut merged = PlatformDefinition {
 		traits: Vec::new(),
 		types: Vec::new(),
+		api_type_paths: BTreeMap::new(),
 		super_trait: None,
 		optional_super_trait: None,
 	};
@@ -124,6 +127,15 @@ pub fn extract_all(krates: &[Crate]) -> Result<PlatformDefinition> {
 		let definition = extract(krate)?;
 		merged.traits.extend(definition.traits);
 		merged.types.extend(definition.types);
+		for (name, path) in definition.api_type_paths {
+			if merged
+				.api_type_paths
+				.insert(name.clone(), path.clone())
+				.is_some_and(|old| old != path)
+			{
+				bail!("platform API type `{name}` has conflicting Rust paths");
+			}
+		}
 		for (slot, found) in [
 			(&mut merged.super_trait, definition.super_trait),
 			(&mut merged.optional_super_trait, definition.optional_super_trait),
@@ -156,6 +168,7 @@ fn extract(krate: &Crate) -> Result<PlatformDefinition> {
 	let mut traits = Vec::new();
 	let mut super_trait = None;
 	let mut optional_super_trait = None;
+	let mut api_type_paths = BTreeMap::new();
 	for item_id in &trait_ids {
 		let item = krate
 			.index
@@ -184,13 +197,62 @@ fn extract(krate: &Crate) -> Result<PlatformDefinition> {
 			continue;
 		}
 
+		if let Some(methods) = trait_inner.get("items").and_then(serde_json::Value::as_array) {
+			for id in methods {
+				let id = id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string());
+				if let Some(method) = krate.index.get(&id) {
+					collect_api_type_paths(&method.inner, krate, &mut api_type_paths)?;
+				}
+			}
+		}
 		traits.push(extract_capability_trait(&name, item, trait_inner, krate, &names)?);
 	}
 
 	traits.sort_by(|a, b| a.name.cmp(&b.name));
 	let types = collect_referenced_local_types(krate, &traits, &names)?;
 
-	Ok(PlatformDefinition { traits, types, super_trait, optional_super_trait })
+	Ok(PlatformDefinition { traits, types, api_type_paths, super_trait, optional_super_trait })
+}
+
+fn collect_api_type_paths(
+	value: &serde_json::Value,
+	krate: &Crate,
+	paths: &mut BTreeMap<String, String>,
+) -> Result<()> {
+	match value {
+		serde_json::Value::Object(object) => {
+			if let Some(id) = object.get("resolved_path").and_then(|path| path.get("id")) {
+				let id = id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string());
+				if let Some(path) = krate.paths.get(&id) {
+					let module = path.path.get(1).map(String::as_str).unwrap_or_default();
+					if path.path.first().is_some_and(|name| name == "truapi") &&
+						(module == "latest" ||
+							module.strip_prefix('v').is_some_and(|v| {
+								!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())
+							})) && let Some(name) = path.path.last()
+					{
+						let public_path = format!("truapi::{module}::{name}");
+						if paths
+							.insert(name.clone(), public_path.clone())
+							.is_some_and(|old| old != public_path)
+						{
+							bail!("platform API type `{name}` uses conflicting Rust versions");
+						}
+					}
+				}
+			}
+			for value in object.values() {
+				collect_api_type_paths(value, krate, paths)?;
+			}
+		},
+		serde_json::Value::Array(values) => {
+			for value in values {
+				collect_api_type_paths(value, krate, paths)?;
+			}
+		},
+		_ => {},
+	}
+	Ok(())
 }
 
 /// Extract every local struct or enum whose name appears in a trait method
@@ -201,6 +263,9 @@ fn collect_referenced_local_types(
 	names: &NameContext,
 ) -> Result<Vec<TypeDef>> {
 	let mut referenced = BTreeSet::new();
+	// Resident runtime results are not platform callbacks, but share the
+	// canonical host-side codec surface.
+	referenced.insert("ReceivingRegistration".to_string());
 	for trait_def in traits {
 		for method in &trait_def.methods {
 			for param in &method.params {
@@ -269,11 +334,12 @@ fn collect_referenced_local_types(
 				format!("Missing rustdoc item `{item_id}` for {} `{name}`", item_path.kind)
 			})?;
 			let module_path = item_path.path[..item_path.path.len() - 1].to_vec();
-			let type_def = if item_path.kind == "struct" {
+			let mut type_def = if item_path.kind == "struct" {
 				extract_struct(item_id, item, krate, names, module_path)?
 			} else {
 				extract_enum(item_id, item, krate, names, module_path)?
 			};
+			apply_variant_codec_overrides(&mut type_def, item, krate)?;
 			collect_type_def_references(&type_def, &mut referenced);
 			extracted.insert(name);
 			types.push(type_def);
@@ -285,6 +351,70 @@ fn collect_referenced_local_types(
 	}
 	types.sort_by(|a, b| a.name.cmp(&b.name));
 	Ok(types)
+}
+
+/// Platform storage enums may retain a deployed encoding independently of
+/// public permission types. Resolve their named-field SCALE adapters from
+/// rustdoc rather than changing the public callback codecs.
+fn apply_variant_codec_overrides(
+	definition: &mut TypeDef,
+	item: &Item,
+	krate: &Crate,
+) -> Result<()> {
+	let TypeDefKind::Enum(variants) = &mut definition.kind else {
+		return Ok(());
+	};
+	let ids = item.inner["enum"]["variants"]
+		.as_array()
+		.context("platform enum is missing its variant list")?;
+	for (variant, id) in variants.iter_mut().zip(ids) {
+		let id = id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string());
+		let source = &krate.index[&id];
+		let VariantFields::Named(fields) = &mut variant.fields else {
+			continue;
+		};
+		let field_ids = source.inner["variant"]["kind"]["struct"]["fields"]
+			.as_array()
+			.context("platform variant is missing its named fields")?;
+		for (field, id) in fields.iter_mut().zip(field_ids) {
+			let id = id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string());
+			let source = &krate.index[&id];
+			for attr in &source.attrs {
+				let Some(text) =
+					attr.get("other").and_then(|v| v.as_str()).or_else(|| attr.as_str())
+				else {
+					continue;
+				};
+				let Some((_, rest)) = text.split_once("encoded_as") else {
+					continue;
+				};
+				let encoded_as = rest
+					.trim_start()
+					.strip_prefix('=')
+					.and_then(|rest| rest.trim_start().strip_prefix('"'))
+					.and_then(|rest| rest.split_once('"').map(|(name, _)| name))
+					.context("unsupported platform codec encoded_as attribute")?;
+				let adapter_name = encoded_as.rsplit("::").next().unwrap_or(encoded_as);
+				let mut matches = krate.paths.values().filter(|path| {
+					path.crate_id == 0 &&
+						in_platform_module(&path.path) &&
+						matches!(path.kind.as_str(), "struct" | "enum") &&
+						path.path.last().is_some_and(|name| name == adapter_name)
+				});
+				let adapter = matches.next().with_context(|| {
+					format!(
+						"platform codec adapter `{encoded_as}` must be a public platform struct or enum"
+					)
+				})?;
+				if matches.next().is_some() {
+					bail!("platform codec adapter `{encoded_as}` is ambiguous");
+				}
+				field.type_ref =
+					TypeRef::Named { name: adapter.path.last().unwrap().clone(), args: Vec::new() };
+			}
+		}
+	}
+	Ok(())
 }
 
 /// Collect named types referenced from a local type's fields or variants.
@@ -662,3 +792,64 @@ fn value_to_id(value: &serde_json::Value) -> Result<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod feature_tests {
+	use serde_json::json;
+
+	use super::*;
+
+	#[test]
+	fn storage_codec_adapter_does_not_change_public_permission_type() {
+		let krate: Crate = serde_json::from_value(json!({
+            "index": {
+                "1": {"name": "CoreStorageKey", "inner": {"enum": {"variants": [2]}}},
+                "2": {"name": "PermissionAuthorization", "inner": {
+                    "variant": {"kind": {"struct": {"fields": [3, 5]}}}
+                }},
+                "3": {"name": "request", "inner": {}, "attrs": [
+                    {"other": "#[codec(encoded_as = \"StoredPermissionAuthorizationRequest\")]"}
+                ]},
+                "5": {"name": "public_request", "inner": {}}
+            },
+            "paths": {
+                "4": {"crate_id": 0, "path": ["truapi", "platform", "StoredPermissionAuthorizationRequest"], "kind": "enum"}
+            }
+        })).unwrap();
+		let public =
+			TypeRef::Named { name: "PermissionAuthorizationRequest".to_string(), args: Vec::new() };
+		let mut definition = TypeDef {
+			name: "CoreStorageKey".to_string(),
+			module_path: vec!["truapi".to_string(), "platform".to_string()],
+			generic_params: Vec::new(),
+			docs: None,
+			kind: TypeDefKind::Enum(vec![crate::rustdoc::VariantDef {
+				name: "PermissionAuthorization".to_string(),
+				docs: None,
+				codec_index: Some(0),
+				fields: VariantFields::Named(vec![
+					crate::rustdoc::FieldDef {
+						name: "request".to_string(),
+						type_ref: public.clone(),
+						docs: None,
+					},
+					crate::rustdoc::FieldDef {
+						name: "public_request".to_string(),
+						type_ref: public,
+						docs: None,
+					},
+				]),
+			}]),
+		};
+		apply_variant_codec_overrides(&mut definition, &krate.index["1"], &krate).unwrap();
+		let mut references = BTreeSet::new();
+		collect_type_def_references(&definition, &mut references);
+		assert_eq!(
+			references,
+			BTreeSet::from([
+				"StoredPermissionAuthorizationRequest".to_string(),
+				"PermissionAuthorizationRequest".to_string(),
+			])
+		);
+	}
+}

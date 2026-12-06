@@ -4,6 +4,8 @@ use super::{
 	ProductConnection,
 	allowances::{AllowanceResource, current_unix_secs},
 	authority::{
+		PaymentTopUpAuthorityError, ProductDeviceChatAuthorityError,
+		ProductDeviceChatAuthorityRequest, WalletServices,
 		AccountCaller, AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation,
 		Allowance, AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
 		CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest, SignRawAuthorityRequest,
@@ -65,6 +67,9 @@ pub struct HostAccounts<H: AccountHolder> {
 	ring_resolver: Arc<dyn RingResolver>,
 	ring_vrf_registry: Arc<RingVrfRegistryStore>,
 	consent: Arc<ProductConsent>,
+	/// The role's wallet operations, installed once after the role is built.
+	/// Weak, because the role owns these accounts.
+	wallet_services: std::sync::OnceLock<std::sync::Weak<dyn WalletServices>>,
 	#[cfg(feature = "test-host")]
 	resource_controls: Arc<super::test_resource_controls::TestResourceControls>,
 }
@@ -94,9 +99,110 @@ impl<H: AccountHolder> HostAccounts<H> {
 			ring_resolver,
 			ring_vrf_registry,
 			consent,
+			wallet_services: std::sync::OnceLock::new(),
 			#[cfg(feature = "test-host")]
 			resource_controls,
 		}
+	}
+
+	/// Install the role's wallet operations. Set-once; returns whether this
+	/// call installed them.
+	pub fn install_wallet_services(&self, services: std::sync::Weak<dyn WalletServices>) -> bool {
+		self.wallet_services.set(services).is_ok()
+	}
+
+	fn wallet_services(&self) -> Option<Arc<dyn WalletServices>> {
+		self.wallet_services.get().and_then(std::sync::Weak::upgrade)
+	}
+
+	/// The store of this host's kept grants.
+	pub(crate) fn grants(&self) -> &Arc<HostGrantStore> {
+		&self.grants
+	}
+
+	/// Whether asynchronous work still belongs to the selected wallet session.
+	pub fn session_is_current(&self, session: &AuthoritySession) -> bool {
+		self.holder.require_current_session(session).is_ok()
+	}
+
+	/// Whether `product_id`'s pending operation survived wallet and product
+	/// resets since `revision` was read.
+	pub fn grant_is_current(
+		&self,
+		session: &AuthoritySession,
+		revision: u64,
+		product_id: &ProductId,
+	) -> bool {
+		self.hold_session(session).is_ok_and(|(lifecycle, _)| {
+			lifecycle.require_product_revision(revision, product_id).is_ok()
+		})
+	}
+
+	/// See [`WalletServices::chat_session_granted`].
+	pub fn chat_session_granted(&self, session: &AuthoritySession, product_id: &ProductId) -> bool {
+		self.wallet_services()
+			.is_some_and(|services| services.chat_session_granted(session, product_id))
+	}
+
+	/// See [`WalletServices::refresh_session_identity`].
+	pub async fn refresh_session_identity(&self) -> Result<Option<AuthoritySession>, String> {
+		match self.wallet_services() {
+			Some(services) => services.refresh_session_identity().await,
+			None => Ok(self.current_session()),
+		}
+	}
+
+	/// See [`WalletServices::statement_allowance_withdrawn`].
+	pub async fn statement_allowance_withdrawn(
+		&self,
+		product_id: &ProductId,
+		derivation_index: Option<&api::DerivationIndex>,
+	) -> Result<(), AuthorityError> {
+		match self.wallet_services() {
+			Some(services) => {
+				services.statement_allowance_withdrawn(product_id, derivation_index).await
+			},
+			None => Ok(()),
+		}
+	}
+
+	/// See [`WalletServices::product_device_chat`].
+	pub async fn product_device_chat(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: ProductDeviceChatAuthorityRequest,
+	) -> Result<api::HostProductDeviceChatResponse, ProductDeviceChatAuthorityError> {
+		let services = self.wallet_services().ok_or(ProductDeviceChatAuthorityError::Disconnected)?;
+		services.product_device_chat(cx, session, request).await
+	}
+
+	/// See [`WalletServices::payment_top_up`].
+	pub async fn payment_top_up(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: crate::host_internal::sso_messages::PaymentTopUpRequest,
+	) -> Result<(), PaymentTopUpAuthorityError> {
+		let services = self.wallet_services().ok_or(AuthorityError::Disconnected)?;
+		services.payment_top_up(cx, session, request).await
+	}
+
+	/// See [`WalletServices::profile_disclosure_changed`].
+	pub fn profile_disclosure_changed(&self, session: &AuthoritySession) {
+		if let Some(services) = self.wallet_services() {
+			services.profile_disclosure_changed(session);
+		}
+	}
+
+	/// See [`WalletServices::contact_username`].
+	pub async fn contact_username(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+		peer_identity: [u8; 32],
+	) -> Option<String> {
+		self.wallet_services()?.contact_username(session, product_id, peer_identity).await
 	}
 
 	/// This runtime's account-access decisions and operation reviews.

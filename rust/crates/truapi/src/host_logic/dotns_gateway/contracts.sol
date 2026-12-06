@@ -88,6 +88,8 @@ interface DotnsRegistrar {
 interface DotnsRegistry {
 	/// Returns whether a node exists and resolves.
 	function recordExists(bytes32 node) external view returns (bool);
+	/// Returns the current node owner, or zero when the node does not resolve.
+	function owner(bytes32 node) external view returns (address);
 	/// Returns the resolver of a node, or zero when the node does not resolve.
 	function resolver(bytes32 node) external view returns (address);
 	/// Returns the owner of a node.

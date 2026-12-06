@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use parity_scale_codec::{Decode, Encode};
 
 use super::funding::{FundingDirection, FundingFailure};

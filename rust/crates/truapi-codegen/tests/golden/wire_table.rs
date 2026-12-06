@@ -140,6 +140,12 @@ pub const ACCOUNT_RING_VRF_SIGN: MethodIds = MethodIds {
     method_id: 10,
 };
 
+/// Wire discriminants for `account_product_device_chat`.
+pub const ACCOUNT_PRODUCT_DEVICE_CHAT: MethodIds = MethodIds {
+    trait_id: 2,
+    method_id: 12,
+};
+
 /// Wire discriminants for `chain_follow_head_subscribe`.
 pub const CHAIN_FOLLOW_HEAD_SUBSCRIBE: MethodIds = MethodIds {
     trait_id: 3,
@@ -398,6 +404,54 @@ pub const NOTIFICATIONS_CANCEL_PUSH_NOTIFICATION: MethodIds = MethodIds {
     method_id: 1,
 };
 
+/// Wire discriminants for `notifications_receiver_status`.
+pub const NOTIFICATIONS_RECEIVER_STATUS: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 2,
+};
+
+/// Wire discriminants for `notifications_replace_receiver`.
+pub const NOTIFICATIONS_REPLACE_RECEIVER: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 3,
+};
+
+/// Wire discriminants for `notifications_disable_receiver`.
+pub const NOTIFICATIONS_DISABLE_RECEIVER: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 4,
+};
+
+/// Wire discriminants for `notifications_record_receipt`.
+pub const NOTIFICATIONS_RECORD_RECEIPT: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 5,
+};
+
+/// Wire discriminants for `notifications_receiver_events`.
+pub const NOTIFICATIONS_RECEIVER_EVENTS: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 6,
+};
+
+/// Wire discriminants for `notifications_acknowledge_receiver_event`.
+pub const NOTIFICATIONS_ACKNOWLEDGE_RECEIVER_EVENT: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 7,
+};
+
+/// Wire discriminants for `notifications_activation_events`.
+pub const NOTIFICATIONS_ACTIVATION_EVENTS: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 8,
+};
+
+/// Wire discriminants for `notifications_acknowledge_activation`.
+pub const NOTIFICATIONS_ACKNOWLEDGE_ACTIVATION: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 9,
+};
+
 /// Wire discriminants for `payment_balance_subscribe`.
 pub const PAYMENT_BALANCE_SUBSCRIBE: MethodIds = MethodIds {
     trait_id: 9,
@@ -552,6 +606,12 @@ pub const THEME_SUBSCRIBE: MethodIds = MethodIds {
 pub const LOCALE_SUBSCRIBE: MethodIds = MethodIds {
     trait_id: 16,
     method_id: 0,
+};
+
+/// Wire discriminants for `locale_localize_timestamps`.
+pub const LOCALE_LOCALIZE_TIMESTAMPS: MethodIds = MethodIds {
+    trait_id: 16,
+    method_id: 1,
 };
 
 /// Wire discriminants for `renderer_render`.
@@ -857,6 +917,10 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Request(ACCOUNT_RING_VRF_SIGN),
     },
     WireEntry {
+        method: "account_product_device_chat",
+        kind: WireKind::Request(ACCOUNT_PRODUCT_DEVICE_CHAT),
+    },
+    WireEntry {
         method: "chain_follow_head_subscribe",
         kind: WireKind::Subscription(CHAIN_FOLLOW_HEAD_SUBSCRIBE),
     },
@@ -1029,6 +1093,38 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Request(NOTIFICATIONS_CANCEL_PUSH_NOTIFICATION),
     },
     WireEntry {
+        method: "notifications_receiver_status",
+        kind: WireKind::Request(NOTIFICATIONS_RECEIVER_STATUS),
+    },
+    WireEntry {
+        method: "notifications_replace_receiver",
+        kind: WireKind::Request(NOTIFICATIONS_REPLACE_RECEIVER),
+    },
+    WireEntry {
+        method: "notifications_disable_receiver",
+        kind: WireKind::Request(NOTIFICATIONS_DISABLE_RECEIVER),
+    },
+    WireEntry {
+        method: "notifications_record_receipt",
+        kind: WireKind::Request(NOTIFICATIONS_RECORD_RECEIPT),
+    },
+    WireEntry {
+        method: "notifications_receiver_events",
+        kind: WireKind::Request(NOTIFICATIONS_RECEIVER_EVENTS),
+    },
+    WireEntry {
+        method: "notifications_acknowledge_receiver_event",
+        kind: WireKind::Request(NOTIFICATIONS_ACKNOWLEDGE_RECEIVER_EVENT),
+    },
+    WireEntry {
+        method: "notifications_activation_events",
+        kind: WireKind::Request(NOTIFICATIONS_ACTIVATION_EVENTS),
+    },
+    WireEntry {
+        method: "notifications_acknowledge_activation",
+        kind: WireKind::Request(NOTIFICATIONS_ACKNOWLEDGE_ACTIVATION),
+    },
+    WireEntry {
         method: "payment_balance_subscribe",
         kind: WireKind::Subscription(PAYMENT_BALANCE_SUBSCRIBE),
     },
@@ -1131,6 +1227,10 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "locale_subscribe",
         kind: WireKind::Subscription(LOCALE_SUBSCRIBE),
+    },
+    WireEntry {
+        method: "locale_localize_timestamps",
+        kind: WireKind::Request(LOCALE_LOCALIZE_TIMESTAMPS),
     },
     WireEntry {
         method: "renderer_render",

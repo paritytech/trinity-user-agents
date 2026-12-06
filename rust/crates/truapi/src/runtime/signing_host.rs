@@ -1,19 +1,22 @@
 //! Native wallet lifecycle, shared host accounts and incoming SSO.
 //!
 //! Wallet replacement and retained grants use the same lifecycle guard.
-
 mod local_activation;
 pub mod ring_vrf;
 mod wallet_account_holder;
 
 use std::sync::Arc;
 
+use super::native_chat::{NativeChatContext, NativeChatRegistry};
+pub use crate::runtime::statement_allowance::inspection::WalletAllowanceSnapshot;
 pub use local_activation::LocalActivation;
 #[cfg(not(target_arch = "wasm32"))]
 use wallet_account_holder::StatementRenewalError;
+#[cfg(any(test, not(target_arch = "wasm32")))]
+pub use wallet_account_holder::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use wallet_account_holder::TrackedStatementRenewalTarget;
-pub use wallet_account_holder::{StatementRenewalTarget, WalletAccountHolder};
+pub use wallet_account_holder::{LocalIdentity, LocalIdentityContext, WalletAccountHolder};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::allowances::current_unix_secs;
@@ -22,6 +25,11 @@ use super::{
 	connected_session_ui_info, device_enc_public_key, host_grants::HostGrantStore,
 	product_consent::ProductConsent, ring_vrf_registry::RingVrfRegistryStore,
 	sso_responder_service::SsoResponderService,
+	authority::{
+		PaymentTopUpAuthorityError, ProductDeviceChatAuthorityError, ProductDeviceChatAuthorityRequest,
+		WalletServices,
+	},
+	host_grants::HostGrantGuard,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::runtime::statement_allowance;
@@ -53,6 +61,9 @@ pub struct SigningHost {
 	auth_state: AuthStateMachine,
 	/// Product account policy and the grants kept for this wallet activation.
 	accounts: Arc<HostAccounts<WalletAccountHolder>>,
+	/// Wallet/network engine and product-scoped Host-only transport devices.
+	native_chat: NativeChatRegistry,
+	coinage_instance_id: Option<u32>,
 	sso_responder: SsoResponderService,
 	#[cfg(not(target_arch = "wasm32"))]
 	renewal_loop_started: std::sync::atomic::AtomicBool,
@@ -70,20 +81,28 @@ impl HostRole for SigningHost {
 	}
 }
 
+impl Drop for SigningHost {
+	fn drop(&mut self) {
+		self.clear_local_session();
+	}
+}
+
 impl SigningHost {
-	/// Build a locked signing host for the stack `services` runs.
-	pub fn new(services: Arc<RuntimeServices>) -> Arc<Self> {
+	/// Build a locked signing host for the stack `services` runs, serving
+	/// `coinage_instance_id` as its trusted Coinage asset instance.
+	pub fn new(services: Arc<RuntimeServices>, coinage_instance_id: Option<u32>) -> Arc<Self> {
 		let ring_resolver = ChainRingResolver::new(services.chain.clone());
-		Self::with_ring_resolver(services, ring_resolver)
+		Self::with_ring_resolver(services, ring_resolver, coinage_instance_id)
 	}
 
 	fn with_ring_resolver(
 		services: Arc<RuntimeServices>,
 		ring_resolver: Arc<dyn RingResolver>,
+		coinage_instance_id: Option<u32>,
 	) -> Arc<Self> {
 		let platform = services.platform.clone();
 		let ring_vrf_registry = RingVrfRegistryStore::new(platform.clone());
-		let consent = Arc::new(ProductConsent::new(platform.clone()));
+		let consent = Arc::new(ProductConsent::new(platform.clone(), services.permissions.clone()));
 		let wallet = Arc::new(WalletAccountHolder::new(
 			services.clone(),
 			consent.clone(),
@@ -104,15 +123,20 @@ impl SigningHost {
 			#[cfg(feature = "test-host")]
 			wallet.resource_controls().clone(),
 		));
-		Arc::new(Self {
+		let host = Arc::new(Self {
 			services: services.clone(),
-			sso_responder: SsoResponderService::new(services, wallet.clone(), consent),
+			sso_responder: SsoResponderService::new(services, wallet.clone(), accounts.clone(), consent),
 			auth_state: AuthStateMachine::new(platform),
 			accounts,
 			wallet,
+			native_chat: NativeChatRegistry::default(),
+			coinage_instance_id,
 			#[cfg(not(target_arch = "wasm32"))]
 			renewal_loop_started: std::sync::atomic::AtomicBool::new(false),
-		})
+		});
+		let wallet_services: Arc<dyn WalletServices> = host.clone();
+		host.accounts.install_wallet_services(Arc::downgrade(&wallet_services));
+		host
 	}
 
 	/// Answer resource allocation as granted without performing it in test hosts.
@@ -143,7 +167,7 @@ impl SigningHost {
 			crate::test_support::test_stack(TEST_NETWORK_SUFFIX, [0; 32], [0xbb; 32], [0xcc; 32]),
 			crate::Spawner::for_test(),
 		);
-		Self::with_ring_resolver(services, ring_resolver)
+		Self::with_ring_resolver(services, ring_resolver, None)
 	}
 
 	/// Incoming SSO for this host's wallet, answered by its runtime.
@@ -172,11 +196,84 @@ impl SigningHost {
 		self.wallet.adopt_encryption_secret(secret).await
 	}
 
-	/// Clear one product's grants and Allow once answers.
+	pub fn local_identity_context(&self) -> Result<LocalIdentityContext, latest::GenericError> {
+		self.wallet.local_identity_context()
+	}
+
+	pub fn check_identity_activation(
+		&self,
+		activation_id: &str,
+	) -> Result<(), latest::GenericError> {
+		self.wallet.check_identity_activation(activation_id)
+	}
+
+	pub fn local_identity_auth_proof(
+		&self,
+		activation_id: &str,
+		challenge: &[u8],
+	) -> Result<Vec<u8>, latest::GenericError> {
+		self.wallet.local_identity_auth_proof(activation_id, challenge)
+	}
+
+	pub async fn local_lite_registration_body(
+		&self,
+		activation_id: &str,
+		username_base: &str,
+		verifier: [u8; 32],
+	) -> Result<String, latest::GenericError> {
+		self.wallet
+			.local_lite_registration_body(activation_id, username_base, verifier)
+			.await
+	}
+
+	pub async fn refresh_local_identity(
+		&self,
+		activation_id: &str,
+	) -> Result<LocalIdentity, latest::GenericError> {
+		let identity = self.wallet.refresh_local_identity(activation_id).await?;
+		if let Some(session) = self.wallet.session_state().current() {
+			self.auth_state.connected(&connected_session_ui_info(&session));
+		}
+		Ok(identity)
+	}
+
+	pub async fn get_wallet_allowance_snapshot(
+		&self,
+		activation_id: &str,
+		product_ids: Vec<String>,
+	) -> Result<WalletAllowanceSnapshot, latest::GenericError> {
+		self.wallet.get_wallet_allowance_snapshot(activation_id, product_ids).await
+	}
+
+	/// Clear one product's grants, Allow once answers and background renewal.
 	///
 	/// The wallet session and other products' grants are kept.
-	pub fn clear_product_state(&self, product_id: &ProductId) {
-		self.accounts.forget_product(product_id);
+	pub async fn clear_product_state(&self, product_id: &ProductId) -> Result<(), AuthorityError> {
+		{
+			let _permissions = self.services.permissions.invalidate_pending(Some(product_id)).await;
+			self.accounts.forget_product(product_id);
+			self.wallet.revoke_product(product_id);
+		}
+		// After the revision bump, so an allocation still in flight either
+		// records its target before this removes it or is refused.
+		self.wallet.untrack_product_renewal(product_id).await.map_err(|error| {
+			AuthorityError::Unavailable {
+				reason: format!("product renewal could not be stopped: {error}"),
+			}
+		})?;
+		if let Some(session) = self.wallet.current_session() {
+			let context = self.native_chat_context(&session).map_err(|error| {
+				AuthorityError::Unavailable {
+					reason: format!("native Chat product state unavailable: {error:?}"),
+				}
+			})?;
+			self.native_chat.forget_product(&context, product_id).await.map_err(|_| {
+				AuthorityError::Unavailable {
+					reason: "native Chat product state could not be cleared".into(),
+				}
+			})?;
+		}
+		Ok(())
 	}
 
 	/// The product's hard-subtree public key under the active wallet, or
@@ -189,7 +286,222 @@ impl SigningHost {
 	}
 
 	fn clear_local_session(&self) {
-		self.accounts.change_activation(|| self.wallet.clear());
+		self.change_activation(|| self.wallet.clear());
+	}
+
+	/// Forget this activation's grants and Allow once answers, then make
+	/// `change` before any grant can be used again, and restart native Chat
+	/// on the wallet that is active afterwards.
+	fn change_activation<T>(&self, change: impl FnOnce() -> T) -> T {
+		let changed = self.accounts.change_activation(|| {
+			self.services.contacts_session_changed();
+			change()
+		});
+		self.native_chat.release();
+		if let Some(session) = self.wallet.current_session() &&
+			let Ok(context) = self.native_chat_context(&session)
+		{
+			self.native_chat.resume_wallet_recovery(context);
+		}
+		changed
+	}
+
+	fn hold_session(
+		&self,
+		session: &AuthoritySession,
+	) -> Result<HostGrantGuard<'_>, AuthorityError> {
+		let lifecycle = self.accounts.grants().lifecycle();
+		self.wallet.require_current_session(session)?;
+		Ok(lifecycle)
+	}
+
+	fn native_chat_context(
+		&self,
+		session: &AuthoritySession,
+	) -> Result<NativeChatContext, ProductDeviceChatAuthorityError> {
+		let entropy = self.wallet.native_chat_entropy(session)?;
+		let wallet = Arc::downgrade(&self.wallet);
+		let selected = session.clone();
+		let session_valid = Arc::new(move || {
+			wallet
+				.upgrade()
+				.is_some_and(|wallet| wallet.require_current_session(&selected).is_ok())
+		});
+		let grants = Arc::downgrade(self.accounts.grants());
+		let owner = session.public_key;
+		let chat_session_granted = Arc::new(move |product: &ProductId| {
+			grants
+				.upgrade()
+				.is_some_and(|grants| grants.lifecycle().chat_session_granted(owner, product))
+		});
+		Ok(NativeChatContext {
+			services: self.services.clone(),
+			session: session.clone(),
+			entropy,
+			session_valid,
+			chat_session_granted,
+			network_suffix: self.wallet.network_suffix().to_string(),
+			genesis_hash: self.services.people_chain_genesis_hash,
+			coinage_instance_id: self.coinage_instance_id,
+		})
+	}
+
+	fn native_chat_product_context(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+	) -> Result<NativeChatContext, ProductDeviceChatAuthorityError> {
+		let revision = self.hold_session(session)?.product_revision(product_id);
+		let mut context = self.native_chat_context(session)?;
+		let session_valid = context.session_valid.clone();
+		let grants = Arc::downgrade(self.accounts.grants());
+		let product_id = product_id.clone();
+		context.session_valid = Arc::new(move || {
+			session_valid() &&
+				grants.upgrade().is_some_and(|grants| {
+					grants.lifecycle().product_revision(&product_id) == revision
+				})
+		});
+		Ok(context)
+	}
+
+	/// Read the current wallet's authenticated native Chat roster for the host shell.
+	pub async fn get_native_chat_contacts(
+		&self,
+	) -> Result<super::NativeChatContactsSnapshot, v01::GenericError> {
+		let session = self.wallet.current_session().ok_or_else(|| v01::GenericError {
+			reason: "native Chat contacts require a local signing session".into(),
+		})?;
+		let context = self.native_chat_context(&session).map_err(|error| v01::GenericError {
+			reason: format!("native Chat contacts unavailable: {error:?}"),
+		})?;
+		let snapshot = self.native_chat.contacts(&context).await.map_err(|error| {
+			v01::GenericError { reason: format!("native Chat contacts unavailable: {error:?}") }
+		})?;
+		self.wallet
+			.require_current_session(&session)
+			.map_err(|error| v01::GenericError { reason: error.to_string() })?;
+		Ok(snapshot)
+	}
+
+	/// Import an existing iOS Lite identity without replacing a registered key.
+	pub(crate) async fn ensure_legacy_lite_person_provider(
+		&self,
+		people_chain_id: [u8; 32],
+		owner: &ProductId,
+	) -> Result<(), RingVrfError> {
+		self.wallet.ensure_legacy_lite_person_provider(people_chain_id, owner).await
+	}
+
+	/// Fund a product account only when it does not already hold a full PGAS claim.
+	pub(crate) async fn prewarm_smart_contract_allowance(
+		&self,
+		product_id: &ProductId,
+		derivation_index: v01::DerivationIndex,
+	) -> Result<(), AuthorityError> {
+		let session = self.wallet.current_session().ok_or(AuthorityError::Disconnected)?;
+		self.wallet
+			.allocate_smart_contract_allowance(
+				&session,
+				product_id,
+				derivation_index,
+				OnExistingAllowancePolicy::Ignore,
+			)
+			.await
+			.map_err(|error| AuthorityError::Unknown { reason: error.to_string() })?;
+		self.wallet.require_current_session(&session)
+	}
+	}
+}
+
+#[async_trait::async_trait]
+impl WalletServices for SigningHost {
+	fn chat_session_granted(&self, session: &AuthoritySession, product_id: &ProductId) -> bool {
+		self.hold_session(session)
+			.is_ok_and(|grants| grants.chat_session_granted(session.public_key, product_id))
+	}
+
+	async fn refresh_session_identity(&self) -> Result<Option<AuthoritySession>, String> {
+		let Ok(context) = self.local_identity_context() else {
+			return Ok(None);
+		};
+		self.refresh_local_identity(&context.activation_id)
+			.await
+			.map_err(|error| error.reason)?;
+		self.check_identity_activation(&context.activation_id)
+			.map_err(|error| error.reason)?;
+		Ok(self.wallet.current_session())
+	}
+
+	/// The revision bump first refuses any allocation for the product still in
+	/// flight, so it cannot record the target again after this removes it.
+	async fn statement_allowance_withdrawn(
+		&self,
+		product_id: &ProductId,
+		derivation_index: Option<&truapi::latest::DerivationIndex>,
+	) -> Result<(), AuthorityError> {
+		self.wallet.revoke_product(product_id);
+		self.wallet
+			.untrack_product_allowance_renewal(product_id, derivation_index)
+			.await
+			.map_err(|error| AuthorityError::Unavailable {
+				reason: format!("product renewal could not be stopped: {error}"),
+			})
+	}
+
+	async fn product_device_chat(
+		&self,
+		_cx: &CallContext,
+		session: &AuthoritySession,
+		request: ProductDeviceChatAuthorityRequest,
+	) -> Result<latest::HostProductDeviceChatResponse, ProductDeviceChatAuthorityError> {
+		let context = self.native_chat_product_context(session, &request.calling_product_id)?;
+		if request.session_consent {
+			self.hold_session(session)?
+				.grant_chat_session(session.public_key, &request.calling_product_id);
+		}
+		self.native_chat
+			.execute(context, request.calling_product_id, request.operation)
+			.await
+			.map_err(ProductDeviceChatAuthorityError::Domain)
+	}
+
+	async fn payment_top_up(
+		&self,
+		_cx: &CallContext,
+		session: &AuthoritySession,
+		request: PaymentTopUpRequest,
+	) -> Result<(), PaymentTopUpAuthorityError> {
+		let product = request.calling_product_id.clone();
+		let context =
+			self.native_chat_product_context(session, &product)
+				.map_err(|error| match error {
+					ProductDeviceChatAuthorityError::Disconnected => AuthorityError::Disconnected,
+					_ => AuthorityError::Unavailable {
+						reason: "Wallet payment context unavailable".to_string(),
+					},
+				})?;
+		let (_, payload) = request.into_parts();
+		self.native_chat
+			.top_up(context, product, payload)
+			.await
+			.map_err(PaymentTopUpAuthorityError::Domain)
+	}
+
+	fn profile_disclosure_changed(&self, session: &AuthoritySession) {
+		if let Ok(context) = self.native_chat_context(session) {
+			self.native_chat.relay_profile_disclosure(context);
+		}
+	}
+
+	async fn contact_username(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+		peer_identity: [u8; 32],
+	) -> Option<String> {
+		let context = self.native_chat_product_context(session, product_id).ok()?;
+		self.native_chat.contact_username(&context, product_id, peer_identity).await
 	}
 }
 
@@ -305,7 +617,10 @@ impl HostSession for SigningHost {
 	}
 
 	async fn disconnect(&self) {
-		self.clear_local_session();
+		{
+			let _permissions = self.services.permissions.invalidate_pending(None).await;
+			self.clear_local_session();
+		}
 		self.auth_state.store_disconnected();
 	}
 

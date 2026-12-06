@@ -914,3 +914,145 @@ fn ignores_expired_session_response_ack() {
 
 	assert_eq!(decoded, None);
 }
+
+#[test]
+fn product_device_chat_rejects_removed_raw_crypto_tags() {
+	for tag in 0..6u8 {
+		let mut legacy = vec![tag];
+		legacy.extend_from_slice(&[0; 256]);
+		assert!(SsoProductDeviceChatOperation::decode(&mut legacy.as_slice()).is_err());
+	}
+}
+
+#[test]
+fn statement_store_product_sign_messages_pin_extension_wire_indices() {
+	let payload = crate::host_logic::statement_store::unsigned_statement_signing_payload(vec![
+		StatementField::Data(vec![1, 2, 3]),
+		StatementField::Channel([0x44; 32]),
+	])
+	.unwrap();
+	let request_payload = StatementStoreProductSignRequest {
+		calling_product_id: ProductId::for_test("egui-chat.paseo"),
+		account: ProductAccountId {
+			dot_ns_identifier: ProductId::for_test("egui-chat.paseo"),
+			derivation_index: DerivationIndex::Index(0),
+		},
+		payload,
+	};
+	let request = RemoteMessage::request("request".to_string(), request_payload);
+	let encoded_request = request.encode();
+	assert_eq!(encoded_request[9], 202);
+	assert_eq!(RemoteMessage::decode(&mut encoded_request.as_slice()).unwrap(), request);
+
+	let response_envelope =
+		Response { responding_to: "request".to_string(), payload: Ok([0xAB; 64]) };
+	let response = RemoteMessage {
+		message_id: "response".to_string(),
+		data: RemoteMessageData::V1(v1::RemoteMessage::StatementStoreProductSignResponse(
+			response_envelope.clone(),
+		)),
+	};
+	let encoded_response = response.encode();
+	assert_eq!(encoded_response[10], 203);
+	let RemoteMessageData::V1(data) = response.data;
+	assert_eq!(
+		StatementStoreProductSignRequest::response_from_message(data),
+		Some(response_envelope)
+	);
+}
+
+#[test]
+fn narrow_chat_uses_a_fresh_sso_operation_tag() {
+	let retired =
+		SsoProductDeviceChatOperation::V2(truapi::v02::HostProductDeviceChatRequest::Initialize);
+	let current =
+		SsoProductDeviceChatOperation::V3(truapi::latest::HostProductDeviceChatRequest::Initialize);
+	assert_eq!(retired.encode(), [6, 0]);
+	assert_eq!(current.encode(), [7, 0]);
+	assert_eq!(SsoProductDeviceChatOperation::decode(&mut [6, 0].as_slice()).unwrap(), retired,);
+	assert_eq!(SsoProductDeviceChatOperation::decode(&mut [7, 0].as_slice()).unwrap(), current,);
+}
+
+#[test]
+fn payment_top_up_appends_wire_tags_and_retains_response_matching() {
+	let request = RemoteMessage::request(
+		String::new(),
+		PaymentTopUpRequest {
+			calling_product_id: ProductId::for_test("myapp.dot"),
+			payload: truapi::versioned::payment::HostPaymentTopUpRequest::V1(
+				truapi::v01::HostPaymentTopUpRequest {
+					id: [1; 32],
+					into: None,
+					amount: 1,
+					source: truapi::v01::PaymentTopUpSource::Coins {
+						sr25519_secret_keys: vec![[0xab; 64]],
+					},
+				},
+			),
+		},
+	);
+	let encoded = zeroize::Zeroizing::new(request.encode());
+	assert_eq!(&encoded[..3], &[0, 0, 204]);
+	assert_eq!(decode_remote_message(&encoded).unwrap(), request);
+	let response = Response {
+		responding_to: "top-up".to_string(),
+		payload: Err(PaymentTopUpError(truapi::v01::HostPaymentTopUpError::PartialPayment {
+			credited: 7,
+		})),
+	};
+	let response = PaymentTopUpRequest::response_into_message(response);
+	assert_eq!(response.encode()[0], 205);
+	assert!(ProductSubtreeRequest::response_from_message(response.clone()).is_none());
+	assert_eq!(
+		PaymentTopUpRequest::response_from_message(response).unwrap().payload,
+		Err(PaymentTopUpError(truapi::v01::HostPaymentTopUpError::PartialPayment { credited: 7 })),
+	);
+	let older_response = ProductSubtreeRequest::response_into_message(Response {
+		responding_to: "subtree".to_string(),
+		payload: Ok([7; 32]),
+	});
+	assert!(PaymentTopUpRequest::response_from_message(older_response.clone()).is_none());
+	assert_eq!(
+		ProductSubtreeRequest::response_from_message(older_response).unwrap().payload,
+		Ok([7; 32]),
+	);
+}
+
+#[test]
+fn product_device_chat_messages_preserve_typed_operations_and_failures() {
+	let chat_request = ProductRequest {
+		calling_product_id: ProductId::for_test("egui-chat.paseo"),
+		payload: SsoProductDeviceChatOperation::V3(
+			truapi::latest::HostProductDeviceChatRequest::SendPayment {
+				peer_identity: [0x55; 32],
+				request_id: "payment-one".to_string(),
+				amount_cents: 19,
+			},
+		),
+	};
+	let request = RemoteMessage::request("request".to_string(), chat_request);
+	let encoded_request = request.encode();
+	assert_eq!(encoded_request[9], 200);
+	assert_eq!(RemoteMessage::decode(&mut encoded_request.as_slice()).unwrap(), request);
+
+	let product_response: ProductDeviceChatResponse =
+		Err(truapi::versioned::account::HostProductDeviceChatError::V1(
+			truapi::latest::HostProductDeviceChatError::OperationConflict,
+		));
+	let response_envelope =
+		Response { responding_to: "request".to_string(), payload: product_response };
+	let response = RemoteMessage {
+		message_id: "response".to_string(),
+		data: RemoteMessageData::V1(v1::RemoteMessage::ProductDeviceChatResponse(
+			response_envelope.clone(),
+		)),
+	};
+	let encoded_response = response.encode();
+	assert_eq!(encoded_response[10], 201);
+	assert_eq!(RemoteMessage::decode(&mut encoded_response.as_slice()).unwrap(), response);
+	let RemoteMessageData::V1(data) = response.data;
+	assert_eq!(
+		ProductRequest::<SsoProductDeviceChatOperation>::response_from_message(data),
+		Some(response_envelope)
+	);
+}

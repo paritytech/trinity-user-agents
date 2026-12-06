@@ -22,13 +22,25 @@ use std::{
 	},
 };
 
-#[cfg(feature = "wasm-signing-host")]
-use crate::platform::SigningHostConfig;
 use crate::platform::{
+<<<<<<< ours
 	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, HostInfo, JsonRpcConnection,
 	PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProviderError,
 	RuntimeConfigValidationError, Stack, StackRefresh,
+||||||| base
+	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, GamePlatform, HostInfo,
+	JsonRpcConnection, PairingHostConfig, PermissionStatusHost, PlatformInfo, PocketPlatform,
+	ProductContext, ProductId, ProductIdError, ProviderError, RuntimeConfigValidationError,
+	ScannerPlatform,
+=======
+	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, GamePlatform, HopProvider,
+	HostInfo, JsonRpcConnection, PairingHostConfig, PermissionStatusHost, PlatformInfo,
+	PocketPlatform, ProductContext, ProductId, ProductIdError, ProfilePlatform, ProviderError,
+	RuntimeConfigValidationError, ScannerPlatform,
+>>>>>>> theirs
 };
+#[cfg(feature = "wasm-signing-host")]
+use crate::platform::{CoinageWalletHost, IdentityBackendHost, SigningHostConfig};
 use futures::{
 	channel::mpsc,
 	future::{AbortHandle, Abortable},
@@ -53,7 +65,14 @@ use crate::{
 };
 
 mod generated_bridge;
+<<<<<<< ours
 mod stack;
+||||||| base
+=======
+mod receiving;
+
+pub use receiving::WasmNotificationReceiver;
+>>>>>>> theirs
 
 use generated_bridge::JsBridge;
 use stack::{stack_from_js, stack_status_to_js, start_refresh};
@@ -168,6 +187,7 @@ impl ChainProvider for WasmPlatform {
 		&self,
 		genesis_hash: [u8; 32],
 	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
+<<<<<<< ours
 		let chain_connect = self.bridge.chain_connect.clone();
 		let chain_connect = SendWrapper::new(chain_connect);
 		SendWrapper::new(async move {
@@ -213,8 +233,158 @@ impl ChainProvider for WasmPlatform {
 				response_rx: std::sync::Mutex::new(Some(response_rx)),
 			}) as Box<dyn JsonRpcConnection>)
 		})
-		.await
+||||||| base
+		let chain_connect = self.bridge.chain_connect.clone();
+		let chain_connect = SendWrapper::new(chain_connect);
+		SendWrapper::new(async move {
+			let (response_tx, response_rx) = mpsc::unbounded::<String>();
+			let on_response = Closure::wrap(Box::new(move |json: JsValue| {
+				// The host must hand back JSON-RPC frames as strings. Drop (and
+				// log) non-string values rather than forwarding an empty frame
+				// that would desync request/response correlation.
+				match json.as_string() {
+					Some(s) => {
+						let _ = response_tx.unbounded_send(s);
+					},
+					None => web_sys::console::error_1(&JsValue::from_str(
+						"chainConnect onResponse expected a JSON string; dropping non-string value",
+					)),
+				}
+			}) as Box<dyn FnMut(JsValue)>);
+
+			let genesis_arg = JsValue::from_str(&format!("0x{}", hex::encode(genesis_hash)));
+			let returned = chain_connect
+				.call2(&JsValue::NULL, &genesis_arg, on_response.as_ref().unchecked_ref())
+				.map_err(|err| host_error(js_to_string(err)))?;
+			let resolved = await_optional_promise(returned).await.map_err(host_error)?;
+			if resolved.is_null() || resolved.is_undefined() {
+				return Err(host_error("chainConnect returned no connection".into()));
+			}
+			let send_fn = Reflect::get(&resolved, &JsValue::from_str("send"))
+				.map_err(|_| host_error("chainConnect must return { send, close }".into()))?
+				.dyn_into::<Function>()
+				.map_err(|_| host_error("chainConnect.send must be a function".into()))?;
+			let close_fn = Reflect::get(&resolved, &JsValue::from_str("close"))
+				.map_err(|_| host_error("chainConnect.close must be a function".into()))?
+				.dyn_into::<Function>()
+				.map_err(|_| host_error("chainConnect.close must be a function".into()))?;
+
+			Ok(Box::new(JsCallbackJsonRpcConnection {
+				send_fn: SendWrapper::new(send_fn),
+				close_fn: SendWrapper::new(close_fn),
+				closed: AtomicBool::new(false),
+				_on_response: SendWrapper::new(on_response),
+				response_rx: std::sync::Mutex::new(Some(response_rx)),
+			}) as Box<dyn JsonRpcConnection>)
+		})
+=======
+		connect_js_rpc(self.bridge.chain_connect.clone(), genesis_hash, None).await
 	}
+}
+
+#[async_trait::async_trait]
+impl HopProvider for WasmPlatform {
+	async fn allowed_hop_endpoints(
+		&self,
+		bulletin_genesis_hash: [u8; 32],
+	) -> Result<Vec<String>, v01::GenericError> {
+		let encoded = invoke_bytes_return(
+			&self.bridge.allowed_hop_endpoints,
+			vec![Uint8Array::from(bulletin_genesis_hash.as_slice()).into()],
+		)
+>>>>>>> theirs
+		.await
+		.map_err(GenericError::from)?;
+		decode_bytes(encoded, "encoded HOP endpoint list did not decode")
+			.map_err(GenericError::from)
+	}
+
+	async fn connect_hop(
+		&self,
+		bulletin_genesis_hash: [u8; 32],
+		endpoint: String,
+	) -> Result<Box<dyn JsonRpcConnection>, v01::GenericError> {
+		let allowed = self.allowed_hop_endpoints(bulletin_genesis_hash).await?;
+		crate::platform::ensure_allowed_hop_endpoint(&endpoint, &allowed)?;
+		connect_js_rpc(self.bridge.hop_connect.clone(), bulletin_genesis_hash, Some(endpoint))
+			.await
+			.map_err(|error| GenericError::from(error.to_string()))
+	}
+}
+
+/// Keep callback closures alive until an asynchronous host open settles, even
+/// when its Rust caller is cancelled. A late connection is closed, not leaked.
+fn connect_js_rpc(
+	connect: Function,
+	genesis_hash: [u8; 32],
+	endpoint: Option<String>,
+) -> impl Future<Output = Result<Box<dyn JsonRpcConnection>, ProviderError>> + Send {
+	SendWrapper::new(async move {
+		let (result_tx, result_rx) = futures::channel::oneshot::channel();
+		wasm_bindgen_futures::spawn_local(async move {
+			let result = open_js_rpc(connect, genesis_hash, endpoint).await;
+			if let Err(Ok(connection)) = result_tx.send(result) {
+				connection.close();
+			}
+		});
+		result_rx
+			.await
+			.map_err(|_| host_error("JSON-RPC connection open cancelled".into()))?
+	})
+}
+
+async fn open_js_rpc(
+	connect: Function,
+	genesis_hash: [u8; 32],
+	endpoint: Option<String>,
+) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
+	let private_rpc = endpoint.is_some();
+	let (response_tx, response_rx) = mpsc::unbounded::<String>();
+	let on_response_tx = response_tx.clone();
+	let on_response = Closure::wrap(Box::new(move |json: JsValue| match json.as_string() {
+		Some(json) => {
+			let _ = on_response_tx.unbounded_send(json);
+		},
+		None => web_sys::console::error_1(&JsValue::from_str(
+			"JSON-RPC onResponse expected a JSON string; dropping non-string value",
+		)),
+	}) as Box<dyn FnMut(JsValue)>);
+	let on_closed_tx = response_tx.clone();
+	let on_closed = Closure::wrap(Box::new(move || {
+		on_closed_tx.close_channel();
+	}) as Box<dyn FnMut()>);
+	let mut args = vec![JsValue::from_str(&format!("0x{}", hex::encode(genesis_hash)))];
+	if let Some(endpoint) = endpoint {
+		args.push(JsValue::from_str(&endpoint));
+	}
+	args.push(on_response.as_ref().clone());
+	args.push(on_closed.as_ref().clone());
+	let returned = call_js_function(&connect, &args).map_err(host_error)?;
+	let resolved = await_optional_promise(returned).await.map_err(host_error)?;
+	if resolved.is_null() || resolved.is_undefined() {
+		return Err(host_error("JSON-RPC provider returned no connection".into()));
+	}
+	let close_fn = Reflect::get(&resolved, &JsValue::from_str("close"))
+		.map_err(|_| host_error("JSON-RPC connection must return { send, close }".into()))?
+		.dyn_into::<Function>()
+		.map_err(|_| host_error("JSON-RPC connection.close must be a function".into()))?;
+	let send_fn = Reflect::get(&resolved, &JsValue::from_str("send"))
+		.ok()
+		.and_then(|send| send.dyn_into::<Function>().ok());
+	let Some(send_fn) = send_fn else {
+		let _ = close_fn.call0(&JsValue::NULL);
+		return Err(host_error("JSON-RPC connection.send must be a function".into()));
+	};
+	Ok(Box::new(JsCallbackJsonRpcConnection {
+		send_fn: SendWrapper::new(send_fn),
+		close_fn: SendWrapper::new(close_fn),
+		closed: AtomicBool::new(false),
+		private_rpc,
+		_on_response: SendWrapper::new(on_response),
+		_on_closed: SendWrapper::new(on_closed),
+		response_tx,
+		response_rx: std::sync::Mutex::new(Some(response_rx)),
+	}))
 }
 
 // Account, signing, and statement-store flows live in the Rust core itself.
@@ -304,23 +474,43 @@ struct JsCallbackJsonRpcConnection {
 	send_fn: SendWrapper<Function>,
 	close_fn: SendWrapper<Function>,
 	closed: AtomicBool,
+	private_rpc: bool,
 	/// Closure must outlive the connection so JS keeps a live ref to the
 	/// response sink. Dropped together with the rest of the struct.
 	_on_response: SendWrapper<Closure<dyn FnMut(JsValue)>>,
+<<<<<<< ours
 	/// Sender half of the responses channel, kept to end the stream when a
 	/// send fails.
 	responses_close: mpsc::UnboundedSender<String>,
+||||||| base
+=======
+	_on_closed: SendWrapper<Closure<dyn FnMut()>>,
+	response_tx: mpsc::UnboundedSender<String>,
+>>>>>>> theirs
 	response_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<String>>>,
 }
 
 impl JsonRpcConnection for JsCallbackJsonRpcConnection {
 	fn send(&self, request: String) {
+		if self.closed.load(Ordering::Acquire) || self.response_tx.is_closed() {
+			return;
+		}
 		let arg = JsValue::from_str(&request);
 		if let Err(err) = self.send_fn.call1(&JsValue::NULL, &arg) {
+<<<<<<< ours
 			web_sys::console::error_1(&err);
 			// The request is lost, so end the response stream and let the
 			// client fail what it is still waiting on.
 			self.responses_close.close_channel();
+||||||| base
+			web_sys::console::error_1(&err);
+=======
+			if self.private_rpc {
+				web_sys::console::error_1(&JsValue::from_str("HOP send failed"));
+			} else {
+				web_sys::console::error_1(&err);
+			}
+>>>>>>> theirs
 			self.close();
 		}
 	}
@@ -345,6 +535,7 @@ impl JsonRpcConnection for JsCallbackJsonRpcConnection {
 		if self.closed.swap(true, Ordering::AcqRel) {
 			return;
 		}
+		self.response_tx.close_channel();
 		let _ = self.close_fn.call0(&JsValue::NULL);
 	}
 }
@@ -453,6 +644,24 @@ fn invoke_optional_bytes_return(
 	})
 }
 
+fn invoke_optional_string_return(
+	fn_: &Function,
+	args: Vec<JsValue>,
+) -> impl Future<Output = Result<Option<String>, String>> + Send {
+	let fn_ = fn_.clone();
+	SendWrapper::new(async move {
+		let returned = call_js_function(&fn_, &args)?;
+		let resolved = await_optional_promise(returned).await?;
+		if resolved.is_null() || resolved.is_undefined() {
+			return Ok(None);
+		}
+		resolved
+			.as_string()
+			.map(Some)
+			.ok_or_else(|| "callback must resolve to string, null or undefined".to_string())
+	})
+}
+
 fn decode_bytes<T: Decode>(bytes: Vec<u8>, message: &str) -> Result<T, String> {
 	T::decode(&mut bytes.as_slice()).map_err(|_| message.to_string())
 }
@@ -500,7 +709,7 @@ fn get_optional_function(callbacks: &JsValue, name: &str) -> Result<Option<Funct
 		.map_err(|_| JsValue::from_str(&format!("callbacks.{name} must be a function")))
 }
 
-/// Both stubs below are built from Rust closures rather than from source text:
+/// Callback defaults are built from Rust closures rather than from source text:
 /// `Function::new_no_args` compiles a string the way `eval` does, which a
 /// Content-Security-Policy without `unsafe-eval` blocks even where it still
 /// allows WebAssembly. They run at startup for every host, so a source-string
@@ -508,6 +717,12 @@ fn get_optional_function(callbacks: &JsValue, name: &str) -> Result<Option<Funct
 /// stands in for.
 fn noop_function() -> Function {
 	Closure::<dyn Fn()>::new(|| {}).into_js_value().unchecked_into()
+}
+
+fn absent_optional_callback() -> Function {
+	Closure::<dyn Fn() -> JsValue>::new(|| JsValue::UNDEFINED)
+		.into_js_value()
+		.unchecked_into()
 }
 
 /// Stand-in for a callback of an optional capability the host left out. The
@@ -599,7 +814,25 @@ fn signing_host_config_from_js(
 ) -> Result<SigningHostConfig, JsValue> {
 	let host = get_required_object(value, "host", "runtimeConfig.host")?;
 	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
+<<<<<<< ours
 	SigningHostConfig::new(
+||||||| base
+	let people = get_required_object(value, "people", "runtimeConfig.people")?;
+	let bulletin = get_required_object(value, "bulletin", "runtimeConfig.bulletin")?;
+	let asset_hub = get_required_object(value, "assetHub", "runtimeConfig.assetHub")?;
+	let network_suffix =
+		get_required_string_at(value, "networkSuffix", "runtimeConfig.networkSuffix")?;
+
+	SigningHostConfig::new(
+=======
+	let people = get_required_object(value, "people", "runtimeConfig.people")?;
+	let bulletin = get_required_object(value, "bulletin", "runtimeConfig.bulletin")?;
+	let asset_hub = get_required_object(value, "assetHub", "runtimeConfig.assetHub")?;
+	let network_suffix =
+		get_required_string_at(value, "networkSuffix", "runtimeConfig.networkSuffix")?;
+
+	let mut config = SigningHostConfig::new(
+>>>>>>> theirs
 		HostInfo {
 			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
 			icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
@@ -624,7 +857,10 @@ fn signing_host_config_from_js(
 		},
 		stack,
 	)
-	.map_err(runtime_config_validation_to_js)
+	.map_err(runtime_config_validation_to_js)?;
+	config.coinage_instance_id =
+		get_optional_u32_at(value, "coinageInstanceId", "runtimeConfig.coinageInstanceId")?;
+	Ok(config)
 }
 
 fn product_context_from_js(value: &JsValue) -> Result<ProductContext, JsValue> {
@@ -734,6 +970,7 @@ fn get_optional_string_at(
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a string")))
 }
 
+<<<<<<< ours
 fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Option<bool>, JsValue> {
 	let property = Reflect::get(value, &JsValue::from_str(name))?;
 	if property.is_null() || property.is_undefined() {
@@ -743,6 +980,22 @@ fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Optio
 		.as_bool()
 		.map(Some)
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a boolean")))
+||||||| base
+=======
+#[cfg(feature = "wasm-signing-host")]
+fn get_optional_u32_at(value: &JsValue, name: &str, path: &str) -> Result<Option<u32>, JsValue> {
+	let property = Reflect::get(value, &JsValue::from_str(name))?;
+	if property.is_null() || property.is_undefined() {
+		return Ok(None);
+	}
+	property
+		.as_f64()
+		.filter(|number| {
+			number.is_finite() && number.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(number)
+		})
+		.map(|number| Some(number as u32))
+		.ok_or_else(|| JsValue::from_str(&format!("{path} must be an unsigned 32-bit integer")))
+>>>>>>> theirs
 }
 
 fn get_required_string_at(value: &JsValue, name: &str, path: &str) -> Result<String, JsValue> {
@@ -899,6 +1152,137 @@ struct WasmCoreInner {
 	disposing: Cell<bool>,
 }
 
+<<<<<<< ours
+||||||| base
+struct WasmPlatformAdapters {
+	platform: Arc<WasmPlatform>,
+	chat_platform: Option<Arc<dyn ChatPlatform>>,
+	contacts_platform: Option<Arc<dyn ContactsPlatform>>,
+	status_host: Option<Arc<dyn PermissionStatusHost>>,
+	pocket_platform: Option<Arc<dyn PocketPlatform>>,
+	game_platform: Option<Arc<dyn GamePlatform>>,
+	scanner_platform: Option<Arc<dyn ScannerPlatform>>,
+}
+
+/// Build the platform and the optional capability adapters supplied by the host.
+fn wasm_platform(bridge: Arc<JsBridge>) -> WasmPlatformAdapters {
+	let has_chat = bridge.has_chat();
+	let has_contacts = bridge.has_contacts();
+	let has_permission_status = bridge.has_permission_status();
+	let has_pocket = bridge.has_pocket();
+	let has_game = bridge.has_game();
+	let has_scanner = bridge.has_scanner();
+	let platform = Arc::new(WasmPlatform::new(bridge));
+	let chat = has_chat.then(|| platform.clone() as Arc<dyn ChatPlatform>);
+	let contacts = has_contacts.then(|| platform.clone() as Arc<dyn ContactsPlatform>);
+	let status = has_permission_status.then(|| platform.clone() as Arc<dyn PermissionStatusHost>);
+	let pocket = has_pocket.then(|| platform.clone() as Arc<dyn PocketPlatform>);
+	let game = has_game.then(|| platform.clone() as Arc<dyn GamePlatform>);
+	let scanner = has_scanner.then(|| platform.clone() as Arc<dyn ScannerPlatform>);
+	WasmPlatformAdapters {
+		platform,
+		chat_platform: chat,
+		contacts_platform: contacts,
+		status_host: status,
+		pocket_platform: pocket,
+		game_platform: game,
+		scanner_platform: scanner,
+	}
+}
+
+=======
+struct WasmPlatformAdapters {
+	platform: Arc<WasmPlatform>,
+	chat_platform: Option<Arc<dyn ChatPlatform>>,
+	contacts_platform: Option<Arc<dyn ContactsPlatform>>,
+	status_host: Option<Arc<dyn PermissionStatusHost>>,
+	pocket_platform: Option<Arc<dyn PocketPlatform>>,
+	profile_platform: Option<Arc<dyn ProfilePlatform>>,
+	#[cfg(feature = "wasm-signing-host")]
+	identity_backend_host: Option<Arc<dyn IdentityBackendHost>>,
+	#[cfg(feature = "wasm-signing-host")]
+	native_wallet: Option<Arc<dyn CoinageWalletHost>>,
+	game_platform: Option<Arc<dyn GamePlatform>>,
+	scanner_platform: Option<Arc<dyn ScannerPlatform>>,
+}
+
+/// Build the platform and the optional capability adapters supplied by the host.
+fn wasm_platform(bridge: Arc<JsBridge>) -> WasmPlatformAdapters {
+	let has_chat = bridge.has_chat();
+	let has_contacts = bridge.has_contacts();
+	let has_permission_status = bridge.has_permission_status();
+	let has_pocket = bridge.has_pocket();
+	let has_profile = bridge.has_profile();
+	#[cfg(feature = "wasm-signing-host")]
+	let has_identity_backend = bridge.has_identity_backend();
+	#[cfg(feature = "wasm-signing-host")]
+	let has_native_wallet = bridge.has_coinage_wallet();
+	let has_game = bridge.has_game();
+	let has_scanner = bridge.has_scanner();
+	let platform = Arc::new(WasmPlatform::new(bridge));
+	let chat = has_chat.then(|| platform.clone() as Arc<dyn ChatPlatform>);
+	let contacts = has_contacts.then(|| platform.clone() as Arc<dyn ContactsPlatform>);
+	let status = has_permission_status.then(|| platform.clone() as Arc<dyn PermissionStatusHost>);
+	let pocket = has_pocket.then(|| platform.clone() as Arc<dyn PocketPlatform>);
+	let profile = has_profile.then(|| platform.clone() as Arc<dyn ProfilePlatform>);
+	#[cfg(feature = "wasm-signing-host")]
+	let identity_backend =
+		has_identity_backend.then(|| platform.clone() as Arc<dyn IdentityBackendHost>);
+	#[cfg(feature = "wasm-signing-host")]
+	let native_wallet = has_native_wallet.then(|| platform.clone() as Arc<dyn CoinageWalletHost>);
+	let game = has_game.then(|| platform.clone() as Arc<dyn GamePlatform>);
+	WasmPlatformAdapters {
+		platform: platform.clone(),
+		chat_platform: chat,
+		contacts_platform: contacts,
+		status_host: status,
+		pocket_platform: pocket,
+		profile_platform: profile,
+		#[cfg(feature = "wasm-signing-host")]
+		identity_backend_host: identity_backend,
+		#[cfg(feature = "wasm-signing-host")]
+		native_wallet,
+		game_platform: game,
+		scanner_platform: has_scanner.then(|| platform.clone() as Arc<dyn ScannerPlatform>),
+	}
+}
+
+fn connection_adapters_from_js(
+	callbacks: Option<&JsValue>,
+) -> Result<Option<crate::host_core::ConnectionAdapters>, JsValue> {
+	let Some(callbacks) = callbacks.filter(|value| !value.is_null() && !value.is_undefined())
+	else {
+		return Ok(None);
+	};
+	let WasmPlatformAdapters {
+		platform,
+		chat_platform,
+		contacts_platform,
+		status_host,
+		pocket_platform,
+		profile_platform,
+		game_platform,
+		scanner_platform,
+		..
+	} = wasm_platform(Arc::new(JsBridge::from_js(callbacks)?));
+	Ok(Some(crate::host_core::ConnectionAdapters {
+		platform,
+		chat_platform,
+		contacts_platform,
+		permission_status: status_host,
+		// One-use grants belong to this execution, not the shared host.
+		permission_grants: Arc::default(),
+		pocket_platform,
+		profile_platform,
+		game_platform,
+		scanner_platform,
+		expanded_card: None,
+		chat: Arc::new(crate::runtime::ActionChannel::chat()),
+		renderer: Arc::new(crate::runtime::ActionChannel::renderer()),
+	}))
+}
+
+>>>>>>> theirs
 /// Forwards every worker transition request to the host's
 /// `requestWorkerTransition(productId, transition)` callback, and a worker
 /// that keeps crashing to its optional `workerCrashing(productId, crashes)`.
@@ -949,6 +1333,7 @@ fn install_worker_controller(
 	Ok(())
 }
 
+<<<<<<< ours
 fn acquire_worker<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
 	if let Some(product_id) = worker_reference_id(product_id) {
 		runtime.worker_ledger().acquire(&product_id);
@@ -975,6 +1360,11 @@ fn worker_exited<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
 		Ok(product_id) => runtime.worker_exited(&product_id),
 		Err(error) => tracing::warn!(%error, "worker exit for an id that is not a product id"),
 	}
+||||||| base
+=======
+fn receiving_error_to_js(error: crate::latest::HostNotificationReceivingError) -> JsValue {
+	js_sys::Error::new(&format!("background receiving: {error:?}")).into()
+>>>>>>> theirs
 }
 
 /// JS-callable handle to a long-lived pairing-host runtime shared by product
@@ -988,6 +1378,178 @@ pub struct WasmPairingHostRuntime {
 
 #[wasm_bindgen]
 impl WasmPairingHostRuntime {
+	/// All durable registrations as SCALE `Vec<ReceivingRegistration>`.
+	#[wasm_bindgen(js_name = receivingPending)]
+	pub async fn receiving_pending(&self) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.pending()
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Acknowledge the exact durable local revision synchronized by transport.
+	#[wasm_bindgen(js_name = receivingSynchronized)]
+	pub async fn receiving_synchronized(
+		&self,
+		product_id: String,
+		revision: u64,
+	) -> Result<bool, JsValue> {
+		self.runtime
+			.receiving()
+			.synchronized(&product_id, revision)
+			.await
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Verify source chain/channel/topics and all candidates; returns SCALE `Vec<ReceivingEvent>`.
+	#[wasm_bindgen(js_name = receivingIngest)]
+	pub async fn receiving_ingest(
+		&self,
+		product_id: String,
+		revision: u64,
+		watch_id: String,
+		actual_genesis: String,
+		actual_channel: String,
+		actual_topics: Vec<String>,
+		frame: Vec<u8>,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.ingest(
+				&product_id,
+				revision,
+				watch_id,
+				actual_genesis,
+				actual_channel,
+				actual_topics,
+				frame,
+			)
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Authenticate a raw SCALE statement; returns SCALE `Vec<ReceivingEvent>`.
+	#[wasm_bindgen(js_name = receivingIngestStatement)]
+	pub async fn receiving_ingest_statement(
+		&self,
+		product_id: String,
+		revision: u64,
+		watch_id: String,
+		actual_genesis: String,
+		statement: Vec<u8>,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.ingest_statement(&product_id, revision, watch_id, actual_genesis, statement)
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Reserve display after grace and revalidation; returns SCALE `Option<ReceivingEvent>`.
+	#[wasm_bindgen(js_name = receivingPrepareDisplay)]
+	pub async fn receiving_prepare_display(
+		&self,
+		product_id: String,
+		revision: u64,
+		event_id: String,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.prepare_display(&product_id, revision, event_id)
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Validate a click without enqueueing activation; returns SCALE `Option<ReceivingEvent>`.
+	#[wasm_bindgen(js_name = receivingValidateActivation)]
+	pub async fn receiving_validate_activation(
+		&self,
+		product_id: String,
+		revision: u64,
+		event_id: String,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.validate_activation(&product_id, revision, event_id)
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Confirm actual platform display, not ingestion or transport acknowledgement.
+	#[wasm_bindgen(js_name = receivingConfirmDisplay)]
+	pub async fn receiving_confirm_display(
+		&self,
+		product_id: String,
+		revision: u64,
+		event_id: String,
+	) -> Result<(), JsValue> {
+		self.runtime
+			.receiving()
+			.confirm_display(&product_id, revision, event_id)
+			.await
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Clear a reservation only after explicit platform display failure.
+	#[wasm_bindgen(js_name = receivingCancelDisplay)]
+	pub async fn receiving_cancel_display(
+		&self,
+		product_id: String,
+		revision: u64,
+		event_id: String,
+	) -> Result<(), JsValue> {
+		self.runtime
+			.receiving()
+			.cancel_display(&product_id, revision, event_id)
+			.await
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Resolve a click under current authority; returns SCALE `Option<ReceivingEvent>`.
+	#[wasm_bindgen(js_name = receivingActivate)]
+	pub async fn receiving_activate(
+		&self,
+		product_id: String,
+		revision: u64,
+		event_id: String,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.activate(&product_id, revision, event_id)
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Revoke locally without waiting for remote transport.
+	#[wasm_bindgen(js_name = receivingRevoke)]
+	pub async fn receiving_revoke(&self, product_id: String) -> Result<(), JsValue> {
+		self.runtime
+			.receiving()
+			.revoke(&product_id)
+			.await
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Queue synchronization after durable provider-token rotation.
+	#[wasm_bindgen(js_name = receivingMarkTransportChanged)]
+	pub async fn receiving_mark_transport_changed(
+		&self,
+		product_id: String,
+	) -> Result<(), JsValue> {
+		self.runtime
+			.receiving()
+			.mark_transport_changed(&product_id)
+			.await
+			.map_err(receiving_error_to_js)
+	}
+
 	/// Keep preimage submissions in the core instead of the Bulletin chain.
 	///
 	/// For a test host whose wallet answers allowances in-page: the Bulletin
@@ -1010,6 +1572,7 @@ impl WasmPairingHostRuntime {
 	) -> Result<WasmPairingHostRuntime, JsValue> {
 		console_error_panic_hook::set_once();
 		crate::logging::init();
+<<<<<<< ours
 		require_host_config(&host_config)?;
 		let platform = WasmPlatform::from_callbacks(&callbacks)?;
 		let spawner = Spawner::default();
@@ -1017,15 +1580,76 @@ impl WasmPairingHostRuntime {
 		let host_config = pairing_host_config_from_js(&host_config, stack)?;
 		let runtime = HostRuntime::<PairingHost>::with_platforms(
 			platform.clone(),
+||||||| base
+		let bridge = Arc::new(JsBridge::from_js(&callbacks)?);
+		let WasmPlatformAdapters {
+			platform,
+			chat_platform,
+			contacts_platform,
+			status_host,
+			pocket_platform,
+			game_platform,
+			scanner_platform,
+		} = wasm_platform(bridge);
+		let spawner: Spawner = Arc::new(|fut| {
+			wasm_bindgen_futures::spawn_local(fut);
+		});
+		let host_config = pairing_host_config_from_js(&host_config)?;
+		let runtime = PairingHostRuntime::with_platforms(
+			platform,
+=======
+		let bridge = Arc::new(JsBridge::from_js(&callbacks)?);
+		let WasmPlatformAdapters {
+			platform,
+			chat_platform,
+			contacts_platform,
+			status_host,
+			pocket_platform,
+			profile_platform,
+			game_platform,
+			scanner_platform,
+			..
+		} = wasm_platform(bridge);
+		let spawner: Spawner = Arc::new(|fut| {
+			wasm_bindgen_futures::spawn_local(fut);
+		});
+		let host_config = pairing_host_config_from_js(&host_config)?;
+		let runtime = PairingHostRuntime::with_platforms(
+			platform,
+>>>>>>> theirs
 			host_config,
 			spawner.clone(),
 			platform.chat(),
 			platform.contacts(),
 		);
+<<<<<<< ours
 		platform.install_on(&runtime, &callbacks)?;
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
 			start_refresh(refresh, &callbacks, &spawner)?;
+||||||| base
+		if let Some(status_host) = status_host {
+			runtime.set_permission_status_host(status_host);
+		}
+		if let Some(pocket_platform) = pocket_platform {
+			runtime.set_pocket_platform(pocket_platform);
+		}
+		if let Some(game_platform) = game_platform {
+			runtime.set_game_platform(game_platform);
+=======
+		if let Some(status_host) = status_host {
+			runtime.set_permission_status_host(status_host);
+		}
+		if let Some(pocket_platform) = pocket_platform {
+			runtime.set_pocket_platform(pocket_platform);
+		}
+
+		if let Some(profile_platform) = profile_platform {
+			runtime.set_profile_platform(profile_platform);
+		}
+		if let Some(game_platform) = game_platform {
+			runtime.set_game_platform(game_platform);
+>>>>>>> theirs
 		}
 		Ok(Self { runtime, stack_refresh })
 	}
@@ -1050,18 +1674,23 @@ impl WasmPairingHostRuntime {
 	}
 
 	/// Build one product-scoped runtime from this pairing host runtime.
+	/// Optional platform callbacks are execution-local; shared authority stays here.
 	#[wasm_bindgen(js_name = productRuntime)]
 	pub fn product_runtime(
 		&self,
 		product: JsValue,
 		core_callbacks: JsValue,
+		platform_callbacks: Option<JsValue>,
 	) -> Result<WasmProductRuntime, JsValue> {
 		let product = product_context_from_js(&product)?;
 		let channel = CoreChannel::from_js(&core_callbacks)?;
 		let debug_emit = get_optional_function(&core_callbacks, "debugEmit")?;
 		let channel_id = product.product_id.to_string();
 		let sink = Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
-		let runtime = self.runtime.product_runtime(product, sink);
+		let runtime = match connection_adapters_from_js(platform_callbacks.as_ref())? {
+			Some(adapters) => self.runtime.product_runtime_with(product, adapters, sink),
+			None => self.runtime.product_runtime(product, sink),
+		};
 		if let Some(debug_emit) = debug_emit {
 			runtime.set_debug_sink(
 				ChannelId(channel_id),
@@ -1146,6 +1775,12 @@ impl WasmPairingHostRuntime {
 	#[wasm_bindgen(js_name = notifyContactsChanged)]
 	pub fn notify_contacts_changed(&self) {
 		self.runtime.notify_contacts_changed();
+	}
+
+	/// Pairing hosts cannot expose the signing host's private Chat roster.
+	#[wasm_bindgen(js_name = getNativeChatContacts)]
+	pub async fn get_native_chat_contacts(&self) -> Result<JsValue, JsValue> {
+		Err(JsValue::from_str("native Chat contacts are unsupported on a pairing host"))
 	}
 
 	/// Read a permission authorization status for a product.
@@ -1247,6 +1882,12 @@ pub fn has_trusted_remote_permissions_for_wasm(raw_product_id: String) -> bool {
 pub fn describe_core_storage_key_for_wasm(encoded: Vec<u8>) -> Result<JsValue, JsValue> {
 	let description = crate::platform::describe_core_storage_key(&encoded)
 		.map_err(|error| JsValue::from_str(&error.to_string()))?;
+	core_storage_description_to_js(description)
+}
+
+fn core_storage_description_to_js(
+	description: crate::platform::CoreStorageKeyDescription,
+) -> Result<JsValue, JsValue> {
 	let value = js_sys::Object::new();
 	Reflect::set(&value, &JsValue::from_str("kind"), &JsValue::from_str(description.kind))?;
 	if let Some(owner) = description.owner {
@@ -1258,6 +1899,48 @@ pub fn describe_core_storage_key_for_wasm(encoded: Vec<u8>) -> Result<JsValue, J
 		};
 		Reflect::set(&value, &JsValue::from_str(name), &JsValue::from_str(&owner))?;
 	}
+	Ok(value.into())
+}
+
+/// Read strict historical ownership metadata for cleanup, never permission authority.
+#[wasm_bindgen(js_name = describeEpoca026CoreStorageKey)]
+pub fn describe_epoca026_core_storage_key_for_wasm(encoded: Vec<u8>) -> Result<JsValue, JsValue> {
+	let description = crate::platform::epoca026::describe_epoca026_core_storage_key(&encoded)
+		.map_err(|error| JsValue::from_str(&error.to_string()))?;
+	let value = js_sys::Object::new();
+	Reflect::set(&value, &JsValue::from_str("kind"), &JsValue::from_str(description.kind))?;
+	if let Some(product_id) = description.product_id {
+		Reflect::set(&value, &JsValue::from_str("productId"), &JsValue::from_str(&product_id))?;
+	}
+	Ok(value.into())
+}
+
+/// Convert only a strictly decoded Epoca 0.26 key; retired permission grants are rejected.
+#[wasm_bindgen(js_name = migrateEpoca026CoreStorageKey)]
+pub fn migrate_epoca026_core_storage_key_for_wasm(encoded: Vec<u8>) -> Result<JsValue, JsValue> {
+	let migrated = crate::platform::epoca026::migrate_epoca026_core_storage_key(&encoded)
+		.map_err(|error| JsValue::from_str(&error.to_string()))?;
+	let value = js_sys::Object::new();
+	Reflect::set(
+		&value,
+		&JsValue::from_str("key"),
+		&Uint8Array::from(migrated.current_encoded_key.as_slice()),
+	)?;
+	let legacy = js_sys::Object::new();
+	Reflect::set(
+		&legacy,
+		&JsValue::from_str("kind"),
+		&JsValue::from_str(migrated.legacy_description.kind),
+	)?;
+	if let Some(product_id) = migrated.legacy_description.product_id {
+		Reflect::set(&legacy, &JsValue::from_str("productId"), &JsValue::from_str(&product_id))?;
+	}
+	Reflect::set(&value, &JsValue::from_str("legacyDescription"), &legacy)?;
+	Reflect::set(
+		&value,
+		&JsValue::from_str("description"),
+		&core_storage_description_to_js(migrated.current_description)?,
+	)?;
 	Ok(value.into())
 }
 
@@ -1288,6 +1971,178 @@ impl WasmSigningHostRuntime {
 	#[wasm_bindgen(js_name = setGrantAllowancesUnchecked)]
 	pub fn set_grant_allowances_unchecked(&self, granted: bool) {
 		self.runtime.set_grant_allowances_unchecked(granted);
+	}
+
+	/// All durable registrations as SCALE `Vec<ReceivingRegistration>`.
+	#[wasm_bindgen(js_name = receivingPending)]
+	pub async fn receiving_pending(&self) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.pending()
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Acknowledge the exact durable local revision synchronized by transport.
+	#[wasm_bindgen(js_name = receivingSynchronized)]
+	pub async fn receiving_synchronized(
+		&self,
+		product_id: String,
+		revision: u64,
+	) -> Result<bool, JsValue> {
+		self.runtime
+			.receiving()
+			.synchronized(&product_id, revision)
+			.await
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Verify source chain/channel/topics and all candidates; returns SCALE `Vec<ReceivingEvent>`.
+	#[wasm_bindgen(js_name = receivingIngest)]
+	pub async fn receiving_ingest(
+		&self,
+		product_id: String,
+		revision: u64,
+		watch_id: String,
+		actual_genesis: String,
+		actual_channel: String,
+		actual_topics: Vec<String>,
+		frame: Vec<u8>,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.ingest(
+				&product_id,
+				revision,
+				watch_id,
+				actual_genesis,
+				actual_channel,
+				actual_topics,
+				frame,
+			)
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Authenticate a raw SCALE statement; returns SCALE `Vec<ReceivingEvent>`.
+	#[wasm_bindgen(js_name = receivingIngestStatement)]
+	pub async fn receiving_ingest_statement(
+		&self,
+		product_id: String,
+		revision: u64,
+		watch_id: String,
+		actual_genesis: String,
+		statement: Vec<u8>,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.ingest_statement(&product_id, revision, watch_id, actual_genesis, statement)
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Reserve display after grace and revalidation; returns SCALE `Option<ReceivingEvent>`.
+	#[wasm_bindgen(js_name = receivingPrepareDisplay)]
+	pub async fn receiving_prepare_display(
+		&self,
+		product_id: String,
+		revision: u64,
+		event_id: String,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.prepare_display(&product_id, revision, event_id)
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Validate a click without enqueueing activation; returns SCALE `Option<ReceivingEvent>`.
+	#[wasm_bindgen(js_name = receivingValidateActivation)]
+	pub async fn receiving_validate_activation(
+		&self,
+		product_id: String,
+		revision: u64,
+		event_id: String,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.validate_activation(&product_id, revision, event_id)
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Confirm actual platform display, not ingestion or transport acknowledgement.
+	#[wasm_bindgen(js_name = receivingConfirmDisplay)]
+	pub async fn receiving_confirm_display(
+		&self,
+		product_id: String,
+		revision: u64,
+		event_id: String,
+	) -> Result<(), JsValue> {
+		self.runtime
+			.receiving()
+			.confirm_display(&product_id, revision, event_id)
+			.await
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Clear a reservation only after explicit platform display failure.
+	#[wasm_bindgen(js_name = receivingCancelDisplay)]
+	pub async fn receiving_cancel_display(
+		&self,
+		product_id: String,
+		revision: u64,
+		event_id: String,
+	) -> Result<(), JsValue> {
+		self.runtime
+			.receiving()
+			.cancel_display(&product_id, revision, event_id)
+			.await
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Resolve a click under current authority; returns SCALE `Option<ReceivingEvent>`.
+	#[wasm_bindgen(js_name = receivingActivate)]
+	pub async fn receiving_activate(
+		&self,
+		product_id: String,
+		revision: u64,
+		event_id: String,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.receiving()
+			.activate(&product_id, revision, event_id)
+			.await
+			.map(|value| value.encode())
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Revoke locally without waiting for remote transport.
+	#[wasm_bindgen(js_name = receivingRevoke)]
+	pub async fn receiving_revoke(&self, product_id: String) -> Result<(), JsValue> {
+		self.runtime
+			.receiving()
+			.revoke(&product_id)
+			.await
+			.map_err(receiving_error_to_js)
+	}
+
+	/// Queue synchronization after durable provider-token rotation.
+	#[wasm_bindgen(js_name = receivingMarkTransportChanged)]
+	pub async fn receiving_mark_transport_changed(
+		&self,
+		product_id: String,
+	) -> Result<(), JsValue> {
+		self.runtime
+			.receiving()
+			.mark_transport_changed(&product_id)
+			.await
+			.map_err(receiving_error_to_js)
 	}
 
 	/// The product's hard-subtree public key, derived from the active session
@@ -1340,6 +2195,7 @@ impl WasmSigningHostRuntime {
 	) -> Result<WasmSigningHostRuntime, JsValue> {
 		console_error_panic_hook::set_once();
 		crate::logging::init();
+<<<<<<< ours
 		require_host_config(&host_config)?;
 		let platform = WasmPlatform::from_callbacks(&callbacks)?;
 		let spawner = Spawner::default();
@@ -1347,15 +2203,91 @@ impl WasmSigningHostRuntime {
 		let host_config = signing_host_config_from_js(&host_config, stack)?;
 		let runtime = HostRuntime::<SigningHost>::with_platforms(
 			platform.clone(),
+||||||| base
+		let bridge = Arc::new(JsBridge::from_js(&callbacks)?);
+		let WasmPlatformAdapters {
+			platform,
+			chat_platform,
+			contacts_platform,
+			status_host,
+			pocket_platform,
+			game_platform,
+			scanner_platform,
+		} = wasm_platform(bridge);
+		let spawner: Spawner = Arc::new(|fut| {
+			wasm_bindgen_futures::spawn_local(fut);
+		});
+		let host_config = signing_host_config_from_js(&host_config)?;
+		let runtime = SigningHostRuntime::with_platforms(
+			platform,
+=======
+		let bridge = Arc::new(JsBridge::from_js(&callbacks)?);
+		let WasmPlatformAdapters {
+			platform,
+			chat_platform,
+			contacts_platform,
+			status_host,
+			pocket_platform,
+			profile_platform,
+			identity_backend_host,
+			native_wallet,
+			game_platform,
+			scanner_platform,
+		} = wasm_platform(bridge);
+		let spawner: Spawner = Arc::new(|fut| {
+			wasm_bindgen_futures::spawn_local(fut);
+		});
+		let host_config = signing_host_config_from_js(&host_config)?;
+		let runtime = SigningHostRuntime::with_platforms(
+			platform,
+>>>>>>> theirs
 			host_config,
+<<<<<<< ours
 			spawner.clone(),
 			platform.chat(),
 			platform.contacts(),
+||||||| base
+			spawner,
+			chat_platform,
+			contacts_platform,
+=======
+			spawner,
+			chat_platform,
+			contacts_platform,
+			native_wallet,
+>>>>>>> theirs
 		);
+<<<<<<< ours
 		platform.install_on(&runtime, &callbacks)?;
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
 			start_refresh(refresh, &callbacks, &spawner)?;
+||||||| base
+		if let Some(status_host) = status_host {
+			runtime.set_permission_status_host(status_host);
+		}
+		if let Some(pocket_platform) = pocket_platform {
+			runtime.set_pocket_platform(pocket_platform);
+		}
+		if let Some(game_platform) = game_platform {
+			runtime.set_game_platform(game_platform);
+=======
+		if let Some(identity_backend_host) = identity_backend_host {
+			runtime.set_identity_backend_host(identity_backend_host);
+		}
+		if let Some(profile_platform) = profile_platform {
+			runtime.set_profile_platform(profile_platform);
+		}
+		if let Some(status_host) = status_host {
+			runtime.set_permission_status_host(status_host);
+		}
+		if let Some(pocket_platform) = pocket_platform {
+			runtime.set_pocket_platform(pocket_platform);
+		}
+
+		if let Some(game_platform) = game_platform {
+			runtime.set_game_platform(game_platform);
+>>>>>>> theirs
 		}
 		Ok(Self { runtime, stack_refresh })
 	}
@@ -1380,16 +2312,21 @@ impl WasmSigningHostRuntime {
 	}
 
 	/// Build one product-scoped runtime from this signing host.
+	/// Optional platform callbacks are execution-local; shared authority stays here.
 	#[wasm_bindgen(js_name = productRuntime)]
 	pub fn product_runtime(
 		&self,
 		product: JsValue,
 		core_callbacks: JsValue,
+		platform_callbacks: Option<JsValue>,
 	) -> Result<WasmProductRuntime, JsValue> {
 		let product = product_context_from_js(&product)?;
 		let channel = CoreChannel::from_js(&core_callbacks)?;
 		let sink = Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
-		let runtime = self.runtime.product_runtime(product, sink);
+		let runtime = match connection_adapters_from_js(platform_callbacks.as_ref())? {
+			Some(adapters) => self.runtime.product_runtime_with(product, adapters, sink),
+			None => self.runtime.product_runtime(product, sink),
+		};
 		Ok(WasmProductRuntime::from_parts(runtime, channel.dispose))
 	}
 
@@ -1397,6 +2334,61 @@ impl WasmSigningHostRuntime {
 	#[wasm_bindgen(js_name = disconnectSession)]
 	pub async fn disconnect_session(&self) {
 		self.runtime.disconnect_session().await;
+	}
+
+	/// Import an existing iOS-compatible Lite Person key into RFC-0024 state.
+	#[wasm_bindgen(js_name = ensureLegacyLitePersonProvider)]
+	pub async fn ensure_legacy_lite_person_provider(
+		&self,
+		people_chain_id: Vec<u8>,
+		owner: String,
+	) -> Result<(), JsValue> {
+		let people_chain_id: [u8; 32] = people_chain_id
+			.try_into()
+			.map_err(|_| JsValue::from_str("People chain id must be exactly 32 bytes"))?;
+		self.runtime
+			.ensure_legacy_lite_person_provider(people_chain_id, &product_id_from_js(&owner)?)
+			.await
+			.map_err(JsValue::from)
+	}
+
+	/// Pre-warm PGAS through the canonical SmartContractAllowance claim.
+	#[wasm_bindgen(js_name = prewarmSmartContractAllowance)]
+	pub async fn prewarm_smart_contract_allowance(
+		&self,
+		product_id: String,
+		derivation_index: Vec<u8>,
+	) -> Result<(), JsValue> {
+		let derivation_index = decode_bytes(derivation_index, "invalid SCALE DerivationIndex")
+			.map_err(GenericError::from)?;
+		self.runtime
+			.prewarm_smart_contract_allowance(&product_id_from_js(&product_id)?, derivation_index)
+			.await
+			.map_err(JsValue::from)
+	}
+
+	/// Tell the runtime that the host's contact list changed, so cached
+	/// handles are dropped and the next resolution reads the list.
+	#[wasm_bindgen(js_name = notifyContactsChanged)]
+	pub fn notify_contacts_changed(&self) {
+		self.runtime.notify_contacts_changed();
+	}
+
+	/// Read the active local session's X25519 chat identity private key.
+	#[wasm_bindgen(js_name = sessionChatIdentityKey)]
+	pub fn session_chat_identity_key(&self) -> Option<Vec<u8>> {
+		self.runtime.session_chat_identity_key().map(|key| key.to_vec())
+	}
+
+	/// Read this browser's X25519 encryption secret, generating and persisting
+	/// it on first read.
+	#[wasm_bindgen(js_name = deviceEncryptionKey)]
+	pub async fn device_encryption_key(&self) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.device_encryption_key()
+			.await
+			.map(|key| key.to_vec())
+			.map_err(JsValue::from)
 	}
 
 	/// Activate a wallet-local session from raw BIP-39 entropy.
@@ -1419,15 +2411,91 @@ impl WasmSigningHostRuntime {
 		Ok(())
 	}
 
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution reads the list.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
+	/// Capture an opaque activation fence and its UID account.
+	#[wasm_bindgen(js_name = localIdentityContext)]
+	pub fn local_identity_context(&self) -> Result<JsValue, JsValue> {
+		let context = self.runtime.local_identity_context().map_err(JsValue::from)?;
+		let json = serde_json::to_string(&context)
+			.map_err(|error| JsValue::from_str(&error.to_string()))?;
+		js_sys::JSON::parse(&json)
 	}
 
+	/// Return the UID public key followed by its native sr25519 backend-auth proof.
+	#[wasm_bindgen(js_name = localIdentityAuthProof)]
+	pub fn local_identity_auth_proof(
+		&self,
+		activation_id: String,
+		challenge: Vec<u8>,
+	) -> Result<Vec<u8>, JsValue> {
+		self.runtime
+			.local_identity_auth_proof(&activation_id, &challenge)
+			.map_err(JsValue::from)
+	}
+
+	/// Build registration JSON without exporting entropy or implementing proofs in JavaScript.
+	#[wasm_bindgen(js_name = localLiteRegistrationBody)]
+	pub async fn local_lite_registration_body(
+		&self,
+		activation_id: String,
+		username_base: String,
+		verifier: Vec<u8>,
+	) -> Result<String, JsValue> {
+		let verifier = verifier
+			.as_slice()
+			.try_into()
+			.map_err(|_| JsValue::from_str("attester must be 32 bytes"))?;
+		self.runtime
+			.local_lite_registration_body(&activation_id, &username_base, verifier)
+			.await
+			.map_err(JsValue::from)
+	}
+
+	/// Install freshly verified dotNS metadata only for the captured local activation.
+	#[wasm_bindgen(js_name = refreshLocalIdentity)]
+	pub async fn refresh_local_identity(&self, activation_id: String) -> Result<JsValue, JsValue> {
+		let identity = self
+			.runtime
+			.refresh_local_identity_for(&activation_id)
+			.await
+			.map_err(JsValue::from)?;
+		let json = serde_json::to_string(&identity)
+			.map_err(|error| JsValue::from_str(&error.to_string()))?;
+		js_sys::JSON::parse(&json)
+	}
+
+<<<<<<< ours
 	/// Revoke one product's grants from the current local activation and
 	/// clear the values it wrote to product storage.
+||||||| base
+	/// Revoke one product's grants from the current local activation.
+=======
+	/// Read finalized allowance state for this activation; never allocate or sign.
+	#[wasm_bindgen(js_name = getWalletAllowanceSnapshot)]
+	pub async fn get_wallet_allowance_snapshot(
+		&self,
+		activation_id: String,
+		product_ids: Vec<String>,
+	) -> Result<JsValue, JsValue> {
+		let snapshot = self
+			.runtime
+			.get_wallet_allowance_snapshot(&activation_id, product_ids)
+			.await
+			.map_err(JsValue::from)?;
+		let json = serde_json::to_string(&snapshot)
+			.map_err(|error| JsValue::from_str(&error.to_string()))?;
+		js_sys::JSON::parse(&json)
+	}
+
+	/// Read the active signing wallet's trusted native Chat directory for host UI.
+	#[wasm_bindgen(js_name = getNativeChatContacts)]
+	pub async fn get_native_chat_contacts(&self) -> Result<JsValue, JsValue> {
+		let snapshot = self.runtime.get_native_chat_contacts().await.map_err(JsValue::from)?;
+		let json = serde_json::to_string(&snapshot)
+			.map_err(|error| JsValue::from_str(&error.to_string()))?;
+		js_sys::JSON::parse(&json)
+	}
+	/// Revoke one product's grants from the current local activation.
+>>>>>>> theirs
 	#[wasm_bindgen(js_name = clearProductState)]
 	pub async fn clear_product_state(&self, raw_product_id: String) -> Result<(), JsValue> {
 		self.runtime.clear_product_state(&product_id_from_js(&raw_product_id)?).await?;
@@ -1631,6 +2699,7 @@ impl WasmProductRuntime {
 		let channel = CoreChannel::from_js(&callbacks)?;
 		let frame_sink =
 			Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
+<<<<<<< ours
 		let spawner = Spawner::default();
 		let (stack, _no_refresh) = stack_from_js(&runtime_config, platform.clone()).await?;
 		let (host_config, product) = runtime_config_from_js(&runtime_config, stack)?;
@@ -1642,6 +2711,81 @@ impl WasmProductRuntime {
 			platform.contacts(),
 		);
 		platform.install_on(&pairing, &callbacks)?;
+||||||| base
+		let WasmPlatformAdapters {
+			platform,
+			chat_platform,
+			contacts_platform,
+			status_host,
+			pocket_platform,
+			game_platform,
+			scanner_platform,
+		} = wasm_platform(bridge);
+		let spawner: Spawner = Arc::new(|fut| {
+			wasm_bindgen_futures::spawn_local(fut);
+		});
+		let (host_config, product) = runtime_config_from_js(&runtime_config)?;
+		// The optional adapters install on the host runtime the product hangs
+		// off, not on the product runtime itself.
+		let pairing =
+			PairingHostRuntime::with_chat_platform(platform, host_config, spawner, chat_platform);
+		if let Some(status_host) = status_host {
+			pairing.set_permission_status_host(status_host);
+		}
+		if let Some(pocket_platform) = pocket_platform {
+			pairing.set_pocket_platform(pocket_platform);
+		}
+		if let Some(game_platform) = game_platform {
+			pairing.set_game_platform(game_platform);
+		}
+		if let Some(scanner_platform) = scanner_platform {
+			pairing.set_scanner_platform(scanner_platform);
+		}
+		if let Some(contacts_platform) = contacts_platform {
+			pairing.set_contacts_platform(contacts_platform);
+		}
+		install_worker_controller(pairing.worker_ledger(), &callbacks)?;
+=======
+		let WasmPlatformAdapters {
+			platform,
+			chat_platform,
+			contacts_platform,
+			status_host,
+			pocket_platform,
+			profile_platform,
+			game_platform,
+			scanner_platform,
+			..
+		} = wasm_platform(bridge);
+		let spawner: Spawner = Arc::new(|fut| {
+			wasm_bindgen_futures::spawn_local(fut);
+		});
+		let (host_config, product) = runtime_config_from_js(&runtime_config)?;
+		// The optional adapters install on the host runtime the product hangs
+		// off, not on the product runtime itself.
+		let pairing =
+			PairingHostRuntime::with_chat_platform(platform, host_config, spawner, chat_platform);
+		if let Some(status_host) = status_host {
+			pairing.set_permission_status_host(status_host);
+		}
+		if let Some(pocket_platform) = pocket_platform {
+			pairing.set_pocket_platform(pocket_platform);
+		}
+
+		if let Some(profile_platform) = profile_platform {
+			pairing.set_profile_platform(profile_platform);
+		}
+		if let Some(game_platform) = game_platform {
+			pairing.set_game_platform(game_platform);
+		}
+		if let Some(scanner_platform) = scanner_platform {
+			pairing.set_scanner_platform(scanner_platform);
+		}
+		if let Some(contacts_platform) = contacts_platform {
+			pairing.set_contacts_platform(contacts_platform);
+		}
+		install_worker_controller(pairing.worker_ledger(), &callbacks)?;
+>>>>>>> theirs
 		let core = pairing.product_runtime(product, frame_sink);
 		Ok(Self::from_parts(core, channel.dispose))
 	}
@@ -1842,4 +2986,37 @@ impl WasmRendererSubscription {
 			abort.abort();
 		}
 	}
+}
+
+/// Resolve the PGAS asset identifier from supplied Asset Hub metadata.
+#[wasm_bindgen(js_name = pgasAssetId)]
+pub fn pgas_asset_id(metadata_scale: Vec<u8>) -> Result<u32, JsValue> {
+	let metadata =
+		crate::runtime::statement_allowance::extension::Metadata::decode(&metadata_scale)
+			.map_err(|error| JsValue::from_str(&error.to_string()))?;
+	metadata
+		.constant_u32("Pgas", "PgasAssetId")
+		.map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+/// Build the Asset Hub Assets.Account storage key for PGAS.
+#[wasm_bindgen(js_name = pgasAssetAccountKey)]
+pub fn pgas_asset_account_key(asset_id: u32, account_id_hex: String) -> Result<String, JsValue> {
+	let account = parse_hex32(&account_id_hex).map_err(|error| JsValue::from_str(&error))?;
+	Ok(format!(
+		"0x{}",
+		hex::encode(crate::runtime::statement_allowance::pgas::pgas_balance_key(
+			asset_id, &account
+		))
+	))
+}
+
+/// Decode the leading u128 balance from an Assets AssetAccount.
+#[wasm_bindgen(js_name = pgasDecodeAssetAccountBalance)]
+pub fn pgas_decode_asset_account_balance(value_hex: String) -> Result<String, JsValue> {
+	let raw = value_hex.strip_prefix("0x").unwrap_or(&value_hex);
+	let value = hex::decode(raw).map_err(|error| JsValue::from_str(&error.to_string()))?;
+	crate::runtime::statement_allowance::pgas::decode_asset_account_balance(&value)
+		.map(|balance| balance.to_string())
+		.map_err(|error| JsValue::from_str(&error.to_string()))
 }

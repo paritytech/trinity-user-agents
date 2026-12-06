@@ -1,3 +1,7 @@
+#![allow(
+	clippy::double_must_use,
+	reason = "async-trait generates must_use futures for async trait methods"
+)]
 // The pairing-flow future nests the chain, SSO and identity futures deeply
 // enough that proving the tree's auto traits exceeds the default limit.
 #![recursion_limit = "256"]
@@ -26,6 +30,9 @@
 // `truapi`, the way code outside it does.
 extern crate self as truapi;
 
+// Fork modules name `alloc` paths so their payloads stay portable.
+extern crate alloc;
+
 use core::{
 	convert::Infallible,
 	fmt,
@@ -47,6 +54,7 @@ mod product_id;
 pub use product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError};
 pub mod v01;
 pub mod v02;
+pub mod v03;
 pub mod versioned;
 
 /// A 32-byte value, passed as plain bytes on FFI surfaces. Version-neutral:
@@ -75,31 +83,36 @@ pub mod latest {
 	use crate::versioned::Versioned;
 
 	pub use crate::v01::{
-		AllocatableResource, AllocationOutcome, Arrangement, Background, BlendingMode, BorderStyle,
-		BoxProps, ButtonProps, ButtonVariant, ChainIdentifier, ChatAction, ChatActionLayout,
-		ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile, ChatMedia,
-		ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
-		CodeFormat, ColorToken, ColumnProps, ContactHandle, ContactPickOutcome, ContentAlignment,
-		ContextualAlias, DerivationIndex, Dimensions, FUNDING_DEPOSIT_URI_MAX_BYTES,
-		FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS, FundingAssignment, FundingCancelAnswer,
-		FundingCancelDecision, FundingDeposit, FundingDetail, FundingDirection, FundingFact,
-		FundingFailure, FundingFrameOutcome, FundingFrameTarget, FundingInboundUpdate,
-		FundingOutboundUpdate, FundingPayout, FundingQuote, FundingQuoteAnswer, FundingQuoteAsk,
-		FundingQuoteRefusal, FundingRail, FundingReceived, FundingUpdate, GenericError,
-		HorizontalAlignment, HostPlatform, HostSignPayloadData, HostWorkerOperationError, ImageFit,
-		ImageProps, ImageRef, ImageSource, MaterialFailure, MaterialInstance, MaterialsProps,
-		Modifier, NFT_PURSE_MAX_NAME_BYTES, NftPurseCheque, NftPurseChequeDestination,
-		NftPurseChequeId, NftPurseChequeRecipient, NftPurseChequeRecord, NftPurseClearedItem,
+		AllocatableResource, AllocationOutcome, Arrangement, AvatarRect, Background, BlendingMode,
+		BorderStyle, BoxProps, ButtonProps, ButtonVariant, ChainIdentifier, ChatAction,
+		ChatActionLayout, ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile,
+		ChatMedia, ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
+		CodeFormat, ColorToken, ColumnProps, ContactHandle, ContactLabelSlot,
+		ContactPickManyOutcome, ContactPickOutcome, ContentAlignment, ContextualAlias,
+		DerivationIndex, Dimensions, FUNDING_DEPOSIT_URI_MAX_BYTES, FUNDING_DETAIL_MAX_BYTES,
+		FUNDING_DETAIL_MAX_CHARS, FundingAssignment, FundingCancelAnswer, FundingCancelDecision,
+		FundingDeposit, FundingDetail, FundingDirection, FundingFact, FundingFailure,
+		FundingFrameOutcome, FundingFrameTarget, FundingInboundUpdate, FundingOutboundUpdate,
+		FundingPayout, FundingQuote, FundingQuoteAnswer, FundingQuoteAsk, FundingQuoteRefusal,
+		FundingRail, FundingReceived, FundingUpdate, GenericError, HorizontalAlignment,
+		HostNotificationReceiptResult, HostNotificationReceiverStatus, HostPlatform,
+		HostSignPayloadData, HostWorkerOperationError, ImageFit, ImageProps, ImageRef, ImageSource,
+		JAM_PEER_TRANSPORT_MAX_BUFFERED_BYTES_PER_CONNECTION, JAM_PEER_TRANSPORT_MAX_CONNECTIONS,
+		JAM_PEER_TRANSPORT_MAX_MESSAGE_BYTES, JAM_PEER_TRANSPORT_MAX_STREAMS_PER_CONNECTION,
+		JamPeerTransportEvent, MaterialFailure, MaterialInstance, MaterialsProps, Modifier,
+		NFT_PURSE_MAX_NAME_BYTES, NftPurseCheque, NftPurseChequeDestination, NftPurseChequeId,
+		NftPurseChequeRecipient, NftPurseChequeRecord, NftPurseClearedItem,
 		NftPurseClearingReference, NftPurseId, NftPurseIdempotencyKey, NftPurseInfoPage,
 		NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel, NftPursePurse,
 		NftPurseReceiveKey, NftPurseStatus, OperationStartedResult, Parameter, PaymentTopUpSource,
 		PocketCard, ProductAccount, ProductAccountId, ProductProofContext, RawPayload,
-		RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
-		RingLocation, RingLocationJunction, RingVrfKeyDisclosure, RowProps, RuntimeApi,
-		RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size, Statement,
-		StatementProof, StatementTopic, StorageQueryItem, StorageQueryType, StorageResultItem,
-		TextFieldProps, TextProps, ThemeName, ThemeVariant, TxPayloadExtension, TypographyStyle,
-		VerticalAlignment, VrfSignature, X25519PublicKey,
+		ReceivingEvent, ReceivingEventKind, ReceivingReceiptKind, ReceivingWatch,
+		RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError, RingLocation,
+		RingLocationJunction, RingVrfKeyDisclosure, RowProps, RuntimeApi, RuntimeSpec, RuntimeType,
+		ScanOutcome, Shape, SignedStatement, Size, Statement, StatementProof, StatementTopic,
+		StorageQueryItem, StorageQueryType, StorageResultItem, TextFieldProps, TextProps, ThemeName,
+		ThemeVariant, TxPayloadExtension, TypographyStyle, VerticalAlignment, VrfSignature,
+		X25519PublicKey,
 	};
 
 	pub use crate::v02::{
@@ -109,7 +122,19 @@ pub mod latest {
 		ChatPreviewReaction, ChatReactionDetail, ChatReactionSummary, ChatReply, ChatReplyPreview,
 		ChatResource, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig, ChatRoomFooter,
 		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, ChatUserAction,
+		HostNativeChatAcknowledgment, HostNativeChatAttachment, HostNativeChatAttachmentKind,
+		HostNativeChatAttachmentMetadata, HostNativeChatAttachmentState, HostNativeChatDevice,
+		HostNativeChatInvitation, HostNativeChatMessages, HostNativeChatPayment,
+		HostNativeChatPaymentDirection, HostNativeChatPaymentFailure, HostNativeChatPaymentState,
+		HostNativeChatPeer, HostNativeChatPeerDevice, HostNativeChatRichMessage,
+		HostNativeChatRichMessageKind, OwnAvatarSlot, ProfileAudience, ProfileContact,
 		RenderContext,
+	};
+
+	pub use crate::v03::{
+		ContactAvatarSlot, HostNativeChatBinding, HostNativeChatMigrationInvitation,
+		HostNativeChatOpenPage, HostNativeChatOpened, HostNativeChatPrepared, HostNativeChatRoute,
+		HostNativeChatStatePage,
 	};
 
 	pub use crate::versioned::{
@@ -120,6 +145,7 @@ pub mod latest {
 		pocket::latest::*, preimage::latest::*, renderer::latest::*,
 		resource_allocation::latest::*, scanner::latest::*, signing::latest::*,
 		statement_store::latest::*, system::latest::*, theme::latest::*, worker::latest::*,
+		jam_peer_transport::latest::*, profile::latest::*,
 	};
 
 	/// Latest payload type of a versioned envelope.
@@ -420,6 +446,7 @@ cfg_select! {
 		pub mod host_logic;
 		mod host_rpc_client;
 		mod interrupt;
+		pub mod jam_peer_transport;
 		pub mod logging;
 		pub mod platform;
 		mod protocol_error;
@@ -540,6 +567,10 @@ cfg_select! {
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
+		};
+		pub use runtime::{
+			LocalIdentity, LocalIdentityContext, NativeChatContact, NativeChatContactsSnapshot,
+			WalletAllowanceSnapshot,
 		};
 		pub use unix_time::current_unix_millis;
 

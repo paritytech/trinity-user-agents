@@ -29,7 +29,7 @@ use std::{
 
 use parity_scale_codec::{Decode, Encode};
 
-use truapi::{CallError, ProductId, v01};
+use truapi::{CallError, ProductId, v01, versioned::account};
 
 use truapi::{
 	TrUApiCore,
@@ -89,6 +89,92 @@ fn dispatch(core: &TrUApiCore, frame: ProtocolMessage) -> ProtocolMessage {
 	let response_bytes = futures::executor::block_on(core.receive_from_product(&encoded))
 		.expect("dispatcher emitted a response frame");
 	ProtocolMessage::decode(&mut &response_bytes[..]).expect("decode response")
+}
+
+#[test]
+fn notification_activation_requests_cannot_select_foreign_scope() {
+	use truapi::versioned::notifications::{
+		NotificationActivationAcknowledgeError, NotificationActivationAcknowledgeRequest,
+		NotificationActivationAcknowledgeResponse, NotificationActivationEventsError,
+		NotificationActivationEventsRequest, NotificationActivationEventsResponse,
+	};
+
+	let core = make_core();
+	let requests = [
+		(8, NotificationActivationEventsRequest::V1.encode()),
+		(
+			9,
+			NotificationActivationAcknowledgeRequest::V1(
+				v01::NotificationActivationAcknowledgeRequest { sequence: 42 },
+			)
+			.encode(),
+		),
+	];
+	// Only the version tag and (for acknowledgement) the sequence are input.
+	assert_eq!(requests[0].1, vec![0]);
+	assert_eq!(requests[1].1.len(), 9);
+
+	for (method_id, request) in requests {
+		let unsupported = dispatch(
+			&core,
+			ProtocolMessage {
+				request_id: format!("activation:{method_id}:unsupported"),
+				payload: Payload {
+					trait_id: 8,
+					method_id,
+					message_type: MESSAGE_TYPE_REQUEST,
+					value: request.clone(),
+				},
+			},
+		);
+		let error =
+			v01::GenericError { reason: "notification activation is unsupported".to_string() };
+		let expected = if method_id == 8 {
+			Result::<NotificationActivationEventsResponse, _>::Err(CallError::Domain(
+				NotificationActivationEventsError::V1(error),
+			))
+			.encode()
+		} else {
+			Result::<NotificationActivationAcknowledgeResponse, _>::Err(CallError::Domain(
+				NotificationActivationAcknowledgeError::V1(error),
+			))
+			.encode()
+		};
+		assert_eq!(unsupported.payload.message_type, MESSAGE_TYPE_RESPONSE);
+		assert_eq!(unsupported.payload.value, expected);
+		for foreign_scope in ["another-product.paseo", "another-account", "another-environment"] {
+			let mut value = request.clone();
+			value.extend(foreign_scope.encode());
+			let response = dispatch(
+				&core,
+				ProtocolMessage {
+					request_id: format!("activation:{method_id}:{foreign_scope}"),
+					payload: Payload {
+						trait_id: 8,
+						method_id,
+						message_type: MESSAGE_TYPE_REQUEST,
+						value,
+					},
+				},
+			);
+			assert_eq!(response.payload.message_type, MESSAGE_TYPE_RESPONSE);
+			if method_id == 8 {
+				let result = Result::<
+					NotificationActivationEventsResponse,
+					CallError<NotificationActivationEventsError>,
+				>::decode(&mut &response.payload.value[..])
+				.unwrap();
+				assert!(matches!(result, Err(CallError::MalformedFrame { .. })));
+			} else {
+				let result = Result::<
+					NotificationActivationAcknowledgeResponse,
+					CallError<NotificationActivationAcknowledgeError>,
+				>::decode(&mut &response.payload.value[..])
+				.unwrap();
+				assert!(matches!(result, Err(CallError::MalformedFrame { .. })));
+			}
+		}
+	}
 }
 
 #[test]
@@ -479,6 +565,103 @@ fn malformed_result_subscription_start_interrupts_with_malformed_frame() {
 		Err(CallError::MalformedFrame { reason }) => assert!(!reason.is_empty()),
 		other => panic!("expected MalformedFrame interrupt, got {other:?}"),
 	}
+}
+
+#[test]
+fn product_device_chat_initialize_reaches_authorization_at_method_twelve() {
+	let core = make_core();
+	let request = account::HostProductDeviceChatRequest::V2(
+		truapi::latest::HostProductDeviceChatRequest::Initialize,
+	);
+	let response = dispatch(
+		&core,
+		ProtocolMessage {
+			request_id: "p:product-device-chat".into(),
+			payload: Payload {
+				trait_id: 2,
+				method_id: 12,
+				message_type: MESSAGE_TYPE_REQUEST,
+				value: request.encode(),
+			},
+		},
+	);
+	assert_eq!(response.request_id, "p:product-device-chat");
+	assert_eq!(response.payload.trait_id, 2);
+	assert_eq!(response.payload.method_id, 12);
+	assert_eq!(response.payload.message_type, MESSAGE_TYPE_RESPONSE);
+	assert_eq!(
+		response.payload.value,
+		versioned_result_err_payload(account::HostProductDeviceChatError::V1(
+			truapi::v02::HostProductDeviceChatError::NotConnected,
+		)),
+	);
+}
+
+#[test]
+fn retired_high_level_chat_cannot_dispatch_at_method_twelve() {
+	let core = make_core();
+	let request = account::HostProductDeviceChatRequest::V1(
+		truapi::v02::HostProductDeviceChatRequest::Initialize,
+	);
+	let response = dispatch(
+		&core,
+		ProtocolMessage {
+			request_id: "p:retired-high-level-chat".into(),
+			payload: Payload {
+				trait_id: 2,
+				method_id: 12,
+				message_type: MESSAGE_TYPE_REQUEST,
+				value: request.encode(),
+			},
+		},
+	);
+	let result = Result::<
+		account::HostProductDeviceChatResponse,
+		CallError<account::HostProductDeviceChatError>,
+	>::decode(&mut response.payload.value.as_slice())
+	.expect("retired request remains decodable");
+	assert!(matches!(result, Err(CallError::HostFailure { .. })));
+}
+
+#[test]
+fn retired_raw_chat_method_cannot_dispatch() {
+	let core = make_core();
+	// The retired V1 Identity request was [V1, Identity, ProductAccountId].
+	// Keep a valid historical payload so rejection cannot be a decode failure.
+	let mut raw_identity = vec![0, 4];
+	v01::ProductAccountId {
+		dot_ns_identifier: "chat.dot".parse().expect("valid product id"),
+		derivation_index: v01::DerivationIndex::Index(0),
+	}
+	.encode_to(&mut raw_identity);
+	let response = dispatch(
+		&core,
+		ProtocolMessage {
+			request_id: "p:retired-chat".into(),
+			payload: Payload {
+				trait_id: 2,
+				method_id: 11,
+				message_type: MESSAGE_TYPE_REQUEST,
+				value: raw_identity,
+			},
+		},
+	);
+	assert_eq!(
+		response,
+		ProtocolMessage {
+			request_id: "p:retired-chat".into(),
+			payload: Payload {
+				trait_id: PROTOCOL_ERROR_TRAIT_ID,
+				method_id: PROTOCOL_ERROR_METHOD_ID,
+				message_type: MESSAGE_TYPE_RESPONSE,
+				value: VersionedProtocolError::V1(ProtocolErrorV1::UnsupportedMessage {
+					trait_id: 2,
+					method_id: 11,
+				})
+				.encode(),
+			},
+		},
+	);
 }
 
 /// A chain follow that cannot reach its provider must end with the failure,

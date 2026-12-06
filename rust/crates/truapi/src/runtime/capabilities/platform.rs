@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use crate::platform::{ExecutableKind, PermissionAuthorizationStatus};
 use futures::StreamExt;
+use parity_scale_codec::{Decode, Encode};
 use tracing::{instrument, warn};
 use truapi::{
 	CallContext, CallError, Subscription,
 	api::{LocalStorage, Locale, Notifications, Permissions, System, Theme, Worker},
-	latest,
+	latest, v01,
 	versioned::{
+		IntoLatest,
 		local_storage::{
 			HostLocalStorageChangeItem, HostLocalStorageClearError, HostLocalStorageClearRequest,
 			HostLocalStorageClearResponse, HostLocalStorageReadError, HostLocalStorageReadRequest,
@@ -17,11 +19,25 @@ use truapi::{
 			HostLocalStorageSubscribeRequest, HostLocalStorageWriteError,
 			HostLocalStorageWriteRequest, HostLocalStorageWriteResponse,
 		},
-		locale::{HostLocaleSubscribeError, HostLocaleSubscribeItem, HostLocaleSubscribeRequest},
+		locale::{
+			HostLocaleLocalizeTimestampsError, HostLocaleLocalizeTimestampsRequest,
+			HostLocaleLocalizeTimestampsResponse, HostLocaleSubscribeError,
+			HostLocaleSubscribeItem, HostLocaleSubscribeRequest,
+		},
 		notifications::{
-			HostPushNotificationCancelError, HostPushNotificationCancelRequest,
-			HostPushNotificationCancelResponse, HostPushNotificationError,
-			HostPushNotificationRequest, HostPushNotificationResponse,
+			HostNotificationAcknowledgeReceiverEventRequest,
+			HostNotificationAcknowledgeReceiverEventResponse,
+			HostNotificationDisableReceiverRequest, HostNotificationDisableReceiverResponse,
+			HostNotificationReceiverEventsRequest, HostNotificationReceiverEventsResponse,
+			HostNotificationReceiverStatusRequest, HostNotificationReceiverStatusResponse,
+			HostNotificationReceivingError, HostNotificationRecordReceiptRequest,
+			HostNotificationRecordReceiptResponse, HostNotificationReplaceReceiverRequest,
+			HostNotificationReplaceReceiverResponse, HostPushNotificationCancelError,
+			HostPushNotificationCancelRequest, HostPushNotificationCancelResponse,
+			HostPushNotificationError, HostPushNotificationRequest, HostPushNotificationResponse,
+			NotificationActivationAcknowledgeError, NotificationActivationAcknowledgeRequest,
+			NotificationActivationAcknowledgeResponse, NotificationActivationEventsError,
+			NotificationActivationEventsRequest, NotificationActivationEventsResponse,
 		},
 		permissions::{
 			HostDevicePermissionError, HostDevicePermissionRequest, HostDevicePermissionResponse,
@@ -460,6 +476,39 @@ impl<H: AccountHolder> Theme for ProductRuntimeHost<H> {
 
 #[async_trait::async_trait]
 impl<H: AccountHolder> Locale for ProductRuntimeHost<H> {
+	#[instrument(skip_all, fields(runtime.method = "locale.localize_timestamps"))]
+	async fn localize_timestamps(
+		&self,
+		_cx: &CallContext,
+		request: HostLocaleLocalizeTimestampsRequest,
+	) -> Result<HostLocaleLocalizeTimestampsResponse, CallError<HostLocaleLocalizeTimestampsError>>
+	{
+		let request = request.into_latest();
+		if request.timestamps_ms.len() > 128 ||
+			request.timestamps_ms.iter().any(|timestamp| *timestamp > 253_402_300_799_999) ||
+			request.language_tag.is_empty() ||
+			request.time_zone.is_empty()
+		{
+			return Err(CallError::Domain(HostLocaleLocalizeTimestampsError::V1(
+				truapi::latest::GenericError {
+					reason: "Invalid local time conversion request".into(),
+				},
+			)));
+		}
+		let count = request.timestamps_ms.len();
+		let response = self
+			.connection
+			.platform
+			.localize_timestamps(request)
+			.await
+			.map_err(|error| CallError::Domain(HostLocaleLocalizeTimestampsError::V1(error)))?;
+		if response.timestamps.len() != count {
+			return Err(CallError::HostFailure {
+				reason: "Host returned an incomplete local time conversion".into(),
+			});
+		}
+		Ok(HostLocaleLocalizeTimestampsResponse::V1(response))
+	}
 	#[instrument(skip_all, fields(runtime.method = "locale.subscribe"))]
 	async fn subscribe(
 		&self,
@@ -480,8 +529,59 @@ impl<H: AccountHolder> Locale for ProductRuntimeHost<H> {
 	}
 }
 
-// `Notifications` delegates to the platform so hosts can own scheduling and
-// cancellation while the core preserves the typed TrUAPI wire shape.
+// Scheduling belongs to the platform; receiving belongs to its sole resident
+// engine or explicitly forwarded external owner, never to a product lifetime.
+
+impl ProductRuntimeHost {
+	async fn forwarded_receiving<R: Decode>(
+		&self,
+		action: u8,
+		payload: Vec<u8>,
+	) -> Result<Option<R>, CallError<HostNotificationReceivingError>> {
+		let Some(bytes) = self
+			.connection
+			.platform
+			.receiver_command(self.connection.product_id().to_string(), action, payload)
+			.await
+			.map_err(|error| CallError::HostFailure { reason: error.reason })?
+		else {
+			return Ok(None);
+		};
+		let mut input = bytes.as_slice();
+		let result = Result::<R, crate::latest::HostNotificationReceivingError>::decode(&mut input)
+			.map_err(|_| CallError::HostFailure {
+				reason: "invalid receiving owner response".into(),
+			})?;
+		if !input.is_empty() {
+			return Err(CallError::HostFailure {
+				reason: "trailing receiving owner response bytes".into(),
+			});
+		}
+		result
+			.map(Some)
+			.map_err(|error| CallError::Domain(HostNotificationReceivingError::V1(error)))
+	}
+
+	async fn receiving_execution_authority(
+		&self,
+	) -> Result<crate::platform::ReceivingAuthority, CallError<HostNotificationReceivingError>> {
+		let authority = self
+			.connection
+			.platform
+			.receiver_authority(self.connection.product_id().as_str())
+			.await
+			.map_err(|error| CallError::HostFailure { reason: error.reason })?
+			.ok_or(CallError::Domain(HostNotificationReceivingError::V1(
+				crate::latest::HostNotificationReceivingError::Unsupported,
+			)))?;
+		if authority.product_id != self.connection.product_id().as_str() {
+			return Err(CallError::Domain(HostNotificationReceivingError::V1(
+				crate::latest::HostNotificationReceivingError::PermissionDenied,
+			)));
+		}
+		Ok(authority)
+	}
+}
 
 #[async_trait::async_trait]
 impl<H: AccountHolder> Notifications for ProductRuntimeHost<H> {
@@ -526,6 +626,215 @@ impl<H: AccountHolder> Notifications for ProductRuntimeHost<H> {
 			.await
 	}
 
+	async fn receiver_status(
+		&self,
+		_cx: &CallContext,
+		_request: HostNotificationReceiverStatusRequest,
+	) -> Result<HostNotificationReceiverStatusResponse, CallError<HostNotificationReceivingError>>
+	{
+		if let Some(status) = self.forwarded_receiving(2, Vec::new()).await? {
+			return Ok(HostNotificationReceiverStatusResponse::V1(status));
+		}
+		let authority = match self.receiving_execution_authority().await {
+			Ok(authority) => authority,
+			Err(CallError::Domain(HostNotificationReceivingError::V1(
+				crate::latest::HostNotificationReceivingError::Unsupported,
+			))) => {
+				return Ok(HostNotificationReceiverStatusResponse::V1(
+					crate::latest::HostNotificationReceiverStatus {
+						supported: false,
+						os_permission: false,
+						consent: false,
+						enabled: false,
+						revision: 0,
+						sync_pending: false,
+						transport_ready: false,
+					},
+				));
+			},
+			Err(error) => return Err(error),
+		};
+		self.connection
+			.services
+			.receiving
+			.for_execution(authority)
+			.status()
+			.await
+			.map(HostNotificationReceiverStatusResponse::V1)
+			.map_err(|error| CallError::Domain(HostNotificationReceivingError::V1(error)))
+	}
+
+	async fn replace_receiver(
+		&self,
+		cx: &CallContext,
+		request: HostNotificationReplaceReceiverRequest,
+	) -> Result<HostNotificationReplaceReceiverResponse, CallError<HostNotificationReceivingError>>
+	{
+		let HostNotificationReplaceReceiverRequest::V1(request) = request;
+		let status = self
+			.connection
+			.permissions_service()
+			.authorize_device(latest::HostDevicePermissionRequest::Notifications)
+			.await
+			.map_err(|error| {
+				CallError::Domain(HostNotificationReceivingError::V1(
+					crate::latest::HostNotificationReceivingError::Storage {
+						reason: format!("permission storage failed: {error:?}"),
+					},
+				))
+			})?;
+		if status != PermissionAuthorizationStatus::Authorized {
+			return Err(CallError::Domain(HostNotificationReceivingError::V1(
+				crate::latest::HostNotificationReceivingError::PermissionDenied,
+			)));
+		}
+		if let Some(reason) = cx.cancel().reason() {
+			return Err(CallError::Domain(HostNotificationReceivingError::V1(
+				crate::latest::HostNotificationReceivingError::InvalidRequest {
+					reason: format!("receiving enrollment {reason}"),
+				},
+			)));
+		}
+		if let Some(status) = self.forwarded_receiving(3, request.encode()).await? {
+			return Ok(HostNotificationReplaceReceiverResponse::V1(status));
+		}
+		let authority = self.receiving_execution_authority().await?;
+		self.connection
+			.services
+			.receiving
+			.for_execution(authority)
+			.replace(request.expected_revision, request.watches)
+			.await
+			.map(HostNotificationReplaceReceiverResponse::V1)
+			.map_err(|error| CallError::Domain(HostNotificationReceivingError::V1(error)))
+	}
+
+	async fn disable_receiver(
+		&self,
+		_cx: &CallContext,
+		request: HostNotificationDisableReceiverRequest,
+	) -> Result<HostNotificationDisableReceiverResponse, CallError<HostNotificationReceivingError>>
+	{
+		let HostNotificationDisableReceiverRequest::V1(request) = request;
+		if let Some(status) = self.forwarded_receiving(4, request.encode()).await? {
+			return Ok(HostNotificationDisableReceiverResponse::V1(status));
+		}
+		let authority = self.receiving_execution_authority().await?;
+		self.connection
+			.services
+			.receiving
+			.for_execution(authority)
+			.disable(request.expected_revision)
+			.await
+			.map(HostNotificationDisableReceiverResponse::V1)
+			.map_err(|error| CallError::Domain(HostNotificationReceivingError::V1(error)))
+	}
+
+	async fn record_receipt(
+		&self,
+		_cx: &CallContext,
+		request: HostNotificationRecordReceiptRequest,
+	) -> Result<HostNotificationRecordReceiptResponse, CallError<HostNotificationReceivingError>> {
+		let HostNotificationRecordReceiptRequest::V1(request) = request;
+		if let Some(outcome) = self.forwarded_receiving(5, request.encode()).await? {
+			return Ok(HostNotificationRecordReceiptResponse::V1(outcome));
+		}
+		let authority = self.receiving_execution_authority().await?;
+		self.connection
+			.services
+			.receiving
+			.for_execution(authority)
+			.receipt(request.revision, request.watch_id, request.event_id, request.kind)
+			.await
+			.map(HostNotificationRecordReceiptResponse::V1)
+			.map_err(|error| CallError::Domain(HostNotificationReceivingError::V1(error)))
+	}
+
+	async fn receiver_events(
+		&self,
+		_cx: &CallContext,
+		request: HostNotificationReceiverEventsRequest,
+	) -> Result<HostNotificationReceiverEventsResponse, CallError<HostNotificationReceivingError>>
+	{
+		let HostNotificationReceiverEventsRequest::V1(request) = request;
+		if let Some(events) = self.forwarded_receiving(6, request.encode()).await? {
+			return Ok(HostNotificationReceiverEventsResponse::V1(events));
+		}
+		let authority = self.receiving_execution_authority().await?;
+		self.connection
+			.services
+			.receiving
+			.for_execution(authority)
+			.events(request.after_sequence)
+			.await
+			.map(HostNotificationReceiverEventsResponse::V1)
+			.map_err(|error| CallError::Domain(HostNotificationReceivingError::V1(error)))
+	}
+
+	async fn acknowledge_receiver_event(
+		&self,
+		_cx: &CallContext,
+		request: HostNotificationAcknowledgeReceiverEventRequest,
+	) -> Result<
+		HostNotificationAcknowledgeReceiverEventResponse,
+		CallError<HostNotificationReceivingError>,
+	> {
+		let HostNotificationAcknowledgeReceiverEventRequest::V1(request) = request;
+		if let Some(()) = self.forwarded_receiving(7, request.encode()).await? {
+			return Ok(HostNotificationAcknowledgeReceiverEventResponse::V1);
+		}
+		let authority = self.receiving_execution_authority().await?;
+		self.connection
+			.services
+			.receiving
+			.for_execution(authority)
+			.acknowledge(request.sequence)
+			.await
+			.map(|()| HostNotificationAcknowledgeReceiverEventResponse::V1)
+			.map_err(|error| CallError::Domain(HostNotificationReceivingError::V1(error)))
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "notifications.activation_events"))]
+	async fn activation_events(
+		&self,
+		_cx: &CallContext,
+		request: NotificationActivationEventsRequest,
+	) -> Result<NotificationActivationEventsResponse, CallError<NotificationActivationEventsError>>
+	{
+		let NotificationActivationEventsRequest::V1 = request;
+		let events = self
+			.connection
+			.platform
+			.activation_events()
+			.await
+			.map_err(|err| CallError::Domain(NotificationActivationEventsError::V1(err)))?;
+		if events.events.len() > 32 {
+			return Err(CallError::HostFailure {
+				reason: "notification activation batch exceeds 32 events".to_string(),
+			});
+		}
+		Ok(NotificationActivationEventsResponse::V1(events))
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "notifications.acknowledge_activation"))]
+	async fn acknowledge_activation(
+		&self,
+		_cx: &CallContext,
+		request: NotificationActivationAcknowledgeRequest,
+	) -> Result<
+		NotificationActivationAcknowledgeResponse,
+		CallError<NotificationActivationAcknowledgeError>,
+	> {
+		let NotificationActivationAcknowledgeRequest::V1(
+			v01::NotificationActivationAcknowledgeRequest { sequence },
+		) = request;
+		self.connection
+			.platform
+			.acknowledge_activation(v01::NotificationActivationAcknowledgeRequest { sequence })
+			.await
+			.map(|()| NotificationActivationAcknowledgeResponse::V1)
+			.map_err(|err| CallError::Domain(NotificationActivationAcknowledgeError::V1(err)))
+	}
 	#[instrument(skip_all, fields(runtime.method = "notifications.cancel_push_notification"))]
 	async fn cancel_push_notification(
 		&self,

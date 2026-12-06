@@ -164,3 +164,45 @@ fn a_polkadot_fork_starts_the_core() {
 		Ok(polkadot_people.to_string())
 	);
 }
+
+#[test]
+fn hop_pins_are_not_inferred_from_bulletin_rpc_or_stack_namespace() {
+	let live = Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc);
+	assert_eq!(live.hop_endpoints().len(), 2);
+	assert!(
+		live.hop_endpoints()
+			.iter()
+			.all(|endpoint| endpoint.bulletin_genesis == live.genesis().bulletin)
+	);
+	assert_eq!(
+		hex::encode(live.hop_endpoints()[0].bulletin_genesis),
+		"8cfe6717dc4becfda2e13c488a1e2061ff2dfee96e7d031157f72d36716c0a22",
+	);
+	let fork = live.with_edit(|descriptor| descriptor["id"] = "paseo-next-v2-fork".into());
+	assert_eq!(fork.namespace(), live.namespace());
+	assert!(fork.hop_endpoints().is_empty());
+
+	let rerouted = live.with_chain_edit("Bulletin", |chain| {
+		chain["rpc"] = serde_json::json!(["ws://127.0.0.1:10012"]);
+	});
+	assert_eq!(rerouted.genesis().bulletin, live.genesis().bulletin);
+	assert!(rerouted.hop_endpoints().is_empty());
+	let reset = live.with_chain_edit("Bulletin", |chain| {
+		chain["genesisHash"] = format!("0x{}", "11".repeat(32)).into();
+	});
+	assert!(reset.hop_endpoints().is_empty());
+	assert!(Network::PcfDevnet.bundled_stack(ChainBackend::Rpc).hop_endpoints().is_empty());
+}
+
+#[test]
+fn preview_hop_requires_its_exact_pinned_bulletin_identity() {
+	let stack = Network::Previewnet.bundled_stack(ChainBackend::Rpc);
+	assert!(stack.hop_endpoints().is_empty());
+	let matching = stack.with_chain_edit("Bulletin", |chain| {
+		chain["genesisHash"] =
+			"0x1144acd27f0e5b2c88da7dc12c111e396983dec036ccfb42da5bbb0dd7104e89".into();
+	});
+	assert_eq!(matching.hop_endpoints().len(), 1);
+	assert_eq!(matching.hop_endpoints()[0].bulletin_genesis, matching.genesis().bulletin);
+	assert_eq!(matching.hop_endpoints()[0].ws, "wss://previewnet.substrate.dev/bulletin");
+}

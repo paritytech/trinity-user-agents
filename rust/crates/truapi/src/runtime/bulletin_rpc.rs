@@ -138,6 +138,9 @@ pub enum BulletinSubmitError {
 	/// The runtime could not determine transaction validity.
 	#[display("unknown transaction validity: {_0:?}")]
 	UnknownTransaction(#[error(not(source))] TransactionUnknown),
+	/// Finality has fallen outside the fixed mortality window.
+	#[display("Bulletin finalized checkpoint {finalized} is too old for best block {best}")]
+	MortalityCheckpointTooOld { finalized: u64, best: u64 },
 	/// The allowance account was rejected; refresh + one retry may help.
 	#[display("allowance rejected: {phase}")]
 	AllowanceRejected { phase: AllowanceRejectionPhase },
@@ -280,6 +283,11 @@ impl BulletinRpc {
 		}
 	}
 
+	/// Configured Bulletin identity, used by the allowance reader and to select trusted HOP
+	/// endpoints.
+	pub(crate) fn genesis_hash(&self) -> [u8; 32] {
+		self.genesis_hash
+	}
 	/// Open a raw RPC client over the configured Bulletin chain.
 	pub async fn client(
 		&self,
@@ -451,6 +459,15 @@ impl BulletinRpc {
 			self.enter_phase(SubmissionPhase::DryRun);
 			let birth = built.mortality.birth().number;
 			block = best_block_from(best_blocks, block, birth, SubmissionPhase::DryRun).await?;
+			// A best block past the era's death means the extrinsic was born at
+			// a finalized checkpoint the chain has left behind; it could never
+			// be included, so refuse it instead of dry-running dead bytes.
+			if block.number() >= built.mortality.death() {
+				return Err(BulletinSubmitError::MortalityCheckpointTooOld {
+					finalized: birth,
+					best: block.number(),
+				});
+			}
 			let at_block = block.at().await?;
 			let signed = at_block.tx().from_bytes(built.extrinsic.bytes().to_vec());
 			let validity = signed.validate().await?;

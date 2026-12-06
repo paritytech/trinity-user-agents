@@ -7,13 +7,13 @@
 use futures::stream::BoxStream;
 use js_sys::{Function, Uint8Array};
 use parity_scale_codec::Encode;
-use truapi::latest;
 use wasm_bindgen::JsValue;
 
 use super::{
-    WasmPlatform, call_js_function, decode_bytes, decode_js_item, get_function,
-    get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
-    invoke_optional_bytes_return, invoke_unit, missing_callback, parse_optional_bytes_item,
+    WasmPlatform, absent_optional_callback, call_js_function, decode_bytes, decode_js_item,
+    get_function, get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
+    invoke_optional_bytes_return, invoke_optional_string_return, invoke_unit, missing_callback,
+    parse_optional_bytes_item,
 };
 
 /// JS-side callbacks invoked by the wasm platform bridge. Methods with
@@ -24,7 +24,7 @@ use super::{
 /// Callbacks of an optional capability trait are replaced by a throwing
 /// stub when the host omits the group. The core never reaches them: it
 /// only holds an adapter for a capability whose `has_*` accessor is
-/// true, and answers the rest with `Unsupported`.
+/// true, and applies each omitted capability's absence behavior.
 pub struct JsBridge {
     pub auth_state_changed: Function,
     pub chain_connect: Function,
@@ -33,6 +33,7 @@ pub struct JsBridge {
     pub post_chat_message: Function,
     pub set_chat_room_footer: Function,
     pub subscribe_chat_rooms: Function,
+    pub native_coinage: Function,
     pub contacts: Function,
     pub pick_contact: Function,
     pub contact_usernames: Function,
@@ -43,10 +44,27 @@ pub struct JsBridge {
     pub feature_supported: Function,
     pub schedule_game_reminder: Function,
     pub cancel_game_reminder: Function,
+    pub allowed_hop_endpoints: Function,
+    pub hop_connect: Function,
+    pub identity_username_candidates: Function,
     pub subscribe_locale: Function,
+    pub localize_timestamps: Function,
+    pub pick_chat_files: Function,
+    pub read_chat_file: Function,
+    pub release_chat_file: Function,
+    pub begin_chat_file_export: Function,
+    pub write_chat_file_export: Function,
+    pub finish_chat_file_export: Function,
+    pub cancel_chat_file_export: Function,
     pub navigate_to: Function,
     pub push_notification: Function,
     pub cancel_notification: Function,
+    pub receiver_authority: Function,
+    pub receiver_consent: Function,
+    pub receiver_changed: Function,
+    pub receiver_command: Function,
+    pub activation_events: Function,
+    pub acknowledge_activation: Function,
     pub device_permission_status: Function,
     pub device_permission: Function,
     pub remote_permission: Function,
@@ -60,22 +78,29 @@ pub struct JsBridge {
     pub clear: Function,
     pub clear_product: Function,
     pub subscribe_storage: Function,
+    pub present_profile: Function,
+    pub present_contact_profile: Function,
+    pub place_contact_avatars: Function,
     pub scan_code: Function,
     pub subscribe_theme: Function,
     pub confirm_permission: Function,
     pub confirm_user_action: Function,
     pub chat_present: bool,
+    pub coinage_wallet_present: bool,
     pub contacts_present: bool,
     pub game_present: bool,
+    pub identity_backend_present: bool,
     pub permission_status_present: bool,
     pub pocket_present: bool,
+    pub profile_present: bool,
     pub scanner_present: bool,
 }
 
 impl JsBridge {
     pub fn from_js(callbacks: &JsValue) -> Result<Self, JsValue> {
         Ok(Self {
-            auth_state_changed: get_function(callbacks, "authStateChanged")?,
+            auth_state_changed: get_optional_function(callbacks, "authStateChanged")?
+                .unwrap_or_else(|| missing_callback("authStateChanged")),
             chain_connect: get_function(callbacks, "chainConnect")?,
             create_chat_room: get_optional_function(callbacks, "createChatRoom")?
                 .unwrap_or_else(|| missing_callback("createChatRoom")),
@@ -87,6 +112,8 @@ impl JsBridge {
                 .unwrap_or_else(|| missing_callback("setChatRoomFooter")),
             subscribe_chat_rooms: get_optional_function(callbacks, "subscribeChatRooms")?
                 .unwrap_or_else(|| missing_callback("subscribeChatRooms")),
+            native_coinage: get_optional_function(callbacks, "nativeCoinage")?
+                .unwrap_or_else(|| missing_callback("nativeCoinage")),
             contacts: get_optional_function(callbacks, "contacts")?
                 .unwrap_or_else(|| missing_callback("contacts")),
             pick_contact: get_optional_function(callbacks, "pickContact")?
@@ -96,19 +123,51 @@ impl JsBridge {
             read_core_storage: get_function(callbacks, "readCoreStorage")?,
             write_core_storage: get_function(callbacks, "writeCoreStorage")?,
             clear_core_storage: get_function(callbacks, "clearCoreStorage")?,
-            transaction_extension_versions: get_function(
+            transaction_extension_versions: get_optional_function(
                 callbacks,
                 "transactionExtensionVersions",
-            )?,
+            )?
+            .unwrap_or_else(|| missing_callback("transactionExtensionVersions")),
             feature_supported: get_function(callbacks, "featureSupported")?,
             schedule_game_reminder: get_optional_function(callbacks, "scheduleGameReminder")?
                 .unwrap_or_else(|| missing_callback("scheduleGameReminder")),
             cancel_game_reminder: get_optional_function(callbacks, "cancelGameReminder")?
                 .unwrap_or_else(|| missing_callback("cancelGameReminder")),
+            allowed_hop_endpoints: get_optional_function(callbacks, "allowedHopEndpoints")?
+                .unwrap_or_else(|| missing_callback("allowedHopEndpoints")),
+            hop_connect: get_optional_function(callbacks, "hopConnect")?
+                .unwrap_or_else(|| missing_callback("hopConnect")),
+            identity_username_candidates: get_optional_function(
+                callbacks,
+                "identityUsernameCandidates",
+            )?
+            .unwrap_or_else(|| missing_callback("identityUsernameCandidates")),
             subscribe_locale: get_function(callbacks, "subscribeLocale")?,
+            localize_timestamps: get_optional_function(callbacks, "localizeTimestamps")?
+                .unwrap_or_else(|| missing_callback("localizeTimestamps")),
+            pick_chat_files: get_function(callbacks, "pickChatFiles")?,
+            read_chat_file: get_function(callbacks, "readChatFile")?,
+            release_chat_file: get_function(callbacks, "releaseChatFile")?,
+            begin_chat_file_export: get_function(callbacks, "beginChatFileExport")?,
+            write_chat_file_export: get_function(callbacks, "writeChatFileExport")?,
+            finish_chat_file_export: get_function(callbacks, "finishChatFileExport")?,
+            cancel_chat_file_export: get_function(callbacks, "cancelChatFileExport")?,
             navigate_to: get_function(callbacks, "navigateTo")?,
             push_notification: get_function(callbacks, "pushNotification")?,
-            cancel_notification: get_function(callbacks, "cancelNotification")?,
+            cancel_notification: get_optional_function(callbacks, "cancelNotification")?
+                .unwrap_or_else(|| missing_callback("cancelNotification")),
+            receiver_authority: get_optional_function(callbacks, "receiverAuthority")?
+                .unwrap_or_else(|| absent_optional_callback()),
+            receiver_consent: get_optional_function(callbacks, "receiverConsent")?
+                .unwrap_or_else(|| missing_callback("receiverConsent")),
+            receiver_changed: get_optional_function(callbacks, "receiverChanged")?
+                .unwrap_or_else(|| missing_callback("receiverChanged")),
+            receiver_command: get_optional_function(callbacks, "receiverCommand")?
+                .unwrap_or_else(|| absent_optional_callback()),
+            activation_events: get_optional_function(callbacks, "activationEvents")?
+                .unwrap_or_else(|| missing_callback("activationEvents")),
+            acknowledge_activation: get_optional_function(callbacks, "acknowledgeActivation")?
+                .unwrap_or_else(|| missing_callback("acknowledgeActivation")),
             device_permission_status: get_optional_function(callbacks, "devicePermissionStatus")?
                 .unwrap_or_else(|| missing_callback("devicePermissionStatus")),
             device_permission: get_function(callbacks, "devicePermission")?,
@@ -125,25 +184,41 @@ impl JsBridge {
             clear: get_function(callbacks, "clear")?,
             clear_product: get_function(callbacks, "clearProduct")?,
             subscribe_storage: get_function(callbacks, "subscribeStorage")?,
+            present_profile: get_optional_function(callbacks, "presentProfile")?
+                .unwrap_or_else(|| missing_callback("presentProfile")),
+            present_contact_profile: get_optional_function(callbacks, "presentContactProfile")?
+                .unwrap_or_else(|| missing_callback("presentContactProfile")),
+            place_contact_avatars: get_optional_function(callbacks, "placeContactAvatars")?
+                .unwrap_or_else(|| missing_callback("placeContactAvatars")),
             scan_code: get_optional_function(callbacks, "scanCode")?
                 .unwrap_or_else(|| missing_callback("scanCode")),
             subscribe_theme: get_function(callbacks, "subscribeTheme")?,
-            confirm_permission: get_function(callbacks, "confirmPermission")?,
+            confirm_permission: get_optional_function(callbacks, "confirmPermission")?
+                .unwrap_or_else(|| missing_callback("confirmPermission")),
             confirm_user_action: get_function(callbacks, "confirmUserAction")?,
             chat_present: get_optional_function(callbacks, "createChatRoom")?.is_some()
                 && get_optional_function(callbacks, "registerChatBot")?.is_some()
                 && get_optional_function(callbacks, "postChatMessage")?.is_some()
                 && get_optional_function(callbacks, "setChatRoomFooter")?.is_some()
                 && get_optional_function(callbacks, "subscribeChatRooms")?.is_some(),
+            coinage_wallet_present: get_optional_function(callbacks, "nativeCoinage")?.is_some(),
             contacts_present: get_optional_function(callbacks, "contacts")?.is_some()
                 && get_optional_function(callbacks, "pickContact")?.is_some()
                 && get_optional_function(callbacks, "contactUsernames")?.is_some(),
             game_present: get_optional_function(callbacks, "scheduleGameReminder")?.is_some()
                 && get_optional_function(callbacks, "cancelGameReminder")?.is_some(),
+            identity_backend_present: get_optional_function(
+                callbacks,
+                "identityUsernameCandidates",
+            )?
+            .is_some(),
             permission_status_present: get_optional_function(callbacks, "devicePermissionStatus")?
                 .is_some(),
             pocket_present: get_optional_function(callbacks, "subscribePocketCards")?.is_some()
                 && get_optional_function(callbacks, "removePocketCard")?.is_some(),
+            profile_present: get_optional_function(callbacks, "presentProfile")?.is_some()
+                && get_optional_function(callbacks, "presentContactProfile")?.is_some()
+                && get_optional_function(callbacks, "placeContactAvatars")?.is_some(),
             scanner_present: get_optional_function(callbacks, "scanCode")?.is_some(),
         })
     }
@@ -151,6 +226,11 @@ impl JsBridge {
     /// Whether the host supplied every `chat` callback.
     pub fn has_chat(&self) -> bool {
         self.chat_present
+    }
+
+    /// Whether the host supplied every `coinage_wallet` callback.
+    pub fn has_coinage_wallet(&self) -> bool {
+        self.coinage_wallet_present
     }
 
     /// Whether the host supplied every `contacts` callback.
@@ -163,6 +243,11 @@ impl JsBridge {
         self.game_present
     }
 
+    /// Whether the host supplied every `identity_backend` callback.
+    pub fn has_identity_backend(&self) -> bool {
+        self.identity_backend_present
+    }
+
     /// Whether the host supplied every `permission_status` callback.
     pub fn has_permission_status(&self) -> bool {
         self.permission_status_present
@@ -171,6 +256,11 @@ impl JsBridge {
     /// Whether the host supplied every `pocket` callback.
     pub fn has_pocket(&self) -> bool {
         self.pocket_present
+    }
+
+    /// Whether the host supplied every `profile` callback.
+    pub fn has_profile(&self) -> bool {
+        self.profile_present
     }
 
     /// Whether the host supplied every `scanner` callback.
@@ -210,14 +300,16 @@ impl crate::platform::ChatPlatform for WasmPlatform {
         Ok(decode_bytes::<latest::ChatRoomRegistrationStatus>(
             bytes,
             "createChatRoom response did not decode",
-        )?)
+        )
+        .map_err(|reason| truapi::latest::HostChatCreateRoomError::Unknown { reason })?)
     }
 
     async fn register_chat_bot(
         &self,
         product: &crate::platform::ProductContext,
-        request: latest::HostChatRegisterBotRequest,
-    ) -> Result<latest::HostChatRegisterBotResponse, latest::HostChatRegisterBotError> {
+        request: truapi::latest::HostChatRegisterBotRequest,
+    ) -> Result<truapi::latest::HostChatRegisterBotResponse, truapi::latest::HostChatRegisterBotError>
+    {
         let bytes = invoke_bytes_return(
             &self.bridge.register_chat_bot,
             vec![
@@ -225,18 +317,21 @@ impl crate::platform::ChatPlatform for WasmPlatform {
                 Uint8Array::from(request.encode().as_slice()).into(),
             ],
         )
-        .await?;
-        Ok(decode_bytes::<latest::HostChatRegisterBotResponse>(
+        .await
+        .map_err(|reason| truapi::latest::HostChatRegisterBotError::Unknown { reason })?;
+        Ok(decode_bytes::<truapi::latest::HostChatRegisterBotResponse>(
             bytes,
             "registerChatBot response did not decode",
-        )?)
+        )
+        .map_err(|reason| truapi::latest::HostChatRegisterBotError::Unknown { reason })?)
     }
 
     async fn post_chat_message(
         &self,
         product: &crate::platform::ProductContext,
-        request: latest::HostChatPostMessageRequest,
-    ) -> Result<latest::HostChatPostMessageResponse, latest::HostChatPostMessageError> {
+        request: truapi::latest::HostChatPostMessageRequest,
+    ) -> Result<truapi::latest::HostChatPostMessageResponse, truapi::latest::HostChatPostMessageError>
+    {
         let bytes = invoke_bytes_return(
             &self.bridge.post_chat_message,
             vec![
@@ -244,18 +339,20 @@ impl crate::platform::ChatPlatform for WasmPlatform {
                 Uint8Array::from(request.encode().as_slice()).into(),
             ],
         )
-        .await?;
-        Ok(decode_bytes::<latest::HostChatPostMessageResponse>(
+        .await
+        .map_err(|reason| truapi::latest::HostChatPostMessageError::Unknown { reason })?;
+        Ok(decode_bytes::<truapi::latest::HostChatPostMessageResponse>(
             bytes,
             "postChatMessage response did not decode",
-        )?)
+        )
+        .map_err(|reason| truapi::latest::HostChatPostMessageError::Unknown { reason })?)
     }
 
     async fn set_chat_room_footer(
         &self,
         product: &crate::platform::ProductContext,
-        request: latest::HostChatSetRoomFooterRequest,
-    ) -> Result<(), latest::GenericError> {
+        request: truapi::latest::HostChatSetRoomFooterRequest,
+    ) -> Result<(), truapi::v01::GenericError> {
         invoke_unit(
             &self.bridge.set_chat_room_footer,
             vec![
@@ -270,7 +367,10 @@ impl crate::platform::ChatPlatform for WasmPlatform {
     fn subscribe_chat_rooms(
         &self,
         product: &crate::platform::ProductContext,
-    ) -> BoxStream<'static, Result<latest::HostChatListSubscribeItem, latest::GenericError>> {
+    ) -> BoxStream<
+        'static,
+        Result<truapi::latest::HostChatListSubscribeItem, truapi::v01::GenericError>,
+    > {
         invoke_js_subscription(
             &self.bridge.subscribe_chat_rooms,
             Some(Uint8Array::from(product.encode().as_slice()).into()),
@@ -280,11 +380,29 @@ impl crate::platform::ChatPlatform for WasmPlatform {
 }
 
 #[async_trait::async_trait]
+impl crate::platform::CoinageWalletHost for WasmPlatform {
+    async fn native_coinage(
+        &self,
+        request: crate::platform::NativeCoinageRequest,
+    ) -> Result<crate::platform::NativeCoinageResponse, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.native_coinage,
+            vec![Uint8Array::from(request.encode().as_slice()).into()],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::NativeCoinageResponse>(
+            bytes,
+            "nativeCoinage response did not decode",
+        )?)
+    }
+}
+
+#[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for WasmPlatform {
     async fn contacts(
         &self,
         lookup: &crate::platform::HostContactLookup,
-    ) -> Result<crate::platform::HostContactMatches, latest::GenericError> {
+    ) -> Result<crate::platform::HostContactMatches, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.contacts,
             vec![Uint8Array::from(lookup.encode().as_slice()).into()],
@@ -299,7 +417,7 @@ impl crate::platform::ContactsPlatform for WasmPlatform {
     async fn pick_contact(
         &self,
         _product: &crate::platform::ProductContext,
-    ) -> Result<crate::platform::HostContactPick, latest::GenericError> {
+    ) -> Result<crate::platform::HostContactPick, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.pick_contact,
             vec![Uint8Array::from(_product.encode().as_slice()).into()],
@@ -332,7 +450,7 @@ impl crate::platform::CoreStorage for WasmPlatform {
     async fn read_core_storage(
         &self,
         key: crate::platform::CoreStorageKey,
-    ) -> Result<Option<Vec<u8>>, latest::GenericError> {
+    ) -> Result<Option<Vec<u8>>, truapi::v01::GenericError> {
         Ok(invoke_optional_bytes_return(
             &self.bridge.read_core_storage,
             vec![Uint8Array::from(key.encode().as_slice()).into()],
@@ -345,7 +463,7 @@ impl crate::platform::CoreStorage for WasmPlatform {
         &self,
         key: crate::platform::CoreStorageKey,
         value: Vec<u8>,
-    ) -> Result<(), latest::GenericError> {
+    ) -> Result<(), truapi::v01::GenericError> {
         invoke_unit(
             &self.bridge.write_core_storage,
             vec![
@@ -360,7 +478,7 @@ impl crate::platform::CoreStorage for WasmPlatform {
     async fn clear_core_storage(
         &self,
         key: crate::platform::CoreStorageKey,
-    ) -> Result<(), latest::GenericError> {
+    ) -> Result<(), truapi::v01::GenericError> {
         invoke_unit(
             &self.bridge.clear_core_storage,
             vec![Uint8Array::from(key.encode().as_slice()).into()],
@@ -374,7 +492,7 @@ impl crate::platform::CoreStorage for WasmPlatform {
 impl crate::platform::ExtrinsicVersionHost for WasmPlatform {
     async fn transaction_extension_versions(
         &self,
-    ) -> Result<crate::platform::ExtensionVersionMap, latest::GenericError> {
+    ) -> Result<crate::platform::ExtensionVersionMap, truapi::v01::GenericError> {
         let bytes =
             invoke_bytes_return(&self.bridge.transaction_extension_versions, Vec::new()).await?;
         Ok(decode_bytes::<crate::platform::ExtensionVersionMap>(
@@ -388,17 +506,19 @@ impl crate::platform::ExtrinsicVersionHost for WasmPlatform {
 impl crate::platform::Features for WasmPlatform {
     async fn feature_supported(
         &self,
-        request: latest::HostFeatureSupportedRequest,
-    ) -> Result<latest::HostFeatureSupportedResponse, latest::GenericError> {
+        request: truapi::latest::HostFeatureSupportedRequest,
+    ) -> Result<truapi::latest::HostFeatureSupportedResponse, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.feature_supported,
             vec![Uint8Array::from(request.encode().as_slice()).into()],
         )
         .await?;
-        Ok(decode_bytes::<latest::HostFeatureSupportedResponse>(
-            bytes,
-            "featureSupported response did not decode",
-        )?)
+        Ok(
+            decode_bytes::<truapi::latest::HostFeatureSupportedResponse>(
+                bytes,
+                "featureSupported response did not decode",
+            )?,
+        )
     }
 }
 
@@ -408,7 +528,7 @@ impl crate::platform::GamePlatform for WasmPlatform {
         &self,
         product: &crate::platform::ProductContext,
         starts_at: u64,
-    ) -> Result<(), latest::GenericError> {
+    ) -> Result<(), truapi::v01::GenericError> {
         invoke_unit(
             &self.bridge.schedule_game_reminder,
             vec![
@@ -423,7 +543,7 @@ impl crate::platform::GamePlatform for WasmPlatform {
     async fn cancel_game_reminder(
         &self,
         product: &crate::platform::ProductContext,
-    ) -> Result<(), latest::GenericError> {
+    ) -> Result<(), truapi::v01::GenericError> {
         invoke_unit(
             &self.bridge.cancel_game_reminder,
             vec![Uint8Array::from(product.encode().as_slice()).into()],
@@ -433,22 +553,164 @@ impl crate::platform::GamePlatform for WasmPlatform {
     }
 }
 
+#[async_trait::async_trait]
+impl crate::platform::IdentityBackendHost for WasmPlatform {
+    async fn identity_username_candidates(
+        &self,
+        username: String,
+        people_chain_genesis_hash: [u8; 32],
+    ) -> Result<Vec<[u8; 32]>, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.identity_username_candidates,
+            vec![
+                JsValue::from_str(&username),
+                Uint8Array::from(people_chain_genesis_hash.as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<Vec<[u8; 32]>>(
+            bytes,
+            "identityUsernameCandidates response did not decode",
+        )?)
+    }
+}
+
+#[async_trait::async_trait]
 impl crate::platform::LocaleHost for WasmPlatform {
     fn subscribe_locale(
         &self,
-    ) -> BoxStream<'static, Result<latest::HostLocaleSubscribeItem, latest::GenericError>> {
+    ) -> BoxStream<
+        'static,
+        Result<truapi::latest::HostLocaleSubscribeItem, truapi::v01::GenericError>,
+    > {
         invoke_js_subscription(
             &self.bridge.subscribe_locale,
             None,
             parse_host_locale_subscribe_item_item,
         )
     }
+
+    async fn localize_timestamps(
+        &self,
+        _request: truapi::latest::HostLocaleLocalizeTimestampsRequest,
+    ) -> Result<truapi::latest::HostLocaleLocalizeTimestampsResponse, truapi::v01::GenericError>
+    {
+        let bytes = invoke_bytes_return(
+            &self.bridge.localize_timestamps,
+            vec![Uint8Array::from(_request.encode().as_slice()).into()],
+        )
+        .await?;
+        Ok(decode_bytes::<
+            truapi::latest::HostLocaleLocalizeTimestampsResponse,
+        >(
+            bytes, "localizeTimestamps response did not decode"
+        )?)
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::platform::NativeChatFilesHost for WasmPlatform {
+    async fn pick_chat_files(
+        &self,
+        request: crate::platform::NativeChatFilePickRequest,
+    ) -> Result<Vec<crate::platform::NativeChatPickedFile>, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.pick_chat_files,
+            vec![Uint8Array::from(request.encode().as_slice()).into()],
+        )
+        .await?;
+        Ok(decode_bytes::<Vec<crate::platform::NativeChatPickedFile>>(
+            bytes,
+            "pickChatFiles response did not decode",
+        )?)
+    }
+
+    async fn read_chat_file(
+        &self,
+        source_id: String,
+        offset: u64,
+        length: u32,
+    ) -> Result<Vec<u8>, truapi::v01::GenericError> {
+        Ok(invoke_bytes_return(
+            &self.bridge.read_chat_file,
+            vec![
+                JsValue::from_str(&source_id),
+                js_sys::BigInt::from(offset).into(),
+                JsValue::from_f64(f64::from(length)),
+            ],
+        )
+        .await?)
+    }
+
+    async fn release_chat_file(&self, source_id: String) -> Result<(), truapi::v01::GenericError> {
+        invoke_unit(
+            &self.bridge.release_chat_file,
+            vec![JsValue::from_str(&source_id)],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn begin_chat_file_export(
+        &self,
+        request: crate::platform::NativeChatFileExportRequest,
+    ) -> Result<Option<String>, truapi::v01::GenericError> {
+        Ok(invoke_optional_string_return(
+            &self.bridge.begin_chat_file_export,
+            vec![Uint8Array::from(request.encode().as_slice()).into()],
+        )
+        .await?)
+    }
+
+    async fn write_chat_file_export(
+        &self,
+        export_id: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<(), truapi::v01::GenericError> {
+        invoke_unit(
+            &self.bridge.write_chat_file_export,
+            vec![
+                JsValue::from_str(&export_id),
+                js_sys::BigInt::from(offset).into(),
+                Uint8Array::from(data.as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn finish_chat_file_export(
+        &self,
+        export_id: String,
+    ) -> Result<(), truapi::v01::GenericError> {
+        invoke_unit(
+            &self.bridge.finish_chat_file_export,
+            vec![JsValue::from_str(&export_id)],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn cancel_chat_file_export(
+        &self,
+        export_id: String,
+    ) -> Result<(), truapi::v01::GenericError> {
+        invoke_unit(
+            &self.bridge.cancel_chat_file_export,
+            vec![JsValue::from_str(&export_id)],
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
 impl crate::platform::Navigation for WasmPlatform {
-    async fn navigate_to(&self, url: String) -> Result<(), latest::HostNavigateToError> {
-        invoke_unit(&self.bridge.navigate_to, vec![JsValue::from_str(&url)]).await?;
+    async fn navigate_to(&self, url: String) -> Result<(), truapi::latest::HostNavigateToError> {
+        invoke_unit(&self.bridge.navigate_to, vec![JsValue::from_str(&url)])
+            .await
+            .map_err(|reason| truapi::latest::HostNavigateToError::Unknown { reason })?;
         Ok(())
     }
 }
@@ -457,23 +719,106 @@ impl crate::platform::Navigation for WasmPlatform {
 impl crate::platform::Notifications for WasmPlatform {
     async fn push_notification(
         &self,
-        notification: latest::HostPushNotificationRequest,
-    ) -> Result<latest::HostPushNotificationResponse, latest::GenericError> {
+        notification: truapi::latest::HostPushNotificationRequest,
+    ) -> Result<truapi::latest::HostPushNotificationResponse, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.push_notification,
             vec![Uint8Array::from(notification.encode().as_slice()).into()],
         )
         .await?;
-        Ok(decode_bytes::<latest::HostPushNotificationResponse>(
-            bytes,
-            "pushNotification response did not decode",
-        )?)
+        Ok(
+            decode_bytes::<truapi::latest::HostPushNotificationResponse>(
+                bytes,
+                "pushNotification response did not decode",
+            )?,
+        )
     }
 
-    async fn cancel_notification(&self, id: u32) -> Result<(), latest::GenericError> {
+    async fn cancel_notification(&self, id: u32) -> Result<(), truapi::v01::GenericError> {
         invoke_unit(
             &self.bridge.cancel_notification,
             vec![JsValue::from_f64(f64::from(id))],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn receiver_authority(
+        &self,
+        product_id: &str,
+    ) -> Result<Option<crate::platform::ReceivingAuthority>, truapi::v01::GenericError> {
+        let bytes = invoke_optional_bytes_return(
+            &self.bridge.receiver_authority,
+            vec![JsValue::from_str(&product_id)],
+            "receiverAuthority must resolve to Uint8Array, null or undefined",
+        )
+        .await?;
+        bytes
+            .map(|bytes| {
+                decode_bytes::<crate::platform::ReceivingAuthority>(
+                    bytes,
+                    "receiverAuthority response did not decode",
+                )
+                .map_err(Into::into)
+            })
+            .transpose()
+    }
+
+    async fn receiver_consent(
+        &self,
+        authority: crate::platform::ReceivingAuthority,
+        watches: Vec<truapi::v01::ReceivingWatch>,
+    ) -> Result<bool, truapi::v01::GenericError> {
+        Ok(invoke_bool(
+            &self.bridge.receiver_consent,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(watches.encode().as_slice()).into(),
+            ],
+        )
+        .await?)
+    }
+
+    async fn receiver_changed(&self) -> Result<(), truapi::v01::GenericError> {
+        invoke_unit(&self.bridge.receiver_changed, Vec::new()).await?;
+        Ok(())
+    }
+
+    async fn receiver_command(
+        &self,
+        product_id: String,
+        action: u8,
+        payload: Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, truapi::v01::GenericError> {
+        Ok(invoke_optional_bytes_return(
+            &self.bridge.receiver_command,
+            vec![
+                JsValue::from_str(&product_id),
+                JsValue::from_f64(f64::from(action)),
+                Uint8Array::from(payload.as_slice()).into(),
+            ],
+            "receiverCommand must resolve to Uint8Array, null or undefined",
+        )
+        .await?)
+    }
+
+    async fn activation_events(
+        &self,
+    ) -> Result<truapi::v01::NotificationActivations, truapi::v01::GenericError> {
+        let bytes = invoke_bytes_return(&self.bridge.activation_events, Vec::new()).await?;
+        Ok(decode_bytes::<truapi::v01::NotificationActivations>(
+            bytes,
+            "activationEvents response did not decode",
+        )?)
+    }
+
+    async fn acknowledge_activation(
+        &self,
+        request: truapi::v01::NotificationActivationAcknowledgeRequest,
+    ) -> Result<(), truapi::v01::GenericError> {
+        invoke_unit(
+            &self.bridge.acknowledge_activation,
+            vec![Uint8Array::from(request.encode().as_slice()).into()],
         )
         .await?;
         Ok(())
@@ -484,8 +829,8 @@ impl crate::platform::Notifications for WasmPlatform {
 impl crate::platform::PermissionStatusHost for WasmPlatform {
     async fn device_permission_status(
         &self,
-        request: latest::HostDevicePermissionRequest,
-    ) -> Result<crate::platform::DevicePermissionStatus, latest::GenericError> {
+        request: truapi::latest::HostDevicePermissionRequest,
+    ) -> Result<crate::platform::DevicePermissionStatus, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.device_permission_status,
             vec![Uint8Array::from(request.encode().as_slice()).into()],
@@ -503,8 +848,8 @@ impl crate::platform::Permissions for WasmPlatform {
     async fn device_permission(
         &self,
         product: &crate::platform::ProductContext,
-        request: latest::HostDevicePermissionRequest,
-    ) -> Result<crate::platform::PermissionDecision, latest::GenericError> {
+        request: truapi::latest::HostDevicePermissionRequest,
+    ) -> Result<crate::platform::PermissionDecision, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.device_permission,
             vec![
@@ -522,8 +867,8 @@ impl crate::platform::Permissions for WasmPlatform {
     async fn remote_permission(
         &self,
         product: &crate::platform::ProductContext,
-        request: latest::RemotePermissionRequest,
-    ) -> Result<crate::platform::PermissionDecision, latest::GenericError> {
+        request: truapi::latest::RemotePermissionRequest,
+    ) -> Result<crate::platform::PermissionDecision, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.remote_permission,
             vec![
@@ -544,7 +889,10 @@ impl crate::platform::PocketPlatform for WasmPlatform {
     fn subscribe_pocket_cards(
         &self,
         product: &crate::platform::ProductContext,
-    ) -> BoxStream<'static, Result<latest::HostPocketListSubscribeItem, latest::GenericError>> {
+    ) -> BoxStream<
+        'static,
+        Result<truapi::latest::HostPocketListSubscribeItem, truapi::v01::GenericError>,
+    > {
         invoke_js_subscription(
             &self.bridge.subscribe_pocket_cards,
             Some(Uint8Array::from(product.encode().as_slice()).into()),
@@ -555,8 +903,8 @@ impl crate::platform::PocketPlatform for WasmPlatform {
     async fn remove_pocket_card(
         &self,
         product: &crate::platform::ProductContext,
-        request: latest::HostPocketRemoveCardRequest,
-    ) -> Result<(), latest::HostPocketRemoveCardError> {
+        request: truapi::latest::HostPocketRemoveCardRequest,
+    ) -> Result<(), truapi::latest::HostPocketRemoveCardError> {
         invoke_unit(
             &self.bridge.remove_pocket_card,
             vec![
@@ -564,7 +912,8 @@ impl crate::platform::PocketPlatform for WasmPlatform {
                 Uint8Array::from(request.encode().as_slice()).into(),
             ],
         )
-        .await?;
+        .await
+        .map_err(|reason| truapi::latest::HostPocketRemoveCardError::Unknown { reason })?;
         Ok(())
     }
 }
@@ -573,7 +922,7 @@ impl crate::platform::PreimageHost for WasmPlatform {
     fn lookup_preimage(
         &self,
         key: [u8; 32],
-    ) -> BoxStream<'static, Result<Option<Vec<u8>>, latest::GenericError>> {
+    ) -> BoxStream<'static, Result<Option<Vec<u8>>, truapi::v01::GenericError>> {
         invoke_js_subscription(
             &self.bridge.lookup_preimage,
             Some(Uint8Array::from(key.as_slice()).into()),
@@ -588,7 +937,10 @@ impl crate::platform::ProductOperations for WasmPlatform {
         &self,
         product: &crate::platform::ProductContext,
         label: String,
-    ) -> Result<latest::HostWorkerBeginOperationResponse, latest::HostWorkerOperationError> {
+    ) -> Result<
+        truapi::latest::HostWorkerBeginOperationResponse,
+        truapi::v01::HostWorkerOperationError,
+    > {
         let bytes = invoke_bytes_return(
             &self.bridge.begin_operation,
             vec![
@@ -596,18 +948,22 @@ impl crate::platform::ProductOperations for WasmPlatform {
                 JsValue::from_str(&label),
             ],
         )
-        .await?;
-        Ok(decode_bytes::<latest::HostWorkerBeginOperationResponse>(
-            bytes,
-            "beginOperation response did not decode",
-        )?)
+        .await
+        .map_err(|reason| truapi::v01::HostWorkerOperationError::Unknown { reason })?;
+        Ok(
+            decode_bytes::<truapi::latest::HostWorkerBeginOperationResponse>(
+                bytes,
+                "beginOperation response did not decode",
+            )
+            .map_err(|reason| truapi::v01::HostWorkerOperationError::Unknown { reason })?,
+        )
     }
 
     async fn end_operation(
         &self,
         product: &crate::platform::ProductContext,
         id: u32,
-    ) -> Result<(), latest::HostWorkerOperationError> {
+    ) -> Result<(), truapi::v01::HostWorkerOperationError> {
         invoke_unit(
             &self.bridge.end_operation,
             vec![
@@ -615,7 +971,8 @@ impl crate::platform::ProductOperations for WasmPlatform {
                 JsValue::from_f64(f64::from(id)),
             ],
         )
-        .await?;
+        .await
+        .map_err(|reason| truapi::v01::HostWorkerOperationError::Unknown { reason })?;
         Ok(())
     }
 }
@@ -631,7 +988,8 @@ impl crate::platform::ProductStorage for WasmPlatform {
             vec![JsValue::from_str(&key)],
             "read must resolve to Uint8Array, null or undefined",
         )
-        .await?)
+        .await
+        .map_err(|reason| truapi::v01::HostLocalStorageReadError::Unknown { reason })?)
     }
 
     async fn write(
@@ -646,12 +1004,15 @@ impl crate::platform::ProductStorage for WasmPlatform {
                 Uint8Array::from(value.as_slice()).into(),
             ],
         )
-        .await?;
+        .await
+        .map_err(|reason| truapi::v01::HostLocalStorageReadError::Unknown { reason })?;
         Ok(())
     }
 
     async fn clear(&self, key: String) -> Result<(), truapi::v01::HostLocalStorageReadError> {
-        invoke_unit(&self.bridge.clear, vec![JsValue::from_str(&key)]).await?;
+        invoke_unit(&self.bridge.clear, vec![JsValue::from_str(&key)])
+            .await
+            .map_err(|reason| truapi::v01::HostLocalStorageReadError::Unknown { reason })?;
         Ok(())
     }
 
@@ -670,7 +1031,10 @@ impl crate::platform::ProductStorage for WasmPlatform {
     fn subscribe_storage(
         &self,
         key: String,
-    ) -> BoxStream<'static, Result<latest::HostLocalStorageChangeItem, latest::GenericError>> {
+    ) -> BoxStream<
+        'static,
+        Result<truapi::latest::HostLocalStorageChangeItem, truapi::v01::GenericError>,
+    > {
         invoke_js_subscription(
             &self.bridge.subscribe_storage,
             Some(JsValue::from_str(&key)),
@@ -680,12 +1044,68 @@ impl crate::platform::ProductStorage for WasmPlatform {
 }
 
 #[async_trait::async_trait]
+impl crate::platform::ProfilePlatform for WasmPlatform {
+    async fn present_profile(
+        &self,
+        product: &crate::platform::ProductContext,
+        request: truapi::latest::HostProfilePresentRequest,
+    ) -> Result<(), truapi::latest::HostProfilePresentError> {
+        invoke_unit(
+            &self.bridge.present_profile,
+            vec![
+                Uint8Array::from(product.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|reason| truapi::latest::HostProfilePresentError::Unknown { reason })?;
+        Ok(())
+    }
+
+    async fn present_contact_profile(
+        &self,
+        product: &crate::platform::ProductContext,
+        presented: crate::platform::PresentedContactProfile,
+    ) -> Result<(), truapi::latest::HostProfilePresentError> {
+        invoke_unit(
+            &self.bridge.present_contact_profile,
+            vec![
+                Uint8Array::from(product.encode().as_slice()).into(),
+                Uint8Array::from(presented.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|reason| truapi::latest::HostProfilePresentError::Unknown { reason })?;
+        Ok(())
+    }
+
+    async fn place_contact_avatars(
+        &self,
+        product: &crate::platform::ProductContext,
+        placed: crate::platform::PlacedAvatars,
+    ) -> Result<(), truapi::latest::HostProfilePlaceContactAvatarsError> {
+        invoke_unit(
+            &self.bridge.place_contact_avatars,
+            vec![
+                Uint8Array::from(product.encode().as_slice()).into(),
+                Uint8Array::from(placed.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|reason| {
+            truapi::latest::HostProfilePlaceContactAvatarsError::Unknown { reason }
+        })?;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
 impl crate::platform::ScannerPlatform for WasmPlatform {
     async fn scan_code(
         &self,
         product: &crate::platform::ProductContext,
-        request: &latest::HostScannerScanRequest,
-    ) -> Result<crate::platform::HostScan, latest::GenericError> {
+        request: &truapi::latest::HostScannerScanRequest,
+    ) -> Result<crate::platform::HostScan, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.scan_code,
             vec![
@@ -704,7 +1124,8 @@ impl crate::platform::ScannerPlatform for WasmPlatform {
 impl crate::platform::ThemeHost for WasmPlatform {
     fn subscribe_theme(
         &self,
-    ) -> BoxStream<'static, Result<latest::HostThemeSubscribeItem, latest::GenericError>> {
+    ) -> BoxStream<'static, Result<truapi::latest::HostThemeSubscribeItem, truapi::v01::GenericError>>
+    {
         invoke_js_subscription(
             &self.bridge.subscribe_theme,
             None,
@@ -718,7 +1139,7 @@ impl crate::platform::UserConfirmation for WasmPlatform {
     async fn confirm_permission(
         &self,
         review: crate::platform::UserConfirmationReview,
-    ) -> Result<crate::platform::PermissionDecision, latest::GenericError> {
+    ) -> Result<crate::platform::PermissionDecision, truapi::v01::GenericError> {
         let bytes = invoke_bytes_return(
             &self.bridge.confirm_permission,
             vec![Uint8Array::from(review.encode().as_slice()).into()],
@@ -733,7 +1154,7 @@ impl crate::platform::UserConfirmation for WasmPlatform {
     async fn confirm_user_action(
         &self,
         review: crate::platform::UserConfirmationReview,
-    ) -> Result<bool, latest::GenericError> {
+    ) -> Result<bool, truapi::v01::GenericError> {
         Ok(invoke_bool(
             &self.bridge.confirm_user_action,
             vec![Uint8Array::from(review.encode().as_slice()).into()],
@@ -744,30 +1165,36 @@ impl crate::platform::UserConfirmation for WasmPlatform {
 
 fn parse_host_chat_list_subscribe_item_item(
     value: JsValue,
-) -> Result<latest::HostChatListSubscribeItem, String> {
-    decode_js_item::<latest::HostChatListSubscribeItem>(value, "HostChatListSubscribeItem")
+) -> Result<truapi::latest::HostChatListSubscribeItem, String> {
+    decode_js_item::<truapi::latest::HostChatListSubscribeItem>(value, "HostChatListSubscribeItem")
 }
 
 fn parse_host_local_storage_change_item_item(
     value: JsValue,
-) -> Result<latest::HostLocalStorageChangeItem, String> {
-    decode_js_item::<latest::HostLocalStorageChangeItem>(value, "HostLocalStorageChangeItem")
+) -> Result<truapi::latest::HostLocalStorageChangeItem, String> {
+    decode_js_item::<truapi::latest::HostLocalStorageChangeItem>(
+        value,
+        "HostLocalStorageChangeItem",
+    )
 }
 
 fn parse_host_locale_subscribe_item_item(
     value: JsValue,
-) -> Result<latest::HostLocaleSubscribeItem, String> {
-    decode_js_item::<latest::HostLocaleSubscribeItem>(value, "HostLocaleSubscribeItem")
+) -> Result<truapi::latest::HostLocaleSubscribeItem, String> {
+    decode_js_item::<truapi::latest::HostLocaleSubscribeItem>(value, "HostLocaleSubscribeItem")
 }
 
 fn parse_host_pocket_list_subscribe_item_item(
     value: JsValue,
-) -> Result<latest::HostPocketListSubscribeItem, String> {
-    decode_js_item::<latest::HostPocketListSubscribeItem>(value, "HostPocketListSubscribeItem")
+) -> Result<truapi::latest::HostPocketListSubscribeItem, String> {
+    decode_js_item::<truapi::latest::HostPocketListSubscribeItem>(
+        value,
+        "HostPocketListSubscribeItem",
+    )
 }
 
 fn parse_host_theme_subscribe_item_item(
     value: JsValue,
-) -> Result<latest::HostThemeSubscribeItem, String> {
-    decode_js_item::<latest::HostThemeSubscribeItem>(value, "HostThemeSubscribeItem")
+) -> Result<truapi::latest::HostThemeSubscribeItem, String> {
+    decode_js_item::<truapi::latest::HostThemeSubscribeItem>(value, "HostThemeSubscribeItem")
 }

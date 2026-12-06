@@ -19,9 +19,9 @@ use crate::{
 	},
 	platform_callbacks::{
 		callback_namespace, collect_local_bridge_payload_types, composed_traits,
-		optional_trait_names, platform_trait_names, raw_callback_adapter_name, raw_callback_name,
-		raw_callback_type_name, raw_callback_wire_name, stream_item, to_camel_case,
-		trait_object_return_name,
+		is_scale_vector_result, optional_trait_names, platform_trait_names,
+		raw_callback_adapter_name, raw_callback_name, raw_callback_type_name,
+		raw_callback_wire_name, stream_item, to_camel_case, trait_object_return_name,
 	},
 	rustdoc::{ApiDefinition, FieldDef, TypeDef, TypeDefKind, TypeRef, VariantDef, VariantFields},
 	ts::ts_string_literal,
@@ -183,6 +183,18 @@ fn emit_wasm_adapter(
 	let mut adapter_local_codec_types: BTreeSet<String> = BTreeSet::new();
 	let mut runtime_types: BTreeSet<String> = BTreeSet::new();
 	let mut support_imports: BTreeSet<String> = BTreeSet::new();
+	let mut result_codecs = Vec::new();
+	if traits.iter().any(|trait_def| trait_def.name == "HopProvider") {
+		support_imports.insert("unavailableHopProvider".to_string());
+	}
+	if traits.iter().any(|trait_def| trait_def.name == "NativeChatFilesHost") {
+		support_imports.insert("unavailableNativeChatFilesHost".to_string());
+	}
+	for trait_def in &traits {
+		if let Some(adapter) = optional_host_adapter(&trait_def.name) {
+			support_imports.insert(adapter.to_string());
+		}
+	}
 	for trait_def in &traits {
 		for method in &trait_def.methods {
 			for param in &method.params {
@@ -201,6 +213,13 @@ fn emit_wasm_adapter(
 			}
 			match &method.return_shape.inner {
 				PlatformInner::Result { ok, .. } | PlatformInner::Plain(ok) => {
+					if is_scale_vector_result(ok) {
+						result_codecs.push(format!(
+							"const {}ResultCodec = {};",
+							raw_callback_name(method),
+							local_codec_expr(ok)?,
+						));
+					}
 					collect_codec_imports(ok, codec_types, &mut imports);
 					collect_local_codec_names(
 						ok,
@@ -239,6 +258,25 @@ fn emit_wasm_adapter(
         "#,
 	)
 	.unwrap();
+	let needs_scale = traits.iter().flat_map(|t| &t.methods).any(|method| {
+		let vector_codec = |ty: &TypeRef| {
+			let ty = match ty {
+				TypeRef::Option(inner) => inner.as_ref(),
+				other => other,
+			};
+			matches!(ty, TypeRef::Vec(_)) &&
+				encoded_codec_expr(ty, codec_types, local_codec_types).is_some()
+		};
+		method.params.iter().any(|p| vector_codec(&p.type_ref)) ||
+			match &method.return_shape.inner {
+				PlatformInner::Result { ok, .. } | PlatformInner::Plain(ok) => vector_codec(ok),
+				PlatformInner::Stream(item) => vector_codec(stream_item(item)),
+				_ => false,
+			}
+	});
+	if needs_scale || !result_codecs.is_empty() {
+		out.push_str("import * as S from \"@parity/truapi/scale\";\n");
+	}
 	emit_import_block(&mut out, false, "@parity/truapi", &imports);
 	emit_import_block(&mut out, true, "@parity/truapi", &extra_types);
 	emit_import_block(&mut out, false, "./host-callbacks.js", &adapter_local_codec_types);
@@ -255,6 +293,12 @@ fn emit_wasm_adapter(
 	emit_import_block(&mut out, true, "../runtime.js", &runtime_types);
 	emit_import_block(&mut out, false, "../adapter-support.js", &support_imports);
 	if !runtime_types.is_empty() || !support_imports.is_empty() {
+		out.push('\n');
+	}
+	for codec in &result_codecs {
+		writeln!(out, "{codec}").unwrap();
+	}
+	if !result_codecs.is_empty() {
 		out.push('\n');
 	}
 	let optional_traits = optional_trait_names(definition);
@@ -280,7 +324,22 @@ fn emit_wasm_adapter(
 	// narrowed reference rather than re-reading a possibly-absent member.
 	for name in &optional_traits {
 		let namespace = callback_namespace(name);
-		writeln!(out, "  const {namespace} = callbacks.{namespace};").unwrap();
+		match optional_host_adapter(name) {
+			Some(adapter) => {
+				writeln!(out, "  const {namespace} = {adapter}(callbacks.{namespace});").unwrap()
+			},
+			None => writeln!(out, "  const {namespace} = callbacks.{namespace};").unwrap(),
+		}
+	}
+	// HOP remains a required Rust capability. Older JS embeddings get its
+	// explicit unavailable implementation, not a phantom working transport.
+	if traits.iter().any(|trait_def| trait_def.name == "HopProvider") {
+		out.push_str("  const hop = callbacks.hop ?? unavailableHopProvider;\n");
+	}
+	if traits.iter().any(|trait_def| trait_def.name == "NativeChatFilesHost") {
+		out.push_str(
+			"  const nativeChatFiles = callbacks.nativeChatFiles ?? unavailableNativeChatFilesHost;\n",
+		);
 	}
 	out.push_str("  return {\n");
 	for trait_def in &traits {
@@ -308,6 +367,21 @@ fn emit_wasm_adapter(
 	}
 	out.push_str("  };\n}\n");
 	Ok(out)
+}
+
+/// The hand-written `adapter-support` wrapper an optional capability group
+/// passes through before the adapter binds it, if it has one.
+///
+/// `ProfilePlatform`'s wrapper applies `present_contact_profile`'s Rust default
+/// for a host built before that callback, so the core never reaches a missing
+/// function for it.
+fn optional_host_adapter(trait_name: &str) -> Option<&'static str> {
+	match trait_name {
+		"CoinageWalletHost" => Some("coinageWalletHostAdapter"),
+		"ContactsPlatform" => Some("contactsHostAdapter"),
+		"ProfilePlatform" => Some("profileHostAdapter"),
+		_ => None,
+	}
 }
 
 /// Emit the generated callback metadata/proxy used by the Web Worker bridge.
@@ -476,7 +550,7 @@ fn emit_worker_callbacks(
             /**
              * Optional capabilities the main-thread host actually serves. A
              * capability left out here is not proxied into the worker, so the
-             * core answers its product calls with `Unsupported`.
+             * core applies that capability's absence behavior.
              */
             export interface OptionalCapabilities {{
             {members}
@@ -775,7 +849,11 @@ fn emit_raw_callbacks(
 			out.push_str("  ");
 			let member =
 				raw_member(trait_def, method, codec_types, local_codec_types, platform_trait_names);
-			out.push_str(&if optional { mark_member_optional(&member) } else { member });
+			out.push_str(&if optional || method.has_default {
+				mark_member_optional(&member)
+			} else {
+				member
+			});
 			out.push('\n');
 		}
 	}
@@ -906,6 +984,7 @@ fn raw_primitive_ts(p: &str) -> String {
 	match p {
 		"bool" => "boolean".to_string(),
 		"str" => "string".to_string(),
+		"u64" | "i64" | "u128" | "i128" => "bigint".to_string(),
 		_ => "number".to_string(),
 	}
 }
@@ -955,8 +1034,8 @@ fn collect_codec_imports(ty: &TypeRef, codec_types: &BTreeSet<String>, out: &mut
 }
 
 /// The call argument expression for one Rust param. Codec types arrive as
-/// `Uint8Array` and are decoded; everything else, including `u64`-family
-/// integers that arrive as `bigint`, passes through. Arrow parameter
+/// `Uint8Array` and are decoded; wide integers cross as lossless JS `bigint`;
+/// everything else passes through. Arrow parameter
 /// types are left to contextual inference from `RawCallbacks`, so only the
 /// argument expression varies.
 fn adapter_arg(
@@ -965,11 +1044,15 @@ fn adapter_arg(
 	local_codec_types: &BTreeSet<String>,
 ) -> String {
 	let name = to_camel_case(&param.name);
+	if let Some(codec) = encoded_codec_expr(&param.type_ref, codec_types, local_codec_types) {
+		return format!("{codec}.dec({name})");
+	}
 	match &param.type_ref {
-		TypeRef::Named { name: ty, .. }
-			if codec_types.contains(ty) || local_codec_types.contains(ty) =>
+		TypeRef::Option(inner)
+			if encoded_codec_expr(inner, codec_types, local_codec_types).is_some() =>
 		{
-			format!("{ty}.dec({name})")
+			let codec = encoded_codec_expr(inner, codec_types, local_codec_types).unwrap();
+			format!("{name} == null ? undefined : {codec}.dec({name})")
 		},
 		_ => name,
 	}
@@ -1001,14 +1084,22 @@ fn emit_adapter_entry(
 	let raw = raw_callback_wire_name(trait_def, method, platform_trait_names);
 	let namespace = callback_namespace(&trait_def.name);
 	// Optional capabilities are hoisted into a local binding by the caller.
-	let host_method = if optional {
-		format!("{namespace}.{raw}")
-	} else {
-		format!("callbacks.{namespace}.{raw}")
-	};
+	let host_method =
+		if optional || matches!(trait_def.name.as_str(), "HopProvider" | "NativeChatFilesHost") {
+			format!("{namespace}.{}", raw_callback_name(method))
+		} else {
+			format!("callbacks.{namespace}.{}", raw_callback_name(method))
+		};
 	if trait_object_return_name(method, platform_trait_names).is_some() {
 		let adapter = raw_callback_adapter_name(trait_def, method, platform_trait_names);
-		return Ok(format!("{raw}: {adapter}(callbacks.{}),", callback_namespace(&trait_def.name)));
+		let host = if optional ||
+			matches!(trait_def.name.as_str(), "HopProvider" | "NativeChatFilesHost")
+		{
+			namespace
+		} else {
+			format!("callbacks.{namespace}")
+		};
+		return Ok(format!("{raw}: {adapter}({host}),"));
 	}
 	let impl_expr = match &method.return_shape.inner {
 		PlatformInner::Stream(item) => {
@@ -1049,8 +1140,14 @@ fn validate_adapter_codec_boundary(
 
 	match &method.return_shape.inner {
 		PlatformInner::Result { ok, .. } | PlatformInner::Plain(ok) => {
+			// Vector results have an inline SCALE codec. Validate their
+			// element as a direct codec rather than a nested container.
+			let value = match ok {
+				TypeRef::Vec(inner) if is_scale_vector_result(ok) => inner.as_ref(),
+				other => other,
+			};
 			validate_adapter_codec_boundary_type(
-				ok,
+				value,
 				codec_types,
 				local_codec_types,
 				"return value",
@@ -1079,6 +1176,11 @@ fn validate_adapter_codec_boundary_type(
 	position: &str,
 	method_name: &str,
 ) -> Result<()> {
+	if encoded_codec_expr(ty, codec_types, local_codec_types).is_some() ||
+		matches!(ty, TypeRef::Option(inner) if encoded_codec_expr(inner, codec_types, local_codec_types).is_some())
+	{
+		return Ok(());
+	}
 	if contains_non_direct_codec_type(ty, codec_types, local_codec_types) {
 		bail!(
 			"unsupported compound codec type in host callback `{method_name}` {position}: {ty:?}"
@@ -1087,11 +1189,7 @@ fn validate_adapter_codec_boundary_type(
 	Ok(())
 }
 
-/// The WASM adapter only knows how to translate a direct codec payload:
-/// `Codec` maps to raw `Uint8Array` and the adapter emits `Codec.dec/enc`.
-/// Containers such as `Vec<Codec>`, `Option<Codec>`, or `(Codec, ...)` would
-/// still be declared as raw bytes at the WASM boundary, but no generated code
-/// knows how to encode or decode the container. Reject those shapes at codegen.
+/// Reject compound shapes for which the bridge has no shared codec lowering.
 fn contains_non_direct_codec_type(
 	ty: &TypeRef,
 	codec_types: &BTreeSet<String>,
@@ -1124,6 +1222,24 @@ fn contains_non_direct_codec_type(
 	walk(ty, false, codec_types, local_codec_types)
 }
 
+fn encoded_codec_expr(
+	ty: &TypeRef,
+	codec_types: &BTreeSet<String>,
+	local_codec_types: &BTreeSet<String>,
+) -> Option<String> {
+	match ty {
+		TypeRef::Named { name, args }
+			if args.is_empty() &&
+				(codec_types.contains(name) || local_codec_types.contains(name)) =>
+		{
+			Some(name.clone())
+		},
+		TypeRef::Vec(inner) => encoded_codec_expr(inner, codec_types, local_codec_types)
+			.map(|codec| format!("S.Vector({codec})")),
+		_ => None,
+	}
+}
+
 /// The adapter implementation expression for a unary callback: decode codec
 /// params, call the typed host method, SCALE-encode a codec result.
 fn adapter_unary_impl(
@@ -1141,13 +1257,18 @@ fn adapter_unary_impl(
 		.collect::<Vec<_>>()
 		.join(", ");
 	let call = format!("{host_method}({args})");
-	let body = match ok {
-		TypeRef::Named { name: ty, .. }
-			if codec_types.contains(ty) || local_codec_types.contains(ty) =>
-		{
-			format!("{ty}.enc(await {call})")
-		},
-		_ => format!("await {call}"),
+	let body = if is_scale_vector_result(ok) {
+		format!("{}ResultCodec.enc(await {call})", raw_callback_name(method))
+	} else if let Some(codec) = encoded_codec_expr(ok, codec_types, local_codec_types) {
+		format!("{codec}.enc(await {call})")
+	} else if let TypeRef::Option(inner) = ok &&
+		let Some(codec) = encoded_codec_expr(inner, codec_types, local_codec_types)
+	{
+		format!(
+			"{{ const value = await {call}; return value == null ? undefined : {codec}.enc(value); }}"
+		)
+	} else {
+		format!("await {call}")
 	};
 	Ok(format!("async ({params}) => {body}"))
 }
@@ -1543,9 +1664,16 @@ fn emit_host_callback_composites(
 		);
 	}
 	// A host may leave out an optional capability entirely; the core then
-	// answers the matching product calls with `Unsupported`.
+	// applies that capability's absence behavior.
+	// Required Rust capabilities with explicit unavailable embedding backends.
 	let mark = |trait_name: &String| {
-		if optional_traits.contains(trait_name) { "?" } else { "" }
+		if optional_traits.contains(trait_name) ||
+			matches!(trait_name.as_str(), "HopProvider" | "NativeChatFilesHost")
+		{
+			"?"
+		} else {
+			""
+		}
 	};
 	let host_members = composes
 		.iter()
@@ -1557,6 +1685,9 @@ fn emit_host_callback_composites(
 	let required_members = composes
 		.iter()
 		.map(|trait_name| {
+			if trait_name == "ContactsPlatform" {
+				return format!("  {}?: ContactsPlatform;", callback_namespace(trait_name));
+			}
 			format!(
 				"  {}{}: Required<{}>;",
 				callback_namespace(trait_name),

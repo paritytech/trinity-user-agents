@@ -128,7 +128,9 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	let candidates =
 		[CollectionCandidate { collection: PersonhoodCollection::People, entropy: full_entropy }];
 	let signer = FixedPersonhoodSigner::new(&candidates).await?;
-	let member = signer.member(PersonhoodCollection::People)?;
+	// The only candidate above is the full-person key.
+	const KEY_INDEX: usize = 0;
+	let member = signer.member(PersonhoodCollection::People, KEY_INDEX)?;
 	let ring_index = ring::read_member_ring_index_at(
 		&people_rpc,
 		&people_metadata,
@@ -181,6 +183,7 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	let proof_message = build_register_proof_message(&who_public, config.label.as_bytes(), &link);
 	let ring_params = ring::RingParams {
 		collection: PersonhoodCollection::People,
+		key_index: KEY_INDEX,
 		members,
 		exponent,
 		ring_index,

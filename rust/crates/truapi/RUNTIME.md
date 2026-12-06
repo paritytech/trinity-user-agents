@@ -52,22 +52,38 @@ Host Platform: storage, prompts, chain transport and navigation
 
 `HostAccounts` binds each call to the calling product and the current wallet activation, keeps the grants it was issued, and signs with delegated keys itself. It confirms signing, transaction, VRF and allocation requests with the user before the `AccountHolder` acts on them; allowances it allocates in the background need no confirmation. The `AccountHolder` owns wallet secrets and grant issuance and records ring-VRF registrations; `HostAccounts` records the provider the user selects, and `RingVrfRegistryStore` serializes both writes.
 
-`runtime.rs` owns the product runtime and shared helpers. The trait adapters
-are grouped by surface under `runtime/capabilities/`; cross-capability fixtures
-and tests live in `runtime/tests.rs` and `runtime/tests/`.
+`runtime.rs` owns the product runtime and shared helpers. The trait adapters are grouped by surface under
+`runtime/capabilities/`; cross-capability fixtures and tests live in `runtime/tests.rs` and `runtime/tests/`.
 
 ### Permission flow
 
-Permission grants are scoped by product id and typed request, so a grant for
-one product never authorizes another product or another permission class.
+Permission grants are scoped by product id and typed request, so a grant for one product never authorizes another
+product or another permission class.
 
-Trusted products in `truapi::platform::REMOTE_PERMISSION_TRUSTED_LABELS` bypass
-recorded permissions and permission prompts. Device permissions still need the OS
-grant.
-Account access, username disclosure, signing with their own product accounts and
-AutoSigning proceed without approval. Legacy-account signing still asks the user,
-except for raw bytes signed inside the `<Bytes>` watermark, which cannot pass for a
-transaction's signing payload.
+The released 0.30 permission service remains authoritative for trusted-product
+defaults, generic remote access, device permissions and account consent.
+Chat authority, Profile disclosure and Statement Store allowance require their
+own explicit decisions; trusted-product defaults never establish these grants.
+Validator custody also requires its separately execution-bound permission.
+
+Statement Store allocation uses the durable `StatementStoreAllowance { derivation_index }` decision: `None` is the
+legacy allowance account; `Some(index)` is that exact product-account selector. Both approval and denial survive runtime
+restart through the same `CoreAdmin` permission APIs. The product connection's storage is authoritative, including any
+host-provided artifact namespace. A storage failure prevents provisioning. Chat, identity disclosure, other resources,
+and ordinary signing retain their separate authorization contracts.
+
+Implicit Statement Store provisioning ensures the current-period allowance without adding slots and reuses an authorized
+durable decision without another grant prompt. An explicit `ResourceAllocation.request` instead requests additional
+quota (`Increase`) and always requires per-operation confirmation. Its initial approval can establish a missing durable
+grant in that same review; cancelling an increase never revokes a previously authorized grant. Denied grants, storage
+failures, session changes, and changed administrative decisions block allocation.
+
+Revocation blocks subsequent provisioning but does not withdraw already issued on-chain quota. A product's statement
+allowance (its allowance account, or its product account at an index) is recorded in the wallet's renewal ledger when it
+is allocated and renewed in the background with wallet and paired-device targets. Denying or resetting that grant, or
+clearing the product's state, removes the entry and bumps the product's wallet revision, so an allocation still in
+flight cannot record it again. The renewal pass itself runs only in native hosts. A remote signing host retains its
+independent per-operation confirmation; the product grant does not silently authorize another host.
 
 ```text
 Product app
@@ -91,7 +107,7 @@ PermissionsService(storage, platform, product_id)
         | builds storage key:
         |
         | CoreStorageKey::PermissionAuthorization {
-        |   product_id: "my-product",
+        |   product_id: ProductId("my-product.dot"),
         |   request: PermissionAuthorizationRequest::...
         | }
         v
@@ -130,9 +146,12 @@ CoreStorage lookup
 
 #### Auto-granted remote permissions
 
-A valid remote permission request from a trusted product is authorized before
-reading or writing permission storage. Empty or invalid domain bundles are denied.
-Other products resolve saved decisions and prompt when undecided.
+Remote permissions use the released 0.30 trusted-product and domain-matching
+policy. An empty domain bundle grants nothing. Trusted non-custody defaults are
+not persisted, and settings must not assume a stored denial overrides such a
+default. Validator custody is excluded from those defaults. Chat authority,
+Profile disclosure and allowance consent are separate request classes, not
+trusted remote permissions.
 
 Permission administration uses the same key without prompting:
 
@@ -151,11 +170,10 @@ PermissionsService
 CoreStorageKey::PermissionAuthorization { product_id, request }
 ```
 
-A device permission also carries the host application's OS gate. Both the
-request path and the `CoreAdmin` status read resolve it through the host's
-`PermissionStatusHost`, so an OS refusal reads as `Denied` whatever is stored,
-and the stored product decision is never overwritten by it. Remote,
-identity-disclosure and account-access decisions have no OS gate.
+A device permission also carries the host application's OS gate. Both the request path and the `CoreAdmin` status read
+resolve it through the host's `PermissionStatusHost`, so an OS refusal reads as `Denied` whatever is stored, and the
+stored product decision is never overwritten by it. Remote, identity-disclosure and account-access decisions have no OS
+gate.
 
 The embedder builds a role handle, `HostRuntime::<PairingHost>::new(...)` or
 `HostRuntime::<SigningHost>::new(...)`, then calls `product_runtime(product, sink)` for
@@ -225,6 +243,98 @@ A newer descriptor that changes a genesis hash, the network, the TLD or the
 again. Any other change applies at once. `StackStatus` documents the rest,
 including the `generation` a host keys cached chain data by.
 
+`SigningHostConfig.coinage_instance_id` is trusted host/network configuration for instance-scoped Coinage runtimes. The
+constructor leaves it `None` for legacy ABI compatibility; an embedder sets `Some(instance_id)` before creating the
+signing runtime. Instance-scoped Coinage operations fail closed when it is missing. This is an asset instance, not a
+purse derivation identifier, and is not exposed as guest-selected configuration. The encrypted wallet snapshot binds
+this configured selection across restarts; changing it for the same root and genesis is rejected before inventory or
+payment work. The trusted review identifies the selected asset alongside the chain, recipient, amount, and debit
+ceiling. The asset instance does not change the current iOS MAIN_PURSE/page-0 derivations
+(`//coinage//4294967295//0/<index>` for coins, `//coinage-ring-vrf//4294967295//0//<index>` for vouchers) or create a
+separate allocator. Snapshot version 3 refuses legacy `//pps` snapshots without clearing them. Native iOS and Host
+allocator state is not shared; same-wallet use requires reconciliation and one owner, not concurrent allocators.
+
+The signing runtime persists initialized Chat products in the wallet/network-owned `CoreStorageKey::NativeChatProducts`
+slot (index 16) for the trusted contacts directory. Directory reads restore existing devices only when current
+`ChatAuthority` permits access; they never prompt or generate replacements for missing device state.
+`clear_product_state` forgets the indexed product without deleting wallet custody or received history.
+Unlock resumes accepted wallet commitments independently of Chat grants, not ordinary Chat subscriptions. Products own
+ordinary reception and acknowledgments; the Host recovery worker is not an OS background scheduler.
+
+Native `native_describe_core_storage_key` and WASM `describeCoreStorageKey` let embedders route permission slots to the
+same verified-artifact namespace used by their product execution. Root callbacks used by Chat authority must resolve
+that current namespace; copying grants into a broader wallet namespace would defeat artifact revocation. WASM role
+handles accept optional execution-local raw platform callbacks as the third `productRuntime` argument while retaining
+one shared authority and wallet allocator.
+
+A host retaining another main-purse allocator must reject `MainPurseCoinage` storage access explicitly rather than
+return an absent value and open a second purse. This refuses incoming claims as well as outgoing spending. An
+identity-only wallet loader is not another allocator; a single Host runtime may own the purse while that loader retains
+responsibility for secure unlock.
+
+#### JAM peer transport
+
+The public permission codec retains released `BalanceAccess = 5` and
+`NftPurseRead = 6`, with `JamPeers = 111` and `Validator = 112`. JAM trait 111,
+including listener 7, send_chunk 8 and recv_chunk 9, keeps its existing v1 wire.
+Current consent uses the fresh outer `PermissionAuthorization = 128` storage
+namespace; historical grants never authorize current requests. Released
+WorkerManifest 14 and FundingSupport 15 remain unchanged. The feature's native
+Chat device and chunk records use 64 and 65; only a provenance-checked migration
+may move historical feature records out of 14 and 15.
+
+Native product runtimes (iOS, Android, CLI) serve `JamPeerTransport` (trait
+111) themselves over JAMNP-S QUIC, with one endpoint per product connection.
+Every `dial` first requires `RemotePermission::JamPeers { genesis }` through the
+flow above. The connection asks once per genesis: concurrent dials wait for the
+same prompt, a refusal stays `NotGranted` for the connection, and the answer is
+persisted even when every dial waiting on it has timed out. Revoking or dropping
+the session instead cancels its pending permission checks and transport operations.
+
+Pending dials reserve from the eight-connection budget before awaiting permission,
+alongside retained connection handles. The session remembers at most eight distinct
+full-genesis decisions, including pending and denied decisions; a new ninth
+genesis returns `Limit` without prompting or evicting a prior decision. Cancelled,
+timed-out, or dropped dial futures release their pending reservation and subscription.
+The one bounded permission task per genesis remains until its answer or session stop.
+
+- A dial answers within 10 seconds, prompt included. One still waiting then
+  answers `Unreachable`, a cancelled one `Cancelled`, and what it would have
+  opened is dropped without holding one of the 8 connection slots. Native
+  closed connection handles retain their slot until the guest calls `close`,
+  so their remaining streams and queued data cannot bypass the cap.
+- The ALPN is `jam_peer_transport::alpn(genesis)`, and the peer certificate
+  must carry the Ed25519 key the dial names. The P-256 key is for WebTransport
+  hosts and is ignored.
+- The first granted dial creates the endpoint, so a refused product binds no
+  socket. Disposing the connection closes every peer connection, and later
+  calls are `Denied`.
+- Stream opens reserve one of 16 slots before waiting for the transport.
+  Cancellation and session closure cannot publish late stream handles.
+- Incoming and outgoing length-prefixed messages share a 4 MiB per-connection
+  reservation budget. Headers and empty messages consume space too; readers
+  wait for capacity before allocating payloads, and draining/resetting streams
+  releases capacity. Individual payloads remain limited to 1 MiB.
+
+The browser core keeps the trait's `NotGranted` defaults, because its
+JavaScript session answers trait 111 before frames reach the core.
+Browser dials share the eight-connection limit with established connections while
+awaiting permission or the handshake. Its execution-local cache holds at most
+eight distinct genesis decisions, counting pending/refused decisions too; a new
+ninth genesis returns `Limit` without evicting any remembered decision.
+Cancelling a dial releases its operation slot and removes its subscription to a
+pending decision. The shared decision remains available to retries until stop.
+
+The browser uses WebTransport's readable byte streams with BYOB reads to reserve
+space before receiving each payload; its cancellation path handles blocked opens
+and writes as well as dials. WebTransport negotiates HTTP/3, not the native
+genesis-prefix ALPN. The current PolkaJAM CONNECT endpoint has no additional
+genesis negotiation. On both platforms, the full genesis keys permission
+decisions and TLS pins the caller-supplied peer key; neither proves validator
+membership or makes received chain data trustworthy. Guests must verify it.
+
+`cargo test -p truapi --features mock --test live_jam_test_instance -- --include-ignored`
+dials JAM-TEST-INSTANCE through a product runtime.
 ### Core database
 
 Native signing hosts (iOS, Android, the CLI) give the core a directory for its
@@ -343,9 +453,8 @@ is live.
 - `ProductConsent`: one per runtime. It holds account-access decisions and review rules, and runs account-access prompts one at a time for local product calls and paired requests alike. A paired caller never skips a review. A signature with another product's account is confirmed once per kind and owning product for the rest of the product execution.
 - `HostGrantStore`: holds the keys and public subtrees issued to `HostAccounts`, per wallet on a signing host and per pairing on a paired host. A signing host keeps them in memory for one wallet activation. A product reset revokes that product's grants and fails grant work that began before it, without ending the wallet session.
 
-`host_logic` stays pure: the orchestrators above call into it for codecs,
-session/SSO crypto, key derivation, and permission policy, while all I/O
-(statement-store RPC, storage, prompts, chain RPC) stays in the layers above.
+`host_logic` stays pure: the orchestrators above call into it for codecs, session/SSO crypto, key derivation, and
+permission policy, while all I/O (statement-store RPC, storage, prompts, chain RPC) stays in the layers above.
 
 `host_logic::worker::WorkerLedger` holds the reference count per product
 worker from the Worker Lifecycle RFC, one per host in `RuntimeServices`. Both
@@ -390,53 +499,38 @@ host to `HostCallbacks::device_paired`. It carries the `PairedSsoPeer` that
 pairing produced, which is also what `resume_pairing` and
 `disconnect_paired_host` take.
 
-A native host reaches the responder through
-`NativeTrUApiHostRuntime`: `notify_pairing_allowance_allocation` and
-`notify_pairing_failed` for the two notices a peer gets before the answer,
-`establish_pairing` for the answer itself, `resume_pairing` to serve the
-session, and `disconnect_paired_host` to end it. Answering and serving are
-separate calls rather than one `respond_to_pairing`, because the host persists
-the peer between them and it is the host's stored record that `resume_pairing`
-is called with afterwards.
+A native host reaches the responder through `NativeTrUApiHostRuntime`: `notify_pairing_allowance_allocation` and
+`notify_pairing_failed` for the two notices a peer gets before the answer, `establish_pairing` for the answer itself,
+`resume_pairing` to serve the session, and `disconnect_paired_host` to end it. Answering and serving are separate calls
+rather than one `respond_to_pairing`, because the host persists the peer between them and it is the host's stored record
+that `resume_pairing` is called with afterwards.
 
-Two steps around those calls are the host's. The answer is signed by this
-host's own SSO statement identity, so the `WalletSso` target has to be
-allocated before `establish_pairing` runs, and the peer's device statement
-account has to be tracked alongside it for the peer to author into the session:
-`parse_pairing_deeplink` reads that account out of the deeplink, and a pairing
-that then fails untracks it again unless the device was already paired. The
-core prompts for nothing on the way, so that prompt is the host's, and the same
-call carries the `PairingProposalMetadata` it names the peer by, trimmed and
-stripped of the control characters and bidirectional overrides that would
-otherwise rewrite the prompt's own text around it. Nothing signs that metadata,
-so it says what the peer calls itself and not who it is. In process the same
-decoder is `PairingProposal::from_deeplink`. And
-`disconnect_paired_host` submits the notice and nothing more, so ending a
-pairing also means cancelling that peer's `resume_pairing` task and untracking
-its renewal account. `truapi-host-cli` runs both sequences.
+Two steps around those calls are the host's. The answer is signed by this host's own SSO statement identity, so the
+`WalletSso` target has to be allocated before `establish_pairing` runs, and the peer's device statement account has to
+be tracked alongside it for the peer to author into the session: `parse_pairing_deeplink` reads that account out of the
+deeplink, and a pairing that then fails untracks it again unless the device was already paired. The core prompts for
+nothing on the way, so that prompt is the host's, and the same call carries the `PairingProposalMetadata` it names the
+peer by, trimmed and stripped of the control characters and bidirectional overrides that would otherwise rewrite the
+prompt's own text around it. Nothing signs that metadata, so it says what the peer calls itself and not who it is. In
+process the same decoder is `PairingProposal::from_deeplink`. And `disconnect_paired_host` submits the notice and
+nothing more, so ending a pairing also means cancelling that peer's `resume_pairing` task and untracking its renewal
+account. `truapi-host-cli` runs both sequences.
 
-The report fires once the handshake answer is on the Statement Store, which is
-the earliest point the peer could read it. It is not proof that the peer did:
-a pairing host races cancellation against the answer arriving and gives up
-after its own deadline, either of which leaves a reported device that never
-connects. The report is at least once per pairing, so a device that pairs
-again is reported again with the same value. Resuming a stored pairing reports
-nothing, so the host owns the record of which devices it has already seen; the
-core keeps no list to replay. The core has no chat of its own, so announcing a
-new device to the user's existing contacts belongs to the embedder.
+The report fires once the handshake answer is on the Statement Store, which is the earliest point the peer could read
+it. It is not proof that the peer did: a pairing host races cancellation against the answer arriving and gives up after
+its own deadline, either of which leaves a reported device that never connects. The report is at least once per pairing,
+so a device that pairs again is reported again with the same value. Resuming a stored pairing reports nothing, so the
+host owns the record of which devices it has already seen; the core keeps no list to replay. The core has no chat of its
+own, so announcing a new device to the user's existing contacts belongs to the embedder.
 
-The `host_logic::sso::messages::v1::RemoteMessage` enum owns the SCALE wire
-contract. Its response variants wrap named result payloads in `Response<P>`,
-which carries `responding_to` once. Macros generate request/response pairing
-and dispatch; see the
-[macro guide](../truapi-macros/README.md) for handler signatures and reply handling.
-A new operation needs payload definitions, wire variants, a handler, and a typed
-client call.
+The `host_logic::sso::messages::v1::RemoteMessage` enum owns the SCALE wire contract. Its response variants wrap named
+result payloads in `Response<P>`, which carries `responding_to` once. Macros generate request/response pairing and
+dispatch; see the [macro guide](../truapi-macros/README.md) for handler signatures and reply handling. A new operation
+needs payload definitions, wire variants, a handler, and a typed client call.
 
-Rust consumers must update renamed SSO types and helpers even when SCALE encoding
-is unchanged. Use `RemoteMessage::request(message_id, request)` to construct
-requests. Decoded `SsoSessionStatement::RemoteMessages` preserves message order;
-match variants directly or use the request's `SsoRequest::response_from_message`.
+Rust consumers must update renamed SSO types and helpers even when SCALE encoding is unchanged. Use
+`RemoteMessage::request(message_id, request)` to construct requests. Decoded `SsoSessionStatement::RemoteMessages`
+preserves message order; match variants directly or use the request's `SsoRequest::response_from_message`.
 
 ## Host platform interface
 
@@ -506,6 +600,24 @@ for raw bytes signed inside the `<Bytes>` watermark.
 - `PocketPlatform`: stream the product's Pocket card collection and remove a
   card from it. Native hosts do not implement it: the core serves it from its
   own database (see Core database). The CLI host passes an in-memory one.
+- `ContactsPlatform`: resolve opaque handles to contacts, render single or multiple
+  selection pickers, and place host-owned contact names over product surfaces.
+  `contacts` is the only required method; `pick_contact` and `pick_contacts`
+  default to `Unsupported`, never a fake selection. The multi-picker receives a
+  host-private `ContactSelection` record of resolved accounts. Confirmed empty
+  selection is distinct from dismissal, and unresolved initial handles fail closed.
+  Session and directory generations are checked across host calls.
+  `place_contact_labels` is independent of Profile grants; products receive neither
+  names nor availability. Placements are serialized and cleared at connection
+  teardown and session change. Hosts call `notify_contacts_changed` when a contact
+  is removed or blocked, invalidating cached handles. Their label layers clear stale
+  names and refresh the live placement from the current directory.
+- `ProfilePlatform`: show a product-referenced profile in host-owned UI, show
+  a contact's shared profile naming the contact who sent it, and draw the
+  avatars of contacts who shared one over a chat product. The host resolves,
+  decrypts and renders each reference; nothing returns to the product but
+  acceptance. Naming the contact is optional and presents the reference alone
+  by default; drawing avatars is optional and draws nothing by default.
 - `FundingPlatform`: show the native funding overlay for a session, with its
   direction and amount and the product that opened it, and report whether the
   user started or dismissed it. Installed with `set_funding_platform`; the
@@ -813,6 +925,9 @@ for raw bytes signed inside the `<Bytes>` watermark.
   with the reason `No active session`, also without calling the host. Each
   username is the bare dotNS label with no top-level domain, and the core
   drops any entry that is not one.
+  `pick_contacts` edits a complete multi-contact selection and
+  `place_contact_labels` draws host-owned contact names over a product surface;
+  both default to `Unsupported`.
 - `GamePlatform`: hold the game product's next-game reminder and drop it.
   The core serves Game only to `dim2`, on every network, and answers
   `Unsupported` to any other product without calling the host. A host
@@ -830,7 +945,7 @@ for raw bytes signed inside the `<Bytes>` watermark.
 
 `Platform` is a blanket-implemented supertrait that combines the capability
 traits above except `ChatPlatform`, `ContactsPlatform`, `PermissionStatusHost`,
-`PocketPlatform`, `GamePlatform` and `ScannerPlatform`, which `OptionalPlatform`
+`PocketPlatform`, `ProfilePlatform`, `GamePlatform` and `ScannerPlatform`, which `OptionalPlatform`
 lists instead: a host supplies each only when it can serve it. Four traits are in
 neither. `ExpandedCardHost` travels per connection rather than with the
 platform. `BalancePlatform`, `PaymentPlatform` and `TopUpPlatform` are installed
@@ -847,6 +962,8 @@ omitting `ContactsPlatform`, `PocketPlatform`, `GamePlatform` or
 connection without an `ExpandedCardHost` answers a Widget's `ExpandedCard` calls
 `Unsupported`, and `set_back_shown` answers `Unsupported` to every Widget, since
 no host seam turns a card.
+The retained native Chat custody and SSO top-up path remain separate from the
+released payment platform adapters.
 Omitting `PermissionStatusHost` leaves device grants resolving from stored
 state alone, which is what a host with no OS permission model does anyway.
 Serving it gates both halves of the surface: a device permission request and a
@@ -871,45 +988,33 @@ Every frame on the wire is encoded as:
 [requestId: SCALE str][trait: u8][method: u8][message_type: u8][payload bytes...]
 ```
 
-The `(trait, method)` discriminant pair identifies the method via the
-auto-generated [`crate::generated::wire_table::WIRE_TABLE`], and the
-`message_type` byte names which leg of that method's exchange the frame
-carries (`Request`/`Response`/`Cancel`, or a subscription's
-`Start`/`Receive`/`Interrupt`/`Stop`). The trait
-byte comes from the trait-level `#[wire_trait(id = N)]` annotation; the method
-byte addresses a method within that trait, so method ids restart at 0 in every
-trait. Each method's ids are exposed as a named const (`PREIMAGE_SUBMIT`, ...);
-both `WIRE_TABLE` and the generated dispatcher reference those consts. Trait
-ids and per-trait method ordering are part of the wire protocol; only ever
-append within a trait.
+The `(trait, method)` discriminant pair identifies the method via the auto-generated
+[`crate::generated::wire_table::WIRE_TABLE`], and the `message_type` byte names which leg of that method's exchange the
+frame carries (`Request`/`Response`/`Cancel`, or a subscription's `Start`/`Receive`/`Interrupt`/`Stop`). The trait byte
+comes from the trait-level `#[wire_trait(id = N)]` annotation; the method byte addresses a method within that trait, so
+method ids restart at 0 in every trait. Each method's ids are exposed as a named const (`PREIMAGE_SUBMIT`, ...); both
+`WIRE_TABLE` and the generated dispatcher reference those consts. Trait ids and per-trait method ordering are part of
+the wire protocol; only ever append within a trait.
 
-The payload bytes are the SCALE-encoded inner value, inlined without a
-length prefix. The pair is carried as `Payload::trait_id` and
-`Payload::method_id` with the leg in `Payload::message_type`, and the
-dispatcher routes on the pair via pair-keyed tables.
+The payload bytes are the SCALE-encoded inner value, inlined without a length prefix. The pair is carried as
+`Payload::trait_id` and `Payload::method_id` with the leg in `Payload::message_type`, and the dispatcher routes on the
+pair via pair-keyed tables.
 
 ### Cancelling a request
 
-A `Cancel` frame carries no payload and names an in-flight call by its
-`requestId`. The dispatcher holds every in-flight request's
-`CancellationToken` in a registry keyed by that id, reserved before the
-handler is awaited, and a `Cancel` fires the token the id names. Handlers
-reach it through `CallContext::cancel()`.
+A `Cancel` frame carries no payload and names an in-flight call by its `requestId`. The dispatcher holds every in-flight
+request's `CancellationToken` in a registry keyed by that id, reserved before the handler is awaited, and a `Cancel`
+fires the token the id names. Handlers reach it through `CallContext::cancel()`.
 
-Cancelling never answers: the call it names still settles with exactly one
-`Response`, and for a withdrawn call the dispatcher substitutes
-`Err(CallError::Cancelled)` whatever the handler made of the token.
-`encode_cancelled_response` builds those bytes without naming either of the
-method's payload types, so one encoder serves every method.
+Cancelling never answers: the call it names still settles with exactly one `Response`, and for a withdrawn call the
+dispatcher substitutes `Err(CallError::Cancelled)` whatever the handler made of the token. `encode_cancelled_response`
+builds those bytes without naming either of the method's payload types, so one encoder serves every method.
 
-Only a `Cancel` frame triggers that substitution. A token a runtime fired
-itself, such as an attached timeout, still reports through the method's own
-error type, which keeps the `Cancelled` variant off the wire for a peer that
-never asked for it.
+Only a `Cancel` frame triggers that substitution. A token a runtime fired itself, such as an attached timeout, still
+reports through the method's own error type, which keeps the `Cancelled` variant off the wire for a peer that never
+asked for it.
 
-A `Cancel` naming nothing in flight is remembered rather than dropped. Each
-transport spawns a task per frame, so a cancel can reach dispatch before the
-request it names; the id goes into a short capped queue, and the request that
-follows answers `Cancelled` without running its handler. A cancel for a call
-that already settled lands in the same queue and is inert there, since ids are
-unique for the life of a connection.
+A `Cancel` naming nothing in flight is remembered rather than dropped. Each transport spawns a task per frame, so a
+cancel can reach dispatch before the request it names; the id goes into a short capped queue, and the request that
+follows answers `Cancelled` without running its handler. A cancel for a call that already settled lands in the same
+queue and is inert there, since ids are unique for the life of a connection.

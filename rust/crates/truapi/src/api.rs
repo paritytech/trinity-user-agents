@@ -33,6 +33,8 @@
 //! | 24 | `FundingProvider` |
 //! | 25 | `Scanner` |
 //! | 26 | `NftPurse` |
+//! | 69 | `Profile` (experimental) |
+//! | 111 | `JamPeerTransport` (experimental) |
 
 pub mod account;
 pub mod chain;
@@ -44,6 +46,7 @@ pub mod expanded_card;
 pub mod funding;
 pub mod funding_provider;
 pub mod game;
+pub mod jam_peer_transport;
 pub mod local_storage;
 pub mod locale;
 pub mod nft_purse;
@@ -52,6 +55,7 @@ pub mod payment;
 pub mod permissions;
 pub mod pocket;
 pub mod preimage;
+pub mod profile;
 pub mod renderer;
 pub mod resource_allocation;
 pub mod scanner;
@@ -71,6 +75,7 @@ pub use expanded_card::ExpandedCard;
 pub use funding::Funding;
 pub use funding_provider::FundingProvider;
 pub use game::Game;
+pub use jam_peer_transport::JamPeerTransport;
 pub use local_storage::LocalStorage;
 pub use locale::Locale;
 pub use nft_purse::NftPurse;
@@ -79,6 +84,7 @@ pub use payment::Payment;
 pub use permissions::Permissions;
 pub use pocket::Pocket;
 pub use preimage::Preimage;
+pub use profile::Profile;
 pub use renderer::Renderer;
 pub use resource_allocation::ResourceAllocation;
 pub use scanner::Scanner;
@@ -96,8 +102,8 @@ pub trait TrUApi:
 	+ CoinPayment
 	+ Contacts
 	+ Entropy
+	+ JamPeerTransport
 	+ ExpandedCard
-	+ Funding
 	+ Game
 	+ FundingProvider
 	+ LocalStorage
@@ -108,6 +114,7 @@ pub trait TrUApi:
 	+ Permissions
 	+ Pocket
 	+ Preimage
+	+ Profile
 	+ Renderer
 	+ ResourceAllocation
 	+ Scanner
@@ -118,6 +125,7 @@ pub trait TrUApi:
 	+ Worker
 	+ Send
 	+ Sync
+	+ Funding
 {
 }
 
@@ -128,8 +136,8 @@ impl<T> TrUApi for T where
 		+ CoinPayment
 		+ Contacts
 		+ Entropy
+		+ JamPeerTransport
 		+ ExpandedCard
-		+ Funding
 		+ Game
 		+ FundingProvider
 		+ LocalStorage
@@ -140,6 +148,7 @@ impl<T> TrUApi for T where
 		+ Permissions
 		+ Pocket
 		+ Preimage
+		+ Profile
 		+ Renderer
 		+ ResourceAllocation
 		+ Scanner
@@ -150,5 +159,6 @@ impl<T> TrUApi for T where
 		+ Worker
 		+ Send
 		+ Sync
+		+ Funding
 {
 }

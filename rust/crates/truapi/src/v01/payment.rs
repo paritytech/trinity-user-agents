@@ -1,3 +1,4 @@
+use alloc::{string::String, vec::Vec};
 use parity_scale_codec::{Decode, Encode};
 
 use super::account::DerivationIndex;
@@ -149,6 +150,15 @@ pub enum HostPaymentTopUpError {
 	/// A top-up with this id already exists.
 	#[display("a top-up with this id already exists")]
 	AlreadyExists,
+	/// The source account does not hold sufficient funds.
+	#[display("the source does not cover the top-up")]
+	InsufficientFunds,
+	/// Some coins were credited, but less than the requested amount.
+	#[display("the top-up credited {credited}")]
+	PartialPayment {
+		/// Amount successfully credited; callers must not retry those coins.
+		credited: u128,
+	},
 }
 
 /// Error from [`crate::api::Payment::request`].

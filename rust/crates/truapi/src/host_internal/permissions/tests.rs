@@ -7,7 +7,6 @@ use std::{
 		atomic::{AtomicUsize, Ordering},
 	},
 };
-use strum::VariantArray;
 use truapi::{latest::RemotePermission, v01, v01::GenericError};
 
 static PRODUCT: LazyLock<ProductContext> =
@@ -931,7 +930,7 @@ fn remote(permission: RemotePermission) -> RemotePermissionRequest {
 	RemotePermissionRequest { permission }
 }
 
-fn every_remote_permission() -> Vec<RemotePermission> {
+fn every_implicitly_trusted_remote_permission() -> Vec<RemotePermission> {
 	vec![
 		RemotePermission::Remote { domains: vec!["example.com".to_string()] },
 		RemotePermission::WebRtc,
@@ -944,12 +943,12 @@ fn every_remote_permission() -> Vec<RemotePermission> {
 }
 
 #[test]
-fn a_trusted_product_holds_every_remote_permission_without_prompting() {
+fn a_trusted_product_holds_implicitly_trusted_remote_permissions_without_prompting() {
 	let storage = MemStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
 
-	for permission in every_remote_permission() {
+	for permission in every_implicitly_trusted_remote_permission() {
 		assert_eq!(
 			futures::executor::block_on(service.check_or_prompt_remote(remote(permission.clone())))
 				.unwrap(),
@@ -959,6 +958,49 @@ fn a_trusted_product_holds_every_remote_permission_without_prompting() {
 	}
 	assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 0);
 	assert!(prompt.domains_asked().is_empty());
+}
+
+#[test]
+fn legacy_remote_grants_do_not_authorize_the_new_permission_namespace() {
+	futures::executor::block_on(async {
+		for (permission, legacy_index) in [
+			(RemotePermission::BalanceAccess, 5u8),
+			(RemotePermission::NftPurseRead { owner: v01::NftPurseOwner::Root }, 6),
+			(RemotePermission::JamPeers { genesis: [7; 32] }, 5),
+		] {
+			let storage = MemStorage::default();
+			let prompt = ScriptedPrompt::new(vec![], vec![]);
+			let service = PermissionsService::new(&storage, &prompt, &PRODUCT);
+			let request = remote(permission);
+			let mut legacy_key = (2u8, PRODUCT.product_id.as_str(), 1u8).encode();
+			let mut payload = request.encode();
+			payload[0] = legacy_index;
+			legacy_key.extend_from_slice(&payload);
+			let legacy_key = hex::encode(legacy_key);
+			let authorized = StoredAuthorizationStatus::Authorized.encode();
+			storage.inner.lock().await.insert(legacy_key.clone(), authorized.clone());
+
+			assert_eq!(
+				service.peek_remote(&request).await.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined,
+			);
+			let authorization = PermissionAuthorizationRequest::Remote(request.clone());
+			assert_eq!(
+				service.authorization_status(&authorization).await.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined,
+			);
+			service
+				.set_authorization_status(&authorization, PermissionAuthorizationStatus::Authorized)
+				.await
+				.unwrap();
+			assert_eq!(
+				service.peek_remote(&request).await.unwrap(),
+				PermissionAuthorizationStatus::Authorized,
+			);
+			assert_eq!(storage.inner.lock().await.get(&legacy_key), Some(&authorized));
+			assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 0);
+		}
+	});
 }
 
 #[test]
@@ -1017,50 +1059,53 @@ fn a_trusted_product_grant_is_not_persisted() {
 	);
 }
 
+/// As in release 0.30, a trusted product's grant is the product's, not a user
+/// toggle: a stored denial, exact or wildcard, does not remove it.
 #[test]
-fn a_trusted_product_ignores_stored_remote_denials() {
+fn a_trusted_product_stays_authorized_over_a_stored_denial() {
 	let storage = MemStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = trusted_service(&storage, &prompt);
 
-	for request in [remote(RemotePermission::ChainSubmit), remote_domains(&["a.com"])] {
+	for denied in [remote(RemotePermission::ChainSubmit), remote_domains(&["*"])] {
 		futures::executor::block_on(service.set_authorization_status(
-			&PermissionAuthorizationRequest::Remote(request.clone()),
+			&PermissionAuthorizationRequest::Remote(denied),
 			PermissionAuthorizationStatus::Denied,
 		))
 		.unwrap();
-
+	}
+	for request in [
+		remote(RemotePermission::ChainSubmit),
+		remote_domains(&["a.com"]),
+		remote_domains(&["a.com", "deep.api.example.com"]),
+	] {
 		assert_eq!(
-			futures::executor::block_on(service.peek_remote(&request)).unwrap(),
-			PermissionAuthorizationStatus::Authorized
-		);
-		assert_eq!(
-			futures::executor::block_on(service.check_or_prompt_remote(request)).unwrap(),
-			PermissionAuthorizationStatus::Authorized
+			(
+				futures::executor::block_on(service.peek_remote(&request)).unwrap(),
+				futures::executor::block_on(service.check_or_prompt_remote(request)).unwrap(),
+			),
+			(PermissionAuthorizationStatus::Authorized, PermissionAuthorizationStatus::Authorized),
 		);
 	}
 	assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 0);
 }
 
+/// JAM peer access is not part of product trust: a trusted product still asks.
 #[test]
-fn a_trusted_product_ignores_stored_wildcard_denials() {
+fn a_trusted_product_still_asks_for_jam_peers() {
 	let storage = MemStorage::default();
-	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let prompt = ScriptedPrompt::new(vec![], vec![false]);
 	let service = trusted_service(&storage, &prompt);
+	let jam = remote(RemotePermission::JamPeers { genesis: [7; 32] });
 
-	futures::executor::block_on(service.set_authorization_status(
-		&PermissionAuthorizationRequest::Remote(remote_domains(&["*"])),
-		PermissionAuthorizationStatus::Denied,
-	))
-	.unwrap();
-
-	for domain in ["a.com", "deep.api.example.com"] {
-		assert_eq!(
-			futures::executor::block_on(service.peek_remote(&remote_domains(&[domain]))).unwrap(),
-			PermissionAuthorizationStatus::Authorized,
-			"stored wildcard decisions do not govern trusted products"
-		);
-	}
+	assert_eq!(
+		(
+			futures::executor::block_on(service.peek_remote(&jam)).unwrap(),
+			futures::executor::block_on(service.check_or_prompt_remote(jam)).unwrap(),
+		),
+		(PermissionAuthorizationStatus::NotDetermined, PermissionAuthorizationStatus::Denied),
+	);
+	assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -1120,9 +1165,9 @@ fn a_localhost_product_is_not_trusted() {
 }
 
 #[test]
-fn an_untrusted_product_still_prompts_for_every_remote_permission() {
+fn an_untrusted_product_still_prompts_for_implicitly_trusted_remote_permissions() {
 	let storage = MemStorage::default();
-	let permissions = every_remote_permission();
+	let permissions = every_implicitly_trusted_remote_permission();
 	let prompt = ScriptedPrompt::new(vec![], vec![true; permissions.len()]);
 	let service = PermissionsService::new(&storage, &prompt, &PRODUCT);
 
@@ -1130,25 +1175,6 @@ fn an_untrusted_product_still_prompts_for_every_remote_permission() {
 		futures::executor::block_on(service.check_or_prompt_remote(remote(permission))).unwrap();
 	}
 	assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), permissions.len());
-}
-
-#[test]
-fn a_trusted_product_holds_every_device_permission_without_prompting() {
-	let storage = MemStorage::default();
-	let prompt = ScriptedPrompt::new(vec![], vec![]);
-	let service = trusted_service(&storage, &prompt);
-
-	for &permission in HostDevicePermissionRequest::VARIANTS {
-		assert_eq!(
-			[
-				futures::executor::block_on(service.check_or_prompt_device(permission)).unwrap(),
-				futures::executor::block_on(service.authorize_device(permission)).unwrap(),
-			],
-			[PermissionAuthorizationStatus::Authorized; 2],
-			"{permission:?} must be granted to a trusted product without a prompt"
-		);
-	}
-	assert_eq!(prompt.device_calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -1984,4 +2010,469 @@ fn a_signature_approval_is_administered_in_memory_only() {
 fn a_signature_approval_for_a_target_that_names_no_product_is_refused() {
 	let encoded = (4u8, "example.com", CrossProductSignatureKind::Payload).encode();
 	assert!(PermissionAuthorizationRequest::decode(&mut encoded.as_slice()).is_err());
+}
+
+use crate::test_support::StubPlatform;
+
+#[test]
+fn old_permission_storage_never_authorizes_jam_or_balance() {
+	futures::executor::block_on(async {
+		for stored in [0u8, 1u8] {
+			let storage = MemStorage::default();
+			// Qualified integration: outer PermissionAuthorization2,
+			// product string, request Remote1, private JamPeers5, genesis.
+			let legacy_key = (2u8, "product.dot", 1u8, 5u8, [7u8; 32]).encode();
+			storage.inner.lock().await.insert(hex::encode(legacy_key), vec![stored]);
+			let prompt = ScriptedPrompt::new(vec![], vec![]);
+			let service = PermissionsService::new(&storage, &prompt, &PRODUCT);
+			assert_eq!(
+				service
+					.peek_remote(&remote(RemotePermission::JamPeers { genesis: [7; 32] }))
+					.await
+					.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined
+			);
+			assert_eq!(
+				service.peek_remote(&remote(RemotePermission::BalanceAccess)).await.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined
+			);
+		}
+	});
+}
+
+#[async_trait::async_trait]
+impl UserConfirmation for ScriptedPrompt {
+	async fn confirm_permission(
+		&self,
+		_review: UserConfirmationReview,
+	) -> Result<PermissionDecision, GenericError> {
+		Ok(self.remote_answers.lock().await.remove(0))
+	}
+
+	async fn confirm_user_action(
+		&self,
+		_review: UserConfirmationReview,
+	) -> Result<bool, GenericError> {
+		unreachable!("permission confirmation uses its decision callback")
+	}
+}
+
+#[test]
+fn administration_cancels_pending_identity_and_chat_consent() {
+	futures::executor::block_on(async {
+		for request in [
+			PermissionAuthorizationRequest::IdentityDisclosure,
+			PermissionAuthorizationRequest::ChatAuthority,
+		] {
+			let storage = MemStorage::default();
+			let prompt = ScriptedPrompt::decisions(vec![], vec![PermissionDecision::AllowAlways]);
+			let authority = Arc::new(PermissionAuthority::default());
+			let service = PermissionsService::new(&storage, &prompt, &PRODUCT)
+				.with_authority(Arc::clone(&authority));
+			let admin =
+				PermissionsService::new(&storage, &prompt, &PRODUCT).with_authority(authority);
+			let pending_answer = prompt.remote_answers.lock().await;
+			let mut consent = Box::pin(async {
+				match request {
+					PermissionAuthorizationRequest::IdentityDisclosure => {
+						assert_eq!(
+							service.check_or_prompt_identity_disclosure(|| true).await.unwrap(),
+							PermissionAuthorizationStatus::NotDetermined
+						);
+					},
+					PermissionAuthorizationRequest::ChatAuthority => {
+						assert_eq!(
+							service.check_or_prompt_chat_authority().await.unwrap(),
+							ChatAuthorityConsent::Refused
+						);
+					},
+					_ => unreachable!(),
+				}
+			});
+			assert!(futures::poll!(&mut consent).is_pending());
+			admin
+				.set_authorization_status(&request, PermissionAuthorizationStatus::Denied)
+				.await
+				.unwrap();
+			consent.await;
+			drop(pending_answer);
+			assert_eq!(
+				service.authorization_status(&request).await.unwrap(),
+				PermissionAuthorizationStatus::Denied
+			);
+		}
+	});
+}
+
+#[test]
+fn authority_reset_fences_an_identity_decision_waiting_to_commit() {
+	futures::executor::block_on(async {
+		for product in [Some(&PRODUCT.product_id), None] {
+			let storage = MemStorage::default();
+			let prompt = ScriptedPrompt::decisions(vec![], vec![PermissionDecision::AllowAlways]);
+			let authority = Arc::new(PermissionAuthority::default());
+			let service = PermissionsService::new(&storage, &prompt, &PRODUCT)
+				.with_authority(authority.clone());
+			let pending_answer = prompt.remote_answers.lock().await;
+			let mut consent = Box::pin(service.check_or_prompt_identity_disclosure(|| true));
+			assert!(futures::poll!(&mut consent).is_pending());
+
+			let mutation = authority.mutation.lock().await;
+			drop(pending_answer);
+			assert!(futures::poll!(&mut consent).is_pending());
+			drop(mutation);
+			drop(authority.invalidate_pending(product).await);
+
+			assert!(consent.await.is_err());
+			assert_eq!(
+				service
+					.authorization_status(&PermissionAuthorizationRequest::IdentityDisclosure)
+					.await
+					.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined,
+			);
+		}
+	});
+}
+
+#[test]
+fn authority_reset_serializes_with_an_identity_decision_already_writing() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::decisions(vec![], vec![PermissionDecision::AllowAlways]);
+		let authority = Arc::new(PermissionAuthority::default());
+		let service =
+			PermissionsService::new(&storage, &prompt, &PRODUCT).with_authority(authority.clone());
+		let pending_answer = prompt.remote_answers.lock().await;
+		let mut consent = Box::pin(service.check_or_prompt_identity_disclosure(|| true));
+		assert!(futures::poll!(&mut consent).is_pending());
+
+		let pending_write = storage.inner.lock().await;
+		drop(pending_answer);
+		assert!(futures::poll!(&mut consent).is_pending());
+		let mut reset = Box::pin(authority.invalidate_pending(None));
+		assert!(futures::poll!(&mut reset).is_pending());
+
+		drop(pending_write);
+		assert_eq!(consent.await.unwrap(), PermissionAuthorizationStatus::Authorized);
+		drop(reset.await);
+		assert_eq!(
+			service
+				.authorization_status(&PermissionAuthorizationRequest::IdentityDisclosure)
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::Authorized,
+		);
+	});
+}
+
+#[test]
+fn identity_consent_checks_captured_authority_before_persisting() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::decisions(vec![], vec![PermissionDecision::AllowAlways]);
+		let service = PermissionsService::new(&storage, &prompt, &PRODUCT);
+		let current = std::sync::atomic::AtomicBool::new(true);
+		let pending_answer = prompt.remote_answers.lock().await;
+		let mut consent = Box::pin(
+			service.check_or_prompt_identity_disclosure(|| current.load(Ordering::SeqCst)),
+		);
+		assert!(futures::poll!(&mut consent).is_pending());
+		current.store(false, Ordering::SeqCst);
+		drop(pending_answer);
+		assert!(consent.await.is_err());
+		assert_eq!(
+			service
+				.authorization_status(&PermissionAuthorizationRequest::IdentityDisclosure)
+				.await
+				.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined,
+		);
+	});
+}
+
+#[test]
+fn trusted_products_still_require_profile_disclosure() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = trusted_service(&storage, &prompt);
+	assert_eq!(
+		futures::executor::block_on(
+			service.authorization_status(&PermissionAuthorizationRequest::ProfileDisclosure)
+		)
+		.unwrap(),
+		PermissionAuthorizationStatus::NotDetermined
+	);
+}
+
+#[test]
+fn administration_cancels_pending_profile_disclosure() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::decisions(vec![], vec![PermissionDecision::AllowAlways]);
+		let authority = Arc::new(PermissionAuthority::default());
+		let service = PermissionsService::new(&storage, &prompt, &PRODUCT)
+			.with_authority(Arc::clone(&authority));
+		let admin = PermissionsService::new(&storage, &prompt, &PRODUCT).with_authority(authority);
+		let request = PermissionAuthorizationRequest::ProfileDisclosure;
+		let pending_answer = prompt.remote_answers.lock().await;
+		let mut consent = Box::pin(service.check_or_prompt_profile_disclosure());
+		assert!(futures::poll!(&mut consent).is_pending());
+		admin
+			.set_authorization_status(&request, PermissionAuthorizationStatus::Denied)
+			.await
+			.unwrap();
+		assert_eq!(consent.await.unwrap(), PermissionAuthorizationStatus::NotDetermined);
+		drop(pending_answer);
+		assert_eq!(
+			service.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::Denied
+		);
+	});
+}
+
+#[test]
+fn trusted_products_still_require_chat_authority() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = trusted_service(&storage, &prompt);
+	assert_eq!(
+		futures::executor::block_on(
+			service.authorization_status(&PermissionAuthorizationRequest::ChatAuthority)
+		)
+		.unwrap(),
+		PermissionAuthorizationStatus::NotDetermined
+	);
+}
+
+#[test]
+fn chat_authority_uses_its_own_cached_permission() {
+	let platform = StubPlatform { chat_authority_confirmed: true, ..Default::default() };
+	let chat_product = ProductContext::new_with_execution(
+		ProductId::for_test("chat.paseo"),
+		crate::platform::ExecutableKind::Worker,
+	);
+	let service = PermissionsService::new(&platform, &platform, &chat_product);
+
+	assert_eq!(
+		futures::executor::block_on(service.check_or_prompt_chat_authority()).unwrap(),
+		ChatAuthorityConsent::Persisted
+	);
+	assert_eq!(
+		futures::executor::block_on(service.check_or_prompt_chat_authority()).unwrap(),
+		ChatAuthorityConsent::Persisted
+	);
+	assert_eq!(
+		platform.chat_authority_reviews.lock().as_slice(),
+		&[ChatAuthorityReview { product_id: "chat.paseo".to_string() }]
+	);
+	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 0);
+	assert_eq!(
+		futures::executor::block_on(
+			service.authorization_status(&PermissionAuthorizationRequest::IdentityDisclosure)
+		)
+		.unwrap(),
+		PermissionAuthorizationStatus::NotDetermined
+	);
+}
+
+#[test]
+fn chat_authority_allow_once_is_not_cached_in_the_execution() {
+	let platform = StubPlatform { chat_authority_confirmed: false, ..Default::default() };
+	platform
+		.permission_confirmation_decisions
+		.lock()
+		.expect("permission confirmation mutex poisoned")
+		.push_back(PermissionDecision::AllowOnce);
+	let chat_product = ProductContext::new_with_execution(
+		ProductId::for_test("chat.paseo"),
+		crate::platform::ExecutableKind::Worker,
+	);
+	let grants = Arc::new(TemporaryPermissions::default());
+	let service = PermissionsService::new(&platform, &platform, &chat_product)
+		.with_temporary_permissions(Arc::clone(&grants));
+
+	assert_eq!(
+		futures::executor::block_on(service.check_or_prompt_chat_authority()).unwrap(),
+		ChatAuthorityConsent::Session
+	);
+	assert_eq!(platform.chat_authority_reviews.lock().len(), 1);
+	let request = PermissionAuthorizationRequest::ChatAuthority;
+	assert_eq!(
+		futures::executor::block_on(service.authorization_status(&request)).unwrap(),
+		PermissionAuthorizationStatus::NotDetermined
+	);
+	assert!(
+		!grants.authorize(
+			&CoreStorageKey::chat_authority_authorization(&ProductId::for_test("chat.paseo")),
+			false,
+		),
+		"execution grants must not extend Chat consent across wallet sessions"
+	);
+	assert_eq!(
+		futures::executor::block_on(service.check_or_prompt_chat_authority()).unwrap(),
+		ChatAuthorityConsent::Refused
+	);
+	assert_eq!(platform.chat_authority_reviews.lock().len(), 2);
+
+	futures::executor::block_on(
+		service.set_authorization_status(&request, PermissionAuthorizationStatus::Denied),
+	)
+	.unwrap();
+	assert_eq!(
+		futures::executor::block_on(service.check_or_prompt_chat_authority()).unwrap(),
+		ChatAuthorityConsent::Refused
+	);
+	assert_eq!(platform.chat_authority_reviews.lock().len(), 2);
+}
+
+#[test]
+fn trusted_products_cannot_bypass_explicit_chat_or_profile_denial() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		// Either callback would panic: a saved refusal must not ask again.
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let service = trusted_service(&storage, &prompt);
+		for request in [
+			PermissionAuthorizationRequest::ChatAuthority,
+			PermissionAuthorizationRequest::ProfileDisclosure,
+		] {
+			service
+				.set_authorization_status(&request, PermissionAuthorizationStatus::Denied)
+				.await
+				.unwrap();
+			assert_eq!(
+				service.authorization_status(&request).await.unwrap(),
+				PermissionAuthorizationStatus::Denied,
+			);
+		}
+		assert_eq!(
+			service.check_or_prompt_chat_authority().await.unwrap(),
+			ChatAuthorityConsent::Refused,
+		);
+		assert_eq!(
+			service.check_or_prompt_profile_disclosure().await.unwrap(),
+			PermissionAuthorizationStatus::Denied,
+		);
+	});
+}
+
+#[test]
+fn resetting_feature_consent_cancels_an_old_prompt_without_saving_its_answer() {
+	futures::executor::block_on(async {
+		for request in [
+			PermissionAuthorizationRequest::ChatAuthority,
+			PermissionAuthorizationRequest::ProfileDisclosure,
+		] {
+			for decision in [PermissionDecision::AllowOnce, PermissionDecision::AllowAlways] {
+				let storage = MemStorage::default();
+				let prompt = ScriptedPrompt::decisions(vec![], vec![decision]);
+				let authority = Arc::new(PermissionAuthority::default());
+				let execution = PermissionsService::new(&storage, &prompt, &PRODUCT)
+					.with_authority(Arc::clone(&authority));
+				let admin =
+					PermissionsService::new(&storage, &prompt, &PRODUCT).with_authority(authority);
+				let pending_answer = prompt.remote_answers.lock().await;
+				let mut consent = Box::pin(async {
+					match request {
+						PermissionAuthorizationRequest::ChatAuthority => assert_eq!(
+							execution.check_or_prompt_chat_authority().await.unwrap(),
+							ChatAuthorityConsent::Refused,
+						),
+						PermissionAuthorizationRequest::ProfileDisclosure => assert_eq!(
+							execution.check_or_prompt_profile_disclosure().await.unwrap(),
+							PermissionAuthorizationStatus::NotDetermined,
+						),
+						_ => unreachable!(),
+					}
+				});
+				assert!(futures::poll!(&mut consent).is_pending());
+				admin
+					.set_authorization_status(
+						&request,
+						PermissionAuthorizationStatus::NotDetermined,
+					)
+					.await
+					.unwrap();
+				consent.await;
+				drop(pending_answer);
+				assert_eq!(
+					execution.authorization_status(&request).await.unwrap(),
+					PermissionAuthorizationStatus::NotDetermined,
+				);
+			}
+		}
+	});
+}
+
+#[test]
+fn clearing_a_denial_restores_a_trusted_product_grant() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = trusted_service(&storage, &prompt);
+	let request = PermissionAuthorizationRequest::Remote(remote(RemotePermission::ChainSubmit));
+
+	for status in
+		[PermissionAuthorizationStatus::Denied, PermissionAuthorizationStatus::NotDetermined]
+	{
+		futures::executor::block_on(service.set_authorization_status(&request, status)).unwrap();
+	}
+
+	assert_eq!(
+		futures::executor::block_on(service.authorization_status(&request)).unwrap(),
+		PermissionAuthorizationStatus::Authorized
+	);
+	assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn trusted_products_still_need_an_explicit_jam_peer_grant() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![false]);
+	let service = trusted_service(&storage, &prompt);
+	let request = remote(RemotePermission::JamPeers { genesis: [7; 32] });
+	assert_eq!(
+		futures::executor::block_on(service.peek_remote(&request)).unwrap(),
+		PermissionAuthorizationStatus::NotDetermined,
+	);
+	assert_eq!(
+		futures::executor::block_on(service.check_or_prompt_remote(request)).unwrap(),
+		PermissionAuthorizationStatus::Denied,
+	);
+	assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn resetting_a_permission_prevents_reimporting_a_legacy_grant() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = PermissionsService::new(&storage, &prompt, &PRODUCT);
+	let request = PermissionAuthorizationRequest::Remote(remote(RemotePermission::ChainSubmit));
+	futures::executor::block_on(async {
+		service
+			.set_canonical_authorization_status(
+				&request,
+				PermissionAuthorizationStatus::NotDetermined,
+			)
+			.await
+			.unwrap();
+		service
+			.import_authorization_status(&request, PermissionAuthorizationStatus::Authorized)
+			.await
+			.unwrap();
+		assert_eq!(
+			service.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined,
+		);
+		assert_eq!(
+			stored_authorization_status(
+				&storage,
+				authorization_key(&PRODUCT.product_id, &request),
+			)
+			.await
+			.unwrap(),
+			Some(PermissionAuthorizationStatus::NotDetermined),
+		);
+	});
 }

@@ -388,3 +388,25 @@ fn errors_pass_on_before_and_after_the_backlog() {
 	let expected = vec![Err(failure.clone()), Ok(vec![vec![1], vec![2]]), Err(failure)];
 	assert_eq!(batches_of(pages), expected);
 }
+
+#[test]
+fn only_structured_allowance_and_peerless_errors_are_transient() {
+	for result in [
+		json!({"status": "internalError", "error": "No connected peers"}),
+		json!({"status": "rejected", "reason": "noAllowance"}),
+	] {
+		assert!(super::is_transient_sso_failure(&super::StatementSubmitError::Rejected(result)));
+	}
+	for reason in [
+		super::StatementSubmitError::Rpc("No connected peers".into()),
+		super::StatementSubmitError::Rpc("noAllowance".into()),
+		super::StatementSubmitError::Rejected(
+			json!({"status": "internalError", "error": "db closed"}),
+		),
+		super::StatementSubmitError::Rejected(json!({
+			"status": "rejected", "reason": "badProof", "error": "No connected peers"
+		})),
+	] {
+		assert!(!super::is_transient_sso_failure(&reason));
+	}
+}

@@ -44,6 +44,59 @@ public protocol HostCoreStorageBackend: AnyObject, Sendable {
     func read(key: Data) throws -> Data?
     func write(key: Data, value: Data) throws
     func clear(key: Data) throws
+    func keys() throws -> [Data]
+}
+
+public extension HostCoreStorageBackend {
+    func keys() throws -> [Data] {
+        throw HostRejection.Rejected(reason: "core storage enumeration unsupported")
+    }
+}
+
+/// Host-private immutable attachment custody. These async callbacks may present
+/// trusted native UI; source/export handles and bytes must never reach a guest.
+/// Empty selection or a nil export denotes user cancellation, not unavailability.
+public protocol NativeChatFilesHost: AnyObject, Sendable {
+    func pickChatFiles(request: NativeChatFilePickRequest) async throws -> [NativeChatPickedFile]
+    func readChatFile(sourceId: String, offset: UInt64, length: UInt32) async throws -> Data
+    func releaseChatFile(sourceId: String) async throws
+    func beginChatFileExport(request: NativeChatFileExportRequest) async throws -> String?
+    func writeChatFileExport(exportId: String, offset: UInt64, data: Data) async throws
+    func finishChatFileExport(exportId: String) async throws
+    func cancelChatFileExport(exportId: String) async throws
+}
+
+public extension NativeChatFilesHost {
+    func pickChatFiles(request: NativeChatFilePickRequest) async throws -> [NativeChatPickedFile] {
+        throw HostRejection.Rejected(reason: "native Chat files unavailable")
+    }
+    func readChatFile(sourceId: String, offset: UInt64, length: UInt32) async throws -> Data {
+        throw HostRejection.Rejected(reason: "native Chat files unavailable")
+    }
+    func releaseChatFile(sourceId: String) async throws {
+        throw HostRejection.Rejected(reason: "native Chat files unavailable")
+    }
+    func beginChatFileExport(request: NativeChatFileExportRequest) async throws -> String? {
+        throw HostRejection.Rejected(reason: "native Chat files unavailable")
+    }
+    func writeChatFileExport(exportId: String, offset: UInt64, data: Data) async throws {
+        throw HostRejection.Rejected(reason: "native Chat files unavailable")
+    }
+    func finishChatFileExport(exportId: String) async throws {
+        throw HostRejection.Rejected(reason: "native Chat files unavailable")
+    }
+    func cancelChatFileExport(exportId: String) async throws {
+        throw HostRejection.Rejected(reason: "native Chat files unavailable")
+    }
+}
+
+/// Optional process-wide native wallet custody, supplied at runtime construction.
+/// Omit only when the built-in Rust wallet owns custody. Keep a registered native
+/// wallet installed while locked or unavailable; failures never permit fallback.
+public protocol NativeCoinageHost: AnyObject, Sendable {
+    /// Host-private operation. Never expose requests, bearer memos, or raw native
+    /// errors to products or logs. Return sanitized operation failures as values.
+    func nativeCoinage(request: NativeCoinageRequest) async throws -> NativeCoinageResponse
 }
 
 /// Host-side callback bundle that the Rust core invokes for capabilities the
@@ -59,7 +112,7 @@ public protocol HostCoreStorageBackend: AnyObject, Sendable {
 /// Async callbacks must suspend while waiting for a decision; blocking their
 /// thread stalls other TrUAPI traffic. Synchronous callbacks must return promptly.
 /// Run UI work on the main actor, for example with `await MainActor.run { ... }`.
-public protocol HostBridge: AnyObject, Sendable {
+public protocol HostBridge: NativeChatFilesHost {
     /// Lifecycle logger. Marker is a stable slug, detail is free-form.
     func onCoreLog(marker: String, detail: String)
 
@@ -93,6 +146,22 @@ public protocol HostBridge: AnyObject, Sendable {
 
     /// Cancel a previously scheduled notification id.
     func cancelNotification(id: UInt32) throws
+
+    /// Resident bridge: current host scope even with products closed.
+    /// Product bridge: immutable verified artifact/account scope captured at execution creation.
+    func receiverAuthority(productId: String) async throws -> ReceivingAuthority?
+    /// Request receiving consent separately from OS notification permission.
+    func receiverConsent(authority: ReceivingAuthority, watches: [ReceivingWatch]) async throws -> Bool
+    /// Wake synchronization without waiting for a provider or network.
+    func receiverChanged() async throws
+    /// Forward to the sole receiving owner, or return nil to use the native engine.
+    func receiverCommand(productId: String, action: UInt8, payload: Data) async throws -> Data?
+
+    /// Non-consuming ordered batch (at most 32), bound to the verified execution.
+    /// Must not enroll receiving or request notification permission.
+    func activationEvents() async throws -> [NotificationActivation]
+    /// Idempotently acknowledge one sequence, never a notification id or range.
+    func acknowledgeActivation(sequence: UInt64) async throws
 
     /// Prompt for a device-level permission `product` requested on the main
     /// actor, suspending until the user decides. Preserve the approval lifetime.
@@ -138,6 +207,15 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Open a JSON-RPC chain connection and return a host-assigned id, or nil if unsupported.
     func chainConnect(genesisHash: Data) throws -> UInt32?
 
+    /// Exact WSS endpoint strings from trusted, current Bulletin configuration.
+    /// An unconfigured host returns an empty list.
+    func allowedHopEndpoints(bulletinGenesisHash: Data) async throws -> [String]
+
+    /// Recheck the exact endpoint against live trusted configuration before
+    /// dialing. Returns nil when HOP is unavailable. The returned id shares
+    /// chainSend/chainClose and notifyChainResponse/notifyChainClosed.
+    func hopConnect(bulletinGenesisHash: Data, endpoint: String) throws -> UInt32?
+
     /// Send one JSON-RPC request on a native chain connection.
     func chainSend(connectionId: UInt32, request: String) throws
 
@@ -153,6 +231,10 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Return the current preimage value for `key`, or nil for a miss.
     func lookupPreimage(key: Data) async throws -> Data?
 
+    /// Exact-name AccountId32 candidates from this host's configured authenticated
+    /// identity service. The core verifies ownership and the People Chat key.
+    func identityUsernameCandidates(username: String, peopleChainGenesisHash: Data) async throws -> [Data]
+
     /// Return the current host theme. Hosts with no named themes report
     /// `ThemeName.default`.
     func currentTheme() throws -> HostThemeSubscribeItem
@@ -160,6 +242,10 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Return the language this host presents its interface in, as a BCP 47
     /// tag. Hosts with no in-app language picker report the system language.
     func currentLocale() throws -> HostLocaleSubscribeItem
+
+    /// Format timestamps using the requested language and time zone.
+    func localizeTimestamps(request: HostLocaleLocalizeTimestampsRequest) async throws
+        -> HostLocaleLocalizeTimestampsResponse
 
     /// Answer a feature-support query. Invoked on the dispatcher thread; must
     /// return promptly.
@@ -263,6 +349,9 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Core-owned host-private storage for auth session, pairing identity,
     /// and persisted permission decisions.
     var coreStorage: HostCoreStorageBackend { get }
+
+    /// Invalidates native settings and legacy permission consumers.
+    func permissionAuthorizationsChanged(productId: String)
 
 }
 
@@ -372,11 +461,25 @@ public protocol ContactsHostBridge: AnyObject, Sendable {
     /// for the game product, so `productId` is not a filter. Called inline,
     /// so answer from what is already in hand. Defaults to `.unsupported`.
     func contactUsernames(productId: ProductId) throws -> HostContactUsernames
+
+    /// Edit the complete selected audience; cancelling does not confirm empty.
+    func pickContacts(productId: ProductId, selection: ContactSelection) async throws -> HostContactsPick
+
+    /// Replace host-owned contact labels, independent of shared profile photos.
+    func placeContactLabels(productId: ProductId, placed: PlacedContactLabels) async throws
 }
 
 public extension ContactsHostBridge {
     func contactUsernames(productId _: ProductId) throws -> HostContactUsernames {
         .unsupported
+    }
+
+    func pickContacts(productId: ProductId, selection: ContactSelection) async throws -> HostContactsPick {
+        .unsupported
+    }
+
+    func placeContactLabels(productId: ProductId, placed: PlacedContactLabels) async throws {
+        throw HostContactsPlaceLabelsError.Unsupported
     }
 }
 
@@ -527,8 +630,24 @@ public extension HostBridge {
     func onCoreEvent(marker: String, attributes: [CoreAttribute]) {}
     func pushNotification(request: HostPushNotificationRequest) async throws -> UInt32 { 0 }
     func cancelNotification(id: UInt32) throws {}
+    func receiverAuthority(productId: String) async throws -> ReceivingAuthority? { nil }
+    func receiverConsent(authority: ReceivingAuthority, watches: [ReceivingWatch]) async throws -> Bool {
+        throw HostRejection.Rejected(reason: "background receiving unsupported")
+    }
+    func receiverChanged() async throws {
+        throw HostRejection.Rejected(reason: "background receiving unsupported")
+    }
+    func receiverCommand(productId: String, action: UInt8, payload: Data) async throws -> Data? { nil }
+    func activationEvents() async throws -> [NotificationActivation] {
+        throw HostRejection.Rejected(reason: "notification activation unsupported")
+    }
+    func acknowledgeActivation(sequence: UInt64) async throws {
+        throw HostRejection.Rejected(reason: "notification activation unsupported")
+    }
     func authStateChanged(state: AuthState) {}
     func chainConnect(genesisHash: Data) throws -> UInt32? { nil }
+    func allowedHopEndpoints(bulletinGenesisHash: Data) async throws -> [String] { [] }
+    func hopConnect(bulletinGenesisHash: Data, endpoint: String) throws -> UInt32? { nil }
     func chainSend(connectionId: UInt32, request: String) throws {}
     func chainClose(connectionId: UInt32) throws {}
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool { false }
@@ -536,13 +655,58 @@ public extension HostBridge {
         try await confirmUserAction(review: review) ? .allowAlways : .deny
     }
     func lookupPreimage(key: Data) async throws -> Data? { nil }
+    func identityUsernameCandidates(username: String, peopleChainGenesisHash: Data) async throws -> [Data] {
+        throw HostRejection.Rejected(reason: "native identity backend unavailable")
+    }
     func currentTheme() throws -> HostThemeSubscribeItem {
         HostThemeSubscribeItem(name: .default, variant: .dark)
     }
     func currentLocale() throws -> HostLocaleSubscribeItem {
         HostLocaleSubscribeItem(
-            languageTag: Locale.current.language.languageCode?.identifier ?? "en"
+            languageTag: Locale.current.identifier(.bcp47),
+            timeZone: TimeZone.current.identifier
         )
+    }
+    func localizeTimestamps(request: HostLocaleLocalizeTimestampsRequest) async throws
+        -> HostLocaleLocalizeTimestampsResponse {
+        guard !request.languageTag.isEmpty,
+              let zone = TimeZone(identifier: request.timeZone),
+              request.timestampsMs.count <= 128,
+              request.timestampsMs.allSatisfy({ $0 <= 253_402_300_799_999 }) else {
+            throw HostRejection.Rejected(reason: "Invalid timestamp localization request")
+        }
+        let locale = Locale(identifier: request.languageTag)
+        let key = DateFormatter()
+        key.locale = Locale(identifier: "en_US_POSIX")
+        key.calendar = Calendar(identifier: .gregorian)
+        key.timeZone = zone
+        key.dateFormat = "yyyy-MM-dd"
+        let time = DateFormatter()
+        time.locale = locale
+        time.timeZone = zone
+        time.timeStyle = .short
+        let date = DateFormatter()
+        date.locale = locale
+        date.timeZone = zone
+        date.dateStyle = .long
+        let detail = DateFormatter()
+        detail.locale = locale
+        detail.timeZone = zone
+        detail.dateStyle = .full
+        detail.timeStyle = .long
+        return try HostLocaleLocalizeTimestampsResponse(timestamps: request.timestampsMs.map {
+            let instant = Date(timeIntervalSince1970: Double($0) / 1_000)
+            let localDate = key.string(from: instant)
+            guard localDate.count == 10 else {
+                throw HostRejection.Rejected(reason: "Local date is outside the four-digit year range")
+            }
+            return HostLocaleLocalizedTimestamp(
+                localDate: localDate,
+                time: time.string(from: instant),
+                date: date.string(from: instant),
+                dateTime: detail.string(from: instant)
+            )
+        })
     }
     func transactionExtensionVersions() async throws -> ExtensionVersionMap {
         ExtensionVersionMap(chains: [])
@@ -585,6 +749,26 @@ public extension HostBridge {
     }
 
     func endOperation(productId: ProductId, id: UInt32) async throws {}
+}
+
+/// Kept separate from product callbacks so executions cannot replace custody.
+private final class NativeCoinageCallbackAdapter: NativeCoinageCallbacks, @unchecked Sendable {
+    private let bridge: NativeCoinageHost
+
+    init(bridge: NativeCoinageHost) {
+        self.bridge = bridge
+    }
+
+    func nativeCoinage(request: NativeCoinageRequest) async throws -> NativeCoinageCallbackResult {
+        do {
+            return NativeCoinageCallbackResult(response: try await bridge.nativeCoinage(request: request))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Even typed HostRejection values may embed secret-bearing native errors.
+            throw HostRejection.Rejected(reason: "Native Coinage wallet operation failed")
+        }
+    }
 }
 
 /// Ids handed out by the default `beginOperation`, distinct for the life of
@@ -689,6 +873,26 @@ private final class ContactsCallbackAdapter: NativeContactsCallbacks, @unchecked
 
     func contactUsernames(productId: ProductId) throws -> HostContactUsernames {
         try withHostRejection { try bridge.contactUsernames(productId: productId) }
+    }
+
+    func pickContacts(productId: ProductId, selection: ContactSelection) async throws -> HostContactsPick {
+        do {
+            return try await bridge.pickContacts(productId: productId, selection: selection)
+        } catch let error as HostRejection {
+            throw error
+        } catch {
+            throw HostRejection.Rejected(reason: hostRejectionReason(error))
+        }
+    }
+
+    func placeContactLabels(productId: ProductId, placed: PlacedContactLabels) async throws {
+        do {
+            try await bridge.placeContactLabels(productId: productId, placed: placed)
+        } catch let error as HostContactsPlaceLabelsError {
+            throw error
+        } catch {
+            throw HostContactsPlaceLabelsError.Unknown(reason: "contact label callback failed")
+        }
     }
 }
 
@@ -924,6 +1128,32 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
+    func receiverAuthority(productId: String) async throws -> ReceivingAuthority? {
+        try await withHostRejection { try await bridge.receiverAuthority(productId: productId) }
+    }
+
+    func receiverConsent(authority: ReceivingAuthority, watches: [ReceivingWatch]) async throws -> Bool {
+        try await withHostRejection { try await bridge.receiverConsent(authority: authority, watches: watches) }
+    }
+
+    func receiverChanged() async throws {
+        try await withHostRejection { try await bridge.receiverChanged() }
+    }
+
+    func receiverCommand(productId: String, action: UInt8, payload: Data) async throws -> Data? {
+        try await withHostRejection {
+            try await bridge.receiverCommand(productId: productId, action: action, payload: payload)
+        }
+    }
+
+    func activationEvents() async throws -> [NotificationActivation] {
+        try await withHostRejection { try await bridge.activationEvents() }
+    }
+
+    func acknowledgeActivation(sequence: UInt64) async throws {
+        try await withHostRejection { try await bridge.acknowledgeActivation(sequence: sequence) }
+    }
+
     func devicePermission(
         product: ProductExecutionConfig,
         request: HostDevicePermissionRequest
@@ -972,6 +1202,14 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         bridge.authStateChanged(state: state)
     }
 
+    func coreStorageKeys() async throws -> [Data] {
+        try withHostRejection { try bridge.coreStorage.keys() }
+    }
+
+    func permissionAuthorizationsChanged(productId: String) {
+        bridge.permissionAuthorizationsChanged(productId: productId)
+    }
+
     func coreStorageRead(key: Data) throws -> Data? {
         try withHostRejection {
             try bridge.coreStorage.read(key: key)
@@ -996,6 +1234,18 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
+    func allowedHopEndpoints(bulletinGenesisHash: Data) async throws -> [String] {
+        try await withHostRejection {
+            try await bridge.allowedHopEndpoints(bulletinGenesisHash: bulletinGenesisHash)
+        }
+    }
+
+    func hopConnect(bulletinGenesisHash: Data, endpoint: String) throws -> UInt32? {
+        try withHostRejection {
+            try bridge.hopConnect(bulletinGenesisHash: bulletinGenesisHash, endpoint: endpoint)
+        }
+    }
+
     func chainSend(connectionId: UInt32, request: String) throws {
         try withHostRejection {
             try bridge.chainSend(connectionId: connectionId, request: request)
@@ -1005,6 +1255,49 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
     func chainClose(connectionId: UInt32) throws {
         try withHostRejection {
             try bridge.chainClose(connectionId: connectionId)
+        }
+    }
+
+    func pickChatFiles(request: NativeChatFilePickRequest) async throws -> [NativeChatPickedFile] {
+        try await withChatFileRejection { try await bridge.pickChatFiles(request: request) }
+    }
+
+    func readChatFile(sourceId: String, offset: UInt64, length: UInt32) async throws -> Data {
+        try await withChatFileRejection {
+            try await bridge.readChatFile(sourceId: sourceId, offset: offset, length: length)
+        }
+    }
+
+    func releaseChatFile(sourceId: String) async throws {
+        try await withChatFileRejection { try await bridge.releaseChatFile(sourceId: sourceId) }
+    }
+
+    func beginChatFileExport(request: NativeChatFileExportRequest) async throws -> String? {
+        try await withChatFileRejection { try await bridge.beginChatFileExport(request: request) }
+    }
+
+    func writeChatFileExport(exportId: String, offset: UInt64, data: Data) async throws {
+        try await withChatFileRejection {
+            try await bridge.writeChatFileExport(exportId: exportId, offset: offset, data: data)
+        }
+    }
+
+    func finishChatFileExport(exportId: String) async throws {
+        try await withChatFileRejection { try await bridge.finishChatFileExport(exportId: exportId) }
+    }
+
+    func cancelChatFileExport(exportId: String) async throws {
+        try await withChatFileRejection { try await bridge.cancelChatFileExport(exportId: exportId) }
+    }
+
+    private func withChatFileRejection<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Foundation/provider errors can contain a selected path or handle.
+            throw HostRejection.Rejected(reason: "native Chat file operation unavailable or failed")
         }
     }
 
@@ -1026,6 +1319,14 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
+    func identityUsernameCandidates(username: String, peopleChainGenesisHash: Data) async throws -> [Data] {
+        try await withHostRejection {
+            try await bridge.identityUsernameCandidates(
+                username: username, peopleChainGenesisHash: peopleChainGenesisHash
+            )
+        }
+    }
+
     func currentTheme() throws -> HostThemeSubscribeItem {
         try withHostRejection {
             try bridge.currentTheme()
@@ -1035,6 +1336,13 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
     func currentLocale() throws -> HostLocaleSubscribeItem {
         try withHostRejection {
             try bridge.currentLocale()
+        }
+    }
+
+    func localizeTimestamps(request: HostLocaleLocalizeTimestampsRequest) async throws
+        -> HostLocaleLocalizeTimestampsResponse {
+        try await withHostRejection {
+            try await bridge.localizeTimestamps(request: request)
         }
     }
 
@@ -1122,6 +1430,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
 public final class TrUAPIHostRuntime: @unchecked Sendable {
     private let inner: NativeTrUApiHostRuntime
     private let callbackRetainer: HostCallbacks
+    private let nativeWalletRetainer: NativeCoinageCallbacks?
     private let notificationCenter: NotificationCenter
     private let foregroundObserver: NSObjectProtocol
     private var contactsRetainer: NativeContactsCallbacks?
@@ -1131,20 +1440,34 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     private var balanceRetainer: NativeBalanceCallbacks?
     private var scannerRetainer: NativeScannerCallbacks?
 
-    public convenience init(bridge: HostBridge, runtimeConfig: HostRuntimeConfig) throws {
-        try self.init(bridge: bridge, runtimeConfig: runtimeConfig, notificationCenter: .default)
+    /// Register native custody once; nil selects the built-in Rust wallet.
+    public convenience init(
+        bridge: HostBridge,
+        runtimeConfig: HostRuntimeConfig,
+        nativeWallet: NativeCoinageHost? = nil
+    ) throws {
+        try self.init(
+            bridge: bridge,
+            runtimeConfig: runtimeConfig,
+            nativeWallet: nativeWallet,
+            notificationCenter: .default
+        )
     }
 
     init(
         bridge: HostBridge,
         runtimeConfig: HostRuntimeConfig,
+        nativeWallet: NativeCoinageHost? = nil,
         notificationCenter: NotificationCenter
     ) throws {
         let adapter = HostCallbackAdapter(bridge: bridge)
         callbackRetainer = adapter
+        let walletAdapter = nativeWallet.map { NativeCoinageCallbackAdapter(bridge: $0) }
+        nativeWalletRetainer = walletAdapter
         let inner = try NativeTrUApiHostRuntime.withRuntimeConfig(
             callbacks: adapter,
-            runtimeConfig: runtimeConfig
+            runtimeConfig: runtimeConfig,
+            nativeWallet: walletAdapter
         )
         self.inner = inner
         self.notificationCenter = notificationCenter
@@ -1439,8 +1762,116 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         )
     }
 
+    public func permissionAuthorizationProducts() async throws -> [String] {
+        try await inner.permissionAuthorizationProducts()
+    }
+
+    public func permissionAuthorizationRevision(productId: ProductId) throws -> UInt64 {
+        try inner.permissionAuthorizationRevision(productId: productId)
+    }
+
+    public func setPermissionAuthorizationStatusIfCurrent(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest,
+        status: PermissionAuthorizationStatus,
+        revision: UInt64
+    ) async throws -> Bool {
+        try await inner.setPermissionAuthorizationStatusIfCurrent(
+            productId: productId, request: request, status: status, revision: revision
+        )
+    }
+
+    public func permissionAuthorizations(productId: ProductId) async throws -> [PermissionAuthorizationEntry] {
+        try await inner.permissionAuthorizations(productId: productId)
+    }
+
+    public func permissionAuthorizationStatus(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest
+    ) async throws -> PermissionAuthorizationStatus {
+        try await inner.permissionAuthorizationStatus(productId: productId, request: request)
+    }
+
+    public func permissionAuthorizationStatuses(
+        productId: ProductId,
+        requests: [PermissionAuthorizationRequest]
+    ) async throws -> [PermissionAuthorizationStatus] {
+        try await inner.permissionAuthorizationStatuses(productId: productId, requests: requests)
+    }
+
+    public func setPermissionAuthorizationStatus(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest,
+        status: PermissionAuthorizationStatus
+    ) async throws {
+        try await inner.setPermissionAuthorizationStatus(productId: productId, request: request, status: status)
+    }
+
+    public func importPermissionAuthorizations(
+        productId: ProductId,
+        entries: [PermissionAuthorizationEntry]
+    ) async throws -> [PermissionAuthorizationEntry] {
+        try await inner.importPermissionAuthorizations(productId: productId, entries: entries)
+    }
+
     public func disconnect() {
         inner.disconnect()
+    }
+
+    /// All durable registrations; inspect `syncPending` before synchronizing.
+    public func receivingPending() async throws -> [ReceivingRegistration] {
+        try await inner.receivingPending()
+    }
+
+    public func receivingSynchronized(productId: String, revision: UInt64) async throws -> Bool {
+        try await inner.receivingSynchronized(productId: productId, revision: revision)
+    }
+
+    public func receivingIngest(
+        productId: String, revision: UInt64, watchId: String,
+        actualGenesis: String, actualChannel: String, actualTopics: [String], frame: Data
+    ) async throws -> [ReceivingEvent] {
+        try await inner.receivingIngest(productId: productId, revision: revision, watchId: watchId,
+                                        actualGenesis: actualGenesis, actualChannel: actualChannel, actualTopics: actualTopics, frame: frame)
+    }
+
+    public func receivingIngestStatement(
+        productId: String, revision: UInt64, watchId: String,
+        actualGenesis: String, statement: Data
+    ) async throws -> [ReceivingEvent] {
+        try await inner.receivingIngestStatement(productId: productId, revision: revision, watchId: watchId,
+                                                 actualGenesis: actualGenesis, statement: statement)
+    }
+
+    /// Reserve a display only after the core rechecks current authority and receipts.
+    public func receivingPrepareDisplay(productId: String, revision: UInt64, eventId: String) async throws -> ReceivingEvent? {
+        try await inner.receivingPrepareDisplay(productId: productId, revision: revision, eventId: eventId)
+    }
+
+    /// Read-only authorization before opening a verified product, with sequence zero.
+    public func receivingValidateActivation(productId: String, revision: UInt64, eventId: String) async throws -> ReceivingEvent? {
+        try await inner.receivingValidateActivation(productId: productId, revision: revision, eventId: eventId)
+    }
+
+    public func receivingConfirmDisplay(productId: String, revision: UInt64, eventId: String) async throws {
+        try await inner.receivingConfirmDisplay(productId: productId, revision: revision, eventId: eventId)
+    }
+
+    /// Clear only an explicitly failed display; an unknown outcome remains pending.
+    public func receivingCancelDisplay(productId: String, revision: UInt64, eventId: String) async throws {
+        try await inner.receivingCancelDisplay(productId: productId, revision: revision, eventId: eventId)
+    }
+
+    public func receivingActivate(productId: String, revision: UInt64, eventId: String) async throws -> ReceivingEvent? {
+        try await inner.receivingActivate(productId: productId, revision: revision, eventId: eventId)
+    }
+
+    public func receivingRevoke(productId: String) async throws {
+        try await inner.receivingRevoke(productId: productId)
+    }
+
+    public func receivingMarkTransportChanged(productId: String) async throws {
+        try await inner.receivingMarkTransportChanged(productId: productId)
     }
 
     /// Take one reference on the product's worker for a modality holder that
@@ -1741,6 +2172,7 @@ public protocol TrUAPIProductExecutionProtocol: AnyObject, Sendable {
     func startWsBridge(bindPort: UInt16) throws -> WsBridgeEndpoint
     func stopWsBridge()
     func close()
+    func isClosed() -> Bool
     func publishChatAction(_ action: HostChatActionSubscribeItem) throws
     func render(_ request: ProductRendererRenderRequest) throws -> AsyncThrowingStream<RendererNode, Error>
     func publishRendererAction(_ item: HostRendererActionSubscribeItem) throws
@@ -1767,6 +2199,7 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     private let inner: NativeProductExecution
     private let callbackRetainer: HostCallbacks
     private let chatRetainer: NativeChatCallbacks?
+    private let localeObservers: [NSObjectProtocol]
     private let gameRetainer: NativeGameCallbacks?
 
     fileprivate init(
@@ -1778,10 +2211,20 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
         self.inner = inner
         self.callbackRetainer = callbackRetainer
         self.chatRetainer = chatRetainer
+        localeObservers = [
+            NSLocale.currentLocaleDidChangeNotification,
+            NSNotification.Name.NSSystemTimeZoneDidChange,
+        ].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
+                guard let locale = try? callbackRetainer.currentLocale() else { return }
+                inner.notifyLocaleChanged(locale: locale)
+            }
+        }
         self.gameRetainer = gameRetainer
     }
 
     deinit {
+        localeObservers.forEach(NotificationCenter.default.removeObserver)
         inner.shutdown()
     }
 
@@ -1793,7 +2236,12 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
         inner.stopWsBridge()
     }
 
+    public func isClosed() -> Bool {
+        inner.isClosed()
+    }
+
     public func close() {
+        localeObservers.forEach(NotificationCenter.default.removeObserver)
         inner.shutdown()
     }
 
@@ -1834,7 +2282,6 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
         try await inner.authorizeDevicePermission(request: request)
     }
 
-    /// Updates the product decision used by subsequent permission checks.
     public func setPermissionAuthorizationStatus(
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus

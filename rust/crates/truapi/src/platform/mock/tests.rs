@@ -967,3 +967,58 @@ fn reset_clears_recordings_and_restores_policy_fallback() {
 	// policy answers again.
 	assert!(device_request(&p, latest::HostDevicePermissionRequest::Camera));
 }
+
+#[test]
+fn persisted_feature_rows_remain_readable_alongside_funding_slots() {
+	let platform = MockPlatform::new();
+	// Seed the historical private storage names directly, rather than writing
+	// through core_key: a changed mapping must not make this test pass.
+	let rows = [
+		(
+			"core:main-purse-coinage:0101010101010101010101010101010101010101010101010101010101010101:0202020202020202020202020202020202020202020202020202020202020202",
+			CoreStorageKey::MainPurseCoinage { root_public_key: [1; 32], genesis_hash: [2; 32] },
+			vec![11],
+		),
+		(
+			"core:profile-disclosure:0101010101010101010101010101010101010101010101010101010101010101:0202020202020202020202020202020202020202020202020202020202020202",
+			CoreStorageKey::ProfileDisclosure { root_public_key: [1; 32], genesis_hash: [2; 32] },
+			vec![22],
+		),
+		("core:notification-receiving", CoreStorageKey::NotificationReceiving, vec![33]),
+	];
+	{
+		let mut storage = platform.storage.lock().expect("storage poisoned");
+		for (name, _, value) in &rows {
+			storage.insert((*name).to_string(), value.clone());
+		}
+	}
+	for key in [
+		CoreStorageKey::FundingSessions,
+		CoreStorageKey::FundingSessionsUnreadable,
+		CoreStorageKey::FundingSessionPack,
+	] {
+		assert_eq!(block_on(platform.read_core_storage(key.clone())).unwrap(), None);
+		block_on(platform.write_core_storage(key, vec![44])).unwrap();
+	}
+	for (_, key, expected) in rows {
+		assert_eq!(block_on(platform.read_core_storage(key)).unwrap(), Some(expected));
+	}
+}
+
+#[test]
+fn native_chat_file_chunks_have_independent_storage_slots() {
+	let platform = MockPlatform::new();
+	let key = |chunk_index| CoreStorageKey::NativeChatFileChunk {
+		root_public_key: [1; 32],
+		genesis_hash: [2; 32],
+		product_id: "chat.dot".into(),
+		attachment_id: [3; 32],
+		chunk_index,
+	};
+	block_on(platform.write_core_storage(key(0), vec![10])).unwrap();
+	block_on(platform.write_core_storage(key(1), vec![20])).unwrap();
+	assert_eq!(block_on(platform.read_core_storage(key(0))).unwrap(), Some(vec![10]));
+	assert_eq!(block_on(platform.read_core_storage(key(1))).unwrap(), Some(vec![20]));
+	block_on(platform.clear_core_storage(key(0))).unwrap();
+	assert_eq!(block_on(platform.read_core_storage(key(1))).unwrap(), Some(vec![20]));
+}

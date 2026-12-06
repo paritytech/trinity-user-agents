@@ -2,11 +2,11 @@
 name = "truapi"
 version = "0.33.0"
 edition.workspace = true
-license.workspace = true
+license = "MIT AND AGPL-3.0-only"
 description = "TrUAPI trait and type definitions, and the runtime hosts embed"
 
 [lib]
-crate-type = ["rlib", "cdylib", "staticlib"]
+crate-type = ["rlib"]
 
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = [
@@ -37,6 +37,8 @@ runtime = [
     "dep:async-lock",
     "dep:truapi-provider",
     "dep:trinity-stack",
+    "dep:truapi-coinage",
+    "dep:truapi-chat-v2",
     "dep:futures-timer",
     "dep:scale-decode",
     "dep:frame-metadata",
@@ -49,8 +51,8 @@ runtime = [
     "dep:alloy-primitives",
     "dep:alloy-sol-types",
     "dep:schnorrkel",
+    "dep:ed25519-dalek",
     "dep:substrate-bip39",
-    "dep:zeroize",
     "dep:getrandom",
     "dep:hkdf",
     "dep:chacha20poly1305",
@@ -77,6 +79,11 @@ runtime = [
     "dep:rand",
     "dep:libc",
     "dep:naga",
+    "dep:quinn",
+    "dep:rcgen",
+    "dep:ring",
+    "dep:rustls",
+    "dep:x509-parser",
     "dep:rusqlite",
     "dep:async-sqlite",
     "dep:rusqlite_migration",
@@ -111,6 +118,8 @@ sp-crypto-hashing = { workspace = true }
 
 truapi-provider = { path = "../truapi-provider", default-features = false, optional = true }
 trinity-stack = { path = "../trinity-stack", optional = true }
+truapi-coinage = { path = "../truapi-coinage", optional = true }
+truapi-chat-v2 = { path = "../truapi-chat-v2", default-features = false, optional = true }
 futures-timer = { workspace = true, optional = true }
 scale-decode = { workspace = true, features = ["derive"], optional = true }
 # Metadata decoding backs allowance registration, which both the native and the
@@ -126,12 +135,13 @@ blake2b_simd = { workspace = true, optional = true }
 alloy-primitives = { workspace = true, optional = true }
 alloy-sol-types = { workspace = true, optional = true }
 schnorrkel = { workspace = true, features = ["alloc", "getrandom"], optional = true }
+ed25519-dalek = { workspace = true, optional = true }
 substrate-bip39 = { workspace = true, optional = true }
-zeroize = { workspace = true, features = ["alloc", "derive"], optional = true }
+zeroize = { workspace = true, default-features = false, features = ["alloc", "derive"] }
 getrandom = { workspace = true, features = ["js"], optional = true }
 hkdf = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, features = ["alloc"], optional = true }
-x25519-dalek = { workspace = true, features = ["static_secrets"], optional = true }
+x25519-dalek = { workspace = true, features = ["static_secrets", "zeroize"], optional = true }
 sha2 = { workspace = true, optional = true }
 merlin = { workspace = true, optional = true }
 parking_lot = { workspace = true, optional = true }
@@ -145,6 +155,7 @@ imagesize = { workspace = true, features = ["gif", "jpeg", "png", "webp"], optio
 uniffi = { workspace = true }
 anyhow = { workspace = true, optional = true }
 # The browser core loads `truapi-verifiable` as a separate WASM module instead.
+futures = { workspace = true, features = ["thread-pool"], optional = true }
 verifiable = { git = "https://github.com/paritytech/verifiable.git", rev = "19b03deb89b8dea484b143afc8bbe048a74bc1ff", optional = true }
 truapi-verifiable = { path = "../truapi-verifiable", optional = true }
 rand = { workspace = true, optional = true }
@@ -153,6 +164,12 @@ tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "macro
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"], optional = true }
 subxt = { workspace = true, features = ["native"], optional = true }
 subxt-rpcs = { workspace = true, features = ["jsonrpsee", "native"], optional = true }
+# JAMNP-S QUIC is native-only; browsers dial WebTransport in JavaScript.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"], optional = true }
+ring = { version = "0.17", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
+x509-parser = { version = "0.17", optional = true }
 rusqlite = { workspace = true, features = ["array", "bundled", "fallible_uint", "hooks"], optional = true }
 naga = { workspace = true, optional = true }
 # The material format reads numbers to the last digit, as JavaScript does.
@@ -207,6 +224,14 @@ required-features = ["mock"]
 
 [[test]]
 name = "signing_host_mock_platform"
+required-features = ["mock"]
+
+[[test]]
+name = "jam_peer_transport_contract"
+required-features = ["runtime"]
+
+[[test]]
+name = "live_jam_test_instance"
 required-features = ["mock"]
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

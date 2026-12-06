@@ -30,8 +30,12 @@ fn occupied(seq: u32, account_id: [u8; 32], since: u64) -> OccupiedSlot {
 }
 
 /// Run `scan_slot_excluding` for `[0x22; 32]` against a scripted period
-/// whose slot occupancy is `slots`.
+/// whose slot occupancy is `slots`, reusing a slot the target already holds.
 fn scripted_find(slots: &[Option<[u8; 32]>]) -> SlotSelection {
+	scripted_scan(slots, true)
+}
+
+fn scripted_scan(slots: &[Option<[u8; 32]>], reuse_existing: bool) -> SlotSelection {
 	let candidates = lite_people([0x11; 32]);
 	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
 	let metadata = test_fixtures::people();
@@ -47,12 +51,13 @@ fn scripted_find(slots: &[Option<[u8; 32]>]) -> SlotSelection {
 		metadata,
 		SlotScan {
 			collection: PersonhoodCollection::LitePeople,
+			key_index: 0,
 			signer: &signer,
 			network_suffix: NETWORK_SUFFIX,
 			period: 7,
 			target: &[0x22; 32],
 			excluded: &[],
-			reuse_existing: true,
+			reuse_existing,
 		},
 	))
 	.unwrap()
@@ -84,6 +89,14 @@ fn the_slot_the_target_holds_is_found() {
 	assert_eq!(scripted_find(&slots), SlotSelection::AlreadyAllocated(2));
 }
 
+#[test]
+fn an_explicit_increase_chooses_an_additional_slot_instead_of_reusing_quota() {
+	let mut slots = [None; SLOTS];
+	slots[0] = Some([0x22; 32]);
+	assert_eq!(scripted_scan(&slots, true), SlotSelection::AlreadyAllocated(0));
+	assert_eq!(scripted_scan(&slots, false), SlotSelection::Free(1));
+}
+
 /// The whole row is read in one round trip. One request per slot, one after
 /// another, cost seconds per statement proof against a live chain.
 #[test]
@@ -100,6 +113,7 @@ fn the_slot_scan_reads_its_row_in_one_round_trip() {
 		test_fixtures::people(),
 		SlotScan {
 			collection: PersonhoodCollection::LitePeople,
+			key_index: 0,
 			signer: &signer,
 			network_suffix: NETWORK_SUFFIX,
 			period: 7,
@@ -152,6 +166,7 @@ fn the_scan_reports_each_occupied_slots_age() {
 		metadata,
 		SlotScan {
 			collection: PersonhoodCollection::LitePeople,
+			key_index: 0,
 			signer: &signer,
 			network_suffix: NETWORK_SUFFIX,
 			period: 7,
@@ -277,6 +292,7 @@ fn an_excluded_free_slot_is_not_reported_as_a_full_period() {
 		metadata,
 		SlotScan {
 			collection: PersonhoodCollection::LitePeople,
+			key_index: 0,
 			signer: &signer,
 			network_suffix: NETWORK_SUFFIX,
 			period: 7,
@@ -309,6 +325,7 @@ fn the_pgas_scan_reads_a_batch_per_round_trip() {
 		&rpc,
 		&signer,
 		PersonhoodCollection::LitePeople,
+		0,
 		NETWORK_SUFFIX,
 		DAY,
 		40,
@@ -330,7 +347,7 @@ fn a_claim_is_only_recorded_when_the_alias_is_spent() {
 	let candidates = lite_people([0x11; 32]);
 	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
 	let alias =
-		pgas_alias(&signer, PersonhoodCollection::LitePeople, NETWORK_SUFFIX, DAY, 0).unwrap();
+		pgas_alias(&signer, PersonhoodCollection::LitePeople, 0, NETWORK_SUFFIX, DAY, 0).unwrap();
 	const DAY: u32 = 20678;
 
 	let spent = ScriptedRpc::new(vec![r#""0x""#]);
@@ -497,6 +514,7 @@ fn long_term_storage_scan_uses_the_requested_network_suffix() {
 		metadata,
 		&signer,
 		PersonhoodCollection::LitePeople,
+		0,
 		SUFFIX,
 		PERIOD,
 		&[],
@@ -507,6 +525,7 @@ fn long_term_storage_scan_uses_the_requested_network_suffix() {
 			let alias = long_term_storage_alias(
 				&signer,
 				PersonhoodCollection::LitePeople,
+				0,
 				SUFFIX,
 				PERIOD,
 				counter,

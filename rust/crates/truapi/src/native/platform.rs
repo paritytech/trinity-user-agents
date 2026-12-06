@@ -7,13 +7,17 @@ use std::sync::{
 use crate::{
 	markers,
 	platform::{
-		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
-		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
-		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId,
-		ProductOperations, ProductStorage, ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse,
-		StackHost, StackStatus, ThemeHost, UserConfirmation, UserConfirmationReview,
+		AuthPresenter, ChainProvider, CoinageWalletHost, CoreStorage, CoreStorageKey,
+		DevicePermissionStatus, ExtrinsicVersionHost, Features, HopProvider, JsonRpcConnection,
+		LocaleHost, NativeChatFileExportRequest, NativeChatFilePickRequest, NativeChatFilesHost,
+		NativeChatPickedFile, NativeCoinageRequest, NativeCoinageResponse, Navigation,
+		Notifications, PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId,
+		ProductOperations, ProductStorage, ProductStorageKey, ProviderError, StackFetchRequest,
+		StackFetchResponse, StackHost, StackStatus, ThemeHost, UserConfirmation,
+		UserConfirmationReview,
 	},
 };
+use async_trait::async_trait;
 use futures::{
 	FutureExt,
 	channel::mpsc,
@@ -35,15 +39,122 @@ use crate::{
 
 use super::{
 	callbacks::{
-		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
-		NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
-		NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
+		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeCoinageCallbacks,
+		NativeContactsCallbacks, NativeFundingCallbacks, NativeGameCallbacks,
+		NativePaymentCallbacks, NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
 	},
 	engine_follow::{BalanceFollower, StatusFollower},
 	errors::HostRejection,
 	events::NativeEventBus,
 	funding_feed::{FundingChangeKind, write_resume_marker},
 };
+
+/// Host-selected process-wide native custody.
+pub struct NativeCoinageCallbackPlatform {
+	/// Wallet callbacks fixed at runtime construction.
+	pub callbacks: Arc<dyn NativeCoinageCallbacks>,
+}
+
+#[async_trait]
+impl CoinageWalletHost for NativeCoinageCallbackPlatform {
+	async fn native_coinage(
+		&self,
+		request: NativeCoinageRequest,
+	) -> Result<NativeCoinageResponse, v01::GenericError> {
+		self.callbacks
+			.native_coinage(request)
+			.await
+			.map(|result| result.response)
+			.map_err(|_| v01::GenericError {
+				reason: "Native Coinage wallet operation failed".into(),
+			})
+	}
+}
+
+#[async_trait]
+impl NativeChatFilesHost for CallbackPlatform {
+	async fn pick_chat_files(
+		&self,
+		request: NativeChatFilePickRequest,
+	) -> Result<Vec<NativeChatPickedFile>, v01::GenericError> {
+		self.callbacks.pick_chat_files(request).await.map_err(Into::into)
+	}
+
+	async fn read_chat_file(
+		&self,
+		source_id: String,
+		offset: u64,
+		length: u32,
+	) -> Result<Vec<u8>, v01::GenericError> {
+		self.callbacks
+			.read_chat_file(source_id, offset, length)
+			.await
+			.map_err(Into::into)
+	}
+
+	async fn release_chat_file(&self, source_id: String) -> Result<(), v01::GenericError> {
+		self.callbacks.release_chat_file(source_id).await.map_err(Into::into)
+	}
+
+	async fn begin_chat_file_export(
+		&self,
+		request: NativeChatFileExportRequest,
+	) -> Result<Option<String>, v01::GenericError> {
+		self.callbacks.begin_chat_file_export(request).await.map_err(Into::into)
+	}
+
+	async fn write_chat_file_export(
+		&self,
+		export_id: String,
+		offset: u64,
+		data: Vec<u8>,
+	) -> Result<(), v01::GenericError> {
+		self.callbacks
+			.write_chat_file_export(export_id, offset, data)
+			.await
+			.map_err(Into::into)
+	}
+
+	async fn finish_chat_file_export(&self, export_id: String) -> Result<(), v01::GenericError> {
+		self.callbacks.finish_chat_file_export(export_id).await.map_err(Into::into)
+	}
+
+	async fn cancel_chat_file_export(&self, export_id: String) -> Result<(), v01::GenericError> {
+		self.callbacks.cancel_chat_file_export(export_id).await.map_err(Into::into)
+	}
+}
+
+#[async_trait]
+impl crate::platform::IdentityBackendHost for CallbackPlatform {
+	async fn identity_username_candidates(
+		&self,
+		username: String,
+		people_chain_genesis_hash: [u8; 32],
+	) -> Result<Vec<[u8; 32]>, v01::GenericError> {
+		let candidates = self
+			.callbacks
+			.identity_username_candidates(username, people_chain_genesis_hash.to_vec())
+			.await
+			.map_err(v01::GenericError::from)?;
+		decode_identity_candidates(candidates)
+	}
+}
+
+fn decode_identity_candidates(
+	candidates: Vec<Vec<u8>>,
+) -> Result<Vec<[u8; 32]>, v01::GenericError> {
+	if candidates.len() > 32 {
+		return Err(v01::GenericError { reason: "too many username candidates".into() });
+	}
+	candidates
+		.into_iter()
+		.map(|candidate| {
+			candidate.try_into().map_err(|_| v01::GenericError {
+				reason: "username candidate is not AccountId32".into(),
+			})
+		})
+		.collect()
+}
 
 /// [`crate::platform::ContactsPlatform`] served by host-provided
 /// [`NativeContactsCallbacks`]; constructed only when the host passed one.
@@ -80,6 +191,28 @@ impl crate::platform::ContactsPlatform for ContactsCallbackPlatform {
 		self.contacts
 			.contact_usernames(product.product_id.clone())
 			.map_err(|error| v01::GenericError { reason: error.to_string() })
+	}
+
+	async fn pick_contacts(
+		&self,
+		product: &ProductContext,
+		selection: crate::platform::ContactSelection,
+	) -> Result<crate::platform::HostContactsPick, v01::GenericError> {
+		self.contacts
+			.pick_contacts(product.product_id.clone(), selection)
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })
+	}
+
+	async fn place_contact_labels(
+		&self,
+		product: &ProductContext,
+		placed: crate::platform::PlacedContactLabels,
+	) -> Result<bool, crate::latest::HostContactsPlaceLabelsError> {
+		self.contacts
+			.place_contact_labels(product.product_id.clone(), placed)
+			.await
+			.map(|()| true)
 	}
 }
 
@@ -136,6 +269,8 @@ pub struct CallbackPlatform {
 	/// and the screen share one namespace, so they subscribe and publish on
 	/// the runtime-wide bus instead of this execution's own.
 	pub storage_events: Arc<NativeEventBus>,
+	/// Process bridge observing permission writes from every execution.
+	pub permission_callbacks: Arc<dyn HostCallbacks>,
 }
 
 impl crate::host_logic::worker::WorkerController for CallbackPlatform {
@@ -215,6 +350,61 @@ impl Notifications for CallbackPlatform {
 		self.callbacks
 			.on_core_log(markers::NATIVE_CANCEL_NOTIFICATION.target.to_string(), id.to_string());
 		self.callbacks.cancel_notification(id).map_err(v01::GenericError::from)
+	}
+
+	async fn receiver_authority(
+		&self,
+		product_id: &str,
+	) -> Result<Option<crate::platform::ReceivingAuthority>, v01::GenericError> {
+		self.callbacks
+			.receiver_authority(product_id.to_owned())
+			.await
+			.map_err(v01::GenericError::from)
+	}
+
+	async fn receiver_consent(
+		&self,
+		authority: crate::platform::ReceivingAuthority,
+		watches: Vec<crate::latest::ReceivingWatch>,
+	) -> Result<bool, v01::GenericError> {
+		self.callbacks
+			.receiver_consent(authority, watches)
+			.await
+			.map_err(v01::GenericError::from)
+	}
+
+	async fn receiver_changed(&self) -> Result<(), v01::GenericError> {
+		self.callbacks.receiver_changed().await.map_err(v01::GenericError::from)
+	}
+
+	async fn receiver_command(
+		&self,
+		product_id: String,
+		action: u8,
+		payload: Vec<u8>,
+	) -> Result<Option<Vec<u8>>, v01::GenericError> {
+		self.callbacks
+			.receiver_command(product_id, action, payload)
+			.await
+			.map_err(v01::GenericError::from)
+	}
+
+	async fn activation_events(&self) -> Result<v01::NotificationActivations, v01::GenericError> {
+		self.callbacks
+			.activation_events()
+			.await
+			.map(|events| v01::NotificationActivations { events })
+			.map_err(v01::GenericError::from)
+	}
+
+	async fn acknowledge_activation(
+		&self,
+		request: v01::NotificationActivationAcknowledgeRequest,
+	) -> Result<(), v01::GenericError> {
+		self.callbacks
+			.acknowledge_activation(request.sequence)
+			.await
+			.map_err(v01::GenericError::from)
 	}
 }
 
@@ -434,14 +624,22 @@ impl CoreStorage for CallbackPlatform {
 		self.callbacks
 			.core_storage_write(key.encode(), value)
 			.await
-			.map_err(v01::GenericError::from)
+			.map_err(v01::GenericError::from)?;
+		if let CoreStorageKey::PermissionAuthorization { scope, .. } = key {
+			self.permission_callbacks.permission_authorizations_changed(scope);
+		}
+		Ok(())
 	}
 
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), v01::GenericError> {
 		self.callbacks
 			.core_storage_clear(key.encode())
 			.await
-			.map_err(v01::GenericError::from)
+			.map_err(v01::GenericError::from)?;
+		if let CoreStorageKey::PermissionAuthorization { scope, .. } = key {
+			self.permission_callbacks.permission_authorizations_changed(scope);
+		}
+		Ok(())
 	}
 }
 
@@ -451,6 +649,7 @@ struct NativeJsonRpcConnection {
 	events: Arc<NativeEventBus>,
 	response_rx: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
 	closed: AtomicBool,
+	private_rpc: bool,
 }
 
 impl JsonRpcConnection for NativeJsonRpcConnection {
@@ -459,8 +658,10 @@ impl JsonRpcConnection for NativeJsonRpcConnection {
 			return;
 		}
 		if let Err(err) = self.callbacks.chain_send(self.id, request) {
-			self.callbacks
-				.on_core_log(markers::NATIVE_CHAIN_SEND_FAILED.target.to_string(), err.to_string());
+			self.callbacks.on_core_log(
+				markers::NATIVE_CHAIN_SEND_FAILED.target.to_string(),
+				if self.private_rpc { "HOP send failed".to_string() } else { err.to_string() },
+			);
 			// The request is lost, so end the response stream and let the
 			// client fail what it is still waiting on.
 			self.close();
@@ -493,7 +694,7 @@ impl JsonRpcConnection for NativeJsonRpcConnection {
 		if let Err(err) = self.callbacks.chain_close(self.id) {
 			self.callbacks.on_core_log(
 				markers::NATIVE_CHAIN_CLOSE_FAILED.target.to_string(),
-				err.to_string(),
+				if self.private_rpc { "HOP close failed".to_string() } else { err.to_string() },
 			);
 		}
 	}
@@ -532,6 +733,7 @@ impl ChainProvider for CallbackPlatform {
 			events: self.events.clone(),
 			response_rx: Mutex::new(response_rx),
 			closed: AtomicBool::new(false),
+			private_rpc: false,
 		};
 		// The socket closed before the connection was set up, so a later
 		// attempt can still open it.
@@ -548,6 +750,52 @@ impl ChainProvider for CallbackPlatform {
 			markers::NATIVE_CHAIN_CONNECTED.target.to_string(),
 			format!("connection {connection_id} for chain {}", hex_lower(&genesis_hash)),
 		);
+		Ok(Box::new(connection))
+	}
+}
+
+#[async_trait]
+impl HopProvider for CallbackPlatform {
+	async fn allowed_hop_endpoints(
+		&self,
+		bulletin_genesis_hash: [u8; 32],
+	) -> Result<Vec<String>, v01::GenericError> {
+		self.callbacks
+			.allowed_hop_endpoints(bulletin_genesis_hash.to_vec())
+			.await
+			.map_err(v01::GenericError::from)
+	}
+
+	async fn connect_hop(
+		&self,
+		bulletin_genesis_hash: [u8; 32],
+		endpoint: String,
+	) -> Result<Box<dyn JsonRpcConnection>, v01::GenericError> {
+		let allowed = self.allowed_hop_endpoints(bulletin_genesis_hash).await?;
+		crate::platform::ensure_allowed_hop_endpoint(&endpoint, &allowed)?;
+		let close_generation = self.events.chain_close_generation();
+		let Some(connection_id) = self
+			.callbacks
+			.hop_connect(bulletin_genesis_hash.to_vec(), endpoint)
+			.map_err(v01::GenericError::from)?
+		else {
+			return Err(v01::GenericError { reason: "HOP provider unavailable".to_string() });
+		};
+		let response_rx = self.events.register_chain(connection_id, close_generation);
+		let registered = response_rx.is_some();
+		let connection = NativeJsonRpcConnection {
+			id: connection_id,
+			callbacks: self.callbacks.clone(),
+			events: self.events.clone(),
+			response_rx: Mutex::new(response_rx),
+			closed: AtomicBool::new(false),
+			private_rpc: true,
+		};
+		if !registered {
+			return Err(v01::GenericError {
+				reason: "HOP connection closed during setup".to_string(),
+			});
+		}
 		Ok(Box::new(connection))
 	}
 }
@@ -593,12 +841,20 @@ impl ThemeHost for CallbackPlatform {
 	}
 }
 
+#[async_trait]
 impl LocaleHost for CallbackPlatform {
 	fn subscribe_locale(
 		&self,
-	) -> BoxStream<'static, Result<v01::HostLocaleSubscribeItem, v01::GenericError>> {
+	) -> BoxStream<'static, Result<crate::latest::HostLocaleSubscribeItem, v01::GenericError>> {
 		let current = self.callbacks.current_locale().map_err(v01::GenericError::from);
 		self.events.subscribe_locale(current)
+	}
+
+	async fn localize_timestamps(
+		&self,
+		request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+	) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, crate::latest::GenericError> {
+		self.callbacks.localize_timestamps(request).await.map_err(Into::into)
 	}
 }
 
@@ -1055,5 +1311,18 @@ impl crate::platform::BalancePlatform for BalanceCallbackPlatform {
 				balance.map(|available| v01::HostPaymentBalanceSubscribeItem { available })
 			})
 			.boxed()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::decode_identity_candidates;
+
+	#[test]
+	fn native_identity_candidates_reject_malformed_accounts_and_oversized_sets() {
+		assert_eq!(decode_identity_candidates(vec![vec![3; 32]]).unwrap(), vec![[3; 32]]);
+		assert!(decode_identity_candidates(vec![vec![3; 31]]).is_err());
+		assert!(decode_identity_candidates(vec![vec![3; 33]]).is_err());
+		assert!(decode_identity_candidates(vec![vec![3; 32]; 33]).is_err());
 	}
 }

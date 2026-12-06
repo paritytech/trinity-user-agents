@@ -62,6 +62,80 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts.device_encryption_secret().await
 	}
 
+	pub async fn refresh_session_identity(&self) -> Result<Option<AuthoritySession>, String> {
+		self.accounts.refresh_session_identity().await
+	}
+
+	/// Stop background renewal of this product's withdrawn statement allowance.
+	pub async fn statement_allowance_withdrawn(
+		&self,
+		derivation_index: Option<&truapi::latest::DerivationIndex>,
+	) -> Result<(), AuthorityError> {
+		self.accounts
+			.statement_allowance_withdrawn(&self.connection.product.product_id, derivation_index)
+			.await
+	}
+
+	/// The host's accounts, for core-owned observers that act beyond one call.
+	pub(super) fn host_accounts(&self) -> &Arc<HostAccounts<H>> {
+		&self.accounts
+	}
+
+	/// Revalidate this product's authority after asynchronous work or consent.
+	pub fn session_is_current(&self, session: &AuthoritySession) -> bool {
+		self.accounts.session_is_current(session)
+	}
+
+	pub fn chat_session_granted(&self, session: &AuthoritySession) -> bool {
+		self.accounts.chat_session_granted(session, &self.connection.product.product_id)
+	}
+
+	pub async fn product_device_chat(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		operation: truapi::latest::HostProductDeviceChatRequest,
+		session_consent: bool,
+	) -> Result<
+		truapi::latest::HostProductDeviceChatResponse,
+		super::authority::ProductDeviceChatAuthorityError,
+	> {
+		self.accounts
+			.product_device_chat(
+				cx,
+				session,
+				super::authority::ProductDeviceChatAuthorityRequest {
+					calling_product_id: self.connection.product.product_id.clone(),
+					operation,
+					session_consent,
+				},
+			)
+			.await
+	}
+
+	pub async fn payment_top_up(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: crate::host_internal::sso_messages::PaymentTopUpRequest,
+	) -> Result<(), super::authority::PaymentTopUpAuthorityError> {
+		self.accounts.payment_top_up(cx, session, request).await
+	}
+
+	pub async fn contact_username(
+		&self,
+		session: &AuthoritySession,
+		peer_identity: [u8; 32],
+	) -> Option<String> {
+		self.accounts
+			.contact_username(session, &self.connection.product.product_id, peer_identity)
+			.await
+	}
+
+	pub fn profile_disclosure_changed(&self, session: &AuthoritySession) {
+		self.accounts.profile_disclosure_changed(session);
+	}
+
 	/// Seed a product subtree for authority tests.
 	#[cfg(test)]
 	pub fn cache_product_subtree_for_test(
@@ -224,6 +298,10 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts
 			.ring_vrf_sign(session, cx, &self.connection.product, request)
 			.await
+	}
+
+	pub fn grant_is_current(&self, session: &AuthoritySession, revision: u64) -> bool {
+		self.accounts.grant_is_current(session, revision, &self.connection.product.product_id)
 	}
 
 	/// Confirm and allocate resources for this product.

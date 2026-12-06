@@ -19,6 +19,31 @@ truapi_macros::versioned_type! {
 	enum LaterMethodProbe { V2 => ProbeV2 }
 }
 
+truapi_macros::versioned_type! {
+	enum RetiredPrefixProbe {
+		V3 => ProbeV1,
+	}
+}
+
+// SCALE indices are anchored to protocol versions, not the set of retained
+// variants, so retiring V1 and V2 keeps V3 at index 2 and refuses the old ones.
+#[test]
+fn retired_prefix_keeps_wire_tag_and_rejects_old_envelopes() {
+	use super::{FromLatest, IntoLatest, Versioned};
+	let payload = ProbeV1 { a: 7 };
+	let envelope = RetiredPrefixProbe::from_latest(payload.clone(), 3);
+	let encoded = envelope.encode();
+	assert_eq!(encoded, vec![2, 7, 0, 0, 0]);
+	assert_eq!(RetiredPrefixProbe::LATEST, 3);
+	let decoded = RetiredPrefixProbe::decode(&mut &encoded[..]).unwrap();
+	assert_eq!(decoded.version(), 3);
+	assert_eq!(decoded.into_latest(), payload);
+	for retired in [0, 1] {
+		let bytes = [retired, 7, 0, 0, 0];
+		assert!(RetiredPrefixProbe::decode(&mut &bytes[..]).is_err());
+	}
+}
+
 // Multi-version envelopes assign positional SCALE codec indices (V1 -> 0,
 // V2 -> 1) and 1-based version numbers. The dispatcher reads that first
 // byte to refuse a request newer than its handler knows.

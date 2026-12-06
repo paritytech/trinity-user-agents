@@ -1,3 +1,5 @@
+use alloc::{string::String, vec::Vec};
+
 use crate::product_id::ProductId;
 
 use derive_more::Display;

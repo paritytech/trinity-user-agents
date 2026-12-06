@@ -20,8 +20,9 @@ use crate::{
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_logic::{dotns_gateway::DotnsIdentity, worker::WorkerLedger},
 	platform::{
-		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
-		PermissionStatusHost, Platform, PocketPlatform, ScannerPlatform, Stack, TopUpPlatform,
+		BalancePlatform, ChatPlatform, CoinageWalletHost, ContactsPlatform, GamePlatform, HostInfo,
+		PaymentPlatform, PermissionStatusHost, Platform, PocketPlatform, ScannerPlatform, Stack,
+		TopUpPlatform,
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc, identity::SessionAccounts, product_manifest::ManifestSource,
@@ -57,7 +58,7 @@ pub struct DotnsReads {
 	pub worker_manifests: SingleFlight<String, Result<Option<String>, String>>,
 	/// Username lookups, by the accounts they read. The keys are never
 	/// written to storage or to a log.
-	pub identities: SingleFlight<SessionAccounts, Option<DotnsIdentity>>,
+	pub identities: SingleFlight<SessionAccounts, Result<Option<DotnsIdentity>, String>>,
 }
 
 impl DotnsReads {
@@ -75,6 +76,15 @@ impl DotnsReads {
 pub struct RuntimeServices {
 	/// Host platform backing all syscalls.
 	pub platform: Arc<dyn Platform>,
+	pub receiving: Arc<crate::runtime::receiving::ReceivingService>,
+	pub(crate) native_wallet: Option<Arc<dyn CoinageWalletHost>>,
+	profile_platform: OnceLock<Arc<dyn crate::platform::ProfilePlatform>>,
+	pub(crate) contact_avatars: crate::runtime::profile::avatars::ContactAvatarPlacements,
+	pub(crate) profile_state_gate: futures::lock::Mutex<()>,
+	identity_backend: OnceLock<Arc<dyn crate::platform::IdentityBackendHost>>,
+	pub contact_labels: crate::runtime::contacts::ContactLabelPlacements,
+	pub(crate) people_chain_genesis_hash: [u8; 32],
+	pub(crate) permissions: Arc<crate::host_internal::permissions::PermissionAuthority>,
 	/// Host identity reported to products via `System::host_info`.
 	pub host_info: HostInfo,
 	/// Host chat adapter, when the host serves the Chat capability. `None`
@@ -105,7 +115,7 @@ pub struct RuntimeServices {
 	contacts_platform: OnceLock<Arc<dyn ContactsPlatform>>,
 	/// Contact handles already resolved, shared by every product runtime of
 	/// this host and emptied when the host says its contacts changed.
-	pub contact_handle_cache: crate::runtime::contacts::ContactHandleCache,
+	pub contact_handle_cache: Arc<crate::runtime::contacts::ContactHandleCache>,
 	/// dotNS reads running now, shared by the callers that overlap them.
 	pub dotns_reads: DotnsReads,
 	/// Public profile resolution and native cache retention shared by host callers.
@@ -168,8 +178,7 @@ pub struct RuntimeServices {
 	pub statement_store: StatementStoreRpc,
 	/// In-core Bulletin submission over the configured Bulletin chain.
 	pub bulletin: BulletinRpc,
-	/// Runtime metadata and chain state shared by the native allowance
-	/// paths, per chain.
+	/// Runtime metadata and chain state shared by allowance paths, per chain.
 	pub chain_context: crate::runtime::statement_allowance::ChainContextCache,
 	/// Values from confirmed in-core submissions, served to `lookup_subscribe`
 	/// until the host's content backend has them. Byte-bounded, oldest-first.
@@ -216,10 +225,12 @@ impl RuntimeServices {
 		stack: Stack,
 		spawner: Spawner,
 	) -> Arc<Self> {
-		Self::with_platforms(platform, host_info, stack, spawner, None, None)
+		Self::with_platforms(platform, host_info, stack, spawner, None, None, None)
 	}
 
-	/// Same as [`Self::new`], with the host's optional chat and contacts adapters.
+	/// Same as [`Self::new`], with the host's optional chat, contacts and
+	/// native wallet adapters.
+	#[allow(clippy::too_many_arguments)]
 	pub fn with_platforms(
 		platform: Arc<dyn Platform>,
 		host_info: HostInfo,
@@ -227,6 +238,7 @@ impl RuntimeServices {
 		spawner: Spawner,
 		chat_platform: Option<Arc<dyn ChatPlatform>>,
 		contacts_platform: Option<Arc<dyn ContactsPlatform>>,
+		native_wallet: Option<Arc<dyn CoinageWalletHost>>,
 	) -> Arc<Self> {
 		let chain_provider = Arc::new(HostChainProvider::new(platform.clone()));
 		let chain = ChainRuntime::new(chain_provider, spawner.clone());
@@ -246,6 +258,18 @@ impl RuntimeServices {
 		// The funding registry follows sessions through the services it
 		// belongs to, so it is built holding them.
 		Arc::new_cyclic(|services| Self {
+			receiving: Arc::new(crate::runtime::receiving::ReceivingService::new(
+				platform.clone(),
+				spawner.clone(),
+			)),
+			native_wallet,
+			profile_platform: OnceLock::new(),
+			contact_avatars: Default::default(),
+			profile_state_gate: Default::default(),
+			identity_backend: OnceLock::new(),
+			contact_labels: Default::default(),
+			people_chain_genesis_hash,
+			permissions: Default::default(),
 			platform,
 			host_info,
 			chat_platform,
@@ -321,6 +345,31 @@ impl RuntimeServices {
 		self.stack.chains().asset_hub
 	}
 
+	pub(crate) fn install_identity_backend_host(
+		&self,
+		host: Arc<dyn crate::platform::IdentityBackendHost>,
+	) -> bool {
+		self.identity_backend.set(host).is_ok()
+	}
+
+	pub(crate) fn identity_backend_host(
+		&self,
+	) -> Option<Arc<dyn crate::platform::IdentityBackendHost>> {
+		self.identity_backend.get().cloned()
+	}
+
+	/// Install the profile presenter once for this host.
+	pub(crate) fn install_profile_platform(
+		&self,
+		platform: Arc<dyn crate::platform::ProfilePlatform>,
+	) -> bool {
+		self.profile_platform.set(platform).is_ok()
+	}
+
+	pub(crate) fn profile_platform(&self) -> Option<Arc<dyn crate::platform::ProfilePlatform>> {
+		self.profile_platform.get().cloned()
+	}
+
 	/// The host's live OS permission-status adapter, when one is installed.
 	pub fn permission_status_host(&self) -> Option<Arc<dyn PermissionStatusHost>> {
 		self.permission_status.get().cloned()
@@ -376,6 +425,20 @@ impl RuntimeServices {
 	/// The host's payment engine, when one is installed.
 	pub fn payment_platform(&self) -> Option<Arc<dyn PaymentPlatform>> {
 		self.payment_platform.get().cloned()
+	}
+
+	/// Invalidate handle resolutions; host label layers refresh their live directory view.
+	pub fn invalidate_contacts(&self) {
+		self.contact_handle_cache.clear();
+	}
+
+	/// Forget handles, labels and avatars belonging to the preceding wallet session.
+	pub fn contacts_session_changed(&self) {
+		self.invalidate_contacts();
+		self.contact_labels
+			.session_changed(self.contact_handle_cache.generation(), &self.spawner);
+		self.contact_avatars
+			.session_changed(self.contact_handle_cache.generation(), &self.spawner);
 	}
 
 	/// Install the host's balance view. Set-once; returns whether this call

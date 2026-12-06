@@ -330,6 +330,87 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 - move the open Pocket card instead of hiding it (#1614)
 - show a placeholder Humanity card on first launch (#1563)
 
+## [Unreleased]
+
+### Changed
+
+- Integrate pinned Epoca Chat/Profile/Coinage, contacts, receiving and locale callbacks
+  with released TrUAPI 0.30 product IDs, wallet ownership, permission service and
+  chain providers. Preserve JAM/Validator wire IDs and fail-closed mobile support.
+- Move current consent to a fresh storage namespace rather than importing historical
+  grants. Keep native permission administration on the released canonical service.
+- Preserve CLI attachment custody across transactional session promotion and keep
+  main-purse payment reviews interactive even with automatic non-payment approval.
+
+- Integrate published TrUAPI 0.26 with the Epoca JAM, Chat and Profile feature
+  layers; retain persisted permission denials and artifact-scoped revocation.
+- Keep released balance access at public permission tag 5 and move JAM peer
+  access to tag 6, without reinterpreting historical persisted JAM decisions.
+- Preserve account-request deadlines when host storage stalls and allow a
+  same-identity username refresh without invalidating pending disclosure.
+- Generate protocol and platform bindings from the configured `CARGO_TARGET_DIR`.
+- isolate the optional PolkaVM runtime in `truapi-polkavm-host`; keep the base
+  server and browser asset distribution independent, and pin cooperative update
+  deadlines, multi-touch input, and image clipboard output (#540)
+- let browser signing hosts request personhood-backed Statement Store
+  allowances for products instead of reporting the allocator as native-only
+- migrate the generic runtime and Rust client to SDK 0.16's scoped wire codec 3;
+  the handshake requires an exact codec match, so product guests built against
+  an earlier codec must be rebuilt
+- Code-generation verification checks deterministic protocol and host output instead of pinning implementation-text snapshots; generated bindings are compiled and exercised against the runtime.
+- integrate the current native SDK with PolkaVM host runtime `0.3.2-rc.9`,
+  pinned to `959ad63f7312a2f4598b9f718ccc2516927cbbff`, retaining canonical
+  permission administration and live-execution revocation (#540)
+
+### Added
+
+- Backport the trailing `System.hostInfo.truapiVersion` field required by the
+  deployed Playground, without importing the remaining unreleased upstream API.
+- Add shared native and browser Chat main-purse payment authority, explicit
+  payment review and durable receipt state; keep Chat cryptography inside the
+  Host rather than product or platform adapters (#709).
+
+- Add `account.deviceChat` for host-private Chat v2 identity binding and
+  identity-route sealing/opening through local or paired account authorities,
+  guarded by a dedicated, product-scoped Chat-authority permission.
+- report local-wallet registration stages and retryable chain-read errors through
+  a request-scoped browser callback without resubmitting accepted claims
+- expose local signing-wallet username registration and chain-verified identity
+  refresh through the browser worker, with native UID proofs and RFC-0004
+  X25519 identifier keys
+- Generate a transport-neutral `no_std` Rust client with typed request responses,
+  subscription interrupts, and host-initiated Renderer subscription codecs.
+- Generate complete App, Widget, Worker, and Worker-only method catalogs from
+  the canonical protocol schema.
+- Host-owned background notification receiving on Notifications actions 2 through 7, with durable consent, revision-fenced watches and receipts, authenticated delivery and activation, and resident native/WASM transport hooks. Receipt results distinguish confirmed OS display from an outstanding display claim; explicit display failures release the claim. Hosts without an adapter explicitly report unsupported.
+- Generic Ed25519 notification assertions in bounded standard Gordian envelopes, with opaque byte-leaf digest witnesses and exact chain/channel plus authenticated topic filtering, exposed through `@parity/truapi/notification-envelope`.
+- A wallet-free, single-writer browser receiving runtime and immutable execution-scope dispatch. Receiving consent lasts only through its approved watch expiry (at most 30 days); transport leases may renew within that bound without product UI. Native/provider adapters and real-device qualification remain host responsibilities; resident hooks do not imply delivery after a desktop host fully quits.
+- Browser host account selection fences all persisted product authorities, including closed products. Explicit logout durably revokes every authority before identity removal; ordinary client closure retains consent. Receiving storage uses reserved key 20 without colliding with the PolkaVM runtime's existing keys.
+- Foreground receipts distinguish confirmed OS display from an unresolved durable display reservation. Hosts confirm successful presentation or cancel a known failure; an unknown outcome after restart remains pending until event expiry and must not trigger a competing OS alert. Provider-rendered APNs alerts remain advisory until authenticated local processing.
+
+### Fixed
+
+- Browser receiving synchronizes and revokes each authority scope independently, so account or verified-artifact replacement cannot leave the current enrollment in a revoke/register loop.
+- Message catch-up receipts preserve an already queued notification activation until the product explicitly acknowledges its sequence.
+- Generated WASM bridges preserve owned `String` parameters instead of emitting unsized `str` arguments.
+- Generated host tagged-union codecs preserve explicit SCALE discriminants, including receiving storage slot 20 when slots 13–19 are absent from the generic runtime.
+- Swift's unsupported receiving callbacks use the generated native rejection case.
+
+- persist typed Statement Store allowance approvals and denials per product and
+  account selector for implicit, idempotent provisioning; explicit requests for
+  additional quota retain per-operation confirmation and increase semantics.
+  Stop unscoped product background renewal, including previously recorded
+  targets, so artifact-scoped revocation cannot be bypassed.
+- require separate Chat-authority consent on the local product API as well as
+  SSO; existing username-disclosure grants do not authorize Chat operations,
+  and denial or revocation blocks subsequent binding, sealing, and opening (#709)
+- move the secret-bearing SSO pairing result instead of cloning it (#709)
+- keep host-backed allowance helpers available on Wasm with browser-compatible
+  polling clocks, while excluding the native-only renewal driver (#540)
+- report the immutable PolkaVM runtime revision actually pinned by the optional
+  composition crate (#540)
+- return a decode error instead of trapping when subscription helpers receive a
+  request descriptor
 ## [0.26.0] - 2026-10-21
 
 ### Added
@@ -509,7 +590,6 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 - recover products after the app returns from the background (#974)
 - protect permission checks without breaking libraries (#916)
 - give the Android preview the real backend identifiers (#975)
-
 ## [0.21.0] - 2026-09-24
 
 ### Added
@@ -530,7 +610,6 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
 - mark the debugger private, since it is not published (#911)
 - initialize built-in personhood keys (#924)
-
 ## [0.20.0] - 2026-09-23
 
 ### Added

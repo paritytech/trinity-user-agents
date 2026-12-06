@@ -54,6 +54,10 @@ pub struct HostRuntimeConfig {
 	/// core holds, or generates one.
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
+	/// Trusted Coinage asset instance from the wallet's network configuration.
+	/// Required for instance-scoped Coinage runtimes; omit only for legacy use.
+	#[uniffi(default)]
+	pub coinage_instance_id: Option<u32>,
 }
 
 /// The stack a host build ships: its pointer, its signed descriptor, and
@@ -95,6 +99,8 @@ pub struct NativeResolvedHostRuntimeConfig {
 	pub local_session_lite_username: Option<String>,
 	/// Device encryption secret to adopt before that session activates.
 	pub device_encryption_key: Option<Bytes32>,
+	/// Trusted Coinage asset instance the signing role serves.
+	pub coinage_instance_id: Option<u32>,
 	/// Directory the core database lives in.
 	pub database_directory: PathBuf,
 	/// Cards the host pins in the Pocket.
@@ -180,6 +186,7 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 			local_session_secret: config.local_session_secret,
 			local_session_lite_username: config.local_session_lite_username,
 			device_encryption_key: config.device_encryption_key,
+			coinage_instance_id: config.coinage_instance_id,
 			database_directory: PathBuf::from(config.database_directory),
 			pinned_pocket_cards: config
 				.pinned_pocket_cards

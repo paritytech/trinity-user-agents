@@ -7,10 +7,14 @@ mod allowance_renewal;
 mod data_store;
 #[cfg(not(target_arch = "wasm32"))]
 mod item_key_range;
+mod local_identity;
 mod pairing;
+pub use local_identity::{LocalIdentity, LocalIdentityContext};
 #[cfg(test)]
 mod tests;
+mod wallet_allowances;
 
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub use allowance_renewal::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use allowance_renewal::{StatementRenewalError, TrackedStatementRenewalTarget};
@@ -75,6 +79,7 @@ pub struct WalletAccountHolder {
 struct WalletState {
 	activation: u64,
 	keys: Option<WalletKeys>,
+	product_revisions: std::collections::HashMap<ProductId, u64>,
 }
 
 impl WalletState {
@@ -111,17 +116,60 @@ struct WalletPersonhoodSigner<'a> {
 	wallet: &'a WalletAccountHolder,
 	session: &'a AuthoritySession,
 	vrf: Vrf,
+	product: Option<(ProductId, u64)>,
+}
+
+impl WalletPersonhoodSigner<'_> {
+	fn require_current(&self) -> Result<(), AuthorityError> {
+		match &self.product {
+			Some((product, revision)) => {
+				self.wallet.require_product_revision(self.session, product, *revision)
+			},
+			None => self.wallet.require_current_session(self.session),
+		}
+	}
+
+	fn entropy(
+		&self,
+		keys: &WalletKeys,
+		collection: PersonhoodCollection,
+		key_index: usize,
+	) -> Result<Zeroizing<[u8; 32]>, AuthorityError> {
+		if key_index == 0 {
+			return Ok(keys.personhood_entropy(collection));
+		}
+		if key_index == 1 &&
+			collection == PersonhoodCollection::LitePeople &&
+			self.wallet.network_suffix != "dot" &&
+			self.session.lite_username.is_some()
+		{
+			return Ok(Zeroizing::new(derive_lite_person_ring_vrf_entropy(&keys.entropy, "dot")));
+		}
+		Err(AuthorityError::Unavailable { reason: "personhood key is unavailable".to_string() })
+	}
 }
 
 impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
+	fn key_count(&self, collection: PersonhoodCollection) -> usize {
+		if collection == PersonhoodCollection::LitePeople &&
+			self.wallet.network_suffix != "dot" &&
+			self.session.lite_username.is_some()
+		{
+			2
+		} else {
+			1
+		}
+	}
 	fn member(
 		&self,
 		collection: PersonhoodCollection,
+		key_index: usize,
 	) -> Result<[u8; 32], StatementAllowanceError> {
+		self.require_current()?;
 		self.wallet.with_keys(self.session, |keys| {
 			Ok(self
 				.vrf
-				.member(&keys.personhood_entropy(collection))
+				.member(&*self.entropy(keys, collection, key_index)?)
 				.map_err(proof::vrf_error)?)
 		})
 	}
@@ -129,12 +177,14 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 	fn alias(
 		&self,
 		collection: PersonhoodCollection,
+		key_index: usize,
 		context: &[u8],
 	) -> Result<[u8; 32], StatementAllowanceError> {
+		self.require_current()?;
 		self.wallet.with_keys(self.session, |keys| {
 			Ok(self
 				.vrf
-				.alias(&keys.personhood_entropy(collection), context)
+				.alias(&*self.entropy(keys, collection, key_index)?, context)
 				.map_err(proof::vrf_error)?)
 		})
 	}
@@ -145,10 +195,11 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 		context: &[u8],
 		message: &[u8],
 	) -> Result<Vec<u8>, StatementAllowanceError> {
+		self.require_current()?;
 		// The proof takes long enough that holding the wallet lock through it
 		// would stall every signing call, lock and wallet switch.
 		let entropy = self.wallet.with_keys::<_, AuthorityError>(self.session, |keys| {
-			Ok(keys.personhood_entropy(ring.collection))
+			self.entropy(keys, ring.collection, ring.key_index)
 		})?;
 		let proof = proof::ring_vrf_proof(
 			&self.vrf,
@@ -158,7 +209,7 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 			context,
 			message,
 		)?;
-		self.wallet.require_current_session(self.session)?;
+		self.require_current()?;
 		Ok(proof)
 	}
 }
@@ -235,7 +286,61 @@ impl WalletAccountHolder {
 	) -> Result<WalletPersonhoodSigner<'a>, StatementAllowanceError> {
 		let vrf = vrf::load().await.map_err(proof::vrf_error)?;
 		self.require_current_session(session)?;
-		Ok(WalletPersonhoodSigner { wallet: self, session, vrf })
+		Ok(WalletPersonhoodSigner { wallet: self, session, vrf, product: None })
+	}
+
+	async fn product_personhood_signer<'a>(
+		&'a self,
+		session: &'a AuthoritySession,
+		product_id: &ProductId,
+		revision: u64,
+	) -> Result<WalletPersonhoodSigner<'a>, StatementAllowanceError> {
+		let mut signer = self.personhood_signer(session).await?;
+		self.require_product_revision(session, product_id, revision)?;
+		signer.product = Some((product_id.clone(), revision));
+		Ok(signer)
+	}
+
+	pub(super) fn revoke_product(&self, product_id: &ProductId) {
+		let mut state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
+		let revision = state.product_revisions.entry(product_id.clone()).or_default();
+		*revision = revision.checked_add(1).expect("wallet product revision exhausted");
+	}
+
+	fn product_revision(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+	) -> Result<u64, AuthorityError> {
+		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
+		state.require_session(self.session_state.current(), session)?;
+		Ok(state.product_revisions.get(product_id).copied().unwrap_or_default())
+	}
+
+	fn require_product_revision(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+		revision: u64,
+	) -> Result<(), AuthorityError> {
+		if self.product_revision(session, product_id)? != revision {
+			return Err(AuthorityError::Disconnected);
+		}
+		Ok(())
+	}
+
+	pub(super) fn install_resolved_identity(
+		&self,
+		session: &AuthoritySession,
+		lite_username: Option<String>,
+		full_username: Option<String>,
+	) -> Result<SessionInfo, AuthorityError> {
+		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
+		let mut current = state.require_session(self.session_state.current(), session)?;
+		current.lite_username = lite_username;
+		current.full_username = full_username;
+		self.session_state.set_session(current.clone());
+		Ok(current)
 	}
 
 	/// Shared synthetic controls for the wallet and its native host.
@@ -249,6 +354,19 @@ impl WalletAccountHolder {
 	/// Connection-status subscriptions for the active wallet.
 	pub fn session_state(&self) -> Arc<SessionState> {
 		self.session_state.clone()
+	}
+
+	/// The network namespace all wallet-owned derivations use.
+	pub fn network_suffix(&self) -> &str {
+		&self.network_suffix
+	}
+
+	/// Non-exportable custody material for the host-owned native Chat engine.
+	pub(super) fn native_chat_entropy(
+		&self,
+		session: &AuthoritySession,
+	) -> Result<Zeroizing<Vec<u8>>, AuthorityError> {
+		self.with_keys(session, |keys| Ok(keys.entropy.clone()))
 	}
 
 	/// Validate and derive activation material without changing the active wallet.

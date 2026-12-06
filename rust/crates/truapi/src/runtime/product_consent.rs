@@ -13,7 +13,8 @@ use super::{
 };
 use crate::{
 	host_internal::permissions::{
-		authorization_status, cross_product_signature_key, set_authorization_status,
+		PermissionAuthority, authorization_status, cross_product_signature_key,
+		set_authorization_status,
 	},
 	platform::{
 		AccountAccessReview, CoreStorageKey, CreateTransactionReview, CrossProductSignatureKind,
@@ -25,15 +26,17 @@ use crate::{
 /// One runtime's consent policy: one decision store, one prompt at a time, one set of rules.
 pub struct ProductConsent {
 	platform: Arc<dyn Platform>,
+	permissions: Arc<PermissionAuthority>,
 	permission_prompt: futures::lock::Mutex<()>,
 	allowed_once: Mutex<HashSet<(String, String)>>,
 }
 
 impl ProductConsent {
 	/// Store decisions through `platform`, the runtime-wide one.
-	pub fn new(platform: Arc<dyn Platform>) -> Self {
+	pub fn new(platform: Arc<dyn Platform>, permissions: Arc<PermissionAuthority>) -> Self {
 		Self {
 			platform,
+			permissions,
 			permission_prompt: futures::lock::Mutex::new(()),
 			allowed_once: Mutex::default(),
 		}
@@ -44,32 +47,78 @@ impl ProductConsent {
 	///
 	/// Allow once lasts until this runtime forgets it; only one prompt runs at a time,
 	/// and a request that waited for it reuses the answer.
+	/// `is_current` checks the captured activation under the permission mutation fence,
+	/// before prompting and again before any answer is retained.
 	pub async fn account_access(
 		&self,
 		requester: &ProductId,
 		target: &ProductId,
 		prompt: &dyn Platform,
+		is_current: impl Fn() -> bool + Send,
 	) -> Result<PermissionAuthorizationStatus, AccountAccessError> {
-		if requester == target || requester.has_trusted_remote_permissions() {
+		self.account_access_with_trust(requester, target, prompt, true, is_current)
+			.await
+	}
+
+	/// Migrated identity keys require a decision even from trusted products.
+	pub async fn account_access_explicit(
+		&self,
+		requester: &ProductId,
+		target: &ProductId,
+		prompt: &dyn Platform,
+		is_current: impl Fn() -> bool + Send,
+	) -> Result<PermissionAuthorizationStatus, AccountAccessError> {
+		self.account_access_with_trust(requester, target, prompt, false, is_current)
+			.await
+	}
+
+	async fn account_access_with_trust(
+		&self,
+		requester: &ProductId,
+		target: &ProductId,
+		prompt: &dyn Platform,
+		allow_trusted: bool,
+		is_current: impl Fn() -> bool + Send,
+	) -> Result<PermissionAuthorizationStatus, AccountAccessError> {
+		// A trusted product is granted before any stored decision, as release
+		// 0.30 does: its trust is the product's grant, not the user's toggle.
+		if requester == target || (allow_trusted && requester.has_trusted_remote_permissions()) {
 			return Ok(PermissionAuthorizationStatus::Authorized);
 		}
 		// Filed per product, the granularity a manifest grant uses, so a refused
 		// product cannot keep access by respelling itself under a subname.
 		let pair = (requester.bare_label().to_string(), target.bare_label().to_string());
-		if let Some(status) = self.decided(requester, target).await? {
-			return Ok(status);
-		}
+		let scope = self.permissions.scope(requester.as_str());
+		let revision = scope.revision();
 		let _prompt = self.permission_prompt.lock().await;
+		let mutation = scope.mutation.lock().await;
+		scope.require_revision(revision).map_err(|_| AccountAccessError::Superseded)?;
+		if !is_current() {
+			return Err(AccountAccessError::Superseded);
+		}
 		if let Some(status) = self.decided(requester, target).await? {
 			return Ok(status);
 		}
-		let decision = prompt
-			.confirm_permission(UserConfirmationReview::AccountAccess(AccountAccessReview {
-				requesting_product_id: requester.clone(),
-				target_product_id: target.clone(),
-			}))
-			.await
-			.map_err(AccountAccessError::Confirmation)?;
+		drop(mutation);
+		let decision = scope
+			.prompt(
+				revision,
+				prompt.confirm_permission(UserConfirmationReview::AccountAccess(
+					AccountAccessReview {
+						requesting_product_id: requester.clone(),
+						target_product_id: target.clone(),
+					},
+				)),
+			)
+			.await;
+		let _mutation = scope.mutation.lock().await;
+		// An aborted prompt is a withdrawn decision, not a platform failure.
+		// Check under the same fence used to commit, including when the prompt failed.
+		scope.require_revision(revision).map_err(|_| AccountAccessError::Superseded)?;
+		if !is_current() {
+			return Err(AccountAccessError::Superseded);
+		}
+		let decision = decision.map_err(AccountAccessError::Confirmation)?;
 		let status = match decision {
 			PermissionDecision::AllowOnce => {
 				self.allowed_once.lock().expect("account access mutex poisoned").insert(pair);
@@ -127,6 +176,8 @@ impl ProductConsent {
 			return self.review(cx, caller, prompt, review).await;
 		}
 		let approval = cross_product_signature_key(&product.product_id, owner, kind);
+		let scope = connection.permissions_service().scope();
+		let revision = scope.revision();
 		if approvals.authorize(&approval, false) {
 			return Ok(());
 		}
@@ -135,6 +186,8 @@ impl ProductConsent {
 			return Ok(());
 		}
 		self.review(cx, caller, prompt, review).await?;
+		let _mutation = scope.mutation.lock().await;
+		scope.require_revision(revision).map_err(AuthorityError::ConfirmationFailed)?;
 		approvals.grant(approval);
 		Ok(())
 	}
@@ -181,6 +234,9 @@ impl ProductConsent {
 /// Why an account-access decision could not be made.
 #[derive(Debug, thiserror::Error)]
 pub enum AccountAccessError {
+	/// The wallet activation or product permission changed before the answer committed.
+	#[error("account access decision was superseded")]
+	Superseded,
 	/// The decision could not be read or written.
 	#[error("permission storage failed: {0:?}")]
 	PermissionStorage(GenericError),

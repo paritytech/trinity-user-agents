@@ -8,6 +8,7 @@ import * as S from "@parity/truapi/scale";
 
 import {
   AllocatableResource,
+  AvatarRect,
   Bytes32,
   CodeFormat,
   ExecutableKind,
@@ -16,6 +17,8 @@ import {
   FundingQuoteRefusal,
   HostAccountSignVrfRequest,
   HostDevicePermissionRequest,
+  HostNativeChatAttachmentMetadata,
+  HostNativeChatPayment,
   HostSignPayloadRequest,
   HostSignPayloadWithLegacyAccountRequest,
   HostSignRawRequest,
@@ -26,6 +29,7 @@ import {
   ProductAccountTxPayload,
   ProductId,
   ProductProofContext,
+  ReceivingWatch,
   RemotePermissionRequest,
   RingLocation,
 } from "@parity/truapi";
@@ -46,6 +50,8 @@ import type {
   HostFeatureSupportedResponse,
   HostFundingStatusSubscribeItem,
   HostLocalStorageChangeItem,
+  HostLocaleLocalizeTimestampsRequest,
+  HostLocaleLocalizeTimestampsResponse,
   HostLocaleSubscribeItem,
   HostPaymentBalanceSubscribeError,
   HostPaymentBalanceSubscribeItem,
@@ -57,11 +63,14 @@ import type {
   HostPaymentTopUpStatusSubscribeItem,
   HostPocketListSubscribeItem,
   HostPocketRemoveCardRequest,
+  HostProfilePresentRequest,
   HostPushNotificationRequest,
   HostPushNotificationResponse,
   HostScannerScanRequest,
   HostThemeSubscribeItem,
   HostWorkerBeginOperationResponse,
+  NotificationActivationAcknowledgeRequest,
+  NotificationActivations,
   Result,
 } from "@parity/truapi";
 
@@ -145,6 +154,26 @@ export interface ChainExtensionVersion {
    * The pipeline's number in the chain's metadata.
    */
   extensionVersion: number;
+}
+
+/**
+ * Review shown before a product binds or uses wallet-held Chat identity authority.
+ */
+export interface ChatAuthorityReview {
+  /**
+   * Product requesting the Chat identity operation.
+   */
+  productId: string;
+}
+
+/**
+ * Host-private initial selection for a multi-contact picker.
+ */
+export interface ContactSelection {
+  /**
+   * Resolved accounts to preselect, deduplicated and bounded to 256.
+   */
+  selected: Array<Bytes32>;
 }
 
 /**
@@ -638,6 +667,337 @@ export type LegacySigningAccount =
 export type LoginFailureKind = "NoFreeAllowanceSlots" | "Other";
 
 /**
+ * Exact Host-resolved payment reviewed before debiting the user's main purse.
+ *
+ * This review never grants a reusable spending permission. Chat authority and
+ * automatic product signing do not authorize it.
+ */
+export interface MainPurseChatPaymentReview {
+  /**
+   * Authenticated product requesting this payment.
+   */
+  callingProductId: string;
+
+  /**
+   * Recipient identity authenticated by the Host's native Chat session.
+   */
+  recipientIdentity: Uint8Array;
+
+  /**
+   * Host-resolved username for that identity, never a product display label.
+   */
+  recipientUsername?: string;
+
+  /**
+   * Exact recipient amount in cents of the selected Coinage asset.
+   */
+  amountCents: bigint;
+
+  /**
+   * Maximum main-purse debit, including any approved fee, in the same cents.
+   */
+  maxDebitCents: bigint;
+
+  /**
+   * Genesis hash of the Host-selected Coinage chain.
+   */
+  genesisHash: Uint8Array;
+
+  /**
+   * Trusted Coinage asset instance; `undefined` denotes a legacy single-asset runtime.
+   */
+  coinageInstanceId?: number;
+
+  /**
+   * Immutable, wallet-scoped payment operation being authorized.
+   */
+  operationId: Uint8Array;
+}
+
+/**
+ * Trusted context for exporting a verified native Chat attachment.
+ */
+export interface NativeChatFileExportRequest {
+  /**
+   * Authenticated product requesting presentation.
+   */
+  productId: string;
+
+  /**
+   * Host-authenticated peer identity.
+   */
+  peerIdentity: Uint8Array;
+
+  /**
+   * Host-resolved peer name, if available.
+   */
+  peerUsername?: string;
+
+  /**
+   * Verified attachment metadata, including the exact export size.
+   */
+  metadata: HostNativeChatAttachmentMetadata;
+}
+
+/**
+ * Trusted native Chat selection context; never passed to a product.
+ */
+export interface NativeChatFilePickRequest {
+  /**
+   * Authenticated product requesting selection.
+   */
+  productId: string;
+
+  /**
+   * Host-authenticated recipient identity.
+   */
+  peerIdentity: Uint8Array;
+
+  /**
+   * Host-resolved recipient name, if available.
+   */
+  peerUsername?: string;
+
+  /**
+   * Maximum number of files the Host can accept.
+   */
+  maxFiles: number;
+}
+
+/**
+ * Immutable Host-owned source and metadata derived from its actual bytes.
+ */
+export interface NativeChatPickedFile {
+  /**
+   * Opaque private handle surviving restart until explicitly released.
+   */
+  sourceId: string;
+
+  /**
+   * Actual source size and native media metadata.
+   */
+  metadata: HostNativeChatAttachmentMetadata;
+}
+
+/**
+ * Sanitized failures. Never forward secret-bearing native exception descriptions.
+ */
+export type NativeCoinageFailure =
+  | "Unavailable"
+  | "InvalidRequest"
+  | "InvalidSource"
+  | "OperationConflict"
+  | "OperationNotFound"
+  | "InsufficientBalance"
+  | "UserRejected";
+
+/**
+ * Host-private bearer material. Never return this through the product API or log it.
+ * Raw amounts are canonical unsigned decimal u128 strings, avoiding FFI truncation.
+ */
+export interface NativeCoinageMemo {
+  /**
+   * Validated 64-byte native sr25519 secret keys, confined to the trusted Host.
+   */
+  secretKeys: Array<Uint8Array>;
+
+  /**
+   * Exact total in canonical decimal raw chain units.
+   */
+  totalValueRaw: string;
+}
+
+/**
+ * Durable native-wallet operations, not an alternative inventory ledger.
+ */
+export type NativeCoinageOperation =
+  /**
+   * Read trusted denomination metadata without selecting or allocating inventory.
+   */
+  | { tag: "Denomination"; value?: undefined }
+  /**
+   * Native trusted UI must review the exact intent and maximum debit before spending.
+   * Replays must reuse persisted preparation, never allocate a second payment.
+   * Before returning a memo, native custody must survive restart atomically with
+   * transaction registration. Startup must never release these coins as provisional.
+   */
+  | { tag: "PreparePayment"; value: { intent: NativeCoinagePaymentIntent } }
+  /**
+   * Called only after the authenticated Host durably accepts encrypted delivery.
+   * Records transport acceptance; it is not the first durable native custody mark.
+   */
+  | {
+      tag: "CommitHandoff";
+      value: { productId: string; operationId: Uint8Array };
+    }
+  /**
+   * Immutable public cards; do not initialize or claim an unrelated wallet.
+   */
+  | { tag: "Views"; value: { productId: string } }
+  /**
+   * Accepted ids come from the Host's durable ciphertext custody ledger.
+   */
+  | {
+      tag: "PendingHandoffs";
+      value: { productId: string; acceptedOperations: Array<Uint8Array> };
+    }
+  /**
+   * Read an existing recoverable handoff without approval, selection or spending.
+   */
+  | {
+      tag: "ReadHandoff";
+      value: { productId: string; operationId: Uint8Array };
+    }
+  /**
+   * Peer acknowledgment is not monetary settlement.
+   */
+  | {
+      tag: "NoteDelivery";
+      value: { productId: string; operationId: Uint8Array };
+    }
+  /**
+   * Resume already-owned work only; never authorize a fresh debit.
+   */
+  | { tag: "Reconcile"; value?: undefined }
+  /**
+   * Persist source custody before returning. Only finalized credit is successful.
+   * Reordered sources reuse the same id; changed minimum or overlapping custody conflicts.
+   */
+  | {
+      tag: "TopUp";
+      value: {
+        productId: string;
+        operationId: Uint8Array;
+        minimumAmountRaw: string;
+        secretKeys: Array<Uint8Array>;
+      };
+    };
+
+/**
+ * Immutable, Host-authenticated outgoing intent. No field is a product display hint.
+ */
+export interface NativeCoinagePaymentIntent {
+  /**
+   * Stable wallet-, network- and product-scoped operation identity.
+   */
+  operationId: Uint8Array;
+
+  /**
+   * Authenticated calling product, not a guest-provided display name.
+   */
+  productId: string;
+
+  /**
+   * Original caller request identifier, bound immutably to this intent.
+   */
+  requestId: string;
+
+  /**
+   * Recipient identity authenticated by the Host's Chat authority.
+   */
+  peerIdentity: Uint8Array;
+
+  /**
+   * Independently resolved recipient name, when available.
+   */
+  recipientUsername?: string;
+
+  /**
+   * Positive recipient amount in cents of the configured Coinage asset.
+   */
+  amountCents: bigint;
+}
+
+/**
+ * One native operation with the immutable wallet/network scope to authenticate.
+ */
+export interface NativeCoinageRequest {
+  /**
+   * Expected owner and asset, verified against the active native wallet.
+   */
+  scope: NativeCoinageScope;
+
+  /**
+   * Host-private command; incoming sources must never be logged.
+   */
+  operation: NativeCoinageOperation;
+}
+
+/**
+ * Typed native results. Only the trusted Host may consume a Prepared memo.
+ */
+export type NativeCoinageResponse =
+  /**
+   * Trusted denomination metadata for the selected wallet/asset.
+   */
+  | { tag: "Denomination"; value: { centsUnitRaw: string } }
+  /**
+   * Existing durable native preparation, or a terminal public payment.
+   */
+  | {
+      tag: "Prepared";
+      value: { payment: HostNativeChatPayment; memo?: NativeCoinageMemo };
+    }
+  /**
+   * Product-scoped public payment cards, never a spendable balance.
+   */
+  | { tag: "Payments"; value: { payments: Array<HostNativeChatPayment> } }
+  /**
+   * Result of an incoming custody operation.
+   */
+  | { tag: "TopUp"; value: { outcome: NativeCoinageTopUpOutcome } }
+  /**
+   * The requested metadata transition or recovery pass completed.
+   */
+  | { tag: "Done"; value?: undefined }
+  /**
+   * Sanitized domain rejection; cannot authorize another backend.
+   */
+  | { tag: "Failed"; value: { reason: NativeCoinageFailure } };
+
+/**
+ * Wallet and asset binding checked by the native service before every operation.
+ */
+export interface NativeCoinageScope {
+  /**
+   * Authenticated root key of the wallet owning the main purse.
+   */
+  rootPublicKey: Uint8Array;
+
+  /**
+   * Genesis hash of the configured Coinage chain.
+   */
+  genesisHash: Uint8Array;
+
+  /**
+   * Configured asset instance; `undefined` denotes a legacy single-asset runtime.
+   */
+  coinageInstanceId?: number;
+}
+
+/**
+ * Incoming settlement result; acceptance and best-head observations are not finality.
+ */
+export type NativeCoinageTopUpOutcome =
+  /**
+   * The original requested minimum has been credited at finality.
+   * For a zero minimum, the source claim is terminal with positive finalized credit.
+   */
+  | { tag: "Cleared"; value?: undefined }
+  /**
+   * Terminal shortfall, expressed in raw chain units, not cents.
+   */
+  | { tag: "Partial"; value: { creditedAmountRaw: string } }
+  /**
+   * Durable custody exists, but final credit has not been established.
+   */
+  | { tag: "Pending"; value?: undefined }
+  /**
+   * Terminal: none of the requested funds could be claimed.
+   */
+  | { tag: "NotClaimed"; value?: undefined };
+
+/**
  * Where items drained from a purse go.
  */
 export type NftPurseDrainDestination =
@@ -718,7 +1078,22 @@ export type PermissionAuthorizationRequest =
   | {
       tag: "CrossProductSignature";
       value: { targetProductId: ProductId; kind: CrossProductSignatureKind };
-    };
+    }
+  /**
+   * Bind and use wallet-held Chat identity authority.
+   */
+  | { tag: "ChatAuthority"; value?: undefined }
+  /**
+   * Ensure Statement Store quota for this account selector.
+   */
+  | {
+      tag: "StatementStoreAllowance";
+      value: { derivationIndex?: DerivationIndex };
+    }
+  /**
+   * Disclose a profile reference to Chat contacts.
+   */
+  | { tag: "ProfileDisclosure"; value?: undefined };
 
 /**
  * Authorization status for a permission request.
@@ -735,6 +1110,134 @@ export type PermissionAuthorizationStatus =
  * User decision including how long an authorization should last.
  */
 export type PermissionDecision = "AllowOnce" | "AllowAlways" | "Deny";
+
+/**
+ * One avatar to draw over a product.
+ */
+export interface PlacedAvatar {
+  /**
+   * The product's id for this on-screen avatar, stable across updates.
+   */
+  slot: number;
+
+  /**
+   * Bounding box of the avatar circle, in surface units.
+   */
+  rect: AvatarRect;
+
+  /**
+   * Visible region the avatar is cut to, in surface units.
+   */
+  clip: AvatarRect;
+
+  /**
+   * The profile reference the contact disclosed. A bearer capability, as
+   * in `ProfilePlatform::present_profile`.
+   */
+  reference: string;
+
+  /**
+   * Freshness token for this reference. Contact shares use Unix
+   * milliseconds, advanced monotonically for personal revisions even
+   * across relay actors with different clocks. The own avatar uses the
+   * disclosure revision. A changed token invalidates cached contents;
+   * do not interpret an own-profile token as a wall-clock date.
+   */
+  sharedAt: bigint;
+}
+
+/**
+ * The avatars the core found drawable in one product's placement: the slots
+ * whose contact shared a profile with the user, each with the reference that
+ * contact disclosed.
+ */
+export interface PlacedAvatars {
+  /**
+   * Width of the product's surface, in the units of every rect.
+   */
+  surfaceWidth: number;
+
+  /**
+   * Height of the product's surface, in the same units.
+   */
+  surfaceHeight: number;
+
+  /**
+   * Avatars to draw, in the product's slot order.
+   */
+  avatars: Array<PlacedAvatar>;
+}
+
+/**
+ * One contact name to render in host-owned UI, without any Profile grant.
+ */
+export interface PlacedContactLabel {
+  /**
+   * Stable, product-chosen placement id.
+   */
+  slot: number;
+
+  /**
+   * Resolved contact account, never sent to the product.
+   */
+  account: Bytes32;
+
+  /**
+   * Name bounds in surface units.
+   */
+  rect: AvatarRect;
+
+  /**
+   * Visible region in surface units.
+   */
+  clip: AvatarRect;
+}
+
+/**
+ * Complete replacement of names drawn over one product connection.
+ */
+export interface PlacedContactLabels {
+  /**
+   * Width of the product surface.
+   */
+  surfaceWidth: number;
+
+  /**
+   * Height of the product surface.
+   */
+  surfaceHeight: number;
+
+  /**
+   * Host-resolved names to draw. Empty clears the placement.
+   */
+  labels: Array<PlacedContactLabel>;
+}
+
+/**
+ * Host-only presentation of a contact's shared profile or its absence.
+ */
+export interface PresentedContactProfile {
+  /**
+   * The profile currently shared with the user. ``undefined`` means no received,
+   * unretracted profile, never a storage or loading failure.
+   */
+  shared?: SharedContactProfile;
+
+  /**
+   * The contact being presented. When shared, their authenticated Chat
+   * device delivered the reference, not necessarily their own profile.
+   */
+  peerIdentity: Uint8Array;
+
+  /**
+   * The contact's username, when the core knows one: the name its Chat
+   * roster holds for `peer_identity`, verified when the contact was bound
+   * or first authenticated, else the peer's verified dotNS name. Never a
+   * name from the product. ``undefined`` when neither is known in time; show the
+   * contact without a name then, never by address.
+   */
+  username?: string;
+}
 
 /**
  * Product identity attached to one product-facing TrUAPI connection.
@@ -767,6 +1270,96 @@ export interface ProductSubtreeReview {
    * Product resolving its own account.
    */
   productId: ProductId;
+}
+
+/**
+ * Review shown before a product discloses a profile reference to an app
+ * audience or selected contacts. Personal grants permit host rendering across
+ * recipient apps. This authorizes the product, not individual audience edits.
+ * The prompt names the product, never the contacts or the reference.
+ */
+export interface ProfileDisclosureReview {
+  /**
+   * Product asking to disclose the profile.
+   */
+  productId: string;
+}
+
+/**
+ * Trusted host receiving scope, derived from verified artifact and account state.
+ * It must remain available after the product execution closes.
+ */
+export interface ReceivingAuthority {
+  /**
+   * Verified product identifier.
+   */
+  productId: string;
+
+  /**
+   * Opaque stable account identity, encoded as 32-byte lowercase hex.
+   */
+  account: string;
+
+  /**
+   * Host-selected network environment.
+   */
+  environment: string;
+
+  /**
+   * Verified artifact digest, encoded as 32-byte lowercase hex.
+   */
+  artifact: string;
+
+  /**
+   * Host-selected receiving chain genesis, encoded as 32-byte lowercase hex.
+   */
+  genesis: string;
+
+  /**
+   * Host logout, account and artifact fence.
+   */
+  generation: bigint;
+
+  /**
+   * Current OS notification permission.
+   */
+  osPermission: boolean;
+
+  /**
+   * Whether the explicitly selected transport is ready.
+   */
+  transportReady: boolean;
+}
+
+/**
+ * Host-only durable registration awaiting transport synchronization.
+ * Routes and authority identifiers stay local, not in provider payloads.
+ */
+export interface ReceivingRegistration {
+  /**
+   * Trusted scope under which consent was recorded.
+   */
+  authority: ReceivingAuthority;
+
+  /**
+   * Durable local revision, distinct from provider token revisions.
+   */
+  revision: bigint;
+
+  /**
+   * Whether this revision enrolls watches or revokes them.
+   */
+  enabled: boolean;
+
+  /**
+   * Locally approved source filters and activation routes.
+   */
+  watches: Array<ReceivingWatch>;
+
+  /**
+   * Whether this revision still needs synchronization.
+   */
+  syncPending: boolean;
 }
 
 /**
@@ -849,6 +1442,23 @@ export interface SessionUiInfo {
    * Fully qualified username from the dotNS identity record on Asset Hub.
    */
   fullUsername?: string;
+}
+
+/**
+ * A profile reference received from an authenticated Chat contact.
+ */
+export interface SharedContactProfile {
+  /**
+   * The profile reference the contact disclosed. A bearer capability, as
+   * in `ProfilePlatform::present_profile`.
+   */
+  reference: string;
+
+  /**
+   * The share's freshness timestamp, as in `PlacedAvatar::shared_at`.
+   * Personal grants advance it monotonically across relay actors.
+   */
+  sharedAt: bigint;
 }
 
 /**
@@ -968,7 +1578,26 @@ export type StoredPermissionRequest =
   | {
       tag: "CrossProductSignature";
       value: { target: string; kind: CrossProductSignatureKind };
-    };
+    }
+  /**
+   * Current released plus experimental remote permission schema.
+   */
+  | { tag: "RemoteV2"; value: RemotePermissionRequest }
+  /**
+   * Current Chat authority decision.
+   */
+  | { tag: "ChatAuthority"; value?: undefined }
+  /**
+   * Current Statement Store allowance decision.
+   */
+  | {
+      tag: "StatementStoreAllowance";
+      value: { derivationIndex?: DerivationIndex };
+    }
+  /**
+   * Current profile disclosure decision.
+   */
+  | { tag: "ProfileDisclosure"; value?: undefined };
 
 /**
  * Review shown before a user-confirmed core action continues.
@@ -1021,7 +1650,19 @@ export type UserConfirmationReview =
   /**
    * Move items out of an NFT purse the product does not own.
    */
-  | { tag: "NftPurseDrain"; value: NftPurseDrainReview };
+  | { tag: "NftPurseDrain"; value: NftPurseDrainReview }
+  /**
+   * Bind and use wallet-held Chat identity authority.
+   */
+  | { tag: "ChatAuthority"; value: ChatAuthorityReview }
+  /**
+   * Confirm one exact main-purse payment; never automatically approved.
+   */
+  | { tag: "MainPurseChatPayment"; value: MainPurseChatPaymentReview }
+  /**
+   * Disclose a profile reference to Chat contacts.
+   */
+  | { tag: "ProfileDisclosure"; value: ProfileDisclosureReview };
 
 /**
  * Review shown before a product asks to access another product account.
@@ -1078,6 +1719,22 @@ export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
 );
 
 /**
+ * Review shown before a product binds or uses wallet-held Chat identity authority.
+ */
+export const ChatAuthorityReview: S.Codec<ChatAuthorityReview> = S.lazy(
+  (): S.Codec<ChatAuthorityReview> =>
+    S.Struct({ productId: S.str }) as S.Codec<ChatAuthorityReview>,
+);
+
+/**
+ * Host-private initial selection for a multi-contact picker.
+ */
+export const ContactSelection: S.Codec<ContactSelection> = S.lazy(
+  (): S.Codec<ContactSelection> =>
+    S.Struct({ selected: S.Vector(Bytes32) }) as S.Codec<ContactSelection>,
+);
+
+/**
  * Core-owned host-private storage slots. Products never address these slots;
  * the host chooses the backing store for each slot.
  *
@@ -1090,7 +1747,7 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       AuthSession: [0, S._void] as const,
       PairingDeviceIdentity: [1, S._void] as const,
       PermissionAuthorization: [
-        2,
+        128,
         S.Struct({
           scope: S.str,
           request: StoredPermissionRequest,
@@ -1140,6 +1797,75 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       WorkerManifest: [
         14,
         S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
+      ] as const,
+      FundingSupport: [15, S._void] as const,
+      MainPurseCoinage: [
+        13,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+        }) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>,
+      ] as const,
+      NativeChatDevice: [
+        64,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+          productId: S.str,
+        }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+          genesisHash: Uint8Array;
+          productId: string;
+        }>,
+      ] as const,
+      NativeChatFileChunk: [
+        65,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+          productId: S.str,
+          attachmentId: S.Bytes(32),
+          chunkIndex: S.u32,
+        }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+          genesisHash: Uint8Array;
+          productId: string;
+          attachmentId: Uint8Array;
+          chunkIndex: number;
+        }>,
+      ] as const,
+      NativeChatProducts: [
+        16,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+        }) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>,
+      ] as const,
+      ProfileDisclosure: [
+        17,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+        }) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>,
+      ] as const,
+      ProfileReferencesReceived: [
+        18,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+          productId: S.str,
+        }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+          genesisHash: Uint8Array;
+          productId: string;
+        }>,
+      ] as const,
+      ProfilePersonalReferencesReceived: [
+        19,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+        }) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>,
       ] as const,
       FundingSupport: [15, S._void] as const,
       AppManifest: [
@@ -1428,6 +2154,223 @@ export const LoginFailureKind: S.Codec<LoginFailureKind> = S.lazy(
 );
 
 /**
+ * Exact Host-resolved payment reviewed before debiting the user's main purse.
+ *
+ * This review never grants a reusable spending permission. Chat authority and
+ * automatic product signing do not authorize it.
+ */
+export const MainPurseChatPaymentReview: S.Codec<MainPurseChatPaymentReview> =
+  S.lazy(
+    (): S.Codec<MainPurseChatPaymentReview> =>
+      S.Struct({
+        callingProductId: S.str,
+        recipientIdentity: S.Bytes(32),
+        recipientUsername: S.Option(S.str),
+        amountCents: S.u64,
+        maxDebitCents: S.u64,
+        genesisHash: S.Bytes(32),
+        coinageInstanceId: S.Option(S.u32),
+        operationId: S.Bytes(32),
+      }) as S.Codec<MainPurseChatPaymentReview>,
+  );
+
+/**
+ * Trusted context for exporting a verified native Chat attachment.
+ */
+export const NativeChatFileExportRequest: S.Codec<NativeChatFileExportRequest> =
+  S.lazy(
+    (): S.Codec<NativeChatFileExportRequest> =>
+      S.Struct({
+        productId: S.str,
+        peerIdentity: S.Bytes(32),
+        peerUsername: S.Option(S.str),
+        metadata: HostNativeChatAttachmentMetadata,
+      }) as S.Codec<NativeChatFileExportRequest>,
+  );
+
+/**
+ * Trusted native Chat selection context; never passed to a product.
+ */
+export const NativeChatFilePickRequest: S.Codec<NativeChatFilePickRequest> =
+  S.lazy(
+    (): S.Codec<NativeChatFilePickRequest> =>
+      S.Struct({
+        productId: S.str,
+        peerIdentity: S.Bytes(32),
+        peerUsername: S.Option(S.str),
+        maxFiles: S.u32,
+      }) as S.Codec<NativeChatFilePickRequest>,
+  );
+
+/**
+ * Immutable Host-owned source and metadata derived from its actual bytes.
+ */
+export const NativeChatPickedFile: S.Codec<NativeChatPickedFile> = S.lazy(
+  (): S.Codec<NativeChatPickedFile> =>
+    S.Struct({
+      sourceId: S.str,
+      metadata: HostNativeChatAttachmentMetadata,
+    }) as S.Codec<NativeChatPickedFile>,
+);
+
+/**
+ * Sanitized failures. Never forward secret-bearing native exception descriptions.
+ */
+export const NativeCoinageFailure: S.Codec<NativeCoinageFailure> = S.lazy(
+  (): S.Codec<NativeCoinageFailure> =>
+    S.Status(
+      "Unavailable",
+      "InvalidRequest",
+      "InvalidSource",
+      "OperationConflict",
+      "OperationNotFound",
+      "InsufficientBalance",
+      "UserRejected",
+    ),
+);
+
+/**
+ * Host-private bearer material. Never return this through the product API or log it.
+ * Raw amounts are canonical unsigned decimal u128 strings, avoiding FFI truncation.
+ */
+export const NativeCoinageMemo: S.Codec<NativeCoinageMemo> = S.lazy(
+  (): S.Codec<NativeCoinageMemo> =>
+    S.Struct({
+      secretKeys: S.Vector(S.Bytes()),
+      totalValueRaw: S.str,
+    }) as S.Codec<NativeCoinageMemo>,
+);
+
+/**
+ * Durable native-wallet operations, not an alternative inventory ledger.
+ */
+export const NativeCoinageOperation: S.Codec<NativeCoinageOperation> = S.lazy(
+  (): S.Codec<NativeCoinageOperation> =>
+    S.TaggedUnion({
+      Denomination: S._void,
+      PreparePayment: S.Struct({
+        intent: NativeCoinagePaymentIntent,
+      }) as S.Codec<{ intent: NativeCoinagePaymentIntent }>,
+      CommitHandoff: S.Struct({
+        productId: S.str,
+        operationId: S.Bytes(32),
+      }) as S.Codec<{ productId: string; operationId: Uint8Array }>,
+      Views: S.Struct({ productId: S.str }) as S.Codec<{ productId: string }>,
+      PendingHandoffs: S.Struct({
+        productId: S.str,
+        acceptedOperations: S.Vector(S.Bytes(32)),
+      }) as S.Codec<{
+        productId: string;
+        acceptedOperations: Array<Uint8Array>;
+      }>,
+      ReadHandoff: S.Struct({
+        productId: S.str,
+        operationId: S.Bytes(32),
+      }) as S.Codec<{ productId: string; operationId: Uint8Array }>,
+      NoteDelivery: S.Struct({
+        productId: S.str,
+        operationId: S.Bytes(32),
+      }) as S.Codec<{ productId: string; operationId: Uint8Array }>,
+      Reconcile: S._void,
+      TopUp: S.Struct({
+        productId: S.str,
+        operationId: S.Bytes(32),
+        minimumAmountRaw: S.str,
+        secretKeys: S.Vector(S.Bytes()),
+      }) as S.Codec<{
+        productId: string;
+        operationId: Uint8Array;
+        minimumAmountRaw: string;
+        secretKeys: Array<Uint8Array>;
+      }>,
+    }),
+);
+
+/**
+ * Immutable, Host-authenticated outgoing intent. No field is a product display hint.
+ */
+export const NativeCoinagePaymentIntent: S.Codec<NativeCoinagePaymentIntent> =
+  S.lazy(
+    (): S.Codec<NativeCoinagePaymentIntent> =>
+      S.Struct({
+        operationId: S.Bytes(32),
+        productId: S.str,
+        requestId: S.str,
+        peerIdentity: S.Bytes(32),
+        recipientUsername: S.Option(S.str),
+        amountCents: S.u64,
+      }) as S.Codec<NativeCoinagePaymentIntent>,
+  );
+
+/**
+ * One native operation with the immutable wallet/network scope to authenticate.
+ */
+export const NativeCoinageRequest: S.Codec<NativeCoinageRequest> = S.lazy(
+  (): S.Codec<NativeCoinageRequest> =>
+    S.Struct({
+      scope: NativeCoinageScope,
+      operation: NativeCoinageOperation,
+    }) as S.Codec<NativeCoinageRequest>,
+);
+
+/**
+ * Typed native results. Only the trusted Host may consume a Prepared memo.
+ */
+export const NativeCoinageResponse: S.Codec<NativeCoinageResponse> = S.lazy(
+  (): S.Codec<NativeCoinageResponse> =>
+    S.TaggedUnion({
+      Denomination: S.Struct({ centsUnitRaw: S.str }) as S.Codec<{
+        centsUnitRaw: string;
+      }>,
+      Prepared: S.Struct({
+        payment: HostNativeChatPayment,
+        memo: S.Option(NativeCoinageMemo),
+      }) as S.Codec<{
+        payment: HostNativeChatPayment;
+        memo?: NativeCoinageMemo;
+      }>,
+      Payments: S.Struct({
+        payments: S.Vector(HostNativeChatPayment),
+      }) as S.Codec<{ payments: Array<HostNativeChatPayment> }>,
+      TopUp: S.Struct({ outcome: NativeCoinageTopUpOutcome }) as S.Codec<{
+        outcome: NativeCoinageTopUpOutcome;
+      }>,
+      Done: S._void,
+      Failed: S.Struct({ reason: NativeCoinageFailure }) as S.Codec<{
+        reason: NativeCoinageFailure;
+      }>,
+    }),
+);
+
+/**
+ * Wallet and asset binding checked by the native service before every operation.
+ */
+export const NativeCoinageScope: S.Codec<NativeCoinageScope> = S.lazy(
+  (): S.Codec<NativeCoinageScope> =>
+    S.Struct({
+      rootPublicKey: S.Bytes(32),
+      genesisHash: S.Bytes(32),
+      coinageInstanceId: S.Option(S.u32),
+    }) as S.Codec<NativeCoinageScope>,
+);
+
+/**
+ * Incoming settlement result; acceptance and best-head observations are not finality.
+ */
+export const NativeCoinageTopUpOutcome: S.Codec<NativeCoinageTopUpOutcome> =
+  S.lazy(
+    (): S.Codec<NativeCoinageTopUpOutcome> =>
+      S.TaggedUnion({
+        Cleared: S._void,
+        Partial: S.Struct({ creditedAmountRaw: S.str }) as S.Codec<{
+          creditedAmountRaw: string;
+        }>,
+        Pending: S._void,
+        NotClaimed: S._void,
+      }),
+  );
+
+/**
  * Where items drained from a purse go.
  */
 export const NftPurseDrainDestination: S.Codec<NftPurseDrainDestination> =
@@ -1463,20 +2406,34 @@ export const NftPurseDrainReview: S.Codec<NftPurseDrainReview> = S.lazy(
 export const PermissionAuthorizationRequest: S.Codec<PermissionAuthorizationRequest> =
   S.lazy(
     (): S.Codec<PermissionAuthorizationRequest> =>
-      S.TaggedUnion({
-        Device: HostDevicePermissionRequest,
-        Remote: RemotePermissionRequest,
-        IdentityDisclosure: S._void,
-        AccountAccess: S.Struct({ targetProductId: ProductId }) as S.Codec<{
-          targetProductId: ProductId;
-        }>,
-        CrossProductSignature: S.Struct({
-          targetProductId: ProductId,
-          kind: CrossProductSignatureKind,
-        }) as S.Codec<{
-          targetProductId: ProductId;
-          kind: CrossProductSignatureKind;
-        }>,
+      S.indexedTaggedUnion({
+        Device: [0, HostDevicePermissionRequest] as const,
+        Remote: [1, RemotePermissionRequest] as const,
+        IdentityDisclosure: [2, S._void] as const,
+        AccountAccess: [
+          3,
+          S.Struct({ targetProductId: ProductId }) as S.Codec<{
+            targetProductId: ProductId;
+          }>,
+        ] as const,
+        CrossProductSignature: [
+          4,
+          S.Struct({
+            targetProductId: ProductId,
+            kind: CrossProductSignatureKind,
+          }) as S.Codec<{
+            targetProductId: ProductId;
+            kind: CrossProductSignatureKind;
+          }>,
+        ] as const,
+        ChatAuthority: [8, S._void] as const,
+        StatementStoreAllowance: [
+          9,
+          S.Struct({ derivationIndex: S.Option(DerivationIndex) }) as S.Codec<{
+            derivationIndex?: DerivationIndex;
+          }>,
+        ] as const,
+        ProfileDisclosure: [10, S._void] as const,
       }),
   );
 
@@ -1501,6 +2458,71 @@ export const PermissionDecision: S.Codec<PermissionDecision> = S.lazy(
 );
 
 /**
+ * One avatar to draw over a product.
+ */
+export const PlacedAvatar: S.Codec<PlacedAvatar> = S.lazy(
+  (): S.Codec<PlacedAvatar> =>
+    S.Struct({
+      slot: S.u32,
+      rect: AvatarRect,
+      clip: AvatarRect,
+      reference: S.str,
+      sharedAt: S.u64,
+    }) as S.Codec<PlacedAvatar>,
+);
+
+/**
+ * The avatars the core found drawable in one product's placement: the slots
+ * whose contact shared a profile with the user, each with the reference that
+ * contact disclosed.
+ */
+export const PlacedAvatars: S.Codec<PlacedAvatars> = S.lazy(
+  (): S.Codec<PlacedAvatars> =>
+    S.Struct({
+      surfaceWidth: S.u32,
+      surfaceHeight: S.u32,
+      avatars: S.Vector(PlacedAvatar),
+    }) as S.Codec<PlacedAvatars>,
+);
+
+/**
+ * One contact name to render in host-owned UI, without any Profile grant.
+ */
+export const PlacedContactLabel: S.Codec<PlacedContactLabel> = S.lazy(
+  (): S.Codec<PlacedContactLabel> =>
+    S.Struct({
+      slot: S.u32,
+      account: Bytes32,
+      rect: AvatarRect,
+      clip: AvatarRect,
+    }) as S.Codec<PlacedContactLabel>,
+);
+
+/**
+ * Complete replacement of names drawn over one product connection.
+ */
+export const PlacedContactLabels: S.Codec<PlacedContactLabels> = S.lazy(
+  (): S.Codec<PlacedContactLabels> =>
+    S.Struct({
+      surfaceWidth: S.u32,
+      surfaceHeight: S.u32,
+      labels: S.Vector(PlacedContactLabel),
+    }) as S.Codec<PlacedContactLabels>,
+);
+
+/**
+ * Host-only presentation of a contact's shared profile or its absence.
+ */
+export const PresentedContactProfile: S.Codec<PresentedContactProfile> = S.lazy(
+  (): S.Codec<PresentedContactProfile> =>
+    S.Struct({
+      shared: S.Option(SharedContactProfile),
+      peerIdentity: S.Bytes(32),
+      username: S.Option(S.str),
+    }) as S.Codec<PresentedContactProfile>,
+);
+
+/**
  * Product identity attached to one product-facing TrUAPI connection.
  *
  * A host may create multiple product runtimes from the same long-lived host
@@ -1521,6 +2543,50 @@ export const ProductContext: S.Codec<ProductContext> = S.lazy(
 export const ProductSubtreeReview: S.Codec<ProductSubtreeReview> = S.lazy(
   (): S.Codec<ProductSubtreeReview> =>
     S.Struct({ productId: ProductId }) as S.Codec<ProductSubtreeReview>,
+);
+
+/**
+ * Review shown before a product discloses a profile reference to an app
+ * audience or selected contacts. Personal grants permit host rendering across
+ * recipient apps. This authorizes the product, not individual audience edits.
+ * The prompt names the product, never the contacts or the reference.
+ */
+export const ProfileDisclosureReview: S.Codec<ProfileDisclosureReview> = S.lazy(
+  (): S.Codec<ProfileDisclosureReview> =>
+    S.Struct({ productId: S.str }) as S.Codec<ProfileDisclosureReview>,
+);
+
+/**
+ * Trusted host receiving scope, derived from verified artifact and account state.
+ * It must remain available after the product execution closes.
+ */
+export const ReceivingAuthority: S.Codec<ReceivingAuthority> = S.lazy(
+  (): S.Codec<ReceivingAuthority> =>
+    S.Struct({
+      productId: S.str,
+      account: S.str,
+      environment: S.str,
+      artifact: S.str,
+      genesis: S.str,
+      generation: S.u64,
+      osPermission: S.bool,
+      transportReady: S.bool,
+    }) as S.Codec<ReceivingAuthority>,
+);
+
+/**
+ * Host-only durable registration awaiting transport synchronization.
+ * Routes and authority identifiers stay local, not in provider payloads.
+ */
+export const ReceivingRegistration: S.Codec<ReceivingRegistration> = S.lazy(
+  (): S.Codec<ReceivingRegistration> =>
+    S.Struct({
+      authority: ReceivingAuthority,
+      revision: S.u64,
+      enabled: S.bool,
+      watches: S.Vector(ReceivingWatch),
+      syncPending: S.bool,
+    }) as S.Codec<ReceivingRegistration>,
 );
 
 /**
@@ -1554,6 +2620,17 @@ export const SessionUiInfo: S.Codec<SessionUiInfo> = S.lazy(
       liteUsername: S.Option(S.str),
       fullUsername: S.Option(S.str),
     }) as S.Codec<SessionUiInfo>,
+);
+
+/**
+ * A profile reference received from an authenticated Chat contact.
+ */
+export const SharedContactProfile: S.Codec<SharedContactProfile> = S.lazy(
+  (): S.Codec<SharedContactProfile> =>
+    S.Struct({
+      reference: S.str,
+      sharedAt: S.u64,
+    }) as S.Codec<SharedContactProfile>,
 );
 
 /**
@@ -1640,15 +2717,30 @@ export const StatementStoreProductSignReview: S.Codec<StatementStoreProductSignR
  */
 export const StoredPermissionRequest: S.Codec<StoredPermissionRequest> = S.lazy(
   (): S.Codec<StoredPermissionRequest> =>
-    S.TaggedUnion({
-      Device: HostDevicePermissionRequest,
-      Remote: RemotePermissionRequest,
-      IdentityDisclosure: S._void,
-      AccountAccess: S.Struct({ target: S.str }) as S.Codec<{ target: string }>,
-      CrossProductSignature: S.Struct({
-        target: S.str,
-        kind: CrossProductSignatureKind,
-      }) as S.Codec<{ target: string; kind: CrossProductSignatureKind }>,
+    S.indexedTaggedUnion({
+      Device: [0, HostDevicePermissionRequest] as const,
+      Remote: [1, RemotePermissionRequest] as const,
+      IdentityDisclosure: [2, S._void] as const,
+      AccountAccess: [
+        3,
+        S.Struct({ target: S.str }) as S.Codec<{ target: string }>,
+      ] as const,
+      CrossProductSignature: [
+        4,
+        S.Struct({
+          target: S.str,
+          kind: CrossProductSignatureKind,
+        }) as S.Codec<{ target: string; kind: CrossProductSignatureKind }>,
+      ] as const,
+      RemoteV2: [111, RemotePermissionRequest] as const,
+      ChatAuthority: [8, S._void] as const,
+      StatementStoreAllowance: [
+        9,
+        S.Struct({ derivationIndex: S.Option(DerivationIndex) }) as S.Codec<{
+          derivationIndex?: DerivationIndex;
+        }>,
+      ] as const,
+      ProfileDisclosure: [10, S._void] as const,
     }),
 );
 
@@ -1670,6 +2762,9 @@ export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
       SignVrf: [10, SignVrfReview] as const,
       ProductSubtree: [11, ProductSubtreeReview] as const,
       NftPurseDrain: [12, NftPurseDrainReview] as const,
+      ChatAuthority: [32, ChatAuthorityReview] as const,
+      MainPurseChatPayment: [33, MainPurseChatPaymentReview] as const,
+      ProfileDisclosure: [34, ProfileDisclosureReview] as const,
     }),
 );
 
@@ -1806,6 +2901,20 @@ export interface ChatPlatform {
 }
 
 /**
+ * Optional native wallet service boundary, never exposed to products.
+ *
+ * Injecting this service at runtime construction assigns native custody for
+ * the runtime's lifetime. Absence selects the built-in Rust wallet; native
+ * unavailability or failure never permits Rust fallback.
+ */
+export interface CoinageWalletHost {
+  /**
+   * Invoke the selected native owner. An error never permits Rust fallback.
+   */
+  nativeCoinage(request: NativeCoinageRequest): Promise<NativeCoinageResponse>;
+}
+
+/**
  * Host-owned contact picker, drawn from the chat lists the host's chat
  * extensions hold.
  *
@@ -1838,11 +2947,7 @@ export interface ContactsPlatform {
    * implements `Self::contacts` alone still compiles and its products get
    * a truthful answer rather than a dismissal they would retry forever.
    *
-   * A JS host reaches the same answer by another route: the generated
-   * surface types this method optional, but a capability group counts as
-   * served only when every callback in it is present, so omitting this one
-   * makes the whole group absent and `contacts.pick` answers `Unsupported`
-   * before any of it is reached.
+   * JS adapters apply the same unsupported default when the host omits UI.
    *
    * The core cannot draw UI, so a selection has to come from the host; the
    * whole point is that the host renders the names rather than shipping
@@ -1904,8 +3009,8 @@ export interface CoreAdmin {
   ): Promise<Array<PermissionAuthorizationStatus>>;
 
   /**
-   * Update a stored permission authorization status. `NotDetermined` clears
-   * the stored value so the next product request prompts again.
+   * Update a stored permission authorization status. `NotDetermined` resets
+   * the decision to ask again, retaining a tombstone against legacy re-import.
    */
   setPermissionAuthorizationStatus(
     request: PermissionAuthorizationRequest,
@@ -2169,6 +3274,47 @@ export interface GamePlatform {
 }
 
 /**
+ * Host-private HOP transport for the configured Bulletin chain.
+ *
+ * Endpoints are trusted host configuration, never product-supplied dialing
+ * instructions. Implementations must re-read their allowlist and enforce exact
+ * URL membership before opening a connection. An unconfigured host is
+ * explicitly unavailable; it must not fall back to a chain RPC endpoint.
+ */
+export interface HopProvider {
+  /**
+   * Current exact WSS endpoints from the host's trusted Bulletin registry.
+   */
+  allowedHopEndpoints?(bulletinGenesisHash: Uint8Array): Promise<Array<string>>;
+
+  /**
+   * Open one private HOP connection, sharing the JSON-RPC lifecycle only.
+   * The caller closes the returned lease when the private operation ends.
+   */
+  connectHop?(
+    bulletinGenesisHash: Uint8Array,
+    endpoint: string,
+  ): Promise<JsonRpcConnection>;
+}
+
+/**
+ * Optional host-authenticated username candidate source. The host owns backend
+ * configuration and credentials. Candidates are never ownership assertions:
+ * the core checks finalized dotNS ownership and the canonical People Chat key.
+ */
+export interface IdentityBackendHost {
+  /**
+   * Return exact-name candidates on the specified People network. Reject
+   * unavailable configuration/authentication and incomplete search results.
+   * Neither a guest URL nor a backend display label crosses this boundary.
+   */
+  identityUsernameCandidates(
+    username: string,
+    peopleChainGenesisHash: Uint8Array,
+  ): Promise<Array<Uint8Array>>;
+}
+
+/**
  * A live JSON-RPC connection to a chain.
  */
 export interface JsonRpcConnection {
@@ -2201,6 +3347,73 @@ export interface LocaleHost {
   subscribeLocale(): AsyncIterable<
     Result<HostLocaleSubscribeItem, GenericError>
   >;
+
+  /**
+   * Convert a bounded UTC batch using the supplied host locale snapshot.
+   */
+  localizeTimestamps?(
+    request: HostLocaleLocalizeTimestampsRequest,
+  ): Promise<HostLocaleLocalizeTimestampsResponse>;
+}
+
+/**
+ * Host-private native Chat selection, immutable custody and safe export.
+ *
+ * Handles, file bytes and destinations must never be exposed to products.
+ * Optional embedders without a backend must fail explicitly as unavailable.
+ */
+export interface NativeChatFilesHost {
+  /**
+   * Present trusted selection and durably snapshot the selected files.
+   * An empty result denotes user cancellation, not an unavailable backend.
+   */
+  pickChatFiles(
+    request: NativeChatFilePickRequest,
+  ): Promise<Array<NativeChatPickedFile>>;
+
+  /**
+   * Read exactly `length` bytes from an immutable source. Reject lengths
+   * above 2,000,000 and checked ranges extending beyond its actual u32 size.
+   */
+  readChatFile(
+    sourceId: string,
+    offset: bigint,
+    length: number,
+  ): Promise<Uint8Array>;
+
+  /**
+   * Release durable source custody. Repeated release is harmless.
+   */
+  releaseChatFile(sourceId: string): Promise<void>;
+
+  /**
+   * Present trusted export consent and create a private partial output.
+   * ``undefined`` denotes user cancellation. Never overwrite without consent.
+   */
+  beginChatFileExport(
+    request: NativeChatFileExportRequest,
+  ): Promise<string | undefined>;
+
+  /**
+   * Append a bounded chunk at the exact current offset; never allow holes,
+   * rewrites, or bytes beyond the declared export size.
+   */
+  writeChatFileExport(
+    exportId: string,
+    offset: bigint,
+    data: Uint8Array,
+  ): Promise<void>;
+
+  /**
+   * Publish only an exact-size completed output through safe native UI.
+   * Never automatically execute HTML, SVG, scripts, or other active files.
+   */
+  finishChatFileExport(exportId: string): Promise<void>;
+
+  /**
+   * Idempotently discard a partial output, never a completed user export.
+   */
+  cancelChatFileExport(exportId: string): Promise<void>;
 }
 
 /**
@@ -2232,6 +3445,63 @@ export interface Notifications {
    * unknown id still returns `success`.
    */
   cancelNotification?(id: number): Promise<void>;
+
+  /**
+   * Resolve trusted authority without prompting or consulting transport.
+   * The resident platform returns current host scope, even with product UI closed.
+   * A product execution's platform returns the immutable scope captured when
+   * that verified execution opened, never a replacement artifact/account's scope.
+   * Returning ``undefined`` explicitly advertises unsupported receiving.
+   */
+  receiverAuthority?(
+    productId: string,
+  ): Promise<ReceivingAuthority | undefined>;
+
+  /**
+   * Request distinct consent for this authority and full watch scope.
+   */
+  receiverConsent?(
+    authority: ReceivingAuthority,
+    watches: Array<ReceivingWatch>,
+  ): Promise<boolean>;
+
+  /**
+   * Wake the host's asynchronous synchronization loop, never await network I/O.
+   */
+  receiverChanged?(): Promise<void>;
+
+  /**
+   * Forward receiving actions to the single host-owned receiver, if external.
+   * The host must bind `product_id` to the trusted execution, not page input.
+   * Payloads are latest SCALE requests for actions 2..7; the response encodes
+   * `Result<latest response, HostNotificationReceivingError>` without a version tag.
+   * ``undefined`` selects this runtime's resident engine. An unavailable external
+   * owner must return an error, never ``undefined``, to avoid a second persistent writer.
+   */
+  receiverCommand?(
+    productId: string,
+    action: number,
+    payload: Uint8Array,
+  ): Promise<Uint8Array | undefined>;
+
+  /**
+   * Return at most 32 pending activations, ordered by sequence, without
+   * consuming them. The embedding host binds this platform to the verified
+   * product, authenticated account and environment; none is caller input.
+   * Admit only routes starting with exactly one slash, with no backslashes
+   * or control characters. Polling must not request permissions or enroll
+   * a background receiver. A missing implementation is an error.
+   */
+  activationEvents?(): Promise<NotificationActivations>;
+
+  /**
+   * Remove exactly this sequence from the bound activation queue after
+   * successful product routing. Unknown sequences are idempotent; never
+   * acknowledge another product/account/environment or a sequence range.
+   */
+  acknowledgeActivation?(
+    request: NotificationActivationAcknowledgeRequest,
+  ): Promise<void>;
 }
 
 /**
@@ -2459,6 +3729,65 @@ export interface ProductStorage {
 }
 
 /**
+ * Host-implemented adapter that shows a product-referenced profile in
+ * host-owned UI. Optional: a host that omits it leaves Profile requests
+ * answered `Unsupported`. See `OptionalPlatform`.
+ *
+ * The reference is a bearer capability. The host resolves, decrypts and
+ * renders it; profile bytes and the reference's key never return to the
+ * product. The core screens only the reference's shape, so parsing it and
+ * deciding what it may fetch are the host's.
+ */
+export interface ProfilePlatform {
+  /**
+   * Take one presentation and return once it is shown, never waiting for
+   * the user to dismiss it. Report an unparseable reference as
+   * `InvalidReference`; show load and fetch failures in the UI instead.
+   */
+  presentProfile(
+    product: ProductContext,
+    request: HostProfilePresentRequest,
+  ): Promise<void>;
+
+  /**
+   * Show a Chat contact's shared profile, or host-owned feedback when no
+   * profile is shared. Return once it is shown, without waiting for dismissal.
+   * Report an unparseable shared reference as `InvalidReference`.
+   *
+   * The core holds this reference because it arrived over the
+   * authenticated Chat channel from `peer_identity`'s own device, so the
+   * host can name that contact as who shared it, rather than the product
+   * that asked. It cannot vouch for more: the record behind the reference
+   * is not signed by its owner, so a contact can forward someone else's
+   * reference. The default presents a shared profile as
+   * `ProfilePlatform::present_profile` would, without the contact, and
+   * reports an error when empty-profile feedback is unsupported.
+   */
+  presentContactProfile?(
+    product: ProductContext,
+    presented: PresentedContactProfile,
+  ): Promise<void>;
+
+  /**
+   * Draw the contact avatars a product placed, on the host's own layer over
+   * the product's surface, replacing what was drawn for it before; an empty
+   * `avatars` clears it. The layer must let pointer input through to the
+   * product and must never tell the product what it drew.
+   *
+   * The core calls this again, with the product's last geometry, whenever
+   * a contact on it shares, re-shares or withdraws a profile, and with no
+   * avatars once
+   * the product's connection goes away. Answer `Unsupported` if this host
+   * cannot draw over the product; the product is told so. The default draws
+   * nothing.
+   */
+  placeContactAvatars?(
+    product: ProductContext,
+    placed: PlacedAvatars,
+  ): Promise<void>;
+}
+
+/**
  * Host-owned viewfinder for QR codes and barcodes. Optional. The Swift and
  * Kotlin bridges and the JS `scanner` callbacks follow the same rules.
  *
@@ -2548,8 +3877,8 @@ export interface UserConfirmation {
 
 /**
  * Combined platform interface. A host must provide every capability trait
- * listed here. Members marked optional may be omitted; the core answers their
- * product calls with `Unsupported`. See `OptionalPlatform`.
+ * listed here. Optional capabilities are declared separately in
+ * `OptionalPlatform`.
  */
 export interface HostCallbacks {
   navigation: Navigation;
@@ -2560,6 +3889,8 @@ export interface HostCallbacks {
   productStorage: ProductStorage;
   coreStorage: CoreStorage;
   chain: ChainProvider;
+  hop?: HopProvider;
+  nativeChatFiles?: NativeChatFilesHost;
   auth: AuthPresenter;
   userConfirmation: UserConfirmation;
   theme: ThemeHost;
@@ -2567,10 +3898,13 @@ export interface HostCallbacks {
   preimage: PreimageHost;
   productOperations: ProductOperations;
   chat?: ChatPlatform;
+  coinageWallet?: CoinageWalletHost;
   contacts?: ContactsPlatform;
   game?: GamePlatform;
+  identityBackend?: IdentityBackendHost;
   permissionStatus?: PermissionStatusHost;
   pocket?: PocketPlatform;
+  profile?: ProfilePlatform;
   scanner?: ScannerPlatform;
 }
 
@@ -2583,6 +3917,8 @@ export interface RequiredHostCallbacks {
   productStorage: Required<ProductStorage>;
   coreStorage: Required<CoreStorage>;
   chain: Required<ChainProvider>;
+  hop?: Required<HopProvider>;
+  nativeChatFiles?: Required<NativeChatFilesHost>;
   auth: Required<AuthPresenter>;
   userConfirmation: Required<UserConfirmation>;
   theme: Required<ThemeHost>;
@@ -2590,9 +3926,12 @@ export interface RequiredHostCallbacks {
   preimage: Required<PreimageHost>;
   productOperations: Required<ProductOperations>;
   chat?: Required<ChatPlatform>;
-  contacts?: Required<ContactsPlatform>;
+  coinageWallet?: Required<CoinageWalletHost>;
+  contacts?: ContactsPlatform;
   game?: Required<GamePlatform>;
+  identityBackend?: Required<IdentityBackendHost>;
   permissionStatus?: Required<PermissionStatusHost>;
   pocket?: Required<PocketPlatform>;
+  profile?: Required<ProfilePlatform>;
   scanner?: Required<ScannerPlatform>;
 }

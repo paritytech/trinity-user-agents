@@ -123,6 +123,7 @@ async fn scanning_a_live_period_answers_without_erroring() {
 		&chain.metadata,
 		alloc::slot::SlotScan {
 			collection: PersonhoodCollection::LitePeople,
+			key_index: 0,
 			signer: &signer,
 			network_suffix: &network_suffix,
 			period,

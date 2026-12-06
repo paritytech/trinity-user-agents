@@ -48,9 +48,9 @@ pub use crate::{
 	},
 };
 pub use callbacks::{
-	HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
-	NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks, NativeScannerCallbacks,
-	NativeStackCallbacks, NativeTopUpCallbacks,
+	HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeCoinageCallbackResult,
+	NativeCoinageCallbacks, NativeContactsCallbacks, NativeFundingCallbacks, NativeGameCallbacks,
+	NativePaymentCallbacks, NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
 };
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
@@ -72,6 +72,7 @@ pub use public_profile::NativePublicProfileObserver;
 pub use renderer::{NativeRendererObserver, NativeSubscription};
 pub use runtime::{
 	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
+	PermissionAuthorizationEntry,
 };
 pub use sso::SsoRequestOutcome;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
@@ -188,6 +189,83 @@ pub fn product_share_hosts() -> Vec<String> {
 #[uniffi::export]
 pub fn parse_dev_server(input: String) -> Result<DevServerProduct, DevServerError> {
 	input.parse()
+}
+
+/// Strictly decoded storage metadata for host-private namespace routing.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NativeCoreStorageKeyDescription {
+	/// Stable core storage slot kind.
+	pub kind: String,
+	/// Exact executable owning this slot, absent for shared or wallet-owned state.
+	pub product_id: Option<String>,
+	/// Bare product label owning a slot shared by its executable subnames.
+	pub product_label: Option<String>,
+}
+
+/// Describe exactly one encoded storage key without duplicating SCALE in hosts.
+#[uniffi::export]
+pub fn native_describe_core_storage_key(
+	encoded: Vec<u8>,
+) -> Result<NativeCoreStorageKeyDescription, HostRejection> {
+	let description = crate::platform::describe_core_storage_key(&encoded)
+		.map_err(|error| HostRejection::Rejected { reason: error.to_string() })?;
+	Ok(description.into())
+}
+
+impl From<crate::platform::CoreStorageKeyDescription> for NativeCoreStorageKeyDescription {
+	fn from(description: crate::platform::CoreStorageKeyDescription) -> Self {
+		let (product_id, product_label) = match description.owner {
+			Some(crate::platform::CoreStorageKeyOwner::Product(product)) => {
+				(Some(product.to_string()), None)
+			},
+			Some(crate::platform::CoreStorageKeyOwner::ProductLabel(label)) => (None, Some(label)),
+			None => (None, None),
+		};
+		Self { kind: description.kind.to_owned(), product_id, product_label }
+	}
+}
+
+/// A strictly decoded historical key and its current storage destination.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NativeEpoca026CoreStorageKeyMigration {
+	/// Canonical current SCALE key.
+	pub key: Vec<u8>,
+	/// Frozen historical ownership metadata, for reading the old namespace only.
+	pub legacy_description: NativeCoreStorageKeyDescription,
+	/// Current ownership metadata, for writing the new namespace.
+	pub description: NativeCoreStorageKeyDescription,
+}
+
+/// Read historical ownership metadata without treating it as current authority.
+#[uniffi::export]
+pub fn describe_epoca026_core_storage_key(
+	encoded: Vec<u8>,
+) -> Result<NativeCoreStorageKeyDescription, HostRejection> {
+	let description = crate::platform::epoca026::describe_epoca026_core_storage_key(&encoded)
+		.map_err(|error| HostRejection::Rejected { reason: error.to_string() })?;
+	Ok(NativeCoreStorageKeyDescription {
+		kind: description.kind.to_owned(),
+		product_id: description.product_id,
+		product_label: None,
+	})
+}
+
+/// Migrate a pinned feature key; retired permission authorizations always fail.
+#[uniffi::export]
+pub fn migrate_epoca026_core_storage_key(
+	encoded: Vec<u8>,
+) -> Result<NativeEpoca026CoreStorageKeyMigration, HostRejection> {
+	let migrated = crate::platform::epoca026::migrate_epoca026_core_storage_key(&encoded)
+		.map_err(|error| HostRejection::Rejected { reason: error.to_string() })?;
+	Ok(NativeEpoca026CoreStorageKeyMigration {
+		key: migrated.current_encoded_key,
+		legacy_description: NativeCoreStorageKeyDescription {
+			kind: migrated.legacy_description.kind.to_owned(),
+			product_id: migrated.legacy_description.product_id,
+			product_label: None,
+		},
+		description: migrated.current_description.into(),
+	})
 }
 
 /// The bridge script a host injects into a product's web view, for the `port`

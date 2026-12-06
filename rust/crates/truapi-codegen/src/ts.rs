@@ -856,7 +856,7 @@ fn method_is_included(
 ) -> Result<bool> {
 	wire_id_for_method(trait_def, method)?;
 
-	let wrapper_names = method_versioned_wrappers(method, wrappers);
+	let wrapper_names = method_versioned_wrappers(method, wrappers, true);
 	Ok(wrapper_names.is_empty() || method_wire_version(method, wrappers, target_version)?.is_some())
 }
 
@@ -870,22 +870,15 @@ fn wire_id_for_method(trait_def: &TraitDef, method: &MethodDef) -> Result<u8> {
 	})
 }
 
-/// Picks the wrapper variant the generated client emits on the wire for a
-/// given method. Returns the highest variant supported by every wrapper the
-/// method touches and that is ≤ `target_version`. Returns `None` when no
-/// shared variant exists at or below the cap (the method is not exposed by
-/// the client).
-///
-/// Picking the **highest** variant exposes the newest request/response shape
-/// the host is known to support. Hosts that only implement an older codec
-/// version still receive a wire envelope they understand because every
-/// wrapper keeps each `Vn` variant at `#[codec(index = n - 1)]`.
+/// Picks the highest common request/success variant at or below the client cap.
+/// Domain-error envelopes evolve independently and may retain an older version;
+/// each must have a variant at or below the selected request version.
 fn method_wire_version(
 	method: &MethodDef,
 	wrappers: &BTreeMap<String, VersionedWrapper>,
 	target_version: u32,
 ) -> Result<Option<u32>> {
-	let wrapper_names = method_versioned_wrappers(method, wrappers);
+	let wrapper_names = method_versioned_wrappers(method, wrappers, false);
 	if wrapper_names.is_empty() {
 		return Ok(None);
 	}
@@ -909,7 +902,18 @@ fn method_wire_version(
 		});
 	}
 
-	Ok(candidates.and_then(|versions| versions.into_iter().max()))
+	let error = match &method.return_type {
+		ReturnType::Result { err, .. } => err,
+		ReturnType::Subscription { interrupt, .. } => interrupt,
+	};
+	let error_wrapper = versioned_wrapper_for(call_error_inner(error).unwrap_or(error), wrappers)
+		.map(|(_, wrapper)| wrapper);
+	Ok(candidates.and_then(|versions| {
+		versions.into_iter().rev().find(|version| {
+			error_wrapper
+				.is_none_or(|wrapper| wrapper.variants.range(..=*version).next_back().is_some())
+		})
+	}))
 }
 
 /// An older version a request method also sends, so hosts that predate its
@@ -962,7 +966,7 @@ fn qualifying_request_fallback(
 	}
 	let request_name = request_wrapper_name(method, wrappers)?;
 	let request = &wrappers[request_name];
-	let reply_wrappers: Vec<String> = method_versioned_wrappers(method, wrappers)
+	let reply_wrappers: Vec<String> = method_versioned_wrappers(method, wrappers, true)
 		.into_iter()
 		.filter(|name| name != request_name)
 		.collect();
@@ -1051,8 +1055,16 @@ fn versioned_wrapper_emit_versions(
 				continue;
 			};
 			let versions = method_emitted_versions(method, wrappers, &types, wire_version)?;
-			for wrapper_name in method_versioned_wrappers(method, wrappers) {
-				emit.entry(wrapper_name).or_default().extend(&versions);
+			for wrapper_name in method_versioned_wrappers(method, wrappers, true) {
+				let variants = &wrappers[&wrapper_name].variants;
+				let selected = versions.iter().map(|version| {
+					*variants
+						.range(..=*version)
+						.next_back()
+						.expect("included method has a compatible version for every leg")
+						.0
+				});
+				emit.entry(wrapper_name).or_default().extend(selected);
 			}
 			if method.wire.host_initiated &&
 				method.kind == MethodKind::Subscription &&
@@ -1086,6 +1098,7 @@ fn versioned_wrapper_emit_versions(
 fn method_versioned_wrappers(
 	method: &MethodDef,
 	wrappers: &BTreeMap<String, VersionedWrapper>,
+	include_errors: bool,
 ) -> Vec<String> {
 	let mut names = Vec::new();
 	for param in &method.params {
@@ -1094,19 +1107,23 @@ fn method_versioned_wrappers(
 	match &method.return_type {
 		ReturnType::Result { ok, err } => {
 			collect_type_versioned_wrappers(ok, wrappers, &mut names);
-			collect_type_versioned_wrappers(
-				call_error_inner(err).unwrap_or(err),
-				wrappers,
-				&mut names,
-			);
+			if include_errors {
+				collect_type_versioned_wrappers(
+					call_error_inner(err).unwrap_or(err),
+					wrappers,
+					&mut names,
+				);
+			}
 		},
 		ReturnType::Subscription { item, interrupt } => {
 			collect_type_versioned_wrappers(item, wrappers, &mut names);
-			collect_type_versioned_wrappers(
-				call_error_inner(interrupt).unwrap_or(interrupt),
-				wrappers,
-				&mut names,
-			);
+			if include_errors {
+				collect_type_versioned_wrappers(
+					call_error_inner(interrupt).unwrap_or(interrupt),
+					wrappers,
+					&mut names,
+				);
+			}
 		},
 	}
 	names.sort();
@@ -1260,10 +1277,12 @@ fn generate_client_view(
 		for method in &methods {
 			if let Some(version) = method_wire_version(method, &wrappers, target_version)? {
 				let versions = method_emitted_versions(method, &wrappers, &types, version)?;
-				uses_hex_string |= method_versioned_wrappers(method, &wrappers)
+				uses_hex_string |= method_versioned_wrappers(method, &wrappers, true)
 					.iter()
 					.flat_map(|name| {
-						versions.iter().filter_map(|version| wrappers[name].variants.get(version))
+						versions.iter().filter_map(|version| {
+							wrappers[name].variants.range(..=*version).next_back().map(|(_, variant)| variant)
+						})
 					})
 					.any(|variant| match &variant.kind {
 						VersionedKind::Tuple(inner) => type_ref_uses_hex_string(inner),
@@ -1798,9 +1817,16 @@ fn emit_response(
 		let version = wire_version.ok_or_else(|| {
 			anyhow::anyhow!("versioned wrapper `{wrapper_name}` has no selected wire version")
 		})?;
-		let wrapper = wrapper.variants.get(&version).ok_or_else(|| {
-			anyhow::anyhow!("versioned wrapper `{wrapper_name}` has no V{version} variant")
-		})?;
+		let wrapper = wrapper
+			.variants
+			.range(..=version)
+			.next_back()
+			.map(|(_, wrapper)| wrapper)
+			.ok_or_else(|| {
+				anyhow::anyhow!(
+					"versioned wrapper `{wrapper_name}` has no variant through V{version}"
+				)
+			})?;
 		return match &wrapper.kind {
 			VersionedKind::Unit => Ok(ResponseEmission { inner_type_ts: "undefined".to_string() }),
 			VersionedKind::Tuple(inner) => {

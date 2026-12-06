@@ -119,6 +119,36 @@ pub struct ChainEndpoint {
 	pub ws: String,
 }
 
+// Exact endpoint/identity pairs from brevity-chain presets.rs and
+// remote_config.json (chains_v2) at d504259b60b88ca42f70a8378186a714887ef19f.
+// HOP is not a chain RPC or bitswap service; never infer it from an RPC URL.
+const PASEO_HOP_BULLETIN: [u8; 32] = [
+	0x8c, 0xfe, 0x67, 0x17, 0xdc, 0x4b, 0xec, 0xfd, 0xa2, 0xe1, 0x3c, 0x48, 0x8a, 0x1e, 0x20, 0x61,
+	0xff, 0x2d, 0xfe, 0xe9, 0x6e, 0x7d, 0x03, 0x11, 0x57, 0xf7, 0x2d, 0x36, 0x71, 0x6c, 0x0a, 0x22,
+];
+const PASEO_HOP_ENDPOINTS: &[HopEndpoint] = &[
+	HopEndpoint { bulletin_genesis: PASEO_HOP_BULLETIN, ws: "wss://paseo-hop-next-0.polkadot.io" },
+	HopEndpoint { bulletin_genesis: PASEO_HOP_BULLETIN, ws: "wss://paseo-hop-next-1.polkadot.io" },
+];
+
+// This snapshot identifies a newer Previewnet Bulletin than the bundled stack.
+// Keep the exact pair: no HOP authority exists until its chain identity matches.
+const PREVIEWNET_HOP_ENDPOINTS: &[HopEndpoint] = &[HopEndpoint {
+	bulletin_genesis: [
+		0x11, 0x44, 0xac, 0xd2, 0x7f, 0x0e, 0x5b, 0x2c, 0x88, 0xda, 0x7d, 0xc1, 0x2c, 0x11, 0x1e,
+		0x39, 0x69, 0x83, 0xde, 0xc0, 0x36, 0xcc, 0xfb, 0x42, 0xda, 0x5b, 0xbb, 0x0d, 0xd7, 0x10,
+		0x4e, 0x89,
+	],
+	ws: "wss://previewnet.substrate.dev/bulletin",
+}];
+
+/// A trusted HOP relay and the exact Bulletin chain it serves.
+#[derive(Debug, Clone, Copy)]
+pub struct HopEndpoint {
+	pub bulletin_genesis: [u8; 32],
+	pub ws: &'static str,
+}
+
 impl Stack {
 	/// The product namespace, where the CLI stores this network's state: the
 	/// descriptor's `id` without a trailing `-fork`, so a fork shares its
@@ -148,6 +178,25 @@ impl Stack {
 	/// Each role's endpoint: its genesis hash and first RPC URL.
 	pub fn chains(&self) -> &Roles<ChainEndpoint> {
 		&self.chains
+	}
+
+	/// Pinned HOP relays for this exact Bulletin identity and live route.
+	///
+	/// A custom/forked stack must not inherit a live relay merely by sharing its
+	/// namespace or genesis hash. Unknown/reset chains fail closed until their
+	/// trusted endpoint/identity pair is updated independently of generic RPC.
+	pub fn hop_endpoints(&self) -> &'static [HopEndpoint] {
+		let bulletin = &self.chains.bulletin;
+		let endpoints = match (self.descriptor.id.as_str(), bulletin.ws.as_str()) {
+			("paseo-next-v2", "wss://paseo-bulletin-next-rpc.polkadot.io") => PASEO_HOP_ENDPOINTS,
+			("previewnet", "wss://previewnet.substrate.dev/bulletin") => PREVIEWNET_HOP_ENDPOINTS,
+			_ => return &[],
+		};
+		if endpoints.iter().all(|endpoint| endpoint.bulletin_genesis == bulletin.genesis) {
+			endpoints
+		} else {
+			&[]
+		}
 	}
 
 	/// Identity backend base URL including `/api/v1`, from the stack's `dub`

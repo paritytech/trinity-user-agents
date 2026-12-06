@@ -14,9 +14,17 @@ export const initSync: (input: {
 }) => unknown;
 
 export const WasmPairingHostRuntime: WasmModuleShape["WasmPairingHostRuntime"];
+export const WasmSigningHostRuntime: WasmModuleShape["WasmSigningHostRuntime"];
 export const WasmProductRuntime: WasmModuleShape["WasmProductRuntime"];
+export const WasmNotificationReceiver: WasmModuleShape["WasmNotificationReceiver"];
 export const setLogLevel: (level: string) => void;
 export const deriveProductAccountPublicKey: WasmModuleShape["deriveProductAccountPublicKey"];
 export const productAccountAddress: WasmModuleShape["productAccountAddress"];
 export const wireSchemaHash: () => string;
 export const parseProductId: WasmModuleShape["parseProductId"];
+export const describeCoreStorageKey: WasmModuleShape["describeCoreStorageKey"];
+export const describeEpoca026CoreStorageKey: WasmModuleShape["describeEpoca026CoreStorageKey"];
+export const migrateEpoca026CoreStorageKey: WasmModuleShape["migrateEpoca026CoreStorageKey"];
+export const pgasAssetId: WasmModuleShape["pgasAssetId"];
+export const pgasAssetAccountKey: WasmModuleShape["pgasAssetAccountKey"];
+export const pgasDecodeAssetAccountBalance: WasmModuleShape["pgasDecodeAssetAccountBalance"];

@@ -2,12 +2,19 @@ import { readFileSync } from "node:fs";
 
 import type { RequiredHostCallbacks } from "./generated/host-callbacks.js";
 import type { BundledStack } from "./runtime.js";
+import {
+  unavailableHopProvider,
+  unavailableNativeChatFilesHost,
+} from "./adapter-support.js";
+import { localizeTimestamps } from "./locale.js";
 
 /** `HostCallbacks` with every optional member required, for exhaustive test fixtures. */
 export type CompleteHostCallbacks = RequiredHostCallbacks;
 
 type HostCallbackOverrides = {
-  [K in keyof RequiredHostCallbacks]?: Partial<RequiredHostCallbacks[K]>;
+  [K in keyof RequiredHostCallbacks]?: K extends "coinageWallet"
+    ? RequiredHostCallbacks[K]
+    : Partial<RequiredHostCallbacks[K]>;
 };
 
 /** Default no-op host callbacks with optional per-test overrides. */
@@ -23,6 +30,20 @@ export function makeHostCallbacks(
     notifications: {
       pushNotification: async () => ({ id: 0 }),
       cancelNotification: async () => {},
+      receiverAuthority: async () => undefined,
+      receiverConsent: async () => {
+        throw new Error("background receiving unsupported");
+      },
+      receiverChanged: async () => {
+        throw new Error("background receiving unsupported");
+      },
+      receiverCommand: async () => undefined,
+      activationEvents: async () => {
+        throw new Error("notification activation is unsupported");
+      },
+      acknowledgeActivation: async () => {
+        throw new Error("notification activation is unsupported");
+      },
     },
     permissions: {
       devicePermission: async () => "Deny",
@@ -59,7 +80,7 @@ export function makeHostCallbacks(
       async *lookupPreimage() {},
     },
     theme: { async *subscribeTheme() {} },
-    locale: { async *subscribeLocale() {} },
+    locale: { async *subscribeLocale() {}, localizeTimestamps },
     chain: {
       connect: async () => ({
         send() {},
@@ -105,6 +126,20 @@ export function makeHostCallbacks(
     theme: { ...defaults.theme, ...overrides.theme },
     locale: { ...defaults.locale, ...overrides.locale },
     chain: { ...defaults.chain, ...overrides.chain },
+    ...(overrides.hop
+      ? { hop: { ...unavailableHopProvider, ...overrides.hop } }
+      : {}),
+    ...(overrides.coinageWallet === undefined
+      ? {}
+      : { coinageWallet: overrides.coinageWallet }),
+    ...(overrides.nativeChatFiles
+      ? {
+          nativeChatFiles: {
+            ...unavailableNativeChatFilesHost,
+            ...overrides.nativeChatFiles,
+          },
+        }
+      : {}),
     // Chat is an optional capability: only fixtures that ask for it get the
     // group, so the default fixture is a host that does not serve chat.
     ...(overrides.chat
@@ -137,6 +172,29 @@ export function makeHostCallbacks(
             async *subscribePocketCards() {},
             removePocketCard: async () => {},
             ...overrides.pocket,
+          },
+        }
+      : {}),
+    // And for profiles: the default fixture is a host that renders none, so
+    // Profile calls are answered `Unsupported`.
+    ...(overrides.profile
+      ? {
+          profile: {
+            presentProfile: async () => {},
+            presentContactProfile: async () => {},
+            placeContactAvatars: async () => {},
+            ...overrides.profile,
+          },
+        }
+      : {}),
+    // An unavailable authenticated search must not look like an empty result.
+    ...(overrides.identityBackend
+      ? {
+          identityBackend: {
+            identityUsernameCandidates: async (): Promise<Uint8Array[]> => {
+              throw new Error("identity backend unavailable");
+            },
+            ...overrides.identityBackend,
           },
         }
       : {}),

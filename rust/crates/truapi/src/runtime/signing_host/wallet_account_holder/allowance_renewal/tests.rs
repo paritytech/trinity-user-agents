@@ -102,15 +102,15 @@ fn concurrent_tracks_do_not_drop_an_entry() {
 
 	futures::executor::block_on(async {
 		let (first, second) = futures::join!(
-			wallet.track_statement_renewal_targets(vec![product("a.dot")]),
-			wallet.track_statement_renewal_targets(vec![product("b.dot")]),
+			wallet.track_statement_renewal_targets(vec![device_target(7)]),
+			wallet.track_statement_renewal_targets(vec![device_target(8)]),
 		);
 		first.unwrap();
 		second.unwrap();
 
 		let mut targets = read_targets(storage.as_ref(), owner).await.unwrap();
 		targets.sort_by_key(|target| format!("{target:?}"));
-		assert_eq!(targets, vec![product("a.dot"), product("b.dot")]);
+		assert_eq!(targets, vec![device_target(7), device_target(8)]);
 	});
 }
 
@@ -204,14 +204,14 @@ fn a_prune_does_not_overwrite_a_concurrent_track() {
 		let session = wallet.current_session().unwrap();
 		let (pruned, tracked) = futures::join!(
 			wallet.owned_targets(&session),
-			wallet.track_statement_renewal_targets(vec![product("a.dot")]),
+			wallet.track_statement_renewal_targets(vec![StatementRenewalTarget::WalletSso]),
 		);
 		pruned.unwrap();
 		tracked.unwrap();
 
 		assert_eq!(
 			read_targets(storage.as_ref(), owner).await.unwrap(),
-			vec![product("a.dot")],
+			vec![StatementRenewalTarget::WalletSso],
 			"the concurrently tracked target was overwritten by the prune"
 		);
 	});
@@ -231,19 +231,22 @@ fn a_foreign_target_is_dropped_from_the_ledger() {
 
 	futures::executor::block_on(async {
 		other_wallet.track_statement_renewal_targets(vec![device]).await.unwrap();
-		wallet.track_statement_renewal_targets(vec![product("a.dot")]).await.unwrap();
+		wallet
+			.track_statement_renewal_targets(vec![StatementRenewalTarget::WalletSso])
+			.await
+			.unwrap();
 
 		let (targets, pruned) =
 			wallet.owned_targets(&wallet.current_session().unwrap()).await.unwrap();
 
-		assert_eq!(targets, vec![product("a.dot")]);
+		assert_eq!(targets, vec![StatementRenewalTarget::WalletSso]);
 		// Reported, not just dropped: the pass is a host's only view of the
 		// ledger, so a silent prune is one it cannot notice or re-track.
 		assert_eq!(pruned, vec!["device".to_string()]);
 		// Dropped, not merely skipped, so the cost is paid once.
 		assert_eq!(
 			read_entries(storage.as_ref()).await.unwrap(),
-			vec![TrackedStatementRenewalTarget::new(product("a.dot"), owner)]
+			vec![TrackedStatementRenewalTarget::new(StatementRenewalTarget::WalletSso, owner)]
 		);
 	});
 }
@@ -273,13 +276,16 @@ fn an_all_owned_ledger_is_not_rewritten() {
 	let wallet = wallet_for(storage.clone(), 7);
 
 	futures::executor::block_on(async {
-		wallet.track_statement_renewal_targets(vec![product("a.dot")]).await.unwrap();
+		wallet
+			.track_statement_renewal_targets(vec![StatementRenewalTarget::WalletSso])
+			.await
+			.unwrap();
 		let after_seeding = storage.writes();
 
 		let (targets, _pruned) =
 			wallet.owned_targets(&wallet.current_session().unwrap()).await.unwrap();
 
-		assert_eq!(targets, vec![product("a.dot")]);
+		assert_eq!(targets, vec![StatementRenewalTarget::WalletSso]);
 		// Every tick calls this; rewriting the ledger each time would be waste.
 		assert_eq!(storage.writes(), after_seeding);
 	});
@@ -304,6 +310,10 @@ fn product(product_id: &str) -> StatementRenewalTarget {
 	}
 }
 
+fn device_target(id: u8) -> StatementRenewalTarget {
+	StatementRenewalTarget::Account { account_id: [id; 32], label: format!("device-{id}") }
+}
+
 #[test]
 fn ledger_round_trips_dedupes_and_preserves_order() {
 	let storage = Arc::new(MemStorage::default());
@@ -314,13 +324,13 @@ fn ledger_round_trips_dedupes_and_preserves_order() {
 		wallet
 			.track_statement_renewal_targets(vec![
 				StatementRenewalTarget::WalletSso,
-				product("a.dot"),
+				device_target(8),
 			])
 			.await
 			.unwrap();
 		wallet
 			.track_statement_renewal_targets(vec![
-				product("a.dot"),
+				device_target(8),
 				StatementRenewalTarget::Account {
 					account_id: [9; 32],
 					label: "device".to_string(),
@@ -333,7 +343,7 @@ fn ledger_round_trips_dedupes_and_preserves_order() {
 			read_targets(storage.as_ref(), owner).await.unwrap(),
 			vec![
 				StatementRenewalTarget::WalletSso,
-				product("a.dot"),
+				device_target(8),
 				StatementRenewalTarget::Account {
 					account_id: [9; 32],
 					label: "device".to_string(),
@@ -391,7 +401,10 @@ fn a_listing_includes_a_foreign_entry_and_writes_nothing() {
 			.track_statement_renewal_targets(vec![device.clone()])
 			.await
 			.unwrap();
-		wallet.track_statement_renewal_targets(vec![product("a.dot")]).await.unwrap();
+		wallet
+			.track_statement_renewal_targets(vec![StatementRenewalTarget::WalletSso])
+			.await
+			.unwrap();
 		let writes_before = storage.writes();
 
 		let listed = wallet.statement_renewal_targets().await.unwrap();
@@ -400,7 +413,10 @@ fn a_listing_includes_a_foreign_entry_and_writes_nothing() {
 			listed,
 			vec![
 				TrackedStatementRenewalTarget { target: device, owner: Some(other_owner) },
-				TrackedStatementRenewalTarget { target: product("a.dot"), owner: None },
+				TrackedStatementRenewalTarget {
+					target: StatementRenewalTarget::WalletSso,
+					owner: None
+				},
 			]
 		);
 		// A read that rewrote the ledger could not be run without a session.
@@ -420,14 +436,17 @@ fn a_listing_during_a_track_reports_the_settled_ledger() {
 
 	futures::executor::block_on(async {
 		let (tracked, listed) = futures::join!(
-			wallet.track_statement_renewal_targets(vec![product("a.dot")]),
+			wallet.track_statement_renewal_targets(vec![StatementRenewalTarget::WalletSso]),
 			wallet.statement_renewal_targets(),
 		);
 		tracked.unwrap();
 
 		assert_eq!(
 			listed.unwrap(),
-			vec![TrackedStatementRenewalTarget { target: product("a.dot"), owner: None }],
+			vec![TrackedStatementRenewalTarget {
+				target: StatementRenewalTarget::WalletSso,
+				owner: None
+			}],
 			"the listing observed the ledger the track was replacing"
 		);
 	});
@@ -482,9 +501,15 @@ fn tracking_over_an_undecodable_ledger_starts_a_fresh_one() {
 			.write_core_storage(CoreStorageKey::StatementRenewalTargets, vec![0xff; 3])
 			.await
 			.unwrap();
-		wallet.track_statement_renewal_targets(vec![product("a.dot")]).await.unwrap();
+		wallet
+			.track_statement_renewal_targets(vec![StatementRenewalTarget::WalletSso])
+			.await
+			.unwrap();
 
-		assert_eq!(read_targets(storage.as_ref(), owner).await.unwrap(), vec![product("a.dot")]);
+		assert_eq!(
+			read_targets(storage.as_ref(), owner).await.unwrap(),
+			vec![StatementRenewalTarget::WalletSso]
+		);
 	});
 }
 
@@ -591,18 +616,21 @@ fn a_raw_account_is_hidden_from_another_identity() {
 
 	futures::executor::block_on(async {
 		wallet
-			.track_statement_renewal_targets(vec![device.clone(), product("a.dot")])
+			.track_statement_renewal_targets(vec![
+				device.clone(),
+				StatementRenewalTarget::WalletSso,
+			])
 			.await
 			.unwrap();
 
 		// The recipe resolves under any identity; the raw account does not.
 		assert_eq!(
 			read_targets(storage.as_ref(), owner).await.unwrap(),
-			vec![device, product("a.dot")]
+			vec![device, StatementRenewalTarget::WalletSso]
 		);
 		assert_eq!(
 			read_targets(storage.as_ref(), other_owner).await.unwrap(),
-			vec![product("a.dot")]
+			vec![StatementRenewalTarget::WalletSso]
 		);
 	});
 }
@@ -681,4 +709,85 @@ fn a_renewal_target_does_not_name_its_account_in_full() {
 	let written = format!("{target:?}");
 
 	assert_eq!(written, r#"Account { account_id: abababab, label: "pairing peer" }"#);
+}
+
+/// Product allowances are renewed in the background, as release 0.30 does,
+/// until the user clears that product: then only its targets leave the ledger.
+#[test]
+fn clearing_a_product_stops_only_its_background_renewal() {
+	let storage = Arc::new(MemStorage::default());
+	let wallet = wallet_for(storage.clone(), 7);
+	let session = wallet.current_session().unwrap();
+	let a = ProductId::for_test("a.dot");
+	let a_account = StatementRenewalTarget::product_account(
+		&a,
+		&truapi::latest::DerivationIndex::Index(0),
+		[8; 32],
+	);
+	futures::executor::block_on(async {
+		for (product_id, target) in [
+			(&a, product("a.dot")),
+			(&a, a_account.clone()),
+			(&ProductId::for_test("b.dot"), product("b.dot")),
+		] {
+			let revision = wallet.product_revision(&session, product_id).unwrap();
+			wallet
+				.track_product_renewal_for(&session, product_id, revision, target)
+				.await
+				.unwrap();
+		}
+		wallet
+			.track_statement_renewal_targets(vec![StatementRenewalTarget::WalletSso])
+			.await
+			.unwrap();
+		let (targets, pruned) = wallet.owned_targets(&session).await.unwrap();
+		assert_eq!(
+			targets,
+			vec![product("a.dot"), a_account, product("b.dot"), StatementRenewalTarget::WalletSso]
+		);
+		assert!(pruned.is_empty());
+
+		wallet.untrack_product_renewal(&a).await.unwrap();
+		let (targets, _) = wallet.owned_targets(&session).await.unwrap();
+		assert_eq!(targets, vec![product("b.dot"), StatementRenewalTarget::WalletSso]);
+	});
+}
+
+/// An allocation that finishes after its product was reset must not leave a
+/// renewal promise behind for grants the user already withdrew.
+#[test]
+fn a_product_reset_refuses_a_late_renewal_record() {
+	let storage = Arc::new(MemStorage::default());
+	let wallet = wallet_for(storage.clone(), 7);
+	let session = wallet.current_session().unwrap();
+	let a = ProductId::for_test("a.dot");
+	futures::executor::block_on(async {
+		let revision = wallet.product_revision(&session, &a).unwrap();
+		wallet.revoke_product(&a);
+		assert!(
+			wallet
+				.track_product_renewal_for(&session, &a, revision, product("a.dot"))
+				.await
+				.is_err()
+		);
+		assert_eq!(storage.writes(), 0);
+	});
+}
+
+#[test]
+fn inspection_reads_legacy_product_attribution_without_rewriting_history() {
+	let storage = Arc::new(MemStorage::default());
+	let wallet = wallet_for(storage.clone(), 7);
+	let session = wallet.current_session().unwrap();
+	futures::executor::block_on(async {
+		let entries =
+			vec![TrackedStatementRenewalTarget::new(product("a.dot"), session.public_key)];
+		write_entries(storage.as_ref(), &entries).await.unwrap();
+		let writes = storage.writes();
+		let labels = wallet.inspection_labels(&session).await.unwrap();
+		assert_eq!(labels.len(), 1);
+		assert_eq!(labels.values().next().unwrap().0.as_deref(), Some("a.dot"));
+		assert_eq!(storage.writes(), writes);
+		assert_eq!(read_entries(storage.as_ref()).await.unwrap(), entries);
+	});
 }

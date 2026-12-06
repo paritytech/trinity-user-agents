@@ -17,6 +17,10 @@ mod authority;
 pub mod bulletin_rpc;
 mod capabilities;
 mod chat;
+mod chat_device;
+mod chat_identity;
+mod coinage_chain;
+mod coinage_store;
 pub mod contacts;
 mod dotns_lookup;
 pub use dotns_lookup::DotnsLookup;
@@ -29,12 +33,18 @@ mod host_grants;
 mod host_session;
 mod identity;
 pub mod login_failure;
+mod native_chat;
+/// Transport-independent authenticated notification frames.
+pub mod notification_envelope;
 mod pairing_host;
 mod payment_id;
 mod product_accounts;
 mod product_consent;
 pub mod product_manifest;
 mod product_subtree;
+mod profile;
+/// Durable, host-owned notification registration and activation policy.
+pub mod receiving;
 mod remote_account_holder;
 mod renderer;
 mod ring_vrf_registry;
@@ -71,6 +81,7 @@ use std::{
 pub use actions::ActionChannel;
 use authority::AuthorityCancelError;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
+use authority::ProductDeviceChatAuthorityError;
 pub use chat::chat_platform_for;
 pub use contacts::ContactResolutionError;
 pub use funding::{FundingFeed, FundingProviderLink};
@@ -98,6 +109,8 @@ use versioning::version;
 pub use vrf::ring_vrf_member;
 // `TrackedStatementRenewalTarget` is only read back by the native renewal
 // reporting, so re-exporting it on wasm leaves an unused import.
+#[cfg(test)]
+use crate::platform::PermissionDecision;
 use crate::platform::{
 	ChatFieldError, IdentityDisclosureReview, PermissionAuthorizationRequest,
 	PermissionAuthorizationStatus, PermissionDecision, Platform, ProductContext, ProductId,
@@ -105,16 +118,24 @@ use crate::platform::{
 	validate_chat_custom_message, validate_chat_icon, validate_chat_message_content,
 	validate_chat_name,
 };
+pub use native_chat::{NativeChatContact, NativeChatContactsSnapshot};
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub use signing_host::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use signing_host::TrackedStatementRenewalTarget;
+pub use signing_host::{LocalIdentity, LocalIdentityContext, WalletAllowanceSnapshot};
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use tracing::Instrument;
 use tracing::{instrument, warn};
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use truapi::versioned::jam_peer_transport::HostJamPeerTransportDialError;
 use truapi::{
 	CallContext, CallError, CancellationReason, Subscription,
-	api::{Chat, Contacts, Funding, FundingProvider, Pocket, Renderer},
+	api::{Chat, Contacts, Funding, FundingProvider, Pocket, Profile, Renderer},
 	latest, v01,
 	versioned::{
 		IntoLatest,
+		account::HostProductDeviceChatError,
 		chat::{
 			HostChatActionSubscribeError, HostChatActionSubscribeItem,
 			HostChatActionSubscribeRequest, HostChatCreateRoomError, HostChatCreateRoomRequest,
@@ -125,9 +146,11 @@ use truapi::{
 			HostChatSetRoomFooterResponse,
 		},
 		contacts::{
-			HostContactsPickError, HostContactsPickRequest, HostContactsPickResponse,
-			HostContactsUsernamesError, HostContactsUsernamesRequest,
-			HostContactsUsernamesResponse,
+			HostContactsPickError, HostContactsPickManyError, HostContactsPickManyRequest,
+			HostContactsPickManyResponse, HostContactsPickRequest, HostContactsPickResponse,
+			HostContactsPlaceLabelsError, HostContactsPlaceLabelsRequest,
+			HostContactsPlaceLabelsResponse, HostContactsUsernamesError,
+			HostContactsUsernamesRequest, HostContactsUsernamesResponse,
 		},
 		funding::{
 			HostFundingError, HostFundingRequest, HostFundingResponse,
@@ -144,6 +167,16 @@ use truapi::{
 			HostPocketListSubscribeError, HostPocketListSubscribeItem,
 			HostPocketListSubscribeRequest, HostPocketRemoveCardError, HostPocketRemoveCardRequest,
 			HostPocketRemoveCardResponse,
+		},
+		profile::{
+			HostProfileDiscloseError, HostProfileDiscloseRequest, HostProfileDiscloseResponse,
+			HostProfileOwnStatusError, HostProfileOwnStatusRequest, HostProfileOwnStatusResponse,
+			HostProfilePlaceContactAvatarsError, HostProfilePlaceContactAvatarsRequest,
+			HostProfilePlaceContactAvatarsResponse, HostProfilePresentContactError,
+			HostProfilePresentContactRequest, HostProfilePresentContactResponse,
+			HostProfilePresentError, HostProfilePresentOwnError, HostProfilePresentOwnRequest,
+			HostProfilePresentOwnResponse, HostProfilePresentRequest, HostProfilePresentResponse,
+			HostProfileRetractError, HostProfileRetractRequest, HostProfileRetractResponse,
 		},
 		renderer::{
 			HostRendererActionSubscribeError, HostRendererActionSubscribeItem,
@@ -202,6 +235,8 @@ const PREIMAGE_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration =
 /// Bulletin node. The claim is on chain once the extension returns, so only
 /// propagation is left, and the submit keeps the rest of its deadline.
 const PREIMAGE_BULLETIN_AUTHORIZATION_WAIT: Duration = Duration::from_secs(18);
+/// How long profile presentation waits for a verified contact name.
+const CONTACT_USERNAME_BUDGET: Duration = Duration::from_secs(2);
 
 const LEGACY_PRODUCT_ACCOUNT_MISMATCH_REASON: &str =
 	"Account can't be derived from product account id";
@@ -421,6 +456,8 @@ pub struct ProductConnection {
 	services: Arc<RuntimeServices>,
 	platform: Arc<dyn Platform>,
 	chat_platform: Option<Arc<dyn crate::platform::ChatPlatform>>,
+	contacts_platform: Option<Arc<dyn crate::platform::ContactsPlatform>>,
+	profile_platform: Option<Arc<dyn crate::platform::ProfilePlatform>>,
 	/// Live OS permission state for this connection, when the host serves it.
 	permission_status: Option<Arc<dyn crate::platform::PermissionStatusHost>>,
 	/// Permission requests and consuming operations can arrive on different connections.
@@ -437,6 +474,7 @@ pub struct ProductConnection {
 	renderer_failures: Arc<ActionChannel<HostRendererFailureSubscribeItem>>,
 	pocket_platform: Option<Arc<dyn crate::platform::PocketPlatform>>,
 	game_platform: Option<Arc<dyn crate::platform::GamePlatform>>,
+	scanner_platform: Option<Arc<dyn crate::platform::ScannerPlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
 	expanded_card: Option<Arc<dyn crate::platform::ExpandedCardHost>>,
 	open_operations: Mutex<HashSet<u32>>,
@@ -447,6 +485,9 @@ pub struct ProductConnection {
 	/// back before this connection's back render yields its first tree is
 	/// dropped too, as the Pocket RFC lets presses on a cached back go nowhere.
 	drawn_backs: Mutex<HashSet<String>>,
+	/// This connection's JAM peer connections, closed on dispose.
+	#[cfg(not(target_arch = "wasm32"))]
+	jam_peers: crate::jam_peer_transport::session::JamPeerSession,
 }
 
 /// How long after a tap a Worker may still open the scanner, as browsers bound
@@ -458,6 +499,8 @@ impl Drop for ProductConnection {
 		// This runtime owns its chain connections outright, so they go with it.
 		self.chain.release_scope();
 		self.release_open_operations();
+		self.release_contact_avatars();
+		self.release_contact_labels();
 	}
 }
 
@@ -474,10 +517,17 @@ impl ProductConnection {
 		&self.services
 	}
 
-	fn permissions_service(&self) -> PermissionsService<'_, dyn Platform, dyn Platform> {
+	/// Permission service for this product.
+	///
+	/// Every device-reaching path is built here so a request and a status read
+	/// resolve the same two gates. Remote, identity-disclosure and
+	/// account-access decisions have no OS gate and are unaffected by the
+	/// status adapter.
+	pub(crate) fn permissions_service(&self) -> PermissionsService<'_, dyn Platform, dyn Platform> {
 		PermissionsService::new(self.platform.as_ref(), self.platform.as_ref(), &self.product)
 			.with_status_host(self.permission_status.as_deref())
 			.with_temporary_permissions(self.temporary_permissions.clone())
+			.with_authority(self.services.permissions.clone())
 	}
 
 	/// Trusted executable kind attached to this product connection.
@@ -541,8 +591,15 @@ impl ProductConnection {
 		request: PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
 	) -> Result<(), latest::GenericError> {
-		let service = self.permissions_service();
-		service.set_authorization_status(&request, status).await
+		let contacts_changed = matches!(request, PermissionAuthorizationRequest::ChatAuthority);
+		if contacts_changed {
+			self.services.invalidate_contacts();
+		}
+		let result = self.permissions_service().set_authorization_status(&request, status).await;
+		if contacts_changed {
+			self.services.invalidate_contacts();
+		}
+		result
 	}
 
 	#[instrument(skip_all, fields(runtime.method = "permissions.remote_authorization"))]
@@ -575,8 +632,12 @@ impl ProductConnection {
 
 	/// Require the user's consent to disclose their identity to this product,
 	/// prompting only when no decision is stored.
-	async fn require_identity_disclosure<E>(&self, denied_error: E) -> Result<(), CallError<E>> {
-		match self.identity_disclosure_authorization().await {
+	async fn require_identity_disclosure<E>(
+		&self,
+		denied_error: E,
+		current: impl Fn() -> bool + Send + Sync,
+	) -> Result<(), CallError<E>> {
+		match self.identity_disclosure_authorization(current).await {
 			Ok(PermissionAuthorizationStatus::Authorized) => Ok(()),
 			Ok(
 				PermissionAuthorizationStatus::Denied |
@@ -594,38 +655,12 @@ impl ProductConnection {
 	#[instrument(skip_all, fields(runtime.method = "permissions.identity_disclosure_authorization"))]
 	async fn identity_disclosure_authorization(
 		&self,
+		current: impl Fn() -> bool + Send + Sync,
 	) -> Result<PermissionAuthorizationStatus, String> {
-		let request = PermissionAuthorizationRequest::IdentityDisclosure;
-		let service = self.permissions_service();
-		let cached = service
-			.authorization_status(&request)
+		self.permissions_service()
+			.check_or_prompt_identity_disclosure(current)
 			.await
-			.map_err(|err| format!("permission storage failed: {err:?}"))?;
-		if cached != PermissionAuthorizationStatus::NotDetermined {
-			return Ok(cached);
-		}
-
-		// A dismissed confirmation must not persist a refusal.
-		let decision = match self
-			.platform
-			.confirm_permission(UserConfirmationReview::IdentityDisclosure(
-				IdentityDisclosureReview { product_id: self.product_id().clone() },
-			))
-			.await
-		{
-			Ok(decision) => decision,
-			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
-		};
-		let status = match decision {
-			PermissionDecision::AllowOnce => return Ok(PermissionAuthorizationStatus::Authorized),
-			PermissionDecision::AllowAlways => PermissionAuthorizationStatus::Authorized,
-			PermissionDecision::Deny => PermissionAuthorizationStatus::Denied,
-		};
-		service
-			.set_authorization_status(&request, status)
-			.await
-			.map_err(|err| format!("permission storage failed: {err:?}"))?;
-		Ok(status)
+			.map_err(|err| format!("permission storage failed: {err:?}"))
 	}
 
 	/// Chat access policy for this connection; see [`chat_platform_for`].
@@ -803,6 +838,105 @@ impl ProductConnection {
 	}
 }
 
+impl ProductConnection {
+	/// Gate `JamPeerTransport::dial` on
+	/// [`RemotePermission::JamPeers`](v01::RemotePermission::JamPeers) for
+	/// `genesis`, before anything connects.
+	///
+	/// Like [`Self::require_remote_permission`], this reads the product's
+	/// stored decision, prompts only while it is undetermined and persists the
+	/// answer per product and genesis. Unlike it, a one-use grant is not spent
+	/// by the first dial: it lives as long as the execution's one-use grants,
+	/// so a light client dialing several validators of one chain is asked once
+	/// per genesis. Anything short of a grant, including a dismissed prompt,
+	/// is `NotGranted`.
+	///
+	/// The check owns what it reads, so it may outlive the dial that started
+	/// it: an answer given after the dial stopped waiting is still persisted.
+	#[cfg(any(test, not(target_arch = "wasm32")))]
+	pub(crate) fn require_jam_peers(
+		&self,
+		genesis: [u8; 32],
+	) -> impl Future<Output = Result<(), CallError<HostJamPeerTransportDialError>>> + Send + 'static
+	{
+		let platform = self.platform.clone();
+		let product = self.product.clone();
+		let permission_status = self.permission_status.clone();
+		let temporary_permissions = self.temporary_permissions.clone();
+		let permission_authority = self.services.permissions.clone();
+		let request = v01::RemotePermissionRequest {
+			permission: v01::RemotePermission::JamPeers { genesis },
+		};
+		async move {
+			let status = PermissionsService::new(platform.as_ref(), platform.as_ref(), &product)
+				.with_status_host(permission_status.as_deref())
+				.with_temporary_permissions(temporary_permissions)
+				.with_authority(permission_authority)
+				.check_or_prompt_remote(request)
+				.await;
+			match status {
+				Ok(PermissionAuthorizationStatus::Authorized) => Ok(()),
+				Ok(
+					PermissionAuthorizationStatus::Denied |
+					PermissionAuthorizationStatus::NotDetermined,
+				) => Err(CallError::Domain(HostJamPeerTransportDialError::V1(
+					v01::HostJamPeerTransportDialError::NotGranted,
+				))),
+				Err(err) => Err(CallError::HostFailure {
+					reason: format!("permission storage failed: {err:?}"),
+				}),
+			}
+		}
+		.instrument(tracing::info_span!(
+			"require_jam_peers",
+			runtime.method = "jam_peer_transport.require_jam_peers"
+		))
+	}
+
+	/// Close this connection's JAM peer connections; every later
+	/// `JamPeerTransport` call is `Denied`.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) fn close_jam_peer_transport(&self) {
+		self.jam_peers.revoke();
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "permissions.chat_authority_authorization"))]
+	async fn chat_authority_authorization(
+		&self,
+	) -> Result<crate::host_internal::permissions::ChatAuthorityConsent, String> {
+		self.permissions_service()
+			.check_or_prompt_chat_authority()
+			.await
+			.map_err(|err| format!("permission storage failed: {err:?}"))
+	}
+
+	#[instrument(
+        skip_all,
+        fields(runtime.method = "permissions.profile_disclosure_authorization")
+    )]
+	async fn profile_disclosure_authorization(
+		&self,
+	) -> Result<PermissionAuthorizationStatus, String> {
+		self.permissions_service()
+			.check_or_prompt_profile_disclosure()
+			.await
+			.map_err(|err| format!("permission storage failed: {err:?}"))
+	}
+
+	/// Clear the contact avatars the host drew for this connection and stop
+	/// redrawing them.
+	pub(crate) fn release_contact_avatars(&self) {
+		self.services
+			.contact_avatars
+			.release(self.core_instance, &self.services.spawner);
+	}
+
+	/// Clear this connection's host-owned contact names and prevent late draws.
+	pub fn release_contact_labels(&self) {
+		self.services.contact_labels.release(self.core_instance, &self.services.spawner);
+	}
+}
+
 impl<H: AccountHolder> ProductRuntimeHost<H> {
 	/// Build a product-scoped dispatcher target from a long-lived host runtime
 	/// and the adapters scoped to this product connection.
@@ -819,6 +953,11 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			services,
 			platform: adapters.platform,
 			chat_platform: adapters.chat_platform,
+			contacts_platform: adapters.contacts_platform,
+			profile_platform: adapters.profile_platform,
+			scanner_platform: adapters.scanner_platform,
+			#[cfg(not(target_arch = "wasm32"))]
+			jam_peers: crate::jam_peer_transport::session::JamPeerSession::new(),
 			permission_status: adapters.permission_status,
 			temporary_permissions: adapters.permission_grants,
 			session_state: host_session.session_state(),
@@ -964,53 +1103,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		if declared.is_empty() {
 			return Ok(call_data);
 		}
-		let (platform, handle_key) = self.contacts_picker().map_err(|error| match error {
-			CallError::Unsupported => ContactResolutionError::Unsupported,
-			CallError::Domain(v01::HostContactsPickError::NotConnected) => {
-				ContactResolutionError::NotConnected
-			},
-			CallError::Domain(v01::HostContactsPickError::Unknown { reason }) => {
-				ContactResolutionError::Host(reason)
-			},
-			other => ContactResolutionError::Host(format!("{other:?}")),
-		})?;
-		let mut resolved: Vec<([u8; 32], Option<[u8; 32]>)> = declared_bytes
-			.iter()
-			.map(|handle| (*handle, cache.get(handle, &handle_key)))
-			.collect();
-		// The host is asked only about handles the cache cannot answer, all
-		// of them in one lookup.
-		let misses: Vec<[u8; 32]> = resolved
-			.iter()
-			.filter(|(_, account)| account.is_none())
-			.map(|(handle, _)| *handle)
-			.collect();
-		if !misses.is_empty() {
-			let generation = cache.generation();
-			let lookup = handle_key.lookup(misses);
-			let matches = platform
-				.contacts(&lookup)
-				.await
-				.map_err(|error| ContactResolutionError::Host(error.reason))?;
-			// One answer per handle, or the answers cannot be paired up.
-			if matches.accounts.len() != lookup.handles.len() {
-				return Err(ContactResolutionError::Host(format!(
-					"contacts lookup answered {} of {} handles",
-					matches.accounts.len(),
-					lookup.handles.len()
-				)));
-			}
-			let mut answers = matches.accounts.into_iter();
-			for (handle, account) in resolved.iter_mut().filter(|(_, account)| account.is_none()) {
-				let answer = answers.next().expect("one answer per miss; qed");
-				// A host answer is checked, not trusted: an account that does
-				// not hash to its handle is treated as no contact at all.
-				*account = answer.filter(|account| handle_key.matches(handle, account));
-				if let Some(account) = account {
-					cache.insert(&handle_key, *handle, *account, generation);
-				}
-			}
-		}
+		let resolved = self.resolve_contact_handles(&declared_bytes).await?;
 		crate::host_logic::contact_substitution::substitute(&call_data, &resolved)
 			.map_err(|_| ContactResolutionError::UnknownContact)
 	}
@@ -1024,8 +1117,12 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 	fn contacts_picker(&self) -> Result<ContactsPicker, CallError<latest::HostContactsPickError>> {
 		// A capability the host does not serve is a framework answer; a
 		// missing session is one the product handles.
-		let platform =
-			self.connection.services.contacts_platform().ok_or(CallError::Unsupported)?;
+		let platform = self
+			.connection
+			.contacts_platform
+			.clone()
+			.or_else(|| self.connection.services.contacts_platform())
+			.ok_or(CallError::Unsupported)?;
 		let session = self
 			.accounts
 			.current_session()
@@ -1245,6 +1342,12 @@ fn account_get_authority_error(err: AuthorityError) -> CallError<latest::HostAcc
 	CallError::Domain(error)
 }
 
+fn product_device_chat_authority_error(
+	error: ProductDeviceChatAuthorityError,
+) -> CallError<HostProductDeviceChatError> {
+	CallError::Domain(HostProductDeviceChatError::V1(error.into()))
+}
+
 fn ring_vrf_alias_error(err: RingVrfError) -> latest::HostAccountGetAliasError {
 	match err {
 		RingVrfError::RingNotFound => latest::HostAccountGetAliasError::RingNotFound,
@@ -1358,6 +1461,132 @@ fn transaction_call_error(err: AuthorityError) -> CallError<latest::HostCreateTr
 	})
 }
 
+impl ProductRuntimeHost {
+	/// The host's profile presenter. Any product execution may ask the host to
+	/// show a profile: the host renders it in its own UI, attributed to the
+	/// calling product, and nothing returns to the product.
+	fn profile_platform<E>(
+		&self,
+	) -> Result<Arc<dyn crate::platform::ProfilePlatform>, CallError<E>> {
+		self.connection.profile_platform.clone().ok_or(CallError::Unsupported)
+	}
+
+	/// The signed-in wallet on the Chat network, which owns the user's
+	/// disclosure and what their contacts sent back: the same wallet and
+	/// network the Chat actor relays for. `None` with no one signed in.
+	fn profile_owner(&self) -> Option<profile::ProfileOwner> {
+		let session = self.accounts.current_session()?;
+		Some(profile::ProfileOwner {
+			root_public_key: session.public_key,
+			genesis_hash: self.connection.services.people_chain_genesis_hash,
+		})
+	}
+
+	/// The host-verified name of `peer_identity`, this product's Chat
+	/// contact, or `None` when the host knows none within
+	/// [`CONTACT_USERNAME_BUDGET`]: a presented profile is not held back
+	/// waiting for a slow directory.
+	async fn contact_username(&self, peer_identity: &[u8; 32]) -> Option<String> {
+		let session = self.accounts.current_session()?;
+		let lookup = self.accounts.contact_username(&session, *peer_identity).fuse();
+		let deadline = futures_timer::Delay::new(CONTACT_USERNAME_BUDGET).fuse();
+		pin_mut!(lookup, deadline);
+		futures::select! {
+			username = lookup => username,
+			() = deadline => None,
+		}
+	}
+
+	/// Tell the authority the disclosure changed, so open Chats relay it now
+	/// rather than when their product next initializes. Never waits for the
+	/// relay.
+	fn profile_disclosure_changed(&self) {
+		if let Some(session) = self.accounts.current_session() {
+			self.accounts.profile_disclosure_changed(&session);
+		}
+	}
+
+	async fn resolve_contact_handles(
+		&self,
+		requested: &[[u8; 32]],
+	) -> Result<Vec<([u8; 32], Option<[u8; 32]>)>, ContactResolutionError> {
+		if requested.is_empty() {
+			return Ok(Vec::new());
+		}
+		let grant_revision = self.accounts.grant_revision();
+		let session = self.accounts.current_session();
+		let (platform, handles) = self.contacts_picker().map_err(|error| match error {
+			CallError::Unsupported => ContactResolutionError::Unsupported,
+			CallError::Domain(v01::HostContactsPickError::NotConnected) => {
+				ContactResolutionError::NotConnected
+			},
+			CallError::Domain(v01::HostContactsPickError::Unknown { reason }) => {
+				ContactResolutionError::Host(reason)
+			},
+			other => ContactResolutionError::Host(format!("{other:?}")),
+		})?;
+		let resolved = resolve_contact_accounts(
+			&self.connection.services,
+			platform.as_ref(),
+			&handles,
+			requested,
+		)
+		.await;
+		if !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.grant_is_current(session, grant_revision))
+		{
+			return Err(ContactResolutionError::NotConnected);
+		}
+		resolved
+	}
+}
+
+async fn resolve_contact_accounts(
+	services: &RuntimeServices,
+	platform: &dyn crate::platform::ContactsPlatform,
+	handles: &contacts::ContactHandleKey,
+	requested: &[[u8; 32]],
+) -> Result<Vec<([u8; 32], Option<[u8; 32]>)>, ContactResolutionError> {
+	let cache = &services.contact_handle_cache;
+	let generation = cache.generation();
+	let mut resolved: Vec<([u8; 32], Option<[u8; 32]>)> =
+		requested.iter().map(|handle| (*handle, cache.get(handle, handles))).collect();
+	let misses: Vec<[u8; 32]> = resolved
+		.iter()
+		.filter(|(_, account)| account.is_none())
+		.map(|(handle, _)| *handle)
+		.collect();
+	if !misses.is_empty() {
+		let lookup = handles.lookup(misses);
+		let matches = platform
+			.contacts(&lookup)
+			.await
+			.map_err(|error| ContactResolutionError::Host(error.reason))?;
+		if matches.accounts.len() != lookup.handles.len() {
+			return Err(ContactResolutionError::Host(format!(
+				"contacts lookup answered {} of {} handles",
+				matches.accounts.len(),
+				lookup.handles.len()
+			)));
+		}
+		let mut answers = matches.accounts.into_iter();
+		for (handle, account) in resolved.iter_mut().filter(|(_, account)| account.is_none()) {
+			let answer = answers.next().expect("one answer per miss; qed");
+			*account = answer.filter(|account| handles.matches(handle, account));
+			if let Some(account) = account {
+				cache.insert(handles, *handle, *account, generation);
+			}
+		}
+	}
+	if cache.generation() != generation {
+		for (_, account) in &mut resolved {
+			*account = None;
+		}
+	}
+	Ok(resolved)
+}
+
 /// [`transaction_call_error`] for the legacy-account method, which stays on
 /// v0.1 and so reports `ChainUnavailable` as `Unknown`.
 fn legacy_transaction_call_error(
@@ -1372,56 +1601,301 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 	async fn pick(
 		&self,
 		cx: &CallContext,
-		request: HostContactsPickRequest,
+		_request: HostContactsPickRequest,
 	) -> Result<HostContactsPickResponse, CallError<HostContactsPickError>> {
-		version(request)
-			.exec(|_request| async move {
-				let (platform, handle_key) = self.contacts_picker()?;
+		let wrap = HostContactsPickError::V1;
+		let grant_revision = self.accounts.grant_revision();
+		let session = self.accounts.current_session();
+		let (platform, handles) =
+			self.contacts_picker().map_err(|error| contacts_error(error, wrap))?;
 
-				let unknown = |error: latest::GenericError| {
-					CallError::Domain(latest::HostContactsPickError::Unknown {
-						reason: error.reason,
+		let unknown = |error: latest::GenericError| {
+			CallError::Domain(wrap(latest::HostContactsPickError::Unknown { reason: error.reason }))
+		};
+
+		// Read before the picker opens: a removal signalled while the user is
+		// choosing must not be undone by caching their choice.
+		let generation = self.connection.services.contact_handle_cache.generation();
+		if !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.grant_is_current(session, grant_revision))
+		{
+			return Err(CallError::Domain(wrap(v01::HostContactsPickError::NotConnected)));
+		}
+		let picked = until_cancelled(cx, platform.pick_contact(&self.connection.product)).await;
+		if !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.grant_is_current(session, grant_revision))
+		{
+			return Err(CallError::Domain(wrap(v01::HostContactsPickError::NotConnected)));
+		}
+		if self.connection.services.contact_handle_cache.generation() != generation ||
+			cx.cancel().is_cancelled()
+		{
+			return Err(unknown(v01::GenericError { reason: "contact picker interrupted".into() }));
+		}
+		let outcome = match picked
+			.map_err(|_| {
+				unknown(latest::GenericError { reason: "contact picker interrupted".into() })
+			})?
+			.map_err(unknown)?
+		{
+			crate::platform::HostContactPick::Picked { account } => {
+				let handle = handles.mint(&account);
+				self.connection.services.contact_handle_cache.insert(&handles, handle, account, generation);
+				v01::ContactPickOutcome::Picked { handle: v01::ContactHandle { bytes: handle } }
+			},
+			crate::platform::HostContactPick::Dismissed => v01::ContactPickOutcome::Dismissed,
+			crate::platform::HostContactPick::NoContacts => v01::ContactPickOutcome::NoContacts,
+			// A host that resolves contacts but cannot present them is a
+			// framework-level gap, not an outcome the user produced.
+			crate::platform::HostContactPick::Unsupported => return Err(CallError::Unsupported),
+		};
+		Ok(HostContactsPickResponse::V1(v01::HostContactsPickResponse { outcome }))
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "contacts.pick_many"))]
+	async fn pick_many(
+		&self,
+		cx: &CallContext,
+		request: HostContactsPickManyRequest,
+	) -> Result<HostContactsPickManyResponse, CallError<HostContactsPickManyError>> {
+		use crate::latest::{
+			ContactHandle, ContactPickManyOutcome, HostContactsPickManyError as Error,
+		};
+		let error = |error| CallError::Domain(HostContactsPickManyError::V1(error));
+		let HostContactsPickManyRequest::V1(request) = request;
+		let selected = contacts::selected_handles(request.selected)
+			.ok_or_else(|| error(Error::InvalidSelection))?;
+		let grant_revision = self.accounts.grant_revision();
+		let session = self.accounts.current_session();
+		let (platform, handles) = self.contacts_picker().map_err(|failure| match failure {
+			CallError::Unsupported => CallError::Unsupported,
+			CallError::Domain(v01::HostContactsPickError::NotConnected) => {
+				error(Error::NotConnected)
+			},
+			_ => error(Error::Unknown { reason: "contact picker unavailable".into() }),
+		})?;
+		let generation = self.connection.services.contact_handle_cache.generation();
+		if !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.grant_is_current(session, grant_revision))
+		{
+			return Err(error(Error::NotConnected));
+		}
+		let resolved = until_cancelled(
+			cx,
+			resolve_contact_accounts(
+				&self.connection.services,
+				platform.as_ref(),
+				&handles,
+				&selected,
+			),
+		)
+		.await;
+		if !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.grant_is_current(session, grant_revision))
+		{
+			return Err(error(Error::NotConnected));
+		}
+		if self.connection.services.contact_handle_cache.generation() != generation ||
+			cx.cancel().is_cancelled()
+		{
+			return Err(error(Error::Unknown { reason: "contact selection interrupted".into() }));
+		}
+		let accounts = resolved
+			.map_err(|_| error(Error::Unknown { reason: "contact lookup interrupted".into() }))?
+			.map_err(|_| error(Error::Unknown { reason: "contact lookup failed".into() }))?
+			.into_iter()
+			.map(|(_, account)| account)
+			.collect::<Option<Vec<_>>>()
+			.ok_or_else(|| error(Error::InvalidSelection))?;
+		let picked = until_cancelled(
+			cx,
+			platform.pick_contacts(
+				&self.connection.product,
+				crate::platform::ContactSelection { selected: accounts },
+			),
+		)
+		.await;
+		if !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.grant_is_current(session, grant_revision))
+		{
+			return Err(error(Error::NotConnected));
+		}
+		if self.connection.services.contact_handle_cache.generation() != generation ||
+			cx.cancel().is_cancelled()
+		{
+			return Err(error(Error::Unknown { reason: "contact selection interrupted".into() }));
+		}
+		let outcome = match picked
+			.map_err(|_| error(Error::Unknown { reason: "contact picker interrupted".into() }))?
+			.map_err(|_| error(Error::Unknown { reason: "contact picker failed".into() }))?
+		{
+			crate::platform::HostContactsPick::Picked { accounts } => {
+				let accounts = contacts::selected_accounts(accounts).ok_or_else(|| {
+					error(Error::Unknown { reason: "contact selection exceeds the limit".into() })
+				})?;
+				let selected = accounts
+					.into_iter()
+					.map(|account| {
+						let bytes = handles.mint(&account);
+						self.connection.services.contact_handle_cache.insert(&handles, bytes, account, generation);
+						ContactHandle { bytes }
 					})
-				};
+					.collect();
+				ContactPickManyOutcome::Picked { handles: selected }
+			},
+			crate::platform::HostContactsPick::Dismissed => ContactPickManyOutcome::Dismissed,
+			crate::platform::HostContactsPick::NoContacts => ContactPickManyOutcome::NoContacts,
+			crate::platform::HostContactsPick::Unsupported => return Err(CallError::Unsupported),
+		};
+		Ok(HostContactsPickManyResponse::V1(crate::latest::HostContactsPickManyResponse {
+			outcome,
+		}))
+	}
 
-				// Read before the picker opens: a removal signalled while the user is
-				// choosing must not be undone by caching their choice.
-				let generation = self.connection.services.contact_handle_cache.generation();
-				let outcome =
-					match until_cancelled(cx, platform.pick_contact(&self.connection.product))
-						.await
-						.map_err(|cancelled| {
-							CallError::Domain(latest::HostContactsPickError::Unknown {
-								reason: cancelled.to_string(),
-							})
-						})?
-						.map_err(unknown)?
-					{
-						crate::platform::HostContactPick::Picked { account } => {
-							let handle = handle_key.mint(&account);
-							self.connection
-								.services
-								.contact_handle_cache
-								.insert(&handle_key, handle, account, generation);
-							latest::ContactPickOutcome::Picked {
-								handle: latest::ContactHandle { bytes: handle },
-							}
-						},
-						crate::platform::HostContactPick::Dismissed => {
-							latest::ContactPickOutcome::Dismissed
-						},
-						crate::platform::HostContactPick::NoContacts => {
-							latest::ContactPickOutcome::NoContacts
-						},
-						// A host that resolves contacts but cannot present them is a
-						// framework-level gap, not an outcome the user produced.
-						crate::platform::HostContactPick::Unsupported => {
-							return Err(CallError::Unsupported);
-						},
-					};
-				Ok(latest::HostContactsPickResponse { outcome })
+	#[instrument(skip_all, fields(runtime.method = "contacts.place_labels"))]
+	async fn place_labels(
+		&self,
+		cx: &CallContext,
+		request: HostContactsPlaceLabelsRequest,
+	) -> Result<HostContactsPlaceLabelsResponse, CallError<HostContactsPlaceLabelsError>> {
+		use crate::latest::HostContactsPlaceLabelsError as Error;
+		if self.connection.product.execution_kind != crate::platform::ExecutableKind::App {
+			return Err(CallError::Denied);
+		}
+		let error = |error| CallError::Domain(HostContactsPlaceLabelsError::V1(error));
+		let HostContactsPlaceLabelsRequest::V1(request) = request;
+		if !contacts::valid_label_placement(&request) {
+			return Err(error(Error::InvalidPlacement));
+		}
+		let grant_revision = self.accounts.grant_revision();
+		let session = self.accounts.current_session();
+		let (platform, handles) = self.contacts_picker().map_err(|failure| match failure {
+			CallError::Unsupported => CallError::Unsupported,
+			CallError::Domain(v01::HostContactsPickError::NotConnected) => {
+				error(Error::NotConnected)
+			},
+			_ => error(Error::Unknown { reason: "contact labels unavailable".into() }),
+		})?;
+		let placement = self.connection.services.contact_labels.for_runtime(
+			self.connection.core_instance,
+			platform.clone(),
+			&self.connection.product,
+		);
+		let mut surface = placement.surface.lock().await;
+		if placement.is_closed() {
+			return Err(error(Error::NotConnected));
+		}
+		let generation = self.connection.services.contact_handle_cache.generation();
+		if !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.grant_is_current(session, grant_revision))
+		{
+			return Err(error(Error::NotConnected));
+		}
+		if cx.cancel().is_cancelled() {
+			return Err(error(Error::Unknown { reason: "contact labels interrupted".into() }));
+		}
+		let requested: Vec<_> = request.slots.iter().map(|slot| slot.handle.bytes).collect();
+		let resolved = until_cancelled(
+			cx,
+			resolve_contact_accounts(
+				&self.connection.services,
+				platform.as_ref(),
+				&handles,
+				&requested,
+			),
+		)
+		.await;
+		if !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.grant_is_current(session, grant_revision))
+		{
+			return Err(error(Error::NotConnected));
+		}
+		if self.connection.services.contact_handle_cache.generation() != generation ||
+			cx.cancel().is_cancelled()
+		{
+			return Err(error(Error::Unknown { reason: "contact labels interrupted".into() }));
+		}
+		let resolved = resolved
+			.map_err(|_| error(Error::Unknown { reason: "contact lookup interrupted".into() }))?
+			.map_err(|_| error(Error::Unknown { reason: "contact lookup failed".into() }))?;
+		let labels = request
+			.slots
+			.into_iter()
+			.zip(resolved)
+			.filter_map(|(slot, (_, account))| {
+				account.map(|account| crate::platform::PlacedContactLabel {
+					slot: slot.slot,
+					account,
+					rect: slot.rect,
+					clip: slot.clip,
+				})
 			})
-			.await
+			.collect();
+		if placement.is_closed() {
+			return Err(error(Error::NotConnected));
+		}
+		*surface = Some((request.surface_width, request.surface_height, generation));
+		let result = platform
+			.place_contact_labels(
+				&self.connection.product,
+				crate::platform::PlacedContactLabels {
+					surface_width: request.surface_width,
+					surface_height: request.surface_height,
+					labels,
+				},
+			)
+			.await;
+		let request_closed = !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.grant_is_current(session, grant_revision)) ||
+			placement.is_closed();
+		if request_closed ||
+			cx.cancel().is_cancelled() ||
+			self.connection.services.contact_handle_cache.generation() != generation
+		{
+			let _ = platform
+				.place_contact_labels(
+					&self.connection.product,
+					crate::platform::PlacedContactLabels {
+						surface_width: request.surface_width,
+						surface_height: request.surface_height,
+						labels: Vec::new(),
+					},
+				)
+				.await;
+			return Err(error(if request_closed {
+				Error::NotConnected
+			} else {
+				Error::Unknown { reason: "contact labels interrupted".into() }
+			}));
+		}
+		if matches!(result, Ok(false) | Err(Error::Unsupported)) {
+			return Err(CallError::Unsupported);
+		}
+		result.map_err(error)?;
+		Ok(HostContactsPlaceLabelsResponse::V1(crate::latest::HostContactsPlaceLabelsResponse {}))
+	}
+}
+
+/// Re-wrap a latest-payload picker error into its versioned envelope.
+fn contacts_error<E>(
+	error: CallError<v01::HostContactsPickError>,
+	wrap: fn(v01::HostContactsPickError) -> E,
+) -> CallError<E> {
+	match error {
+		CallError::Domain(domain) => CallError::Domain(wrap(domain)),
+		CallError::Denied => CallError::Denied,
+		CallError::Unsupported => CallError::Unsupported,
+		CallError::MalformedFrame { reason } => CallError::MalformedFrame { reason },
+		CallError::HostFailure { reason } => CallError::HostFailure { reason },
+		CallError::Cancelled => CallError::Cancelled,
 	}
 
 	#[instrument(skip_all, fields(runtime.method = "contacts.usernames"))]
@@ -1925,6 +2399,430 @@ impl<H: AccountHolder> Pocket for ProductRuntimeHost<H> {
 			})
 			.await
 	}
+}
+
+/// Longest profile reference the core forwards. Seity blob references are
+/// about 150 bytes; the bound leaves room for other formats without letting a
+/// product push arbitrary payloads into host UI.
+const MAX_PROFILE_REFERENCE_BYTES: usize = 2048;
+
+#[truapi::async_trait]
+impl Profile for ProductRuntimeHost {
+	#[instrument(skip_all, fields(runtime.method = "profile.present"))]
+	async fn present(
+		&self,
+		_cx: &CallContext,
+		request: HostProfilePresentRequest,
+	) -> Result<HostProfilePresentResponse, CallError<HostProfilePresentError>> {
+		let platform = self.profile_platform()?;
+		let HostProfilePresentRequest::V1(request) = request;
+		// The reference is opaque here; parsing it is the host's. The core
+		// screens only its shape: bounded, non-empty, printable ASCII without
+		// whitespace, so no control or bidi character reaches host code.
+		if !is_screened_profile_reference(&request.reference) {
+			return Err(CallError::Domain(HostProfilePresentError::V1(
+				v01::HostProfilePresentError::InvalidReference,
+			)));
+		}
+		platform
+			.present_profile(&self.connection.product, request)
+			.await
+			.map(|()| HostProfilePresentResponse::V1)
+			.map_err(|error| CallError::Domain(HostProfilePresentError::V1(error)))
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "profile.disclose"))]
+	async fn disclose(
+		&self,
+		_cx: &CallContext,
+		request: HostProfileDiscloseRequest,
+	) -> Result<HostProfileDiscloseResponse, CallError<HostProfileDiscloseError>> {
+		// The user's own profile is disclosed from where they manage it, an
+		// App, not from a background Worker.
+		if self.connection.product.execution_kind != crate::platform::ExecutableKind::App {
+			return Err(CallError::Denied);
+		}
+		use truapi::{
+			latest::ProfileAudience,
+			versioned::{FromLatest, IntoLatest, Versioned},
+		};
+		let version = request.version();
+		let domain =
+			|error| CallError::Domain(HostProfileDiscloseError::from_latest(error, version));
+		let request = request.into_latest();
+		if !is_screened_profile_reference(&request.reference) {
+			return Err(domain(v01::HostProfileDiscloseError::InvalidReference));
+		}
+		let owner = self
+			.profile_owner()
+			.ok_or_else(|| domain(v01::HostProfileDiscloseError::NotConnected))?;
+		if request.audiences.len() > 64 {
+			return Err(domain(v01::HostProfileDiscloseError::Unknown {
+				reason: "too many profile audiences".to_string(),
+			}));
+		}
+		let mut all_chat_apps = false;
+		let mut app_products = Vec::new();
+		let mut requested_handles = Vec::new();
+		for audience in request.audiences {
+			match audience {
+				ProfileAudience::ChatApps => all_chat_apps = true,
+				ProfileAudience::App { product_id } => {
+					let product_id = product_id.parse::<ProductId>().map_err(|_| {
+						domain(v01::HostProfileDiscloseError::Unknown {
+							reason: "invalid profile audience".to_string(),
+						})
+					})?;
+					app_products.push(product_id.to_string());
+				},
+				ProfileAudience::Contacts { handles } => {
+					if handles.len() > 4096usize.saturating_sub(requested_handles.len()) {
+						return Err(domain(v01::HostProfileDiscloseError::Unknown {
+							reason: "too many profile contacts".to_string(),
+						}));
+					}
+					requested_handles.extend(handles.into_iter().map(|handle| handle.bytes));
+				},
+			}
+		}
+		app_products.sort_unstable();
+		app_products.dedup();
+		requested_handles.sort_unstable();
+		requested_handles.dedup();
+		match self.connection.profile_disclosure_authorization().await {
+			Ok(PermissionAuthorizationStatus::Authorized) => {},
+			Ok(
+				PermissionAuthorizationStatus::Denied |
+				PermissionAuthorizationStatus::NotDetermined,
+			) => {
+				return Err(domain(v01::HostProfileDiscloseError::PermissionDenied));
+			},
+			Err(reason) => return Err(domain(v01::HostProfileDiscloseError::Unknown { reason })),
+		}
+		let guard = self.connection.services.profile_state_gate.lock().await;
+		let generation = self.connection.services.contact_handle_cache.generation();
+		let mut contacts = self
+			.resolve_contact_handles(&requested_handles)
+			.await
+			.map_err(|_| {
+				domain(v01::HostProfileDiscloseError::Unknown {
+					reason: "profile contacts unavailable".to_string(),
+				})
+			})?
+			.into_iter()
+			.map(|(_, account)| account)
+			.collect::<Option<Vec<_>>>()
+			.ok_or_else(|| {
+				domain(v01::HostProfileDiscloseError::Unknown {
+					reason: "invalid profile audience".to_string(),
+				})
+			})?;
+		contacts.sort_unstable();
+		contacts.dedup();
+		if self.profile_owner() != Some(owner) {
+			return Err(domain(v01::HostProfileDiscloseError::NotConnected));
+		}
+		let storage = self.connection.platform.as_ref();
+		if self.connection.services.contact_handle_cache.generation() != generation &&
+			!contacts.is_empty()
+		{
+			return Err(domain(v01::HostProfileDiscloseError::Unknown {
+				reason: "profile contacts changed".to_string(),
+			}));
+		}
+		let now = crate::unix_time::current_unix_secs().saturating_mul(1000);
+		let disclosure = profile::Disclosure {
+			product_id: self.connection.product_id().to_string(),
+			reference: request.reference,
+			revision: now,
+			all_chat_apps,
+			app_products,
+			contacts,
+		};
+		profile::write_disclosure(storage, owner, &disclosure)
+			.await
+			.map_err(|reason| domain(v01::HostProfileDiscloseError::Unknown { reason }))?;
+		drop(guard);
+		self.profile_disclosure_changed();
+		self.connection
+			.services
+			.contact_avatars
+			.redraw_owner(owner, &self.connection.services.spawner);
+		Ok(HostProfileDiscloseResponse::from_latest((), version))
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "profile.retract"))]
+	async fn retract(
+		&self,
+		_cx: &CallContext,
+		_request: HostProfileRetractRequest,
+	) -> Result<HostProfileRetractResponse, CallError<HostProfileRetractError>> {
+		if self.connection.product.execution_kind != crate::platform::ExecutableKind::App {
+			return Err(CallError::Denied);
+		}
+		let domain = |error| CallError::Domain(HostProfileRetractError::V1(error));
+		let unknown = |reason| domain(v01::HostProfileRetractError::Unknown { reason });
+		let owner = self
+			.profile_owner()
+			.ok_or_else(|| domain(v01::HostProfileRetractError::NotConnected))?;
+		let storage = self.connection.platform.as_ref();
+		let guard = self.connection.services.profile_state_gate.lock().await;
+		match profile::read_disclosure(storage, owner).await.map_err(unknown)? {
+			None => Ok(HostProfileRetractResponse::V1),
+			// One product may not withdraw what another disclosed.
+			Some(disclosure) if disclosure.product_id != self.connection.product_id().as_str() => {
+				Err(domain(v01::HostProfileRetractError::NotDiscloser))
+			},
+			Some(_) => {
+				profile::clear_disclosure(storage, owner).await.map_err(unknown)?;
+				drop(guard);
+				self.profile_disclosure_changed();
+				self.connection
+					.services
+					.contact_avatars
+					.redraw_owner(owner, &self.connection.services.spawner);
+				Ok(HostProfileRetractResponse::V1)
+			},
+		}
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "profile.present_contact"))]
+	async fn present_contact(
+		&self,
+		_cx: &CallContext,
+		request: HostProfilePresentContactRequest,
+	) -> Result<HostProfilePresentContactResponse, CallError<HostProfilePresentContactError>> {
+		let platform = self.profile_platform()?;
+		use truapi::{
+			latest::ProfileContact,
+			versioned::{FromLatest, IntoLatest, Versioned},
+		};
+		let version = request.version();
+		let domain =
+			|error| CallError::Domain(HostProfilePresentContactError::from_latest(error, version));
+		let success = || HostProfilePresentContactResponse::from_latest((), version);
+		let generation = self.connection.services.contact_handle_cache.generation();
+		let contact = request.into_latest().contact;
+		let owner = self
+			.profile_owner()
+			.ok_or_else(|| domain(v01::HostProfilePresentContactError::NotConnected))?;
+		let peer_identity = match contact {
+			ProfileContact::Peer { peer_identity } => peer_identity,
+			ProfileContact::Handle { handle } => {
+				let resolved = self.resolve_contact_handles(&[handle.bytes]).await;
+				let Some(account) = resolved
+					.ok()
+					.and_then(|mut resolved| resolved.pop())
+					.and_then(|(_, account)| account)
+				else {
+					return Ok(success());
+				};
+				account
+			},
+		};
+		let received = if version == 1 {
+			profile::received_app_reference(
+				self.connection.platform.as_ref(),
+				owner,
+				self.connection.product_id().as_str(),
+				&peer_identity,
+			)
+			.await
+		} else {
+			profile::received_reference(
+				self.connection.platform.as_ref(),
+				owner,
+				self.connection.product_id().as_str(),
+				&peer_identity,
+			)
+			.await
+		};
+		let received = match received {
+			Ok(received) => received,
+			Err(_) if version >= 2 => return Ok(success()),
+			Err(reason) => {
+				return Err(domain(v01::HostProfilePresentContactError::Unknown { reason }));
+			},
+		};
+		let shared = match received.and_then(|received| {
+			received.reference.map(|reference| crate::platform::SharedContactProfile {
+				reference,
+				shared_at: received.timestamp,
+			})
+		}) {
+			Some(shared) => {
+				// A stored reference passed the same screen when it arrived;
+				// check again rather than trust storage.
+				if !is_screened_profile_reference(&shared.reference) {
+					if version >= 2 {
+						return Ok(success());
+					}
+					return Err(domain(v01::HostProfilePresentContactError::InvalidReference));
+				}
+				Some(shared)
+			},
+			None if version >= 2 => None,
+			None => return Err(domain(v01::HostProfilePresentContactError::NotShared)),
+		};
+		let username = self.contact_username(&peer_identity).await;
+		if self.profile_owner() != Some(owner) ||
+			(matches!(contact, ProfileContact::Handle { .. }) &&
+				self.connection.services.contact_handle_cache.generation() != generation)
+		{
+			return Ok(success());
+		}
+		let result = platform
+			.present_contact_profile(
+				&self.connection.product,
+				crate::platform::PresentedContactProfile { shared, peer_identity, username },
+			)
+			.await;
+		if version >= 2 {
+			return Ok(success());
+		}
+		result.map(|()| success()).map_err(|error| {
+			domain(match error {
+				v01::HostProfilePresentError::InvalidReference => {
+					v01::HostProfilePresentContactError::InvalidReference
+				},
+				v01::HostProfilePresentError::Unknown { reason } => {
+					v01::HostProfilePresentContactError::Unknown { reason }
+				},
+			})
+		})
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "profile.place_contact_avatars"))]
+	async fn place_contact_avatars(
+		&self,
+		_cx: &CallContext,
+		request: HostProfilePlaceContactAvatarsRequest,
+	) -> Result<
+		HostProfilePlaceContactAvatarsResponse,
+		CallError<HostProfilePlaceContactAvatarsError>,
+	> {
+		// Contacts' avatars are drawn over what the user is looking at, an
+		// App, not a background Worker.
+		if self.connection.product.execution_kind != crate::platform::ExecutableKind::App {
+			return Err(CallError::Denied);
+		}
+		let platform = self.profile_platform()?;
+		use truapi::versioned::{FromLatest, IntoLatest, Versioned};
+		let version = request.version();
+		let request = request.into_latest();
+		let domain = |error| {
+			CallError::Domain(HostProfilePlaceContactAvatarsError::from_latest(error, version))
+		};
+		profile::avatars::validate(&request).map_err(|reason| {
+			domain(v01::HostProfilePlaceContactAvatarsError::Unknown { reason })
+		})?;
+		let placement = self.connection.services.contact_avatars.for_runtime(
+			self.connection.core_instance,
+			|| {
+				profile::avatars::ContactAvatarPlacement::new(
+					platform,
+					self.connection.platform.clone(),
+					self.connection.product.clone(),
+					Arc::downgrade(&self.connection.services),
+				)
+			},
+		);
+		let Some(owner) = self.profile_owner() else {
+			// Avatars drawn for a wallet that signed out come down with it.
+			placement.clear().await;
+			return Err(domain(v01::HostProfilePlaceContactAvatarsError::NotConnected));
+		};
+		let authority = Some(Arc::downgrade(self.accounts.authority()));
+		placement
+			.place(owner, request, authority)
+			.await
+			.map(|()| HostProfilePlaceContactAvatarsResponse::from_latest((), version))
+			.map_err(domain)
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "profile.own_status"))]
+	async fn own_status(
+		&self,
+		_cx: &CallContext,
+		_request: HostProfileOwnStatusRequest,
+	) -> Result<HostProfileOwnStatusResponse, CallError<HostProfileOwnStatusError>> {
+		let domain = |error| CallError::Domain(HostProfileOwnStatusError::V1(error));
+		let session = self.accounts.current_session();
+		let owner = self
+			.profile_owner()
+			.ok_or_else(|| domain(v01::HostProfileOwnStatusError::NotConnected))?;
+		let disclosure =
+			profile::read_disclosure(self.connection.platform.as_ref(), owner)
+				.await
+				.map_err(|reason| domain(v01::HostProfileOwnStatusError::Unknown { reason }))?;
+		if !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.session_is_current(session))
+		{
+			return Err(domain(v01::HostProfileOwnStatusError::NotConnected));
+		}
+		if disclosure
+			.as_ref()
+			.is_some_and(|disclosure| !is_screened_profile_reference(&disclosure.reference))
+		{
+			return Err(domain(v01::HostProfileOwnStatusError::Unknown {
+				reason: "stored profile disclosure is invalid".into(),
+			}));
+		}
+		Ok(HostProfileOwnStatusResponse::V1(v01::HostProfileOwnStatusResponse {
+			configured: disclosure.is_some(),
+		}))
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "profile.present_own"))]
+	async fn present_own(
+		&self,
+		_cx: &CallContext,
+		_request: HostProfilePresentOwnRequest,
+	) -> Result<HostProfilePresentOwnResponse, CallError<HostProfilePresentOwnError>> {
+		let platform = self.profile_platform()?;
+		let domain = |error| CallError::Domain(HostProfilePresentOwnError::V1(error));
+		let session = self.accounts.current_session();
+		let owner = self
+			.profile_owner()
+			.ok_or_else(|| domain(v01::HostProfilePresentOwnError::NotConnected))?;
+		let disclosure =
+			profile::read_disclosure(self.connection.platform.as_ref(), owner)
+				.await
+				.map_err(|reason| domain(v01::HostProfilePresentOwnError::Unknown { reason }))?;
+		if !session
+			.as_ref()
+			.is_some_and(|session| self.accounts.session_is_current(session))
+		{
+			return Err(domain(v01::HostProfilePresentOwnError::NotConnected));
+		}
+		let reference = disclosure
+			.map(|disclosure| disclosure.reference)
+			.ok_or_else(|| domain(v01::HostProfilePresentOwnError::NotConfigured))?;
+		if !is_screened_profile_reference(&reference) {
+			return Err(domain(v01::HostProfilePresentOwnError::InvalidReference));
+		}
+		platform
+			.present_profile(&self.connection.product, v01::HostProfilePresentRequest { reference })
+			.await
+			.map(|()| HostProfilePresentOwnResponse::V1)
+			.map_err(|error| {
+				domain(match error {
+					v01::HostProfilePresentError::InvalidReference => {
+						v01::HostProfilePresentOwnError::InvalidReference
+					},
+					v01::HostProfilePresentError::Unknown { reason } => {
+						v01::HostProfilePresentOwnError::Unknown { reason }
+					},
+				})
+			})
+	}
+}
+
+fn is_screened_profile_reference(reference: &str) -> bool {
+	!reference.is_empty() &&
+		reference.len() <= MAX_PROFILE_REFERENCE_BYTES &&
+		reference.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 /// Report a rejected card id as a removal domain error.

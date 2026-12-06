@@ -219,7 +219,8 @@ async fn cached_401_reauthenticates_and_retries_once() -> Result<()> {
 
 	let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
 	let url = format!("{backend_base}/protected");
-	let response = send_with_backend_auth(&client, &backend_base, &entropy, "paseo", |token| {
+	let auth = BackendAuth::Entropy { entropy: &entropy, network_suffix: "paseo" };
+	let response = send_with_backend_auth(&client, &backend_base, &auth, |token| {
 		client.post(&url).bearer_auth(token).body("{}")
 	})
 	.await?;
@@ -274,4 +275,43 @@ async fn serve_auth_retry(listener: TcpListener) -> Result<Vec<String>> {
 		requests.push(request);
 	}
 	Ok(requests)
+}
+
+#[test]
+fn backend_auth_challenge_uses_the_network_uid() -> Result<()> {
+	let entropy = [17u8; 16];
+	let challenge = b"candidate-bound challenge";
+	let paseo = BackendAuth::Entropy { entropy: &entropy, network_suffix: "paseo" };
+	let preview = BackendAuth::Entropy { entropy: &entropy, network_suffix: "testnet" };
+	let paseo_account = paseo.sign_challenge(challenge)?.0;
+	let preview_account = preview.sign_challenge(challenge)?.0;
+	assert_eq!(paseo_account, paseo.client_id()?);
+	assert_eq!(preview_account, preview.client_id()?);
+	assert_eq!(paseo_account, derive_identity_keypair(&entropy, "paseo")?.public.to_bytes(),);
+	assert_ne!(paseo_account, preview_account);
+	Ok(())
+}
+
+#[tokio::test]
+async fn identity_backend_requires_the_current_owner_and_people_network() {
+	let host = CliIdentityBackendHost {
+		runtime: Weak::new(),
+		people_genesis: [17; 32],
+		backend_base: "https://identity.invalid/api/v1".to_owned(),
+		client: reqwest::Client::new(),
+	};
+	assert!(
+		host.candidates("testing", [18; 32])
+			.await
+			.unwrap_err()
+			.to_string()
+			.contains("requested People network"),
+	);
+	assert!(
+		host.candidates("testing", [17; 32])
+			.await
+			.unwrap_err()
+			.to_string()
+			.contains("Host is unavailable"),
+	);
 }

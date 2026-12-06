@@ -179,7 +179,7 @@ impl RemoteAccountHolder {
 }
 
 /// Send `request` over `service`'s channel while `session` stays selected.
-async fn forward<R: SsoRequest>(
+pub(super) async fn forward<R: SsoRequest>(
 	service: &SsoRequestService,
 	cx: &CallContext,
 	session: &AuthoritySession,

@@ -1,6 +1,7 @@
 use crate::platform::{
-	AuthState, DevicePermissionStatus, PermissionDecision, ProductId, StackFetchRequest,
-	StackFetchResponse, StackStatus, UserConfirmationReview,
+	AuthState, DevicePermissionStatus, NativeChatFileExportRequest, NativeChatFilePickRequest,
+	NativeChatPickedFile, NativeCoinageRequest, NativeCoinageResponse, PermissionDecision,
+	ProductId, StackFetchRequest, StackFetchResponse, StackStatus, UserConfirmationReview,
 };
 use truapi::latest;
 
@@ -11,6 +12,26 @@ use super::NativeTrUApiHostRuntime;
 use super::{config::ProductExecutionConfig, errors::HostRejection};
 #[cfg(doc)]
 use crate::platform::CoreStorageKey;
+
+/// Host-private native Coinage response. It may contain bearer memo material.
+#[derive(Clone, uniffi::Record)]
+pub struct NativeCoinageCallbackResult {
+	/// Typed result, including private memo material when preparing a payment.
+	pub response: NativeCoinageResponse,
+}
+
+/// Optional process-wide native custody, installed only at runtime construction.
+/// Absence selects built-in Rust custody. A registered wallet's failure or
+/// unavailability never changes that dependency or permits fallback.
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeCoinageCallbacks: Send + Sync {
+	/// Host-private wallet operation; bearer material must never reach a product.
+	async fn native_coinage(
+		&self,
+		request: NativeCoinageRequest,
+	) -> Result<NativeCoinageCallbackResult, HostRejection>;
+}
 
 /// Callback surface that iOS and Android implement.
 ///
@@ -62,6 +83,42 @@ pub trait HostCallbacks: Send + Sync {
 
 	/// Cancel a notification by id.
 	fn cancel_notification(&self, id: u32) -> Result<(), HostRejection>;
+
+	/// Runtime callbacks return current host scope, including while products are closed.
+	/// Per-execution callbacks return the immutable verified artifact/account scope
+	/// captured at execution creation, never the latest replacement scope.
+	async fn receiver_authority(
+		&self,
+		product_id: String,
+	) -> Result<Option<crate::platform::ReceivingAuthority>, HostRejection>;
+
+	/// Request consent distinct from OS notification permission.
+	async fn receiver_consent(
+		&self,
+		authority: crate::platform::ReceivingAuthority,
+		watches: Vec<crate::latest::ReceivingWatch>,
+	) -> Result<bool, HostRejection>;
+
+	/// Wake asynchronous transport synchronization without awaiting network I/O.
+	async fn receiver_changed(&self) -> Result<(), HostRejection>;
+
+	/// Optionally forward a trusted product receiving command to its sole owner.
+	/// `None` uses the native resident engine; failure must not select another owner.
+	async fn receiver_command(
+		&self,
+		product_id: String,
+		action: u8,
+		payload: Vec<u8>,
+	) -> Result<Option<Vec<u8>>, HostRejection>;
+
+	/// Non-consuming, ordered activation batch for this execution's trusted scope.
+	/// Independent of receiving enrollment and OS permission prompts.
+	async fn activation_events(
+		&self,
+	) -> Result<Vec<crate::v01::NotificationActivation>, HostRejection>;
+
+	/// Acknowledge exactly one sequence in the same trusted execution scope.
+	async fn acknowledge_activation(&self, sequence: u64) -> Result<(), HostRejection>;
 
 	/// Prompt the user for a device-level permission (camera, mic, ...)
 	/// `product` requested; the host preserves whether approval applies once
@@ -137,9 +194,32 @@ pub trait HostCallbacks: Send + Sync {
 	/// [`CoreStorageKey`].
 	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection>;
 
+	/// Enumerate encoded keys in the existing core store. Hosts must report
+	/// unavailable enumeration as an error, never as an empty permission list.
+	async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection>;
+
+	/// A canonical decision changed. Refresh permission settings and invalidate
+	/// legacy one-use decisions for this product. Called on the process bridge.
+	fn permission_authorizations_changed(&self, product_id: String);
+
 	/// Open a JSON-RPC connection for a chain. Return a host-assigned
 	/// connection id, or `None` when unsupported.
 	fn chain_connect(&self, genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection>;
+
+	/// Current trusted HOP WSS URLs for the configured Bulletin chain.
+	/// An embedding with no HOP configuration returns an empty allowlist.
+	async fn allowed_hop_endpoints(
+		&self,
+		bulletin_genesis_hash: Vec<u8>,
+	) -> Result<Vec<String>, HostRejection>;
+
+	/// Open only an exact endpoint from the current trusted Bulletin allowlist.
+	/// HOP ids share the chain send/close and response/closed event namespace.
+	fn hop_connect(
+		&self,
+		bulletin_genesis_hash: Vec<u8>,
+		endpoint: String,
+	) -> Result<Option<u32>, HostRejection>;
 
 	/// Send one JSON-RPC request over a previously opened chain connection.
 	/// A rejection loses the request, so the core closes the connection.
@@ -154,6 +234,43 @@ pub trait HostCallbacks: Send + Sync {
 		review: UserConfirmationReview,
 	) -> Result<bool, HostRejection>;
 
+	/// Trusted file selection into durable immutable Host custody.
+	async fn pick_chat_files(
+		&self,
+		request: NativeChatFilePickRequest,
+	) -> Result<Vec<NativeChatPickedFile>, HostRejection>;
+
+	/// Exact bounded read from a Host-private immutable source.
+	async fn read_chat_file(
+		&self,
+		source_id: String,
+		offset: u64,
+		length: u32,
+	) -> Result<Vec<u8>, HostRejection>;
+
+	/// Idempotently release a durable private source.
+	async fn release_chat_file(&self, source_id: String) -> Result<(), HostRejection>;
+
+	/// Trusted export consent; `None` means user cancellation.
+	async fn begin_chat_file_export(
+		&self,
+		request: NativeChatFileExportRequest,
+	) -> Result<Option<String>, HostRejection>;
+
+	/// Contiguous bounded write into a partial private export.
+	async fn write_chat_file_export(
+		&self,
+		export_id: String,
+		offset: u64,
+		data: Vec<u8>,
+	) -> Result<(), HostRejection>;
+
+	/// Publish an exact-size export through safe native UI.
+	async fn finish_chat_file_export(&self, export_id: String) -> Result<(), HostRejection>;
+
+	/// Idempotently discard a partial export, never a completed user export.
+	async fn cancel_chat_file_export(&self, export_id: String) -> Result<(), HostRejection>;
+
 	/// Preserve the lifetime of consent for identity and account disclosures.
 	async fn confirm_permission(
 		&self,
@@ -165,13 +282,28 @@ pub trait HostCallbacks: Send + Sync {
 	/// Return `None` if the fetch fails. An error ends the lookup.
 	async fn lookup_preimage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
 
+	/// Exact-name AccountId32 candidates from the host's configured,
+	/// authenticated native username service. Every item must contain 32 bytes;
+	/// the core verifies finalized dotNS ownership and the canonical People key.
+	async fn identity_username_candidates(
+		&self,
+		username: String,
+		people_chain_genesis_hash: Vec<u8>,
+	) -> Result<Vec<Vec<u8>>, HostRejection>;
+
 	/// Current host theme, named variant included. The native shim emits this
 	/// as the current item in its subscription stream.
 	fn current_theme(&self) -> Result<latest::HostThemeSubscribeItem, HostRejection>;
 
 	/// Locale the host currently presents its interface in. The native shim
 	/// emits this as the current item in its subscription stream.
-	fn current_locale(&self) -> Result<latest::HostLocaleSubscribeItem, HostRejection>;
+	fn current_locale(&self) -> Result<crate::latest::HostLocaleSubscribeItem, HostRejection>;
+
+	/// Convert UTC timestamps with the host's calendar and time-zone database.
+	async fn localize_timestamps(
+		&self,
+		request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+	) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, HostRejection>;
 
 	/// Answer a feature-support query.
 	async fn feature_supported(
@@ -423,6 +555,19 @@ pub trait NativeContactsCallbacks: Send + Sync {
 		&self,
 		product_id: ProductId,
 	) -> Result<crate::platform::HostContactUsernames, HostRejection>;
+	/// Edit the complete selected audience in host-owned UI.
+	async fn pick_contacts(
+		&self,
+		product_id: ProductId,
+		selection: crate::platform::ContactSelection,
+	) -> Result<crate::platform::HostContactsPick, HostRejection>;
+
+	/// Replace the names drawn over a product surface without returning names.
+	async fn place_contact_labels(
+		&self,
+		product_id: ProductId,
+		placed: crate::platform::PlacedContactLabels,
+	) -> Result<(), crate::latest::HostContactsPlaceLabelsError>;
 }
 
 /// Native payment engine, which pays from the user's balance to an account.

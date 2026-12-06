@@ -15,13 +15,13 @@
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
-#[cfg(target_arch = "wasm32")]
-use web_time::Instant;
 
 use parity_scale_codec::{Decode, DecodeAll};
 use scale_decode::DecodeAsType;
 use sp_crypto_hashing::twox_128;
 use thiserror::Error;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use super::{
 	StatementAllowanceError,
@@ -41,6 +41,13 @@ const RING_REVISION_WAIT: Duration = Duration::from_secs(60);
 
 /// Longest a single poll sleeps while waiting for a revision to land.
 const RING_REVISION_POLL: Duration = Duration::from_secs(1);
+
+/// How long to wait for the claimed PGAS balance to become visible to a
+/// follow-up product transaction.
+const CLAIM_VISIBILITY_WAIT: Duration = Duration::from_secs(30);
+
+/// Longest a single poll sleeps while waiting for the claim balance.
+const CLAIM_VISIBILITY_POLL: Duration = Duration::from_secs(1);
 
 /// Error while claiming a PGAS allowance.
 #[derive(Debug, Error)]
@@ -80,6 +87,13 @@ pub enum PgasError {
 		day: u32,
 		/// Slot claimed.
 		slot_index: u32,
+	},
+	/// The claim was included but the product account's PGAS balance was still
+	/// absent when the visibility deadline expired.
+	#[error("claim reached block {block_hash} but its PGAS balance is not visible")]
+	ClaimNotVisible {
+		/// Block the claim reached.
+		block_hash: String,
 	},
 }
 
@@ -162,7 +176,7 @@ pub struct PgasClaim<'a> {
 }
 
 /// `Assets.Account[(asset_id, who)]` storage key on Asset Hub.
-fn pgas_balance_key(asset_id: u32, who: &[u8; 32]) -> Vec<u8> {
+pub fn pgas_balance_key(asset_id: u32, who: &[u8; 32]) -> Vec<u8> {
 	[
 		twox_128(b"Assets").as_slice(),
 		twox_128(b"Account").as_slice(),
@@ -170,6 +184,13 @@ fn pgas_balance_key(asset_id: u32, who: &[u8; 32]) -> Vec<u8> {
 		&blake2_128_concat(who),
 	]
 	.concat()
+}
+
+/// Decode the leading `u128` balance from an Assets `AssetAccount`.
+///
+/// Trailing fields belong to the rest of the runtime record and are accepted.
+pub fn decode_asset_account_balance(bytes: &[u8]) -> Result<u128, PgasError> {
+	u128::decode(&mut &bytes[..]).map_err(PgasError::BalanceDecode)
 }
 
 /// Whether `target` already holds a full claim's worth of PGAS.
@@ -190,8 +211,27 @@ pub async fn holds_a_full_claim(
 	let Some(bytes) = rpc.get_storage(&pgas_balance_key(asset_id, target)).await? else {
 		return Ok(false);
 	};
-	let balance = u128::decode(&mut &bytes[..]).map_err(PgasError::BalanceDecode)?;
-	Ok(balance >= claim_amount)
+	Ok(decode_asset_account_balance(&bytes)? >= claim_amount)
+}
+
+/// Wait until a just-included claim is visible through the same storage query
+/// products use before constructing their first contract transaction.
+pub async fn await_full_claim(
+	rpc: &RpcClient,
+	metadata: &Metadata,
+	target: &[u8; 32],
+	block_hash: &str,
+) -> Result<(), StatementAllowanceError> {
+	let started = Instant::now();
+	loop {
+		if holds_a_full_claim(rpc, metadata, target).await? {
+			return Ok(());
+		}
+		let Some(remaining) = CLAIM_VISIBILITY_WAIT.checked_sub(started.elapsed()) else {
+			return Err(PgasError::ClaimNotVisible { block_hash: block_hash.to_string() }.into());
+		};
+		futures_timer::Delay::new(remaining.min(CLAIM_VISIBILITY_POLL)).await;
+	}
 }
 
 /// Claim one PGAS allowance for `target`, proving membership in the
@@ -240,6 +280,7 @@ pub async fn claim_pgas(
 			asset_hub_rpc,
 			asset_hub_metadata,
 			ring.collection,
+			ring.key_index,
 			signer,
 			network_suffix,
 			day,
@@ -247,7 +288,14 @@ pub async fn claim_pgas(
 		)
 		.await?;
 		let context = slot::derive_pgas_context(network_suffix, day, slot_index);
-		let alias = slot::pgas_alias(signer, ring.collection, network_suffix, day, slot_index)?;
+		let alias = slot::pgas_alias(
+			signer,
+			ring.collection,
+			ring.key_index,
+			network_suffix,
+			day,
+			slot_index,
+		)?;
 		let proof = super::RingProof { signer, ring, context, revision };
 		let call = extrinsic::ClaimPgasCallArgs { slot_index, target: *target };
 		let claim = asset_hub_target

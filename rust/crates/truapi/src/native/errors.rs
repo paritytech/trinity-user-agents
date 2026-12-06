@@ -68,9 +68,21 @@ from_undeclared_host_error! {
 	crate::latest::HostNavigateToError => Unknown,
 }
 
+impl From<uniffi::UnexpectedUniFFICallbackError> for crate::latest::HostContactsPlaceLabelsError {
+	fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+		Self::Unknown { reason: "contact label callback failed".into() }
+	}
+}
+
 impl From<v01::GenericError> for HostRejection {
 	fn from(err: v01::GenericError) -> Self {
 		HostRejection::Rejected { reason: err.reason }
+	}
+}
+
+impl From<crate::latest::HostNotificationReceivingError> for HostRejection {
+	fn from(error: crate::latest::HostNotificationReceivingError) -> Self {
+		Self::Rejected { reason: format!("background receiving: {error:?}") }
 	}
 }
 

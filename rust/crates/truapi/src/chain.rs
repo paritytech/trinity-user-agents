@@ -38,6 +38,7 @@ mod tx_validator;
 pub use crate::evm_contract::{EvmContractCaller, EvmContractError, PreparedEvmTransaction};
 pub use account_nonces::AccountNonces;
 pub use block_backend::{BlockBackend, DispatchOutcome};
+pub(crate) use extrinsic::RuntimeAtBirth;
 pub use extrinsic::{
 	DEFAULT_MORTALITY_PERIOD, ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder,
 	ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion, InheritedImplication,

@@ -8,7 +8,7 @@
 import type { RawCallbacks } from "./host-callbacks-adapter.js";
 import type { GenericError } from "@parity/truapi";
 
-import type { ChainConnect } from "../runtime.js";
+import type { ChainConnect, HopConnect } from "../runtime.js";
 
 export const CALLBACK_NAMES = [
   "authStateChanged",
@@ -16,6 +16,7 @@ export const CALLBACK_NAMES = [
   "registerChatBot",
   "postChatMessage",
   "setChatRoomFooter",
+  "nativeCoinage",
   "contacts",
   "pickContact",
   "contactUsernames",
@@ -26,9 +27,25 @@ export const CALLBACK_NAMES = [
   "featureSupported",
   "scheduleGameReminder",
   "cancelGameReminder",
+  "allowedHopEndpoints",
+  "identityUsernameCandidates",
+  "localizeTimestamps",
+  "pickChatFiles",
+  "readChatFile",
+  "releaseChatFile",
+  "beginChatFileExport",
+  "writeChatFileExport",
+  "finishChatFileExport",
+  "cancelChatFileExport",
   "navigateTo",
   "pushNotification",
   "cancelNotification",
+  "receiverAuthority",
+  "receiverConsent",
+  "receiverChanged",
+  "receiverCommand",
+  "activationEvents",
+  "acknowledgeActivation",
   "devicePermissionStatus",
   "devicePermission",
   "remotePermission",
@@ -67,6 +84,7 @@ export interface WorkerCallbackBridge {
     sendError: (error: GenericError) => void,
   ): () => void;
   chainConnect: ChainConnect;
+  hopConnect: HopConnect;
 }
 
 function rawCallbacks(
@@ -83,6 +101,12 @@ function rawCallbacks(
     | "navigateTo"
     | "pushNotification"
     | "cancelNotification"
+    | "receiverAuthority"
+    | "receiverConsent"
+    | "receiverChanged"
+    | "receiverCommand"
+    | "activationEvents"
+    | "acknowledgeActivation"
     | "devicePermission"
     | "remotePermission"
     | "beginOperation"
@@ -129,6 +153,33 @@ function rawCallbacks(
     cancelNotification: (id) =>
       bridge.callbackRequest("cancelNotification", [id]) as ReturnType<
         Required<RawCallbacks>["cancelNotification"]
+      >,
+    receiverAuthority: (productId) =>
+      bridge.callbackRequest("receiverAuthority", [productId]) as ReturnType<
+        Required<RawCallbacks>["receiverAuthority"]
+      >,
+    receiverConsent: (authority, watches) =>
+      bridge.callbackRequest("receiverConsent", [
+        authority,
+        watches,
+      ]) as ReturnType<Required<RawCallbacks>["receiverConsent"]>,
+    receiverChanged: () =>
+      bridge.callbackRequest("receiverChanged", []) as ReturnType<
+        Required<RawCallbacks>["receiverChanged"]
+      >,
+    receiverCommand: (productId, action, payload) =>
+      bridge.callbackRequest("receiverCommand", [
+        productId,
+        action,
+        payload,
+      ]) as ReturnType<Required<RawCallbacks>["receiverCommand"]>,
+    activationEvents: () =>
+      bridge.callbackRequest("activationEvents", []) as ReturnType<
+        Required<RawCallbacks>["activationEvents"]
+      >,
+    acknowledgeActivation: (request) =>
+      bridge.callbackRequest("acknowledgeActivation", [request]) as ReturnType<
+        Required<RawCallbacks>["acknowledgeActivation"]
       >,
     devicePermission: (product, request) =>
       bridge.callbackRequest("devicePermission", [
@@ -239,6 +290,17 @@ function chatRawCallbacks(
   };
 }
 
+function coinageWalletRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<Pick<RawCallbacks, "nativeCoinage">> {
+  return {
+    nativeCoinage: (request) =>
+      bridge.callbackRequest("nativeCoinage", [request]) as ReturnType<
+        Required<RawCallbacks>["nativeCoinage"]
+      >,
+  };
+}
+
 function contactsRawCallbacks(
   bridge: WorkerCallbackBridge,
 ): Required<
@@ -276,6 +338,18 @@ function gameRawCallbacks(
   };
 }
 
+function identityBackendRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<Pick<RawCallbacks, "identityUsernameCandidates">> {
+  return {
+    identityUsernameCandidates: (username, peopleChainGenesisHash) =>
+      bridge.callbackRequest("identityUsernameCandidates", [
+        username,
+        peopleChainGenesisHash,
+      ]) as ReturnType<Required<RawCallbacks>["identityUsernameCandidates"]>,
+  };
+}
+
 function permissionStatusRawCallbacks(
   bridge: WorkerCallbackBridge,
 ): Required<Pick<RawCallbacks, "devicePermissionStatus">> {
@@ -306,6 +380,33 @@ function pocketRawCallbacks(
   };
 }
 
+function profileRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<
+  Pick<
+    RawCallbacks,
+    "presentProfile" | "presentContactProfile" | "placeContactAvatars"
+  >
+> {
+  return {
+    presentProfile: (product, request) =>
+      bridge.callbackRequest("presentProfile", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["presentProfile"]>,
+    presentContactProfile: (product, presented) =>
+      bridge.callbackRequest("presentContactProfile", [
+        product,
+        presented,
+      ]) as ReturnType<Required<RawCallbacks>["presentContactProfile"]>,
+    placeContactAvatars: (product, placed) =>
+      bridge.callbackRequest("placeContactAvatars", [
+        product,
+        placed,
+      ]) as ReturnType<Required<RawCallbacks>["placeContactAvatars"]>,
+  };
+}
+
 function scannerRawCallbacks(
   bridge: WorkerCallbackBridge,
 ): Required<Pick<RawCallbacks, "scanCode">> {
@@ -320,19 +421,25 @@ function scannerRawCallbacks(
 /**
  * Optional capabilities the main-thread host actually serves. A
  * capability left out here is not proxied into the worker, so the
- * core answers its product calls with `Unsupported`.
+ * core applies that capability's absence behavior.
  */
 export interface OptionalCapabilities {
   /** Whether the host serves this capability. */
   chat?: boolean;
   /** Whether the host serves this capability. */
+  coinageWallet?: boolean;
+  /** Whether the host serves this capability. */
   contacts?: boolean;
   /** Whether the host serves this capability. */
   game?: boolean;
   /** Whether the host serves this capability. */
+  identityBackend?: boolean;
+  /** Whether the host serves this capability. */
   permissionStatus?: boolean;
   /** Whether the host serves this capability. */
   pocket?: boolean;
+  /** Whether the host serves this capability. */
+  profile?: boolean;
   /** Whether the host serves this capability. */
   scanner?: boolean;
 }
@@ -345,14 +452,21 @@ export function createWorkerRawCallbacks(
     ...rawCallbacks(bridge),
     ...subscriptionRawCallbacks(bridge),
     chainConnect: bridge.chainConnect,
+    hopConnect: bridge.hopConnect,
   };
   if (capabilities.chat) Object.assign(callbacks, chatRawCallbacks(bridge));
+  if (capabilities.coinageWallet)
+    Object.assign(callbacks, coinageWalletRawCallbacks(bridge));
   if (capabilities.contacts)
     Object.assign(callbacks, contactsRawCallbacks(bridge));
   if (capabilities.game) Object.assign(callbacks, gameRawCallbacks(bridge));
+  if (capabilities.identityBackend)
+    Object.assign(callbacks, identityBackendRawCallbacks(bridge));
   if (capabilities.permissionStatus)
     Object.assign(callbacks, permissionStatusRawCallbacks(bridge));
   if (capabilities.pocket) Object.assign(callbacks, pocketRawCallbacks(bridge));
+  if (capabilities.profile)
+    Object.assign(callbacks, profileRawCallbacks(bridge));
   if (capabilities.scanner)
     Object.assign(callbacks, scannerRawCallbacks(bridge));
   return callbacks;
