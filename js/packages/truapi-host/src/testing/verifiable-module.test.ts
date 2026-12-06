@@ -19,7 +19,7 @@ const suite = wasmIsBuilt(
   ? describe
   : describe.skip;
 
-const bundles = ["web", "testing"];
+const bundles = ["web", "desktop", "testing"];
 
 const layoutSuite = wasmIsBuilt(
   ...bundles.flatMap((bundle) => [

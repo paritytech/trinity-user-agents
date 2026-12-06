@@ -21,8 +21,12 @@ const testingGlue = fileURLToPath(
 const webGlue = fileURLToPath(
   new URL("../../dist/wasm/web/truapi_server.d.ts", import.meta.url),
 );
+const desktopGlue = fileURLToPath(
+  new URL("../../dist/wasm/desktop/truapi_server.d.ts", import.meta.url),
+);
 
 const suite = wasmIsBuilt(
+  "desktop/truapi_server.d.ts",
   "testing/truapi_server.d.ts",
   "web/truapi_server.d.ts",
 )
@@ -43,9 +47,10 @@ suite("testing wasm bundle", () => {
     );
   });
 
-  it("is the only bundle that does", () => {
-    // The production browser host pairs with a wallet and must not ship a
-    // key-holding runtime; that separation is the reason for two bundles.
+  it("carries signing on desktop, not in the browser bundle", () => {
+    expect(readFileSync(desktopGlue, "utf8")).toContain(
+      "export class WasmSigningHostRuntime",
+    );
     expect(readFileSync(webGlue, "utf8")).not.toContain(
       "export class WasmSigningHostRuntime",
     );
@@ -62,6 +67,9 @@ suite("testing wasm bundle", () => {
     expect(readFileSync(webGlue, "utf8")).not.toContain(
       "setGrantAllowancesUnchecked",
     );
+    expect(readFileSync(desktopGlue, "utf8")).not.toContain(
+      "setGrantAllowancesUnchecked",
+    );
   });
 
   it("is the only bundle that can keep a preimage submission local", () => {
@@ -71,6 +79,9 @@ suite("testing wasm bundle", () => {
       "setSubmitPreimagesLocally",
     );
     expect(readFileSync(webGlue, "utf8")).not.toContain(
+      "setSubmitPreimagesLocally",
+    );
+    expect(readFileSync(desktopGlue, "utf8")).not.toContain(
       "setSubmitPreimagesLocally",
     );
   });
@@ -95,6 +106,10 @@ suite("testing wasm bundle", () => {
 
     // The bundles themselves must still ship, so an exclusion widened to
     // `*.wasm*` is a failure here rather than a package that loads nothing.
+    expect(paths).toContain("dist/wasm/desktop/truapi_server.js");
+    expect(paths).toContain("dist/wasm/desktop/truapi_server_bg.wasm");
+    expect(paths).toContain("dist/wasm/desktop/truapi_verifiable.js");
+    expect(paths).toContain("dist/wasm/desktop/truapi_verifiable_bg.wasm");
     expect(paths).toContain("dist/wasm/testing/truapi_server_bg.wasm");
     expect(paths).toContain("dist/wasm/web/truapi_server_bg.wasm");
 

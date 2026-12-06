@@ -3,21 +3,13 @@
 // `dist/wasm/`. wasm-pack is required. The core keeps its published
 // `truapi_server` file names, which bundler setups copy by name.
 //
-// Two bundles are built, and the difference is deliberate:
-//
-//   web/      the production browser host. Built with the `runtime` feature
-//             alone, so it carries no signing host: a browser host pairs with a wallet that
-//             holds the keys, and never holds key material itself.
-//   testing/  the mock host used by tests. Adds `wasm-signing-host`, because a
-//             test host owns dev accounts and signs locally instead of waiting
-//             on a wallet that is not there, and `test-host`, which carries the
-//             shortcuts a shipping host must not have. Shipped under the
-//             `./testing` subpath so a product bundling `./web` never pulls it
-//             in.
+// web/ pairs with a separate signing device and does not hold keys.
+// desktop/ signs locally in a privileged desktop host without test shortcuts.
+// testing/ signs locally and enables shortcuts that must not ship to products.
 //
 // Each carries its own copy of `truapi_verifiable`, the ring-VRF module the
 // core loads on first use, beside the core's own files. It is built first, and
-// both cores are built against its hash.
+// every core is built against its hash.
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -240,21 +232,15 @@ const env = {
     .update(await readFile(verifiableWasm))
     .digest("hex"),
 };
-// `--web-only` skips the testing bundle, for a caller that needs only what
-// ships to products.
 const bundles = process.argv.includes("--web-only")
-  ? ["web"]
-  : ["web", "testing"];
-await build("truapi", "truapi_server", "web", "web", ["runtime"], env);
-if (bundles.includes("testing")) {
-  await build(
-    "truapi",
-    "truapi_server",
-    "web",
-    "testing",
-    ["wasm-signing-host", "test-host"],
-    env,
-  );
+  ? [["web", ["runtime"]]]
+  : [
+      ["web", ["runtime"]],
+      ["desktop", ["wasm-signing-host"]],
+      ["testing", ["wasm-signing-host", "test-host"]],
+    ];
+for (const [bundle, features] of bundles) {
+  await build("truapi", "truapi_server", "web", bundle, features, env);
 }
 // The compressed sidecars exist only in a release build.
 const verifiableFiles = [
@@ -264,7 +250,7 @@ const verifiableFiles = [
     ? ["truapi_verifiable_bg.wasm.br", "truapi_verifiable_bg.wasm.gz"]
     : []),
 ];
-for (const bundle of bundles) {
+for (const [bundle] of bundles) {
   for (const file of verifiableFiles) {
     await cp(
       resolve(verifiableStage, file),
