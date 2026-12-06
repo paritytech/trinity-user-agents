@@ -11,9 +11,9 @@
 //! adds each chain once more on the client's own account and never removes it.
 //!
 //! Readiness: a connection holds back ordinary requests until smoldot first
-//! reports the chain as synced, then forwards them in order. Follow and
-//! unfollow acknowledgements do not wait for sync. smoldot still owns the
-//! subscription events. Held requests count against [`MAX_UNDELIVERED_FRAMES`],
+//! reports the chain as synced, then forwards them in order. All `chainHead_v1_*`
+//! requests go directly to smoldot, which owns the subscription and its events.
+//! Held requests count against [`MAX_UNDELIVERED_FRAMES`],
 //! so a chain that never syncs refuses work instead of growing the queue.
 //!
 //! Warm-start snapshots: take one with

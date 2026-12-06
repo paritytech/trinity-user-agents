@@ -27,6 +27,9 @@ use truapi_provider::{ChainSource, EmbeddedChainProvider, platform::ChainProvide
 const PASEO_GENESIS: [u8; 32] = [0; 32]; // Registry key only; not validated.
 const PASEO_WS_URL: &str = "wss://paseo.rpc.amforc.com";
 
+#[cfg(feature = "smoldot")]
+include!("fixtures/paseo_genesis.rs");
+
 async fn follow_initializes(source: ChainSource) {
 	let provider = EmbeddedChainProvider::builder().chain(PASEO_GENESIS, source).build();
 	let connection = provider.connect(PASEO_GENESIS).await.expect("connecting to Paseo succeeds");
@@ -154,7 +157,8 @@ async fn follow_opened_during_warp_sync_initializes_without_stop() {
 		.expect("the response stream stays open");
 	let genesis: Value = serde_json::from_str(&genesis).expect("a JSON-RPC response");
 	assert_eq!(
-		genesis["result"], "0x374057be67b355151f271ff70c3db98308c62c8adc48dc6724b6a009a1a014fd",
+		genesis["result"].as_str().and_then(|hash| hash.strip_prefix("0x")),
+		Some(PASEO_RELAY_GENESIS),
 		"the supplied genesis storage belongs to the bundled Paseo network"
 	);
 	let mut lifecycle = provider.lifecycle(PASEO_GENESIS).expect("the chain is running");
