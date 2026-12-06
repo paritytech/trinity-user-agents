@@ -656,10 +656,6 @@ async fn submit_registration(
 	bail!("username registration failed ({status}): {text}");
 }
 
-fn hex0x(bytes: &[u8]) -> String {
-	format!("0x{}", hex::encode(bytes))
-}
-
 async fn wait_for_lite_username(
 	reader: &mut AssetHubReader,
 	candidate: &[u8; 32],
