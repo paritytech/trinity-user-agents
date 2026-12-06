@@ -119,10 +119,11 @@ impl PairingHost {
 			#[cfg(feature = "test-host")]
 			Arc::default(),
 		));
-		let host = Arc::new(Self { accounts, session });
-		let wallet_services: Arc<dyn WalletServices> = host.clone();
-		host.accounts.install_wallet_services(Arc::downgrade(&wallet_services));
-		host
+		// The accounts' own holder keeps the session alive, so these services
+		// last as long as the accounts do, without a cycle back to them.
+		let wallet_services: Arc<dyn WalletServices> = session.clone();
+		accounts.install_wallet_services(Arc::downgrade(&wallet_services));
+		Arc::new(Self { accounts, session })
 	}
 
 	/// The paired session: login, replacement and disconnection.
@@ -146,12 +147,12 @@ impl PairingHost {
 	}
 }
 
-/// Chat and top-up run on the paired wallet; this host forwards them over the
-/// paired session and keeps no Chat state of its own.
+/// Chat and top-up run on the paired wallet; the paired session forwards them
+/// and the host keeps no Chat state of its own.
 #[async_trait::async_trait]
-impl WalletServices for PairingHost {
+impl WalletServices for SsoRequestService {
 	async fn refresh_session_identity(&self) -> Result<Option<AuthoritySession>, String> {
-		self.session.refresh_current_session_identity().await
+		self.refresh_current_session_identity().await
 	}
 
 	async fn product_device_chat(
@@ -165,7 +166,7 @@ impl WalletServices for PairingHost {
 			payload: SsoProductDeviceChatOperation::V3(request.operation),
 		};
 		let truapi::versioned::account::HostProductDeviceChatResponse::V2(response) =
-			forward(&self.session, cx, session, request).await?.map_err(|error| {
+			forward(self, cx, session, request).await?.map_err(|error| {
 				let truapi::versioned::account::HostProductDeviceChatError::V1(error) = error;
 				ProductDeviceChatAuthorityError::Domain(error)
 			})?;
@@ -178,7 +179,7 @@ impl WalletServices for PairingHost {
 		session: &AuthoritySession,
 		request: PaymentTopUpRequest,
 	) -> Result<(), PaymentTopUpAuthorityError> {
-		forward(&self.session, cx, session, request)
+		forward(self, cx, session, request)
 			.await?
 			.map_err(|error| PaymentTopUpAuthorityError::Domain(error.0))
 	}
