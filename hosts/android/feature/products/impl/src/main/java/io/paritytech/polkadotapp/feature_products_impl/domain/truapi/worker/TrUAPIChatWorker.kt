@@ -1,8 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
+import io.parity.truapi.render
 import io.parity.truapi.TrUAPIHostRuntime
-import io.parity.truapi.TrUAPIWorkerExecution
-import io.parity.truapi.WorkerExecutionState
+import uniffi.truapi.WorkerExecution
+import uniffi.truapi.WorkerState
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
@@ -53,9 +54,9 @@ class TrUAPIChatWorker(
     private val scope: CoroutineScope,
 ) : ProductWorker {
     // The execution of the worker while it runs, which presses and the room list go to.
-    private val execution: StateFlow<TrUAPIWorkerExecution?>
+    private val execution: StateFlow<WorkerExecution?>
 
-    private val claim = runtime.claimWorker(productId)
+    private val claim = checkNotNull(runtime.claimWorker(productId)) { "The active stack does not serve ${productId.value}" }
 
     init {
         val workerJob = scope.coroutineContext.job
@@ -64,7 +65,7 @@ class TrUAPIChatWorker(
                 .onFailure { Timber.w(it, "TrUAPI worker claim release failed for %s", productId.value) }
         }
         execution = runtime.workerExecutionState(productId)
-            .map { (it as? WorkerExecutionState.Running)?.execution }
+            .map { (it as? WorkerState.Running)?.execution }
             .stateIn(scope, SharingStarted.Eagerly, null)
         scope.launch {
             execution.collectLatest { execution ->
@@ -118,8 +119,8 @@ class TrUAPIChatWorker(
             .distinctUntilChanged()
             .flatMapLatest { state ->
                 when (state) {
-                    WorkerExecutionState.Idle, WorkerExecutionState.Pending -> emptyFlow()
-                    is WorkerExecutionState.Running -> state.execution.chatRender(context, payload, label)
+                    WorkerState.Idle, WorkerState.Pending -> emptyFlow()
+                    is WorkerState.Running -> state.execution.chatRender(context, payload, label)
                 }
             }
             .conflate()
@@ -149,7 +150,7 @@ class TrUAPIChatWorker(
         execution.publishRendererAction(RenderContext.ChatRoomFooter(roomId = roomId.value, messageType = messageType), actionId, eventType)
     }
 
-    private fun TrUAPIWorkerExecution.publishRendererAction(context: RenderContext, actionId: String, eventType: JsUiEvent.Type) {
+    private fun WorkerExecution.publishRendererAction(context: RenderContext, actionId: String, eventType: JsUiEvent.Type) {
         runCatching {
             publishRendererAction(HostRendererActionSubscribeItem(context, actionId, eventType.toActionPayload()))
         }.logFailure("truapi.renderer.action '$actionId' for ${productId.value}")
@@ -161,7 +162,7 @@ class TrUAPIChatWorker(
         return Result.failure(IllegalArgumentException(reason))
     }
 
-    private suspend fun awaitRunningExecution(): TrUAPIWorkerExecution =
+    private suspend fun awaitRunningExecution(): WorkerExecution =
         withTimeoutOrNull(EXECUTION_WAIT_TIMEOUT) { claim.waitForExecution() }
             ?: throw IllegalStateException(
                 "TrUAPI worker for ${productId.value} did not report a running execution in time",
@@ -170,7 +171,7 @@ class TrUAPIChatWorker(
     // Reopened under flatMapLatest, not above it: a stop or a replacement execution then cancels
     // the backoff wait, and a failure cannot overtake the node drawn just before it by cancelling
     // the scope that drains flatMapLatest's channel.
-    private fun TrUAPIWorkerExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
+    private fun WorkerExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
         flow {
             var drew = false
             render(ProductRendererRenderRequest(context, payload))
@@ -188,9 +189,9 @@ class TrUAPIChatWorker(
             .reopenAfterFailure("TrUAPI chat render for $label")
 
     // A chat-context resolution settles every node `Unsupported` and reports it before its first value.
-    private suspend fun TrUAPIWorkerExecution.reportMaterialsUnsupported(tree: RendererNode, context: RenderContext, label: String) {
+    private suspend fun WorkerExecution.reportMaterialsUnsupported(tree: RendererNode, context: RenderContext, label: String) {
         runCancellableCatching {
-            resolveMaterials(tree, context, floatFilterable = false).use { resolution ->
+            runtime.resolveWorkerMaterials(this, tree, context, floatFilterable = false).use { resolution ->
                 withTimeoutOrNull(MATERIALS_REPORT_TIMEOUT) { resolution.resolved.first { it != null } }
             }
         }.logFailure("TrUAPI chat materials report for $label")

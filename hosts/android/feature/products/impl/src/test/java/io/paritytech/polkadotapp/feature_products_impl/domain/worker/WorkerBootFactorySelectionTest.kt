@@ -87,6 +87,7 @@ class WorkerBootFactorySelectionTest {
         val runtime: TrUAPIHostRuntime = mock()
         whenever(runtimeProvider.runtime()).thenReturn(Result.success(runtime))
         val scriptExecutorFactory: HostApiProductsScriptExecutor.Factory = mock()
+        whenever(runtime.claimWorker(productId)).thenReturn(mock())
         whenever(runtime.workerExecutionState(productId)).thenReturn(emptyFlow())
         val factory = factory(
             settingsWith(enabled = true),
@@ -103,11 +104,11 @@ class WorkerBootFactorySelectionTest {
     }
 
     @Test
-    fun `a construction failure on the core arm surfaces instead of falling back`() = runTest {
+    fun `an unserved product on the core arm surfaces instead of falling back`() = runTest {
         val runtimeProvider: TrUAPIHostRuntimeProvider = mock()
         val runtime: TrUAPIHostRuntime = mock()
         whenever(runtimeProvider.runtime()).thenReturn(Result.success(runtime))
-        whenever(runtime.claimWorker(productId)).thenThrow(IllegalStateException("claimWorker boom"))
+        whenever(runtime.claimWorker(productId)).thenReturn(null)
         val scriptExecutorFactory: HostApiProductsScriptExecutor.Factory = mock()
         val factory = factory(
             settingsWith(enabled = true),

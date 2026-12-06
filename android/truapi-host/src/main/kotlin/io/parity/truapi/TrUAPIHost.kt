@@ -45,13 +45,10 @@ import uniffi.truapi.ResolvedMaterials
 import uniffi.truapi.MaterialFailure
 import uniffi.truapi.ChatRoom
 import uniffi.truapi.ChatRoomFooter
-import uniffi.truapi.HostChatActionSubscribeItem
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocaleSubscribeItem
 import uniffi.truapi.HostPushNotificationRequest
-import uniffi.truapi.HostRendererActionSubscribeItem
-import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.RemotePermissionRequest
 import uniffi.truapi.RendererNode
@@ -80,7 +77,8 @@ import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.NativeGameCallbacks
 import uniffi.truapi.NativePocketObserver
 import uniffi.truapi.NativePublicProfileObserver
-import uniffi.truapi.NativeRendererObserver
+import uniffi.truapi.ProductRendererRenderRequest
+import uniffi.truapi.RendererObserver
 import uniffi.truapi.NativeSubscription
 import uniffi.truapi.PocketAddException
 import uniffi.truapi.PocketCardRemoval
@@ -94,8 +92,9 @@ import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.WorkerEngine
-import uniffi.truapi.NativeWorkerExecutionState
-import uniffi.truapi.NativeWorkerExecutionObserver
+import uniffi.truapi.WorkerState
+import uniffi.truapi.WorkerExecution
+import uniffi.truapi.WorkerObserver
 import uniffi.truapi.NativeAnnouncedPairing
 import uniffi.truapi.PairedSsoPeer
 import uniffi.truapi.ResponderExit
@@ -1373,10 +1372,10 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     }
 
     /** Report the latest startup state and subsequent replacements while collected. */
-    fun workerExecutionState(productId: ProductId): Flow<WorkerExecutionState> = observedFlow {
-        observeWorkerExecution(productId, object : NativeWorkerExecutionObserver {
-            override fun changed(state: NativeWorkerExecutionState) {
-                runCatching { trySend(state.toWorkerExecutionState()) }
+    fun workerExecutionState(productId: ProductId): Flow<WorkerState> = observedFlow {
+        observeWorkerExecution(productId, object : WorkerObserver {
+            override fun changed(state: WorkerState) {
+                runCatching { trySend(state) }
             }
 
             override fun finished() {
@@ -1386,11 +1385,22 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     }
 
     @Synchronized
-    private fun observeWorkerExecution(productId: ProductId, observer: NativeWorkerExecutionObserver): NativeSubscription? =
+    private fun observeWorkerExecution(productId: ProductId, observer: WorkerObserver): NativeSubscription? =
         if (closed) null else inner.observeWorkerExecution(productId, observer)
 
-    /** The first claim requests a worker start. Releasing the last claim requests a stop. */
-    fun claimWorker(productId: ProductId): WorkerClaim = WorkerClaim(inner.claimWorker(productId), workerExecutionState(productId))
+    /** The first claim requests a start. Returns null for a product outside the host's stack. */
+    fun claimWorker(productId: ProductId): WorkerClaim? =
+        inner.claimWorker(productId)?.let { WorkerClaim(it, workerExecutionState(productId)) }
+
+    /** Resolve a worker's tree and report material failures to the execution that drew it. */
+    fun resolveWorkerMaterials(
+        execution: WorkerExecution,
+        tree: RendererNode,
+        context: RenderContext,
+        floatFilterable: Boolean,
+    ): MaterialsResolution = MaterialsResolution { observer ->
+        inner.resolveWorkerMaterials(execution, tree, context, floatFilterable, observer)
+    }
 
     /** Replace a claimed worker while keeping its claims active. */
     fun reloadWorker(productId: ProductId) = inner.reloadWorker(productId)
@@ -1762,9 +1772,10 @@ internal fun openExecutionWithBridges(
     return TrUAPIProductExecution(execution, hostAdapter, chatAdapter, gameAdapter)
 }
 
-internal fun renderFlow(subscribe: (NativeRendererObserver) -> NativeSubscription): Flow<RendererNode> =
+/** Stream redraws from this execution until the renderer finishes or collection ends. */
+fun WorkerExecution.render(request: ProductRendererRenderRequest): Flow<RendererNode> =
     observedFlow {
-        subscribe(object : NativeRendererObserver {
+        render(request, object : RendererObserver {
             override fun onUpdate(node: RendererNode) {
                 runCatching { trySend(node) }
             }
@@ -1802,44 +1813,6 @@ class TrUAPIProductExecution internal constructor(
     /** Revoke this execution's bridge registration while leaving it reusable. */
     fun stopWsBridge() {
         inner.stopWsBridge()
-    }
-
-    /**
-     * Publish one native Chat action, buffering it until the product
-     * connection subscribes.
-     */
-    @Throws(ProductRuntimeException::class)
-    fun publishChatAction(action: HostChatActionSubscribeItem) {
-        inner.publishChatAction(action)
-    }
-
-    /**
-     * Republish the product-scoped native Chat room list. Call it whenever the
-     * host's own rooms change, including when a host joins a registered bot to
-     * a room.
-     */
-    fun notifyChatRoomsChanged(rooms: List<ChatRoom>) {
-        inner.notifyChatRoomsChanged(rooms)
-    }
-
-    /**
-     * Request a native renderer tree for one render context. The flow
-     * subscribes on collection, so a closed or non-Worker execution fails the
-     * collector with [ProductRuntimeException] rather than this call. It
-     * cancels the renderer when collection ends;
-     * each emission is a complete replacement tree, so only the latest is kept
-     * when the collector falls behind.
-     */
-    fun render(request: ProductRendererRenderRequest): Flow<RendererNode> =
-        renderFlow { observer -> inner.render(request, observer) }
-
-    /**
-     * Publish one native renderer action, buffering it until the product
-     * connection subscribes.
-     */
-    @Throws(ProductRuntimeException::class)
-    fun publishRendererAction(item: HostRendererActionSubscribeItem) {
-        inner.publishRendererAction(item)
     }
 
     /**

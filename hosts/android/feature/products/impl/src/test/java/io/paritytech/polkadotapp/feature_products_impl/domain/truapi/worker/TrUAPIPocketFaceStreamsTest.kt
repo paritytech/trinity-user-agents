@@ -7,9 +7,9 @@ import io.mockk.mockk
 import io.mockk.verify
 import io.parity.truapi.MaterialsResolution
 import io.parity.truapi.TrUAPIHostRuntime
-import io.parity.truapi.TrUAPIWorkerExecution
+import uniffi.truapi.WorkerExecution
 import io.parity.truapi.WorkerClaim
-import io.parity.truapi.WorkerExecutionState
+import uniffi.truapi.WorkerState
 import io.paritytech.polkadotapp.feature_products_api.domain.error.ProductResolutionError
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardId
 import io.paritytech.polkadotapp.feature_products_api.model.Executables
@@ -28,11 +28,9 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolvePro
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
@@ -48,6 +46,8 @@ import org.junit.Test
 import uniffi.truapi.MaterialsProps
 import uniffi.truapi.ProductId
 import uniffi.truapi.RenderContext
+import uniffi.truapi.NativeSubscription
+import uniffi.truapi.RendererObserver
 import uniffi.truapi.RendererNode
 
 class TrUAPIPocketFaceStreamsTest {
@@ -90,16 +90,17 @@ class TrUAPIPocketFaceStreamsTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a pending replacement cancels the old render while Pocket keeps its claim`() = runTest {
-        val stopped = CompletableDeferred<Unit>()
-        val old = mockk<TrUAPIWorkerExecution> {
-            every { render(any()) } returns flow {
-                try { awaitCancellation() } finally { stopped.complete(Unit) }
+        val subscription = mockk<NativeSubscription>(relaxUnitFun = true)
+        val old = mockk<WorkerExecution> {
+            every { render(any(), any()) } returns subscription
+        }
+        val replacement = mockk<WorkerExecution> {
+            every { render(any(), any()) } answers {
+                secondArg<RendererObserver>().onUpdate(RendererNode.Nil)
+                mockk(relaxUnitFun = true)
             }
         }
-        val replacement = mockk<TrUAPIWorkerExecution> {
-            every { render(any()) } returns flow { emit(RendererNode.Nil); awaitCancellation() }
-        }
-        val states = MutableStateFlow<WorkerExecutionState>(WorkerExecutionState.Running(old))
+        val states = MutableStateFlow<WorkerState>(WorkerState.Running(old))
         val claim = mockk<WorkerClaim>(relaxUnitFun = true)
         val runtime = mockk<TrUAPIHostRuntime> {
             every { claimWorker(key.productId) } returns claim
@@ -110,12 +111,13 @@ class TrUAPIPocketFaceStreamsTest {
         val drawn = mutableListOf<RendererNode>()
         val collector = launch { faces.map { it.tree }.toList(drawn) }
         runCurrent()
-        states.value = WorkerExecutionState.Pending
+        states.value = WorkerState.Pending
         runCurrent()
-        assertTrue(stopped.isCompleted)
+        verify(exactly = 1) { subscription.cancel() }
+        verify(exactly = 1) { subscription.close() }
         verify(exactly = 0) { claim.release() }
 
-        states.value = WorkerExecutionState.Running(replacement)
+        states.value = WorkerState.Running(replacement)
         runCurrent()
         collector.cancelAndJoin()
 
@@ -147,14 +149,27 @@ class TrUAPIPocketFaceStreamsTest {
         coVerify(exactly = 0) { runtimeProvider.runtime() }
     }
 
+    @Test
+    fun `a product outside the active stack keeps its saved face`() = runTest {
+        every { runtime.claimWorker(key.productId) } returns null
+        coEvery { runtimeProvider.runtime() } returns Result.success(runtime)
+        val faces = streams(ScriptedResolver(listOf(Result.success(publishing)))).renderFaces(key)
+
+        assertTrue(faces.toList().isEmpty())
+        verify(exactly = 0) { runtime.workerExecutionState(key.productId) }
+    }
+
     private val tree = RendererNode.Materials(MaterialsProps(emptyList()), emptyList())
 
     private val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
     private val context = RenderContext.PocketCard(key.cardId.value)
 
-    private fun drawnBy(execution: TrUAPIWorkerExecution): TrUAPIPocketFaceStreams {
-        every { execution.render(any()) } returns flowOf(tree)
-        every { runtime.workerExecutionState(gameProduct) } returns flowOf(WorkerExecutionState.Running(execution))
+    private fun drawnBy(execution: WorkerExecution): TrUAPIPocketFaceStreams {
+        every { execution.render(any(), any()) } answers {
+            secondArg<RendererObserver>().apply { onUpdate(tree); onComplete() }
+            mockk(relaxUnitFun = true)
+        }
+        every { runtime.workerExecutionState(gameProduct) } returns flowOf(WorkerState.Running(execution))
         coEvery { runtimeProvider.runtime() } returns Result.success(runtime)
         return streams(ScriptedResolver(listOf(Result.success(publishing))))
     }
@@ -163,7 +178,9 @@ class TrUAPIPocketFaceStreamsTest {
     fun `only the execution that drew a live face receives its material reports`() = runTest {
         val live = mockk<MaterialsResolution>()
         val kept = mockk<MaterialsResolution>()
-        val execution = mockk<TrUAPIWorkerExecution> { every { resolveMaterials(tree, context, false) } returns live }
+        val execution = mockk<WorkerExecution>()
+        every { runtime.resolveWorkerMaterials(execution, tree, context, false) } returns live
+        every { runtime.claimWorker(gameProduct) } returns mockk(relaxed = true)
         every { runtime.resolveMaterials(tree, context, false) } returns kept
         val faces = drawnBy(execution)
         val drawn = faces.renderFaces(key).first()
@@ -177,19 +194,19 @@ class TrUAPIPocketFaceStreamsTest {
         val chat = mockk<WorkerClaim>(relaxed = true)
         val pocket = mockk<WorkerClaim>(relaxed = true)
         every { runtime.claimWorker(gameProduct) } returnsMany listOf(chat, pocket)
-        val execution = mockk<TrUAPIWorkerExecution>()
+        val execution = mockk<WorkerExecution>()
         val faces = drawnBy(execution)
         val chatJob = Job(coroutineContext.job)
         TrUAPIChatWorker(gameProduct, runtime, FakeChatMessaging(), this + chatJob)
 
         val reopened = CompletableDeferred<Unit>()
-        every { execution.render(any()) } returnsMany listOf(
-            flow { error("render interrupted") },
-            flow {
-                reopened.complete(Unit)
-                awaitCancellation()
-            },
-        )
+        every { execution.render(any(), any()) } answers {
+            secondArg<RendererObserver>().onError("render interrupted")
+            mockk<NativeSubscription>(relaxUnitFun = true)
+        } andThenAnswer {
+            reopened.complete(Unit)
+            mockk(relaxUnitFun = true)
+        }
         val card = launch { faces.renderFaces(key).collect {} }
         reopened.await()
 
@@ -204,7 +221,9 @@ class TrUAPIPocketFaceStreamsTest {
 
     @Test
     fun `a resolution that throws leaves the face plain`() = runTest {
-        val execution = mockk<TrUAPIWorkerExecution> { every { resolveMaterials(any(), any(), any()) } throws IllegalStateException() }
+        val execution = mockk<WorkerExecution>()
+        every { runtime.claimWorker(gameProduct) } returns mockk(relaxed = true)
+        every { runtime.resolveWorkerMaterials(execution, tree, context, false) } throws IllegalStateException()
 
         assertNull(drawnBy(execution).renderFaces(key).first().resolveMaterials())
     }

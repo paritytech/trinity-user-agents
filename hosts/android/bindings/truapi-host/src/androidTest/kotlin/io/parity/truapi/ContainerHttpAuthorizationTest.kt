@@ -70,7 +70,7 @@ class ContainerHttpAuthorizationTest {
         val product = ProductId.parse("http-policy.testnet").getOrThrow()
         val workers = if (kind == ExecutableKind.WORKER) InstrumentedWorkerHost() else null
         TrUAPIHostRuntime(bridge, config, workers ?: NoWorkers).use { runtime ->
-            val claim = workers?.let { runtime.claimWorker(product) }
+            val claim = workers?.let { requireNotNull(runtime.claimWorker(product)) }
             val attempt = workers?.awaitStart()
             val opened = attempt?.openExecution(bridge)
                 ?: runtime.openAppExecution(bridge, product)
