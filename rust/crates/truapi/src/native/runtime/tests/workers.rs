@@ -1,27 +1,31 @@
 use super::*;
 use crate::{
-	WorkerAttempt, WorkerEngine, WorkerLaunch,
-	native::{NativeWorkerExecutionObserver, NativeWorkerExecutionState},
+	RendererObserver, WorkerAttempt, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerObserver,
+	WorkerState,
 };
 use std::{sync::mpsc, time::Duration};
 
 #[derive(Default)]
 struct RecordingEngine {
-	fail_next_start: AtomicBool,
+	close_next_start: AtomicBool,
 	starts: Mutex<Vec<Arc<WorkerAttempt>>>,
 	stops: Arc<Mutex<Vec<u64>>>,
 }
 
 impl WorkerEngine for RecordingEngine {
 	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
-		if self.fail_next_start.swap(false, Ordering::Relaxed) {
-			let execution = open(&attempt).unwrap();
-			attempt.failed("initial boot error");
+		if self.close_next_start.swap(false, Ordering::Relaxed) {
+			let owner = open(&attempt).unwrap();
+			let borrowed = owner.worker.as_ref().unwrap().clone();
+			owner.start_ws_bridge(0).unwrap();
+			owner.shutdown();
 			assert!(self.stops.lock().unwrap().is_empty(), "the attempt is still starting");
 			assert!(matches!(
-				execution.publish_chat_action(text_chat_action("retired")),
+				borrowed.publish_chat_action(text_chat_action("retired")),
 				Err(crate::ProductRuntimeError::Closed)
 			));
+			assert!(matches!(owner.start_ws_bridge(0), Err(WsBridgeStartError::Io(_))));
+			assert!(owner.transport.bridge_token.lock().unwrap().is_none());
 		}
 		let id = attempt.id();
 		self.starts.lock().unwrap().push(attempt);
@@ -53,6 +57,37 @@ fn setup_with(
 	(runtime, views, ProductId::for_test("shared.dot"))
 }
 
+#[test]
+fn a_queued_start_receives_the_host_opener_during_installation() {
+	use crate::runtime::worker_manager::BoundWorkerOpener;
+
+	struct RecordOpener(mpsc::Sender<Arc<BoundWorkerOpener>>);
+	impl WorkerEngine for RecordOpener {
+		fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+			self.0.send(worker_manager::opener(&attempt).unwrap()).unwrap();
+			Arc::new(|| {})
+		}
+	}
+
+	let (opener, _, product) = setup();
+	let (config, _) = crate::test_support::runtime_config(product.as_str());
+	let runtime = HostRuntime::<crate::PairingHost>::new(
+		Arc::new(crate::test_support::StubPlatform::default()),
+		config,
+		Spawner::for_test(),
+	);
+	let _claim = runtime.hold_worker(&product).unwrap();
+	let (sender, received) = mpsc::channel();
+	let opener: Arc<BoundWorkerOpener> = opener;
+	worker_manager::install_host_engine(
+		runtime.workers(),
+		opener.clone(),
+		Arc::new(RecordOpener(sender)),
+		None,
+	);
+	assert!(Arc::ptr_eq(&received.try_recv().unwrap(), &opener));
+}
+
 fn open(attempt: &WorkerAttempt) -> Result<Arc<NativeProductExecution>, HostRejection> {
 	let callbacks = Arc::new(EventCallbacks::new());
 	attempt.open_execution(ExecutionCallbacks {
@@ -64,7 +99,7 @@ fn open(attempt: &WorkerAttempt) -> Result<Arc<NativeProductExecution>, HostReje
 
 struct RenderObserver;
 
-impl NativeRendererObserver for RenderObserver {
+impl RendererObserver for RenderObserver {
 	fn on_update(&self, _node: latest::RendererNode) {}
 	fn on_complete(&self) {}
 	fn on_error(&self, _reason: String) {}
@@ -73,28 +108,42 @@ impl NativeRendererObserver for RenderObserver {
 type ClientSocket =
 	tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(owner: &Arc<NativeProductExecution>) -> ClientSocket {
+/// Open a socket on the bridge at `url` and complete the product handshake over it.
+async fn dial(url: &str) -> ClientSocket {
+	let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+	send_handshake(&mut socket, truapi::WIRE_CODEC_VERSION).await;
+	socket
+}
+
+/// Returns once the host has answered, so the connection's state is settled.
+async fn send_handshake(socket: &mut ClientSocket, codec_version: u8) {
+	use futures::SinkExt;
+
+	socket.send(handshake_frame(codec_version)).await.unwrap();
+	let _response = socket.next().await.unwrap().unwrap();
+}
+
+fn bridge_url(owner: &Arc<NativeProductExecution>) -> String {
 	let endpoint = owner.start_ws_bridge(0).unwrap();
-	let (socket, _) = tokio_tungstenite::connect_async(format!(
-		"ws://127.0.0.1:{}/?t={}",
-		endpoint.port, endpoint.token
-	))
-	.await
-	.unwrap();
+	format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token)
+}
+
+async fn connect(owner: &Arc<NativeProductExecution>) -> ClientSocket {
+	let socket = dial(&bridge_url(owner)).await;
 	crate::test_support::wait_until(
-		|| owner.worker.as_ref().unwrap().execution.is_connected(),
+		|| owner.worker.as_ref().unwrap().is_connected(),
 		"authenticated socket installed product control",
 	);
 	socket
 }
 
 async fn render_over(
-	execution: &dyn NativeWorkerExecution,
+	execution: &WorkerExecution,
 	socket: &mut ClientSocket,
 ) -> Arc<NativeSubscription> {
 	use parity_scale_codec::Decode;
 	let subscription = execution
-		.render(
+		.render_for_observer(
 			latest::ProductRendererRenderRequest {
 				context: latest::RenderContext::PocketCard { card_id: "weather".into() },
 				payload: vec![],
@@ -116,7 +165,7 @@ async fn render_over(
 #[tokio::test]
 async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
 	let (host, views, product) = setup();
-	let chat = host.claim_worker(product.clone());
+	let chat = host.claim_worker(product.clone()).unwrap();
 	let pocket = host.claim_worker(product.clone());
 	let core_hold = host.runtime.hold_worker(&product).unwrap();
 	let boot = views.latest();
@@ -140,7 +189,7 @@ async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
 	chat.release();
 	drop(chat);
 	assert!(views.stops.lock().unwrap().is_empty());
-	let _render = render_over(consumer.as_ref(), &mut socket).await;
+	let _render = render_over(&consumer, &mut socket).await;
 	drop(pocket);
 	assert!(running(&host, &product).is_some(), "the core hold keeps the same worker running");
 	drop(core_hold);
@@ -213,8 +262,15 @@ async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() 
 
 	let (old_sender, updates) = mpsc::channel();
 	let observed = running(&host, &product).unwrap();
-	let old =
-		observed.resolve_materials(node(vec![layer]), context.clone(), true, Box::new(old_sender));
+	let old = host
+		.resolve_worker_materials(
+			observed,
+			node(vec![layer]),
+			context.clone(),
+			true,
+			Box::new(old_sender),
+		)
+		.unwrap();
 	let initial = updates.recv_timeout(Duration::from_secs(5)).unwrap();
 	assert!(matches!(initial.nodes.as_slice(), [crate::NodeMaterials::Ready { .. }]));
 	host.reload_worker(product);
@@ -242,22 +298,19 @@ impl NativeMaterialsObserver for mpsc::Sender<crate::ResolvedMaterials> {
 }
 
 /// The execution an observer registering now is told of, if the worker runs.
-fn running(
-	runtime: &NativeTrUApiHostRuntime,
-	product: &ProductId,
-) -> Option<Arc<dyn NativeWorkerExecution>> {
+fn running(runtime: &NativeTrUApiHostRuntime, product: &ProductId) -> Option<Arc<WorkerExecution>> {
 	let (send, receive) = mpsc::channel();
 	let _observing = runtime.observe_worker_execution(product.clone(), Arc::new(Observer(send)));
 	match receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap() {
-		NativeWorkerExecutionState::Running { execution } => Some(execution),
-		NativeWorkerExecutionState::Idle | NativeWorkerExecutionState::Pending => None,
+		WorkerState::Running { execution } => Some(execution),
+		WorkerState::Idle | WorkerState::Pending => None,
 	}
 }
 
-struct Observer(mpsc::Sender<Option<NativeWorkerExecutionState>>);
+struct Observer(mpsc::Sender<Option<WorkerState>>);
 
-impl NativeWorkerExecutionObserver for Observer {
-	fn changed(&self, state: NativeWorkerExecutionState) {
+impl WorkerObserver for Observer {
+	fn changed(&self, state: WorkerState) {
 		let _ = self.0.send(Some(state));
 	}
 
@@ -272,33 +325,33 @@ async fn an_observer_waits_in_pending_while_a_failed_worker_is_retried() {
 	let (send, receive) = mpsc::channel();
 	let _subscription = runtime.observe_worker_execution(product.clone(), Arc::new(Observer(send)));
 	let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-	assert!(matches!(next(), NativeWorkerExecutionState::Idle));
-	views.fail_next_start.store(true, Ordering::Relaxed);
+	assert!(matches!(next(), WorkerState::Idle));
+	views.close_next_start.store(true, Ordering::Relaxed);
 	let claim = runtime.claim_worker(product.clone());
-	assert!(matches!(next(), NativeWorkerExecutionState::Pending));
+	assert!(matches!(next(), WorkerState::Pending));
 	assert_eq!(views.starts.lock().unwrap().len(), 2);
 	let retry = views.latest();
 	let owner = open(&retry).unwrap();
 	let mut socket = connect(&owner).await;
 	assert!(retry.module_started());
-	let NativeWorkerExecutionState::Running { execution } = next() else {
+	let WorkerState::Running { execution } = next() else {
 		panic!("a consumer waiting through the failed start must receive the retry's execution");
 	};
-	let _render = render_over(execution.as_ref(), &mut socket).await;
+	let _render = render_over(&execution, &mut socket).await;
 	retry.failed("renderer lost");
 	assert!(matches!(
 		execution.publish_chat_action(text_chat_action("retired")),
 		Err(crate::ProductRuntimeError::Closed)
 	));
-	assert!(matches!(next(), NativeWorkerExecutionState::Pending));
+	assert!(matches!(next(), WorkerState::Pending));
 	drop(claim);
-	assert!(matches!(next(), NativeWorkerExecutionState::Idle));
+	assert!(matches!(next(), WorkerState::Idle));
 }
 
 #[tokio::test]
 async fn a_stale_attempt_cannot_open_publish_or_stop_a_replacement() {
 	let (runtime, views, product) = setup();
-	let old_claim = runtime.claim_worker(product.clone());
+	let old_claim = runtime.claim_worker(product.clone()).unwrap();
 	let old = views.latest();
 	let _old_owner = open(&old).unwrap();
 	old_claim.release();
@@ -350,11 +403,11 @@ async fn signing_out_revokes_open_workers_and_cancels_pending_starts() {
 	runtime.shutdown_product_workers();
 	assert!(matches!(
 		changes.recv_timeout(Duration::from_secs(5)).unwrap(),
-		Some(NativeWorkerExecutionState::Pending)
+		Some(WorkerState::Pending)
 	));
 	assert!(matches!(
 		changes.recv_timeout(Duration::from_secs(5)).unwrap(),
-		Some(NativeWorkerExecutionState::Idle)
+		Some(WorkerState::Idle)
 	));
 	assert!(changes.recv_timeout(Duration::from_secs(5)).unwrap().is_none());
 	let _closed = runtime.claim_worker(second);
@@ -381,6 +434,35 @@ fn an_attempt_can_only_open_on_its_issuing_host() {
 	assert!(open(&expired).is_err());
 	let _owner = open(&current).unwrap();
 	assert!(open(&current).is_err());
+}
+
+#[tokio::test]
+async fn only_the_issuing_host_resolves_a_workers_materials() {
+	let (first, engine, product) = setup();
+	let (other, other_engine, _) = setup();
+	let _other_claim = other.claim_worker(product.clone());
+	let other_attempt = other_engine.latest();
+	let other_owner = open(&other_attempt).unwrap();
+	let _other_socket = connect(&other_owner).await;
+	assert!(other_attempt.module_started());
+	let _claim = first.claim_worker(product.clone());
+	let attempt = engine.latest();
+	let owner = open(&attempt).unwrap();
+	let _socket = connect(&owner).await;
+	assert!(attempt.module_started());
+	let execution = running(&first, &product).unwrap();
+	let context = latest::RenderContext::PocketCard { card_id: "weather".into() };
+	let (sender, _) = mpsc::channel();
+	assert!(matches!(
+		other.resolve_worker_materials(
+			execution,
+			latest::RendererNode::Nil,
+			context,
+			true,
+			Box::new(sender),
+		),
+		Err(crate::ProductRuntimeError::Denied)
+	));
 }
 
 #[tokio::test]
@@ -461,12 +543,12 @@ async fn ending_a_session_stops_its_attempts_unlocked_and_never_one_still_starti
 
 #[tokio::test]
 async fn a_claimed_worker_stays_pending_until_its_replacement_runs() {
-	use NativeWorkerExecutionState::{Idle, Pending, Running};
+	use WorkerState::{Idle, Pending, Running};
 
 	let (runtime, views, product) = setup();
 	runtime.reload_worker(product.clone());
 	assert!(views.starts.lock().unwrap().is_empty());
-	let claim = runtime.claim_worker(product.clone());
+	let claim = runtime.claim_worker(product.clone()).unwrap();
 	let old = views.latest();
 	let owner = open(&old).unwrap();
 	let (send, receive) = mpsc::channel();
@@ -480,7 +562,7 @@ async fn a_claimed_worker_stays_pending_until_its_replacement_runs() {
 	let update = views.latest();
 	assert!(matches!(next(), Pending), "reload keeps the existing claim");
 	assert!(matches!(
-		owner.publish_chat_action(text_chat_action("old")),
+		owner.worker.as_ref().unwrap().publish_chat_action(text_chat_action("old")),
 		Err(crate::ProductRuntimeError::Closed)
 	));
 	let new_owner = open(&update).unwrap();
@@ -497,6 +579,33 @@ async fn a_claimed_worker_stays_pending_until_its_replacement_runs() {
 	);
 }
 
+/// A socket alone does not make a worker ready.
+///
+/// The host calls a worker only over a connection whose product agreed the codec, so a product
+/// that speaks another one must not be handed renders it cannot decode.
+#[tokio::test]
+async fn a_worker_is_ready_only_once_its_product_handshakes() {
+	let (runtime, views, product) = setup();
+	let _claim = runtime.claim_worker(product.clone());
+	let attempt = views.latest();
+	let owner = open(&attempt).unwrap();
+	assert!(attempt.module_started(), "the first report for a current attempt is accepted");
+	let (mut socket, _) = tokio_tungstenite::connect_async(bridge_url(&owner)).await.unwrap();
+
+	send_handshake(&mut socket, truapi::WIRE_CODEC_VERSION + 1).await;
+	assert_eq!(
+		running(&runtime, &product),
+		None,
+		"a product that refused the codec cannot decode a render"
+	);
+
+	send_handshake(&mut socket, truapi::WIRE_CODEC_VERSION).await;
+	assert!(
+		running(&runtime, &product).is_some(),
+		"a product that agreed the codec can take the host's calls"
+	);
+}
+
 #[tokio::test]
 async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 	for close_newest in [false, true] {
@@ -507,20 +616,18 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 		let owner = attempt
 			.open_execution(ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None })
 			.unwrap();
-		let endpoint = owner.start_ws_bridge(0).unwrap();
-		let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
+		let url = bridge_url(&owner);
 		let (send, receive) = mpsc::channel();
 		let _observing =
 			runtime.observe_worker_execution(product.clone(), Arc::new(Observer(send)));
 		let mut updates =
 			core::iter::from_fn(|| receive.recv_timeout(Duration::from_secs(5)).unwrap());
-		assert!(matches!(updates.next(), Some(NativeWorkerExecutionState::Pending)));
+		assert!(matches!(updates.next(), Some(WorkerState::Pending)));
 		assert!(attempt.module_started());
-		let connect = || tokio_tungstenite::connect_async(url.as_str());
-		let (first, _) = connect().await.unwrap();
-		assert!(matches!(updates.next(), Some(NativeWorkerExecutionState::Running { .. })));
-		let (second, _) = connect().await.unwrap();
-		assert!(matches!(updates.next(), Some(NativeWorkerExecutionState::Running { .. })));
+		let first = dial(&url).await;
+		assert!(matches!(updates.next(), Some(WorkerState::Running { .. })));
+		let second = dial(&url).await;
+		assert!(matches!(updates.next(), Some(WorkerState::Running { .. })));
 		let (mut closing, mut survivor) =
 			if close_newest { (second, first) } else { (first, second) };
 		closing.close(None).await.unwrap();
@@ -536,13 +643,41 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 			"the bridge has closed one of the two sockets",
 		);
 		let execution = running(&runtime, &product).expect("one socket is still live");
-		let _render = render_over(execution.as_ref(), &mut survivor).await;
+		let _render = render_over(&execution, &mut survivor).await;
 		survivor.close(None).await.unwrap();
-		let unavailable =
-			updates.find(|state| !matches!(state, NativeWorkerExecutionState::Running { .. }));
-		assert!(matches!(unavailable, Some(NativeWorkerExecutionState::Pending)));
-		let (_restored, _) = connect().await.unwrap();
-		assert!(matches!(updates.next(), Some(NativeWorkerExecutionState::Running { .. })));
+		let unavailable = updates.find(|state| !matches!(state, WorkerState::Running { .. }));
+		assert!(matches!(unavailable, Some(WorkerState::Pending)));
+		let _restored = dial(&url).await;
+		assert!(matches!(updates.next(), Some(WorkerState::Running { .. })));
 		assert_eq!(views.starts.lock().unwrap().len(), 1);
 	}
+}
+
+#[tokio::test]
+async fn closing_a_held_workers_transport_replaces_it_immediately() {
+	let (runtime, engine, product) = setup();
+	let claim = runtime.claim_worker(product.clone()).unwrap();
+	let first = engine.latest();
+	let owner = open(&first).unwrap();
+	let _socket = connect(&owner).await;
+	assert!(first.module_started());
+	let retired = running(&runtime, &product).unwrap();
+
+	owner.shutdown();
+	let retry = engine.latest();
+	assert_ne!(retry.id(), first.id());
+	owner.shutdown();
+	assert_eq!(engine.stops.lock().unwrap().as_slice(), [first.id()]);
+	assert!(matches!(
+		retired.publish_chat_action(text_chat_action("retired")),
+		Err(crate::ProductRuntimeError::Closed)
+	));
+	let replacement = open(&retry).unwrap();
+	let _socket = connect(&replacement).await;
+	assert!(retry.module_started());
+	assert!(running(&runtime, &product).is_some());
+
+	claim.release();
+	assert!(matches!(runtime.workers().state(&product), crate::WorkerState::Idle));
+	assert_eq!(engine.stops.lock().unwrap().as_slice(), [first.id(), retry.id()]);
 }

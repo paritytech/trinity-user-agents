@@ -9,7 +9,7 @@
 //! single-threaded.
 
 use core::{
-	cell::Cell,
+	cell::RefCell,
 	future::Future,
 	pin::Pin,
 	task::{Context, Poll},
@@ -31,7 +31,6 @@ use crate::platform::{
 };
 use futures::{
 	channel::mpsc,
-	future::{AbortHandle, Abortable},
 	stream::{self, BoxStream, Stream, StreamExt},
 };
 use js_sys::{Array, Function, Reflect, Uint8Array};
@@ -57,7 +56,6 @@ mod workers;
 
 use generated_bridge::JsBridge;
 use stack::{stack_from_js, stack_status_to_js, start_refresh};
-pub(crate) use workers::BoundWorkerOpener;
 
 /// Per-core JS channel: outgoing frames and teardown for one product core.
 struct CoreChannel {
@@ -925,40 +923,24 @@ fn served_product_id(stack: &Stack, name: &str) -> Result<String, JsValue> {
 enum CoreOwner {
 	Host,
 	Standalone(WasmPairingHostRuntime),
-	Worker { attempt: crate::WorkerAttempt, execution: std::sync::Weak<crate::WorkerExecution> },
+	Worker(std::sync::Weak<crate::WorkerExecution>),
 }
 
 struct WasmCoreInner {
 	owner: CoreOwner,
 	core: ProductRuntime,
-	dispose_fn: SendWrapper<Function>,
-	disposed: Cell<bool>,
+	dispose_fn: RefCell<Option<SendWrapper<Function>>>,
+	provider_close_result: RefCell<Option<Result<(), JsValue>>>,
 }
 
 impl WasmCoreInner {
-	fn worker_execution(&self) -> Result<Option<Arc<crate::WorkerExecution>>, JsValue> {
-		let CoreOwner::Worker { execution, .. } = &self.owner else { return Ok(None) };
-		execution
-			.upgrade()
-			.map(Some)
-			.ok_or_else(|| worker_call_error(crate::ProductRuntimeError::Closed))
-	}
-
 	fn close(&self) -> Result<(), JsValue> {
-		if self.disposed.replace(true) {
-			return Ok(());
-		}
-
+		let Some(dispose) = self.dispose_fn.take() else { return Ok(()) };
 		self.core.dispose();
-		match &self.owner {
-			CoreOwner::Worker { attempt, .. } => {
-				attempt.failed("worker transport closed");
-			},
-			CoreOwner::Standalone(host) => host.runtime.workers().shutdown(),
-			CoreOwner::Host => {},
+		if let CoreOwner::Standalone(host) = &self.owner {
+			host.runtime.workers().shutdown();
 		}
-
-		self.dispose_fn.call0(&JsValue::NULL).map(|_| ())
+		dispose.call0(&JsValue::NULL).map(|_| ())
 	}
 }
 
@@ -1681,8 +1663,8 @@ impl WasmProductRuntime {
 			inner: Rc::new(WasmCoreInner {
 				owner,
 				core,
-				dispose_fn: SendWrapper::new(dispose_fn),
-				disposed: Cell::new(false),
+				dispose_fn: RefCell::new(Some(SendWrapper::new(dispose_fn))),
+				provider_close_result: RefCell::new(None),
 			}),
 		}
 	}
@@ -1807,6 +1789,20 @@ impl WasmProductRuntime {
 	/// Tear down the bridge. Invokes the JS-side `dispose` callback so the
 	/// host can drop its end of the wiring.
 	pub fn dispose(&self) -> Result<(), JsValue> {
+		if self.inner.provider_close_result.borrow().is_some() {
+			return Ok(());
+		}
+		if let CoreOwner::Worker(execution) = &self.inner.owner &&
+			self.inner.dispose_fn.borrow().is_some() &&
+			let Some(execution) = execution.upgrade()
+		{
+			// Manager teardown can synchronously close the JS channel on this call.
+			self.inner.provider_close_result.replace(Some(Ok(())));
+			crate::runtime::worker_manager::report_transport_closed(&execution);
+			if let Some(result) = self.inner.provider_close_result.take() {
+				result?;
+			}
+		}
 		self.inner.close()
 	}
 
@@ -1817,55 +1813,6 @@ impl WasmProductRuntime {
 	pub async fn disconnect_session(&self) -> Result<(), JsValue> {
 		self.inner.core.disconnect_session().await;
 		Ok(())
-	}
-
-	/// Start the host-initiated render subscription for one body. `request` is
-	/// a SCALE-encoded `ProductRendererRenderRequest`. `onUpdate` receives each
-	/// replacement tree as a SCALE-encoded `RendererNode`. Exactly one terminal
-	/// follows: `onComplete` when the stream ended with the last tree standing,
-	/// or `onError` when the product could not serve the render and the last
-	/// tree is partial. Rejects when this connection may not render.
-	#[wasm_bindgen(js_name = render)]
-	pub fn render(
-		&self,
-		request: Vec<u8>,
-		on_update: Function,
-		on_complete: Function,
-		on_error: Function,
-	) -> Result<WasmRendererSubscription, JsValue> {
-		let request = decode_worker_call(&request, "render request")?;
-		let stream = match self.inner.worker_execution()? {
-			Some(execution) => execution.render(request),
-			None => self.inner.core.control().render(request),
-		}
-		.map_err(worker_call_error)?;
-		Ok(observe_render(stream, on_update, on_complete, on_error))
-	}
-
-	/// Publish one host-authored Chat action into this connection's action
-	/// stream, buffered until the product subscribes. Takes a SCALE-encoded
-	/// `HostChatActionSubscribeItem`.
-	#[wasm_bindgen(js_name = publishChatAction)]
-	pub fn publish_chat_action(&self, action: Vec<u8>) -> Result<(), JsValue> {
-		let action = decode_worker_call(&action, "chat action")?;
-		match self.inner.worker_execution()? {
-			Some(execution) => execution.publish_chat_action(action),
-			None => self.inner.core.control().publish_chat_action(action),
-		}
-		.map_err(worker_call_error)
-	}
-
-	/// Publish one action triggered inside a product-rendered body, buffered
-	/// until the product subscribes. Takes a SCALE-encoded
-	/// `HostRendererActionSubscribeItem`.
-	#[wasm_bindgen(js_name = publishRendererAction)]
-	pub fn publish_renderer_action(&self, item: Vec<u8>) -> Result<(), JsValue> {
-		let item = decode_worker_call(&item, "renderer action")?;
-		match self.inner.worker_execution()? {
-			Some(execution) => execution.publish_renderer_action(item),
-			None => self.inner.core.control().publish_renderer_action(item),
-		}
-		.map_err(worker_call_error)
 	}
 }
 
@@ -1878,54 +1825,17 @@ fn worker_call_error(error: crate::ProductRuntimeError) -> JsValue {
 	JsValue::from_str(&error.to_string())
 }
 
-fn observe_render(
-	mut stream: truapi::Subscription<RendererNode, truapi::CallError<GenericError>>,
-	on_update: Function,
-	on_complete: Function,
-	on_error: Function,
-) -> WasmRendererSubscription {
-	let on_update = SendWrapper::new(on_update);
-	let on_complete = SendWrapper::new(on_complete);
-	let on_error = SendWrapper::new(on_error);
-	let (abort, registration) = AbortHandle::new_pair();
-	wasm_bindgen_futures::spawn_local(async move {
-		let _ = Abortable::new(
-			async move {
-				while let Some(item) = stream.next().await {
-					match item {
-						Ok(node) => {
-							let bytes = Uint8Array::from(node.encode().as_slice());
-							let _ = on_update.call1(&JsValue::NULL, &bytes);
-						},
-						Err(error) => {
-							let reason = crate::interrupt::interrupt_reason(error);
-							let _ = on_error.call1(&JsValue::NULL, &JsValue::from_str(&reason));
-							return;
-						},
-					}
-				}
-				let _ = on_complete.call0(&JsValue::NULL);
-			},
-			registration,
-		)
-		.await;
-	});
-	WasmRendererSubscription { abort: Some(abort) }
-}
-
-/// Cancellable observation of one render instance. Dropping the handle on the
-/// JS side does not stop the stream; call `cancel`.
+/// Cancellable observation of one render instance. Delivery stops when `cancel`
+/// is called or the handle is freed.
 #[wasm_bindgen]
 pub struct WasmRendererSubscription {
-	abort: Option<AbortHandle>,
+	task: Option<crate::BackgroundTask>,
 }
 
 #[wasm_bindgen]
 impl WasmRendererSubscription {
 	/// Stop delivering renderer updates. Idempotent.
 	pub fn cancel(&mut self) {
-		if let Some(abort) = self.abort.take() {
-			abort.abort();
-		}
+		self.task.take();
 	}
 }

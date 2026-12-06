@@ -10,10 +10,15 @@ use std::{
 
 use truapi::{CallError, Subscription, latest};
 
-use super::{WorkerAttempt, readiness};
+use super::{WorkerAttempt, WorkerFailure, WorkerManager, readiness};
 use crate::{
-	ProductId, ProductRuntimeError, host_core::ConnectionActions,
-	host_logic::session::SessionState, runtime::chat::chat_access_for,
+	BackgroundTask, ProductId, ProductRuntimeError,
+	host_core::ConnectionActions,
+	host_logic::session::SessionState,
+	runtime::{
+		chat::chat_access_for,
+		renderer::{RendererObserver, deliver_render},
+	},
 };
 
 pub trait WorkerSocket: Send + Sync {
@@ -49,6 +54,7 @@ struct Chat {
 }
 
 /// The callable endpoint for one worker attempt, shared by every consumer of its running state.
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct WorkerExecution {
 	revoked: Arc<AtomicBool>,
 	attempt: WorkerAttempt,
@@ -78,6 +84,36 @@ pub fn configure_chat(
 		.get_or_init(|| Chat { session: Arc::downgrade(&session), supported, rooms });
 }
 
+/// Retire the attempt whose engine permanently closed its transport.
+///
+/// Closing during `WorkerEngine::start` also revokes the endpoint before the launch returns.
+pub fn report_transport_closed(execution: &WorkerExecution) {
+	readiness::report_failure(&execution.attempt, WorkerFailure::TransportClosed);
+	close(execution);
+}
+
+/// Revoke an execution and release its registered channels.
+///
+/// Repeated calls leave an already closed endpoint alone.
+pub fn close(execution: &WorkerExecution) {
+	execution.revoked.store(true, Ordering::Release);
+	let (connections, resource) = {
+		let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
+		if endpoint.closed {
+			return;
+		}
+		endpoint.closed = true;
+		(std::mem::take(&mut endpoint.connections), endpoint.transport.take())
+	};
+	execution.actions.close();
+	for socket in connections.into_iter().filter_map(|connection| connection.socket.upgrade()) {
+		socket.dispose();
+	}
+	if let Some(resource) = resource {
+		resource.close();
+	}
+}
+
 impl fmt::Debug for WorkerExecution {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		formatter
@@ -105,6 +141,13 @@ impl WorkerExecution {
 	/// The product served by this execution.
 	pub fn product(&self) -> &ProductId {
 		self.attempt.product()
+	}
+
+	/// Whether `manager` issued the attempt this execution serves.
+	///
+	/// Material services belong to one host, so only that host may resolve this worker's trees.
+	pub fn issued_by(&self, manager: &WorkerManager) -> bool {
+		readiness::belongs_to(&self.attempt, manager)
 	}
 
 	/// Whether this attempt can still receive calls.
@@ -141,6 +184,23 @@ impl WorkerExecution {
 		})
 	}
 
+	/// Deliver this worker's redraws to `observer` until the returned task is dropped.
+	///
+	/// Delivery runs on the issuing host. Returns `Closed` once that host has shut down or
+	/// this attempt is retired, and `NotConnected` while no connection is live.
+	pub fn render_to(
+		&self,
+		request: latest::ProductRendererRenderRequest,
+		observer: Arc<dyn RendererObserver>,
+	) -> Result<BackgroundTask, ProductRuntimeError> {
+		let manager = self.attempt.manager().ok_or(ProductRuntimeError::Closed)?;
+		let stream = self.render(request)?;
+		Ok(manager.spawner.create_task(deliver_render(stream, observer)))
+	}
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
+impl WorkerExecution {
 	/// Deliver a host-authored Chat action, buffering it until the worker subscribes.
 	pub fn publish_chat_action(
 		&self,
@@ -165,15 +225,6 @@ impl WorkerExecution {
 		self.actions.renderer.publish(action.into())
 	}
 
-	/// Deliver a material fallback to the worker that rendered the node.
-	pub fn publish_renderer_failure(
-		&self,
-		item: latest::HostRendererFailureSubscribeItem,
-	) -> Result<(), ProductRuntimeError> {
-		self.check_open()?;
-		self.actions.renderer_failures.publish(item.into())
-	}
-
 	/// Forward the host's room update to this execution's Chat subscribers.
 	pub fn notify_chat_rooms_changed(
 		&self,
@@ -187,6 +238,17 @@ impl WorkerExecution {
 			.ok_or(ProductRuntimeError::Unsupported)?;
 		receiver.notify_rooms_changed(rooms);
 		Ok(())
+	}
+}
+
+impl WorkerExecution {
+	/// Deliver a material fallback to the worker that rendered the node.
+	pub fn publish_renderer_failure(
+		&self,
+		item: latest::HostRendererFailureSubscribeItem,
+	) -> Result<(), ProductRuntimeError> {
+		self.check_open()?;
+		self.actions.renderer_failures.publish(item.into())
 	}
 
 	/// Whether a registered connection can currently receive calls.
@@ -285,26 +347,6 @@ pub fn attach_transport(execution: &WorkerExecution, transport: Arc<dyn WorkerTr
 
 pub fn revocation(execution: &WorkerExecution) -> &Arc<AtomicBool> {
 	&execution.revoked
-}
-
-pub fn close_execution(execution: &WorkerExecution) {
-	execution.revoked.store(true, Ordering::Release);
-	let (connections, resource) = {
-		let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
-		if endpoint.closed {
-			return;
-		}
-		endpoint.closed = true;
-		(std::mem::take(&mut endpoint.connections), endpoint.transport.take())
-	};
-	readiness::connection_changed(&execution.attempt, false, || Some(false));
-	execution.actions.close();
-	for socket in connections.into_iter().filter_map(|connection| connection.socket.upgrade()) {
-		socket.dispose();
-	}
-	if let Some(resource) = resource {
-		resource.close();
-	}
 }
 
 pub fn actions(execution: &WorkerExecution) -> ConnectionActions {
