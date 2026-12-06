@@ -530,8 +530,8 @@ fn connections_to_the_same_chain_are_isolated() {
 fn dropping_a_connection_after_a_panic_under_the_client_lock_does_not_panic() {
 	let state = LightState::new(ConnectionTypes::default(), false);
 	let source = ChainSource::light_client(RELAY_SPEC).build();
-	let connection =
-		block_on(state.connect(RELAY_GENESIS, &source, None)).expect("offline add_chain succeeds");
+	let connection = block_on(state.connect(RELAY_GENESIS, &source, None, true))
+		.expect("offline add_chain succeeds");
 	std::thread::scope(|scope| {
 		let holder = scope.spawn(|| {
 			let _guard = state.inner().lock().expect("not poisoned yet");
