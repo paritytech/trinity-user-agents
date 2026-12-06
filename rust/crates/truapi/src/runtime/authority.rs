@@ -521,7 +521,6 @@ impl From<PaymentTopUpAuthorityError> for truapi::v01::HostPaymentTopUpError {
 		}
 	}
 }
-}
 
 /// Wallet operations a host serves beside product accounts: Chat on the
 /// wallet's Host-owned Chat device, payment top-up, identity refresh and

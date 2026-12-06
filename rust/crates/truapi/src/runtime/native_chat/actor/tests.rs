@@ -11,7 +11,7 @@ use crate::{
 	host_logic::statement_store::decode_verified_statement_data,
 	platform::CoreStorageKey,
 	runtime::{authority::AuthoritySession, services::RuntimeServices},
-	subscription::Spawner,
+	Spawner,
 	test_support::{StubPlatform, core_storage_test_key, wait_until},
 	versioned::IntoLatest,
 };

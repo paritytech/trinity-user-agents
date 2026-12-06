@@ -35,11 +35,11 @@ impl SenderProofProviding for UploadSigner<'_> {
 		require_upload_authorized(self.context, self.product)
 			.await
 			.map_err(|_| HopError::Transport("Chat upload authorization ended".into()))?;
-		let signer = derive_sr25519_hard_path(
-			&self.context.entropy,
-			&["allowance", "bulletin", self.product],
-		)
-		.map_err(|_| HopError::Crypto)?;
+		let signer = self
+			.context
+			.entropy
+			.derive_sr25519_hard_path(&["allowance", "bulletin", self.product])
+			.map_err(|_| HopError::Crypto)?;
 		let submit_timestamp =
 			current_unix_secs().checked_mul(1000).ok_or(HopError::InvalidProgress)?;
 		let payload = hop::sender_proof_payload(data_hash, submit_timestamp);

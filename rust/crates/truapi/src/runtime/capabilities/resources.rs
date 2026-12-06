@@ -1,14 +1,9 @@
 //! Product-facing resources capability adapters.
 
-<<<<<<< ours
-||||||| base
-use crate::platform::{ResourceAllocationReview, UserConfirmationReview};
-=======
 use crate::platform::{
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, ResourceAllocationReview,
 	UserConfirmationReview,
 };
->>>>>>> theirs
 use tracing::instrument;
 use truapi::{
 	CallContext, CallError,
@@ -24,22 +19,17 @@ use truapi::{
 };
 
 use crate::runtime::{
-	AccountHolder, ProductRuntimeHost, authority::AuthorityError, versioning::version,
+	AccountHolder, ProductRuntimeHost,
+	authority::{AuthorityError, AuthoritySession},
+	versioning::version,
 };
 
-<<<<<<< ours
-#[async_trait::async_trait]
-impl<H: AccountHolder> ResourceAllocation for ProductRuntimeHost<H> {
-||||||| base
-#[async_trait::async_trait]
-impl ResourceAllocation for ProductRuntimeHost {
-=======
-impl ProductRuntimeHost {
+impl<H: AccountHolder> ProductRuntimeHost<H> {
 	/// Resolve a durable allowance grant in the product connection's storage,
 	/// never the signing host's (potentially differently scoped) storage.
 	pub(in crate::runtime) async fn require_statement_store_allowance(
 		&self,
-		session: &crate::runtime::authority::AuthoritySession,
+		session: &AuthoritySession,
 		derivation_index: Option<latest::DerivationIndex>,
 	) -> Result<(), String> {
 		let product_id = self.connection.product_id();
@@ -69,7 +59,7 @@ impl ProductRuntimeHost {
 				calling_product_id: product_id.clone(),
 				resources: vec![resource],
 			});
-			let confirmed = match self.confirm(&CallContext::default(), review).await {
+			let confirmed = match self.accounts.confirm(&CallContext::default(), review).await {
 				Ok(()) => true,
 				Err(AuthorityError::Rejected) => false,
 				Err(error) => {
@@ -108,7 +98,7 @@ impl ProductRuntimeHost {
 
 	pub(in crate::runtime) async fn check_statement_store_allowance(
 		&self,
-		session: &crate::runtime::authority::AuthoritySession,
+		session: &AuthoritySession,
 		derivation_index: Option<latest::DerivationIndex>,
 	) -> Result<(), String> {
 		let status = self
@@ -130,9 +120,8 @@ impl ProductRuntimeHost {
 	}
 }
 
-#[truapi::async_trait]
-impl ResourceAllocation for ProductRuntimeHost {
->>>>>>> theirs
+#[async_trait::async_trait]
+impl<H: AccountHolder> ResourceAllocation for ProductRuntimeHost<H> {
 	#[instrument(skip_all, fields(runtime.method = "resource_allocation.request"))]
 	async fn request(
 		&self,
@@ -147,30 +136,6 @@ impl ResourceAllocation for ProductRuntimeHost {
 						reason: "No active session".to_string(),
 					})
 				})?;
-<<<<<<< ours
-				self.accounts.allocate_resources(cx, &session, inner).await.map_err(|error| {
-					match error {
-						AuthorityError::ConfirmationFailed(error) => CallError::HostFailure {
-||||||| base
-				let grant_revision = self.accounts.grant_revision();
-
-				let review = UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
-					calling_product_id: self.connection.product_id().clone(),
-					resources: inner.resources.clone(),
-				});
-				match self.confirm(cx, review).await {
-					Ok(()) => {},
-					Err(AuthorityError::Rejected) => {
-						return Ok(latest::HostRequestResourceAllocationResponse {
-							outcomes: vec![
-								latest::AllocationOutcome::Rejected;
-								inner.resources.len()
-							],
-						});
-					},
-					Err(AuthorityError::ConfirmationFailed(error)) => {
-						return Err(CallError::HostFailure {
-=======
 				let grant_revision = self.accounts.grant_revision();
 
 				let product_id = self.connection.product_id();
@@ -218,37 +183,17 @@ impl ResourceAllocation for ProductRuntimeHost {
 					calling_product_id: product_id.clone(),
 					resources: inner.resources.clone(),
 				});
-				let confirmed = match self.confirm(cx, review).await {
+				let confirmed = match self.accounts.confirm(cx, review).await {
 					Ok(()) => true,
 					Err(AuthorityError::Rejected) => false,
 					Err(AuthorityError::ConfirmationFailed(error)) => {
 						return Err(CallError::HostFailure {
->>>>>>> theirs
 							reason: format!("resource allocation confirmation failed: {error:?}"),
-						},
-						error => CallError::Domain(latest::ResourceAllocationError::Unknown {
-							reason: error.to_string(),
-<<<<<<< ours
-						}),
-					}
-||||||| base
-						}));
+						});
 					},
-				}
-				let cx = remote_authority_context_with_default(
-					cx,
-					RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
-				);
-				remote_authority_call(
-					&cx,
-					self.accounts.allocate_resources(&cx, &session, grant_revision, inner),
-				)
-				.await
-				.map_err(|err| {
-					CallError::Domain(latest::ResourceAllocationError::Unknown {
-						reason: err.to_string(),
-					})
-=======
+					Err(error) => {
+						return Err(CallError::Domain(latest::ResourceAllocationError::Unknown {
+							reason: error.to_string(),
 						}));
 					},
 				};
@@ -295,21 +240,12 @@ impl ResourceAllocation for ProductRuntimeHost {
 						return Err(CallError::Denied);
 					}
 				}
-				let cx = remote_authority_context_with_default(
-					cx,
-					RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
-				);
-				remote_authority_call(
-					&cx,
-					self.accounts.allocate_resources(&cx, &session, grant_revision, inner),
-				)
-				.await
-				.map_err(|err| {
-					CallError::Domain(latest::ResourceAllocationError::Unknown {
-						reason: err.to_string(),
-					})
->>>>>>> theirs
-				})
+				self.accounts
+					.allocate_confirmed_resources(cx, &session, grant_revision, inner)
+					.await
+					.map_err(|error| CallError::Domain(latest::ResourceAllocationError::Unknown {
+						reason: error.to_string(),
+					}))
 			})
 			.await
 	}

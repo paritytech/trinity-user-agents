@@ -7,11 +7,11 @@
 //! The browser core keeps the trait's `NotGranted` defaults: its JavaScript session answers
 //! trait 111 before frames reach the core.
 
-use crate::runtime::ProductRuntimeHost;
+use crate::runtime::{AccountHolder, ProductRuntimeHost};
 
 #[cfg(target_arch = "wasm32")]
-#[truapi::async_trait]
-impl truapi::api::JamPeerTransport for ProductRuntimeHost {}
+#[async_trait::async_trait]
+impl<H: AccountHolder> truapi::api::JamPeerTransport for ProductRuntimeHost<H> {}
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -33,10 +33,10 @@ mod native {
 		},
 	};
 
-	use super::ProductRuntimeHost;
+	use super::{AccountHolder, ProductRuntimeHost};
 
-	#[truapi::async_trait]
-	impl truapi::api::JamPeerTransport for ProductRuntimeHost {
+	#[async_trait::async_trait]
+	impl<H: AccountHolder> truapi::api::JamPeerTransport for ProductRuntimeHost<H> {
 		#[instrument(skip_all, fields(runtime.method = "jam_peer_transport.dial"))]
 		async fn dial(
 			&self,

@@ -195,13 +195,13 @@ impl WalletCoinage {
 		let wallet = self.clone();
 		let context = context.clone();
 		let (tx, rx) = futures::channel::oneshot::channel();
-		(context.services.spawner.clone())(Box::pin(async move {
+		context.services.spawner.clone().spawn(async move {
 			let result = wallet.send_once(&context, intent, transport).await;
 			// Release the store lease before the caller can observe the
 			// result, so closing and reopening the wallet never conflicts.
 			drop(wallet);
 			let _ = tx.send(result);
-		}));
+		});
 		rx.await.map_err(|_| Error::StorageUnavailable)?
 	}
 
@@ -418,7 +418,7 @@ impl WalletCoinage {
 		let journals = self.store.load_operation(&hex::encode(id)).await.map_err(|_| ())?;
 		let parent =
 			journals.iter().find(|entry| entry.operation.is_transfer_receipt()).ok_or(())?;
-		let key_factory = truapi_coinage::CoinKeypairFactory::new(&context.entropy);
+		let key_factory = truapi_coinage::CoinKeypairFactory::new(context.entropy.expose_secret());
 		let references = parent
 			.payload
 			.output_coins
@@ -465,11 +465,11 @@ impl WalletCoinage {
 		let wallet = self.clone();
 		let context = context.clone();
 		let (tx, rx) = futures::channel::oneshot::channel();
-		(context.services.spawner.clone())(Box::pin(async move {
+		context.services.spawner.clone().spawn(async move {
 			let result = wallet.reconcile_once(&context).await;
 			drop(wallet);
 			let _ = tx.send(result);
-		}));
+		});
 		rx.await.map_err(|_| Error::StorageUnavailable)?
 	}
 
@@ -1002,7 +1002,7 @@ fn hash(bytes: &[u8]) -> [u8; 32] {
 
 fn storage_key(context: &NativeChatContext) -> Zeroizing<[u8; 32]> {
 	let mut material = Zeroizing::new(b"truapi/main-purse/encryption/v1".to_vec());
-	context.entropy.encode_to(&mut *material);
+	context.entropy.expose_secret().encode_to(&mut *material);
 	context.session.public_key.encode_to(&mut *material);
 	context.genesis_hash.encode_to(&mut *material);
 	Zeroizing::new(hash(&material))

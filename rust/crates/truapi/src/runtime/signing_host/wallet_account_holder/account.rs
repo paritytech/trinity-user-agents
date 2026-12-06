@@ -53,7 +53,7 @@ use truapi::{
 impl WalletAccountHolder {
 	fn is_lite_person_handle(&self, handle: &ProductAccountId) -> bool {
 		handle.derivation_index == DerivationIndex::Index(1) &&
-			handle.dot_ns_identifier == personhood_product_id(&self.network_suffix)
+			handle.dot_ns_identifier == personhood_product_id(self.network_suffix())
 	}
 
 	fn registered_entropy(
@@ -70,10 +70,7 @@ impl WalletAccountHolder {
 		}
 		if self.is_lite_person_handle(handle) && session.lite_username.is_some() {
 			let legacy = zeroize::Zeroizing::new(
-				crate::host_logic::product_account::derive_lite_person_ring_vrf_entropy(
-					&keys.entropy,
-					"dot",
-				),
+				keys.entropy.derive_lite_person_ring_vrf_entropy("dot"),
 			);
 			if entry.public_key == Some(vrf.member(&legacy)?) {
 				return Ok(legacy);
@@ -104,10 +101,7 @@ impl WalletAccountHolder {
 		}
 		let vrf = vrf::load().await?;
 		let public_key = self.with_keys(&session, |keys| {
-			vrf.member(&crate::host_logic::product_account::derive_lite_person_ring_vrf_entropy(
-				&keys.entropy,
-				"dot",
-			))
+			vrf.member(&keys.entropy.derive_lite_person_ring_vrf_entropy("dot"))
 		})?;
 		if let Some(existing) = self.registered_ring_vrf_entry(&session, &handle).await? &&
 			existing.public_key != Some(public_key)
@@ -142,10 +136,7 @@ impl WalletAccountHolder {
 		let vrf = vrf::load().await?;
 		let migrated = self.with_keys(session, |keys| {
 			let legacy = zeroize::Zeroizing::new(
-				crate::host_logic::product_account::derive_lite_person_ring_vrf_entropy(
-					&keys.entropy,
-					"dot",
-				),
+				keys.entropy.derive_lite_person_ring_vrf_entropy("dot"),
 			);
 			Ok::<_, RingVrfError>(entry.public_key == Some(vrf.member(&legacy)?))
 		})?;

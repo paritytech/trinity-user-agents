@@ -3,16 +3,12 @@
 use std::collections::HashSet;
 
 use crate::platform::ProductId;
-use truapi::latest::{ChainIdentifier, GenericError};
+use truapi::latest::GenericError;
 
 use super::WalletAccountHolder;
 use crate::{
 	host_logic::{
-		features,
-		product_account::{
-			derive_product_keypair, derive_root_keypair_from_entropy, derive_sr25519_hard_path,
-			index_bytes,
-		},
+		product_account::index_bytes,
 	},
 	runtime::{
 		authority::{AccountHolder, AuthorityError},
@@ -63,25 +59,24 @@ impl WalletAccountHolder {
 		let signer = self.personhood_signer(&session).await.map_err(error)?;
 		let (known_labels, products) = self
 			.with_keys(&session, |keys| {
-				let root = derive_root_keypair_from_entropy(&keys.entropy)?;
 				let mut known_labels = AccountLabels::new();
 				let identity = keys.identity_keypair()?.public.to_bytes();
 				known_labels.insert(identity, (None, "Wallet identity / SSO".to_string()));
 				let mut products = Vec::with_capacity(validated_products.len());
 				for product_id in &validated_products {
-					let pgas = derive_product_keypair(&root, product_id, index_bytes(0))?
+					let pgas = keys.entropy.derive_product_keypair(product_id, index_bytes(0))?
 						.public
 						.to_bytes();
-					let bulletin = derive_sr25519_hard_path(
-						&keys.entropy,
-						&["allowance", "bulletin", product_id.as_str()],
-					)?
+					let bulletin = keys
+						.entropy
+						.derive_sr25519_hard_path(&["allowance", "bulletin", product_id.as_str()])?
 					.public
 					.to_bytes();
-					let statement = derive_sr25519_hard_path(
-						&keys.entropy,
-						&["allowance", "statement-store", product_id.as_str()],
-					)?
+					let statement = keys.entropy.derive_sr25519_hard_path(&[
+						"allowance",
+						"statement-store",
+						product_id.as_str(),
+					])?
 					.public
 					.to_bytes();
 					known_labels.insert(
@@ -99,7 +94,7 @@ impl WalletAccountHolder {
 			.map_err(error)?;
 		let guard = || {
 			self.check_identity_activation(activation_id).map_err(|error| error.reason)?;
-			self.require_current_session(&session).map_err(|error| error.to_string())
+			self.require_current_session(&session).map(drop).map_err(|error| error.to_string())
 		};
 		// Read strictly without pruning or rewriting attribution history.
 		guard().map_err(error)?;
@@ -123,7 +118,7 @@ impl WalletAccountHolder {
 			Err(reason) => Err(reason.clone()),
 		};
 		guard().map_err(error)?;
-		let suffix = self.network_suffix.as_bytes();
+		let suffix = self.network_suffix().as_bytes();
 		let (statement_store, pgas_claims, pgas_balances, bulletin_claims, bulletin_quotas) = futures::join!(
 			async {
 				match (&people, &memberships, &labels) {
@@ -172,7 +167,7 @@ impl WalletAccountHolder {
 		Ok(WalletAllowanceSnapshot {
 			schema_version: 1,
 			identity_account_id: context.identity_account_id,
-			network_suffix: self.network_suffix.clone(),
+			network_suffix: self.network_suffix().to_string(),
 			product_ids,
 			statement_store,
 			pgas_claims,
@@ -198,13 +193,7 @@ impl WalletAccountHolder {
 		guard: ActivationGuard<'a>,
 	) -> Result<ReadOnlyChain<'a>, String> {
 		guard()?;
-		let chains = features::supported_chains(self.services.platform.as_ref()).await;
-		guard()?;
-		let genesis = features::genesis_for(
-			&chains.map_err(|error| error.reason)?,
-			ChainIdentifier::AssetHub,
-		)
-		.ok_or_else(|| "Asset Hub is not configured".to_string())?;
+		let genesis = self.services.asset_hub_chain_genesis_hash();
 		let client = self.services.chain.rpc_client("wallet allowance inspection", &genesis).await;
 		guard()?;
 		let rpc =

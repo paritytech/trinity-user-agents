@@ -1015,7 +1015,7 @@ impl AudienceContactsPlatform {
 	}
 }
 
-#[truapi::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for AudienceContactsPlatform {
 	async fn contacts(
 		&self,
@@ -3745,7 +3745,7 @@ struct RecordingProfilePlatform {
 	presented: Mutex<Vec<(String, String)>>,
 }
 
-#[truapi::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::ProfilePlatform for RecordingProfilePlatform {
 	async fn present_profile(
 		&self,
@@ -3768,7 +3768,7 @@ struct RecordingContactProfilePlatform {
 	contacts: Mutex<Vec<(String, crate::platform::PresentedContactProfile)>>,
 }
 
-#[truapi::async_trait]
+#[async_trait::async_trait]
 impl crate::platform::ProfilePlatform for RecordingContactProfilePlatform {
 	async fn present_profile(
 		&self,
@@ -4440,7 +4440,7 @@ fn profile_v2_empty_presentation_is_discarded_after_a_wallet_switch_during_looku
 		release: parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 		account: [u8; 32],
 	}
-	#[truapi::async_trait]
+	#[async_trait::async_trait]
 	impl crate::platform::ContactsPlatform for DelayedContacts {
 		async fn contacts(
 			&self,
@@ -4486,7 +4486,7 @@ fn profile_v2_empty_presentation_is_discarded_after_a_wallet_switch_during_looku
 #[test]
 fn profile_v2_presentation_does_not_expose_host_parse_failures() {
 	struct RejectingProfile;
-	#[truapi::async_trait]
+	#[async_trait::async_trait]
 	impl crate::platform::ProfilePlatform for RejectingProfile {
 		async fn present_profile(
 			&self,
@@ -4541,7 +4541,7 @@ fn a_contact_removed_during_lookup_never_becomes_a_transaction_recipient_or_prof
 		services: std::sync::Weak<RuntimeServices>,
 		account: [u8; 32],
 	}
-	#[truapi::async_trait]
+	#[async_trait::async_trait]
 	impl crate::platform::ContactsPlatform for RemovingContacts {
 		async fn contacts(
 			&self,
@@ -5171,7 +5171,7 @@ fn profile_session_change_clears_and_forgets_a_stationary_peer_avatar() {
 	assert_eq!(avatars.wait_for(2)[1], ("egui-chat.dot".into(), placed_avatars(Vec::new()),));
 	host.test_session_state()
 		.set_session(SessionInfo { public_key: WALLET, ..session_info() });
-	let spawner: crate::subscription::Spawner = Arc::new(futures::executor::block_on);
+	let spawner: crate::Spawner = Arc::new(futures::executor::block_on);
 	host.connection.services.contact_avatars.redraw_owner(owner, &spawner);
 	assert_eq!(avatars.placements().len(), 2);
 }

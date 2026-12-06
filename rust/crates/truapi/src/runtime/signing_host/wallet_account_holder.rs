@@ -125,7 +125,7 @@ impl WalletPersonhoodSigner<'_> {
 			Some((product, revision)) => {
 				self.wallet.require_product_revision(self.session, product, *revision)
 			},
-			None => self.wallet.require_current_session(self.session),
+			None => self.wallet.require_current_session(self.session).map(drop),
 		}
 	}
 
@@ -140,10 +140,10 @@ impl WalletPersonhoodSigner<'_> {
 		}
 		if key_index == 1 &&
 			collection == PersonhoodCollection::LitePeople &&
-			self.wallet.network_suffix != "dot" &&
+			self.wallet.network_suffix() != "dot" &&
 			self.session.lite_username.is_some()
 		{
-			return Ok(Zeroizing::new(derive_lite_person_ring_vrf_entropy(&keys.entropy, "dot")));
+			return Ok(Zeroizing::new(keys.entropy.derive_lite_person_ring_vrf_entropy("dot")));
 		}
 		Err(AuthorityError::Unavailable { reason: "personhood key is unavailable".to_string() })
 	}
@@ -152,7 +152,7 @@ impl WalletPersonhoodSigner<'_> {
 impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 	fn key_count(&self, collection: PersonhoodCollection) -> usize {
 		if collection == PersonhoodCollection::LitePeople &&
-			self.wallet.network_suffix != "dot" &&
+			self.wallet.network_suffix() != "dot" &&
 			self.session.lite_username.is_some()
 		{
 			2
@@ -358,14 +358,14 @@ impl WalletAccountHolder {
 
 	/// The network namespace all wallet-owned derivations use.
 	pub fn network_suffix(&self) -> &str {
-		&self.network_suffix
+		self.services.stack().tld()
 	}
 
 	/// Non-exportable custody material for the host-owned native Chat engine.
 	pub(super) fn native_chat_entropy(
 		&self,
 		session: &AuthoritySession,
-	) -> Result<Zeroizing<Vec<u8>>, AuthorityError> {
+	) -> Result<Arc<RootEntropy>, AuthorityError> {
 		self.with_keys(session, |keys| Ok(keys.entropy.clone()))
 	}
 
@@ -476,13 +476,14 @@ impl WalletAccountHolder {
 }
 
 struct WalletKeys {
-	entropy: RootEntropy,
+	/// Shared, not copied, with the native Chat engine of this activation.
+	entropy: Arc<RootEntropy>,
 	network_suffix: String,
 }
 
 impl WalletKeys {
 	fn new(entropy: RootEntropy, network_suffix: String) -> Self {
-		Self { entropy, network_suffix }
+		Self { entropy: Arc::new(entropy), network_suffix }
 	}
 
 	fn root_public_key(&self) -> Result<[u8; 32], ProductAccountError> {

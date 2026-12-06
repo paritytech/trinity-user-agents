@@ -40,9 +40,12 @@ impl Engine {
 			chain.max_consolidation().await.map_err(|_| Error::NetworkUnavailable)?;
 		let allocator = Arc::new(CoinAllocator::new(store.clone()));
 		let sender = Arc::new(RegularCoinTransferService::new(
-			&context.entropy,
+			context.entropy.expose_secret(),
 			RegularCoinTransferParts {
-				spawner: context.services.spawner.clone(),
+				spawner: {
+					let spawner = context.services.spawner.clone();
+					Arc::new(move |task| spawner.spawn(task))
+				},
 				coins: store.clone(),
 				vouchers: store.clone(),
 				wal: store.clone(),
@@ -56,7 +59,7 @@ impl Engine {
 			},
 		));
 		let claimer = ExternalSecretClaimService::new(
-			&context.entropy,
+			context.entropy.expose_secret(),
 			allocator,
 			store.clone(),
 			store.clone(),
@@ -87,7 +90,7 @@ impl Engine {
 		.map_err(|_| Error::NetworkUnavailable)?;
 		self.recovery.recover().await.map_err(|_| Error::NetworkUnavailable)?;
 		let at = self.chain.finalized_head().await.map_err(|_| Error::NetworkUnavailable)?;
-		let key_factory = CoinKeypairFactory::new(&context.entropy);
+		let key_factory = CoinKeypairFactory::new(context.entropy.expose_secret());
 		let coins = CoinRepository::list(store.as_ref())
 			.await
 			.map_err(|_| Error::StorageUnavailable)?;

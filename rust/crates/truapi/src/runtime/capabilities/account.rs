@@ -32,12 +32,13 @@ use truapi::versioned::{
 
 use crate::{
 	host_internal::permissions::ChatAuthorityConsent,
-	platform::PermissionAuthorizationRequest,
+	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus},
 	runtime::{
 		AccountHolder, ProductRuntimeHost, account_get_authority_error,
 		authority::chat_requires_preimage_submit, product_device_chat_authority_error,
-		ring_vrf_alias_error, ring_vrf_list_error, ring_vrf_proof_error, ring_vrf_register_error,
-		ring_vrf_sign_error, until_cancelled, validate_vrf_transcript, versioning::version,
+		remote_authority_call, remote_authority_context, ring_vrf_alias_error,
+		ring_vrf_list_error, ring_vrf_proof_error, ring_vrf_register_error, ring_vrf_sign_error,
+		validate_vrf_transcript, versioning::version,
 		vrf_call_error,
 	},
 };

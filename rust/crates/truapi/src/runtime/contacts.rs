@@ -145,25 +145,25 @@ impl ContactLabelPlacements {
 	}
 
 	/// Prevent late draws and clear a connection's labels during teardown.
-	pub fn release(&self, runtime: u64, spawner: &crate::subscription::Spawner) {
+	pub fn release(&self, runtime: u64, spawner: &crate::Spawner) {
 		let Some(placement) = self.by_runtime.lock().remove(&runtime) else {
 			return;
 		};
 		placement.closed.store(true, Ordering::Release);
-		spawner(Box::pin(async move { placement.clear(None).await }));
+		spawner.spawn(async move { placement.clear(None).await });
 	}
 
 	/// Clear labels from the preceding wallet session, without erasing newer draws.
-	pub fn session_changed(&self, generation: u64, spawner: &crate::subscription::Spawner) {
+	pub fn session_changed(&self, generation: u64, spawner: &crate::Spawner) {
 		let placements: Vec<_> = self.by_runtime.lock().values().cloned().collect();
 		if placements.is_empty() {
 			return;
 		}
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			for placement in placements {
 				placement.clear(Some(generation)).await;
 			}
-		}));
+		});
 	}
 }
 

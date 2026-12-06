@@ -1457,7 +1457,7 @@ impl HostRuntime<SigningHost> {
 		people_chain_id: [u8; 32],
 		owner: &ProductId,
 	) -> Result<(), v01::GenericError> {
-		self.signing_host
+		self.role
 			.ensure_legacy_lite_person_provider(people_chain_id, owner)
 			.await
 			.map_err(ring_vrf_admin_error)
@@ -1469,7 +1469,7 @@ impl HostRuntime<SigningHost> {
 		product_id: &ProductId,
 		derivation_index: v01::DerivationIndex,
 	) -> Result<(), v01::GenericError> {
-		self.signing_host
+		self.role
 			.prewarm_smart_contract_allowance(product_id, derivation_index)
 			.await
 			.map_err(|error| v01::GenericError { reason: error.to_string() })

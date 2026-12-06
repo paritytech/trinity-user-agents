@@ -79,7 +79,7 @@ impl NativeChatRegistry {
 		drop(recoveries);
 		let registry = self.clone();
 		let spawner = context.services.spawner.clone();
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			let running = Running(active);
 			let _ = Abortable::new(
 				async {
@@ -103,7 +103,7 @@ impl NativeChatRegistry {
 			)
 			.await;
 			drop(running);
-		}));
+		});
 	}
 }
 

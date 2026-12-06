@@ -547,23 +547,17 @@ impl SsoAccountHolderService {
 		}
 		validate_unsigned_statement_signing_payload(&request.payload)
 			.map_err(|error| error.to_string())?;
-		self.confirm(
-			cx,
+		let review =
 			UserConfirmationReview::StatementStoreProductSign(StatementStoreProductSignReview {
 				calling_product_id: Some(calling_product_id.clone()),
 				account: account.clone(),
 				payload: request.payload.clone(),
-			}),
-		)
-		.await?;
-		self.wallet
-			.sign_statement_store_product_payload(
-				cx.account_invocation(Some(&calling_product_id)),
-				account,
-				request.payload,
-			)
-			.await
-			.map_err(|error| error.to_string())
+			});
+		self.confirmed(cx.account_invocation(Some(&calling_product_id)), review, |invocation| {
+			self.wallet.sign_statement_store_product_payload(invocation, account, request.payload)
+		})
+		.await
+		.map_err(|error| error.to_string())
 	}
 
 	/// Execute the same narrow Chat authority operations as local products.

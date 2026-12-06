@@ -63,12 +63,6 @@ use truapi::{
 	},
 };
 
-<<<<<<< ours
-||||||| base
-const ENTROPY: [u8; 16] = [0xAB; 16];
-
-=======
-const ENTROPY: [u8; 16] = [0xAB; 16];
 #[derive(Clone, Copy, Debug)]
 enum AuthorityChange {
 	ClearOtherProduct,
@@ -87,7 +81,7 @@ impl AuthorityChange {
 		Self::Disconnect,
 	];
 
-	async fn apply(self, authority: &SigningHostRole) {
+	async fn apply(self, authority: &SigningHost) {
 		match self {
 			Self::ClearOtherProduct => {
 				authority.clear_product_state(&ProductId::for_test("other.dot")).await.unwrap()
@@ -96,14 +90,17 @@ impl AuthorityChange {
 				.clear_product_state(&ProductId::for_test(" MYAPP.DOT "))
 				.await
 				.unwrap(),
-			Self::Reactivate => authority.activate_local_session(ENTROPY.to_vec()).await.unwrap(),
-			Self::ReplaceWallet => authority.activate_local_session(vec![0xCD; 16]).await.unwrap(),
+			Self::Reactivate => {
+				authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap()
+			},
+			Self::ReplaceWallet => {
+				authority.activate_local_session(RootEntropy::new([0xCD; 16])).await.unwrap()
+			},
 			Self::Disconnect => authority.disconnect().await,
 		}
 	}
 }
 
->>>>>>> theirs
 #[derive(Clone)]
 struct StubRingResolver {
 	/// Holds the next ring validation until the test releases it.
@@ -202,77 +199,8 @@ fn signing_runtime() -> (Arc<RuntimeServices>, Arc<SigningHost>) {
 /// scripted chain.
 fn signing_runtime_with_platform(
 	platform: Arc<dyn Platform>,
-<<<<<<< ours
 ) -> (Arc<RuntimeServices>, Arc<SigningHost>) {
 	signing_runtime_on_asset_hub(platform, crate::test_support::UNSERVED_GENESIS)
-||||||| base
-) -> (Arc<RuntimeServices>, Arc<SigningHostRole>) {
-	signing_runtime_on_asset_hub(platform, [0; 32])
-}
-
-fn signing_runtime_on_asset_hub(
-	platform: Arc<dyn Platform>,
-	asset_hub_chain_genesis_hash: [u8; 32],
-) -> (Arc<RuntimeServices>, Arc<SigningHostRole>) {
-	let config = SigningHostConfig::new(
-		HostInfo {
-			name: "Polkadot Mobile".to_string(),
-			icon: None,
-			version: None,
-			platform: truapi::latest::HostPlatform::Ios,
-		},
-		PlatformInfo::default(),
-		[0; 32],
-		[0xbb; 32],
-		asset_hub_chain_genesis_hash,
-		TEST_NETWORK_SUFFIX.to_string(),
-	)
-	.expect("signing host config is valid");
-	let services = RuntimeServices::new(
-		platform.clone(),
-		config.host.host_info.clone(),
-		config.people_chain_genesis_hash,
-		config.bulletin_chain_genesis_hash,
-		config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-	);
-	let signing_host = SigningHostRole::new(services.clone(), config.network_suffix);
-	(services, signing_host)
-=======
-) -> (Arc<RuntimeServices>, Arc<SigningHostRole>) {
-	signing_runtime_on_asset_hub(platform, [0; 32])
-}
-
-fn signing_runtime_on_asset_hub(
-	platform: Arc<dyn Platform>,
-	asset_hub_chain_genesis_hash: [u8; 32],
-) -> (Arc<RuntimeServices>, Arc<SigningHostRole>) {
-	let config = SigningHostConfig::new(
-		HostInfo {
-			name: "Polkadot Mobile".to_string(),
-			icon: None,
-			version: None,
-			platform: truapi::latest::HostPlatform::Ios,
-		},
-		PlatformInfo::default(),
-		[0; 32],
-		[0xbb; 32],
-		asset_hub_chain_genesis_hash,
-		TEST_NETWORK_SUFFIX.to_string(),
-	)
-	.expect("signing host config is valid");
-	let services = RuntimeServices::new(
-		platform.clone(),
-		config.host.host_info.clone(),
-		config.people_chain_genesis_hash,
-		config.bulletin_chain_genesis_hash,
-		config.asset_hub_chain_genesis_hash,
-		test_spawner(),
-	);
-	let signing_host =
-		SigningHostRole::new(services.clone(), config.network_suffix, config.coinage_instance_id);
-	(services, signing_host)
->>>>>>> theirs
 }
 
 fn product_runtime(
@@ -692,22 +620,11 @@ fn a_request_cannot_substitute_for_the_owners_manifest() {
 }
 
 #[test]
-<<<<<<< ours
 fn a_blessed_product_proves_with_a_context_grant_despite_a_stored_denial() {
 	let proofs = DOORS.map(|door| {
 		let proof = foreign_proof_through_with(door, Some(r#"{"dim2":["context"]}"#), |platform| {
-||||||| base
-fn a_blessed_product_proves_with_a_context_grant_despite_a_stored_denial() {
-	let proof =
-		foreign_proof_through_the_authority_with(Some(r#"{"dim2":["context"]}"#), |platform| {
-=======
-fn a_stored_denial_overrides_a_blessed_products_context_grant() {
-	let proof =
-		foreign_proof_through_the_authority_with(Some(r#"{"dim2":["context"]}"#), |platform| {
->>>>>>> theirs
 			deny_account_access(platform, "dim2.dot", "peopl.dot")
 		});
-<<<<<<< ours
 		(door, proof.map(|_| ()))
 	});
 	assert_eq!(
@@ -715,11 +632,6 @@ fn a_stored_denial_overrides_a_blessed_products_context_grant() {
 		DOORS.map(|door| (door, Ok(()))),
 		"blessed account access ignores the saved denial"
 	);
-||||||| base
-	assert!(proof.is_ok(), "blessed account access ignores the saved denial: {proof:?}");
-=======
-	assert_eq!(proof.err(), Some(RingVrfError::NotAllowlisted));
->>>>>>> theirs
 }
 
 /// A `context` grant covers the identity read, so the two calls agree.
@@ -2194,96 +2106,6 @@ fn approved_auto_signing_product_skips_vrf_confirmation_but_other_product_does_n
 	assert_eq!(reviews[0].calling_product_id, ProductId::for_test("other.dot"));
 }
 
-<<<<<<< ours
-||||||| base
-/// A product reset revokes that product's grant and fences grant work begun
-/// before it, while the wallet session and other products' grants survive.
-#[test]
-fn product_clear_revokes_only_current_activation_grant_and_fences_stale_work() {
-	let platform =
-		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
-	let (services, authority) = signing_runtime_with_platform(platform);
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec())).unwrap();
-	let authority_session = authority.current_session().unwrap();
-	let revision = authority.grants.lifecycle().revision();
-	for product in ["myapp.dot", "other.dot"] {
-		auto_signing::grant_auto_signing(&product_runtime_for(
-			services.clone(),
-			authority.clone(),
-			product,
-		));
-	}
-	let myapp = ProductId::for_test("myapp.dot");
-	let wallet_session = authority.session_state().current().unwrap();
-	let key =
-		futures::executor::block_on(authority.grants.auto_signing_key(&wallet_session, &myapp))
-			.unwrap()
-			.unwrap();
-	let root = derive_root_keypair_from_entropy(&ENTROPY).unwrap();
-	let subtree =
-		crate::host_logic::product_account::derive_product_subtree_keypair(&root, &myapp).unwrap();
-	authority.clear_product_state(&myapp);
-	let current_session = authority.wallet.current_session().unwrap();
-	let own = keeps_auto_signing(&authority, "myapp.dot");
-	let other = keeps_auto_signing(&authority, "other.dot");
-	let stale = futures::executor::block_on(authority.grants.remember_auto_signing_key(
-		&wallet_session,
-		revision,
-		&myapp,
-		subtree.public.to_bytes(),
-		key,
-	));
-	assert_eq!(
-		(current_session.validation_id, own, other, stale),
-		(authority_session.validation_id, false, true, Err(AuthorityError::Disconnected)),
-	);
-}
-
-=======
-/// A product reset revokes that product's grant and fences grant work begun
-/// before it, while the wallet session and other products' grants survive.
-#[test]
-fn product_clear_revokes_only_current_activation_grant_and_fences_stale_work() {
-	let platform =
-		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
-	let (services, authority) = signing_runtime_with_platform(platform);
-	futures::executor::block_on(authority.activate_local_session(ENTROPY.to_vec())).unwrap();
-	let authority_session = authority.current_session().unwrap();
-	let revision = authority.grants.lifecycle().revision();
-	for product in ["myapp.dot", "other.dot"] {
-		auto_signing::grant_auto_signing(&product_runtime_for(
-			services.clone(),
-			authority.clone(),
-			product,
-		));
-	}
-	let myapp = ProductId::for_test("myapp.dot");
-	let wallet_session = authority.session_state().current().unwrap();
-	let key =
-		futures::executor::block_on(authority.grants.auto_signing_key(&wallet_session, &myapp))
-			.unwrap()
-			.unwrap();
-	let root = derive_root_keypair_from_entropy(&ENTROPY).unwrap();
-	let subtree =
-		crate::host_logic::product_account::derive_product_subtree_keypair(&root, &myapp).unwrap();
-	futures::executor::block_on(authority.clear_product_state(&myapp)).unwrap();
-	let current_session = authority.wallet.current_session().unwrap();
-	let own = keeps_auto_signing(&authority, "myapp.dot");
-	let other = keeps_auto_signing(&authority, "other.dot");
-	let stale = futures::executor::block_on(authority.grants.remember_auto_signing_key(
-		&wallet_session,
-		revision,
-		&myapp,
-		subtree.public.to_bytes(),
-		key,
-	));
-	assert_eq!(
-		(current_session.validation_id, own, other, stale),
-		(authority_session.validation_id, false, true, Err(AuthorityError::Disconnected)),
-	);
-}
-
->>>>>>> theirs
 #[test]
 fn auto_signing_grant_does_not_cross_root_identity_replacement() {
 	let platform = Arc::new(StubPlatform {

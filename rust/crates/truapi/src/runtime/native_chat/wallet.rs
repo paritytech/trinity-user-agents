@@ -197,9 +197,9 @@ impl SelectedWallet {
 				let wallet = self.clone();
 				let context = context.clone();
 				let (tx, rx) = oneshot::channel();
-				(context.services.spawner.clone())(Box::pin(async move {
+				context.services.spawner.clone().spawn(async move {
 					let _ = tx.send(wallet.send_native(&context, intent, transport).await);
-				}));
+				});
 				rx.await.map_err(|_| Error::StorageUnavailable)?
 			},
 		}
@@ -463,7 +463,7 @@ impl SelectedWallet {
 		let product = product.to_owned();
 		let minimum = request.amount;
 		let (tx, rx) = oneshot::channel();
-		(context.services.spawner.clone())(Box::pin(async move {
+		context.services.spawner.clone().spawn(async move {
 			let Self::Native { binding, gate } = wallet.as_ref() else { unreachable!() };
 			let _gate = gate.lock().await;
 			let response = binding
@@ -496,7 +496,7 @@ impl SelectedWallet {
 				}
 			});
 			let _ = tx.send(result);
-		}));
+		});
 		rx.await.map_err(|_| top_up_error(Error::StorageUnavailable))?
 	}
 }

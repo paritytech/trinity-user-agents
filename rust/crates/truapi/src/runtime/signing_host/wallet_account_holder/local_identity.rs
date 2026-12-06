@@ -2,16 +2,14 @@
 
 use super::WalletAccountHolder;
 use crate::{
-	host_logic::{
-		attestation, dotns_gateway, features, product_account::derive_lite_person_ring_vrf_entropy,
-	},
+	host_logic::{attestation, dotns_gateway},
 	runtime::{
 		authority::{AuthorityError, AuthoritySession},
 		identity,
 	},
 };
 use serde::Serialize;
-use truapi::latest::{ChainIdentifier, GenericError};
+use truapi::latest::GenericError;
 
 /// Verified metadata for the active network's UID account.
 #[derive(Clone, Debug, Serialize)]
@@ -82,9 +80,7 @@ impl WalletAccountHolder {
 	}
 
 	async fn identity_asset_hub(&self) -> Result<[u8; 32], GenericError> {
-		let chains = features::supported_chains(self.services.platform.as_ref()).await?;
-		features::genesis_for(&chains, ChainIdentifier::AssetHub)
-			.ok_or_else(|| error("Asset Hub is not configured"))
+		Ok(self.services.asset_hub_chain_genesis_hash())
 	}
 
 	async fn identity_signing_contexts(
@@ -170,8 +166,7 @@ impl WalletAccountHolder {
 		// on first use, and its operations below are then synchronous.
 		let vrf = crate::runtime::vrf::load().await.map_err(error)?;
 		self.with_keys(&session, |keys| {
-			let vrf_entropy =
-				derive_lite_person_ring_vrf_entropy(&keys.entropy, &keys.network_suffix);
+			let vrf_entropy = keys.entropy.derive_lite_person_ring_vrf_entropy(&keys.network_suffix);
 			let registration = attestation::build_lite_registration_with(
 				&keys.entropy,
 				&keys.network_suffix,

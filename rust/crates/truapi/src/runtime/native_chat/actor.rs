@@ -27,7 +27,6 @@ use super::{
 use crate::{
 	host_logic::{
 		product_account::*,
-		sso::pairing::derive_identity_chat_private_key,
 		statement_store::{
 			decode_signed_statement, sign_statement_fields, signed_statement_to_scale,
 			statement_fields_from_v01,
@@ -437,20 +436,23 @@ impl NativeChatActor {
 		let store = ChatStateStore::open(context, product, initial).await?;
 		let (index, secret) =
 			store.read(|state| (state.index, Zeroizing::new(state.secret.0))).await?;
-		let root = derive_root_keypair_from_entropy(&context.entropy)
+		let signer = context
+			.entropy
+			.derive_product_keypair(&product_id, index)
 			.map_err(|_| Error::InvalidRequest)?;
-		let signer =
-			derive_product_keypair(&root, &product_id, index).map_err(|_| Error::InvalidRequest)?;
-		let legacy_account = derive_product_keypair(&root, &product_id, index_bytes(0))
+		let legacy_account = context
+			.entropy
+			.derive_product_keypair(&product_id, index_bytes(0))
 			.map_err(|_| Error::InvalidRequest)?
 			.public
 			.to_bytes();
-		let identity_account_id =
-			derive_identity_keypair(&context.entropy, &context.network_suffix)
-				.map_err(|_| Error::InvalidRequest)?
-				.public
-				.to_bytes();
-		let root_secret = Zeroizing::new(derive_identity_chat_private_key(&context.entropy));
+		let identity_account_id = context
+			.entropy
+			.derive_identity_keypair(&context.network_suffix)
+			.map_err(|_| Error::InvalidRequest)?
+			.public
+			.to_bytes();
+		let root_secret = Zeroizing::new(context.entropy.derive_identity_chat_private_key());
 		let device = HostChatDevice::from_secret(signer.public.to_bytes(), *secret);
 		let public = HostNativeChatDevice {
 			identity_account_id,

@@ -43,12 +43,8 @@ use truapi::{
 use crate::{
 	bulletin_lookup::BitswapRpc,
 	chain::CliChainProvider,
-<<<<<<< ours
-	stack_descriptor::Roles,
-||||||| base
-=======
 	chat_files::{self, ChatFiles},
->>>>>>> theirs
+	stack_descriptor::Roles,
 	terminal_ui::{ApprovalKind, SystemEvent, UiHandle},
 };
 
@@ -194,14 +190,8 @@ pub struct CliPlatform {
 	device_storage_path: Option<PathBuf>,
 	state_dir: Mutex<Option<PathBuf>>,
 	pairing_scope: Option<PairingStorageScope>,
-<<<<<<< ours
 	bulletin: BulletinLookup<BitswapRpc>,
-||||||| base
-	bulletin: Arc<BulletinLookup<BitswapRpc>>,
-=======
-	bulletin: Arc<BulletinLookup<BitswapRpc>>,
 	chat_files: ChatFiles,
->>>>>>> theirs
 	next_notification_id: AtomicU32,
 	scheduled_notifications: Arc<Mutex<HashMap<u32, api::HostPushNotificationRequest>>>,
 	approval: Mutex<ApprovalPolicy>,
@@ -285,14 +275,8 @@ impl CliPlatform {
 			device_storage_path,
 			state_dir: Mutex::new(storage.as_ref().map(|paths| paths.state_dir.clone())),
 			pairing_scope: storage.and_then(|paths| paths.pairing_scope),
-<<<<<<< ours
 			bulletin: BulletinLookup::new(Arc::new(bitswap), Arc::new(truapi::time::RealTimer)),
-||||||| base
-			bulletin: Arc::new(BulletinLookup::new(bitswap)),
-=======
-			bulletin: Arc::new(BulletinLookup::new(bitswap)),
 			chat_files: ChatFiles::default(),
->>>>>>> theirs
 			next_notification_id: AtomicU32::new(1),
 			scheduled_notifications: Arc::new(Mutex::new(HashMap::new())),
 			approval: Mutex::new(approval),

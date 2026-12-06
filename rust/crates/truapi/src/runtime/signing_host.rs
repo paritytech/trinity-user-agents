@@ -21,15 +21,19 @@ pub use wallet_account_holder::{LocalIdentity, LocalIdentityContext, WalletAccou
 #[cfg(not(target_arch = "wasm32"))]
 use super::allowances::current_unix_secs;
 use super::{
-	AccountHolder, HostAccounts, HostRole, HostSession, RuntimeServices, authority::AuthorityError,
-	connected_session_ui_info, device_enc_public_key, host_grants::HostGrantStore,
-	product_consent::ProductConsent, ring_vrf_registry::RingVrfRegistryStore,
-	sso_responder_service::SsoResponderService,
+	AccountHolder, HostAccounts, HostRole, HostSession, RuntimeServices,
 	authority::{
-		PaymentTopUpAuthorityError, ProductDeviceChatAuthorityError, ProductDeviceChatAuthorityRequest,
-		WalletServices,
+		AuthorityError, AuthoritySession, PaymentTopUpAuthorityError,
+		ProductDeviceChatAuthorityError, ProductDeviceChatAuthorityRequest, WalletServices,
 	},
-	host_grants::HostGrantGuard,
+	connected_session_ui_info, device_enc_public_key,
+	host_grants::{HostGrantGuard, HostGrantStore},
+	product_consent::ProductConsent,
+	ring_vrf_registry::RingVrfRegistryStore,
+	sso_responder_service::SsoResponderService,
+};
+use crate::host_internal::sso_messages::{
+	OnExistingAllowancePolicy, PaymentTopUpRequest, RingVrfError,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::runtime::statement_allowance;
@@ -49,7 +53,7 @@ const CLOCK_FAILURE_TICK_DELAY: core::time::Duration = core::time::Duration::fro
 #[cfg(test)]
 use crate::platform::Platform;
 use crate::platform::{ProductContext, ProductId};
-use truapi::{CallError, latest};
+use truapi::{CallContext, CallError, latest, v01};
 
 /// A host that holds the wallet locally and answers incoming SSO requests.
 ///
@@ -196,10 +200,12 @@ impl SigningHost {
 		self.wallet.adopt_encryption_secret(secret).await
 	}
 
+	/// The active local identity and the activation it belongs to.
 	pub fn local_identity_context(&self) -> Result<LocalIdentityContext, latest::GenericError> {
 		self.wallet.local_identity_context()
 	}
 
+	/// Fail unless `activation_id` is still the active local activation.
 	pub fn check_identity_activation(
 		&self,
 		activation_id: &str,
@@ -207,6 +213,7 @@ impl SigningHost {
 		self.wallet.check_identity_activation(activation_id)
 	}
 
+	/// Sign the identity backend's auth challenge as the active identity.
 	pub fn local_identity_auth_proof(
 		&self,
 		activation_id: &str,
@@ -215,6 +222,7 @@ impl SigningHost {
 		self.wallet.local_identity_auth_proof(activation_id, challenge)
 	}
 
+	/// The identity backend's Lite registration body for the active identity.
 	pub async fn local_lite_registration_body(
 		&self,
 		activation_id: &str,
@@ -226,17 +234,26 @@ impl SigningHost {
 			.await
 	}
 
+	/// Read the active identity's dotNS usernames again and report them.
 	pub async fn refresh_local_identity(
 		&self,
 		activation_id: &str,
 	) -> Result<LocalIdentity, latest::GenericError> {
 		let identity = self.wallet.refresh_local_identity(activation_id).await?;
 		if let Some(session) = self.wallet.session_state().current() {
-			self.auth_state.connected(&connected_session_ui_info(&session));
+			let device_enc_public_key = self
+				.wallet
+				.device_encryption_secret()
+				.await
+				.map_err(|error| latest::GenericError { reason: error.to_string() })?
+				.map(device_enc_public_key);
+			self.auth_state
+				.connected(&connected_session_ui_info(&session, device_enc_public_key));
 		}
 		Ok(identity)
 	}
 
+	/// Read finalized allowance state for this activation; never allocate or sign.
 	pub async fn get_wallet_allowance_snapshot(
 		&self,
 		activation_id: &str,
@@ -341,7 +358,7 @@ impl SigningHost {
 			session_valid,
 			chat_session_granted,
 			network_suffix: self.wallet.network_suffix().to_string(),
-			genesis_hash: self.services.people_chain_genesis_hash,
+			genesis_hash: self.services.people_chain_genesis_hash(),
 			coinage_instance_id: self.coinage_instance_id,
 		})
 	}
@@ -409,8 +426,7 @@ impl SigningHost {
 			)
 			.await
 			.map_err(|error| AuthorityError::Unknown { reason: error.to_string() })?;
-		self.wallet.require_current_session(&session)
-	}
+		self.wallet.require_current_session(&session).map(drop)
 	}
 }
 

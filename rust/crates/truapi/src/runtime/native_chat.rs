@@ -29,7 +29,6 @@ use truapi::latest::{
 	HostProductDeviceChatError as ChatError, HostProductDeviceChatRequest as Request,
 	HostProductDeviceChatResponse as Response,
 };
-use zeroize::Zeroizing;
 
 use super::{authority::AuthoritySession, services::RuntimeServices};
 use actor::NativeChatActor;
@@ -66,7 +65,7 @@ pub struct NativeChatContactsSnapshot {
 pub(crate) struct NativeChatContext {
 	pub(crate) services: Arc<RuntimeServices>,
 	pub(crate) session: AuthoritySession,
-	pub(crate) entropy: Zeroizing<Vec<u8>>,
+	pub(crate) entropy: Arc<crate::host_logic::root_entropy::RootEntropy>,
 	pub(crate) session_valid: Arc<dyn Fn() -> bool + Send + Sync>,
 	/// Whether the user allowed Chat for a product for this session only.
 	pub(crate) chat_session_granted: Arc<dyn Fn(&ProductId) -> bool + Send + Sync>,
@@ -231,12 +230,12 @@ impl NativeChatRegistry {
 		let product = product.as_str().to_owned();
 		let spawner = context.services.spawner.clone();
 		let (send, receive) = oneshot::channel();
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			// Product revocation does not abandon accepted wallet custody.
 			registry.resume_wallet_recovery(context.clone());
 			let result = registry.forget_product_owned(&context, &product).await;
 			let _ = send.send(result);
-		}));
+		});
 		receive.await.unwrap_or(Err(ChatError::StorageUnavailable))
 	}
 
@@ -272,7 +271,7 @@ impl NativeChatRegistry {
 	pub(crate) fn relay_profile_disclosure(&self, context: NativeChatContext) {
 		let registry = self.clone();
 		let spawner = context.services.spawner.clone();
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			let wallet = (context.session.public_key, context.genesis_hash);
 			let cache = registry.state.cache.lock().clone();
 			let chats: Vec<_> = cache
@@ -286,7 +285,7 @@ impl NativeChatRegistry {
 			for chat in chats {
 				chat.relay_profile_reference(&context).await;
 			}
-		}));
+		});
 	}
 
 	/// The name to show for `peer`, a contact of `product`'s Chat: the one
@@ -375,10 +374,10 @@ impl NativeChatRegistry {
 		let owned = self.clone();
 		let spawner = context.services.spawner.clone();
 		let (send, receive) = oneshot::channel();
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			let result = owned.execute_owned(context, calling_product_id.into(), request).await;
 			let _ = send.send(result);
-		}));
+		});
 		receive.await.unwrap_or(Err(ChatError::StorageUnavailable))
 	}
 

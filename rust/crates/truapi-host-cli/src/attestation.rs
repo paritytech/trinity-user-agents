@@ -22,7 +22,7 @@ use std::{
 };
 use tracing::{debug, warn};
 use truapi::{
-	LocalIdentityContext, SigningHostRuntime,
+	HostRuntime, LocalIdentityContext, SigningHost,
 	host_logic::{
 		attestation::{
 			SIGNING_CONTEXT_CONSTANT, SigningContexts, build_lite_registration,
@@ -30,16 +30,7 @@ use truapi::{
 		},
 		dotns_gateway::{MAX_BASE_LABEL_LEN, MIN_PERSON_LABEL_LEN, is_registrable_full_label},
 		product_account::{
-<<<<<<< ours
-			ProductAccountError, SR25519_SIGNING_CONTEXT, personhood_product_id,
-			product_public_key_to_address,
-||||||| base
-			ProductAccountError, SR25519_SIGNING_CONTEXT, derive_identity_keypair,
-			derive_root_keypair_from_entropy, identity_product_id, product_public_key_to_address,
-=======
-			ProductAccountError, derive_identity_keypair, derive_root_keypair_from_entropy,
-			identity_product_id, product_public_key_to_address,
->>>>>>> theirs
+			ProductAccountError, personhood_product_id, product_public_key_to_address,
 		},
 		root_entropy::RootEntropy,
 	},
@@ -93,8 +84,8 @@ struct BackendToken {
 
 /// The same backend handshake serves one-shot commands and a fenced Host session.
 enum BackendAuth<'a> {
-	Entropy { entropy: &'a [u8], network_suffix: &'a str },
-	Session { runtime: &'a SigningHostRuntime, context: LocalIdentityContext },
+	Entropy { entropy: &'a RootEntropy, network_suffix: &'a str },
+	Session { runtime: &'a HostRuntime<SigningHost>, context: LocalIdentityContext },
 }
 
 impl BackendAuth<'_> {
@@ -115,7 +106,8 @@ impl BackendAuth<'_> {
 		self.ensure_current()?;
 		match self {
 			Self::Entropy { entropy, network_suffix } => {
-				Ok(derive_identity_keypair(entropy, network_suffix)
+				Ok(entropy
+					.derive_identity_keypair(network_suffix)
 					.map_err(BackendIdentityDerivationError::from)?
 					.public
 					.to_bytes())
@@ -162,30 +154,9 @@ impl BackendAuth<'_> {
 async fn backend_token(
 	client: &reqwest::Client,
 	backend_base: &str,
-<<<<<<< ours
-	auth_entropy: &RootEntropy,
-	network_suffix: &str,
-||||||| base
-	auth_entropy: &[u8],
-	network_suffix: &str,
-=======
 	auth: &BackendAuth<'_>,
->>>>>>> theirs
 ) -> Result<BackendToken> {
-<<<<<<< ours
-	let auth_client_id = auth_entropy
-		.derive_identity_keypair(network_suffix)
-		.map_err(BackendIdentityDerivationError::from)?
-		.public
-		.to_bytes();
-||||||| base
-	let auth_client_id = derive_identity_keypair(auth_entropy, network_suffix)
-		.map_err(BackendIdentityDerivationError::from)?
-		.public
-		.to_bytes();
-=======
 	let auth_client_id = auth.client_id()?;
->>>>>>> theirs
 	if let Ok(token) = std::env::var(IDENTITY_BACKEND_TOKEN_ENV) &&
 		!token.trim().is_empty()
 	{
@@ -243,15 +214,7 @@ fn evict_rejected_backend_token(backend_base: &str, auth_client_id: &[u8; 32], r
 async fn mint_backend_token(
 	client: &reqwest::Client,
 	backend_base: &str,
-<<<<<<< ours
-	auth_entropy: &RootEntropy,
-	network_suffix: &str,
-||||||| base
-	auth_entropy: &[u8],
-	network_suffix: &str,
-=======
 	auth: &BackendAuth<'_>,
->>>>>>> theirs
 ) -> Result<String> {
 	let url = format!("{backend_base}/auth/challenges");
 	let body: Value = client
@@ -271,23 +234,6 @@ async fn mint_backend_token(
 		.to_string();
 	let challenge_bytes = BASE64.decode(&challenge).context("challenge is not valid base64")?;
 
-<<<<<<< ours
-	let keypair = auth_entropy
-		.derive_identity_keypair(network_suffix)
-		.map_err(BackendIdentityDerivationError::from)?;
-	let client_id = keypair.public.to_bytes();
-
-	// The proof signs SHA256(challenge || clientId || SHA256(body)). It must
-	// cover the exact bytes the request carries, so the body is serialized once.
-||||||| base
-	let keypair = derive_identity_keypair(auth_entropy, network_suffix)
-		.map_err(BackendIdentityDerivationError::from)?;
-	let client_id = keypair.public.to_bytes();
-
-	// The proof signs SHA256(challenge || clientId || SHA256(body)). It must
-	// cover the exact bytes the request carries, so the body is serialized once.
-=======
->>>>>>> theirs
 	let payload = b"{}";
 	let (client_id, proof) = auth.sign_challenge(&challenge_bytes)?;
 
@@ -323,15 +269,7 @@ async fn mint_backend_token(
 async fn send_with_backend_auth<F>(
 	client: &reqwest::Client,
 	backend_base: &str,
-<<<<<<< ours
-	auth_entropy: &RootEntropy,
-	network_suffix: &str,
-||||||| base
-	auth_entropy: &[u8],
-	network_suffix: &str,
-=======
 	auth: &BackendAuth<'_>,
->>>>>>> theirs
 	request: F,
 ) -> Result<reqwest::Response>
 where
@@ -512,9 +450,8 @@ pub async fn registered_lite_username(network: &Stack, entropy: &RootEntropy) ->
 		.context("attested signer has no dotNS lite username")
 }
 
-<<<<<<< ours
-/// Resolve an existing full-person or Lite dotNS identity when one exists.
-/// An unlabeled account is a valid result and can still back a local session.
+/// Resolve the optional dotNS mirror for an existing full-person or Lite signer.
+/// Import inspection separately falls back to the backend's exact identity record.
 pub async fn lookup_registered_username(
 	network: &Stack,
 	entropy: &RootEntropy,
@@ -522,19 +459,6 @@ pub async fn lookup_registered_username(
 	let identity = entropy
 		.derive_identity_keypair(network.tld())
 		.map_err(IdentityDerivationError::from)?;
-||||||| base
-/// Resolve an existing full-person or Lite dotNS identity when one exists.
-/// An unlabeled account is a valid result and can still back a local session.
-pub async fn lookup_registered_username(network: &Stack, entropy: &[u8]) -> Result<Option<String>> {
-	let identity =
-		derive_identity_keypair(entropy, network.tld()).map_err(IdentityDerivationError::from)?;
-=======
-/// Resolve the optional dotNS mirror for an existing full-person or Lite signer.
-/// Import inspection separately falls back to the backend's exact identity record.
-pub async fn lookup_registered_username(network: &Stack, entropy: &[u8]) -> Result<Option<String>> {
-	let identity =
-		derive_identity_keypair(entropy, network.tld()).map_err(IdentityDerivationError::from)?;
->>>>>>> theirs
 	let mut reader = AssetHubReader::connect(network).await?;
 	let identity = reader.dotns_identity(&identity.public.to_bytes()).await?;
 	Ok(identity.map(|identity| identity.primary_username().to_owned()))
@@ -559,14 +483,14 @@ struct UsernameSearchItem {
 /// A runtime-local provider: secrets stay in the active signing Host, and a
 /// weak reference avoids a provider/runtime ownership cycle.
 pub struct CliIdentityBackendHost {
-	runtime: Weak<SigningHostRuntime>,
+	runtime: Weak<HostRuntime<SigningHost>>,
 	people_genesis: [u8; 32],
 	backend_base: String,
 	client: reqwest::Client,
 }
 
 impl CliIdentityBackendHost {
-	pub fn new(runtime: &Arc<SigningHostRuntime>, network: &Stack) -> Result<Self> {
+	pub fn new(runtime: &Arc<HostRuntime<SigningHost>>, network: &Stack) -> Result<Self> {
 		Ok(Self {
 			runtime: Arc::downgrade(runtime),
 			people_genesis: network.genesis().people,

@@ -569,6 +569,7 @@ fn decode_grant(resource: SsoAllocatedResource) -> Result<AccountGrant, Authorit
 			Allowance::Bulletin(BulletinAllowanceKey::from_secret_bytes(slot_account_key)?),
 		),
 		SsoAllocatedResource::SmartContractAllowance => AccountGrant::SmartContract,
+		SsoAllocatedResource::ProductStatementStoreAllowance => AccountGrant::ProductStatementStore,
 		SsoAllocatedResource::AutoSigning { product_root_private_key, ring_vrf_domain_entropy } => {
 			AccountGrant::AutoSigning(AutoSigningKey::from_parts(
 				product_root_private_key,

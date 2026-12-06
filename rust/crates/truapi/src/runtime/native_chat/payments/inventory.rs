@@ -10,6 +10,7 @@
 //! batch's imported records, counters, and progress one atomic transaction.
 //! An absent database is unscanned, not proof of an empty purse.
 
+use crate::host_logic::root_entropy::RootEntropy;
 use std::sync::Arc;
 
 use parity_scale_codec::{Decode, DecodeAll, Encode};
@@ -19,7 +20,6 @@ use truapi_coinage::{
 	VoucherKeypairFactory, VoucherLocalState, VoucherOnChainQueryService, VoucherPrivacyLevel,
 	VoucherRemoteState, members::RingPosition,
 };
-use zeroize::Zeroizing;
 
 use crate::runtime::{coinage_chain::HostCoinageChain, coinage_store::HostCoinageStore};
 
@@ -168,11 +168,11 @@ struct QueryScan {
 impl QueryScan {
 	fn new(
 		chain: Arc<HostCoinageChain>,
-		entropy: Zeroizing<Vec<u8>>,
+		entropy: Arc<RootEntropy>,
 		crypto: Arc<dyn VoucherCryptography>,
 	) -> Self {
-		let coin_keys = CoinKeypairFactory::new(&entropy);
-		let voucher_keys = Arc::new(VoucherKeypairFactory::new(&entropy));
+		let coin_keys = CoinKeypairFactory::new(entropy.expose_secret());
+		let voucher_keys = Arc::new(VoucherKeypairFactory::new(entropy.expose_secret()));
 		// Factories own zeroize-on-drop key material; no entropy crosses RPC.
 		drop(entropy);
 		let public_key_provider = {
@@ -265,7 +265,7 @@ impl QueryScan {
 pub(super) async fn refresh_or_resume(
 	store: Arc<HostCoinageStore>,
 	chain: Arc<HostCoinageChain>,
-	entropy: Zeroizing<Vec<u8>>,
+	entropy: Arc<RootEntropy>,
 	voucher_crypto: Arc<dyn VoucherCryptography>,
 	now_ms: i64,
 ) -> Result<InventoryScanOutcome, String> {

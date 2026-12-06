@@ -989,7 +989,7 @@ fn pool(
 		.checked_sub(used)
 		.ok_or_else(|| "occupied slots exceed the runtime limit".to_string())?;
 	Ok(AllowancePool {
-		collection: collection.metadata_variant().to_string(),
+		collection: collection.to_string(),
 		membership: if member { "verified" } else { "not-found" },
 		selected: member && selected,
 		limit,

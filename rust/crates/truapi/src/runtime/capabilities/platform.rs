@@ -532,7 +532,7 @@ impl<H: AccountHolder> Locale for ProductRuntimeHost<H> {
 // Scheduling belongs to the platform; receiving belongs to its sole resident
 // engine or explicitly forwarded external owner, never to a product lifetime.
 
-impl ProductRuntimeHost {
+impl<H: AccountHolder> ProductRuntimeHost<H> {
 	async fn forwarded_receiving<R: Decode>(
 		&self,
 		action: u8,

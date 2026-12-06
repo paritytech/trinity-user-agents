@@ -372,7 +372,7 @@ impl RegularTransferSubmitter for HostCoinageChain {
 		let person = self.person_proof(&rpc, &snapshot).await?;
 		self.ensure_session()?;
 		let provider = BandersnatchRingProofProvider::new(
-			&self.inner.entropy,
+			self.inner.entropy.expose_secret(),
 			self.inner.crypto.clone(),
 			person,
 		);

@@ -23,21 +23,10 @@ use std::{
 };
 
 use crate::platform::{
-<<<<<<< ours
-	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, HostInfo, JsonRpcConnection,
-	PairingHostConfig, PlatformInfo, ProductContext, ProductId, ProductIdError, ProviderError,
-	RuntimeConfigValidationError, Stack, StackRefresh,
-||||||| base
-	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, GamePlatform, HostInfo,
-	JsonRpcConnection, PairingHostConfig, PermissionStatusHost, PlatformInfo, PocketPlatform,
-	ProductContext, ProductId, ProductIdError, ProviderError, RuntimeConfigValidationError,
-	ScannerPlatform,
-=======
 	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, GamePlatform, HopProvider,
 	HostInfo, JsonRpcConnection, PairingHostConfig, PermissionStatusHost, PlatformInfo,
 	PocketPlatform, ProductContext, ProductId, ProductIdError, ProfilePlatform, ProviderError,
-	RuntimeConfigValidationError, ScannerPlatform,
->>>>>>> theirs
+	RuntimeConfigValidationError, ScannerPlatform, Stack, StackRefresh,
 };
 #[cfg(feature = "wasm-signing-host")]
 use crate::platform::{CoinageWalletHost, IdentityBackendHost, SigningHostConfig};
@@ -65,14 +54,10 @@ use crate::{
 };
 
 mod generated_bridge;
-<<<<<<< ours
 mod stack;
-||||||| base
-=======
 mod receiving;
 
 pub use receiving::WasmNotificationReceiver;
->>>>>>> theirs
 
 use generated_bridge::JsBridge;
 use stack::{stack_from_js, stack_status_to_js, start_refresh};
@@ -160,6 +145,15 @@ impl WasmPlatform {
 		self.bridge.has_contacts().then(|| self.clone() as Arc<dyn ContactsPlatform>)
 	}
 
+	fn profile(self: &Arc<Self>) -> Option<Arc<dyn ProfilePlatform>> {
+		self.bridge.has_profile().then(|| self.clone() as Arc<dyn ProfilePlatform>)
+	}
+
+	#[cfg(feature = "wasm-signing-host")]
+	fn native_wallet(self: &Arc<Self>) -> Option<Arc<dyn CoinageWalletHost>> {
+		self.bridge.has_coinage_wallet().then(|| self.clone() as Arc<dyn CoinageWalletHost>)
+	}
+
 	fn install_on<Role>(
 		self: &Arc<Self>,
 		runtime: &HostRuntime<Role>,
@@ -174,6 +168,9 @@ impl WasmPlatform {
 		if self.bridge.has_game() {
 			runtime.set_game_platform(self.clone());
 		}
+		if let Some(profile) = self.profile() {
+			runtime.set_profile_platform(profile);
+		}
 		if self.bridge.has_scanner() {
 			runtime.set_scanner_platform(self.clone());
 		}
@@ -187,97 +184,6 @@ impl ChainProvider for WasmPlatform {
 		&self,
 		genesis_hash: [u8; 32],
 	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
-<<<<<<< ours
-		let chain_connect = self.bridge.chain_connect.clone();
-		let chain_connect = SendWrapper::new(chain_connect);
-		SendWrapper::new(async move {
-			let (response_tx, response_rx) = mpsc::unbounded::<String>();
-			let responses_close = response_tx.clone();
-			let on_response = Closure::wrap(Box::new(move |json: JsValue| {
-				// The host must hand back JSON-RPC frames as strings. Drop (and
-				// log) non-string values rather than forwarding an empty frame
-				// that would desync request/response correlation.
-				match json.as_string() {
-					Some(s) => {
-						let _ = response_tx.unbounded_send(s);
-					},
-					None => web_sys::console::error_1(&JsValue::from_str(
-						"chainConnect onResponse expected a JSON string; dropping non-string value",
-					)),
-				}
-			}) as Box<dyn FnMut(JsValue)>);
-
-			let genesis_arg = JsValue::from_str(&format!("0x{}", hex::encode(genesis_hash)));
-			let returned = chain_connect
-				.call2(&JsValue::NULL, &genesis_arg, on_response.as_ref().unchecked_ref())
-				.map_err(|err| host_error(js_to_string(err)))?;
-			let resolved = await_optional_promise(returned).await.map_err(host_error)?;
-			if resolved.is_null() || resolved.is_undefined() {
-				return Err(host_error("chainConnect returned no connection".into()));
-			}
-			let send_fn = Reflect::get(&resolved, &JsValue::from_str("send"))
-				.map_err(|_| host_error("chainConnect must return { send, close }".into()))?
-				.dyn_into::<Function>()
-				.map_err(|_| host_error("chainConnect.send must be a function".into()))?;
-			let close_fn = Reflect::get(&resolved, &JsValue::from_str("close"))
-				.map_err(|_| host_error("chainConnect.close must be a function".into()))?
-				.dyn_into::<Function>()
-				.map_err(|_| host_error("chainConnect.close must be a function".into()))?;
-
-			Ok(Box::new(JsCallbackJsonRpcConnection {
-				send_fn: SendWrapper::new(send_fn),
-				close_fn: SendWrapper::new(close_fn),
-				closed: AtomicBool::new(false),
-				_on_response: SendWrapper::new(on_response),
-				responses_close,
-				response_rx: std::sync::Mutex::new(Some(response_rx)),
-			}) as Box<dyn JsonRpcConnection>)
-		})
-||||||| base
-		let chain_connect = self.bridge.chain_connect.clone();
-		let chain_connect = SendWrapper::new(chain_connect);
-		SendWrapper::new(async move {
-			let (response_tx, response_rx) = mpsc::unbounded::<String>();
-			let on_response = Closure::wrap(Box::new(move |json: JsValue| {
-				// The host must hand back JSON-RPC frames as strings. Drop (and
-				// log) non-string values rather than forwarding an empty frame
-				// that would desync request/response correlation.
-				match json.as_string() {
-					Some(s) => {
-						let _ = response_tx.unbounded_send(s);
-					},
-					None => web_sys::console::error_1(&JsValue::from_str(
-						"chainConnect onResponse expected a JSON string; dropping non-string value",
-					)),
-				}
-			}) as Box<dyn FnMut(JsValue)>);
-
-			let genesis_arg = JsValue::from_str(&format!("0x{}", hex::encode(genesis_hash)));
-			let returned = chain_connect
-				.call2(&JsValue::NULL, &genesis_arg, on_response.as_ref().unchecked_ref())
-				.map_err(|err| host_error(js_to_string(err)))?;
-			let resolved = await_optional_promise(returned).await.map_err(host_error)?;
-			if resolved.is_null() || resolved.is_undefined() {
-				return Err(host_error("chainConnect returned no connection".into()));
-			}
-			let send_fn = Reflect::get(&resolved, &JsValue::from_str("send"))
-				.map_err(|_| host_error("chainConnect must return { send, close }".into()))?
-				.dyn_into::<Function>()
-				.map_err(|_| host_error("chainConnect.send must be a function".into()))?;
-			let close_fn = Reflect::get(&resolved, &JsValue::from_str("close"))
-				.map_err(|_| host_error("chainConnect.close must be a function".into()))?
-				.dyn_into::<Function>()
-				.map_err(|_| host_error("chainConnect.close must be a function".into()))?;
-
-			Ok(Box::new(JsCallbackJsonRpcConnection {
-				send_fn: SendWrapper::new(send_fn),
-				close_fn: SendWrapper::new(close_fn),
-				closed: AtomicBool::new(false),
-				_on_response: SendWrapper::new(on_response),
-				response_rx: std::sync::Mutex::new(Some(response_rx)),
-			}) as Box<dyn JsonRpcConnection>)
-		})
-=======
 		connect_js_rpc(self.bridge.chain_connect.clone(), genesis_hash, None).await
 	}
 }
@@ -292,7 +198,6 @@ impl HopProvider for WasmPlatform {
 			&self.bridge.allowed_hop_endpoints,
 			vec![Uint8Array::from(bulletin_genesis_hash.as_slice()).into()],
 		)
->>>>>>> theirs
 		.await
 		.map_err(GenericError::from)?;
 		decode_bytes(encoded, "encoded HOP endpoint list did not decode")
@@ -478,15 +383,8 @@ struct JsCallbackJsonRpcConnection {
 	/// Closure must outlive the connection so JS keeps a live ref to the
 	/// response sink. Dropped together with the rest of the struct.
 	_on_response: SendWrapper<Closure<dyn FnMut(JsValue)>>,
-<<<<<<< ours
-	/// Sender half of the responses channel, kept to end the stream when a
-	/// send fails.
-	responses_close: mpsc::UnboundedSender<String>,
-||||||| base
-=======
 	_on_closed: SendWrapper<Closure<dyn FnMut()>>,
 	response_tx: mpsc::UnboundedSender<String>,
->>>>>>> theirs
 	response_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<String>>>,
 }
 
@@ -497,20 +395,11 @@ impl JsonRpcConnection for JsCallbackJsonRpcConnection {
 		}
 		let arg = JsValue::from_str(&request);
 		if let Err(err) = self.send_fn.call1(&JsValue::NULL, &arg) {
-<<<<<<< ours
-			web_sys::console::error_1(&err);
-			// The request is lost, so end the response stream and let the
-			// client fail what it is still waiting on.
-			self.responses_close.close_channel();
-||||||| base
-			web_sys::console::error_1(&err);
-=======
 			if self.private_rpc {
 				web_sys::console::error_1(&JsValue::from_str("HOP send failed"));
 			} else {
 				web_sys::console::error_1(&err);
 			}
->>>>>>> theirs
 			self.close();
 		}
 	}
@@ -814,17 +703,6 @@ fn signing_host_config_from_js(
 ) -> Result<SigningHostConfig, JsValue> {
 	let host = get_required_object(value, "host", "runtimeConfig.host")?;
 	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
-<<<<<<< ours
-	SigningHostConfig::new(
-||||||| base
-	let people = get_required_object(value, "people", "runtimeConfig.people")?;
-	let bulletin = get_required_object(value, "bulletin", "runtimeConfig.bulletin")?;
-	let asset_hub = get_required_object(value, "assetHub", "runtimeConfig.assetHub")?;
-	let network_suffix =
-		get_required_string_at(value, "networkSuffix", "runtimeConfig.networkSuffix")?;
-
-	SigningHostConfig::new(
-=======
 	let people = get_required_object(value, "people", "runtimeConfig.people")?;
 	let bulletin = get_required_object(value, "bulletin", "runtimeConfig.bulletin")?;
 	let asset_hub = get_required_object(value, "assetHub", "runtimeConfig.assetHub")?;
@@ -832,7 +710,6 @@ fn signing_host_config_from_js(
 		get_required_string_at(value, "networkSuffix", "runtimeConfig.networkSuffix")?;
 
 	let mut config = SigningHostConfig::new(
->>>>>>> theirs
 		HostInfo {
 			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
 			icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
@@ -970,7 +847,6 @@ fn get_optional_string_at(
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a string")))
 }
 
-<<<<<<< ours
 fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Option<bool>, JsValue> {
 	let property = Reflect::get(value, &JsValue::from_str(name))?;
 	if property.is_null() || property.is_undefined() {
@@ -980,8 +856,8 @@ fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Optio
 		.as_bool()
 		.map(Some)
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a boolean")))
-||||||| base
-=======
+}
+
 #[cfg(feature = "wasm-signing-host")]
 fn get_optional_u32_at(value: &JsValue, name: &str, path: &str) -> Result<Option<u32>, JsValue> {
 	let property = Reflect::get(value, &JsValue::from_str(name))?;
@@ -995,7 +871,6 @@ fn get_optional_u32_at(value: &JsValue, name: &str, path: &str) -> Result<Option
 		})
 		.map(|number| Some(number as u32))
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be an unsigned 32-bit integer")))
->>>>>>> theirs
 }
 
 fn get_required_string_at(value: &JsValue, name: &str, path: &str) -> Result<String, JsValue> {
@@ -1152,101 +1027,6 @@ struct WasmCoreInner {
 	disposing: Cell<bool>,
 }
 
-<<<<<<< ours
-||||||| base
-struct WasmPlatformAdapters {
-	platform: Arc<WasmPlatform>,
-	chat_platform: Option<Arc<dyn ChatPlatform>>,
-	contacts_platform: Option<Arc<dyn ContactsPlatform>>,
-	status_host: Option<Arc<dyn PermissionStatusHost>>,
-	pocket_platform: Option<Arc<dyn PocketPlatform>>,
-	game_platform: Option<Arc<dyn GamePlatform>>,
-	scanner_platform: Option<Arc<dyn ScannerPlatform>>,
-}
-
-/// Build the platform and the optional capability adapters supplied by the host.
-fn wasm_platform(bridge: Arc<JsBridge>) -> WasmPlatformAdapters {
-	let has_chat = bridge.has_chat();
-	let has_contacts = bridge.has_contacts();
-	let has_permission_status = bridge.has_permission_status();
-	let has_pocket = bridge.has_pocket();
-	let has_game = bridge.has_game();
-	let has_scanner = bridge.has_scanner();
-	let platform = Arc::new(WasmPlatform::new(bridge));
-	let chat = has_chat.then(|| platform.clone() as Arc<dyn ChatPlatform>);
-	let contacts = has_contacts.then(|| platform.clone() as Arc<dyn ContactsPlatform>);
-	let status = has_permission_status.then(|| platform.clone() as Arc<dyn PermissionStatusHost>);
-	let pocket = has_pocket.then(|| platform.clone() as Arc<dyn PocketPlatform>);
-	let game = has_game.then(|| platform.clone() as Arc<dyn GamePlatform>);
-	let scanner = has_scanner.then(|| platform.clone() as Arc<dyn ScannerPlatform>);
-	WasmPlatformAdapters {
-		platform,
-		chat_platform: chat,
-		contacts_platform: contacts,
-		status_host: status,
-		pocket_platform: pocket,
-		game_platform: game,
-		scanner_platform: scanner,
-	}
-}
-
-=======
-struct WasmPlatformAdapters {
-	platform: Arc<WasmPlatform>,
-	chat_platform: Option<Arc<dyn ChatPlatform>>,
-	contacts_platform: Option<Arc<dyn ContactsPlatform>>,
-	status_host: Option<Arc<dyn PermissionStatusHost>>,
-	pocket_platform: Option<Arc<dyn PocketPlatform>>,
-	profile_platform: Option<Arc<dyn ProfilePlatform>>,
-	#[cfg(feature = "wasm-signing-host")]
-	identity_backend_host: Option<Arc<dyn IdentityBackendHost>>,
-	#[cfg(feature = "wasm-signing-host")]
-	native_wallet: Option<Arc<dyn CoinageWalletHost>>,
-	game_platform: Option<Arc<dyn GamePlatform>>,
-	scanner_platform: Option<Arc<dyn ScannerPlatform>>,
-}
-
-/// Build the platform and the optional capability adapters supplied by the host.
-fn wasm_platform(bridge: Arc<JsBridge>) -> WasmPlatformAdapters {
-	let has_chat = bridge.has_chat();
-	let has_contacts = bridge.has_contacts();
-	let has_permission_status = bridge.has_permission_status();
-	let has_pocket = bridge.has_pocket();
-	let has_profile = bridge.has_profile();
-	#[cfg(feature = "wasm-signing-host")]
-	let has_identity_backend = bridge.has_identity_backend();
-	#[cfg(feature = "wasm-signing-host")]
-	let has_native_wallet = bridge.has_coinage_wallet();
-	let has_game = bridge.has_game();
-	let has_scanner = bridge.has_scanner();
-	let platform = Arc::new(WasmPlatform::new(bridge));
-	let chat = has_chat.then(|| platform.clone() as Arc<dyn ChatPlatform>);
-	let contacts = has_contacts.then(|| platform.clone() as Arc<dyn ContactsPlatform>);
-	let status = has_permission_status.then(|| platform.clone() as Arc<dyn PermissionStatusHost>);
-	let pocket = has_pocket.then(|| platform.clone() as Arc<dyn PocketPlatform>);
-	let profile = has_profile.then(|| platform.clone() as Arc<dyn ProfilePlatform>);
-	#[cfg(feature = "wasm-signing-host")]
-	let identity_backend =
-		has_identity_backend.then(|| platform.clone() as Arc<dyn IdentityBackendHost>);
-	#[cfg(feature = "wasm-signing-host")]
-	let native_wallet = has_native_wallet.then(|| platform.clone() as Arc<dyn CoinageWalletHost>);
-	let game = has_game.then(|| platform.clone() as Arc<dyn GamePlatform>);
-	WasmPlatformAdapters {
-		platform: platform.clone(),
-		chat_platform: chat,
-		contacts_platform: contacts,
-		status_host: status,
-		pocket_platform: pocket,
-		profile_platform: profile,
-		#[cfg(feature = "wasm-signing-host")]
-		identity_backend_host: identity_backend,
-		#[cfg(feature = "wasm-signing-host")]
-		native_wallet,
-		game_platform: game,
-		scanner_platform: has_scanner.then(|| platform.clone() as Arc<dyn ScannerPlatform>),
-	}
-}
-
 fn connection_adapters_from_js(
 	callbacks: Option<&JsValue>,
 ) -> Result<Option<crate::host_core::ConnectionAdapters>, JsValue> {
@@ -1254,35 +1034,30 @@ fn connection_adapters_from_js(
 	else {
 		return Ok(None);
 	};
-	let WasmPlatformAdapters {
-		platform,
-		chat_platform,
-		contacts_platform,
-		status_host,
-		pocket_platform,
-		profile_platform,
-		game_platform,
-		scanner_platform,
-		..
-	} = wasm_platform(Arc::new(JsBridge::from_js(callbacks)?));
+	let platform = WasmPlatform::from_callbacks(callbacks)?;
+	let bridge = &platform.bridge;
 	Ok(Some(crate::host_core::ConnectionAdapters {
-		platform,
-		chat_platform,
-		contacts_platform,
-		permission_status: status_host,
+		chat_platform: platform.chat(),
+		contacts_platform: platform.contacts(),
+		profile_platform: platform.profile(),
+		permission_status: bridge
+			.has_permission_status()
+			.then(|| platform.clone() as Arc<dyn PermissionStatusHost>),
 		// One-use grants belong to this execution, not the shared host.
 		permission_grants: Arc::default(),
-		pocket_platform,
-		profile_platform,
-		game_platform,
-		scanner_platform,
+		pocket_platform: bridge.has_pocket().then(|| platform.clone() as Arc<dyn PocketPlatform>),
+		game_platform: bridge.has_game().then(|| platform.clone() as Arc<dyn GamePlatform>),
+		scanner_platform: bridge
+			.has_scanner()
+			.then(|| platform.clone() as Arc<dyn ScannerPlatform>),
 		expanded_card: None,
 		chat: Arc::new(crate::runtime::ActionChannel::chat()),
 		renderer: Arc::new(crate::runtime::ActionChannel::renderer()),
+		renderer_failures: Arc::new(crate::runtime::ActionChannel::renderer_failures()),
+		platform,
 	}))
 }
 
->>>>>>> theirs
 /// Forwards every worker transition request to the host's
 /// `requestWorkerTransition(productId, transition)` callback, and a worker
 /// that keeps crashing to its optional `workerCrashing(productId, crashes)`.
@@ -1333,7 +1108,6 @@ fn install_worker_controller(
 	Ok(())
 }
 
-<<<<<<< ours
 fn acquire_worker<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
 	if let Some(product_id) = worker_reference_id(product_id) {
 		runtime.worker_ledger().acquire(&product_id);
@@ -1360,11 +1134,10 @@ fn worker_exited<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
 		Ok(product_id) => runtime.worker_exited(&product_id),
 		Err(error) => tracing::warn!(%error, "worker exit for an id that is not a product id"),
 	}
-||||||| base
-=======
+}
+
 fn receiving_error_to_js(error: crate::latest::HostNotificationReceivingError) -> JsValue {
 	js_sys::Error::new(&format!("background receiving: {error:?}")).into()
->>>>>>> theirs
 }
 
 /// JS-callable handle to a long-lived pairing-host runtime shared by product
@@ -1572,7 +1345,6 @@ impl WasmPairingHostRuntime {
 	) -> Result<WasmPairingHostRuntime, JsValue> {
 		console_error_panic_hook::set_once();
 		crate::logging::init();
-<<<<<<< ours
 		require_host_config(&host_config)?;
 		let platform = WasmPlatform::from_callbacks(&callbacks)?;
 		let spawner = Spawner::default();
@@ -1580,76 +1352,15 @@ impl WasmPairingHostRuntime {
 		let host_config = pairing_host_config_from_js(&host_config, stack)?;
 		let runtime = HostRuntime::<PairingHost>::with_platforms(
 			platform.clone(),
-||||||| base
-		let bridge = Arc::new(JsBridge::from_js(&callbacks)?);
-		let WasmPlatformAdapters {
-			platform,
-			chat_platform,
-			contacts_platform,
-			status_host,
-			pocket_platform,
-			game_platform,
-			scanner_platform,
-		} = wasm_platform(bridge);
-		let spawner: Spawner = Arc::new(|fut| {
-			wasm_bindgen_futures::spawn_local(fut);
-		});
-		let host_config = pairing_host_config_from_js(&host_config)?;
-		let runtime = PairingHostRuntime::with_platforms(
-			platform,
-=======
-		let bridge = Arc::new(JsBridge::from_js(&callbacks)?);
-		let WasmPlatformAdapters {
-			platform,
-			chat_platform,
-			contacts_platform,
-			status_host,
-			pocket_platform,
-			profile_platform,
-			game_platform,
-			scanner_platform,
-			..
-		} = wasm_platform(bridge);
-		let spawner: Spawner = Arc::new(|fut| {
-			wasm_bindgen_futures::spawn_local(fut);
-		});
-		let host_config = pairing_host_config_from_js(&host_config)?;
-		let runtime = PairingHostRuntime::with_platforms(
-			platform,
->>>>>>> theirs
 			host_config,
 			spawner.clone(),
 			platform.chat(),
 			platform.contacts(),
 		);
-<<<<<<< ours
 		platform.install_on(&runtime, &callbacks)?;
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
 			start_refresh(refresh, &callbacks, &spawner)?;
-||||||| base
-		if let Some(status_host) = status_host {
-			runtime.set_permission_status_host(status_host);
-		}
-		if let Some(pocket_platform) = pocket_platform {
-			runtime.set_pocket_platform(pocket_platform);
-		}
-		if let Some(game_platform) = game_platform {
-			runtime.set_game_platform(game_platform);
-=======
-		if let Some(status_host) = status_host {
-			runtime.set_permission_status_host(status_host);
-		}
-		if let Some(pocket_platform) = pocket_platform {
-			runtime.set_pocket_platform(pocket_platform);
-		}
-
-		if let Some(profile_platform) = profile_platform {
-			runtime.set_profile_platform(profile_platform);
-		}
-		if let Some(game_platform) = game_platform {
-			runtime.set_game_platform(game_platform);
->>>>>>> theirs
 		}
 		Ok(Self { runtime, stack_refresh })
 	}
@@ -2195,7 +1906,6 @@ impl WasmSigningHostRuntime {
 	) -> Result<WasmSigningHostRuntime, JsValue> {
 		console_error_panic_hook::set_once();
 		crate::logging::init();
-<<<<<<< ours
 		require_host_config(&host_config)?;
 		let platform = WasmPlatform::from_callbacks(&callbacks)?;
 		let spawner = Spawner::default();
@@ -2203,91 +1913,19 @@ impl WasmSigningHostRuntime {
 		let host_config = signing_host_config_from_js(&host_config, stack)?;
 		let runtime = HostRuntime::<SigningHost>::with_platforms(
 			platform.clone(),
-||||||| base
-		let bridge = Arc::new(JsBridge::from_js(&callbacks)?);
-		let WasmPlatformAdapters {
-			platform,
-			chat_platform,
-			contacts_platform,
-			status_host,
-			pocket_platform,
-			game_platform,
-			scanner_platform,
-		} = wasm_platform(bridge);
-		let spawner: Spawner = Arc::new(|fut| {
-			wasm_bindgen_futures::spawn_local(fut);
-		});
-		let host_config = signing_host_config_from_js(&host_config)?;
-		let runtime = SigningHostRuntime::with_platforms(
-			platform,
-=======
-		let bridge = Arc::new(JsBridge::from_js(&callbacks)?);
-		let WasmPlatformAdapters {
-			platform,
-			chat_platform,
-			contacts_platform,
-			status_host,
-			pocket_platform,
-			profile_platform,
-			identity_backend_host,
-			native_wallet,
-			game_platform,
-			scanner_platform,
-		} = wasm_platform(bridge);
-		let spawner: Spawner = Arc::new(|fut| {
-			wasm_bindgen_futures::spawn_local(fut);
-		});
-		let host_config = signing_host_config_from_js(&host_config)?;
-		let runtime = SigningHostRuntime::with_platforms(
-			platform,
->>>>>>> theirs
 			host_config,
-<<<<<<< ours
 			spawner.clone(),
 			platform.chat(),
 			platform.contacts(),
-||||||| base
-			spawner,
-			chat_platform,
-			contacts_platform,
-=======
-			spawner,
-			chat_platform,
-			contacts_platform,
-			native_wallet,
->>>>>>> theirs
+			platform.native_wallet(),
 		);
-<<<<<<< ours
 		platform.install_on(&runtime, &callbacks)?;
+		if platform.bridge.has_identity_backend() {
+			runtime.set_identity_backend_host(platform.clone());
+		}
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
 			start_refresh(refresh, &callbacks, &spawner)?;
-||||||| base
-		if let Some(status_host) = status_host {
-			runtime.set_permission_status_host(status_host);
-		}
-		if let Some(pocket_platform) = pocket_platform {
-			runtime.set_pocket_platform(pocket_platform);
-		}
-		if let Some(game_platform) = game_platform {
-			runtime.set_game_platform(game_platform);
-=======
-		if let Some(identity_backend_host) = identity_backend_host {
-			runtime.set_identity_backend_host(identity_backend_host);
-		}
-		if let Some(profile_platform) = profile_platform {
-			runtime.set_profile_platform(profile_platform);
-		}
-		if let Some(status_host) = status_host {
-			runtime.set_permission_status_host(status_host);
-		}
-		if let Some(pocket_platform) = pocket_platform {
-			runtime.set_pocket_platform(pocket_platform);
-		}
-
-		if let Some(game_platform) = game_platform {
-			runtime.set_game_platform(game_platform);
->>>>>>> theirs
 		}
 		Ok(Self { runtime, stack_refresh })
 	}
@@ -2463,12 +2101,6 @@ impl WasmSigningHostRuntime {
 		js_sys::JSON::parse(&json)
 	}
 
-<<<<<<< ours
-	/// Revoke one product's grants from the current local activation and
-	/// clear the values it wrote to product storage.
-||||||| base
-	/// Revoke one product's grants from the current local activation.
-=======
 	/// Read finalized allowance state for this activation; never allocate or sign.
 	#[wasm_bindgen(js_name = getWalletAllowanceSnapshot)]
 	pub async fn get_wallet_allowance_snapshot(
@@ -2494,8 +2126,9 @@ impl WasmSigningHostRuntime {
 			.map_err(|error| JsValue::from_str(&error.to_string()))?;
 		js_sys::JSON::parse(&json)
 	}
-	/// Revoke one product's grants from the current local activation.
->>>>>>> theirs
+
+	/// Revoke one product's grants from the current local activation and
+	/// clear the values it wrote to product storage.
 	#[wasm_bindgen(js_name = clearProductState)]
 	pub async fn clear_product_state(&self, raw_product_id: String) -> Result<(), JsValue> {
 		self.runtime.clear_product_state(&product_id_from_js(&raw_product_id)?).await?;
@@ -2699,7 +2332,6 @@ impl WasmProductRuntime {
 		let channel = CoreChannel::from_js(&callbacks)?;
 		let frame_sink =
 			Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
-<<<<<<< ours
 		let spawner = Spawner::default();
 		let (stack, _no_refresh) = stack_from_js(&runtime_config, platform.clone()).await?;
 		let (host_config, product) = runtime_config_from_js(&runtime_config, stack)?;
@@ -2711,81 +2343,6 @@ impl WasmProductRuntime {
 			platform.contacts(),
 		);
 		platform.install_on(&pairing, &callbacks)?;
-||||||| base
-		let WasmPlatformAdapters {
-			platform,
-			chat_platform,
-			contacts_platform,
-			status_host,
-			pocket_platform,
-			game_platform,
-			scanner_platform,
-		} = wasm_platform(bridge);
-		let spawner: Spawner = Arc::new(|fut| {
-			wasm_bindgen_futures::spawn_local(fut);
-		});
-		let (host_config, product) = runtime_config_from_js(&runtime_config)?;
-		// The optional adapters install on the host runtime the product hangs
-		// off, not on the product runtime itself.
-		let pairing =
-			PairingHostRuntime::with_chat_platform(platform, host_config, spawner, chat_platform);
-		if let Some(status_host) = status_host {
-			pairing.set_permission_status_host(status_host);
-		}
-		if let Some(pocket_platform) = pocket_platform {
-			pairing.set_pocket_platform(pocket_platform);
-		}
-		if let Some(game_platform) = game_platform {
-			pairing.set_game_platform(game_platform);
-		}
-		if let Some(scanner_platform) = scanner_platform {
-			pairing.set_scanner_platform(scanner_platform);
-		}
-		if let Some(contacts_platform) = contacts_platform {
-			pairing.set_contacts_platform(contacts_platform);
-		}
-		install_worker_controller(pairing.worker_ledger(), &callbacks)?;
-=======
-		let WasmPlatformAdapters {
-			platform,
-			chat_platform,
-			contacts_platform,
-			status_host,
-			pocket_platform,
-			profile_platform,
-			game_platform,
-			scanner_platform,
-			..
-		} = wasm_platform(bridge);
-		let spawner: Spawner = Arc::new(|fut| {
-			wasm_bindgen_futures::spawn_local(fut);
-		});
-		let (host_config, product) = runtime_config_from_js(&runtime_config)?;
-		// The optional adapters install on the host runtime the product hangs
-		// off, not on the product runtime itself.
-		let pairing =
-			PairingHostRuntime::with_chat_platform(platform, host_config, spawner, chat_platform);
-		if let Some(status_host) = status_host {
-			pairing.set_permission_status_host(status_host);
-		}
-		if let Some(pocket_platform) = pocket_platform {
-			pairing.set_pocket_platform(pocket_platform);
-		}
-
-		if let Some(profile_platform) = profile_platform {
-			pairing.set_profile_platform(profile_platform);
-		}
-		if let Some(game_platform) = game_platform {
-			pairing.set_game_platform(game_platform);
-		}
-		if let Some(scanner_platform) = scanner_platform {
-			pairing.set_scanner_platform(scanner_platform);
-		}
-		if let Some(contacts_platform) = contacts_platform {
-			pairing.set_contacts_platform(contacts_platform);
-		}
-		install_worker_controller(pairing.worker_ledger(), &callbacks)?;
->>>>>>> theirs
 		let core = pairing.product_runtime(product, frame_sink);
 		Ok(Self::from_parts(core, channel.dispose))
 	}

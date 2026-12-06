@@ -83,7 +83,6 @@ pub struct RuntimeServices {
 	pub(crate) profile_state_gate: futures::lock::Mutex<()>,
 	identity_backend: OnceLock<Arc<dyn crate::platform::IdentityBackendHost>>,
 	pub contact_labels: crate::runtime::contacts::ContactLabelPlacements,
-	pub(crate) people_chain_genesis_hash: [u8; 32],
 	pub(crate) permissions: Arc<crate::host_internal::permissions::PermissionAuthority>,
 	/// Host identity reported to products via `System::host_info`.
 	pub host_info: HostInfo,
@@ -268,7 +267,6 @@ impl RuntimeServices {
 			profile_state_gate: Default::default(),
 			identity_backend: OnceLock::new(),
 			contact_labels: Default::default(),
-			people_chain_genesis_hash,
 			permissions: Default::default(),
 			platform,
 			host_info,
@@ -343,6 +341,11 @@ impl RuntimeServices {
 	/// cannot move under a running product.
 	pub fn asset_hub_chain_genesis_hash(&self) -> [u8; 32] {
 		self.stack.chains().asset_hub
+	}
+
+	/// The People chain native Chat and the identity backend run against.
+	pub fn people_chain_genesis_hash(&self) -> [u8; 32] {
+		self.stack.chains().people
 	}
 
 	pub(crate) fn install_identity_backend_host(

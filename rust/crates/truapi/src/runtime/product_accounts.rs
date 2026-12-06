@@ -18,11 +18,11 @@ use truapi::{
 
 #[cfg(test)]
 use crate::host_logic::session::SessionInfo;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::platform::UserConfirmationReview;
-use crate::{host_internal::sso_messages::RingVrfError, platform::ProductId};
+use crate::{
+	host_internal::sso_messages::RingVrfError,
+	platform::{ProductId, UserConfirmationReview},
+};
 
-#[cfg(not(target_arch = "wasm32"))]
 use super::authority::AccountCaller;
 use super::{
 	HostAccounts, ProductConnection,
@@ -152,11 +152,15 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts.consent()
 	}
 
+	/// The revision kept grants are read under; see [`HostAccounts::grant_revision`].
+	pub fn grant_revision(&self) -> u64 {
+		self.accounts.grant_revision()
+	}
+
 	/// Confirm `review` with the user on this product's connection, unless
 	/// the product may skip it.
 	///
 	/// Fails `Rejected` when the user declines.
-	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn confirm(
 		&self,
 		cx: &CallContext,
@@ -300,18 +304,23 @@ impl<H: AccountHolder> ProductAccounts<H> {
 			.await
 	}
 
+	/// Whether this product's pending operation survived wallet and product
+	/// resets since `revision` was read.
 	pub fn grant_is_current(&self, session: &AuthoritySession, revision: u64) -> bool {
 		self.accounts.grant_is_current(session, revision, &self.connection.product.product_id)
 	}
 
-	/// Confirm and allocate resources for this product.
-	pub async fn allocate_resources(
+	/// Allocate resources for this product that the user confirmed under `revision`.
+	pub async fn allocate_confirmed_resources(
 		&self,
 		cx: &CallContext,
 		session: &AuthoritySession,
+		revision: u64,
 		request: HostRequestResourceAllocationRequest,
 	) -> Result<HostRequestResourceAllocationResponse, AuthorityError> {
-		self.accounts.allocate_resources(cx, session, &self.connection, request).await
+		self.accounts
+			.allocate_confirmed_resources(cx, session, revision, &self.connection.product, request)
+			.await
 	}
 
 	/// Statement-store allowance key material for this product.

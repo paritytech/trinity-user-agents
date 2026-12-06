@@ -6,7 +6,7 @@
 //! for the requested genesis, reading the product's stored decision, prompting
 //! when it is undetermined and persisting the answer per product and genesis.
 //! Anything short of a grant answers
-//! [`NotGranted`](truapi::latest::HostJamPeerTransportDialError::NotGranted).
+//! [`NotGranted`](truapi::v01::HostJamPeerTransportDialError::NotGranted).
 //!
 //! The host also owns the transport: native QUIC builds the JAMNP-S ALPN from
 //! the first four genesis bytes ([`alpn`]) and pins the guest-named Ed25519

@@ -16,9 +16,10 @@ mod transaction;
 
 use crate::{
 	chain::ExtrinsicService,
+	host_logic::root_entropy::RootEntropy,
 	host_rpc_client::HostRpcClient,
 	platform::{JsonRpcConnection, Platform},
-	subscription::Spawner,
+	Spawner,
 };
 use async_trait::async_trait;
 use core::time::Duration;
@@ -34,7 +35,6 @@ use truapi_coinage::{
 	ExternalCoinTransferBackend, ExternalCoinTransferRequest, OnChainCoin, RecoveryChainProbe,
 	VoucherCryptography, VoucherKeypairFactory, WalStore,
 };
-use zeroize::Zeroizing;
 
 /// One wallet/network/session's chain edge. All clones share the submission
 /// gate and recovery snapshot. Serialize complete recovery sweeps, not each
@@ -48,7 +48,7 @@ struct Inner {
 	platform: Arc<dyn Platform>,
 	genesis_hash: [u8; 32],
 	coinage_instance_id: Option<u32>,
-	entropy: Zeroizing<Vec<u8>>,
+	entropy: Arc<RootEntropy>,
 	coins: CoinKeypairFactory,
 	vouchers: VoucherKeypairFactory,
 	session_valid: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -72,15 +72,15 @@ impl HostCoinageChain {
 		platform: Arc<dyn Platform>,
 		genesis_hash: [u8; 32],
 		coinage_instance_id: Option<u32>,
-		entropy: Zeroizing<Vec<u8>>,
+		entropy: Arc<RootEntropy>,
 		session_valid: Arc<dyn Fn() -> bool + Send + Sync>,
 		spawner: Spawner,
 		wal: Arc<dyn WalStore>,
 		vrf: crate::runtime::vrf::Vrf,
 	) -> Self {
 		let crypto = Arc::new(HostVoucherCryptography::new(session_valid.clone(), vrf));
-		let coins = CoinKeypairFactory::new(&entropy);
-		let vouchers = VoucherKeypairFactory::new(&entropy);
+		let coins = CoinKeypairFactory::new(entropy.expose_secret());
+		let vouchers = VoucherKeypairFactory::new(entropy.expose_secret());
 		let extrinsics =
 			ExtrinsicService::from_provider(platform.clone(), spawner.clone(), platform.clone());
 		Self {

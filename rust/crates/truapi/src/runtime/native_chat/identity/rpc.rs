@@ -128,12 +128,38 @@ impl DotnsTransport for Snapshot {
 			.map_err(|reason| RuntimeFailure::host_failure("Chat dotNS contract view", reason))?;
 		Ok(output)
 	}
+
+	/// One view at a time, all at the snapshot's pinned block.
+	async fn views(
+		&mut self,
+		dest: &[u8; 20],
+		inputs: Vec<Vec<u8>>,
+	) -> Vec<Result<Vec<u8>, EvmContractError>> {
+		let mut outputs = Vec::with_capacity(inputs.len());
+		for input in inputs {
+			outputs.push(self.view(dest, input).await);
+		}
+		outputs
+	}
 }
 
 #[async_trait::async_trait]
 impl RuntimeApiCaller for Snapshot {
 	async fn call(&mut self, function: &str, input: &[u8]) -> Result<Vec<u8>, subxt::Error> {
 		self.runtime_call(function, input).await.map_err(subxt::Error::other_str)
+	}
+
+	/// One call at a time, all at the snapshot's pinned block.
+	async fn call_batch(
+		&mut self,
+		function: &str,
+		inputs: Vec<Vec<u8>>,
+	) -> Vec<Result<Vec<u8>, subxt::Error>> {
+		let mut outputs = Vec::with_capacity(inputs.len());
+		for input in inputs {
+			outputs.push(RuntimeApiCaller::call(self, function, &input).await);
+		}
+		outputs
 	}
 }
 

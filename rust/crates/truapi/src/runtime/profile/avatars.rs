@@ -28,12 +28,48 @@ use truapi::latest::{
 
 use super::{ProfileOwner, read_disclosure, read_received};
 use crate::{
+	Spawner,
+	platform::ProductId,
 	runtime::{
-		AuthoritySession, ProductAuthority, RuntimeServices, contacts::ContactHandles,
-		is_screened_profile_reference, resolve_contact_accounts,
+		AccountHolder, AuthorityError, AuthoritySession, HostAccounts, RuntimeServices,
+		contacts::ContactHandleKey, is_screened_profile_reference, resolve_contact_accounts,
 	},
-	subscription::Spawner,
 };
+
+/// The accounts a placement was drawn under, asked again on every redraw.
+pub(crate) trait PlacementAccounts: Send + Sync {
+	fn current_session(&self) -> Option<AuthoritySession>;
+	fn session_is_current(&self, session: &AuthoritySession) -> bool;
+	fn contact_handle_key(
+		&self,
+		session: &AuthoritySession,
+	) -> Result<ContactHandleKey, AuthorityError>;
+}
+
+/// One product's view of the host's accounts. Weak, because the placements
+/// live in the services the accounts hold.
+pub(crate) struct ProductPlacementAccounts<H: AccountHolder> {
+	pub(crate) accounts: Weak<HostAccounts<H>>,
+	pub(crate) product_id: ProductId,
+}
+
+impl<H: AccountHolder> PlacementAccounts for ProductPlacementAccounts<H> {
+	fn current_session(&self) -> Option<AuthoritySession> {
+		self.accounts.upgrade()?.current_session()
+	}
+
+	fn session_is_current(&self, session: &AuthoritySession) -> bool {
+		self.accounts.upgrade().is_some_and(|accounts| accounts.session_is_current(session))
+	}
+
+	fn contact_handle_key(
+		&self,
+		session: &AuthoritySession,
+	) -> Result<ContactHandleKey, AuthorityError> {
+		let accounts = self.accounts.upgrade().ok_or(AuthorityError::Disconnected)?;
+		accounts.contact_handle_key(session, &self.product_id)
+	}
+}
 
 /// Most avatars one placement may hold: a screenful of list rows and a header.
 const MAX_SLOTS: usize = 64;
@@ -85,7 +121,7 @@ struct RememberedPlacement {
 }
 
 struct PlacementAuthority {
-	authority: Weak<dyn ProductAuthority>,
+	authority: Arc<dyn PlacementAccounts>,
 	session: Option<AuthoritySession>,
 }
 
@@ -93,9 +129,7 @@ impl PlacementAuthority {
 	fn is_current(&self, owner: ProfileOwner) -> bool {
 		self.session.as_ref().is_some_and(|session| {
 			session.public_key == owner.root_public_key &&
-				self.authority
-					.upgrade()
-					.is_some_and(|authority| authority.session_is_current(session, None))
+				self.authority.session_is_current(session)
 		})
 	}
 }
@@ -130,12 +164,10 @@ impl ContactAvatarPlacement {
 		&self,
 		owner: ProfileOwner,
 		request: HostProfilePlaceContactAvatarsRequest,
-		authority: Option<Weak<dyn ProductAuthority>>,
+		authority: Option<Arc<dyn PlacementAccounts>>,
 	) -> Result<(), HostProfilePlaceContactAvatarsError> {
-		let authority = authority.map(|authority| PlacementAuthority {
-			session: authority.upgrade().and_then(|authority| authority.current_session()),
-			authority,
-		});
+		let authority = authority
+			.map(|authority| PlacementAuthority { session: authority.current_session(), authority });
 		let generation = self
 			.services
 			.upgrade()
@@ -294,7 +326,7 @@ impl ContactAvatarPlacement {
 		&self,
 		owner: ProfileOwner,
 		slots: &[ContactAvatarSlot],
-		authority: Option<&Weak<dyn ProductAuthority>>,
+		authority: Option<&Arc<dyn PlacementAccounts>>,
 	) -> Result<Vec<PlacedAvatar>, String> {
 		if slots.is_empty() {
 			return Ok(Vec::new());
@@ -320,9 +352,7 @@ impl ContactAvatarPlacement {
 		let mut generation = None;
 		let resolved = if requested.is_empty() {
 			Vec::new()
-		} else if let (Some(services), Some(authority)) =
-			(services.as_ref(), authority.and_then(Weak::upgrade))
-		{
+		} else if let (Some(services), Some(authority)) = (services.as_ref(), authority) {
 			generation = Some(services.contact_handle_cache.generation());
 			if let (Some(platform), Some(session)) = (
 				services.contacts_platform(),
@@ -330,16 +360,12 @@ impl ContactAvatarPlacement {
 					.current_session()
 					.filter(|session| session.public_key == owner.root_public_key),
 			) {
-				if let Ok(handle_key) = authority.contacts_handle_key(&session) {
-					let resolved = resolve_contact_accounts(
-						services,
-						platform.as_ref(),
-						&ContactHandles::from_handle_key(handle_key),
-						&requested,
-					)
-					.await
-					.unwrap_or_default();
-					if authority.session_is_current(&session, None) { resolved } else { Vec::new() }
+				if let Ok(handle_key) = authority.contact_handle_key(&session) {
+					let resolved =
+						resolve_contact_accounts(services, platform.as_ref(), &handle_key, &requested)
+							.await
+							.unwrap_or_default();
+					if authority.session_is_current(&session) { resolved } else { Vec::new() }
 				} else {
 					Vec::new()
 				}
@@ -406,7 +432,7 @@ impl ContactAvatarPlacements {
 			return;
 		};
 		placement.closed.store(true, Ordering::Release);
-		spawner(Box::pin(async move { placement.close().await }));
+		spawner.spawn(async move { placement.close().await });
 	}
 
 	/// Clear the preceding session's placements without erasing newer draws.
@@ -421,11 +447,11 @@ impl ContactAvatarPlacements {
 		if placements.is_empty() {
 			return;
 		}
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			for placement in placements {
 				placement.session_changed(generation).await;
 			}
-		}));
+		});
 	}
 
 	/// Redraw every placement `product_id` holds for `owner`, after what that
@@ -442,11 +468,11 @@ impl ContactAvatarPlacements {
 		if placements.is_empty() {
 			return;
 		}
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			for placement in placements {
 				placement.redraw(owner).await;
 			}
-		}));
+		});
 	}
 
 	/// Redraw every placement for `owner` after their own disclosed profile
@@ -463,11 +489,11 @@ impl ContactAvatarPlacements {
 		if placements.is_empty() {
 			return;
 		}
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			for placement in placements {
 				placement.redraw(owner).await;
 			}
-		}));
+		});
 	}
 
 	/// Re-resolve handle placements after the host removes or blocks contacts.
@@ -482,10 +508,10 @@ impl ContactAvatarPlacements {
 		if placements.is_empty() {
 			return;
 		}
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			for placement in placements {
 				placement.contacts_changed().await;
 			}
-		}));
+		});
 	}
 }

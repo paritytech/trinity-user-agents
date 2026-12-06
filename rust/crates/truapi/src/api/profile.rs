@@ -20,7 +20,7 @@ use crate::{
 /// The product hands over an opaque reference; the host resolves, decrypts and
 /// renders it. Profile bytes never return to the product.
 #[wire_trait(id = 69)]
-#[crate::async_trait]
+#[async_trait::async_trait]
 pub trait Profile: Send + Sync {
 	/// Show the referenced profile in host-owned UI.
 	///

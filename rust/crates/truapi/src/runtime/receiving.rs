@@ -11,7 +11,7 @@ use crate::{
 		ReceivingReceiptKind, ReceivingWatch,
 	},
 	platform::{CoreStorageKey, Platform, ReceivingAuthority, ReceivingRegistration},
-	subscription::Spawner,
+	Spawner,
 };
 use futures::lock::Mutex;
 use serde::{Deserialize, Serialize};
@@ -240,7 +240,7 @@ impl ReceivingService {
 		}
 		let platform = self.platform.clone();
 		let pending = self.wake_pending.clone();
-		(self.spawner)(Box::pin(async move {
+		self.spawner.spawn(async move {
 			loop {
 				pending.requested.store(false, Ordering::Release);
 				// A hint, not a transport ACK. Failure leaves durable pending work.
@@ -253,7 +253,7 @@ impl ReceivingService {
 					break;
 				}
 			}
-		}));
+		});
 	}
 
 	pub async fn status(&self, product: &str) -> Result<HostNotificationReceiverStatus, Error> {

@@ -28,7 +28,7 @@ use truapi::latest::HostProductDeviceChatError as ChatError;
 use zeroize::Zeroizing;
 
 use super::NativeChatContext;
-use crate::subscription::Spawner;
+use crate::Spawner;
 
 mod codec;
 #[cfg(test)]
@@ -240,7 +240,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
 		let store = Self::open_storage(
 			context.services.platform.clone(),
 			key,
-			&context.entropy,
+			context.entropy.expose_secret(),
 			context.services.spawner.clone(),
 			initial,
 		)
@@ -267,7 +267,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
 				attachment_id,
 				chunk_index,
 			},
-			&context.entropy,
+			context.entropy.expose_secret(),
 			context.services.spawner.clone(),
 			initial,
 		)
@@ -330,7 +330,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
 		// not let a later open silently replace the attempted device identity.
 		store.gate.state.uncertain.store(true, Ordering::Release);
 		let (tx, rx) = oneshot::channel();
-		(spawner)(Box::pin(async move {
+		spawner.spawn(async move {
 			let result = store
 				.storage
 				.write_core_storage(store.storage_key.clone(), bytes)
@@ -343,7 +343,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
 			// Release an undeliverable store before unlocking: a waiting open
 			// must not see custody from a canceled initialization's result.
 			drop(owner);
-		}));
+		});
 		rx.await.map_err(|_| ChatError::StorageUnavailable)?
 	}
 
@@ -362,7 +362,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
 	) -> Result<R, ChatError> {
 		let store = self.clone();
 		let (tx, rx) = oneshot::channel();
-		(self.spawner)(Box::pin(async move {
+		self.spawner.spawn(async move {
 			let owner = store.gate.state.owner.clone().lock_owned().await;
 			let result = async {
 				if store.gate.state.uncertain.load(Ordering::Acquire) {
@@ -393,7 +393,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
 			drop(store);
 			let _ = tx.send(result);
 			drop(owner);
-		}));
+		});
 		rx.await.map_err(|_| ChatError::StorageUnavailable)?
 	}
 
@@ -402,7 +402,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
 	pub(super) async fn reauthenticate(self: &Arc<Self>) -> Result<(), ChatError> {
 		let store = self.clone();
 		let (tx, rx) = oneshot::channel();
-		(self.spawner)(Box::pin(async move {
+		self.spawner.spawn(async move {
 			let owner = store.gate.state.owner.clone().lock_owned().await;
 			let result = async {
 				if !store.gate.state.uncertain.load(Ordering::Acquire) {
@@ -428,7 +428,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
 			drop(store);
 			let _ = tx.send(result);
 			drop(owner);
-		}));
+		});
 		rx.await.map_err(|_| ChatError::StorageUnavailable)?
 	}
 }

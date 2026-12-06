@@ -36,10 +36,7 @@ impl Owner {
 
 impl Directory {
 	pub(super) async fn open(context: &NativeChatContext) -> Result<Self, String> {
-		let genesis = context
-			.services
-			.asset_hub_chain_genesis_hash()
-			.ok_or("current Host network has no Asset Hub directory")?;
+		let genesis = context.services.asset_hub_chain_genesis_hash();
 		let mut snapshot = Snapshot::open(context, genesis).await?;
 		let schema = schema::validate_gateway(&snapshot.metadata().await?)?;
 		let controller = discover_pop_controller(&mut snapshot)

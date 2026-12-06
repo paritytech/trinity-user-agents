@@ -176,6 +176,13 @@ impl RootEntropy {
 		self.derive_x25519_keypair(CHAT_ENCRYPTION_DOMAIN).0
 	}
 
+	/// The raw entropy, for the Epoca derivations defined over it directly:
+	/// native Chat's snapshot key and Coinage's coin and voucher keys. Every
+	/// other derivation is a method of this type.
+	pub(crate) fn expose_secret(&self) -> &[u8] {
+		&self.0
+	}
+
 	fn keyed_hash(&self, key: &[u8]) -> [u8; 32] {
 		blake2b_256_keyed(&self.0, key)
 	}

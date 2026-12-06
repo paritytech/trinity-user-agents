@@ -743,11 +743,6 @@ impl HostGrantGuard<'_> {
 			.is_some_and(|kept| kept.as_secret_bytes() == key.as_secret_bytes())
 	}
 
-	fn is_current(&self, session: &SessionInfo, revision: u64) -> bool {
-		self.state.revision == revision &&
-			GrantScope::from_session(session).matches(&self.store.session_state)
-	}
-
 	/// Transient Chat consent, bound to the active account and product.
 	pub fn chat_session_granted(&self, owner: [u8; 32], product_id: &ProductId) -> bool {
 		self.state.chat_sessions.contains(&(owner, product_id.clone()))

@@ -112,9 +112,8 @@ pub use vrf::ring_vrf_member;
 #[cfg(test)]
 use crate::platform::PermissionDecision;
 use crate::platform::{
-	ChatFieldError, IdentityDisclosureReview, PermissionAuthorizationRequest,
-	PermissionAuthorizationStatus, PermissionDecision, Platform, ProductContext, ProductId,
-	ProductStorageKey, SessionUiInfo, UserConfirmationReview, normalize_chat_identifier,
+	ChatFieldError, PermissionAuthorizationRequest, PermissionAuthorizationStatus, Platform,
+	ProductContext, ProductId, ProductStorageKey, SessionUiInfo, normalize_chat_identifier,
 	validate_chat_custom_message, validate_chat_icon, validate_chat_message_content,
 	validate_chat_name,
 };
@@ -431,9 +430,16 @@ impl<H: AccountHolder> ProductRuntimeAdmin for ProductRuntimeHost<H> {
 	) -> Result<(), latest::GenericError> {
 		let account_access =
 			matches!(request, PermissionAuthorizationRequest::AccountAccess { .. });
+		let withdrawn = crate::host_core::withdrawn_statement_allowance(&request, status);
 		self.connection.set_permission_authorization_status(request, status).await?;
 		if account_access {
 			self.accounts.consent().forget_allowed_once_for(self.connection.product_id());
+		}
+		if let Some(derivation_index) = withdrawn {
+			self.accounts
+				.statement_allowance_withdrawn(derivation_index.as_ref())
+				.await
+				.map_err(|error| latest::GenericError { reason: error.to_string() })?;
 		}
 		Ok(())
 	}
@@ -1461,7 +1467,7 @@ fn transaction_call_error(err: AuthorityError) -> CallError<latest::HostCreateTr
 	})
 }
 
-impl ProductRuntimeHost {
+impl<H: AccountHolder> ProductRuntimeHost<H> {
 	/// The host's profile presenter. Any product execution may ask the host to
 	/// show a profile: the host renders it in its own UI, attributed to the
 	/// calling product, and nothing returns to the product.
@@ -1478,7 +1484,7 @@ impl ProductRuntimeHost {
 		let session = self.accounts.current_session()?;
 		Some(profile::ProfileOwner {
 			root_public_key: session.public_key,
-			genesis_hash: self.connection.services.people_chain_genesis_hash,
+			genesis_hash: self.connection.services.people_chain_genesis_hash(),
 		})
 	}
 
@@ -1882,21 +1888,6 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 		result.map_err(error)?;
 		Ok(HostContactsPlaceLabelsResponse::V1(crate::latest::HostContactsPlaceLabelsResponse {}))
 	}
-}
-
-/// Re-wrap a latest-payload picker error into its versioned envelope.
-fn contacts_error<E>(
-	error: CallError<v01::HostContactsPickError>,
-	wrap: fn(v01::HostContactsPickError) -> E,
-) -> CallError<E> {
-	match error {
-		CallError::Domain(domain) => CallError::Domain(wrap(domain)),
-		CallError::Denied => CallError::Denied,
-		CallError::Unsupported => CallError::Unsupported,
-		CallError::MalformedFrame { reason } => CallError::MalformedFrame { reason },
-		CallError::HostFailure { reason } => CallError::HostFailure { reason },
-		CallError::Cancelled => CallError::Cancelled,
-	}
 
 	#[instrument(skip_all, fields(runtime.method = "contacts.usernames"))]
 	async fn usernames(
@@ -1940,6 +1931,21 @@ fn contacts_error<E>(
 				}
 			})
 			.await
+	}
+}
+
+/// Re-wrap a latest-payload picker error into its versioned envelope.
+fn contacts_error<E>(
+	error: CallError<v01::HostContactsPickError>,
+	wrap: fn(v01::HostContactsPickError) -> E,
+) -> CallError<E> {
+	match error {
+		CallError::Domain(domain) => CallError::Domain(wrap(domain)),
+		CallError::Denied => CallError::Denied,
+		CallError::Unsupported => CallError::Unsupported,
+		CallError::MalformedFrame { reason } => CallError::MalformedFrame { reason },
+		CallError::HostFailure { reason } => CallError::HostFailure { reason },
+		CallError::Cancelled => CallError::Cancelled,
 	}
 }
 
@@ -2406,8 +2412,8 @@ impl<H: AccountHolder> Pocket for ProductRuntimeHost<H> {
 /// product push arbitrary payloads into host UI.
 const MAX_PROFILE_REFERENCE_BYTES: usize = 2048;
 
-#[truapi::async_trait]
-impl Profile for ProductRuntimeHost {
+#[async_trait::async_trait]
+impl<H: AccountHolder> Profile for ProductRuntimeHost<H> {
 	#[instrument(skip_all, fields(runtime.method = "profile.present"))]
 	async fn present(
 		&self,
@@ -2732,7 +2738,12 @@ impl Profile for ProductRuntimeHost {
 			placement.clear().await;
 			return Err(domain(v01::HostProfilePlaceContactAvatarsError::NotConnected));
 		};
-		let authority = Some(Arc::downgrade(self.accounts.authority()));
+		let authority: Arc<dyn profile::avatars::PlacementAccounts> =
+			Arc::new(profile::avatars::ProductPlacementAccounts {
+				accounts: Arc::downgrade(self.accounts.host_accounts()),
+				product_id: self.connection.product.product_id.clone(),
+			});
+		let authority = Some(authority);
 		placement
 			.place(owner, request, authority)
 			.await

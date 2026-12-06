@@ -27,20 +27,10 @@ use verifiable::GenerateVerifiable;
 #[cfg(not(target_arch = "wasm32"))]
 use verifiable::ring::bandersnatch::BandersnatchVrfVerifiable;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::host_logic::product_account::derive_lite_person_ring_vrf_entropy;
 use crate::host_logic::{
 	dotns_gateway::build_reservation_message,
 	product_account::{
-<<<<<<< ours
 		ProductAccountError, SR25519_SIGNING_CONTEXT, product_public_key_to_address,
-||||||| base
-		ProductAccountError, SR25519_SIGNING_CONTEXT, derive_identity_keypair,
-		derive_lite_person_ring_vrf_entropy, product_public_key_to_address,
-=======
-		ProductAccountError, SR25519_SIGNING_CONTEXT, derive_identity_keypair,
-		product_public_key_to_address,
->>>>>>> theirs
 	},
 	root_entropy::RootEntropy,
 	x25519_seal::X25519PrivateKey,
@@ -141,15 +131,15 @@ impl LiteRegistration {
 	}
 }
 
-/// Sign the backend auth challenge as the network's UID account, covering the exact body.
+/// Sign the backend auth challenge as the network's identity account, covering the exact body.
 pub fn sign_backend_challenge(
-	entropy: &[u8],
+	entropy: &RootEntropy,
 	network_suffix: &str,
 	challenge: &[u8],
 	body: &[u8],
 ) -> Result<([u8; 32], [u8; 64]), ProductAccountError> {
 	use sha2::{Digest as _, Sha256};
-	let keypair = derive_identity_keypair(entropy, network_suffix)?;
+	let keypair = entropy.derive_identity_keypair(network_suffix)?;
 	let client_id = keypair.public.to_bytes();
 	let mut hasher = Sha256::new();
 	hasher.update(challenge);
@@ -164,25 +154,11 @@ pub fn sign_backend_challenge(
 }
 
 /// Error while building lite-person registration parameters.
-<<<<<<< ours
-#[derive(Debug, Error, derive_more::From)]
-pub enum LiteRegistrationError {
-	/// RFC-0028 `peopl.<suffix>` identity-account derivation failed.
-	#[error("identity account derivation failed: {0}")]
-	CandidateDerivation(#[source] ProductAccountError),
-||||||| base
-#[derive(Debug, Error, derive_more::From)]
-pub enum LiteRegistrationError {
-	/// RFC-0022 `uid.<suffix>` identity-account derivation failed.
-	#[error("uid identity derivation failed: {0}")]
-	CandidateDerivation(#[source] ProductAccountError),
-=======
 #[derive(Debug, Error)]
 pub enum LiteRegistrationError<E: core::fmt::Debug = String> {
-	/// RFC-0022 `uid.<suffix>` identity-account derivation failed.
-	#[error("uid identity derivation failed: {0:?}")]
+	/// RFC-0028 `peopl.<suffix>` identity-account derivation failed.
+	#[error("identity account derivation failed: {0}")]
 	CandidateDerivation(#[from] ProductAccountError),
->>>>>>> theirs
 	/// Ring-VRF proof-of-ownership failed.
 	#[error("ring-VRF proof-of-ownership failed: {0:?}")]
 	ProofOfOwnership(E),
@@ -220,10 +196,9 @@ pub fn build_lite_registration(
 	dotns_signed_at_secs: u64,
 	contexts: SigningContexts,
 ) -> Result<LiteRegistration, LiteRegistrationError<verifiable::Error>> {
-	let vrf_secret = BandersnatchVrfVerifiable::new_secret(derive_lite_person_ring_vrf_entropy(
-		entropy,
-		network_suffix,
-	));
+	let vrf_secret = BandersnatchVrfVerifiable::new_secret(
+		entropy.derive_lite_person_ring_vrf_entropy(network_suffix),
+	);
 	build_lite_registration_with(
 		entropy,
 		network_suffix,
@@ -240,20 +215,20 @@ pub fn build_lite_registration(
 /// Build registration with the two ring-VRF steps supplied by the caller,
 /// for a target that does not link `verifiable`. `ring_vrf_key` is the
 /// member key of the lite-person ring-VRF entropy for this entropy and suffix
-/// (`product_account::derive_lite_person_ring_vrf_entropy`), and
+/// (`RootEntropy::derive_lite_person_ring_vrf_entropy`), and
 /// `sign_proof_of_ownership` signs a message with that same key.
 #[allow(clippy::too_many_arguments)]
 pub fn build_lite_registration_with<E: core::fmt::Debug>(
-	entropy: &[u8],
+	entropy: &RootEntropy,
 	network_suffix: &str,
 	verifier_account_id: [u8; 32],
 	username_base: &str,
 	reserved_username: Option<&str>,
 	dotns_signed_at_secs: u64,
 	SigningContexts {
-        people: people_signing_context,
-        asset_hub: asset_hub_signing_context,
-    }: SigningContexts,
+		people: people_signing_context,
+		asset_hub: asset_hub_signing_context,
+	}: SigningContexts,
 	ring_vrf_key: [u8; 32],
 	sign_proof_of_ownership: impl FnOnce(&[u8]) -> Result<[u8; 64], E>,
 ) -> Result<LiteRegistration, LiteRegistrationError<E>> {
@@ -262,18 +237,6 @@ pub fn build_lite_registration_with<E: core::fmt::Debug>(
 	let candidate = entropy.derive_identity_keypair(network_suffix)?;
 	let candidate_public_key = candidate.public.to_bytes();
 
-<<<<<<< ours
-	let vrf_entropy = entropy.derive_lite_person_ring_vrf_entropy(network_suffix);
-	let vrf_secret = BandersnatchVrfVerifiable::new_secret(vrf_entropy);
-	let ring_vrf_key = BandersnatchVrfVerifiable::member_from_secret(&vrf_secret);
-
-||||||| base
-	let vrf_entropy = derive_lite_person_ring_vrf_entropy(entropy, network_suffix);
-	let vrf_secret = BandersnatchVrfVerifiable::new_secret(vrf_entropy);
-	let ring_vrf_key = BandersnatchVrfVerifiable::member_from_secret(&vrf_secret);
-
-=======
->>>>>>> theirs
 	let mut proof_message = Vec::with_capacity(REGISTER_PREFIX.len() + 64);
 	proof_message.extend_from_slice(REGISTER_PREFIX);
 	proof_message.extend_from_slice(&candidate_public_key);

@@ -5,7 +5,7 @@
 use super::*;
 
 /// Fingerprint of the generated wire contract.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "543cb5bc14ebec52";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "fc572d3968507bc5";
 
 /// `account_connection_status_subscribe` method marker.
 pub struct AccountConnectionStatusSubscribe;
@@ -775,6 +775,174 @@ impl RequestMethod for ChatSetRoomFooter {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `chat_set_room_metadata` method marker.
+pub struct ChatSetRoomMetadata;
+impl ChatSetRoomMetadata {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "set_room_metadata",
+		wire_name: "chat_set_room_metadata",
+		request_type: "truapi::versioned::chat::HostChatSetRoomMetadataRequest",
+		response_type: "truapi::versioned::chat::HostChatSetRoomMetadataResponse",
+		error_type: Some("truapi::versioned::chat::HostChatSetRoomMetadataError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 4, method_id: 8 }),
+	};
+}
+impl RequestMethod for ChatSetRoomMetadata {
+	type Request = truapi::versioned::chat::HostChatSetRoomMetadataRequest;
+	type Response = truapi::versioned::chat::HostChatSetRoomMetadataResponse;
+	type Error = truapi::versioned::chat::HostChatSetRoomMetadataError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_set_room_preview` method marker.
+pub struct ChatSetRoomPreview;
+impl ChatSetRoomPreview {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "set_room_preview",
+		wire_name: "chat_set_room_preview",
+		request_type: "truapi::versioned::chat::HostChatSetRoomPreviewRequest",
+		response_type: "truapi::versioned::chat::HostChatSetRoomPreviewResponse",
+		error_type: Some("truapi::versioned::chat::HostChatSetRoomPreviewError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 4, method_id: 9 }),
+	};
+}
+impl RequestMethod for ChatSetRoomPreview {
+	type Request = truapi::versioned::chat::HostChatSetRoomPreviewRequest;
+	type Response = truapi::versioned::chat::HostChatSetRoomPreviewResponse;
+	type Error = truapi::versioned::chat::HostChatSetRoomPreviewError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_delete_room` method marker.
+pub struct ChatDeleteRoom;
+impl ChatDeleteRoom {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "delete_room",
+		wire_name: "chat_delete_room",
+		request_type: "truapi::versioned::chat::HostChatDeleteRoomRequest",
+		response_type: "truapi::versioned::chat::HostChatDeleteRoomResponse",
+		error_type: Some("truapi::versioned::chat::HostChatDeleteRoomError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 4, method_id: 10 }),
+	};
+}
+impl RequestMethod for ChatDeleteRoom {
+	type Request = truapi::versioned::chat::HostChatDeleteRoomRequest;
+	type Response = truapi::versioned::chat::HostChatDeleteRoomResponse;
+	type Error = truapi::versioned::chat::HostChatDeleteRoomError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_update_feed` method marker.
+pub struct ChatUpdateFeed;
+impl ChatUpdateFeed {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "update_feed",
+		wire_name: "chat_update_feed",
+		request_type: "truapi::versioned::chat::HostChatUpdateFeedRequest",
+		response_type: "truapi::versioned::chat::HostChatUpdateFeedResponse",
+		error_type: Some("truapi::versioned::chat::HostChatUpdateFeedError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 4, method_id: 11 }),
+	};
+}
+impl RequestMethod for ChatUpdateFeed {
+	type Request = truapi::versioned::chat::HostChatUpdateFeedRequest;
+	type Response = truapi::versioned::chat::HostChatUpdateFeedResponse;
+	type Error = truapi::versioned::chat::HostChatUpdateFeedError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_messages_query` method marker.
+pub struct ChatMessagesQuery;
+impl ChatMessagesQuery {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "messages_query",
+		wire_name: "chat_messages_query",
+		request_type: "truapi::versioned::chat::ProductChatMessagesQueryRequest",
+		response_type: "truapi::versioned::chat::ProductChatMessagesQueryResponse",
+		error_type: Some("truapi::versioned::chat::ProductChatQueryError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::HostToProduct,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 4, method_id: 12 }),
+	};
+}
+impl HostSubscriptionMethod for ChatMessagesQuery {
+	type Request = truapi::versioned::chat::ProductChatMessagesQueryRequest;
+	type Error = truapi::versioned::chat::ProductChatQueryError;
+	type Item = truapi::versioned::chat::ProductChatMessagesQueryResponse;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_user_action` method marker.
+pub struct ChatUserAction;
+impl ChatUserAction {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "user_action",
+		wire_name: "chat_user_action",
+		request_type: "truapi::versioned::chat::ProductChatUserActionRequest",
+		response_type: "truapi::versioned::chat::ProductChatUserActionResponse",
+		error_type: Some("truapi::versioned::chat::ProductChatUserActionError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::HostToProduct,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 4, method_id: 13 }),
+	};
+}
+impl HostSubscriptionMethod for ChatUserAction {
+	type Request = truapi::versioned::chat::ProductChatUserActionRequest;
+	type Error = truapi::versioned::chat::ProductChatUserActionError;
+	type Item = truapi::versioned::chat::ProductChatUserActionResponse;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_reactions_query` method marker.
+pub struct ChatReactionsQuery;
+impl ChatReactionsQuery {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "reactions_query",
+		wire_name: "chat_reactions_query",
+		request_type: "truapi::versioned::chat::ProductChatReactionsQueryRequest",
+		response_type: "truapi::versioned::chat::ProductChatReactionsQueryResponse",
+		error_type: Some("truapi::versioned::chat::ProductChatQueryError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::HostToProduct,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 4, method_id: 14 }),
+	};
+}
+impl HostSubscriptionMethod for ChatReactionsQuery {
+	type Request = truapi::versioned::chat::ProductChatReactionsQueryRequest;
+	type Error = truapi::versioned::chat::ProductChatQueryError;
+	type Item = truapi::versioned::chat::ProductChatReactionsQueryResponse;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `coin_payment_create_purse` method marker.
 pub struct CoinPaymentCreatePurse;
 impl CoinPaymentCreatePurse {
@@ -1015,6 +1183,30 @@ impl RequestMethod for ContactsPick {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `contacts_usernames` method marker.
+pub struct ContactsUsernames;
+impl ContactsUsernames {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Contacts",
+		method: "usernames",
+		wire_name: "contacts_usernames",
+		request_type: "truapi::versioned::contacts::HostContactsUsernamesRequest",
+		response_type: "truapi::versioned::contacts::HostContactsUsernamesResponse",
+		error_type: Some("truapi::versioned::contacts::HostContactsUsernamesError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 20, method_id: 1 }),
+	};
+}
+impl RequestMethod for ContactsUsernames {
+	type Request = truapi::versioned::contacts::HostContactsUsernamesRequest;
+	type Response = truapi::versioned::contacts::HostContactsUsernamesResponse;
+	type Error = truapi::versioned::contacts::HostContactsUsernamesError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `contacts_pick_many` method marker.
 pub struct ContactsPickMany;
 impl ContactsPickMany {
@@ -1029,7 +1221,7 @@ impl ContactsPickMany {
 		kind: MethodKind::Request,
 		direction: Direction::ProductToHost,
 		required_execution: None,
-		wire: MethodWire::Request(MethodIds { trait_id: 20, method_id: 1 }),
+		wire: MethodWire::Request(MethodIds { trait_id: 20, method_id: 2 }),
 	};
 }
 impl RequestMethod for ContactsPickMany {
@@ -1053,7 +1245,7 @@ impl ContactsPlaceLabels {
 		kind: MethodKind::Request,
 		direction: Direction::ProductToHost,
 		required_execution: None,
-		wire: MethodWire::Request(MethodIds { trait_id: 20, method_id: 2 }),
+		wire: MethodWire::Request(MethodIds { trait_id: 20, method_id: 3 }),
 	};
 }
 impl RequestMethod for ContactsPlaceLabels {
@@ -1276,6 +1468,30 @@ impl RequestMethod for ExpandedCardSetFaceShown {
 	type Request = truapi::versioned::expanded_card::HostExpandedCardSetFaceShownRequest;
 	type Response = truapi::versioned::expanded_card::HostExpandedCardSetFaceShownResponse;
 	type Error = truapi::versioned::expanded_card::HostExpandedCardSetFaceShownError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `expanded_card_set_back_shown` method marker.
+pub struct ExpandedCardSetBackShown;
+impl ExpandedCardSetBackShown {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "ExpandedCard",
+		method: "set_back_shown",
+		wire_name: "expanded_card_set_back_shown",
+		request_type: "truapi::versioned::expanded_card::HostExpandedCardSetBackShownRequest",
+		response_type: "truapi::versioned::expanded_card::HostExpandedCardSetBackShownResponse",
+		error_type: Some("truapi::versioned::expanded_card::HostExpandedCardSetBackShownError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Widget),
+		wire: MethodWire::Request(MethodIds { trait_id: 23, method_id: 1 }),
+	};
+}
+impl RequestMethod for ExpandedCardSetBackShown {
+	type Request = truapi::versioned::expanded_card::HostExpandedCardSetBackShownRequest;
+	type Response = truapi::versioned::expanded_card::HostExpandedCardSetBackShownResponse;
+	type Error = truapi::versioned::expanded_card::HostExpandedCardSetBackShownError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
@@ -1999,6 +2215,30 @@ impl SubscriptionMethod for NftPurseListenPaymentInbox {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `nft_purse_list_cheques` method marker.
+pub struct NftPurseListCheques;
+impl NftPurseListCheques {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "list_cheques",
+		wire_name: "nft_purse_list_cheques",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseListChequesRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseListChequesResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseListChequesError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 15 }),
+	};
+}
+impl RequestMethod for NftPurseListCheques {
+	type Request = truapi::versioned::nft_purse::HostNftPurseListChequesRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseListChequesResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseListChequesError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `notifications_send_push_notification` method marker.
 pub struct NotificationsSendPushNotification;
 impl NotificationsSendPushNotification {
@@ -2541,7 +2781,7 @@ impl PreimageSubmit {
 		wire_name: "preimage_submit",
 		request_type: "truapi::versioned::preimage::RemotePreimageSubmitRequest",
 		response_type: "truapi::versioned::preimage::RemotePreimageSubmitResponse",
-		error_type: Some("truapi::versioned::preimage::RemotePreimageSubmitError"),
+		error_type: Some("truapi::versioned::preimage::PreimageSubmitError"),
 		kind: MethodKind::Request,
 		direction: Direction::ProductToHost,
 		required_execution: None,
@@ -2551,7 +2791,7 @@ impl PreimageSubmit {
 impl RequestMethod for PreimageSubmit {
 	type Request = truapi::versioned::preimage::RemotePreimageSubmitRequest;
 	type Response = truapi::versioned::preimage::RemotePreimageSubmitResponse;
-	type Error = truapi::versioned::preimage::RemotePreimageSubmitError;
+	type Error = truapi::versioned::preimage::PreimageSubmitError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
@@ -2771,6 +3011,30 @@ impl SubscriptionMethod for RendererActionSubscribe {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `renderer_failure_subscribe` method marker.
+pub struct RendererFailureSubscribe;
+impl RendererFailureSubscribe {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Renderer",
+		method: "failure_subscribe",
+		wire_name: "renderer_failure_subscribe",
+		request_type: "truapi::versioned::renderer::HostRendererFailureSubscribeRequest",
+		response_type: "truapi::versioned::renderer::HostRendererFailureSubscribeItem",
+		error_type: Some("truapi::versioned::renderer::HostRendererFailureSubscribeError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 17, method_id: 2 }),
+	};
+}
+impl SubscriptionMethod for RendererFailureSubscribe {
+	type Request = truapi::versioned::renderer::HostRendererFailureSubscribeRequest;
+	type Error = truapi::versioned::renderer::HostRendererFailureSubscribeError;
+	type Item = truapi::versioned::renderer::HostRendererFailureSubscribeItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `resource_allocation_request` method marker.
 pub struct ResourceAllocationRequest;
 impl ResourceAllocationRequest {
@@ -2829,7 +3093,7 @@ impl SigningCreateTransaction {
 		service: "Signing",
 		method: "create_transaction",
 		wire_name: "signing_create_transaction",
-		request_type: "truapi::versioned::signing::HostCreateTransactionRequest",
+		request_type: "truapi::versioned::signing::ProductAccountTxPayload",
 		response_type: "truapi::versioned::signing::HostCreateTransactionResponse",
 		error_type: Some("truapi::versioned::signing::HostCreateTransactionError"),
 		kind: MethodKind::Request,
@@ -2839,7 +3103,7 @@ impl SigningCreateTransaction {
 	};
 }
 impl RequestMethod for SigningCreateTransaction {
-	type Request = truapi::versioned::signing::HostCreateTransactionRequest;
+	type Request = truapi::versioned::signing::ProductAccountTxPayload;
 	type Response = truapi::versioned::signing::HostCreateTransactionResponse;
 	type Error = truapi::versioned::signing::HostCreateTransactionError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
@@ -2853,7 +3117,7 @@ impl SigningCreateTransactionWithLegacyAccount {
 		service: "Signing",
 		method: "create_transaction_with_legacy_account",
 		wire_name: "signing_create_transaction_with_legacy_account",
-		request_type: "truapi::versioned::signing::HostCreateTransactionWithLegacyAccountRequest",
+		request_type: "truapi::versioned::signing::LegacyAccountTxPayload",
 		response_type: "truapi::versioned::signing::HostCreateTransactionWithLegacyAccountResponse",
 		error_type: Some("truapi::versioned::signing::HostCreateTransactionWithLegacyAccountError"),
 		kind: MethodKind::Request,
@@ -2863,7 +3127,7 @@ impl SigningCreateTransactionWithLegacyAccount {
 	};
 }
 impl RequestMethod for SigningCreateTransactionWithLegacyAccount {
-	type Request = truapi::versioned::signing::HostCreateTransactionWithLegacyAccountRequest;
+	type Request = truapi::versioned::signing::LegacyAccountTxPayload;
 	type Response = truapi::versioned::signing::HostCreateTransactionWithLegacyAccountResponse;
 	type Error = truapi::versioned::signing::HostCreateTransactionWithLegacyAccountError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
@@ -3393,6 +3657,7 @@ pub const APP_METHODS: &[MethodDescriptor] = &[
 	CoinPaymentRefund::DESCRIPTOR,
 	CoinPaymentListenForPayment::DESCRIPTOR,
 	ContactsPick::DESCRIPTOR,
+	ContactsUsernames::DESCRIPTOR,
 	ContactsPickMany::DESCRIPTOR,
 	ContactsPlaceLabels::DESCRIPTOR,
 	EntropyDerive::DESCRIPTOR,
@@ -3426,6 +3691,7 @@ pub const APP_METHODS: &[MethodDescriptor] = &[
 	NftPurseObserveOperationStatus::DESCRIPTOR,
 	NftPurseStaticReceiveKey::DESCRIPTOR,
 	NftPurseListenPaymentInbox::DESCRIPTOR,
+	NftPurseListCheques::DESCRIPTOR,
 	NotificationsSendPushNotification::DESCRIPTOR,
 	NotificationsCancelPushNotification::DESCRIPTOR,
 	NotificationsReceiverStatus::DESCRIPTOR,
@@ -3516,6 +3782,7 @@ pub const WIDGET_METHODS: &[MethodDescriptor] = &[
 	CoinPaymentRefund::DESCRIPTOR,
 	CoinPaymentListenForPayment::DESCRIPTOR,
 	ContactsPick::DESCRIPTOR,
+	ContactsUsernames::DESCRIPTOR,
 	ContactsPickMany::DESCRIPTOR,
 	ContactsPlaceLabels::DESCRIPTOR,
 	EntropyDerive::DESCRIPTOR,
@@ -3527,6 +3794,7 @@ pub const WIDGET_METHODS: &[MethodDescriptor] = &[
 	JamPeerTransportClose::DESCRIPTOR,
 	JamPeerTransportEvents::DESCRIPTOR,
 	ExpandedCardSetFaceShown::DESCRIPTOR,
+	ExpandedCardSetBackShown::DESCRIPTOR,
 	GameRemindNextGame::DESCRIPTOR,
 	GameCancelNextGame::DESCRIPTOR,
 	LocalStorageRead::DESCRIPTOR,
@@ -3550,6 +3818,7 @@ pub const WIDGET_METHODS: &[MethodDescriptor] = &[
 	NftPurseObserveOperationStatus::DESCRIPTOR,
 	NftPurseStaticReceiveKey::DESCRIPTOR,
 	NftPurseListenPaymentInbox::DESCRIPTOR,
+	NftPurseListCheques::DESCRIPTOR,
 	NotificationsSendPushNotification::DESCRIPTOR,
 	NotificationsCancelPushNotification::DESCRIPTOR,
 	NotificationsReceiverStatus::DESCRIPTOR,
@@ -3636,6 +3905,13 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	ChatPostMessage::DESCRIPTOR,
 	ChatActionSubscribe::DESCRIPTOR,
 	ChatSetRoomFooter::DESCRIPTOR,
+	ChatSetRoomMetadata::DESCRIPTOR,
+	ChatSetRoomPreview::DESCRIPTOR,
+	ChatDeleteRoom::DESCRIPTOR,
+	ChatUpdateFeed::DESCRIPTOR,
+	ChatMessagesQuery::DESCRIPTOR,
+	ChatUserAction::DESCRIPTOR,
+	ChatReactionsQuery::DESCRIPTOR,
 	CoinPaymentCreatePurse::DESCRIPTOR,
 	CoinPaymentQueryPurse::DESCRIPTOR,
 	CoinPaymentRebalancePurse::DESCRIPTOR,
@@ -3646,6 +3922,7 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	CoinPaymentRefund::DESCRIPTOR,
 	CoinPaymentListenForPayment::DESCRIPTOR,
 	ContactsPick::DESCRIPTOR,
+	ContactsUsernames::DESCRIPTOR,
 	ContactsPickMany::DESCRIPTOR,
 	ContactsPlaceLabels::DESCRIPTOR,
 	EntropyDerive::DESCRIPTOR,
@@ -3686,6 +3963,7 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	NftPurseObserveOperationStatus::DESCRIPTOR,
 	NftPurseStaticReceiveKey::DESCRIPTOR,
 	NftPurseListenPaymentInbox::DESCRIPTOR,
+	NftPurseListCheques::DESCRIPTOR,
 	NotificationsSendPushNotification::DESCRIPTOR,
 	NotificationsCancelPushNotification::DESCRIPTOR,
 	NotificationsReceiverStatus::DESCRIPTOR,
@@ -3718,6 +3996,7 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	ProfilePresentOwn::DESCRIPTOR,
 	RendererRender::DESCRIPTOR,
 	RendererActionSubscribe::DESCRIPTOR,
+	RendererFailureSubscribe::DESCRIPTOR,
 	ResourceAllocationRequest::DESCRIPTOR,
 	ScannerScan::DESCRIPTOR,
 	SigningCreateTransaction::DESCRIPTOR,
@@ -3752,6 +4031,13 @@ pub const WORKER_ONLY_METHODS: &[MethodDescriptor] = &[
 	ChatPostMessage::DESCRIPTOR,
 	ChatActionSubscribe::DESCRIPTOR,
 	ChatSetRoomFooter::DESCRIPTOR,
+	ChatSetRoomMetadata::DESCRIPTOR,
+	ChatSetRoomPreview::DESCRIPTOR,
+	ChatDeleteRoom::DESCRIPTOR,
+	ChatUpdateFeed::DESCRIPTOR,
+	ChatMessagesQuery::DESCRIPTOR,
+	ChatUserAction::DESCRIPTOR,
+	ChatReactionsQuery::DESCRIPTOR,
 	FundingProviderQuote::DESCRIPTOR,
 	FundingProviderAssign::DESCRIPTOR,
 	FundingProviderCancel::DESCRIPTOR,
@@ -3763,6 +4049,7 @@ pub const WORKER_ONLY_METHODS: &[MethodDescriptor] = &[
 	PocketRemoveCard::DESCRIPTOR,
 	RendererRender::DESCRIPTOR,
 	RendererActionSubscribe::DESCRIPTOR,
+	RendererFailureSubscribe::DESCRIPTOR,
 	WorkerBeginOperation::DESCRIPTOR,
 	WorkerEndOperation::DESCRIPTOR,
 ];
