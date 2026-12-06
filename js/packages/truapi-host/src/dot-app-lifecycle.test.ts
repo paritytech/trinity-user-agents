@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import {
   DotAppLifecycle,
-  retainedDotAppCids,
   type DotAppBinding,
   type DotAppInstallation,
 } from "./dot-app-lifecycle.js";
@@ -11,7 +10,10 @@ const first = { cid: "first" };
 const second = { cid: "second" };
 const third = { cid: "third" };
 
-function fixture(fetchVerified: (cid: string) => Promise<string>) {
+function fixture(
+  fetchVerified: (cid: string) => Promise<string>,
+  beforePublish?: (cid: string) => Promise<void>,
+) {
   const installations = new Map<string, DotAppInstallation<typeof first>>();
   const packages = new Map<string, string>();
   const documents = new Map<string, DotAppBinding<typeof first> | null>();
@@ -19,6 +21,7 @@ function fixture(fetchVerified: (cid: string) => Promise<string>) {
     installations: {
       read: async (product) => installations.get(product) ?? null,
       compareAndSwap: async (product, revision, next) => {
+        await beforePublish?.(next.active.cid);
         if ((installations.get(product)?.revision ?? null) !== revision) {
           return false;
         }
@@ -97,13 +100,57 @@ test("rollback restores one prior release and live pins outlive the rollback tar
   const installed = installations.get(productId) ?? null;
   const binding = documents.get("first-document");
   if (!binding) throw new Error("first release was not pinned");
-  expect(retainedDotAppCids(installed, [binding])).toEqual(
+  expect(lifecycle.retainedDotAppCids(installed, [binding])).toEqual(
     new Set(["first", "second", "third"]),
   );
   documents.delete("first-document");
-  expect(retainedDotAppCids(installed, [])).toEqual(
+  expect(lifecycle.retainedDotAppCids(installed, [])).toEqual(
     new Set(["second", "third"]),
   );
+});
+
+test("cleanup retains packages committed before their installation pointer is published", async () => {
+  for (const active of [null, first]) {
+    const publishing = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const { lifecycle, installations, packages } = fixture(
+      content,
+      async (cid) => {
+        if (cid === second.cid) {
+          publishing.resolve();
+          await resume.promise;
+        }
+      },
+    );
+    if (active) await lifecycle.install({ productId, release: active });
+    const pending = active
+      ? lifecycle.update({ productId, expectedRevision: 1, release: second })
+      : lifecycle.install({ productId, release: second });
+    await publishing.promise;
+    try {
+      expect(packages.has(second.cid)).toBe(true);
+      const installation = installations.get(productId) ?? null;
+      const retained = lifecycle.retainedDotAppCids(installation, []);
+      for (const cid of packages.keys())
+        if (!retained.has(cid)) packages.delete(cid);
+    } finally {
+      resume.resolve();
+    }
+    expect(await pending).toMatchObject({
+      kind: "applied",
+      installation: { active: second },
+    });
+    expect(packages.get(second.cid)).toBe("package:second");
+  }
+});
+
+test("install reports an existing different release without silently updating", async () => {
+  const { lifecycle } = fixture(content);
+  await lifecycle.install({ productId, release: first });
+  expect(await lifecycle.install({ productId, release: second })).toEqual({
+    kind: "alreadyInstalled",
+    installation: { revision: 1, active: first, previous: null },
+  });
 });
 
 test("an update that loses the installation CAS cannot overwrite the winner", async () => {

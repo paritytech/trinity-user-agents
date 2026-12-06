@@ -55,7 +55,7 @@ export interface DotAppLifecycleOptions<
 
 export type DotAppChange<Release extends DotAppRelease> =
   | {
-      readonly kind: "applied" | "unchanged";
+      readonly kind: "applied" | "unchanged" | "alreadyInstalled";
       readonly installation: DotAppInstallation<Release>;
     }
   | { readonly kind: "stale" | "notInstalled" | "noRollback" };
@@ -65,25 +65,27 @@ export interface PinnedDotApp<Release extends DotAppRelease, Package> {
   readonly packageValue: Package;
 }
 
-/** Return the active and rollback CIDs plus live document pins in a host snapshot. */
-export function retainedDotAppCids(
-  installation: DotAppInstallation<DotAppRelease> | null,
-  bindings: Iterable<DotAppBinding<DotAppRelease>>,
-): ReadonlySet<string> {
-  const cids = new Set<string>();
-  if (installation) {
-    cids.add(installation.active.cid);
-    if (installation.previous) cids.add(installation.previous.cid);
-  }
-  for (const binding of bindings) cids.add(binding.release.cid);
-  return cids;
-}
-
 /** Changes release pointers without changing the package of a live document. */
 export class DotAppLifecycle<Release extends DotAppRelease, Package> {
+  private readonly inFlight = new Map<string, number>();
+
   constructor(
     private readonly options: DotAppLifecycleOptions<Release, Package>,
   ) {}
+
+  /** Include the active, rollback, and document CIDs plus packages being published. */
+  retainedDotAppCids(
+    installation: DotAppInstallation<Release> | null,
+    bindings: Iterable<DotAppBinding<Release>>,
+  ): ReadonlySet<string> {
+    const cids = new Set(this.inFlight.keys());
+    if (installation) {
+      cids.add(installation.active.cid);
+      if (installation.previous) cids.add(installation.previous.cid);
+    }
+    for (const binding of bindings) cids.add(binding.release.cid);
+    return cids;
+  }
 
   /** Install once. Reopening an installed product recovers its active CID. */
   async install({
@@ -96,15 +98,17 @@ export class DotAppLifecycle<Release extends DotAppRelease, Package> {
     const { installations } = this.options;
     const current = await installations.read(productId);
     if (current !== null) {
+      if (current.active.cid !== release.cid) {
+        return { kind: "alreadyInstalled", installation: current };
+      }
       await this.packageFor(current.active);
       return { kind: "unchanged", installation: current };
     }
-    await this.packageFor(release);
-    const next = { revision: 1, active: release, previous: null };
-    if (await installations.compareAndSwap(productId, null, next)) {
-      return { kind: "applied", installation: next };
-    }
-    return { kind: "stale" };
+    return this.publish(productId, null, {
+      revision: 1,
+      active: release,
+      previous: null,
+    });
   }
 
   /** Change the active release only if the caller's installation revision still holds. */
@@ -145,11 +149,13 @@ export class DotAppLifecycle<Release extends DotAppRelease, Package> {
     const install = await installations.read(productId);
     if (!install) return null;
     const release = install.active;
-    const packageValue = await this.packageFor(release);
-    if (await bindings.bindIfUnbound(documentId, { productId, release })) {
-      return { release, packageValue };
-    }
-    return this.readPinned({ productId, documentId });
+    return this.retain(release.cid, async () => {
+      const packageValue = await this.packageFor(release);
+      if (await bindings.bindIfUnbound(documentId, { productId, release })) {
+        return { release, packageValue };
+      }
+      return this.readPinned({ productId, documentId });
+    });
   }
 
   /** Read the package of a live document without consulting the active release. */
@@ -187,19 +193,39 @@ export class DotAppLifecycle<Release extends DotAppRelease, Package> {
     if (release.cid === current.active.cid) {
       return { kind: "unchanged", installation: current };
     }
-    await this.packageFor(release);
-    const next = {
+    return this.publish(productId, expectedRevision, {
       revision: current.revision + 1,
       active: release,
       previous: current.active,
-    };
-    return (await installations.compareAndSwap(
-      productId,
-      expectedRevision,
-      next,
-    ))
-      ? { kind: "applied", installation: next }
-      : { kind: "stale" };
+    });
+  }
+
+  private publish(
+    productId: string,
+    expectedRevision: number | null,
+    next: DotAppInstallation<Release>,
+  ): Promise<DotAppChange<Release>> {
+    return this.retain(next.active.cid, async () => {
+      await this.packageFor(next.active);
+      return (await this.options.installations.compareAndSwap(
+        productId,
+        expectedRevision,
+        next,
+      ))
+        ? { kind: "applied", installation: next }
+        : { kind: "stale" };
+    });
+  }
+
+  private async retain<T>(cid: string, publish: () => Promise<T>): Promise<T> {
+    this.inFlight.set(cid, (this.inFlight.get(cid) ?? 0) + 1);
+    try {
+      return await publish();
+    } finally {
+      const count = this.inFlight.get(cid);
+      if (count === 1) this.inFlight.delete(cid);
+      else if (count !== undefined) this.inFlight.set(cid, count - 1);
+    }
   }
 
   private async packageFor({ cid }: Release): Promise<Package> {

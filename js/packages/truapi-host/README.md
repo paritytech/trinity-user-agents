@@ -31,8 +31,8 @@ host-scoped installation store, verified package store, and live document bindin
 Those stores decide where to persist state, how to resolve and verify content, and when a
 document closes. Use canonical product IDs and CIDs from the trusted release resolver.
 
-- Call `install({ productId, release })` to install once. Reinstalling checks the active
-  package rather than changing the pointer.
+- Call `install({ productId, release })` to install once. A request for the active
+  CID recovers its package if necessary. A different CID returns `alreadyInstalled`.
 - Call `update({ productId, expectedRevision, release })` with the installation revision
   the host selected the update against. A stale revision does not activate the release.
 - Call `rollback({ productId, expectedRevision })` to restore the last active release.
@@ -46,9 +46,10 @@ document closes. Use canonical product IDs and CIDs from the trusted release res
 an active pointer or creates a pin. Package or storage failures reject the operation.
 Changing the pointer does not prompt the user or rewrite existing pins.
 
-Use `retainedDotAppCids` with the current installation and live bindings to enumerate
-references, including pins older than the rollback target. The host owns deletion and
-must coordinate it with in-flight package commits and binding changes.
+Call `lifecycle.retainedDotAppCids` with the current installation and live bindings
+to get the references to keep. It includes packages this lifecycle is publishing,
+even before their pointers or bindings are visible. Use one lifecycle per package
+store, and coordinate deletion with installation and binding snapshots.
 
 A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
 
