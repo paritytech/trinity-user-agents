@@ -20,18 +20,22 @@ export class WorkerObservation implements AsyncIterator<WorkerExecutionState> {
   }
 
   async next(): Promise<IteratorResult<WorkerExecutionState>> {
-    if (this.closed) return done;
     const value = this.buffered.shift();
     if (value) return { done: false, value };
+    if (this.closed) return done;
     return new Promise((resolve) => this.pending.push(resolve));
   }
 
-  close(): void {
+  finish(): void {
     if (this.closed) return;
     this.closed = true;
-    this.buffered.length = 0;
     for (const read of this.pending.splice(0)) read(done);
     this.unsubscribe();
+  }
+
+  close(): void {
+    this.buffered.length = 0;
+    this.finish();
   }
 
   async return(): Promise<IteratorResult<WorkerExecutionState>> {

@@ -87,7 +87,7 @@ use futures::{FutureExt, StreamExt, pin_mut};
 pub use host_accounts::HostAccounts;
 pub use pairing_host::PairingHost;
 use product_accounts::ProductAccounts;
-pub use renderer::renderer_access_for;
+pub use renderer::{RendererObserver, renderer_access_for};
 pub use served::{NamesProducts, Served, serve};
 pub use services::RuntimeServices;
 pub use signing_host::{LocalActivation, SigningHost};
@@ -464,24 +464,30 @@ impl Drop for ProductConnection {
 	}
 }
 
+/// Bind a product connection to the worker execution that opened it.
+///
+/// Every caller for this product connection shares the same readiness reports.
+pub fn bind_worker(
+	connection: &ProductConnection,
+	execution: &Arc<crate::WorkerExecution>,
+	socket: &Arc<dyn worker_manager::WorkerSocket>,
+	disposed: Arc<std::sync::atomic::AtomicBool>,
+) {
+	connection
+		.worker_transport
+		.get_or_init(|| worker_manager::WorkerConnection::new(execution, socket, disposed));
+}
+
+/// Report the loss of this socket if it belongs to a worker.
+///
+/// Other live sockets can keep the worker available.
+pub fn disconnect_worker(connection: &ProductConnection) {
+	if let Some(binding) = connection.worker_transport.get() {
+		binding.disconnected();
+	}
+}
+
 impl ProductConnection {
-	pub fn bind_worker(
-		&self,
-		execution: &Arc<crate::WorkerExecution>,
-		socket: &Arc<dyn worker_manager::WorkerSocket>,
-		disposed: Arc<std::sync::atomic::AtomicBool>,
-	) -> &Arc<worker_manager::WorkerConnection> {
-		self.worker_transport.get_or_init(|| {
-			worker_manager::WorkerConnection::new(execution, socket, disposed)
-		})
-	}
-
-	pub fn disconnect_worker(&self) {
-		if let Some(binding) = self.worker_transport.get() {
-			binding.disconnected();
-		}
-	}
-
 	/// Whether the host published a renderer action, which only the user
 	/// causes, within the last [`USER_TAP_WINDOW_SECS`]. A Worker may scan only
 	/// shortly after one, because it has no screen the user could be looking at.

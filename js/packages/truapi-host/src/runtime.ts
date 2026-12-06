@@ -343,14 +343,6 @@ export interface WorkerClaim {
   release(): void;
 }
 
-/** Operations a consumer may borrow from a running worker. */
-export type WorkerExecution = Required<
-  Pick<
-    TrUApiProductProvider,
-    "publishChatAction" | "publishRendererAction" | "render"
-  >
->;
-
 /** Availability reported by the shared Rust manager. */
 export type WorkerExecutionState =
   | { state: "idle" | "pending" }
@@ -363,33 +355,30 @@ export interface TrUApiProductProvider extends WireProvider, CoreAdmin {
    * one-shot constructions that only accept `logLevel` up front.
    */
   setLogLevel?(level: LogLevel): void;
+}
 
+/** Operations on the worker execution published by the manager. */
+export interface WorkerExecution {
   /**
    * Publish one host-authored Chat action into the product's action stream —
    * the path a posted message, a command, or a host-drawn `Actions` button
    * takes back to the product. Buffered until the product subscribes. Rejects
    * when this connection may not reach Chat.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  publishChatAction?(action: HostChatActionSubscribeItem): Promise<void>;
+  publishChatAction(action: HostChatActionSubscribeItem): Promise<void>;
 
   /**
    * Publish one action triggered inside a product-rendered body. Buffered
    * until the product subscribes. Rejects when this connection may not reach
    * the product's renderer.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  publishRendererAction?(item: HostRendererActionSubscribeItem): Promise<void>;
+  publishRendererAction(item: HostRendererActionSubscribeItem): Promise<void>;
 
   /**
    * Ask the product to draw one body, streaming replacement trees until the
    * returned disposer is called. Reports failure through `sink.onError` rather
    * than throwing, so a dead render never takes the host's surrounding surface
    * with it.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  render?(request: ProductRendererRenderRequest, sink: RenderSink): () => void;
+  render(request: ProductRendererRenderRequest, sink: RenderSink): () => void;
 }

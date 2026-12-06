@@ -19,6 +19,12 @@ export interface WorkerProductRuntime {
   notifyContactsChanged(): void;
   dispose(): void;
   free(): void;
+}
+
+/** A callable execution published by the worker manager. */
+export interface WasmWorkerExecution {
+  readonly id: bigint;
+  free(): void;
   /** Throws when the connection may not reach Chat. */
   publishChatAction(action: Uint8Array): void;
   /**
@@ -30,10 +36,9 @@ export interface WorkerProductRuntime {
   /**
    * Start the host-initiated render subscription for one body. `request` is a
    * SCALE-encoded `ProductRendererRenderRequest`. `onUpdate` receives each
-   * SCALE-encoded `RendererNode`, then exactly one of `onComplete` (last tree
-   * stands) or `onError` (the product could not serve the render; the last
-   * tree is partial). Terminals never arrive during the call itself; a request
-   * the core refuses outright throws instead.
+   * SCALE-encoded `RendererNode`. A clean end calls `onComplete`; an error
+   * calls `onError`. Freeing the handle stops delivery. A request the core
+   * refuses outright throws.
    */
   render(
     request: Uint8Array,
@@ -50,13 +55,6 @@ export interface WorkerAttempt {
   moduleStarted(): boolean;
   failed(reason: string): boolean;
   free(): void;
-}
-
-export interface WasmWorkerExecution extends Pick<
-  WorkerProductRuntime,
-  "render" | "publishChatAction" | "publishRendererAction" | "free"
-> {
-  readonly id: bigint;
 }
 
 /** The long-lived runtime product cores are created from, in either role. */
@@ -83,7 +81,9 @@ export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
   observeWorker(
     productId: ProductId,
     listener: (
-      ...args: ["idle" | "pending"] | ["running", WasmWorkerExecution]
+      ...args:
+        | ["idle" | "pending" | "finished"]
+        | ["running", WasmWorkerExecution]
     ) => void,
   ): { free(): void };
   /**

@@ -4,12 +4,12 @@ import { ProductRendererRenderRequest } from "@parity/truapi";
 import {
   handleRenderStart,
   stopRender,
-  stopRendersForTarget,
+  stopExecutionRenders,
   type RenderSubscriptions,
 } from "./worker-renderer.js";
 import type {
   WorkerRendererSubscription,
-  WorkerProductRuntime,
+  WasmWorkerExecution,
 } from "./wasm-module.js";
 import type { WorkerToMain } from "./worker-protocol.js";
 
@@ -25,21 +25,16 @@ function fakeSubscription(log: string[]): WorkerRendererSubscription {
   };
 }
 
-/** Core stub that captures the render callbacks so a test can drive them. */
-function fakeCore(
+/** Execution stub that captures the render callbacks so a test can drive them. */
+function fakeExecution(
   log: string[],
   onStart?: (emit: {
     update: (node: Uint8Array) => void;
     complete: () => void;
     fail: (reason: string) => void;
   }) => void,
-): WorkerProductRuntime {
+): Pick<WasmWorkerExecution, "render"> {
   return {
-    receiveFrame: async () => {},
-    dispose: () => {},
-    free: () => {},
-    publishChatAction: (action) => log.push(`chat:${action.join(",")}`),
-    publishRendererAction: (item) => log.push(`renderer:${item.join(",")}`),
     render: (_request, onUpdate, onComplete, onError) => {
       onStart?.({ update: onUpdate, complete: onComplete, fail: onError });
       return fakeSubscription(log);
@@ -59,10 +54,10 @@ describe("worker render subscription", () => {
     };
 
     handleRenderStart(
-      fakeCore(log, (e) => (emit = e)),
+      fakeExecution(log, (e) => (emit = e)),
       (msg) => messages.push(msg),
       renders,
-      1,
+      1n,
       5,
       renderRequest,
     );
@@ -76,11 +71,11 @@ describe("worker render subscription", () => {
       { kind: "renderComplete", renderId: 5 },
     ]);
     // Completing must free the wasm handle, not just stop delivering.
-    expect(log).toEqual(["cancel", "free"]);
+    expect(log).toEqual(["free"]);
     expect(renders.has(5)).toBe(false);
   });
 
-  it("reports a render for an unknown core as a render error", () => {
+  it("reports a render for an closed execution as a render error", () => {
     const messages: WorkerToMain[] = [];
     const renders: RenderSubscriptions = new Map();
 
@@ -88,7 +83,7 @@ describe("worker render subscription", () => {
       undefined,
       (msg) => messages.push(msg),
       renders,
-      7,
+      7n,
       2,
       renderRequest,
     );
@@ -97,35 +92,35 @@ describe("worker render subscription", () => {
       {
         kind: "renderError",
         renderId: 2,
-        error: "render received for unknown core 7",
+        error: "worker execution is closed",
       },
     ]);
     expect(renders.size).toBe(0);
   });
 
-  it("cancels only the renders belonging to the disposed core", () => {
+  it("cancels only the renders belonging to the retired execution", () => {
     const log: string[] = [];
     const renders: RenderSubscriptions = new Map([
-      [1, { target: 10, subscription: fakeSubscription(log) }],
-      [2, { target: 10n, subscription: fakeSubscription(log) }],
+      [1, { executionId: 10n, subscription: fakeSubscription(log) }],
+      [2, { executionId: 20n, subscription: fakeSubscription(log) }],
     ]);
 
-    stopRendersForTarget(renders, 10);
+    stopExecutionRenders(renders, 10n);
 
     expect([...renders.keys()]).toEqual([2]);
-    expect(log).toEqual(["cancel", "free"]);
+    expect(log).toEqual(["free"]);
   });
 
   it("makes stopRender idempotent so a double dispose cannot double-free", () => {
     const log: string[] = [];
     const renders: RenderSubscriptions = new Map([
-      [1, { target: 10, subscription: fakeSubscription(log) }],
+      [1, { executionId: 10n, subscription: fakeSubscription(log) }],
     ]);
 
     stopRender(renders, 1);
     stopRender(renders, 1);
 
-    expect(log).toEqual(["cancel", "free"]);
+    expect(log).toEqual(["free"]);
   });
 
   it("reports a declined render as an error, not a completion", () => {
@@ -139,10 +134,10 @@ describe("worker render subscription", () => {
     };
 
     handleRenderStart(
-      fakeCore(log, (e) => (emit = e)),
+      fakeExecution(log, (e) => (emit = e)),
       (msg) => messages.push(msg),
       renders,
-      1,
+      1n,
       6,
       renderRequest,
     );
@@ -160,6 +155,6 @@ describe("worker render subscription", () => {
       },
     ]);
     expect(renders.has(6)).toBe(false);
-    expect(log).toEqual(["cancel", "free"]);
+    expect(log).toEqual(["free"]);
   });
 });

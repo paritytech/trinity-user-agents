@@ -9,29 +9,37 @@ use futures::{StreamExt, channel::mpsc};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use super::{WorkerExecution, WorkerManager, execution};
+use super::{BoundWorkerOpener, WorkerExecution, WorkerFailure, WorkerManager, execution};
 use crate::ProductId;
 
 /// The availability of a product's worker to its consumers.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum WorkerState {
 	/// The product has no worker claims.
 	Idle,
 	/// A consumer is waiting for its worker to become available.
 	Pending,
 	/// The identified attempt has started its module and has a live connection.
-	Running(Arc<WorkerExecution>),
+	Running {
+		/// The consumer handle for this attempt.
+		execution: Arc<WorkerExecution>,
+	},
 }
 
-pub trait WorkerObserver: Send + 'static {
+/// Receives the current state at registration and each subsequent change in order.
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export(rust, foreign))]
+pub trait WorkerObserver: Send + Sync + 'static {
+	/// A new live connection can publish `Running` again for the same attempt.
 	fn changed(&self, state: WorkerState);
-	fn finished(&self) {}
+	/// The session has delivered its last state.
+	fn finished(&self);
 }
 
 pub fn observe_with(
 	manager: &WorkerManager,
 	product: &ProductId,
-	observer: impl WorkerObserver,
+	observer: Arc<dyn WorkerObserver>,
 ) -> crate::BackgroundTask {
 	let mut states = manager.observe(product);
 	manager.spawner.create_task(async move {
@@ -110,30 +118,44 @@ impl WorkerAttempt {
 
 	/// Retire this attempt and retry it while demand remains.
 	pub fn failed(&self, reason: &str) -> bool {
-		self.manager.upgrade().is_some_and(|manager| {
-			manager
-				.fail(&self.product, self.id, reason, None, crate::current_unix_millis())
-				.is_some()
-		})
+		report_failure(self, WorkerFailure::Engine(reason))
 	}
 }
 
-impl WorkerAttempt {
-	/// Upgrade the issuing host for this attempt's platform open operation.
-	pub(crate) fn opener(&self) -> Result<Arc<super::BoundWorkerOpener>, WorkerOpenError> {
-		self.manager
-			.upgrade()
-			.and_then(|manager| manager.opener.get()?.upgrade())
-			.ok_or(WorkerOpenError::Closed)
-	}
+/// Retire the issuing manager's current attempt and apply its retry policy.
+///
+/// Returns false for a retired attempt or a host that has shut down.
+pub fn report_failure(attempt: &WorkerAttempt, reason: WorkerFailure<'_>) -> bool {
+	attempt.manager().is_some_and(|manager| {
+		manager
+			.fail(&attempt.product, attempt.id, reason, None, crate::current_unix_millis())
+			.is_some()
+	})
+}
 
+/// Upgrade the issuing host for this attempt's platform open operation.
+///
+/// Returns `Closed` when the host or its installed opener is unavailable.
+pub fn opener(attempt: &WorkerAttempt) -> Result<Arc<BoundWorkerOpener>, WorkerOpenError> {
+	attempt
+		.manager()
+		.and_then(|manager| manager.opener.get()?.upgrade())
+		.ok_or(WorkerOpenError::Closed)
+}
+
+impl WorkerAttempt {
 	/// The product the engine was asked to start.
 	pub fn product(&self) -> &ProductId {
 		&self.product
 	}
 
+	/// The issuing manager, or `None` once its host has shut down.
+	pub fn manager(&self) -> Option<Arc<WorkerManager>> {
+		self.manager.upgrade()
+	}
+
 	fn report(&self, signal: Signal, connection: impl FnOnce(bool) -> Option<bool>) -> bool {
-		let Some(manager) = self.manager.upgrade() else { return false };
+		let Some(manager) = self.manager() else { return false };
 		let mut ledger = manager.ledger();
 		let Some(demand) = ledger.current(&self.product, self.id) else { return false };
 		let readiness = demand.readiness.as_mut().expect("current worker is active");
@@ -155,7 +177,7 @@ impl WorkerAttempt {
 				let execution = execution.clone();
 				demand.ran = true;
 				demand.deadline.take();
-				ledger.observers.send(&self.product, WorkerState::Running(execution));
+				ledger.observers.send(&self.product, WorkerState::Running { execution });
 			}
 		} else if was_running {
 			readiness.generation += 1;
@@ -169,7 +191,7 @@ impl WorkerAttempt {
 }
 
 pub fn reserved_execution(attempt: &WorkerAttempt) -> Option<Arc<WorkerExecution>> {
-	let manager = attempt.manager.upgrade()?;
+	let manager = attempt.manager()?;
 	manager
 		.ledger()
 		.current(attempt.product(), attempt.id())?

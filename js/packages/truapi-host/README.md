@@ -244,11 +244,16 @@ capability set on both sides of the boundary.
 
 A host can ask a product to draw one body — a chat message, an input-widget
 candidate, a Pocket card or its back — and send back what the user does with it.
-Both entry points live on the product provider and are present only on runtimes
-holding a live channel to the core:
+The running worker execution provides both operations. A surface keeps its
+claim for as long as it needs the worker.
 
 ```ts
 import type { RenderContext } from "@parity/truapi";
+
+const claim = await runtime.claimWorker(productId);
+if (!claim) return;
+const execution = await claim.waitForExecution();
+if (!execution) return;
 
 // `payload` here is the product-defined body, hex-encoded.
 const context: RenderContext = {
@@ -256,32 +261,33 @@ const context: RenderContext = {
   value: { roomId, messageId, messageType },
 };
 
-const stop = provider.render!(
+const stop = execution.render(
   { context, payload },
   {
     onUpdate: (node) => setTree(node), // complete replacement tree each time
-    onComplete: () => setTree(null),
+    onComplete: () => markComplete(),
     onError: (error) => console.warn(error),
   },
 );
 
 // A button inside the rendered tree was tapped:
-await provider.publishRendererAction!({
+await execution.publishRendererAction({
   context,
   actionId,
   payload: "0x", // a `Button` press carries no data
 });
 
-stop(); // stop rendering; safe to call more than once
+stop(); // The surface closes.
+claim.release();
 ```
 
 A `TextField` value change instead carries the UTF-8 bytes of the new value,
 with no length prefix.
 
 `render` reports failure through `onError` rather than throwing, so one dead
-render cannot take the surrounding surface with it. Exactly one terminal fires
-per render: `onComplete` means the last tree delivered stands, `onError` means
-it is partial and must not be shown as final. A product that declines the
+render cannot take the surrounding surface with it. A completed stream calls
+`onComplete` and leaves the last tree displayed. A failed stream calls
+`onError`. Stopping the stream cancels further callbacks. A product that declines the
 render, a tree that fails to decode, a closed connection, and a throwing
 renderer all arrive as `onError`. A surface that needs the worker takes a claim and releases it when the surface leaves.
 It can end or replace a render without changing worker demand.
@@ -563,7 +569,8 @@ host’s optional `callbacks.workerCrashing(productId, crashes)`.
 Direct Wasm integrations return the launch handle from `startWorker(attempt)` and open
 the frame channel with `attempt.openExecution(callbacks)`.
 
-Take a claim with `runtime.claimWorker(productId)` and call `claim.release()` when the consumer is finished.
+Take a claim with `await runtime.claimWorker(productId)`. An unserved product returns
+`undefined`. Call `claim.release()` when the consumer is finished.
 Use `await claim.waitForExecution()` to get the next ready execution. It resolves to
 `undefined` if the claim is released or the runtime closes while waiting.
 

@@ -34,7 +34,6 @@ import type { RawCallbacks } from "../generated/host-callbacks-adapter.js";
 import { isLoopbackWsUrl } from "../worker-protocol.js";
 import type {
   CallbackName,
-  CallTarget,
   HostRole,
   MainToWorker,
   SubscriptionName,
@@ -162,8 +161,8 @@ export interface WorkerPairingHostRuntime {
     productId: ProductId,
     timeoutMs?: number,
   ): Promise<Uint8Array | undefined>;
-  /** Hold one reference until this consumer releases it. Repeated release is safe. */
-  claimWorker(productId: ProductId): WorkerClaim;
+  /** Hold a reference until release. An unserved product has no claim. */
+  claimWorker(productId: ProductId): Promise<WorkerClaim | undefined>;
   /** Replace the current worker for a claimed product. */
   reloadWorker(productId: ProductId): void;
   /** Each collector receives the current state and subsequent changes until it exits or the host closes. */
@@ -187,7 +186,7 @@ interface CoreState {
  * One live render on the main thread, associated with its channel or execution.
  */
 interface RenderEntry {
-  target: CallTarget;
+  executionId: bigint;
   onUpdate: (node: RendererNode) => void;
   onComplete: () => void;
   onError: (error: Error) => void;
@@ -262,6 +261,7 @@ interface RuntimeState {
     }
   >;
   pendingProductIds: Map<number, PendingEntry<ProductId>>;
+  pendingClaims: Map<number, PendingEntry<boolean>>;
   /** Host-authored Chat and Renderer actions awaiting the worker's response. */
   pendingActions: Map<
     number,
@@ -853,6 +853,7 @@ function rejectPendingRuntimeRequests(state: RuntimeState, error: Error): void {
   rejectAll(state.pendingDeviceEncryptionKeys, error);
   rejectAll(state.pendingProductSubtreePublicKeys, error);
   rejectAll(state.pendingProductIds, error);
+  rejectAll(state.pendingClaims, error);
   rejectAll(state.pendingActions, error);
   for (const renderId of [...state.renders.keys()]) {
     const sink = takeRender(state, renderId);
@@ -1014,6 +1015,7 @@ export function createWebWorkerPairingHostRuntime(
       pendingSessionChatIdentityKeys: new Map(),
       pendingProductSubtreePublicKeys: new Map(),
       pendingProductIds: new Map(),
+      pendingClaims: new Map(),
       pendingDeviceStatementKeys: new Map(),
       pendingDeviceEncryptionKeys: new Map(),
       pendingActions: new Map(),
@@ -1106,6 +1108,15 @@ export function createWebWorkerPairingHostRuntime(
         case "parseProductIdResponse":
           settlePending(state.pendingProductIds, msg.requestId, msg);
           break;
+        case "workerClaimed":
+          settlePending(state.pendingClaims, msg.claimId, {
+            ok: true,
+            value: msg.accepted,
+          });
+          break;
+        case "workerObservationFinished":
+          state.workerObservers.get(msg.observationId)?.finish();
+          break;
         case "workerState": {
           const value = msg.state;
           state.workerObservers.get(msg.observationId)?.publish(
@@ -1134,7 +1145,7 @@ export function createWebWorkerPairingHostRuntime(
             state.workers.start(msg.productId, msg.attemptId);
           break;
         case "stopWorker":
-          failRendersForTarget(
+          failExecutionRenders(
             state,
             msg.attemptId,
             new Error("worker execution is closed"),
@@ -1350,9 +1361,6 @@ function handleFrameError(
   const failure = new Error(`worker frame error: ${error}`);
   closeCoreState(core, failure);
   state.cores.delete(coreId);
-  // Renders left registered would never settle: the worker cancels them with
-  // the core, so nothing further arrives to complete the sink.
-  failRendersForTarget(state, coreId, failure);
   try {
     state.worker.postMessage({
       kind: "disposeCore",
@@ -1512,11 +1520,18 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
     notifyContactsChanged(): void {
       postUnlessDisposed(state, { kind: "notifyContactsChanged" });
     },
-    claimWorker(productId) {
+    async claimWorker(productId) {
       if (!state.hasWorkerEngine)
         throw new Error("no worker engine was supplied");
       const claimId = ++nextClaimId;
-      postUnlessDisposed(state, { kind: "claimWorker", claimId, productId });
+      const accepted = await sendWorkerRequest(
+        state,
+        state.pendingClaims,
+        () => claimId,
+        false,
+        () => ({ kind: "claimWorker", claimId, productId }),
+      );
+      if (!accepted || state.disposed) return;
       const waits = new Set<WorkerObservation>();
       let released = false;
       return {
@@ -1700,14 +1715,14 @@ function takeRender(
   return entry;
 }
 
-/** Settle every render belonging to the retiring channel or execution. */
-function failRendersForTarget(
+/** Settle every render belonging to the retiring execution. */
+function failExecutionRenders(
   state: RuntimeState,
-  target: CallTarget,
+  executionId: bigint,
   error: Error,
 ): void {
   for (const [renderId, entry] of [...state.renders]) {
-    if (entry.target !== target) continue;
+    if (entry.executionId !== executionId) continue;
     const sink = takeRender(state, renderId);
     if (sink) reportRenderFailure(sink, error);
   }
@@ -1720,13 +1735,12 @@ function failRendersForTarget(
  */
 function publishAction(
   state: RuntimeState,
-  target: CallTarget,
-  closed: boolean,
+  executionId: bigint,
   kind: "publishChatAction" | "publishRendererAction",
   encode: () => Uint8Array,
 ): Promise<void> {
-  if (state.disposed || closed) {
-    return Promise.reject(new Error("product connection is closed"));
+  if (state.disposed) {
+    return Promise.reject(new Error("worker execution is closed"));
   }
   let action: Uint8Array;
   try {
@@ -1739,35 +1753,30 @@ function publishAction(
     state.pendingActions,
     () => nextActionRequestId++,
     undefined,
-    (requestId) => ({ kind, target, requestId, action }),
+    (requestId) => ({ kind, executionId, requestId, action }),
   );
 }
 
 function buildExecutionCalls(
   state: RuntimeState,
-  target: CallTarget,
-  closed: () => boolean = () => false,
+  executionId: bigint,
 ): WorkerExecution {
   return {
     publishChatAction(action: HostChatActionSubscribeItem): Promise<void> {
-      return publishAction(state, target, closed(), "publishChatAction", () =>
+      return publishAction(state, executionId, "publishChatAction", () =>
         HostChatActionSubscribeItemCodec.enc(action),
       );
     },
     publishRendererAction(
       item: HostRendererActionSubscribeItem,
     ): Promise<void> {
-      return publishAction(
-        state,
-        target,
-        closed(),
-        "publishRendererAction",
-        () => HostRendererActionSubscribeItemCodec.enc(item),
+      return publishAction(state, executionId, "publishRendererAction", () =>
+        HostRendererActionSubscribeItemCodec.enc(item),
       );
     },
     render(request, sink) {
-      if (state.disposed || closed()) {
-        sink.onError?.(new Error("product connection is closed"));
+      if (state.disposed) {
+        sink.onError?.(new Error("worker execution is closed"));
         return () => {};
       }
       // Encode before registering, so a request the codec rejects leaves no
@@ -1781,7 +1790,7 @@ function buildExecutionCalls(
       }
       const renderId = nextRenderId++;
       state.renders.set(renderId, {
-        target,
+        executionId,
         onUpdate: (node) => sink.onUpdate(node),
         onComplete: () => sink.onComplete?.(),
         onError: (error) => sink.onError?.(error),
@@ -1789,7 +1798,7 @@ function buildExecutionCalls(
       try {
         state.worker.postMessage({
           kind: "renderStart",
-          target,
+          executionId,
           renderId,
           request: encoded,
         } satisfies MainToWorker);
@@ -1897,14 +1906,10 @@ function buildProvider(
       if (core.disposed) return;
       runtime.setLogLevel(level);
     },
-    ...buildExecutionCalls(state, core.coreId, () => core.disposed),
     dispose(): void {
       if (core.disposed) return;
       closeCoreState(core, new Error("provider disposed"));
       state.cores.delete(core.coreId);
-      // Renders left registered would never settle: the worker cancels them
-      // with the core, so nothing further arrives to complete the sink.
-      failRendersForTarget(state, core.coreId, new Error("provider disposed"));
       state.worker.postMessage({
         kind: "disposeCore",
         coreId: core.coreId,

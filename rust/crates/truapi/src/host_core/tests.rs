@@ -1048,7 +1048,10 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 			Ok(((execution.clone(), socket), Arc::new(Transport)))
 		})
 		.unwrap();
-	assert_eq!(host.workers().state(&product), crate::WorkerState::Running(execution.clone()));
+	assert_eq!(
+		host.workers().state(&product),
+		crate::WorkerState::Running { execution: execution.clone() }
+	);
 	let (second, second_sink) = connect(&execution);
 	let render = || {
 		execution.render(latest::ProductRendererRenderRequest {

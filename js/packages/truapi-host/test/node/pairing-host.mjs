@@ -163,6 +163,7 @@ test(
     }
     try {
       const productId = await runtime.parseProductId("shared-worker.dot");
+      assert.equal(await runtime.claimWorker("outside.unserved"), undefined);
       const stream = runtime.workerExecutionState(productId);
       const states = stream[Symbol.asyncIterator]();
       const phase = async () => (await states.next()).value?.state;
@@ -176,8 +177,8 @@ test(
         actionId: "open",
         payload: "0x",
       };
-      const chat = runtime.claimWorker(productId);
-      const pocket = runtime.claimWorker(productId);
+      const chat = await runtime.claimWorker(productId);
+      const pocket = await runtime.claimWorker(productId);
       assert.equal(await phase(), "pending");
       const cancelled = [pocket.waitForExecution(), pocket.waitForExecution()];
       const waiting = [chat.waitForExecution(), chat.waitForExecution()];

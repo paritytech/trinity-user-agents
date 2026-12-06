@@ -2,12 +2,12 @@
 // directly rather than going through the frame path, which carries product
 // requests only.
 
-import type { WorkerProductRuntime } from "./wasm-module.js";
-import type { CallTarget, WorkerToMain } from "./worker-protocol.js";
+import type { WasmWorkerExecution } from "./wasm-module.js";
+import type { WorkerToMain } from "./worker-protocol.js";
 import { errorMessage } from "./error.js";
 
 type ActionTarget = Pick<
-  WorkerProductRuntime,
+  WasmWorkerExecution,
   "publishChatAction" | "publishRendererAction"
 >;
 
@@ -37,7 +37,6 @@ export function handlePublishAction(
   entryPoint: ActionEntryPoint,
   core: ActionTarget | undefined,
   postToMain: PostToMain,
-  target: CallTarget,
   requestId: number,
   item: Uint8Array,
 ): void {
@@ -47,10 +46,7 @@ export function handlePublishAction(
       kind,
       requestId,
       ok: false,
-      error:
-        typeof target === "bigint"
-          ? "worker execution is closed"
-          : `${entryPoint.name} received for unknown core ${target}`,
+      error: "worker execution is closed",
     });
     return;
   }
