@@ -252,33 +252,36 @@ import type { RenderContext } from "@parity/truapi";
 
 const claim = await runtime.claimWorker(productId);
 if (!claim) return;
-const execution = await claim.waitForExecution();
-if (!execution) return;
+let stop: (() => void) | undefined;
+try {
+  const execution = await claim.waitForExecution();
+  if (!execution) return;
 
-// `payload` here is the product-defined body, hex-encoded.
-const context: RenderContext = {
-  tag: "ChatMessage",
-  value: { roomId, messageId, messageType },
-};
+  // `payload` here is the product-defined body, hex-encoded.
+  const context: RenderContext = {
+    tag: "ChatMessage",
+    value: { roomId, messageId, messageType },
+  };
 
-const stop = execution.render(
-  { context, payload },
-  {
-    onUpdate: (node) => setTree(node), // complete replacement tree each time
-    onComplete: () => markComplete(),
-    onError: (error) => console.warn(error),
-  },
-);
+  stop = execution.render(
+    { context, payload },
+    {
+      onUpdate: (node) => setTree(node), // complete replacement tree each time
+      onComplete: () => markComplete(),
+      onError: (error) => console.warn(error),
+    },
+  );
 
-// A button inside the rendered tree was tapped:
-await execution.publishRendererAction({
-  context,
-  actionId,
-  payload: "0x", // a `Button` press carries no data
-});
-
-stop(); // The surface closes.
-claim.release();
+  // A button inside the rendered tree was tapped:
+  await execution.publishRendererAction({
+    context,
+    actionId,
+    payload: "0x", // a `Button` press carries no data
+  });
+} finally {
+  stop?.();
+  claim.release();
+}
 ```
 
 A `TextField` value change instead carries the UTF-8 bytes of the new value,
