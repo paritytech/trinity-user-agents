@@ -44,7 +44,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The app will add upcoming game to your calendar and remind you 5 minutes before the game starts."
+            "value" : "Polkadot adds games you join to your calendar and reminds you 5 minutes before they start."
           }
         }
       }

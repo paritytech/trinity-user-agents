@@ -50,12 +50,13 @@ fn pending_wait<'a>(
 	RemoteResponseWait {
 		own_statements: stream::pending().boxed(),
 		peer_statements: stream::pending().boxed(),
-		submit: futures::future::pending().boxed(),
+		submit: core::future::pending().boxed(),
 		session,
 		statement_request_id: "request-1",
 		remote_message_id: "request-1",
 		cancel,
 		disconnect: None,
+		peer_disconnect: PeerDisconnect::EndsWait,
 	}
 }
 
@@ -81,7 +82,7 @@ fn sso_remote_response_waiter_reports_submit_rejections() {
 	let session = sso_session_info();
 	let err = futures::executor::block_on(wait_for_sso_remote_response(
 		RemoteResponseWait {
-			submit: futures::future::ready(Err(SsoRemoteResponseError::Failure(
+			submit: core::future::ready(Err(SsoRemoteResponseError::Failure(
 				"SSO statement submit failed: no allowance".to_string(),
 			)))
 			.boxed(),
@@ -157,7 +158,7 @@ fn wait_for_subtree(
 		RemoteResponseWait {
 			own_statements: stream::empty().boxed(),
 			peer_statements: stream::iter(pages.into_iter().map(Ok)).boxed(),
-			submit: futures::future::ready(Ok(())).boxed(),
+			submit: core::future::ready(Ok(())).boxed(),
 			..pending_wait(host, &cancel)
 		},
 		reply_matcher::<ProductSubtreeRequest>("request-1"),
@@ -262,4 +263,33 @@ fn an_undecodable_message_is_skipped() {
 
 	let expected = Ok(Response { responding_to: "request-1".to_string(), payload: Ok([7; 32]) });
 	assert_eq!((before, after), (expected.clone(), expected));
+}
+
+/// A peer that cannot decode the request says so in its acknowledgement, and
+/// the caller learns it as its own error, not as a transport failure.
+#[test]
+fn a_request_the_peer_cannot_decode_is_reported_as_not_understood() {
+	let (host, responder) = sso_host_and_responder_sessions();
+	let ack = |code: SsoResponseCode| {
+		build_signed_session_response_statement(
+			&responder,
+			"request-1".to_string(),
+			code as u8,
+			fresh_statement_expiry(),
+		)
+		.unwrap()
+	};
+
+	assert_eq!(
+		[
+			wait_for_subtree(&host, vec![peer_page(ack(SsoResponseCode::DecodingFailed))]),
+			wait_for_subtree(&host, vec![peer_page(ack(SsoResponseCode::DecryptionFailed))]),
+		],
+		[
+			Err(SsoRemoteResponseError::NotUnderstood),
+			Err(SsoRemoteResponseError::Failure(
+				"SSO request request-1 was rejected: decryptionFailed".to_string()
+			)),
+		]
+	);
 }

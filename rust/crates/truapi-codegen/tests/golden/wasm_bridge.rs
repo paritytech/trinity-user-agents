@@ -33,7 +33,6 @@ pub struct JsBridge {
     pub post_chat_message: Function,
     pub set_chat_room_footer: Function,
     pub subscribe_chat_rooms: Function,
-    pub contacts: Function,
     pub pick_contact: Function,
     pub contact_usernames: Function,
     pub read_core_storage: Function,
@@ -53,8 +52,6 @@ pub struct JsBridge {
     pub subscribe_pocket_cards: Function,
     pub remove_pocket_card: Function,
     pub lookup_preimage: Function,
-    pub begin_operation: Function,
-    pub end_operation: Function,
     pub read: Function,
     pub write: Function,
     pub clear: Function,
@@ -87,8 +84,6 @@ impl JsBridge {
                 .unwrap_or_else(|| missing_callback("setChatRoomFooter")),
             subscribe_chat_rooms: get_optional_function(callbacks, "subscribeChatRooms")?
                 .unwrap_or_else(|| missing_callback("subscribeChatRooms")),
-            contacts: get_optional_function(callbacks, "contacts")?
-                .unwrap_or_else(|| missing_callback("contacts")),
             pick_contact: get_optional_function(callbacks, "pickContact")?
                 .unwrap_or_else(|| missing_callback("pickContact")),
             contact_usernames: get_optional_function(callbacks, "contactUsernames")?
@@ -118,8 +113,6 @@ impl JsBridge {
             remove_pocket_card: get_optional_function(callbacks, "removePocketCard")?
                 .unwrap_or_else(|| missing_callback("removePocketCard")),
             lookup_preimage: get_function(callbacks, "lookupPreimage")?,
-            begin_operation: get_function(callbacks, "beginOperation")?,
-            end_operation: get_function(callbacks, "endOperation")?,
             read: get_function(callbacks, "read")?,
             write: get_function(callbacks, "write")?,
             clear: get_function(callbacks, "clear")?,
@@ -135,8 +128,7 @@ impl JsBridge {
                 && get_optional_function(callbacks, "postChatMessage")?.is_some()
                 && get_optional_function(callbacks, "setChatRoomFooter")?.is_some()
                 && get_optional_function(callbacks, "subscribeChatRooms")?.is_some(),
-            contacts_present: get_optional_function(callbacks, "contacts")?.is_some()
-                && get_optional_function(callbacks, "pickContact")?.is_some()
+            contacts_present: get_optional_function(callbacks, "pickContact")?.is_some()
                 && get_optional_function(callbacks, "contactUsernames")?.is_some(),
             game_present: get_optional_function(callbacks, "scheduleGameReminder")?.is_some()
                 && get_optional_function(callbacks, "cancelGameReminder")?.is_some(),
@@ -195,17 +187,19 @@ impl crate::platform::ChatPlatform for WasmPlatform {
     async fn create_chat_room(
         &self,
         product: &crate::platform::ProductContext,
+        room_id: String,
         request: latest::HostChatCreateRoomRequest,
-    ) -> Result<latest::HostChatCreateRoomResponse, latest::HostChatCreateRoomError> {
+    ) -> Result<latest::ChatRoomRegistrationStatus, latest::HostChatCreateRoomError> {
         let bytes = invoke_bytes_return(
             &self.bridge.create_chat_room,
             vec![
                 Uint8Array::from(product.encode().as_slice()).into(),
+                JsValue::from_str(&room_id),
                 Uint8Array::from(request.encode().as_slice()).into(),
             ],
         )
         .await?;
-        Ok(decode_bytes::<latest::HostChatCreateRoomResponse>(
+        Ok(decode_bytes::<latest::ChatRoomRegistrationStatus>(
             bytes,
             "createChatRoom response did not decode",
         )?)
@@ -279,21 +273,6 @@ impl crate::platform::ChatPlatform for WasmPlatform {
 
 #[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for WasmPlatform {
-    async fn contacts(
-        &self,
-        lookup: &crate::platform::HostContactLookup,
-    ) -> Result<crate::platform::HostContactMatches, latest::GenericError> {
-        let bytes = invoke_bytes_return(
-            &self.bridge.contacts,
-            vec![Uint8Array::from(lookup.encode().as_slice()).into()],
-        )
-        .await?;
-        Ok(decode_bytes::<crate::platform::HostContactMatches>(
-            bytes,
-            "contacts response did not decode",
-        )?)
-    }
-
     async fn pick_contact(
         &self,
         _product: &crate::platform::ProductContext,
@@ -406,8 +385,8 @@ impl crate::platform::GamePlatform for WasmPlatform {
         &self,
         product: &crate::platform::ProductContext,
         starts_at: u64,
-    ) -> Result<(), latest::GenericError> {
-        invoke_unit(
+    ) -> Result<latest::HostRemindNextGameResponse, latest::GenericError> {
+        let bytes = invoke_bytes_return(
             &self.bridge.schedule_game_reminder,
             vec![
                 Uint8Array::from(product.encode().as_slice()).into(),
@@ -415,7 +394,10 @@ impl crate::platform::GamePlatform for WasmPlatform {
             ],
         )
         .await?;
-        Ok(())
+        Ok(decode_bytes::<latest::HostRemindNextGameResponse>(
+            bytes,
+            "scheduleGameReminder response did not decode",
+        )?)
     }
 
     async fn cancel_game_reminder(
@@ -577,44 +559,6 @@ impl crate::platform::PreimageHost for WasmPlatform {
             Some(Uint8Array::from(key.as_slice()).into()),
             parse_optional_bytes_item,
         )
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::platform::ProductOperations for WasmPlatform {
-    async fn begin_operation(
-        &self,
-        product: &crate::platform::ProductContext,
-        label: String,
-    ) -> Result<latest::HostWorkerBeginOperationResponse, latest::HostWorkerOperationError> {
-        let bytes = invoke_bytes_return(
-            &self.bridge.begin_operation,
-            vec![
-                Uint8Array::from(product.encode().as_slice()).into(),
-                JsValue::from_str(&label),
-            ],
-        )
-        .await?;
-        Ok(decode_bytes::<latest::HostWorkerBeginOperationResponse>(
-            bytes,
-            "beginOperation response did not decode",
-        )?)
-    }
-
-    async fn end_operation(
-        &self,
-        product: &crate::platform::ProductContext,
-        id: u32,
-    ) -> Result<(), latest::HostWorkerOperationError> {
-        invoke_unit(
-            &self.bridge.end_operation,
-            vec![
-                Uint8Array::from(product.encode().as_slice()).into(),
-                JsValue::from_f64(f64::from(id)),
-            ],
-        )
-        .await?;
-        Ok(())
     }
 }
 

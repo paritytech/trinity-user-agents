@@ -5,6 +5,10 @@ import IssueMonitoring
 protocol UserNotificationServicing {
     func notificationAccessStatus() async -> NotificationAccessStatus
 
+    /// False when the user turned both Banners and Sounds off, so a notification iOS authorizes
+    /// can neither show while the device is in use nor be heard.
+    func notificationsCanAlertOrSound() async -> Bool
+
     func requestNotificationsAuthorization(completion: ((Bool) -> Void)?)
 
     func scheduleNotification(
@@ -181,6 +185,24 @@ extension UserNotificationService: UserNotificationServicing {
         return NotificationAccessStatus(status: notificationSettings.authorizationStatus)
     }
 
+    func notificationsCanAlertOrSound() async -> Bool {
+        let settings = await center.notificationSettings()
+        return Self.canAlertOrSound(
+            alert: settings.alertSetting,
+            style: settings.alertStyle,
+            sound: settings.soundSetting
+        )
+    }
+
+    static func canAlertOrSound(
+        alert: UNNotificationSetting,
+        style: UNAlertStyle,
+        sound: UNNotificationSetting
+    ) -> Bool {
+        let showsBanner = alert == .enabled && style != .none
+        return showsBanner || sound == .enabled
+    }
+
     func requestNotificationsAuthorization(completion: ((Bool) -> Void)?) {
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             guard let completion else {
@@ -257,7 +279,13 @@ extension UserNotificationService: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let presentationOptions = foregroundPresentationDecider?.presentationOptions(for: notification) ?? []
-        if !presentationOptions.isEmpty {
+        if presentationOptions.isEmpty {
+            productNotificationDiagnostics.suppressed(
+                identifier: notification.request.identifier,
+                userInfo: notification.request.content.userInfo,
+                deliveredAt: notification.date
+            )
+        } else {
             productNotificationDiagnostics.shown(
                 identifier: notification.request.identifier,
                 userInfo: notification.request.content.userInfo,

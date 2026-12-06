@@ -156,6 +156,9 @@ pub struct WireAttrs {
 	pub host_initiated: bool,
 	/// Excluded from the public SDK; available to container and host bindings.
 	pub internal: bool,
+	/// The generated client sends an older request version when the fields
+	/// the newer one added are absent, so hosts that predate it keep serving.
+	pub request_fallback: bool,
 	/// Method frame discriminant.
 	pub id: Option<u8>,
 }
@@ -642,12 +645,7 @@ fn disambiguated_type_name(simple_name: &str, path: &[String]) -> String {
 	if let Some(version) = path.iter().find_map(|segment| version_module_number(segment)) {
 		return versioned_type_name(version, simple_name);
 	}
-	let module = path
-		.iter()
-		.rev()
-		.nth(1)
-		.map(|segment| to_pascal_case(segment))
-		.unwrap_or_default();
+	let module = path.iter().rev().nth(1).map_or_default(|segment| to_pascal_case(segment));
 	format!("{module}{simple_name}")
 }
 
@@ -804,7 +802,7 @@ fn extract_method(item_id: &str, item: &Item, names: &NameContext) -> Result<Opt
 	let raw_output = sig
 		.get("output")
 		.with_context(|| format!("Method `{name}` missing rustdoc return type"))?;
-	let wire = item.docs.as_deref().map(extract_wire_attrs).unwrap_or_default();
+	let wire = item.docs.as_deref().map_or_default(extract_wire_attrs);
 	let output = unwrap_future_output(raw_output);
 
 	let (kind, return_type) = if is_result_subscription_return(output) {
@@ -980,6 +978,9 @@ fn extract_wire_attrs(docs: &str) -> WireAttrs {
 		if line.trim_end() == "@wire_internal" {
 			attrs.internal = true;
 		}
+		if line.trim_end() == "@wire_request_fallback" {
+			attrs.request_fallback = true;
+		}
 		const NEEDLE: &str = "@wire_id=";
 		let Some(start) = line.find(NEEDLE).map(|index| index + NEEDLE.len()) else {
 			continue;
@@ -1009,12 +1010,11 @@ fn is_call_context_ref(ty: &serde_json::Value) -> bool {
 		.get("resolved_path")
 		.and_then(|r| r.get("path"))
 		.and_then(|p| p.as_str())
-		.map(|p| path_suffix(p) == "CallContext")
-		.unwrap_or(false)
+		.is_some_and(|p| path_suffix(p) == "CallContext")
 }
 
 fn is_subscription_return(output: &serde_json::Value) -> bool {
-	get_resolved_name(output).map(|name| name == "Subscription").unwrap_or(false)
+	get_resolved_name(output).is_some_and(|name| name == "Subscription")
 }
 
 /// Resolve the `Output = T` binding from a Send future method return, or the
@@ -1075,12 +1075,11 @@ fn is_result_subscription_return(output: &serde_json::Value) -> bool {
 
 	get_generic_arg_value(output, 0)
 		.and_then(|ok| get_resolved_name(&ok))
-		.map(|name| name == "Subscription")
-		.unwrap_or(false)
+		.is_some_and(|name| name == "Subscription")
 }
 
 fn is_result_return(output: &serde_json::Value) -> bool {
-	get_resolved_name(output).map(|name| name == "Result").unwrap_or(false)
+	get_resolved_name(output).is_some_and(|name| name == "Result")
 }
 
 fn get_resolved_name(ty: &serde_json::Value) -> Option<String> {

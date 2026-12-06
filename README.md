@@ -16,8 +16,12 @@ TrUAPI (Triangle User-Agent Programming Interface) is the API surface that hosts
 - [TrUAPI reference](https://docs.polkadot.com/reference/apps/protocol/truapi/)
 - [Rust API reference](https://paritytech.github.io/trinity-user-agents/)
 - [Labels](docs/labels.md)
+- [Rust rules](docs/rust-design.md)
 - [Building the apps for development](docs/local-app-builds.md)
 - [Moving an e2e suite to the TrUAPI test host](docs/migration/test-host.md)
+- [Funding modality](docs/design/funding-modality.md)
+- [Building a funding provider](docs/guides/funding-provider.md)
+- [TrUAPI API design guidelines](docs/guides/api-design.md)
 
 <!-- TODO: Add hero screenshot of the playground showing methods + a live call/response. Capture with a screenshot tool, save to `assets/screenshots/playground.png`, then place it here. -->
 
@@ -99,8 +103,9 @@ Swift's `try ProductId("my-product.dot")` and Kotlin's
 `ProductId.fromName("my-product", "dot")`; both return `Result<ProductId>`
 so callers explicitly handle invalid input. Kotlin's `executable(kind)` and
 `owner()` methods expose their failures the same way. Both platforms
-own the resulting immutable values. Browser hosts can use their existing worker
-runtime's `parseProductId` method for the same validation and normalization.
+own the resulting immutable values. Browser hosts use their existing worker
+runtime's `parseProductId` method, which also answers the id the host's stack
+serves the name under and rejects a name it does not serve.
 Native callers use Rust for product names, executable ownership, and share-link parsing and formatting.
 Both native hosts use Rust's `ExecutableKind` for executable selection and
 its label mapping for manifest discriminators.
@@ -125,10 +130,12 @@ The [permission model](docs/rfcs/0002-permission-model.md) separates outbound do
 Android permission prompts belong to one request and close when it finishes or is cancelled,
 including cancellation while the app is backgrounded.
 
-The shared Rust core asks trusted products (`peopl`, `dim2` and `stash`,
-on every supported network) only for legacy-account signing other than
-watermarked raw bytes. All other operations it handles bypass permission prompts
-and recorded decisions. Device permissions still need the OS grant.
+The shared Rust core asks privileged products (`PrivilegedProduct`: `peopl`,
+`dim2` and `stash`, on every supported network) only for legacy-account
+signing other than watermarked raw bytes. All other operations it handles
+bypass permission prompts and recorded decisions. Device permissions still need
+the OS grant. A funding provider the host's funding configuration lists gets
+remote permissions alone without a prompt, for as long as it is listed.
 
 ## Repository layout
 
@@ -173,8 +180,10 @@ hosts/android/             Android host app; resolves the core from this tree
 hosts/dotli/               dotli host, vendored as a submodule
 hosts/imports.json         Source repository and imported revision per host
 e2e/host-playground/       host-playground suite run inside the native host apps; see its README
+e2e/native-ui/             Maestro flows through the native host apps' own screens; see its README
 stacks/                    Generated link and signed descriptor of each signed known Trinity stack, which
-                           host builds bundle; scripts/update-stacks.sh writes them from the crate's list
+                           host builds bundle, and in light-specs/ the light specs truapi-host ships for
+                           its built-ins; scripts/update-stacks.sh writes them from the crate's list
 docs/                      Design docs, RFCs, feature proposals
 scripts/codegen.sh         Regenerate the TS client from the Rust source
 scripts/refresh-host-import.sh
@@ -276,9 +285,7 @@ against the descriptor's `sha256` and the chain's genesis hash, wires each
 parachain to the relay and runs the statement-store protocol where the
 descriptor sets `statementStore`. A chain is unknown until the host adds its
 spec, and a parachain also until the relay's is added; the chains that have
-what they need run meanwhile. A stack's provider refuses a warm-start store,
-which keys a chain's state by genesis hash, and a fork shares those with its
-source. The crate also bundles
+what they need run meanwhile. The crate also bundles
 a chain-spec catalog for `paseo-next-v2` and `previewnet`, which a stack's
 provider never consults. The light
 client holds at most 32 connections at once and refuses a `connect` past that, so a
@@ -314,7 +321,13 @@ every artifact resumes from stored finalized state instead, including the relay 
 parachain syncs through. The provider owns when a blob is read and written; the
 host owns where the bytes live. The crate stores nothing itself: a host implements
 `StorageClient` over storage it already owns, on web and native alike, so it keeps
-control of quota and of whether the bytes are backed up or encrypted.
+control of quota and of whether the bytes are backed up or encrypted. A blob is
+stored per stack and genesis hash, because a fork shares its source's genesis
+hashes, so a store shared by two stacks must key on the stack as well. A
+stack's provider starts each blob with a line naming the stack and its
+`generation` and reads back only its own, so a stack that restarted its chains
+starts fresh. The provider never deletes a blob: the host deletes those of a
+stack or chain it no longer runs.
 
 ### Building extrinsics
 
@@ -360,7 +373,9 @@ Each domain registers the chain it lives on, its completion oracle and one
 submission policy. A domain can also defer a transaction before it can be
 signed. Its policy builds it later, and builds it again when a proven failure
 is one it accepts to retry; a presigned transaction may carry a plan for that
-policy too.
+policy too. A deferred transaction can wait for others on the same chain: it is
+built once each has taken effect at a best block, and fails with one marked to
+cascade.
 
 The host keeps recovery alive. `durableWorkChanged(pending: true)` asks it to
 run a background task that awaits `runDurableRecovery()`, which returns once
@@ -368,6 +383,22 @@ nothing is live: a WorkManager worker on Android, a `BGProcessingTask` on iOS.
 Transactions of a domain or policy the core did not register on this start
 are left as they are and do not count as live, so they resume once it is
 registered again.
+
+### PGAS claims
+
+Native signing hosts register a PGAS claim domain with the durable engine,
+for NFT transfers to depend on. `PgasClaims::claim` registers a deferred claim
+of one slot into a destination account. A destination has at most one claim
+waiting to be built or to reach a block, and a second claim into it is refused
+with the id of the active one. A claim is built from the signed-in session,
+which a signing host keeps for one account, and waits while nobody is signed
+in. A refused or expired attempt is built again in a fresh slot, up to five
+attempts, and no attempt is built later than ten minutes after registration.
+The engine decides a claim by finding its extrinsic in a block, because
+`Pgas.ClaimedGasAliases` records only the person's alias for a day and slot,
+whichever claim of that slot landed. NFT transfers that must be paid
+register their claims; a `SmartContractAllowance` request claims PGAS
+directly, without the durable ledger.
 
 ### NFT purses
 
@@ -386,8 +417,19 @@ or handoff spends. The same grant covers both.
 `rebalancePurse` and `transferItem` register an operation under an idempotency
 key the product chooses and return; `observeOperationStatus` follows it by that
 key until it is `Cleared` or `Incomplete`. Each transfer is a deferred durable
-transaction: a fee-less `Scarcity::transfer` signed by the item key when it is
-submitted, and proven landed when its instance is at the destination. What
+transaction signed by the item key when it is submitted, and proven landed
+when its instance is at the destination one revision on. Scarcity gives an NFT
+a budget of fee-less moves (`Scarcity::MaximumMoves`); the tracker records the
+moves each held NFT used, and registration decides from them whether a move is
+a fee-less `Scarcity::transfer` or a paid `Scarcity::transfer_by_holder`. A
+move is paid once its NFT has no fee-less move left, and a refund's move once
+the NFT would reach the cheque key with none left, so the sender can still
+reclaim it. A paid move first registers a PGAS claim into its item key and
+waits for it as a dependency; the runtime takes the fee from that PGAS, and
+the move gives up when the claim fails. A paid move is not held back by a
+lock a failed fee-less move left on its key, since it clears the lock, and an
+attempt that failed at dispatch, which already paid its fee, is not rebuilt.
+What
 each transfer spends is recorded in `nft_consumption`, whether the key is one
 of ours or a cheque key, and a key a live transfer spends cannot be spent by
 another. A failed transfer frees its item again. Transferring items out of Root's or another product's
@@ -405,7 +447,10 @@ core database keeps the cheque as returned, with its source purse, destination
 and creation time, in `nft_cheque`. A second cheque with the same id from the
 same product answers `OperationExists`, and `listCheques` returns every cheque
 the calling product created since the core started keeping them, oldest first,
-so a product that lost one can deliver the same bytes again or revoke it.
+so a product that lost one can deliver the same bytes again or revoke it. The
+recipient deposits a cheque with one fee-less move per item, so a cheque over
+items with no fee-less move left answers `ItemsMovesExhausted`, naming them,
+before the user is asked to confirm; the product rebalances them first.
 
 `deposit` opens a received cheque and registers one move per item into fresh
 keys of the purse the product names, under the cheque id, and returns;
@@ -671,12 +716,37 @@ failures.
 `dim2` on every network, and answers `Unsupported` to any other. The battery
 runs as another product, so it skips the `Game` service, and so does the
 playground's Diagnosis, since dot.li serves no `Game` surface. Both CLI host
-roles still install an in-memory `CliGameHost` that never rings anything. The
-`truapi` runtime tests cover the product gate, the start-time check, a call
-withdrawn before it reaches the host, the absence of any permission prompt, and
-host failures. Android and iOS hosts with Sentry enabled report the reminder
+roles still install an in-memory `CliGameHost` that never rings anything and
+answers every permission `NotAsked`. A version 2 `remind_next_game` success
+lists the alarm, notifications and the calendar as `Granted`, `Refused` or
+`NotAsked`, and a version 1 caller gets an empty success. The Android and iOS
+hosts ask on every schedule for the permission that delivers the reminder and
+then for the calendar, and fail the call as a host failure, dropping the
+reminder the product held, when either is refused: `alarms are turned off` on
+Android and on iOS 26.1 and later, `notifications are not allowed` on Android
+and on earlier iOS, and `calendar access is turned off` on both. Android fails
+with `the app is not open to ask for alarms` when it cannot show the exact
+alarm prompt. The `truapi` runtime tests cover the product gate, the start-time check, a call
+withdrawn before it reaches the host, the absence of any permission prompt, the
+reply in each version, and host failures. Android and iOS hosts with Sentry enabled report the reminder
 lifecycle through `host.reminder.*` Sentry events without changing reminder
 delivery or cleanup.
+
+iOS hosts with Sentry enabled report each product notification through
+`host.product_notification.*` events, tagged with
+`product_notification.product_id`. An event of a booking that has an id
+carries it as the extra `product_notification.id`. A booking that fails on
+the store or the system also reports a `CriticalIssue` under flow
+`product-notification`. One refused at the slot limit does not.
+
+Android hosts with Sentry enabled report each product notification through
+`host.product_notification.*` events, tagged with
+`product_notification.product_id`. An event of a booking that has an id
+carries it as the extra `product_notification.id`. A booking that breaks
+also reports a `CriticalIssue` under flow `product-notification`. It breaks
+when its new id is already taken, when the system refuses its alarm, or when
+the store fails to read the bookings or to save this one. One refused at the
+slot limit reports no issue.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
@@ -900,6 +970,13 @@ A pull request opened from a fork cannot reach the configuration and signing key
 this needs, and is told so rather than handed a build that misleads. Push the
 branch to this repository to get one.
 
+Every Gradle build in the repository, the vendored Android app included,
+resolves Maven Central through Google's mirror of it in place of Central.
+Maven Central rate limits by IP and hosted runners share theirs, so direct
+requests are refused with a 429 often enough to fail builds. The mirror is
+declared in each `settings.gradle.kts`, so local and CI builds resolve the same
+way.
+
 ### The iOS nightly
 
 `ios-nightly-prepare.yml` runs at 20:00 UTC when main has moved since the last
@@ -907,7 +984,10 @@ night whose run succeeded, and on dispatch by someone in `IOS_SIGNING_ACTORS`.
 One run is the whole night: it prepares the build, fetches the core main
 published for the same inputs or builds it once, then uploads to TestFlight,
 publishes the simulator `.app` as a prerelease and runs the host-playground e2e
-from that core, all from one commit, and announces the night once. A failed leg
+from that core, all from one commit, and announces the night once. Once
+TestFlight has the build, `ios-nightly-adhoc.yml` signs the same build ad-hoc
+under the develop bundle id and puts it on the download page, whose
+link the announcement carries. A failed leg
 is re-run in place with "Re-run failed jobs"; the TestFlight upload re-runs only
 for someone in the same list. A re-run never announces the night a second
 time. A re-run reuses the night's build number, so once an upload has reached
@@ -927,9 +1007,10 @@ Every run on `main` also refreshes the `nightly-android` release, so the latest
 build always downloads from the same two links:
 `https://github.com/paritytech/trinity-user-agents/releases/download/nightly-android/app-gp-nightly.apk`
 and the same path ending in `app-vanilla-nightly.apk`.
-Each announcement links both APKs and lists the pull
+The gp APK is also listed on the download page.
+Each announcement links both APKs and the download page, and lists the pull
 requests the build carries, with breaking changes, the titles carrying `!`,
-listed first and marked `Breaking:`. Both nightlies skip a scheduled night
+listed first and marked `Breaking:`. A re-run never announces the night a second time. Both nightlies skip a scheduled night
 when `main` has not moved past what their last successful run built. `android-debug-distribution.yml` runs
 on every push to `main`, and answers what `main` does right now. It builds the
 pushed commit, the one that landed. A push rather than the pull request's merge
@@ -1022,7 +1103,7 @@ Prerequisites:
 The `TRUAPI_ANDROID_E2E_*` environment variables override every default
 (device, APK, product, room, message, username, URL, report path).
 
-The public `host-playground` test list runs inside the native host apps; see [e2e/host-playground/README.md](e2e/host-playground/README.md).
+The public `host-playground` test list runs inside the native host apps; see [e2e/host-playground/README.md](e2e/host-playground/README.md). On iOS the same workflow then drives the app's own screens with the Maestro flows in [e2e/native-ui/README.md](e2e/native-ui/README.md).
 
 ## Regenerate the TypeScript client
 

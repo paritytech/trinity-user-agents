@@ -75,7 +75,7 @@ class RealAccountsProtocolSignVrfTest {
             preOutput = ByteArray(32) { PRE_OUTPUT }.toDataByteArray(),
             proof = ByteArray(64).toDataByteArray(),
         )
-        whenever(signingScreenLauncher.awaitDecision(any(), any(), any(), any()))
+        whenever(signingScreenLauncher.awaitDecision(any(), any(), any()))
             .thenReturn(Result.success(SignedTransaction.Vrf(signature)))
     }
 

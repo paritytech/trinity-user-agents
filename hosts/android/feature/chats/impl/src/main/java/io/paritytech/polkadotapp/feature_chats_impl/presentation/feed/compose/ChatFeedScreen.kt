@@ -26,7 +26,7 @@ import io.paritytech.polkadotapp.common.presentation.loading.onLoaded
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.LocalPaymentAssetBrand
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.PaymentAssetBrand
 import io.paritytech.polkadotapp.common.presentation.tabbar.LocalTabBarHiddenFraction
-import io.paritytech.polkadotapp.common.presentation.tabbar.ShowTabBarTucked
+import io.paritytech.polkadotapp.common.presentation.tabbar.ShowTabBarTuckedIfAutoHideOn
 import io.paritytech.polkadotapp.design.components.avatar.AvatarUiModel
 import io.paritytech.polkadotapp.design.components.avatar.Mock
 import io.paritytech.polkadotapp.design.components.navigationbar.LocalAppNavigationBarInsets
@@ -61,7 +61,7 @@ private val ACTION_MENU_BLUR_RADIUS = 25.dp
 
 @Composable
 fun ChatFeedScreen(contract: ChatFeedContract) {
-    ShowTabBarTucked()
+    ShowTabBarTuckedIfAutoHideOn()
 
     val config by contract.config.collectAsStateWithLifecycle()
     val chatInputState by contract.chatInputUiState.collectAsStateWithLifecycle()
@@ -124,6 +124,7 @@ fun ChatFeedScreen(contract: ChatFeedContract) {
         onAttachClick = contract::onAttachClick,
         onAcceptChatRequest = contract::onAcceptChatRequest,
         onDeclineChatRequest = contract::onDeclineChatRequest,
+        onCancelChatRequest = contract::onCancelChatRequestClick,
         onUnblockUserClick = contract::onUnblockUserClick,
         onAllowIdentitySigningClick = contract::onAllowIdentitySigningClick,
         onDeclineIdentitySigningClick = contract::onDeclineIdentitySigningClick,
@@ -141,7 +142,9 @@ fun ChatFeedScreen(contract: ChatFeedContract) {
         onLeaveChatRequest = contract::onLeaveChatRequest,
         onLeaveChatConfirm = contract::onLeaveChatConfirm,
         onBlockUserRequest = contract::onBlockUserRequest,
-        onBlockUserConfirm = contract::onBlockUserConfirm
+        onBlockUserConfirm = contract::onBlockUserConfirm,
+        onDeclineChatRequestConfirm = contract::onDeclineChatRequestConfirm,
+        onCancelChatRequestConfirm = contract::onCancelChatRequestConfirm
     )
 
     when (popupState) {
@@ -194,6 +197,7 @@ private fun ChatFeedScreenInternal(
     onPrivacyWarningClick: () -> Unit,
     onAcceptChatRequest: () -> Unit,
     onDeclineChatRequest: () -> Unit,
+    onCancelChatRequest: () -> Unit,
     onUnblockUserClick: () -> Unit,
     onAllowIdentitySigningClick: () -> Unit,
     onDeclineIdentitySigningClick: () -> Unit,
@@ -282,6 +286,7 @@ private fun ChatFeedScreenInternal(
                         onAttachClick = onAttachClick,
                         onAcceptChatRequest = onAcceptChatRequest,
                         onDeclineChatRequest = onDeclineChatRequest,
+                        onCancelChatRequest = onCancelChatRequest,
                         onUnblockUserClick = onUnblockUserClick,
                         onAllowIdentitySigningClick = onAllowIdentitySigningClick,
                         onDeclineIdentitySigningClick = onDeclineIdentitySigningClick,
@@ -337,7 +342,7 @@ private fun ChatFeedPreview() {
                                     direction = ChatMessageUiModel.Direction.OUTGOING,
                                     text = "Hi there!",
                                     timestamp = 1625247600000,
-                                    status = ChatMessageUiModel.Status.READ,
+                                    status = ChatMessageUiModel.Status.SEEN,
                                     reactions = persistentListOf(),
                                     origin = ChatMessageOrigin.User,
                                     replyPreview = null,
@@ -376,6 +381,7 @@ private fun ChatFeedPreview() {
                     onPrivacyWarningClick = {},
                     onAcceptChatRequest = {},
                     onDeclineChatRequest = {},
+                    onCancelChatRequest = {},
                     onUnblockUserClick = {},
                     onAllowIdentitySigningClick = {},
                     onDeclineIdentitySigningClick = {},

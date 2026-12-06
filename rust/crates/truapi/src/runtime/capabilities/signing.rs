@@ -1,6 +1,6 @@
 //! Product-facing signing capability adapters.
 
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 use truapi::{
 	CallContext, CallError,
 	api::Signing,
@@ -18,7 +18,7 @@ use truapi::{
 };
 
 use crate::runtime::{
-	AccountHolder, ContactResolutionError, LEGACY_ACCOUNT_UNAVAILABLE_REASON,
+	AccountHolder, LEGACY_ACCOUNT_UNAVAILABLE_REASON,
 	LEGACY_PRODUCT_ACCOUNT_MISMATCH_REASON, LegacySigner, ProductRuntimeHost,
 	authority::{
 		AuthorityError, CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest,
@@ -39,7 +39,7 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|inner| async move {
 				debug!("sign_payload: requesting signing-host signature");
-				let owner = inner.account.dot_ns_identifier.clone();
+				let request = self.connection.serve(inner)?;
 				self.connection
 					.require_chain_submit(latest::HostSignPayloadError::PermissionDenied)
 					.await?;
@@ -47,11 +47,11 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 					.accounts
 					.current_session()
 					.ok_or(CallError::Domain(latest::HostSignPayloadError::Rejected))?;
-				if !self.may_use_product_account(&owner, cx).await {
+				if !self.may_use_product_account(&request.account.dot_ns_identifier, cx).await {
 					return Err(CallError::Domain(latest::HostSignPayloadError::PermissionDenied));
 				}
 				self.accounts
-					.sign_payload(&session, cx, SignPayloadAuthorityRequest::Product(inner))
+					.sign_payload(&session, cx, SignPayloadAuthorityRequest::Product(request))
 					.await
 					.map_err(signing_call_error)
 			})
@@ -91,10 +91,13 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 		cx: &CallContext,
 		request: ProductAccountTxPayload,
 	) -> Result<HostCreateTransactionResponse, CallError<HostCreateTransactionError>> {
+		if request.declares_contacts() {
+			warn!("create_transaction: ignoring the deprecated contacts the caller declared");
+		}
 		version(request)
-			.exec(|mut inner| async move {
+			.exec(|inner| async move {
 				debug!("create_transaction: requesting signing-host signature");
-				let owner = inner.signer.dot_ns_identifier.clone();
+				let payload = self.connection.serve(inner)?;
 				self.connection
 					.require_chain_submit(latest::HostCreateTransactionError::PermissionDenied)
 					.await?;
@@ -102,39 +105,14 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 					.accounts
 					.current_session()
 					.ok_or(CallError::Domain(latest::HostCreateTransactionError::Rejected))?;
-				if !self.may_use_product_account(&owner, cx).await {
+				if !self.may_use_product_account(&payload.signer.dot_ns_identifier, cx).await {
 					return Err(CallError::Domain(
 						latest::HostCreateTransactionError::PermissionDenied,
 					));
 				}
-				inner.call_data = self
-					.substitute_declared_contacts(inner.call_data, &inner.contacts)
-					.await
-					.map_err(|error| {
-						let error = match error {
-							ContactResolutionError::Unsupported => {
-								latest::HostCreateTransactionError::NotSupported {
-									reason: "this host resolves no contacts".to_string(),
-								}
-							},
-							ContactResolutionError::NotConnected => {
-								latest::HostCreateTransactionError::PermissionDenied
-							},
-							ContactResolutionError::Host(reason) => {
-								latest::HostCreateTransactionError::Unknown { reason }
-							},
-							ContactResolutionError::UnknownContact => {
-								latest::HostCreateTransactionError::UnknownContact
-							},
-						};
-						CallError::Domain(error)
-					})?;
+				let request = CreateTransactionAuthorityRequest::Product(payload);
 				self.accounts
-					.create_transaction(
-						&session,
-						cx,
-						CreateTransactionAuthorityRequest::Product(inner),
-					)
+					.create_transaction(&session, cx, request)
 					.await
 					.map_err(transaction_call_error)
 			})
@@ -172,15 +150,10 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 				self.connection
 					.require_chain_submit(latest::HostSignPayloadError::PermissionDenied)
 					.await?;
+				let request =
+					SignPayloadAuthorityRequest::LegacyAccount { product_account, request: inner };
 				self.accounts
-					.sign_payload(
-						&session,
-						cx,
-						SignPayloadAuthorityRequest::LegacyAccount {
-							product_account,
-							request: inner,
-						},
-					)
+					.sign_payload(&session, cx, request)
 					.await
 					.map_err(signing_call_error)
 			})
@@ -278,8 +251,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		watermarked: bool,
 	) -> Result<latest::HostSignPayloadResponse, CallError<latest::HostSignPayloadError>> {
 		debug!("sign_raw: requesting signing-host signature");
-		let inner = request;
-		let owner = inner.account.dot_ns_identifier.clone();
+		let request = self.connection.serve(request)?;
 		self.connection
 			.require_chain_submit(latest::HostSignPayloadError::PermissionDenied)
 			.await?;
@@ -287,11 +259,11 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			.accounts
 			.current_session()
 			.ok_or(CallError::Domain(latest::HostSignPayloadError::Rejected))?;
-		if !self.may_use_product_account(&owner, cx).await {
+		if !self.may_use_product_account(&request.account.dot_ns_identifier, cx).await {
 			return Err(CallError::Domain(latest::HostSignPayloadError::PermissionDenied));
 		}
 		self.accounts
-			.sign_raw(&session, cx, SignRawAuthorityRequest::Product(inner), watermarked)
+			.sign_raw(&session, cx, SignRawAuthorityRequest::Product(request), watermarked)
 			.await
 			.map_err(raw_signing_call_error)
 	}

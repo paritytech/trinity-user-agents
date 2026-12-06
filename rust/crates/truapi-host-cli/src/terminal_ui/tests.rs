@@ -564,7 +564,7 @@ fn long_product_name_is_ellipsized_in_the_status_bar() -> Result<()> {
 	let status = line_text(header_line(&app, 80));
 
 	assert!(status.contains('…'));
-	assert!(!status.contains(app.product.as_ref().map(ProductId::as_str).unwrap_or_default()));
+	assert!(!status.contains(app.product.as_ref().map_or_default(ProductId::as_str)));
 	assert!(status.ends_with(" · log info"));
 	assert!(text_display_width(&status) <= 80);
 	for width in 1..=120 {
@@ -708,6 +708,30 @@ fn navigation_request_shows_the_destination() {
 }
 
 #[test]
+fn notifications_show_the_title_above_the_text() {
+	let delivered = SystemEvent::NotificationDelivered {
+		id: 3,
+		title: Some("Daily Dollar".to_string()),
+		text: "Your scratch card is ready".to_string(),
+		deeplink: None,
+	};
+	let scheduled = SystemEvent::NotificationScheduled {
+		id: 4,
+		title: None,
+		text: "Later".to_string(),
+		scheduled_at: 5,
+	};
+
+	assert_eq!(
+		[delivered.human(), scheduled.human()],
+		[
+			"• Notification #3\n  Daily Dollar\n  Your scratch card is ready",
+			"• Notification #4 scheduled\n  Later\n  Unix time 5 ms",
+		]
+	);
+}
+
+#[test]
 fn pairing_image_lifecycle_has_actionable_terminal_copy() {
 	let mut app = test_app();
 	app.handle_system_event(SystemEvent::PairingImagePasteReady);
@@ -753,7 +777,7 @@ fn pairing_deeplink_renders_a_high_contrast_qr_without_copying_it() {
 			.chars()
 			.any(|character| ('\u{2800}'..='\u{28ff}').contains(&character))
 	}));
-	assert!(qr_rows.windows(2).all(|rows| {
+	assert!(qr_rows.array_windows::<2>().all(|rows| {
 		text_display_width(&rows[0].content) == text_display_width(&rows[1].content)
 	}));
 	assert_eq!(

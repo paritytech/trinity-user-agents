@@ -20,6 +20,8 @@ protocol CallCoordinating: AnyObject {
         to peer: CallPeer
     ) async
 
+    func endCall(withPeer accountId: AccountId) async
+
     func initiateCall(with peer: CallPeer, callType: ChatCallType)
 }
 
@@ -198,6 +200,12 @@ extension RealCallCoordinator: CallCoordinating {
             return
         }
         await messageHandler?.handleDelivered(message: message)
+    }
+
+    func endCall(withPeer accountId: AccountId) async {
+        if let messageHandler, messageHandler.peerAccountId == accountId {
+            await messageHandler.closeLocally()
+        }
     }
 
     func initiateCall(with peer: CallPeer, callType: ChatCallType) {

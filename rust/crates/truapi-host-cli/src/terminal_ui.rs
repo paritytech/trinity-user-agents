@@ -245,11 +245,13 @@ pub enum SystemEvent {
 	},
 	NotificationDelivered {
 		id: u32,
+		title: Option<String>,
 		text: String,
 		deeplink: Option<String>,
 	},
 	NotificationScheduled {
 		id: u32,
+		title: Option<String>,
 		text: String,
 		scheduled_at: u64,
 	},
@@ -368,6 +370,11 @@ fn send_to_active(event: UiEvent) -> bool {
 /// Return whether stdin and stdout are both attached to terminals.
 pub fn is_interactive_terminal() -> bool {
 	io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+/// One line per notification part that is present, title first.
+fn notification_detail(lines: impl IntoIterator<Item = Option<String>>) -> String {
+	lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
 }
 
 /// Emit a lifecycle event using the same human copy in every presentation.
@@ -1745,22 +1752,29 @@ impl App {
                     );
                 }
             }
-            SystemEvent::NotificationDelivered { id, text, deeplink } => self.notice(
+            SystemEvent::NotificationDelivered {
+                id,
+                title,
+                text,
+                deeplink,
+            } => self.notice(
                 NoticeTone::Info,
                 format!("Notification #{id}"),
-                Some(match deeplink {
-                    Some(deeplink) => format!("{text}\n{deeplink}"),
-                    None => text,
-                }),
+                Some(notification_detail([title, Some(text), deeplink])),
             ),
             SystemEvent::NotificationScheduled {
                 id,
+                title,
                 text,
                 scheduled_at,
             } => self.notice(
                 NoticeTone::Info,
                 format!("Notification #{id} scheduled"),
-                Some(format!("{text}\nUnix time {scheduled_at} ms")),
+                Some(notification_detail([
+                    title,
+                    Some(text),
+                    Some(format!("Unix time {scheduled_at} ms")),
+                ])),
             ),
             SystemEvent::NotificationCancelled { id } => self.notice(
                 NoticeTone::Info,
@@ -2532,7 +2546,7 @@ fn header_line(app: &App, width: u16) -> Line<'static> {
 
 	if fixed_width < width {
 		let product = ellipsize_display_width(
-			app.product.as_ref().map(ProductId::as_str).unwrap_or_default(),
+			app.product.as_ref().map_or_default(ProductId::as_str),
 			width - fixed_width,
 		);
 		return Line::from(vec![
@@ -2579,7 +2593,7 @@ fn header_line(app: &App, width: u16) -> Line<'static> {
 		Span::raw(product_prefix),
 		Span::styled(
 			ellipsize_display_width(
-				app.product.as_ref().map(ProductId::as_str).unwrap_or_default(),
+				app.product.as_ref().map_or_default(ProductId::as_str),
 				product_budget,
 			),
 			semantic_style(Color::Cyan),
@@ -2942,10 +2956,9 @@ pub fn sanitize_terminal_text(text: &str) -> String {
 				},
 				Some(']') => {
 					characters.next();
-					while let Some(value) = characters.next() {
-						if value == '\u{7}' {
-							break;
-						}
+					while let Some(value) = characters.next() &&
+						value != '\u{7}'
+					{
 						if value == '\u{1b}' && characters.peek() == Some(&'\\') {
 							characters.next();
 							break;
@@ -2968,9 +2981,7 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
 		return text.to_string();
 	}
 	let mut end = max_bytes.saturating_sub('…'.len_utf8());
-	while end > 0 && !text.is_char_boundary(end) {
-		end -= 1;
-	}
+	end = text.floor_char_boundary(end);
 	format!("{}…", &text[..end])
 }
 

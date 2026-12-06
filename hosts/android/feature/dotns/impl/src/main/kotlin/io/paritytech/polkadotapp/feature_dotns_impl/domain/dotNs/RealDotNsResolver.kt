@@ -12,6 +12,7 @@ import io.paritytech.polkadotapp.common.utils.requireNotNull
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_dotns_impl.data.contract.DotNsContractApi
+import io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs.CarFetchHttpException
 import io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs.CarFetcher
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHash
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHashOverrides
@@ -19,12 +20,19 @@ import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentSto
 import io.paritytech.polkadotapp.tools_car_parser.CarParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 
 private typealias DomainName = String
+
+private const val CAR_DOWNLOAD_ATTEMPTS = 3
+private const val CAR_RETRY_DELAY_MS = 1_000L
+private const val SERVER_ERROR_STATUS = 500
 
 @OptIn(ExperimentalStdlibApi::class)
 internal class RealDotNsResolver @Inject constructor(
@@ -83,10 +91,7 @@ internal class RealDotNsResolver @Inject constructor(
 
         Timber.d("content $contentHashHex not cached — fetching CAR for $dotNsName")
         progressRegistry.markResolving(dotNsName)
-        return carFetcher.fetchCarToFile(
-            contentHash = contentHash,
-            onProgress = { downloaded, total -> progressRegistry.markDownloadProgress(dotNsName, downloaded, total) }
-        )
+        return fetchCarWithRetries(dotNsName, contentHash)
             .mapCatching { carFile ->
                 progressRegistry.markUnpacking(dotNsName)
                 try {
@@ -103,6 +108,27 @@ internal class RealDotNsResolver @Inject constructor(
             .onFailure { progressRegistry.markFailed(dotNsName, it) }
             .logFailure("failed to parse CAR for $contentHashHex")
     }
+
+    // A gateway can reset the stream of a large archive midway, and the next download usually
+    // completes. Without a retry the page that asked for the content gets a Not Found. A failure a
+    // retry cannot change fails at once: the resolver lock holds every other dotNS request meanwhile.
+    private suspend fun fetchCarWithRetries(dotNsName: String, contentHash: ByteArray): Result<File> {
+        var attempt = 1
+        while (true) {
+            val result = carFetcher.fetchCarToFile(
+                contentHash = contentHash,
+                onProgress = { downloaded, total -> progressRegistry.markDownloadProgress(dotNsName, downloaded, total) }
+            )
+            val failure = result.exceptionOrNull()
+            if (failure == null || !failure.isTransient() || attempt == CAR_DOWNLOAD_ATTEMPTS) return result
+            Timber.w(failure, "CAR download for $dotNsName failed on attempt $attempt, retrying")
+            delay(CAR_RETRY_DELAY_MS * attempt)
+            attempt++
+        }
+    }
+
+    private fun Throwable.isTransient(): Boolean =
+        this is IOException && (this !is CarFetchHttpException || statusCode >= SERVER_ERROR_STATUS)
 
     override fun getProgressByDomain(dotNsName: String): Flow<DotNsLoadProgress> {
         return progressRegistry.observe(dotNsName)

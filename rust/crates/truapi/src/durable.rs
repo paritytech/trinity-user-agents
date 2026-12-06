@@ -22,17 +22,20 @@ mod search;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
-pub use testing::engine_on;
+pub use testing::{
+	FakeChain, GENESIS, block, block_hash, engine_on, engine_with, extrinsic, live_engine,
+};
 
 pub use dao::{group, group_exists};
 pub use engine::{
-	DurableDeps, DurableRequest, DurableSubmission, DurableTxEngine, DurableWorkObserver,
-	EmptyRequest, RecoveryError, RegistrationError,
+	DeferredSubmission, DurableDeps, DurableRequest, DurableSubmission, DurableTxEngine,
+	DurableWorkObserver, EmptyRequest, RecoveryError, RegistrationError,
 };
 pub use model::{
-	DeferredDurableTx, DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxId, DurableTxState,
-	DurableTxStatus, GroupId, HeadKind, PolicyParams, SubmissionPlan, Verdict, VerdictFailureKind,
-	VerdictStatus, Window,
+	DeferredDurableTx, DependencyStatus, DependencyStatusRecord, DomainId, DurableTxEntry,
+	DurableTxFailureKind, DurableTxId, DurableTxState, DurableTxStatus, GroupId, HeadKind,
+	OnDependencyFailure, PolicyParams, SubmissionPlan, TransactionDependency, Verdict,
+	VerdictFailureKind, VerdictStatus, Window,
 };
 pub use oracle::{CompletionOracle, DurableRegistry, PassScope, Unobservable};
 pub use policy::{PolicyError, Preparation, SubmissionPolicy};

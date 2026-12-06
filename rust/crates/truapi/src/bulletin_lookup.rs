@@ -149,7 +149,7 @@ impl<S: BlobSource + 'static> PreimageHost for BulletinLookup<S> {
 		async move {
 			let cid = BulletinCid::from(key);
 			match lookup.read(&cid).await {
-				Ok(Some(value)) => return stream::once(future::ready(Ok(Some(value)))).boxed(),
+				Ok(Some(value)) => return stream::once(core::future::ready(Ok(Some(value)))).boxed(),
 				Ok(None) => {},
 				Err(SourceError::Transient(reason)) => {
 					warn!(%cid, %reason, "preimage lookup failed, still trying")
@@ -159,7 +159,7 @@ impl<S: BlobSource + 'static> PreimageHost for BulletinLookup<S> {
 				},
 			}
 			let held = lookup.until_held(cid).map(|held| held.map(Some));
-			stream::once(future::ready(Ok(None))).chain(stream::once(held)).boxed()
+			stream::once(core::future::ready(Ok(None))).chain(stream::once(held)).boxed()
 		}
 		.flatten_stream()
 		.boxed()

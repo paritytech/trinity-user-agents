@@ -22,22 +22,17 @@ use schnorrkel::{
 use std::str::FromStr;
 use thiserror::Error;
 
-use crate::platform::ProductId;
+use super::keyed_hash;
+use crate::platform::{PrivilegedProduct, ProductId};
 
 const JUNCTION_ID_LEN: usize = 32;
-/// Reserved RFC-0022 dotNS label of the personhood product: its ring-VRF
-/// domain holds the person keys and its account 0 is the RFC-0028 identity
-/// account; the product id is `peopl.<network suffix>`, see
-/// [`personhood_product_id`].
-pub const PERSONHOOD_LABEL: &str = "peopl";
-
 /// The reserved personhood product id on the network with `network_suffix`:
 /// `peopl.dot` on Polkadot, `peopl.paseo` on paseo-next-v2, `peopl.testnet` on
 /// previewnet. It is the product id a personhood app is opened under on that
 /// network, so the keys derived here are the ones such an app owns through
-/// the RFC-0024 registry. Requires a supported dotNS suffix from validated configuration.
+/// the RFC-0024 registry. Requires the TLD of a validated stack.
 pub fn personhood_product_id(network_suffix: &str) -> ProductId {
-	format!("{PERSONHOOD_LABEL}.{network_suffix}").parse().expect(
+	PrivilegedProduct::Personhood.product_id(network_suffix).expect(
 		"reserved personhood label and validated network suffix form a valid product id; qed",
 	)
 }
@@ -94,17 +89,7 @@ pub fn derive_ring_vrf_entropy_from_domain(
 	domain_entropy: &[u8; 32],
 	derivation_index: &truapi::v01::DerivationIndex,
 ) -> [u8; 32] {
-	blake2b256_keyed(domain_entropy, &derivation_index_bytes(derivation_index))
-}
-
-fn blake2b256_keyed(message: &[u8], key: &[u8]) -> [u8; 32] {
-	blake2b_simd::Params::new()
-		.hash_length(32)
-		.key(key)
-		.hash(message)
-		.as_bytes()
-		.try_into()
-		.expect("hash_length(32) configures BLAKE2b output to exactly 32 bytes; qed")
+	keyed_hash::blake2b_256_keyed(domain_entropy, &derivation_index_bytes(derivation_index))
 }
 
 /// Soft-derive a product account from an allocated 64-byte subtree secret.
