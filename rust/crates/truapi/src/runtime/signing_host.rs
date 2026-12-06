@@ -13,7 +13,10 @@ pub use local_activation::LocalActivation;
 use wallet_account_holder::StatementRenewalError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use wallet_account_holder::TrackedStatementRenewalTarget;
-pub use wallet_account_holder::{StatementRenewalTarget, WalletAccountHolder};
+pub use wallet_account_holder::{
+	LiteMembership, Observation, PeopleAllowance, StatementRenewalTarget, WalletAccountHolder,
+	WalletAllowanceView, WalletPersonhood,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::allowances::current_unix_secs;
@@ -56,6 +59,13 @@ pub struct SigningHost {
 	sso_responder: SsoResponderService,
 	#[cfg(not(target_arch = "wasm32"))]
 	renewal_loop_started: std::sync::atomic::AtomicBool,
+}
+
+impl SigningHost {
+	/// Capture personhood operations for the active local wallet.
+	pub fn wallet_personhood(&self) -> Option<WalletPersonhood> {
+		Some(self.wallet.wallet_personhood(self.accounts.current_session()?))
+	}
 }
 
 impl HostRole for SigningHost {

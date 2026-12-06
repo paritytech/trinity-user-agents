@@ -132,6 +132,25 @@ fn a_held_revision_returns_against_captured_roots() {
 	assert_read_ring_5_of(&scripted);
 }
 
+#[test]
+fn reading_skipped_revision_pins_generation_and_roots_to_the_same_block() {
+	let (rpc, scripted) = scripted_ring_5_roots();
+	let at = format!("0x{}", "ab".repeat(32));
+	let status = futures::executor::block_on(read_revision_status_at(
+		&rpc,
+		test_fixtures::asset_hub(),
+		CAPTURED_COLLECTION,
+		5,
+		107,
+		&at,
+	))
+	.unwrap();
+	assert_eq!(status, RevisionStatus::Pruned);
+	for (_, params) in scripted.calls() {
+		assert_eq!(serde_json::from_str::<serde_json::Value>(&params).unwrap()[1], at);
+	}
+}
+
 /// A wrong key hasher makes imported roots look absent until timeout.
 #[test]
 fn subscriber_ring_key_matches_the_runtime_layout() {
@@ -152,9 +171,12 @@ fn missing_current_generation_uses_the_runtime_default() {
 	let scripted = ScriptedRpc::new(["null"]);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
 
-	let generation =
-		futures::executor::block_on(read_current_generation(&rpc, test_fixtures::asset_hub()))
-			.unwrap();
+	let generation = futures::executor::block_on(read_current_generation(
+		&rpc,
+		test_fixtures::asset_hub(),
+		None,
+	))
+	.unwrap();
 
 	assert_eq!(
 		(generation, scripted.calls()),
@@ -215,9 +237,12 @@ fn a_current_generation_that_is_not_a_bare_u32_is_rejected() {
 	let scripted = ScriptedRpc::new([overlong.as_str()]);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted));
 
-	let err =
-		futures::executor::block_on(read_current_generation(&rpc, test_fixtures::asset_hub()))
-			.expect_err("a five-byte value is not a u32");
+	let err = futures::executor::block_on(read_current_generation(
+		&rpc,
+		test_fixtures::asset_hub(),
+		None,
+	))
+	.expect_err("a five-byte value is not a u32");
 
 	assert_eq!(
 		err.to_string(),
@@ -235,7 +260,7 @@ fn a_runtime_without_current_generation_is_named_rather_than_defaulted() {
 	let scripted = ScriptedRpc::new(["null"]);
 	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
 
-	let err = futures::executor::block_on(read_current_generation(&rpc, people))
+	let err = futures::executor::block_on(read_current_generation(&rpc, people, None))
 		.expect_err("the People runtime declares no MembersSubscriber");
 
 	assert_eq!(

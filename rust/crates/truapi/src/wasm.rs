@@ -54,6 +54,8 @@ use crate::{
 
 mod generated_bridge;
 mod stack;
+#[cfg(feature = "wasm-signing-host")]
+mod wallet_personhood;
 
 use generated_bridge::JsBridge;
 use stack::{stack_from_js, stack_status_to_js, start_refresh};

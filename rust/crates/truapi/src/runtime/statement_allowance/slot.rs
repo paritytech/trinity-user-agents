@@ -390,11 +390,21 @@ pub async fn read_network_suffix(rpc: &RpcClient) -> Result<Vec<u8>, StatementAl
 /// Slot ages are judged against this rather than the host clock, which runs up to
 /// one block ahead of it.
 pub async fn read_chain_now_seconds(rpc: &RpcClient) -> Result<u64, StatementAllowanceError> {
-	let bytes = rpc
-		.get_storage(&timestamp_now_key())
-		.await?
-		.ok_or(SlotError::MissingChainTimestamp)?;
-	let millis = u64::decode(&mut &bytes[..]).map_err(|_| SlotError::MissingChainTimestamp)?;
+	decode_chain_seconds(rpc.get_storage(&timestamp_now_key()).await?)
+}
+
+/// Read the block timestamp at `at` and report it in seconds.
+pub async fn read_chain_seconds_at(
+	rpc: &RpcClient,
+	at: &str,
+) -> Result<u64, StatementAllowanceError> {
+	decode_chain_seconds(rpc.get_storage_at(&timestamp_now_key(), at).await?)
+}
+
+fn decode_chain_seconds(bytes: Option<Vec<u8>>) -> Result<u64, StatementAllowanceError> {
+	let bytes = bytes.ok_or(SlotError::MissingChainTimestamp)?;
+	let millis =
+		u64::decode_all(&mut bytes.as_slice()).map_err(|_| SlotError::MissingChainTimestamp)?;
 	Ok(millis / 1_000)
 }
 

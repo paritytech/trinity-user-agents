@@ -538,9 +538,10 @@ cfg_select! {
 			PublicProfileError, PublicProfileResolutionOptions,
 		};
 		pub use runtime::{
-			AnnouncedPairing, DevicePairingObserver, FundingFeed, MAX_PAIRING_METADATA_CHARS,
-			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, ResponderExit,
-			ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
+			AnnouncedPairing, DevicePairingObserver, FundingFeed, LiteMembership,
+			MAX_PAIRING_METADATA_CHARS, Observation, PairedSsoPeer, PairingHost, PairingProposal,
+			PairingProposalMetadata, PeopleAllowance, ResponderExit, ResumePairingError,
+			SigningHost, StatementRenewalTarget, WalletAllowanceView, WalletPersonhood, WorkerHold,
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
