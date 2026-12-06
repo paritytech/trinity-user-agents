@@ -817,6 +817,22 @@ mod orchestration {
 	}
 
 	#[test]
+	fn submit_refuses_a_checkpoint_outside_the_mortality_window() {
+		let provider = Arc::new(BulletinScriptedProvider::new([]).with_best_blocks(64));
+		let result = futures::executor::block_on(rpc(provider.clone()).submit_preimage(
+			&CallContext::default(),
+			Instant::now() + Duration::from_secs(2),
+			&allowance_fixture(),
+			b"expired checkpoint",
+		));
+		assert!(matches!(
+			result,
+			Err(BulletinSubmitError::MortalityCheckpointTooOld { finalized: 1, best: 65 })
+		));
+		assert!(provider.submitted_transactions().is_empty());
+	}
+
+	#[test]
 	fn submit_preimage_builds_at_the_finalized_anchor_when_the_replay_lags_it() {
 		let provider = Arc::new(
 			BulletinScriptedProvider::new([TransactionOutcome::Included])

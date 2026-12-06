@@ -31,7 +31,7 @@ import {
 } from "./login-requests.js";
 
 import { createIframeHost } from "../web/create-iframe-host.js";
-import { createWebWorkerPairingHostRuntime } from "../web/create-worker-host-runtime.js";
+import { createWebWorkerSigningHostRuntime } from "../web/create-worker-host-runtime.js";
 import {
   createMockHost,
   mockRuntimeConfig,
@@ -303,7 +303,7 @@ export async function startTestHost(
     worker = new Worker(options.workerUrl ?? "/test-host-worker.js", {
       type: "module",
     });
-    workerRuntime = (await createWebWorkerPairingHostRuntime(
+    workerRuntime = (await createWebWorkerSigningHostRuntime(
       worker,
       host.callbacks,
       { hostConfig: hostConfig as never, role: "signing" },
@@ -617,10 +617,7 @@ interface ProductAccountDerivation {
 /** The main-thread signing runtime: hands back a product core directly. */
 interface DirectSigningRuntime {
   setGrantAllowancesUnchecked?(granted: boolean): void;
-  productSubtreePublicKey(
-    productId: ProductId,
-    timeoutMs?: number,
-  ): Promise<Uint8Array | undefined>;
+  productSubtreePublicKey(productId: ProductId): Uint8Array | undefined;
   setWithheldResources?(tags: string[]): void;
   activateLocalSession(secret: Uint8Array): Promise<void>;
   activateLocalSessionWithIdentity?(

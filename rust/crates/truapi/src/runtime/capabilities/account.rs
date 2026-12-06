@@ -23,12 +23,23 @@ use truapi::{
 	},
 };
 
-use truapi::versioned::IntoLatest;
+use truapi::versioned::{
+	IntoLatest,
+	account::{
+		HostProductDeviceChatError, HostProductDeviceChatRequest, HostProductDeviceChatResponse,
+	},
+};
 
-use crate::runtime::{
-	AccountHolder, ProductRuntimeHost, account_get_authority_error, ring_vrf_alias_error,
-	ring_vrf_list_error, ring_vrf_proof_error, ring_vrf_register_error, ring_vrf_sign_error,
-	validate_vrf_transcript, versioning::version, vrf_call_error,
+use crate::{
+	host_internal::permissions::ChatAuthorityConsent,
+	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus},
+	runtime::{
+		AccountHolder, ProductRuntimeHost, account_get_authority_error,
+		authority::chat_requires_preimage_submit, product_device_chat_authority_error,
+		remote_authority_call, remote_authority_context, ring_vrf_alias_error, ring_vrf_list_error,
+		ring_vrf_proof_error, ring_vrf_register_error, ring_vrf_sign_error,
+		validate_vrf_transcript, versioning::version, vrf_call_error,
+	},
 };
 
 #[async_trait::async_trait]
@@ -155,6 +166,75 @@ impl<H: AccountHolder> Account for ProductRuntimeHost<H> {
 			.await
 	}
 
+	#[instrument(skip_all, fields(runtime.method = "account.product_device_chat"))]
+	async fn product_device_chat(
+		&self,
+		cx: &CallContext,
+		request: HostProductDeviceChatRequest,
+	) -> Result<HostProductDeviceChatResponse, CallError<HostProductDeviceChatError>> {
+		let operation = match request {
+			HostProductDeviceChatRequest::V2(operation) => operation,
+			HostProductDeviceChatRequest::V1(_) => {
+				return Err(CallError::unavailable());
+			},
+		};
+		let Some(session) = self.accounts.current_session() else {
+			return Err(CallError::Domain(HostProductDeviceChatError::V1(
+				latest::HostProductDeviceChatError::NotConnected,
+			)));
+		};
+		let grant_revision = self.accounts.grant_revision();
+		// A session-only grant lives with the authority, so a new execution of
+		// the same product reuses it without prompting again.
+		let consent = if self.accounts.chat_session_granted(&session) &&
+			self.connection
+				.permission_authorization_status(PermissionAuthorizationRequest::ChatAuthority)
+				.await
+				.map_err(|error| CallError::HostFailure { reason: error.reason })? ==
+				PermissionAuthorizationStatus::NotDetermined
+		{
+			ChatAuthorityConsent::Session
+		} else {
+			self.connection
+				.chat_authority_authorization()
+				.await
+				.map_err(|reason| CallError::HostFailure { reason })?
+		};
+		if consent == ChatAuthorityConsent::Refused {
+			return Err(CallError::Domain(HostProductDeviceChatError::V1(
+				latest::HostProductDeviceChatError::AccessNotGranted,
+			)));
+		}
+		if chat_requires_preimage_submit(&operation) {
+			self.connection
+				.require_remote_permission(
+					latest::RemotePermission::PreimageSubmit,
+					HostProductDeviceChatError::V1(
+						latest::HostProductDeviceChatError::AccessNotGranted,
+					),
+				)
+				.await?;
+		}
+		if !self.accounts.grant_is_current(&session, grant_revision) {
+			return Err(CallError::Domain(HostProductDeviceChatError::V1(
+				latest::HostProductDeviceChatError::NotConnected,
+			)));
+		}
+		let cx = remote_authority_context(cx);
+		remote_authority_call(
+			&cx,
+			self.accounts.product_device_chat(
+				&cx,
+				&session,
+				operation,
+				consent == ChatAuthorityConsent::Session,
+			),
+		)
+		.await
+		.map(HostProductDeviceChatResponse::V2)
+		.map_err(product_device_chat_authority_error)
+	}
+
 	#[instrument(skip_all, fields(runtime.method = "account.sign_vrf"))]
 	async fn sign_vrf(
 		&self,
@@ -201,23 +281,46 @@ impl<H: AccountHolder> Account for ProductRuntimeHost<H> {
 	) -> Result<HostGetUserIdResponse, CallError<HostGetUserIdError>> {
 		version(request)
 			.exec(|()| async move {
+				let grant_revision = self.accounts.grant_revision();
 				let session = self
 					.accounts
 					.current_session()
 					.ok_or(CallError::Domain(latest::HostGetUserIdError::NotConnected))?;
 
 				let denied = latest::HostGetUserIdError::PermissionDenied;
-				self.connection.require_identity_disclosure(denied).await?;
-
-				let primary_username = match session.primary_username() {
-					Some(name) => Some(name.to_string()),
-					None => self.host_session.primary_username().await,
-				}
-				.ok_or_else(|| {
-					CallError::Domain(latest::HostGetUserIdError::Unknown {
-						reason: "No primary username for this session".to_string(),
+				let disclosure = self
+					.connection
+					.require_identity_disclosure(denied, || {
+						self.accounts.grant_is_current(&session, grant_revision)
 					})
-				})?;
+					.await;
+				if !self.accounts.grant_is_current(&session, grant_revision) {
+					return Err(CallError::Domain(latest::HostGetUserIdError::NotConnected));
+				}
+				disclosure?;
+
+				if session.primary_username().is_none() {
+					let refreshed = self.accounts.refresh_session_identity().await;
+					if !self.accounts.grant_is_current(&session, grant_revision) {
+						return Err(CallError::Domain(latest::HostGetUserIdError::NotConnected));
+					}
+					refreshed.map_err(|reason| CallError::HostFailure { reason })?;
+				}
+				let current = self
+					.accounts
+					.current_session()
+					.filter(|current| {
+						current.public_key == session.public_key &&
+							current.identity_account_id == session.identity_account_id &&
+							self.accounts.grant_is_current(&session, grant_revision)
+					})
+					.ok_or(CallError::Domain(latest::HostGetUserIdError::NotConnected))?;
+				let primary_username =
+					current.primary_username().map(str::to_string).ok_or_else(|| {
+						CallError::Domain(latest::HostGetUserIdError::Unknown {
+							reason: "No primary username for this session".to_string(),
+						})
+					})?;
 
 				Ok(latest::HostGetUserIdResponse { primary_username })
 			})

@@ -47,10 +47,13 @@ use truapi::latest;
 
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, ChatPlatform, CoreStorage, CoreStorageKey, Features,
-	HostScan, JsonRpcConnection, LocaleHost, Navigation, Notifications, PermissionDecision,
-	Permissions, PreimageHost, ProductContext, ProductId, ProductOperations, ProductStorage,
-	ProductStorageKey, ProviderError, ScannerPlatform, ThemeHost, UserConfirmation, UserConfirmationReview,
+	HopProvider, HostScan, JsonRpcConnection, LocaleHost, NativeChatFileExportRequest,
+	NativeChatFilePickRequest, NativeChatFilesHost, NativeChatPickedFile, Navigation,
+	Notifications, PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId,
+	ProductOperations, ProductStorage, ProductStorageKey, ProviderError, ScannerPlatform,
+	ThemeHost, UserConfirmation, UserConfirmationReview,
 };
+use async_trait::async_trait;
 
 /// How the mock answers a permission prompt for one capability.
 #[derive(Clone, Copy, Default)]
@@ -97,6 +100,12 @@ pub enum ConfirmKind {
 	ProductSubtree,
 	/// [`UserConfirmationReview::NftPurseDrain`].
 	NftPurseDrain,
+	/// [`UserConfirmationReview::ChatAuthority`].
+	ChatAuthority,
+	/// [`UserConfirmationReview::MainPurseChatPayment`].
+	MainPurseChatPayment,
+	/// [`UserConfirmationReview::ProfileDisclosure`].
+	ProfileDisclosure,
 }
 
 impl ConfirmKind {
@@ -116,6 +125,9 @@ impl ConfirmKind {
 			UserConfirmationReview::SignVrf(_) => ConfirmKind::SignVrf,
 			UserConfirmationReview::ProductSubtree(_) => ConfirmKind::ProductSubtree,
 			UserConfirmationReview::NftPurseDrain(_) => ConfirmKind::NftPurseDrain,
+			UserConfirmationReview::ChatAuthority(_) => ConfirmKind::ChatAuthority,
+			UserConfirmationReview::MainPurseChatPayment(_) => ConfirmKind::MainPurseChatPayment,
+			UserConfirmationReview::ProfileDisclosure(_) => ConfirmKind::ProfileDisclosure,
 		}
 	}
 }
@@ -466,7 +478,7 @@ impl MockPlatform {
 	///
 	/// The key is the permission's SCALE variant tag -- `"Camera"`, or
 	/// `"Remote"` for a [`latest::RemotePermission::Remote`] whatever domains
-	/// it names.
+	/// it names, `"JamPeers"` whatever genesis.
 	pub fn grant_permission(&self, permission: impl Into<String>) {
 		self.permission_decisions
 			.lock()
@@ -823,12 +835,37 @@ fn core_key(key: &CoreStorageKey) -> String {
 			root_public_key,
 			peer_statement_account_id,
 			peer_encryption_public_key,
-		} => {
+		} => format!(
+			"core:sso-responder-ledger:{}:{}:{}",
+			hex_key(root_public_key),
+			hex_key(peer_statement_account_id),
+			hex_key(peer_encryption_public_key)
+		),
+		CoreStorageKey::MainPurseCoinage { root_public_key, genesis_hash } => format!(
+			"core:main-purse-coinage:{}:{}",
+			hex_key(root_public_key),
+			hex_key(genesis_hash)
+		),
+		CoreStorageKey::NativeChatDevice { root_public_key, genesis_hash, product_id } => format!(
+			"core:native-chat-device:{}:{}:{product_id}",
+			hex_key(root_public_key),
+			hex_key(genesis_hash)
+		),
+		CoreStorageKey::NativeChatProducts { root_public_key, genesis_hash } => format!(
+			"core:native-chat-products:{}:{}",
+			hex_key(root_public_key),
+			hex_key(genesis_hash)
+		),
+		CoreStorageKey::ProfileDisclosure { root_public_key, genesis_hash } => format!(
+			"core:profile-disclosure:{}:{}",
+			hex_key(root_public_key),
+			hex_key(genesis_hash)
+		),
+		CoreStorageKey::ProfileReferencesReceived { root_public_key, genesis_hash, product_id } => {
 			format!(
-				"core:sso-responder-ledger:{}:{}:{}",
+				"core:profile-references-received:{}:{}:{product_id}",
 				hex_key(root_public_key),
-				hex_key(peer_statement_account_id),
-				hex_key(peer_encryption_public_key)
+				hex_key(genesis_hash)
 			)
 		},
 		CoreStorageKey::ProductManifest { product_label } => {
@@ -841,6 +878,29 @@ fn core_key(key: &CoreStorageKey) -> String {
 		CoreStorageKey::AppManifest { product_label } => {
 			format!("core:app-manifest:{product_label}")
 		},
+		CoreStorageKey::ProfilePersonalReferencesReceived { root_public_key, genesis_hash } => {
+			format!(
+				"core:profile-personal-references-received:{}:{}",
+				hex_key(root_public_key),
+				hex_key(genesis_hash)
+			)
+		},
+		CoreStorageKey::NativeChatFileChunk {
+			root_public_key,
+			genesis_hash,
+			product_id,
+			attachment_id,
+			chunk_index,
+		} => format!(
+			"core:native-chat-file-chunk:{}:{}:{product_id}:{}:{chunk_index}",
+			hex_key(root_public_key),
+			hex_key(genesis_hash),
+			hex_key(attachment_id)
+		),
+		CoreStorageKey::NotificationReceiving => "core:notification-receiving".to_string(),
+		CoreStorageKey::FundingSessions => "core:funding-sessions".to_string(),
+		CoreStorageKey::FundingSessionsUnreadable => "core:funding-sessions-unreadable".to_string(),
+		CoreStorageKey::FundingSessionPack => "core:funding-session-pack".to_string(),
 		CoreStorageKey::AllowanceKeys { session_id } => {
 			format!("core:allowance-keys:{session_id}")
 		},
@@ -1228,8 +1288,10 @@ impl LocaleHost for MockPlatform {
 	fn subscribe_locale(
 		&self,
 	) -> BoxStream<'static, Result<latest::HostLocaleSubscribeItem, latest::GenericError>> {
-		let item =
-			latest::HostLocaleSubscribeItem { language_tag: self.config.language_tag.clone() };
+		let item = latest::HostLocaleSubscribeItem {
+			language_tag: self.config.language_tag.clone(),
+			time_zone: None,
+		};
 		Box::pin(
 			stream::once(async move {
 				Ok::<latest::HostLocaleSubscribeItem, latest::GenericError>(item)
@@ -1304,7 +1366,67 @@ impl ScannerPlatform for MockPlatform {
 	}
 }
 
-#[async_trait::async_trait]
+#[async_trait]
+impl NativeChatFilesHost for MockPlatform {
+	async fn pick_chat_files(
+		&self,
+		_request: NativeChatFilePickRequest,
+	) -> Result<Vec<NativeChatPickedFile>, latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+
+	async fn read_chat_file(
+		&self,
+		_source_id: String,
+		_offset: u64,
+		_length: u32,
+	) -> Result<Vec<u8>, latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+
+	async fn release_chat_file(&self, _source_id: String) -> Result<(), latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+
+	async fn begin_chat_file_export(
+		&self,
+		_request: NativeChatFileExportRequest,
+	) -> Result<Option<String>, latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+
+	async fn write_chat_file_export(
+		&self,
+		_export_id: String,
+		_offset: u64,
+		_data: Vec<u8>,
+	) -> Result<(), latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+
+	async fn finish_chat_file_export(
+		&self,
+		_export_id: String,
+	) -> Result<(), latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+
+	async fn cancel_chat_file_export(
+		&self,
+		_export_id: String,
+	) -> Result<(), latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+}
+
+#[async_trait]
+impl HopProvider for MockPlatform {}
+
+fn native_chat_files_unavailable() -> latest::GenericError {
+	latest::GenericError { reason: "native chat files unavailable".to_string() }
+}
+
+#[async_trait]
 impl ChatPlatform for MockPlatform {
 	async fn create_chat_room(
 		&self,

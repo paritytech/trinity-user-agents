@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use parity_scale_codec::{Decode, Encode};
 
 /// Request to cover or uncover the face under the calling Widget.

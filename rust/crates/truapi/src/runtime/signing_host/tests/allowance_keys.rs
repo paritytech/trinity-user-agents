@@ -16,16 +16,17 @@ const PEOPLE_METADATA: &[u8] =
 
 /// Slot 0 already holds the product's allowance.
 fn chain_with_allocated_slot() -> Arc<StubPlatform> {
-	let entropy = RootEntropy::new(ENTROPY);
-	let allowance = entropy
+	let allowance = RootEntropy::new(ENTROPY)
 		.derive_sr25519_hard_path(&["allowance", "statement-store", PRODUCT_ID])
 		.expect("allowance derivation succeeds");
-	let slot_entry = slot::StatementStoreAllowanceEntry {
-		account_id: allowance.public.to_bytes(),
-		seq: 0,
-		since: 0,
-	}
-	.encode();
+	chain_with_allocated_target(allowance.public.to_bytes())
+}
+
+/// Slot 0 already holds `target`'s allowance.
+fn chain_with_allocated_target(target: [u8; 32]) -> Arc<StubPlatform> {
+	let entropy = RootEntropy::new(ENTROPY);
+	let slot_entry =
+		slot::StatementStoreAllowanceEntry { account_id: target, seq: 0, since: 0 }.encode();
 	let people_row = slot::testing::slot_row(
 		entropy.derive_full_person_ring_vrf_entropy(TEST_NETWORK_SUFFIX),
 		TEST_NETWORK_SUFFIX.as_bytes(),
@@ -149,12 +150,137 @@ fn a_second_proof_in_the_same_session_sends_nothing_to_the_chain() {
 	let first = allowance_key(&signing_host);
 	let sent_after_first = sent_rpc_count(&platform);
 	let second = allowance_key(&signing_host);
+	let methods = sent_methods(&platform);
+	assert!(
+		!methods
+			.iter()
+			.any(|method| method == "chain_getFinalizedHead" || method.starts_with("author_submit")),
+		"reusing an existing allowance must not resolve a ring or submit: {methods:?}"
+	);
 
 	assert_eq!(
 		(sent_after_first > 0, second.public_key, sent_rpc_count(&platform)),
 		(true, first.public_key, sent_after_first),
 		"the first proof must reach the chain, and a proof after it must not"
 	);
+}
+
+#[test]
+fn clearing_another_product_preserves_in_flight_allowance_authority() {
+	for previously_bound in [false, true] {
+		let platform = chain_with_allocated_slot();
+		let signing_host = active_signing_host(platform.clone());
+		futures::executor::block_on(async {
+			if previously_bound {
+				signing_host
+					.clear_product_state(&ProductId::for_test("other.dot"))
+					.await
+					.unwrap();
+			}
+			let (release, gate) = futures::channel::oneshot::channel();
+			*platform.rpc_method_responses_gate.lock().unwrap() = Some(gate);
+			let session = signing_host.accounts().current_session().unwrap();
+			let cx = CallContext::default();
+			let product = ProductContext::new(ProductId::for_test(PRODUCT_ID));
+			let allocation =
+				signing_host.accounts().statement_store_allowance_key(&cx, &session, &product);
+			futures::pin_mut!(allocation);
+			assert!(allocation.as_mut().now_or_never().is_none());
+			signing_host
+				.clear_product_state(&ProductId::for_test("other.dot"))
+				.await
+				.unwrap();
+			release.send(()).unwrap();
+			let key = futures::select! {
+				result = allocation.fuse() => result,
+				_ = futures_timer::Delay::new(std::time::Duration::from_secs(30)).fuse() => {
+					panic!("the allocation blocked after releasing the chain response")
+				}
+			}
+			.expect("clearing another product must not disconnect this allocation");
+			let expected = RootEntropy::new(ENTROPY)
+				.derive_sr25519_hard_path(&["allowance", "statement-store", PRODUCT_ID])
+				.unwrap();
+			assert_eq!(key.public_key, expected.public.to_bytes());
+		});
+	}
+}
+
+#[test]
+fn product_and_account_revocation_fence_in_flight_allowance_keys() {
+	for change in
+		[AuthorityChange::ClearProduct, AuthorityChange::Reactivate, AuthorityChange::Disconnect]
+	{
+		let platform = chain_with_allocated_slot();
+		let signing_host = active_signing_host(platform.clone());
+		futures::executor::block_on(async {
+			let (release, gate) = futures::channel::oneshot::channel();
+			*platform.rpc_method_responses_gate.lock().unwrap() = Some(gate);
+			let session = signing_host.accounts().current_session().unwrap();
+			let cx = CallContext::default();
+			let product = ProductContext::new(ProductId::for_test(PRODUCT_ID));
+			let allocation =
+				signing_host.accounts().statement_store_allowance_key(&cx, &session, &product);
+			futures::pin_mut!(allocation);
+			assert!(allocation.as_mut().now_or_never().is_none());
+			change.apply(&signing_host).await;
+			release.send(()).unwrap();
+			let result = futures::select! {
+				result = allocation.fuse() => result,
+				_ = futures_timer::Delay::new(std::time::Duration::from_secs(30)).fuse() => {
+					panic!("the allocation blocked after releasing the chain response")
+				}
+			};
+			assert!(matches!(result, Err(AuthorityError::Disconnected)), "{change:?}: {result:?}");
+		});
+		assert_eq!(signing_host.accounts().grants().capability_cache_sizes_for_tests().0, 0);
+	}
+}
+
+#[test]
+fn raw_product_allowance_revalidates_only_its_product_and_account() {
+	for change in AuthorityChange::ALL {
+		let account = v01::ProductAccountId {
+			dot_ns_identifier: ProductId::for_test(PRODUCT_ID),
+			derivation_index: v01::DerivationIndex::Raw([0x44; 32]),
+		};
+		let target = RootEntropy::new(ENTROPY)
+			.derive_product_keypair(&account.dot_ns_identifier, [0x44; 32])
+			.unwrap()
+			.public
+			.to_bytes();
+		let platform = chain_with_allocated_target(target);
+		let (_services, signing_host) = signing_runtime_with_platform(platform.clone());
+		futures::executor::block_on(async {
+			signing_host.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+			let (release, gate) = futures::channel::oneshot::channel();
+			*platform.rpc_method_responses_gate.lock().unwrap() = Some(gate);
+			let session = signing_host.wallet.current_session().unwrap();
+			let allocation = signing_host.wallet.allocate_product_statement_store_allowance(
+				&session,
+				&account.dot_ns_identifier,
+				account.derivation_index.clone(),
+				OnExistingAllowancePolicy::Ignore,
+			);
+			futures::pin_mut!(allocation);
+			assert!(allocation.as_mut().now_or_never().is_none());
+			change.apply(&signing_host).await;
+			release.send(()).unwrap();
+			let result = futures::select! {
+				result = allocation.fuse() => result,
+				_ = futures_timer::Delay::new(std::time::Duration::from_secs(30)).fuse() => {
+					panic!("the raw allocation blocked after releasing the chain response")
+				}
+			}
+			.map_err(AuthorityError::from);
+			let expected = if matches!(change, AuthorityChange::ClearOtherProduct) {
+				Ok(())
+			} else {
+				Err(AuthorityError::Disconnected)
+			};
+			assert_eq!(result, expected, "{change:?}");
+		});
+	}
 }
 
 fn sent_methods(platform: &StubPlatform) -> Vec<String> {

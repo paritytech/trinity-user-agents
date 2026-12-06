@@ -1,5 +1,9 @@
 //! Normalized product identifiers.
 
+use alloc::{
+	format,
+	string::{String, ToString},
+};
 use core::str::FromStr;
 
 use parity_scale_codec::{Decode, Encode};
@@ -16,8 +20,8 @@ pub const PRODUCT_ID_MAX_BYTES: usize = 256;
 
 /// Trusted product labels across every network in [`DOTNS_TLDS`].
 ///
-/// These products bypass recorded permissions and permission prompts. Device
-/// permissions still need the OS grant.
+/// These products receive default remote grants only when no recorded decision
+/// overrides them. Device and feature-specific authority checks still apply.
 ///
 /// [`DOTNS_TLDS`]: crate::dotns_name::DOTNS_TLDS
 pub const REMOTE_PERMISSION_TRUSTED_LABELS: &[&str] = &["peopl", GAME_PRODUCT_LABEL, "stash"];

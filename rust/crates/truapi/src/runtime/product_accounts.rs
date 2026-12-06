@@ -18,16 +18,15 @@ use truapi::{
 
 #[cfg(test)]
 use crate::host_logic::session::SessionInfo;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::platform::UserConfirmationReview;
-use crate::{host_internal::sso_messages::RingVrfError, platform::ProductId};
+use crate::{
+	host_internal::sso_messages::RingVrfError,
+	platform::{ProductId, UserConfirmationReview},
+};
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::authority::AccountCaller;
 use super::{
 	HostAccounts, ProductConnection,
 	authority::{
-		AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey,
+		AccountCaller, AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey,
 		CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest, SignRawAuthorityRequest,
 		StatementStoreAllowanceKey,
 	},
@@ -62,6 +61,80 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts.device_encryption_secret().await
 	}
 
+	pub async fn refresh_session_identity(&self) -> Result<Option<AuthoritySession>, String> {
+		self.accounts.refresh_session_identity().await
+	}
+
+	/// Stop background renewal of this product's withdrawn statement allowance.
+	pub async fn statement_allowance_withdrawn(
+		&self,
+		derivation_index: Option<&truapi::latest::DerivationIndex>,
+	) -> Result<(), AuthorityError> {
+		self.accounts
+			.statement_allowance_withdrawn(&self.connection.product.product_id, derivation_index)
+			.await
+	}
+
+	/// The host's accounts, for core-owned observers that act beyond one call.
+	pub(super) fn host_accounts(&self) -> &Arc<HostAccounts<H>> {
+		&self.accounts
+	}
+
+	/// Revalidate this product's authority after asynchronous work or consent.
+	pub fn session_is_current(&self, session: &AuthoritySession) -> bool {
+		self.accounts.session_is_current(session)
+	}
+
+	pub fn chat_session_granted(&self, session: &AuthoritySession) -> bool {
+		self.accounts.chat_session_granted(session, &self.connection.product.product_id)
+	}
+
+	pub async fn product_device_chat(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		operation: truapi::latest::HostProductDeviceChatRequest,
+		session_consent: bool,
+	) -> Result<
+		truapi::latest::HostProductDeviceChatResponse,
+		super::authority::ProductDeviceChatAuthorityError,
+	> {
+		self.accounts
+			.product_device_chat(
+				cx,
+				session,
+				super::authority::ProductDeviceChatAuthorityRequest {
+					calling_product_id: self.connection.product.product_id.clone(),
+					operation,
+					session_consent,
+				},
+			)
+			.await
+	}
+
+	pub async fn payment_top_up(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: crate::host_internal::sso_messages::PaymentTopUpRequest,
+	) -> Result<(), super::authority::PaymentTopUpAuthorityError> {
+		self.accounts.payment_top_up(cx, session, request).await
+	}
+
+	pub async fn contact_username(
+		&self,
+		session: &AuthoritySession,
+		peer_identity: [u8; 32],
+	) -> Option<String> {
+		self.accounts
+			.contact_username(session, &self.connection.product.product_id, peer_identity)
+			.await
+	}
+
+	pub fn profile_disclosure_changed(&self, session: &AuthoritySession) {
+		self.accounts.profile_disclosure_changed(session);
+	}
+
 	/// Seed a product subtree for authority tests.
 	#[cfg(test)]
 	pub fn cache_product_subtree_for_test(
@@ -78,11 +151,15 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts.consent()
 	}
 
+	/// The revision kept grants are read under; see [`HostAccounts::grant_revision`].
+	pub fn grant_revision(&self) -> u64 {
+		self.accounts.grant_revision()
+	}
+
 	/// Confirm `review` with the user on this product's connection, unless
 	/// the product may skip it.
 	///
 	/// Fails `Rejected` when the user declines.
-	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn confirm(
 		&self,
 		cx: &CallContext,
@@ -226,14 +303,24 @@ impl<H: AccountHolder> ProductAccounts<H> {
 			.await
 	}
 
-	/// Confirm and allocate resources for this product.
-	pub async fn allocate_resources(
+	/// Whether this product's pending operation survived wallet and product
+	/// resets since `revision` was read.
+	pub fn grant_is_current(&self, session: &AuthoritySession, revision: u64) -> bool {
+		self.accounts
+			.grant_is_current(session, revision, &self.connection.product.product_id)
+	}
+
+	/// Allocate resources for this product that the user confirmed under `revision`.
+	pub async fn allocate_confirmed_resources(
 		&self,
 		cx: &CallContext,
 		session: &AuthoritySession,
+		revision: u64,
 		request: HostRequestResourceAllocationRequest,
 	) -> Result<HostRequestResourceAllocationResponse, AuthorityError> {
-		self.accounts.allocate_resources(cx, session, &self.connection, request).await
+		self.accounts
+			.allocate_confirmed_resources(cx, session, revision, &self.connection.product, request)
+			.await
 	}
 
 	/// Statement-store allowance key material for this product.

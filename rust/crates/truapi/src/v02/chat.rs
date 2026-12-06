@@ -4,6 +4,7 @@
 //! after the last one, and never reorder or remove a variant.
 
 use crate::v01::{ChatCustomMessage, ChatMessageContent};
+use alloc::string::String;
 use parity_scale_codec::{Decode, Encode};
 
 /// Request to create a chat room.

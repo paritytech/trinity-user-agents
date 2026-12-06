@@ -93,13 +93,18 @@ impl ExtrinsicService {
 		block: HashAndNumber,
 	) -> Result<ExtrinsicService, ExtrinsicBuildError> {
 		let client = self.storage.client_at(genesis, block).await?;
-		let cached_runtime = CachedRuntime { genesis, runtime: runtime_at(&client) };
-		Ok(Self {
+		Ok(self.with_runtime_at(genesis, runtime_at(&client)))
+	}
+
+	/// Reuses the exact finalized snapshot already validated by Coinage.
+	/// Reading another head here could change its inputs' mortality or runtime.
+	pub(crate) fn with_runtime_at(&self, genesis: H256, runtime: RuntimeAtBirth) -> Self {
+		Self {
 			storage: self.storage.clone(),
 			nonces: self.nonces.clone(),
 			versions: self.versions.clone(),
-			cached_runtime: Some(cached_runtime),
-		})
+			cached_runtime: Some(CachedRuntime { genesis, runtime }),
+		}
 	}
 
 	fn cached_runtime_of(&self, genesis: H256) -> Option<RuntimeAtBirth> {

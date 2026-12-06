@@ -21,13 +21,17 @@
 //! <https://github.com/paritytech/triangle-js-sdks/blob/afb26e2c78bf1134886c1248c1bf2b6b4dc1fce9/packages/host-papp/src/sso/sessionManager/scale/createTransaction.ts>
 
 use core::fmt;
+use zeroize::Zeroizing;
 
 use parity_scale_codec::{Decode, Encode};
-use truapi::latest::{
-	AllocatableResource, HostAccountCreateProofResponse, HostAccountGetAliasResponse,
-	HostAccountSignVrfError, HostSignPayloadRequest, HostSignPayloadResponse, HostSignRawRequest,
-	LegacyAccountTxPayload, ProductAccountId, ProductAccountTxPayload, RawPayload,
-	RegisteredRingVrfKey, TxPayloadExtension, VrfSignature,
+use truapi::{
+	latest::{
+		AllocatableResource, HostAccountCreateProofResponse, HostAccountGetAliasResponse,
+		HostAccountSignVrfError, HostSignPayloadRequest, HostSignPayloadResponse,
+		HostSignRawRequest, LegacyAccountTxPayload, ProductAccountId, ProductAccountTxPayload,
+		RawPayload, RegisteredRingVrfKey, TxPayloadExtension, VrfSignature,
+	},
+	v01,
 };
 
 #[cfg(test)]
@@ -266,6 +270,8 @@ pub enum SsoAllocatedResource {
 		/// Entropy of the product's ring-VRF domain.
 		ring_vrf_domain_entropy: [u8; 32],
 	},
+	/// Product account was registered as the current Statement Store slot target.
+	ProductStatementStoreAllowance,
 }
 
 impl fmt::Debug for SsoAllocatedResource {
@@ -290,6 +296,22 @@ pub struct ProductSubtreeRequest {
 
 /// Account Holder response carrying a product subtree public key.
 pub type ProductSubtreeResponse = Result<[u8; 32], String>;
+/// Exact unsigned Statement Store payload to sign with a product-derived account.
+///
+/// The signing host validates the payload as canonical unsigned statement
+/// fields before signing, so this cannot become a generic signing oracle.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct StatementStoreProductSignRequest {
+	/// Product making the request.
+	pub calling_product_id: ProductId,
+	/// Product account that signs the statement payload.
+	pub account: v01::ProductAccountId,
+	/// Exact unsigned statement fields, without their SCALE vector prefix.
+	pub payload: Vec<u8>,
+}
+
+/// Account Holder response carrying the product-account sr25519 signature.
+pub type StatementStoreProductSignResponse = Result<[u8; 64], String>;
 
 /// Request sent when a product asks the signing host to create a transaction
 /// for a product-derived account.
@@ -360,6 +382,104 @@ pub struct CreateTransactionWithLegacyAccountRequest {
 	pub payload: CreateTransactionLegacyPayload,
 }
 
+/// Host-owned Chat operations carried over encrypted SSO.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum SsoProductDeviceChatOperation {
+	/// Retained for decoding only; high-level Chat execution is retired.
+	#[codec(index = 6)]
+	V2(truapi::v02::HostProductDeviceChatRequest),
+	/// Narrow product-owned Chat boundary; tags 0 through 5 remain invalid.
+	#[codec(index = 7)]
+	V3(truapi::latest::HostProductDeviceChatRequest),
+}
+
+/// Public Chat views and typed failures returned by the signing authority.
+pub type ProductDeviceChatResponse = Result<
+	truapi::versioned::account::HostProductDeviceChatResponse,
+	truapi::versioned::account::HostProductDeviceChatError,
+>;
+
+/// Incoming payment funding; source secrets stay inside the encrypted SSO channel.
+///
+/// The wrapper also guards requests while queued or cancelled before dispatch.
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+pub struct PaymentTopUpRequest {
+	/// Caller authenticated by the product connection or paired host.
+	pub calling_product_id: ProductId,
+	/// Existing versioned payment request, including caller-supplied funding keys.
+	pub payload: truapi::versioned::payment::HostPaymentTopUpRequest,
+}
+
+impl PaymentTopUpRequest {
+	pub(crate) fn into_parts(mut self) -> (ProductId, truapi::latest::HostPaymentTopUpRequest) {
+		use truapi::versioned::IntoLatest;
+		let payload = core::mem::replace(
+			&mut self.payload,
+			truapi::versioned::payment::HostPaymentTopUpRequest::V1(
+				truapi::v01::HostPaymentTopUpRequest {
+					id: [0; 32],
+					into: None,
+					amount: 0,
+					source: truapi::v01::PaymentTopUpSource::Coins {
+						sr25519_secret_keys: Vec::new(),
+					},
+				},
+			),
+		)
+		.into_latest();
+		(self.calling_product_id.clone(), payload)
+	}
+}
+
+impl fmt::Debug for PaymentTopUpRequest {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.debug_struct("PaymentTopUpRequest")
+			.field("calling_product_id", &self.calling_product_id)
+			.field("payload", &"[REDACTED]")
+			.finish()
+	}
+}
+
+impl Drop for PaymentTopUpRequest {
+	fn drop(&mut self) {
+		use zeroize::Zeroize;
+		let source = match &mut self.payload {
+			truapi::versioned::payment::HostPaymentTopUpRequest::V1(payload) => &mut payload.source,
+			truapi::versioned::payment::HostPaymentTopUpRequest::V2(payload) => &mut payload.source,
+		};
+		match source {
+			truapi::v01::PaymentTopUpSource::PrivateKey { sr25519_secret_key } => {
+				sr25519_secret_key.zeroize();
+			},
+			truapi::v01::PaymentTopUpSource::Coins { sr25519_secret_keys } => {
+				sr25519_secret_keys.zeroize();
+			},
+			truapi::v01::PaymentTopUpSource::ProductAccount { .. } => {},
+		}
+	}
+}
+
+/// Payment failure with a secret-safe transcript representation.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct PaymentTopUpError(pub truapi::v01::HostPaymentTopUpError);
+
+impl fmt::Display for PaymentTopUpError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(match &self.0 {
+			truapi::v01::HostPaymentTopUpError::InsufficientFunds => "Insufficient funds",
+			truapi::v01::HostPaymentTopUpError::InvalidSource => "Invalid payment source",
+			truapi::v01::HostPaymentTopUpError::PartialPayment { .. } => "Partial payment",
+			truapi::v01::HostPaymentTopUpError::Unknown { .. } => "Payment top-up unavailable",
+			truapi::v01::HostPaymentTopUpError::SourceBusy => "Payment source busy",
+			truapi::v01::HostPaymentTopUpError::InvalidAmount => "Invalid payment amount",
+			truapi::v01::HostPaymentTopUpError::AlreadyExists => "Payment top-up already exists",
+		})
+	}
+}
+
+/// Success is returned only after the wallet has credited the incoming funding.
+pub type PaymentTopUpResponse = Result<(), PaymentTopUpError>;
+
 /// Versioned legacy transaction-creation payload.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum CreateTransactionLegacyPayload {
@@ -398,13 +518,13 @@ pub fn decode_sso_session_statement(
 		return Ok(None);
 	}
 	let encrypted = verified.data;
-	let data = decrypt_session_statement_data(session, &encrypted)?;
+	let data = Zeroizing::new(decrypt_session_statement_data(session, &encrypted)?);
 	if verified.signer == session.ss_public_key {
-		return match data {
+		return match &*data {
 			SsoStatementData::Response { request_id, response_code }
 				if request_id == expected_statement_request_id =>
 			{
-				classify_response_ack(request_id, response_code).map(Some)
+				classify_response_ack(request_id.clone(), *response_code).map(Some)
 			},
 			_ => Ok(None),
 		};
@@ -412,11 +532,11 @@ pub fn decode_sso_session_statement(
 	if verified.signer != session.identity_account_id {
 		return Err("statement proof signer does not match expected peer".to_string());
 	}
-	match data {
+	match &*data {
 		SsoStatementData::Response { request_id, response_code }
 			if request_id == expected_statement_request_id =>
 		{
-			classify_response_ack(request_id, response_code).map(Some)
+			classify_response_ack(request_id.clone(), *response_code).map(Some)
 		},
 		SsoStatementData::Response { .. } => Ok(None),
 		SsoStatementData::Request { data, .. } => Ok(Some(SsoSessionStatement::RemoteMessages(
@@ -497,9 +617,11 @@ pub fn decode_incoming_sso_request(
 	{
 		return Ok(None);
 	}
-	match decrypt_session_statement_data(session, &verified.data)
-		.map_err(SsoRequestDecodeError::unrecoverable)?
-	{
+	let data = Zeroizing::new(
+		decrypt_session_statement_data(session, &verified.data)
+			.map_err(SsoRequestDecodeError::unrecoverable)?,
+	);
+	match &*data {
 		SsoStatementData::Response { .. } => Ok(None),
 		SsoStatementData::Request { request_id, data } => {
 			let messages = data
@@ -511,7 +633,7 @@ pub fn decode_incoming_sso_request(
 					reason,
 				})?;
 			Ok(Some(IncomingSsoRequest {
-				request_id,
+				request_id: request_id.clone(),
 				expires_at_unix_secs: verified.expiry.map(|expiry| expiry >> 32),
 				messages,
 			}))
@@ -579,7 +701,10 @@ fn encrypt_outgoing_request_data(
 	statement_request_id: String,
 	messages: Vec<RemoteMessage>,
 ) -> Result<Vec<u8>, String> {
-	encrypt_session_statement_data(session, &outgoing_request_data(statement_request_id, messages))
+	encrypt_session_statement_data(
+		session,
+		&Zeroizing::new(outgoing_request_data(statement_request_id, messages)),
+	)
 }
 
 #[cfg(test)]
@@ -591,7 +716,7 @@ fn encrypt_outgoing_request_data_with_nonce(
 ) -> Result<Vec<u8>, String> {
 	encrypt_session_statement_data_with_nonce(
 		session,
-		&outgoing_request_data(statement_request_id, messages),
+		&Zeroizing::new(outgoing_request_data(statement_request_id, messages)),
 		nonce,
 	)
 }

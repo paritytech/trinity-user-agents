@@ -19,10 +19,11 @@ use std::{
 };
 
 use crate::platform::{
-	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
-	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
-	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
-	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, TopUpPlatform,
+	BalancePlatform, ChatPlatform, CoinageWalletHost, ContactsPlatform, CoreAdmin, ExecutableKind,
+	ExpandedCardHost, FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig,
+	PaymentPlatform, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+	PermissionStatusHost, Platform, PocketPlatform, ProductContext, ProductId, ProfilePlatform,
+	ScannerPlatform, SigningHostConfig, TopUpPlatform,
 };
 use futures::{
 	StreamExt,
@@ -177,6 +178,22 @@ fn product_context(product_id: &ProductId) -> ProductContext {
 	ProductContext::new_with_execution(product_id.clone(), ExecutableKind::App)
 }
 
+/// The statement allowance a settings edit withdraws, if any: a denial or a
+/// reset of a `StatementStoreAllowance` grant ends its background renewal.
+pub(crate) fn withdrawn_statement_allowance(
+	request: &PermissionAuthorizationRequest,
+	status: PermissionAuthorizationStatus,
+) -> Option<Option<v01::DerivationIndex>> {
+	match request {
+		PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index }
+			if status != PermissionAuthorizationStatus::Authorized =>
+		{
+			Some(derivation_index.clone())
+		},
+		_ => None,
+	}
+}
+
 /// Services shared by every product connection on a host.
 ///
 /// Use [`PairingHost`] for a paired wallet or [`SigningHost`] for a local wallet.
@@ -194,6 +211,11 @@ impl<Role> HostRuntime<Role> {
 			Arc::new(crate::time::RealTimer),
 		);
 		Self { services, role, image_loader }
+	}
+
+	/// Host-only receiving engine, independent of product execution lifetime.
+	pub fn receiving(&self) -> &Arc<crate::runtime::receiving::ReceivingService> {
+		&self.services.receiving
 	}
 
 	/// The image `reference` names, checked against its CID and the image policy.
@@ -226,6 +248,16 @@ impl<Role> HostRuntime<Role> {
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_pocket_platform"))]
 	pub fn set_pocket_platform(&self, platform: Arc<dyn PocketPlatform>) -> bool {
 		self.services.install_pocket_platform(platform)
+	}
+
+	/// Install the host's [`ProfilePlatform`], which renders product-referenced
+	/// profiles in host-owned UI.
+	///
+	/// Set-once. Returns whether this call installed it. Call it before
+	/// serving any product runtime.
+	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_profile_platform"))]
+	pub fn set_profile_platform(&self, platform: Arc<dyn ProfilePlatform>) -> bool {
+		self.services.install_profile_platform(platform)
 	}
 
 	/// Install the host's [`FundingPlatform`], the native funding overlay.
@@ -306,7 +338,8 @@ impl<Role> HostRuntime<Role> {
 	/// the next transaction naming a contact reads the list again.
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.notify_contacts_changed"))]
 	pub fn notify_contacts_changed(&self) {
-		self.services.contact_handle_cache.clear();
+		self.services.invalidate_contacts();
+		self.services.contact_avatars.contacts_changed(&self.services.spawner);
 	}
 
 	/// Reference counts per product worker, shared by every connection of
@@ -340,6 +373,17 @@ impl<Role: HostRole> HostRuntime<Role> {
 		sink: Arc<dyn FrameSink>,
 	) -> ProductRuntime {
 		self.connect_product(product, ConnectionAdapters::from_services(&self.services), sink)
+	}
+
+	/// Build one product connection with execution-local adapters while
+	/// sharing this runtime's authentication and services.
+	pub fn product_runtime_with(
+		&self,
+		product: ProductContext,
+		adapters: ConnectionAdapters,
+		sink: Arc<dyn FrameSink>,
+	) -> ProductRuntime {
+		self.connect_product(product, adapters, sink)
 	}
 
 	fn connect_product(
@@ -514,6 +558,7 @@ impl HostRuntime<PairingHost> {
 			spawner.clone(),
 			chat_platform,
 			contacts_platform,
+			None,
 		);
 		let pairing_host = PairingHost::new(services.clone(), config);
 		pairing_host.session().clone().start_session_store_sync(spawner);
@@ -526,7 +571,19 @@ impl HostRuntime<PairingHost> {
 	/// presents a new deeplink suitable for another signing host.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.logout"))]
 	pub async fn logout(&self) -> Result<(), v01::GenericError> {
-		self.role.logout_and_reset_pairing().await.map_err(Into::into)
+		let revocation = self.services.receiving.revoke_all().await;
+		let logout = self.role.logout_and_reset_pairing().await;
+		if revocation.is_err() {
+			let reason = if logout.is_ok() {
+				"logged out, but background receiving could not be durably revoked and may remain \
+				 enabled"
+			} else {
+				"background receiving could not be durably revoked and may remain enabled; logout \
+				 reset also failed"
+			};
+			return Err(v01::GenericError { reason: reason.to_string() });
+		}
+		logout.map_err(|reason| v01::GenericError { reason })
 	}
 
 	/// Clear one product's capability state and the values it wrote to
@@ -739,25 +796,25 @@ impl HostRuntime<SigningHost> {
 	where
 		P: Platform + 'static,
 	{
-		Self::with_platforms(platform, config, spawner, None, None)
+		Self::with_platforms(platform, config, spawner, None, None, None)
 	}
 
 	/// Build a signing-host runtime that serves Chat through `chat_platform`.
 	///
-	/// The pairing host has had this since chat reached the core; a signing
-	/// host needs it for the same reason a native host does, and without it no
-	/// runnable host in this repo can serve a chat product at all.
+	/// Native wallet custody is fixed at construction. `None` uses the built-in
+	/// Rust wallet; an injected native service never falls back on failure.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.with_chat_platform"))]
 	pub fn with_chat_platform<P>(
 		platform: Arc<P>,
 		config: SigningHostConfig,
 		spawner: Spawner,
 		chat_platform: Option<Arc<dyn ChatPlatform>>,
+		native_wallet: Option<Arc<dyn CoinageWalletHost>>,
 	) -> Self
 	where
 		P: Platform + 'static,
 	{
-		Self::with_platforms(platform, config, spawner, chat_platform, None)
+		Self::with_platforms(platform, config, spawner, chat_platform, None, native_wallet)
 	}
 
 	/// Build a signing-host runtime serving both optional adapters.
@@ -768,6 +825,7 @@ impl HostRuntime<SigningHost> {
 		spawner: Spawner,
 		chat_platform: Option<Arc<dyn ChatPlatform>>,
 		contacts_platform: Option<Arc<dyn ContactsPlatform>>,
+		native_wallet: Option<Arc<dyn CoinageWalletHost>>,
 	) -> Self
 	where
 		P: Platform + 'static,
@@ -779,11 +837,12 @@ impl HostRuntime<SigningHost> {
 			spawner,
 			chat_platform,
 			contacts_platform,
+			native_wallet,
 		);
 		if config.materials_enabled {
 			services.enable_materials();
 		}
-		let signing_host = SigningHost::new(services.clone());
+		let signing_host = SigningHost::new(services.clone(), config.coinage_instance_id);
 		Self::from_role(services, signing_host)
 	}
 
@@ -1236,16 +1295,100 @@ impl HostRuntime<SigningHost> {
 			.resolve_materials(tree, context, language, float_filterable, failures)
 	}
 
-	/// Build one product connection with adapters scoped to one native
-	/// executable while sharing this runtime's authentication and services.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn product_runtime_with(
+	/// Install the trusted host's authenticated username candidate source once,
+	/// before serving products. Chain ownership and Chat keys remain authoritative.
+	pub fn set_identity_backend_host(
 		&self,
-		product: ProductContext,
-		adapters: ConnectionAdapters,
-		sink: Arc<dyn FrameSink>,
-	) -> ProductRuntime {
-		self.connect_product(product, adapters, sink)
+		host: Arc<dyn crate::platform::IdentityBackendHost>,
+	) -> bool {
+		self.services.install_identity_backend_host(host)
+	}
+
+	/// Capture the wallet activation fence for a host-owned identity operation.
+	pub fn local_identity_context(
+		&self,
+	) -> Result<crate::runtime::LocalIdentityContext, v01::GenericError> {
+		self.role.local_identity_context()
+	}
+
+	/// Sign a backend challenge under the captured UID activation.
+	pub fn local_identity_auth_proof(
+		&self,
+		activation_id: &str,
+		challenge: &[u8],
+	) -> Result<Vec<u8>, v01::GenericError> {
+		self.role.local_identity_auth_proof(activation_id, challenge)
+	}
+
+	/// Build registration JSON using verified proofs and Asset Hub time.
+	pub async fn local_lite_registration_body(
+		&self,
+		activation_id: &str,
+		username_base: &str,
+		verifier: [u8; 32],
+	) -> Result<String, v01::GenericError> {
+		self.role
+			.local_lite_registration_body(activation_id, username_base, verifier)
+			.await
+	}
+
+	/// Refresh identity metadata only for the captured wallet activation.
+	pub async fn refresh_local_identity_for(
+		&self,
+		activation_id: &str,
+	) -> Result<crate::runtime::LocalIdentity, v01::GenericError> {
+		self.role.refresh_local_identity(activation_id).await
+	}
+
+	/// Refresh the current wallet's authoritative identity.
+	pub async fn refresh_local_identity(
+		&self,
+	) -> Result<crate::runtime::LocalIdentity, v01::GenericError> {
+		let context = self.local_identity_context()?;
+		self.refresh_local_identity_for(&context.activation_id).await
+	}
+
+	/// Inspect allowances without granting or allocating resources.
+	pub async fn get_wallet_allowance_snapshot(
+		&self,
+		activation_id: &str,
+		product_ids: Vec<String>,
+	) -> Result<crate::runtime::WalletAllowanceSnapshot, v01::GenericError> {
+		self.role.get_wallet_allowance_snapshot(activation_id, product_ids).await
+	}
+
+	/// Read authenticated contacts for host-owned UI only.
+	pub async fn get_native_chat_contacts(
+		&self,
+	) -> Result<crate::runtime::NativeChatContactsSnapshot, v01::GenericError> {
+		self.role.get_native_chat_contacts().await
+	}
+
+	/// Read the active local session's X25519 chat identity private key.
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.session_chat_identity_key"))]
+	pub fn session_chat_identity_key(&self) -> Option<[u8; 32]> {
+		self.role.session_state().current()?.identity_chat_private_key
+	}
+
+	/// Stop background renewal of a statement allowance after a native
+	/// settings edit, which writes the decision without the product runtime.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) async fn stop_statement_allowance_renewal(
+		&self,
+		product_id: &ProductId,
+		derivation_index: Option<&v01::DerivationIndex>,
+	) -> Result<(), v01::GenericError> {
+		self.role
+			.accounts()
+			.statement_allowance_withdrawn(product_id, derivation_index)
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })
+	}
+
+	/// Drop execution-local account approvals after a native settings mutation.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) fn forget_account_access_approvals(&self, product_id: &ProductId) {
+		self.role.accounts().consent().forget_allowed_once_for(product_id);
 	}
 
 	/// Build a product administration handle with adapters scoped to one
@@ -1271,8 +1414,14 @@ impl HostRuntime<SigningHost> {
 	/// Stop the product's executions first: a value a running execution
 	/// writes after the clear is kept.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.clear_product_state", %product_id))]
-	pub async fn clear_product_state(&self, product_id: &ProductId) -> Result<(), v01::GenericError> {
-		self.role.clear_product_state(product_id);
+	pub async fn clear_product_state(
+		&self,
+		product_id: &ProductId,
+	) -> Result<(), v01::GenericError> {
+		self.role
+			.clear_product_state(product_id)
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })?;
 		self.services
 			.platform
 			.clear_product(product_id.clone())
@@ -1304,6 +1453,30 @@ impl HostRuntime<SigningHost> {
 			.activate_local_session_with_identity(entropy, lite_username)
 			.await
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
+	}
+
+	/// Import the existing iOS-compatible Lite Person key into RFC-0024 state.
+	pub async fn ensure_legacy_lite_person_provider(
+		&self,
+		people_chain_id: [u8; 32],
+		owner: &ProductId,
+	) -> Result<(), v01::GenericError> {
+		self.role
+			.ensure_legacy_lite_person_provider(people_chain_id, owner)
+			.await
+			.map_err(ring_vrf_admin_error)
+	}
+
+	/// Pre-warm the canonical smart-contract allowance for a published product.
+	pub async fn prewarm_smart_contract_allowance(
+		&self,
+		product_id: &ProductId,
+		derivation_index: v01::DerivationIndex,
+	) -> Result<(), v01::GenericError> {
+		self.role
+			.prewarm_smart_contract_allowance(product_id, derivation_index)
+			.await
+			.map_err(|error| v01::GenericError { reason: error.to_string() })
 	}
 
 	/// Answer a pairing host's handshake deeplink and serve the resulting SSO
@@ -1615,15 +1788,18 @@ impl HostRuntime<SigningHost> {
 }
 
 /// Adapters scoped to one product connection: the platform serving its
-/// syscalls, the optional native Chat adapter, and the connection's
-/// host-fed action streams. Non-native connections use [`Self::from_services`].
+/// syscalls, optional capability adapters, and the connection's host-fed
+/// action streams. Unscoped connections use [`Self::from_services`].
 ///
 /// `pocket_platform` is the same kind of optional adapter for the card
-/// collection, and `game_platform` for the product's game reminder.
+/// collection, `profile_platform` for host-rendered profiles, and `game_platform`
+/// for the product's game reminder.
 #[derive(Clone)]
 pub struct ConnectionAdapters {
 	pub platform: Arc<dyn Platform>,
 	pub chat_platform: Option<Arc<dyn ChatPlatform>>,
+	pub contacts_platform: Option<Arc<dyn ContactsPlatform>>,
+	pub profile_platform: Option<Arc<dyn ProfilePlatform>>,
 	/// Live OS permission state for this connection. It travels here rather
 	/// than on the host runtime because a native host builds one platform per
 	/// product execution, so the object that reports OS state has to be the
@@ -1637,6 +1813,7 @@ pub struct ConnectionAdapters {
 		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
+	pub scanner_platform: Option<Arc<dyn ScannerPlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
 	pub expanded_card: Option<Arc<dyn ExpandedCardHost>>,
 }
@@ -1647,6 +1824,8 @@ impl ConnectionAdapters {
 		Self {
 			platform: services.platform.clone(),
 			chat_platform: services.chat_platform.clone(),
+			contacts_platform: services.contacts_platform(),
+			profile_platform: services.profile_platform(),
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
 			chat: Arc::new(ActionChannel::chat()),
@@ -1655,6 +1834,7 @@ impl ConnectionAdapters {
 			pocket_platform: services.pocket_platform(),
 			expanded_card: None,
 			game_platform: services.game_platform(),
+			scanner_platform: services.scanner_platform(),
 		}
 	}
 }
@@ -2062,11 +2242,12 @@ impl FundingProviderLink for WorkerFundingLink {
 }
 
 impl ProductRuntime {
-	/// Tell the core the host's contacts changed, so no handle resolves from
-	/// what it cached before. For an embedder that holds only this runtime;
-	/// one holding the host runtime calls it there.
+	/// Invalidate contact handles and refresh avatars for this host's runtimes.
+	/// Embedders holding the host runtime may notify it instead.
 	pub fn notify_contacts_changed(&self) {
-		self.admin.product_runtime.connection().services().contact_handle_cache.clear();
+		let services = self.admin.product_runtime.connection().services();
+		services.invalidate_contacts();
+		services.contact_avatars.contacts_changed(&services.spawner);
 	}
 
 	/// Build a product-facing host core around a platform implementation and
@@ -2324,7 +2505,8 @@ impl ProductRuntime {
 	/// Dispose this host core. Idempotent.
 	///
 	/// Disposal suppresses future outgoing frames, aborts in-flight dispatch
-	/// futures, and cancels active subscriptions.
+	/// futures, cancels active subscriptions and closes the connection's JAM
+	/// peer connections.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.dispose"))]
 	pub fn dispose(&self) {
 		// Aborting under the lock can wake code that re-enters disposal.
@@ -2345,6 +2527,10 @@ impl ProductRuntime {
 		connection.detach_chat();
 		connection.detach_renderer();
 		connection.release_open_operations();
+		connection.release_contact_avatars();
+		#[cfg(not(target_arch = "wasm32"))]
+		connection.close_jam_peer_transport();
+		connection.release_contact_labels();
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);
 		}

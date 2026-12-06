@@ -4,18 +4,27 @@
 //! `truapi-provider` connects to it on the selected backend. When a
 //! connection's response stream ends, the core's chain runtime connects again.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+	path::PathBuf,
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
+};
 
 use clap::ValueEnum;
 use futures::{
 	Stream, StreamExt,
-	stream::{self, FusedStream},
+	stream::{self, BoxStream, FusedStream},
 };
+use futures_util::SinkExt;
 use subxt_rpcs::client::RpcClient;
-use tracing::debug;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tracing::{debug, warn};
 use truapi::{
-	HostRpcClient,
-	platform::{ChainProvider, JsonRpcConnection, ProviderError},
+	HostRpcClient, latest as api,
+	platform::{ChainProvider, HopProvider, JsonRpcConnection, ProviderError},
 };
 use truapi_provider::{
 	ChainHealth, ChainLifecycle, ChainPhase, ChainSource, EmbeddedChainProvider, StallReason,
@@ -29,6 +38,10 @@ pub use light_stack::{MissingSpec, StackLightClient};
 
 /// The CLI's answer to which chains build as V5, for its own extrinsics.
 pub struct PresetExtensionVersions(pub truapi::platform::ExtensionVersionMap);
+
+/// Broadcast backlog for inbound HOP JSON-RPC frames per connection.
+const INBOUND_CHANNEL_CAPACITY: usize = 1024;
+const MAX_HOP_CONNECTIONS: usize = 8;
 
 #[async_trait::async_trait]
 impl truapi::platform::ExtrinsicVersionHost for PresetExtensionVersions {
@@ -73,6 +86,9 @@ pub struct CliChainProvider {
 	people_genesis: [u8; 32],
 	routed_endpoints: Vec<ChainEndpoint>,
 	backend: Backend,
+	bulletin_genesis: [u8; 32],
+	hop_endpoints: Vec<String>,
+	hop_connections: Arc<Semaphore>,
 }
 
 enum Backend {
@@ -98,7 +114,18 @@ impl CliChainProvider {
 			)),
 			Some(light) => Backend::LightClient(light),
 		};
-		Self { people_genesis: network.genesis().people, routed_endpoints, backend }
+		Self {
+			people_genesis: network.genesis().people,
+			routed_endpoints,
+			backend,
+			bulletin_genesis: network.genesis().bulletin,
+			hop_endpoints: network
+				.hop_endpoints()
+				.iter()
+				.map(|endpoint| endpoint.ws.to_owned())
+				.collect(),
+			hop_connections: Arc::new(Semaphore::new(MAX_HOP_CONNECTIONS)),
+		}
 	}
 
 	/// A subxt RPC client over a new connection to the chain `genesis_hash`
@@ -156,6 +183,192 @@ impl ChainProvider for CliChainProvider {
 			Backend::Rpc(provider) => provider.connect(chain).await,
 			Backend::LightClient(light) => light.connect(chain).await,
 		}
+	}
+}
+
+// HOP remains an independent, pinned WSS transport on both chain backends.
+// The generic Bulletin provider cannot serve native Chat attachment uploads.
+#[async_trait::async_trait]
+impl HopProvider for CliChainProvider {
+	async fn allowed_hop_endpoints(
+		&self,
+		bulletin_genesis_hash: [u8; 32],
+	) -> Result<Vec<String>, api::GenericError> {
+		Ok(if bulletin_genesis_hash == self.bulletin_genesis {
+			self.hop_endpoints.clone()
+		} else {
+			Vec::new()
+		})
+	}
+
+	async fn connect_hop(
+		&self,
+		bulletin_genesis_hash: [u8; 32],
+		endpoint: String,
+	) -> Result<Box<dyn JsonRpcConnection>, api::GenericError> {
+		if bulletin_genesis_hash != self.bulletin_genesis {
+			return Err(api::GenericError {
+				reason: "HOP provider unavailable for this Bulletin chain".to_string(),
+			});
+		}
+		truapi::platform::ensure_allowed_hop_endpoint(&endpoint, &self.hop_endpoints)?;
+		let permit =
+			self.hop_connections
+				.clone()
+				.try_acquire_owned()
+				.map_err(|_| api::GenericError {
+					reason: "HOP connection limit reached".to_string(),
+				})?;
+		let connection = WsJsonRpcConnection::connect(&endpoint, Some(permit))
+			.await
+			.map_err(|reason| api::GenericError { reason })?;
+		Ok(Box::new(connection))
+	}
+}
+
+/// One HOP WebSocket lease, separate from the generic chain provider.
+///
+/// Closing or dropping it ends response streams, stops both socket tasks, and
+/// releases connection capacity. The first response stream retains frames that
+/// arrived before subscription setup.
+struct WsJsonRpcConnection {
+	outbound: mpsc::UnboundedSender<Message>,
+	state: Arc<WsConnectionState>,
+	initial_inbound: Mutex<Option<broadcast::Receiver<String>>>,
+}
+
+struct WsConnectionState {
+	inbound: Mutex<Option<broadcast::Sender<String>>>,
+	closed: AtomicBool,
+	tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+	hop_permit: Mutex<Option<OwnedSemaphorePermit>>,
+}
+
+impl WsConnectionState {
+	fn register_task(&self, task: tokio::task::AbortHandle) {
+		let mut tasks = self.tasks.lock().expect("websocket task mutex poisoned");
+		if self.closed.load(Ordering::Acquire) {
+			task.abort();
+		} else {
+			tasks.push(task);
+		}
+	}
+
+	fn close(&self) {
+		if self.closed.swap(true, Ordering::AcqRel) {
+			return;
+		}
+		for task in self.tasks.lock().expect("websocket task mutex poisoned").drain(..) {
+			task.abort();
+		}
+		self.inbound.lock().expect("websocket inbound mutex poisoned").take();
+		self.hop_permit.lock().expect("HOP lease mutex poisoned").take();
+	}
+}
+
+impl WsJsonRpcConnection {
+	async fn connect(url: &str, hop_permit: Option<OwnedSemaphorePermit>) -> Result<Self, String> {
+		let (stream, _response) = connect_async(url)
+			.await
+			.map_err(|err| format!("JSON-RPC websocket connect failed: {err}"))?;
+		let (mut write, mut read) = stream.split();
+		let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<Message>();
+		let (inbound, initial_inbound) = broadcast::channel(INBOUND_CHANNEL_CAPACITY);
+		let state = Arc::new(WsConnectionState {
+			inbound: Mutex::new(Some(inbound)),
+			closed: AtomicBool::new(false),
+			tasks: Mutex::new(Vec::with_capacity(2)),
+			hop_permit: Mutex::new(hop_permit),
+		});
+
+		let writer_state = state.clone();
+		let writer = tokio::spawn(async move {
+			while let Some(message) = outbound_rx.recv().await {
+				if write.send(message).await.is_err() {
+					break;
+				}
+			}
+			writer_state.close();
+		});
+		state.register_task(writer.abort_handle());
+
+		let reader_state = state.clone();
+		let reader = tokio::spawn(async move {
+			while let Some(message) = read.next().await {
+				let response = match message {
+					Ok(Message::Text(text)) => Some(text.to_string()),
+					Ok(Message::Binary(bytes)) => String::from_utf8(bytes.to_vec()).ok(),
+					Ok(Message::Close(_)) | Err(_) => break,
+					Ok(_) => None,
+				};
+				if let Some(response) = response &&
+					let Some(inbound) = reader_state
+						.inbound
+						.lock()
+						.expect("websocket inbound mutex poisoned")
+						.as_ref()
+				{
+					let _ = inbound.send(response);
+				}
+			}
+			reader_state.close();
+		});
+		state.register_task(reader.abort_handle());
+
+		Ok(Self {
+			outbound: outbound_tx,
+			state,
+			initial_inbound: Mutex::new(Some(initial_inbound)),
+		})
+	}
+}
+
+impl JsonRpcConnection for WsJsonRpcConnection {
+	fn send(&self, request: String) {
+		if !self.state.closed.load(Ordering::Acquire) {
+			let _ = self.outbound.send(Message::Text(request));
+		}
+	}
+
+	fn responses(&self) -> BoxStream<'static, String> {
+		let receiver = self
+			.initial_inbound
+			.lock()
+			.expect("initial HOP response receiver mutex poisoned")
+			.take()
+			.or_else(|| {
+				self.state
+					.inbound
+					.lock()
+					.expect("websocket inbound mutex poisoned")
+					.as_ref()
+					.map(broadcast::Sender::subscribe)
+			});
+		let Some(receiver) = receiver else {
+			return stream::empty().boxed();
+		};
+		stream::unfold(receiver, |mut receiver| async move {
+			loop {
+				match receiver.recv().await {
+					Ok(response) => return Some((response, receiver)),
+					Err(broadcast::error::RecvError::Closed) => return None,
+					Err(broadcast::error::RecvError::Lagged(dropped)) => {
+						warn!(dropped, "HOP response subscriber lagged");
+					},
+				}
+			}
+		})
+		.boxed()
+	}
+
+	fn close(&self) {
+		self.state.close();
+	}
+}
+
+impl Drop for WsJsonRpcConnection {
+	fn drop(&mut self) {
+		self.close();
 	}
 }
 

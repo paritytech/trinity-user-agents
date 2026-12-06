@@ -12,6 +12,7 @@ use crate::{
 		CreateTransactionReview, ExecutableKind, HostScan, LegacySigningAccount,
 		PermissionAuthorizationRequest, ProductSubtreeReview, SignPayloadReview, SignRawReview,
 	},
+	runtime::signing_host::LocalActivation,
 };
 use parity_scale_codec::{Decode, Encode};
 use truapi::{
@@ -152,7 +153,7 @@ pub fn signing_runtime_on_asset_hub(
 		config.stack.clone(),
 		Spawner::for_test(),
 	);
-	let signing_host = SigningHost::new(services.clone());
+	let signing_host = SigningHost::new(services.clone(), None);
 	(services, signing_host)
 }
 
@@ -257,6 +258,27 @@ fn host_info_reports_the_truapi_release_the_runtime_was_built_from() {
 			truapi_version: env!("CARGO_PKG_VERSION").to_string(),
 		})
 	);
+}
+
+#[test]
+fn host_info_response_decodes_with_the_extended_client_schema() {
+	let host = ProductRuntimeHost::new_compat(stub_platform(), crate::Spawner::for_test());
+	let response = futures::executor::block_on(
+		host.host_info(&CallContext::default(), truapi::versioned::system::HostInfoRequest::V1),
+	)
+	.unwrap();
+	let bytes = response.encode();
+	let mut input = bytes.as_slice();
+	// The deployed client reads the fourth field even from a V1 response.
+	let (version, platform, name, host_version, truapi_version) =
+		<(u8, v01::HostPlatform, String, String, String)>::decode(&mut input)
+			.expect("the extended client can decode the complete HostInfo response");
+	assert_eq!(version, 0);
+	assert_eq!(platform, v01::HostPlatform::Web);
+	assert_eq!(name, "Polkadot Web");
+	assert_eq!(host_version, "");
+	assert_eq!(truapi_version, env!("CARGO_PKG_VERSION"));
+	assert!(input.is_empty(), "the response contains no unversioned extra fields");
 }
 
 #[test]
@@ -896,10 +918,22 @@ impl crate::platform::ContactsPlatform for StubContactsPlatform {
 fn contacts_host(
 	product_id: &str,
 	platform: Arc<StubPlatform>,
-	contacts: Option<Arc<StubContactsPlatform>>,
+	contacts: Option<Arc<dyn crate::platform::ContactsPlatform>>,
 	connected: bool,
 ) -> ProductRuntimeHost<RemoteAccountHolder> {
-	let (host_config, product) = runtime_config(product_id);
+	contacts_host_with(product_id, platform, contacts, connected, |_, _| {})
+}
+
+/// [`contacts_host`] whose connection adapters and product are adjusted by
+/// `configure` before the connection is shared.
+fn contacts_host_with(
+	product_id: &str,
+	platform: Arc<StubPlatform>,
+	contacts: Option<Arc<dyn crate::platform::ContactsPlatform>>,
+	connected: bool,
+	configure: impl FnOnce(&mut crate::host_core::ConnectionAdapters, &mut ProductContext),
+) -> ProductRuntimeHost<RemoteAccountHolder> {
+	let (host_config, mut product) = runtime_config(product_id);
 	let services = RuntimeServices::new(
 		platform as Arc<dyn Platform>,
 		host_config.host.host_info.clone(),
@@ -910,7 +944,8 @@ fn contacts_host(
 		services.install_contacts_platform(contacts);
 	}
 	let pairing_host = PairingHost::new(services.clone(), host_config);
-	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	configure(&mut adapters, &mut product);
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
@@ -942,6 +977,593 @@ fn usernames(
 		&CallContext::default(),
 		HostContactsUsernamesRequest::V1(v01::HostContactsUsernamesRequest {}),
 	))
+}
+
+struct AudienceContactsPlatform {
+	directory: Arc<StubContactsPlatform>,
+	outcome: parking_lot::Mutex<crate::platform::HostContactsPick>,
+	selected: parking_lot::Mutex<Vec<Vec<[u8; 32]>>>,
+	labels: parking_lot::Mutex<Vec<crate::platform::PlacedContactLabels>>,
+	labels_error: parking_lot::Mutex<Option<truapi::latest::HostContactsPlaceLabelsError>>,
+	after_lookup: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+	after_pick: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+	after_labels: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+	pick_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+	labels_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+}
+
+impl AudienceContactsPlatform {
+	fn new(accounts: Vec<[u8; 32]>, outcome: crate::platform::HostContactsPick) -> Arc<Self> {
+		Arc::new(Self {
+			directory: StubContactsPlatform::new(
+				accounts,
+				crate::platform::HostContactPick::Dismissed,
+			),
+			outcome: parking_lot::Mutex::new(outcome),
+			selected: Default::default(),
+			labels: Default::default(),
+			labels_error: Default::default(),
+			after_lookup: Default::default(),
+			after_pick: Default::default(),
+			after_labels: Default::default(),
+			pick_gate: Default::default(),
+			labels_gate: Default::default(),
+		})
+	}
+}
+
+#[async_trait::async_trait]
+impl crate::platform::ContactsPlatform for AudienceContactsPlatform {
+	async fn contacts(
+		&self,
+		lookup: &crate::platform::HostContactLookup,
+	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
+		let answer =
+			crate::platform::ContactsPlatform::contacts(self.directory.as_ref(), lookup).await;
+		if let Some(changed) = self.after_lookup.lock().take() {
+			changed();
+		}
+		answer
+	}
+
+	async fn pick_contacts(
+		&self,
+		_product: &ProductContext,
+		selection: crate::platform::ContactSelection,
+	) -> Result<crate::platform::HostContactsPick, truapi::latest::GenericError> {
+		self.selected.lock().push(selection.selected);
+		let gate = self.pick_gate.lock().unwrap().take();
+		if let Some(gate) = gate {
+			let _ = gate.await;
+		}
+		if let Some(changed) = self.after_pick.lock().take() {
+			changed();
+		}
+		Ok(self.outcome.lock().clone())
+	}
+
+	async fn place_contact_labels(
+		&self,
+		_product: &ProductContext,
+		placed: crate::platform::PlacedContactLabels,
+	) -> Result<bool, truapi::latest::HostContactsPlaceLabelsError> {
+		self.labels.lock().push(placed);
+		let gate = self.labels_gate.lock().unwrap().take();
+		if let Some(gate) = gate {
+			let _ = gate.await;
+		}
+		if let Some(changed) = self.after_labels.lock().take() {
+			changed();
+		}
+		match self.labels_error.lock().take() {
+			Some(error) => Err(error),
+			None => Ok(true),
+		}
+	}
+}
+
+fn pick_many<H: AccountHolder>(
+	host: &ProductRuntimeHost<H>,
+	selected: Vec<truapi::latest::ContactHandle>,
+) -> Result<HostContactsPickManyResponse, CallError<HostContactsPickManyError>> {
+	futures::executor::block_on(Contacts::pick_many(
+		host,
+		&CallContext::default(),
+		HostContactsPickManyRequest::V1(truapi::latest::HostContactsPickManyRequest { selected }),
+	))
+}
+
+fn local_contacts_host(
+	contacts: Arc<AudienceContactsPlatform>,
+) -> (ProductRuntimeHost<signing_host::WalletAccountHolder>, Arc<SigningHost>) {
+	let (host_config, _) = runtime_config("seity.dot");
+	let services = RuntimeServices::with_platforms(
+		stub_platform() as Arc<dyn Platform>,
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		Spawner::for_test(),
+		None,
+		Some(contacts),
+		None,
+	);
+	let authority = SigningHost::new(services.clone(), None);
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+		.unwrap();
+	(product_runtime_for(services, authority.clone(), "seity.dot"), authority)
+}
+
+fn revoke_contact_authority(authority: &SigningHost, product: Option<&str>) {
+	futures::executor::block_on(async {
+		if let Some(product) = product {
+			authority.clear_product_state(&ProductId::for_test(product)).await.unwrap();
+		} else {
+			authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		}
+	});
+}
+
+#[test]
+fn local_contact_selection_preserves_directory_and_authority_fences() {
+	for revoked_product in [Some("other.dot"), Some("seity.dot"), None] {
+		let account = [10; 32];
+		let contacts = AudienceContactsPlatform::new(
+			vec![account],
+			crate::platform::HostContactsPick::Picked { accounts: vec![account] },
+		);
+		let (host, authority) = local_contacts_host(contacts.clone());
+		let (_, handles) = host.contacts_picker().unwrap();
+		let handle = truapi::latest::ContactHandle { bytes: handles.mint(&account) };
+		let (release, gate) = futures::channel::oneshot::channel();
+		*contacts.pick_gate.lock().unwrap() = Some(gate);
+		let cx = CallContext::default();
+		let mut call = Box::pin(Contacts::pick_many(
+			&host,
+			&cx,
+			HostContactsPickManyRequest::V1(truapi::latest::HostContactsPickManyRequest {
+				selected: vec![],
+			}),
+		));
+		assert!(call.as_mut().now_or_never().is_none());
+		revoke_contact_authority(&authority, revoked_product);
+		release.send(()).unwrap();
+		let result = futures::executor::block_on(call);
+		if revoked_product == Some("other.dot") {
+			// Product clearing also invalidates the shared contact directory.
+			// Retry that selection, but do not report the account disconnected.
+			assert!(matches!(
+				result,
+				Err(CallError::Domain(HostContactsPickManyError::V1(
+					truapi::latest::HostContactsPickManyError::Unknown { .. }
+				)))
+			));
+			assert_eq!(
+				host.connection.services.contact_handle_cache.get(&handle.bytes, &handles),
+				None
+			);
+			let HostContactsPickManyResponse::V1(response) = pick_many(&host, vec![]).unwrap();
+			assert_eq!(
+				response.outcome,
+				truapi::latest::ContactPickManyOutcome::Picked { handles: vec![handle] }
+			);
+			assert_eq!(
+				host.connection.services.contact_handle_cache.get(&handle.bytes, &handles),
+				Some(account)
+			);
+		} else {
+			assert_eq!(
+				result,
+				Err(CallError::Domain(HostContactsPickManyError::V1(
+					truapi::latest::HostContactsPickManyError::NotConnected,
+				)))
+			);
+			assert_eq!(
+				host.connection.services.contact_handle_cache.get(&handle.bytes, &handles),
+				None
+			);
+		}
+	}
+}
+
+#[test]
+fn local_contact_cancellation_drops_the_picker_without_hiding_revocation() {
+	for revoked_product in [Some("other.dot"), Some("seity.dot"), None] {
+		let account = [10; 32];
+		let contacts = AudienceContactsPlatform::new(
+			vec![account],
+			crate::platform::HostContactsPick::Picked { accounts: vec![account] },
+		);
+		let (host, authority) = local_contacts_host(contacts.clone());
+		let (_, handles) = host.contacts_picker().unwrap();
+		let handle = handles.mint(&account);
+		let (release, gate) = futures::channel::oneshot::channel();
+		*contacts.pick_gate.lock().unwrap() = Some(gate);
+		let cx = CallContext::default();
+		let mut call = Box::pin(Contacts::pick_many(
+			&host,
+			&cx,
+			HostContactsPickManyRequest::V1(truapi::latest::HostContactsPickManyRequest {
+				selected: vec![],
+			}),
+		));
+		assert!(call.as_mut().now_or_never().is_none());
+		revoke_contact_authority(&authority, revoked_product);
+		cx.cancel().cancel();
+		let result = futures::executor::block_on(call);
+		let expected = if revoked_product == Some("other.dot") {
+			truapi::latest::HostContactsPickManyError::Unknown {
+				reason: "contact selection interrupted".into(),
+			}
+		} else {
+			truapi::latest::HostContactsPickManyError::NotConnected
+		};
+		assert_eq!(result, Err(CallError::Domain(HostContactsPickManyError::V1(expected))));
+		assert!(release.send(()).is_err(), "cancellation must drop the pending picker");
+		assert_eq!(host.connection.services.contact_handle_cache.get(&handle, &handles), None);
+	}
+}
+
+#[test]
+fn local_contact_labels_withdraw_on_product_or_directory_revocation() {
+	for revoked_product in [Some("other.dot"), Some("seity.dot"), None] {
+		let account = [10; 32];
+		let contacts = AudienceContactsPlatform::new(
+			vec![account],
+			crate::platform::HostContactsPick::Dismissed,
+		);
+		let (host, authority) = local_contacts_host(contacts.clone());
+		let (_, handles) = host.contacts_picker().unwrap();
+		let (release, gate) = futures::channel::oneshot::channel();
+		*contacts.labels_gate.lock().unwrap() = Some(gate);
+		let rect = truapi::latest::AvatarRect { x: 0, y: 0, width: 180, height: 24 };
+		let cx = CallContext::default();
+		let mut call = Box::pin(Contacts::place_labels(
+			&host,
+			&cx,
+			HostContactsPlaceLabelsRequest::V1(truapi::latest::HostContactsPlaceLabelsRequest {
+				surface_width: 300,
+				surface_height: 200,
+				slots: vec![truapi::latest::ContactLabelSlot {
+					slot: 0,
+					handle: truapi::latest::ContactHandle { bytes: handles.mint(&account) },
+					rect,
+					clip: rect,
+				}],
+			}),
+		));
+		assert!(call.as_mut().now_or_never().is_none());
+		revoke_contact_authority(&authority, revoked_product);
+		release.send(()).unwrap();
+		let result = futures::executor::block_on(call);
+		if revoked_product == Some("other.dot") {
+			assert!(matches!(
+				result,
+				Err(CallError::Domain(HostContactsPlaceLabelsError::V1(
+					truapi::latest::HostContactsPlaceLabelsError::Unknown { .. }
+				)))
+			));
+		} else {
+			assert_eq!(
+				result,
+				Err(CallError::Domain(HostContactsPlaceLabelsError::V1(
+					truapi::latest::HostContactsPlaceLabelsError::NotConnected,
+				)))
+			);
+		}
+		assert!(contacts.labels.lock().last().unwrap().labels.is_empty());
+	}
+}
+
+#[test]
+fn multi_picker_preserves_confirmed_empty_and_dismissed_outcomes() {
+	use crate::platform::HostContactsPick;
+	use truapi::latest::ContactPickManyOutcome;
+	let contacts = AudienceContactsPlatform::new(
+		vec![[10; 32]],
+		HostContactsPick::Picked { accounts: vec![] },
+	);
+	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
+	for (answer, expected) in [
+		(
+			HostContactsPick::Picked { accounts: vec![] },
+			ContactPickManyOutcome::Picked { handles: vec![] },
+		),
+		(HostContactsPick::Dismissed, ContactPickManyOutcome::Dismissed),
+		(HostContactsPick::NoContacts, ContactPickManyOutcome::NoContacts),
+	] {
+		*contacts.outcome.lock() = answer;
+		assert_eq!(
+			pick_many(&host, vec![]),
+			Ok(HostContactsPickManyResponse::V1(truapi::latest::HostContactsPickManyResponse {
+				outcome: expected
+			},))
+		);
+	}
+}
+
+#[test]
+fn multi_picker_rejects_unresolved_or_oversized_initial_audiences_without_opening() {
+	let account = [10; 32];
+	let contacts =
+		AudienceContactsPlatform::new(vec![account], crate::platform::HostContactsPick::Dismissed);
+	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
+	let (_, handles) = host.contacts_picker().unwrap();
+	let known = truapi::latest::ContactHandle { bytes: handles.mint(&account) };
+	let missing = truapi::latest::ContactHandle { bytes: handles.mint(&[11; 32]) };
+	for selected in [vec![known, missing], vec![known; 257]] {
+		assert_eq!(
+			pick_many(&host, selected),
+			Err(CallError::Domain(HostContactsPickManyError::V1(
+				truapi::latest::HostContactsPickManyError::InvalidSelection,
+			)))
+		);
+	}
+	assert!(contacts.selected.lock().is_empty());
+}
+
+#[test]
+fn multi_picker_deduplicates_and_returns_only_wallet_scoped_handles() {
+	let account = [10; 32];
+	let contacts = AudienceContactsPlatform::new(
+		vec![account],
+		crate::platform::HostContactsPick::Picked { accounts: vec![account, account] },
+	);
+	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
+	let (_, handles) = host.contacts_picker().unwrap();
+	let handle = truapi::latest::ContactHandle { bytes: handles.mint(&account) };
+	assert_eq!(
+		pick_many(&host, vec![handle, handle]),
+		Ok(HostContactsPickManyResponse::V1(truapi::latest::HostContactsPickManyResponse {
+			outcome: truapi::latest::ContactPickManyOutcome::Picked { handles: vec![handle] },
+		},))
+	);
+	assert_eq!(*contacts.selected.lock(), vec![vec![account]]);
+	assert_ne!(handle.bytes, account);
+}
+
+#[test]
+fn multi_picker_rejects_lookup_invalidation_and_session_change_during_confirmation() {
+	let account = [10; 32];
+	let contacts = AudienceContactsPlatform::new(
+		vec![account],
+		crate::platform::HostContactsPick::Picked { accounts: vec![account] },
+	);
+	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
+	let (_, handles) = host.contacts_picker().unwrap();
+	let handle = truapi::latest::ContactHandle { bytes: handles.mint(&account) };
+	let cache = host.connection.services.contact_handle_cache.clone();
+	*contacts.after_lookup.lock() = Some(Box::new(move || cache.clear()));
+	assert!(matches!(
+		pick_many(&host, vec![handle]),
+		Err(CallError::Domain(HostContactsPickManyError::V1(
+			truapi::latest::HostContactsPickManyError::Unknown { .. }
+		)))
+	));
+	assert!(contacts.selected.lock().is_empty());
+	let session = host.test_session_state();
+	*contacts.after_pick.lock() = Some(Box::new(move || session.clear_session()));
+	assert_eq!(
+		pick_many(&host, vec![]),
+		Err(CallError::Domain(HostContactsPickManyError::V1(
+			truapi::latest::HostContactsPickManyError::NotConnected,
+		)))
+	);
+	assert_eq!(host.connection.services.contact_handle_cache.get(&handle.bytes, &handles), None);
+}
+
+#[test]
+fn multi_picker_cancellation_cannot_confirm_a_late_selection() {
+	let account = [10; 32];
+	let contacts = AudienceContactsPlatform::new(
+		vec![account],
+		crate::platform::HostContactsPick::Picked { accounts: vec![account] },
+	);
+	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
+	let cx = CallContext::default();
+	let cancel = cx.cancel().clone();
+	*contacts.after_pick.lock() = Some(Box::new(move || cancel.cancel()));
+	assert!(matches!(
+		futures::executor::block_on(Contacts::pick_many(
+			&host,
+			&cx,
+			HostContactsPickManyRequest::V1(truapi::latest::HostContactsPickManyRequest {
+				selected: vec![]
+			}),
+		)),
+		Err(CallError::Domain(HostContactsPickManyError::V1(
+			truapi::latest::HostContactsPickManyError::Unknown { .. }
+		)))
+	));
+}
+
+#[test]
+fn contact_labels_need_no_profile_grant_and_hide_missing_contact_availability() {
+	let account = [10; 32];
+	let contacts =
+		AudienceContactsPlatform::new(vec![account], crate::platform::HostContactsPick::Dismissed);
+	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
+	let (_, handles) = host.contacts_picker().unwrap();
+	let rect = truapi::latest::AvatarRect { x: 0, y: 0, width: 180, height: 24 };
+	let request = |account| {
+		HostContactsPlaceLabelsRequest::V1(truapi::latest::HostContactsPlaceLabelsRequest {
+			surface_width: 300,
+			surface_height: 200,
+			slots: vec![truapi::latest::ContactLabelSlot {
+				slot: 0,
+				handle: truapi::latest::ContactHandle { bytes: handles.mint(&account) },
+				rect,
+				clip: rect,
+			}],
+		})
+	};
+	let place = |request| {
+		futures::executor::block_on(Contacts::place_labels(&host, &CallContext::default(), request))
+	};
+	let known = place(request(account));
+	let missing = place(request([11; 32]));
+	assert_eq!(
+		known,
+		Ok(HostContactsPlaceLabelsResponse::V1(truapi::latest::HostContactsPlaceLabelsResponse {}))
+	);
+	assert_eq!(known, missing);
+	assert_eq!(
+		*contacts.labels.lock(),
+		vec![
+			crate::platform::PlacedContactLabels {
+				surface_width: 300,
+				surface_height: 200,
+				labels: vec![crate::platform::PlacedContactLabel {
+					slot: 0,
+					account,
+					rect,
+					clip: rect
+				}],
+			},
+			crate::platform::PlacedContactLabels {
+				surface_width: 300,
+				surface_height: 200,
+				labels: vec![]
+			},
+		]
+	);
+}
+
+#[test]
+fn contact_label_lookup_failure_does_not_clear_the_surface() {
+	let mut contacts =
+		AudienceContactsPlatform::new(vec![], crate::platform::HostContactsPick::Dismissed);
+	Arc::get_mut(&mut contacts).unwrap().directory = StubContactsPlatform::failing("store offline");
+	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
+	let rect = truapi::latest::AvatarRect { x: 0, y: 0, width: 180, height: 24 };
+	let result = futures::executor::block_on(Contacts::place_labels(
+		&host,
+		&CallContext::default(),
+		HostContactsPlaceLabelsRequest::V1(truapi::latest::HostContactsPlaceLabelsRequest {
+			surface_width: 300,
+			surface_height: 200,
+			slots: vec![truapi::latest::ContactLabelSlot {
+				slot: 0,
+				handle: truapi::latest::ContactHandle { bytes: [0x42; 32] },
+				rect,
+				clip: rect,
+			}],
+		}),
+	));
+	assert!(matches!(
+		result,
+		Err(CallError::Domain(HostContactsPlaceLabelsError::V1(
+			truapi::latest::HostContactsPlaceLabelsError::Unknown { .. }
+		)))
+	));
+	assert!(contacts.labels.lock().is_empty());
+}
+
+#[test]
+fn contact_labels_are_cleared_if_the_session_changes_while_drawing() {
+	let account = [10; 32];
+	let contacts =
+		AudienceContactsPlatform::new(vec![account], crate::platform::HostContactsPick::Dismissed);
+	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
+	let (_, handles) = host.contacts_picker().unwrap();
+	let session = host.test_session_state();
+	*contacts.after_labels.lock() = Some(Box::new(move || session.clear_session()));
+	let rect = truapi::latest::AvatarRect { x: 0, y: 0, width: 180, height: 24 };
+	let result = futures::executor::block_on(Contacts::place_labels(
+		&host,
+		&CallContext::default(),
+		HostContactsPlaceLabelsRequest::V1(truapi::latest::HostContactsPlaceLabelsRequest {
+			surface_width: 300,
+			surface_height: 200,
+			slots: vec![truapi::latest::ContactLabelSlot {
+				slot: 0,
+				handle: truapi::latest::ContactHandle { bytes: handles.mint(&account) },
+				rect,
+				clip: rect,
+			}],
+		}),
+	));
+	assert_eq!(
+		result,
+		Err(CallError::Domain(HostContactsPlaceLabelsError::V1(
+			truapi::latest::HostContactsPlaceLabelsError::NotConnected,
+		)))
+	);
+	assert_eq!(
+		contacts.labels.lock().last(),
+		Some(&crate::platform::PlacedContactLabels {
+			surface_width: 300,
+			surface_height: 200,
+			labels: vec![],
+		})
+	);
+}
+
+#[test]
+fn contact_label_drawing_failures_are_not_successful_placements() {
+	use truapi::latest::HostContactsPlaceLabelsError as Error;
+	let contacts =
+		AudienceContactsPlatform::new(vec![], crate::platform::HostContactsPick::Dismissed);
+	let (host, _) = local_contacts_host(contacts.clone());
+	for failure in [
+		Error::Unknown { reason: "drawing failed".into() },
+		Error::NotConnected,
+		Error::Unsupported,
+	] {
+		*contacts.labels_error.lock() = Some(failure.clone());
+		let result = futures::executor::block_on(Contacts::place_labels(
+			&host,
+			&CallContext::default(),
+			HostContactsPlaceLabelsRequest::V1(truapi::latest::HostContactsPlaceLabelsRequest {
+				surface_width: 300,
+				surface_height: 200,
+				slots: vec![],
+			}),
+		));
+		let expected = if failure == Error::Unsupported {
+			CallError::Unsupported
+		} else {
+			CallError::Domain(HostContactsPlaceLabelsError::V1(failure))
+		};
+		assert_eq!(result, Err(expected));
+	}
+}
+
+#[test]
+fn contact_label_cancellation_withdraws_the_surface_without_disconnecting() {
+	let account = [10; 32];
+	let contacts =
+		AudienceContactsPlatform::new(vec![account], crate::platform::HostContactsPick::Dismissed);
+	let (host, _) = local_contacts_host(contacts.clone());
+	let (_, handles) = host.contacts_picker().unwrap();
+	let cx = CallContext::default();
+	let cancel = cx.cancel().clone();
+	*contacts.after_labels.lock() = Some(Box::new(move || cancel.cancel()));
+	let rect = truapi::latest::AvatarRect { x: 0, y: 0, width: 180, height: 24 };
+	let result = futures::executor::block_on(Contacts::place_labels(
+		&host,
+		&cx,
+		HostContactsPlaceLabelsRequest::V1(truapi::latest::HostContactsPlaceLabelsRequest {
+			surface_width: 300,
+			surface_height: 200,
+			slots: vec![truapi::latest::ContactLabelSlot {
+				slot: 0,
+				handle: truapi::latest::ContactHandle { bytes: handles.mint(&account) },
+				rect,
+				clip: rect,
+			}],
+		}),
+	));
+	assert_eq!(
+		result,
+		Err(CallError::Domain(HostContactsPlaceLabelsError::V1(
+			truapi::latest::HostContactsPlaceLabelsError::Unknown {
+				reason: "contact labels interrupted".into(),
+			},
+		))),
+	);
+	let labels = contacts.labels.lock();
+	assert_eq!(labels.len(), 2);
+	assert_eq!(labels[0].labels.len(), 1);
+	assert!(labels[1].labels.is_empty());
 }
 
 /// A host that implements only the required `contacts` method.
@@ -981,6 +1603,44 @@ fn a_host_that_only_resolves_contacts_reports_unsupported() {
 	let host = host_with_contacts("voting.dot", Arc::new(LookupOnlyContactsPlatform));
 
 	assert_eq!(pick(&host).unwrap_err(), CallError::Unsupported);
+	assert_eq!(
+		futures::executor::block_on(Contacts::place_labels(
+			&host,
+			&CallContext::default(),
+			HostContactsPlaceLabelsRequest::V1(truapi::latest::HostContactsPlaceLabelsRequest {
+				surface_width: 300,
+				surface_height: 200,
+				slots: vec![],
+			}),
+		)),
+		Err(CallError::Unsupported),
+	);
+}
+
+#[test]
+fn workers_cannot_place_contact_labels_even_when_the_host_supports_them() {
+	let contacts =
+		AudienceContactsPlatform::new(vec![], crate::platform::HostContactsPick::Dismissed);
+	let host = contacts_host_with(
+		"seity.dot",
+		stub_platform(),
+		Some(contacts.clone()),
+		true,
+		|_, product| product.execution_kind = crate::platform::ExecutableKind::Worker,
+	);
+	assert_eq!(
+		futures::executor::block_on(Contacts::place_labels(
+			&host,
+			&CallContext::default(),
+			HostContactsPlaceLabelsRequest::V1(truapi::latest::HostContactsPlaceLabelsRequest {
+				surface_width: 300,
+				surface_height: 200,
+				slots: vec![],
+			}),
+		)),
+		Err(CallError::Denied),
+	);
+	assert!(contacts.labels.lock().is_empty());
 }
 
 #[test]
@@ -1504,6 +2164,7 @@ fn host_with_contacts(
 		Spawner::for_test(),
 		None,
 		Some(contacts),
+		None,
 	);
 	let pairing_host = PairingHost::new(services.clone(), host_config);
 	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
@@ -3037,6 +3698,59 @@ fn pocket_is_denied_to_apps_and_sessionless_workers_and_unsupported_without_an_a
 	assert!(matches!(first_pocket_item(&no_adapter), Some(Err(CallError::Unsupported))));
 }
 
+/// Records every profile presentation that reaches the host.
+#[derive(Default)]
+struct RecordingProfilePlatform {
+	presented: Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait::async_trait]
+impl crate::platform::ProfilePlatform for RecordingProfilePlatform {
+	async fn present_profile(
+		&self,
+		product: &ProductContext,
+		request: truapi::latest::HostProfilePresentRequest,
+	) -> Result<(), truapi::latest::HostProfilePresentError> {
+		self.presented
+			.lock()
+			.expect("presented mutex poisoned")
+			.push((product.product_id.to_string(), request.reference));
+		Ok(())
+	}
+}
+
+/// Records contact presentations separately from product-referenced ones, as a
+/// host that names who shared a profile does.
+#[derive(Default)]
+struct RecordingContactProfilePlatform {
+	presented: Mutex<Vec<String>>,
+	contacts: Mutex<Vec<(String, crate::platform::PresentedContactProfile)>>,
+}
+
+#[async_trait::async_trait]
+impl crate::platform::ProfilePlatform for RecordingContactProfilePlatform {
+	async fn present_profile(
+		&self,
+		_product: &ProductContext,
+		request: truapi::latest::HostProfilePresentRequest,
+	) -> Result<(), truapi::latest::HostProfilePresentError> {
+		self.presented.lock().expect("presented mutex poisoned").push(request.reference);
+		Ok(())
+	}
+
+	async fn present_contact_profile(
+		&self,
+		product: &ProductContext,
+		presented: crate::platform::PresentedContactProfile,
+	) -> Result<(), truapi::latest::HostProfilePresentError> {
+		self.contacts
+			.lock()
+			.expect("contacts mutex poisoned")
+			.push((product.product_id.to_string(), presented));
+		Ok(())
+	}
+}
+
 /// A game start far enough ahead that no test run reaches it.
 const FUTURE_START: u64 = u64::MAX / 2;
 
@@ -3087,6 +3801,1721 @@ impl crate::platform::GamePlatform for RecordingGamePlatform {
 			.push(product.product_id.to_string());
 		Ok(())
 	}
+}
+
+fn profile_host(
+	profile: Option<Arc<RecordingProfilePlatform>>,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
+	let (host_config, product) = runtime_config("egui-chat.dot");
+	let services = RuntimeServices::new(
+		stub_platform(),
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		crate::Spawner::for_test(),
+	);
+	let pairing_host = PairingHost::new(services.clone(), host_config);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	adapters.profile_platform =
+		profile.map(|profile| profile as Arc<dyn crate::platform::ProfilePlatform>);
+	ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		pairing_host.accounts().clone(),
+		pairing_host.session().clone(),
+		product,
+	)
+}
+
+fn present_profile(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	reference: &str,
+) -> Result<HostProfilePresentResponse, CallError<HostProfilePresentError>> {
+	futures::executor::block_on(Profile::present(
+		host,
+		&CallContext::default(),
+		HostProfilePresentRequest::V1(v01::HostProfilePresentRequest {
+			reference: reference.to_string(),
+		}),
+	))
+}
+
+#[test]
+fn profile_present_forwards_screened_references_and_is_unsupported_without_an_adapter() {
+	let profile = Arc::new(RecordingProfilePlatform::default());
+	let host = profile_host(Some(profile.clone()));
+	let reference = format!("bafkreitest#{}", "ab".repeat(44));
+	let longest = "a".repeat(2048);
+
+	assert_eq!(
+		present_profile(&host, &reference).expect("a screened reference is presented"),
+		HostProfilePresentResponse::V1
+	);
+	assert_eq!(
+		present_profile(&host, &longest).expect("the bound is inclusive"),
+		HostProfilePresentResponse::V1
+	);
+	// Anything that could render deceptively or carry a payload into host UI
+	// is refused in the core, whatever the host would have done with it.
+	for rejected in [
+		String::new(),
+		"a".repeat(2049),
+		"bafk ref#00".to_string(),
+		"bafk\u{202e}ref".to_string(),
+		"bafk\nref".to_string(),
+	] {
+		assert!(matches!(
+			present_profile(&host, &rejected),
+			Err(CallError::Domain(HostProfilePresentError::V1(
+				v01::HostProfilePresentError::InvalidReference
+			)))
+		));
+	}
+	assert_eq!(
+		profile.presented.lock().expect("presented mutex poisoned").as_slice(),
+		[("egui-chat.dot".to_string(), reference), ("egui-chat.dot".to_string(), longest),],
+		"only screened references reach the host, attributed to the caller"
+	);
+
+	assert!(matches!(
+		present_profile(&profile_host(None), "bafkreitest#00"),
+		Err(CallError::Unsupported)
+	));
+}
+
+/// A product runtime on a shared platform, so several products see one core
+/// storage the way they do on a real host.
+fn profile_host_on(
+	platform: Arc<crate::test_support::StubPlatform>,
+	product: ProductContext,
+	profile: Option<Arc<dyn crate::platform::ProfilePlatform>>,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
+	let (host_config, _) = runtime_config(product.product_id.as_str());
+	let services = RuntimeServices::new(
+		platform,
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		crate::Spawner::for_test(),
+	);
+	let pairing_host = PairingHost::new(services.clone(), host_config);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	adapters.profile_platform = profile;
+	ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		pairing_host.accounts().clone(),
+		pairing_host.session().clone(),
+		product,
+	)
+}
+
+fn disclose(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	reference: &str,
+) -> Result<HostProfileDiscloseResponse, CallError<HostProfileDiscloseError>> {
+	futures::executor::block_on(Profile::disclose(
+		host,
+		&CallContext::default(),
+		HostProfileDiscloseRequest::V1(v01::HostProfileDiscloseRequest {
+			reference: reference.to_string(),
+		}),
+	))
+}
+
+fn retract(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+) -> Result<HostProfileRetractResponse, CallError<HostProfileRetractError>> {
+	futures::executor::block_on(Profile::retract(
+		host,
+		&CallContext::default(),
+		HostProfileRetractRequest::V1,
+	))
+}
+
+fn present_contact(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	peer_identity: [u8; 32],
+) -> Result<HostProfilePresentContactResponse, CallError<HostProfilePresentContactError>> {
+	futures::executor::block_on(Profile::present_contact(
+		host,
+		&CallContext::default(),
+		HostProfilePresentContactRequest::V1(v01::HostProfilePresentContactRequest {
+			peer_identity,
+		}),
+	))
+}
+
+fn own_profile_status(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+) -> Result<HostProfileOwnStatusResponse, CallError<HostProfileOwnStatusError>> {
+	futures::executor::block_on(Profile::own_status(
+		host,
+		&CallContext::default(),
+		HostProfileOwnStatusRequest::V1,
+	))
+}
+
+fn present_own_profile(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+) -> Result<HostProfilePresentOwnResponse, CallError<HostProfilePresentOwnError>> {
+	futures::executor::block_on(Profile::present_own(
+		host,
+		&CallContext::default(),
+		HostProfilePresentOwnRequest::V1,
+	))
+}
+
+#[test]
+fn own_profile_status_and_presentation_resolve_the_host_owned_disclosure() {
+	let platform = stub_platform();
+	let presented = Arc::new(RecordingProfilePlatform::default());
+	let chat =
+		signed_in(profile_host_on(platform.clone(), egui_chat(), Some(presented.clone())), WALLET);
+	let owner = owner_of(&chat);
+	assert_eq!(
+		own_profile_status(&chat).expect("status is available"),
+		HostProfileOwnStatusResponse::V1(v01::HostProfileOwnStatusResponse { configured: false })
+	);
+	assert!(matches!(
+		present_own_profile(&chat),
+		Err(CallError::Domain(HostProfilePresentOwnError::V1(
+			v01::HostProfilePresentOwnError::NotConfigured
+		)))
+	));
+
+	futures::executor::block_on(profile::write_disclosure(
+		platform.as_ref(),
+		owner,
+		&profile::Disclosure {
+			product_id: "seity.dot".to_string(),
+			reference: CONTACTS_REFERENCE.to_string(),
+			revision: 1,
+			all_chat_apps: true,
+			app_products: Vec::new(),
+			contacts: Vec::new(),
+		},
+	))
+	.expect("own disclosure stored");
+	assert_eq!(
+		own_profile_status(&chat).expect("status is available"),
+		HostProfileOwnStatusResponse::V1(v01::HostProfileOwnStatusResponse { configured: true })
+	);
+	assert_eq!(
+		present_own_profile(&chat).expect("own profile is presented"),
+		HostProfilePresentOwnResponse::V1
+	);
+	assert_eq!(
+		presented.presented.lock().expect("presented mutex poisoned").as_slice(),
+		[("egui-chat.dot".to_string(), CONTACTS_REFERENCE.to_string())]
+	);
+}
+
+#[test]
+fn own_profile_reads_do_not_cross_a_wallet_switch() {
+	for present in [false, true] {
+		let platform = consenting_platform();
+		let presenter = Arc::new(RecordingProfilePlatform::default());
+		let host = signed_in(
+			profile_host_on(platform.clone(), egui_chat(), Some(presenter.clone())),
+			WALLET,
+		);
+		disclose(&host, CONTACTS_REFERENCE).unwrap();
+		let (release, gate) = futures::channel::oneshot::channel();
+		*platform.core_storage_read_gate.lock() = Some((
+			crate::test_support::core_storage_test_key(owner_of(&host).disclosure_key()),
+			gate,
+		));
+		futures::executor::block_on(async {
+			let context = CallContext::default();
+			let operation = async {
+				if present {
+					assert!(matches!(
+						Profile::present_own(&host, &context, HostProfilePresentOwnRequest::V1)
+							.await,
+						Err(CallError::Domain(HostProfilePresentOwnError::V1(
+							v01::HostProfilePresentOwnError::NotConnected
+						)))
+					));
+				} else {
+					assert!(matches!(
+						Profile::own_status(&host, &context, HostProfileOwnStatusRequest::V1).await,
+						Err(CallError::Domain(HostProfileOwnStatusError::V1(
+							v01::HostProfileOwnStatusError::NotConnected
+						)))
+					));
+				}
+			};
+			futures::pin_mut!(operation);
+			assert!(futures::poll!(operation.as_mut()).is_pending());
+			host.test_session_state()
+				.set_session(SessionInfo { public_key: [0x99; 32], ..session_info() });
+			release.send(()).unwrap();
+			operation.await;
+		});
+		assert!(presenter.presented.lock().unwrap().is_empty());
+	}
+}
+
+const CONTACTS_REFERENCE: &str = "seity-contacts:v1:5c9584ba6e565351723d57394780b31b4c2156123e1269c4724ae5f01258bb535c9584ba6e565351723d57394780b31b4c2156123e1269c4724ae5f01258bb53";
+
+const WALLET: [u8; 32] = [0x57; 32];
+
+/// Sign `host` in as the wallet with root key `root_public_key`.
+fn signed_in(
+	host: ProductRuntimeHost<RemoteAccountHolder>,
+	root_public_key: [u8; 32],
+) -> ProductRuntimeHost<RemoteAccountHolder> {
+	host.test_session_state().set_session(crate::host_logic::session::SessionInfo {
+		public_key: root_public_key,
+		..session_info()
+	});
+	host
+}
+
+fn app_host(
+	platform: &Arc<StubPlatform>,
+	product_id: &str,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
+	signed_in(
+		profile_host_on(
+			platform.clone(),
+			ProductContext::new(ProductId::for_test(product_id)),
+			None,
+		),
+		WALLET,
+	)
+}
+
+fn owner_of(host: &ProductRuntimeHost<RemoteAccountHolder>) -> profile::ProfileOwner {
+	host.profile_owner().expect("signed in")
+}
+
+fn consenting_platform() -> Arc<StubPlatform> {
+	Arc::new(StubPlatform { profile_disclosure_confirmed: true, ..Default::default() })
+}
+
+#[test]
+fn profile_disclose_stores_the_reference_and_only_its_discloser_may_retract_it() {
+	let platform = consenting_platform();
+	let seity = app_host(&platform, "seity.dot");
+	let other = app_host(&platform, "other.dot");
+	let owner = owner_of(&seity);
+
+	assert_eq!(
+		disclose(&seity, CONTACTS_REFERENCE).expect("an App discloses a screened reference"),
+		HostProfileDiscloseResponse::V1
+	);
+	let stored = futures::executor::block_on(profile::read_disclosure(platform.as_ref(), owner))
+		.expect("readable")
+		.expect("stored");
+	assert_eq!(stored.product_id, "seity.dot");
+	assert_eq!(stored.reference, CONTACTS_REFERENCE);
+
+	// Disclosing the same reference again (its record changed) is a new
+	// revision, so contacts are sent it again.
+	disclose(&seity, CONTACTS_REFERENCE).expect("re-disclosing is allowed");
+	let again = futures::executor::block_on(profile::read_disclosure(platform.as_ref(), owner))
+		.expect("readable")
+		.expect("stored");
+	assert_eq!(again.reference, CONTACTS_REFERENCE);
+	assert!(again.revision > stored.revision);
+
+	assert!(matches!(
+		retract(&other),
+		Err(CallError::Domain(HostProfileRetractError::V1(
+			v01::HostProfileRetractError::NotDiscloser
+		)))
+	));
+	assert_eq!(retract(&seity).expect("the discloser retracts"), HostProfileRetractResponse::V1);
+	assert_eq!(
+		futures::executor::block_on(profile::read_disclosure(platform.as_ref(), owner))
+			.expect("readable"),
+		None
+	);
+	assert_eq!(
+		retract(&seity).expect("retracting nothing is not an error"),
+		HostProfileRetractResponse::V1
+	);
+}
+
+#[test]
+fn a_disclosure_stored_before_revisions_still_reads() {
+	use crate::platform::CoreStorage;
+	use parity_scale_codec::Encode;
+	let platform = consenting_platform();
+	let seity = app_host(&platform, "seity.dot");
+	let owner = owner_of(&seity);
+	futures::executor::block_on(platform.write_core_storage(
+		owner.disclosure_key(),
+		("seity.dot".to_string(), CONTACTS_REFERENCE.to_string()).encode(),
+	))
+	.unwrap();
+	let stored = futures::executor::block_on(profile::read_disclosure(platform.as_ref(), owner))
+		.expect("the old layout decodes")
+		.expect("stored");
+	assert_eq!(
+		stored,
+		profile::Disclosure {
+			product_id: "seity.dot".into(),
+			reference: CONTACTS_REFERENCE.into(),
+			revision: 0,
+			all_chat_apps: true,
+			app_products: Vec::new(),
+			contacts: Vec::new(),
+		}
+	);
+}
+
+fn picked_handle(host: &ProductRuntimeHost<RemoteAccountHolder>) -> truapi::latest::ContactHandle {
+	let HostContactsPickResponse::V1(response) = pick(host).expect("picker succeeds");
+	let v01::ContactPickOutcome::Picked { handle } = response.outcome else {
+		panic!("fixture picks a contact");
+	};
+	handle
+}
+
+fn disclose_audiences(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	audiences: Vec<truapi::latest::ProfileAudience>,
+) -> Result<HostProfileDiscloseResponse, CallError<HostProfileDiscloseError>> {
+	futures::executor::block_on(Profile::disclose(
+		host,
+		&CallContext::default(),
+		HostProfileDiscloseRequest::V2(truapi::latest::HostProfileDiscloseRequest {
+			reference: CONTACTS_REFERENCE.to_string(),
+			audiences,
+		}),
+	))
+}
+
+#[test]
+fn profile_audiences_are_independent_and_invalid_handles_leave_the_disclosure_unchanged() {
+	use truapi::latest::{ContactHandle, ProfileAudience};
+	let platform = consenting_platform();
+	let account = [0xa1; 32];
+	let host = contacts_host(
+		"seity.dot",
+		platform.clone(),
+		Some(StubContactsPlatform::picking(account)),
+		true,
+	);
+	let handle = picked_handle(&host);
+	let owner = owner_of(&host);
+	let read = || {
+		futures::executor::block_on(profile::read_disclosure(platform.as_ref(), owner))
+			.unwrap()
+			.unwrap()
+	};
+	disclose_audiences(
+		&host,
+		vec![
+			ProfileAudience::App { product_id: "egui-chat.dot".into() },
+			ProfileAudience::Contacts { handles: vec![handle, handle] },
+			ProfileAudience::App { product_id: "egui-chat.dot".into() },
+		],
+	)
+	.expect("independent audiences accepted");
+	let original = read();
+	assert_eq!(
+		(original.all_chat_apps, &original.app_products, &original.contacts),
+		(false, &vec!["egui-chat.dot".to_string()], &vec![account]),
+	);
+	for audiences in [
+		vec![ProfileAudience::Contacts {
+			handles: vec![handle, ContactHandle { bytes: [0xee; 32] }],
+		}],
+		vec![ProfileAudience::App { product_id: "invalid product".into() }],
+		vec![ProfileAudience::Contacts { handles: vec![handle; 4097] }],
+		vec![ProfileAudience::ChatApps; 65],
+	] {
+		assert!(matches!(
+			disclose_audiences(&host, audiences),
+			Err(CallError::Domain(HostProfileDiscloseError::V2(
+				v01::HostProfileDiscloseError::Unknown { .. }
+			)))
+		));
+		assert_eq!(read(), original, "a rejected audience cannot partially change grants");
+	}
+	disclose_audiences(&host, Vec::new()).expect("retaining own profile without grants");
+	let retained = read();
+	assert_eq!(
+		(
+			retained.reference.as_str(),
+			retained.all_chat_apps,
+			retained.app_products,
+			retained.contacts
+		),
+		(CONTACTS_REFERENCE, false, Vec::new(), Vec::new()),
+	);
+	assert_eq!(
+		own_profile_status(&host).unwrap(),
+		HostProfileOwnStatusResponse::V1(v01::HostProfileOwnStatusResponse { configured: true })
+	);
+	disclose(&host, CONTACTS_REFERENCE).unwrap();
+	let legacy = read();
+	assert_eq!(
+		(legacy.all_chat_apps, legacy.app_products, legacy.contacts),
+		(true, Vec::new(), Vec::new())
+	);
+}
+
+fn present_selected_contact(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	contact: truapi::latest::ProfileContact,
+) -> Result<HostProfilePresentContactResponse, CallError<HostProfilePresentContactError>> {
+	futures::executor::block_on(Profile::present_contact(
+		host,
+		&CallContext::default(),
+		HostProfilePresentContactRequest::V2(truapi::latest::HostProfilePresentContactRequest {
+			contact,
+		}),
+	))
+}
+
+#[test]
+fn profile_handle_presentation_hides_absence_and_removed_contacts_in_an_unrelated_app() {
+	use truapi::latest::{ContactHandle, ProfileContact};
+	let platform = stub_platform();
+	let account = [0xa1; 32];
+	let contacts = StubContactsPlatform::picking(account);
+	let presented = Arc::new(RecordingContactProfilePlatform::default());
+	let host = contacts_host_with(
+		"notes.dot",
+		platform.clone(),
+		Some(contacts.clone()),
+		true,
+		|adapters, _| adapters.profile_platform = Some(presented.clone()),
+	);
+	let handle = picked_handle(&host);
+	let selected = ProfileContact::Handle { handle };
+	let success = Ok(HostProfilePresentContactResponse::V2);
+	assert_eq!(present_selected_contact(&host, selected), success);
+	let not_shared = Err(CallError::Domain(HostProfilePresentContactError::V1(
+		v01::HostProfilePresentContactError::NotShared,
+	)));
+	assert_eq!(present_contact(&host, account), not_shared);
+	futures::executor::block_on(profile::record_personal_received_reference(
+		platform.as_ref(),
+		owner_of(&host),
+		account,
+		"seity.dot".into(),
+		1,
+		1,
+		Some(CONTACTS_REFERENCE.into()),
+	))
+	.unwrap();
+	assert_eq!(
+		present_contact(&host, account),
+		not_shared,
+		"legacy raw-peer requests must not reveal that a personal profile became available"
+	);
+	assert_eq!(present_selected_contact(&host, selected), success);
+	futures::executor::block_on(profile::record_personal_received_reference(
+		platform.as_ref(),
+		owner_of(&host),
+		account,
+		"seity.dot".into(),
+		2,
+		2,
+		None,
+	))
+	.unwrap();
+	assert_eq!(present_selected_contact(&host, selected), success);
+	assert_eq!(
+		present_selected_contact(
+			&host,
+			ProfileContact::Handle { handle: ContactHandle { bytes: [0xee; 32] } }
+		),
+		success
+	);
+	contacts.listed.lock().expect("listed mutex poisoned").clear();
+	host.connection.services.contact_handle_cache.clear();
+	assert_eq!(present_selected_contact(&host, selected), success);
+	assert_eq!(
+		presented.contacts.lock().expect("contacts mutex poisoned").as_slice(),
+		[
+			(
+				"notes.dot".to_string(),
+				crate::platform::PresentedContactProfile {
+					shared: None,
+					peer_identity: account,
+					username: None,
+				}
+			),
+			(
+				"notes.dot".to_string(),
+				crate::platform::PresentedContactProfile {
+					shared: Some(crate::platform::SharedContactProfile {
+						reference: CONTACTS_REFERENCE.to_string(),
+						shared_at: 1,
+					}),
+					peer_identity: account,
+					username: None,
+				}
+			),
+			(
+				"notes.dot".to_string(),
+				crate::platform::PresentedContactProfile {
+					shared: None,
+					peer_identity: account,
+					username: None,
+				}
+			),
+		],
+		"absence and retraction reach only host UI; invalid or removed handles do not",
+	);
+}
+
+#[test]
+fn profile_v2_read_failures_and_invalid_references_are_not_presented_as_absence() {
+	for invalid_reference in [false, true] {
+		let platform = Arc::new(StubPlatform {
+			local_storage_error: (!invalid_reference).then_some("storage unavailable"),
+			..Default::default()
+		});
+		let presenter = Arc::new(RecordingContactProfilePlatform::default());
+		let host = signed_in(
+			profile_host_on(platform.clone(), egui_chat(), Some(presenter.clone())),
+			WALLET,
+		);
+		let account = [0xa1; 32];
+		if invalid_reference {
+			futures::executor::block_on(profile::record_received_reference(
+				platform.as_ref(),
+				owner_of(&host),
+				"egui-chat.dot",
+				account,
+				"seity.dot".into(),
+				1,
+				Some("invalid stored reference".into()),
+			))
+			.unwrap();
+		}
+		assert_eq!(
+			present_selected_contact(
+				&host,
+				truapi::latest::ProfileContact::Peer { peer_identity: account },
+			),
+			Ok(HostProfilePresentContactResponse::V2),
+		);
+		assert!(presenter.contacts.lock().unwrap().is_empty());
+	}
+}
+
+#[test]
+fn profile_v2_empty_presentation_is_discarded_after_a_wallet_switch_during_lookup() {
+	struct DelayedContacts {
+		release: parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+		account: [u8; 32],
+	}
+	#[async_trait::async_trait]
+	impl crate::platform::ContactsPlatform for DelayedContacts {
+		async fn contacts(
+			&self,
+			_lookup: &crate::platform::HostContactLookup,
+		) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
+			let release = self.release.lock().take().unwrap();
+			release.await.unwrap();
+			Ok(crate::platform::HostContactMatches { accounts: vec![Some(self.account)] })
+		}
+	}
+	let (release, wait) = futures::channel::oneshot::channel();
+	let contacts = Arc::new(DelayedContacts {
+		release: parking_lot::Mutex::new(Some(wait)),
+		account: [0xa1; 32],
+	});
+	let presenter = Arc::new(RecordingContactProfilePlatform::default());
+	let host =
+		contacts_host_with("notes.dot", stub_platform(), Some(contacts), true, |adapters, _| {
+			adapters.profile_platform = Some(presenter.clone())
+		});
+	let (_, handles) = host.contacts_picker().unwrap();
+	let handle = truapi::latest::ContactHandle { bytes: handles.mint(&[0xa1; 32]) };
+	futures::executor::block_on(async {
+		let context = CallContext::default();
+		let presentation = Profile::present_contact(
+			&host,
+			&context,
+			HostProfilePresentContactRequest::V2(
+				truapi::latest::HostProfilePresentContactRequest {
+					contact: truapi::latest::ProfileContact::Handle { handle },
+				},
+			),
+		);
+		futures::pin_mut!(presentation);
+		assert!(futures::poll!(presentation.as_mut()).is_pending());
+		host.test_session_state()
+			.set_session(SessionInfo { public_key: [0x99; 32], ..session_info() });
+		release.send(()).unwrap();
+		assert_eq!(presentation.await, Ok(HostProfilePresentContactResponse::V2));
+	});
+	assert!(presenter.contacts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn profile_v2_presentation_does_not_expose_host_parse_failures() {
+	struct RejectingProfile;
+	#[async_trait::async_trait]
+	impl crate::platform::ProfilePlatform for RejectingProfile {
+		async fn present_profile(
+			&self,
+			_product: &ProductContext,
+			_request: truapi::latest::HostProfilePresentRequest,
+		) -> Result<(), truapi::latest::HostProfilePresentError> {
+			Err(v01::HostProfilePresentError::InvalidReference)
+		}
+	}
+	let platform = stub_platform();
+	let host = signed_in(
+		profile_host_on(platform.clone(), egui_chat(), Some(Arc::new(RejectingProfile))),
+		WALLET,
+	);
+	let account = [0xa1; 32];
+	assert_eq!(
+		present_selected_contact(
+			&host,
+			truapi::latest::ProfileContact::Peer { peer_identity: account },
+		),
+		Ok(HostProfilePresentContactResponse::V2),
+		"an adapter without empty-profile feedback must not expose absence",
+	);
+	futures::executor::block_on(profile::record_received_reference(
+		platform.as_ref(),
+		owner_of(&host),
+		"egui-chat.dot",
+		account,
+		"seity.dot".into(),
+		1,
+		Some(CONTACTS_REFERENCE.into()),
+	))
+	.unwrap();
+	assert_eq!(
+		present_selected_contact(
+			&host,
+			truapi::latest::ProfileContact::Peer { peer_identity: account }
+		),
+		Ok(HostProfilePresentContactResponse::V2),
+	);
+	assert_eq!(
+		present_contact(&host, account),
+		Err(CallError::Domain(HostProfilePresentContactError::V1(
+			v01::HostProfilePresentContactError::InvalidReference,
+		))),
+	);
+}
+
+#[test]
+fn a_contact_removed_during_lookup_never_becomes_a_transaction_recipient_or_profile_grant() {
+	struct RemovingContacts {
+		services: std::sync::Weak<RuntimeServices>,
+		account: [u8; 32],
+	}
+	#[async_trait::async_trait]
+	impl crate::platform::ContactsPlatform for RemovingContacts {
+		async fn contacts(
+			&self,
+			lookup: &crate::platform::HostContactLookup,
+		) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
+			self.services.upgrade().unwrap().contact_handle_cache.clear();
+			Ok(crate::platform::HostContactMatches {
+				accounts: vec![Some(self.account); lookup.handles.len()],
+			})
+		}
+	}
+	let platform = consenting_platform();
+	let host = contacts_host("seity.dot", platform.clone(), None, true);
+	let account = [0xa1; 32];
+	host.connection.services.install_contacts_platform(Arc::new(RemovingContacts {
+		services: Arc::downgrade(&host.connection.services),
+		account,
+	}));
+	let (_, handles) = host.contacts_picker().unwrap();
+	let handle = truapi::latest::ContactHandle { bytes: handles.mint(&account) };
+	assert_eq!(
+		futures::executor::block_on(
+			host.substitute_declared_contacts(handle.bytes.to_vec(), &[handle])
+		),
+		Err(ContactResolutionError::UnknownContact),
+	);
+	assert!(
+		disclose_audiences(
+			&host,
+			vec![truapi::latest::ProfileAudience::Contacts { handles: vec![handle] }]
+		)
+		.is_err()
+	);
+	assert_eq!(
+		futures::executor::block_on(profile::read_disclosure(platform.as_ref(), owner_of(&host)))
+			.unwrap(),
+		None,
+	);
+}
+
+#[test]
+fn an_unrenderable_profile_permission_review_does_not_store_a_denial() {
+	let platform = Arc::new(StubPlatform {
+		profile_disclosure_error: Some("profile disclosure review is unsupported"),
+		..Default::default()
+	});
+	let host = app_host(&platform, "seity.dot");
+	for _ in 0..2 {
+		assert!(matches!(
+			disclose(&host, CONTACTS_REFERENCE),
+			Err(CallError::Domain(HostProfileDiscloseError::V1(
+				v01::HostProfileDiscloseError::PermissionDenied
+			)))
+		));
+		assert_eq!(
+			futures::executor::block_on(host.connection.permission_authorization_status(
+				PermissionAuthorizationRequest::ProfileDisclosure,
+			))
+			.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined,
+		);
+	}
+	assert_eq!(platform.profile_disclosure_reviews.lock().expect("profile reviews").len(), 2);
+}
+
+#[test]
+fn profile_disclose_asks_once_per_product_and_a_refusal_stores_nothing() {
+	let platform = Arc::new(StubPlatform::default());
+	// The first product is refused, the second allowed, each asked once.
+	platform
+		.permission_confirmation_decisions
+		.lock()
+		.expect("permission confirmation mutex poisoned")
+		.extend([
+			crate::platform::PermissionDecision::Deny,
+			crate::platform::PermissionDecision::AllowAlways,
+		]);
+	let refused = app_host(&platform, "refused.dot");
+	let allowed = app_host(&platform, "seity.dot");
+	let owner = owner_of(&refused);
+	let denied =
+		|result: Result<HostProfileDiscloseResponse, CallError<HostProfileDiscloseError>>| {
+			matches!(
+				result,
+				Err(CallError::Domain(HostProfileDiscloseError::V1(
+					v01::HostProfileDiscloseError::PermissionDenied
+				)))
+			)
+		};
+
+	assert!(denied(disclose(&refused, CONTACTS_REFERENCE)));
+	assert!(denied(disclose(&refused, CONTACTS_REFERENCE)), "the refusal is remembered");
+	assert_eq!(
+		futures::executor::block_on(profile::read_disclosure(platform.as_ref(), owner))
+			.expect("readable"),
+		None,
+		"a refused product discloses nothing"
+	);
+
+	disclose(&allowed, CONTACTS_REFERENCE).expect("the user allowed it");
+	disclose(&allowed, CONTACTS_REFERENCE).expect("and is not asked again");
+	assert_eq!(
+		platform
+			.profile_disclosure_reviews
+			.lock()
+			.expect("profile disclosure review list mutex poisoned")
+			.iter()
+			.map(|review| review.product_id.as_str())
+			.collect::<Vec<_>>(),
+		["refused.dot", "seity.dot"],
+		"one prompt per product, naming it"
+	);
+}
+
+#[test]
+fn profile_disclose_is_for_apps_and_screened_references_only() {
+	let platform = consenting_platform();
+	let worker = signed_in(
+		profile_host_on(
+			platform.clone(),
+			ProductContext::new_with_execution(
+				ProductId::for_test("seity.dot"),
+				crate::platform::ExecutableKind::Worker,
+			),
+			None,
+		),
+		WALLET,
+	);
+	assert!(matches!(disclose(&worker, CONTACTS_REFERENCE), Err(CallError::Denied)));
+	assert!(matches!(retract(&worker), Err(CallError::Denied)));
+
+	let app = app_host(&platform, "seity.dot");
+	for rejected in [String::new(), "a".repeat(2049), "seity contacts".to_string()] {
+		assert!(matches!(
+			disclose(&app, &rejected),
+			Err(CallError::Domain(HostProfileDiscloseError::V1(
+				v01::HostProfileDiscloseError::InvalidReference
+			)))
+		));
+	}
+	assert_eq!(
+		futures::executor::block_on(profile::read_disclosure(platform.as_ref(), owner_of(&app)))
+			.expect("readable"),
+		None,
+		"nothing unscreened is stored"
+	);
+	assert!(
+		platform
+			.profile_disclosure_reviews
+			.lock()
+			.expect("profile disclosure review list mutex poisoned")
+			.is_empty(),
+		"nor is the user asked about it"
+	);
+
+	let signed_out = profile_host_on(
+		platform.clone(),
+		ProductContext::new(ProductId::for_test("seity.dot")),
+		None,
+	);
+	assert!(matches!(
+		disclose(&signed_out, CONTACTS_REFERENCE),
+		Err(CallError::Domain(HostProfileDiscloseError::V1(
+			v01::HostProfileDiscloseError::NotConnected
+		)))
+	));
+	assert!(matches!(
+		retract(&signed_out),
+		Err(CallError::Domain(HostProfileRetractError::V1(
+			v01::HostProfileRetractError::NotConnected
+		)))
+	));
+}
+
+#[test]
+fn profile_state_belongs_to_the_signed_in_wallet() {
+	let platform = consenting_platform();
+	let presented = Arc::new(RecordingProfilePlatform::default());
+	let first = app_host(&platform, "seity.dot");
+	let second = signed_in(
+		profile_host_on(
+			platform.clone(),
+			ProductContext::new(ProductId::for_test("seity.dot")),
+			Some(presented.clone()),
+		),
+		[0x58; 32],
+	);
+	disclose(&first, CONTACTS_REFERENCE).expect("disclosed");
+	assert_eq!(
+		futures::executor::block_on(profile::read_disclosure(platform.as_ref(), owner_of(&second)))
+			.expect("readable"),
+		None,
+		"another wallet has disclosed nothing"
+	);
+	assert_eq!(retract(&second).expect("nothing to retract"), HostProfileRetractResponse::V1);
+	assert!(
+		futures::executor::block_on(profile::read_disclosure(platform.as_ref(), owner_of(&first)))
+			.expect("readable")
+			.is_some(),
+		"and cannot withdraw the first wallet's"
+	);
+
+	// What one wallet's contact sent is not another wallet's.
+	futures::executor::block_on(profile::record_received_reference(
+		platform.as_ref(),
+		owner_of(&first),
+		"seity.dot",
+		[0xa1; 32],
+		"seity.dot".to_string(),
+		1,
+		Some(CONTACTS_REFERENCE.to_string()),
+	))
+	.expect("recorded");
+	assert!(matches!(
+		present_contact(&second, [0xa1; 32]),
+		Err(CallError::Domain(HostProfilePresentContactError::V1(
+			v01::HostProfilePresentContactError::NotShared
+		)))
+	));
+}
+
+#[test]
+fn profile_present_contact_substitutes_the_reference_the_contact_sent() {
+	let platform = stub_platform();
+	let presented = Arc::new(RecordingProfilePlatform::default());
+	let chat = signed_in(
+		profile_host_on(
+			platform.clone(),
+			ProductContext::new(ProductId::for_test("egui-chat.dot")),
+			Some(presented.clone()),
+		),
+		WALLET,
+	);
+	let owner = owner_of(&chat);
+	let alice = [0xa1; 32];
+	let bob = [0xb0; 32];
+	let record = |timestamp, reference: Option<&str>| {
+		// What the relay does when Alice's host sends her a frame.
+		futures::executor::block_on(profile::record_received_reference(
+			platform.as_ref(),
+			owner,
+			"egui-chat.dot",
+			alice,
+			"seity.dot".to_string(),
+			timestamp,
+			reference.map(str::to_string),
+		))
+		.expect("recorded");
+	};
+	record(1, Some(CONTACTS_REFERENCE));
+
+	assert_eq!(
+		present_contact(&chat, alice).expect("a contact who shared is presented"),
+		HostProfilePresentContactResponse::V1
+	);
+	assert_eq!(
+		presented.presented.lock().expect("presented mutex poisoned").as_slice(),
+		[("egui-chat.dot".to_string(), CONTACTS_REFERENCE.to_string())],
+		"a host without contact attribution presents the stored reference by default"
+	);
+	assert!(matches!(
+		present_contact(&chat, bob),
+		Err(CallError::Domain(HostProfilePresentContactError::V1(
+			v01::HostProfilePresentContactError::NotShared
+		)))
+	));
+
+	// Another product's contacts are not this product's.
+	let other = signed_in(
+		profile_host_on(
+			platform.clone(),
+			ProductContext::new(ProductId::for_test("other-chat.dot")),
+			Some(presented.clone()),
+		),
+		WALLET,
+	);
+	assert!(matches!(
+		present_contact(&other, alice),
+		Err(CallError::Domain(HostProfilePresentContactError::V1(
+			v01::HostProfilePresentContactError::NotShared
+		)))
+	));
+
+	// A retraction from Alice's host withdraws what this host holds.
+	record(2, None);
+	assert!(matches!(
+		present_contact(&chat, alice),
+		Err(CallError::Domain(HostProfilePresentContactError::V1(
+			v01::HostProfilePresentContactError::NotShared
+		)))
+	));
+
+	assert!(matches!(
+		present_contact(
+			&profile_host_on(
+				platform.clone(),
+				ProductContext::new(ProductId::for_test("egui-chat.dot")),
+				Some(presented),
+			),
+			alice,
+		),
+		Err(CallError::Domain(HostProfilePresentContactError::V1(
+			v01::HostProfilePresentContactError::NotConnected
+		)))
+	));
+	assert!(matches!(
+		present_contact(
+			&signed_in(
+				profile_host_on(
+					platform,
+					ProductContext::new(ProductId::for_test("egui-chat.dot")),
+					None,
+				),
+				WALLET,
+			),
+			alice,
+		),
+		Err(CallError::Unsupported)
+	));
+}
+
+#[test]
+fn profile_present_contact_names_the_contact_who_shared_it() {
+	let platform = stub_platform();
+	let presenter = Arc::new(RecordingContactProfilePlatform::default());
+	let chat = signed_in(
+		profile_host_on(
+			platform.clone(),
+			ProductContext::new(ProductId::for_test("egui-chat.dot")),
+			Some(presenter.clone()),
+		),
+		WALLET,
+	);
+	let alice = [0xa1; 32];
+	let record = |timestamp| {
+		futures::executor::block_on(profile::record_received_reference(
+			platform.as_ref(),
+			owner_of(&chat),
+			"egui-chat.dot",
+			alice,
+			"seity.dot".to_string(),
+			timestamp,
+			Some(CONTACTS_REFERENCE.to_string()),
+		))
+		.expect("recorded");
+	};
+	record(1_700_000_000_000);
+	// Alice re-shares after changing the record behind the same reference.
+	record(1_700_000_000_500);
+
+	present_contact(&chat, alice).expect("presented");
+	assert_eq!(
+		presenter.contacts.lock().expect("contacts mutex poisoned").as_slice(),
+		[(
+			"egui-chat.dot".to_string(),
+			crate::platform::PresentedContactProfile {
+				shared: Some(crate::platform::SharedContactProfile {
+					reference: CONTACTS_REFERENCE.to_string(),
+					shared_at: 1_700_000_000_500,
+				}),
+				peer_identity: alice,
+				// A paired host's Chat roster lives on the signing host.
+				username: None,
+			}
+		)],
+		"the host learns who sent the reference and when their newest share was, and no name \
+         it does not know"
+	);
+	assert!(
+		presenter.presented.lock().expect("presented mutex poisoned").is_empty(),
+		"a contact presentation is not reported as a product-referenced one"
+	);
+}
+
+/// A connection from `product` on `platform`, with `avatars` as the host's
+/// profile adapter.
+fn avatar_host(
+	platform: &Arc<StubPlatform>,
+	product: ProductContext,
+	avatars: &Arc<RecordingAvatarHost>,
+) -> ProductRuntimeHost<RemoteAccountHolder> {
+	let (host_config, _) = runtime_config(product.product_id.as_str());
+	let services = RuntimeServices::new(
+		platform.clone(),
+		host_config.host.host_info.clone(),
+		host_config.stack.clone(),
+		crate::Spawner::for_test(),
+	);
+	let pairing_host = PairingHost::new(services.clone(), host_config);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	adapters.profile_platform = Some(avatars.clone() as Arc<dyn crate::platform::ProfilePlatform>);
+	ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		pairing_host.accounts().clone(),
+		pairing_host.session().clone(),
+		product,
+	)
+}
+
+fn egui_chat() -> ProductContext {
+	ProductContext::new(ProductId::for_test("egui-chat.dot"))
+}
+
+fn avatar_rect(x: i32, y: i32, side: u32) -> v01::AvatarRect {
+	v01::AvatarRect { x, y, width: side, height: side }
+}
+
+const AVATAR_CLIP: v01::AvatarRect = v01::AvatarRect { x: 0, y: 64, width: 360, height: 576 };
+
+/// A 360 by 640 placement of one 44-unit avatar per `(slot, peer)`, one row
+/// apart.
+fn avatar_placement(slots: &[(u32, [u8; 32])]) -> v01::HostProfilePlaceContactAvatarsRequest {
+	v01::HostProfilePlaceContactAvatarsRequest {
+		surface_width: 360,
+		surface_height: 640,
+		slots: slots
+			.iter()
+			.map(|&(slot, peer_identity)| v01::ContactAvatarSlot {
+				slot,
+				peer_identity,
+				rect: avatar_rect(16, 80 + 56 * slot as i32, 44),
+				clip: AVATAR_CLIP,
+			})
+			.collect(),
+	}
+}
+
+/// What the host is handed for `slot` of [`avatar_placement`], shared by a
+/// frame sent at time 1.
+fn placed_avatar(slot: u32, reference: &str) -> crate::platform::PlacedAvatar {
+	crate::platform::PlacedAvatar {
+		slot,
+		rect: avatar_rect(16, 80 + 56 * slot as i32, 44),
+		clip: AVATAR_CLIP,
+		shared_at: 1,
+		reference: reference.to_string(),
+	}
+}
+
+fn placed_avatars(avatars: Vec<crate::platform::PlacedAvatar>) -> crate::platform::PlacedAvatars {
+	crate::platform::PlacedAvatars { surface_width: 360, surface_height: 640, avatars }
+}
+
+/// Place as a v0.1 caller, answered as the dispatcher answers one.
+fn place_avatars(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	request: v01::HostProfilePlaceContactAvatarsRequest,
+) -> Result<HostProfilePlaceContactAvatarsResponse, CallError<HostProfilePlaceContactAvatarsError>>
+{
+	use truapi::versioned::{FromLatest, IntoLatest};
+	futures::executor::block_on(Profile::place_contact_avatars(
+		host,
+		&CallContext::default(),
+		HostProfilePlaceContactAvatarsRequest::V1(request),
+	))
+	.map(|response| {
+		let () = response.into_latest();
+		HostProfilePlaceContactAvatarsResponse::from_latest((), 1)
+	})
+	.map_err(|error| truapi::frame::downgrade_call_error(error, 1))
+}
+
+/// Place as a v0.2 caller, which may add the user's own avatar.
+fn place_profile_avatars(
+	host: &ProductRuntimeHost<RemoteAccountHolder>,
+	request: v02::HostProfilePlaceContactAvatarsRequest,
+) -> Result<HostProfilePlaceContactAvatarsResponse, CallError<HostProfilePlaceContactAvatarsError>>
+{
+	futures::executor::block_on(Profile::place_contact_avatars(
+		host,
+		&CallContext::default(),
+		HostProfilePlaceContactAvatarsRequest::V2(request),
+	))
+}
+
+#[test]
+fn handle_avatars_render_personal_profiles_without_reviving_removed_contacts_on_redraw() {
+	use truapi::latest::{ContactAvatarSlot, ContactHandle, ProfileContact};
+	let platform = stub_platform();
+	let account = [0xa1; 32];
+	let contacts = StubContactsPlatform::picking(account);
+	let avatars = Arc::new(RecordingAvatarHost::default());
+	let host = contacts_host_with(
+		"notes.dot",
+		platform.clone(),
+		Some(contacts.clone()),
+		true,
+		|adapters, _| adapters.profile_platform = Some(avatars.clone()),
+	);
+	let handle = picked_handle(&host);
+	let owner = owner_of(&host);
+	futures::executor::block_on(profile::record_personal_received_reference(
+		platform.as_ref(),
+		owner,
+		account,
+		"seity.dot".into(),
+		1,
+		1,
+		Some(CONTACTS_REFERENCE.into()),
+	))
+	.unwrap();
+	let request = truapi::latest::HostProfilePlaceContactAvatarsRequest {
+		surface_width: 360,
+		surface_height: 640,
+		own: None,
+		slots: [handle, ContactHandle { bytes: [0xee; 32] }]
+			.into_iter()
+			.enumerate()
+			.map(|(index, handle)| ContactAvatarSlot {
+				slot: index as u32,
+				contact: ProfileContact::Handle { handle },
+				rect: avatar_rect(16, 80 + 56 * index as i32, 44),
+				clip: AVATAR_CLIP,
+			})
+			.collect(),
+	};
+	assert_eq!(
+		futures::executor::block_on(Profile::place_contact_avatars(
+			&host,
+			&CallContext::default(),
+			HostProfilePlaceContactAvatarsRequest::V3(request),
+		)),
+		Ok(HostProfilePlaceContactAvatarsResponse::V3),
+	);
+	assert_eq!(
+		avatars.placements(),
+		vec![("notes.dot".to_string(), placed_avatars(vec![placed_avatar(0, CONTACTS_REFERENCE)]))],
+	);
+	contacts.listed.lock().expect("listed mutex poisoned").clear();
+	host.connection.services.contact_handle_cache.clear();
+	host.connection
+		.services
+		.contact_avatars
+		.contacts_changed(&host.connection.services.spawner);
+	let empty = ("notes.dot".to_string(), placed_avatars(Vec::new()));
+	assert_eq!(avatars.wait_for(3)[1..], [empty.clone(), empty.clone()]);
+	host.connection
+		.services
+		.contact_avatars
+		.redraw_owner(owner, &host.connection.services.spawner);
+	assert_eq!(
+		avatars.wait_for(4)[3],
+		empty,
+		"a later profile update cannot reuse the removed handle's account"
+	);
+}
+
+#[test]
+fn peer_and_own_avatars_are_discarded_after_a_wallet_switch_during_storage_read() {
+	for own in [false, true] {
+		let platform = consenting_platform();
+		let avatars = Arc::new(RecordingAvatarHost::default());
+		let host = signed_in(avatar_host(&platform, egui_chat(), &avatars), WALLET);
+		let owner = owner_of(&host);
+		disclose(&host, CONTACTS_REFERENCE).unwrap();
+		futures::executor::block_on(profile::record_received_reference(
+			platform.as_ref(),
+			owner,
+			"egui-chat.dot",
+			[0xa1; 32],
+			"seity.dot".into(),
+			1,
+			Some(CONTACTS_REFERENCE.into()),
+		))
+		.unwrap();
+		let mut request = truapi::versioned::IntoLatest::into_latest(
+			HostProfilePlaceContactAvatarsRequest::V1(avatar_placement(&[(0, [0xa1; 32])])),
+		);
+		if own {
+			request.own = Some(truapi::latest::OwnAvatarSlot {
+				slot: 1,
+				rect: avatar_rect(16, 16, 44),
+				clip: AVATAR_CLIP,
+			});
+		}
+		let key = if own {
+			owner.disclosure_key()
+		} else {
+			CoreStorageKey::ProfileReferencesReceived {
+				root_public_key: owner.root_public_key,
+				genesis_hash: owner.genesis_hash,
+				product_id: "egui-chat.dot".into(),
+			}
+		};
+		let (release, gate) = futures::channel::oneshot::channel();
+		*platform.core_storage_read_gate.lock() =
+			Some((crate::test_support::core_storage_test_key(key), gate));
+		futures::executor::block_on(async {
+			let context = CallContext::default();
+			let operation = Profile::place_contact_avatars(
+				&host,
+				&context,
+				HostProfilePlaceContactAvatarsRequest::V3(request),
+			);
+			futures::pin_mut!(operation);
+			assert!(futures::poll!(operation.as_mut()).is_pending());
+			host.test_session_state()
+				.set_session(SessionInfo { public_key: [0x99; 32], ..session_info() });
+			release.send(()).unwrap();
+			assert_eq!(operation.await, Ok(HostProfilePlaceContactAvatarsResponse::V3));
+		});
+		assert_eq!(
+			avatars.placements(),
+			vec![("egui-chat.dot".into(), placed_avatars(Vec::new()),)]
+		);
+	}
+}
+
+#[test]
+fn profile_session_change_clears_and_forgets_a_stationary_peer_avatar() {
+	let platform = stub_platform();
+	let avatars = Arc::new(RecordingAvatarHost::default());
+	let host = signed_in(avatar_host(&platform, egui_chat(), &avatars), WALLET);
+	let owner = owner_of(&host);
+	futures::executor::block_on(profile::record_received_reference(
+		platform.as_ref(),
+		owner,
+		"egui-chat.dot",
+		[0xa1; 32],
+		"seity.dot".into(),
+		1,
+		Some(CONTACTS_REFERENCE.into()),
+	))
+	.unwrap();
+	place_avatars(&host, avatar_placement(&[(0, [0xa1; 32])])).unwrap();
+	host.test_session_state().clear_session();
+	host.connection.services.contacts_session_changed();
+	assert_eq!(avatars.wait_for(2)[1], ("egui-chat.dot".into(), placed_avatars(Vec::new()),));
+	host.test_session_state()
+		.set_session(SessionInfo { public_key: WALLET, ..session_info() });
+	let spawner = crate::Spawner::with_test_scheduler(futures::executor::block_on);
+	host.connection.services.contact_avatars.redraw_owner(owner, &spawner);
+	assert_eq!(avatars.placements().len(), 2);
+}
+
+#[test]
+fn failed_avatar_replacement_still_clears_the_previous_layer_on_teardown() {
+	let platform = stub_platform();
+	let avatars = Arc::new(RecordingAvatarHost::default());
+	let host = signed_in(avatar_host(&platform, egui_chat(), &avatars), WALLET);
+	let owner = owner_of(&host);
+	futures::executor::block_on(profile::record_received_reference(
+		platform.as_ref(),
+		owner,
+		"egui-chat.dot",
+		[0xa1; 32],
+		"seity.dot".into(),
+		1,
+		Some(CONTACTS_REFERENCE.into()),
+	))
+	.unwrap();
+	place_avatars(&host, avatar_placement(&[(0, [0xa1; 32])])).unwrap();
+	platform
+		.core_read_failures
+		.lock()
+		.insert(crate::test_support::core_storage_test_key(
+			CoreStorageKey::ProfileReferencesReceived {
+				root_public_key: owner.root_public_key,
+				genesis_hash: owner.genesis_hash,
+				product_id: "egui-chat.dot".into(),
+			},
+		));
+	assert!(place_avatars(&host, avatar_placement(&[(1, [0xa1; 32])])).is_err());
+	drop(host);
+	assert_eq!(avatars.wait_for(2)[1], ("egui-chat.dot".into(), placed_avatars(Vec::new()),));
+}
+
+#[test]
+fn handle_avatar_redraw_does_not_resolve_under_a_signed_out_wallet() {
+	let platform = stub_platform();
+	let account = [0xa1; 32];
+	let contacts = StubContactsPlatform::picking(account);
+	let avatars = Arc::new(RecordingAvatarHost::default());
+	let host =
+		contacts_host_with("notes.dot", platform.clone(), Some(contacts), true, |adapters, _| {
+			adapters.profile_platform = Some(avatars.clone())
+		});
+	let handle = picked_handle(&host);
+	let owner = owner_of(&host);
+	futures::executor::block_on(profile::record_personal_received_reference(
+		platform.as_ref(),
+		owner,
+		account,
+		"seity.dot".into(),
+		1,
+		1,
+		Some(CONTACTS_REFERENCE.into()),
+	))
+	.unwrap();
+	let request = truapi::latest::HostProfilePlaceContactAvatarsRequest {
+		surface_width: 360,
+		surface_height: 640,
+		own: None,
+		slots: vec![truapi::latest::ContactAvatarSlot {
+			slot: 0,
+			contact: truapi::latest::ProfileContact::Handle { handle },
+			rect: avatar_rect(16, 80, 44),
+			clip: AVATAR_CLIP,
+		}],
+	};
+	futures::executor::block_on(Profile::place_contact_avatars(
+		&host,
+		&CallContext::default(),
+		HostProfilePlaceContactAvatarsRequest::V3(request),
+	))
+	.unwrap();
+	host.test_session_state().clear_session();
+	host.connection
+		.services
+		.contact_avatars
+		.redraw_owner(owner, &host.connection.services.spawner);
+	assert_eq!(
+		avatars.wait_for(2),
+		vec![
+			("notes.dot".to_string(), placed_avatars(vec![placed_avatar(0, CONTACTS_REFERENCE)])),
+			("notes.dot".to_string(), placed_avatars(Vec::new())),
+		]
+	);
+}
+
+#[test]
+fn own_avatar_placement_draws_the_disclosed_profile_without_returning_its_reference() {
+	let platform = stub_platform();
+	let avatars = Arc::new(RecordingAvatarHost::default());
+	let chat = signed_in(avatar_host(&platform, egui_chat(), &avatars), WALLET);
+	let owner = owner_of(&chat);
+	futures::executor::block_on(profile::write_disclosure(
+		platform.as_ref(),
+		owner,
+		&profile::Disclosure {
+			product_id: "seity.dot".to_string(),
+			reference: CONTACTS_REFERENCE.to_string(),
+			revision: 7,
+			all_chat_apps: true,
+			app_products: Vec::new(),
+			contacts: Vec::new(),
+		},
+	))
+	.expect("own disclosure stored");
+
+	assert_eq!(
+		place_profile_avatars(
+			&chat,
+			v02::HostProfilePlaceContactAvatarsRequest {
+				surface_width: 360,
+				surface_height: 640,
+				own: Some(v02::OwnAvatarSlot {
+					slot: 0,
+					rect: avatar_rect(16, 80, 44),
+					clip: AVATAR_CLIP,
+				}),
+				slots: Vec::new(),
+			},
+		)
+		.expect("own placement accepted"),
+		HostProfilePlaceContactAvatarsResponse::V2
+	);
+	assert_eq!(
+		avatars.placements(),
+		[(
+			"egui-chat.dot".to_string(),
+			placed_avatars(vec![crate::platform::PlacedAvatar {
+				shared_at: 7,
+				..placed_avatar(0, CONTACTS_REFERENCE)
+			}])
+		)]
+	);
+}
+
+#[test]
+fn own_and_contact_slots_share_one_slot_namespace() {
+	let platform = stub_platform();
+	let avatars = Arc::new(RecordingAvatarHost::default());
+	let chat = signed_in(avatar_host(&platform, egui_chat(), &avatars), WALLET);
+	let mut request = truapi::versioned::IntoLatest::into_latest(
+		HostProfilePlaceContactAvatarsRequest::V1(avatar_placement(&[(0, [0xa1; 32])])),
+	);
+	request.own =
+		Some(v02::OwnAvatarSlot { slot: 0, rect: avatar_rect(16, 16, 44), clip: AVATAR_CLIP });
+	assert!(matches!(
+		futures::executor::block_on(Profile::place_contact_avatars(
+			&chat,
+			&CallContext::default(),
+			HostProfilePlaceContactAvatarsRequest::V3(request),
+		)),
+		Err(CallError::Domain(HostProfilePlaceContactAvatarsError::V3(
+			v01::HostProfilePlaceContactAvatarsError::Unknown { .. }
+		)))
+	));
+	assert!(avatars.placements().is_empty());
+}
+
+#[test]
+fn contact_avatars_are_drawn_only_for_contacts_sharing_with_this_product_and_the_answer_hides_which()
+ {
+	let platform = stub_platform();
+	let avatars = Arc::new(RecordingAvatarHost::default());
+	let chat = signed_in(avatar_host(&platform, egui_chat(), &avatars), WALLET);
+	let owner = owner_of(&chat);
+	let (alice, bob, carol, dave) = ([0xa1; 32], [0xb0; 32], [0xca; 32], [0xda; 32]);
+	let alice_reference = format!("{CONTACTS_REFERENCE}a1");
+	let record = |product_id: &str, peer, timestamp, reference: Option<&str>| {
+		futures::executor::block_on(profile::record_received_reference(
+			platform.as_ref(),
+			owner,
+			product_id,
+			peer,
+			"seity.dot".to_string(),
+			timestamp,
+			reference.map(str::to_string),
+		))
+		.expect("recorded");
+	};
+	record("egui-chat.dot", alice, 1, Some(&alice_reference));
+	record("egui-chat.dot", bob, 1, Some(CONTACTS_REFERENCE));
+	record("egui-chat.dot", bob, 2, None);
+	// Shared with the user through another chat product only.
+	record("other-chat.dot", dave, 1, Some(CONTACTS_REFERENCE));
+
+	// Alice appears twice, as a list row and in the conversation header.
+	assert_eq!(
+		place_avatars(
+			&chat,
+			avatar_placement(&[(0, alice), (1, bob), (2, carol), (3, dave), (4, alice)]),
+		)
+		.expect("a well-formed placement is accepted"),
+		HostProfilePlaceContactAvatarsResponse::V1
+	);
+	// Nobody on screen shares a profile: the product is answered the same.
+	assert_eq!(
+		place_avatars(&chat, avatar_placement(&[(2, carol), (3, dave)]))
+			.expect("the answer does not depend on who shared"),
+		HostProfilePlaceContactAvatarsResponse::V1
+	);
+	assert_eq!(
+		place_avatars(&chat, avatar_placement(&[])).expect("an empty placement clears"),
+		HostProfilePlaceContactAvatarsResponse::V1
+	);
+	assert_eq!(
+		avatars.placements(),
+		vec![
+			(
+				"egui-chat.dot".to_string(),
+				placed_avatars(vec![
+					placed_avatar(0, &alice_reference),
+					placed_avatar(4, &alice_reference),
+				]),
+			),
+			("egui-chat.dot".to_string(), placed_avatars(Vec::new())),
+			("egui-chat.dot".to_string(), placed_avatars(Vec::new())),
+		],
+		"only a current reference shared with this product is drawn, and a withdrawn one is not"
+	);
+}
+
+#[test]
+fn contact_avatars_surface_only_the_hosts_own_unsupported() {
+	let platform = stub_platform();
+	let alice = [0xa1; 32];
+	let owner = owner_of(&app_host(&platform, "egui-chat.dot"));
+	futures::executor::block_on(profile::record_received_reference(
+		platform.as_ref(),
+		owner,
+		"egui-chat.dot",
+		alice,
+		"seity.dot".to_string(),
+		1,
+		Some(CONTACTS_REFERENCE.to_string()),
+	))
+	.expect("recorded");
+	let answered = |answer| {
+		let avatars = Arc::new(RecordingAvatarHost { answer: Some(answer), ..Default::default() });
+		place_avatars(
+			&signed_in(avatar_host(&platform, egui_chat(), &avatars), WALLET),
+			avatar_placement(&[(0, alice)]),
+		)
+	};
+
+	// A drawing failure could depend on which avatars the host was handed,
+	// so it does not reach the product.
+	assert_eq!(
+		answered(v01::HostProfilePlaceContactAvatarsError::Unknown {
+			reason: "avatar image failed to load".to_string(),
+		})
+		.expect("a host failure is not reported"),
+		HostProfilePlaceContactAvatarsResponse::V1
+	);
+	assert!(matches!(
+		answered(v01::HostProfilePlaceContactAvatarsError::Unsupported),
+		Err(CallError::Domain(HostProfilePlaceContactAvatarsError::V1(
+			v01::HostProfilePlaceContactAvatarsError::Unsupported
+		)))
+	));
+}
+
+#[test]
+fn malformed_contact_avatar_placements_are_refused_before_the_host_sees_them() {
+	let platform = stub_platform();
+	let avatars = Arc::new(RecordingAvatarHost::default());
+	let chat = signed_in(avatar_host(&platform, egui_chat(), &avatars), WALLET);
+	let peer = [0xa1; 32];
+	let with_rect = |rect| {
+		let mut request = avatar_placement(&[(0, peer)]);
+		request.slots[0].rect = rect;
+		request
+	};
+	let with_surface = |surface_width, surface_height| v01::HostProfilePlaceContactAvatarsRequest {
+		surface_width,
+		surface_height,
+		..avatar_placement(&[(0, peer)])
+	};
+	let slots =
+		|count: u32| avatar_placement(&(0..count).map(|slot| (slot, peer)).collect::<Vec<_>>());
+
+	let accepted = [
+		slots(64),
+		with_surface(1, 1),
+		with_surface(16384, 16384),
+		with_rect(avatar_rect(-20, -20, 1)),
+		with_rect(avatar_rect(0, 0, 1024)),
+	];
+	let refused = [
+		slots(65),
+		with_surface(0, 640),
+		with_surface(360, 0),
+		with_surface(16385, 640),
+		with_surface(360, 16385),
+		with_rect(v01::AvatarRect { x: 0, y: 0, width: 44, height: 45 }),
+		with_rect(avatar_rect(0, 0, 0)),
+		with_rect(avatar_rect(0, 0, 1025)),
+		avatar_placement(&[(3, peer), (3, [0xb0; 32])]),
+	];
+	for request in accepted.clone() {
+		assert_eq!(
+			place_avatars(&chat, request).expect("the bounds are inclusive"),
+			HostProfilePlaceContactAvatarsResponse::V1
+		);
+	}
+	for request in refused {
+		assert!(matches!(
+			place_avatars(&chat, request),
+			Err(CallError::Domain(HostProfilePlaceContactAvatarsError::V1(
+				v01::HostProfilePlaceContactAvatarsError::Unknown { .. }
+			)))
+		));
+	}
+	assert_eq!(
+		avatars.placements().len(),
+		accepted.len(),
+		"a refused placement never reaches the host"
+	);
+}
+
+#[test]
+fn contact_avatars_need_an_app_a_host_that_draws_them_and_a_signed_in_user() {
+	let platform = stub_platform();
+	let avatars = Arc::new(RecordingAvatarHost::default());
+	let worker = signed_in(
+		avatar_host(
+			&platform,
+			ProductContext::new_with_execution(
+				ProductId::for_test("egui-chat.dot"),
+				crate::platform::ExecutableKind::Worker,
+			),
+			&avatars,
+		),
+		WALLET,
+	);
+	assert!(matches!(place_avatars(&worker, avatar_placement(&[])), Err(CallError::Denied)));
+	assert!(matches!(
+		place_avatars(&app_host(&platform, "egui-chat.dot"), avatar_placement(&[])),
+		Err(CallError::Unsupported)
+	));
+
+	let chat = signed_in(avatar_host(&platform, egui_chat(), &avatars), WALLET);
+	let alice = [0xa1; 32];
+	futures::executor::block_on(profile::record_received_reference(
+		platform.as_ref(),
+		owner_of(&chat),
+		"egui-chat.dot",
+		alice,
+		"seity.dot".to_string(),
+		1,
+		Some(CONTACTS_REFERENCE.to_string()),
+	))
+	.expect("recorded");
+	place_avatars(&chat, avatar_placement(&[(0, alice)])).expect("placed");
+	chat.test_session_state().clear_session();
+	assert!(matches!(
+		place_avatars(&chat, avatar_placement(&[(0, alice)])),
+		Err(CallError::Domain(HostProfilePlaceContactAvatarsError::V1(
+			v01::HostProfilePlaceContactAvatarsError::NotConnected
+		)))
+	));
+	assert_eq!(
+		avatars.placements(),
+		vec![
+			(
+				"egui-chat.dot".to_string(),
+				placed_avatars(vec![placed_avatar(0, CONTACTS_REFERENCE)]),
+			),
+			("egui-chat.dot".to_string(), placed_avatars(Vec::new())),
+		],
+		"avatars drawn for a wallet that signed out are cleared"
+	);
 }
 
 /// The game product's runtime over `platform`, with `game` installed when
@@ -3206,6 +5635,55 @@ fn remind_next_game_asks_for_no_permission() {
 			vec![],
 		)
 	);
+}
+
+#[test]
+fn contact_avatars_are_redrawn_for_their_wallet_and_cleared_when_the_connection_goes() {
+	let platform = stub_platform();
+	let avatars = Arc::new(RecordingAvatarHost::default());
+	let chat = signed_in(avatar_host(&platform, egui_chat(), &avatars), WALLET);
+	let services = chat.connection.services().clone();
+	let owner = owner_of(&chat);
+	let alice = [0xa1; 32];
+	place_avatars(&chat, avatar_placement(&[(0, alice)])).expect("placed");
+
+	futures::executor::block_on(profile::record_received_reference(
+		platform.as_ref(),
+		owner,
+		"egui-chat.dot",
+		alice,
+		"seity.dot".to_string(),
+		1,
+		Some(CONTACTS_REFERENCE.to_string()),
+	))
+	.expect("recorded");
+	// What another wallet's contacts share, or another product's, is not
+	// this placement's business.
+	let other_wallet = profile::ProfileOwner { root_public_key: [0x99; 32], ..owner };
+	services
+		.contact_avatars
+		.redraw(other_wallet, "egui-chat.dot", &services.spawner);
+	services.contact_avatars.redraw(owner, "other-chat.dot", &services.spawner);
+	services.contact_avatars.redraw(owner, "egui-chat.dot", &services.spawner);
+	assert_eq!(
+		avatars.wait_for(2),
+		vec![
+			("egui-chat.dot".to_string(), placed_avatars(Vec::new())),
+			(
+				"egui-chat.dot".to_string(),
+				placed_avatars(vec![placed_avatar(0, CONTACTS_REFERENCE)]),
+			),
+		]
+	);
+
+	drop(chat);
+	assert_eq!(
+		avatars.wait_for(3)[2],
+		("egui-chat.dot".to_string(), placed_avatars(Vec::new())),
+		"a connection that goes away takes its avatars with it"
+	);
+	services.contact_avatars.redraw(owner, "egui-chat.dot", &services.spawner);
+	assert_eq!(avatars.placements().len(), 3, "nothing is redrawn for a connection that is gone");
 }
 
 #[test]
@@ -4228,7 +6706,9 @@ fn showing_overlay(
 	answer: futures::channel::oneshot::Receiver<crate::platform::FundingPresentOutcome>,
 ) -> (
 	String,
-	std::thread::JoinHandle<Result<crate::host_logic::funding::FundingSession, super::funding::OpenFundingError>>,
+	std::thread::JoinHandle<
+		Result<crate::host_logic::funding::FundingSession, super::funding::OpenFundingError>,
+	>,
 ) {
 	let platform = GatedFundingPlatform::new(services, Some(answer));
 	assert!(services.funding().install_platform(platform.clone()));
@@ -4683,6 +7163,144 @@ fn permission_prompts_name_the_requesting_product_and_execution_kind() {
 	assert_eq!(*platform.permission_prompt_products.lock().unwrap(), [product.clone(), product],);
 }
 
+fn jam_peers(genesis: [u8; 32]) -> v01::RemotePermissionRequest {
+	v01::RemotePermissionRequest { permission: v01::RemotePermission::JamPeers { genesis } }
+}
+
+fn jam_peers_not_granted() -> CallError<HostJamPeerTransportDialError> {
+	CallError::Domain(HostJamPeerTransportDialError::V1(
+		v01::HostJamPeerTransportDialError::NotGranted,
+	))
+}
+
+#[test]
+fn jam_peer_dials_follow_the_stored_decision_without_prompting() {
+	futures::executor::block_on(async {
+		let platform = stub_platform();
+		let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
+		for (genesis, status) in [
+			([0x11; 32], PermissionAuthorizationStatus::Authorized),
+			([0x22; 32], PermissionAuthorizationStatus::Denied),
+		] {
+			host.connection
+				.set_permission_authorization_status(
+					PermissionAuthorizationRequest::Remote(jam_peers(genesis)),
+					status,
+				)
+				.await
+				.unwrap();
+		}
+
+		assert_eq!(
+			(
+				host.connection.require_jam_peers([0x11; 32]).await,
+				host.connection.require_jam_peers([0x22; 32]).await,
+				platform.remote_permission_requests.lock().unwrap().clone(),
+			),
+			(Ok(()), Err(jam_peers_not_granted()), vec![]),
+		);
+	});
+}
+
+#[test]
+fn an_undetermined_genesis_prompts_once_per_execution() {
+	futures::executor::block_on(async {
+		let genesis = [0x35; 32];
+		let platform = Arc::new(StubPlatform {
+			remote_permission_decisions: Mutex::new(
+				[PermissionDecision::AllowOnce, PermissionDecision::AllowAlways].into(),
+			),
+			..Default::default()
+		});
+		// A light client dialing six validators at once is asked once, and a
+		// one-use answer covers the rest of the execution.
+		let first = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
+		let dials =
+			futures::future::join_all((0..6).map(|_| first.connection.require_jam_peers(genesis)))
+				.await;
+		assert_eq!(dials, vec![Ok(()); 6]);
+		assert_eq!(first.connection.require_jam_peers(genesis).await, Ok(()));
+
+		// The next execution holds no one-use grant, so it asks again; a
+		// lasting answer is persisted for the product and not asked again.
+		let second = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
+		assert_eq!(second.connection.require_jam_peers(genesis).await, Ok(()));
+		let third = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
+		assert_eq!(third.connection.require_jam_peers(genesis).await, Ok(()));
+
+		assert_eq!(
+			platform.remote_permission_requests.lock().unwrap().clone(),
+			vec![jam_peers(genesis), jam_peers(genesis)],
+		);
+	});
+}
+
+#[test]
+fn jam_peer_one_time_grant_is_revoked_by_canonical_permission_authority() {
+	futures::executor::block_on(async {
+		let genesis = [0x37; 32];
+		let platform = Arc::new(StubPlatform {
+			remote_permission_decisions: Mutex::new([PermissionDecision::AllowOnce].into()),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
+		assert_eq!(host.connection.require_jam_peers(genesis).await, Ok(()));
+
+		host.connection
+			.set_permission_authorization_status(
+				PermissionAuthorizationRequest::Remote(jam_peers(genesis)),
+				PermissionAuthorizationStatus::Denied,
+			)
+			.await
+			.unwrap();
+
+		assert_eq!(host.connection.require_jam_peers(genesis).await, Err(jam_peers_not_granted()));
+		assert_eq!(
+			platform.remote_permission_requests.lock().unwrap().clone(),
+			vec![jam_peers(genesis)],
+		);
+	});
+}
+
+#[test]
+fn each_genesis_is_a_separate_jam_peers_decision() {
+	futures::executor::block_on(async {
+		let (granted, refused) = ([0x35; 32], [0x36; 32]);
+		let platform = Arc::new(StubPlatform {
+			remote_permission_decisions: Mutex::new(
+				[PermissionDecision::AllowAlways, PermissionDecision::Deny].into(),
+			),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
+
+		assert_eq!(host.connection.require_jam_peers(granted).await, Ok(()));
+		// A grant for one chain says nothing about another: it prompts, and
+		// the refusal is persisted for that genesis alone.
+		assert_eq!(host.connection.require_jam_peers(refused).await, Err(jam_peers_not_granted()));
+		assert_eq!(host.connection.require_jam_peers(refused).await, Err(jam_peers_not_granted()));
+		assert_eq!(host.connection.require_jam_peers(granted).await, Ok(()));
+
+		let statuses = host
+			.connection
+			.permission_authorization_statuses(vec![
+				PermissionAuthorizationRequest::Remote(jam_peers(granted)),
+				PermissionAuthorizationRequest::Remote(jam_peers(refused)),
+			])
+			.await
+			.unwrap();
+		assert_eq!(
+			(platform.remote_permission_requests.lock().unwrap().clone(), statuses,),
+			(
+				vec![jam_peers(granted), jam_peers(refused)],
+				vec![
+					PermissionAuthorizationStatus::Authorized,
+					PermissionAuthorizationStatus::Denied,
+				],
+			),
+		);
+	});
+}
 #[test]
 fn navigate_to_rejects_invalid_input_without_prompting_or_calling_platform() {
 	let platform = stub_platform();
@@ -5381,6 +7999,78 @@ fn cancel_notification_delegates_host_id() {
 }
 
 #[test]
+fn notification_activation_unsupported_does_not_request_permission() {
+	use truapi::versioned::notifications::{
+		NotificationActivationAcknowledgeError, NotificationActivationAcknowledgeRequest,
+		NotificationActivationEventsError, NotificationActivationEventsRequest,
+	};
+
+	let platform = Arc::new(StubPlatform {
+		device_permission_decisions: Mutex::new([crate::platform::PermissionDecision::Deny].into()),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
+	let cx = CallContext::default();
+	let unsupported =
+		v01::GenericError { reason: "notification activation is unsupported".to_string() };
+
+	assert_eq!(
+		futures::executor::block_on(
+			host.activation_events(&cx, NotificationActivationEventsRequest::V1)
+		),
+		Err(CallError::Domain(NotificationActivationEventsError::V1(unsupported.clone())))
+	);
+	for sequence in [0, 1, u64::MAX] {
+		assert_eq!(
+			futures::executor::block_on(host.acknowledge_activation(
+				&cx,
+				NotificationActivationAcknowledgeRequest::V1(
+					v01::NotificationActivationAcknowledgeRequest { sequence }
+				),
+			)),
+			Err(CallError::Domain(NotificationActivationAcknowledgeError::V1(unsupported.clone())))
+		);
+	}
+	assert!(platform.device_permission_requests.lock().is_ok_and(|calls| calls.is_empty()));
+	assert!(platform.remote_permission_requests.lock().is_ok_and(|calls| calls.is_empty()));
+	assert!(platform.pushed_notifications.lock().is_ok_and(|calls| calls.is_empty()));
+	assert!(platform.cancelled_notifications.lock().is_ok_and(|calls| calls.is_empty()));
+}
+
+#[test]
+fn notification_activation_rejects_oversized_platform_batch() {
+	use truapi::versioned::notifications::NotificationActivationEventsRequest;
+
+	for count in [0, 32, 33] {
+		let platform = Arc::new(StubPlatform {
+			notification_activations: Some(v01::NotificationActivations {
+				events: (0..count)
+					.map(|sequence| v01::NotificationActivation {
+						sequence,
+						notification_id: 42,
+						route: "/inbox".to_string(),
+					})
+					.collect(),
+			}),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
+		let response =
+			futures::executor::block_on(host.activation_events(
+				&CallContext::default(),
+				NotificationActivationEventsRequest::V1,
+			));
+		if count > 32 {
+			assert!(matches!(response, Err(CallError::HostFailure { .. })));
+		} else {
+			assert!(response.is_ok());
+		}
+		assert!(platform.device_permission_requests.lock().is_ok_and(|calls| calls.is_empty()));
+		assert!(platform.remote_permission_requests.lock().is_ok_and(|calls| calls.is_empty()));
+	}
+}
+
+#[test]
 fn get_account_requires_session() {
 	let host =
 		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
@@ -5560,17 +8250,14 @@ fn get_account_other_product_skips_confirmation_for_a_blessed_product() {
 	);
 }
 
-/// Allow once covers the product's later disclosures without writing a decision.
+/// Allow once covers later reads in the same activation without saving a
+/// decision, as in release 0.30.
 #[test]
-fn get_account_allow_once_answers_later_disclosures_without_saving() {
+fn get_account_allow_once_covers_later_reads_without_saving_a_grant() {
 	futures::executor::block_on(async {
 		let platform = Arc::new(StubPlatform {
 			permission_confirmation_decisions: Mutex::new(
-				[
-					crate::platform::PermissionDecision::AllowOnce,
-					crate::platform::PermissionDecision::Deny,
-				]
-				.into(),
+				[crate::platform::PermissionDecision::AllowOnce].into(),
 			),
 			..Default::default()
 		});
@@ -5585,12 +8272,8 @@ fn get_account_allow_once_answers_later_disclosures_without_saving() {
 		let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
 			product_account_id: account_id("other.dot", 0),
 		});
-		let mut disclosed = Vec::new();
-		for _ in 0..3 {
-			let HostAccountGetResponse::V1(response) =
-				host.get_account(&CallContext::default(), request.clone()).await.unwrap();
-			disclosed.push(response.account.public_key);
-		}
+		let HostAccountGetResponse::V1(response) =
+			host.get_account(&CallContext::default(), request.clone()).await.unwrap();
 		let saved = platform
 			.read_core_storage(CoreStorageKey::product_account_access_authorization(
 				&ProductId::for_test("myapp.dot"),
@@ -5598,9 +8281,18 @@ fn get_account_allow_once_answers_later_disclosures_without_saving() {
 			))
 			.await
 			.unwrap();
+		let mut allowed = Vec::new();
+		for _ in 0..2 {
+			allowed.push(host.get_account(&CallContext::default(), request.clone()).await.is_ok());
+		}
 		assert_eq!(
-			(disclosed, saved, platform.account_access_reviews.lock().unwrap().len(),),
-			(vec![test_product_account_public("other.dot", 0).to_vec(); 3], None, 1,),
+			(
+				response.account.public_key,
+				saved,
+				allowed,
+				platform.account_access_reviews.lock().unwrap().len(),
+			),
+			(test_product_account_public("other.dot", 0).to_vec(), None, vec![true, true], 1,),
 		);
 	});
 }
@@ -5622,6 +8314,47 @@ fn get_account_derives_rfc0022_product_key() {
 	assert_eq!(
 		hex::encode(inner.account.public_key),
 		"1c1ae478b564572f806ffa6352b4273d612beb01610b19f4e5bf444521cd5b5c"
+	);
+}
+
+#[test]
+fn get_account_answers_when_host_storage_never_returns() {
+	// A host whose storage never answers must not be able to park the request.
+	// Resolving an own-product account reads the persisted subtree first, and
+	// that read is a host callback: without a deadline the call never settles,
+	// so the product waits forever with no response and no error frame
+	// (paritytech/dotli-community#271).
+	let host = ProductRuntimeHost::new(
+		Arc::new(StubPlatform { core_storage_pending: true, ..Default::default() }),
+		runtime_config("myapp.dot"),
+		crate::Spawner::for_test(),
+	);
+	host.test_session_state().set_session(sso_session_info());
+	let request = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
+		product_account_id: account_id("myapp.dot", 0),
+	});
+	// The caller's deadline is what bounds it; a short one keeps the test fast
+	// and proves the bound is the context's rather than a fixed sleep.
+	let mut cx = CallContext::default();
+	cx.set_timeout(std::time::Duration::from_millis(200));
+
+	let outcome = futures::executor::block_on(async {
+		use futures::{FutureExt, pin_mut};
+		let call = host.get_account(&cx, request).fuse();
+		let guard = futures_timer::Delay::new(std::time::Duration::from_secs(10)).fuse();
+		pin_mut!(call, guard);
+		futures::select! {
+			result = call => Some(result),
+			() = guard => None,
+		}
+	});
+
+	let Some(result) = outcome else {
+		panic!("get_account never answered a host whose storage does not return");
+	};
+	assert!(
+		result.is_err(),
+		"a host that cannot answer its own storage must not resolve an account"
 	);
 }
 
@@ -6188,7 +8921,7 @@ fn get_user_id_checks_identity_disclosure_before_username() {
 }
 
 #[test]
-fn get_user_id_reports_missing_username_after_identity_disclosure() {
+fn get_user_id_reports_lookup_unavailability_after_identity_disclosure() {
 	let platform =
 		Arc::new(StubPlatform { identity_disclosure_confirmed: true, ..Default::default() });
 	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
@@ -6203,11 +8936,129 @@ fn get_user_id_reports_missing_username_after_identity_disclosure() {
 
 	assert!(matches!(
 		err,
-		CallError::Domain(HostGetUserIdError::V1(
-			v01::HostGetUserIdError::Unknown { ref reason }
-		)) if reason == "No primary username for this session"
+		CallError::HostFailure { ref reason }
+			if reason.contains("username lookup unavailable")
 	));
 	assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn get_user_id_rejects_a_cached_name_after_owner_changes_during_consent() {
+	futures::executor::block_on(async {
+		let (release, gate) = futures::channel::oneshot::channel();
+		let platform = Arc::new(StubPlatform {
+			identity_disclosure_confirmed: true,
+			identity_disclosure_confirmation_gate: parking_lot::Mutex::new(Some(gate)),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
+		let original = session_info();
+		install_pairing_session(&host, original.clone());
+		let cx = CallContext::default();
+		let disclosure = host.get_user_id(&cx, HostGetUserIdRequest::V1);
+		futures::pin_mut!(disclosure);
+		assert!(futures::poll!(&mut disclosure).is_pending());
+		assert_eq!(platform.identity_disclosure_calls.load(Ordering::SeqCst), 1);
+		let mut replacement = original;
+		// Keep the root/session token, but change the trusted username owner.
+		replacement.identity_account_id = Some([0x99; 32]);
+		replacement.full_username = Some("Other Owner".to_string());
+		install_pairing_session(&host, replacement);
+		release.send(()).unwrap();
+		assert!(matches!(
+			disclosure.await,
+			Err(CallError::Domain(HostGetUserIdError::V1(v01::HostGetUserIdError::NotConnected)))
+		));
+	});
+}
+
+#[test]
+fn get_user_id_accepts_refreshed_names_for_the_same_pairing_identity() {
+	futures::executor::block_on(async {
+		let (release, gate) = futures::channel::oneshot::channel();
+		let platform = Arc::new(StubPlatform {
+			identity_disclosure_confirmed: true,
+			identity_disclosure_confirmation_gate: parking_lot::Mutex::new(Some(gate)),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new_compat(platform, crate::Spawner::for_test());
+		let mut session = session_info();
+		session.full_username = None;
+		session.lite_username = None;
+		install_pairing_session(&host, session.clone());
+		let cx = CallContext::default();
+		let disclosure = host.get_user_id(&cx, HostGetUserIdRequest::V1);
+		futures::pin_mut!(disclosure);
+		assert!(futures::poll!(&mut disclosure).is_pending());
+		session.full_username = Some("refreshed.dot".into());
+		install_pairing_session(&host, session);
+		release.send(()).unwrap();
+		let HostGetUserIdResponse::V1(response) = disclosure.await.unwrap();
+		assert_eq!(response.primary_username, "refreshed.dot");
+	});
+}
+
+#[test]
+fn get_user_id_local_consent_respects_product_and_account_revocation() {
+	for revoked_product in [Some("other.dot"), Some("seity.dot"), None] {
+		let (release, gate) = futures::channel::oneshot::channel();
+		let platform = Arc::new(StubPlatform {
+			identity_disclosure_confirmed: true,
+			identity_disclosure_confirmation_gate: parking_lot::Mutex::new(Some(gate)),
+			..Default::default()
+		});
+		let (host_config, _) = runtime_config("seity.dot");
+		let services = RuntimeServices::new(
+			platform as Arc<dyn Platform>,
+			host_config.host.host_info.clone(),
+			host_config.stack.clone(),
+			Spawner::for_test(),
+		);
+		let authority = SigningHost::new(services.clone(), None);
+		futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+			.unwrap();
+		let state = authority.session_state();
+		let mut session = state.current().unwrap();
+		session.full_username = Some("alice.dot".into());
+		state.set_session(session);
+		let host = product_runtime_for(services, authority.clone(), "seity.dot");
+		let cx = CallContext::default();
+		let mut disclosure = Box::pin(host.get_user_id(&cx, HostGetUserIdRequest::V1));
+		assert!(disclosure.as_mut().now_or_never().is_none());
+		revoke_contact_authority(&authority, revoked_product);
+		let result = if revoked_product == Some("other.dot") {
+			release.send(()).unwrap();
+			futures::executor::block_on(disclosure)
+		} else {
+			let result = futures::executor::block_on(disclosure);
+			assert!(release.send(()).is_err(), "revocation must drop the pending consent");
+			result
+		};
+		if revoked_product == Some("other.dot") {
+			let HostGetUserIdResponse::V1(response) = result.unwrap();
+			assert_eq!(response.primary_username, "alice.dot");
+		} else {
+			assert!(matches!(
+				result,
+				Err(CallError::Domain(HostGetUserIdError::V1(
+					v01::HostGetUserIdError::NotConnected
+				)))
+			));
+		}
+		let status =
+			futures::executor::block_on(host.connection.permission_authorization_status(
+				PermissionAuthorizationRequest::IdentityDisclosure,
+			))
+			.unwrap();
+		assert_eq!(
+			status,
+			if revoked_product == Some("other.dot") {
+				PermissionAuthorizationStatus::Authorized
+			} else {
+				PermissionAuthorizationStatus::NotDetermined
+			},
+		);
+	}
 }
 
 #[test]
@@ -7205,6 +10056,52 @@ fn resource_allocation_rejects_without_session() {
 		)) => assert_eq!(reason, "No active session"),
 		other => panic!("expected no-session resource allocation error, got {other:?}"),
 	}
+}
+
+#[test]
+fn resource_allocation_remembers_denial_without_provisioning() {
+	let platform = stub_platform();
+	let host = ProductRuntimeHost::new_compat(platform.clone(), crate::Spawner::for_test());
+	install_pairing_session(&host, session_info());
+	futures::executor::block_on(async {
+		let response = ResourceAllocation::request(
+			&host,
+			&CallContext::default(),
+			resource_allocation_request(),
+		)
+		.await
+		.unwrap();
+		assert_eq!(
+			response,
+			HostRequestResourceAllocationResponse::V1(v01::HostRequestResourceAllocationResponse {
+				outcomes: vec![v01::AllocationOutcome::Rejected; 2],
+			},)
+		);
+		for _ in 0..2 {
+			assert!(
+				ResourceAllocation::request(
+					&host,
+					&CallContext::default(),
+					resource_allocation_request(),
+				)
+				.await
+				.is_err()
+			);
+		}
+		assert_eq!(
+			host.connection
+				.permission_authorization_status(
+					crate::platform::PermissionAuthorizationRequest::StatementStoreAllowance {
+						derivation_index: None,
+					},
+				)
+				.await
+				.unwrap(),
+			crate::platform::PermissionAuthorizationStatus::Denied
+		);
+	});
+	assert_eq!(platform.resource_allocation_reviews.lock().unwrap().len(), 1);
+	assert!(platform.sent_rpc.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -9226,11 +12123,12 @@ const RAMP_MANIFEST: &str = r#"{"$v":1,"appVersion":[1,0,0],"kind":"worker","ent
 
 /// Offer `provider_id` as a funding provider publishing `manifest`.
 fn offer_provider(services: &Arc<RuntimeServices>, provider_id: &str, manifest: &str) {
-	services
-		.set_funding_providers(vec![crate::host_logic::funding_providers::FundingProviderEntry {
+	services.set_funding_providers(vec![
+		crate::host_logic::funding_providers::FundingProviderEntry {
 			product_id: ProductId::for_test(provider_id),
 			worker_manifest: Some(manifest.to_string()),
-		}]);
+		},
+	]);
 }
 
 /// A provider's worker connection, signed in.
@@ -10331,15 +13229,14 @@ fn quotes_resolve_row_by_row_and_a_silent_provider_times_out() {
 	let platform =
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_platform(platform.clone()));
-	services
-		.set_funding_providers(
-			["ramp.dot", "slow.dot"]
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-				})
-				.to_vec(),
-		);
+	services.set_funding_providers(
+		["ramp.dot", "slow.dot"]
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -10407,11 +13304,12 @@ fn quotes_resolve_row_by_row_and_a_silent_provider_times_out() {
 fn an_ask_without_a_country_takes_the_detected_one() {
 	let services = funding_services();
 	assert!(services.funding().install_platform(RecordingFundingPlatform::in_country("pt")));
-	services
-		.set_funding_providers(vec![crate::host_logic::funding_providers::FundingProviderEntry {
+	services.set_funding_providers(vec![
+		crate::host_logic::funding_providers::FundingProviderEntry {
 			product_id: ProductId::for_test("ramp.dot"),
 			worker_manifest: Some(RAMP_MANIFEST.to_string()),
-		}]);
+		},
+	]);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -10454,15 +13352,14 @@ fn the_quote_list_marks_the_best_and_refreshes_until_a_provider_is_chosen() {
 	let platform =
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_platform(platform.clone()));
-	services
-		.set_funding_providers(
-			["ramp.dot", "cheap.dot"]
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-				})
-				.to_vec(),
-		);
+	services.set_funding_providers(
+		["ramp.dot", "cheap.dot"]
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -10574,11 +13471,12 @@ fn a_provider_listed_while_quotes_are_watched_is_asked_at_once() {
 			.is_some_and(|rows| rows.is_empty())),
 		"no provider listed yet"
 	);
-	services
-		.set_funding_providers(vec![crate::host_logic::funding_providers::FundingProviderEntry {
+	services.set_funding_providers(vec![
+		crate::host_logic::funding_providers::FundingProviderEntry {
 			product_id: ProductId::for_test("ramp.dot"),
 			worker_manifest: Some(RAMP_MANIFEST.to_string()),
-		}]);
+		},
+	]);
 
 	let rows = shown_when(&services, &intent, |rows| {
 		rows.iter()
@@ -10642,15 +13540,14 @@ fn auto_start_session() -> (Arc<RuntimeServices>, Arc<RecordingFundingPlatform>,
 		RecordingFundingPlatform::answering(crate::platform::FundingPresentOutcome::Started);
 	assert!(services.funding().install_feed(platform.clone()));
 	assert!(services.funding().install_platform(platform.clone()));
-	services
-		.set_funding_providers(
-			["ramp.dot", "slow.dot"]
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-				})
-				.to_vec(),
-		);
+	services.set_funding_providers(
+		["ramp.dot", "slow.dot"]
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -11017,8 +13914,7 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 		product_id: ProductId::for_test(provider_id),
 		worker_manifest: Some(RAMP_MANIFEST.to_string()),
 	};
-	services
-		.set_funding_providers(vec![entry("ramp.dot"), entry("other.dot")]);
+	services.set_funding_providers(vec![entry("ramp.dot"), entry("other.dot")]);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -11074,17 +13970,16 @@ fn quotes_ask_providers_routing_the_rail_and_learn_what_they_serve() {
 			.replace(r#""assets":["EUR"]}"#, r#""assets":["EUR"],"countries":["DE"]}"#);
 		let crypto_only =
 			RAMP_MANIFEST.replace(r#"{"mode":"CARD","directions":["In"],"assets":["EUR"]},"#, "");
-		services
-			.set_funding_providers(vec![
-				crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test("ramp.dot"),
-					worker_manifest: Some(germany_only),
-				},
-				crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test("chain.dot"),
-					worker_manifest: Some(crypto_only),
-				},
-			]);
+		services.set_funding_providers(vec![
+			crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test("ramp.dot"),
+				worker_manifest: Some(germany_only),
+			},
+			crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test("chain.dot"),
+				worker_manifest: Some(crypto_only),
+			},
+		]);
 		let intent = futures::executor::block_on(services.open_funding(
 			None,
 			new_intent(),
@@ -11802,15 +14697,83 @@ fn product_account_source() -> v01::PaymentTopUpSource {
 	v01::PaymentTopUpSource::ProductAccount { derivation_index: v01::DerivationIndex::Index(0) }
 }
 
+fn paired_top_up_host(
+	result: crate::host_internal::sso_messages::PaymentTopUpResponse,
+) -> (ProductRuntimeHost<RemoteAccountHolder>, Arc<StubPlatform>) {
+	let session = sso_session_info();
+	let platform = Arc::new(StubPlatform {
+		sso_response_script: Some(sso_success_response_script(
+			&session,
+			RemoteMessage {
+				message_id: "wallet-top-up".to_string(),
+				data: RemoteMessageData::V1(v1::RemoteMessage::PaymentTopUpResponse(Response {
+					responding_to: "top-up".to_string(),
+					payload: result,
+				})),
+			},
+		)),
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(
+		platform.clone(),
+		runtime_config("wallet.dot"),
+		crate::Spawner::for_test(),
+	);
+	install_pairing_session(&host, session);
+	(host, platform)
+}
+
+/// A paired wallet may predate v0.2, so without a funding session the
+/// authority receives the v0.1 request every wallet decodes.
+#[test]
+fn a_top_up_without_an_installed_engine_reaches_the_paired_authority() {
+	let (host, platform) = paired_top_up_host(Ok(()));
+	top_up(&host, 1_000, product_account_source()).expect("top-up accepted");
+	let message = submitted_remote_message(&platform, &sso_session_info());
+	let RemoteMessageData::V1(v1::RemoteMessage::PaymentTopUpRequest(request)) = message.data
+	else {
+		panic!("expected authority top-up request");
+	};
+	assert_eq!(request.calling_product_id, ProductId::for_test("wallet.dot"));
+	let truapi::versioned::payment::HostPaymentTopUpRequest::V1(payload) = &request.payload else {
+		panic!("a paired wallet must receive the v0.1 request");
+	};
+	assert_eq!(payload.amount, 1_000);
+	assert_eq!(payload.id, [7; 32]);
+	assert_eq!(payload.source, product_account_source());
+}
+
+// Without an installed engine, source validation belongs to the funding
+// authority. Its typed refusal survives the paired boundary.
+#[test]
+fn a_top_up_preserves_the_authoritys_invalid_source_refusal() {
+	let sources = [
+		v01::PaymentTopUpSource::Coins { sr25519_secret_keys: Vec::new() },
+		v01::PaymentTopUpSource::PrivateKey { sr25519_secret_key: [0xff; 64] },
+		v01::PaymentTopUpSource::Coins { sr25519_secret_keys: vec![[0xff; 64]] },
+	];
+	let refused = sources.map(|source| {
+		let (host, _) =
+			paired_top_up_host(Err(crate::host_internal::sso_messages::PaymentTopUpError(
+				v01::HostPaymentTopUpError::InvalidSource,
+			)));
+		top_up(&host, 1_000, source)
+	});
+	let invalid = || {
+		Err(CallError::Domain(truapi::versioned::payment::HostPaymentTopUpError::V2(
+			truapi::latest::HostPaymentTopUpError::InvalidSource,
+		)))
+	};
+	assert_eq!(refused, [invalid(), invalid(), invalid()]);
+}
+
 #[test]
 fn a_top_up_reaches_the_host_engine_scoped_to_its_product() {
 	let services = payment_services();
 	let engine = Arc::new(RecordingTopUpPlatform::default());
 	assert!(services.install_top_up_platform(engine.clone()));
-
 	top_up(&payment_host(&services, "wallet.dot", true), 1_000, product_account_source())
 		.expect("top-up accepted");
-
 	let started = engine.started.lock().expect("started mutex poisoned").clone();
 	let host_id = started[0].1.id;
 	assert_ne!(host_id, [7; 32]);
@@ -11829,9 +14792,6 @@ fn a_top_up_reaches_the_host_engine_scoped_to_its_product() {
 	);
 }
 
-// A source the host cannot spend is refused in the core rather than handed to
-// the host: a coin source with no coins can never claim anything, and a key
-// that is not a usable sr25519 secret cannot be spent.
 #[test]
 fn a_top_up_from_an_unusable_source_is_refused_before_the_host_sees_it() {
 	let services = payment_services();
@@ -11843,9 +14803,7 @@ fn a_top_up_from_an_unusable_source_is_refused_before_the_host_sees_it() {
 		v01::PaymentTopUpSource::PrivateKey { sr25519_secret_key: [0xff; 64] },
 		v01::PaymentTopUpSource::Coins { sr25519_secret_keys: vec![[0xff; 64]] },
 	];
-
 	let refused = sources.map(|source| top_up(&host, 1_000, source));
-
 	let invalid = || {
 		Err(CallError::Domain(truapi::versioned::payment::HostPaymentTopUpError::V2(
 			truapi::latest::HostPaymentTopUpError::InvalidSource,
@@ -11853,7 +14811,7 @@ fn a_top_up_from_an_unusable_source_is_refused_before_the_host_sees_it() {
 	};
 	assert_eq!(
 		(refused, engine.started.lock().expect("started mutex poisoned").len()),
-		([invalid(), invalid(), invalid()], 0)
+		([invalid(), invalid(), invalid()], 0),
 	);
 }
 
@@ -13121,15 +16079,14 @@ fn a_session_ended_while_workers_start_lets_its_worker_go() {
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	let first = served_session(&before, 10);
-	before
-		.set_funding_providers(
-			["ramp.dot", "other.dot"]
-				.map(|provider| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(provider),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-				})
-				.to_vec(),
-		);
+	before.set_funding_providers(
+		["ramp.dot", "other.dot"]
+			.map(|provider| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(provider),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.to_vec(),
+	);
 	let second = futures::executor::block_on(before.open_funding(
 		None,
 		new_intent(),
@@ -13537,16 +16494,15 @@ fn an_ask_holds_a_bounded_number_of_workers_at_once() {
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	let providers: Vec<String> = (0..12).map(|index| format!("ramp{index}.dot")).collect();
-	services
-		.set_funding_providers(
-			providers
-				.iter()
-				.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
-					product_id: ProductId::for_test(product_id),
-					worker_manifest: Some(RAMP_MANIFEST.to_string()),
-				})
-				.collect(),
-		);
+	services.set_funding_providers(
+		providers
+			.iter()
+			.map(|product_id| crate::host_logic::funding_providers::FundingProviderEntry {
+				product_id: ProductId::for_test(product_id),
+				worker_manifest: Some(RAMP_MANIFEST.to_string()),
+			})
+			.collect(),
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -13887,7 +16843,8 @@ fn provider_frames_report_their_lifecycle() {
 			)
 		})
 		.collect();
-	let row = |name: &str, target: &str, value| (format!("truapi.funding.{name}"), text(target), value);
+	let row =
+		|name: &str, target: &str, value| (format!("truapi.funding.{name}"), text(target), value);
 	assert_eq!(
 		frames,
 		[

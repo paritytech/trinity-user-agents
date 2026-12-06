@@ -6,8 +6,10 @@ use super::{
 	authority::{
 		AccountCaller, AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation,
 		Allowance, AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
-		CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest, SignRawAuthorityRequest,
-		StatementStoreAllowanceKey, SubtreeResolution,
+		CreateTransactionAuthorityRequest, PaymentTopUpAuthorityError,
+		ProductDeviceChatAuthorityError, ProductDeviceChatAuthorityRequest,
+		SignPayloadAuthorityRequest, SignRawAuthorityRequest, StatementStoreAllowanceKey,
+		SubtreeResolution, WalletServices,
 	},
 	host_grants::{HostGrantGuard, HostGrantStore},
 	product_consent::ProductConsent,
@@ -65,6 +67,9 @@ pub struct HostAccounts<H: AccountHolder> {
 	ring_resolver: Arc<dyn RingResolver>,
 	ring_vrf_registry: Arc<RingVrfRegistryStore>,
 	consent: Arc<ProductConsent>,
+	/// The role's wallet operations, installed once after the role is built.
+	/// Weak, because the role owns these accounts.
+	wallet_services: std::sync::OnceLock<std::sync::Weak<dyn WalletServices>>,
 	#[cfg(feature = "test-host")]
 	resource_controls: Arc<super::test_resource_controls::TestResourceControls>,
 }
@@ -94,9 +99,120 @@ impl<H: AccountHolder> HostAccounts<H> {
 			ring_resolver,
 			ring_vrf_registry,
 			consent,
+			wallet_services: std::sync::OnceLock::new(),
 			#[cfg(feature = "test-host")]
 			resource_controls,
 		}
+	}
+
+	/// Install the role's wallet operations. Set-once; returns whether this
+	/// call installed them.
+	pub fn install_wallet_services(&self, services: std::sync::Weak<dyn WalletServices>) -> bool {
+		self.wallet_services.set(services).is_ok()
+	}
+
+	fn wallet_services(&self) -> Option<Arc<dyn WalletServices>> {
+		self.wallet_services.get().and_then(std::sync::Weak::upgrade)
+	}
+
+	/// The store of this host's kept grants.
+	pub(crate) fn grants(&self) -> &Arc<HostGrantStore> {
+		&self.grants
+	}
+
+	/// The revision kept grants are read under. Work that began under an
+	/// older revision fails once a product reset, lock or session change
+	/// advanced it.
+	pub fn grant_revision(&self) -> u64 {
+		self.grants.lifecycle().revision()
+	}
+
+	/// Whether asynchronous work still belongs to the selected wallet session.
+	pub fn session_is_current(&self, session: &AuthoritySession) -> bool {
+		self.holder.require_current_session(session).is_ok()
+	}
+
+	/// Whether `product_id`'s pending operation survived wallet and product
+	/// resets since `revision` was read.
+	pub fn grant_is_current(
+		&self,
+		session: &AuthoritySession,
+		revision: u64,
+		product_id: &ProductId,
+	) -> bool {
+		self.hold_session(session).is_ok_and(|(lifecycle, _)| {
+			lifecycle.require_product_revision(revision, product_id).is_ok()
+		})
+	}
+
+	/// See [`WalletServices::chat_session_granted`].
+	pub fn chat_session_granted(&self, session: &AuthoritySession, product_id: &ProductId) -> bool {
+		self.wallet_services()
+			.is_some_and(|services| services.chat_session_granted(session, product_id))
+	}
+
+	/// See [`WalletServices::refresh_session_identity`].
+	pub async fn refresh_session_identity(&self) -> Result<Option<AuthoritySession>, String> {
+		match self.wallet_services() {
+			Some(services) => services.refresh_session_identity().await,
+			None => Ok(self.current_session()),
+		}
+	}
+
+	/// See [`WalletServices::statement_allowance_withdrawn`].
+	pub async fn statement_allowance_withdrawn(
+		&self,
+		product_id: &ProductId,
+		derivation_index: Option<&api::DerivationIndex>,
+	) -> Result<(), AuthorityError> {
+		match self.wallet_services() {
+			Some(services) => {
+				services.statement_allowance_withdrawn(product_id, derivation_index).await
+			},
+			None => Ok(()),
+		}
+	}
+
+	/// See [`WalletServices::product_device_chat`].
+	pub async fn product_device_chat(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: ProductDeviceChatAuthorityRequest,
+	) -> Result<api::HostProductDeviceChatResponse, ProductDeviceChatAuthorityError> {
+		let services =
+			self.wallet_services().ok_or(ProductDeviceChatAuthorityError::Disconnected)?;
+		services.product_device_chat(cx, session, request).await
+	}
+
+	/// See [`WalletServices::payment_top_up`].
+	pub async fn payment_top_up(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: crate::host_internal::sso_messages::PaymentTopUpRequest,
+	) -> Result<(), PaymentTopUpAuthorityError> {
+		let services = self.wallet_services().ok_or(AuthorityError::Disconnected)?;
+		services.payment_top_up(cx, session, request).await
+	}
+
+	/// See [`WalletServices::profile_disclosure_changed`].
+	pub fn profile_disclosure_changed(&self, session: &AuthoritySession) {
+		if let Some(services) = self.wallet_services() {
+			services.profile_disclosure_changed(session);
+		}
+	}
+
+	/// See [`WalletServices::contact_username`].
+	pub async fn contact_username(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+		peer_identity: [u8; 32],
+	) -> Option<String> {
+		self.wallet_services()?
+			.contact_username(session, product_id, peer_identity)
+			.await
 	}
 
 	/// This runtime's account-access decisions and operation reviews.
@@ -173,9 +289,10 @@ impl<H: AccountHolder> HostAccounts<H> {
 		&self,
 		session: &AuthoritySession,
 		revision: u64,
+		product_id: &ProductId,
 	) -> Result<HostGrantGuard<'_>, AuthorityError> {
 		let (lifecycle, _) = self.hold_session(session)?;
-		lifecycle.require_revision(revision)?;
+		lifecycle.require_product_revision(revision, product_id)?;
 		Ok(lifecycle)
 	}
 
@@ -207,9 +324,19 @@ impl<H: AccountHolder> HostAccounts<H> {
 				&product.product_id,
 				owner,
 				connection.platform.as_ref(),
+				|| self.session_is_current(&session),
 			);
-			match super::until_cancelled(cx, access).await?.map_err(|err| {
-				AuthorityError::ConfirmationFailed(api::GenericError { reason: err.to_string() })
+			let decision = super::until_cancelled(cx, access).await;
+			// Session withdrawal takes precedence over a prompt's cancellation or
+			// failure, including reactivation of the same wallet.
+			if !self.session_is_current(&session) {
+				return Err(AuthorityError::Disconnected);
+			}
+			match decision?.map_err(|err| match err {
+				super::product_consent::AccountAccessError::Superseded => AuthorityError::Rejected,
+				err => AuthorityError::ConfirmationFailed(api::GenericError {
+					reason: err.to_string(),
+				}),
 			})? {
 				PermissionAuthorizationStatus::Authorized => {},
 				PermissionAuthorizationStatus::Denied |
@@ -299,15 +426,24 @@ impl<H: AccountHolder> HostAccounts<H> {
 		confirm: Option<(&ProductConnection, UserConfirmationReview)>,
 	) -> Result<[u8; 32], AuthorityError> {
 		let (current, revision) = self.grant_session(session)?;
-		if let Some(key) = self.grants.known_product_subtree(&current, product_id).await {
+		// Both lookups wait on host callbacks, so the call's deadline bounds them:
+		// a host whose storage never answers must not park the request
+		// (paritytech/dotli-community#271).
+		let cx = super::remote_authority_context(cx);
+		let known = super::remote_authority_call(&cx, async {
+			Ok::<_, AuthorityError>(self.grants.known_product_subtree(&current, product_id).await)
+		})
+		.await?;
+		if let Some(key) = known {
 			self.holder.require_current_session(session)?;
 			return Ok(key);
 		}
-		let cx = super::remote_authority_context(cx);
-		let resolution = self
-			.holder
-			.product_subtree_public_key(local_invocation(&cx, session, product), product_id)
-			.await?;
+		let resolution = super::remote_authority_call(
+			&cx,
+			self.holder
+				.product_subtree_public_key(local_invocation(&cx, session, product), product_id),
+		)
+		.await?;
 		if let Some((connection, review)) = confirm &&
 			matches!(resolution, SubtreeResolution::Ask(_))
 		{
@@ -367,12 +503,28 @@ impl<H: AccountHolder> HostAccounts<H> {
 			},
 			Err(error) => return Err(error),
 		}
+		self.allocate_confirmed_resources(cx, session, revision, product, request).await
+	}
+
+	/// Allocate resources the user already confirmed, then retain each issued
+	/// grant for the selected session.
+	///
+	/// `revision` is the grant revision read before the confirmation, so a
+	/// reset or session change while it was open fails `Disconnected`.
+	pub async fn allocate_confirmed_resources(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		revision: u64,
+		product: &ProductContext,
+		request: api::HostRequestResourceAllocationRequest,
+	) -> Result<api::HostRequestResourceAllocationResponse, AuthorityError> {
 		let cx = super::remote_authority_context_with_default(
 			cx,
 			super::RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		);
 		super::remote_authority_call(&cx, async {
-			self.hold_grant(session, revision)?;
+			self.hold_grant(session, revision, &product.product_id)?;
 			#[cfg(feature = "test-host")]
 			if self.resource_controls.grants_allowances_unchecked() {
 				// Nothing is allocated and no proof is built: a suite in this mode
@@ -466,7 +618,11 @@ impl<H: AccountHolder> HostAccounts<H> {
 					)
 					.await
 			},
-			AccountGrant::SmartContract => Ok(()),
+			// Nothing to keep; the allocation still answers only if this
+			// product was not reset while it was made.
+			AccountGrant::SmartContract | AccountGrant::ProductStatementStore => {
+				self.hold_grant(session, revision, &product.product_id).map(drop)
+			},
 		}
 	}
 
@@ -696,7 +852,13 @@ impl<H: AccountHolder> HostAccounts<H> {
 		let grant = self.grants.auto_signing_key(&current, &product.product_id).await?;
 		self.holder.require_current_session(session)?;
 		let product_id = &product.product_id;
-		Ok(grant.map(|grant| KeptSigningKey { accounts: self, session, product_id, grant, account }))
+		Ok(grant.map(|grant| KeptSigningKey {
+			accounts: self,
+			session,
+			product_id,
+			grant,
+			account,
+		}))
 	}
 
 	/// Sign with a kept product key, or confirm with the user and ask the holder.
@@ -1049,7 +1211,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			return Err(RingVrfError::KeyNotInRing);
 		}
 		let vrf = vrf::load().await?;
-		let _lifecycle = self.hold_grant(session, revision)?;
+		let _lifecycle = self.hold_grant(session, revision, &handle.dot_ns_identifier)?;
 		let entropy = Zeroizing::new(derive_ring_vrf_entropy_from_domain(
 			grant.ring_vrf_domain_entropy(),
 			&handle.derivation_index,
@@ -1084,7 +1246,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 					.await?
 			{
 				self.ring_resolver.validate(&request.ring_location).await?;
-				let _lifecycle = self.hold_grant(session, revision)?;
+				let _lifecycle = self.hold_grant(session, revision, &product.product_id)?;
 				let context = context_bytes(&request.context);
 				return Ok(api::ContextualAlias {
 					alias: vrf.alias(&entropy, &context)?.to_vec(),
@@ -1109,6 +1271,14 @@ impl<H: AccountHolder> HostAccounts<H> {
 	) -> Result<api::HostAccountCreateProofResponse, RingVrfError> {
 		let revision = self.grants.lifecycle().revision();
 		let cx = &super::remote_authority_context(cx);
+		// Only the reserved Lite handle skips the manifest check here. The holder
+		// still requires a migrated registry key, own context and consent.
+		if is_legacy_lite_handle(&request.key_handle) {
+			return super::remote_authority_call(cx, async {
+				self.holder.create_proof(local_invocation(cx, session, product), request).await
+			})
+			.await;
+		}
 		let (handle, access) =
 			self.require_ring_vrf_key_access(cx, product, &request.key_handle).await?;
 		super::remote_authority_call(cx, async {
@@ -1134,7 +1304,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 				// grant use, lock and wallet switch for the whole proof.
 				let (proof, alias) =
 					create_proof(&vrf, &entropy, &resolved, &context, &request.message)?;
-				self.hold_grant(session, revision)?;
+				self.hold_grant(session, revision, &handle.dot_ns_identifier)?;
 				return Ok(api::HostAccountCreateProofResponse {
 					proof,
 					contextual_alias: api::ContextualAlias { context, alias: alias.to_vec() },
@@ -1167,7 +1337,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			self.ring_resolver.validate(&request.ring).await?;
 			let vrf = vrf::load().await?;
 			let public_key = {
-				let _lifecycle = self.hold_grant(session, revision)?;
+				let _lifecycle = self.hold_grant(session, revision, &product.product_id)?;
 				let entropy = Zeroizing::new(derive_ring_vrf_entropy_from_domain(
 					grant.ring_vrf_domain_entropy(),
 					&request.index,
@@ -1228,7 +1398,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			if let Some((entropy, vrf)) =
 				self.local_ring_vrf_entropy(session, &handle, None).await?
 			{
-				let _lifecycle = self.hold_grant(session, revision)?;
+				let _lifecycle = self.hold_grant(session, revision, &handle.dot_ns_identifier)?;
 				return vrf.sign(&entropy, &request.message);
 			}
 			self.holder.ring_vrf_sign(local_invocation(cx, session, product), request).await
@@ -1277,6 +1447,16 @@ fn local_invocation<'a>(
 	product: &'a ProductContext,
 ) -> AccountInvocation<'a> {
 	AccountInvocation { call: cx, session, caller: AccountCaller::Local { product } }
+}
+
+/// Whether `handle` is the reserved Lite personhood key, index 1 of the
+/// personhood product on a dotNS network, which predates manifest grants.
+fn is_legacy_lite_handle(handle: &api::ProductAccountId) -> bool {
+	handle.derivation_index == api::DerivationIndex::Index(1) &&
+		crate::platform::DOTNS_TLDS.iter().any(|tld| {
+			handle.dot_ns_identifier ==
+				crate::host_logic::product_account::personhood_product_id(tld)
+		})
 }
 
 #[cfg(test)]

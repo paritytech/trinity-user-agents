@@ -1,5 +1,23 @@
 # @parity/truapi-host
 
+## Unreleased
+
+### Patch Changes
+
+- Integrate TrUAPI 0.30 while retaining Epoca Chat, Profile, Coinage, PGAS and
+  JAM peer transport. Migrate authenticated Epoca 0.26 core-storage keys and
+  retire experimental permission decisions so those capabilities request fresh
+  consent; released permission identifiers remain unchanged.
+
+- Keep monitoring accepted Lite username claims until chain ownership is confirmed
+  or the wallet activation is disposed. Recover from transient chain-read failures
+  without resubmitting registration or reporting a fixed polling cutoff as failure.
+- Preserve per-product game reminder callbacks across the worker boundary, and
+  keep test-host resource/preimage policy changes from invalidating the active
+  local identity or interrupting an in-flight Lite username claim.
+- Integrate the 0.26 role-specific runtime contracts while retaining native Chat,
+  local identity, receiving, and session teardown protections. Signing-host subtree
+  keys are derived synchronously; pairing-host key requests remain asynchronous.
 ## 0.33.0
 
 ### Major Changes
@@ -1093,7 +1111,6 @@
 - Updated dependencies [de343d4]
 - Updated dependencies [3ef2191]
   - @parity/truapi@0.22.0
-
 ## 0.21.0
 
 ### Minor Changes
@@ -1148,7 +1165,6 @@
 - Updated dependencies [5a9f4b9]
 - Updated dependencies [cf1702f]
   - @parity/truapi@0.21.0
-
 ## 0.20.0
 
 ### Patch Changes

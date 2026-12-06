@@ -384,6 +384,7 @@ fn scripted_registration_with(
 	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
 	let ring = RingParams {
 		collection: PersonhoodCollection::LitePeople,
+		key_index: 0,
 		members: vec![proof::member_key_now(entropy)],
 		exponent: 9,
 		ring_index: 0,
@@ -425,6 +426,7 @@ fn pooled_memberships() -> [RingParams; 2] {
 		};
 		RingParams {
 			collection,
+			key_index: 0,
 			members: vec![proof::member_key_now(entropy)],
 			exponent: 9,
 			ring_index: 0,
@@ -980,6 +982,7 @@ fn a_full_table_replaces_the_oldest_replaceable_slot() {
 	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
 	let ring = RingParams {
 		collection: PersonhoodCollection::LitePeople,
+		key_index: 0,
 		members: vec![proof::member_key_now(entropy)],
 		exponent: 9,
 		ring_index: 0,
@@ -1034,6 +1037,7 @@ fn a_duplicate_submit_retry_does_not_take_over_a_second_slot() {
 	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
 	let ring = RingParams {
 		collection: PersonhoodCollection::LitePeople,
+		key_index: 0,
 		members: vec![proof::member_key_now(entropy)],
 		exponent: 9,
 		ring_index: 0,
@@ -1089,6 +1093,7 @@ fn a_refused_takeover_is_named() {
 	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
 	let ring = RingParams {
 		collection: PersonhoodCollection::LitePeople,
+		key_index: 0,
 		members: vec![proof::member_key_now(entropy)],
 		exponent: 9,
 		ring_index: 0,
@@ -1134,6 +1139,7 @@ fn a_full_table_within_the_cooldown_still_fails() {
 	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
 	let ring = RingParams {
 		collection: PersonhoodCollection::LitePeople,
+		key_index: 0,
 		members: vec![proof::member_key_now(entropy)],
 		exponent: 9,
 		ring_index: 0,

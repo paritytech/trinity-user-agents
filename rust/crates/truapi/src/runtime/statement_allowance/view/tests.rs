@@ -24,6 +24,7 @@ fn no_argument_call_uses_the_metadata_id_and_unwraps_the_dispatch_result() {
 		"Resources",
 		"get_lite_stmt_store_slots_per_period",
 		id,
+		None,
 	))
 	.unwrap();
 
@@ -49,7 +50,9 @@ fn a_dispatch_failure_is_not_mistaken_for_an_output() {
 		)
 	));
 
-	let error = decode_response("Resources", "get_value", response).unwrap_err().to_string();
+	let error = ViewFunctionError::decode_response("Resources", "get_value", response)
+		.unwrap_err()
+		.to_string();
 
 	assert!(error.contains("dispatch failed: NotImplemented"), "{error}");
 }
@@ -68,6 +71,7 @@ fn successful_reads_are_cached() {
 		&metadata,
 		"Resources",
 		"get_stmt_store_slots_per_period",
+		None,
 	))
 	.unwrap();
 	let second = futures::executor::block_on(read_u32(
@@ -75,6 +79,7 @@ fn successful_reads_are_cached() {
 		&metadata,
 		"Resources",
 		"get_stmt_store_slots_per_period",
+		None,
 	))
 	.unwrap();
 
@@ -98,6 +103,7 @@ fn failed_reads_are_not_cached() {
 			&metadata,
 			"Resources",
 			"get_stmt_store_replacement_cooldown",
+			None,
 		))
 		.is_err()
 	);
@@ -106,6 +112,7 @@ fn failed_reads_are_not_cached() {
 		&metadata,
 		"Resources",
 		"get_stmt_store_replacement_cooldown",
+		None,
 	))
 	.unwrap();
 
@@ -125,4 +132,35 @@ fn support_requires_a_no_argument_unsigned_view() {
 
 	assert!(!supports_resource_u32(&metadata, "get_stmt_store_slots_per_period",));
 	assert!(supports_resource_u32(&metadata, "get_lite_stmt_store_slots_per_period",));
+}
+
+#[test]
+fn pinned_policy_reads_bypass_best_head_cache() {
+	let mut metadata = Metadata::decode(FIXTURE_V16).unwrap();
+	let definition = metadata.view_function("Resources", "current_stmt_store_period").unwrap();
+	metadata.insert_view_function("Resources", "get_stmt_store_slots_per_period", definition);
+	let best = response(Ok(7u32.encode()));
+	let pinned = response(Ok(9u32.encode()));
+	let scripted = ScriptedRpc::new([best.as_str(), pinned.as_str()]);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
+	assert_eq!(
+		futures::executor::block_on(read_resource_u32(
+			&rpc,
+			&metadata,
+			"get_stmt_store_slots_per_period",
+		))
+		.unwrap(),
+		7
+	);
+	assert_eq!(
+		futures::executor::block_on(read_resource_u32_at(
+			&rpc,
+			&metadata,
+			"get_stmt_store_slots_per_period",
+			"0x42",
+		))
+		.unwrap(),
+		9
+	);
+	assert!(scripted.calls()[1].1.ends_with(",\"0x42\"]"));
 }

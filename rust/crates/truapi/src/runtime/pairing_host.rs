@@ -7,17 +7,26 @@ use std::sync::Arc;
 
 use super::{
 	AccountHolder, HostAccounts, HostRole, HostSession, RemoteAccountHolder,
+	authority::{
+		AuthoritySession, PaymentTopUpAuthorityError, ProductDeviceChatAuthorityError,
+		ProductDeviceChatAuthorityRequest, WalletServices,
+	},
 	host_grants::{GrantBarrier, HostGrantStore},
 	product_consent::ProductConsent,
+	remote_account_holder::forward,
 	ring_vrf_registry::RingVrfRegistryStore,
 	services::RuntimeServices,
 	signing_host::ring_vrf::ChainRingResolver,
 	sso_request_service::{PairedSessionOwner, SsoRequestService},
 };
 use crate::{
+	host_internal::sso_messages::{
+		PaymentTopUpRequest, ProductRequest, SsoProductDeviceChatOperation,
+	},
 	host_logic::session::{SessionInfo, SessionState},
 	platform::{PairingHostConfig, ProductId},
 };
+use truapi::{CallContext, latest};
 
 /// The paired session's kept grants and Allow once answers, as the session
 /// service changes them.
@@ -83,7 +92,7 @@ impl PairingHost {
 	pub fn new(services: Arc<RuntimeServices>, host_config: PairingHostConfig) -> Arc<Self> {
 		let platform = services.platform.clone();
 		let session_state = SessionState::new();
-		let consent = Arc::new(ProductConsent::new(platform.clone()));
+		let consent = Arc::new(ProductConsent::new(platform.clone(), services.permissions.clone()));
 		let grants = Arc::new(HostGrantStore::new(
 			platform.clone(),
 			RemoteAccountHolder::GRANT_KEEPING,
@@ -110,6 +119,10 @@ impl PairingHost {
 			#[cfg(feature = "test-host")]
 			Arc::default(),
 		));
+		// The accounts' own holder keeps the session alive, so these services
+		// last as long as the accounts do, without a cycle back to them.
+		let wallet_services: Arc<dyn WalletServices> = session.clone();
+		accounts.install_wallet_services(Arc::downgrade(&wallet_services));
 		Arc::new(Self { accounts, session })
 	}
 
@@ -131,5 +144,43 @@ impl PairingHost {
 	/// Clear one product's grants and Allow once answers, keeping the session and other products.
 	pub async fn clear_product_state(&self, product_id: &ProductId) -> Result<(), String> {
 		self.accounts.clear_product_state(product_id).await
+	}
+}
+
+/// Chat and top-up run on the paired wallet; the paired session forwards them
+/// and the host keeps no Chat state of its own.
+#[async_trait::async_trait]
+impl WalletServices for SsoRequestService {
+	async fn refresh_session_identity(&self) -> Result<Option<AuthoritySession>, String> {
+		self.refresh_current_session_identity().await
+	}
+
+	async fn product_device_chat(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: ProductDeviceChatAuthorityRequest,
+	) -> Result<latest::HostProductDeviceChatResponse, ProductDeviceChatAuthorityError> {
+		let request = ProductRequest {
+			calling_product_id: request.calling_product_id,
+			payload: SsoProductDeviceChatOperation::V3(request.operation),
+		};
+		let truapi::versioned::account::HostProductDeviceChatResponse::V2(response) =
+			forward(self, cx, session, request).await?.map_err(|error| {
+				let truapi::versioned::account::HostProductDeviceChatError::V1(error) = error;
+				ProductDeviceChatAuthorityError::Domain(error)
+			})?;
+		Ok(response)
+	}
+
+	async fn payment_top_up(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: PaymentTopUpRequest,
+	) -> Result<(), PaymentTopUpAuthorityError> {
+		forward(self, cx, session, request)
+			.await?
+			.map_err(|error| PaymentTopUpAuthorityError::Domain(error.0))
 	}
 }

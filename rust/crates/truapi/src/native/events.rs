@@ -12,7 +12,8 @@ use super::subscribers::Subscribers;
 #[derive(Default)]
 pub struct NativeEventBus {
 	theme_changes: Mutex<Subscribers<(), Result<v01::HostThemeSubscribeItem, v01::GenericError>>>,
-	locale_changes: Mutex<Subscribers<(), Result<v01::HostLocaleSubscribeItem, v01::GenericError>>>,
+	locale_changes:
+		Mutex<Subscribers<(), Result<crate::latest::HostLocaleSubscribeItem, v01::GenericError>>>,
 	preimage_changes: Mutex<Subscribers<Vec<u8>, Option<Vec<u8>>>>,
 	storage_changes:
 		Mutex<Subscribers<String, Result<v01::HostLocalStorageChangeItem, v01::GenericError>>>,
@@ -51,8 +52,8 @@ impl NativeEventBus {
 	/// Stream the locale: `current` first, then every host change.
 	pub fn subscribe_locale(
 		&self,
-		current: Result<v01::HostLocaleSubscribeItem, v01::GenericError>,
-	) -> BoxStream<'static, Result<v01::HostLocaleSubscribeItem, v01::GenericError>> {
+		current: Result<crate::latest::HostLocaleSubscribeItem, v01::GenericError>,
+	) -> BoxStream<'static, Result<crate::latest::HostLocaleSubscribeItem, v01::GenericError>> {
 		let (tx, rx) = mpsc::unbounded();
 		self.locale_changes
 			.lock()
@@ -62,7 +63,7 @@ impl NativeEventBus {
 	}
 
 	/// Deliver a host locale change to every live locale subscriber.
-	pub fn notify_locale_changed(&self, locale: v01::HostLocaleSubscribeItem) {
+	pub fn notify_locale_changed(&self, locale: crate::latest::HostLocaleSubscribeItem) {
 		self.locale_changes
 			.lock()
 			.expect("native locale subscribers mutex poisoned")
@@ -199,8 +200,7 @@ impl NativeEventBus {
 			.remove(&connection_id);
 	}
 
-	/// Register for later room changes, separately from the snapshot: a mutex
-	/// cannot be held across the host's await the way `subscribe_pocket_cards` does.
+	/// Register for later room changes, separately from the asynchronous host snapshot.
 	pub fn chat_room_changes(&self) -> BoxStream<'static, v01::HostChatListSubscribeItem> {
 		let (tx, rx) = mpsc::unbounded();
 		self.chat_room_changes

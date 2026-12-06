@@ -29,6 +29,7 @@ pub fn slot_row(
 			let alias = slot_alias(
 				&signer,
 				PersonhoodCollection::LitePeople,
+				0,
 				network_suffix,
 				period,
 				u32::try_from(seq).expect("slot sequence fits in u32"),

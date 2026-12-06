@@ -41,6 +41,7 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 	// than of pooling; pooling has its own tests.
 	let memberships = [RingParams {
 		collection: PersonhoodCollection::LitePeople,
+		key_index: 0,
 		members: vec![proof::member_key_now(entropy)],
 		exponent: 9,
 		ring_index: 0,
@@ -127,6 +128,7 @@ fn a_pass_rescans_before_claiming_fresh_slots() {
 	let entropy = [0x11; 32];
 	let memberships = [RingParams {
 		collection: PersonhoodCollection::LitePeople,
+		key_index: 0,
 		members: vec![proof::member_key_now(entropy)],
 		exponent: 9,
 		ring_index: 0,
@@ -215,6 +217,7 @@ fn a_new_target_cannot_replace_an_existing_later_target() {
 	let entropy = [0x11; 32];
 	let memberships = [RingParams {
 		collection: PersonhoodCollection::LitePeople,
+		key_index: 0,
 		members: vec![proof::member_key_now(entropy)],
 		exponent: 9,
 		ring_index: 0,

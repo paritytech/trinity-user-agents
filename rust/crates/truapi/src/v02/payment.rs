@@ -2,6 +2,8 @@
 //! worker starts names the funding session it is for, and is refused with
 //! `FundingNotServed` when that session does not take it.
 
+use alloc::string::String;
+
 use parity_scale_codec::{Decode, Encode};
 
 use crate::v01::PaymentTopUpSource;
@@ -77,6 +79,15 @@ pub enum HostPaymentTopUpError {
 	/// inbound funds, or holds as many top-ups as it may.
 	#[display("the funding session does not take this top-up")]
 	FundingNotServed,
+	/// The source account does not hold sufficient funds.
+	#[display("the source does not cover the top-up")]
+	InsufficientFunds,
+	/// Some coins were credited, but less than the requested amount.
+	#[display("the top-up credited {credited}")]
+	PartialPayment {
+		/// Amount successfully credited; callers must not retry those coins.
+		credited: u128,
+	},
 }
 
 /// Error from [`crate::api::Payment::request`].

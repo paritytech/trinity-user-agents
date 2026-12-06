@@ -18,6 +18,7 @@ mod well_known;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use builder::RuntimeAtBirth;
 pub use builder::{DEFAULT_MORTALITY_PERIOD, ExtrinsicBuilder};
 pub use error::ExtrinsicBuildError;
 pub use extension::{ExtensionError, InheritedImplication, TransactionExtension};

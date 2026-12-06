@@ -17,7 +17,11 @@ use crate::{
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::{SolCall, SolInterface};
 use futures::{StreamExt, channel::mpsc, stream::BoxStream};
-use std::sync::{Arc, Mutex};
+use serde_json::{Value as JsonValue, json};
+use std::sync::{
+	Arc, Mutex,
+	atomic::{AtomicUsize, Ordering},
+};
 
 const DISPATCHER: [u8; 20] = [0xd1; 20];
 const CONTROLLER: [u8; 20] = [0xc0; 20];
@@ -103,10 +107,20 @@ fn view_output(dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
 	crate::test_support::view_output(data, reverted)
 }
 
+#[derive(Clone, Copy)]
+enum ScriptedLookup {
+	Labels,
+	NoRecord,
+	Unavailable,
+	GatewayMissing,
+}
+
 struct ScriptedAssetHub {
 	sent: Arc<Mutex<Vec<String>>>,
 	sender: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>,
 	receiver: Arc<Mutex<Option<mpsc::UnboundedReceiver<String>>>>,
+	lookup: ScriptedLookup,
+	lookup_requests: Arc<AtomicUsize>,
 }
 
 impl ScriptedAssetHub {
@@ -116,6 +130,8 @@ impl ScriptedAssetHub {
 			sent: Arc::new(Mutex::new(Vec::new())),
 			sender: Arc::new(Mutex::new(Some(sender))),
 			receiver: Arc::new(Mutex::new(Some(receiver))),
+			lookup: ScriptedLookup::Labels,
+			lookup_requests: Arc::new(AtomicUsize::new(0)),
 		}
 	}
 
@@ -124,15 +140,54 @@ impl ScriptedAssetHub {
 			sent: self.sent.clone(),
 			sender: self.sender.clone(),
 			receiver: self.receiver.clone(),
+			lookup: self.lookup,
+			lookup_requests: self.lookup_requests.clone(),
 		}
 	}
 
 	fn frames(&self, request: &str) -> Vec<String> {
-		crate::test_support::legacy_asset_hub_frames(
+		let mut offline = false;
+		let frames = crate::test_support::legacy_asset_hub_frames(
 			request,
-			|key| (key == dispatcher_address_key()).then(|| DISPATCHER.to_vec()),
-			view_output,
-		)
+			|key| {
+				(key == dispatcher_address_key() &&
+					!matches!(self.lookup, ScriptedLookup::GatewayMissing))
+				.then(|| DISPATCHER.to_vec())
+			},
+			|dest, input| {
+				let label_store =
+					*dest == FACTORY && StoreFactory::getLabelStoreCall::abi_decode(input).is_ok();
+				if label_store {
+					self.lookup_requests.fetch_add(1, Ordering::SeqCst);
+					offline = matches!(self.lookup, ScriptedLookup::Unavailable);
+				}
+				let pending_claims = *dest == CONTROLLER &&
+					DotnsPopController::pendingClaimsCall::abi_decode(input).is_ok();
+				match self.lookup {
+					ScriptedLookup::NoRecord if label_store => crate::test_support::view_output(
+						StoreFactory::getLabelStoreCall::abi_encode_returns(&Address::ZERO),
+						false,
+					),
+					ScriptedLookup::NoRecord if pending_claims => crate::test_support::view_output(
+						DotnsPopController::pendingClaimsCall::abi_encode_returns(&Vec::new()),
+						false,
+					),
+					_ => view_output(dest, input),
+				}
+			},
+		);
+		if !offline {
+			return frames;
+		}
+		let request: JsonValue = serde_json::from_str(request).unwrap();
+		vec![
+			json!({
+				"jsonrpc": "2.0",
+				"id": request["id"],
+				"error": {"code": -32000, "message": "identity lookup offline"}
+			})
+			.to_string(),
+		]
 	}
 }
 
@@ -263,4 +318,146 @@ fn overlapping_lookups_of_one_session_read_dotns_once() {
 	};
 
 	assert_eq!(reads_for(2), reads_for(1));
+}
+
+fn unnamed_session() -> SessionInfo {
+	let mut session = crate::test_support::sso_session_info();
+	session.identity_account_id = Some(ACCOUNT);
+	session.lite_username = None;
+	session.full_username = None;
+	session
+}
+
+#[test]
+fn lookup_failure_preserves_owner_and_does_not_try_root_account() {
+	let mut provider = ScriptedAssetHub::new();
+	provider.lookup = ScriptedLookup::Unavailable;
+	let provider = Arc::new(provider);
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
+	let session = unnamed_session();
+	futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		&session,
+	))
+	.unwrap_err();
+	assert_eq!(provider.lookup_requests.load(Ordering::SeqCst), IDENTITY_LOOKUP_MAX_ATTEMPTS,);
+}
+
+#[test]
+fn successful_empty_lookup_is_not_unavailability() {
+	let mut provider = ScriptedAssetHub::new();
+	provider.lookup = ScriptedLookup::NoRecord;
+	let provider = Arc::new(provider);
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
+	let mut session = unnamed_session();
+	session.public_key = ACCOUNT;
+	let original = session.clone();
+	let identity = futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		&session,
+	))
+	.unwrap();
+	assert_eq!(identity, None);
+	assert_eq!(session, original);
+	assert_eq!(
+		provider.lookup_requests.load(Ordering::SeqCst),
+		1,
+		"confirmed absence is not retried",
+	);
+}
+
+#[test]
+fn missing_gateway_is_unavailable_not_missing_username() {
+	let mut provider = ScriptedAssetHub::new();
+	provider.lookup = ScriptedLookup::GatewayMissing;
+	let chain = ChainRuntime::new(Arc::new(provider), Spawner::for_test());
+	let session = unnamed_session();
+	let original = session.clone();
+	let error = futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		&session,
+	))
+	.unwrap_err();
+	assert!(error.contains("gateway is not deployed"), "{error}");
+	assert_eq!(session, original);
+}
+
+#[test]
+fn cached_username_stays_on_its_session_without_chain_lookup() {
+	let provider = Arc::new(ScriptedAssetHub::new());
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
+	let mut session = unnamed_session();
+	session.lite_username = Some("alice.01".to_string());
+	let original = session.clone();
+	let resolved = futures::executor::block_on(resolve_session_identity_with_chain(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0; 32],
+		session,
+	));
+	assert_eq!(resolved, original);
+	assert_eq!(provider.lookup_requests.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn unavailable_lookup_keeps_installation_session_unchanged() {
+	let mut provider = ScriptedAssetHub::new();
+	provider.lookup = ScriptedLookup::Unavailable;
+	let provider = Arc::new(provider);
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
+	let session = unnamed_session();
+	let original = session.clone();
+
+	let resolved = futures::executor::block_on(resolve_session_identity_with_chain(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		session,
+	));
+
+	assert_eq!(resolved, original, "failed discovery must not replace the session owner");
+	assert_eq!(provider.lookup_requests.load(Ordering::SeqCst), IDENTITY_LOOKUP_MAX_ATTEMPTS,);
+}
+
+#[test]
+fn missing_asset_hub_is_unavailable_not_missing_username() {
+	let provider = Arc::new(ScriptedAssetHub::new());
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
+	let session = unnamed_session();
+	let error = futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0; 32],
+		&session,
+	))
+	.unwrap_err();
+
+	assert!(error.contains("no Asset Hub configured"), "{error}");
+	assert!(provider.sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn explicit_lookup_does_not_hide_unavailability_behind_cached_username() {
+	let mut provider = ScriptedAssetHub::new();
+	provider.lookup = ScriptedLookup::GatewayMissing;
+	let chain = ChainRuntime::new(Arc::new(provider), Spawner::for_test());
+	let mut session = unnamed_session();
+	session.lite_username = Some("alice.01".to_string());
+	let original = session.clone();
+	let error = futures::executor::block_on(lookup_session_identity(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		&session,
+	))
+	.unwrap_err();
+
+	assert!(error.contains("gateway is not deployed"), "{error}");
+	assert_eq!(session, original);
 }

@@ -65,3 +65,23 @@ fn a_funding_refusal_reaches_a_v02_peer_as_itself() {
 		HostPaymentTopUpError::V2(v02::HostPaymentTopUpError::FundingNotServed)
 	);
 }
+
+#[test]
+fn partial_top_up_credit_survives_the_wire_version_change() {
+	use parity_scale_codec::{Decode, Encode};
+
+	let credited = (1_u128 << 96) + 42;
+	let mut old_wire = vec![6];
+	old_wire.extend_from_slice(&credited.to_le_bytes());
+	let old = v01::HostPaymentTopUpError::decode(&mut old_wire.as_slice()).unwrap();
+	let latest = HostPaymentTopUpError::V1(old).into_latest();
+	assert_eq!(latest, v02::HostPaymentTopUpError::PartialPayment { credited });
+	// The released v0.2 refusal keeps tag 5. Old tag 6 was a partial
+	// payment, not v0.2's insufficient-funds extension.
+	assert_eq!(v02::HostPaymentTopUpError::FundingNotServed.encode(), vec![5]);
+	assert_eq!(latest.encode()[0], 7);
+	assert_eq!(
+		HostPaymentTopUpError::from_latest(latest, 1),
+		HostPaymentTopUpError::V1(v01::HostPaymentTopUpError::PartialPayment { credited })
+	);
+}

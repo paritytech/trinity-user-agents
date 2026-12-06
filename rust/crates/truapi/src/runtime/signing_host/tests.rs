@@ -63,6 +63,44 @@ use truapi::{
 	},
 };
 
+#[derive(Clone, Copy, Debug)]
+enum AuthorityChange {
+	ClearOtherProduct,
+	ClearProduct,
+	Reactivate,
+	ReplaceWallet,
+	Disconnect,
+}
+
+impl AuthorityChange {
+	const ALL: [Self; 5] = [
+		Self::ClearOtherProduct,
+		Self::ClearProduct,
+		Self::Reactivate,
+		Self::ReplaceWallet,
+		Self::Disconnect,
+	];
+
+	async fn apply(self, authority: &SigningHost) {
+		match self {
+			Self::ClearOtherProduct => {
+				authority.clear_product_state(&ProductId::for_test("other.dot")).await.unwrap()
+			},
+			Self::ClearProduct => authority
+				.clear_product_state(&ProductId::for_test(" MYAPP.DOT "))
+				.await
+				.unwrap(),
+			Self::Reactivate => {
+				authority.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap()
+			},
+			Self::ReplaceWallet => {
+				authority.activate_local_session(RootEntropy::new([0xCD; 16])).await.unwrap()
+			},
+			Self::Disconnect => authority.disconnect().await,
+		}
+	}
+}
+
 #[derive(Clone)]
 struct StubRingResolver {
 	/// Holds the next ring validation until the test releases it.
@@ -1154,11 +1192,13 @@ fn a_refusal_covers_every_executable_of_the_refused_target() {
 	});
 	cache_grant(&platform, "peopl.dot", r#"{"ordinary":["context"]}"#);
 	futures::executor::block_on(
-		crate::runtime::product_consent::ProductConsent::new(platform.clone()).account_access(
-			&ProductId::for_test("ordinary.dot"),
-			&ProductId::for_test("peopl.dot"),
-			platform.as_ref(),
-		),
+		crate::runtime::product_consent::ProductConsent::new(platform.clone(), Arc::default())
+			.account_access(
+				&ProductId::for_test("ordinary.dot"),
+				&ProductId::for_test("peopl.dot"),
+				platform.as_ref(),
+				|| true,
+			),
 	)
 	.expect("the stub records the declined decision");
 	let (services, _authority) =

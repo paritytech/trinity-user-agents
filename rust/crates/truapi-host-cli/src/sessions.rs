@@ -701,6 +701,10 @@ fn migrate_default_profile(
 	if scripts.is_dir() {
 		promotion.move_path(&scripts, target_path.join("scripts"))?;
 	}
+	let chat_files = profile.path.join(crate::chat_files::DIRECTORY);
+	if chat_files.is_dir() {
+		promotion.move_path(&chat_files, target_path.join(crate::chat_files::DIRECTORY))?;
+	}
 	if profile.product_storage_dir.is_dir() {
 		promotion.move_path(&profile.product_storage_dir, target_path.join("storage"))?;
 	}

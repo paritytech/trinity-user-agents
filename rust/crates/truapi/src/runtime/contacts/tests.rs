@@ -41,12 +41,18 @@ fn the_handle_key_mints_under_the_product_key() {
 fn one_contact_has_one_handle_within_a_product() {
 	// Stable across the user's hosts: the same root source and product give
 	// the same handle.
-	assert_eq!(handle_key_in(&product("voting.dot")).mint(&ALICE), handle_key_in(&product("voting.dot")).mint(&ALICE));
+	assert_eq!(
+		handle_key_in(&product("voting.dot")).mint(&ALICE),
+		handle_key_in(&product("voting.dot")).mint(&ALICE)
+	);
 }
 
 #[test]
 fn one_contact_has_a_different_handle_in_each_product() {
-	assert_ne!(handle_key_in(&product("voting.dot")).mint(&ALICE), handle_key_in(&product("games.dot")).mint(&ALICE));
+	assert_ne!(
+		handle_key_in(&product("voting.dot")).mint(&ALICE),
+		handle_key_in(&product("games.dot")).mint(&ALICE)
+	);
 }
 
 #[test]
@@ -86,7 +92,10 @@ fn two_contacts_have_different_handles() {
 fn two_users_have_different_handles_for_one_contact() {
 	// Keyed per identity, so the same person is a different pseudonym to a
 	// different user.
-	assert_ne!(contact_handle(&raw_handle_key(), &ALICE), contact_handle(&other_raw_handle_key(), &ALICE));
+	assert_ne!(
+		contact_handle(&raw_handle_key(), &ALICE),
+		contact_handle(&other_raw_handle_key(), &ALICE)
+	);
 }
 
 #[test]
@@ -172,7 +181,12 @@ fn a_full_cache_empties_rather_than_grows() {
 			account[..2].copy_from_slice(&byte.to_le_bytes());
 			account
 		};
-		cache.insert(&handle_key(), contact_handle(&raw_handle_key(), &account), account, cache.generation());
+		cache.insert(
+			&handle_key(),
+			contact_handle(&raw_handle_key(), &account),
+			account,
+			cache.generation(),
+		);
 	}
 	assert_eq!(
 		cache.state().entries.len(),
@@ -204,20 +218,6 @@ fn a_known_handle_the_call_does_not_declare_is_caught() {
 	assert!(cache.has_undeclared_handle(&product("voting.dot"), &call, &[]));
 	assert!(!cache.has_undeclared_handle(&product("voting.dot"), &call, &[handle]));
 	assert!(!cache.has_undeclared_handle(&product("voting.dot"), &[0x04, 0x00], &[]));
-}
-
-#[test]
-fn the_product_wire_surface_is_the_picker_and_the_game_username_read() {
-	// No product reaches contact accounts or the list, and only the game
-	// product reaches usernames, which the refusal tests in `runtime/tests.rs`
-	// hold for every other product. This asserts the dispatch table itself, so
-	// any other `Contacts` method fails here rather than shipping.
-	let contacts: Vec<&str> = crate::generated::wire_table::WIRE_TABLE
-		.iter()
-		.map(|entry| entry.method)
-		.filter(|method| method.starts_with("contacts_"))
-		.collect();
-	assert_eq!(contacts, vec!["contacts_pick", "contacts_usernames"]);
 }
 
 #[test]

@@ -247,3 +247,117 @@ async fn reach_paseo_next_v2(backend: ChainBackend) {
 	}
 	panic!("Bulletin never answered bitswap_v1_get");
 }
+
+#[test]
+fn first_hop_response_stream_receives_frames_buffered_during_setup() {
+	let (outbound, _outbound_rx) = mpsc::unbounded_channel();
+	let (inbound, initial_inbound) = broadcast::channel(INBOUND_CHANNEL_CAPACITY);
+	let connection = WsJsonRpcConnection {
+		outbound,
+		state: Arc::new(WsConnectionState {
+			inbound: Mutex::new(Some(inbound.clone())),
+			closed: AtomicBool::new(false),
+			tasks: Mutex::new(Vec::new()),
+			hop_permit: Mutex::new(None),
+		}),
+		initial_inbound: Mutex::new(Some(initial_inbound)),
+	};
+	inbound
+		.send(r#"{"jsonrpc":"2.0","id":1,"result":"ready"}"#.to_string())
+		.expect("initial receiver keeps the frame buffered");
+	let mut responses = connection.responses();
+	assert_eq!(
+		futures::executor::block_on(responses.next()).as_deref(),
+		Some(r#"{"jsonrpc":"2.0","id":1,"result":"ready"}"#),
+	);
+}
+
+#[test]
+fn closing_hop_ends_responses_and_releases_capacity() {
+	use futures::FutureExt;
+
+	let capacity = Arc::new(Semaphore::new(1));
+	let permit = capacity.clone().try_acquire_owned().unwrap();
+	let (outbound, mut outbound_rx) = mpsc::unbounded_channel();
+	let (inbound, initial_inbound) = broadcast::channel(INBOUND_CHANNEL_CAPACITY);
+	let connection = WsJsonRpcConnection {
+		outbound,
+		state: Arc::new(WsConnectionState {
+			inbound: Mutex::new(Some(inbound)),
+			closed: AtomicBool::new(false),
+			tasks: Mutex::new(Vec::new()),
+			hop_permit: Mutex::new(Some(permit)),
+		}),
+		initial_inbound: Mutex::new(Some(initial_inbound)),
+	};
+	let mut responses = connection.responses();
+	assert!(capacity.clone().try_acquire_owned().is_err());
+	connection.close();
+	assert!(capacity.try_acquire_owned().is_ok());
+	assert_eq!(responses.next().now_or_never(), Some(None));
+	connection.send("must not be sent after close".to_string());
+	assert!(outbound_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn hop_response_stream_ends_when_its_socket_closes() {
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let url = format!("ws://{}", listener.local_addr().unwrap());
+	let server = tokio::spawn(async move {
+		let (socket, _) = listener.accept().await.unwrap();
+		let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+		socket.close(None).await.unwrap();
+	});
+	let connection = WsJsonRpcConnection::connect(&url, None).await.unwrap();
+	let mut responses = connection.responses();
+	server.await.unwrap();
+	assert_eq!(
+		tokio::time::timeout(std::time::Duration::from_secs(5), responses.next())
+			.await
+			.expect("closing the socket ends its response stream"),
+		None,
+	);
+}
+
+#[tokio::test]
+async fn hop_authority_and_connection_limits_are_independent_of_chain_backend() {
+	for backend in [ChainBackend::Rpc, ChainBackend::LightClient] {
+		let network = Network::PaseoNextV2.bundled_stack(backend);
+		let provider = CliChainProvider::new(&network);
+		let genesis = network.genesis().bulletin;
+		let allowed = provider.allowed_hop_endpoints(genesis).await.unwrap();
+		assert_eq!(
+			allowed,
+			["wss://paseo-hop-next-0.polkadot.io", "wss://paseo-hop-next-1.polkadot.io"],
+		);
+		assert!(
+			provider
+				.allowed_hop_endpoints(network.genesis().people)
+				.await
+				.unwrap()
+				.is_empty()
+		);
+		assert!(
+			provider
+				.connect_hop(network.genesis().people, allowed[0].clone())
+				.await
+				.is_err()
+		);
+		assert!(
+			provider
+				.connect_hop(genesis, network.chains().bulletin.ws.clone())
+				.await
+				.is_err()
+		);
+		assert!(provider.connect_hop(genesis, format!("{}/", allowed[0])).await.is_err());
+
+		let _permits: Vec<_> = (0..MAX_HOP_CONNECTIONS)
+			.map(|_| provider.hop_connections.clone().try_acquire_owned().unwrap())
+			.collect();
+		let error = match provider.connect_hop(genesis, allowed[0].clone()).await {
+			Ok(_) => panic!("HOP connection limit must be enforced"),
+			Err(error) => error,
+		};
+		assert_eq!(error.reason, "HOP connection limit reached");
+	}
+}

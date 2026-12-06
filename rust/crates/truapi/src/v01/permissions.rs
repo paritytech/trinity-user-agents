@@ -1,3 +1,4 @@
+use alloc::{string::String, vec::Vec};
 use derive_more::Display;
 use parity_scale_codec::{Decode, Encode};
 
@@ -54,9 +55,9 @@ pub enum HostDevicePermissionRequest {
 
 /// One remote-operation permission requested by the product (RFC 0002).
 ///
-/// `ChainSubmit`, `PreimageSubmit`, `StatementSubmit` and `BalanceAccess`
-/// are also triggered implicitly by the corresponding business calls when not
-/// yet granted.
+/// `ChainSubmit`, `PreimageSubmit`, `StatementSubmit`, `BalanceAccess` and
+/// `JamPeers` are triggered implicitly by their corresponding business calls
+/// when not yet granted (`JamPeerTransport::dial` for `JamPeers`).
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Display)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 #[cfg_attr(feature = "mock", derive(strum::IntoStaticStr))]
@@ -102,6 +103,15 @@ pub enum RemotePermission {
 	NftPurseRead {
 		/// Whose purses.
 		owner: NftPurseOwner,
+	},
+	/// Peer access over JAMNP-S QUIC/WebTransport, scoped to the genesis hash.
+	/// This conveys no account, signing or submission authority. The guest
+	/// still verifies chain membership and chain data itself.
+	#[codec(index = 111)]
+	#[display("connections to JAM network 0x{:02x}{:02x}{:02x}{:02x}…", genesis[0], genesis[1], genesis[2], genesis[3])]
+	JamPeers {
+		/// Genesis header hash under which peer access is authorized.
+		genesis: [u8; 32],
 	},
 }
 

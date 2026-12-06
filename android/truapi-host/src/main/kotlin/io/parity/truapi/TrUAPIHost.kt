@@ -26,6 +26,10 @@
 package io.parity.truapi
 
 import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
@@ -50,7 +54,11 @@ import uniffi.truapi.HostChatActionSubscribeItem
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocaleSubscribeItem
+import uniffi.truapi.HostLocaleLocalizeTimestampsRequest
+import uniffi.truapi.HostLocaleLocalizeTimestampsResponse
+import uniffi.truapi.HostLocaleLocalizedTimestamp
 import uniffi.truapi.HostPushNotificationRequest
+import uniffi.truapi.NotificationActivation
 import uniffi.truapi.HostRendererActionSubscribeItem
 import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.RemotePermission
@@ -59,8 +67,16 @@ import uniffi.truapi.RendererNode
 import uniffi.truapi.HostThemeSubscribeItem
 import uniffi.truapi.ThemeName
 import uniffi.truapi.ThemeVariant
+import uniffi.truapi.NativeChatFilePickRequest
+import uniffi.truapi.NativeChatPickedFile
+import uniffi.truapi.NativeChatFileExportRequest
+import uniffi.truapi.NativeCoinageRequest
+import uniffi.truapi.NativeCoinageResponse
+import uniffi.truapi.NativeCoinageCallbacks
+import uniffi.truapi.NativeCoinageCallbackResult
 import uniffi.truapi.AuthState
 import uniffi.truapi.PermissionAuthorizationRequest
+import uniffi.truapi.PermissionAuthorizationEntry
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.UserConfirmationReview
@@ -115,7 +131,16 @@ import uniffi.truapi.HostContactLookup
 import uniffi.truapi.HostContactMatches
 import uniffi.truapi.HostContactPick
 import uniffi.truapi.HostContactUsernames
+import uniffi.truapi.ContactSelection
+import uniffi.truapi.HostContactsPick
+import uniffi.truapi.PlacedContactLabels
+import uniffi.truapi.HostContactsPlaceLabelsException
 import uniffi.truapi.NativeContactsCallbacks
+import uniffi.truapi.SsoRequestOutcome
+import uniffi.truapi.ReceivingAuthority
+import uniffi.truapi.ReceivingWatch
+import uniffi.truapi.ReceivingRegistration
+import uniffi.truapi.ReceivingEvent
 import uniffi.truapi.HostPaymentException
 import uniffi.truapi.HostPaymentRequest
 import uniffi.truapi.HostPaymentStatusSubscribeException
@@ -168,10 +193,61 @@ interface HostCoreStorage {
 
     @Throws(HostRejection::class)
     suspend fun clear(key: ByteArray)
+
+    /** Enumerate existing core keys; permission settings must include historical grants. */
+    @Throws(HostRejection::class)
+    suspend fun keys(): List<ByteArray> =
+        throw HostRejection.Rejected("core storage key enumeration is unsupported")
 }
 
 /** Ids handed out by the default [HostBridge.beginOperation], distinct for the life of the process. */
 private val defaultOperationIds = AtomicInteger(0)
+
+/**
+ * Host-private immutable attachment custody. Marshal trusted selection/export UI
+ * to the main thread. Never expose source/export handles or bytes to a guest.
+ * Empty selection/null export means user cancellation, never unavailability.
+ */
+interface NativeChatFilesHost {
+    @Throws(HostRejection::class)
+    suspend fun pickChatFiles(request: NativeChatFilePickRequest): List<NativeChatPickedFile> =
+        throw HostRejection.Rejected("native Chat files unavailable")
+
+    @Throws(HostRejection::class)
+    suspend fun readChatFile(sourceId: String, offset: ULong, length: UInt): ByteArray =
+        throw HostRejection.Rejected("native Chat files unavailable")
+
+    @Throws(HostRejection::class)
+    suspend fun releaseChatFile(sourceId: String): Unit =
+        throw HostRejection.Rejected("native Chat files unavailable")
+
+    @Throws(HostRejection::class)
+    suspend fun beginChatFileExport(request: NativeChatFileExportRequest): String? =
+        throw HostRejection.Rejected("native Chat files unavailable")
+
+    @Throws(HostRejection::class)
+    suspend fun writeChatFileExport(exportId: String, offset: ULong, data: ByteArray): Unit =
+        throw HostRejection.Rejected("native Chat files unavailable")
+
+    @Throws(HostRejection::class)
+    suspend fun finishChatFileExport(exportId: String): Unit =
+        throw HostRejection.Rejected("native Chat files unavailable")
+
+    @Throws(HostRejection::class)
+    suspend fun cancelChatFileExport(exportId: String): Unit =
+        throw HostRejection.Rejected("native Chat files unavailable")
+}
+
+/**
+ * Optional process-wide native custody, registered at runtime construction.
+ * Omit only when the built-in Rust wallet owns custody. A registered native
+ * wallet stays installed while locked or unavailable; failures never permit fallback.
+ */
+interface NativeCoinageHost {
+    /** Host-private operation. Return sanitized failures; never expose bearer material. */
+    @Throws(HostRejection::class)
+    suspend fun nativeCoinage(request: NativeCoinageRequest): NativeCoinageResponse
+}
 
 /**
  * Host-side callback bundle that the Rust core invokes for capabilities the
@@ -191,7 +267,10 @@ private val defaultOperationIds = AtomicInteger(0)
  * other TrUAPI traffic. Synchronous callbacks must return promptly. Run UI work
  * on the main thread, for example with `withContext(Dispatchers.Main) { ... }`.
  */
-interface HostBridge {
+interface HostBridge : NativeChatFilesHost {
+    /** Called on the process bridge after canonical permission decisions change. */
+    fun permissionAuthorizationsChanged(productId: String)
+
     /** Lifecycle logger. Marker is a stable slug, detail is free-form. */
     fun onCoreLog(marker: String, detail: String) {}
 
@@ -221,6 +300,31 @@ interface HostBridge {
     /** Cancel a previously scheduled notification id. */
     @Throws(HostRejection::class)
     fun cancelNotification(id: UInt) {}
+
+    /** Resident bridge returns current host scope even with products closed.
+     * Product bridge returns immutable verified artifact/account scope captured at execution creation. */
+    suspend fun receiverAuthority(productId: String): ReceivingAuthority? = null
+
+    /** Receiving consent is distinct from OS notification permission. */
+    suspend fun receiverConsent(authority: ReceivingAuthority, watches: List<ReceivingWatch>): Boolean =
+        throw HostRejection.Rejected("background receiving unsupported")
+
+    /** Wake synchronization without waiting for a provider or network. */
+    suspend fun receiverChanged(): Unit =
+        throw HostRejection.Rejected("background receiving unsupported")
+
+    /** Forward to the sole receiving owner, or return null to use the native engine. */
+    suspend fun receiverCommand(productId: String, action: UByte, payload: ByteArray): ByteArray? = null
+
+    /** Non-consuming ordered batch (at most 32) for this verified execution. */
+    @Throws(HostRejection::class)
+    suspend fun activationEvents(): List<NotificationActivation> =
+        throw HostRejection.Rejected("notification activation unsupported")
+
+    /** Idempotently acknowledge one sequence in this execution's scope. */
+    @Throws(HostRejection::class)
+    suspend fun acknowledgeActivation(sequence: ULong): Unit =
+        throw HostRejection.Rejected("notification activation unsupported")
 
     /**
      * Prompt for a device-level permission [product] requested on the main
@@ -307,6 +411,18 @@ interface HostBridge {
     @Throws(HostRejection::class)
     fun chainConnect(genesisHash: ByteArray): UInt? = null
 
+    /** Exact WSS endpoint strings from trusted, current Bulletin configuration. */
+    @Throws(HostRejection::class)
+    suspend fun allowedHopEndpoints(bulletinGenesisHash: ByteArray): List<String> = emptyList()
+
+    /**
+     * Recheck the exact endpoint against live trusted configuration before dialing.
+     * Returns null when HOP is unavailable. The id shares chainSend/chainClose
+     * and notifyChainResponse/notifyChainClosed.
+     */
+    @Throws(HostRejection::class)
+    fun hopConnect(bulletinGenesisHash: ByteArray, endpoint: String): UInt? = null
+
     /**
      * Send one JSON-RPC request on a native chain connection. Enqueue it and
      * return without waiting on the network, so requests go out in call order.
@@ -336,6 +452,13 @@ interface HostBridge {
     @Throws(HostRejection::class)
     suspend fun lookupPreimage(key: ByteArray): ByteArray? = null
 
+    /** Exact-name AccountId32 candidates; core verifies dotNS ownership and the People key. */
+    @Throws(HostRejection::class)
+    suspend fun identityUsernameCandidates(
+        username: String,
+        peopleChainGenesisHash: ByteArray,
+    ): List<ByteArray> = throw HostRejection.Rejected("native identity backend unavailable")
+
     /** Return the current host theme. Hosts with no named themes report [ThemeName.Default]. */
     @Throws(HostRejection::class)
     fun currentTheme(): HostThemeSubscribeItem =
@@ -347,7 +470,31 @@ interface HostBridge {
      */
     @Throws(HostRejection::class)
     fun currentLocale(): HostLocaleSubscribeItem =
-        HostLocaleSubscribeItem(Locale.getDefault().toLanguageTag())
+        HostLocaleSubscribeItem(Locale.getDefault().toLanguageTag(), ZoneId.systemDefault().id)
+
+    /** Format instants in the requested language and zone, including timestamp-specific DST. */
+    @Throws(HostRejection::class)
+    suspend fun localizeTimestamps(
+        request: HostLocaleLocalizeTimestampsRequest,
+    ): HostLocaleLocalizeTimestampsResponse = withHostRejection {
+        require(request.languageTag.isNotBlank() && request.timeZone.isNotBlank())
+        require(request.timestampsMs.size <= 128 && request.timestampsMs.all { it <= 253_402_300_799_999uL })
+        val locale = Locale.Builder().setLanguageTag(request.languageTag).build()
+        val zone = ZoneId.of(request.timeZone)
+        val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)
+        val date = DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withLocale(locale)
+        val detail = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.LONG).withLocale(locale)
+        HostLocaleLocalizeTimestampsResponse(request.timestampsMs.map { timestamp ->
+            val instant = Instant.ofEpochMilli(timestamp.toLong()).atZone(zone)
+            require(instant.year in 1..9999)
+            HostLocaleLocalizedTimestamp(
+                localDate = instant.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE),
+                time = instant.format(time),
+                date = instant.format(date),
+                dateTime = instant.format(detail),
+            )
+        })
+    }
 
     /**
      * Answer a feature-support query. Invoked on the dispatcher thread; must
@@ -549,6 +696,11 @@ interface ChatHostBridge {
     suspend fun listRooms(): List<ChatRoom>
 }
 
+private class NativeCoinageCallbackAdapter(private val bridge: NativeCoinageHost) : NativeCoinageCallbacks {
+    override suspend fun nativeCoinage(request: NativeCoinageRequest): NativeCoinageCallbackResult =
+        withCoinageWalletRejection { NativeCoinageCallbackResult(bridge.nativeCoinage(request)) }
+}
+
 /**
  * Native game-reminder surface. Implement and pass to
  * [TrUAPIHostRuntime.openProductExecution] when the host can hold reminders;
@@ -606,6 +758,10 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
         runCatching { bridge.workerCrashing(productId, crashes) }
     }
 
+    override fun permissionAuthorizationsChanged(productId: String) {
+        runCatching { bridge.permissionAuthorizationsChanged(productId) }
+    }
+
     // Infallible across the FFI for the same reason `onCoreLog` is.
     override fun devicePaired(device: PairedSsoPeer) {
         runCatching { bridge.devicePaired(device) }
@@ -636,6 +792,24 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
 
     override fun cancelNotification(id: UInt) =
         withHostRejection { bridge.cancelNotification(id) }
+
+    override suspend fun receiverAuthority(productId: String): ReceivingAuthority? =
+        withHostRejection { bridge.receiverAuthority(productId) }
+
+    override suspend fun receiverConsent(authority: ReceivingAuthority, watches: List<ReceivingWatch>): Boolean =
+        withHostRejection { bridge.receiverConsent(authority, watches) }
+
+    override suspend fun receiverChanged() =
+        withHostRejection { bridge.receiverChanged() }
+
+    override suspend fun receiverCommand(productId: String, action: UByte, payload: ByteArray): ByteArray? =
+        withHostRejection { bridge.receiverCommand(productId, action, payload) }
+
+    override suspend fun activationEvents(): List<NotificationActivation> =
+        withHostRejection { bridge.activationEvents() }
+
+    override suspend fun acknowledgeActivation(sequence: ULong) =
+        withHostRejection { bridge.acknowledgeActivation(sequence) }
 
     override suspend fun devicePermission(
         product: ProductExecutionConfig,
@@ -682,14 +856,44 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     override suspend fun coreStorageClear(key: ByteArray) =
         withHostRejection { bridge.coreStorage.clear(key) }
 
+    override suspend fun coreStorageKeys(): List<ByteArray> =
+        withHostRejection { bridge.coreStorage.keys() }
+
     override fun chainConnect(genesisHash: ByteArray): UInt? =
         withHostRejection { bridge.chainConnect(genesisHash) }
+
+    override suspend fun allowedHopEndpoints(bulletinGenesisHash: ByteArray): List<String> =
+        withHostRejection { bridge.allowedHopEndpoints(bulletinGenesisHash) }
+
+    override fun hopConnect(bulletinGenesisHash: ByteArray, endpoint: String): UInt? =
+        withHostRejection { bridge.hopConnect(bulletinGenesisHash, endpoint) }
 
     override fun chainSend(connectionId: UInt, request: String) =
         withHostRejection { bridge.chainSend(connectionId, request) }
 
     override fun chainClose(connectionId: UInt) =
         withHostRejection { bridge.chainClose(connectionId) }
+
+    override suspend fun pickChatFiles(request: NativeChatFilePickRequest): List<NativeChatPickedFile> =
+        withChatFileRejection { bridge.pickChatFiles(request) }
+
+    override suspend fun readChatFile(sourceId: String, offset: ULong, length: UInt): ByteArray =
+        withChatFileRejection { bridge.readChatFile(sourceId, offset, length) }
+
+    override suspend fun releaseChatFile(sourceId: String) =
+        withChatFileRejection { bridge.releaseChatFile(sourceId) }
+
+    override suspend fun beginChatFileExport(request: NativeChatFileExportRequest): String? =
+        withChatFileRejection { bridge.beginChatFileExport(request) }
+
+    override suspend fun writeChatFileExport(exportId: String, offset: ULong, data: ByteArray) =
+        withChatFileRejection { bridge.writeChatFileExport(exportId, offset, data) }
+
+    override suspend fun finishChatFileExport(exportId: String) =
+        withChatFileRejection { bridge.finishChatFileExport(exportId) }
+
+    override suspend fun cancelChatFileExport(exportId: String) =
+        withChatFileRejection { bridge.cancelChatFileExport(exportId) }
 
     override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
         withHostRejection { bridge.confirmUserAction(review) }
@@ -700,11 +904,23 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     override suspend fun lookupPreimage(key: ByteArray): ByteArray? =
         withHostRejection { bridge.lookupPreimage(key) }
 
+    override suspend fun identityUsernameCandidates(
+        username: String,
+        peopleChainGenesisHash: ByteArray,
+    ): List<ByteArray> = withHostRejection {
+        bridge.identityUsernameCandidates(username, peopleChainGenesisHash)
+    }
+
     override fun currentTheme(): HostThemeSubscribeItem =
         withHostRejection { bridge.currentTheme() }
 
     override fun currentLocale(): HostLocaleSubscribeItem =
         withHostRejection { bridge.currentLocale() }
+
+    override suspend fun localizeTimestamps(
+        request: HostLocaleLocalizeTimestampsRequest,
+    ): HostLocaleLocalizeTimestampsResponse =
+        withHostRejection { bridge.localizeTimestamps(request) }
 
     override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean =
         withHostRejection { bridge.featureSupported(request) }
@@ -742,6 +958,25 @@ private fun hostRejectionReason(error: Throwable): String =
     (error.message ?: error.toString()).take(HOST_REJECTION_REASON_MAX_CHARS)
 
 private const val HOST_REJECTION_REASON_MAX_CHARS = 256
+
+private inline fun <T> withCoinageWalletRejection(operation: () -> T): T =
+    try {
+        operation()
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        throw HostRejection.Rejected("Native Coinage wallet operation failed")
+    }
+
+private inline fun <T> withChatFileRejection(operation: () -> T): T =
+    try {
+        operation()
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        // Provider/filesystem exceptions may contain private paths or handles.
+        throw HostRejection.Rejected("native Chat file operation unavailable or failed")
+    }
 
 private inline fun <T> withHostRejection(operation: () -> T): T =
     try {
@@ -843,6 +1078,17 @@ interface ContactsHostBridge {
      */
     @Throws(HostRejection::class)
     fun contactUsernames(productId: ProductId): HostContactUsernames = HostContactUsernames.Unsupported
+
+    /** Edit the complete audience; cancelling does not confirm an empty one. */
+    @Throws(HostRejection::class)
+    suspend fun pickContacts(productId: ProductId, selection: ContactSelection): HostContactsPick =
+        HostContactsPick.Unsupported
+
+    /** Replace names on the host surface without exposing them to products. */
+    @Throws(HostContactsPlaceLabelsException::class)
+    suspend fun placeContactLabels(productId: ProductId, placed: PlacedContactLabels) {
+        throw HostContactsPlaceLabelsException.Unsupported()
+    }
 }
 
 private class ContactsCallbackAdapter(private val bridge: ContactsHostBridge) : NativeContactsCallbacks {
@@ -854,6 +1100,21 @@ private class ContactsCallbackAdapter(private val bridge: ContactsHostBridge) : 
 
     override fun contactUsernames(productId: ProductId): HostContactUsernames =
         withHostRejection { bridge.contactUsernames(productId) }
+
+    override suspend fun pickContacts(productId: ProductId, selection: ContactSelection): HostContactsPick =
+        withHostRejection { bridge.pickContacts(productId, selection) }
+
+    override suspend fun placeContactLabels(productId: ProductId, placed: PlacedContactLabels) {
+        try {
+            bridge.placeContactLabels(productId, placed)
+        } catch (error: HostContactsPlaceLabelsException) {
+            throw error
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            throw HostContactsPlaceLabelsException.Unknown("contact label callback failed")
+        }
+    }
 }
 
 /**
@@ -1035,15 +1296,65 @@ object LocalhostBridgeBootstrap {
 class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor(
     bridge: HostBridge,
     runtimeConfig: HostRuntimeConfig,
+    nativeWallet: NativeCoinageHost? = null,
 ) : AutoCloseable {
     // Co-owns the adapter alongside the generated FfiConverter handle map,
     // which is what actually keeps the callback object alive for the runtime.
     private val callbackRetainer: HostCallbacks = HostCallbackAdapter(bridge)
+    private val nativeWalletRetainer: NativeCoinageCallbacks? =
+        nativeWallet?.let { NativeCoinageCallbackAdapter(it) }
     private val inner: NativeTrUApiHostRuntime =
-        NativeTrUApiHostRuntime.withRuntimeConfig(callbackRetainer, runtimeConfig)
+        NativeTrUApiHostRuntime.withRuntimeConfig(callbackRetainer, runtimeConfig, nativeWalletRetainer)
 
     // Co-owns the contacts adapter for as long as the runtime holds it.
     private var contactsRetainer: NativeContactsCallbacks? = null
+
+    /** Persisted product permissions, including grants created before this process started. */
+    @Throws(HostRejection::class)
+    suspend fun permissionAuthorizations(productId: ProductId): List<PermissionAuthorizationEntry> =
+        inner.permissionAuthorizations(productId)
+
+    @Throws(HostRejection::class)
+    suspend fun permissionAuthorizationStatus(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest,
+    ): PermissionAuthorizationStatus = inner.permissionAuthorizationStatus(productId, request)
+
+    @Throws(HostRejection::class)
+    suspend fun permissionAuthorizationStatuses(
+        productId: ProductId,
+        requests: List<PermissionAuthorizationRequest>,
+    ): List<PermissionAuthorizationStatus> = inner.permissionAuthorizationStatuses(productId, requests)
+
+    /** Settings edits go through the process authority, not a live product execution. */
+    @Throws(HostRejection::class)
+    suspend fun setPermissionAuthorizationStatus(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest,
+        status: PermissionAuthorizationStatus,
+    ) = inner.setPermissionAuthorizationStatus(productId, request, status)
+
+    /** Import missing legacy decisions only. Existing canonical decisions always win. */
+    @Throws(HostRejection::class)
+    suspend fun importPermissionAuthorizations(
+        productId: ProductId,
+        entries: List<PermissionAuthorizationEntry>,
+    ): List<PermissionAuthorizationEntry> = inner.importPermissionAuthorizations(productId, entries)
+
+    @Throws(HostRejection::class)
+    suspend fun permissionAuthorizationProducts(): List<String> = inner.permissionAuthorizationProducts()
+
+    @Throws(HostRejection::class)
+    fun permissionAuthorizationRevision(productId: ProductId): ULong =
+        inner.permissionAuthorizationRevision(productId)
+
+    @Throws(HostRejection::class)
+    suspend fun setPermissionAuthorizationStatusIfCurrent(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest,
+        status: PermissionAuthorizationStatus,
+        revision: ULong,
+    ): Boolean = inner.setPermissionAuthorizationStatusIfCurrent(productId, request, status, revision)
 
     /**
      * Install the host's contacts adapter, which owns the contact list and
@@ -1158,6 +1469,44 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
             )
         return TrUAPIProductExecution(execution, adapter, chatAdapter, gameAdapter)
     }
+
+    /** All durable registrations; inspect syncPending before synchronizing. */
+    suspend fun receivingPending(): List<ReceivingRegistration> = inner.receivingPending()
+
+    suspend fun receivingSynchronized(productId: String, revision: ULong): Boolean =
+        inner.receivingSynchronized(productId, revision)
+
+    suspend fun receivingIngest(
+        productId: String, revision: ULong, watchId: String,
+        actualGenesis: String, actualChannel: String, actualTopics: List<String>, frame: ByteArray,
+    ): List<ReceivingEvent> = inner.receivingIngest(productId, revision, watchId, actualGenesis, actualChannel, actualTopics, frame)
+
+    suspend fun receivingIngestStatement(
+        productId: String, revision: ULong, watchId: String,
+        actualGenesis: String, statement: ByteArray,
+    ): List<ReceivingEvent> = inner.receivingIngestStatement(productId, revision, watchId, actualGenesis, statement)
+
+    /** Reserve display only after rechecking current authority and receipts. */
+    suspend fun receivingPrepareDisplay(productId: String, revision: ULong, eventId: String): ReceivingEvent? =
+        inner.receivingPrepareDisplay(productId, revision, eventId)
+
+    /** Read-only authorization before opening a verified product, with sequence zero. */
+    suspend fun receivingValidateActivation(productId: String, revision: ULong, eventId: String): ReceivingEvent? =
+        inner.receivingValidateActivation(productId, revision, eventId)
+
+    suspend fun receivingConfirmDisplay(productId: String, revision: ULong, eventId: String) =
+        inner.receivingConfirmDisplay(productId, revision, eventId)
+
+    /** Clear only an explicitly failed display; an unknown outcome remains pending. */
+    suspend fun receivingCancelDisplay(productId: String, revision: ULong, eventId: String) =
+        inner.receivingCancelDisplay(productId, revision, eventId)
+
+    suspend fun receivingActivate(productId: String, revision: ULong, eventId: String): ReceivingEvent? =
+        inner.receivingActivate(productId, revision, eventId)
+
+    suspend fun receivingRevoke(productId: String) = inner.receivingRevoke(productId)
+
+    suspend fun receivingMarkTransportChanged(productId: String) = inner.receivingMarkTransportChanged(productId)
 
     /**
      * Take one reference on the product's worker for a modality holder that is
@@ -1381,6 +1730,9 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     /** This device's 32-byte X25519 encryption secret, the key behind `SessionUiInfo.deviceEncPublicKey`. */
     @Throws(HostRejection::class)
     fun deviceEncryptionKey(): ByteArray = inner.deviceEncryptionKey()
+
+    /** Encode the disconnect notification; the caller routes it to the ending session. */
+    fun prepareDisconnectRequest(): ByteArray = inner.prepareDisconnectRequest()
 
     /** Push a JSON-RPC response from a native chain connection into the runtime. */
     fun notifyChainResponse(connectionId: UInt, json: String) {
@@ -1645,10 +1997,6 @@ class TrUAPIProductExecution internal constructor(
     suspend fun authorizeDevicePermission(request: HostDevicePermissionRequest): Boolean =
         inner.authorizeDevicePermission(request)
 
-    /**
-     * Update a stored permission authorization status. Passing `NotDetermined`
-     * clears the stored value so the next product request prompts again.
-     */
     @Throws(HostRejection::class)
     fun setPermissionAuthorizationStatus(
         request: PermissionAuthorizationRequest,
@@ -1693,6 +2041,9 @@ class TrUAPIProductExecution internal constructor(
     fun notifyChainClosed(connectionId: UInt) {
         inner.notifyChainClosed(connectionId)
     }
+
+    /** The process authority closes executions on revoke/reset, before notifying the shell. */
+    fun isClosed(): Boolean = shutDown.get() || inner.isClosed()
 
     @Synchronized
     override fun close() {

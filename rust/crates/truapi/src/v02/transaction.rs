@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use parity_scale_codec::{Decode, Encode};
 
 /// Transaction creation error. v0.2 adds `ChainUnavailable`.

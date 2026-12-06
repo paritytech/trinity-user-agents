@@ -10,6 +10,7 @@ mod authorizers;
 pub mod collection;
 pub mod extension;
 pub mod extrinsic;
+pub mod inspection;
 mod key_hash;
 pub mod pgas;
 pub mod proof;
@@ -28,7 +29,7 @@ pub use test_fixtures::{
 	people_target as people_test_target,
 };
 mod view;
-mod view_cache;
+pub(crate) mod view_cache;
 
 pub use authorizers::{AsPgasExtension, AsResourcesExtension, ExtrinsicTarget, RingProof};
 pub use signer::{FixedPersonhoodSigner, PersonhoodSigner};
@@ -101,6 +102,9 @@ pub enum StatementAllowanceError {
 	/// Bulletin allowance polling timed out.
 	#[error("timed out waiting for Bulletin authorization")]
 	BulletinAuthorizationTimeout,
+	/// The authority session changed while a long-term-storage claim was pending.
+	#[error("allowance claim session is no longer active")]
+	SessionInvalidated,
 	/// The extended Bulletin authorization still cannot hold the payload.
 	#[error("Bulletin authorization holds {remained_size} bytes after extension, {size} needed")]
 	BulletinAuthorizationTooSmall {
@@ -517,10 +521,11 @@ async fn find_including_ring(
 	rpc: &RpcClient,
 	metadata: &Metadata,
 	collection: PersonhoodCollection,
+	key_index: usize,
 	signer: &dyn PersonhoodSigner,
 	lookback: u32,
 ) -> Result<Option<RingParams>, StatementAllowanceError> {
-	let member = signer.member(collection)?;
+	let member = signer.member(collection, key_index)?;
 	let at = rpc.finalized_head().await?;
 	let exponent = ring::read_ring_exponent(rpc, metadata, collection, &at).await?;
 	let current = ring::read_current_ring_index_at(rpc, collection, &at).await?;
@@ -530,6 +535,7 @@ async fn find_including_ring(
 		if members.contains(&member) {
 			return Ok(Some(RingParams {
 				collection,
+				key_index,
 				members,
 				exponent,
 				ring_index,
@@ -547,6 +553,10 @@ async fn find_including_ring(
 /// this device can prove right now. A collection this chain does not run is
 /// skipped rather than raised, because a chain without full personhood is not a
 /// failure for a light-personhood device.
+///
+/// A later candidate for a collection an earlier one already proves is a
+/// fallback key and is not looked up: callers take a collection's first
+/// membership, and a key no ring includes costs a read of every ring.
 pub async fn find_including_rings(
 	rpc: &RpcClient,
 	metadata: &Metadata,
@@ -556,29 +566,34 @@ pub async fn find_including_rings(
 ) -> Result<Vec<RingParams>, StatementAllowanceError> {
 	let mut memberships = Vec::new();
 	let mut first_error = None;
-	for &collection in collections {
-		match find_including_ring(rpc, metadata, collection, signer, lookback).await {
-			Ok(Some(ring)) => {
-				// A ring whose exponent has no proof domain cannot be proved
-				// against, so it must not enter the set: selecting it would fail
-				// after the collection was already chosen, with no fallback left.
-				if let Err(err) = proof::domain_for_ring_exponent(ring.exponent) {
-					warn!(%collection, %err, "unusable ring exponent; skipping collection");
-					continue;
-				}
-				memberships.push(ring);
-			},
-			Ok(None) => debug!(%collection, "no ring includes our member key"),
-			// One collection's failure must not take down the others. A device
-			// that can only prove light personhood should still get its
-			// allowance when the full-personhood storage is unreadable.
-			Err(err @ StatementAllowanceError::Authority(_)) => return Err(err),
-			Err(err) => {
-				warn!(%collection, %err, "could not resolve this collection");
-				if first_error.is_none() {
-					first_error = Some(err);
-				}
-			},
+	for (index, &collection) in collections.iter().enumerate() {
+		if collections[..index].contains(&collection) {
+			continue;
+		}
+		for key_index in 0..signer.key_count(collection) {
+			match find_including_ring(rpc, metadata, collection, key_index, signer, lookback).await
+			{
+				Ok(Some(ring)) => {
+					// A ring whose exponent has no proof domain cannot be proved
+					// against, so it must not enter the set.
+					if let Err(err) = proof::domain_for_ring_exponent(ring.exponent) {
+						warn!(%collection, %err, "unusable ring exponent; skipping collection");
+						continue;
+					}
+					memberships.push(ring);
+					// Native membership wins; do not read every ring for its fallback.
+					break;
+				},
+				Ok(None) => debug!(%collection, "no ring includes our member key"),
+				// One collection's failure must not take down the others.
+				Err(err @ StatementAllowanceError::Authority(_)) => return Err(err),
+				Err(err) => {
+					warn!(%collection, %err, "could not resolve this collection");
+					if first_error.is_none() {
+						first_error = Some(err);
+					}
+				},
+			}
 		}
 	}
 	// Every candidate erroring is an outage, not an answer: reporting "not a
@@ -623,6 +638,7 @@ async fn register_statement_account(
 				metadata,
 				slot::SlotScan {
 					collection,
+					key_index: params.ring.key_index,
 					signer,
 					network_suffix: params.network_suffix,
 					period: params.period,
@@ -681,8 +697,14 @@ async fn register_statement_account(
 		};
 
 		let context = slot::derive_slot_context(params.network_suffix, params.period, seq);
-		let alias =
-			slot::slot_alias(signer, collection, params.network_suffix, params.period, seq)?;
+		let alias = slot::slot_alias(
+			signer,
+			collection,
+			params.ring.key_index,
+			params.network_suffix,
+			params.period,
+			seq,
+		)?;
 		let proof = RingProof { signer, ring: params.ring, context, revision };
 		let call = extrinsic::SetStatementStoreAccountCallArgs {
 			period: params.period,
@@ -735,6 +757,8 @@ async fn register_statement_account(
 pub struct CollectionScan {
 	/// Collection scanned.
 	pub collection: PersonhoodCollection,
+	/// Key ordinal whose aliases were read, shared with the selected ring.
+	pub key_index: usize,
 	/// What the scan found.
 	pub selection: SlotSelection,
 }
@@ -770,19 +794,26 @@ pub async fn scan_collections(
 	collections: &[PersonhoodCollection],
 	params: CollectionScanParams<'_>,
 ) -> Result<Vec<CollectionScan>, StatementAllowanceError> {
-	let supported = collections.iter().copied().filter(|collection| {
-		let supported = collection.is_supported(metadata);
-		if !supported {
-			debug!(%collection, "chain declares no slot budget for this collection");
+	let supported = collections.iter().enumerate().filter_map(|(index, &collection)| {
+		if collections[..index].contains(&collection) {
+			return None;
 		}
-		supported
+		if !collection.is_supported(metadata) {
+			debug!(%collection, "chain declares no slot budget for this collection");
+			return None;
+		}
+		Some(collection)
 	});
-	let selections = futures::future::join_all(supported.map(|collection| async move {
+	let keys = supported.flat_map(|collection| {
+		(0..signer.key_count(collection)).map(move |key_index| (collection, key_index))
+	});
+	let selections = futures::future::join_all(keys.map(|(collection, key_index)| async move {
 		let selection = slot::scan_slot_excluding(
 			rpc,
 			metadata,
 			slot::SlotScan {
 				collection,
+				key_index,
 				signer,
 				network_suffix: params.network_suffix,
 				period: params.period,
@@ -792,11 +823,11 @@ pub async fn scan_collections(
 			},
 		)
 		.await;
-		(collection, selection)
+		(collection, key_index, selection)
 	}))
 	.await;
 	let mut scans = Vec::new();
-	for (collection, selection) in selections {
+	for (collection, key_index, selection) in selections {
 		let selection = match selection {
 			Err(err @ StatementAllowanceError::Authority(_)) => return Err(err),
 			other => other,
@@ -805,7 +836,7 @@ pub async fn scan_collections(
 			continue;
 		}
 		match selection {
-			Ok(selection) => scans.push(CollectionScan { collection, selection }),
+			Ok(selection) => scans.push(CollectionScan { collection, key_index, selection }),
 			Err(err) => warn!(%collection, %err, "could not scan this collection's slots"),
 		}
 	}
@@ -893,7 +924,12 @@ pub async fn register_statement_account_pooled(
 	let mut usable = 0;
 	for (index, membership) in memberships.iter().enumerate() {
 		let collection = membership.collection;
-		let Some(scan) = scans.iter().find(|scan| scan.collection == collection) else {
+		// Each key has its own alias space, including keys in the same collection.
+		// Never spend or evict from a table read under a different key.
+		let Some(scan) = scans
+			.iter()
+			.find(|scan| scan.collection == collection && scan.key_index == membership.key_index)
+		else {
 			continue;
 		};
 		usable += 1;
@@ -997,8 +1033,12 @@ pub async fn register_statement_account_pooled(
 
 /// Claim long-term Bulletin storage authorization for `target`, proving
 /// membership in the already-located `ring`, at People-chain `period`.
+///
+/// Recheck the authority session after chain reads and immediately before proof
+/// construction and submission, including every duplicate-counter retry.
 pub async fn claim_long_term_storage(
 	params: LongTermStorageClaim<'_>,
+	session_is_current: impl Fn() -> bool,
 ) -> Result<LongTermStorageOutcome, StatementAllowanceError> {
 	let LongTermStorageClaim {
 		rpc,
@@ -1010,21 +1050,28 @@ pub async fn claim_long_term_storage(
 		period,
 		ring,
 	} = params;
+	let require_current_session = || {
+		if session_is_current() { Ok(()) } else { Err(StatementAllowanceError::SessionInvalidated) }
+	};
+	require_current_session()?;
 	let revision =
 		ring::read_ring_revision(rpc, metadata, ring.collection, ring.ring_index, &ring.block_hash)
 			.await?;
 	let mut skipped_duplicate_counters = Vec::new();
 	loop {
+		require_current_session()?;
 		let counter = slot::scan_long_term_storage_counter_excluding(
 			rpc,
 			metadata,
 			signer,
 			ring.collection,
+			ring.key_index,
 			network_suffix,
 			period,
 			&skipped_duplicate_counters,
 		)
 		.await?;
+		require_current_session()?;
 
 		let context = slot::derive_long_term_storage_context(network_suffix, period, counter);
 		let proof = RingProof { signer, ring, context, revision };
@@ -1044,6 +1091,7 @@ pub async fn claim_long_term_storage(
 			"submitting Bulletin long-term-storage claim"
 		);
 
+		require_current_session()?;
 		match rpc.submit_and_watch(extrinsic.extrinsic.bytes()).await {
 			Ok(block_hash) => {
 				return Ok(LongTermStorageOutcome::Claimed {

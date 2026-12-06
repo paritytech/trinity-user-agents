@@ -6,8 +6,9 @@ use truapi::{
 	ProductId,
 	platform::{
 		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, Features, HostInfo,
-		JsonRpcConnection, LocaleHost, Navigation, Notifications, PairingHostConfig, Permissions,
-		PlatformInfo, PreimageHost, ProductContext, ProductOperations, ProductStorage,
+		JsonRpcConnection, LocaleHost, NativeChatFileExportRequest, NativeChatFilePickRequest,
+		NativeChatFilesHost, NativeChatPickedFile, Navigation, Notifications, PairingHostConfig,
+		Permissions, PlatformInfo, PreimageHost, ProductContext, ProductOperations, ProductStorage,
 		ProviderError, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 	v01,
@@ -154,6 +155,9 @@ impl ChainProvider for WireShapePlatform {
 	}
 }
 
+#[async_trait::async_trait]
+impl truapi::platform::HopProvider for WireShapePlatform {}
+
 impl AuthPresenter for WireShapePlatform {}
 
 #[async_trait::async_trait]
@@ -197,7 +201,7 @@ impl ThemeHost for WireShapePlatform {
 impl LocaleHost for WireShapePlatform {
 	fn subscribe_locale(
 		&self,
-	) -> BoxStream<'static, Result<v01::HostLocaleSubscribeItem, v01::GenericError>> {
+	) -> BoxStream<'static, Result<truapi::latest::HostLocaleSubscribeItem, v01::GenericError>> {
 		Box::pin(stream::empty())
 	}
 }
@@ -208,5 +212,50 @@ impl PreimageHost for WireShapePlatform {
 		_key: [u8; 32],
 	) -> BoxStream<'static, Result<Option<Vec<u8>>, v01::GenericError>> {
 		Box::pin(stream::empty())
+	}
+}
+
+fn unavailable_chat_files<T>() -> Result<T, v01::GenericError> {
+	Err(v01::GenericError { reason: "native Chat files unavailable in this fixture".into() })
+}
+
+#[async_trait::async_trait]
+impl NativeChatFilesHost for WireShapePlatform {
+	async fn pick_chat_files(
+		&self,
+		_: NativeChatFilePickRequest,
+	) -> Result<Vec<NativeChatPickedFile>, v01::GenericError> {
+		unavailable_chat_files()
+	}
+	async fn read_chat_file(
+		&self,
+		_: String,
+		_: u64,
+		_: u32,
+	) -> Result<Vec<u8>, v01::GenericError> {
+		unavailable_chat_files()
+	}
+	async fn release_chat_file(&self, _: String) -> Result<(), v01::GenericError> {
+		unavailable_chat_files()
+	}
+	async fn begin_chat_file_export(
+		&self,
+		_: NativeChatFileExportRequest,
+	) -> Result<Option<String>, v01::GenericError> {
+		unavailable_chat_files()
+	}
+	async fn write_chat_file_export(
+		&self,
+		_: String,
+		_: u64,
+		_: Vec<u8>,
+	) -> Result<(), v01::GenericError> {
+		unavailable_chat_files()
+	}
+	async fn finish_chat_file_export(&self, _: String) -> Result<(), v01::GenericError> {
+		unavailable_chat_files()
+	}
+	async fn cancel_chat_file_export(&self, _: String) -> Result<(), v01::GenericError> {
+		unavailable_chat_files()
 	}
 }

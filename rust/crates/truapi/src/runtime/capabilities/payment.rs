@@ -4,6 +4,13 @@
 
 use std::sync::Arc;
 
+use crate::{
+	host_internal::sso_messages::PaymentTopUpRequest,
+	runtime::{
+		authority::{AuthorityError, PaymentTopUpAuthorityError},
+		remote_authority_call, remote_authority_context,
+	},
+};
 use futures::{StreamExt, stream::BoxStream};
 use parity_scale_codec::Encode;
 use tracing::instrument;
@@ -12,6 +19,7 @@ use truapi::{
 	api::{CoinPayment, Payment},
 	latest,
 	versioned::{
+		IntoLatest,
 		coin_payment::{
 			HostCoinPaymentCreateChequeError, HostCoinPaymentCreateChequeRequest,
 			HostCoinPaymentCreateChequeResponse, HostCoinPaymentCreatePurseError,
@@ -351,10 +359,50 @@ impl<H: AccountHolder> Payment for ProductRuntimeHost<H> {
 	#[instrument(skip_all, fields(runtime.method = "payment.top_up"))]
 	async fn top_up(
 		&self,
-		_cx: &CallContext,
+		cx: &CallContext,
 		request: HostPaymentTopUpRequest,
 	) -> Result<HostPaymentTopUpResponse, CallError<HostPaymentTopUpError>> {
-		version(request).exec(|request| self.request_top_up(request)).await
+		version(request)
+			.exec(|request| async move {
+				// Guard source keys across every cancellation and preflight rejection.
+				let mut request = PaymentTopUpRequest {
+					calling_product_id: self.connection.product_id().clone(),
+					payload: HostPaymentTopUpRequest::V2(request),
+				};
+				if self.connection.services.top_up_platform().is_some() {
+					return self.request_top_up(request).await;
+				}
+				if matches!(&request.payload, HostPaymentTopUpRequest::V2(payload) if payload.funding.is_some())
+				{
+					return Err(CallError::Domain(latest::HostPaymentTopUpError::FundingNotServed));
+				}
+				// A paired wallet may predate v0.2. Without a funding session v0.1
+				// carries the whole request, so send the version every wallet decodes.
+				// The source moves inside the guard, which zeroizes it on drop.
+				if let HostPaymentTopUpRequest::V2(payload) = &mut request.payload {
+					let v1 = truapi::v01::HostPaymentTopUpRequest {
+						into: payload.into.take(),
+						amount: payload.amount,
+						source: core::mem::replace(
+							&mut payload.source,
+							truapi::v01::PaymentTopUpSource::Coins {
+								sr25519_secret_keys: Vec::new(),
+							},
+						),
+						id: payload.id,
+					};
+					request.payload = HostPaymentTopUpRequest::V1(v1);
+				}
+				let session = self
+					.accounts
+					.current_session()
+					.ok_or_else(|| payment_top_up_error(AuthorityError::Disconnected.into()))?;
+				let cx = remote_authority_context(cx);
+				remote_authority_call(&cx, self.accounts.payment_top_up(&cx, &session, request))
+					.await
+					.map_err(payment_top_up_error)
+			})
+			.await
 	}
 
 	#[instrument(skip_all, fields(runtime.method = "payment.top_up_status_subscribe"))]
@@ -517,8 +565,11 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 	/// derives for this product.
 	async fn request_top_up(
 		&self,
-		mut request: latest::HostPaymentTopUpRequest,
+		mut guarded: PaymentTopUpRequest,
 	) -> Result<(), CallError<latest::HostPaymentTopUpError>> {
+		let HostPaymentTopUpRequest::V2(request) = &mut guarded.payload else {
+			unreachable!("top-up adapter uses latest request")
+		};
 		let platform = self.connection.services.top_up_platform().ok_or(CallError::Unsupported)?;
 		self.require_session()?;
 		if request.amount == 0 {
@@ -532,6 +583,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		let Some(intent) = request.funding.clone() else {
 			let _guard =
 				self.begin_plain_start(host_id, latest::HostPaymentTopUpError::AlreadyExists)?;
+			let (_, request) = guarded.into_parts();
 			return platform
 				.top_up(&self.connection.product, request)
 				.await
@@ -554,6 +606,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 				latest::HostPaymentTopUpError::FundingNotServed,
 			)
 			.await?;
+		let (_, request) = guarded.into_parts();
 		let started = platform.top_up(&self.connection.product, request).await;
 		let answer = match &started {
 			Ok(()) => EngineAnswer::Took,
@@ -591,8 +644,12 @@ impl BalanceAccessCheck {
 	}
 }
 
-/// Whether the secret keys a source carries are usable sr25519 keys. A product
-/// account carries none, and a coin source must name at least one coin.
+fn payment_top_up_error(
+	error: PaymentTopUpAuthorityError,
+) -> CallError<latest::HostPaymentTopUpError> {
+	CallError::Domain(HostPaymentTopUpError::V1(error.into()).into_latest())
+}
+
 fn source_keys_are_valid(source: &latest::PaymentTopUpSource) -> bool {
 	match source {
 		latest::PaymentTopUpSource::ProductAccount { .. } => true,

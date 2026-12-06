@@ -16,6 +16,7 @@ import type {
   RequiredHostCallbacks,
   UserConfirmation,
 } from "../generated/host-callbacks.js";
+import { localizeTimestamps } from "../locale.js";
 
 /** What a headless pairing host must provide itself. */
 export interface HeadlessHostOptions {
@@ -114,6 +115,25 @@ export function createHeadlessHostCallbacks(
         throw unsupported("Push notifications");
       },
       async cancelNotification() {},
+      // `undefined` advertises that this host does not receive in the background.
+      async receiverAuthority() {
+        return undefined;
+      },
+      async receiverConsent() {
+        throw unsupported("Background receiving");
+      },
+      async receiverChanged() {
+        throw unsupported("Background receiving");
+      },
+      async receiverCommand() {
+        return undefined;
+      },
+      async activationEvents() {
+        throw unsupported("Notification activation");
+      },
+      async acknowledgeActivation() {
+        throw unsupported("Notification activation");
+      },
     },
     productOperations: {
       async beginOperation() {
@@ -137,6 +157,7 @@ export function createHeadlessHostCallbacks(
           languageTag: Intl.DateTimeFormat().resolvedOptions().locale,
         });
       },
+      localizeTimestamps,
     },
     preimage: {
       lookupPreimage() {

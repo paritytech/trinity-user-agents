@@ -5,6 +5,8 @@
 //! `FundingNotServed`. A v0.1 caller names no session, so upgrading its
 //! request fills `funding` with `None`, which is what v0.1 meant.
 
+use alloc::string::ToString;
+
 use crate::{
 	v01, v02,
 	versioned::{FromLatest, IntoLatest},
@@ -81,6 +83,12 @@ impl IntoLatest for HostPaymentTopUpError {
 				v01::HostPaymentTopUpError::AlreadyExists => {
 					v02::HostPaymentTopUpError::AlreadyExists
 				},
+				v01::HostPaymentTopUpError::InsufficientFunds => {
+					v02::HostPaymentTopUpError::InsufficientFunds
+				},
+				v01::HostPaymentTopUpError::PartialPayment { credited } => {
+					v02::HostPaymentTopUpError::PartialPayment { credited }
+				},
 			},
 			Self::V2(latest) => latest,
 		}
@@ -100,6 +108,12 @@ impl FromLatest for HostPaymentTopUpError {
 				v01::HostPaymentTopUpError::Unknown { reason }
 			},
 			v02::HostPaymentTopUpError::AlreadyExists => v01::HostPaymentTopUpError::AlreadyExists,
+			v02::HostPaymentTopUpError::InsufficientFunds => {
+				v01::HostPaymentTopUpError::InsufficientFunds
+			},
+			v02::HostPaymentTopUpError::PartialPayment { credited } => {
+				v01::HostPaymentTopUpError::PartialPayment { credited }
+			},
 			// A v0.1 caller names no funding session, so it never provokes
 			// this. The downgrade still has to be total.
 			refusal @ v02::HostPaymentTopUpError::FundingNotServed => {

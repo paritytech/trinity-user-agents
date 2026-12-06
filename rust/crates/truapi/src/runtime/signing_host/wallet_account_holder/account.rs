@@ -51,6 +51,126 @@ use truapi::{
 };
 
 impl WalletAccountHolder {
+	fn is_lite_person_handle(&self, handle: &ProductAccountId) -> bool {
+		handle.derivation_index == DerivationIndex::Index(1) &&
+			handle.dot_ns_identifier == personhood_product_id(self.network_suffix())
+	}
+
+	fn registered_entropy(
+		&self,
+		keys: &WalletKeys,
+		session: &AuthoritySession,
+		handle: &ProductAccountId,
+		entry: &api::RegisteredRingVrfKey,
+		vrf: &Vrf,
+	) -> Result<zeroize::Zeroizing<[u8; 32]>, RingVrfError> {
+		let entropy = keys.ring_vrf_entropy(handle)?;
+		if entry.public_key == Some(vrf.member(&entropy)?) {
+			return Ok(entropy);
+		}
+		if self.is_lite_person_handle(handle) && session.lite_username.is_some() {
+			let legacy =
+				zeroize::Zeroizing::new(keys.entropy.derive_lite_person_ring_vrf_entropy("dot"));
+			if entry.public_key == Some(vrf.member(&legacy)?) {
+				return Ok(legacy);
+			}
+		}
+		Err(RingVrfError::Unknown {
+			reason: "registered ring-VRF public key does not match the active wallet".to_string(),
+		})
+	}
+
+	pub(crate) async fn ensure_legacy_lite_person_provider(
+		&self,
+		people_chain_id: [u8; 32],
+		owner: &ProductId,
+	) -> Result<(), RingVrfError> {
+		let session = self
+			.current_session()
+			.ok_or(RingVrfError::Unknown { reason: "no active session".to_string() })?;
+		if session.lite_username.is_none() {
+			return Ok(());
+		}
+		let handle = ProductAccountId {
+			dot_ns_identifier: owner.clone(),
+			derivation_index: DerivationIndex::Index(1),
+		};
+		if !self.is_lite_person_handle(&handle) {
+			return Err(RingVrfError::NotAllowlisted);
+		}
+		let vrf = vrf::load().await?;
+		let public_key = self.with_keys(&session, |keys| {
+			vrf.member(&keys.entropy.derive_lite_person_ring_vrf_entropy("dot"))
+		})?;
+		if let Some(existing) = self.registered_ring_vrf_entry(&session, &handle).await? &&
+			existing.public_key != Some(public_key)
+		{
+			return Ok(());
+		}
+		let ring = RingLocation {
+			chain_id: people_chain_id,
+			junctions: vec![
+				RingLocationJunction::PalletInstance(67),
+				RingLocationJunction::CollectionId(
+					PersonhoodCollection::LitePeople.identifier().to_vec(),
+				),
+			],
+		};
+		self.record_registration(&session, handle, ring, public_key).await
+	}
+
+	async fn migrated_lite_key_access(
+		&self,
+		invocation: &AccountInvocation<'_>,
+		handle: &ProductAccountId,
+		context: &api::ProductProofContext,
+	) -> Result<Option<AuthorizedAccess>, RingVrfError> {
+		let session = invocation.session;
+		if !self.is_lite_person_handle(handle) || session.lite_username.is_none() {
+			return Ok(None);
+		}
+		let Some(entry) = self.registered_ring_vrf_entry(session, handle).await? else {
+			return Ok(None);
+		};
+		let vrf = vrf::load().await?;
+		let migrated = self.with_keys(session, |keys| {
+			let legacy =
+				zeroize::Zeroizing::new(keys.entropy.derive_lite_person_ring_vrf_entropy("dot"));
+			Ok::<_, RingVrfError>(entry.public_key == Some(vrf.member(&legacy)?))
+		})?;
+		if !migrated {
+			return Ok(None);
+		}
+		let caller = invocation.caller.product_id().ok_or(RingVrfError::NotAllowlisted)?;
+		let owner = &handle.dot_ns_identifier;
+		if !context.product_id.same_product_on_one_network(caller) &&
+			!context.product_id.same_product_on_one_network(owner)
+		{
+			return Err(RingVrfError::NotAllowlisted);
+		}
+		let decision = until_cancelled(
+			invocation.call,
+			self.consent.account_access_explicit(
+				caller,
+				owner,
+				self.services.platform.as_ref(),
+				|| self.require_current_session(session).is_ok(),
+			),
+		)
+		.await;
+		self.require_current_session(session)?;
+		let decision = decision?.map_err(|error| match error {
+			crate::runtime::product_consent::AccountAccessError::Superseded => {
+				RingVrfError::Rejected
+			},
+			error => RingVrfError::Unknown { reason: error.to_string() },
+		})?;
+		if decision != PermissionAuthorizationStatus::Authorized {
+			return Err(RingVrfError::Rejected);
+		}
+		Ok(Some(AuthorizedAccess { caller: caller.clone(), owner: owner.clone() }))
+	}
+
 	fn caller_key_handle(
 		invocation: &AccountInvocation<'_>,
 		index: DerivationIndex,
@@ -206,20 +326,6 @@ impl WalletAccountHolder {
 		Ok(entry)
 	}
 
-	fn require_matching_registered_public_key(
-		vrf: &Vrf,
-		entry: &api::RegisteredRingVrfKey,
-		entropy: &[u8; 32],
-	) -> Result<(), RingVrfError> {
-		if entry.public_key != Some(vrf.member(entropy)?) {
-			return Err(RingVrfError::Unknown {
-				reason: "registered ring-VRF public key does not match the active wallet"
-					.to_string(),
-			});
-		}
-		Ok(())
-	}
-
 	/// Whether the invocation's caller may act on `handle`'s ring-VRF key.
 	///
 	/// Delegates to [`ring_vrf_key_access_granted`], which resolves the owner's
@@ -252,10 +358,19 @@ impl WalletAccountHolder {
 		requester: &ProductId,
 		owner: &ProductId,
 	) -> Result<(), RingVrfError> {
-		let access = self.consent.account_access(requester, owner, self.services.platform.as_ref());
-		let status = until_cancelled(invocation.call, access)
-			.await?
-			.map_err(|error| RingVrfError::Unknown { reason: error.to_string() })?;
+		let access =
+			self.consent
+				.account_access(requester, owner, self.services.platform.as_ref(), || {
+					self.require_current_session(invocation.session).is_ok()
+				});
+		let status = until_cancelled(invocation.call, access).await;
+		self.require_current_session(invocation.session)?;
+		let status = status?.map_err(|error| match error {
+			crate::runtime::product_consent::AccountAccessError::Superseded => {
+				RingVrfError::Rejected
+			},
+			error => RingVrfError::Unknown { reason: error.to_string() },
+		})?;
 		if status == PermissionAuthorizationStatus::Authorized {
 			Ok(())
 		} else {
@@ -356,6 +471,16 @@ impl AccountHolder for WalletAccountHolder {
 							.await?;
 							AccountGrant::SmartContract
 						},
+						api::AllocatableResource::ProductStatementStoreAllowance(index) => {
+							self.allocate_product_statement_store_allowance(
+								invocation.session,
+								&product_id,
+								index,
+								policy,
+							)
+							.await?;
+							AccountGrant::ProductStatementStore
+						},
 						api::AllocatableResource::AutoSigning => self
 							.with_keys::<_, AuthorityError>(invocation.session, |keys| {
 								Ok(AccountGrant::AutoSigning(AutoSigningKey::from_parts(
@@ -370,15 +495,14 @@ impl AccountHolder for WalletAccountHolder {
 				let outcome = self
 					.require_current_session(invocation.session)
 					.map_err(AllowanceAllocationError::from)
-					.and(outcome);
+					.and(outcome)
+					.map_err(AuthorityError::from);
 				let outcome = match outcome {
 					Ok(grant) => Ok(AccountGrantOutcome::Allocated(grant)),
-					Err(AllowanceAllocationError::Authority(
-						error @ (AuthorityError::Disconnected | AuthorityError::Cancelled(_)),
-					)) => Err(error),
-					Err(AllowanceAllocationError::Authority(AuthorityError::Rejected)) => {
-						Ok(AccountGrantOutcome::Rejected)
+					Err(error @ (AuthorityError::Disconnected | AuthorityError::Cancelled(_))) => {
+						Err(error)
 					},
+					Err(AuthorityError::Rejected) => Ok(AccountGrantOutcome::Rejected),
 					Err(error) => {
 						Ok(AccountGrantOutcome::NotAvailable { reason: Some(error.to_string()) })
 					},
@@ -557,13 +681,21 @@ impl AccountHolder for WalletAccountHolder {
 		let requester = invocation.caller.product_id().ok_or(RingVrfError::NotAllowlisted)?;
 		// Aliases expose the same identity as `create_proof`, so both must enforce
 		// the same RFC-0024 grant and context restrictions.
-		let key_access = ring_vrf_key_access_granted_or_consent(
-			&self.services,
-			self.services.platform.as_ref(),
-			requester.clone(),
-			&request.key_handle,
-		)
-		.await;
+		let key_access = match self
+			.migrated_lite_key_access(&invocation, &request.key_handle, &request.context)
+			.await?
+		{
+			Some(access) => Ok(access),
+			None => {
+				ring_vrf_key_access_granted_or_consent(
+					&self.services,
+					self.services.platform.as_ref(),
+					requester.clone(),
+					&request.key_handle,
+				)
+				.await
+			},
+		};
 		let granted = match key_access {
 			Ok(access) => Some(access),
 			Err(RingVrfError::NotAllowlisted) => None,
@@ -596,8 +728,7 @@ impl AccountHolder for WalletAccountHolder {
 		self.ring_resolver.validate(&request.ring_location).await?;
 		let context = context_bytes(&request.context);
 		self.with_keys(session, |keys| {
-			let entropy = keys.ring_vrf_entropy(&key_handle)?;
-			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)?;
+			let entropy = self.registered_entropy(keys, session, &key_handle, &entry, &vrf)?;
 			let alias = vrf.alias(&entropy, &context)?;
 			Ok(api::ContextualAlias { context, alias: alias.to_vec() })
 		})
@@ -610,8 +741,13 @@ impl AccountHolder for WalletAccountHolder {
 	) -> Result<api::HostAccountCreateProofResponse, RingVrfError> {
 		let session = invocation.session;
 		self.require_current_session(session)?;
-		let (key_handle, access) =
-			self.require_ring_vrf_key_access(&invocation, &request.key_handle).await?;
+		let (key_handle, access) = match self
+			.migrated_lite_key_access(&invocation, &request.key_handle, &request.context)
+			.await?
+		{
+			Some(access) => (request.key_handle.clone(), access),
+			None => self.require_ring_vrf_key_access(&invocation, &request.key_handle).await?,
+		};
 		// A grant cannot expose the owner's alias in a third product's context unless
 		// that product's manifest grants the caller `context`.
 		require_context_access(&self.services, &access, &request.context).await?;
@@ -620,14 +756,15 @@ impl AccountHolder for WalletAccountHolder {
 			.registered_ring_vrf_entry_for_ring(session, &key_handle, &request.ring_location)
 			.await?;
 		let candidate = self.with_keys(session, |keys| {
-			let entropy = keys.ring_vrf_entropy(&key_handle)?;
-			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)?;
+			let entropy = self.registered_entropy(keys, session, &key_handle, &entry, &vrf)?;
 			Ok::<_, RingVrfError>(MemberCandidate { member: vrf.member(&entropy)? })
 		})?;
 		let resolved = self.ring_resolver.resolve(&request.ring_location, &[candidate]).await?;
 		// Proved outside the wallet lock, which would otherwise stall every
 		// signing call, lock and wallet switch for the whole proof.
-		let entropy = self.with_keys(session, |keys| keys.ring_vrf_entropy(&key_handle))?;
+		let entropy = self.with_keys(session, |keys| {
+			self.registered_entropy(keys, session, &key_handle, &entry, &vrf)
+		})?;
 		let context = context_bytes(&request.context);
 		let (proof, alias) = create_proof(&vrf, &entropy, &resolved, &context, &request.message)?;
 		self.require_current_session(session)?;
@@ -705,8 +842,7 @@ impl AccountHolder for WalletAccountHolder {
 			.await?
 			.ok_or(RingVrfError::KeyNotRegistered)?;
 		self.with_keys(session, |keys| {
-			let entropy = keys.ring_vrf_entropy(&key_handle)?;
-			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)?;
+			let entropy = self.registered_entropy(keys, session, &key_handle, &entry, &vrf)?;
 			vrf.sign(&entropy, &request.message)
 		})
 	}

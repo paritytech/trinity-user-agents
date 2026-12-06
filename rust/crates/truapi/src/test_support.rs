@@ -24,13 +24,15 @@ use crate::{
 };
 
 use crate::platform::{
-	AccountAccessReview, AuthPresenter, AuthState, ChainProvider,
+	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ChatAuthorityReview,
 	CoreStorage as PlatformCoreStorage, CoreStorageKey, CreateTransactionReview,
-	Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
-	Navigation as PlatformNavigation, NftPurseDrainReview, Notifications as PlatformNotifications,
-	PairingHostConfig, Permissions as PlatformPermissions, PlatformInfo, PreimageHost,
-	ProductContext, ProductId, ProductOperations as PlatformProductOperations,
-	ProductStorage as PlatformProductStorage, ProductStorageKey, ProductSubtreeReview, ProviderError,
+	Features as PlatformFeatures, HopProvider, HostInfo, JsonRpcConnection, LocaleHost,
+	MainPurseChatPaymentReview, NativeChatFileExportRequest, NativeChatFilePickRequest,
+	NativeChatFilesHost, NativeChatPickedFile, Navigation as PlatformNavigation,
+	NftPurseDrainReview, Notifications as PlatformNotifications, PairingHostConfig,
+	Permissions as PlatformPermissions, PlatformInfo, PreimageHost, ProductContext, ProductId,
+	ProductOperations as PlatformProductOperations, ProductStorage as PlatformProductStorage,
+	ProductStorageKey, ProductSubtreeReview, ProfileDisclosureReview, ProviderError,
 	ResourceAllocationReview, SignPayloadReview, SignRawReview, SignVrfReview,
 	StatementStoreProductSignReview, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
@@ -85,6 +87,54 @@ pub fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
 	}
 }
 
+/// A profile host that records every contact avatar placement it is handed,
+/// by product, and answers each with `answer`, `Ok` when unset.
+#[derive(Default)]
+pub(crate) struct RecordingAvatarHost {
+	pub(crate) placed: Mutex<Vec<(String, crate::platform::PlacedAvatars)>>,
+	pub(crate) answer: Option<v01::HostProfilePlaceContactAvatarsError>,
+}
+
+impl RecordingAvatarHost {
+	/// Every placement handed over so far, oldest first.
+	pub(crate) fn placements(&self) -> Vec<(String, crate::platform::PlacedAvatars)> {
+		self.placed.lock().expect("placed mutex poisoned").clone()
+	}
+
+	/// Block until the host has been handed `count` placements, then return
+	/// them. Redraws and clears run on background tasks.
+	pub(crate) fn wait_for(&self, count: usize) -> Vec<(String, crate::platform::PlacedAvatars)> {
+		wait_until(
+			|| self.placements().len() >= count,
+			"the host was not handed the expected avatar placements",
+		);
+		self.placements()
+	}
+}
+
+#[async_trait::async_trait]
+impl crate::platform::ProfilePlatform for RecordingAvatarHost {
+	async fn present_profile(
+		&self,
+		_product: &ProductContext,
+		_request: v01::HostProfilePresentRequest,
+	) -> Result<(), v01::HostProfilePresentError> {
+		Ok(())
+	}
+
+	async fn place_contact_avatars(
+		&self,
+		product: &ProductContext,
+		placed: crate::platform::PlacedAvatars,
+	) -> Result<(), v01::HostProfilePlaceContactAvatarsError> {
+		self.placed
+			.lock()
+			.expect("placed mutex poisoned")
+			.push((product.product_id.to_string(), placed));
+		self.answer.clone().map_or(Ok(()), Err)
+	}
+}
+
 /// Test hook invoked after each recorded auth state.
 pub type AuthStateHook = Arc<dyn Fn(&AuthState) + Send + Sync>;
 /// Test hook invoked after an auth-session write is recorded.
@@ -95,6 +145,9 @@ pub type StorageWriteHook = Arc<dyn Fn() + Send + Sync>;
 /// can exercise its delegation paths without pulling in a real backend.
 #[derive(Default)]
 pub struct StubPlatform {
+	pub native_chat_files: Option<Arc<dyn NativeChatFilesHost>>,
+	pub guard_main_purse_storage: bool,
+	pub main_purse_storage_accesses: AtomicUsize,
 	pub device_permission_decisions:
 		Mutex<std::collections::VecDeque<crate::platform::PermissionDecision>>,
 	pub device_permission_requests: Mutex<Vec<v01::HostDevicePermissionRequest>>,
@@ -103,12 +156,15 @@ pub struct StubPlatform {
 	pub remote_permission_denied: bool,
 	pub remote_permission_decisions:
 		Mutex<std::collections::VecDeque<crate::platform::PermissionDecision>>,
+	pub remote_permission_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	/// Every `remote_permission` request, in order, so a test can assert which
 	/// domains reached the prompt and that a stored grant suppresses a re-ask.
 	pub remote_permission_requests: Arc<Mutex<Vec<v01::RemotePermissionRequest>>>,
 	/// URLs handed to `navigate_to`. Empty means the gate blocked before the
 	/// platform was ever reached.
 	pub navigations: Arc<Mutex<Vec<String>>>,
+	/// Optional activation batch used to exercise the runtime's batch bound.
+	pub notification_activations: Option<v01::NotificationActivations>,
 	pub account_alias_confirmed: bool,
 	pub account_alias_error: Option<&'static str>,
 	pub create_proof_confirmed: bool,
@@ -123,6 +179,9 @@ pub struct StubPlatform {
 		Mutex<std::collections::VecDeque<crate::platform::PermissionDecision>>,
 	/// Inverted so the derived default (`false`) approves, matching the
 	/// pre-consent behavior where a cold own-account resolve was not gated.
+	pub profile_disclosure_confirmed: bool,
+	pub profile_disclosure_error: Option<&'static str>,
+	pub profile_disclosure_reviews: Arc<Mutex<Vec<ProfileDisclosureReview>>>,
 	pub product_subtree_denied: bool,
 	pub product_subtree_reviews: Arc<Mutex<Vec<ProductSubtreeReview>>>,
 	pub nft_purse_drain_confirmed: bool,
@@ -130,6 +189,17 @@ pub struct StubPlatform {
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
+	pub chat_authority_confirmed: bool,
+	pub chat_authority_error: Option<&'static str>,
+	pub chat_authority_reviews: Arc<parking_lot::Mutex<Vec<ChatAuthorityReview>>>,
+	/// One-shot payment decisions are independent of every reusable permission.
+	/// The derived default denies spending.
+	pub main_purse_chat_payment_confirmed: bool,
+	pub main_purse_chat_payment_error: Option<&'static str>,
+	pub main_purse_chat_payment_reviews: Arc<Mutex<Vec<MainPurseChatPaymentReview>>>,
+	/// Pause disclosure consent to exercise session changes while the UI awaits.
+	pub identity_disclosure_confirmation_gate:
+		parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	pub sign_payload_confirmed: bool,
 	/// Every `SignPayload` review passed to `confirm_user_action`, in order.
 	/// Empty proves an AutoSigning grant suppressed the prompt.
@@ -187,6 +257,11 @@ pub struct StubPlatform {
 	pub notification_id: u32,
 	pub pushed_notifications: Arc<Mutex<Vec<latest::HostPushNotificationRequest>>>,
 	pub cancelled_notifications: Arc<Mutex<Vec<u32>>>,
+	pub receiving_authority: parking_lot::Mutex<Option<crate::platform::ReceivingAuthority>>,
+	pub receiving_consent: AtomicBool,
+	pub receiving_prompts: AtomicUsize,
+	pub receiving_consent_gate: parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+	pub receiving_write_failure: AtomicBool,
 	pub sent_rpc: Arc<Mutex<Vec<String>>>,
 	pub rpc_responses: Vec<String>,
 	/// Frames keyed by request contents, including subscription events.
@@ -212,6 +287,8 @@ pub struct StubPlatform {
 	/// hashes a host is configured with are same-typed `[u8; 32]` passed
 	/// positionally, so a transposed pair still connects and still answers.
 	pub chain_connects: Arc<Mutex<Vec<[u8; 32]>>>,
+	/// Host-private, no-network HOP script. Unconfigured fixtures fail closed.
+	pub hop_provider: Option<Arc<dyn HopProvider>>,
 	/// When set, `connect` fails with this reason.
 	pub chain_connect_error: Option<&'static str>,
 	/// Reasons the next `connect` calls fail with, in order, each as a
@@ -231,6 +308,9 @@ pub struct StubPlatform {
 	pub core_storage_pending: bool,
 	/// Substitute storage for wallet lifecycle tests.
 	pub core_storage_override: Option<Arc<dyn PlatformCoreStorage>>,
+	/// Pause the next matching core read until its test releases it.
+	pub core_storage_read_gate:
+		parking_lot::Mutex<Option<(String, futures::channel::oneshot::Receiver<()>)>>,
 	pub chain_connect_pending: bool,
 	/// Set when a `chain_connect_pending` connect future is dropped.
 	pub pending_connect_dropped: Arc<AtomicBool>,
@@ -238,6 +318,10 @@ pub struct StubPlatform {
 	/// forged value to exercise the in-core integrity check.
 	pub preimage_lookup_value: Option<Vec<u8>>,
 	pub local_storage: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+	/// Mutable per-slot faults let lifecycle tests recover without replacing
+	/// the backing platform (and thereby bypassing process-local ownership).
+	pub core_read_failures: parking_lot::Mutex<std::collections::HashSet<String>>,
+	pub core_write_failures: parking_lot::Mutex<std::collections::HashSet<String>>,
 	/// Every product storage write that reached the platform, in order, so a
 	/// test can see which writes the core skipped.
 	pub local_storage_writes: Arc<Mutex<Vec<StorageWrite>>>,
@@ -1264,8 +1348,26 @@ impl PlatformCoreStorage for StubPlatform {
 		if let Some(storage) = &self.core_storage_override {
 			return storage.read_core_storage(key).await;
 		}
+		self.check_coinage_storage(&key)?;
+		if self.core_read_failures.lock().contains(&core_storage_test_key(key.clone())) {
+			return Err(v01::GenericError { reason: "injected core read failure".into() });
+		}
 		if self.core_storage_pending {
 			futures::future::pending::<()>().await;
+		}
+		let gate = {
+			let mut pending = self.core_storage_read_gate.lock();
+			if pending
+				.as_ref()
+				.is_some_and(|(slot, _)| *slot == core_storage_test_key(key.clone()))
+			{
+				pending.take().map(|(_, gate)| gate)
+			} else {
+				None
+			}
+		};
+		if let Some(gate) = gate {
+			let _ = gate.await;
 		}
 		if let CoreStorageKey::AuthSession = key {
 			if let Some(reason) = self.session_error {
@@ -1297,6 +1399,15 @@ impl PlatformCoreStorage for StubPlatform {
 		if let Some(storage) = &self.core_storage_override {
 			return storage.write_core_storage(key, value).await;
 		}
+		self.check_coinage_storage(&key)?;
+		if self.core_write_failures.lock().contains(&core_storage_test_key(key.clone())) {
+			return Err(v01::GenericError { reason: "injected core write failure".into() });
+		}
+		if key == CoreStorageKey::NotificationReceiving &&
+			self.receiving_write_failure.load(Ordering::SeqCst)
+		{
+			return Err(v01::GenericError { reason: "receiving storage unavailable".to_owned() });
+		}
 		if let CoreStorageKey::AuthSession = key {
 			self.session_writes
 				.lock()
@@ -1326,6 +1437,7 @@ impl PlatformCoreStorage for StubPlatform {
 		if let Some(storage) = &self.core_storage_override {
 			return storage.clear_core_storage(key).await;
 		}
+		self.check_coinage_storage(&key)?;
 		if let CoreStorageKey::AuthSession = key {
 			*self.session_clears.lock().expect("session clear counter mutex poisoned") += 1;
 			return Ok(());
@@ -1366,6 +1478,26 @@ impl PlatformNavigation for StubPlatform {
 
 #[async_trait::async_trait]
 impl PlatformNotifications for StubPlatform {
+	async fn receiver_authority(
+		&self,
+		product_id: &str,
+	) -> Result<Option<crate::platform::ReceivingAuthority>, v01::GenericError> {
+		Ok(self.receiving_authority.lock().clone().filter(|a| a.product_id == product_id))
+	}
+
+	async fn receiver_consent(
+		&self,
+		_authority: crate::platform::ReceivingAuthority,
+		_watches: Vec<crate::latest::ReceivingWatch>,
+	) -> Result<bool, v01::GenericError> {
+		self.receiving_prompts.fetch_add(1, Ordering::SeqCst);
+		let gate = self.receiving_consent_gate.lock().take();
+		if let Some(gate) = gate {
+			let _ = gate.await;
+		}
+		Ok(self.receiving_consent.load(Ordering::SeqCst))
+	}
+
 	async fn push_notification(
 		&self,
 		notification: latest::HostPushNotificationRequest,
@@ -1383,6 +1515,12 @@ impl PlatformNotifications for StubPlatform {
 			.expect("notification cancellation list mutex poisoned")
 			.push(id);
 		Ok(())
+	}
+
+	async fn activation_events(&self) -> Result<v01::NotificationActivations, v01::GenericError> {
+		self.notification_activations.clone().ok_or_else(|| v01::GenericError {
+			reason: "notification activation is unsupported".to_string(),
+		})
 	}
 }
 
@@ -1422,6 +1560,10 @@ impl PlatformPermissions for StubPlatform {
 			.lock()
 			.expect("remote permission list mutex poisoned")
 			.push(request);
+		let gate = self.remote_permission_gate.lock().unwrap().take();
+		if let Some(gate) = gate {
+			let _ = gate.await;
+		}
 		if let Some(decision) = self
 			.remote_permission_decisions
 			.lock()
@@ -1451,6 +1593,7 @@ impl PlatformFeatures for StubPlatform {
 }
 
 struct RecordingConnection {
+	/// Scripts must not replay requests from a previously closed connection.
 	sent: Arc<Mutex<Vec<String>>>,
 	all_sent: Arc<Mutex<Vec<String>>>,
 	responses: Vec<String>,
@@ -1960,6 +2103,18 @@ impl Drop for DropFlagGuard {
 	}
 }
 
+impl StubPlatform {
+	fn check_coinage_storage(&self, key: &CoreStorageKey) -> Result<(), v01::GenericError> {
+		if matches!(key, CoreStorageKey::MainPurseCoinage { .. }) {
+			self.main_purse_storage_accesses.fetch_add(1, Ordering::SeqCst);
+			if self.guard_main_purse_storage {
+				return Err(v01::GenericError { reason: "Native Coinage owns main purse".into() });
+			}
+		}
+		Ok(())
+	}
+}
+
 #[async_trait::async_trait]
 impl ChainProvider for StubPlatform {
 	async fn connect(
@@ -2007,6 +2162,87 @@ impl ChainProvider for StubPlatform {
 			pairing_silent_after_subscribe: self.pairing_silent_after_subscribe,
 			chain_responses_end: self.chain_responses_end,
 		}))
+	}
+}
+
+#[async_trait::async_trait]
+impl HopProvider for StubPlatform {
+	async fn allowed_hop_endpoints(
+		&self,
+		bulletin_genesis_hash: [u8; 32],
+	) -> Result<Vec<String>, v01::GenericError> {
+		match &self.hop_provider {
+			Some(provider) => provider.allowed_hop_endpoints(bulletin_genesis_hash).await,
+			None => Ok(Vec::new()),
+		}
+	}
+
+	async fn connect_hop(
+		&self,
+		bulletin_genesis_hash: [u8; 32],
+		endpoint: String,
+	) -> Result<Box<dyn JsonRpcConnection>, v01::GenericError> {
+		let provider = self.hop_provider.as_ref().ok_or_else(|| v01::GenericError {
+			reason: "HOP provider unavailable in this fixture".to_string(),
+		})?;
+		let allowed = provider.allowed_hop_endpoints(bulletin_genesis_hash).await?;
+		crate::platform::ensure_allowed_hop_endpoint(&endpoint, &allowed)?;
+		provider.connect_hop(bulletin_genesis_hash, endpoint).await
+	}
+}
+
+#[async_trait::async_trait]
+impl NativeChatFilesHost for StubPlatform {
+	async fn pick_chat_files(
+		&self,
+		request: NativeChatFilePickRequest,
+	) -> Result<Vec<NativeChatPickedFile>, v01::GenericError> {
+		self.chat_files_backend()?.pick_chat_files(request).await
+	}
+
+	async fn read_chat_file(
+		&self,
+		source_id: String,
+		offset: u64,
+		length: u32,
+	) -> Result<Vec<u8>, v01::GenericError> {
+		self.chat_files_backend()?.read_chat_file(source_id, offset, length).await
+	}
+
+	async fn release_chat_file(&self, source_id: String) -> Result<(), v01::GenericError> {
+		self.chat_files_backend()?.release_chat_file(source_id).await
+	}
+
+	async fn begin_chat_file_export(
+		&self,
+		request: NativeChatFileExportRequest,
+	) -> Result<Option<String>, v01::GenericError> {
+		self.chat_files_backend()?.begin_chat_file_export(request).await
+	}
+
+	async fn write_chat_file_export(
+		&self,
+		export_id: String,
+		offset: u64,
+		data: Vec<u8>,
+	) -> Result<(), v01::GenericError> {
+		self.chat_files_backend()?.write_chat_file_export(export_id, offset, data).await
+	}
+
+	async fn finish_chat_file_export(&self, export_id: String) -> Result<(), v01::GenericError> {
+		self.chat_files_backend()?.finish_chat_file_export(export_id).await
+	}
+
+	async fn cancel_chat_file_export(&self, export_id: String) -> Result<(), v01::GenericError> {
+		self.chat_files_backend()?.cancel_chat_file_export(export_id).await
+	}
+}
+
+impl StubPlatform {
+	fn chat_files_backend(&self) -> Result<&dyn NativeChatFilesHost, v01::GenericError> {
+		self.native_chat_files.as_deref().ok_or_else(|| v01::GenericError {
+			reason: "native Chat files unavailable in this fixture".into(),
+		})
 	}
 }
 
@@ -2113,7 +2349,22 @@ impl UserConfirmation for StubPlatform {
 			},
 			UserConfirmationReview::IdentityDisclosure(_) => {
 				self.identity_disclosure_calls.fetch_add(1, Ordering::SeqCst);
+				let gate = self.identity_disclosure_confirmation_gate.lock().take();
+				if let Some(gate) = gate {
+					gate.await.expect("identity disclosure gate was released");
+				}
 				(self.identity_disclosure_error, self.identity_disclosure_confirmed)
+			},
+			UserConfirmationReview::ChatAuthority(review) => {
+				self.chat_authority_reviews.lock().push(review);
+				(self.chat_authority_error, self.chat_authority_confirmed)
+			},
+			UserConfirmationReview::MainPurseChatPayment(review) => {
+				self.main_purse_chat_payment_reviews
+					.lock()
+					.expect("main purse payment review list mutex poisoned")
+					.push(review);
+				(self.main_purse_chat_payment_error, self.main_purse_chat_payment_confirmed)
 			},
 			UserConfirmationReview::ResourceAllocation(review) => {
 				self.resource_allocation_reviews
@@ -2136,6 +2387,13 @@ impl UserConfirmation for StubPlatform {
 					.expect("product subtree review list mutex poisoned")
 					.push(review);
 				(None, !self.product_subtree_denied)
+			},
+			UserConfirmationReview::ProfileDisclosure(review) => {
+				self.profile_disclosure_reviews
+					.lock()
+					.expect("profile disclosure review list mutex poisoned")
+					.push(review);
+				(self.profile_disclosure_error, self.profile_disclosure_confirmed)
 			},
 			UserConfirmationReview::NftPurseDrain(review) => {
 				self.nft_purse_drain_reviews
@@ -2173,9 +2431,12 @@ impl ThemeHost for StubPlatform {
 impl LocaleHost for StubPlatform {
 	fn subscribe_locale(
 		&self,
-	) -> BoxStream<'static, Result<v01::HostLocaleSubscribeItem, v01::GenericError>> {
+	) -> BoxStream<'static, Result<crate::latest::HostLocaleSubscribeItem, v01::GenericError>> {
 		Box::pin(stream::once(async {
-			Ok(v01::HostLocaleSubscribeItem { language_tag: "zh-Hans".to_string() })
+			Ok(crate::latest::HostLocaleSubscribeItem {
+				time_zone: None,
+				language_tag: "zh-Hans".to_string(),
+			})
 		}))
 	}
 }
@@ -2188,5 +2449,59 @@ impl PreimageHost for StubPlatform {
 	) -> BoxStream<'static, Result<Option<Vec<u8>>, v01::GenericError>> {
 		let value = self.preimage_lookup_value.clone();
 		Box::pin(stream::once(async move { Ok(value) }))
+	}
+}
+
+#[cfg(test)]
+mod payment_review_tests {
+	use super::*;
+
+	fn payment_review() -> UserConfirmationReview {
+		UserConfirmationReview::MainPurseChatPayment(MainPurseChatPaymentReview {
+			calling_product_id: "chat.paseo".to_string(),
+			recipient_identity: [1; 32],
+			recipient_username: Some("recipient.paseo".to_string()),
+			amount_cents: 125,
+			max_debit_cents: 130,
+			genesis_hash: [2; 32],
+			coinage_instance_id: None,
+			operation_id: [3; 32],
+		})
+	}
+
+	#[test]
+	fn reusable_approvals_never_authorize_main_purse_payments() {
+		let platform = StubPlatform {
+			chat_authority_confirmed: true,
+			sign_payload_confirmed: true,
+			sign_raw_confirmed: true,
+			create_transaction_confirmed: true,
+			resource_allocation_confirmed: true,
+			..Default::default()
+		};
+		assert_eq!(
+			futures::executor::block_on(platform.confirm_user_action(payment_review())),
+			Ok(false)
+		);
+	}
+
+	#[test]
+	fn payment_approval_is_explicit_and_prompt_errors_fail_closed() {
+		let mut platform =
+			StubPlatform { main_purse_chat_payment_confirmed: true, ..Default::default() };
+		assert_eq!(
+			futures::executor::block_on(platform.confirm_user_action(payment_review())),
+			Ok(true)
+		);
+		platform.main_purse_chat_payment_error = Some("prompt unavailable");
+		assert!(
+			futures::executor::block_on(platform.confirm_user_action(payment_review())).is_err()
+		);
+		platform.main_purse_chat_payment_error = None;
+		platform.main_purse_chat_payment_confirmed = false;
+		assert_eq!(
+			futures::executor::block_on(platform.confirm_user_action(payment_review())),
+			Ok(false)
+		);
 	}
 }

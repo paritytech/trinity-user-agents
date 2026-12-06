@@ -20,9 +20,12 @@
 
 use parity_scale_codec::{Decode, Encode};
 use thiserror::Error;
-use verifiable::{
-	Error as VerifiableError, GenerateVerifiable, ring::bandersnatch::BandersnatchVrfVerifiable,
-};
+// Native builds link `verifiable`; the browser core loads it on demand, so a
+// browser caller supplies the ring-VRF steps to `build_lite_registration_with`.
+#[cfg(not(target_arch = "wasm32"))]
+use verifiable::GenerateVerifiable;
+#[cfg(not(target_arch = "wasm32"))]
+use verifiable::ring::bandersnatch::BandersnatchVrfVerifiable;
 
 use crate::host_logic::{
 	dotns_gateway::build_reservation_message,
@@ -99,15 +102,66 @@ pub struct LiteRegistration {
 	pub dotns_signature: [u8; 64],
 }
 
+impl LiteRegistration {
+	/// Encode the identity backend's registration body, sharing CLI and browser wire bytes.
+	pub fn request_body(
+		&self,
+		username_base: &str,
+		reserved_username: Option<&str>,
+		signed_at: u64,
+	) -> serde_json::Value {
+		let hex0x = |bytes: &[u8]| format!("0x{}", hex::encode(bytes));
+		let mut dotns = serde_json::json!({
+			"signature": hex0x(&self.dotns_signature),
+			"signedAt": signed_at,
+		});
+		if let Some(reserved) = reserved_username {
+			dotns["reservedUsername"] = serde_json::json!(reserved);
+		}
+		serde_json::json!({
+			"username": username_base,
+			"candidateAccountId": self.candidate_account_id,
+			"candidateSignature": hex0x(&self.candidate_signature),
+			"ringVrfKey": hex0x(&self.ring_vrf_key),
+			"proofOfOwnership": hex0x(&self.proof_of_ownership),
+			"identifierKey": hex0x(&self.identifier_key),
+			"consumerRegistrationSignature": hex0x(&self.consumer_registration_signature),
+			"dotns": dotns,
+		})
+	}
+}
+
+/// Sign the backend auth challenge as the network's identity account, covering the exact body.
+pub fn sign_backend_challenge(
+	entropy: &RootEntropy,
+	network_suffix: &str,
+	challenge: &[u8],
+	body: &[u8],
+) -> Result<([u8; 32], [u8; 64]), ProductAccountError> {
+	use sha2::{Digest as _, Sha256};
+	let keypair = entropy.derive_identity_keypair(network_suffix)?;
+	let client_id = keypair.public.to_bytes();
+	let mut hasher = Sha256::new();
+	hasher.update(challenge);
+	hasher.update(client_id);
+	hasher.update(Sha256::digest(body));
+	let message: [u8; 32] = hasher.finalize().into();
+	let proof = keypair
+		.secret
+		.sign_simple(SR25519_SIGNING_CONTEXT, &message, &keypair.public)
+		.to_bytes();
+	Ok((client_id, proof))
+}
+
 /// Error while building lite-person registration parameters.
-#[derive(Debug, Error, derive_more::From)]
-pub enum LiteRegistrationError {
+#[derive(Debug, Error)]
+pub enum LiteRegistrationError<E: core::fmt::Debug = String> {
 	/// RFC-0028 `peopl.<suffix>` identity-account derivation failed.
 	#[error("identity account derivation failed: {0}")]
-	CandidateDerivation(#[source] ProductAccountError),
+	CandidateDerivation(#[from] ProductAccountError),
 	/// Ring-VRF proof-of-ownership failed.
 	#[error("ring-VRF proof-of-ownership failed: {0:?}")]
-	ProofOfOwnership(VerifiableError),
+	ProofOfOwnership(E),
 }
 
 /// Build the lite-person registration parameters for `username_base`
@@ -132,7 +186,39 @@ pub struct SigningContexts {
 /// rejects signatures more than 30 seconds in the chain's future.
 /// `people_signing_context` and `asset_hub_signing_context` come from
 /// [`signing_context_from_constant`] on each chain's metadata.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build_lite_registration(
+	entropy: &RootEntropy,
+	network_suffix: &str,
+	verifier_account_id: [u8; 32],
+	username_base: &str,
+	reserved_username: Option<&str>,
+	dotns_signed_at_secs: u64,
+	contexts: SigningContexts,
+) -> Result<LiteRegistration, LiteRegistrationError<verifiable::Error>> {
+	let vrf_secret = BandersnatchVrfVerifiable::new_secret(
+		entropy.derive_lite_person_ring_vrf_entropy(network_suffix),
+	);
+	build_lite_registration_with(
+		entropy,
+		network_suffix,
+		verifier_account_id,
+		username_base,
+		reserved_username,
+		dotns_signed_at_secs,
+		contexts,
+		BandersnatchVrfVerifiable::member_from_secret(&vrf_secret),
+		|message| BandersnatchVrfVerifiable::sign(&vrf_secret, message),
+	)
+}
+
+/// Build registration with the two ring-VRF steps supplied by the caller,
+/// for a target that does not link `verifiable`. `ring_vrf_key` is the
+/// member key of the lite-person ring-VRF entropy for this entropy and suffix
+/// (`RootEntropy::derive_lite_person_ring_vrf_entropy`), and
+/// `sign_proof_of_ownership` signs a message with that same key.
+#[allow(clippy::too_many_arguments)]
+pub fn build_lite_registration_with<E: core::fmt::Debug>(
 	entropy: &RootEntropy,
 	network_suffix: &str,
 	verifier_account_id: [u8; 32],
@@ -143,15 +229,13 @@ pub fn build_lite_registration(
 		people: people_signing_context,
 		asset_hub: asset_hub_signing_context,
 	}: SigningContexts,
-) -> Result<LiteRegistration, LiteRegistrationError> {
+	ring_vrf_key: [u8; 32],
+	sign_proof_of_ownership: impl FnOnce(&[u8]) -> Result<[u8; 64], E>,
+) -> Result<LiteRegistration, LiteRegistrationError<E>> {
 	// Registration, local activation, and the SSO responder all use the
 	// RFC-0028 identity account.
 	let candidate = entropy.derive_identity_keypair(network_suffix)?;
 	let candidate_public_key = candidate.public.to_bytes();
-
-	let vrf_entropy = entropy.derive_lite_person_ring_vrf_entropy(network_suffix);
-	let vrf_secret = BandersnatchVrfVerifiable::new_secret(vrf_entropy);
-	let ring_vrf_key = BandersnatchVrfVerifiable::member_from_secret(&vrf_secret);
 
 	let mut proof_message = Vec::with_capacity(REGISTER_PREFIX.len() + 64);
 	proof_message.extend_from_slice(REGISTER_PREFIX);
@@ -166,7 +250,8 @@ pub fn build_lite_registration(
 			&candidate.public,
 		)
 		.to_bytes();
-	let proof_of_ownership = BandersnatchVrfVerifiable::sign(&vrf_secret, &proof_message)?;
+	let proof_of_ownership =
+		sign_proof_of_ownership(&proof_message).map_err(LiteRegistrationError::ProofOfOwnership)?;
 
 	let identifier_key = derive_identifier_key(entropy);
 
@@ -231,5 +316,5 @@ fn derive_identifier_key(entropy: &RootEntropy) -> [u8; 65] {
 	identifier_key
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

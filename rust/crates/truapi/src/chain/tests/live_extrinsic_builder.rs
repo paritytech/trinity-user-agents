@@ -83,9 +83,14 @@ fn extrinsic_service(chain: &ChainRuntime) -> ExtrinsicService {
 struct UnverifiableProofs;
 
 impl PersonhoodSigner for UnverifiableProofs {
+	fn key_count(&self, _collection: PersonhoodCollection) -> usize {
+		1
+	}
+
 	fn member(
 		&self,
 		_collection: PersonhoodCollection,
+		_key_index: usize,
 	) -> Result<[u8; 32], StatementAllowanceError> {
 		Ok([0; 32])
 	}
@@ -93,6 +98,7 @@ impl PersonhoodSigner for UnverifiableProofs {
 	fn alias(
 		&self,
 		_collection: PersonhoodCollection,
+		_key_index: usize,
 		_context: &[u8],
 	) -> Result<[u8; 32], StatementAllowanceError> {
 		Ok([0; 32])
@@ -111,6 +117,7 @@ impl PersonhoodSigner for UnverifiableProofs {
 fn lite_people_ring() -> RingParams {
 	RingParams {
 		collection: PersonhoodCollection::LitePeople,
+		key_index: 0,
 		members: Vec::new(),
 		exponent: 9,
 		ring_index: 0,

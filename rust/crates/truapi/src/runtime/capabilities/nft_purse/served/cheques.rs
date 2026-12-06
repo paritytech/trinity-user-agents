@@ -82,10 +82,16 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		latest::HostNftPurseStaticReceiveKeyResponse,
 		CallError<latest::HostNftPurseStaticReceiveKeyError>,
 	> {
-		self.require_session()?;
+		let grant_revision = self.accounts.grant_revision();
+		let session = self.accounts.current_session().ok_or(CallError::Denied)?;
 		let purses = self.connection.nft_purses()?;
 		let denied = latest::HostNftPurseStaticReceiveKeyError::PermissionDenied;
-		self.connection.require_identity_disclosure(denied).await?;
+		let current = || self.accounts.grant_is_current(&session, grant_revision);
+		let disclosure = self.connection.require_identity_disclosure(denied, current).await;
+		if !current() {
+			return Err(CallError::Denied);
+		}
+		disclosure?;
 		let key = purses.static_receive_key().map_err(host_failure)?;
 		Ok(latest::HostNftPurseStaticReceiveKeyResponse { key })
 	}

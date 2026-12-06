@@ -17,6 +17,7 @@ mod bootstrap;
 mod bulletin_lookup;
 mod chain;
 mod chat;
+mod chat_files;
 mod cleartext_storage;
 mod contacts;
 mod dotns_read;
@@ -31,6 +32,7 @@ mod platform;
 mod pocket;
 mod product_config;
 mod profile;
+mod profile_presenter;
 mod qr_scanner;
 mod register_name;
 mod scanner;
@@ -402,7 +404,7 @@ struct PairingHostArgs {
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
 	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
 	base_path: Option<PathBuf>,
-	/// Approve every confirmation without prompting on the CLI.
+	/// Automatically approve non-payment confirmations. Main-purse payments still require review.
 	#[arg(long)]
 	auto_accept: bool,
 }
@@ -425,6 +427,9 @@ struct DevArgs {
 	/// origin, which is what a product derives for itself locally.
 	#[arg(long = "product-id")]
 	product_id: Option<ProductId>,
+	/// Trusted Coinage asset instance. Required for instance-scoped Coinage runtimes.
+	#[arg(long, env = "TRUAPI_COINAGE_INSTANCE_ID")]
+	coinage_instance_id: Option<u32>,
 	/// Persistent signing-host session to restore or create.
 	#[arg(long)]
 	session: Option<String>,
@@ -483,11 +488,14 @@ struct SigningHostArgs {
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
 	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
 	base_path: Option<PathBuf>,
+	/// Trusted Coinage asset instance. Required for instance-scoped Coinage runtimes.
+	#[arg(long, env = "TRUAPI_COINAGE_INSTANCE_ID")]
+	coinage_instance_id: Option<u32>,
 	/// TCP address to serve product WebSocket frames on. When omitted, use a
 	/// private per-process Unix-domain socket.
 	#[arg(long)]
 	frame_listen: Option<SocketAddr>,
-	/// Approve every confirmation without prompting on the CLI.
+	/// Automatically approve non-payment confirmations. Main-purse payments still require review.
 	#[arg(long)]
 	auto_accept: bool,
 	/// Serve product frames without a terminal UI and stay up until stopped.
@@ -495,6 +503,7 @@ struct SigningHostArgs {
 	/// endpoint and every lifecycle event are logged one line at a time, and
 	/// the signer is ready once "Signing host ready" is printed. Pair it with
 	/// `--auto-accept`, because a process with no terminal cannot prompt.
+	/// Main-purse payments cannot be approved in unattended serve mode.
 	#[arg(long)]
 	serve: bool,
 	/// Local product config declaring `trustedProducts`, as the publisher will
@@ -518,6 +527,7 @@ impl Default for SigningHostArgs {
 			session: None,
 			reserved_username: None,
 			base_path: None,
+			coinage_instance_id: None,
 			frame_listen: None,
 			auto_accept: false,
 			serve: false,
@@ -805,7 +815,7 @@ async fn run_pgas_check(
 		println!(
 			"{} member=0x{}",
 			candidate.collection,
-			hex::encode(signer.member(candidate.collection)?)
+			hex::encode(signer.member(candidate.collection, 0)?)
 		);
 	}
 	let memberships = alloc::find_including_rings(
@@ -866,6 +876,7 @@ async fn run_pgas_check(
 		&asset_hub_rpc,
 		&asset_hub_metadata,
 		ring.collection,
+		ring.key_index,
 		&signer,
 		&network_suffix,
 		day,
@@ -962,7 +973,7 @@ async fn run_alloc_check(
 		println!(
 			"{} member=0x{} current_ring_index={}",
 			candidate.collection,
-			hex::encode(signer.member(candidate.collection)?),
+			hex::encode(signer.member(candidate.collection, 0)?),
 			alloc::ring::read_current_ring_index(&rpc, candidate.collection)
 				.await
 				.map_err(anyhow::Error::msg)?,
@@ -1003,6 +1014,7 @@ async fn run_alloc_check(
 			&metadata,
 			alloc::slot::SlotScan {
 				collection: candidate.collection,
+				key_index: 0,
 				signer: &signer,
 				network_suffix: &network_suffix,
 				period,
@@ -1123,6 +1135,7 @@ async fn report_slot_scan(
 	Ok(())
 }
 
+/// Select the default confirmation policy; main-purse payments always prompt.
 fn approval_policy(auto_accept: bool) -> ApprovalPolicy {
 	if auto_accept { ApprovalPolicy::AutoAccept } else { ApprovalPolicy::Prompt }
 }
@@ -1299,6 +1312,7 @@ async fn run_pairing_host(
 	if let Some(pocket) = pocket_host {
 		pairing_runtime.set_pocket_platform(pocket);
 	}
+	pairing_runtime.set_profile_platform(profile_presenter::CliProfileHost::from_env());
 	pairing_runtime.set_game_platform(Arc::new(game::CliGameHost));
 	pairing_runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
 	pairing_runtime
@@ -1540,6 +1554,7 @@ struct SigningHostSession {
 	catalog: SessionCatalog,
 	profile: Option<SessionProfile>,
 	network: Stack,
+	coinage_instance_id: Option<u32>,
 	mnemonic: Option<String>,
 	default_account: Option<String>,
 	reserved_username: Option<String>,
@@ -1728,6 +1743,7 @@ async fn start_signing_host(
 	let pocket = args.execution_kind.pocket_host();
 	let (runtime, platform) = build_signing_runtime(
 		&network,
+		args.coinage_instance_id,
 		storage_profile.path,
 		storage_profile.product_storage_dir,
 		approval,
@@ -1792,6 +1808,7 @@ async fn start_signing_host(
 		catalog,
 		profile,
 		network,
+		coinage_instance_id: args.coinage_instance_id,
 		mnemonic,
 		default_account,
 		reserved_username: normalized(args.reserved_username.clone()),
@@ -1801,8 +1818,10 @@ async fn start_signing_host(
 	})
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_signing_runtime(
 	network: &Stack,
+	coinage_instance_id: Option<u32>,
 	storage_path: PathBuf,
 	product_storage_dir: PathBuf,
 	approval: ApprovalPolicy,
@@ -1836,21 +1855,27 @@ fn build_signing_runtime(
 	// It draws nothing, but with a Pocket host it resolves the materials of every face its Worker
 	// renders, as a phone does.
 	config.materials_enabled = pocket.is_some();
+	config.coinage_instance_id = coinage_instance_id;
 	let status_host = platform.clone() as Arc<dyn PermissionStatusHost>;
 	let runtime = Arc::new(HostRuntime::<SigningHost>::with_chat_platform(
 		platform.clone(),
 		config,
 		Spawner::new(tokio::runtime::Handle::current()),
 		chat.map(|chat| chat as Arc<dyn ChatPlatform>),
+		None,
 	));
+	runtime.set_identity_backend_host(Arc::new(attestation::CliIdentityBackendHost::new(
+		&runtime, network,
+	)?));
 	runtime.set_permission_status_host(status_host);
 	if let Some(pocket) = pocket {
 		runtime.set_pocket_platform(pocket);
 	}
-	#[cfg(feature = "test-host")]
-	funding_host::CliFundingHost::install_from_env(&runtime);
+	runtime.set_profile_platform(profile_presenter::CliProfileHost::from_env());
 	runtime.set_game_platform(Arc::new(game::CliGameHost));
 	runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
+	#[cfg(feature = "test-host")]
+	funding_host::CliFundingHost::install_from_env(&runtime);
 	runtime.set_core_db(core_db);
 	runtime.set_installation_provider(installation);
 	runtime.set_encrypted_storage(cleartext_storage);
@@ -2186,6 +2211,7 @@ async fn run_dev(
 	};
 	let signing = SigningHostArgs {
 		product_id,
+		coinage_instance_id: args.coinage_instance_id,
 		session: args.session,
 		mnemonic: args.mnemonic,
 		base_path: args.base_path,
@@ -3167,6 +3193,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 	let last_script = session.catalog.last_script(&profile)?;
 	let (runtime, platform) = build_signing_runtime(
 		&session.network,
+		session.coinage_instance_id,
 		profile.path.clone(),
 		profile.product_storage_dir.clone(),
 		session.platform.approval_policy(),
@@ -3252,6 +3279,7 @@ async fn import_mnemonic_session(
 	let last_script = session.catalog.last_script(&profile)?;
 	let (runtime, platform) = build_signing_runtime(
 		&session.network,
+		session.coinage_instance_id,
 		profile.path.clone(),
 		profile.product_storage_dir.clone(),
 		session.platform.approval_policy(),
@@ -3553,11 +3581,11 @@ async fn signing_interactive_loop(
 			ShellCommand::Approval(ApprovalCommand::Automatic) => {
 				session.platform.set_approval_policy(ApprovalPolicy::AutoAccept);
 				ui.success(
-					"Approval mode set to automatic",
-					Some(
-						"Future product confirmations will be approved automatically.".to_string(),
-					),
-				);
+                    "Approval mode set to automatic",
+                    Some(
+                        "Future product confirmations will be approved automatically, except main-purse payments, which always require review.".to_string(),
+                    ),
+                );
 			},
 			ShellCommand::Product(ProductCommand::Current) => ui.system(product.current()),
 			ShellCommand::Product(ProductCommand::Switch(product_id)) => {
@@ -3680,31 +3708,29 @@ async fn signing_interactive_loop(
 				};
 				run_interactive_pairing_image(session, input, &mut ui).await?;
 			},
-			ShellCommand::Script(command) => {
-				match select_interactive_script(
-					&command,
-					&session.script_projects,
-					session.profile.as_ref().map(|profile| profile.path.as_path()),
-					&mut session.last_script,
-					&mut ui,
-				)
-				.await
-				{
-					Ok(Some(script)) => {
-						let product_id = product.current();
-						run_interactive_operation(
-							session,
-							&frame_url,
-							&product_id,
-							ShellCommand::Script(ScriptCommand::Run(Some(script))),
-							input,
-							&mut ui,
-						)
-						.await?;
-					},
-					Ok(None) => {},
-					Err(error) => ui.error(error.to_string()),
-				}
+			ShellCommand::Script(command) => match select_interactive_script(
+				&command,
+				&session.script_projects,
+				session.profile.as_ref().map(|profile| profile.path.as_path()),
+				&mut session.last_script,
+				&mut ui,
+			)
+			.await
+			{
+				Ok(Some(script)) => {
+					let product_id = product.current();
+					run_interactive_operation(
+						session,
+						&frame_url,
+						&product_id,
+						ShellCommand::Script(ScriptCommand::Run(Some(script))),
+						input,
+						&mut ui,
+					)
+					.await?;
+				},
+				Ok(None) => {},
+				Err(error) => ui.error(error.to_string()),
 			},
 			command => {
 				let product_id = product.current();

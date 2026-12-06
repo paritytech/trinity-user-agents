@@ -12,7 +12,8 @@ use truapi::{
 		HostAccountListRingVrfKeysResponse, HostAccountRegisterRingVrfKeyRequest,
 		HostAccountRegisterRingVrfKeyResponse, HostAccountRingVrfSignRequest,
 		HostAccountRingVrfSignResponse, HostAccountSignVrfError, HostAccountSignVrfRequest,
-		HostCreateTransactionResponse, HostRequestResourceAllocationRequest,
+		HostCreateTransactionResponse, HostProductDeviceChatError, HostProductDeviceChatRequest,
+		HostProductDeviceChatResponse, HostRequestResourceAllocationRequest,
 		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountRequest,
 		HostSignRawRequest, HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload,
 		ProductAccountId, ProductAccountTxPayload, VrfSignature,
@@ -22,7 +23,7 @@ use truapi::{
 use crate::{
 	host_internal::{
 		extrinsic::LocalTransactionError,
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{OnExistingAllowancePolicy, PaymentTopUpRequest, RingVrfError},
 		transaction::ExtrinsicPayloadError,
 	},
 	host_logic::{
@@ -423,6 +424,167 @@ impl SignRawAuthorityRequest {
 	}
 }
 
+/// Host-owned Chat operation after the caller's capability authorization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductDeviceChatAuthorityRequest {
+	/// Product whose capability authorization was checked by the host.
+	pub calling_product_id: ProductId,
+	/// Authorized wallet-local Chat operation.
+	pub operation: HostProductDeviceChatRequest,
+	/// The user allowed Chat for this session only. The authority honours
+	/// that grant for the product until its session ends; nothing is stored.
+	pub session_consent: bool,
+}
+
+/// Only trusted attachment preparation uploads preimages; products submit Chat statements.
+pub(crate) fn chat_requires_preimage_submit(operation: &HostProductDeviceChatRequest) -> bool {
+	match operation {
+		HostProductDeviceChatRequest::PrepareAttachments { .. } => true,
+		HostProductDeviceChatRequest::Initialize |
+		HostProductDeviceChatRequest::Bind { .. } |
+		HostProductDeviceChatRequest::Prepare { .. } |
+		HostProductDeviceChatRequest::Open { .. } |
+		HostProductDeviceChatRequest::SendPayment { .. } |
+		HostProductDeviceChatRequest::PaymentStatus { .. } |
+		HostProductDeviceChatRequest::ReconcilePayments |
+		HostProductDeviceChatRequest::OpenAttachment { .. } |
+		HostProductDeviceChatRequest::CommitMigration { .. } |
+		HostProductDeviceChatRequest::ContinueOpen { .. } |
+		HostProductDeviceChatRequest::ContinueState { .. } |
+		HostProductDeviceChatRequest::PaymentDenomination => false,
+	}
+}
+
+/// A wallet-local Chat failure before conversion to its public protocol error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProductDeviceChatAuthorityError {
+	/// The wallet session is no longer connected.
+	Disconnected,
+	/// The user rejected the operation.
+	Rejected,
+	/// A host backend is unavailable; diagnostics remain host-owned.
+	Unavailable(String),
+	/// A typed Chat failure safe to return to the product.
+	Domain(HostProductDeviceChatError),
+}
+
+impl From<AuthorityError> for ProductDeviceChatAuthorityError {
+	fn from(error: AuthorityError) -> Self {
+		match error {
+			AuthorityError::Disconnected => Self::Disconnected,
+			AuthorityError::Rejected => Self::Rejected,
+			other => Self::Unavailable(other.to_string()),
+		}
+	}
+}
+
+impl From<ProductDeviceChatAuthorityError> for truapi::v02::HostProductDeviceChatError {
+	fn from(error: ProductDeviceChatAuthorityError) -> Self {
+		match error {
+			ProductDeviceChatAuthorityError::Disconnected => Self::NotConnected,
+			ProductDeviceChatAuthorityError::Rejected => Self::UserRejected,
+			ProductDeviceChatAuthorityError::Unavailable(_) => Self::NetworkUnavailable,
+			ProductDeviceChatAuthorityError::Domain(error) => error,
+		}
+	}
+}
+
+/// Payment failures retain typed wallet results without exposing backend diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaymentTopUpAuthorityError {
+	/// Session, consent, or backend authority failure.
+	Authority(AuthorityError),
+	/// A typed wallet top-up failure.
+	Domain(truapi::v01::HostPaymentTopUpError),
+}
+
+impl From<AuthorityError> for PaymentTopUpAuthorityError {
+	fn from(error: AuthorityError) -> Self {
+		Self::Authority(error)
+	}
+}
+
+impl From<PaymentTopUpAuthorityError> for truapi::v01::HostPaymentTopUpError {
+	fn from(error: PaymentTopUpAuthorityError) -> Self {
+		match error {
+			PaymentTopUpAuthorityError::Domain(error) if !matches!(error, Self::Unknown { .. }) => {
+				error
+			},
+			PaymentTopUpAuthorityError::Authority(AuthorityError::Disconnected) => {
+				Self::Unknown { reason: "Wallet session is not active".to_string() }
+			},
+			PaymentTopUpAuthorityError::Authority(AuthorityError::Cancelled(_)) => {
+				Self::Unknown { reason: "Payment top-up cancelled".to_string() }
+			},
+			// Backend failures may contain supplied source keys; never echo them.
+			_ => Self::Unknown { reason: "Payment top-up unavailable".to_string() },
+		}
+	}
+}
+
+/// Wallet operations a host serves beside product accounts: Chat on the
+/// wallet's Host-owned Chat device, payment top-up, identity refresh and
+/// background statement-allowance renewal.
+///
+/// A signing host runs them on its own wallet. A paired host forwards Chat and
+/// top-up to the paired wallet and keeps the defaults for the rest.
+#[async_trait::async_trait]
+pub trait WalletServices: Send + Sync {
+	/// Whether the user allowed Chat for `product_id` for the rest of this
+	/// session. Hosts that keep no session grants answer `false`.
+	fn chat_session_granted(&self, _session: &AuthoritySession, _product_id: &ProductId) -> bool {
+		false
+	}
+
+	/// Refresh the current session's identity fields without user interaction,
+	/// returning the refreshed session. A lookup failure is an error, never an
+	/// absent username.
+	async fn refresh_session_identity(&self) -> Result<Option<AuthoritySession>, String>;
+
+	/// The user denied or reset a statement allowance grant for `product_id`:
+	/// stop renewing it in the background. Only a wallet renews allowances.
+	async fn statement_allowance_withdrawn(
+		&self,
+		_product_id: &ProductId,
+		_derivation_index: Option<&truapi::latest::DerivationIndex>,
+	) -> Result<(), AuthorityError> {
+		Ok(())
+	}
+
+	/// Execute an authorized operation on the Host-owned native Chat device.
+	async fn product_device_chat(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: ProductDeviceChatAuthorityRequest,
+	) -> Result<HostProductDeviceChatResponse, ProductDeviceChatAuthorityError>;
+
+	/// Credit caller-supplied incoming funding; no outgoing-spend or Chat grant.
+	async fn payment_top_up(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: PaymentTopUpRequest,
+	) -> Result<(), PaymentTopUpAuthorityError>;
+
+	/// The user's profile disclosure for `session`'s wallet was stored or
+	/// cleared. A host that runs native Chat relays it through the wallet's
+	/// open Chats without delaying the caller.
+	fn profile_disclosure_changed(&self, _session: &AuthoritySession) {}
+
+	/// The name to show for `peer_identity`, a Chat contact of `product_id` in
+	/// `session`'s wallet: one the host verified itself, never one a product
+	/// supplied. `None` when the host knows none.
+	async fn contact_username(
+		&self,
+		_session: &AuthoritySession,
+		_product_id: &ProductId,
+		_peer_identity: [u8; 32],
+	) -> Option<String> {
+		None
+	}
+}
+
 impl CreateTransactionAuthorityRequest {
 	/// Canonical review for a transaction, including resolved contact data.
 	pub fn review(&self, caller: &AccountCaller<'_>) -> crate::platform::UserConfirmationReview {
@@ -447,10 +609,10 @@ impl CreateTransactionAuthorityRequest {
 		})
 	}
 }
-
 /// Statement-store allowance signing material held by the authority layer.
-#[derive(Clone, PartialEq, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+#[derive(Clone, PartialEq, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop, derive_more::Debug)]
 pub struct StatementStoreAllowanceKey {
+	#[debug("\"<redacted>\"")]
 	secret: [u8; 64],
 	/// Public key derived from the secret.
 	pub public_key: [u8; 32],
@@ -515,6 +677,8 @@ pub enum AccountGrant {
 	Allowance(Allowance),
 	/// Funded product account.
 	SmartContract,
+	/// Registered product-account statement slot; no delegated secret.
+	ProductStatementStore,
 	/// Exported product signing material.
 	AutoSigning(AutoSigningKey),
 }

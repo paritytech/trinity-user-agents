@@ -256,6 +256,29 @@ fn the_asset_hub_fixture_declares_the_pgas_asset_and_claim_amount() {
 	assert_eq!(metadata.constant_u128("Pgas", "PgasClaimAmount").unwrap(), 50_000_000_000,);
 }
 
+#[test]
+fn claim_completion_waits_for_the_full_credited_balance() {
+	let partial = format!(r#""0x{}""#, hex::encode(49_999_999_999u128.to_le_bytes()));
+	let full = format!(r#""0x{}""#, hex::encode(50_000_000_000u128.to_le_bytes()));
+	let scripted = ScriptedRpc::new(["null", partial.as_str(), full.as_str()]);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
+	futures::executor::block_on(async {
+		let completion = await_full_claim(&rpc, test_fixtures::asset_hub(), &[0x22; 32], "0xb10c");
+		futures::pin_mut!(completion);
+		assert!(futures::poll!(&mut completion).is_pending());
+		completion.await.expect("the fully credited claim becomes usable");
+	});
+	assert_eq!(
+		scripted
+			.calls()
+			.iter()
+			.filter(|(method, _)| method == "state_getStorage")
+			.count(),
+		3,
+		"neither an absent account nor a partial credit can complete the claim"
+	);
+}
+
 /// The window holds it, so the proof can be verified.
 #[test]
 fn a_held_revision_is_imported() {
@@ -301,4 +324,21 @@ fn a_pruned_revision_is_distinguished_from_one_still_arriving() {
 
 	assert!(pruned.to_string().contains("pruned"));
 	assert!(waiting.to_string().contains("has not imported"));
+}
+
+#[test]
+fn asset_account_key_matches_asset_hub_vector() {
+	let account: [u8; 32] = core::array::from_fn(|index| (index + 1) as u8);
+	assert_eq!(
+		hex::encode(pgas_balance_key(2_000_000_000, &account)),
+		"682a59d51ab9e48a8c8cc418ff9708d2b99d880ec681799c0cf30e8886371da946de6e688c2258c9eb90a9b5c834b13d009435772dccd599abfe1920a1cff8a7358231430102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+	);
+}
+
+#[test]
+fn asset_account_balance_accepts_trailing_fields() {
+	let expected = u128::MAX - 7;
+	let mut value = expected.to_le_bytes().to_vec();
+	value.extend_from_slice(&[0xaa, 0xbb]);
+	assert_eq!(decode_asset_account_balance(&value).unwrap(), expected);
 }

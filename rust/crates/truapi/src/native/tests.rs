@@ -7,9 +7,9 @@ use std::{
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
-	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError, StackFetchRequest,
-	StackFetchResponse, StackRefreshOutcome, StackStatus, ThemeHost, UserConfirmation,
-	UserConfirmationReview,
+	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
+	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackStatus, ThemeHost,
+	UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -113,7 +113,7 @@ pub struct EventCallbacks {
 	pub chat_posted: Mutex<Vec<(String, v01::ChatMessageContent, Option<String>)>>,
 	pub chat_room_footers: Mutex<Vec<(String, truapi::latest::ChatRoomFooter)>>,
 	pub theme: Mutex<v01::HostThemeSubscribeItem>,
-	pub locale: Mutex<v01::HostLocaleSubscribeItem>,
+	pub locale: Mutex<crate::latest::HostLocaleSubscribeItem>,
 	pub preimages: Mutex<PreimageFixtureEntries>,
 	/// Number of `lookup_preimage` calls.
 	pub preimage_lookups: std::sync::atomic::AtomicUsize,
@@ -129,8 +129,6 @@ pub struct EventCallbacks {
 	pub worker_demand: Mutex<Vec<(ProductId, WorkerTransition)>>,
 	/// Devices reported as paired, in arrival order.
 	pub paired_devices: Mutex<Vec<PairedSsoPeer>>,
-	/// Every `durable_work_changed` report, in order.
-	pub durable_work: Mutex<Vec<bool>>,
 	/// Capability this host reports as refused by the OS, if any.
 	pub os_refused: Option<v01::HostDevicePermissionRequest>,
 	/// Configurable prompt outcome for grant, denial, and callback failure tests.
@@ -139,12 +137,18 @@ pub struct EventCallbacks {
 		Option<futures::channel::oneshot::Receiver<Result<PermissionDecision, HostRejection>>>,
 	>,
 	pub core_storage: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+	pub permission_changes: parking_lot::Mutex<Vec<String>>,
+	pub core_storage_write_failure: std::sync::atomic::AtomicBool,
+	pub core_storage_keys_failure: std::sync::atomic::AtomicBool,
+	pub core_storage_write_release:
+		parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	/// Disclosure consent is distinct from boolean action confirmation.
 	pub permission_confirmation_result: PermissionDecision,
 	/// Counts prompts across the execution's separate connections.
 	pub remote_permission_calls: std::sync::atomic::AtomicUsize,
 	pub remote_permission_products: Mutex<Vec<(ProductId, ExecutableKind)>>,
 	/// Counts device permission prompts.
+	pub durable_work: Mutex<Vec<bool>>,
 	pub device_permission_calls: std::sync::atomic::AtomicUsize,
 }
 
@@ -164,13 +168,18 @@ impl EventCallbacks {
 			chat_registered_bots: Mutex::new(Vec::new()),
 			chat_bot_rejection: Mutex::new(None),
 			chat_post_rejection: Mutex::new(None),
+			durable_work: Mutex::new(Vec::new()),
+			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			chat_room_footers: Mutex::new(Vec::new()),
 			chat_posted: Mutex::new(Vec::new()),
 			theme: Mutex::new(v01::HostThemeSubscribeItem {
 				name: v01::ThemeName::Default,
 				variant: v01::ThemeVariant::Light,
 			}),
-			locale: Mutex::new(v01::HostLocaleSubscribeItem { language_tag: "en".to_string() }),
+			locale: Mutex::new(crate::latest::HostLocaleSubscribeItem {
+				time_zone: None,
+				language_tag: "en".to_string(),
+			}),
 			preimages: Mutex::new(Vec::new()),
 			preimage_lookups: std::sync::atomic::AtomicUsize::new(0),
 			preimage_rejection: Mutex::new(None),
@@ -183,14 +192,16 @@ impl EventCallbacks {
 			chain_closes: Mutex::new(Vec::new()),
 			worker_demand: Mutex::new(Vec::new()),
 			paired_devices: Mutex::new(Vec::new()),
-			durable_work: Mutex::new(Vec::new()),
 			os_refused: None,
 			remote_permission_result: Ok(PermissionDecision::Deny),
 			remote_permission_reply: Mutex::new(None),
 			core_storage: Mutex::default(),
+			permission_changes: parking_lot::Mutex::default(),
+			core_storage_write_failure: std::sync::atomic::AtomicBool::new(false),
+			core_storage_keys_failure: std::sync::atomic::AtomicBool::new(false),
+			core_storage_write_release: parking_lot::Mutex::default(),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
-			device_permission_calls: std::sync::atomic::AtomicUsize::new(0),
 			remote_permission_products: Mutex::new(Vec::new()),
 			face_requests: Mutex::new(Vec::new()),
 			back_requests: Mutex::new(Vec::new()),
@@ -208,8 +219,99 @@ impl EventCallbacks {
 	}
 }
 
+fn unavailable_chat_files<T>() -> Result<T, HostRejection> {
+	Err(HostRejection::Rejected { reason: "native Chat files unavailable in this fixture".into() })
+}
+
 #[async_trait::async_trait]
 impl HostCallbacks for EventCallbacks {
+	async fn pick_chat_files(
+		&self,
+		_: crate::platform::NativeChatFilePickRequest,
+	) -> Result<Vec<crate::platform::NativeChatPickedFile>, HostRejection> {
+		unavailable_chat_files()
+	}
+	async fn read_chat_file(&self, _: String, _: u64, _: u32) -> Result<Vec<u8>, HostRejection> {
+		unavailable_chat_files()
+	}
+	async fn release_chat_file(&self, _: String) -> Result<(), HostRejection> {
+		unavailable_chat_files()
+	}
+	async fn begin_chat_file_export(
+		&self,
+		_: crate::platform::NativeChatFileExportRequest,
+	) -> Result<Option<String>, HostRejection> {
+		unavailable_chat_files()
+	}
+	async fn write_chat_file_export(
+		&self,
+		_: String,
+		_: u64,
+		_: Vec<u8>,
+	) -> Result<(), HostRejection> {
+		unavailable_chat_files()
+	}
+	async fn finish_chat_file_export(&self, _: String) -> Result<(), HostRejection> {
+		unavailable_chat_files()
+	}
+	async fn cancel_chat_file_export(&self, _: String) -> Result<(), HostRejection> {
+		unavailable_chat_files()
+	}
+	async fn identity_username_candidates(
+		&self,
+		_: String,
+		_: Vec<u8>,
+	) -> Result<Vec<Vec<u8>>, HostRejection> {
+		Err(HostRejection::Rejected { reason: "no identity provider in fixture".into() })
+	}
+	async fn allowed_hop_endpoints(&self, _: Vec<u8>) -> Result<Vec<String>, HostRejection> {
+		Ok(Vec::new())
+	}
+	fn hop_connect(&self, _: Vec<u8>, _: String) -> Result<Option<u32>, HostRejection> {
+		Ok(None)
+	}
+	async fn receiver_authority(
+		&self,
+		_: String,
+	) -> Result<Option<crate::platform::ReceivingAuthority>, HostRejection> {
+		Ok(None)
+	}
+	async fn receiver_consent(
+		&self,
+		_: crate::platform::ReceivingAuthority,
+		_: Vec<crate::latest::ReceivingWatch>,
+	) -> Result<bool, HostRejection> {
+		Err(HostRejection::Rejected { reason: "background receiving unsupported".into() })
+	}
+	async fn receiver_changed(&self) -> Result<(), HostRejection> {
+		Err(HostRejection::Rejected { reason: "background receiving unsupported".into() })
+	}
+	async fn receiver_command(
+		&self,
+		_: String,
+		_: u8,
+		_: Vec<u8>,
+	) -> Result<Option<Vec<u8>>, HostRejection> {
+		Ok(None)
+	}
+
+	async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
+		if self.core_storage_keys_failure.load(Ordering::SeqCst) {
+			return Err(HostRejection::Rejected { reason: "enumeration unavailable".into() });
+		}
+		Ok(self
+			.core_storage
+			.lock()
+			.expect("core storage mutex poisoned")
+			.keys()
+			.cloned()
+			.collect())
+	}
+
+	fn permission_authorizations_changed(&self, product_id: String) {
+		self.permission_changes.lock().push(product_id);
+	}
+
 	fn on_core_log(&self, marker: String, detail: String) {
 		self.logs.lock().expect("logs mutex poisoned").push((marker, detail));
 	}
@@ -264,6 +366,12 @@ impl HostCallbacks for EventCallbacks {
 	}
 	fn cancel_notification(&self, _id: u32) -> Result<(), HostRejection> {
 		Ok(())
+	}
+	async fn activation_events(&self) -> Result<Vec<v01::NotificationActivation>, HostRejection> {
+		Err(HostRejection::Rejected { reason: "notification activation unsupported".into() })
+	}
+	async fn acknowledge_activation(&self, _sequence: u64) -> Result<(), HostRejection> {
+		Err(HostRejection::Rejected { reason: "notification activation unsupported".into() })
 	}
 	async fn device_permission(
 		&self,
@@ -320,6 +428,13 @@ impl HostCallbacks for EventCallbacks {
 		Ok(self.core_storage.lock().unwrap().get(&key).cloned())
 	}
 	async fn core_storage_write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection> {
+		let release = self.core_storage_write_release.lock().take();
+		if let Some(release) = release {
+			release.await.expect("fixture write released");
+		}
+		if self.core_storage_write_failure.load(Ordering::SeqCst) {
+			return Err(HostRejection::Rejected { reason: "permission persistence failed".into() });
+		}
 		self.core_storage.lock().unwrap().insert(key, value);
 		Ok(())
 	}
@@ -388,8 +503,14 @@ impl HostCallbacks for EventCallbacks {
 	fn current_theme(&self) -> Result<v01::HostThemeSubscribeItem, HostRejection> {
 		Ok(self.theme.lock().expect("theme mutex poisoned").clone())
 	}
-	fn current_locale(&self) -> Result<v01::HostLocaleSubscribeItem, HostRejection> {
+	fn current_locale(&self) -> Result<crate::latest::HostLocaleSubscribeItem, HostRejection> {
 		Ok(self.locale.lock().expect("locale mutex poisoned").clone())
+	}
+	async fn localize_timestamps(
+		&self,
+		_request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+	) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, HostRejection> {
+		Err(HostRejection::Rejected { reason: "Local time conversion is unavailable".into() })
 	}
 	async fn feature_supported(
 		&self,
@@ -530,6 +651,7 @@ pub fn event_platform() -> (Arc<EventCallbacks>, Arc<NativeEventBus>, CallbackPl
 		callbacks: callbacks.clone(),
 		events: events.clone(),
 		storage_events: events.clone(),
+		permission_callbacks: callbacks.clone(),
 	};
 	(callbacks, events, platform)
 }
@@ -566,8 +688,7 @@ fn clearing_a_product_reaches_its_storage_subscriptions_only() {
 	let other = ProductId::for_test("myapp.dotapp.dot");
 	let mut own =
 		platform.subscribe_storage(ProductStorageKey::new(cleared.clone(), "progress").encode());
-	let mut others =
-		platform.subscribe_storage(ProductStorageKey::new(other, "progress").encode());
+	let mut others = platform.subscribe_storage(ProductStorageKey::new(other, "progress").encode());
 	for subscription in [&mut own, &mut others] {
 		futures::executor::block_on(futures::StreamExt::next(subscription));
 	}
@@ -600,6 +721,7 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
+		coinage_instance_id: None,
 	}
 }
 
@@ -623,7 +745,7 @@ pub fn native_product_execution(
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
+	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config, None)
 		.expect("host runtime config should be valid");
 	host.open_product_execution(
 		callbacks,
@@ -827,6 +949,7 @@ fn process_runtime_counts_worker_references_per_product() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	let product = || ProductId::for_test("shared.dot");
@@ -839,6 +962,33 @@ fn process_runtime_counts_worker_references_per_product() {
 	assert_eq!(
 		*callbacks.worker_demand.lock().expect("worker demand mutex poisoned"),
 		vec![(product(), WorkerTransition::Start), (product(), WorkerTransition::Stop),]
+	);
+}
+
+/// Two spellings of one product would otherwise be two workers, and an id no
+/// product runs under would start a worker with nothing to serve.
+#[test]
+fn process_runtime_counts_worker_references_under_the_normalized_product_id() {
+	let callbacks = Arc::new(EventCallbacks::new());
+	let host = NativeTrUApiHostRuntime::with_runtime_config(
+		callbacks.clone(),
+		native_host_runtime_config(),
+		None,
+	)
+	.expect("host runtime config should be valid");
+
+	host.acquire_worker("Shared.DOT".parse().unwrap());
+	host.acquire_worker("shared.dot".parse().unwrap());
+	assert!("not_a.dot".parse::<ProductId>().is_err());
+	host.release_worker("shared.dot".parse().unwrap());
+	host.release_worker("SHARED.dot".parse().unwrap());
+
+	assert_eq!(
+		*callbacks.worker_demand.lock().expect("worker demand mutex poisoned"),
+		vec![
+			(ProductId::for_test("shared.dot"), WorkerTransition::Start),
+			(ProductId::for_test("shared.dot"), WorkerTransition::Stop),
+		]
 	);
 }
 
@@ -886,16 +1036,18 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let config =
 		HostRuntimeConfig { device_encryption_key: Some([9; 32]), ..native_host_runtime_config() };
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
+	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config, None)
 		.expect("host runtime config should be valid");
 
-	let first_connected_key =
-		callbacks.auth_states.lock().expect("auth state mutex poisoned").iter().find_map(
-			|state| match state {
-				AuthState::Connected(info) => Some(info.device_enc_public_key),
-				_ => None,
-			},
-		);
+	let first_connected_key = callbacks
+		.auth_states
+		.lock()
+		.expect("auth state mutex poisoned")
+		.iter()
+		.find_map(|state| match state {
+			AuthState::Connected(info) => Some(info.device_enc_public_key),
+			_ => None,
+		});
 	let handed_over_public_key =
 		crate::host_logic::x25519_seal::X25519PrivateKey::from([9; 32]).public_key().0;
 	assert_eq!(
@@ -909,7 +1061,7 @@ fn native_chat_entrypoint_is_unsupported_without_an_adapter() {
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = Some(vec![7; 32]);
 	let host =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
+		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config, None)
 			.expect("host runtime config should be valid");
 	let execution = host
 		.open_product_execution(
@@ -1009,14 +1161,20 @@ fn native_auth_presenter_forwards_states_across_the_ffi_mirror() {
 fn native_locale_subscription_emits_current_then_notified_changes() {
 	let (callbacks, events, platform) = event_platform();
 	let mut stream = platform.subscribe_locale();
-	let switched = v01::HostLocaleSubscribeItem { language_tag: "zh-Hans".to_string() };
+	let switched = crate::latest::HostLocaleSubscribeItem {
+		time_zone: Some("Asia/Shanghai".to_string()),
+		language_tag: "zh-Hans".to_string(),
+	};
 
 	let first = futures::executor::block_on(stream.next()).unwrap();
 	*callbacks.locale.lock().expect("locale mutex poisoned") = switched.clone();
 	events.notify_locale_changed(switched.clone());
 	let second = futures::executor::block_on(stream.next()).unwrap();
 
-	assert_eq!(first.unwrap(), v01::HostLocaleSubscribeItem { language_tag: "en".to_string() });
+	assert_eq!(
+		first.unwrap(),
+		crate::latest::HostLocaleSubscribeItem { time_zone: None, language_tag: "en".to_string() }
+	);
 	assert_eq!(second.unwrap(), switched);
 }
 
@@ -1897,7 +2055,8 @@ fn native_chain_provider_forwards_send_response_and_close() {
 fn native_chain_provider_closes_when_the_host_refuses_a_send() {
 	let (callbacks, _events, platform) = event_platform();
 	*callbacks.chain_id.lock().unwrap() = Some(42);
-	let connection = futures::executor::block_on(ChainProvider::connect(&platform, [9; 32])).unwrap();
+	let connection =
+		futures::executor::block_on(ChainProvider::connect(&platform, [9; 32])).unwrap();
 	let mut responses = connection.responses();
 	*callbacks.chain_send_rejection.lock().unwrap() = Some("socket gone".to_string());
 
@@ -1970,6 +2129,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	let first = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		config.clone(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	assert!(
@@ -1980,7 +2140,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	let after_fetch = next_status();
 	drop(first);
 	let rebuilt =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
+		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config, None)
 			.expect("host runtime config should be valid");
 
 	let rebuilt_status = rebuilt.stack_status();
@@ -2062,6 +2222,7 @@ fn build_runtime(
 			local_session_lite_username: None,
 			..config
 		},
+		None,
 	)
 }
 
@@ -2165,6 +2326,89 @@ fn start_ws_bridge_twice_returns_already_running() {
 	struct Noop;
 	#[async_trait::async_trait]
 	impl HostCallbacks for Noop {
+		async fn pick_chat_files(
+			&self,
+			_: crate::platform::NativeChatFilePickRequest,
+		) -> Result<Vec<crate::platform::NativeChatPickedFile>, HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn read_chat_file(
+			&self,
+			_: String,
+			_: u64,
+			_: u32,
+		) -> Result<Vec<u8>, HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn release_chat_file(&self, _: String) -> Result<(), HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn begin_chat_file_export(
+			&self,
+			_: crate::platform::NativeChatFileExportRequest,
+		) -> Result<Option<String>, HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn write_chat_file_export(
+			&self,
+			_: String,
+			_: u64,
+			_: Vec<u8>,
+		) -> Result<(), HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn finish_chat_file_export(&self, _: String) -> Result<(), HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn cancel_chat_file_export(&self, _: String) -> Result<(), HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn identity_username_candidates(
+			&self,
+			_: String,
+			_: Vec<u8>,
+		) -> Result<Vec<Vec<u8>>, HostRejection> {
+			Err(HostRejection::Rejected { reason: "no identity provider in fixture".into() })
+		}
+		async fn allowed_hop_endpoints(&self, _: Vec<u8>) -> Result<Vec<String>, HostRejection> {
+			Ok(Vec::new())
+		}
+		fn hop_connect(&self, _: Vec<u8>, _: String) -> Result<Option<u32>, HostRejection> {
+			Ok(None)
+		}
+		async fn receiver_authority(
+			&self,
+			_: String,
+		) -> Result<Option<crate::platform::ReceivingAuthority>, HostRejection> {
+			Ok(None)
+		}
+		async fn receiver_consent(
+			&self,
+			_: crate::platform::ReceivingAuthority,
+			_: Vec<crate::latest::ReceivingWatch>,
+		) -> Result<bool, HostRejection> {
+			Err(HostRejection::Rejected { reason: "background receiving unsupported".into() })
+		}
+		async fn receiver_changed(&self) -> Result<(), HostRejection> {
+			Err(HostRejection::Rejected { reason: "background receiving unsupported".into() })
+		}
+		async fn receiver_command(
+			&self,
+			_: String,
+			_: u8,
+			_: Vec<u8>,
+		) -> Result<Option<Vec<u8>>, HostRejection> {
+			Ok(None)
+		}
+
+		async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
+			Err(HostRejection::Rejected {
+				reason: "storage unavailable in bridge-start fixture".into(),
+			})
+		}
+		fn permission_authorizations_changed(&self, _product_id: String) {
+			panic!("bridge startup must not change permissions");
+		}
 		async fn confirm_permission(
 			&self,
 			_review: UserConfirmationReview,
@@ -2174,12 +2418,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 
 		fn on_core_log(&self, _marker: String, _detail: String) {}
 
-		fn on_core_event(
-			&self,
-			_marker: String,
-			_attributes: Vec<crate::logging::CoreAttribute>,
-		) {
-		}
+		fn on_core_event(&self, _marker: String, _attributes: Vec<crate::logging::CoreAttribute>) {}
 		fn request_worker_transition(&self, _product_id: ProductId, _transition: WorkerTransition) {
 		}
 
@@ -2217,6 +2456,14 @@ fn start_ws_bridge_twice_returns_already_running() {
 		}
 		fn cancel_notification(&self, _id: u32) -> Result<(), HostRejection> {
 			Ok(())
+		}
+		async fn activation_events(
+			&self,
+		) -> Result<Vec<v01::NotificationActivation>, HostRejection> {
+			Err(HostRejection::Rejected { reason: "notification activation unsupported".into() })
+		}
+		async fn acknowledge_activation(&self, _sequence: u64) -> Result<(), HostRejection> {
+			Err(HostRejection::Rejected { reason: "notification activation unsupported".into() })
 		}
 		async fn device_permission(
 			&self,
@@ -2288,8 +2535,17 @@ fn start_ws_bridge_twice_returns_already_running() {
 				variant: v01::ThemeVariant::Light,
 			})
 		}
-		fn current_locale(&self) -> Result<v01::HostLocaleSubscribeItem, HostRejection> {
-			Ok(v01::HostLocaleSubscribeItem { language_tag: "en".to_string() })
+		fn current_locale(&self) -> Result<crate::latest::HostLocaleSubscribeItem, HostRejection> {
+			Ok(crate::latest::HostLocaleSubscribeItem {
+				time_zone: None,
+				language_tag: "en".to_string(),
+			})
+		}
+		async fn localize_timestamps(
+			&self,
+			_request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+		) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, HostRejection> {
+			Err(HostRejection::Rejected { reason: "Local time conversion is unavailable".into() })
 		}
 		async fn feature_supported(
 			&self,
@@ -2369,10 +2625,94 @@ fn pending_permission_decision_does_not_stall_bridge() {
 	struct GatedPermissionCallbacks {
 		permission_entered: Arc<AtomicBool>,
 		release: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<()>>,
+		permission_changes: parking_lot::Mutex<Vec<String>>,
 	}
 
 	#[async_trait::async_trait]
 	impl HostCallbacks for GatedPermissionCallbacks {
+		async fn pick_chat_files(
+			&self,
+			_: crate::platform::NativeChatFilePickRequest,
+		) -> Result<Vec<crate::platform::NativeChatPickedFile>, HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn read_chat_file(
+			&self,
+			_: String,
+			_: u64,
+			_: u32,
+		) -> Result<Vec<u8>, HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn release_chat_file(&self, _: String) -> Result<(), HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn begin_chat_file_export(
+			&self,
+			_: crate::platform::NativeChatFileExportRequest,
+		) -> Result<Option<String>, HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn write_chat_file_export(
+			&self,
+			_: String,
+			_: u64,
+			_: Vec<u8>,
+		) -> Result<(), HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn finish_chat_file_export(&self, _: String) -> Result<(), HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn cancel_chat_file_export(&self, _: String) -> Result<(), HostRejection> {
+			unavailable_chat_files()
+		}
+		async fn identity_username_candidates(
+			&self,
+			_: String,
+			_: Vec<u8>,
+		) -> Result<Vec<Vec<u8>>, HostRejection> {
+			Err(HostRejection::Rejected { reason: "no identity provider in fixture".into() })
+		}
+		async fn allowed_hop_endpoints(&self, _: Vec<u8>) -> Result<Vec<String>, HostRejection> {
+			Ok(Vec::new())
+		}
+		fn hop_connect(&self, _: Vec<u8>, _: String) -> Result<Option<u32>, HostRejection> {
+			Ok(None)
+		}
+		async fn receiver_authority(
+			&self,
+			_: String,
+		) -> Result<Option<crate::platform::ReceivingAuthority>, HostRejection> {
+			Ok(None)
+		}
+		async fn receiver_consent(
+			&self,
+			_: crate::platform::ReceivingAuthority,
+			_: Vec<crate::latest::ReceivingWatch>,
+		) -> Result<bool, HostRejection> {
+			Err(HostRejection::Rejected { reason: "background receiving unsupported".into() })
+		}
+		async fn receiver_changed(&self) -> Result<(), HostRejection> {
+			Err(HostRejection::Rejected { reason: "background receiving unsupported".into() })
+		}
+		async fn receiver_command(
+			&self,
+			_: String,
+			_: u8,
+			_: Vec<u8>,
+		) -> Result<Option<Vec<u8>>, HostRejection> {
+			Ok(None)
+		}
+
+		async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
+			Err(HostRejection::Rejected {
+				reason: "enumeration unavailable in prompt fixture".into(),
+			})
+		}
+		fn permission_authorizations_changed(&self, product_id: String) {
+			self.permission_changes.lock().push(product_id);
+		}
 		async fn confirm_permission(
 			&self,
 			_review: UserConfirmationReview,
@@ -2382,12 +2722,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 
 		fn on_core_log(&self, _marker: String, _detail: String) {}
 
-		fn on_core_event(
-			&self,
-			_marker: String,
-			_attributes: Vec<crate::logging::CoreAttribute>,
-		) {
-		}
+		fn on_core_event(&self, _marker: String, _attributes: Vec<crate::logging::CoreAttribute>) {}
 		fn request_worker_transition(&self, _product_id: ProductId, _transition: WorkerTransition) {
 		}
 
@@ -2425,6 +2760,14 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		}
 		fn cancel_notification(&self, _id: u32) -> Result<(), HostRejection> {
 			Ok(())
+		}
+		async fn activation_events(
+			&self,
+		) -> Result<Vec<v01::NotificationActivation>, HostRejection> {
+			Err(HostRejection::Rejected { reason: "notification activation unsupported".into() })
+		}
+		async fn acknowledge_activation(&self, _sequence: u64) -> Result<(), HostRejection> {
+			Err(HostRejection::Rejected { reason: "notification activation unsupported".into() })
 		}
 		async fn device_permission(
 			&self,
@@ -2498,8 +2841,17 @@ fn pending_permission_decision_does_not_stall_bridge() {
 				variant: v01::ThemeVariant::Light,
 			})
 		}
-		fn current_locale(&self) -> Result<v01::HostLocaleSubscribeItem, HostRejection> {
-			Ok(v01::HostLocaleSubscribeItem { language_tag: "en".to_string() })
+		fn current_locale(&self) -> Result<crate::latest::HostLocaleSubscribeItem, HostRejection> {
+			Ok(crate::latest::HostLocaleSubscribeItem {
+				time_zone: None,
+				language_tag: "en".to_string(),
+			})
+		}
+		async fn localize_timestamps(
+			&self,
+			_request: crate::latest::HostLocaleLocalizeTimestampsRequest,
+		) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, HostRejection> {
+			Err(HostRejection::Rejected { reason: "Local time conversion is unavailable".into() })
 		}
 		async fn feature_supported(
 			&self,
@@ -2560,6 +2912,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		Arc::new(GatedPermissionCallbacks {
 			permission_entered: permission_entered.clone(),
 			release: tokio::sync::Mutex::new(release_rx),
+			permission_changes: parking_lot::Mutex::default(),
 		}),
 		"dotli.dot",
 	);
@@ -2715,6 +3068,7 @@ fn starting_a_host_proves_the_core_log_channel_reaches_it() {
 		let host = NativeTrUApiHostRuntime::with_runtime_config(
 			callbacks.clone(),
 			native_host_runtime_config(),
+			None,
 		)
 		.expect("create host");
 		let seen = callbacks.logs.lock().expect("logs mutex poisoned").clone();
@@ -2737,6 +3091,7 @@ fn the_core_log_sink_does_not_retain_a_dropped_host() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("create host");
 
@@ -2760,13 +3115,14 @@ fn a_failed_host_start_leaves_the_running_host_logging() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("create host");
 
 	let mut doomed = native_host_runtime_config();
 	doomed.database_directory = "/truapi-probe-that-cannot-be-opened".to_string();
 	let failed =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), doomed);
+		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), doomed, None);
 	assert!(failed.is_err(), "the probe config was supposed to fail");
 
 	assert!(
@@ -2789,6 +3145,7 @@ fn bridge_logs_follow_the_host_and_authenticated_execution() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks[0].clone(),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("create host");
 	let executions = [(1, "first.dot"), (2, "second.dot")].map(|(index, product_id)| {
@@ -2862,6 +3219,7 @@ fn two_executions_share_one_bridge_through_the_native_api() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	let app = host
@@ -2973,7 +3331,7 @@ pub fn native_host_runtime_no_session() -> Arc<NativeTrUApiHostRuntime> {
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
+	NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config, None)
 		.expect("host runtime config should be valid")
 }
 
@@ -3000,6 +3358,7 @@ fn native_sso_binding_verifies_transport_and_retains_its_activation() {
 		let runtime = NativeTrUApiHostRuntime::with_runtime_config(
 			Arc::new(EventCallbacks::new()),
 			native_host_runtime_config(),
+			None,
 		)
 		.unwrap();
 		assert_eq!(
@@ -3146,6 +3505,7 @@ fn native_remote_authorization_uses_the_execution_permission_callback() {
 		let host = NativeTrUApiHostRuntime::with_runtime_config(
 			Arc::new(EventCallbacks::new()),
 			native_host_runtime_config(),
+			None,
 		)
 		.unwrap();
 		let callbacks =
@@ -3187,10 +3547,11 @@ fn native_permission_confirmation_preserves_consent_lifetime() {
 				}),
 				events: Arc::default(),
 				storage_events: Arc::default(),
+				permission_callbacks: Arc::new(EventCallbacks::new()),
 			};
 			let review = UserConfirmationReview::IdentityDisclosure(
 				crate::platform::IdentityDisclosureReview {
-					product_id: crate::platform::ProductId::for_test("product.dot"),
+					product_id: ProductId::for_test("product.dot"),
 				},
 			);
 			assert_eq!(
@@ -3216,6 +3577,7 @@ fn native_remote_authorization_reuses_stored_product_decisions() {
 		let host = NativeTrUApiHostRuntime::with_runtime_config(
 			callbacks.clone(),
 			native_host_runtime_config(),
+			None,
 		)
 		.unwrap();
 		let open = |product_id| {
@@ -3265,6 +3627,7 @@ fn native_remote_authorization_rejects_closed_and_closing_executions() {
 		let host = NativeTrUApiHostRuntime::with_runtime_config(
 			callbacks.clone(),
 			native_host_runtime_config(),
+			None,
 		)
 		.unwrap();
 		let execution = host
@@ -3309,6 +3672,7 @@ fn a_native_status_read_follows_the_os_gate() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	let execution = host
@@ -3391,7 +3755,10 @@ fn a_face_file_reads_with_refused_inline_image_bytes_emptied() {
 		parse_renderer_node_json(json).expect("the face reads"),
 		latest::RendererNode::Image {
 			modifiers: Vec::new(),
-			props: latest::ImageProps { source: latest::ImageSource::Inline(Vec::new()), fit: None },
+			props: latest::ImageProps {
+				source: latest::ImageSource::Inline(Vec::new()),
+				fit: None
+			},
 		}
 	);
 }
@@ -3403,8 +3770,10 @@ fn expanded_card_calls_log_registered_markers() {
 	let (callbacks, _events, platform) = event_platform();
 
 	futures::executor::block_on(async {
-		let _ = crate::platform::ExpandedCardHost::set_expanded_card_face_shown(&platform, true).await;
-		let _ = crate::platform::ExpandedCardHost::set_expanded_card_back_shown(&platform, true).await;
+		let _ =
+			crate::platform::ExpandedCardHost::set_expanded_card_face_shown(&platform, true).await;
+		let _ =
+			crate::platform::ExpandedCardHost::set_expanded_card_back_shown(&platform, true).await;
 	});
 
 	let classes: Vec<_> = callbacks
@@ -3665,7 +4034,7 @@ fn the_host_reads_back_what_the_core_says_changed() {
 	let config = native_host_runtime_config();
 	let database_directory = config.database_directory.clone();
 	let host =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
+		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config, None)
 			.expect("host runtime config should be valid");
 	let funding = Arc::new(RecordingNativeFunding::default());
 	assert!(funding.host.set(Arc::downgrade(&host)).is_ok());
@@ -3723,6 +4092,7 @@ fn providers_change_is_announced_only_when_the_list_changes() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		Arc::new(EventCallbacks::new()),
 		native_host_runtime_config(),
+		None,
 	)
 	.expect("host runtime config should be valid");
 	let funding = Arc::new(RecordingNativeFunding::default());

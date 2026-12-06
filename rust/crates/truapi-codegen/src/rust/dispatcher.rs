@@ -21,7 +21,7 @@
 //!
 //! The generated file expects to live inside a `truapi` crate
 //! and references `crate::dispatcher::Dispatcher`. The codegen itself
-//! does not compile the output; string-diff golden tests guard it.
+//! does not compile the output; the runtime build and wire-parity tests guard it.
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
