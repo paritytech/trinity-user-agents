@@ -212,6 +212,8 @@ test("rejects missing chunks, inconsistent sizes, unsafe paths and UnixFS links"
     [directory(["..", chunk]), chunk],
     [directory(["%2e%2e", chunk]), chunk],
     [directory(["same", chunk], ["same", chunk]), chunk],
+    [directory(["INDEX.html", chunk], ["index.html", chunk]), chunk],
+    [directory(["caf\u00e9", chunk], ["cafe\u0301", chunk]), chunk],
     [directory(["redirect", symlink]), symlink],
   ]) {
     if (!tree) throw new Error("missing fixture root");

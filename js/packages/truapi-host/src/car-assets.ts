@@ -378,15 +378,21 @@ class Tree {
           name.length > 255 ||
           name === "." ||
           name === ".." ||
-          /[\\/%?#\u0000-\u001f\u007f]/u.test(name) ||
-          names.has(name)
+          /[\\/%?#\u0000-\u001f\u007f]/u.test(name)
         ) {
           throw new CarVerificationError(
             "invalidTree",
             "unsafe or duplicate CAR path component",
           );
         }
-        names.add(name);
+        const diskName = name.normalize("NFC").toUpperCase().normalize("NFC");
+        if (names.has(diskName)) {
+          throw new CarVerificationError(
+            "invalidTree",
+            "CAR path components collide on disk",
+          );
+        }
+        names.add(diskName);
         visit(this.node(cid, depth + 1), `${path}/${name}`, depth + 1);
       }
     };

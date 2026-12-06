@@ -24,6 +24,8 @@ The package exposes tree-shakeable subpath exports — import only what your env
 | `@parity/truapi-host/testing/host-page`    | The browser half the fixture drives, for a suite that boots its own page.                                           |
 | `@parity/truapi-host/wasm/testing`         | The raw glue for the signing-enabled bundle the test host runs on.                                                  |
 
+A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
+
 ### Verify CAR assets
 
 Call `verifyCarAssets(bytes, trustedCid, limits)` with the downloaded CAR bytes and
@@ -35,15 +37,14 @@ The verifier reads single-root CARv1 archives containing raw or DAG-PB blocks
 with SHA2-256 or Blake2b-256 digests. The root may be a UnixFS directory, or a raw
 or chunked UnixFS file containing an inner CAR. A file inside a directory is
 always returned as bytes, even when it looks like an archive. Links that are
-missing, unsafe path names, duplicate directory names, symlinks, and unsupported
-UnixFS node types are errors.
+missing, unsafe path names, and names that collide under case folding or Unicode
+normalization are errors. The verifier also rejects symlinks and unsupported
+UnixFS node types.
 
 Set caps on archive and block bytes, total blocks and tree visits, depth, nested
 archives, the file count, and per-file and total output bytes. A failed call
 throws `CarVerificationError` and never returns a partial package. The host still
 checks whether the verified package has an executable it can run.
-
-A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
 
 `scripts/build-wasm.mjs` builds two WASM bundles, both `--no-default-features`. `wasm/web` is the production browser
 host and excludes `WasmSigningHostRuntime`; `wasm/testing` adds the Rust `wasm-signing-host` and `test-host` features,
