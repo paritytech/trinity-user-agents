@@ -1428,7 +1428,7 @@ impl WasmSigningHostRuntime {
 		Ok(())
 	}
 
-	/// Claim PGAS for a product account after the host has authorized it.
+	/// Claim PGAS for a product account after the standard allocation review.
 	/// Keep an existing full claim. This is not a product or worker API.
 	#[wasm_bindgen(js_name = prewarmSmartContractAllowance)]
 	pub async fn prewarm_smart_contract_allowance(
@@ -1438,7 +1438,7 @@ impl WasmSigningHostRuntime {
 	) -> Result<(), JsValue> {
 		use parity_scale_codec::DecodeAll;
 
-		let index = v01::DerivationIndex::decode_all(&mut derivation_index.as_slice())
+		let index = truapi::latest::DerivationIndex::decode_all(&mut derivation_index.as_slice())
 			.map_err(|_| JsValue::from_str("invalid SCALE DerivationIndex"))?;
 		self.runtime
 			.prewarm_smart_contract_allowance(&product_id_from_js(&product_id)?, index)

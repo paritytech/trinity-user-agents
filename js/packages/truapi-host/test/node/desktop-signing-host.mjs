@@ -25,9 +25,15 @@ test(
     initSync({ module: readFileSync(artifact) });
     let approveSigning = false;
     const reviews = [];
+    const chainRequests = [];
     const callbacks = createDesktopHostCallbacks(
       createHeadlessHostCallbacks({
-        chain: { connect: async () => null },
+        chain: {
+          async connect(genesis) {
+            chainRequests.push(genesis);
+            return null;
+          },
+        },
         servedChains: [],
         auth: { authStateChanged() {} },
         coreStorage: {
@@ -49,7 +55,9 @@ test(
         userConfirmation: {
           async confirmUserAction(review) {
             reviews.push(review.tag);
-            return review.tag !== "SignRaw" || approveSigning;
+            return review.tag === "ResourceAllocation"
+              ? false
+              : review.tag !== "SignRaw" || approveSigning;
           },
           confirmPermission: async () => "AllowOnce",
         },
@@ -68,6 +76,7 @@ test(
           descriptor: bundledStack("paseo-next-v2").descriptor,
         },
       }),
+      (error) => String(error).includes("signature does not verify"),
     );
     const host = await WasmSigningHostRuntime.create(callbacks, config);
     const channel = new MessageChannel();
@@ -105,6 +114,18 @@ test(
       await assert.rejects(
         host.prewarmSmartContractAllowance("desktop-signing.paseo", index),
         (error) => String(error).includes("desktop-signing.paseo"),
+      );
+      await new Promise(setImmediate);
+      const beforePrewarm = chainRequests.length;
+      await assert.rejects(
+        host.prewarmSmartContractAllowance(productId, index),
+        (error) => String(error) === "Rejected",
+      );
+      assert.equal(reviews.at(-1), "ResourceAllocation");
+      assert.equal(
+        chainRequests.length,
+        beforePrewarm,
+        "denial must not reach a chain",
       );
       assert.equal((await client.signing.signRaw(request)).isErr(), true);
       approveSigning = true;

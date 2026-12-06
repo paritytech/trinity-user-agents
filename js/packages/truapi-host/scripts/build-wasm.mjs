@@ -234,13 +234,11 @@ const env = {
 };
 const bundles = process.argv.includes("--web-only")
   ? [["web", ["runtime"]]]
-  : process.argv.includes("--desktop-only")
-    ? [["desktop", ["wasm-signing-host"]]]
-    : [
-        ["web", ["runtime"]],
-        ["desktop", ["wasm-signing-host"]],
-        ["testing", ["wasm-signing-host", "test-host"]],
-      ];
+  : [
+      ["web", ["runtime"]],
+      ["desktop", ["wasm-signing-host"]],
+      ["testing", ["wasm-signing-host", "test-host"]],
+    ];
 for (const [bundle, features] of bundles) {
   await build("truapi", "truapi_server", "web", bundle, features, env);
 }

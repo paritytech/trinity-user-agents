@@ -158,15 +158,12 @@ After unlocking the host's local account, pass its BIP-39 entropy to `activateLo
 frame channel. On a lock or identity change, drain the product channels and await `disconnectSession` before
 activating another account.
 
-Use `prewarmSmartContractAllowance(productId, index)` only after the trusted host has authorized funding that
-product account. Pass a SCALE-encoded `DerivationIndex`. The core reuses a full existing allowance instead of claiming
-another one.
+`prewarmSmartContractAllowance(productId, index)` uses the standard resource allocation review. Pass a SCALE-encoded
+`DerivationIndex`. The core reuses a full existing allowance instead of claiming another one.
 
-This entry point does not convert an existing host profile. In particular, do not use the current core key decoder
-as a fallback for an older profile's key format. Epoca's custom 0.30 artifact includes an Epoca 0.26 key decoder and
-rewriter, an import for iOS-compatible Lite Person keys, and separate background receiving state and operations.
-Those contracts are not part of this build. Keep that artifact for existing Epoca profiles until a candidate
-supports those contracts and has been tested against the encrypted profile and both local and paired receiving.
+This entry point does not convert legacy core-storage keys or import legacy personhood credentials. It does not
+provide a background receiver. Verify those contracts before using it with a profile created by another runtime.
+Do not use the current core key decoder as a fallback for an older profile's key format.
 
 ## Bundler requirements
 

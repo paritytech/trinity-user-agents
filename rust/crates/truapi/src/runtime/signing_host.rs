@@ -189,28 +189,6 @@ impl SigningHost {
 		self.wallet.derive_subtree_public_key(product_id)
 	}
 
-	/// Reuse an existing full PGAS claim or fund the selected product account.
-	#[cfg(all(target_arch = "wasm32", feature = "wasm-signing-host"))]
-	pub(crate) async fn prewarm_smart_contract_allowance(
-		&self,
-		product_id: &ProductId,
-		derivation_index: latest::DerivationIndex,
-	) -> Result<(), AuthorityError> {
-		self.services.stack().require_served(product_id)?;
-		let session = self.wallet.current_session().ok_or(AuthorityError::Disconnected)?;
-		self.wallet
-			.allocate_smart_contract_allowance(
-				&session,
-				product_id,
-				derivation_index,
-				crate::host_internal::sso_messages::OnExistingAllowancePolicy::Ignore,
-			)
-			.await
-			.map_err(|error| AuthorityError::Unknown { reason: error.to_string() })?;
-		self.wallet.require_current_session(&session)?;
-		Ok(())
-	}
-
 	fn clear_local_session(&self) {
 		self.accounts.change_activation(|| self.wallet.clear());
 	}

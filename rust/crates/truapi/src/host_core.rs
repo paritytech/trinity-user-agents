@@ -1347,14 +1347,16 @@ impl HostRuntime<SigningHost> {
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
 	}
 
-	/// Prewarm PGAS on an admitted account selected by the trusted host.
+	/// Prewarm PGAS only after the normal resource allocation review authorizes it.
 	#[cfg(all(target_arch = "wasm32", feature = "wasm-signing-host"))]
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.prewarm_smart_contract_allowance", %product_id))]
 	pub(crate) async fn prewarm_smart_contract_allowance(
 		&self,
 		product_id: &ProductId,
 		derivation_index: latest::DerivationIndex,
 	) -> Result<(), latest::GenericError> {
 		self.role
+			.accounts()
 			.prewarm_smart_contract_allowance(product_id, derivation_index)
 			.await
 			.map_err(|error| latest::GenericError { reason: error.to_string() })
