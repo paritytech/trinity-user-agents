@@ -1,5 +1,5 @@
 ---
-"@parity/truapi-provider": patch
+"@parity/truapi-provider": minor
 ---
 
-Light-client `chainHead_v1_follow` and `chainHead_v1_unfollow` acknowledge subscriptions before the chain finishes syncing. Ordinary requests still wait and smoldot still owns follow events.
+Forward all light-client `chainHead_v1_*` requests to smoldot before provider readiness. Start a follow before sync and use the same subscription for pinned-block operations and unfollow. A follow acknowledgement does not signal readiness. Ordinary state requests still wait for sync.

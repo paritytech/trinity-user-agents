@@ -146,13 +146,10 @@ const MAX_PENDING_TRANSACTIONS: u32 = 64;
 /// bounds the case this exists for, where nothing is drained at all.
 const MAX_UNDELIVERED_FRAMES: usize = 1024;
 
-/// Methods that manage a subscription without reading chain state.
-const ANSWERED_BEFORE_SYNC: [&str; 2] = ["chainHead_v1_follow", "chainHead_v1_unfollow"];
-
-/// Method families that need no synced chain. Spec and lifecycle data are
-/// local; statements and Bitswap blocks are exchanged directly with peers.
-const PREFIXES_ANSWERED_BEFORE_SYNC: [&str; 4] =
-	["chainSpec_v1_", "lifecycle_unstable_", "statement_", "bitswap_"];
+/// Method families handled without a provider readiness gate. smoldot owns
+/// the entire chain-head subscription, including operations on pinned blocks.
+const PREFIXES_ANSWERED_BEFORE_SYNC: [&str; 5] =
+	["chainHead_v1_", "chainSpec_v1_", "lifecycle_unstable_", "statement_", "bitswap_"];
 
 /// How many connections the shared client may hold at once.
 ///
@@ -610,8 +607,7 @@ fn waits_for_sync(request: &str) -> bool {
 		return false;
 	};
 	value.get("method").and_then(serde_json::Value::as_str).is_some_and(|method| {
-		!ANSWERED_BEFORE_SYNC.contains(&method) &&
-			!PREFIXES_ANSWERED_BEFORE_SYNC.iter().any(|prefix| method.starts_with(prefix))
+		!PREFIXES_ANSWERED_BEFORE_SYNC.iter().any(|prefix| method.starts_with(prefix))
 	})
 }
 
