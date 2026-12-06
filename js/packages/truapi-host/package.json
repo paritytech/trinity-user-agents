@@ -66,6 +66,14 @@
       "import": "./dist/testing/host-page.js",
       "require": "./dist/testing/host-page.cjs"
     },
+    "./desktop": {
+      "types": "./dist/desktop.d.ts",
+      "import": "./dist/desktop.js"
+    },
+    "./wasm/desktop": {
+      "types": "./dist/wasm/desktop/truapi_server.d.ts",
+      "import": "./dist/wasm/desktop/truapi_server.js"
+    },
     "./wasm/testing": {
       "types": "./dist/wasm/testing/truapi_server.d.ts",
       "import": "./dist/wasm/testing/truapi_server.js"

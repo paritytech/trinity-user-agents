@@ -13,8 +13,10 @@ The package exposes tree-shakeable subpath exports — import only what your env
 | `@parity/truapi-host/markers`              | `CORE_MARKERS`, the core's table of which log markers may leave the device and how loud each one is.                |
 | `@parity/truapi-host/web`                  | Browser pairing host: `createIframeHost` (iframe MessageChannel handshake) and `createWebWorkerPairingHostRuntime`. |
 | `@parity/truapi-host/node`                 | Node pairing host: `createNodePairingHostRuntime` (core in a worker thread) and `createHeadlessHostCallbacks`.      |
+| `@parity/truapi-host/desktop`              | Typed callback adapter and stack configuration for a privileged local signing host.                               |
 | `@parity/truapi-host/worker-runtime`       | Web Worker entrypoint (import with your bundler's `?worker` suffix) so the WASM core runs off the page main thread. |
 | `@parity/truapi-host/wasm/web`             | The raw browser `wasm-bindgen` glue, if you need to instantiate the core yourself.                                  |
+| `@parity/truapi-host/wasm/desktop`         | The raw production WASM glue for a privileged local signing host.                                                 |
 | `@parity/truapi-host/testing`              | `createMockHost`: the in-memory host seam a product is tested against.                                              |
 | `@parity/truapi-host/testing/playwright`   | Playwright fixture that boots the test host and embeds the product in an iframe.                                    |
 | `@parity/truapi-host/testing/server`       | Node server that serves the host page and its bundle.                                                               |
@@ -25,9 +27,9 @@ The package exposes tree-shakeable subpath exports — import only what your env
 
 A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
 
-`scripts/build-wasm.mjs` builds two WASM bundles, both `--no-default-features`. `wasm/web` is the production browser
-host and excludes `WasmSigningHostRuntime`; `wasm/testing` adds the Rust `wasm-signing-host` and `test-host` features,
-which is what lets the test host hold keys and answer resource allocation as granted without allocating anything.
+`scripts/build-wasm.mjs` builds three WASM bundles with `--no-default-features`. `wasm/web` has only `runtime`, so a
+browser pairing host has no `WasmSigningHostRuntime`. `wasm/desktop` uses `wasm-signing-host` without `test-host`.
+Only `wasm/testing` enables `test-host`, which can answer resource allocation as granted without allocating anything.
 
 A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
@@ -124,6 +126,47 @@ clearing them, makes `account.connectionStatusSubscribe` report `Connected` agai
 
 Activating the session that is already selected keeps it, with its permissions and the requests waiting on it. It also
 keeps its usernames, unless it has none and the activated blob has some.
+
+## Privileged desktop signing
+
+Load `/wasm/desktop` in the trusted host realm, not in product code or a product worker. Expose only each admitted
+product's frame channel. Do not expose the host runtime, wallet entropy, host callbacks, or the method that creates
+product runtimes to a product. The existing `/web` and `/worker-runtime` entries keep using `/wasm/web`.
+
+```ts
+import { createDesktopHostCallbacks } from "@parity/truapi-host/desktop";
+import init, { WasmSigningHostRuntime } from "@parity/truapi-host/wasm/desktop";
+
+await init();
+const runtime = await WasmSigningHostRuntime.create(
+  createDesktopHostCallbacks(platformCallbacks, { requestWorkerTransition }),
+  { host: { name: "Example desktop", platform: "Desktop" }, stack },
+);
+```
+
+Use the signed `BundledStack` for the selected environment. The signing role needs no `pairing` config. Keep the core
+glue, core WASM, and its matching `truapi_verifiable` glue and WASM together in their original relative layout.
+
+Supply the typed platform callbacks for confirmation, permissions, storage, chain access, and other host services.
+Only your trusted host can answer confirmation or permission prompts. Back core storage with encrypted storage kept
+apart per stack, and keep product storage scoped by product. `requestWorkerTransition` reports `Start` and `Stop` for
+the named product. Launch only a verified worker executable for that product. Pass `fetchStackDescriptor` and
+`stackChanged` if the host supports descriptor refresh.
+
+After unlocking the host's local account, pass its BIP-39 entropy to `activateLocalSession` or
+`activateLocalSessionWithIdentity`. Use `parseProductId` for the verified product identity and `productRuntime` for its
+frame channel. On a lock or identity change, drain the product channels and await `disconnectSession` before
+activating another account.
+
+Use `prewarmSmartContractAllowance(productId, index)` only after the trusted host has authorized funding that
+product account. Pass a SCALE-encoded `DerivationIndex`. The core reuses a full existing allowance instead of claiming
+another one.
+
+This entry point does not convert an existing host profile. In particular, do not use the current core key decoder
+as a fallback for an older profile's key format. Epoca's custom 0.30 artifact includes an Epoca 0.26 key decoder and
+rewriter, an import for iOS-compatible Lite Person keys, and separate background receiving state and operations.
+Those contracts are not part of this build. Keep that artifact for existing Epoca profiles until a candidate
+supports those contracts and has been tested against the encrypted profile and both local and paired receiving.
 
 ## Bundler requirements
 

@@ -1347,6 +1347,19 @@ impl HostRuntime<SigningHost> {
 			.map_err(|err| v01::GenericError { reason: err.to_string() })
 	}
 
+	/// Prewarm PGAS on an admitted account selected by the trusted host.
+	#[cfg(all(target_arch = "wasm32", feature = "wasm-signing-host"))]
+	pub(crate) async fn prewarm_smart_contract_allowance(
+		&self,
+		product_id: &ProductId,
+		derivation_index: latest::DerivationIndex,
+	) -> Result<(), latest::GenericError> {
+		self.role
+			.prewarm_smart_contract_allowance(product_id, derivation_index)
+			.await
+			.map_err(|error| latest::GenericError { reason: error.to_string() })
+	}
+
 	/// Answer a pairing host's handshake deeplink and serve the resulting SSO
 	/// session until it ends.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.respond_to_pairing"))]

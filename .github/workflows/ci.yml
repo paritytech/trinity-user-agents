@@ -835,8 +835,7 @@ jobs:
       - name: Build
         run: npm run build --prefix js/packages/truapi-host
 
-      # Builds both bundles: the production browser host and the
-      # signing-enabled `testing` one the mock host runs on.
+      # Build the browser, privileged desktop, and test-only bundles.
       - name: Build wasm
         run: npm run build:wasm --prefix js/packages/truapi-host
 
