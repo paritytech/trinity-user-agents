@@ -59,9 +59,6 @@ export type CallbackArgs = readonly unknown[];
 /** Which host role a worker runtime plays. */
 export type HostRole = "pairing" | "signing";
 
-/** Numbered product channels and Rust-issued worker execution IDs share this wire route. */
-export type CallTarget = number | bigint;
-
 export type MainToWorker =
   | {
       kind: "init";
@@ -169,21 +166,21 @@ export type MainToWorker =
     }
   | {
       kind: "publishChatAction";
-      target: CallTarget;
+      executionId: bigint;
       requestId: number;
       /** SCALE-encoded `HostChatActionSubscribeItem`. */
       action: Uint8Array;
     }
   | {
       kind: "publishRendererAction";
-      target: CallTarget;
+      executionId: bigint;
       requestId: number;
       /** SCALE-encoded `HostRendererActionSubscribeItem`. */
       action: Uint8Array;
     }
   | {
       kind: "renderStart";
-      target: CallTarget;
+      executionId: bigint;
       renderId: number;
       /** SCALE-encoded `ProductRendererRenderRequest`. */
       request: Uint8Array;
@@ -340,6 +337,8 @@ export type WorkerToMain =
       attemptId: bigint;
     }
   | { kind: "stopWorker"; attemptId: bigint }
+  | { kind: "workerClaimed"; claimId: number; accepted: boolean }
+  | { kind: "workerObservationFinished"; observationId: number }
   | {
       kind: "workerState";
       observationId: number;

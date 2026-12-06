@@ -1,125 +1,95 @@
-//! Operations available to consumers of a shared product execution.
+//! Native subscriptions to worker state, redraws and material changes.
 
 use std::sync::Arc;
 
 use super::{
-	HostRuntime, NativeMaterialsObserver, NativeMaterialsResolution, NativeRendererObserver,
-	NativeSubscription, SigningHost, Spawner, observe_renderer, resolve_materials,
+	HostRuntime, NativeMaterialsObserver, NativeMaterialsResolution, NativeSubscription,
+	NativeTrUApiHostRuntime, ProductId, SigningHost, Spawner, resolve_materials,
 };
-use crate::{ProductRuntimeError, WorkerExecution};
+use crate::{
+	ProductRuntimeError, RendererObserver, WorkerExecution, WorkerObserver, runtime::worker_manager,
+};
 use truapi::latest;
 
-/// The consumer operations on one shared product execution.
-///
-/// A call on this handle enters Rust, and the execution talks to the product's worker.
-/// e.g For [`Self::render`]:
-///
-/// ```text
-///  Chat, Pocket             worker execution                product
-///      Host                   Rust core                     JavaScript
-///       |                         |                           |
-///       |-- render(request) ----->|                           |
-///       |          UniFFI         |-- Start frame ----------->|
-///       |                         |         WebSocket         |
-///       |                         |<-- tree, per redraw ------|
-///       |<-- on_update(tree) -----|                           |
-///       |                         |                           |
-///       |-- cancel -------------->|-- Stop frame ------------>|
-/// ```
-#[uniffi::export(rust)]
-pub trait NativeWorkerExecution: Send + Sync {
-	/// Deliver the host's complete Chat room list to this worker.
-	fn notify_chat_rooms_changed(&self, rooms: Vec<latest::ChatRoom>);
-
-	/// Publish a Chat action, buffering it until the execution subscribes.
-	fn publish_chat_action(
+#[uniffi::export]
+impl NativeTrUApiHostRuntime {
+	/// Follow a worker's current state and subsequent changes without claiming it.
+	pub fn observe_worker_execution(
 		&self,
-		action: latest::HostChatActionSubscribeItem,
-	) -> Result<(), ProductRuntimeError>;
+		product_id: ProductId,
+		observer: Arc<dyn WorkerObserver>,
+	) -> Arc<NativeSubscription> {
+		Arc::new(worker_manager::observe_with(self.workers(), &product_id, observer).into())
+	}
 
-	/// Observe replacement trees until cancellation. Pocket keeps the latest face for offline use.
-	///
-	/// Uses the newest open connection. Returns [`ProductRuntimeError::NotConnected`] if none
-	/// is open or that connection closes during the call. A shut-down execution returns
-	/// [`ProductRuntimeError::Closed`].
-	fn render(
+	/// Resolve a tree's materials and report any fallback to the worker that drew it.
+	pub fn resolve_worker_materials(
 		&self,
-		request: latest::ProductRendererRenderRequest,
-		observer: Arc<dyn NativeRendererObserver>,
-	) -> Result<Arc<NativeSubscription>, ProductRuntimeError>;
-
-	/// Follow materials for a tree drawn by this worker.
-	///
-	/// Each fallback reaches the drawing execution's failure subscription. With `float_filterable`
-	/// disabled, the generated shaders filter 32-bit float images themselves.
-	fn resolve_materials(
-		&self,
+		execution: Arc<WorkerExecution>,
 		tree: latest::RendererNode,
 		context: latest::RenderContext,
 		float_filterable: bool,
 		observer: Box<dyn NativeMaterialsObserver>,
-	) -> Arc<NativeMaterialsResolution>;
-
-	/// Publish a renderer action, buffering it until the drawing execution subscribes.
-	fn publish_renderer_action(
-		&self,
-		item: latest::HostRendererActionSubscribeItem,
-	) -> Result<(), ProductRuntimeError>;
-}
-
-pub struct WorkerView {
-	pub execution: Arc<WorkerExecution>,
-	pub runtime: Arc<HostRuntime<SigningHost>>,
-	pub spawner: Spawner,
-}
-
-impl NativeWorkerExecution for WorkerView {
-	fn notify_chat_rooms_changed(&self, rooms: Vec<latest::ChatRoom>) {
-		let _ = self.execution.notify_chat_rooms_changed(rooms);
-	}
-
-	fn publish_chat_action(
-		&self,
-		action: latest::HostChatActionSubscribeItem,
-	) -> Result<(), crate::ProductRuntimeError> {
-		self.execution.publish_chat_action(action)
-	}
-
-	fn render(
-		&self,
-		request: latest::ProductRendererRenderRequest,
-		observer: Arc<dyn NativeRendererObserver>,
-	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
-		Ok(observe_renderer(self.execution.render(request)?, observer, self.spawner.clone()))
-	}
-
-	fn resolve_materials(
-		&self,
-		tree: latest::RendererNode,
-		context: latest::RenderContext,
-		float_filterable: bool,
-		observer: Box<dyn NativeMaterialsObserver>,
-	) -> Arc<NativeMaterialsResolution> {
-		let execution = Arc::downgrade(&self.execution);
-		resolve_materials(
+	) -> Result<Arc<NativeMaterialsResolution>, ProductRuntimeError> {
+		self.check_worker_host(&execution)?;
+		Ok(resolve_materials_for_observer(
+			&execution,
 			&self.runtime,
+			&self.spawner,
 			tree,
 			context,
 			float_filterable,
-			observer.into(),
-			move |failure| {
-				if let Some(execution) = execution.upgrade() {
-					let _ = execution.publish_renderer_failure(failure);
-				}
-			},
-			&self.spawner,
-		)
+			observer,
+		))
 	}
+}
 
-	fn publish_renderer_action(
-		&self,
-		item: latest::HostRendererActionSubscribeItem,
-	) -> Result<(), crate::ProductRuntimeError> {
-		self.execution.publish_renderer_action(item)
+impl NativeTrUApiHostRuntime {
+	fn check_worker_host(&self, execution: &WorkerExecution) -> Result<(), ProductRuntimeError> {
+		if execution.issued_by(self.workers()) { Ok(()) } else { Err(ProductRuntimeError::Denied) }
 	}
+}
+
+#[uniffi::export]
+impl WorkerExecution {
+	/// Stream this worker's redraws to `observer` until the subscription is cancelled.
+	///
+	/// Delivery runs on the issuing host. Returns `Closed` once that host has shut down or the
+	/// worker's attempt is retired, and `NotConnected` while no connection is live.
+	#[uniffi::method(name = "render")]
+	pub fn render_for_observer(
+		&self,
+		request: latest::ProductRendererRenderRequest,
+		observer: Arc<dyn RendererObserver>,
+	) -> Result<Arc<NativeSubscription>, ProductRuntimeError> {
+		Ok(Arc::new(self.render_to(request, observer)?.into()))
+	}
+}
+
+/// Resolve a drawn tree with the issuing host's material services.
+///
+/// Only the execution that produced the tree can receive its fallbacks.
+pub fn resolve_materials_for_observer(
+	execution: &Arc<WorkerExecution>,
+	runtime: &HostRuntime<SigningHost>,
+	spawner: &Spawner,
+	tree: latest::RendererNode,
+	context: latest::RenderContext,
+	float_filterable: bool,
+	observer: Box<dyn NativeMaterialsObserver>,
+) -> Arc<NativeMaterialsResolution> {
+	let execution = Arc::downgrade(execution);
+	resolve_materials(
+		runtime,
+		tree,
+		context,
+		float_filterable,
+		observer.into(),
+		move |failure| {
+			if let Some(execution) = execution.upgrade() {
+				let _ = execution.publish_renderer_failure(failure);
+			}
+		},
+		spawner,
+	)
 }

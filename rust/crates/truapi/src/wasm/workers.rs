@@ -2,8 +2,9 @@ use std::{rc::Rc, sync::Arc};
 
 use super::*;
 use crate::{
-	WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerManager,
-	WorkerState, WorkerTransport, runtime::worker_manager::WorkerExecutionOpener,
+	RendererObserver, WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution,
+	WorkerLaunch, WorkerManager, WorkerState, WorkerTransport,
+	runtime::worker_manager::{self, WorkerExecutionOpener},
 };
 
 pub struct WorkerCallbacks {
@@ -20,18 +21,11 @@ impl WorkerCallbacks {
 	}
 
 	pub fn install<Role: HostRole + Send + Sync + 'static>(self, host: &Arc<HostRuntime<Role>>) {
-		let manager = host.workers();
-		if let Some(crashing) = self.crashing {
-			let observer = WebCrashObserver(SendWrapper::new(crashing));
-			assert!(manager.set_crash_observer(Arc::new(observer)));
-		}
-		let opener: Arc<BoundWorkerOpener> = host.clone();
-		manager.bind_opener(&opener);
-		let engine = WebWorkerEngine(SendWrapper::new(self.start));
-		assert!(
-			manager.install_engine(Arc::new(engine)),
-			"each host installs its worker engine once"
-		);
+		let crash_observer = self.crashing.map(|callback| -> Arc<dyn WorkerCrashObserver> {
+			Arc::new(WebCrashObserver(SendWrapper::new(callback)))
+		});
+		let engine = Arc::new(WebWorkerEngine(SendWrapper::new(self.start)));
+		worker_manager::install_host_engine(host.workers(), host.clone(), engine, crash_observer);
 	}
 }
 
@@ -60,9 +54,6 @@ impl WorkerCrashObserver for WebCrashObserver {
 	}
 }
 
-pub(crate) type BoundWorkerOpener =
-	dyn WorkerExecutionOpener<Callbacks = JsValue, Execution = WasmProductRuntime, Error = JsValue>;
-
 #[wasm_bindgen]
 impl WorkerAttempt {
 	/// The product whose module the engine should start.
@@ -74,31 +65,47 @@ impl WorkerAttempt {
 	/// Open the transport on the host that issued this attempt.
 	#[wasm_bindgen(js_name = openExecution)]
 	pub fn open_execution(&self, callbacks: JsValue) -> Result<WasmProductRuntime, JsValue> {
-		self.opener()?.open(self, callbacks)
+		worker_manager::opener(self)?.open(self, callbacks)
 	}
 }
 
 struct WebObserver(SendWrapper<Function>);
+
+impl WebObserver {
+	fn notify(&self, name: &str, value: &JsValue) {
+		if let Err(error) = self.0.call2(&JsValue::NULL, &name.into(), value) {
+			web_sys::console::error_1(&error);
+		}
+	}
+}
 
 impl crate::runtime::worker_manager::WorkerObserver for WebObserver {
 	fn changed(&self, state: WorkerState) {
 		let (name, value) = match state {
 			WorkerState::Idle => ("idle", JsValue::UNDEFINED),
 			WorkerState::Pending => ("pending", JsValue::UNDEFINED),
-			WorkerState::Running(execution) => ("running", WasmWorkerExecution(execution).into()),
+			WorkerState::Running { execution } => {
+				("running", WasmWorkerExecution(execution).into())
+			},
 		};
-		if let Err(error) = self.0.call2(&JsValue::NULL, &name.into(), &value) {
-			web_sys::console::error_1(&error);
-		}
+		self.notify(name, &value);
+	}
+
+	fn finished(&self) {
+		self.notify("finished", &JsValue::UNDEFINED);
 	}
 }
 
+/// Follow a product's worker for a JavaScript listener.
+///
+/// The listener is called with `"idle"`, `"pending"`, or `"running"` and its execution, and
+/// last with `"finished"` once the host shuts down.
 pub fn observe(
 	manager: &WorkerManager,
 	product: &str,
 	listener: Function,
 ) -> Result<WasmWorkerObservation, JsValue> {
-	let observer = WebObserver(SendWrapper::new(listener));
+	let observer = Arc::new(WebObserver(SendWrapper::new(listener)));
 	Ok(WasmWorkerObservation(crate::runtime::worker_manager::observe_with(
 		manager,
 		&product_id_from_js(product)?,
@@ -146,10 +153,7 @@ impl<Role: HostRole + Send + Sync> WorkerExecutionOpener for HostRuntime<Role> {
 			let runtime = WasmProductRuntime::from_parts(
 				product,
 				channel.dispose,
-				CoreOwner::Worker {
-					attempt: attempt.clone(),
-					execution: Arc::downgrade(execution),
-				},
+				CoreOwner::Worker(Arc::downgrade(execution)),
 			);
 			let transport = Arc::new(WebTransport(SendWrapper::new(runtime.inner.clone())));
 			Ok((runtime, transport))
@@ -162,7 +166,31 @@ struct WebTransport(SendWrapper<Rc<WasmCoreInner>>);
 
 impl WorkerTransport for WebTransport {
 	fn close(&self) {
-		let _ = self.0.close();
+		let result = self.0.close();
+		if let Some(provider_result) = self.0.provider_close_result.borrow_mut().as_mut() {
+			*provider_result = result;
+		}
+	}
+}
+
+struct WebRenderObserver {
+	update: SendWrapper<Function>,
+	complete: SendWrapper<Function>,
+	error: SendWrapper<Function>,
+}
+
+impl RendererObserver for WebRenderObserver {
+	fn on_update(&self, node: RendererNode) {
+		let bytes = Uint8Array::from(node.encode().as_slice());
+		let _ = self.update.call1(&JsValue::NULL, &bytes);
+	}
+
+	fn on_complete(&self) {
+		let _ = self.complete.call0(&JsValue::NULL);
+	}
+
+	fn on_error(&self, reason: String) {
+		let _ = self.error.call1(&JsValue::NULL, &JsValue::from_str(&reason));
 	}
 }
 
@@ -196,8 +224,13 @@ impl WasmWorkerExecution {
 		error: Function,
 	) -> Result<WasmRendererSubscription, JsValue> {
 		let request = self.decode(&request, "render request")?;
-		let stream = self.0.render(request).map_err(worker_call_error)?;
-		Ok(observe_render(stream, update, complete, error))
+		let observer = Arc::new(WebRenderObserver {
+			update: SendWrapper::new(update),
+			complete: SendWrapper::new(complete),
+			error: SendWrapper::new(error),
+		});
+		let task = self.0.render_to(request, observer).map_err(worker_call_error)?;
+		Ok(WasmRendererSubscription { task: Some(task) })
 	}
 
 	/// Send a Chat action to this worker.

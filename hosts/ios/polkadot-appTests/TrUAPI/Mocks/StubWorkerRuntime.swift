@@ -6,7 +6,7 @@ import TrUAPIHost
 @testable import polkadot_app
 
 final class StubWorkerRuntime: ProductWorkerRuntime, @unchecked Sendable {
-    private let states = AsyncCurrentValueSubject<[ProductId: NativeWorkerExecutionState]>([:])
+    private let states = AsyncCurrentValueSubject<[ProductId: WorkerState]>([:])
     private let observations = OSAllocatedUnfairLock(initialState: (started: 0, cancelled: 0))
     private let delivered = AsyncStream<Void>.makeStream()
 
@@ -15,7 +15,7 @@ final class StubWorkerRuntime: ProductWorkerRuntime, @unchecked Sendable {
     var readinessObservations: (started: Int, cancelled: Int) { observations.withLock { $0 } }
     var executionsDelivered: AsyncStream<Void> { delivered.stream }
 
-    func claimWorker(productId: ProductId) -> any WorkerClaim {
+    func claimWorker(productId: ProductId) -> (any WorkerClaim)? {
         references.claim(productId) { [self] in
             await workerExecutionState(productId: productId).first { $0.execution != nil }?.execution
         }
@@ -25,7 +25,7 @@ final class StubWorkerRuntime: ProductWorkerRuntime, @unchecked Sendable {
         states.send(executions.mapValues { .running(execution: $0) })
     }
 
-    func workerExecutionState(productId: ProductId) -> AsyncStream<NativeWorkerExecutionState> {
+    func workerExecutionState(productId: ProductId) -> AsyncStream<WorkerState> {
         observations.withLock { $0.started += 1 }
         let iterator = StateIterator(states.makeAsyncIterator())
         return AsyncStream(unfolding: { [delivered] in
@@ -67,7 +67,7 @@ final class StubWorkerReferences: @unchecked Sendable {
     var acquired: [ProductId] { records.withLock { $0.acquired } }
     var released: [ProductId] { records.withLock { $0.released } }
 
-    func claim(_ productId: ProductId, wait: @escaping @Sendable () async -> NativeWorkerExecution?) -> any WorkerClaim {
+    func claim(_ productId: ProductId, wait: @escaping @Sendable () async -> WorkerExecution?) -> any WorkerClaim {
         let index = records.withLock {
             $0.acquired.append(productId)
             $0.releaseCounts.append(0)
@@ -82,10 +82,10 @@ final class StubWorkerReferences: @unchecked Sendable {
     }
 
     private struct Claim: WorkerClaim {
-        let wait: @Sendable () async -> NativeWorkerExecution?
+        let wait: @Sendable () async -> WorkerExecution?
         let onRelease: @Sendable () -> Void
 
-        func waitForExecution() async -> NativeWorkerExecution? { await wait() }
+        func waitForExecution() async -> WorkerExecution? { await wait() }
         func release() { onRelease() }
     }
 }

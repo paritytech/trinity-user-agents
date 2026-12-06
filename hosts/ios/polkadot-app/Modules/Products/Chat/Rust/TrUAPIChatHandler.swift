@@ -222,7 +222,7 @@ private extension TrUAPIChatHandler {
         context.chat.bind(messagingSupport, owner: self)
 
         let host = try runtime()
-        let claim = host.claimWorker(productId: productId)
+        guard let claim = host.claimWorker(productId: productId) else { throw ProductRuntimeError.Unsupported }
         workerClaim = claim
         startRoomsForwarding(host)
         startMessageDelivery(claim)
@@ -265,7 +265,7 @@ private extension TrUAPIChatHandler {
         renders[id] = nil
     }
 
-    func waitForRenderExecution() async throws -> NativeWorkerExecution? {
+    func waitForRenderExecution() async throws -> WorkerExecution? {
         try checkNotDisposed()
         if let workerClaim { return await workerClaim.waitForExecution() }
         // A cell can request a render before the Chat session takes its claim.
@@ -274,14 +274,14 @@ private extension TrUAPIChatHandler {
     }
 
     func publishRendererAction(_ context: RenderContext, actionId: String, payload: String?) async throws {
-        try await requireExecution().publishRendererAction(item: HostRendererActionSubscribeItem(
+        try await requireExecution().publishRendererAction(action: HostRendererActionSubscribeItem(
             context: context,
             actionId: actionId,
             payload: payload.map { Data($0.utf8) } ?? Data()
         ))
     }
 
-    func requireExecution() async throws -> NativeWorkerExecution {
+    func requireExecution() async throws -> WorkerExecution {
         guard let execution = await (try? runtime())?.runningExecution(productId) else {
             throw ChatSeamError.notStarted
         }
@@ -294,7 +294,7 @@ private extension TrUAPIChatHandler {
                 do {
                     for try await rooms in try await chat.subscribeRooms() {
                         try Task.checkCancellation()
-                        execution.notifyChatRoomsChanged(rooms: rooms.map { $0.toChatRoom() })
+                        try execution.notifyChatRoomsChanged(rooms: rooms.map { $0.toChatRoom() })
                     }
                 } catch {
                     guard !Task.isCancelled else { return }

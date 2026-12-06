@@ -152,11 +152,13 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         };
         const host = await Host.create(callbacks, config);
         const states: unknown[] = [];
+        const finished = Promise.withResolvers<void>();
         const observer = host.observeWorker(
           productId,
           (name: string, execution?: Execution) => {
             states.push(execution === undefined ? name : [name, execution.id]);
             execution?.free();
+            if (name === "finished") finished.resolve();
           },
         );
         const claim = host.claimWorker(productId);
@@ -218,8 +220,10 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         replacement.close();
         first.free();
         second.free();
-        observer.free();
         host.free();
+        await finished.promise;
+        expect(states.at(-1)).toBe("finished");
+        observer.free();
       }
     },
   );

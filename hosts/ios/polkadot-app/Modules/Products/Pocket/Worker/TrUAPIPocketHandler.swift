@@ -33,7 +33,7 @@ final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
         var claim: (any WorkerClaim)?
         var following: Task<Void, Never>?
         /// The execution of the worker while it runs, which presses go to.
-        var execution: NativeWorkerExecution?
+        var execution: WorkerExecution?
         var disposed = false
     }
 
@@ -63,7 +63,10 @@ final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
 
         // Claimed outside the lock: the core can run the worker engine on this
         // thread before the claim returns.
-        let claim = host.claimWorker(productId: productId)
+        guard let claim = host.claimWorker(productId: productId) else {
+            dispose()
+            throw ProductRuntimeError.Unsupported
+        }
         let disposed = state.withLock { state in
             if !state.disposed { state.claim = claim }
             return state.disposed
@@ -103,7 +106,7 @@ final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
 
         do {
             try execution.publishRendererAction(
-                item: HostRendererActionSubscribeItem(
+                action: HostRendererActionSubscribeItem(
                     context: .pocketCard(cardId: key.cardId.value),
                     actionId: action,
                     payload: payload

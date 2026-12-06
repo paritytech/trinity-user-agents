@@ -133,7 +133,8 @@ suite("worker serving a signing host", () => {
 
   it("connects the worker to host Chat and buffers actions until the worker subscribes", async () => {
     const { runtime, host, productId, workerStart } = await signingHost();
-    const claim = runtime.claimWorker(productId);
+    const claim = await runtime.claimWorker(productId);
+    if (!claim) throw new Error("expected a worker claim");
     try {
       const attempt = await workerStart.promise;
       const provider = await attempt.openExecution();

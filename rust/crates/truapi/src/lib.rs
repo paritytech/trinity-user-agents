@@ -520,7 +520,7 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use native::{
 			NativeMaterialsObserver, NativeMaterialsResolution, NativePublicProfileObserver,
-			NativeRendererObserver, NativeSubscription, WsBridgeEndpoint, WsBridgeStartError,
+			NativeSubscription, WsBridgeEndpoint, WsBridgeStartError,
 		};
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use native_debug::{DebugSinkError, WsDebugSink};
@@ -536,15 +536,15 @@ cfg_select! {
 		};
 		pub use runtime::{
 			AnnouncedPairing, DevicePairingObserver, FundingFeed, MAX_PAIRING_METADATA_CHARS,
-			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, ResponderExit,
-			ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
+			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, RendererObserver,
+			ResponderExit, ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
 			contacts::contact_handle,
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
 			worker_manager::{
 				WorkerAttempt, WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch,
-				WorkerManager, WorkerOpenError, WorkerState, WorkerTransport,
+				WorkerManager, WorkerObserver, WorkerOpenError, WorkerState, WorkerTransport,
 			},
 		};
 		pub use unix_time::current_unix_millis;

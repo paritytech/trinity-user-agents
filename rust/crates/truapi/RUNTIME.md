@@ -451,14 +451,18 @@ opens its execution, and reports module startup or failure through that same
 attempt. Swift, Kotlin and JavaScript use `attempt.openExecution(callbacks)`.
 UniFFI and wasm-bindgen export the same Rust attempt. Its issuing host checks
 that the attempt is current and accepts one open. The execution owns the
-attached transport. Native supplies an authenticated WebSocket bridge. On web
-the product connects over a frame channel and its handshake marks that
-connection live. On retirement the manager closes the execution and calls
+attached transport. Native supplies an authenticated WebSocket bridge and web a
+frame channel. On both, the product's handshake marks its connection live. On
+retirement the manager closes the execution and calls
 `stop()` on that launch after `start` returns, including during startup.
 
-Observers receive `Running(execution)` once that attempt's module has started
-and its execution has a live connection. Consumers call the handle Rust publishes.
-It routes renders to the newest live connection for its attempt and retains the
+Observers receive `WorkerState::Running { execution }` once the attempt's module
+has started and its execution has a live connection. UniFFI delivers this same
+`WorkerExecution` to Swift and Kotlin. Consumers render and publish actions
+through it, on every target; the engine's own handle carries only the transport.
+A native consumer passes it to the issuing host to resolve materials for a drawn
+tree.
+The execution routes renders to its newest live connection and retains the
 action queues across a reconnect. Losing the last live connection publishes `Pending`
 and starts a 90-second deadline. Reconnecting restores the same execution.
 Reload or terminal failure retires the execution and keeps a claimed product
@@ -466,8 +470,9 @@ pending. Retired handles return `Closed`. Every connection for the retired
 attempt stops accepting frames, including one still waiting for its handshake.
 A transport that finishes opening after retirement is closed immediately.
 
-When the host reports an exit and claims remain, the manager retries the worker. The first crash in a
-run restarts the worker immediately. Later crashes in the same run wait 1 s,
+When the host reports an exit or the engine permanently closes its current execution,
+the manager retries the worker while claims remain. The first crash in a run
+restarts the worker immediately. Later crashes in the same run wait 1 s,
 doubling up to 5 min. An exit starts a fresh run if that attempt reached
 `Running` and more than a minute has passed since the previous exit. On the
 third consecutive crash, the manager notifies its optional `WorkerCrashObserver`.
@@ -604,7 +609,7 @@ for the id first: a wasm pairing or signing host runtime's `parseProductId`, or
 host gets served ids from `parse_navigate` and `parse_product_share_host` and
 builds any other id under the stack's TLD. Every other id a host passes is
 taken as written, and a worker claim under an id the stack does not serve
-holds nothing. The subtree lookup, `HostAccounts::derive_entropy`, every key the
+returns no claim. The subtree lookup, `HostAccounts::derive_entropy`, every key the
 signing wallet derives for a product other than its contact handle key, which
 only a connection's own product reaches, the manifest readers and worker
 references refuse an id the stack does not serve.
