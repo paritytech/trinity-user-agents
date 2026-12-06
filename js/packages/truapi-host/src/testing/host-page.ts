@@ -144,12 +144,7 @@ export interface AccountControl {
   getAccounts(): string[];
   /** The account the current session is activated from, if any. */
   getActiveAccount(): string | undefined;
-  /**
-   * Deliver a host-authored Chat action to the product, the way a posted
-   * message or a tapped `Actions` button reaches it.
-   *
-   * Rejects when no product is connected: there is no stream to publish into.
-   */
+  /** The test page hosts an app iframe. Only a running worker can receive Chat actions. */
   injectChatAction(action: unknown): Promise<void>;
   /** Re-activate the session as `name`. */
   switchAccount(name: string): Promise<void>;
@@ -403,7 +398,6 @@ export async function startTestHost(
   // wire provider, the main thread hands back a product core -- so each is
   // normalised to the same "pipe this port" step.
   // Set when the product connects, by whichever topology is running.
-  let publishChatAction: ((action: unknown) => Promise<void>) | undefined;
   // A suite names a product as it likes, and the core opens a product only
   // under an id its stack serves: `tx-demo.dot` names `tx-demo.paseo` on the
   // mock stack. The host asks for that id once and uses it for everything it
@@ -468,13 +462,8 @@ export async function startTestHost(
             }
             provider.postMessage(frame);
           };
-          const publish = provider.publishChatAction
-            ? (action: unknown) => provider.publishChatAction!(action)
-            : undefined;
-          publishChatAction = publish;
           detach = () => {
             unsubscribe();
-            if (publishChatAction === publish) publishChatAction = undefined;
             provider.dispose();
           };
         } else {
@@ -496,22 +485,7 @@ export async function startTestHost(
             }
             void core.receiveFrame(frame);
           };
-          // The direct core takes bytes, so the value is encoded here rather
-          // than inside the provider.
-          const publish = core.publishChatAction
-            ? async (action: unknown) => {
-                const { HostChatActionSubscribeItem } =
-                  await import("@parity/truapi");
-                core.publishChatAction!(
-                  HostChatActionSubscribeItem.enc(action as never),
-                );
-              }
-            : undefined;
-          publishChatAction = publish;
-          detach = () => {
-            if (publishChatAction === publish) publishChatAction = undefined;
-            core.dispose();
-          };
+          detach = () => core.dispose();
         }
         port.start();
       })();
@@ -562,14 +536,8 @@ export async function startTestHost(
         helpers.deriveProductAccountPublicKey(subtree, encoded),
       );
     },
-    injectChatAction: async (action: unknown) => {
-      if (!publishChatAction) {
-        throw new Error(
-          "no product is connected, so there is no Chat action stream to " +
-            "publish into; wait for the product frame before injecting",
-        );
-      }
-      await publishChatAction(action);
+    async injectChatAction() {
+      throw new Error("operation denied for this execution");
     },
     async switchAccount(name: string) {
       await loginRequests.settled();
@@ -669,10 +637,6 @@ interface WorkerSigningRuntime {
     postMessage(frame: Uint8Array): void;
     subscribe(listener: (frame: Uint8Array) => void): () => void;
     dispose(): void;
-    // The core's inbound Chat path. Narrowing it away here is what made
-    // `injectChatAction` look unservable: `ChatPlatform` has no inbound method,
-    // but the product provider does.
-    publishChatAction?(action: unknown): Promise<void>;
   }>;
 }
 
@@ -680,6 +644,4 @@ interface WorkerSigningRuntime {
 interface ProductCore {
   receiveFrame(frame: Uint8Array): Promise<void>;
   dispose(): void;
-  /** Takes the SCALE-encoded item, where the worker provider takes the value. */
-  publishChatAction?(action: Uint8Array): void;
 }

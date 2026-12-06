@@ -116,6 +116,25 @@ async function readyProvider(worker: FakeWorker, options: ReadyOptions = {}) {
   return finishProviderReady(worker, providerPromise);
 }
 
+async function observedExecution(worker: FakeWorker) {
+  const runtime = await readyRuntime(worker);
+  const states = runtime
+    .workerExecutionState(asProductId("a.dot"))
+    [Symbol.asyncIterator]();
+  const next = states.next();
+  const { observationId } = lastMessageOfKind(worker, "observeWorker");
+  worker.emit({
+    kind: "workerState",
+    observationId,
+    state: { state: "running", executionId: 1n },
+  });
+  const result = await next;
+  if (result.value?.state !== "running")
+    throw new Error("expected a running worker");
+  await states.return?.();
+  return { runtime, execution: result.value.execution };
+}
+
 /** Typed view of the dev console the worker runtime publishes on `globalThis`. */
 type TruapiDevConsole = {
   setLogLevel(level: string): void;
@@ -1256,11 +1275,11 @@ describe("createWebWorkerPairingHostRuntime", () => {
   });
   it("ends a render whose tree cannot be decoded instead of stranding it", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
     const errors: Error[] = [];
     let completed = 0;
-    provider.render!(renderRequest(), {
+    execution.render(renderRequest(), {
       onUpdate: () => {},
       onComplete: () => completed++,
       onError: (error) => errors.push(error),
@@ -1284,10 +1303,10 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("fails a render the codec rejects without registering it", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
     const errors: Error[] = [];
-    const stop = provider.render!(
+    const stop = execution.render(
       // Odd-length hex: a `HexString` the codec cannot turn into bytes.
       {
         context: { tag: "PocketCard", value: { cardId: "card" } },
@@ -1305,7 +1324,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("settles a render exactly once when postMessage throws for renderStart", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { runtime, execution } = await observedExecution(worker);
 
     const post = worker.postMessage.bind(worker);
     worker.postMessage = (message: WorkerMessage) => {
@@ -1316,7 +1335,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     };
 
     const errors: Error[] = [];
-    const stop = provider.render!(renderRequest(), {
+    const stop = execution.render(renderRequest(), {
       onUpdate: () => {},
       onError: (error) => errors.push(error),
     });
@@ -1332,40 +1351,34 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect(indexOfKind(worker, "renderStop")).toBe(-1);
     expect(errors).toHaveLength(1);
 
-    // A later core disposal must not settle the already-settled sink again.
-    provider.dispose();
+    // A later host disposal must not settle the already-settled sink again.
+    runtime.dispose();
     expect(errors).toHaveLength(1);
   });
 
-  it("fails every open render of a core the worker reported a frame error for", async () => {
+  it("fails an open render when its execution stops", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { runtime, execution } = await observedExecution(worker);
 
     const errors: Error[] = [];
-    provider.render!(renderRequest(), {
+    execution.render(renderRequest(), {
       onUpdate: () => {},
       onError: (error) => errors.push(error),
     });
-    const { target } = lastMessageOfKind(worker, "renderStart");
-    if (typeof target !== "number")
-      throw new Error("expected a product channel");
-
-    worker.emit({ kind: "frameError", coreId: target, error: "bad frame" });
-
-    // The worker cancels the subscription with the core, so the sink's only
-    // terminal is this one.
+    const { executionId } = lastMessageOfKind(worker, "renderStart");
+    worker.emit({ kind: "stopWorker", attemptId: executionId });
     expect(errors).toHaveLength(1);
-    expect(errors[0].message).toMatch(/worker frame error: bad frame/);
+    expect(errors[0].message).toMatch(/worker execution is closed/);
 
-    provider.dispose();
+    runtime.dispose();
     expect(errors).toHaveLength(1);
   });
 
   it("keeps a throwing render sink from breaking the worker listener", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
-    provider.render!(renderRequest(), {
+    execution.render(renderRequest(), {
       onUpdate: () => {
         throw new Error("renderer exploded");
       },
@@ -1383,16 +1396,21 @@ describe("createWebWorkerPairingHostRuntime", () => {
       }),
     ).not.toThrow();
 
-    // Still live: a later frame must still reach the provider.
-    expect(() =>
-      worker.emit({ kind: "frame", coreId: 0, bytes: new Uint8Array([1]) }),
-    ).not.toThrow();
+    const nodes: unknown[] = [];
+    execution.render(renderRequest(), { onUpdate: (node) => nodes.push(node) });
+    const next = lastMessageOfKind(worker, "renderStart");
+    worker.emit({
+      kind: "renderItem",
+      renderId: next.renderId,
+      node: RendererNode.enc({ tag: "Nil", value: undefined }),
+    });
+    expect(nodes).toEqual([{ tag: "Nil", value: undefined }]);
   });
 
   it("opening and closing a render sends no worker demand messages", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
-    const stop = provider.render!(renderRequest(), { onUpdate: () => {} });
+    const { runtime, execution } = await observedExecution(worker);
+    const stop = execution.render(renderRequest(), { onUpdate: () => {} });
     stop();
     expect(
       worker.messages
@@ -1406,12 +1424,12 @@ describe("createWebWorkerPairingHostRuntime", () => {
         )
         .map(({ kind }) => kind),
     ).toEqual(["renderStart", "renderStop"]);
-    provider.dispose();
+    runtime.dispose();
   });
 
   it("binds a method-valued onUpdate to its own receiver", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
     class RecordingSink {
       nodes: RendererNode[] = [];
@@ -1421,7 +1439,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     }
     const sink = new RecordingSink();
 
-    provider.render!(renderRequest(), sink);
+    execution.render(renderRequest(), sink);
     const { renderId } = lastMessageOfKind(worker, "renderStart");
 
     expect(() =>
@@ -1438,9 +1456,9 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("publishes a renderer action and settles on the worker's response", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
-    const published = provider.publishRendererAction!({
+    const published = execution.publishRendererAction({
       context: { tag: "PocketCard", value: { cardId: "card" } },
       actionId: "confirm",
       payload: "0x",
@@ -1453,9 +1471,9 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("publishes a chat action and settles on the worker's response", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
-    const published = provider.publishChatAction!({
+    const published = execution.publishChatAction({
       roomId: "room",
       peer: "peer",
       payload: {
@@ -1471,9 +1489,9 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("rejects a chat action the worker could not publish", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
-    const published = provider.publishChatAction!({
+    const published = execution.publishChatAction({
       roomId: "room",
       peer: "peer",
       payload: {
@@ -1630,6 +1648,27 @@ describe("worker engine", () => {
     runtime.dispose();
   });
 
+  it("drains published states and finishes the iterator when Rust ends observation", async () => {
+    const worker = new FakeWorker();
+    const runtime = await readyRuntime(worker);
+    const states = runtime
+      .workerExecutionState(asProductId("a.dot"))
+      [Symbol.asyncIterator]();
+    const { observationId } = lastMessageOfKind(worker, "observeWorker");
+    worker.emit({
+      kind: "workerState",
+      observationId,
+      state: { state: "pending" },
+    });
+    worker.emit({ kind: "workerObservationFinished", observationId });
+    expect(await states.next()).toEqual({
+      value: { state: "pending" },
+      done: false,
+    });
+    expect((await states.next()).done).toBe(true);
+    runtime.dispose();
+  });
+
   it("closes a pending state read and claim wait when the runtime is disposed", async () => {
     const worker = new FakeWorker();
     const runtime = await readyRuntime(worker, {
@@ -1640,12 +1679,18 @@ describe("worker engine", () => {
       .workerExecutionState(productId)
       [Symbol.asyncIterator]();
     const next = states.next();
-    const claim = runtime.claimWorker(productId);
+    const pendingClaim = runtime.claimWorker(productId);
+    const { claimId } = lastMessageOfKind(worker, "claimWorker");
+    worker.emit({ kind: "workerClaimed", claimId, accepted: true });
+    const claim = await pendingClaim;
+    if (!claim) throw new Error("expected a worker claim");
     const running = claim.waitForExecution();
     expect(
       worker.messages.filter(({ kind }) => kind === "claimWorker"),
     ).toHaveLength(1);
+    const unacknowledged = runtime.claimWorker(productId);
     runtime.dispose();
+    await expect(unacknowledged).rejects.toThrow("disposed");
     expect((await next).done).toBe(true);
     expect((await states.next()).done).toBe(true);
     expect(await running).toBeUndefined();
@@ -1668,7 +1713,11 @@ describe("worker engine", () => {
     const productId = asProductId("a.dot");
     const first = 9007199254740993n;
     const next = first + 1n;
-    const claim = runtime.claimWorker(productId);
+    const pendingClaim = runtime.claimWorker(productId);
+    const { claimId } = lastMessageOfKind(worker, "claimWorker");
+    worker.emit({ kind: "workerClaimed", claimId, accepted: true });
+    const claim = await pendingClaim;
+    if (!claim) throw new Error("expected a worker claim");
     const states = runtime
       .workerExecutionState(productId)
       [Symbol.asyncIterator]();
@@ -1702,7 +1751,7 @@ describe("worker engine", () => {
       payload: "0x",
     });
     const request = lastMessageOfKind(worker, "publishRendererAction");
-    expect(request.target).toBe(next);
+    expect(request.executionId).toBe(next);
     worker.emit({
       kind: "publishRendererActionResponse",
       requestId: request.requestId,
