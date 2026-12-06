@@ -3,7 +3,7 @@ import TrUAPIHost
 
 /// Test double for one product execution. Records ws-bridge lifecycle and
 /// chain notify-backs; unused notify surfaces are inert.
-final class MockProductExecution: NativeWorkerExecution, TrUAPIProductExecutionProtocol, @unchecked Sendable {
+final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtocol, @unchecked Sendable {
     private(set) var startWsBridgeCallCount = 0
     private(set) var stopWsBridgeCallCount = 0
     private(set) var closeCallCount = 0
@@ -29,7 +29,7 @@ final class MockProductExecution: NativeWorkerExecution, TrUAPIProductExecutionP
     /// Requests passed to `render`, in order, including ones that threw, so
     /// `renderRequests.count` is the call count the retry tests assert on.
     private(set) var renderRequests: [ProductRendererRenderRequest] = []
-    private(set) var renders: [(observer: NativeRendererObserver, cancellation: AsyncStream<Void>)] = []
+    private(set) var renders: [(observer: RendererObserver, cancellation: AsyncStream<Void>)] = []
     /// Errors thrown by successive `render` calls, consumed in order; once
     /// empty the call succeeds.
     var renderErrors: [Error] = []
@@ -91,10 +91,6 @@ final class MockProductExecution: NativeWorkerExecution, TrUAPIProductExecutionP
         closeSignal.yield()
     }
 
-    func publishChatAction(_ action: HostChatActionSubscribeItem) throws {
-        try publishChatAction(action: action)
-    }
-
     override func publishChatAction(action: HostChatActionSubscribeItem) throws {
         if !chatActionErrors.isEmpty { throw chatActionErrors.removeFirst() }
         publishedChatActions.append(action)
@@ -103,7 +99,7 @@ final class MockProductExecution: NativeWorkerExecution, TrUAPIProductExecutionP
 
     override func render(
         request: ProductRendererRenderRequest,
-        observer: NativeRendererObserver
+        observer: RendererObserver
     ) throws -> NativeSubscription {
         renderRequests.append(request)
         if !renderErrors.isEmpty {
@@ -119,12 +115,8 @@ final class MockProductExecution: NativeWorkerExecution, TrUAPIProductExecutionP
         return subscription
     }
 
-    func publishRendererAction(_ item: HostRendererActionSubscribeItem) throws {
-        try publishRendererAction(item: item)
-    }
-
-    override func publishRendererAction(item: HostRendererActionSubscribeItem) throws {
-        publishedRendererActions.append(item)
+    override func publishRendererAction(action: HostRendererActionSubscribeItem) throws {
+        publishedRendererActions.append(action)
     }
 
     func permissionAuthorizationStatus(

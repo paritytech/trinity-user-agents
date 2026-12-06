@@ -107,13 +107,13 @@ private final class ClaimInterruptingRuntime: ProductWorkerRuntime, @unchecked S
     let stub = StubWorkerRuntime()
     var duringClaim: () -> Void = {}
 
-    func claimWorker(productId: ProductId) -> any WorkerClaim {
+    func claimWorker(productId: ProductId) -> (any WorkerClaim)? {
         let claim = stub.claimWorker(productId: productId)
         duringClaim()
         return claim
     }
 
-    func workerExecutionState(productId: ProductId) -> AsyncStream<NativeWorkerExecutionState> {
+    func workerExecutionState(productId: ProductId) -> AsyncStream<WorkerState> {
         stub.workerExecutionState(productId: productId)
     }
 }

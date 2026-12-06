@@ -12,18 +12,29 @@ struct ProductWorkerTests {
         var starts = host.starts.stream.makeAsyncIterator()
         var stops = host.stops.stream.makeAsyncIterator()
 
-        let chat = runtime.claimWorker(productId: product)
-        let pocket = runtime.claimWorker(productId: product)
+        let chat = try #require(runtime.claimWorker(productId: product))
+        let pocket = try #require(runtime.claimWorker(productId: product))
         let attempt = try #require(await starts.next())
         let owner = try attempt.openExecution(bridge: StubHostBridge())
         let socket = try connect(owner)
         defer { socket.cancel(with: .normalClosure, reason: nil) }
         #expect(attempt.moduleStarted())
+        try await handshake(socket, codecVersion: 4)
+        var waiting = runtime.workerExecutionState(productId: product).makeAsyncIterator()
+        guard case .pending? = await waiting.next() else {
+            Issue.record("An incompatible handshake must leave the worker pending")
+            return
+        }
+        try await handshake(socket, codecVersion: 3)
         let execution = try #require(await pocket.waitForExecution())
+        let materials = try runtime.resolveMaterials(
+            for: execution, tree: .spacer(modifiers: []), context: .pocketCard(cardId: "live"), floatFilterable: false
+        )
+        materials.cancel()
         let render = try execution.render(ProductRendererRenderRequest(context: .pocketCard(cardId: "live"), payload: Data()))
         chat.release()
         #expect(await chat.waitForExecution() == nil)
-        try execution.publishRendererAction(item: HostRendererActionSubscribeItem(
+        try execution.publishRendererAction(action: HostRendererActionSubscribeItem(
             context: .pocketCard(cardId: "live"), actionId: "tap", payload: Data()
         ))
         withExtendedLifetime(render) { pocket.release() }
@@ -40,13 +51,27 @@ struct ProductWorkerTests {
         let runtime = try makeRuntime(NoWorkers())
         defer { runtime.shutdownProductWorkers() }
         let product = try ProductId("worker.testnet")
-        let first = runtime.claimWorker(productId: product)
-        let second = runtime.claimWorker(productId: product)
+        let first = try #require(runtime.claimWorker(productId: product))
+        let second = try #require(runtime.claimWorker(productId: product))
         defer { second.release() }
 
         async let execution = first.waitForExecution()
         first.release()
         #expect(await execution == nil)
+    }
+
+    @Test
+    func unservedProductGetsNoClaim() throws {
+        let runtime = try makeRuntime(NoWorkers())
+        defer { runtime.shutdownProductWorkers() }
+        let product = try ProductId("worker.dot")
+        #expect(runtime.claimWorker(productId: product) == nil)
+    }
+
+    private func handshake(_ socket: URLSessionWebSocketTask, codecVersion: UInt8) async throws {
+        // SCALE request "h", system.handshake, V1 with the product's wire codec version.
+        try await socket.send(.data(Data([0x04, 0x68, 0x01, 0x00, 0x00, 0x00, codecVersion])))
+        _ = try await socket.receive()
     }
 
     private func connect(_ owner: TrUAPIProductExecution) throws -> URLSessionWebSocketTask {

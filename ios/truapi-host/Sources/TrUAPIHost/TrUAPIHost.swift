@@ -1382,16 +1382,17 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     }
 
     /// Keep the worker running until this consumer releases its claim.
-    /// A claim under an id the stack does not serve holds nothing.
-    public func claimWorker(productId: ProductId) -> any WorkerClaim {
-        ProductWorkerClaim(inner.claimWorker(productId: productId)) { [self] in
+    /// Returns nil for a product this stack cannot serve.
+    public func claimWorker(productId: ProductId) -> (any WorkerClaim)? {
+        guard let hold = inner.claimWorker(productId: productId) else { return nil }
+        return ProductWorkerClaim(hold) { [self] in
             workerExecutionState(productId: productId)
         }
     }
 
     /// Observe the current startup and its replacements without holding the worker open.
-    public func workerExecutionState(productId: ProductId) -> AsyncStream<NativeWorkerExecutionState> {
-        let (stream, continuation) = AsyncStream<NativeWorkerExecutionState>.makeStream()
+    public func workerExecutionState(productId: ProductId) -> AsyncStream<WorkerState> {
+        let (stream, continuation) = AsyncStream<WorkerState>.makeStream()
         let observer = WorkerStateObserver(continuation)
         let subscription = inner.observeWorkerExecution(productId: productId, observer: observer)
         continuation.onTermination = { @Sendable _ in subscription.cancel() }
@@ -1529,6 +1530,17 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     public func resolveMaterials(tree: RendererNode, context: RenderContext, floatFilterable: Bool) -> MaterialsResolution {
         MaterialsResolution { observer in
             inner.resolveMaterials(tree: tree, context: context, floatFilterable: floatFilterable, observer: observer)
+        }
+    }
+
+    /// Resolve a live worker's tree and report material fallbacks to the execution that drew it.
+    public func resolveMaterials(
+        for execution: WorkerExecution, tree: RendererNode, context: RenderContext, floatFilterable: Bool
+    ) throws -> MaterialsResolution {
+        try MaterialsResolution { observer in
+            try inner.resolveWorkerMaterials(
+                execution: execution, tree: tree, context: context, floatFilterable: floatFilterable, observer: observer
+            )
         }
     }
 
@@ -1683,9 +1695,6 @@ public protocol TrUAPIProductExecutionProtocol: AnyObject, Sendable {
     func startWsBridge(bindPort: UInt16) throws -> WsBridgeEndpoint
     func stopWsBridge()
     func close()
-    func publishChatAction(_ action: HostChatActionSubscribeItem) throws
-    func render(_ request: ProductRendererRenderRequest) throws -> AsyncThrowingStream<RendererNode, Error>
-    func publishRendererAction(_ item: HostRendererActionSubscribeItem) throws
     func permissionAuthorizationStatus(
         request: PermissionAuthorizationRequest
     ) async throws -> PermissionAuthorizationStatus
@@ -1700,7 +1709,6 @@ public protocol TrUAPIProductExecutionProtocol: AnyObject, Sendable {
     func notifyPreimageChanged(key: Data, value: Data?)
     func notifyChainResponse(connectionId: UInt32, json: String)
     func notifyChainClosed(connectionId: UInt32)
-    func notifyChatRoomsChanged(rooms: [ChatRoom])
     func sessionChatIdentityKey() throws -> Data?
 }
 
@@ -1737,22 +1745,6 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
 
     public func close() {
         inner.shutdown()
-    }
-
-    public func publishChatAction(_ action: HostChatActionSubscribeItem) throws {
-        try inner.publishChatAction(action: action)
-    }
-
-    public func render(
-        _ request: ProductRendererRenderRequest
-    ) throws -> AsyncThrowingStream<RendererNode, Error> {
-        try observedStream(RendererStreamObserver.init(continuation:)) { observer in
-            try inner.render(request: request, observer: observer)
-        }
-    }
-
-    public func publishRendererAction(_ item: HostRendererActionSubscribeItem) throws {
-        try inner.publishRendererAction(item: item)
     }
 
     /// The materials of `tree`, a body this execution's product rendered in
@@ -1817,10 +1809,6 @@ public final class TrUAPIProductExecution: TrUAPIProductExecutionProtocol, @unch
     public func sessionChatIdentityKey() throws -> Data? {
         try inner.sessionChatIdentityKey()
     }
-
-    public func notifyChatRoomsChanged(rooms: [ChatRoom]) {
-        inner.notifyChatRoomsChanged(rooms: rooms)
-    }
 }
 
 extension WorkerAttempt {
@@ -1836,7 +1824,7 @@ extension WorkerAttempt {
     }
 }
 
-extension NativeWorkerExecution {
+extension WorkerExecution {
     public func render(_ request: ProductRendererRenderRequest) throws -> AsyncThrowingStream<RendererNode, Error> {
         try observedStream(RendererStreamObserver.init(continuation:)) { observer in
             try render(request: request, observer: observer)
@@ -1844,16 +1832,16 @@ extension NativeWorkerExecution {
     }
 }
 
-private final class WorkerStateObserver: NativeWorkerExecutionObserver {
-    private let continuation: AsyncStream<NativeWorkerExecutionState>.Continuation
+private final class WorkerStateObserver: WorkerObserver {
+    private let continuation: AsyncStream<WorkerState>.Continuation
 
-    init(_ continuation: AsyncStream<NativeWorkerExecutionState>.Continuation) {
+    init(_ continuation: AsyncStream<WorkerState>.Continuation) {
         self.continuation = continuation
     }
 
     func finished() { continuation.finish() }
 
-    func changed(state: NativeWorkerExecutionState) {
+    func changed(state: WorkerState) {
         continuation.yield(state)
     }
 }
@@ -1938,7 +1926,7 @@ private final class PublicProfileStreamObserver: NativePublicProfileObserver {
     }
 }
 
-private final class RendererStreamObserver: NativeRendererObserver, @unchecked Sendable {
+private final class RendererStreamObserver: RendererObserver, @unchecked Sendable {
     private let continuation: AsyncThrowingStream<RendererNode, Error>.Continuation
 
     init(continuation: AsyncThrowingStream<RendererNode, Error>.Continuation) {
@@ -1969,12 +1957,12 @@ public final class MaterialsResolution: @unchecked Sendable {
     private let handle: NativeMaterialsResolution
     private let continuation: AsyncStream<ResolvedMaterials>.Continuation
 
-    fileprivate init(_ subscribe: (NativeMaterialsObserver) -> NativeMaterialsResolution) {
+    fileprivate init(_ subscribe: (NativeMaterialsObserver) throws -> NativeMaterialsResolution) rethrows {
         let (resolved, continuation) = AsyncStream.makeStream(
             of: ResolvedMaterials.self,
             bufferingPolicy: .bufferingNewest(1)
         )
-        let handle = subscribe(MaterialsStreamObserver(continuation: continuation))
+        let handle = try subscribe(MaterialsStreamObserver(continuation: continuation))
         continuation.onTermination = { @Sendable _ in
             handle.cancel()
         }

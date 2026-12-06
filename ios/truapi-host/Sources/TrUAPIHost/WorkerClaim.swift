@@ -3,23 +3,23 @@ import os
 
 public protocol WorkerClaim: Sendable {
     /// Returns the next ready execution for this claim's product, or nil on release, session shutdown or cancellation.
-    func waitForExecution() async -> NativeWorkerExecution?
+    func waitForExecution() async -> WorkerExecution?
     func release()
 }
 
 final class ProductWorkerClaim: WorkerClaim {
-    private typealias Wait = Task<NativeWorkerExecution?, Never>
+    private typealias Wait = Task<WorkerExecution?, Never>
 
     private let native: WorkerHold
-    private let states: @Sendable () -> AsyncStream<NativeWorkerExecutionState>
+    private let states: @Sendable () -> AsyncStream<WorkerState>
     private let waits = OSAllocatedUnfairLock<[UUID: Wait]?>(initialState: [:])
 
-    init(_ native: WorkerHold, states: @escaping @Sendable () -> AsyncStream<NativeWorkerExecutionState>) {
+    init(_ native: WorkerHold, states: @escaping @Sendable () -> AsyncStream<WorkerState>) {
         self.native = native
         self.states = states
     }
 
-    func waitForExecution() async -> NativeWorkerExecution? {
+    func waitForExecution() async -> WorkerExecution? {
         guard !Task.isCancelled else { return nil }
         let id = UUID()
         let task = waits.withLock { waits -> Wait? in

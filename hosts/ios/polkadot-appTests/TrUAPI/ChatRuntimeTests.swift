@@ -219,7 +219,7 @@ struct ChatRuntimeTests {
     @Test(.timeLimit(.minutes(1)))
     func closingChatDropsAPendingMessageWhilePocketStillHoldsTheWorker() async throws {
         let workers = StubWorkerRuntime()
-        let pocket = workers.claimWorker(productId: chatProduct)
+        let pocket = try #require(workers.claimWorker(productId: chatProduct))
         defer { pocket.release() }
         let execution = MockProductExecution()
         let runtime = makeRustRuntime(workers: workers)

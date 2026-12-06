@@ -123,7 +123,7 @@ Run the package tests in their UIKit host on an iOS simulator (the xcframework h
 
 Pass the worker engine when constructing the runtime. For each start, the Swift engine returns a `WorkerLaunch` while its task opens the execution through the attempt, loads the module in its WKWebView and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
 
-Chat and Pocket each hold the result of `claimWorker(productId:)`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Rust calls `stop()` on that launch after the final reference ends.
+`claimWorker(productId:)` returns a claim for a product the stack serves, or `nil` for an unserved product. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Rust calls `stop()` on that launch after the final reference ends.
 
 ## Chat
 
@@ -214,11 +214,13 @@ card has one to show while its worker is down and at cold start.
 With `HostRuntimeConfig.materialsEnabled`, the core resolves the `Materials`
 nodes of any tree: for each, in order, whether it loads, draws its layers (each with
 its Metal shaders and where each value and texture goes) or draws plain and
-why. Resolve a saved face or a preview on the runtime, and a body a product
-rendered on its execution, which also reports what falls back to the product.
+why. Pass the execution that drew a worker body so the runtime can report material
+fallbacks to the product. For a saved face or a preview, call the overload that takes the tree alone.
 
 ```swift
-let resolution = execution.resolveMaterials(tree: face, context: .pocketCard(cardId: "loyalty"), floatFilterable: false)
+let resolution = try runtime.resolveMaterials(
+    for: execution, tree: face, context: .pocketCard(cardId: "loyalty"), floatFilterable: false
+)
 for await materials in resolution.resolved { draw(materials) }
 
 // A shader that did not compile, or an image argument that could not be used.
@@ -230,11 +232,11 @@ let noise = materialNoise(seed: materials.noiseSeed)
 Start resolving a new tree before cancelling the old one, so the materials
 they share keep their fetch.
 
-On the execution: `publishChatAction` delivers a user's action back to the
-product, buffering up to 64 before it subscribes; `notifyChatRoomsChanged`
-republishes the room list; `render` returns a stream of `RendererNode` trees
-for one render context; `publishRendererAction` delivers a renderer action
-back to the product; and `sessionChatIdentityKey` reads the session's X25519
+On the observed worker execution, `publishChatAction` delivers a user's action
+to the product and buffers up to 64 actions before it subscribes. `notifyChatRoomsChanged`
+republishes the room list. `render` streams `RendererNode` trees for one render
+context, and `publishRendererAction` delivers an action to the product. On the
+owning product connection, `sessionChatIdentityKey` reads the session's X25519
 chat identity private key, which must not be logged or persisted. A feature calls
 `runtime.claimWorker(productId:)` when it needs the worker and calls `release()`
 on that claim when its work ends. The first claim starts the worker on the

@@ -5,22 +5,22 @@ import TrUAPIHost
 typealias ProductWorkerRuntimeProvider = @Sendable () throws -> any ProductWorkerRuntime
 
 protocol ProductWorkerRuntime: Sendable {
-    func claimWorker(productId: ProductId) -> any WorkerClaim
-    func workerExecutionState(productId: ProductId) -> AsyncStream<NativeWorkerExecutionState>
+    func claimWorker(productId: ProductId) -> (any WorkerClaim)?
+    func workerExecutionState(productId: ProductId) -> AsyncStream<WorkerState>
 }
 
 extension TrUAPIHostRuntime: ProductWorkerRuntime {}
 
-extension NativeWorkerExecutionState {
+extension WorkerState {
     /// The execution to call while the worker runs.
-    var execution: NativeWorkerExecution? {
+    var execution: WorkerExecution? {
         if case let .running(execution) = self { execution } else { nil }
     }
 }
 
 extension ProductWorkerRuntime {
     /// The execution of the product's worker if it runs now.
-    func runningExecution(_ productId: ProductId) async -> NativeWorkerExecution? {
+    func runningExecution(_ productId: ProductId) async -> WorkerExecution? {
         var states = workerExecutionState(productId: productId).makeAsyncIterator()
         return await states.next()?.execution
     }
@@ -30,7 +30,7 @@ extension ProductWorkerRuntime {
     /// the worker, which is at session end, or when the caller is cancelled.
     func withRunningWorker(
         _ productId: ProductId,
-        _ body: @escaping @Sendable (NativeWorkerExecution) async -> Void
+        _ body: @escaping @Sendable (WorkerExecution) async -> Void
     ) async {
         var running: Task<Void, Never>?
 
@@ -80,7 +80,7 @@ extension ProductWorkerRuntime {
 /// new render is only opened when the worker is published again, and a render
 /// that stops publishes nothing.
 private func reopening(
-    _ execution: NativeWorkerExecution,
+    _ execution: WorkerExecution,
     _ request: ProductRendererRenderRequest,
     logger: LoggerProtocol,
     clock: any Clock<Duration>,
