@@ -2,7 +2,8 @@
 // This file is dual-licensed as Apache-2.0 or GPL-3.0; see LICENSE-APACHE.
 // Vendored from subxt-lightclient 0.50.1 (src/platform/wasm_platform.rs), used under Apache-2.0.
 
-use super::socket::WasmSocket;
+use super::{helpers::Socket, socket::WasmSocket};
+use crate::webrtc::{WebRtcConnection, WebRtcDialer, WebRtcDialing, WebRtcTarget};
 
 use core::{
 	fmt::{self, Write as _},
@@ -16,37 +17,48 @@ use smoldot_light::platform::{
 	PlatformRef, SubstreamDirection,
 };
 
-use std::{io, net::SocketAddr, pin::Pin};
+use std::{io, net::SocketAddr, pin::Pin, sync::Arc};
 
 const LOG_TARGET: &str = "subxt-platform-wasm";
 
 /// Browser [`PlatformRef`] backing the embedded light client: tasks run on the
-/// JS event loop and peers are dialed over the browser `WebSocket`.
+/// JS event loop, peers are dialed over the browser `WebSocket`, and over
+/// WebRTC through the host's dialer when it gave one.
 #[derive(Clone)]
 pub struct SubxtPlatform {
-	/// The peer connections it opens.
+	/// The WebSocket connections it opens.
 	connection_types: crate::ConnectionTypes,
+	/// Opens WebRTC connections. Without it no WebRTC peer is dialed.
+	webrtc: Option<Arc<WebRtcDialing>>,
 }
 
 impl SubxtPlatform {
-	/// Create a browser platform that opens `connection_types`. All
-	/// per-connection state lives in the sockets it opens.
-	pub fn new(connection_types: crate::ConnectionTypes) -> Self {
-		SubxtPlatform { connection_types }
+	/// Create a browser platform that opens `connection_types`, and WebRTC
+	/// connections through `webrtc_dialer`. All per-connection state lives in
+	/// the connections it opens.
+	pub fn new(
+		connection_types: crate::ConnectionTypes,
+		webrtc_dialer: Option<Arc<dyn WebRtcDialer>>,
+	) -> Self {
+		SubxtPlatform {
+			connection_types,
+			webrtc: webrtc_dialer.map(|dialer| Arc::new(WebRtcDialing::new(dialer))),
+		}
 	}
 }
 
 impl PlatformRef for SubxtPlatform {
 	type Delay = super::helpers::Delay;
 	type Instant = super::helpers::Instant;
-	type MultiStream = std::convert::Infallible;
+	type MultiStream = WebRtcConnection;
 	type Stream = super::helpers::Stream;
 	type StreamConnectFuture = future::Ready<Self::Stream>;
-	type MultiStreamConnectFuture = future::Pending<MultiStreamWebRtcConnection<Self::MultiStream>>;
+	type MultiStreamConnectFuture = future::Ready<MultiStreamWebRtcConnection<Self::MultiStream>>;
 	type ReadWriteAccess<'a> = with_buffers::ReadWriteAccess<'a, Self::Instant>;
 	type StreamUpdateFuture<'a> = future::BoxFuture<'a, ()>;
 	type StreamErrorRef<'a> = &'a std::io::Error;
-	type NextSubstreamFuture<'a> = future::Pending<Option<(Self::Stream, SubstreamDirection)>>;
+	type NextSubstreamFuture<'a> =
+		future::BoxFuture<'a, Option<(Self::Stream, SubstreamDirection)>>;
 
 	fn now_from_unix_epoch(&self) -> Duration {
 		super::helpers::now_from_unix_epoch()
@@ -91,7 +103,11 @@ impl PlatformRef for SubxtPlatform {
 	}
 
 	fn supports_connection_type(&self, connection_type: ConnectionType) -> bool {
-		let result = self.connection_types.allows(connection_type);
+		let result = match connection_type {
+			// The browser cannot resolve a name for WebRTC, so only an IP is dialed.
+			ConnectionType::WebRtcIpv4 | ConnectionType::WebRtcIpv6 => self.webrtc.is_some(),
+			_ => self.connection_types.allows(connection_type),
+		};
 
 		tracing::trace!(
 			target: LOG_TARGET,
@@ -100,6 +116,15 @@ impl PlatformRef for SubxtPlatform {
 		);
 
 		result
+	}
+
+	fn can_connect_now(&self, connection_type: ConnectionType) -> bool {
+		match connection_type {
+			ConnectionType::WebRtcIpv4 | ConnectionType::WebRtcIpv6 => {
+				self.webrtc.as_ref().is_some_and(|webrtc| webrtc.can_dial())
+			},
+			_ => true,
+		}
 	}
 
 	fn connect_stream(&self, multiaddr: Address) -> Self::StreamConnectFuture {
@@ -134,7 +159,9 @@ impl PlatformRef for SubxtPlatform {
 
 		let socket_future = async move {
 			tracing::debug!(target: LOG_TARGET, "Connecting to addr={addr}");
-			WasmSocket::new(addr.as_str()).map_err(|err| std::io::Error::other(err.to_string()))
+			WasmSocket::new(addr.as_str())
+				.map(Socket::WebSocket)
+				.map_err(|err| std::io::Error::other(err.to_string()))
 		};
 
 		future::ready(super::helpers::Stream(with_buffers::WithBuffers::new(Box::pin(
@@ -142,22 +169,37 @@ impl PlatformRef for SubxtPlatform {
 		))))
 	}
 
-	fn connect_multistream(&self, _address: MultiStreamAddress) -> Self::MultiStreamConnectFuture {
-		panic!(
-			"Multistreams are not currently supported. This code path indicates a bug in smoldot. Please raise an issue at https://github.com/smol-dot/smoldot/issues"
-		)
+	fn connect_multistream(&self, address: MultiStreamAddress) -> Self::MultiStreamConnectFuture {
+		// `PlatformRef` only hands over addresses `supports_connection_type` accepted, which
+		// needs a dialer and an IP.
+		let (Some(webrtc), MultiStreamAddress::WebRtc { ip, port, remote_certificate_sha256 }) =
+			(&self.webrtc, address)
+		else {
+			unreachable!("smoldot dialed a WebRTC address the platform refused")
+		};
+		tracing::trace!(target: LOG_TARGET, "Connect WebRTC to ip={ip} port={port}");
+		let target =
+			WebRtcTarget { ip, port, remote_certificate_sha256: *remote_certificate_sha256 };
+		let (connection, local_tls_certificate_sha256) = webrtc.connect(target);
+		future::ready(MultiStreamWebRtcConnection { connection, local_tls_certificate_sha256 })
 	}
 
-	fn open_out_substream(&self, c: &mut Self::MultiStream) {
-		// This function can only be called with so-called "multi-stream" connections. We never
-		// open such connection.
-		match *c {}
+	fn open_out_substream(&self, connection: &mut Self::MultiStream) {
+		connection.open_out_substream();
 	}
 
-	fn next_substream(&self, c: &'_ mut Self::MultiStream) -> Self::NextSubstreamFuture<'_> {
-		// This function can only be called with so-called "multi-stream" connections. We never
-		// open such connection.
-		match *c {}
+	fn next_substream<'a>(
+		&self,
+		connection: &'a mut Self::MultiStream,
+	) -> Self::NextSubstreamFuture<'a> {
+		Box::pin(future::poll_fn(move |cx| {
+			connection.poll_next_substream(cx).map(|next| {
+				next.map(|(substream, direction)| {
+					let socket = future::ready(Ok(Socket::WebRtc(substream))).boxed();
+					(super::helpers::Stream(with_buffers::WithBuffers::new(socket)), direction)
+				})
+			})
+		}))
 	}
 
 	fn read_write_access<'a>(

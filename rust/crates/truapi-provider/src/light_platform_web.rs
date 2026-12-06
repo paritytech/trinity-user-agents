@@ -4,7 +4,8 @@
 //! Browser [`smoldot_light::platform::PlatformRef`] implementation, vendored
 //! from subxt-lightclient 0.50.1 (`src/platform/wasm_*`, Apache-2.0): tasks
 //! spawn on the JS event loop and peers are dialed over the browser's
-//! `WebSocket` (which, unlike native sockets, can reach `wss` bootnodes).
+//! `WebSocket` (which, unlike native sockets, can reach `wss` bootnodes), and
+//! over WebRTC through the host's dialer when it gave one.
 
 mod helpers;
 mod platform;
