@@ -146,6 +146,24 @@ pub struct StatementRenewalReport {
 	pub slots_exhausted: bool,
 }
 
+impl StatementRenewalReport {
+	/// Whether the target labelled `label` holds a slot this period, newly
+	/// registered or already allocated.
+	pub fn registered(&self, label: &str) -> bool {
+		self.outcomes
+			.iter()
+			.rev()
+			.find(|outcome| outcome.label == label)
+			.is_some_and(|outcome| {
+				matches!(
+					outcome.status,
+					TargetRenewalStatus::Registered { .. } |
+						TargetRenewalStatus::AlreadyAllocated { .. }
+				)
+			})
+	}
+}
+
 /// Chain context shared by every registration in one renewal pass.
 pub struct RenewalChainContext<'a> {
 	/// People-chain RPC connection.

@@ -1403,8 +1403,10 @@ impl HostRuntime<SigningHost> {
 
 	/// Resume a previously paired host from its persisted public peer keys.
 	///
-	/// Only [`ResponderExit::PeerDisconnected`] authorizes removing the durable
-	/// pairing. Retain it after [`ResponderExit::SubscriptionEnded`] or an error.
+	/// [`ResponderExit::PeerDisconnected`], [`ResponderExit::Expired`] and
+	/// [`ResponderExit::Revoked`] authorize removing the durable pairing, and
+	/// [`ResponderExit::Rekeyed`] replaces it with the keys to resume next.
+	/// Retain it after [`ResponderExit::SubscriptionEnded`] or an error.
 	/// After [`ResumePairingError::Interrupted`] the call can be made again;
 	/// after [`ResumePairingError::CannotServe`] it fails the same way until
 	/// the local session changes.
@@ -1416,7 +1418,22 @@ impl HostRuntime<SigningHost> {
 		self.role.sso_responder().resume_pairing(peer).await
 	}
 
+	/// Whether a paired host's keys are still served: `None` when they are,
+	/// or the exit [`Self::resume_pairing`] would return when its pairing
+	/// ended. A host serving the peer on its own transport stops when this
+	/// says so, and serves the peer only once a call answers: a failure leaves
+	/// its standing unknown.
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.peer_standing"))]
+	pub async fn peer_standing(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Option<ResponderExit>, ResumePairingError> {
+		self.role.sso_responder().peer_standing(peer).await
+	}
+
 	/// Notify a paired host that this signing host is ending their SSO session.
+	/// For keys a key change replaced, the session ends on the keys it moved
+	/// to, and the notice goes there.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.disconnect_paired_host"))]
 	pub async fn disconnect_paired_host(
 		&self,
