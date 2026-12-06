@@ -10,7 +10,7 @@ enum FundingScreensFactory {
         serviceCoordinator: ServiceCoordinatorProtocol,
         presentationView: ControllerBackedProtocol
     ) -> FundingScreens {
-        let router = ProductsRouter()
+        let router = ProductsRouter(stacksViews: true)
         router.setPresentationView(presentationView)
 
         let activityCenter = serviceCoordinator.fundingActivityCenter
