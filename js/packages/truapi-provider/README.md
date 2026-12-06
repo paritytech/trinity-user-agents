@@ -152,10 +152,6 @@ and to other hosts. A page whose browser blocks some of those can turn them off:
 builder.setConnectionTypes({ unsecure: false }); // mixed content on an https page
 ```
 
-These flags filter connection types, not network routes. The browser opens
-WebSockets under the embedding realm's network policy. A host that requires
-proxy routing must configure and verify that policy for its provider worker.
-
 A light-client connection holds its requests until the chain first syncs, then
 sends them in order. Chain-spec queries, statement-store and Bitswap calls are
 answered at once. To show sync
