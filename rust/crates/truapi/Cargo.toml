@@ -46,6 +46,7 @@ runtime = [
     "dep:url",
     "dep:nanoid",
     "dep:blake2b_simd",
+    "dep:bs58",
     "dep:alloy-primitives",
     "dep:alloy-sol-types",
     "dep:schnorrkel",
@@ -124,6 +125,7 @@ url = { workspace = true, optional = true }
 nanoid = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 blake2b_simd = { workspace = true, optional = true }
+bs58 = { workspace = true, optional = true }
 alloy-primitives = { workspace = true, optional = true }
 alloy-sol-types = { workspace = true, optional = true }
 schnorrkel = { workspace = true, features = ["alloc", "getrandom"], optional = true }

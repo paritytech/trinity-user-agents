@@ -53,6 +53,7 @@ use crate::{
 };
 
 mod generated_bridge;
+mod host_codecs;
 mod stack;
 
 use generated_bridge::JsBridge;
