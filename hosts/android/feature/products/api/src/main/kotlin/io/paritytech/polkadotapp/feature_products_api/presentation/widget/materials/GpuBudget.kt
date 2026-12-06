@@ -4,21 +4,37 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
 internal class GpuBudget {
-    private val frameTimes = mutableListOf<Duration>()
+    private val frameTimes = ArrayDeque<Duration>()
+    private var warmUpFrames = 0
+    private var lastSample: Duration? = null
 
-    val timing: Boolean get() = frameTimes.size < TIMED_FRAMES
-
-    // The first frame warms the driver up, so only the second and third decide.
-    fun record(frameTime: Duration): Boolean {
-        if (!timing) return false
-        frameTimes += frameTime
-        return frameTimes.size == TIMED_FRAMES && frameTimes.drop(1).all { it > BUDGET }
+    fun timing(now: Duration): Boolean {
+        if (warmUpFrames < WARM_UP_FRAMES) {
+            warmUpFrames++
+            return false
+        }
+        lastSample?.let { if (now - it < SAMPLE_INTERVAL) return false }
+        lastSample = now
+        return true
     }
 
-    fun reset() = frameTimes.clear()
+    fun record(frameTime: Duration): Boolean {
+        frameTimes.addLast(frameTime)
+        if (frameTimes.size > WINDOW_SAMPLES) frameTimes.removeFirst()
+        return frameTimes.size == WINDOW_SAMPLES && frameTimes.count { it > BUDGET } >= EXPENSIVE_SAMPLES
+    }
+
+    fun reset() {
+        frameTimes.clear()
+        warmUpFrames = 0
+        lastSample = null
+    }
 
     private companion object {
-        const val TIMED_FRAMES = 3
+        const val WARM_UP_FRAMES = 5
+        const val WINDOW_SAMPLES = 30
+        const val EXPENSIVE_SAMPLES = 24
+        val SAMPLE_INTERVAL = 100.milliseconds
         val BUDGET = 30.milliseconds
     }
 }
