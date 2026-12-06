@@ -134,10 +134,12 @@ and to other hosts. A page whose browser blocks some of those can turn them off:
 builder.setConnectionTypes({ unsecure: false }); // mixed content on an https page
 ```
 
-A light-client connection holds its requests until the chain first syncs, then
-sends them in order. Chain-spec queries, statement-store and Bitswap calls are
-answered at once. To show sync
-progress, watch the chain once something is connected to it:
+A light-client connection holds ordinary requests until the chain first syncs
+and then sends them in order. Chain-spec queries, statement-store and Bitswap
+calls, and `chainHead_v1_follow` and `chainHead_v1_unfollow` do not wait.
+A follow acknowledgement starts a subscription. It does not mean the chain
+is ready or that an initialized event has arrived. To show sync progress,
+watch the chain once something is connected to it:
 
 ```js
 const watch = provider.lifecycle(chains.relay);

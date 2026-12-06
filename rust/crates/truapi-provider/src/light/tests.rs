@@ -339,6 +339,21 @@ fn requests_wait_for_the_chain_to_sync_and_keep_their_order() {
 	);
 }
 
+#[test]
+fn a_follow_subscription_opens_before_the_chain_is_ready() {
+	let provider = offline_provider();
+	let connection = block_on(provider.connect(RELAY_GENESIS)).expect("offline chain connects");
+	let mut responses = connection.responses();
+	connection.send(r#"{"jsonrpc":"2.0","id":1,"method":"rpc_methods","params":[]}"#.to_owned());
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":2,"method":"chainHead_v1_follow","params":[false]}"#.to_owned(),
+	);
+	let response = block_on(responses.next()).expect("the follow is acknowledged");
+	let frame: serde_json::Value = serde_json::from_str(&response).expect("JSON-RPC response");
+	assert_eq!(frame["id"], 2, "the earlier ordinary request is still held");
+	assert!(frame["result"].is_string(), "follow opened a subscription: {response}");
+}
+
 /// Statements are gossiped with peers and never consult the chain, so a
 /// statement subscription opened during a warp sync must not wait it out.
 /// It is answered while the `rpc_methods` sent ahead of it is still held.

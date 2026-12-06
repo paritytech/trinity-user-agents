@@ -112,6 +112,60 @@ async fn light_follow_initializes() {
 	follow_initializes(ChainSource::light_client(paseo_spec()).build()).await;
 }
 
+/// A fixture with an old checkpoint enters warp sync before the follow is
+/// sent. The same subscription must survive until smoldot initializes it.
+#[cfg(feature = "smoldot")]
+#[tokio::test]
+#[ignore = "requires Paseo and PASEO_CHAIN_SPEC with an old checkpoint"]
+async fn follow_opened_during_warp_sync_initializes_without_stop() {
+	use truapi_provider::ChainPhase;
+
+	let provider = EmbeddedChainProvider::builder()
+		.chain(PASEO_GENESIS, ChainSource::light_client(paseo_spec()).build())
+		.build();
+	let connection = provider.connect(PASEO_GENESIS).await.expect("Paseo connects");
+	let mut lifecycle = provider.lifecycle(PASEO_GENESIS).expect("the chain is running");
+	tokio::time::timeout(Duration::from_mins(2), async {
+		loop {
+			let state = lifecycle.next().await.expect("the chain stays running");
+			match state.phase {
+				ChainPhase::Syncing { .. } => break,
+				ChainPhase::Ready => panic!("use a checkpoint old enough to enter warp sync"),
+				ChainPhase::Connecting => {},
+			}
+		}
+	})
+	.await
+	.expect("the fixture reaches warp sync");
+
+	let mut responses = connection.responses();
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":1,"method":"chainHead_v1_follow","params":[false]}"#.to_owned(),
+	);
+	let first = tokio::time::timeout(Duration::from_secs(5), responses.next())
+		.await
+		.expect("follow acknowledges without waiting for sync")
+		.expect("the response stream stays open");
+	let first: Value = serde_json::from_str(&first).expect("a JSON-RPC response");
+	assert_eq!(first["id"], 1);
+	let subscription = first["result"].as_str().expect("subscription id");
+	tokio::time::timeout(Duration::from_mins(5), async {
+		loop {
+			let frame = responses.next().await.expect("the response stream stays open");
+			let frame: Value = serde_json::from_str(&frame).expect("a JSON-RPC event");
+			assert_eq!(frame["params"]["subscription"], subscription);
+			match frame["params"]["result"]["event"].as_str() {
+				Some("initialized") => break,
+				Some("stop") => panic!("follow stopped before initialization"),
+				_ => {},
+			}
+		}
+	})
+	.await
+	.expect("the same follow initializes");
+	connection.close();
+}
+
 /// Offline, smoldot settles on `Ready` from the checkpoint after its
 /// sync-mode deadline, so reaching `Ready` alone proves nothing. A cold start
 /// against the network has to reach it with peers.
