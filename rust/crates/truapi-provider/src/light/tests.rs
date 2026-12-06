@@ -339,6 +339,33 @@ fn requests_wait_for_the_chain_to_sync_and_keep_their_order() {
 	);
 }
 
+#[test]
+fn follow_and_its_block_requests_bypass_the_readiness_gate() {
+	let provider = offline_provider();
+	let connection = block_on(provider.connect(RELAY_GENESIS)).expect("offline chain connects");
+	let mut responses = connection.responses();
+	connection.send(r#"{"jsonrpc":"2.0","id":1,"method":"rpc_methods","params":[]}"#.to_owned());
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":2,"method":"chainHead_v1_follow","params":[false]}"#.to_owned(),
+	);
+	let response = block_on(responses.next()).expect("the follow is acknowledged");
+	let frame: serde_json::Value = serde_json::from_str(&response).expect("JSON-RPC response");
+	assert_eq!(frame["id"], 2, "the earlier ordinary request is still held");
+	let subscription = frame["result"].as_str().expect("follow opened a subscription");
+	let unknown_block = format!("0x{}", "00".repeat(32));
+	connection.send(
+		serde_json::json!({
+			"jsonrpc": "2.0",
+			"id": 3,
+			"method": "chainHead_v1_header",
+			"params": [subscription, unknown_block],
+		})
+		.to_string(),
+	);
+	let response = block_on(responses.next()).expect("smoldot answers the header request");
+	assert_eq!(frame_id(&response), 3, "the ordinary request is still held");
+}
+
 /// Statements are gossiped with peers and never consult the chain, so a
 /// statement subscription opened during a warp sync must not wait it out.
 /// It is answered while the `rpc_methods` sent ahead of it is still held.
