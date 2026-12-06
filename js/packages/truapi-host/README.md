@@ -23,6 +23,24 @@ The package exposes tree-shakeable subpath exports — import only what your env
 | `@parity/truapi-host/testing/host-page`    | The browser half the fixture drives, for a suite that boots its own page.                                           |
 | `@parity/truapi-host/wasm/testing`         | The raw glue for the signing-enabled bundle the test host runs on.                                                  |
 
+### DotNS app releases
+
+After initializing `@parity/truapi-host/wasm/web`, call
+`lookupDotnsAppRelease(name, tld, registry, fixedLegacyResolver, view)` in the trusted
+host. Use a qualified base name and pass the selected TLD without its leading dot.
+Supply the registry contract address and, if configured, the fixed legacy resolver.
+Pass `undefined` for an address the deployment does not have.
+
+Bind `view` to a verified chain and one pinned block before calling the lookup. It
+receives the 20-byte destination and ABI call data. Return the raw successful view
+output, return `null` only for a confirmed unsupported method, and reject on failure.
+The lookup does not open a connection or switch chains.
+
+The result is `found`, `missing`, or `failed`. `found` includes the CID, layout and
+owner when known. A versioned release includes the App manifest and version label.
+Once a root manifest is published, an absent or invalid App record never falls
+back to base-name content. The host still fetches and verifies the returned CID.
+
 A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
 
 `scripts/build-wasm.mjs` builds two WASM bundles, both `--no-default-features`. `wasm/web` is the production browser

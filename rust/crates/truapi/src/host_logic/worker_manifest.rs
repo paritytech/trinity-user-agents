@@ -64,16 +64,13 @@ struct Common {
 	#[serde(rename = "$v")]
 	schema_version: u32,
 	kind: String,
-	/// Read only for its shape: an executable without one is unusable.
 	#[serde(rename = "appVersion")]
-	_app_version: AppVersion,
+	app_version: AppVersion,
 }
 
-/// `[major, minor, patch]`, optionally followed by a build string. Only
-/// its shape is checked, so the values are never read.
+/// `[major, minor, patch]`, optionally followed by a build string.
 #[derive(Deserialize)]
 #[serde(untagged)]
-#[allow(dead_code)]
 enum AppVersion {
 	Release(u64, u64, u64),
 	Build(u64, u64, u64, String),
@@ -143,26 +140,38 @@ fn json_error(err: serde_json::Error) -> ExecutableManifestError {
 }
 
 /// The common fields of `json`, checked against `expected` kind.
-fn common(json: &str, expected: &'static str) -> Result<(), ExecutableManifestError> {
+fn common(
+	json: &str,
+	expected: &'static str,
+	max_schema: u32,
+) -> Result<Common, ExecutableManifestError> {
 	let common: Common = serde_json::from_str(json).map_err(json_error)?;
 	if common.kind != expected {
 		return Err(ExecutableManifestError::Kind { kind: common.kind, expected });
 	}
-	if common.schema_version != SUPPORTED_SCHEMA_VERSION {
+	if !(SUPPORTED_SCHEMA_VERSION..=max_schema).contains(&common.schema_version) {
 		return Err(ExecutableManifestError::SchemaVersion { version: common.schema_version });
 	}
-	Ok(())
+	Ok(common)
 }
 
 /// Checks an App manifest, which carries nothing beyond the common fields.
 pub fn check_app_manifest(json: &str) -> Result<(), ExecutableManifestError> {
-	common(json, APP_KIND)
+	common(json, APP_KIND, SUPPORTED_SCHEMA_VERSION).map(drop)
+}
+
+/// Read common App release metadata without interpreting its runtime.
+pub fn app_release_version(json: &str) -> Result<String, ExecutableManifestError> {
+	Ok(match common(json, APP_KIND, 2)?.app_version {
+		AppVersion::Release(major, minor, patch) => format!("{major}.{minor}.{patch}"),
+		AppVersion::Build(major, minor, patch, build) => format!("{major}.{minor}.{patch}.{build}"),
+	})
 }
 
 impl WorkerManifest {
 	/// Parses a Worker manifest under the rules in the module docs.
 	pub fn parse(json: &str) -> Result<Self, ExecutableManifestError> {
-		common(json, WORKER_KIND)?;
+		common(json, WORKER_KIND, SUPPORTED_SCHEMA_VERSION)?;
 		let published: Published = serde_json::from_str(json).map_err(json_error)?;
 		if published.entrypoint.is_none_or(|entrypoint| entrypoint.trim().is_empty()) {
 			return Err(ExecutableManifestError::Entrypoint);
