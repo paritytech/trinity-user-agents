@@ -10,7 +10,7 @@
 
 use serde_json::Value;
 
-use super::{StatementStoreParseError, TopicFilter};
+use super::{StatementStoreParseError, TopicFilter, hex_topic};
 
 /// Statement-store RPC method used to open a topic subscription.
 pub const SUBSCRIBE_STATEMENT_METHOD: &str = "statement_subscribeStatement";
@@ -18,6 +18,20 @@ pub const SUBSCRIBE_STATEMENT_METHOD: &str = "statement_subscribeStatement";
 pub const UNSUBSCRIBE_STATEMENT_METHOD: &str = "statement_unsubscribeStatement";
 /// Statement-store RPC method used to submit a signed statement.
 pub const SUBMIT_STATEMENT_METHOD: &str = "statement_submit";
+
+/// The sole argument to `statement_submit`, an exact SCALE statement in hex.
+pub fn statement_submit_argument(statement: &[u8]) -> String {
+	format!("0x{}", hex::encode(statement))
+}
+
+/// The JSON-RPC filter parameter for the validated statement topics.
+pub fn statement_topic_filter(kind: TopicFilterKind, topics: &[[u8; 32]]) -> Value {
+	let topics = topics.iter().map(hex_topic).collect::<Vec<_>>();
+	match kind {
+		TopicFilterKind::MatchAll => serde_json::json!({ "matchAll": topics }),
+		TopicFilterKind::MatchAny => serde_json::json!({ "matchAny": topics }),
+	}
+}
 /// Maximum `matchAll` topic count accepted by the statement-store RPC.
 pub const MAX_MATCH_ALL_TOPICS: usize = 4;
 /// Maximum `matchAny` topic count accepted by the statement-store RPC.
