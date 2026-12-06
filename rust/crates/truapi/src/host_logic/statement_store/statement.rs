@@ -1,4 +1,4 @@
-use parity_scale_codec::{Compact, Decode, Encode};
+use parity_scale_codec::{Decode, Encode};
 use schnorrkel::{PublicKey, Signature};
 use thiserror::Error;
 use truapi::v01;
@@ -138,6 +138,14 @@ pub fn decode_verified_statement_data(
 	Ok(VerifiedStatementData { data, signer, expiry })
 }
 
+/// Verify an sr25519 proof without requiring a data field.
+pub fn verify_statement_signer(
+	statement: &[u8],
+	expected_signer: Option<[u8; 32]>,
+) -> Result<[u8; 32], StatementStoreParseError> {
+	verify_statement_proof(&decode_statement_fields(statement)?, expected_signer)
+}
+
 /// Whether a statement `Expiry` field (unix seconds in the upper 32 bits) is
 /// in the past relative to `now_unix_secs`.
 pub fn statement_expiry_elapsed(expiry: u64, now_unix_secs: u64) -> bool {
@@ -266,12 +274,15 @@ pub fn validate_unsigned_statement_signing_payload(
 
 /// Build the statement signing payload from sorted fields.
 pub fn statement_signing_payload(fields: &[StatementField]) -> Result<Vec<u8>, String> {
-	let encoded = fields.to_vec().encode();
-	let mut input = encoded.as_slice();
-	let _: Compact<u32> =
-		Decode::decode(&mut input).map_err(|err| format!("invalid statement vector: {err}"))?;
-	let compact_len = encoded.len() - input.len();
-	Ok(encoded[compact_len..].to_vec())
+	Ok(encode_fields(fields))
+}
+
+fn encode_fields<'a>(fields: impl IntoIterator<Item = &'a StatementField>) -> Vec<u8> {
+	let mut bytes = Vec::new();
+	for field in fields {
+		field.encode_to(&mut bytes);
+	}
+	bytes
 }
 
 fn decode_unsigned_statement_signing_payload_fields(
@@ -330,7 +341,7 @@ fn verify_statement_proof(
 					"statement proof is not sr25519".to_string(),
 				));
 			},
-			field => unsigned_fields.push(field.clone()),
+			field => unsigned_fields.push(field),
 		}
 	}
 	let (signature, signer) = proof.ok_or_else(|| {
@@ -344,23 +355,30 @@ fn verify_statement_proof(
 		));
 	}
 
-	unsigned_fields.sort_by_key(statement_field_sort_index);
-	let payload =
-		statement_signing_payload(&unsigned_fields).map_err(StatementStoreParseError::Malformed)?;
-	let public = PublicKey::from_bytes(&signer).map_err(|err| {
+	unsigned_fields.sort_by_key(|field| statement_field_sort_index(field));
+	verify_sr25519_signature(&signer, &signature, &encode_fields(unsigned_fields))?;
+	Ok(signer)
+}
+
+/// Verify a statement signature over the exact fields, without the vector prefix.
+pub fn verify_sr25519_signature(
+	signer: &[u8; 32],
+	signature: &[u8; 64],
+	payload: &[u8],
+) -> Result<(), StatementStoreParseError> {
+	let public = PublicKey::from_bytes(signer).map_err(|err| {
 		StatementStoreParseError::InvalidStatementProof(format!("invalid sr25519 signer: {err}"))
 	})?;
-	let signature = Signature::from_bytes(&signature).map_err(|err| {
+	let signature = Signature::from_bytes(signature).map_err(|err| {
 		StatementStoreParseError::InvalidStatementProof(format!("invalid sr25519 signature: {err}"))
 	})?;
 	public
-		.verify_simple(SR25519_SIGNING_CONTEXT, &payload, &signature)
+		.verify_simple(SR25519_SIGNING_CONTEXT, payload, &signature)
 		.map_err(|err| {
 			StatementStoreParseError::InvalidStatementProof(format!(
 				"sr25519 signature verification failed: {err}"
 			))
-		})?;
-	Ok(signer)
+		})
 }
 
 fn unsigned_statement_from_fields(
