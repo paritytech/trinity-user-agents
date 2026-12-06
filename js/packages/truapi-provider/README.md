@@ -141,8 +141,9 @@ those stored with `stack` undefined.
 
 `setDatabaseContent(genesisHash, blob)` seeds one chain for this run and beats
 anything the client would load for it. `saveDatabase(genesisHash)` forces a write
-at a moment the host chooses. Snapshot reads use one private connection, even
-when all 32 host connections are in use.
+at a moment the host chooses. Snapshot reads use one private connection per
+chain, even when all 32 host connections are in use. A slow snapshot for one
+chain does not hold up snapshots for another.
 
 The light client dials peers over `wss://`, and over plain `ws://` to localhost
 and to other hosts. A page whose browser blocks some of those can turn them off:
@@ -155,12 +156,10 @@ These flags filter connection types, not network routes. The browser opens
 WebSockets under the embedding realm's network policy. A host that requires
 proxy routing must configure and verify that policy for its provider worker.
 
-A light-client connection holds ordinary requests until the chain first syncs
-and then sends them in order. Chain-spec queries, statement-store and Bitswap
-calls, and `chainHead_v1_follow` and `chainHead_v1_unfollow` do not wait.
-A follow acknowledgement starts a subscription. It does not mean the chain
-is ready or that an initialized event has arrived. To show sync progress,
-watch the chain once something is connected to it:
+A light-client connection holds its requests until the chain first syncs, then
+sends them in order. Chain-spec queries, statement-store and Bitswap calls are
+answered at once. To show sync
+progress, watch the chain once something is connected to it:
 
 ```js
 const watch = provider.lifecycle(chains.relay);

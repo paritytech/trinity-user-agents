@@ -243,7 +243,18 @@ fn saves_the_implicit_relays_database_with_every_host_pipe_open() {
 	let connections: Vec<_> = (0..32)
 		.map(|_| block_on(provider.connect(PARACHAIN_GENESIS)).expect("host pipe opens"))
 		.collect();
-	assert!(block_on(provider.save_database(RELAY_GENESIS)).expect("relay snapshot succeeds"));
+	// A stalled People snapshot must not hold the relay's private pipe.
+	let _people_snapshot = block_on(provider.snapshot_pipe(PARACHAIN_GENESIS).lock_owned());
+	let save = block_on(async {
+		use futures::future::{Either, select};
+		let save = std::pin::pin!(provider.save_database(RELAY_GENESIS));
+		let deadline = futures_timer::Delay::new(core::time::Duration::from_secs(3));
+		match select(save, deadline).await {
+			Either::Left((result, _)) => result.expect("relay snapshot succeeds"),
+			Either::Right(_) => panic!("People's snapshot blocked the relay"),
+		}
+	});
+	assert!(save);
 	let blob = store.blob(RELAY_GENESIS).expect("the relay database was stored");
 	assert!(blob.contains("genesisHash"), "snapshot is a finalized database");
 	assert!(matches!(

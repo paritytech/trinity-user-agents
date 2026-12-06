@@ -611,12 +611,10 @@ fn waits_for_sync(request: &str) -> bool {
 	let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {
 		return false;
 	};
-	value.get("method").and_then(serde_json::Value::as_str).is_some_and(|method| {
-		// Subscribing or unsubscribing does not read chain state. The follow
-		// events still come from smoldot when it has state to report.
-		!matches!(method, "chainHead_v1_follow" | "chainHead_v1_unfollow") &&
-			!ANSWERED_BEFORE_SYNC.iter().any(|prefix| method.starts_with(prefix))
-	})
+	value
+		.get("method")
+		.and_then(serde_json::Value::as_str)
+		.is_some_and(|method| !ANSWERED_BEFORE_SYNC.iter().any(|prefix| method.starts_with(prefix)))
 }
 
 /// Resolve once the chain first reports [`Phase::Ready`], or once it is
