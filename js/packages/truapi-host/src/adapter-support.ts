@@ -33,6 +33,9 @@ export function contactsHostAdapter(
       Promise.resolve({ tag: "Unsupported" }),
     placeContactLabels: (product, placed) =>
       host.placeContactLabels?.(product, placed) ?? Promise.resolve(false),
+    contactUsernames: (product) =>
+      host.contactUsernames?.(product) ??
+      Promise.resolve({ tag: "Unsupported" }),
   };
 }
 

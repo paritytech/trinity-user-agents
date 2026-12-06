@@ -426,15 +426,24 @@ impl<H: AccountHolder> HostAccounts<H> {
 		confirm: Option<(&ProductConnection, UserConfirmationReview)>,
 	) -> Result<[u8; 32], AuthorityError> {
 		let (current, revision) = self.grant_session(session)?;
-		if let Some(key) = self.grants.known_product_subtree(&current, product_id).await {
+		// Both lookups wait on host callbacks, so the call's deadline bounds them:
+		// a host whose storage never answers must not park the request
+		// (paritytech/dotli-community#271).
+		let cx = super::remote_authority_context(cx);
+		let known = super::remote_authority_call(&cx, async {
+			Ok::<_, AuthorityError>(self.grants.known_product_subtree(&current, product_id).await)
+		})
+		.await?;
+		if let Some(key) = known {
 			self.holder.require_current_session(session)?;
 			return Ok(key);
 		}
-		let cx = super::remote_authority_context(cx);
-		let resolution = self
-			.holder
-			.product_subtree_public_key(local_invocation(&cx, session, product), product_id)
-			.await?;
+		let resolution = super::remote_authority_call(
+			&cx,
+			self.holder
+				.product_subtree_public_key(local_invocation(&cx, session, product), product_id),
+		)
+		.await?;
 		if let Some((connection, review)) = confirm &&
 			matches!(resolution, SubtreeResolution::Ask(_))
 		{

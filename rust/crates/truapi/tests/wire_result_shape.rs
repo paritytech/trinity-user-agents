@@ -867,10 +867,11 @@ fn coin_payment_request_reports_unsupported_on_the_wire() {
 	assert_eq!(response.payload.value, vec![0x01u8, 0x02u8]);
 }
 
-/// A host with no top-up engine answers `Unsupported`, so a product can tell
-/// "this host never tops up" from a top-up that failed.
+/// A host with no top-up engine forwards the top-up to the paired wallet, so
+/// with no wallet session it answers that the session is not active rather
+/// than `Unsupported`: the same host tops up once the user signs in.
 #[test]
-fn top_up_reports_unsupported_without_a_host_engine() {
+fn top_up_without_a_host_engine_needs_the_paired_wallet_session() {
 	let core = make_core();
 	let request = v01::HostPaymentTopUpRequest {
 		into: None,
@@ -891,5 +892,11 @@ fn top_up_reports_unsupported_without_a_host_engine() {
 		},
 	};
 	let response = dispatch(&core, frame);
-	assert_eq!(response.payload.value, vec![0x01u8, 0x02u8]);
+	let expected: Result<
+		truapi::versioned::payment::HostPaymentTopUpResponse,
+		CallError<truapi::versioned::payment::HostPaymentTopUpError>,
+	> = Err(CallError::Domain(truapi::versioned::payment::HostPaymentTopUpError::V1(
+		v01::HostPaymentTopUpError::Unknown { reason: "Wallet session is not active".into() },
+	)));
+	assert_eq!(response.payload.value, expected.encode());
 }

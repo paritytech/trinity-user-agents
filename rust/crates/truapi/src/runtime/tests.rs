@@ -921,7 +921,19 @@ fn contacts_host(
 	contacts: Option<Arc<dyn crate::platform::ContactsPlatform>>,
 	connected: bool,
 ) -> ProductRuntimeHost<RemoteAccountHolder> {
-	let (host_config, product) = runtime_config(product_id);
+	contacts_host_with(product_id, platform, contacts, connected, |_, _| {})
+}
+
+/// [`contacts_host`] whose connection adapters and product are adjusted by
+/// `configure` before the connection is shared.
+fn contacts_host_with(
+	product_id: &str,
+	platform: Arc<StubPlatform>,
+	contacts: Option<Arc<dyn crate::platform::ContactsPlatform>>,
+	connected: bool,
+	configure: impl FnOnce(&mut crate::host_core::ConnectionAdapters, &mut ProductContext),
+) -> ProductRuntimeHost<RemoteAccountHolder> {
+	let (host_config, mut product) = runtime_config(product_id);
 	let services = RuntimeServices::new(
 		platform as Arc<dyn Platform>,
 		host_config.host.host_info.clone(),
@@ -932,7 +944,8 @@ fn contacts_host(
 		services.install_contacts_platform(contacts);
 	}
 	let pairing_host = PairingHost::new(services.clone(), host_config);
-	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	configure(&mut adapters, &mut product);
 	let host = ProductRuntimeHost::from_services(
 		services,
 		adapters,
@@ -1608,11 +1621,13 @@ fn a_host_that_only_resolves_contacts_reports_unsupported() {
 fn workers_cannot_place_contact_labels_even_when_the_host_supports_them() {
 	let contacts =
 		AudienceContactsPlatform::new(vec![], crate::platform::HostContactsPick::Dismissed);
-	let mut host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
-	Arc::get_mut(&mut host.connection)
-		.expect("unshared fixture")
-		.product
-		.execution_kind = crate::platform::ExecutableKind::Worker;
+	let host = contacts_host_with(
+		"seity.dot",
+		stub_platform(),
+		Some(contacts.clone()),
+		true,
+		|_, product| product.execution_kind = crate::platform::ExecutableKind::Worker,
+	);
 	assert_eq!(
 		futures::executor::block_on(Contacts::place_labels(
 			&host,
@@ -4263,9 +4278,13 @@ fn profile_handle_presentation_hides_absence_and_removed_contacts_in_an_unrelate
 	let account = [0xa1; 32];
 	let contacts = StubContactsPlatform::picking(account);
 	let presented = Arc::new(RecordingContactProfilePlatform::default());
-	let mut host = contacts_host("notes.dot", platform.clone(), Some(contacts.clone()), true);
-	Arc::get_mut(&mut host.connection).expect("unshared fixture").profile_platform =
-		Some(presented.clone());
+	let host = contacts_host_with(
+		"notes.dot",
+		platform.clone(),
+		Some(contacts.clone()),
+		true,
+		|adapters, _| adapters.profile_platform = Some(presented.clone()),
+	);
 	let handle = picked_handle(&host);
 	let selected = ProfileContact::Handle { handle };
 	let success = Ok(HostProfilePresentContactResponse::V2);
@@ -4405,9 +4424,10 @@ fn profile_v2_empty_presentation_is_discarded_after_a_wallet_switch_during_looku
 		account: [0xa1; 32],
 	});
 	let presenter = Arc::new(RecordingContactProfilePlatform::default());
-	let mut host = contacts_host("notes.dot", stub_platform(), Some(contacts), true);
-	Arc::get_mut(&mut host.connection).expect("unshared fixture").profile_platform =
-		Some(presenter.clone());
+	let host =
+		contacts_host_with("notes.dot", stub_platform(), Some(contacts), true, |adapters, _| {
+			adapters.profile_platform = Some(presenter.clone())
+		});
 	let (_, handles) = host.contacts_picker().unwrap();
 	let handle = truapi::latest::ContactHandle { bytes: handles.mint(&[0xa1; 32]) };
 	futures::executor::block_on(async {
@@ -4973,9 +4993,13 @@ fn handle_avatars_render_personal_profiles_without_reviving_removed_contacts_on_
 	let account = [0xa1; 32];
 	let contacts = StubContactsPlatform::picking(account);
 	let avatars = Arc::new(RecordingAvatarHost::default());
-	let mut host = contacts_host("notes.dot", platform.clone(), Some(contacts.clone()), true);
-	Arc::get_mut(&mut host.connection).expect("unshared fixture").profile_platform =
-		Some(avatars.clone());
+	let host = contacts_host_with(
+		"notes.dot",
+		platform.clone(),
+		Some(contacts.clone()),
+		true,
+		|adapters, _| adapters.profile_platform = Some(avatars.clone()),
+	);
 	let handle = picked_handle(&host);
 	let owner = owner_of(&host);
 	futures::executor::block_on(profile::record_personal_received_reference(
@@ -5160,9 +5184,10 @@ fn handle_avatar_redraw_does_not_resolve_under_a_signed_out_wallet() {
 	let account = [0xa1; 32];
 	let contacts = StubContactsPlatform::picking(account);
 	let avatars = Arc::new(RecordingAvatarHost::default());
-	let mut host = contacts_host("notes.dot", platform.clone(), Some(contacts), true);
-	Arc::get_mut(&mut host.connection).expect("unshared fixture").profile_platform =
-		Some(avatars.clone());
+	let host =
+		contacts_host_with("notes.dot", platform.clone(), Some(contacts), true, |adapters, _| {
+			adapters.profile_platform = Some(avatars.clone())
+		});
 	let handle = picked_handle(&host);
 	let owner = owner_of(&host);
 	futures::executor::block_on(profile::record_personal_received_reference(
