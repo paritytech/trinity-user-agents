@@ -47,6 +47,7 @@ runtime = [
     "dep:nanoid",
     "dep:blake2b_simd",
     "dep:alloy-primitives",
+    "dep:alloy-dyn-abi",
     "dep:alloy-sol-types",
     "dep:schnorrkel",
     "dep:substrate-bip39",
@@ -125,6 +126,7 @@ nanoid = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 blake2b_simd = { workspace = true, optional = true }
 alloy-primitives = { workspace = true, optional = true }
+alloy-dyn-abi = { workspace = true, optional = true }
 alloy-sol-types = { workspace = true, optional = true }
 schnorrkel = { workspace = true, features = ["alloc", "getrandom"], optional = true }
 substrate-bip39 = { workspace = true, optional = true }
