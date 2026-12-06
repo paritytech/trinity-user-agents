@@ -29,6 +29,10 @@
       "types": "./dist/markers.d.ts",
       "import": "./dist/markers.js"
     },
+    "./dot-app-lifecycle": {
+      "types": "./dist/dot-app-lifecycle.d.ts",
+      "import": "./dist/dot-app-lifecycle.js"
+    },
     "./web": {
       "types": "./dist/web/index.d.ts",
       "import": "./dist/web/index.js"
