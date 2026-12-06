@@ -52,6 +52,7 @@ use crate::{
 	runtime::HostRole,
 };
 
+mod chain_abi;
 mod generated_bridge;
 mod stack;
 

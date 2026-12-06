@@ -9,6 +9,7 @@
 mod builder;
 mod error;
 mod extension;
+mod portable;
 mod service;
 mod signature;
 mod version;
@@ -21,6 +22,7 @@ mod tests;
 pub use builder::{DEFAULT_MORTALITY_PERIOD, ExtrinsicBuilder};
 pub use error::ExtrinsicBuildError;
 pub use extension::{ExtensionError, InheritedImplication, TransactionExtension};
+pub use portable::{ChainPin, PinnedChainAbi, PinnedChainRead, ReviveCall, TransactionPin};
 pub use service::{ExtrinsicService, ExtrinsicServiceDeps};
 pub use signature::SubstrateSigner;
 pub use version::ExtrinsicVersion;
