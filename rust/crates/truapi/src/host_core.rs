@@ -697,6 +697,11 @@ impl PairingHostAdmin for HostRuntime<PairingHost> {
 }
 
 impl HostRuntime<SigningHost> {
+	/// Capture the active local wallet for host-owned account operations.
+	pub fn local_wallet_account(&self) -> Option<crate::LocalWalletAccount> {
+		self.role.local_wallet_account()
+	}
+
 	/// Answer resource allocation as granted without performing it.
 	///
 	/// For test hosts only, with the `test-host` feature enabled.

@@ -53,6 +53,8 @@ use crate::{
 };
 
 mod generated_bridge;
+#[cfg(feature = "wasm-signing-host")]
+mod local_wallet_account;
 mod stack;
 
 use generated_bridge::JsBridge;

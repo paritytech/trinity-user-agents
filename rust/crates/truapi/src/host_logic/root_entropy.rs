@@ -41,6 +41,12 @@ impl RootEntropy {
 		Self(Zeroizing::new(entropy.into()))
 	}
 
+	/// Parse an English BIP-39 phrase, including its checksum, into owned entropy.
+	pub fn from_mnemonic(phrase: &str) -> Result<Self, bip39::Error> {
+		bip39::Mnemonic::parse_in(bip39::Language::English, phrase)
+			.map(|mnemonic| Self::new(mnemonic.to_entropy()))
+	}
+
 	/// Derive the root sr25519 keypair.
 	///
 	/// Host-spec C.1 defines the BIP-39 entropy to sr25519 mini-secret path:
