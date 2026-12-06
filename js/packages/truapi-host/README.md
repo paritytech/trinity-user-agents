@@ -27,8 +27,8 @@ The package exposes tree-shakeable subpath exports — import only what your env
 
 After initializing `@parity/truapi-host/wasm/web`, construct a `HostStatement`
 with the expiry, flat topic bytes, and optional data, channel, and decryption
-key. `hostStatementV2Expiry` builds the one-hour expiry and time-based priority.
-Pass an explicit priority to override it.
+key. `hostStatementV2Expiry(nowSecs, priority)` builds the one-hour expiry
+with the priority selected by the host.
 
 Call `statement.sign(publicKey, sign)` with the host-selected statement key.
 The callback signs the supplied bytes using sr25519 with the Substrate context.

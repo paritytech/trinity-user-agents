@@ -28,7 +28,7 @@ test(
   async () => {
     const core = await import("@parity/truapi-host/wasm/web");
     core.initSync({ module: readFileSync(wasm) });
-    const expiry = core.hostStatementV2Expiry(1_763_164_802);
+    const expiry = core.hostStatementV2Expiry(1_763_164_802, 2);
     assert.equal(expiry, 0x6917d09200000002n);
     const draft = new core.HostStatement(expiry, topic, data);
     let signed;

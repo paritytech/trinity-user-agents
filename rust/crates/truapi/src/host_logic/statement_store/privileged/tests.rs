@@ -17,7 +17,7 @@ fn statement(channel: Option<[u8; 32]>) -> HostStatement {
 	HostStatement::prepare(latest::Statement {
 		proof: None,
 		decryption_key: None,
-		expiry: statement_v2_expiry(1_763_164_802, None),
+		expiry: statement_v2_expiry(1_763_164_802, 2),
 		channel,
 		topics: vec![[4; 32]],
 		data: Some(b"AB".to_vec()),

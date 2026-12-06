@@ -104,13 +104,11 @@ impl WasmHostStatement {
 	}
 }
 
-/// Build a v2 expiry with a one-hour lifetime and the canonical priority epoch.
+/// Build a v2 expiry with a one-hour lifetime and the caller's priority.
 #[wasm_bindgen(js_name = hostStatementV2Expiry)]
-pub fn host_statement_v2_expiry(now_secs: f64, priority: Option<f64>) -> Result<u64, JsValue> {
-	let expiry = statement_v2_expiry(
-		checked_u32(now_secs, "now_secs")?,
-		priority.map(|value| checked_u32(value, "priority")).transpose()?,
-	);
+pub fn host_statement_v2_expiry(now_secs: f64, priority: f64) -> Result<u64, JsValue> {
+	let expiry =
+		statement_v2_expiry(checked_u32(now_secs, "now_secs")?, checked_u32(priority, "priority")?);
 	expiry.ok_or_else(|| JsValue::from_str("expiry does not fit in a 32-bit Unix timestamp"))
 }
 

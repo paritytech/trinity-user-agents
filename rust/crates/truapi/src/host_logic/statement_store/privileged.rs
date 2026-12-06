@@ -10,14 +10,11 @@ use super::{
 };
 use crate::latest;
 
-const V2_PRIORITY_EPOCH: u32 = 1_763_164_800;
 const V2_LIFETIME_SECS: u32 = 3600;
 
-/// One-hour v2 expiry and its priority. With no override, priority is seconds
-/// since 2025-11-15 UTC, floored at zero.
-pub fn statement_v2_expiry(now_secs: u32, priority: Option<u32>) -> Option<u64> {
+/// Pack the one-hour expiry and the priority selected by the host.
+pub fn statement_v2_expiry(now_secs: u32, priority: u32) -> Option<u64> {
 	let until = now_secs.checked_add(V2_LIFETIME_SECS)?;
-	let priority = priority.unwrap_or_else(|| now_secs.saturating_sub(V2_PRIORITY_EPOCH));
 	Some((u64::from(until) << 32) | u64::from(priority))
 }
 
@@ -39,7 +36,7 @@ impl HostStatement {
 			return Err(HostStatementError::Fields("statement has no fields".into()));
 		}
 		let signed_field_count = Compact(fields.len() as u32 + 1);
-		let payload = statement_signing_payload(&fields).map_err(HostStatementError::Fields)?;
+		let payload = statement_signing_payload(&fields);
 		Ok(Self { payload, signed_field_count })
 	}
 

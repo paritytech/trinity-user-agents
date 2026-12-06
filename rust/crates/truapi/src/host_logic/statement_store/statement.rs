@@ -215,7 +215,7 @@ pub fn sign_statement_fields(
 		return Err("ss_secret does not match session statement public key".to_string());
 	}
 
-	let signing_payload = statement_signing_payload(&fields)?;
+	let signing_payload = statement_signing_payload(&fields);
 	let signature = secret
 		.sign_simple(SR25519_SIGNING_CONTEXT, &signing_payload, &public)
 		.to_bytes();
@@ -244,7 +244,7 @@ pub fn unsigned_statement_signing_payload(
 		return Err("statement is already signed".to_string());
 	}
 	fields.sort_by_key(statement_field_sort_index);
-	statement_signing_payload(&fields)
+	Ok(statement_signing_payload(&fields))
 }
 
 /// Validate an exact unsigned statement signing payload.
@@ -273,8 +273,8 @@ pub fn validate_unsigned_statement_signing_payload(
 }
 
 /// Build the statement signing payload from sorted fields.
-pub fn statement_signing_payload(fields: &[StatementField]) -> Result<Vec<u8>, String> {
-	Ok(encode_fields(fields))
+pub fn statement_signing_payload(fields: &[StatementField]) -> Vec<u8> {
+	encode_fields(fields)
 }
 
 fn encode_fields<'a>(fields: impl IntoIterator<Item = &'a StatementField>) -> Vec<u8> {
