@@ -542,6 +542,7 @@ cfg_select! {
 			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, ResponderExit,
 			ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
 			login_failure::reports_exhausted_period,
+			pairing_migration,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
 		};
