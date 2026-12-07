@@ -16,7 +16,6 @@ let package = Package(
         .package(name: "trinity-user-agents", path: "../../../.."),
         .package(path: "../GPURendering"),
         .package(path: "../FoundationExt"),
-        .package(path: "../PolkadotUI"),
         .package(path: "../IssueMonitoring"),
         .package(path: "../StructuredConcurrency"),
         .package(
@@ -39,7 +38,6 @@ let package = Package(
                 .product(name: "TrUAPIHost", package: "trinity-user-agents"),
                 "GPURendering",
                 "FoundationExt",
-                "PolkadotUI",
                 "IssueMonitoring",
                 .product(name: "DesignSystem", package: "polkadot-app-design-system-ios"),
                 .product(name: "SubstrateSdk", package: "substrate-sdk-ios"),

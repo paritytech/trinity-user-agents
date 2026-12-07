@@ -1,19 +1,6 @@
 import DesignSystem
 import GPURendering
-import PolkadotUI
 import SwiftUI
-
-public extension MaterialsFace {
-    /// Draws this face's Materials nodes for the widget view.
-    var drawer: WidgetMaterialsDrawer {
-        WidgetMaterialsDrawer { [weak self] index, children, imagesLoaded in
-            guard let self else { return children }
-            return AnyView(
-                MaterialsNodeView(index: index, children: children, childImagesLoaded: imagesLoaded, face: self)
-            )
-        }
-    }
-}
 
 public extension EnvironmentValues {
     /// False while the card's face is out of sight, which stops its Materials nodes drawing; their time starts at zero
@@ -44,7 +31,7 @@ private struct MaterialsScrollVisibility: ViewModifier {
 /// One Materials node: its children, and while its layers are ready, the layers drawn over a snapshot of them.
 /// Nothing is snapshotted until every image among the children has loaded or failed, which is when the children
 /// draw them all on their first draw, the one a snapshot takes.
-struct MaterialsNodeView: View {
+public struct MaterialsNodeView: View {
     let index: Int
     let children: AnyView
     let childImagesLoaded: Bool
@@ -54,7 +41,14 @@ struct MaterialsNodeView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.materialsVisible) private var isVisible
 
-    var body: some View {
+    public init(index: Int, children: AnyView, childImagesLoaded: Bool, face: MaterialsFace) {
+        self.index = index
+        self.children = children
+        self.childImagesLoaded = childImagesLoaded
+        self.face = face
+    }
+
+    public var body: some View {
         children
             .opacity(areLayersCoveringChildren ? 0 : 1)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }

@@ -1,6 +1,8 @@
 import GPURendering
 import IssueMonitoring
 import Materials
+import PolkadotUI
+import SwiftUI
 import TrUAPIHost
 
 extension MaterialsFace {
@@ -23,5 +25,17 @@ extension MaterialsFace {
             logger: Logger.shared,
             recorder: IssueMonitoringFactory.createHostEventRecorder()
         )
+    }
+}
+
+extension MaterialsFace {
+    /// Draws this face's Materials nodes for the widget view.
+    var drawer: WidgetMaterialsDrawer {
+        WidgetMaterialsDrawer { [weak self] index, children, imagesLoaded in
+            guard let self else { return children }
+            return AnyView(
+                MaterialsNodeView(index: index, children: children, childImagesLoaded: imagesLoaded, face: self)
+            )
+        }
     }
 }
