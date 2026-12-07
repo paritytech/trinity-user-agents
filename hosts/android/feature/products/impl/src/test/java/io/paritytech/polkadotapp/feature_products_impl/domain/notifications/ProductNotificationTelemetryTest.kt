@@ -15,6 +15,9 @@ import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotification
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.truapi.CoreAttribute
+import uniffi.truapi.CoreAttributeValue
+import uniffi.truapi.CoreMarker
 import uniffi.truapi.ProductId
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -107,6 +110,30 @@ class ProductNotificationTelemetryTest {
                     extras = mapOf("notification_id" to 7L),
                 )
             },
+            events,
+        )
+    }
+
+    @Test
+    fun `a key the table does not declare never reaches the event`() {
+        // Given the product's own words, which belong in no signal
+        val events = mutableListOf<HostEvent>()
+        val capture = HostEventCapture { build -> build()?.let { events += it } }
+        val reporter = HostMarkerReporter(ProductNotificationMarkerTable(), originProvider, capture)
+
+        // When
+        reporter.report(
+            CoreMarker.PRODUCT_NOTIFICATION_LIMIT_REACHED,
+            listOf(
+                CoreAttribute("product", CoreAttributeValue.Text("acme.dot")),
+                CoreAttribute("deeplink", CoreAttributeValue.Text("acme.dot/game/7")),
+                CoreAttribute("text", CoreAttributeValue.Text("your game starts soon")),
+            ),
+        )
+
+        // Then
+        assertEquals(
+            listOf(marker("limit_reached", HostEventLevel.WARNING, tags = mapOf("product" to "acme.dot"))),
             events,
         )
     }

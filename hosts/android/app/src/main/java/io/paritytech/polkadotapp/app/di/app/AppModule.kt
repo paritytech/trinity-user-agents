@@ -17,7 +17,6 @@ import io.paritytech.polkadotapp.app.root.domain.debug.IssueReportApi
 import io.paritytech.polkadotapp.app.root.network.RemoteConfigIdentityBackendUrlProvider
 import io.paritytech.polkadotapp.app.telemetry.HostTelemetryEnabledProvider
 import io.paritytech.polkadotapp.app.telemetry.RealCoreMarkerTable
-import io.paritytech.polkadotapp.app.telemetry.RealCriticalIssueCapture
 import io.paritytech.polkadotapp.app.telemetry.RealHostEventCapture
 import io.paritytech.polkadotapp.app.telemetry.RealHostEventOriginProvider
 import io.paritytech.polkadotapp.app.telemetry.RealHostTelemetryEnabledProvider
@@ -25,7 +24,6 @@ import io.paritytech.polkadotapp.app.telemetry.RealSentryEventCapture
 import io.paritytech.polkadotapp.app.telemetry.SentryEventCapture
 import io.paritytech.polkadotapp.common.data.network.IdentityBackendUrlProvider
 import io.paritytech.polkadotapp.common.data.telemetry.CoreMarkerTable
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssueCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostLogSink
@@ -64,9 +62,6 @@ internal interface AppModule {
 
     @Binds
     fun bindHostEventCapture(impl: RealHostEventCapture): HostEventCapture
-
-    @Binds
-    fun bindCriticalIssueCapture(impl: RealCriticalIssueCapture): CriticalIssueCapture
 
     @Binds
     fun bindCoreMarkerTable(impl: RealCoreMarkerTable): CoreMarkerTable

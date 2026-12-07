@@ -4,16 +4,12 @@ import android.os.Build
 import android.util.Log
 import io.paritytech.polkadotapp.app.BuildConfig
 import io.paritytech.polkadotapp.common.data.telemetry.CoreMarkerTable
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssue
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssueCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostLogSink
-import io.paritytech.polkadotapp.common.data.telemetry.baseExtras
-import io.paritytech.polkadotapp.common.data.telemetry.baseTags
 import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.sentry.Sentry
@@ -66,18 +62,6 @@ internal class RealHostEventCapture @Inject constructor(
     }
 }
 
-internal class RealCriticalIssueCapture @Inject constructor(
-    private val enabledProvider: HostTelemetryEnabledProvider,
-    private val originProvider: HostEventOriginProvider,
-    private val sentryCapture: SentryEventCapture,
-) : CriticalIssueCapture {
-    override fun capture(issue: CriticalIssue) {
-        if (enabledProvider.isEnabled()) {
-            sentryCapture.capture(issue.toSentryEvent(originProvider.current()))
-        }
-    }
-}
-
 /** The table lives in the core, so this is the one place the host asks it anything. */
 internal class RealCoreMarkerTable @Inject constructor() : CoreMarkerTable {
     override fun admit(marker: CoreMarker, attributes: List<CoreAttribute>): HostEventRecord? =
@@ -93,18 +77,6 @@ internal class RealHostEventOriginProvider @Inject constructor() : HostEventOrig
         osVersion = Build.VERSION.RELEASE,
         appBuild = BuildConfig.VERSION_CODE.toLong(),
     )
-}
-
-private fun CriticalIssue.toSentryEvent(origin: HostEventOrigin): SentryEvent {
-    val tags = buildMap {
-        putAll(origin.baseTags())
-        put("host.os_version", origin.osVersion)
-        put("flow", flow)
-        put("kind", kind)
-        error?.let { put("errorType", it.javaClass.name) }
-    }
-    val event = HostEvent(name = "$flow.$kind", level = HostEventLevel.ERROR, tags = tags, extras = origin.baseExtras())
-    return event.toSentryEvent(fingerprint = listOf(flow, kind))
 }
 
 private fun HostEvent.toSentryEvent(fingerprint: List<String>) = SentryEvent().apply {

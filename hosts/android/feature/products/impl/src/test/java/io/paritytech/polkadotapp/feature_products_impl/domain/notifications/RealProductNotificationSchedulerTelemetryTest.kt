@@ -107,8 +107,8 @@ class RealProductNotificationSchedulerTelemetryTest {
 
     @Test
     fun `a full store records the refusal and how many it held`() = runBlocking {
-        // Given
-        coEvery { repository.countAll() } returns 64
+        // Given a store past the cap, so the count cannot be the cap by coincidence
+        coEvery { repository.countAll() } returns 70
 
         // When
         val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
@@ -121,7 +121,7 @@ class RealProductNotificationSchedulerTelemetryTest {
                     "limit_reached",
                     HostEventLevel.WARNING,
                     tags = mapOf("product" to "acme.dot"),
-                    extras = mapOf("booked" to 64L),
+                    extras = mapOf("booked" to 70L),
                 ),
             ),
             captured,
