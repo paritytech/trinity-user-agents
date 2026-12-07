@@ -71,8 +71,9 @@ pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
 pub use renderer::{NativeRendererObserver, NativeSubscription};
 pub use runtime::{
-	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-	PermissionAuthorizationEntry,
+	CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY, NativeAnnouncedPairing, NativePairingError,
+	NativeProductExecution, NativeTrUApiHostRuntime, PermissionAuthorizationEntry,
+	migrate_chat_authority_storage_map,
 };
 pub use sso::SsoRequestOutcome;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};

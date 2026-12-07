@@ -9,7 +9,7 @@
 use std::{
 	collections::HashMap,
 	fs,
-	io::{IsTerminal, Write},
+	io::{self, IsTerminal, Write},
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex,
@@ -27,6 +27,7 @@ use tokio::{
 };
 use truapi::{
 	BulletinLookup, latest as api,
+	native::{CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY, migrate_chat_authority_storage_map},
 	platform::{
 		AuthState, ChainProvider, CoreStorage, CoreStorageKey, CreateTransactionReview,
 		DevicePermissionStatus, Features, HopProvider, JsonRpcConnection, LocaleHost,
@@ -99,7 +100,7 @@ pub enum StorageError {
 	/// The advisory lock for the core storage file could not be acquired.
 	#[display("lock core storage {}", path.display())]
 	LockCoreStorage { path: PathBuf, source: std::io::Error },
-	/// Legacy Profile storage could not be migrated without losing data.
+	/// Legacy core storage could not be migrated without losing data.
 	#[display("migrate core storage {}: {reason}", path.display())]
 	MigrateCoreStorage { path: PathBuf, reason: String },
 	/// The connected pairing user's own storage could not be mounted.
@@ -271,9 +272,7 @@ impl CliPlatform {
 		let product_storage =
 			product_storage_dir.as_deref().map(load_product_storage).unwrap_or_default();
 		let core_storage_lock_path = storage.as_ref().map(|paths| {
-			paths
-				.pairing_scope
-				.as_ref()
+			paths.pairing_scope.as_ref()
 				.map_or(&paths.state_dir, |scope| &scope.bootstrap_dir)
 				.join("core-storage.lock")
 		});
@@ -389,22 +388,14 @@ impl CliPlatform {
 		save_hex_key_map(path, &storage)
 	}
 
-	fn lock_core_storage_file(&self) -> Result<Option<fs::File>, StorageError> {
-		let Some(path) = self.core_storage_lock_path.as_deref() else {
-			return Ok(None);
-		};
-		let file = fs::OpenOptions::new()
-			.create(true)
-			.truncate(false)
-			.read(true)
-			.write(true)
-			.open(path)
+	fn lock_core_storage_file(&self) -> Result<fs::File, StorageError> {
+		let path = self.core_storage_lock_path.as_deref().expect("persistent core storage lock path");
+		fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)
 			.and_then(|file| {
 				fs2::FileExt::lock_exclusive(&file)?;
 				Ok(file)
 			})
-			.map_err(|source| StorageError::LockCoreStorage { path: path.to_owned(), source })?;
-		Ok(Some(file))
+			.map_err(|source| StorageError::LockCoreStorage { path: path.to_owned(), source })
 	}
 
 	fn with_user_core_storage<R>(
@@ -484,13 +475,26 @@ impl CliPlatform {
 			CoreStorageKey::LastProcessedPairingStatement,
 		]
 		.map(|key| Self::core_key(&key));
-		let current_path = location.path.as_deref().expect("pairing core storage path");
-		let (mut current, current_migrated) = read_migrated_core_storage(current_path)?;
+		let source_path = location.path.as_deref().expect("pairing core storage path");
+		let (mut current, source_migrated) = read_migrated_core_storage(source_path)?;
 		let (mut target_core, _) = read_migrated_core_storage(&target_core_path)?;
-		let checkpoint_current = if migrating_bootstrap {
-			if current_migrated {
-				save_hex_key_map(current_path, &current)?;
+		let checkpoint_source = if migrating_bootstrap {
+			if source_migrated {
+				save_hex_key_map(source_path, &current)?;
 			}
+			// The target carries its own checkpoint, not the bootstrap's.
+			current.remove(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY);
+			current.remove(truapi::seity_storage_migration::MARKER);
+			use parity_scale_codec::DecodeAll;
+			use truapi::platform::StoredPermissionRequest;
+			current.retain(|key, _| {
+				!target_core.contains_key(key) ||
+					!matches!(CoreStorageKey::decode_all(&mut key.as_slice()), Ok(
+						CoreStorageKey::PermissionAuthorization {
+							request: StoredPermissionRequest::ChatAuthority, ..
+						}
+					))
+			});
 			target_core.extend(current);
 			None
 		} else {
@@ -501,7 +505,7 @@ impl CliPlatform {
 					changed = true;
 				}
 			}
-			(current_migrated || changed).then_some(current)
+			(source_migrated || changed).then_some(current)
 		};
 		let mut target_products = load_product_storage(&target_product_dir);
 		if migrating_bootstrap {
@@ -513,8 +517,8 @@ impl CliPlatform {
 			}
 		}
 		save_hex_key_map(&target_core_path, &target_core)?;
-		if let Some(current) = checkpoint_current {
-			save_hex_key_map(current_path, &current)?;
+		if let Some(current) = checkpoint_source {
+			save_hex_key_map(source_path, &current)?;
 		}
 		persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
 		location.path = Some(target_core_path);
@@ -1598,34 +1602,15 @@ fn load_hex_key_map(path: &Path) -> HashMap<Vec<u8>, Vec<u8>> {
 		.collect()
 }
 
-/// Decode all keys, migrate their original SCALE bytes, and hand the complete
-/// map back to the locked caller for a checkpoint before use.
-fn read_migrated_core_storage(
-	path: &Path,
-) -> Result<(HashMap<Vec<u8>, Vec<u8>>, bool), StorageError> {
+/// Read raw rows under the CLI storage lock, preserving existing unreadable
+/// snapshots before recovery. Do not expose the migration until checkpointed.
+fn read_migrated_core_storage(path: &Path) -> Result<(HashMap<Vec<u8>, Vec<u8>>, bool), StorageError> {
 	let read_error = |source| StorageError::ReadCoreStorage { path: path.to_owned(), source };
-	let decode = || -> std::io::Result<HashMap<Vec<u8>, Vec<u8>>> {
-		let encoded = read_string_map(path)?;
-		let mut values = HashMap::with_capacity(encoded.len());
-		for (key, value) in encoded {
-			let key = hex::decode(key)
-				.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-			if values.insert(key, value).is_some() {
-				return Err(std::io::Error::new(
-					std::io::ErrorKind::InvalidData,
-					"duplicate core storage key",
-				));
-			}
-		}
-		Ok(values)
-	};
-	let mut values = match decode() {
+	let encoded = match read_string_map(path) {
 		Ok(values) => values,
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-		Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+		Err(error) if error.kind() == io::ErrorKind::NotFound => HashMap::new(),
+		Err(error) if error.kind() == io::ErrorKind::InvalidData => {
 			let preserved = path.with_extension(UNREADABLE_SUFFIX);
-			// Preserve the prior release's recovery, but never overwrite the only
-			// copy (including a previous recovery file) if the move fails.
 			if preserved.try_exists().map_err(read_error)? {
 				return Err(read_error(error));
 			}
@@ -1636,8 +1621,18 @@ fn read_migrated_core_storage(
 		},
 		Err(error) => return Err(read_error(error)),
 	};
-	let changed = truapi::seity_storage_migration::migrate_core_storage_map(&mut values)
+	let mut values = HashMap::with_capacity(encoded.len());
+	for (key, value) in encoded {
+		let key = hex::decode(key) .map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+		if values.insert(key, value).is_some() {
+			return Err(read_error(io::Error::new(io::ErrorKind::InvalidData, "duplicate core storage key")));
+		}
+	}
+	let chat_migrated = migrate_chat_authority_storage_map(&mut values)
+		.map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+	let seity_migrated = truapi::seity_storage_migration::migrate_core_storage_map(&mut values)
 		.map_err(|reason| StorageError::MigrateCoreStorage { path: path.to_owned(), reason })?;
+	let changed = chat_migrated || seity_migrated;
 	Ok((values, changed))
 }
 
