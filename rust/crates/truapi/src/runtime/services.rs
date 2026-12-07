@@ -118,11 +118,11 @@ pub struct RuntimeServices {
 	/// Host presenter for product-referenced profiles.
 	profile_platform: OnceLock<Arc<dyn ProfilePlatform>>,
 	/// Contact avatar layers scoped to each connection.
-	pub contact_avatars: crate::runtime::profile::avatars::ContactAvatarPlacements,
+	pub(crate) contact_avatars: crate::runtime::profile::avatars::ContactAvatarPlacements,
 	/// Contact label layers scoped to each connection.
-	pub contact_labels: crate::runtime::contacts::ContactLabelPlacements,
+	pub(crate) contact_labels: crate::runtime::contacts::ContactLabelPlacements,
 	/// Serializes profile audience edits, publications and received grants.
-	pub profile_state_gate: futures::lock::Mutex<()>,
+	pub(crate) profile_state_gate: futures::lock::Mutex<()>,
 	/// dotNS reads running now, shared by the callers that overlap them.
 	pub dotns_reads: DotnsReads,
 	/// Public profile resolution and native cache retention shared by host callers.

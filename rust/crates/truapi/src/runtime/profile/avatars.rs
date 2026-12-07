@@ -110,7 +110,7 @@ impl ContactAvatarPlacement {
 	/// Replace the placement and draw it for `owner`. Only the host's own
 	/// `Unsupported` and an unreadable store fail; whatever was drawn, the
 	/// answer is `Ok`.
-	pub(crate) async fn place(
+	pub(super) async fn place(
 		&self,
 		owner: ProfileOwner,
 		request: HostProfilePlaceContactAvatarsRequest,

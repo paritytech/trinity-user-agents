@@ -1,11 +1,8 @@
 //! Contacts audience/label and prototype Profile runtime integration.
 
 use super::*;
-use crate::platform::ProfilePlatform;
-use truapi::{
-	api::Profile,
-	versioned::{contacts::*, profile::*},
-};
+use crate::platform::{ContactsPlatform, ProfilePlatform};
+use truapi::{api::Profile, versioned::profile::*};
 
 pub(super) fn place_empty_labels(
 	host: &PairedRuntime,
@@ -49,13 +46,12 @@ impl AudienceContactsPlatform {
 }
 
 #[async_trait::async_trait]
-impl crate::platform::ContactsPlatform for AudienceContactsPlatform {
+impl ContactsPlatform for AudienceContactsPlatform {
 	async fn contacts(
 		&self,
 		lookup: &crate::platform::HostContactLookup,
 	) -> Result<crate::platform::HostContactMatches, truapi::latest::GenericError> {
-		let answer =
-			crate::platform::ContactsPlatform::contacts(self.directory.as_ref(), lookup).await;
+		let answer = self.directory.contacts(lookup).await;
 		if let Some(changed) = self.after_lookup.lock().take() {
 			changed();
 		}
@@ -135,9 +131,10 @@ fn contacts_and_profile_dispatch_at_their_0_33_ordinals() {
 		Some(profile.clone()),
 	);
 	install_pairing_session(&host, session_info());
-	let (_, handles) = host.contacts_picker().unwrap();
+	let (_, handles, _) = host.contacts_picker().unwrap();
 	let handle = ContactHandle { bytes: handles.mint(&account) };
-	let core = crate::TrUApiCore::new(Arc::new(host), Spawner::for_test());
+	let session = host.test_session_state();
+	let core = crate::TrUApiCore::from_product_runtime(Arc::new(host), Spawner::for_test(), session);
 	let rect = v01::AvatarRect { x: 1, y: 2, width: 180, height: 24 };
 
 	for (trait_id, method_id, request, expected) in [
@@ -223,7 +220,7 @@ fn contacts_and_profile_dispatch_at_their_0_33_ordinals() {
 	);
 	assert_eq!(
 		*profile.presented.lock().unwrap(),
-		[("dim2.dot".into(), CONTACTS_REFERENCE.into())],
+		[("dim2.dot".to_string(), CONTACTS_REFERENCE.to_string())],
 	);
 }
 
@@ -266,7 +263,7 @@ fn multi_picker_rejects_unresolved_or_oversized_initial_audiences_without_openin
 	let contacts =
 		AudienceContactsPlatform::new(vec![account], crate::platform::HostContactsPick::Dismissed);
 	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
-	let (_, handles) = host.contacts_picker().unwrap();
+	let (_, handles, _) = host.contacts_picker().unwrap();
 	let known = truapi::latest::ContactHandle {
 		bytes: handles.mint(&account),
 	};
@@ -294,7 +291,7 @@ fn multi_picker_deduplicates_and_returns_only_wallet_scoped_handles() {
 		},
 	);
 	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
-	let (_, handles) = host.contacts_picker().unwrap();
+	let (_, handles, _) = host.contacts_picker().unwrap();
 	let handle = truapi::latest::ContactHandle {
 		bytes: handles.mint(&account),
 	};
@@ -322,7 +319,7 @@ fn multi_picker_rejects_lookup_invalidation_and_session_change_during_confirmati
 		},
 	);
 	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
-	let (_, handles) = host.contacts_picker().unwrap();
+	let (_, handles, _) = host.contacts_picker().unwrap();
 	let handle = truapi::latest::ContactHandle {
 		bytes: handles.mint(&account),
 	};
@@ -382,7 +379,7 @@ fn contact_labels_need_no_profile_grant_and_hide_missing_contact_availability() 
 	let contacts =
 		AudienceContactsPlatform::new(vec![account], crate::platform::HostContactsPick::Dismissed);
 	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
-	let (_, handles) = host.contacts_picker().unwrap();
+	let (_, handles, _) = host.contacts_picker().unwrap();
 	let rect = truapi::latest::AvatarRect {
 		x: 0,
 		y: 0,
@@ -482,7 +479,7 @@ fn contact_labels_are_cleared_if_the_session_changes_while_drawing() {
 	let contacts =
 		AudienceContactsPlatform::new(vec![account], crate::platform::HostContactsPick::Dismissed);
 	let host = contacts_host("seity.dot", stub_platform(), Some(contacts.clone()), true);
-	let (_, handles) = host.contacts_picker().unwrap();
+	let (_, handles, _) = host.contacts_picker().unwrap();
 	let session = host.test_session_state();
 	*contacts.after_labels.lock() = Some(Box::new(move || session.clear_session()));
 	let rect = truapi::latest::AvatarRect {
@@ -1221,7 +1218,7 @@ fn profile_v2_empty_presentation_is_discarded_after_a_wallet_switch_during_looku
 		Some(presenter.clone()),
 	);
 	install_pairing_session(&host, session_info());
-	let (_, handles) = host.contacts_picker().unwrap();
+	let (_, handles, _) = host.contacts_picker().unwrap();
 	let handle = truapi::latest::ContactHandle {
 		bytes: handles.mint(&[0xa1; 32]),
 	};
@@ -1330,7 +1327,7 @@ fn a_contact_removed_during_lookup_never_becomes_a_transaction_recipient_or_prof
 			services: Arc::downgrade(&host.connection.services),
 			account,
 		}));
-	let (_, handles) = host.contacts_picker().unwrap();
+	let (_, handles, _) = host.contacts_picker().unwrap();
 	let handle = truapi::latest::ContactHandle {
 		bytes: handles.mint(&account),
 	};
