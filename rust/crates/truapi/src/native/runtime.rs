@@ -298,9 +298,7 @@ impl NativeTrUApiHostRuntime {
 			spawner: self.spawner.clone(),
 			callbacks,
 			closed: AtomicBool::new(false),
-			chat_connection: Arc::new(crate::runtime::ActionChannel::chat()),
-			renderer_connection: Arc::new(crate::runtime::ActionChannel::renderer()),
-			renderer_failures: Arc::new(crate::runtime::ActionChannel::renderer_failures()),
+			actions: Default::default(),
 			ws_bridge: self.ws_bridge.clone(),
 			bridge_token: Mutex::new(None),
 			product_controls: Arc::new(Mutex::new(Vec::new())),
@@ -1171,22 +1169,9 @@ pub struct NativeProductExecution {
 	shared_events: Arc<NativeEventBus>,
 	spawner: Spawner,
 	callbacks: Arc<dyn HostCallbacks>,
-	/// Single Chat action buffer shared with every product connection this
-	/// execution opens; survives bridge restarts until [`Self::shutdown`].
-	chat_connection:
-		Arc<crate::runtime::ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
-	/// Single renderer action buffer shared with every product connection this
-	/// execution opens; survives bridge restarts until [`Self::shutdown`].
-	renderer_connection: Arc<
-		crate::runtime::ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>,
-	>,
-	/// The `Materials` nodes that fell back in this execution's bodies, shared
-	/// with every product connection it opens.
-	renderer_failures: Arc<
-		crate::runtime::ActionChannel<
-			truapi::versioned::renderer::HostRendererFailureSubscribeItem,
-		>,
-	>,
+	/// The action buffers shared with every product connection this execution
+	/// opens. They survive bridge restarts until [`Self::shutdown`].
+	actions: crate::host_core::ConnectionActions,
 	closed: AtomicBool,
 	ws_bridge: Arc<SharedWsBridge>,
 	bridge_token: Mutex<Option<String>>,
@@ -1203,9 +1188,7 @@ impl NativeProductExecution {
 			chat_platform: self.chat.clone(),
 			permission_status: Some(self.permission_status.clone()),
 			permission_grants: self.permission_grants.clone(),
-			chat: self.chat_connection.clone(),
-			renderer: self.renderer_connection.clone(),
-			renderer_failures: self.renderer_failures.clone(),
+			actions: self.actions.clone(),
 			pocket_platform: Some(Arc::new(self.pocket.clone())),
 			expanded_card: Some(self.expanded_card.clone()),
 			game_platform: self.game.clone(),
@@ -1413,7 +1396,7 @@ impl NativeProductExecution {
 		action: v01::HostChatActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_chat()?;
-		self.chat_connection.publish(action.into())
+		self.actions.chat.publish(action.into())
 	}
 
 	/// Ask the product to draw one body, delivering each replacement tree to
@@ -1450,7 +1433,7 @@ impl NativeProductExecution {
 		float_filterable: bool,
 		observer: Box<dyn NativeMaterialsObserver>,
 	) -> Arc<NativeMaterialsResolution> {
-		let channel = self.renderer_failures.clone();
+		let channel = self.actions.renderer_failures.clone();
 		resolve_materials(
 			&self.runtime,
 			tree,
@@ -1473,7 +1456,7 @@ impl NativeProductExecution {
 		item: truapi::latest::HostRendererActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_renderer()?;
-		self.renderer_connection.publish(item.into())
+		self.actions.renderer.publish(item.into())
 	}
 
 	/// Permanently shut down this executable and all of its connection state.
@@ -1487,9 +1470,7 @@ impl NativeProductExecution {
 		}
 		self.stop_bridge();
 		self.permission_grants.clear();
-		self.chat_connection.close();
-		self.renderer_connection.close();
-		self.renderer_failures.close();
+		self.actions.close();
 	}
 }
 

@@ -1694,6 +1694,33 @@ impl HostRuntime<SigningHost> {
 	}
 }
 
+/// Action streams shared by every connection of a worker execution.
+#[derive(Clone)]
+pub struct ConnectionActions {
+	pub chat: Arc<ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
+	pub renderer: Arc<ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>>,
+	pub renderer_failures:
+		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
+}
+
+impl Default for ConnectionActions {
+	fn default() -> Self {
+		Self {
+			chat: Arc::new(ActionChannel::chat()),
+			renderer: Arc::new(ActionChannel::renderer()),
+			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
+		}
+	}
+}
+
+impl ConnectionActions {
+	pub fn close(&self) {
+		self.chat.close();
+		self.renderer.close();
+		self.renderer_failures.close();
+	}
+}
+
 /// Adapters scoped to one product connection: the platform serving its
 /// syscalls, the optional native Chat adapter, and the connection's
 /// host-fed action streams. Non-native connections use [`Self::from_services`].
@@ -1711,10 +1738,7 @@ pub struct ConnectionAdapters {
 	pub permission_status: Option<Arc<dyn PermissionStatusHost>>,
 	/// SDK and internal network connections must share an execution's one-use grants.
 	pub permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
-	pub chat: Arc<ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
-	pub renderer: Arc<ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>>,
-	pub renderer_failures:
-		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
+	pub actions: ConnectionActions,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -1729,9 +1753,7 @@ impl ConnectionAdapters {
 			chat_platform: services.chat_platform.clone(),
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
-			chat: Arc::new(ActionChannel::chat()),
-			renderer: Arc::new(ActionChannel::renderer()),
-			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
+			actions: ConnectionActions::default(),
 			pocket_platform: services.pocket_platform(),
 			expanded_card: None,
 			game_platform: services.game_platform(),
