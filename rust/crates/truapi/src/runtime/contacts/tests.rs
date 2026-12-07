@@ -212,10 +212,15 @@ fn wire_exposes_only_the_contact_interactions_and_game_username_read() {
 	// product reaches usernames, which the refusal tests in `runtime/tests.rs`
 	// hold for every other product. This asserts the dispatch table itself, so
 	// any other `Contacts` method fails here rather than shipping.
-	let contacts: Vec<_> = crate::generated::wire_table::WIRE_TABLE
-		.iter()
-		.filter(|entry| entry.ids.trait_id == 20)
-		.map(|entry| (entry.ids.method_id, entry.method))
+	use crate::generated::wire_table::{WIRE_TABLE, WireKind};
+
+	let contacts: Vec<_> = WIRE_TABLE.iter()
+		.filter_map(|entry| {
+			let ids = match &entry.kind {
+				WireKind::Request(ids) | WireKind::Subscription(ids) => ids,
+			};
+			(ids.trait_id == 20).then_some((ids.method_id, entry.method))
+		})
 		.collect();
 	assert_eq!(
 		contacts,
