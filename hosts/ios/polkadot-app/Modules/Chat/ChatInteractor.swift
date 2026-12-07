@@ -21,6 +21,7 @@ final class ChatInteractor {
     private var footerTask: Task<Void, Never>?
     private let state = ChatInteractorState()
     private let feedPolicy = OSAllocatedUnfairLock(initialState: ChatFeedPolicy())
+    private let isPeerLeft = OSAllocatedUnfairLock(initialState: false)
 
     private let notificationsCleaner: any PushNotificationsCleaning
 
@@ -70,6 +71,7 @@ private extension ChatInteractor {
                     if let chatMetadata {
                         let isIncomingRequest = chatMetadata.peerMetadata.input == .incomingRequest
                         self?.feedPolicy.withLock { $0.isIncomingRequest = isIncomingRequest }
+                        self?.isPeerLeft.withLock { $0 = chatMetadata.peerMetadata.input == .peerLeft }
                         let metadata = MessageListMetadata(chatMetadata: chatMetadata, myUsername: currentUsername)
                         lastMetadata = metadata
                         await self?.presenter?.didReceive(metadata: metadata)
@@ -157,6 +159,11 @@ extension ChatInteractor: ChatInteractorInputProtocol {
         replyToMessageId: String?
     ) {
         Task {
+            guard !isPeerLeft.withLock({ $0 }) else {
+                await presenter?.didFailSendToLeftChat()
+                return
+            }
+
             do {
                 let content: Chat.LocalMessage.Content
                 // map empty "" messages to nil

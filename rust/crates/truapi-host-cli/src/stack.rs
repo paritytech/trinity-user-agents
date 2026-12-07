@@ -85,7 +85,7 @@ pub enum StackCommand {
 		#[arg(long)]
 		out: PathBuf,
 		/// Leave `--out` untouched when the fetched copy differs from it only in
-		/// fields truapi-host does not read.
+		/// fields truapi-host does not read and the core does not pin.
 		#[arg(long)]
 		skip_same_projection: bool,
 		/// Also fetch and check the light specs of the relay, People, Asset Hub
@@ -136,7 +136,7 @@ pub async fn run(command: StackCommand) -> Result<()> {
 fn keygen(out: &Path) -> Result<()> {
 	let mut secret = Zeroizing::new([0u8; 32]);
 	getrandom::getrandom(secret.as_mut()).map_err(|error| anyhow!("no randomness: {error}"))?;
-	if let Some(parent) = out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+	if let Some(parent) = out.parent().filter(|parent| !parent.is_empty()) {
 		fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
 	}
 	let mut options = fs::OpenOptions::new();
@@ -210,7 +210,7 @@ fn publish(
 }
 
 async fn verify(stack: &str, key: Option<&str>) -> Result<()> {
-	let (pointer, bytes, _) = read_stack(stack, key).await?;
+	let (pointer, bytes) = read_stack(stack, key).await?;
 	let bytes = bytes.as_slice();
 	let accepted =
 		accept(&pointer, None, Fetched::Document(bytes), unix_now() as i64).map_err(refused)?;
@@ -305,7 +305,7 @@ async fn bundle(
 	}
 	if is_current {
 		println!(
-			"{} is current: {} sequence {} changes no field truapi-host reads",
+			"{} is current: {} sequence {} changes no field truapi-host reads or a build pins",
 			out.display(),
 			descriptor.id,
 			descriptor.sequence

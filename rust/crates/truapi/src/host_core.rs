@@ -305,14 +305,6 @@ impl<Role> HostRuntime<Role> {
 		self.services.install_contacts_platform(platform)
 	}
 
-	/// Tell the core the host's contacts changed, so no handle resolves from
-	/// what it cached before. Call it whenever a contact is removed or blocked;
-	/// the next transaction naming a contact reads the list again.
-	#[instrument(skip_all, fields(runtime.method = "host_runtime.notify_contacts_changed"))]
-	pub fn notify_contacts_changed(&self) {
-		self.services.contact_handle_cache.clear();
-	}
-
 	/// The stack this host runs.
 	pub fn stack(&self) -> &Stack {
 		self.services.stack()
@@ -654,8 +646,9 @@ impl HostRuntime<PairingHost> {
 	/// Activate a canonical session blob supplied by an external encrypted
 	/// session owner without writing the blob to core storage.
 	///
-	/// Success means decoding, username resolution, replacement fencing, and
-	/// connected-session installation have completed.
+	/// Success means decoding, replacement fencing, and connected-session
+	/// installation have completed. The session's usernames are looked up
+	/// afterwards.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_external_session"))]
 	pub async fn activate_external_session(&self, blob: &[u8]) -> Result<(), v01::GenericError> {
 		self.role.session().activate_external_session(blob).await.map_err(Into::into)
@@ -663,9 +656,10 @@ impl HostRuntime<PairingHost> {
 
 	/// Await restoration of the persisted auth-session blob.
 	///
-	/// Success means decoding, username resolution, stale-read fencing, and
-	/// connected-session installation have completed, so product frames may
-	/// immediately use the restored authority session.
+	/// Success means decoding, stale-read fencing, and connected-session
+	/// installation have completed, so product frames may immediately use the
+	/// restored authority session. The session's usernames are looked up
+	/// afterwards.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_stored_session"))]
 	pub async fn activate_stored_session(&self) -> Result<(), v01::GenericError> {
 		self.role.session().activate_stored_session().await.map_err(Into::into)
@@ -1185,6 +1179,8 @@ impl HostRuntime<SigningHost> {
 		let keys = Arc::new(signing_host.clone());
 		let secrets = Arc::new(signing_host);
 		let imported = crate::nft::ImportedSecretStore::new(encrypted);
+		let budget = scarcity_move_budget(&self.services);
+		let claims = crate::pgas_claims::PgasClaims::new(durable.clone());
 		let deps = crate::nft::NftLedgerDeps {
 			db,
 			installation,
@@ -1193,6 +1189,8 @@ impl HostRuntime<SigningHost> {
 			secrets,
 			imported,
 			recovery,
+			budget,
+			claims,
 		};
 		Some(crate::nft::NftLedger::new(deps))
 	}
@@ -1532,12 +1530,21 @@ fn durable_registry(
 	let deps = ScarcityTransfersDeps {
 		storage: chain.clone(),
 		heads: chain,
-		genesis: services.asset_hub_chain_genesis_hash().into(),
+		genesis,
 		signer,
 		imported: ImportedSecretStore::new(encrypted),
 		extrinsics: services.extrinsics.clone(),
+		budget: scarcity_move_budget(services),
 	};
 	with_scarcity_transfers(registry, deps)
+}
+
+/// Reads the fee-less move budget of the Scarcity pallet on Asset Hub.
+#[cfg(not(target_arch = "wasm32"))]
+fn scarcity_move_budget(services: &RuntimeServices) -> Arc<crate::nft::ScarcityMoveBudget> {
+	let chain = Arc::new(services.chain.clone());
+	let genesis = services.asset_hub_chain_genesis_hash().into();
+	Arc::new(crate::nft::ScarcityMoveBudget::new(chain.clone(), chain, genesis))
 }
 
 /// Starts tracking what NFT item keys hold on Asset Hub, which runs the
@@ -1652,7 +1659,7 @@ impl HostRuntime<SigningHost> {
 		std::time::SystemTime::now()
 			.duration_since(std::time::UNIX_EPOCH)
 			.map(|now| crate::statement_allowance::renewal::next_tick_delay(now.as_secs()))
-			.unwrap_or(std::time::Duration::from_secs(3_600))
+			.unwrap_or(std::time::Duration::from_hours(1))
 	}
 	/// The most recent pass the in-process renewal loop ran.
 	///
@@ -1891,6 +1898,10 @@ pub struct ProductRuntime {
 	disposed: Arc<AtomicBool>,
 	in_flight: Mutex<HashMap<u64, AbortHandle>>,
 	next_dispatch_id: AtomicU64,
+	/// Whether a frame this connection could not decode has been reported
+	/// already. One report says the product's framing is wrong, which is the
+	/// whole of what a second one would say.
+	reported_undecodable_frame: AtomicBool,
 }
 
 /// Host-facing control handle for pushing native events into one concrete
@@ -2098,13 +2109,6 @@ impl FundingProviderLink for WorkerFundingLink {
 }
 
 impl ProductRuntime {
-	/// Tell the core the host's contacts changed, so no handle resolves from
-	/// what it cached before. For an embedder that holds only this runtime;
-	/// one holding the host runtime calls it there.
-	pub fn notify_contacts_changed(&self) {
-		self.admin.product_runtime.connection().services().contact_handle_cache.clear();
-	}
-
 	/// Build a product-facing host core around a platform implementation and
 	/// outgoing frame sink.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.from_platform_with_config"))]
@@ -2228,6 +2232,7 @@ impl ProductRuntime {
 			disposed,
 			in_flight: Mutex::new(HashMap::new()),
 			next_dispatch_id: AtomicU64::new(0),
+			reported_undecodable_frame: AtomicBool::new(false),
 		}
 	}
 
@@ -2250,8 +2255,18 @@ impl ProductRuntime {
 			);
 		}
 
-		let message = ProtocolMessage::decode(&mut frame.as_slice())
-			.map_err(|err| ProductRuntimeError::InvalidFrame { reason: err.to_string() })?;
+		let message = ProtocolMessage::decode(&mut frame.as_slice()).map_err(|err| {
+			// The reason goes back to the caller, which is where a device reads
+			// it. What leaves is the length alone, once per connection, so a
+			// product framing every call wrongly costs one event rather than
+			// one per call.
+			if !self.reported_undecodable_frame.swap(true, Ordering::Relaxed) {
+				crate::logging::CoreEvent::new(crate::markers::WIRE_UNDECODABLE_FRAME)
+					.count("frame_len", frame.len() as u64)
+					.emit();
+			}
+			ProductRuntimeError::InvalidFrame { reason: err.to_string() }
+		})?;
 		let Some(message) = self.host_subscriptions.handle_message(message) else {
 			return Ok(());
 		};

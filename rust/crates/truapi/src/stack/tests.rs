@@ -95,7 +95,7 @@ fn a_pointer_that_is_not_a_stack_link_is_refused() {
 
 	let refused =
 		Stack::bundled("https://example.invalid", &bytes, &ReservedValuesPolicy::default());
-	assert!(matches!(refused, Err(StackError::Pointer(_))), "{refused:?}");
+	std::assert_matches!(refused, Err(StackError::Pointer(_)), "{refused:?}");
 }
 
 /// A later copy is checked against the pointer's key, so a pointer without
@@ -121,8 +121,8 @@ fn a_copy_signed_by_another_key_is_refused() {
 
 	let refused = Stack::bundled(&other_key, &bytes, &ReservedValuesPolicy::default())
 		.expect_err("another key's copy");
-	assert!(
-		matches!(&refused, StackError::Descriptor(error) if error.code() == "bad-signature"),
+	std::assert_matches!(
+		&refused, StackError::Descriptor(error) if error.code() == "bad-signature",
 		"{refused:?}"
 	);
 }
@@ -601,6 +601,87 @@ fn a_stack_without_an_id_or_a_generation_is_refused() {
 	);
 }
 
+/// A stack in `generation` over `chains`.
+fn stack_in_run(generation: &str, chains: StackChains) -> Stack {
+	stack_with_id("stack", generation, chains)
+}
+
+/// [`stack_in_run`] for the stack with this `id`, such as a fork's.
+fn stack_with_id(id: &str, generation: &str, chains: StackChains) -> Stack {
+	let identity = StackIdentity { id: id.to_string(), generation: generation.to_string() };
+	let policy = ReservedValuesPolicy::default();
+	Stack::new(identity, "paseo".to_string(), "paseo".to_string(), chains, &policy)
+		.expect("stack is valid")
+}
+
+/// The chains of the stamp tests.
+fn stamp_test_chains() -> StackChains {
+	StackChains { relay: None, asset_hub: [0xc3; 32], people: [0xa1; 32], bulletin: [0xb2; 32] }
+}
+
+/// What the core read from one run's chains names accounts and blocks another
+/// run does not have, so a value is read back only in the run that stamped it.
+/// The relay chain, which the core never reads, is not part of the run.
+#[test]
+fn a_stamped_value_is_read_back_in_its_own_run_only() {
+	let chains = stamp_test_chains();
+	let run = stack_in_run("g1", chains.clone()).run();
+	let stamped = run.stamp(b"value");
+	let read_in = |stack: Stack| stack.run().read_stamped(&stamped).map(<[u8]>::to_vec);
+	let mut other_tag = stamped.clone();
+	other_tag[0] = 1;
+
+	assert_eq!(
+		[
+			read_in(stack_in_run("g1", chains.clone())),
+			read_in(stack_in_run("g1", StackChains { relay: Some([0x01; 32]), ..chains.clone() })),
+			read_in(stack_in_run("g2", chains.clone())),
+			read_in(stack_in_run("g1", StackChains { asset_hub: [0xc4; 32], ..chains.clone() })),
+			read_in(stack_in_run("g1", StackChains { people: [0xa2; 32], ..chains.clone() })),
+			read_in(stack_in_run("g1", StackChains { bulletin: [0xb3; 32], ..chains.clone() })),
+			read_in(stack_with_id("fork", "g1", chains)),
+			run.read_stamped(&other_tag).map(<[u8]>::to_vec),
+		],
+		[Some(b"value".to_vec()), Some(b"value".to_vec()), None, None, None, None, None, None]
+	);
+}
+
+/// A descriptor refresh the core takes while it runs, such as new RPC
+/// endpoints, keeps the stack and so the run its stored values carry. One that
+/// restarts the chains, by a new generation or a new genesis hash, waits for
+/// the next start and is another run, so that start ignores what the old run
+/// stored.
+#[test]
+fn a_refresh_keeps_the_run_unless_it_restarts_the_chains() {
+	let base = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	let edited = |edit: fn(&mut serde_json::Value)| {
+		let mut descriptor = base.clone();
+		edit(&mut descriptor);
+		bundled(&descriptor, &ReservedValuesPolicy::default()).expect("stack is valid")
+	};
+	let running = bundled(&base, &ReservedValuesPolicy::default()).expect("stack is valid");
+	let republished = |descriptor: &mut serde_json::Value| {
+		let sequence = descriptor["sequence"].as_u64().expect("the descriptor has a sequence");
+		descriptor["sequence"] = (sequence + 1).into();
+	};
+	let refreshed = [
+		edited(|descriptor| {
+			descriptor["chains"][1]["rpc"] = serde_json::json!(["wss://other.test.invalid"]);
+		}),
+		edited(republished),
+		edited(|descriptor| descriptor["generation"] = "next".into()),
+		edited(|descriptor| {
+			descriptor["chains"][2]["genesisHash"] =
+				format!("0x{}", hex::encode([0xa9; 32])).into();
+		}),
+	];
+
+	assert_eq!(
+		refreshed.map(|stack| (stack == running, stack.run() == running.run())),
+		[(true, true), (true, true), (false, false), (false, false)]
+	);
+}
+
 /// Installation recovery reads the registry at the stack's address, so a stack
 /// that names none, or names the all-zero address, leaves it off rather than
 /// reading the wrong contract.
@@ -622,4 +703,45 @@ fn the_account_data_store_comes_from_the_descriptor() {
 	assert_eq!(account_data_store(named(format!("0x{}", "00".repeat(20)))), None);
 	assert_eq!(account_data_store(Some(other_contract)), None);
 	assert_eq!(account_data_store(None), None);
+}
+
+/// A local descriptor file has no pointer, so the tool that reads it names
+/// the stack.
+#[test]
+fn a_local_descriptor_runs_under_the_id_its_tool_gives_it() {
+	let descriptor: Descriptor =
+		serde_json::from_value(test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]))
+			.expect("test descriptor is valid");
+
+	let stack = Stack::local(
+		"file:/stacks/fork.json".to_string(),
+		&descriptor,
+		&ReservedValuesPolicy::default(),
+	)
+	.expect("the descriptor is a stack the core runs");
+
+	assert_eq!(
+		(stack.id(), stack.generation()),
+		("file:/stacks/fork.json", descriptor.generation.as_str())
+	);
+}
+
+/// A host that serves no relay offers products none, as a stack whose
+/// descriptor names no relay would.
+#[test]
+fn a_stack_without_its_relay_names_none() {
+	let descriptor: Descriptor =
+		serde_json::from_value(test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]))
+			.expect("test descriptor is valid");
+	let stack = Stack::local(
+		"file:/stacks/fork.json".to_string(),
+		&descriptor,
+		&ReservedValuesPolicy::default(),
+	)
+	.expect("the descriptor is a stack the core runs");
+
+	assert_eq!(
+		(stack.chains().relay.is_some(), stack.without_relay().chains().relay),
+		(true, None)
+	);
 }

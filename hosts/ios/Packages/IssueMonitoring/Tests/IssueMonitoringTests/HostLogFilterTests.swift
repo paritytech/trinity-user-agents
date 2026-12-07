@@ -21,8 +21,8 @@ struct HostLogFilterTests {
     /// host event, and its tag where it names neither.
     @Test(arguments: [
         (
-            HostLogLine.core("truapi.tracing.warn: chain call failed"),
-            HostLogLine.core("truapi.tracing.warn: chain call failed again"),
+            HostLogLine.core("truapi.chain.call_failed: chain call failed"),
+            HostLogLine.core("truapi.chain.call_failed: chain call failed again"),
             true
         ),
         (
@@ -48,7 +48,7 @@ struct HostLogFilterTests {
         (HostLogLine.tagged("truapi.chain"), HostLogLine.tagged("truapi.chain"), true),
         (HostLogLine.tagged("truapi.chain"), HostLogLine.tagged("truapi.auth"), false),
         (
-            HostLogLine.core("truapi.tracing.warn: chain call failed"),
+            HostLogLine.core("truapi.chain.call_failed: chain call failed"),
             HostLogLine.core("truapi.chain.follow_budget_reached: c1 open 4s"),
             false
         ),

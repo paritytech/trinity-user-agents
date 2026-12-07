@@ -7,7 +7,10 @@
 
 use core::time::Duration;
 
-use trinity_stack::{FetchRequest, Pointer, Refresh, Served, StackReader, Status, open};
+use trinity_stack::{
+	Accepted, CurrentStack, Descriptor, FetchRequest, Pointer, Refresh, Served, StackReader,
+	Status, open,
+};
 
 use super::{
 	ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
@@ -137,12 +140,21 @@ pub enum Listing {
 pub struct StackStatus {
 	/// The verified descriptor the core runs, as plain descriptor JSON with
 	/// the fields this core knows. The host's own features read their chains
-	/// and services from it.
+	/// and services from it. On a stack allowed reserved values its light
+	/// specs are the bundled copy's, or for an imported stack those of the copy
+	/// this run started from. It carries no signature, so a light client
+	/// opens from a signed copy instead. On a stack allowed reserved values
+	/// that is the bundled one, whose light specs the core runs. On any other
+	/// stack the bundled copy names the chains from before a wipe, and the
+	/// core hands out no signed copy it took: a host that follows a wipe on
+	/// its light client runs its own stack reader and opens from the copy that
+	/// reader accepted, as `truapi_provider::LightStack::open` says.
 	pub descriptor: String,
 	/// The descriptor's `generation`, which changes when the stack restarts
-	/// its chains. Key cached chain data by it, such as a light client's
-	/// database: data kept under another generation is for chains that are
-	/// gone.
+	/// its chains. An operator can leave it unchanged after a wipe that gave a
+	/// chain a new genesis hash, so store data cached for a chain, such as a
+	/// light client's database, under the generation and that chain's genesis
+	/// hash: data stored under another pair is for a chain that is gone.
 	pub generation: String,
 	/// The newest copy was past `validUntil` when the core last looked, at
 	/// start and after each fetch: show the stack as stale and keep running
@@ -151,10 +163,12 @@ pub struct StackStatus {
 	/// The newest copy was past `expiresAt` when the core last looked, at
 	/// start and after each fetch: the stack has shut down.
 	pub expired: bool,
-	/// The core stored a newer copy that changes a chain, the network or the
-	/// generation. It runs that copy from its next start, so build the
-	/// runtime again to follow it. A copy on another TLD is refused and never
-	/// sets it.
+	/// The core stored a newer copy that changes the genesis hash of the
+	/// relay, Asset Hub, People or Bulletin chain, the network, the generation
+	/// or the `accountDataStore` contract. It runs that copy from its next
+	/// start, so build the runtime again to follow it. A copy that changes a
+	/// field the first copy pins, such as the TLD, never sets it: the
+	/// core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its
@@ -166,7 +180,8 @@ pub struct StackStatus {
 	/// it, so a suffix that is not listed may not have been read yet. While a
 	/// chain is listed, a refresh that was started fetches the descriptor
 	/// every five minutes instead of every hour, until a newer copy sets
-	/// `restart_required`.
+	/// `restart_required` or the published copy changes a pinned field,
+	/// which only a new build takes.
 	pub mismatches: Vec<StackMismatch>,
 }
 
@@ -197,6 +212,16 @@ pub struct StackSource {
 	/// record it returned is stored or fails to store, so that the host is
 	/// never told `Current` for a copy whose store may still fail.
 	before_store: Option<StackStatus>,
+	/// Whether the record the last [`Self::fetched`] returned only drops the
+	/// `ETag` of the copy the core held, after a refused or failed fetch.
+	record_drops_etag: bool,
+	/// Whether the last copy the server gave changes a pinned field. Only a
+	/// new build takes such a copy, so fetching it sooner brings nothing.
+	needs_a_new_build: bool,
+	/// The `sequence` of the last copy refused for changing a pinned field.
+	/// The server keeps serving such a copy, and every hourly fetch refuses it
+	/// again, so the core warns about each copy once.
+	warned_of_pinned_change: Option<u32>,
 }
 
 impl StackSource {
@@ -207,7 +232,7 @@ impl StackSource {
 	///
 	/// Fails when `bundled` does not verify under the pointer's key or is not
 	/// a stack the core can run. A stored record the core would refuse is
-	/// ignored until the next stored record replaces it.
+	/// ignored until the next copy the core takes replaces it.
 	pub fn load(
 		pointer: Pointer,
 		bundled: &[u8],
@@ -229,20 +254,118 @@ impl StackSource {
 			.map_err(StackError::Descriptor)?;
 		let read = reader.get(rules.pointer(), now_unix_seconds);
 		let current = read.current.expect("a reader loaded with a build copy has a copy");
-		Ok(Self {
-			running: rules.hold(current.stack)?,
+		let running = rules.hold(current.stack)?;
+		Ok(Self::running(rules, reader, running, read.fetch, current.stale, current.expired))
+	}
+
+	/// Starts a stack its build ships no copy of from `stored`, the record a
+	/// fetch returned.
+	///
+	/// `None` when there is no stored copy, or one the core cannot run for
+	/// another reason than below. Fetch the descriptor first then, and start
+	/// from [`Self::first_fetched`].
+	///
+	/// Fails when the stored copy names a reserved value `reserved_values`
+	/// does not allow. That copy pins the stack, so a copy fetched instead
+	/// must not replace it.
+	pub fn import(
+		pointer: &Pointer,
+		stored: Option<&[u8]>,
+		reserved_values: &ReservedValuesPolicy,
+		now_unix_seconds: i64,
+	) -> Result<Option<Self>, StackError> {
+		let mut reader = StackReader::new(Refresh::MaxAge(REFRESH_MAX_AGE_SECS));
+		reader
+			.load(pointer, None, stored)
+			.expect("a reader loads any record without a build copy");
+		let read = reader.get(pointer, now_unix_seconds);
+		let Some(current) = read.current else {
+			return Ok(None);
+		};
+		match Self::imported(pointer.clone(), reserved_values.clone(), reader, current, read.fetch)
+		{
+			Ok(source) => Ok(Some(source)),
+			Err(error @ (StackError::ReservedTld { .. } | StackError::ReservedGenesis { .. })) => {
+				Err(error)
+			},
+			Err(error) => {
+				tracing::warn!("fetching the stack descriptor again: {error}");
+				Ok(None)
+			},
+		}
+	}
+
+	/// Starts a stack its build ships no copy of from `answer`, the answer to
+	/// its first fetch, or why that fetch failed, and returns the record to
+	/// store, which goes back to [`Self::import`] as `stored`.
+	///
+	/// Fails with [`StackError::Unreachable`] when the fetch failed, and with
+	/// the rule the copy breaks when the core cannot run it.
+	pub fn first_fetched(
+		pointer: Pointer,
+		reserved_values: ReservedValuesPolicy,
+		answer: Result<Served, String>,
+		now_unix_seconds: i64,
+	) -> Result<(Self, Vec<u8>), StackError> {
+		let served = answer.map_err(|reason| StackError::Unreachable { reason })?;
+		let mut reader = StackReader::new(Refresh::MaxAge(REFRESH_MAX_AGE_SECS));
+		let refreshed = reader
+			.fetched(&pointer, served, now_unix_seconds)
+			.map_err(StackError::Descriptor)?;
+		let record = refreshed.stored.expect("a reader stores the first copy it accepts");
+		let Accepted { stack, stale, expired, .. } = refreshed.accepted;
+		let current = CurrentStack { stack, stale, expired };
+		let mut source = Self::imported(pointer, reserved_values, reader, current, None)?;
+		source.last_refresh = Some(StackRefreshOutcome::Current);
+		Ok((source, record))
+	}
+
+	/// A stack its build ships no copy of, running `current`, the first copy
+	/// the core holds, which pins the fields later copies must keep.
+	/// `first_fetch` is the fetch `reader` handed out, if any.
+	fn imported(
+		pointer: Pointer,
+		reserved_values: ReservedValuesPolicy,
+		reader: StackReader,
+		current: CurrentStack,
+		first_fetch: Option<FetchRequest>,
+	) -> Result<Self, StackError> {
+		let CurrentStack { stack, stale, expired } = current;
+		let rules = CopyRules::pinned_to(pointer, &stack.descriptor, reserved_values);
+		let running = rules.hold(stack)?;
+		Ok(Self::running(rules, reader, running, first_fetch, stale, expired))
+	}
+
+	fn running(
+		rules: CopyRules,
+		reader: StackReader,
+		running: HeldCopy,
+		first_fetch: Option<FetchRequest>,
+		stale: bool,
+		expired: bool,
+	) -> Self {
+		Self {
 			rules,
 			reader,
-			first_fetch: read.fetch,
+			first_fetch,
+			running,
 			unstored: None,
 			next_start: None,
-			stale: current.stale,
-			expired: current.expired,
+			stale,
+			expired,
 			last_refresh: None,
 			wrong_genesis: Vec::new(),
 			people_suffix: None,
 			before_store: None,
-		})
+			record_drops_etag: false,
+			needs_a_new_build: false,
+			warned_of_pinned_change: None,
+		}
+	}
+
+	/// The descriptor of the copy the core runs.
+	pub fn descriptor(&self) -> &Descriptor {
+		&self.running.descriptor
 	}
 
 	/// What identifies the stack. The caller stores its record under it.
@@ -365,7 +488,8 @@ impl StackSource {
 		// Once a newer copy waits for the next start, fetching sooner has
 		// done its job.
 		let chain_is_wrong = self.wrong_chains().next().is_some();
-		let max_age = if chain_is_wrong && self.next_start.is_none() {
+		let sooner_helps = self.next_start.is_none() && !self.needs_a_new_build;
+		let max_age = if chain_is_wrong && sooner_helps {
 			MISMATCH_REFRESH_MAX_AGE_SECS
 		} else {
 			REFRESH_MAX_AGE_SECS
@@ -401,11 +525,26 @@ impl StackSource {
 		// The reader judges every later fetch against a copy it takes, so one
 		// the core refuses never reaches it.
 		let (served, unusable) = match answer {
-			Ok(served) => match self.refusal(served) {
-				Some(reason) => {
-					(Served::Unreachable, Some(StackRefreshOutcome::Refused { reason }))
-				},
-				None => (served, None),
+			Ok(served) => {
+				let refusal = self.refusal(served);
+				self.needs_a_new_build =
+					matches!(refusal, Some((StackError::PinnedFieldChanged { .. }, _)));
+				if let Some((error @ StackError::PinnedFieldChanged { .. }, sequence)) = &refusal &&
+					self.warned_of_pinned_change != Some(*sequence)
+				{
+					self.warned_of_pinned_change = Some(*sequence);
+					tracing::warn!(
+						"refused a copy of the stack descriptor: {error}; if its operator did \
+						 not publish it, the stack's key or server is compromised"
+					);
+				}
+				match refusal {
+					Some((error, _)) => {
+						let reason = error.to_string();
+						(Served::Unreachable, Some(StackRefreshOutcome::Refused { reason }))
+					},
+					None => (served, None),
+				}
 			},
 			Err(reason) => (Served::Unreachable, Some(StackRefreshOutcome::Unreachable { reason })),
 		};
@@ -428,6 +567,7 @@ impl StackSource {
 				StackRefreshOutcome::Refused { reason: status.code().to_string() }
 			},
 		});
+		let drops_etag = matches!(accepted.status, Status::Unreachable);
 		let held = match self.rules.hold(accepted.stack) {
 			Ok(held) => held,
 			Err(error) => {
@@ -444,6 +584,7 @@ impl StackSource {
 			self.before_store = Some(self.status());
 		}
 		self.last_refresh = Some(outcome);
+		self.record_drops_etag = drops_etag;
 		self.stale = accepted.stale;
 		self.expired = accepted.expired;
 		if self.running.runs_as(&held) {
@@ -480,16 +621,25 @@ impl StackSource {
 	}
 
 	/// The check for storing `record`, which [`Self::fetched`] returned.
+	///
+	/// A record that only drops the `ETag` of the copy the core held replaces
+	/// no record the core ignores, since that record may be another build's.
 	pub fn replace_check(&self, record: &[u8]) -> ReplaceCheck {
-		ReplaceCheck::new(self.rules.clone(), record)
+		if self.record_drops_etag {
+			ReplaceCheck::without_etag(self.rules.clone(), record)
+		} else {
+			ReplaceCheck::new(self.rules.clone(), record)
+		}
 	}
 
 	/// Why the core refuses a served document that verifies under the
-	/// pointer. `None` when the core takes it or the reader refuses it.
-	fn refusal(&self, served: Served) -> Option<String> {
+	/// pointer, with the document's `sequence`. `None` when the core takes it
+	/// or the reader refuses it.
+	fn refusal(&self, served: Served) -> Option<(StackError, u32)> {
 		let Served::Document { bytes, .. } = served else { return None };
 		let verified = open(bytes, self.rules.pointer()).ok()?;
-		self.rules.hold(verified).err().map(|error| error.to_string())
+		let sequence = verified.descriptor.sequence;
+		self.rules.hold(verified).err().map(|error| (error, sequence))
 	}
 }
 

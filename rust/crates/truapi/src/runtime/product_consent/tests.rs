@@ -62,6 +62,34 @@ fn a_stored_decision_overrides_allow_once() {
 	assert_eq!((access(&consent, "myapp.dot"), prompts(&platform)), (Denied, 1));
 }
 
+/// Answering the prompt clears a refusal stored for the executable alone, so
+/// the manifest grant override no longer contradicts the answer.
+#[test]
+fn a_prompt_answer_clears_the_executable_refusal() {
+	let (platform, consent) = consent_answering([PermissionDecision::AllowAlways]);
+	let (requester, target) = (ProductId::for_test("myapp.dot"), ProductId::for_test("peopl.dot"));
+	futures::executor::block_on(set_authorization_status(
+		platform.as_ref(),
+		CoreStorageKey::account_access_authorization(&requester, &target),
+		Denied,
+	))
+	.unwrap();
+
+	access(&consent, "myapp.dot");
+
+	assert_eq!(
+		futures::executor::block_on(
+			crate::host_internal::permissions::account_access_status(
+				platform.as_ref(),
+				&requester,
+				&target,
+			)
+		)
+		.unwrap(),
+		Authorized
+	);
+}
+
 /// Two calls racing for the same decision raise one prompt, and the
 /// second reuses its answer instead of asking again.
 #[test]

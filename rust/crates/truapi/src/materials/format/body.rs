@@ -36,7 +36,7 @@ fn follows_rules_as_read(body: &str) -> bool {
 		return false;
 	};
 	let struct_names: Vec<&str> = tokens
-		.windows(2)
+		.array_windows::<2>()
 		.filter_map(|pair| match pair {
 			[Token::Word("struct"), Token::Word(name)] => Some(*name),
 			_ => None,

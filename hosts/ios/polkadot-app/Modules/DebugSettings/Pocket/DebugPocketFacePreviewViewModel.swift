@@ -44,7 +44,6 @@ final class DebugPocketFacePreviewViewModel {
     }
 
     private let fetch: @Sendable (URL, Int) async throws -> Data
-    private let resolver: any WidgetDesignTokenResolving
     private let runtimeProvider: TrUAPIHostRuntimeProviding?
     private let gpuContext: GPUContextProtocol?
     private let noiseCache: MaterialNoiseCache?
@@ -57,13 +56,11 @@ final class DebugPocketFacePreviewViewModel {
                 maxBytes: maxBytes
             )
         },
-        resolver: any WidgetDesignTokenResolving = WidgetDesignTokenResolver(),
         runtimeProvider: TrUAPIHostRuntimeProviding? = RootDependencyLocator.getDependency(),
         gpuContext: GPUContextProtocol? = GPUContext.shared,
         noiseCache: MaterialNoiseCache? = MaterialNoiseCache.shared
     ) {
         self.fetch = fetch
-        self.resolver = resolver
         self.runtimeProvider = runtimeProvider
         self.gpuContext = gpuContext
         self.noiseCache = noiseCache
@@ -90,7 +87,7 @@ final class DebugPocketFacePreviewViewModel {
                 throw DebugPocketFacePreviewError.notUtf8
             }
             let tree = try parseRendererNodeJson(json: json)
-            face = tree.toWidgetNode(resolver: resolver)
+            face = tree.toWidgetNode()
             drawnURL = address
             draws += 1
             refusal = nil
