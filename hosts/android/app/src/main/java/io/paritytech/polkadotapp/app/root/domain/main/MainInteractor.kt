@@ -8,9 +8,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import io.paritytech.polkadotapp.app.root.data.storage.OneShotTooltip
 import io.paritytech.polkadotapp.app.root.data.storage.TooltipStorage
 import io.paritytech.polkadotapp.app.root.domain.ObserveTabWarningsUseCase
-import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.presentation.tabs.BottomTab
-import io.paritytech.polkadotapp.feature_chats_api.domain.ChatMessageSender
 import io.paritytech.polkadotapp.feature_settings_api.data.storage.DockletAutoHideStorage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,20 +16,16 @@ import javax.inject.Inject
 
 class MainInteractor @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val messageSender: ChatMessageSender,
     private val observeTabWarningsUseCase: ObserveTabWarningsUseCase,
     private val tooltipStorage: TooltipStorage,
     private val dockletAutoHideStorage: DockletAutoHideStorage,
 ) {
-    context(scope: ComputationalScope)
     fun initialize() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             SdkExtensions.getExtensionVersion(SdkExtensions.AD_SERVICES) >= 6
         ) {
             AppSetIdManager.get(context)
         }
-
-        messageSender.startExtensions()
     }
 
     fun observeTabWarnings(): Flow<Map<BottomTab, Boolean>> = observeTabWarningsUseCase()
