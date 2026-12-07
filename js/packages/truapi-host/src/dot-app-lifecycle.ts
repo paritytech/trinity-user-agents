@@ -74,11 +74,14 @@ export class DotAppLifecycle<Release extends DotAppRelease, Package> {
   ) {}
 
   /** Include the active, rollback, and document CIDs plus packages being published. */
-  retainedDotAppCids(
-    installation: DotAppInstallation<Release> | null,
+  async retainedDotAppCids(
+    productId: string,
     bindings: Iterable<DotAppBinding<Release>>,
-  ): ReadonlySet<string> {
+  ): Promise<ReadonlySet<string>> {
     const cids = new Set(this.inFlight.keys());
+    // A publication that leaves inFlight while the read is pending may not be
+    // visible in the returned installation yet.
+    const installation = await this.options.installations.read(productId);
     if (installation) {
       cids.add(installation.active.cid);
       if (installation.previous) cids.add(installation.previous.cid);

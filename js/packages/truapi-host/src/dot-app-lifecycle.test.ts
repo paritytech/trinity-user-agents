@@ -13,13 +13,18 @@ const third = { cid: "third" };
 function fixture(
   fetchVerified: (cid: string) => Promise<string>,
   beforePublish?: (cid: string) => Promise<void>,
+  afterRead?: () => Promise<void>,
 ) {
   const installations = new Map<string, DotAppInstallation<typeof first>>();
   const packages = new Map<string, string>();
   const documents = new Map<string, DotAppBinding<typeof first> | null>();
   const lifecycle = new DotAppLifecycle({
     installations: {
-      read: async (product) => installations.get(product) ?? null,
+      read: async (product) => {
+        const snapshot = installations.get(product) ?? null;
+        await afterRead?.();
+        return snapshot;
+      },
       compareAndSwap: async (product, revision, next) => {
         await beforePublish?.(next.active.cid);
         if ((installations.get(product)?.revision ?? null) !== revision) {
@@ -84,7 +89,7 @@ test("live documents keep their release across updates and repair only that CID"
 });
 
 test("rollback restores one prior release and live pins outlive the rollback target", async () => {
-  const { lifecycle, installations, documents, packages } = fixture(content);
+  const { lifecycle, documents, packages } = fixture(content);
   await lifecycle.install({ productId, release: first });
   documents.set("first-document", null);
   await lifecycle.pin({ productId, documentId: "first-document" });
@@ -97,14 +102,13 @@ test("rollback restores one prior release and live pins outlive the rollback tar
   });
   expect(packages.get(second.cid)).toBe("package:second");
 
-  const installed = installations.get(productId) ?? null;
   const binding = documents.get("first-document");
   if (!binding) throw new Error("first release was not pinned");
-  expect(lifecycle.retainedDotAppCids(installed, [binding])).toEqual(
+  expect(await lifecycle.retainedDotAppCids(productId, [binding])).toEqual(
     new Set(["first", "second", "third"]),
   );
   documents.delete("first-document");
-  expect(lifecycle.retainedDotAppCids(installed, [])).toEqual(
+  expect(await lifecycle.retainedDotAppCids(productId, [])).toEqual(
     new Set(["second", "third"]),
   );
 });
@@ -113,7 +117,7 @@ test("cleanup retains packages committed before their installation pointer is pu
   for (const active of [null, first]) {
     const publishing = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
-    const { lifecycle, installations, packages } = fixture(
+    const { lifecycle, packages } = fixture(
       content,
       async (cid) => {
         if (cid === second.cid) {
@@ -129,8 +133,7 @@ test("cleanup retains packages committed before their installation pointer is pu
     await publishing.promise;
     try {
       expect(packages.has(second.cid)).toBe(true);
-      const installation = installations.get(productId) ?? null;
-      const retained = lifecycle.retainedDotAppCids(installation, []);
+      const retained = await lifecycle.retainedDotAppCids(productId, []);
       for (const cid of packages.keys())
         if (!retained.has(cid)) packages.delete(cid);
     } finally {
@@ -142,6 +145,44 @@ test("cleanup retains packages committed before their installation pointer is pu
     });
     expect(packages.get(second.cid)).toBe("package:second");
   }
+});
+
+test("cleanup keeps a CID whose publication finishes during the installation read", async () => {
+  const publishing = Promise.withResolvers<void>();
+  const finishPublish = Promise.withResolvers<void>();
+  const reading = Promise.withResolvers<void>();
+  const finishRead = Promise.withResolvers<void>();
+  let collecting = false;
+  const { lifecycle } = fixture(
+    content,
+    async (cid) => {
+      if (cid !== second.cid) return;
+      publishing.resolve();
+      await finishPublish.promise;
+    },
+    async () => {
+      if (!collecting) return;
+      reading.resolve();
+      await finishRead.promise;
+    },
+  );
+  await lifecycle.install({ productId, release: first });
+  const pending = lifecycle.update({
+    productId,
+    expectedRevision: 1,
+    release: second,
+  });
+  await publishing.promise;
+  collecting = true;
+  const retained = lifecycle.retainedDotAppCids(productId, []);
+  await reading.promise;
+  finishPublish.resolve();
+  try {
+    expect(await pending).toMatchObject({ kind: "applied" });
+  } finally {
+    finishRead.resolve();
+  }
+  expect(await retained).toEqual(new Set(["first", "second"]));
 });
 
 test("install reports an existing different release without silently updating", async () => {

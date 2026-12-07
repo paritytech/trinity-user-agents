@@ -46,10 +46,10 @@ document closes. Use canonical product IDs and CIDs from the trusted release res
 an active pointer or creates a pin. Package or storage failures reject the operation.
 Changing the pointer does not prompt the user or rewrite existing pins.
 
-Call `lifecycle.retainedDotAppCids` with the current installation and live bindings
-to get the references to keep. It includes packages this lifecycle is publishing,
-even before their pointers or bindings are visible. Use one lifecycle per package
-store, and coordinate deletion with installation and binding snapshots.
+Call `await lifecycle.retainedDotAppCids(productId, liveBindings)` to get the
+references to keep. It snapshots packages this lifecycle is publishing before it
+reads the installation. Use one lifecycle per package store, and coordinate
+deletion with the installation and binding stores.
 
 A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
 
