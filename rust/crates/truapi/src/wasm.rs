@@ -1768,11 +1768,6 @@ impl WasmProductRuntime {
 	}
 }
 
-fn decode_worker_call<T: Decode>(mut bytes: &[u8], name: &str) -> Result<T, JsValue> {
-	T::decode(&mut bytes)
-		.map_err(|error| JsValue::from_str(&format!("{name} did not decode: {error}")))
-}
-
 fn worker_call_error(error: crate::ProductRuntimeError) -> JsValue {
 	JsValue::from_str(&error.to_string())
 }

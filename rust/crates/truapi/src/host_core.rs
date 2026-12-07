@@ -1762,16 +1762,12 @@ pub struct ConnectionAdapters {
 impl ConnectionAdapters {
 	/// Default adapters for a connection without native scoping.
 	pub fn from_services(services: &RuntimeServices) -> Self {
-		Self::with_actions(services, ConnectionActions::default())
-	}
-
-	fn with_actions(services: &RuntimeServices, actions: ConnectionActions) -> Self {
 		Self {
 			platform: services.platform.clone(),
 			chat_platform: services.chat_platform.clone(),
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
-			actions,
+			actions: ConnectionActions::default(),
 			pocket_platform: services.pocket_platform(),
 			expanded_card: None,
 			game_platform: services.game_platform(),
@@ -2058,7 +2054,8 @@ pub fn worker_product_runtime<Role: HostRole>(
 ) -> ProductRuntime {
 	let actions =
 		prepare_worker_actions(host, execution, host.services.chat_platform.is_some(), None);
-	let adapters = ConnectionAdapters::with_actions(&host.services, actions);
+	let adapters =
+		ConnectionAdapters { actions, ..ConnectionAdapters::from_services(&host.services) };
 	connect_worker(host, execution, adapters, sink)
 }
 
