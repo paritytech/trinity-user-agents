@@ -7,10 +7,7 @@ use truapi::latest::{
 	HostPlatform, HostRendererFailureSubscribeItem, MaterialFailure, RenderContext, RendererNode,
 };
 
-use super::{
-	config::native_host_platform,
-	renderer::NativeSubscription,
-};
+use super::{config::native_host_platform, subscription::NativeSubscription};
 use crate::{
 	HostRuntime, NodeFallback, ResolvedMaterials, ShaderLanguage, SigningHost, Spawner,
 	materials::FallbackReporter,

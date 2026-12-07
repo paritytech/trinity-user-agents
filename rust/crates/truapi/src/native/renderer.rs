@@ -1,14 +1,11 @@
-//! Native observation of core streams: renderer trees, and the subscription
-//! handle every native observation is cancelled through.
+//! Native observation of renderer trees.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use futures::{
-	StreamExt,
-	future::{AbortHandle, Abortable},
-};
+use futures::StreamExt;
 use truapi::{CallError, Subscription, latest::ProductRendererRenderItem};
 
+use super::subscription::NativeSubscription;
 use crate::{Spawner, interrupt::interrupt_reason};
 
 /// Observer implemented by a native host to receive renderer tree replacements.
@@ -24,44 +21,6 @@ pub trait NativeRendererObserver: Send + Sync {
 	/// Report that the product could not serve this render. The last tree
 	/// delivered, if any, is partial and must not be treated as final.
 	fn on_error(&self, reason: String);
-}
-
-/// Cancellable native observation of one core stream.
-#[derive(uniffi::Object)]
-pub struct NativeSubscription {
-	abort: Mutex<Option<AbortHandle>>,
-}
-
-#[uniffi::export]
-impl NativeSubscription {
-	/// Stop delivering updates to the native observer.
-	pub fn cancel(&self) {
-		if let Some(abort) = self.abort.lock().expect("native subscription mutex poisoned").take() {
-			abort.abort();
-		}
-	}
-}
-
-impl Drop for NativeSubscription {
-	fn drop(&mut self) {
-		self.cancel();
-	}
-}
-
-impl Spawner {
-	/// Runs `observation` until it ends or the returned subscription is cancelled.
-	///
-	/// Cancelling or dropping the subscription aborts this future without stopping other tasks.
-	pub fn spawn_observation(
-		&self,
-		observation: impl Future<Output = ()> + Send + 'static,
-	) -> Arc<NativeSubscription> {
-		let (abort, registration) = AbortHandle::new_pair();
-		self.spawn(async move {
-			let _ = Abortable::new(observation, registration).await;
-		});
-		Arc::new(NativeSubscription { abort: Mutex::new(Some(abort)) })
-	}
 }
 
 pub fn observe_renderer(
