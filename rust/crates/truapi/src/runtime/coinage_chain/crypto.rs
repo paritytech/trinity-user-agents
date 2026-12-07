@@ -3,9 +3,7 @@
 // Copyright the Brevity contributors. See truapi-coinage/NOTICE and LICENSE.
 
 use crate::{
-	host_logic::product_account::{
-		derive_full_person_ring_vrf_entropy, derive_lite_person_ring_vrf_entropy,
-	},
+	host_logic::root_entropy::RootEntropy,
 	runtime::{statement_allowance::proof, vrf::Vrf},
 };
 use std::sync::Arc;
@@ -68,7 +66,7 @@ impl VoucherCryptography for HostVoucherCryptography {
 		self.check()?;
 		let domain = proof::domain_for_ring_exponent(ring_exponent)
 			.map_err(|_| "Coinage ring exponent is unsupported")?;
-		proof::ring_vrf_proof_with(&self.vrf, domain, seed.0, ring_members, context, message)
+		proof::ring_vrf_proof(&self.vrf, domain, &seed.0, ring_members, context, message)
 			.map_err(|_| "Coinage ring proof failed".into())
 	}
 }
@@ -82,7 +80,7 @@ pub(super) struct HostPersonProof {
 
 impl HostPersonProof {
 	pub fn new(
-		entropy: &[u8],
+		entropy: &RootEntropy,
 		suffix: &str,
 		valid: Arc<dyn Fn() -> bool + Send + Sync>,
 		vrf: Vrf,
@@ -94,8 +92,8 @@ impl HostPersonProof {
 			return Err("unsupported Coinage personhood network suffix".into());
 		}
 		Ok(Self {
-			full: Zeroizing::new(derive_full_person_ring_vrf_entropy(entropy, suffix)),
-			lite: Zeroizing::new(derive_lite_person_ring_vrf_entropy(entropy, suffix)),
+			full: Zeroizing::new(entropy.derive_full_person_ring_vrf_entropy(suffix)),
+			lite: Zeroizing::new(entropy.derive_lite_person_ring_vrf_entropy(suffix)),
 			valid,
 			vrf,
 		})

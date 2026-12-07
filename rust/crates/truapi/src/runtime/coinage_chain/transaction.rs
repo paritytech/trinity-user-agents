@@ -4,22 +4,40 @@
 // contributors. See truapi-coinage/NOTICE and LICENSE.
 
 use crate::{
-	host_internal::extrinsic::{Sr25519Signer, build_signed_extrinsic_v5},
-	runtime::statement_allowance::extension::{ChainState, Metadata},
+	chain::{
+		ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicService, ExtrinsicVersion,
+		HashAndNumber, InheritedImplication, MortalExtrinsic, TransactionExtension,
+	},
+	host_internal::extrinsic::Sr25519Signer,
+	runtime::statement_allowance::extension::Metadata,
 };
-use parity_scale_codec::{Compact, Decode, Encode};
-use subxt::ext::frame_decode::extrinsics::ExtrinsicTypeInfo;
-use truapi::latest::TxPayloadExtension;
-use truapi_coinage::DenominationBreakdownContext;
+use parity_scale_codec::{Decode, Encode};
+use std::cell::RefCell;
+use subxt::{
+	ext::{
+		frame_decode::extrinsics::ExtrinsicTypeInfo,
+		scale_encode::{EncodeAsFields, EncodeAsType},
+	},
+	utils::H256,
+};
+use truapi_coinage::{
+	DenominationBreakdownContext, PersonOriginKind, RingProofError, RingProofProvider,
+	UnloadProofRequest,
+};
 
 pub(super) const AS_COINAGE: &str = "AsCoinage";
+const VERIFY_SIGNATURE: &str = "VerifyMultiSignature";
+
+pub(super) type DenominatedDestinations = Vec<(i8, Vec<[u8; 32]>)>;
 
 #[derive(Clone)]
 pub(super) struct Snapshot {
 	pub storage: std::sync::Arc<StorageLayouts>,
 	pub metadata: std::sync::Arc<Metadata>,
 	pub subxt: subxt::metadata::ArcMetadata,
-	pub state: ChainState,
+	genesis: H256,
+	pub spec_version: u32,
+	pub transaction_version: u32,
 	pub at: [u8; 32],
 	pub number: u64,
 	pub period: u64,
@@ -56,13 +74,9 @@ impl Snapshot {
 			storage: std::sync::Arc::new(storage),
 			metadata: std::sync::Arc::new(metadata),
 			subxt,
-			state: ChainState {
-				spec_version,
-				transaction_version,
-				genesis_hash,
-				nonce: 0,
-				restrict_origins: false,
-			},
+			genesis: H256(genesis_hash),
+			spec_version,
+			transaction_version,
 			at,
 			number,
 			period,
@@ -96,10 +110,6 @@ impl Snapshot {
 		Ok(())
 	}
 
-	pub fn valid_until(&self) -> u64 {
-		self.number.saturating_add(self.period)
-	}
-
 	pub fn denomination_context(&self) -> Result<DenominationBreakdownContext, String> {
 		let context = DenominationBreakdownContext {
 			asset_unit: self
@@ -118,240 +128,187 @@ impl Snapshot {
 		Ok(context)
 	}
 
-	pub fn extensions(&self, nonce: u32) -> Result<Vec<TxPayloadExtension>, String> {
-		let mut state = self.state;
-		state.nonce = nonce;
-		let info = self
-			.subxt
-			.extrinsic_extension_info(Some(self.metadata.extension_version()))
-			.map_err(|_| "invalid extension pipeline")?;
-		let encoded = self.metadata.encode_signed_extensions(&state);
-		if encoded.len() != info.extension_ids.len() {
-			return Err("extension pipeline mismatch".into());
-		}
-		let mut extensions: Vec<_> = info
-			.extension_ids
-			.iter()
-			.zip(encoded)
-			.map(|(definition, bytes)| TxPayloadExtension {
-				id: definition.name.to_string(),
-				extra: bytes.extra,
-				additional_signed: bytes.additional_signed,
-			})
-			.collect();
-		let era = mortal_era(self.period, self.number)?;
-		replace(&mut extensions, "CheckMortality", era.to_vec(), self.at.to_vec())?;
-		if !extensions.iter().any(|e| e.id == AS_COINAGE) ||
-			!extensions.iter().any(|e| e.id == "VerifyMultiSignature")
-		{
-			return Err("Coinage authorization extensions missing".into());
-		}
-		// Unknown non-empty extensions must not silently authorize or charge anything.
-		for extension in &extensions {
-			let known =
-				matches!(
-					extension.id.as_str(),
-					"CheckNonce" |
-						"CheckSpecVersion" | "CheckTxVersion" |
-						"CheckGenesis" | "CheckMortality" |
-						"VerifyMultiSignature" |
-						"ChargeAssetTxPayment" |
-						"ChargeTransactionPayment" |
-						"RestrictOrigins" | "CheckMetadataHash" |
-						"AsCoinage"
-				);
-			if !known &&
-				extension
-					.extra
-					.iter()
-					.chain(&extension.additional_signed)
-					.any(|byte| *byte != 0)
-			{
-				return Err("Coinage runtime requires an unrecognized extension".into());
-			}
-		}
-		Ok(extensions)
-	}
-
-	pub fn as_coin(&self) -> Result<Vec<u8>, String> {
-		if self
-			.metadata
-			.extension_info_field_count(AS_COINAGE, "AsCoin")
-			.map_err(|_| "invalid AsCoinage.AsCoin shape")? !=
-			0
-		{
-			return Err("invalid AsCoinage.AsCoin fields".into());
-		}
-		Ok(vec![
-			1,
-			self.metadata
-				.extension_info_variant_index(AS_COINAGE, "AsCoin")
-				.map_err(|_| "missing AsCoinage.AsCoin")?,
-		])
-	}
-
-	pub fn signed(
-		&self,
-		keypair: &schnorrkel::Keypair,
-		call: &[u8],
-		nonce: u32,
-	) -> Result<Vec<u8>, String> {
-		self.validate_call(call)?;
-		let mut extensions = self.extensions(nonce)?;
-		replace(&mut extensions, AS_COINAGE, self.as_coin()?, Vec::new())?;
-		self.validate_extensions(&extensions)?;
-		extensions.retain(|extension| extension.id != "VerifyMultiSignature");
-		build_signed_extrinsic_v5(
-			&Sr25519Signer::from_keypair(keypair),
-			self.state.genesis_hash,
-			call,
-			&extensions,
-			self.metadata.extension_version(),
+	fn pin_extrinsics(&self, service: &ExtrinsicService) -> ExtrinsicService {
+		service.with_runtime_at(
+			self.genesis,
+			HashAndNumber { hash: H256(self.at), number: self.number },
+			self.spec_version,
+			self.transaction_version,
 			self.subxt.clone(),
 		)
-		.map_err(|_| "Coinage transaction cannot be signed against runtime metadata".into())
 	}
 
-	pub fn implication(
+	fn builder<'a>(
 		&self,
-		call: &[u8],
-		extensions: &[TxPayloadExtension],
-	) -> Result<Vec<u8>, String> {
-		self.validate_call(call)?;
-		self.validate_extensions(extensions)?;
-		let index = extensions
-			.iter()
-			.position(|extension| extension.id == AS_COINAGE)
-			.ok_or("missing Coinage extension")?;
-		let mut result = vec![self.metadata.extension_version()];
-		result.extend_from_slice(call);
-		for extension in &extensions[index + 1..] {
-			result.extend_from_slice(&extension.extra);
+		service: &'a ExtrinsicService,
+		signed: bool,
+	) -> Result<ExtrinsicBuilder<'a>, String> {
+		let extension_version = self.metadata.extension_version();
+		let pipeline = self
+			.subxt
+			.extrinsic_extension_info(Some(extension_version))
+			.map_err(|_| "invalid Coinage extension pipeline")?;
+		let position = |name: &str| pipeline.extension_ids.iter().position(|ext| ext.name == name);
+		let coinage = position(AS_COINAGE).ok_or("Coinage authorization extension missing")?;
+		let signature = position(VERIFY_SIGNATURE).ok_or("Coinage signature extension missing")?;
+		if position("CheckMortality").is_none() {
+			return Err("Coinage requires a mortal transaction".into());
 		}
-		for extension in &extensions[index + 1..] {
-			result.extend_from_slice(&extension.additional_signed);
+		if signed && signature >= coinage {
+			return Err("Coinage origin must be covered by the coin signature".into());
 		}
-		Ok(result)
+		Ok(service
+			.build_mortal_extrinsic(self.genesis)
+			.with_extrinsic_version(ExtrinsicVersion::V5 { extension_version })
+			.with_mortality_period(self.period))
 	}
 
-	pub fn unsigned(
+	pub(super) async fn signed(
 		&self,
-		call: &[u8],
-		mut extensions: Vec<TxPayloadExtension>,
-		proof: &truapi_coinage::UnloadTokenProof,
-	) -> Result<Vec<u8>, String> {
-		let mut extra = proof.as_coinage_extension().encode();
-		let name = match proof.person_origin {
-			truapi_coinage::PersonOriginKind::Full => "AsUnloadTokenPeople",
-			truapi_coinage::PersonOriginKind::Lite => "AsUnloadTokenLitePeople",
-		};
-		let variant = self
-			.metadata
-			.extension_info_variant_index(AS_COINAGE, name)
-			.map_err(|_| "missing Coinage unload origin")?;
-		if extra.len() < 2 {
-			return Err("invalid Coinage unload proof encoding".into());
-		}
-		extra[1] = variant;
-		replace(&mut extensions, AS_COINAGE, extra, Vec::new())?;
-		self.validate_call(call)?;
-		self.validate_extensions(&extensions)?;
-		let mut body = vec![0x45, self.metadata.extension_version()];
-		for extension in &extensions {
-			body.extend_from_slice(&extension.extra);
-		}
-		body.extend_from_slice(call);
-		let mut output =
-			Compact(u32::try_from(body.len()).map_err(|_| "Coinage transaction too large")?)
-				.encode();
-		output.extend_from_slice(&body);
-		Ok(output)
+		service: &ExtrinsicService,
+		keypair: &schnorrkel::Keypair,
+		call: &str,
+		args: impl EncodeAsFields + Send,
+		nonce: u32,
+	) -> Result<MortalExtrinsic, String> {
+		let service = self.pin_extrinsics(service);
+		let signer = Sr25519Signer::from_keypair(keypair);
+		self.builder(&service, true)?
+			.with_call_args("Coinage", call, args)
+			.with_signer(&signer)
+			.with_nonce(u64::from(nonce))
+			.with_extension(AsCoinage::Coin)
+			.build()
+			.await
+			.map_err(build_error)
 	}
 
-	fn validate_extensions(&self, extensions: &[TxPayloadExtension]) -> Result<(), String> {
-		use subxt::ext::scale_decode::visitor::{IgnoreVisitor, decode_with_visitor};
-		let info = self
-			.subxt
-			.extrinsic_extension_info(Some(self.metadata.extension_version()))
-			.map_err(|_| "invalid extension pipeline")?;
-		if info.extension_ids.len() != extensions.len() {
-			return Err("extension pipeline mismatch".into());
-		}
-		for (definition, extension) in info.extension_ids.iter().zip(extensions) {
-			if definition.name != extension.id {
-				return Err("extension order mismatch".into());
-			}
-			let mut bytes = extension.extra.as_slice();
-			decode_with_visitor(
-				&mut bytes,
-				definition.id,
-				self.subxt.types(),
-				IgnoreVisitor::new(),
-			)
-			.map_err(|_| "invalid Coinage extension encoding")?;
-			if !bytes.is_empty() {
-				return Err("Coinage extension has trailing bytes".into());
-			}
-			let mut implicit = extension.additional_signed.as_slice();
-			decode_with_visitor(
-				&mut implicit,
-				definition.implicit_id,
-				self.subxt.types(),
-				IgnoreVisitor::new(),
-			)
-			.map_err(|_| "invalid Coinage extension implicit")?;
-			if !implicit.is_empty() {
-				return Err("Coinage extension implicit has trailing bytes".into());
-			}
-		}
-		Ok(())
-	}
-
-	fn validate_call(&self, call: &[u8]) -> Result<(), String> {
-		use subxt::ext::scale_decode::visitor::{IgnoreVisitor, decode_with_visitor};
-		let [pallet, index, ..] = call else {
-			return Err("Coinage call is truncated".into());
+	pub(super) async fn unload(
+		&self,
+		service: &ExtrinsicService,
+		aliases: &[[u8; 32]],
+		destinations: DenominatedDestinations,
+		provider: &dyn RingProofProvider,
+		request: UnloadProofRequest,
+	) -> Result<MortalExtrinsic, String> {
+		let service = self.pin_extrinsics(service);
+		let builder = self.builder(&service, false)?;
+		let value = i8::try_from(request.recycler.exponent)
+			.map_err(|_| "Coinage exponent out of range")?;
+		let index = request.recycler.index;
+		let revision = request.recycler_ring.ring_revision;
+		let call = "unload_recycler_into_coins";
+		let builder = match self.storage.instance_id {
+			Some(instance) => builder.with_call_args(
+				"Coinage", call, (instance, aliases, value, index, revision, destinations, 0u128),
+			),
+			None => builder.with_call_args(
+				"Coinage", call, (aliases, value, index, revision, destinations, 0u128),
+			),
 		};
-		let info = self
-			.subxt
-			.extrinsic_call_info_by_index(*pallet, *index)
-			.map_err(|_| "Coinage call metadata missing")?;
-		if info.pallet_name != "Coinage" {
-			return Err("Coinage adapter cannot submit another pallet".into());
-		}
-		let mut bytes = &call[2..];
-		for argument in &info.args {
-			decode_with_visitor(&mut bytes, argument.id, self.subxt.types(), IgnoreVisitor::new())
-				.map_err(|_| "Coinage call shape changed")?;
-		}
-		if !bytes.is_empty() {
-			return Err("Coinage call has trailing arguments".into());
-		}
-		Ok(())
+		builder
+			.with_extension(AsCoinage::Unload { aliases, provider, request: RefCell::new(request) })
+			.build()
+			.await
+			.map_err(build_error)
 	}
 }
 
-pub(super) fn replace(
-	extensions: &mut [TxPayloadExtension],
-	name: &str,
-	extra: Vec<u8>,
-	additional_signed: Vec<u8>,
-) -> Result<(), String> {
-	let extension = extensions
-		.iter_mut()
-		.find(|extension| extension.id == name)
-		.ok_or("required Coinage extension missing")?;
-	extension.extra = extra;
-	extension.additional_signed = additional_signed;
-	Ok(())
+enum AsCoinage<'a> {
+	Coin,
+	Unload {
+		aliases: &'a [[u8; 32]],
+		provider: &'a dyn RingProofProvider,
+		request: RefCell<UnloadProofRequest>,
+	},
 }
 
-pub(super) fn mortal_era(period: u64, height: u64) -> Result<[u8; 2], String> {
-	if !(4..=256).contains(&period) || !period.is_power_of_two() {
-		return Err("invalid Coinage mortality period".into());
+#[derive(EncodeAsType)]
+#[encode_as_type(crate_path = "subxt::ext::scale_encode")]
+enum AsCoinageInfo {
+	AsCoin,
+	AsUnloadTokenPeople {
+		proof: MembershipProof,
+		period: u32,
+		counter: u32,
+		alias_proofs: Vec<Vec<u8>>,
+	},
+	AsUnloadTokenLitePeople {
+		proof: MembershipProof,
+		period: u32,
+		counter: u32,
+		alias_proofs: Vec<Vec<u8>>,
+	},
+}
+
+#[derive(EncodeAsType)]
+#[encode_as_type(crate_path = "subxt::ext::scale_encode")]
+struct MembershipProof {
+	proof: Vec<u8>,
+	ring: u32,
+	revision: u32,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum UnloadAuthorizationError {
+	#[error("Coinage unload proof failed: {0}")]
+	Proof(#[from] RingProofError),
+	#[error("Coinage proof aliases changed")]
+	AliasesChanged,
+}
+
+impl TransactionExtension for AsCoinage<'_> {
+	type Implicit = ();
+	type Explicit = Option<AsCoinageInfo>;
+
+	fn name(&self) -> &str {
+		AS_COINAGE
 	}
-	let phase = height % period;
-	Ok(((period.trailing_zeros() - 1) as u16 | ((phase as u16) << 4)).to_le_bytes())
+
+	fn implicit(&self) {}
+
+	fn explicit(
+		&self,
+		implication: &InheritedImplication,
+	) -> Result<Self::Explicit, ExtensionError> {
+		let Self::Unload { aliases, provider, request } = self else {
+			return Ok(Some(AsCoinageInfo::AsCoin));
+		};
+		let mut request = request.borrow_mut();
+		implication.encoded().clone_into(&mut request.inherited_implication);
+		let token = provider
+			.unload_proof(&request)
+			.map_err(|error| ExtensionError::new(UnloadAuthorizationError::from(error)))?;
+		if token.aliases.as_slice() != *aliases {
+			return Err(ExtensionError::new(UnloadAuthorizationError::AliasesChanged));
+		}
+		let proof = MembershipProof {
+			proof: token.people_proof,
+			ring: token.people_ring_index,
+			revision: token.people_ring_revision,
+		};
+		let period = token.period;
+		let counter = token.counter;
+		let alias_proofs = token.alias_proofs;
+		Ok(Some(match token.person_origin {
+			PersonOriginKind::Full => {
+				AsCoinageInfo::AsUnloadTokenPeople { proof, period, counter, alias_proofs }
+			},
+			PersonOriginKind::Lite => {
+				AsCoinageInfo::AsUnloadTokenLitePeople { proof, period, counter, alias_proofs }
+			},
+		}))
+	}
+}
+
+fn build_error(error: ExtrinsicBuildError) -> String {
+	match error {
+		// Do not propagate the builder's raw proof/signature bytes in diagnostics.
+		ExtrinsicBuildError::ExtensionShape { extension, value, .. } => {
+			format!("Coinage extension {extension} has an invalid {value} value")
+		},
+		error => error.to_string(),
+	}
 }
 
 pub(super) fn denomination_value(

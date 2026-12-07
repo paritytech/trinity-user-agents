@@ -26,13 +26,10 @@ use truapi::latest::{
 	ProfileContact,
 };
 
-use super::{ProfileOwner, read_disclosure, read_received};
+use super::{ProfileOwner, api::is_screened_profile_reference, read_disclosure, read_received};
 use crate::{
-	runtime::{
-		AuthoritySession, ProductAuthority, RuntimeServices, contacts::ContactHandles,
-		is_screened_profile_reference, resolve_contact_accounts,
-	},
-	subscription::Spawner,
+	Spawner,
+	runtime::{ProductConnection, contacts::ContactHandleKey, resolve_contact_accounts},
 };
 
 /// Most avatars one placement may hold: a screenful of list rows and a header.
@@ -70,7 +67,7 @@ pub(crate) struct ContactAvatarPlacement {
 	platform: Arc<dyn ProfilePlatform>,
 	storage: Arc<dyn Platform>,
 	product: ProductContext,
-	services: Weak<RuntimeServices>,
+	connection: Weak<ProductConnection>,
 	/// Held across each draw, so the host sees the connection's placements in
 	/// the order they were made.
 	state: futures::lock::Mutex<PlacementState>,
@@ -80,24 +77,13 @@ pub(crate) struct ContactAvatarPlacement {
 struct RememberedPlacement {
 	owner: ProfileOwner,
 	request: HostProfilePlaceContactAvatarsRequest,
-	authority: Option<PlacementAuthority>,
+	authority: PlacementAuthority,
 	generation: u64,
 }
 
-struct PlacementAuthority {
-	authority: Weak<dyn ProductAuthority>,
-	session: Option<AuthoritySession>,
-}
-
-impl PlacementAuthority {
-	fn is_current(&self, owner: ProfileOwner) -> bool {
-		self.session.as_ref().is_some_and(|session| {
-			session.public_key == owner.root_public_key &&
-				self.authority.upgrade().is_some_and(|authority| {
-					authority.current_session().as_ref() == Some(session)
-				})
-		})
-	}
+pub(super) struct PlacementAuthority {
+	pub key: Option<ContactHandleKey>,
+	pub is_current: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 #[derive(Default)]
@@ -109,15 +95,13 @@ struct PlacementState {
 impl ContactAvatarPlacement {
 	pub(crate) fn new(
 		platform: Arc<dyn ProfilePlatform>,
-		storage: Arc<dyn Platform>,
-		product: ProductContext,
-		services: Weak<RuntimeServices>,
+		connection: &Arc<ProductConnection>,
 	) -> Self {
 		Self {
 			platform,
-			storage,
-			product,
-			services,
+			storage: connection.platform.clone(),
+			product: connection.product.clone(),
+			connection: Arc::downgrade(connection),
 			state: futures::lock::Mutex::new(PlacementState::default()),
 			closed: AtomicBool::new(false),
 		}
@@ -130,21 +114,17 @@ impl ContactAvatarPlacement {
 		&self,
 		owner: ProfileOwner,
 		request: HostProfilePlaceContactAvatarsRequest,
-		authority: Option<Weak<dyn ProductAuthority>>,
+		authority: PlacementAuthority,
 	) -> Result<(), HostProfilePlaceContactAvatarsError> {
-		let authority = authority.map(|authority| PlacementAuthority {
-			session: authority.upgrade().and_then(|authority| authority.current_session()),
-			authority,
-		});
 		let generation = self
-			.services
+			.connection
 			.upgrade()
-			.map_or(0, |services| services.contact_handles.generation());
+			.map_or(0, |connection| connection.services.contact_handle_cache.generation());
 		let mut state = self.state.lock().await;
 		if self.closed.load(Ordering::Acquire) {
 			return Ok(());
 		}
-		self.draw(owner, &request, authority.as_ref()).await?;
+		self.draw(owner, &request, &authority).await?;
 		if request.own.is_some() || !request.slots.is_empty() {
 			state.placed = Some(RememberedPlacement { owner, request, authority, generation });
 		} else {
@@ -196,7 +176,7 @@ impl ContactAvatarPlacement {
 		if *placed_for != owner {
 			return;
 		}
-		if let Err(error) = self.draw(owner, request, authority.as_ref()).await {
+		if let Err(error) = self.draw(owner, request, authority).await {
 			debug!(?error, "contact avatars were not redrawn");
 		}
 	}
@@ -223,7 +203,7 @@ impl ContactAvatarPlacement {
 					},
 				)
 				.await;
-			if let Err(error) = self.draw(*owner, request, authority.as_ref()).await {
+			if let Err(error) = self.draw(*owner, request, authority).await {
 				debug!(?error, "contact avatars were not redrawn");
 			}
 		}
@@ -233,13 +213,10 @@ impl ContactAvatarPlacement {
 		&self,
 		owner: ProfileOwner,
 		request: &HostProfilePlaceContactAvatarsRequest,
-		authority: Option<&PlacementAuthority>,
+		authority: &PlacementAuthority,
 	) -> Result<(), HostProfilePlaceContactAvatarsError> {
 		let unknown = |reason| HostProfilePlaceContactAvatarsError::Unknown { reason };
-		let current = || {
-			!self.closed.load(Ordering::Acquire) &&
-				authority.is_none_or(|authority| authority.is_current(owner))
-		};
+		let current = || !self.closed.load(Ordering::Acquire) && (authority.is_current)();
 		let mut own_avatar = None;
 		if current() &&
 			let Some(own) = request.own
@@ -260,9 +237,7 @@ impl ContactAvatarPlacement {
 			}
 		}
 		let mut avatars = if current() {
-			self.drawable(owner, &request.slots, authority.map(|authority| &authority.authority))
-				.await
-				.map_err(unknown)?
+			self.drawable(owner, &request.slots, authority).await.map_err(unknown)?
 		} else {
 			Vec::new()
 		};
@@ -294,13 +269,13 @@ impl ContactAvatarPlacement {
 		&self,
 		owner: ProfileOwner,
 		slots: &[ContactAvatarSlot],
-		authority: Option<&Weak<dyn ProductAuthority>>,
+		authority: &PlacementAuthority,
 	) -> Result<Vec<PlacedAvatar>, String> {
 		if slots.is_empty() {
 			return Ok(Vec::new());
 		}
 		let shared: HashMap<[u8; 32], (String, u64)> =
-			read_received(self.storage.as_ref(), owner, &self.product.product_id)
+			read_received(self.storage.as_ref(), owner, self.product.product_id.as_str())
 				.await?
 				.into_iter()
 				.filter_map(|received| {
@@ -316,46 +291,24 @@ impl ContactAvatarPlacement {
 				ProfileContact::Peer { .. } => None,
 			})
 			.collect();
-		let services = self.services.upgrade();
-		let mut generation = None;
-		let resolved = if requested.is_empty() {
-			Vec::new()
-		} else if let (Some(services), Some(authority)) =
-			(services.as_ref(), authority.and_then(Weak::upgrade))
+		let connection = self.connection.upgrade();
+		let services = connection.as_ref().map(|connection| &connection.services);
+		let generation = services.map(|services| services.contact_handle_cache.generation());
+		let mut resolved = Vec::new();
+		if !requested.is_empty() &&
+			let (Some(connection), Some(key)) = (connection.as_ref(), authority.key.as_ref()) &&
+			let Some(platform) = connection
+				.contacts_platform
+				.clone()
+				.or_else(|| connection.services.contacts_platform())
 		{
-			generation = Some(services.contact_handles.generation());
-			if let (Some(platform), Some(session)) = (
-				services.contacts_platform(),
-				authority
-					.current_session()
-					.filter(|session| session.public_key == owner.root_public_key),
-			) {
-				if let Ok(handle_key) = authority.contacts_handle_key(&session) {
-					let resolved = resolve_contact_accounts(
-						services,
-						platform.as_ref(),
-						&ContactHandles::from_handle_key(handle_key),
-						&requested,
-					)
+			resolved =
+				resolve_contact_accounts(&connection.services, platform.as_ref(), key, &requested)
 					.await
 					.unwrap_or_default();
-					if authority.current_session().as_ref() == Some(&session) {
-						resolved
-					} else {
-						Vec::new()
-					}
-				} else {
-					Vec::new()
-				}
-			} else {
-				Vec::new()
-			}
-		} else {
-			Vec::new()
-		};
+		}
 		let handles_current = services
-			.as_ref()
-			.is_some_and(|services| generation == Some(services.contact_handles.generation()));
+			.is_some_and(|services| generation == Some(services.contact_handle_cache.generation()));
 		Ok(slots
 			.iter()
 			.filter_map(|slot| {
@@ -410,7 +363,7 @@ impl ContactAvatarPlacements {
 			return;
 		};
 		placement.closed.store(true, Ordering::Release);
-		spawner(Box::pin(async move { placement.close().await }));
+		spawner.spawn(async move { placement.close().await });
 	}
 
 	/// Clear the preceding session's placements without erasing newer draws.
@@ -425,11 +378,11 @@ impl ContactAvatarPlacements {
 		if placements.is_empty() {
 			return;
 		}
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			for placement in placements {
 				placement.session_changed(generation).await;
 			}
-		}));
+		});
 	}
 
 	/// Redraw every placement `product_id` holds for `owner`, after what that
@@ -440,17 +393,17 @@ impl ContactAvatarPlacements {
 			.lock()
 			.expect("contact avatar placements mutex poisoned")
 			.values()
-			.filter(|placement| placement.product.product_id == product_id)
+			.filter(|placement| placement.product.product_id.as_str() == product_id)
 			.cloned()
 			.collect::<Vec<_>>();
 		if placements.is_empty() {
 			return;
 		}
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			for placement in placements {
 				placement.redraw(owner).await;
 			}
-		}));
+		});
 	}
 
 	/// Redraw every placement for `owner` after their own disclosed profile
@@ -467,11 +420,11 @@ impl ContactAvatarPlacements {
 		if placements.is_empty() {
 			return;
 		}
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			for placement in placements {
 				placement.redraw(owner).await;
 			}
-		}));
+		});
 	}
 
 	/// Re-resolve handle placements after the host removes or blocks contacts.
@@ -486,10 +439,10 @@ impl ContactAvatarPlacements {
 		if placements.is_empty() {
 			return;
 		}
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			for placement in placements {
 				placement.contacts_changed().await;
 			}
-		}));
+		});
 	}
 }

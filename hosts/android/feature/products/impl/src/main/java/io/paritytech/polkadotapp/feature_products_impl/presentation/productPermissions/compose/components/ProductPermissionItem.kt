@@ -14,6 +14,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermissionStatus
+import io.paritytech.polkadotapp.feature_products_impl.presentation.permissionPrompt.compose.ownerName
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
@@ -57,7 +58,7 @@ internal fun ProductPermissionItem(
 private fun ProductPermission.displayName(): String {
     return when (this) {
         is ProductPermission.DeviceCapability -> stringResource(capability.nameRes())
-        is ProductPermission.AccountAccess -> targetProductId
+        is ProductPermission.AccountAccess -> targetProductId.value
         is ProductPermission.BalanceAccess -> stringResource(RCommon.string.product_permission_type_balance_access)
         is ProductPermission.UserIdentityAccess -> stringResource(RCommon.string.product_permission_type_user_identity_access)
         ProductPermission.ChatAuthority -> stringResource(RCommon.string.product_permission_type_chat_authority)
@@ -70,6 +71,7 @@ private fun ProductPermission.displayName(): String {
             }
             stringResource(RCommon.string.product_permission_type_allowance, account)
         }
+        is ProductPermission.NftPurseRead -> ownerName()
         is ProductPermission.RemotePermission.NetworkAccess -> domain
         is ProductPermission.RemotePermission.NetworkAccessSet -> domains.joinToString(", ")
         ProductPermission.RemotePermission.WebRtcAccess -> stringResource(RCommon.string.product_permission_type_webrtc)
@@ -95,6 +97,7 @@ private fun DeviceCapabilityType.nameRes(): Int = when (this) {
     DeviceCapabilityType.Clipboard -> RCommon.string.product_permission_capability_clipboard
     DeviceCapabilityType.Biometrics -> RCommon.string.product_permission_capability_biometrics
     DeviceCapabilityType.OpenUrl -> RCommon.string.product_permission_capability_open_url
+    DeviceCapabilityType.Motion -> RCommon.string.product_permission_capability_motion
 }
 
 @StringRes
@@ -106,6 +109,7 @@ private fun ProductPermission.descriptionRes(): Int = when (this) {
     ProductPermission.ChatAuthority -> RCommon.string.product_permission_chat_authority_description
     ProductPermission.ProfileDisclosure -> RCommon.string.product_permission_profile_disclosure_description
     is ProductPermission.StatementStoreAllowance -> RCommon.string.product_permission_allowance_description
+    is ProductPermission.NftPurseRead -> RCommon.string.product_permission_type_nft_purse_read_description
     is ProductPermission.RemotePermission.NetworkAccess -> RCommon.string.product_permission_type_network_access
     is ProductPermission.RemotePermission.NetworkAccessSet -> RCommon.string.product_permission_type_network_access
     ProductPermission.RemotePermission.WebRtcAccess,

@@ -32,7 +32,7 @@ use truapi_coinage::{
 };
 use zeroize::Zeroizing;
 
-use crate::subscription::Spawner;
+use crate::Spawner;
 
 mod codec;
 mod repositories;
@@ -284,7 +284,7 @@ impl HostCoinageStore {
 	{
 		let store = self.clone();
 		let (result_tx, result_rx) = futures::channel::oneshot::channel();
-		(self.spawner)(Box::pin(async move {
+		self.spawner.spawn(async move {
 			let result = async {
 				let mut published = store.checked_state().await?;
 				let mut candidate = published.clone();
@@ -312,7 +312,7 @@ impl HostCoinageStore {
 			// A canceled caller does not cancel the owned persistence task.
 			drop(store);
 			let _ = result_tx.send(result);
-		}));
+		});
 		result_rx.await.map_err(|_| StoreError::ExecutorStopped)?
 	}
 
@@ -346,7 +346,7 @@ impl HostCoinageStore {
 	pub async fn reauthenticate(&self) -> Result<(), StoreError> {
 		let store = self.clone();
 		let (tx, rx) = futures::channel::oneshot::channel();
-		(self.spawner)(Box::pin(async move {
+		self.spawner.spawn(async move {
 			let result = async {
 				let mut published = store.state.lock().await;
 				if !store.owner.poisoned.load(Ordering::Acquire) {
@@ -376,7 +376,7 @@ impl HostCoinageStore {
 			.await;
 			drop(store);
 			let _ = tx.send(result);
-		}));
+		});
 		rx.await.map_err(|_| StoreError::ExecutorStopped)?
 	}
 

@@ -19,15 +19,25 @@ import type {
   ProfilePlatform,
 } from "./generated/host-callbacks.js";
 
-/** Optional Contacts UI stays unsupported rather than confirming an empty selection. */
+/** Missing Contacts UI is unsupported, not a confirmed empty result. */
 export function contactsHostAdapter(
   host: ContactsPlatform | undefined,
 ): Required<ContactsPlatform> | undefined {
   if (host === undefined) return undefined;
+  if (
+    typeof host.pickContact === "function" &&
+    typeof host.contactUsernames === "function" &&
+    typeof host.pickContacts === "function" &&
+    typeof host.placeContactLabels === "function"
+  )
+    return host as Required<ContactsPlatform>;
   return {
     contacts: (lookup) => host.contacts(lookup),
     pickContact: (product) =>
       host.pickContact?.(product) ?? Promise.resolve({ tag: "Unsupported" }),
+    contactUsernames: (product) =>
+      host.contactUsernames?.(product) ??
+      Promise.resolve({ tag: "Unsupported" }),
     pickContacts: (product, selection) =>
       host.pickContacts?.(product, selection) ??
       Promise.resolve({ tag: "Unsupported" }),
@@ -191,11 +201,9 @@ export function coinageWalletHostAdapter(
 }
 
 /**
- * A profile host built before `presentContactProfile` still shows a contact's
- * profile: without it, the contact's reference is presented as
- * `presentProfile` would. Empty-profile feedback requires the contact callback.
- * Missing avatar placement draws nothing, matching the Rust platform default;
- * resolving does not promise that any avatar was rendered.
+ * Older hosts can present a shared reference through `presentProfile`. Empty
+ * feedback needs the contact callback. Missing avatar placement draws nothing,
+ * like the Rust default; resolving does not promise that an avatar was drawn.
  */
 export function profileHostAdapter(
   host: ProfilePlatform | undefined,

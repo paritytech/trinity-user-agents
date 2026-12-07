@@ -84,14 +84,14 @@ use futures_timer::Delay;
 use crate::{
 	host_logic::{
 		host_channel::{ChannelKey, KIND_PROFILE_REFERENCE, Pair, ProfileReference},
-		product_account::derive_identity_keypair,
 		statement_store::{
-			decode_signed_statement, parse_new_statements_result, sign_statement_fields,
+			decode_signed_statement, decode_verified_statement_data, parse_new_statements_result,
+			sign_statement_fields,
 			statement_fields_from_v01,
 		},
 	},
 	runtime::{
-		native_chat::NativeChatContext,
+		authority::AuthoritySession, native_chat::NativeChatContext,
 		profile::{read_disclosure_state, record_personal_received_reference},
 		statement_store_rpc,
 	},
@@ -144,7 +144,7 @@ pub(crate) async fn build(
 		// Nothing was ever disclosed; there is nothing to send or withdraw.
 		return Ok(Vec::new());
 	}
-	let signer = derive_identity_keypair(&context.entropy, &context.network_suffix)
+	let signer = context.entropy.derive_identity_keypair(&context.network_suffix)
 		.map_err(|error| format!("host channel signer: {error}"))?;
 	let secret = zeroize::Zeroizing::new(signer.secret.to_bytes());
 	let public = signer.public.to_bytes();
@@ -195,10 +195,11 @@ pub(crate) async fn publish(
 ) -> Result<usize, String> {
 	let mut sent = 0;
 	for (_, statement) in build(context, only).await? {
+		context.require_current().map_err(|_| "session changed".to_string())?;
 		context
 			.services
 			.statement_store
-			.submit(statement, "host channel")
+			.submit(&statement, "host channel")
 			.await
 			.map_err(|error| format!("host channel submit: {error:?}"))?;
 		sent += 1;
@@ -219,9 +220,9 @@ impl Drop for Receiver {
 }
 
 impl Receiver {
-	/// Whether this receiver serves `context`'s session.
-	pub(crate) fn serves(&self, context: &NativeChatContext) -> bool {
-		self.session == context.session.validation_id
+	/// Whether this receiver serves this activation.
+	pub(crate) fn serves(&self, session: &AuthoritySession) -> bool {
+		self.session == session.validation_id
 	}
 
 	/// Start receiving for `context`; the task ends when the session does.
@@ -229,9 +230,9 @@ impl Receiver {
 		let (abort, registration) = AbortHandle::new_pair();
 		let session = context.session.validation_id.clone();
 		let spawner = context.services.spawner.clone();
-		spawner(Box::pin(async move {
+		spawner.spawn(async move {
 			let _ = futures::future::Abortable::new(receive(context), registration).await;
-		}));
+		});
 		Self { session, abort }
 	}
 }
@@ -347,16 +348,23 @@ async fn handle_page(
 		let Some(data) = statement.data.as_deref() else {
 			continue;
 		};
-		// The seal is the authentication: what does not open is not the peer's.
+		// Both peers can open this pair's ciphertext. The proof binds direction,
+		// otherwise a statement echoed by the store looks like the peer's own share.
 		let Ok(message) = pair.open(data) else {
 			tracing::debug!(peer = %hex::encode(&peer[..4]), "host channel statement did not open");
 			continue;
 		};
+		if decode_verified_statement_data(&bytes, Some(*peer)).is_err() {
+			continue;
+		}
 		let Some(Ok(reference)) = ProfileReference::from_message(&message) else {
 			continue;
 		};
 		let now = current_unix_secs().saturating_mul(1000);
 		let _gate = context.services.profile_state_gate.lock().await;
+		if context.require_current().is_err() {
+			return;
+		}
 		match record_personal_received_reference(
 			&*context.services.platform,
 			owner,
@@ -389,13 +397,14 @@ async fn handle_page(
 mod tests {
 	use super::*;
 	use crate::{
+		Spawner,
+		host_logic::root_entropy::RootEntropy,
 		platform::HostInfo,
 		runtime::{
-			authority::AuthoritySession,
-			profile::{Disclosure, received_reference, write_disclosure},
 			services::RuntimeServices,
+			profile::{Disclosure, received_reference, write_disclosure},
 		},
-		test_support::{StubPlatform, new_statements_frame, subscribe_ack_frame},
+		test_support::{StubPlatform, new_statements_frame, subscribe_ack_frame, test_stack},
 	};
 	use futures::{
 		executor::{LocalPool, block_on},
@@ -417,6 +426,7 @@ mod tests {
 	}
 
 	struct Host {
+		seed: u8,
 		context: NativeChatContext,
 		platform: Arc<StubPlatform>,
 		identity: [u8; 32],
@@ -428,18 +438,19 @@ mod tests {
 			chain_connect_error: Some("host channel test has no RPC"),
 			..Default::default()
 		});
-		host_on(seed, platform, Arc::new(|_future| {}), GENESIS)
+		host_on(seed, platform, Spawner::with_test_scheduler(|_| {}), GENESIS)
 	}
 
 	fn host_on(
 		seed: u8,
 		platform: Arc<StubPlatform>,
-		spawner: crate::subscription::Spawner,
+		spawner: Spawner,
 		genesis: [u8; 32],
 	) -> Host {
-		let identity = [seed; 32];
+		let entropy = Arc::new(RootEntropy::new([seed; 16]));
+		let identity = entropy.derive_identity_keypair("dot").unwrap().public.to_bytes();
 		let context = NativeChatContext {
-			services: RuntimeServices::with_chat_platform(
+			services: RuntimeServices::with_platforms(
 				platform.clone(),
 				HostInfo {
 					name: "host channel test".into(),
@@ -447,28 +458,26 @@ mod tests {
 					version: None,
 					platform: HostPlatform::Unknown,
 				},
-				genesis,
-				[3; 32],
-				[4; 32],
+				test_stack("dot", genesis, [3; 32], [4; 32]),
 				spawner,
 				None,
 				None,
 			),
 			session: AuthoritySession {
-				public_key: identity,
+				public_key: [seed; 32],
 				identity_account_id: Some(identity),
 				lite_username: None,
 				full_username: None,
 				validation_id: vec![seed],
 			},
-			entropy: zeroize::Zeroizing::new(vec![seed; 16]),
+			entropy,
 			session_valid: Arc::new(|| true),
 			chat_session_granted: Arc::new(|_| false),
-			network_suffix: "test".into(),
+			network_suffix: "dot".into(),
 			genesis_hash: genesis,
 			coinage_instance_id: None,
 		};
-		Host { context, platform, identity }
+		Host { seed, context, platform, identity }
 	}
 
 	/// Both hosts hold each other's bootstrap.
@@ -533,9 +542,9 @@ mod tests {
 	}
 
 	impl RpcExecutor {
-		fn spawner(&self) -> crate::subscription::Spawner {
+		fn spawner(&self) -> Spawner {
 			let tasks = self.tasks.clone();
-			Arc::new(move |task| tasks.lock().push(task))
+			Spawner::with_test_scheduler(move |task| tasks.lock().push(task))
 		}
 
 		fn settle(&mut self) {
@@ -570,7 +579,7 @@ mod tests {
 		genesis: [u8; 32],
 	) -> Host {
 		host_on(
-			host.identity[0],
+			host.seed,
 			Arc::new(StubPlatform {
 				local_storage: host.platform.local_storage.clone(),
 				rpc_responses: responses,
@@ -678,6 +687,21 @@ mod tests {
 		assert_direct_reference(&bob, alice.identity, None);
 	}
 
+	#[test]
+	fn direct_receiver_does_not_record_its_own_share_as_the_peers() {
+		let alice = host(0x0a);
+		let bob = host(0x0b);
+		block_on(bootstrapped(&alice, &bob));
+		block_on(disclose(&bob, REFERENCE, vec![alice.identity]));
+		let echoed = published(&bob, alice.identity);
+		let bob = receive_after_reopen(&bob, vec![echoed]);
+		assert_eq!(block_on(held(&bob, alice.identity)), None);
+
+		block_on(disclose(&alice, REFERENCE, vec![bob.identity]));
+		let bob = receive_after_reopen(&bob, vec![published(&alice, bob.identity)]);
+		assert_direct_reference(&bob, alice.identity, Some(REFERENCE));
+	}
+
 	/// Preserve a real signature while putting a different pair's ciphertext on the
 	/// watched topic. Topic routing alone must not authorize a reference.
 	fn retarget(host: &Host, bytes: &[u8], topic: [u8; 32]) -> Vec<u8> {
@@ -690,7 +714,7 @@ mod tests {
 			topics: vec![topic],
 			data: statement.data,
 		}).unwrap();
-		let signer = derive_identity_keypair(&host.context.entropy, &host.context.network_suffix).unwrap();
+		let signer = host.context.entropy.derive_identity_keypair(&host.context.network_suffix).unwrap();
 		sign_statement_fields(signer.secret.to_bytes(), signer.public.to_bytes(), fields).unwrap().encode()
 	}
 
@@ -810,7 +834,7 @@ mod tests {
 				data: tampered.data.clone(),
 			})
 			.unwrap();
-			let signer = derive_identity_keypair(&mallory.context.entropy, "test").unwrap();
+			let signer = alice.context.entropy.derive_identity_keypair(&alice.context.network_suffix).unwrap();
 			let resigned =
 				sign_statement_fields(signer.secret.to_bytes(), signer.public.to_bytes(), fields)
 					.unwrap()

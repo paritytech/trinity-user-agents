@@ -38,6 +38,8 @@ additionally distributed as a GitHub release asset. Two scripts split the lifecy
 
 A consumer pins the plain semver tag, not the `@parity/ios-host@<version>` one, which SwiftPM cannot see:
 
+Product identifiers use `ProductId`, an immutable Swift value initialized through the Rust parser. Construct one with `try ProductId("chat.dot")`; use `rawValue` only at string serialization and display boundaries. `Codable` preserves the string wire format.
+
 ```swift
 .package(url: "https://github.com/paritytech/trinity-user-agents", exact: "0.12.0")
 ```
@@ -64,28 +66,23 @@ binding for every UniFFI-exposed type. It runs on Linux, so it never compiles
 Swift.
 
 The hand-written conformers in `TrUAPIHost.swift` and `Tests/` are covered by
-the `iOS package (Swift + WebKit)` job instead, which builds a simulator-only
-debug XCFramework from the pull request source, compiles the package tests,
-and runs the network permission suite in WKWebView. It is path-filtered to pull requests touching `ios/`, `Package.swift`, the
-`Makefile`, `js/container/`, or any of the crates the bindings are generated
-from (`truapi`, `truapi-provider`); the
-filter has to name them explicitly, since a protocol change no longer shows up
-as an `ios/` diff.
+the `TrUAPIHost package (Swift + WebKit)` job instead, which compiles the
+package tests against the iOS core the app jobs share, built from the pull
+request source or reused from main when its inputs match, and runs the network
+permission suite in WKWebView. It runs on pull requests touching any input the
+`swift` package in `.github/hosts.json` names, among them `ios/`,
+`Package.swift`, `js/container/` and every crate the bindings are generated
+from, which the list has to name explicitly, since a protocol change no longer
+shows up as an `ios/` diff.
 The Android host job compiles `TrUAPIHost.kt` against generated bindings;
-the separate iOS CI workflow builds and tests the embedding app.
+CI's `iOS app` job, `ios-app.yml`, builds and tests the embedding app.
 
 Run `rebuild.sh` after changing anything host-visible — the `NativeTrUApiHostRuntime` or `NativeProductExecution` methods, `HostCallbacks`, the native mirror types in `rust/crates/truapi/src/native*`, or `js/container/src` — to refresh your local build outputs. Nothing to commit: CI regenerates them. To publish from a release PR, add `@parity/ios-host <version>` to its `release:` title. After the release commit passes CI, the release workflow rebuilds and simulator-tests the XCFramework on macOS, uploads it, cuts the `<version>` tag, and opens the `Package.swift` follow-up pull request only after the asset is live. `publish.sh` remains available for an ad hoc manual release.
 
 For local iteration without publishing, set `TRUAPI_USE_LOCAL_BINARY=1` so the root `Package.swift` builds against
 `Binaries/` directly.
 
-The embedding app implements `HostBridge` (defined in `TrUAPIHost.swift`): navigation, push, permissions, auth state,
-scoped + core storage, chain JSON-RPC, confirmations, preimage, theme, feature support, and the served chain set.
-UI-decision callbacks are `async` and awaited by the Rust core. `HostCallbackAdapter` translates it to the
-UniFFI-generated `HostCallbacks` protocol; `TrUAPIHostRuntime` and each product execution retain their own adapter.
-Conform to `HostBridge` rather than to the generated protocol: its extension defaults the optional callbacks, so a newly
-added one does not break the build. Storage arrives as the `storage` and `coreStorage` sub-objects, which the adapter
-flattens.
+The embedding app implements `HostBridge` (defined in `TrUAPIHost.swift`): navigation, push, permissions, auth state, scoped + core storage, chain JSON-RPC, confirmations, preimage, theme, and feature support. UI-decision callbacks are `async` and awaited by the Rust core. `HostCallbackAdapter` translates it to the UniFFI-generated `HostCallbacks` protocol; `TrUAPIHostRuntime` and each product execution retain their own adapter. Conform to `HostBridge` rather than to the generated protocol: its extension defaults the optional callbacks, so a newly added one does not break the build. Storage arrives as the `storage` and `coreStorage` sub-objects, which the adapter flattens.
 
 The default `currentLocale` includes the system BCP 47 language tag and actual time-zone identifier. `localizeTimestamps` uses Foundation to format each instant in the requested language and zone, including historical daylight-saving offsets; grouping keys are always Gregorian `YYYY-MM-DD`. Product executions observe system locale and time-zone changes and remove those observers on close. Hosts with an in-app language picker override `currentLocale` and call `notifyLocaleChanged` when that selection changes, preserving the actual time zone. Direct users of generated callbacks must implement `localizeTimestamps`, either supplying a formatter or throwing `HostRejection.Rejected` when conversion is unavailable.
 
@@ -106,14 +103,27 @@ manifest containing its URL and checksum, and builds that tag from a clean clone
 manifest PR to keep `main` current. SPM pins the resolved revision in the app's `Package.resolved`; update it with
 File > Packages > Update in Xcode or `xcodebuild -resolvePackageDependencies` after the tag is published.
 
-`HostRuntimeConfig.networkSuffix` is required. Supply the bare TLD (`dot`, `paseo`, or `testnet`) from the same network
-configuration used by onboarding and the People/Bulletin genesis hashes. It must match the People chain's
-`NetworkSuffix.NetworkSuffix`. Include this configuration update in the embedding app's package upgrade.
+`HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
+as a `BundledStack`:
 
-`HostRuntimeConfig.coinageInstanceId` is optional for legacy Coinage runtimes and required for instance-scoped Coinage
-operations. Supply the same trusted asset instance as the app's native Coinage service (`AppConfig.Coinage.instanceId`
-in Polkadot App). Do not substitute the main-purse derivation identifier. Omission fails closed on instance-scoped
-runtimes. The UniFFI record appends this field; rebuild bindings and native libraries together with the wrapper.
+- `pointer` is the stack's link, `polkadotapp://stack?key=0x…&url=…`. It must
+  carry a key.
+- `descriptor` is the signed descriptor the build bundles, byte for byte as
+  served. The core verifies it under the pointer's key.
+- `allowsReservedValues` is true only in a Polkadot or Polkadot-fork build.
+  Without it the core refuses a stack that uses Polkadot's genesis hashes or the
+  `dot` TLD.
+
+The core takes every chain it uses from the descriptor, and answers products'
+chain info queries from its `chains` and `network`. The descriptor's TLD is the
+one the wallet's reserved identities derive under. An invalid stack makes
+`TrUAPIHostRuntime(bridge:runtimeConfig:)` throw
+`NativeRuntimeConfigError.Invalid(reason:)`. Include this configuration update
+in the embedding app's package upgrade.
+
+An explicit `HostRuntimeConfig.coinageInstanceId` must match the Coinage instance in the signed stack, if present.
+If the stack has no Coinage instance, supply the same trusted asset instance as the app's native Coinage service,
+not the main-purse derivation identifier. Rebuild the bindings and native libraries together with the wrapper.
 
 Pass an existing native wallet as `nativeWallet:` when constructing `TrUAPIHostRuntime`. The separate
 `NativeCoinageHost` protocol contains only `nativeCoinage(request:)`; it is not part of `HostBridge` or product
@@ -134,13 +144,6 @@ native Coinage ledger. `UserDataModel49Chat` follows the Chat migration path, av
 schema that would discard its custody records. Qualify migration from both version-53 stores on iOS
 before release; the Swift migration tests cover their distinct persisted fields.
 
-`HostRuntimeConfig.assetHubChainGenesisHash` is required. Supply the Asset Hub genesis hash from the same network
-configuration, as 32 bytes. Product manifests are read from the dotNS contracts deployed there, so it is what makes a
-`trustedProducts` grant resolvable: without a usable value no manifest resolves, so every cross-product grant not
-already cached is refused, and the refusal is indistinguishable from the other product having granted nothing. Pass 32
-zero bytes only to declare deliberately that this host has no Asset Hub. Include this configuration update in the
-embedding app's package upgrade.
-
 Run the package tests in their UIKit host on an iOS simulator using Xcode 16.3 or newer (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `target/tools`, generates the project, and selects an available simulator. CI waits for that simulator to finish booting before compiling the test host. This completes OS boot, not WebKit's lazy auxiliary-process startup.
 
 ```bash
@@ -154,8 +157,9 @@ The separation is necessary even on the prebooted device: [a cold iOS 18.5 CI ru
 
 ## Chat
 
-A host serving the Chat modality implements `ChatHostBridge` and opens the execution with `ProductExecutionKind.chat`.
-Hosts without it pass nothing and Chat calls answer unsupported.
+A host serving the Chat modality implements `ChatHostBridge` and opens the
+execution with `ExecutableKind.worker`. Hosts without it pass nothing and
+Chat calls answer unsupported.
 
 ```swift
 // Called from a shared dispatch pool, so the backing store must be
@@ -198,10 +202,7 @@ let runtime = try TrUAPIHostRuntime(
     bridge: bridge,
     runtimeConfig: HostRuntimeConfig(
         hostName: "My Chat Host",
-        peopleChainGenesisHash: peopleChainGenesisHash,   // exactly 32 bytes
-        bulletinChainGenesisHash: bulletinChainGenesisHash,
-        assetHubChainGenesisHash: assetHubChainGenesisHash,
-        networkSuffix: "dot",
+        stack: bundledStack,
         databaseDirectory: databaseDirectory // existing app-private directory, excluded from backups
     )
 )
@@ -210,7 +211,7 @@ try runtime.activateLocalSession(secret: secret)
 
 let execution = try runtime.openProductExecution(
     bridge: bridge,
-    configuration: ProductExecutionConfig(productId: "chat.dot", executionKind: .chat),
+    configuration: ProductExecutionConfig(productId: try ProductId("chat.dot"), executionKind: .worker),
     chat: MyChatBridge(store: store)
 )
 let endpoint = try execution.startWsBridge()
@@ -232,51 +233,63 @@ untrusted: they may name a message in another room, or one that never existed.
 
 ## Pocket
 
-A host with a Pocket surface owns the card collection and implements `PocketHostBridge`, passed as `pocket:` to
-`openProductExecution`. Pocket is reachable only from a Worker execution with an active session, so a product on a
-signed-out host is denied before the bridge is consulted. Hosts without the bridge pass nothing and Pocket calls answer
-unsupported.
+The core keeps the Pocket collection in its database: the cards in the Pocket
+and the newest face of each. Products reach it only from a Worker execution
+with an active session. The host lists the cards it pins in
+`HostRuntimeConfig.pinnedPocketCards` and reads and edits the collection on the
+runtime.
 
 ```swift
-final class MyPocketBridge: PocketHostBridge, @unchecked Sendable {
-    private let store: PocketStore
-
-    init(store: PocketStore) { self.store = store }
-
-    // `privileged` marks a card this host pinned, which the product sees and
-    // cannot remove.
-    func listCards() throws -> [PocketCard] { store.cards() }
-
-    // Decide and remove together so a card cannot be pinned in between.
-    func removeCard(cardId: String) throws -> NativePocketRemoval {
-        store.removeIfRemovable(cardId)
-    }
-}
-
-let execution = try runtime.openProductExecution(
-    bridge: bridge,
-    configuration: ProductExecutionConfig(productId: "game.dot", executionKind: .worker),
-    pocket: MyPocketBridge(store: pocketStore)
+let config = HostRuntimeConfig(
+    // ...
+    pinnedPocketCards: [PinnedPocketCard(productId: try ProductId("peopl.paseo"), cardId: "humanity", title: "Humanity")]
 )
 
-// Pocket needs an active session too: without `activateLocalSession` every
-// Pocket call answers denied, whatever this bridge holds.
+// Every card, pinned first, now and after each change.
+for try await cards in runtime.pocketCards() { show(cards) }
 
-// Republish after the host's own collection changes.
-execution.notifyPocketCardsChanged(cards: pocketStore.cards())
+// A card the user approved, with the face they approved it by.
+try await runtime.addPocketCard(productId: "game.dot", cardId: "loyalty", title: "Loyalty", face: face)
+let removal = try await runtime.removePocketCard(productId: "game.dot", cardId: "loyalty")
+let kept = try await runtime.pocketCardFace(productId: "game.dot", cardId: "loyalty")
 ```
 
-A card's face does not cross this bridge. The host keeps each card's newest face itself: that is what the card shows
-while the worker is down, and at cold start before the worker answers.
+The core keeps the newest face of a card from every Pocket card render, so a
+card has one to show while its worker is down and at cold start.
 
-On the execution: `publishChatAction` delivers a user's action back to the product, buffering up to 64 before it
-subscribes; `notifyChatRoomsChanged` republishes the room list; `render` returns a stream of `RendererNode` trees for
-one render context; `publishRendererAction` delivers a renderer action back to the product; and `sessionChatIdentityKey`
-reads the session's X25519 chat identity private key, which must not be logged or persisted. An open render stream is
-one worker reference the core holds on the product's behalf; the transition it causes arrives on the runtime bridge's
-`workerDemandChanged`, never on the execution's. Two rules the core cannot check are the host's to keep: send a render
-context only for a surface the product's manifest `includes`, and publish a renderer action only from the current tree
-of an open render stream.
+## Materials
+
+With `HostRuntimeConfig.materialsEnabled`, the core resolves the `Materials`
+nodes of any tree: for each, in order, whether it loads, draws its layers (each with
+its Metal shaders and where each value and texture goes) or draws plain and
+why. Resolve a saved face or a preview on the runtime, and a body a product
+rendered on its execution, which also reports what falls back to the product.
+
+```swift
+let resolution = execution.resolveMaterials(tree: face, context: .pocketCard(cardId: "loyalty"), floatFilterable: false)
+for await materials in resolution.resolved { draw(materials) }
+
+// A shader that did not compile, or an image argument that could not be used.
+resolution.report(node: 0, material: id, reason: .unsupported)
+let reason = checkMaterialImage(bytes: image)
+let noise = materialNoise(seed: materials.noiseSeed)
+```
+
+Start resolving a new tree before cancelling the old one, so the materials
+they share keep their fetch.
+
+On the execution: `publishChatAction` delivers a user's action back to the
+product, buffering up to 64 before it subscribes; `notifyChatRoomsChanged`
+republishes the room list; `render` returns a stream of `RendererNode` trees
+for one render context; `publishRendererAction` delivers a renderer action
+back to the product; and `sessionChatIdentityKey` reads the session's X25519
+chat identity private key, which must not be logged or persisted. An open
+render stream is one worker reference the core holds on the product's behalf;
+the transition it causes arrives on the runtime bridge's
+`requestWorkerTransition`, never on the execution's. Two rules the core
+cannot check are the host's to keep: send a render context only for a surface
+the product's manifest `includes`, and publish a renderer action only from the
+current tree of an open render stream.
 
 The runtime answers other devices pairing with it: `notifyPairingAllowanceAllocation(deeplink:)` and
 `notifyPairingFailed(announced:reason:)` are the two notices a peer gets before the answer,
@@ -312,6 +325,19 @@ resumed pairing reports nothing, so the host keeps its own record of which devic
 the thread answering the handshake, so hand the device off rather than announcing it inline. Defaults to a no-op for a
 host that answers no pairing.
 
+`currentInstallation()` on the runtime bridge returns the 32-byte id of the
+current app installation, the one the host registers for recovery. NFT purse
+item keys are derived under it. Defaults to a rejection, which fails
+`createItems`.
+
+`encryptedStorageRead(key:)`, `encryptedStorageWrite(key:value:)` and
+`encryptedStorageDelete(key:)` on the runtime bridge keep values encrypted at
+rest and out of backups, such as Keychain items with a `ThisDeviceOnly`
+accessibility. The core stores secrets there that its database must not hold. A
+missing key reads as `nil`; throw when the store cannot be read or a value no
+longer decrypts. Deleting a missing key succeeds. Defaults to a rejection,
+which turns off the features that need it.
+
 `durableWorkChanged(pending:)` on the runtime bridge reports whether the core
 has durable transactions still awaiting a verdict, starting with the state it
 finds at launch. While it is `true`, schedule a background task (a
@@ -344,7 +370,7 @@ final class MyGameBridge: GameHostBridge, @unchecked Sendable {
 
 let execution = try runtime.openProductExecution(
     bridge: bridge,
-    configuration: ProductExecutionConfig(productId: "dim2.dot", executionKind: .worker),
+    configuration: ProductExecutionConfig(productId: try ProductId("dim2.dot"), executionKind: .worker),
     game: MyGameBridge(reminders: reminderStore)
 )
 ```
@@ -356,6 +382,92 @@ allows one and delivers an ordinary notification otherwise, may add the game to
 the user's calendar, keeps the reminder across app kill and device reboot, and
 drops it once the game has started. A `scheduleReminder` that throws reaches
 the product as a host failure carrying its reason.
+
+## Funding
+
+A host with a funding overlay implements `FundingHostBridge` and installs it
+once with `runtime.setFunding(_:)`, before opening any product execution.
+Without it, Funding calls answer unsupported. Products and the host's own
+Balance card reach the same overlay: the card opens a session with
+`openFunding(direction:amount:)`, a product with its own Funding request, and
+either way the core calls `presentFunding`.
+
+The core owns the sessions and keeps what the host draws. It calls
+`fundingChanged(intent:kind:)` whenever something changes, and the host reads
+the new state back: `fundingSession(intent:)` and `fundingProgress(intent:)`
+for `.session`, `fundingOptions(intent:)` for `.options` and
+`fundingQuotes(intent:)` for `.quotes`. Before `presentFunding` is called, the
+session's options name its providers and the rails, asset and tokens a
+selection can use. While `presentFunding` waits, the session is live:
+report the user's rail, asset, network, country and currency with
+`selectFundingOptions(intent:selection:)` whenever one changes, price it
+with `getFundingQuote(intent:amount:)` on that selection (the quote list carries the request id the
+call returned, `pending` rows first, and once every provider answered without
+a quote, the reason they gave and what it says about the amount; the core asks
+again every minute, each row keeping its answer until the provider answers
+again, until the session is handed over or the overlay closes, and a new
+`getFundingQuote` replaces the ask), hand it to the chosen provider with
+`selectFundingProvider(intent:providerId:quoteId:)`, and only then answer
+`.started`. Answering `.dismissed` discards the session. A provider that needs
+one of its own screens asks first through `providerFrameRequested`; the core
+calls `presentProviderFrame` only once the host opened it with
+`openProviderFrame(intent:)`, at once while the user looks at the session or
+after a tap on a notice, and `fundingFrameWaiting(intent:)` says whether one
+still waits, so the notice can be shown again after redrawing. Whether the session
+waits on a transfer the user makes outside the frame is on its progress
+(`awaitsUserTransfer`). It is answered `.closed` when the screen closed itself or the core
+closed it because the payment moved, `.dismissed` when the user closed it and
+`.returned(url:)` when the page navigated to the request's `return_url`.
+
+`startFundingWhenQuoted(intent:requestId:)` hands the session to the best quote
+once every provider answered, until `cancelFundingAutoStart(intent:)`, a new ask
+or another selection. `fundingAmountIssue(intent:amount:spendable:)` says what
+is wrong with an amount for the selection, and `fundingAvailable()` whether any
+provider is offered, read again on `.providers`.
+
+`fundingEntries()` lists every session the core announced with its progress,
+`fundingHistory()` the ended ones as summaries, each with how it ended in
+`ended`, and `fundingSummary(intent:)` one of them. `fundingSessionOpen(intent:)`
+says whether a session's overlay can be shown again. Ended sessions keep being
+handed over on each resume until the host records each with
+`acknowledgeFundingSession(intent:)`, which it calls only while the history is
+on screen. `setFundingProviderConfig(publishedNames:)` lists the providers the
+remote configuration names, without a TLD, on every refresh; amounts cross as decimal strings of CASH units. Free functions hold
+the rules both apps share: the `fundingPage*` checks
+for a provider's page, `productSource(...)` and `archiveFile(...)` for where a
+product runs from and which file answers a request, and
+`fundingResumePending(databaseDirectory:)` for starting the core at launch.
+
+## Payments
+
+A host with a wallet serves top-ups, payments and the spendable balance by
+installing `TopUpHostBridge`, `PaymentHostBridge` and `BalanceHostBridge` once
+on the runtime, before any product opens. A runtime without one answers the
+matching calls `Unsupported`.
+
+```swift
+runtime.setTopUp(wallet)
+runtime.setPayments(wallet)
+runtime.setBalance(wallet)
+
+// While the core follows an id or the balance:
+runtime.notifyTopUpStatus(productId: productId, id: id, status: .claiming)
+runtime.notifyPaymentStatus(productId: productId, id: id, status: .completed)
+runtime.notifyBalance(available: "1500000000")
+```
+
+The core checks the session, the source keys, a positive amount and the
+product's balance access, so the host never prompts for balance access. A
+payment the balance cannot cover throws `HostPaymentError.InsufficientBalance`,
+which the core turns into `Rejected` for a product without balance access. The
+balance is what a payment can spend now, as a decimal string of CASH units.
+
+The core decides which ids to follow. It calls `followTopUp`,
+`followPayment` and `followBalance`, and the host follows its engine's stream,
+pushing what it reports through `notifyTopUpStatus`, `notifyPaymentStatus` and
+`notifyBalance` until the call returns. The core keeps the latest status per
+id, relays it to the products following that id and cancels the call once it
+has a final status.
 
 ## Architecture
 
@@ -375,7 +487,7 @@ the product as a host failure carrying its reason.
                    Product execution
 ```
 
-The bootstrap supplies the execution endpoint to the shared container, which consumes and removes `window.__truapi_localhost` before product scripts run. The container creates one SDK connection for public calls and private permission checks, then exposes its public client through `window.__HOST_API_CLIENT__`. The Rust core handles the wire protocol directly. Outbound responses and host-side capability callbacks (`navigateTo`, `pushNotification`, `cancelNotification`, `devicePermission`, `setExpandedCardFaceShown`, `remotePermission`, `authStateChanged`, core storage, chain JSON-RPC, confirmations, preimage, theme, `featureSupported`, `storage`) reach the embedder through `HostCallbacks`.
+The bootstrap supplies the execution endpoint to the shared container, which consumes and removes `window.__truapi_localhost` before product scripts run. The container creates one SDK connection for public calls and private permission checks, then exposes a frame channel over it through `window.__HOST_API_TRANSPORT__`. The product's SDK builds its own client over that channel, so frames are encoded by the `@parity/truapi` the product ships. The Rust core handles the wire protocol directly. Outbound responses and host-side capability callbacks (`navigateTo`, `pushNotification`, `cancelNotification`, `devicePermission`, `setExpandedCardFaceShown`, `setExpandedCardBackShown`, `remotePermission`, `authStateChanged`, core storage, chain JSON-RPC, confirmations, preimage, theme, `featureSupported`, `storage`) reach the embedder through `HostCallbacks`.
 
 ## Permissions split
 
@@ -399,49 +511,52 @@ consume temporary grants. The shared container authorizes each `getUserMedia` ca
 later microphone denial or native capture failure does not restore the camera grant. The returned stream remains usable
 until stopped; another capture requires new authorization.
 
-The container enforces product consent, while native media delegates resolve OS permission without consuming product
-consent again. An OS grant does not establish product consent. This boundary requires the container to run before
-product code in every frame, with its native methods and prototypes locked. SPA and Chat install it at document start.
-Authorization uses a private transport and response handler with captured browser primitives, so replacing public SDK
-replies, collection methods or Promise methods cannot approve a pending capture.
+Motion has no container gate: WebKit consults its `requestDeviceOrientationAndMotionPermissionFor` delegate only during the product's user gesture, which a round trip through the container would lose. The embedder's delegate answers it with `TrUAPIProductExecution.authorizeDevicePermission(.motion)`, which resolves the saved decision, consumes a one-use grant, or prompts. WebKit caches the answer per origin in the web view's data store and offers no API to clear it, so within one app launch a product's first motion answer also applies to later requests.
+
+The container enforces product consent, while native media delegates resolve OS permission without consuming product consent again. An OS grant does not establish product consent. This boundary requires the container to run before product code in every frame, with its native methods and prototypes locked. SPA and Chat install it at document start. Authorization uses a private transport and response handler with captured browser primitives, so replacing public SDK replies, collection methods or Promise methods cannot approve a pending capture.
 
 ### Native settings and legacy consumers
 
 Use the same runtime supplied by the app's `ServiceCoordinator`, not a second runtime or a settings-owned permission store:
 
 - `permissionAuthorizationProducts()` and `permissionAuthorizations(productId:)` enumerate existing persisted core keys and return canonical `{ request, status }` records. Implement `HostCoreStorageBackend.keys()` over the actual core namespace; the default throws unsupported, never an empty successful snapshot.
-- `importPermissionAuthorizations(productId:entries:)` atomically fills only missing entries. Existing native grants, denials, and reset tombstones win over old legacy rows. Keep legacy-only permission types in their existing repository. Preserve exact multi-domain request identity rather than flattening a bundle denial into singleton denials.
+- `importPermissionAuthorizations(productId:entries:)` atomically fills only missing entries. Existing native grants, denials, and reset tombstones win over old legacy rows. Preserve exact multi-domain request identity rather than flattening a bundle denial into singleton denials.
 - `setPermissionAuthorizationStatus(productId:request:status:)` is the explicit settings mutation. Await success before acknowledging removal; show failures while the settings view is still present. `.notDetermined` persists a reset tombstone, permits a future prompt, invalidates pending and one-time grants, and closes affected product executions.
 - Legacy prompt consumers capture `try permissionAuthorizationRevision(productId:)` **before** prompting and commit persistent answers with `setPermissionAuthorizationStatusIfCurrent(..., revision:)`. A false result rejects a stale answer. Temporary legacy grants carry that same revision and are ignored after revocation.
-- Every `HostBridge` implements `permissionAuthorizationsChanged(productId:)`. The process bridge forwards it to settings subscriptions. Shell runtimes inspect `execution.isClosed()` on this notification and tear down the affected WebView/engine and live media; an ordinary grant must not tear down an open execution.
+- Implement `permissionAuthorizationsChanged(productId:)` on the process `HostBridge` and forward the typed product ID to settings subscriptions. Shell runtimes inspect `execution.isClosed()` on this notification and tear down the affected WebView/engine and live media; an ordinary grant must not tear down an open execution.
 
 In the iOS app, Chat and Pocket share a worker rather than owning separate engines. `TrUAPIWorkerManager` observes the actual worker execution and removes its published execution, stops Pocket forwarding, and disposes the worker engine and chain connections on revocation. The observer is tied to that worker's boot identity so a delayed closure cannot tear down a replacement. A worker closed while starting must not resume into product code.
 
-The iOS app merges canonical decisions with legacy-only rows both in per-product settings and the apps-with-permissions list. Permission switches remain on and navigation is held while revocation is pending; storage or notification-cancellation errors remain visible and can be retried. Scope remains the existing product/request scope (including bare product labels for account-access decisions), not an account-specific grant.
+The iOS app reads canonical decisions after importing legacy rows, both in per-product settings and the apps-with-permissions list. Permission switches remain on and navigation is held while revocation is pending; storage or notification-cancellation errors remain visible and can be retried. Account-access decisions use product subtree scope, not an account-specific grant.
 
 ## SSO session handling
 
-`TrUAPIHostRuntime` exposes two methods for wallet-owned SSO sessions. Meaningful request answering requires
-`activateLocalSession` to have been called first; `prepareDisconnectRequest` needs no session.
+An externally owned SSO transport calls `openSsoService` for each peer with its own statement-account and encryption public keys. Rust verifies both against the active wallet and binds the returned service to that activation. Locking or reactivating the wallet invalidates the binding, including reactivation with the same secret.
 
 ```swift
-func handleSsoRequest(message: Data) async throws -> SsoRequestOutcome
-func prepareDisconnectRequest() -> Data
+let service = try runtime.openSsoService(
+    ownStatementAccountId: statementAccountId,
+    ownEncryptionPublicKey: encryptionPublicKey
+)
 ```
 
-`handleSsoRequest(message:)` takes one SCALE-encoded `RemoteMessage` exactly as decrypted from the statement-store
-session and routes it through the Rust core. The returned `SsoRequestOutcome` is the generated UniFFI enum (no Swift
-mirror):
+Retain one generated service per authenticated peer. Before queueing each decrypted SCALE message, call `service.handleSsoControl(message:)`: a non-nil outcome handles the message immediately, allowing Cancel to reach a running request. Queue only nil results, in arrival order, for `service.handleSsoRequest(message:)`. Both calls use the same service and withdrawal state. Malformed messages throw.
 
-- `.response(message:)` — SCALE-encoded reply; post it back over the same session.
+The generated `SsoRequestOutcome` distinguishes these results:
+
+- `.response(message:)`: SCALE-encoded reply to post over the same authenticated transport, including not-connected errors after wallet replacement.
 - `.disconnected`: the peer ended the session; tear down its transport and records.
 - `.ignored`: nothing to post.
 
-Confirmation-gated requests suspend on `confirmUserAction` or `confirmPermission`, so `handleSsoRequest` can take
-arbitrarily long. Always call it from a `Task`, never the main thread.
+Confirmation-gated requests suspend on `confirmUserAction` or `confirmPermission`. Release each service with its peer transport. An invalid binding cannot be reused after wallet activation; recreate the coordinator and verify its transport keys again.
 
-`prepareDisconnectRequest()` returns the SCALE-encoded `Disconnected` message to post when the wallet is ending the
-session. Posting and record cleanup (host entry, device record, device-removed broadcast) stay with the wallet.
+`runtime.prepareDisconnectRequest()` builds the SCALE-encoded `Disconnected` message without requiring an active wallet. Posting and record cleanup stay with the host.
+
+## Device encryption key
+
+The core keeps this device's X25519 encryption key. Chat and device sync encrypt with `deviceEncryptionKey()`, and `SessionUiInfo.deviceEncPublicKey` carries its public key on every `AuthState.connected`. The core generates the key on first read.
+
+A host that announced a key of its own before the core kept one passes it as `HostRuntimeConfig.deviceEncryptionKey`. The core adopts it before the local session activates, so contacts addressing that key stay reachable, and the host can delete its own copy once the runtime is built.
 
 ## Statement-store allowance renewal
 
@@ -580,7 +695,7 @@ final class MyBridge: HostBridge, @unchecked Sendable {
 
     func onCoreLog(marker: String, detail: String) { /* log */ }
 
-    func permissionAuthorizationsChanged(productId: String) {
+    func permissionAuthorizationsChanged(productId: ProductId) {
         NotificationCenter.default.post(
             name: Notification.Name("ProductPermissionAuthorizationsChanged"),
             object: productId
@@ -662,16 +777,16 @@ final class MyBridge: HostBridge, @unchecked Sendable {
 }
 
 let bridge = MyBridge()
+let descriptorURL = Bundle.main.url(forResource: "trinity-stack", withExtension: "json")!
 let runtimeConfig = HostRuntimeConfig(
     hostName: "My Host",
     hostIcon: "https://host.example/icon.png",
-    peopleChainGenesisHash: Data(repeating: 0, count: 32),
-    bulletinChainGenesisHash: Data(repeating: 0, count: 32),
-    // Stand-in for a real Asset Hub genesis hash. Non-zero on purpose:
-    // all-zero is the "no Asset Hub" sentinel and refuses every cross-product
-    // `trustedProducts` grant.
-    assetHubChainGenesisHash: Data(repeating: 1, count: 32),
-    networkSuffix: "dot",
+    stack: BundledStack(
+        // The link the bundled descriptor was published under.
+        pointer: "polkadotapp://stack?key=0x…&url=…",
+        descriptor: try Data(contentsOf: descriptorURL),
+        allowsReservedValues: false
+    ),
     databaseDirectory: databaseDirectory // existing app-private directory, excluded from backups
 )
 let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)
@@ -679,7 +794,7 @@ try runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)
 let execution = try runtime.openProductExecution(
     bridge: bridge,
     configuration: ProductExecutionConfig(
-        productId: "my-product.dot",
+        productId: try ProductId("my-product.dot"),
         executionKind: .app
     )
 )
@@ -723,10 +838,7 @@ execution.close()
 runtime.disconnect()
 ```
 
-The updated `@parity/truapi` SDK keeps the same client across connection loss. The SDK replaces the socket; interrupted
-operations fail with `ConnectionResetError` and are never replayed. Recreate read/watch subscriptions in the provider
-that owns them. SDKs 0.16.0 and 0.18.0 can still start through the minimal `__HOST_API_PORT__` adapter, but require a
-page reload after a disconnect. Remove that adapter once deployed products adopt the injected client.
+The updated `@parity/truapi` SDK keeps the same client across connection loss. The container replaces the socket. Operations the host may have started fail with `ConnectionResetError`. A call not yet sent goes out on the replacement once its handshake completes, or fails the same way when the container stops redialing. Recreate read/watch subscriptions in the provider that owns them. SDKs that predate the injected transport encode their frames over the minimal `__HOST_API_PORT__` adapter. It survives connection loss too, and ends what the lost connection carried with a `HostFailure` error.
 
 The shared container uses the same WebSocket as SDK calls and asks Rust to authorize each fetch or XHR before sending
 it, and each remote WebSocket before connecting. It parses the URL with captured browser primitives and sends its
@@ -782,5 +894,5 @@ Apple-only tests cannot run on Linux.
 Ordinary `cargo build -p truapi` produces only the Rust library. The packaging targets explicitly request a `staticlib` with `cargo rustc -p truapi --lib --crate-type staticlib` for each iOS slice, and a `cdylib` with `cargo rustc -p truapi --lib --crate-type cdylib --profile codegen` for binding generation. Use the Make targets to retain their profiles, target selection and deployment settings.
 
 - **xcframework** — `make xcframework` (repo root) builds `truapi` for `aarch64-apple-ios` and `aarch64-apple-ios-sim` and bundles `target/truapi_server.xcframework`; the script copies it into `Binaries/` and strips the per-slice `module.modulemap` (module resolution comes from the `systemLibrary` target; the slice copy collides with other xcframeworks in Xcode's flat include dir).
-- **bindings** — `make uniffi` (run automatically by `make xcframework`) emits the Swift bindings into `target/uniffi-swift-out/` via the workspace `uniffi-bindgen-cli`; `scripts/sync-bindings.sh` copies them into `Sources/TrUAPIHost/truapi.swift` and `Sources/truapiFFI/include/`, renaming the emitted `truapiFFI.modulemap` to `module.modulemap` so the SwiftPM `systemLibrary` target picks it up. `rebuild.sh` calls it, and so does the `iOS package (Swift + WebKit)` job, which is what puts Swift sources into the package before `xcodebuild` runs.
+- **bindings** — `make uniffi` (run automatically by `make xcframework`) emits the Swift bindings into `target/uniffi-swift-out/` via the workspace `uniffi-bindgen-cli`; `scripts/sync-bindings.sh` copies them into `Sources/TrUAPIHost/truapi.swift` and `Sources/truapiFFI/include/`, renaming the emitted `truapiFFI.modulemap` to `module.modulemap` so the SwiftPM `systemLibrary` target picks it up. `rebuild.sh` calls it, which is what puts Swift sources into the package before `xcodebuild` runs.
 - **container** — `npm run build` in `js/container/` (repo root) bundles `src/index.ts` into `Sources/TrUAPIHost/Resources/truapi-container.js`.

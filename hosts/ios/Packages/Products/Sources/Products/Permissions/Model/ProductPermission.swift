@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 
 /// Permission a product can request from the host.
@@ -17,12 +18,13 @@ public enum ProductPermission: Equatable, Sendable {
     public static let chatAuthorityTypeName = "chat_authority"
     public static let profileDisclosureTypeName = "profile_disclosure"
     public static let statementStoreAllowanceTypeName = "statement_store_allowance"
+    public static let nftPurseReadTypeName = "nft_purse_read"
 
     case deviceCapability(DeviceCapabilityType)
     case networkAccess(domain: String)
     /// Exact native domain-set decision; not equivalent to separate domain decisions.
     case networkAccessBundle(domains: [String])
-    case accountAccess(targetProductId: String)
+    case accountAccess(targetProductId: ProductId)
     case balanceAccess
     case webRtcAccess
     case chainSubmitAccess
@@ -33,6 +35,8 @@ public enum ProductPermission: Equatable, Sendable {
     case profileDisclosure
     /// `nil` is the legacy allowance account, distinct from every product selector.
     case statementStoreAllowance(derivationIndex: ProductAccountSelector?)
+    /// Reading the NFT purses of another owner: a product, or the user's own account when `nil`.
+    case nftPurseRead(ownerProductId: ProductId?)
 
     /// Whether this is one of the core's `RemotePermission` cases: a product's
     /// own outbound access.
@@ -40,8 +44,8 @@ public enum ProductPermission: Equatable, Sendable {
     /// The distinction exists because the core grants a first-party product
     /// every remote permission without prompting, and nothing else. Device
     /// capabilities, account access, balance, identity disclosure, Chat authority,
-    /// profile disclosure and Statement Store allowance always prompt, whoever asks,
-    /// so they must not ride along on that trust.
+    /// profile disclosure and Statement Store allowance always prompt, whoever
+    /// asks, so they must not ride along on that trust.
     public var isRemoteAccess: Bool {
         switch self {
         case .networkAccess,
@@ -51,8 +55,14 @@ public enum ProductPermission: Equatable, Sendable {
              .preimageSubmitAccess,
              .statementSubmitAccess:
             true
-        case .deviceCapability, .accountAccess, .balanceAccess, .userIdentityAccess,
-             .chatAuthority, .profileDisclosure, .statementStoreAllowance:
+        case .deviceCapability,
+             .accountAccess,
+             .balanceAccess,
+             .userIdentityAccess,
+             .chatAuthority,
+             .profileDisclosure,
+             .statementStoreAllowance,
+             .nftPurseRead:
             false
         }
     }
@@ -85,6 +95,8 @@ public enum ProductPermission: Equatable, Sendable {
             Self.profileDisclosureTypeName
         case .statementStoreAllowance:
             Self.statementStoreAllowanceTypeName
+        case .nftPurseRead:
+            Self.nftPurseReadTypeName
         }
     }
 
@@ -97,7 +109,9 @@ public enum ProductPermission: Equatable, Sendable {
         case let .networkAccessBundle(domains):
             domains.joined(separator: "\n")
         case let .accountAccess(targetProductId):
-            targetProductId
+            targetProductId.rawValue
+        case let .nftPurseRead(ownerProductId):
+            ownerProductId?.rawValue ?? ""
         case let .statementStoreAllowance(derivationIndex):
             switch derivationIndex {
             case nil:
@@ -131,7 +145,8 @@ public enum ProductPermission: Equatable, Sendable {
         case networkAccessBundleTypeName:
             return .networkAccessBundle(domains: key.components(separatedBy: "\n"))
         case accountAccessTypeName:
-            return .accountAccess(targetProductId: key)
+            guard let target = try? ProductId(key) else { return nil }
+            return .accountAccess(targetProductId: target)
         case balanceAccessTypeName:
             return .balanceAccess
         case webRtcAccessTypeName:
@@ -160,6 +175,10 @@ public enum ProductPermission: Equatable, Sendable {
                 return .statementStoreAllowance(derivationIndex: .raw(bytes))
             }
             return nil
+        case nftPurseReadTypeName:
+            if key.isEmpty { return .nftPurseRead(ownerProductId: nil) }
+            guard let owner = try? ProductId(key) else { return nil }
+            return .nftPurseRead(ownerProductId: owner)
         default:
             return nil
         }

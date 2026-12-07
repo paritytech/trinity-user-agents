@@ -7,7 +7,7 @@ use super::{
 	HostCoinageChain,
 	transaction::{Snapshot, decode_exact, hex0x, parse_hash},
 };
-use crate::runtime::statement_allowance::view_cache::MetadataViewCache;
+use crate::{chain::MortalExtrinsic, runtime::statement_allowance::view_cache::MetadataViewCache};
 use core::time::Duration;
 use futures::FutureExt;
 use parity_scale_codec::Encode;
@@ -191,12 +191,13 @@ impl HostCoinageChain {
 	pub(super) async fn broadcast(
 		&self,
 		rpc: &RpcClient,
-		extrinsic: &[u8],
-		snapshot: &Snapshot,
+		transaction: &MortalExtrinsic,
 	) -> Result<[u8; 32], String> {
+		let extrinsic = transaction.extrinsic.bytes();
+		let expires = transaction.mortality.death();
 		self.ensure_session()?;
 		let head = finalized(rpc).await?;
-		if block_number(rpc, head).await? >= snapshot.valid_until() {
+		if block_number(rpc, head).await? >= expires {
 			return Err("Coinage signing snapshot expired before broadcast".into());
 		}
 		self.ensure_session()?;
@@ -245,7 +246,7 @@ impl HostCoinageChain {
 					self.verify_dispatch(rpc, included, extrinsic).await?;
 					return Ok(included);
 				}
-				if finalized_height >= snapshot.valid_until() {
+				if finalized_height >= expires {
 					return Err("Coinage transaction expired; recovery required".into());
 				}
 				futures_timer::Delay::new(Duration::from_secs(1)).await;
@@ -301,11 +302,11 @@ pub(super) fn dispatch_success(
 ) -> Result<(), String> {
 	use subxt::config::substrate::{SpecVersionForRange, SubstrateConfig};
 	let config = SubstrateConfig::builder()
-		.set_metadata_for_spec_versions([(snapshot.state.spec_version, snapshot.subxt.clone())])
+		.set_metadata_for_spec_versions([(snapshot.spec_version, snapshot.subxt.clone())])
 		.set_spec_version_for_block_ranges([SpecVersionForRange {
 			block_range: 0..u64::MAX,
-			spec_version: snapshot.state.spec_version,
-			transaction_version: snapshot.state.transaction_version,
+			spec_version: snapshot.spec_version,
+			transaction_version: snapshot.transaction_version,
 		}])
 		.build();
 	let client = subxt::OfflineClient::new_with_config(config);

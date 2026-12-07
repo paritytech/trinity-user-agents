@@ -15,7 +15,7 @@ use proc_macro::TokenStream;
 /// The metadata is preserved in rustdoc JSON for `truapi-codegen`.
 #[proc_macro_attribute]
 pub fn service(args: TokenStream, item: TokenStream) -> TokenStream {
-	service::expand(args, item)
+    service::expand(args, item)
 }
 
 /// Mark a TrUAPI trait method with its wire-protocol discriminant id.
@@ -35,11 +35,17 @@ pub fn service(args: TokenStream, item: TokenStream) -> TokenStream {
 /// `#[wire(id = N, internal)]` keeps a method out of the generated product
 /// SDK while retaining host dispatch. It does not authenticate the caller.
 ///
+/// `#[wire(id = N, request_fallback)]` makes the generated client send the
+/// older request version when every field the newer one added is absent, so
+/// hosts that predate it keep serving the call. Codegen rejects the flag on a
+/// method whose newer request is not the older one plus optional fields, or
+/// whose response or error changed type.
+///
 /// Expands to the original method plus hidden doc tags that `truapi-codegen`
 /// extracts from rustdoc JSON to build the wire table and versioned clients.
 #[proc_macro_attribute]
 pub fn wire(args: TokenStream, item: TokenStream) -> TokenStream {
-	wire::expand(args, item)
+    wire::expand(args, item)
 }
 
 /// Mark a TrUAPI service trait with its wire-protocol trait discriminant.
@@ -55,7 +61,7 @@ pub fn wire(args: TokenStream, item: TokenStream) -> TokenStream {
 /// `truapi-codegen` extracts from rustdoc JSON.
 #[proc_macro_attribute]
 pub fn wire_trait(args: TokenStream, item: TokenStream) -> TokenStream {
-	wire::expand_trait(args, item)
+    wire::expand_trait(args, item)
 }
 
 /// Generate versioned message envelopes.
@@ -67,12 +73,17 @@ pub fn wire_trait(args: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// Each declaration becomes a SCALE enum whose `Vn` codec index is `n - 1`,
-/// with an `impl Versioned` exposing `Latest`, `LATEST`, and `version()`.
-/// Declared positive versions must be contiguous, but may retire an earlier
-/// prefix without changing retained wire indices. Single-version envelopes
-/// get trivial `IntoLatest`/`FromLatest` impls; multi-version envelopes leave
-/// those to be written by hand, since the conversion is bespoke.
+/// Each declaration becomes a SCALE enum and an `impl Versioned` exposing
+/// `Latest`, `LATEST`, and `version()`. Variant `Vn` has codec index `n - 1`.
+/// Versions are contiguous and may start above `V1`. Dropping an older prefix
+/// does not change the retained codec indices.
+/// `From<payload>` wraps a payload in the newest variant.
+/// Single-version envelopes get `IntoLatest` and `FromLatest` impls.
+/// Multi-version envelopes provide their own conversions.
+///
+/// Beside the enums, the macro emits a `latest` module with one alias per
+/// declaration, so `latest::HostFooRequest` is the newest payload of
+/// `HostFooRequest`. `truapi::latest` re-exports those modules.
 ///
 /// The enum and every variant receive generated doc comments; a variant keeps
 /// its own doc attributes when the declaration provides them.
@@ -84,7 +95,7 @@ pub fn wire_trait(args: TokenStream, item: TokenStream) -> TokenStream {
 /// within the `truapi` crate.
 #[proc_macro]
 pub fn versioned_type(item: TokenStream) -> TokenStream {
-	versioned_type::expand(item)
+    versioned_type::expand(item)
 }
 
 /// Define SSO handlers in a dedicated inherent implementation.
@@ -107,5 +118,5 @@ pub fn versioned_type(item: TokenStream) -> TokenStream {
 /// types in `crate::runtime::sso_service`. It only works inside `truapi`.
 #[proc_macro_attribute]
 pub fn sso_service(args: TokenStream, item: TokenStream) -> TokenStream {
-	sso_service::expand(args, item)
+    sso_service::expand(args, item)
 }

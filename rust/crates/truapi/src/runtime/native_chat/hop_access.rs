@@ -41,7 +41,7 @@ impl SessionHopRpc {
 	) -> Result<Self, ChatError> {
 		require_authorized(context, product).await?;
 		let platform = context.services.platform.as_ref();
-		let genesis = context.services.bulletin.genesis_hash();
+		let genesis = context.services.stack().chains().bulletin;
 		let allowed = bounded(platform.allowed_hop_endpoints(genesis))
 			.await?
 			.map_err(|_| ChatError::NetworkUnavailable)?;

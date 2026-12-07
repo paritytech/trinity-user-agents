@@ -10,6 +10,8 @@ import UIKitExt
 @testable import polkadot_app
 
 struct TrUAPIReviewPromptMapperTests {
+    private let callerId = try! ProductId("caller.dot")
+    private let otherId = try! ProductId("other.dot")
     let mapper = TrUAPIReviewPromptMapper()
 
     @MainActor
@@ -19,18 +21,17 @@ struct TrUAPIReviewPromptMapperTests {
         let anchor = ProfilePermissionPresentationAnchor()
         facade.setPresentationView(anchor)
         let presenter = TrUAPIConfirmationPresenter(routerFacade: facade)
-        var pending: Task<TrUAPIPermissionDecision, Error>?
-        let controller = await withCheckedContinuation { continuation in
-            anchor.onPresent = { continuation.resume(returning: $0) }
-            pending = Task {
-                try await presenter.confirmPermission(
-                    review: .profileDisclosure(ProfileDisclosureReview(productId: "profile.dot")),
-                    from: "Profile"
-                )
-            }
+        let review = UserConfirmationReview.profileDisclosure(ProfileDisclosureReview(productId: callerId))
+        let (screens, continuation) = AsyncStream.makeStream(of: UIViewController.self)
+        anchor.onPresent = { continuation.yield($0) }
+        let pending = Task {
+            defer { continuation.finish() }
+            return try await presenter.confirmPermission(review: review, from: otherId.rawValue)
         }
-        let task = try #require(pending)
-        defer { task.cancel() }
+        defer { pending.cancel() }
+
+        var iterator = screens.makeAsyncIterator()
+        let controller = await iterator.next()
         let sheet = try #require(controller as? TitleDetailsSheetViewController)
         let action: MessageSheetAction?
         switch decision {
@@ -39,87 +40,140 @@ struct TrUAPIReviewPromptMapperTests {
         case .deny: action = sheet.viewModel.tertiaryAction
         }
         try #require(action).handler()
-        #expect(try await task.value == decision)
+        #expect(try await pending.value == decision)
     }
 
     @Test
     func mapsIdentityDisclosureToUserIdentityPermission() {
         let request = mapper.makePermissionRequest(
-            from: IdentityDisclosureReview(productId: "caller.dot")
+            from: IdentityDisclosureReview(productId: callerId)
         )
 
         #expect(request == TrUAPIPermissionRequest(
-            productId: "caller.dot",
+            productId: callerId,
             permissions: [.userIdentityAccess]
         ))
     }
 
     @Test
-    func mapsChatAuthorityToDedicatedPermission() {
+    func mapsChatAuthorityToDedicatedPermission() throws {
+        let product = try ProductId("chat.dot")
         let request = mapper.makePermissionRequest(
-            from: ChatAuthorityReview(productId: "chat.dot")
+            from: ChatAuthorityReview(productId: product)
         )
 
         #expect(request == TrUAPIPermissionRequest(
-            productId: "chat.dot",
+            productId: product,
             permissions: [.chatAuthority]
         ))
     }
 
     @Test
     func mapsProfileDisclosureToDedicatedPermission() {
-        let request = mapper.makePermissionRequest(
-            from: ProfileDisclosureReview(productId: "profile.dot")
-        )
-        #expect(request == TrUAPIPermissionRequest(
-            productId: "profile.dot",
-            permissions: [.profileDisclosure]
-        ))
+        let request = mapper.makePermissionRequest(from: ProfileDisclosureReview(productId: callerId))
+        #expect(request == TrUAPIPermissionRequest(productId: callerId, permissions: [.profileDisclosure]))
     }
 
     @Test
     func mapsPreimageSubmitToActionWithRequesterAndSize() {
         let request = mapper.makeActionRequest(
             from: PreimageSubmitReview(size: 1_024),
-            requester: "caller.dot"
+            requester: callerId
         )
 
-        #expect(request == .preimageSubmit(productId: "caller.dot", size: 1_024))
+        #expect(request == .preimageSubmit(productId: callerId, size: 1_024))
     }
 
     @Test
     func mapsAccountAccessToTargetedPermission() {
         let request = mapper.makePermissionRequest(from: AccountAccessReview(
-            requestingProductId: "caller.dot",
-            targetProductId: "target.dot"
+            requestingProductId: callerId,
+            targetProductId: try! ProductId("target.dot")
         ))
 
         #expect(request == TrUAPIPermissionRequest(
-            productId: "caller.dot",
-            permissions: [.accountAccess(targetProductId: "target.dot")]
+            productId: callerId,
+            permissions: [.accountAccess(targetProductId: try! ProductId("target.dot"))]
         ))
     }
 
     @Test
     func mapsProductSubtreeToAccountRetrievalAction() {
         let request = mapper.makeActionRequest(
-            from: ProductSubtreeReview(productId: "caller.dot")
+            from: ProductSubtreeReview(productId: callerId)
         )
 
-        #expect(request == .productSubtree(productId: "caller.dot"))
+        #expect(request == .productSubtree(productId: callerId))
+    }
+
+    @Test
+    func mapsNftPurseDrainOfARootPurseToAnExternalKey() {
+        let request = mapper.makeActionRequest(from: NftPurseDrainReview(
+            callingProductId: callerId,
+            fromPurse: 4,
+            owner: .root,
+            itemCount: 1,
+            destination: .externalKey(key: Data(repeating: 0xAB, count: 32))
+        ))
+
+        #expect(request == .nftPurseDrain(
+            productId: callerId,
+            fromPurse: 4,
+            ownerProductId: nil,
+            itemCount: 1,
+            destination: .key(hex: String(repeating: "ab", count: 32))
+        ))
+    }
+
+    @Test
+    func mapsNftPurseDrainIntoACheque() {
+        let request = mapper.makeActionRequest(from: NftPurseDrainReview(
+            callingProductId: callerId,
+            fromPurse: 4,
+            owner: .product(otherId),
+            itemCount: 2,
+            destination: .cheque
+        ))
+
+        #expect(request == .nftPurseDrain(
+            productId: callerId,
+            fromPurse: 4,
+            ownerProductId: otherId,
+            itemCount: 2,
+            destination: .cheque
+        ))
+    }
+
+    @Test
+    func mapsNftPurseDrainBackToAChequeSender() {
+        let request = mapper.makeActionRequest(from: NftPurseDrainReview(
+            callingProductId: callerId,
+            fromPurse: 4,
+            owner: .product(otherId),
+            itemCount: 2,
+            destination: .refund
+        ))
+
+        #expect(request == .nftPurseDrain(
+            productId: callerId,
+            fromPurse: 4,
+            ownerProductId: otherId,
+            itemCount: 2,
+            destination: .refund
+        ))
     }
 
     @Test
     func mapsAccountAliasToContextProductAccountAccess() {
         let request = mapper.makePermissionRequest(from: AccountAliasReview(
-            callingProductId: "caller.dot",
-            context: ProductProofContext(productId: "ring-owner.dot", suffix: .index(3)),
+            callingProductId: callerId,
+            context: ProductProofContext(productId: try! ProductId("ring-owner.dot"), suffix: .index(3)),
             ringLocation: Self.makeRingLocation()
         ))
 
         #expect(request == TrUAPIPermissionRequest(
-            productId: "caller.dot",
-            permissions: [.accountAccess(targetProductId: "ring-owner.dot")]
+            productId: callerId,
+            permissions: [.accountAccess(targetProductId: try! ProductId("ring-owner.dot"))]
         ))
     }
 
@@ -128,14 +182,14 @@ struct TrUAPIReviewPromptMapperTests {
         let message = try Data.randomOrError(of: 24)
 
         let request = try mapper.makeCreateProofRequest(from: CreateProofReview(
-            callingProductId: "caller.dot",
-            context: ProductProofContext(productId: "ring-owner.dot", suffix: .index(9)),
+            callingProductId: callerId,
+            context: ProductProofContext(productId: try! ProductId("ring-owner.dot"), suffix: .index(9)),
             ringLocation: Self.makeRingLocation(),
             message: message
         ))
 
-        #expect(request.callingProductId == "caller.dot")
-        #expect(request.onBehalfOfProductId == "ring-owner.dot")
+        #expect(request.callingProductId?.rawValue == "caller.dot")
+        #expect(request.onBehalfOfProductId.rawValue == "ring-owner.dot")
         #expect(request.suffix == DerivationIndex32(index: 9).bytes)
         #expect(request.message == message)
     }
@@ -145,8 +199,8 @@ struct TrUAPIReviewPromptMapperTests {
         let rawSuffix = try Data.randomOrError(of: 32)
 
         let request = try mapper.makeCreateProofRequest(from: CreateProofReview(
-            callingProductId: "caller.dot",
-            context: ProductProofContext(productId: "ring-owner.dot", suffix: .raw(rawSuffix)),
+            callingProductId: callerId,
+            context: ProductProofContext(productId: try! ProductId("ring-owner.dot"), suffix: .raw(rawSuffix)),
             ringLocation: Self.makeRingLocation(),
             message: Data()
         ))
@@ -157,7 +211,7 @@ struct TrUAPIReviewPromptMapperTests {
     @Test
     func mapsAllowanceResources() throws {
         let request = try mapper.makeAllowanceRequest(from: ResourceAllocationReview(
-            callingProductId: "caller.dot",
+            callingProductId: callerId,
             resources: [
                 .statementStoreAllowance,
                 .bulletinAllowance,
@@ -168,7 +222,7 @@ struct TrUAPIReviewPromptMapperTests {
         ))
 
         #expect(request == TrUAPIAllowanceRequest(
-            productId: "caller.dot",
+            productId: callerId,
             resources: [
                 .statementStoreAllowance,
                 .bulletInAllowance,
@@ -186,10 +240,10 @@ struct TrUAPIReviewPromptMapperTests {
         let itemValue = try Data.randomOrError(of: 4)
 
         let request = try mapper.makeSignVrfRequest(from: SignVrfReview(
-            callingProductId: "caller.dot",
+            callingProductId: callerId,
             request: TrUAPIHostSignVrfRequest(
                 account: TrUAPIHostProductAccountId(
-                    dotNsIdentifier: "signer.dot",
+                    dotNsIdentifier: try! ProductId("signer.dot"),
                     derivationIndex: .index(2)
                 ),
                 transcriptLabel: label,
@@ -197,9 +251,9 @@ struct TrUAPIReviewPromptMapperTests {
             )
         ))
 
-        #expect(request.callingProductId == "caller.dot")
+        #expect(request.callingProductId?.rawValue == "caller.dot")
         #expect(request.payload == SignVrfPayload(
-            account: Products.ProductAccountId(productId: "signer.dot", derivationIndex: .index(2)),
+            account: Products.ProductAccountId(productId: try! ProductId("signer.dot"), derivationIndex: .index(2)),
             transcriptLabel: label,
             items: [KeyDerivation.VrfTranscriptItem(label: itemLabel, value: itemValue)]
         ))
@@ -212,14 +266,14 @@ struct TrUAPIReviewPromptMapperTests {
         let request = mapper.makeStatementSignRequest(from: StatementStoreProductSignReview(
             callingProductId: nil,
             account: TrUAPIHostProductAccountId(
-                dotNsIdentifier: "signer.dot",
+                dotNsIdentifier: try! ProductId("signer.dot"),
                 derivationIndex: .index(0)
             ),
             payload: payload
         ))
 
         #expect(request == StatementSignConfirmationRequest(
-            productId: "signer.dot",
+            productId: try! ProductId("signer.dot"),
             payload: payload
         ))
     }

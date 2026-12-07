@@ -1,13 +1,18 @@
 import Foundation
 import Individuality
 import ChainRegistry
+import KeyDerivation
+import Products
+import SubstrateSdk
 
-struct AllowanceManagerFacade {
-    let bulletInManager: AllowanceManaging
-    let sssManager: AllowanceManaging
-    let smartContractManager: AllowanceManaging
+// Immutable references to managers that guard their own state.
+struct AllowanceManagerFacade: @unchecked Sendable {
+    let bulletInManager: any AllowanceManaging<AccountId>
+    let sssManager: any AllowanceManaging<StatementStoreAllowanceHolder> & StatementAccountFunding
+    let smartContractManager: any AllowanceManaging<AccountId>
+    let cleanupService: AllowanceCleanupServicing
 
-    var allManagers: [AllowanceManaging] {
+    var allManagers: [any AllowanceManaging] {
         [bulletInManager, sssManager, smartContractManager]
     }
 }
@@ -27,7 +32,27 @@ extension AllowanceManagerFacade {
         return AllowanceManagerFacade(
             bulletInManager: bulletInManager,
             sssManager: sssManager,
-            smartContractManager: smartContractManager
+            smartContractManager: smartContractManager,
+            cleanupService: makeCleanupService(sssManager: sssManager)
+        )
+    }
+
+    private static func makeCleanupService(
+        sssManager: any AllowanceManaging,
+        entropyManager: RootEntropyManaging = RootEntropyManager.shared,
+        tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared
+    ) -> AllowanceCleanupServicing {
+        let chatFilter = ChatAllowanceFilter(
+            contactsStorageService: ContactsLocalStorageService(),
+            signerManager: ChatSignerManager(
+                entropyManager: entropyManager,
+                tldProvider: tldProvider
+            )
+        )
+
+        return AllowanceCleanupService(
+            targets: [.init(manager: sssManager, strategy: .filter(chatFilter))],
+            logger: Logger.shared
         )
     }
 }

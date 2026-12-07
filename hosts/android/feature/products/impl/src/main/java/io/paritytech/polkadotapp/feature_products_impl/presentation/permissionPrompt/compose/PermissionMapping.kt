@@ -21,6 +21,7 @@ import io.paritytech.polkadotapp.design.components.icon.vectors.Share
 import io.paritytech.polkadotapp.design.components.icon.vectors.WiFi
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
+import uniffi.truapi.ProductId
 import io.paritytech.polkadotapp.common.R as RCommon
 
 internal val ProductPermission.icon: ImageVector
@@ -32,6 +33,7 @@ internal val ProductPermission.icon: ImageVector
         ProductPermission.ChatAuthority -> NovaIcons.PeopleOutline
         ProductPermission.ProfileDisclosure -> NovaIcons.PeopleOutline
         is ProductPermission.StatementStoreAllowance -> NovaIcons.CloudOn
+        is ProductPermission.NftPurseRead -> NovaIcons.Dollar
         is ProductPermission.RemotePermission.NetworkAccess -> NovaIcons.WiFi
         is ProductPermission.RemotePermission.NetworkAccessSet -> NovaIcons.WiFi
         ProductPermission.RemotePermission.WebRtcAccess -> NovaIcons.CallFilled
@@ -51,10 +53,11 @@ private val DeviceCapabilityType.icon: ImageVector
         DeviceCapabilityType.Clipboard -> NovaIcons.ContentCopy
         DeviceCapabilityType.Biometrics -> NovaIcons.Fingerprint
         DeviceCapabilityType.OpenUrl -> NovaIcons.Share
+        DeviceCapabilityType.Motion -> NovaIcons.Share
     }
 
 @Composable
-internal fun ProductPermission.title(productId: String): String {
+internal fun ProductPermission.title(productId: ProductId): String {
     return when (this) {
         is ProductPermission.AccountAccess -> stringResource(RCommon.string.product_permission_account_title, productId, targetProductId)
         is ProductPermission.BalanceAccess -> stringResource(RCommon.string.product_permission_balance_title, productId)
@@ -62,6 +65,7 @@ internal fun ProductPermission.title(productId: String): String {
         ProductPermission.ChatAuthority -> stringResource(RCommon.string.product_permission_chat_authority_title, productId)
         ProductPermission.ProfileDisclosure -> stringResource(RCommon.string.product_permission_profile_disclosure_title, productId)
         is ProductPermission.StatementStoreAllowance -> stringResource(RCommon.string.product_permission_allowance_title, productId)
+        is ProductPermission.NftPurseRead -> stringResource(RCommon.string.product_permission_nft_purse_read_title, productId, ownerName())
         is ProductPermission.DeviceCapability -> capability.title(productId)
         is ProductPermission.RemotePermission.NetworkAccess -> stringResource(RCommon.string.product_permission_network_title, productId, domain)
         is ProductPermission.RemotePermission.NetworkAccessSet -> stringResource(RCommon.string.product_permission_network_title, productId, domains.joinToString(", "))
@@ -73,7 +77,7 @@ internal fun ProductPermission.title(productId: String): String {
 }
 
 @Composable
-private fun DeviceCapabilityType.title(productId: String): String {
+private fun DeviceCapabilityType.title(productId: ProductId): String {
     val resId = when (this) {
         DeviceCapabilityType.Camera -> RCommon.string.product_permission_device_camera_title
         DeviceCapabilityType.Bluetooth -> RCommon.string.product_permission_device_bluetooth_title
@@ -84,6 +88,7 @@ private fun DeviceCapabilityType.title(productId: String): String {
         DeviceCapabilityType.Clipboard -> RCommon.string.product_permission_device_clipboard_title
         DeviceCapabilityType.Biometrics -> RCommon.string.product_permission_device_biometrics_title
         DeviceCapabilityType.OpenUrl -> RCommon.string.product_permission_device_open_url_title
+        DeviceCapabilityType.Motion -> RCommon.string.product_permission_device_motion_title
     }
     return stringResource(resId, productId)
 }
@@ -98,6 +103,7 @@ internal fun ProductPermission.subtitle(): String {
         ProductPermission.ChatAuthority -> stringResource(RCommon.string.product_permission_chat_authority_description)
         ProductPermission.ProfileDisclosure -> stringResource(RCommon.string.product_permission_profile_disclosure_description)
         is ProductPermission.StatementStoreAllowance -> stringResource(RCommon.string.product_permission_allowance_description)
+        is ProductPermission.NftPurseRead -> stringResource(RCommon.string.product_permission_nft_purse_read_subtitle, manageLater)
         is ProductPermission.DeviceCapability -> capability.subtitle(manageLater)
         is ProductPermission.RemotePermission.NetworkAccess -> stringResource(RCommon.string.product_permission_network_subtitle, manageLater)
         is ProductPermission.RemotePermission.NetworkAccessSet -> stringResource(RCommon.string.product_permission_network_subtitle, manageLater)
@@ -120,6 +126,7 @@ private fun DeviceCapabilityType.subtitle(manageLater: String): String {
         DeviceCapabilityType.Clipboard -> RCommon.string.product_permission_device_clipboard_subtitle
         DeviceCapabilityType.Biometrics -> RCommon.string.product_permission_device_biometrics_subtitle
         DeviceCapabilityType.OpenUrl -> RCommon.string.product_permission_device_open_url_subtitle
+        DeviceCapabilityType.Motion -> RCommon.string.product_permission_device_motion_subtitle
     }
     return stringResource(resId, manageLater)
 }
@@ -135,3 +142,8 @@ internal fun ProductPermission.RemotePermission.shortLabel(): String {
         ProductPermission.RemotePermission.PreimageSubmitAccess -> stringResource(RCommon.string.product_permission_preimage_submit_label)
     }
 }
+
+/** Whose purses an NFT purse read covers, as the user reads it. */
+@Composable
+internal fun ProductPermission.NftPurseRead.ownerName(): String =
+    ownerProductId?.value ?: stringResource(RCommon.string.product_permission_nft_purse_read_owner_account)

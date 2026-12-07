@@ -24,15 +24,14 @@ impl NativeChatActor {
 		context: &NativeChatContext,
 	) -> Result<bool, Error> {
 		context.require_current()?;
-		// The guard is not held across the read: the set is a session memo.
-		let sent = self
-			.host_channel_bootstrapped
-			.lock()
-			.expect("host channel bootstrap set poisoned")
-			.clone();
+		// Commit and mark the bootstrap together, even when two triggers overlap.
+		let mut sent = self.host_channel_bootstrapped.lock().await;
 		let pending: Vec<[u8; 32]> = self
 			.store
-			.read(move |state| {
+			.read(|state| {
+				if state.boundary.legacy_pending {
+					return Vec::new();
+				}
 				state
 					.peers
 					.iter()
@@ -64,6 +63,9 @@ impl NativeChatActor {
 			.update(move |state| {
 				if !valid() {
 					return Err(Error::NotConnected);
+				}
+				if state.boundary.legacy_pending {
+					return Ok(Vec::new());
 				}
 				let now = current_unix_secs().saturating_mul(1000);
 				let mut queued = Vec::new();
@@ -115,10 +117,7 @@ impl NativeChatActor {
 			"host channel bootstrap: queued in the Chat outbox"
 		);
 		let any = !queued.is_empty();
-		self.host_channel_bootstrapped
-			.lock()
-			.expect("host channel bootstrap set poisoned")
-			.extend(queued);
+		sent.extend(queued);
 		Ok(any)
 	}
 
@@ -137,6 +136,8 @@ impl NativeChatActor {
 			peer = %hex::encode(&peer[..4]),
 			"host channel bootstrap: received a contact's channel key"
 		);
+		let gate = context.services.profile_state_gate.lock().await;
+		context.require_current()?;
 		let owner = super::profile::profile_owner(context);
 		let changed = crate::runtime::host_channel::upsert_peer(
 			&*context.services.platform,
@@ -146,16 +147,17 @@ impl NativeChatActor {
 		)
 		.await
 		.map_err(|_| Error::StorageUnavailable)?;
+		drop(gate);
 		if changed {
 			// The peer can be reached now: send it what the user discloses.
 			let context = context.clone();
 			let spawner = context.services.spawner.clone();
-			spawner(Box::pin(async move {
+			spawner.spawn(async move {
 				match crate::runtime::host_channel::publish(&context, Some(peer)).await {
 					Ok(sent) => tracing::debug!(sent, "host channel published to a new peer"),
 					Err(error) => tracing::debug!(%error, "host channel publish deferred"),
 				}
-			}));
+			});
 		}
 		Ok(())
 	}

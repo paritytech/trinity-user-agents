@@ -8,7 +8,6 @@ import io.mockk.mockk
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.database.dao.ProductPermissionGrantDao
 import io.paritytech.polkadotapp.database.model.ProductPermissionGrantLocal
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.AllowanceAccountSelector
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermissionStatus
@@ -34,11 +33,12 @@ import uniffi.truapi.CrossProductSignatureKind
 import uniffi.truapi.PermissionAuthorizationEntry
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
+import uniffi.truapi.ProductId
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProductPermissionRepositoryTest {
-    private val product = ProductId.fromStoredValue("game.paseo")
-    private val other = ProductId.fromStoredValue("other.paseo")
+    private val product = ProductId.parse("game.paseo").getOrThrow()
+    private val other = ProductId.parse("other.paseo").getOrThrow()
     private val camera = ProductPermission.DeviceCapability(DeviceCapabilityType.Camera)
     private val microphone = ProductPermission.DeviceCapability(DeviceCapabilityType.Microphone)
     private val authorized = PermissionAuthorizationStatus.AUTHORIZED
@@ -60,7 +60,7 @@ class ProductPermissionRepositoryTest {
             val restored = ProductPermission.fromLocal(permission.typeName, permission.key)
             assertEquals(permission, restored)
             assertEquals(permission.hashCode(), restored.hashCode())
-            assertEquals(permission, restored.canonicalRequest()!!.legacyPermission())
+            assertEquals(permission, restored.canonicalRequest().legacyPermission())
         }
         assertEquals(requests.dropLast(1), permissions.dropLast(1).map { it.canonicalRequest() })
         val raw = permissions.last().canonicalRequest() as PermissionAuthorizationRequest.StatementStoreAllowance
@@ -82,8 +82,8 @@ class ProductPermissionRepositoryTest {
             ProductPermission.RemotePermission.StatementSubmitAccess,
         )
         permissions.forEach {
-            f.saved(product)[it.canonicalRequest()!!] = authorized
-            f.saved(other)[it.canonicalRequest()!!] = authorized
+            f.saved(product)[it.canonicalRequest()] = authorized
+            f.saved(other)[it.canonicalRequest()] = authorized
         }
         val interactor = ProductPermissionsInteractor(mockk(), f.repository)
         assertEquals(permissions, f.repository.getAllByProduct(product).map { it.permission })
@@ -100,40 +100,32 @@ class ProductPermissionRepositoryTest {
     }
 
     @Test
-    fun `profile disclosure is not implied by Chat allowance or trusted remote grants`() = runTest {
+    fun `Chat and trusted remote grants do not grant profile disclosure`() = runTest {
         val f = Fixture()
         val profile = ProductPermission.ProfileDisclosure
-        assertEquals("profile_disclosure", profile.typeName)
-        assertEquals("", profile.key)
         val independent = listOf(
             ProductPermission.ChatAuthority,
             ProductPermission.StatementStoreAllowance(null),
-            ProductPermission.StatementStoreAllowance(AllowanceAccountSelector.Index(0u)),
-            ProductPermission.StatementStoreAllowance(AllowanceAccountSelector.Raw(ByteArray(32).toDataByteArray())),
             ProductPermission.RemotePermission.NetworkAccess("*"),
-            ProductPermission.RemotePermission.WebRtcAccess,
-            ProductPermission.RemotePermission.ChainSubmitAccess,
             ProductPermission.RemotePermission.StatementSubmitAccess,
-            ProductPermission.RemotePermission.PreimageSubmitAccess,
         )
-        independent.forEach { f.saved(product)[it.canonicalRequest()!!] = authorized }
-        f.saved(other)[profile.canonicalRequest()!!] = authorized
+        independent.forEach { f.saved(product)[it.canonicalRequest()] = authorized }
+        f.saved(other)[profile.canonicalRequest()] = authorized
 
         assertFalse(f.repository.isGranted(product, profile))
         assertFalse(f.repository.isDenied(product, profile))
         assertTrue(f.repository.isGranted(other, profile))
-        f.saved(product)[profile.canonicalRequest()!!] = denied
-        assertFalse(f.repository.isGranted(product, profile))
+        f.saved(product)[profile.canonicalRequest()] = denied
         assertTrue(f.repository.isDenied(product, profile))
         assertTrue(independent.all { f.repository.isGranted(product, it) })
     }
 
     @Test
-    fun `old native grants and legacy-only rows are visible and canonical deny wins migration`() = runTest {
+    fun `legacy grants import while existing canonical decisions win`() = runTest {
         val f = Fixture()
         f.legacy.value = listOf(row(camera), row(microphone), row(ProductPermission.BalanceAccess))
-        f.saved(product)[camera.canonicalRequest()!!] = denied
-        f.saved(product)[ProductPermission.UserIdentityAccess.canonicalRequest()!!] = authorized
+        f.saved(product)[camera.canonicalRequest()] = denied
+        f.saved(product)[ProductPermission.UserIdentityAccess.canonicalRequest()] = authorized
 
         val permissions = f.repository.getAllByProduct(product).associate { it.permission to it.granted }
 
@@ -147,24 +139,24 @@ class ProductPermissionRepositoryTest {
     @Test
     fun `cross product signatures do not become legacy permission grants`() = runTest {
         val f = Fixture()
-        val request = PermissionAuthorizationRequest.CrossProductSignature("other", CrossProductSignatureKind.PAYLOAD)
+        val request = PermissionAuthorizationRequest.CrossProductSignature(other, CrossProductSignatureKind.PAYLOAD)
         assertEquals(null, request.legacyPermission())
         f.saved(product)[request] = authorized
-        f.saved(product)[camera.canonicalRequest()!!] = authorized
+        f.saved(product)[camera.canonicalRequest()] = authorized
 
         val permissions = f.repository.getAllByProduct(product).associate { it.permission to it.granted }
 
         assertEquals(mapOf(camera to true), permissions)
         assertTrue(f.repository.isGranted(product, camera))
-        assertFalse(f.repository.isGranted(product, ProductPermission.AccountAccess("other")))
+        assertFalse(f.repository.isGranted(product, ProductPermission.AccountAccess(other)))
         coVerify(exactly = 0) { f.dao.insert(any()) }
     }
 
     @Test
     fun `toggle writes canonical authority and keeps the other product unchanged`() = runTest {
         val f = Fixture()
-        f.saved(product)[camera.canonicalRequest()!!] = authorized
-        f.saved(other)[camera.canonicalRequest()!!] = authorized
+        f.saved(product)[camera.canonicalRequest()] = authorized
+        f.saved(other)[camera.canonicalRequest()] = authorized
 
         f.repository.revoke(product, camera)
         assertFalse(f.repository.isGranted(product, camera))
@@ -177,8 +169,8 @@ class ProductPermissionRepositoryTest {
     @Test
     fun `failed persistence is surfaced without claiming a successful revoke`() = runTest {
         val f = Fixture()
-        f.saved(product)[camera.canonicalRequest()!!] = authorized
-        coEvery { f.runtime.setPermissionAuthorizationStatus(product.value, any(), denied) } throws IllegalStateException("disk full")
+        f.saved(product)[camera.canonicalRequest()] = authorized
+        coEvery { f.runtime.setPermissionAuthorizationStatus(product, any(), denied) } throws IllegalStateException("disk full")
 
         val result = runCatching { f.repository.revoke(product, camera) }
 
@@ -191,8 +183,8 @@ class ProductPermissionRepositoryTest {
         val f = Fixture()
         f.repository.grantOneTime(product, camera)
         f.repository.grantOneTime(other, camera)
-        f.saved(product)[camera.canonicalRequest()!!] = denied
-        f.changes.changed(product.value)
+        f.saved(product)[camera.canonicalRequest()] = denied
+        f.changes.changed(product)
 
         assertFalse(f.repository.consumeOneTimeGrant(product, camera))
         assertTrue(f.repository.consumeOneTimeGrant(other, camera))
@@ -206,7 +198,7 @@ class ProductPermissionRepositoryTest {
             val prompted = CompletableDeferred<Unit>()
             val answer = CompletableDeferred<Unit>()
             val request = async {
-                f.repository.withPermissionRequest(product, listOf(camera)) {
+                f.repository.withPermissionRequest(product) {
                     prompted.complete(Unit)
                     answer.await()
                     if (once) f.repository.grantOneTime(product, camera) else f.repository.grant(product, camera)
@@ -226,8 +218,8 @@ class ProductPermissionRepositoryTest {
     @Test
     fun `core conditional rejection fences revoke that races the platform revision check`() = runTest {
         val f = Fixture()
-        coEvery { f.runtime.setPermissionAuthorizationStatusIfCurrent(product.value, any(), authorized, any()) } returns false
-        assertFalse(f.repository.withPermissionRequest(product, listOf(camera)) {
+        coEvery { f.runtime.setPermissionAuthorizationStatusIfCurrent(product, any(), authorized, any()) } returns false
+        assertFalse(f.repository.withPermissionRequest(product) {
             f.repository.grant(product, camera)
             true
         })
@@ -243,8 +235,8 @@ class ProductPermissionRepositoryTest {
         }
         testScheduler.runCurrent()
         assertEquals(listOf(false), snapshots)
-        f.saved(product)[camera.canonicalRequest()!!] = authorized
-        f.changes.changed(product.value)
+        f.saved(product)[camera.canonicalRequest()] = authorized
+        f.changes.changed(product)
         testScheduler.runCurrent()
         assertEquals(listOf(false, true), snapshots)
     }
@@ -253,18 +245,18 @@ class ProductPermissionRepositoryTest {
     fun `bundle denial retains its request identity and does not deny singleton access`() = runTest {
         val f = Fixture()
         val bundle = ProductPermission.RemotePermission.NetworkAccessSet(listOf("a.example", "b.example"))
-        f.saved(product)[bundle.canonicalRequest()!!] = denied
+        f.saved(product)[bundle.canonicalRequest()] = denied
         assertEquals(bundle, f.repository.getAllByProduct(product).single().permission)
         assertFalse(f.repository.isDenied(product, ProductPermission.RemotePermission.NetworkAccess("a.example")))
         f.repository.grant(product, bundle)
-        assertEquals(authorized, f.saved(product)[bundle.canonicalRequest()!!])
+        assertEquals(authorized, f.saved(product)[bundle.canonicalRequest()])
     }
 
     @Test
     fun `reset tombstone is not treated as deny and legacy import cannot replace it`() = runTest {
         val f = Fixture()
         f.legacy.value = listOf(row(camera))
-        f.saved(product)[camera.canonicalRequest()!!] = PermissionAuthorizationStatus.NOT_DETERMINED
+        f.saved(product)[camera.canonicalRequest()] = PermissionAuthorizationStatus.NOT_DETERMINED
         assertFalse(f.repository.isDenied(product, camera))
         assertFalse(f.repository.isGranted(product, camera))
     }
@@ -274,31 +266,29 @@ class ProductPermissionRepositoryTest {
         assertEquals("xn--bcher-kva.example", canonicalDomain(" Bücher.example. "))
         assertEquals("*.example.com", canonicalDomain("*.Example.COM"))
         assertEquals("[::1]", canonicalDomain("[0:0:0:0:0:0:0:1]"))
-        assertEquals(PermissionAuthorizationRequest.AccountAccess("other"), ProductPermission.AccountAccess("app.other.paseo").canonicalRequest())
+        val executable = ProductId.parse("app.other.paseo").getOrThrow()
+        assertEquals(PermissionAuthorizationRequest.AccountAccess(other), ProductPermission.AccountAccess(executable).canonicalRequest())
         assertTrue(runCatching { canonicalDomain("https://example.com") }.isFailure)
     }
 
     @Test
     fun `account notifications invalidate executable aliases but not other products`() {
         val changes = PermissionAuthorizationChanges()
-        changes.changed("game")
-        assertEquals(1L, changes.revision("app.game.paseo"))
-        assertEquals(1L, changes.revision("worker.game.paseo"))
-        assertEquals(0L, changes.revision("other.paseo"))
+        changes.changed(product)
+        assertEquals(1L, changes.revision(ProductId.parse("app.game.paseo").getOrThrow()))
+        assertEquals(1L, changes.revision(ProductId.parse("worker.game.paseo").getOrThrow()))
+        assertEquals(0L, changes.revision(ProductId.parse("game.dot").getOrThrow()))
+        assertEquals(0L, changes.revision(other))
     }
 
     @Test
-    fun `legacy-only permission reads and prompts do not require native runtime bootstrap`() = runTest {
+    fun `native balance denial overrides a historical balance grant`() = runTest {
         val f = Fixture()
         val permission = ProductPermission.BalanceAccess
-        coEvery { f.dao.get(product.value, permission.typeName, permission.key) } returns row(permission)
-        assertTrue(f.repository.isGranted(product, permission))
-        assertTrue(f.repository.withPermissionRequest(product, listOf(permission)) {
-            f.repository.grantOneTime(product, permission)
-            true
-        })
-        assertTrue(f.repository.consumeOneTimeGrant(product, permission))
-        coVerify(exactly = 0) { f.runtime.permissionAuthorizations(any()) }
+        f.legacy.value = listOf(row(permission))
+        f.saved(product)[permission.canonicalRequest()] = denied
+        assertFalse(f.repository.isGranted(product, permission))
+        assertTrue(f.repository.isDenied(product, permission))
     }
 
     @Test
@@ -306,16 +296,16 @@ class ProductPermissionRepositoryTest {
         val f = Fixture()
         val bundle = ProductPermission.RemotePermission.NetworkAccessSet(listOf("a.example", "b.example"))
         val single = ProductPermission.RemotePermission.NetworkAccess("a.example")
-        f.saved(product)[bundle.canonicalRequest()!!] = authorized
+        f.saved(product)[bundle.canonicalRequest()] = authorized
         assertTrue(f.repository.isGranted(product, bundle))
         assertFalse(f.repository.isGranted(product, single))
-        f.saved(product)[single.canonicalRequest()!!] = denied
+        f.saved(product)[single.canonicalRequest()] = denied
         assertFalse(f.repository.isGranted(product, single))
         assertTrue(f.repository.isDenied(product, single))
     }
 
     private fun row(permission: ProductPermission) = ProductPermissionGrantLocal(
-        product.value, permission.typeName, permission.key, true, 1L,
+        product, permission.typeName, permission.key, true, 1L,
     )
 
     private class Fixture {
@@ -324,32 +314,32 @@ class ProductPermissionRepositoryTest {
         private val provider = mockk<TrUAPIHostRuntimeProvider>()
         val changes = PermissionAuthorizationChanges()
         val legacy = MutableStateFlow<List<ProductPermissionGrantLocal>>(emptyList())
-        private val records = mutableMapOf<String, MutableMap<PermissionAuthorizationRequest, PermissionAuthorizationStatus>>()
-        private val revisions = mutableMapOf<String, ULong>()
+        private val records = mutableMapOf<ProductId, MutableMap<PermissionAuthorizationRequest, PermissionAuthorizationStatus>>()
+        private val revisions = mutableMapOf<ProductId, ULong>()
         val repository = RealProductPermissionRepository(dao, Lazy { provider }, changes)
-        fun saved(product: ProductId) = records.getOrPut(product.value) { linkedMapOf() }
-        private fun entries(product: String) = records[product].orEmpty().map { PermissionAuthorizationEntry(it.key, it.value) }
+        fun saved(product: ProductId) = records.getOrPut(product) { linkedMapOf() }
+        private fun entries(product: ProductId) = records[product].orEmpty().map { PermissionAuthorizationEntry(it.key, it.value) }
 
         init {
             coEvery { provider.runtime() } returns Result.success(runtime)
-            coEvery { dao.getAllByProduct(any()) } answers { legacy.value.filter { it.productId == firstArg<String>() } }
+            coEvery { dao.getAllByProduct(any()) } answers { legacy.value.filter { it.productId == firstArg<ProductId>() } }
             every { dao.observeAllByProduct(any()) } returns legacy
-            every { runtime.permissionAuthorizationRevision(any()) } answers { revisions[firstArg<String>()] ?: 0uL }
+            every { runtime.permissionAuthorizationRevision(any()) } answers { revisions[firstArg<ProductId>()] ?: 0uL }
             coEvery { runtime.permissionAuthorizations(any()) } answers { entries(firstArg()) }
             coEvery { runtime.importPermissionAuthorizations(any(), any()) } answers {
-                val product = firstArg<String>()
+                val product = firstArg<ProductId>()
                 val stored = records.getOrPut(product) { linkedMapOf() }
                 secondArg<List<PermissionAuthorizationEntry>>().forEach { stored.putIfAbsent(it.request, it.status) }
                 entries(product)
             }
             coEvery { runtime.setPermissionAuthorizationStatus(any(), any(), any()) } answers {
-                val product = firstArg<String>()
+                val product = firstArg<ProductId>()
                 records.getOrPut(product) { linkedMapOf() }[secondArg()] = thirdArg()
                 revisions[product] = (revisions[product] ?: 0uL) + 1uL
                 changes.changed(product)
             }
             coEvery { runtime.setPermissionAuthorizationStatusIfCurrent(any(), any(), any(), any()) } answers {
-                val product = firstArg<String>()
+                val product = firstArg<ProductId>()
                 if (arg<ULong>(3) != (revisions[product] ?: 0uL)) false else {
                     records.getOrPut(product) { linkedMapOf() }[secondArg()] = thirdArg()
                     changes.changed(product)

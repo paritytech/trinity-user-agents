@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
-	native::tests::{EventCallbacks, native_execution_config, native_host_runtime_config},
+	native::tests::{
+		EventCallbacks, native_bundled_stack, native_execution_config, native_host_runtime_config,
+	},
 	platform::{CoreStorageKey, PermissionDecision},
 };
 use truapi::latest::{RemotePermission, RemotePermissionRequest};
@@ -22,12 +24,13 @@ fn request() -> PermissionAuthorizationRequest {
 }
 
 fn host(callbacks: &Arc<EventCallbacks>) -> Arc<NativeTrUApiHostRuntime> {
-	NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-		None,
-	)
-	.unwrap()
+	let mut config = native_host_runtime_config();
+	config.stack = native_bundled_stack(&crate::test_support::test_descriptor(
+		"dot", [0xa2; 32], [0xbb; 32], [0xcc; 32],
+	));
+	// A signed fixture may exercise the reserved Polkadot product namespace.
+	config.stack.allows_reserved_values = true;
+	NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config).unwrap()
 }
 
 fn open(
@@ -39,8 +42,7 @@ fn open(
 		callbacks.clone(),
 		None,
 		None,
-		None,
-		native_execution_config(product, ProductExecutionKind::App),
+		native_execution_config(product, ExecutableKind::App),
 	)
 	.unwrap()
 }
@@ -55,24 +57,32 @@ fn native_permission_settings_enumerate_existing_grants_and_preserve_canonical_r
 		let callbacks = Arc::new(EventCallbacks::new());
 		// Bytes written by the old native runtime, before settings integration.
 		let key = CoreStorageKey::remote_permission_authorization(
-			"settings.dot",
+			&ProductId::for_test("settings.dot"),
 			&RemotePermissionRequest { permission: RemotePermission::ChainSubmit },
 		);
 		callbacks.core_storage.lock().expect("storage").insert(key.encode(), vec![1]);
 		callbacks.core_storage.lock().expect("storage").insert(
-			CoreStorageKey::account_access_authorization("settings", "other").encode(),
+			CoreStorageKey::product_account_access_authorization(
+				&ProductId::for_test("settings.dot"),
+				&ProductId::for_test("other.dot"),
+			)
+			.encode(),
 			vec![0],
 		);
 		let runtime = host(&callbacks);
-		let records = runtime.permission_authorizations("settings.dot".into()).await.unwrap();
+		let records = runtime
+			.permission_authorizations(ProductId::for_test("settings.dot"))
+			.await
+			.unwrap();
 		assert_eq!(records.len(), 2);
 		assert!(records.iter().any(|record| record.request == request() &&
 			record.status == PermissionAuthorizationStatus::Denied));
 		assert!(records.iter().any(|record| matches!(&record.request,
-            PermissionAuthorizationRequest::AccountAccess { target_product_id } if target_product_id == "other")));
+			PermissionAuthorizationRequest::AccountAccess { target_product_id }
+			if target_product_id.as_str() == "other.dot")));
 		let imported = runtime
 			.import_permission_authorizations(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				vec![entry(PermissionAuthorizationStatus::Authorized)],
 			)
 			.await
@@ -81,7 +91,7 @@ fn native_permission_settings_enumerate_existing_grants_and_preserve_canonical_r
 			record.status == PermissionAuthorizationStatus::Denied));
 		runtime
 			.set_permission_authorization_status(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				request(),
 				PermissionAuthorizationStatus::NotDetermined,
 			)
@@ -90,7 +100,7 @@ fn native_permission_settings_enumerate_existing_grants_and_preserve_canonical_r
 		let restarted = host(&callbacks);
 		let imported = restarted
 			.import_permission_authorizations(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				vec![entry(PermissionAuthorizationStatus::Authorized)],
 			)
 			.await
@@ -109,6 +119,38 @@ fn native_permission_settings_enumerate_existing_grants_and_preserve_canonical_r
 }
 
 #[test]
+fn native_permission_settings_only_show_the_products_chat_and_allowance_grants() {
+	block_on(async {
+		let callbacks = Arc::new(EventCallbacks::new());
+		let product = ProductId::for_test("settings.dot");
+		let unrelated = ProductId::for_test("other.dot");
+		let derivation_index = Some(v01::DerivationIndex::Index(7));
+		{
+			let mut storage = callbacks.core_storage.lock().unwrap();
+			for (key, status) in [
+				(CoreStorageKey::chat_authority_authorization(&product), 0),
+				(
+					CoreStorageKey::statement_store_allowance_authorization(&product, derivation_index.clone()),
+					1,
+				),
+				(CoreStorageKey::chat_authority_authorization(&unrelated), 1),
+			] {
+				storage.insert(key.encode(), vec![status]);
+			}
+		}
+		let records = host(&callbacks).permission_authorizations(product).await.unwrap();
+		assert_eq!(records.len(), 2);
+		assert!(records.iter().any(|record| record.request == PermissionAuthorizationRequest::ChatAuthority &&
+			record.status == PermissionAuthorizationStatus::Authorized));
+		assert!(records.iter().any(|record| matches!(
+			&record.request,
+			PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index: index } if index == &derivation_index
+		) &&
+			record.status == PermissionAuthorizationStatus::Denied));
+	});
+}
+
+#[test]
 fn native_permission_revocation_cancels_pending_prompt_and_all_sibling_executions() {
 	block_on(async {
 		let callbacks = Arc::new(EventCallbacks {
@@ -119,7 +161,6 @@ fn native_permission_revocation_cancels_pending_prompt_and_all_sibling_execution
 		let execution = open(&runtime, &callbacks, "settings.dot");
 		let sibling = open(&runtime, &callbacks, "settings.dot");
 		let unrelated = open(&runtime, &callbacks, "other.dot");
-		let other_network = open(&runtime, &callbacks, "settings.paseo");
 		let other_executable = open(&runtime, &callbacks, "app.settings.dot");
 		let (release, reply) = futures::channel::oneshot::channel();
 		*callbacks.remote_permission_reply.lock().expect("reply") = Some(reply);
@@ -130,7 +171,7 @@ fn native_permission_revocation_cancels_pending_prompt_and_all_sibling_execution
 		assert!(futures::poll!(&mut pending).is_pending());
 		runtime
 			.set_permission_authorization_status(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				request(),
 				PermissionAuthorizationStatus::Denied,
 			)
@@ -139,11 +180,16 @@ fn native_permission_revocation_cancels_pending_prompt_and_all_sibling_execution
 		assert!(execution.is_closed());
 		assert!(sibling.is_closed());
 		assert!(!unrelated.is_closed());
-		assert!(!other_network.is_closed());
 		assert!(!other_executable.is_closed());
-		assert_eq!(runtime.permission_authorization_revision("settings.paseo".into()).unwrap(), 0);
+		assert!(
+			runtime
+				.permission_authorization_revision(ProductId::for_test("settings.paseo"))
+				.is_err()
+		);
 		assert_eq!(
-			runtime.permission_authorization_revision("app.settings.dot".into()).unwrap(),
+			runtime
+				.permission_authorization_revision(ProductId::for_test("app.settings.dot"))
+				.unwrap(),
 			0
 		);
 		// Completes without dismissing/releasing the old native consent UI.
@@ -168,7 +214,11 @@ fn native_permission_revocation_cancels_pending_prompt_and_all_sibling_execution
 				.unwrap()
 		);
 		assert_eq!(
-			runtime.permission_authorizations("settings.dot".into()).await.unwrap()[0].status,
+			runtime
+				.permission_authorizations(ProductId::for_test("settings.dot"))
+				.await
+				.unwrap()[0]
+				.status,
 			PermissionAuthorizationStatus::Denied
 		);
 	});
@@ -176,7 +226,6 @@ fn native_permission_revocation_cancels_pending_prompt_and_all_sibling_execution
 
 #[test]
 fn native_permission_revocation_clears_sibling_one_use_grants() {
-	use truapi::api::Permissions;
 	block_on(async {
 		let callbacks = Arc::new(EventCallbacks {
 			remote_permission_result: Ok(PermissionDecision::AllowOnce),
@@ -205,7 +254,7 @@ fn native_permission_revocation_clears_sibling_one_use_grants() {
 		}
 		runtime
 			.set_permission_authorization_status(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				request(),
 				PermissionAuthorizationStatus::NotDetermined,
 			)
@@ -225,11 +274,13 @@ fn native_permission_legacy_commit_is_fenced_without_breaking_grant_bundles() {
 	block_on(async {
 		let callbacks = Arc::new(EventCallbacks::new());
 		let runtime = host(&callbacks);
-		let revision = runtime.permission_authorization_revision("settings.dot".into()).unwrap();
+		let revision = runtime
+			.permission_authorization_revision(ProductId::for_test("settings.dot"))
+			.unwrap();
 		assert!(
 			runtime
 				.set_permission_authorization_status_if_current(
-					"settings.dot".into(),
+					ProductId::for_test("settings.dot"),
 					request(),
 					PermissionAuthorizationStatus::Authorized,
 					revision
@@ -238,13 +289,15 @@ fn native_permission_legacy_commit_is_fenced_without_breaking_grant_bundles() {
 				.unwrap()
 		);
 		assert_eq!(
-			runtime.permission_authorization_revision("settings.dot".into()).unwrap(),
+			runtime
+				.permission_authorization_revision(ProductId::for_test("settings.dot"))
+				.unwrap(),
 			revision
 		);
 		assert!(
 			runtime
 				.set_permission_authorization_status_if_current(
-					"settings.dot".into(),
+					ProductId::for_test("settings.dot"),
 					PermissionAuthorizationRequest::IdentityDisclosure,
 					PermissionAuthorizationStatus::Authorized,
 					revision
@@ -254,7 +307,7 @@ fn native_permission_legacy_commit_is_fenced_without_breaking_grant_bundles() {
 		);
 		runtime
 			.set_permission_authorization_status(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				request(),
 				PermissionAuthorizationStatus::Denied,
 			)
@@ -263,7 +316,7 @@ fn native_permission_legacy_commit_is_fenced_without_breaking_grant_bundles() {
 		assert!(
 			!runtime
 				.set_permission_authorization_status_if_current(
-					"settings.dot".into(),
+					ProductId::for_test("settings.dot"),
 					request(),
 					PermissionAuthorizationStatus::Authorized,
 					revision
@@ -271,12 +324,14 @@ fn native_permission_legacy_commit_is_fenced_without_breaking_grant_bundles() {
 				.await
 				.unwrap()
 		);
-		let next = runtime.permission_authorization_revision("settings.dot".into()).unwrap();
+		let next = runtime
+			.permission_authorization_revision(ProductId::for_test("settings.dot"))
+			.unwrap();
 		assert_eq!(next, revision + 1);
 		assert!(
 			runtime
 				.set_permission_authorization_status_if_current(
-					"settings.dot".into(),
+					ProductId::for_test("settings.dot"),
 					request(),
 					PermissionAuthorizationStatus::NotDetermined,
 					next
@@ -285,7 +340,9 @@ fn native_permission_legacy_commit_is_fenced_without_breaking_grant_bundles() {
 				.unwrap()
 		);
 		assert_eq!(
-			runtime.permission_authorization_revision("settings.dot".into()).unwrap(),
+			runtime
+				.permission_authorization_revision(ProductId::for_test("settings.dot"))
+				.unwrap(),
 			next + 1
 		);
 	});
@@ -299,12 +356,12 @@ fn native_permission_import_cannot_race_an_inflight_canonical_write() {
 		let (release, wait) = futures::channel::oneshot::channel();
 		*callbacks.core_storage_write_release.lock() = Some(wait);
 		let canonical = runtime.set_permission_authorization_status(
-			"settings.dot".into(),
+			ProductId::for_test("settings.dot"),
 			request(),
 			PermissionAuthorizationStatus::Denied,
 		);
 		let import = runtime.import_permission_authorizations(
-			"settings.dot".into(),
+			ProductId::for_test("settings.dot"),
 			vec![entry(PermissionAuthorizationStatus::Authorized)],
 		);
 		futures::pin_mut!(canonical, import);
@@ -332,7 +389,7 @@ fn native_permission_revoke_waits_out_prior_persistence_before_acknowledging() {
 			permission: RemotePermission::ChainSubmit,
 		});
 		let revoke = runtime.set_permission_authorization_status(
-			"settings.dot".into(),
+			ProductId::for_test("settings.dot"),
 			request(),
 			PermissionAuthorizationStatus::Denied,
 		);
@@ -343,7 +400,11 @@ fn native_permission_revoke_waits_out_prior_persistence_before_acknowledging() {
 		let (_, revoked) = futures::join!(grant, revoke);
 		revoked.unwrap();
 		assert_eq!(
-			runtime.permission_authorizations("settings.dot".into()).await.unwrap()[0].status,
+			runtime
+				.permission_authorizations(ProductId::for_test("settings.dot"))
+				.await
+				.unwrap()[0]
+				.status,
 			PermissionAuthorizationStatus::Denied
 		);
 		assert!(execution.is_closed());
@@ -357,7 +418,7 @@ fn native_permission_failures_are_errors_not_empty_lists_or_successful_revokes()
 		let runtime = host(&callbacks);
 		runtime
 			.set_permission_authorization_status(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				request(),
 				PermissionAuthorizationStatus::Authorized,
 			)
@@ -368,7 +429,7 @@ fn native_permission_failures_are_errors_not_empty_lists_or_successful_revokes()
 		assert!(
 			runtime
 				.set_permission_authorization_status(
-					"settings.dot".into(),
+					ProductId::for_test("settings.dot"),
 					request(),
 					PermissionAuthorizationStatus::Denied
 				)
@@ -377,11 +438,20 @@ fn native_permission_failures_are_errors_not_empty_lists_or_successful_revokes()
 		);
 		assert!(execution.is_closed());
 		assert_eq!(
-			runtime.permission_authorizations("settings.dot".into()).await.unwrap()[0].status,
+			runtime
+				.permission_authorizations(ProductId::for_test("settings.dot"))
+				.await
+				.unwrap()[0]
+				.status,
 			PermissionAuthorizationStatus::Authorized
 		);
 		callbacks.core_storage_keys_failure.store(true, Ordering::SeqCst);
-		assert!(runtime.permission_authorizations("settings.dot".into()).await.is_err());
+		assert!(
+			runtime
+				.permission_authorizations(ProductId::for_test("settings.dot"))
+				.await
+				.is_err()
+		);
 		assert!(runtime.permission_authorization_products().await.is_err());
 	});
 }
@@ -391,23 +461,38 @@ fn native_permission_account_aliases_never_display_phantom_authority() {
 	block_on(async {
 		let callbacks = Arc::new(EventCallbacks::new());
 		callbacks.core_storage.lock().expect("storage").insert(
-			CoreStorageKey::account_access_authorization("settings.dot", "other.dot").encode(),
+			CoreStorageKey::account_access_authorization(
+				&ProductId::for_test("settings.dot"),
+				&ProductId::for_test("other.dot"),
+			)
+			.encode(),
 			vec![0],
 		);
 		let runtime = host(&callbacks);
-		let records = runtime.permission_authorizations("settings.dot".into()).await.unwrap();
-		assert_eq!(records.len(), 1);
-		assert_eq!(records[0].status, PermissionAuthorizationStatus::NotDetermined);
+		let records = runtime
+			.permission_authorizations(ProductId::for_test("settings.dot"))
+			.await
+			.unwrap();
+		assert!(records.is_empty());
 		callbacks.core_storage.lock().expect("storage").insert(
-			CoreStorageKey::account_access_authorization("settings", "other").encode(),
+			CoreStorageKey::product_account_access_authorization(
+				&ProductId::for_test("settings.dot"),
+				&ProductId::for_test("other.dot"),
+			)
+			.encode(),
 			vec![1],
 		);
-		let records = runtime.permission_authorizations("settings.dot".into()).await.unwrap();
+		let records = runtime
+			.permission_authorizations(ProductId::for_test("settings.dot"))
+			.await
+			.unwrap();
 		assert_eq!(records.len(), 1);
 		assert_eq!(records[0].status, PermissionAuthorizationStatus::Denied);
 		assert_eq!(
 			records[0].request,
-			PermissionAuthorizationRequest::AccountAccess { target_product_id: "other".into() }
+			PermissionAuthorizationRequest::AccountAccess {
+				target_product_id: ProductId::for_test("other.dot")
+			}
 		);
 	});
 }
@@ -419,27 +504,27 @@ fn native_permission_account_revocation_preserves_existing_bare_grantee_scope() 
 		let runtime = host(&callbacks);
 		let root = open(&runtime, &callbacks, "settings.dot");
 		let app = open(&runtime, &callbacks, "app.settings.dot");
-		let network = open(&runtime, &callbacks, "settings.paseo");
 		let unrelated = open(&runtime, &callbacks, "other.dot");
-		let revision =
-			runtime.permission_authorization_revision("app.settings.dot".into()).unwrap();
+		let revision = runtime
+			.permission_authorization_revision(ProductId::for_test("app.settings.dot"))
+			.unwrap();
 		let request = PermissionAuthorizationRequest::AccountAccess {
-			target_product_id: "target.dot".into(),
+			target_product_id: ProductId::for_test("target.dot"),
 		};
 		runtime
 			.set_permission_authorization_status(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				request.clone(),
 				PermissionAuthorizationStatus::Denied,
 			)
 			.await
 			.unwrap();
-		assert!(root.is_closed() && app.is_closed() && network.is_closed());
+		assert!(root.is_closed() && app.is_closed());
 		assert!(!unrelated.is_closed());
 		assert!(
 			!runtime
 				.set_permission_authorization_status_if_current(
-					"app.settings.dot".into(),
+					ProductId::for_test("app.settings.dot"),
 					request.clone(),
 					PermissionAuthorizationStatus::Authorized,
 					revision
@@ -471,7 +556,7 @@ fn native_permission_bundle_import_and_edits_do_not_rewrite_singleton_authority(
 		let singleton = domain_request(&["a.example"]);
 		runtime
 			.import_permission_authorizations(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				vec![PermissionAuthorizationEntry {
 					request: bundle.clone(),
 					status: PermissionAuthorizationStatus::Denied,
@@ -494,7 +579,7 @@ fn native_permission_bundle_import_and_edits_do_not_rewrite_singleton_authority(
 		);
 		runtime
 			.set_permission_authorization_status(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				singleton.clone(),
 				PermissionAuthorizationStatus::Authorized,
 			)
@@ -502,7 +587,7 @@ fn native_permission_bundle_import_and_edits_do_not_rewrite_singleton_authority(
 			.unwrap();
 		runtime
 			.set_permission_authorization_status(
-				"settings.dot".into(),
+				ProductId::for_test("settings.dot"),
 				bundle,
 				PermissionAuthorizationStatus::NotDetermined,
 			)
@@ -514,7 +599,11 @@ fn native_permission_bundle_import_and_edits_do_not_rewrite_singleton_authority(
 			PermissionAuthorizationStatus::Authorized
 		);
 		assert_eq!(
-			runtime.permission_authorizations("settings.dot".into()).await.unwrap().len(),
+			runtime
+				.permission_authorizations(ProductId::for_test("settings.dot"))
+				.await
+				.unwrap()
+				.len(),
 			2
 		);
 	});
@@ -532,7 +621,7 @@ fn native_permission_explicit_bundle_denial_overrides_trusted_default_only_for_t
 		};
 		runtime
 			.set_permission_authorization_status(
-				"peopl.dot".into(),
+				ProductId::for_test("peopl.dot"),
 				PermissionAuthorizationRequest::Remote(bundle.clone()),
 				PermissionAuthorizationStatus::Denied,
 			)

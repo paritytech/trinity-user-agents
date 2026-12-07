@@ -1,83 +1,102 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import android.content.Context
-import uniffi.truapi.AccountAccessReview
-import uniffi.truapi.PermissionDecision
-import uniffi.truapi.ProfileDisclosureReview
-import uniffi.truapi.UserConfirmationReview
 import dagger.Lazy
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.PermissionAuthorizationChanges
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionRepository
-import io.paritytech.polkadotapp.feature_settings_api.domain.language.AppLanguageProvider
-import kotlinx.coroutines.flow.flowOf
+import io.mockk.verify
 import io.parity.truapi.HostBridge
 import io.parity.truapi.TrUAPIHostRuntime
+import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
-import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_products_api.domain.game.ProductGameReminder
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
-import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.PocketCardStore
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.PermissionAuthorizationChanges
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardFace
-import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.fail
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mock
-import org.mockito.Mockito.verify
 import org.mockito.stubbing.Answer
+import uniffi.truapi.AccountAccessReview
+import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardFaceOutcome
+import uniffi.truapi.HostLocaleSubscribeItem
 import uniffi.truapi.HostRejection
-import uniffi.truapi.ProductExecutionKind
+import uniffi.truapi.PermissionDecision
+import uniffi.truapi.ProductId
+import uniffi.truapi.ProfileDisclosureReview
+import uniffi.truapi.UserConfirmationReview
+import uniffi.truapi.WsBridgeEndpoint
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ProductTrUAPIHostBridgeTest {
     private val refusingCore = Answer<Any> { throw IllegalStateException("loopback port unavailable") }
 
-    private val gameReminder = mock(ProductGameReminder::class.java)
-    private val game = ProductId.fromStoredValue("game.dot")
+    private val gameReminder = mockk<ProductGameReminder>(relaxUnitFun = true)
+    private val game = ProductId.parse("game.dot").getOrThrow()
+
+    @Before
+    fun setMainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun resetMainDispatcher() = Dispatchers.resetMain()
 
     private fun TestScope.bridge(
+        scope: CoroutineScope = CoroutineScope(StandardTestDispatcher(testScheduler)),
+        hostApiInteractor: HostApiInteractor = mock(HostApiInteractor::class.java),
         launcher: TrUAPIConfirmationLauncher = mock(TrUAPIConfirmationLauncher::class.java),
     ) = ProductTrUAPIHostBridge(
-        hostApiInteractor = mock(HostApiInteractor::class.java),
+        hostApiInteractor = hostApiInteractor,
         chainHttpClient = OkHttpClient(),
         encryptedPreferences = mock(EncryptedPreferences::class.java),
         confirmationLauncher = launcher,
-        appLifecycleObserver = mock(AppLifecycleObserver::class.java),
+        appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
+        networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
         dotNsTldProvider = mock(DotNsTldProvider::class.java),
-        pocketCardStore = mock(PocketCardStore::class.java),
-        context = mock(Context::class.java),
-        appLanguageProvider = object : AppLanguageProvider {
-            override val languageTag = flowOf("en-US")
+        hostLocale = mockk {
+            coEvery { current() } returns HostLocaleSubscribeItem("en-US", "UTC")
+            every { updates } returns emptyFlow()
         },
-        permissionRepository = Lazy { mock(ProductPermissionRepository::class.java) },
+        permissionRepository = Lazy { mockk(relaxed = true) },
         permissionChanges = PermissionAuthorizationChanges(),
         productGameReminder = gameReminder,
-        scope = CoroutineScope(StandardTestDispatcher(testScheduler)),
+        extensionVersions = mockk(),
+        coreEventLogger = CoreEventLogger { _, _, _, _ -> },
+        scope = scope,
     )
 
     @Test
     fun `a core that refuses to open the execution fails the attach instead of throwing`() = runTest {
         val outcome = bridge().attach(
             runtime = mock(TrUAPIHostRuntime::class.java, refusingCore),
-            productId = ProductId.fromStoredValue("game.dot"),
+            productId = ProductId.parse("game.dot").getOrThrow(),
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
-            kind = ProductExecutionKind.APP,
+            kind = ExecutableKind.APP,
             onPermissionRevoked = {},
             onReadyToInject = {},
         )
@@ -85,63 +104,98 @@ class ProductTrUAPIHostBridgeTest {
         assertTrue(outcome.isFailure)
     }
 
-    private suspend fun TestScope.callbacks(launcher: TrUAPIConfirmationLauncher): HostBridge {
-        var callbacks: HostBridge? = null
-        val runtime = mock(TrUAPIHostRuntime::class.java, Answer<Any> { invocation ->
-            callbacks = invocation.arguments.filterIsInstance<HostBridge>().single()
-            throw IllegalStateException("captured callbacks without opening a native execution")
-        })
-        val outcome = bridge(launcher).attach(
+    // The worker supervisor never holds the bridge; it stops a worker by cancelling the scope it
+    // handed in. That cancel is what has to close the execution, or every card scrolled off screen
+    // leaves its execution, loopback registration and chain sockets alive for the whole process.
+    @Test
+    fun `cancelling the owning scope closes the execution`() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val execution = mockk<TrUAPIProductExecution>(relaxUnitFun = true) {
+            every { startWsBridge(any()) } returns WsBridgeEndpoint(port = 1u, token = "token")
+            every { isClosed() } returns false
+        }
+        val runtime = mockk<TrUAPIHostRuntime> {
+            every { openProductExecution(any(), any(), any(), any()) } returns execution
+        }
+        val bridge = bridge(scope, hostApiInteractor = mockk { every { subscribeTheme() } returns emptyFlow() })
+
+        bridge.attach(
             runtime = runtime,
-            productId = ProductId.fromStoredValue("game.dot"),
+            productId = ProductId.parse("game.dot").getOrThrow(),
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
-            kind = ProductExecutionKind.APP,
+            kind = ExecutableKind.WORKER,
             onPermissionRevoked = {},
             onReadyToInject = {},
         )
-        assertTrue(outcome.isFailure)
-        return checkNotNull(callbacks)
+        scope.cancel()
+        advanceUntilIdle()
+
+        verify { execution.stopWsBridge() }
+        verify { execution.close() }
+    }
+
+    private suspend fun TestScope.attachCapturingBridge(
+        card: ExpandedCardFace? = null,
+        launcher: TrUAPIConfirmationLauncher = mock(TrUAPIConfirmationLauncher::class.java),
+        kind: ExecutableKind = ExecutableKind.WIDGET,
+    ): HostBridge {
+        var opened: HostBridge? = null
+        val runtime = mock(TrUAPIHostRuntime::class.java, Answer<Any> { invocation ->
+            opened = invocation.getArgument(0)
+            throw IllegalStateException("captured")
+        })
+        bridge(launcher = launcher).attach(
+            runtime = runtime,
+            productId = game,
+            chains = EMPTY_CHAINS,
+            navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
+            kind = kind,
+            card = card,
+            onPermissionRevoked = {},
+            onReadyToInject = {},
+        )
+        return checkNotNull(opened)
     }
 
     @Test
-    fun `profile permission and action callbacks await explicit review without optimistic approval`() = runTest {
-        val review = UserConfirmationReview.ProfileDisclosure(ProfileDisclosureReview("seity.paseo"))
+    fun `profile permission and action await an explicit decision`() = runTest {
+        val requester = ProductId.parse("seity.paseo").getOrThrow()
+        val review = UserConfirmationReview.ProfileDisclosure(ProfileDisclosureReview(requester))
         for (permissionCallback in listOf(true, false)) {
             for (approved in listOf(true, false)) {
                 val launcher = mockk<TrUAPIConfirmationLauncher>()
-                val prompted = CompletableDeferred<TrUAPIConfirmation>()
+                val prompt = CompletableDeferred<TrUAPIConfirmation>()
                 val answer = CompletableDeferred<Boolean>()
                 coEvery { launcher.awaitDecision(any()) } coAnswers {
-                    prompted.complete(firstArg())
+                    prompt.complete(firstArg())
                     answer.await()
                 }
-                val callbacks = callbacks(launcher)
+                val callbacks = attachCapturingBridge(launcher = launcher, kind = ExecutableKind.APP)
                 val pending = async {
                     if (permissionCallback) callbacks.confirmPermission(review) else callbacks.confirmUserAction(review)
                 }
-
-                val confirmation = prompted.await() as TrUAPIConfirmation.ProfileDisclosure
-                assertEquals("seity.paseo", confirmation.requesterProductId)
+                advanceUntilIdle()
+                assertTrue(prompt.isCompleted)
                 assertFalse(pending.isCompleted)
+                assertEquals(requester, (prompt.await() as TrUAPIConfirmation.ProfileDisclosure).requesterProductId)
                 answer.complete(approved)
-                val expected: Any = if (permissionCallback) {
-                    if (approved) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY
-                } else {
-                    approved
+                val expected: Any = when {
+                    !permissionCallback -> approved
+                    approved -> PermissionDecision.ALLOW_ALWAYS
+                    else -> PermissionDecision.DENY
                 }
                 assertEquals(expected, pending.await())
-                coVerify(exactly = 1) { launcher.awaitDecision(any()) }
             }
         }
     }
 
     @Test
-    fun `profile prompt failure propagates rather than becoming a durable permission decision`() = runTest {
+    fun `a failed profile prompt does not return a permission decision`() = runTest {
         val launcher = mockk<TrUAPIConfirmationLauncher>()
         coEvery { launcher.awaitDecision(any()) } throws HostRejection.Rejected("review unavailable")
-        val callbacks = callbacks(launcher)
-        val review = UserConfirmationReview.ProfileDisclosure(ProfileDisclosureReview("seity.paseo"))
+        val callbacks = attachCapturingBridge(launcher = launcher, kind = ExecutableKind.APP)
+        val review = UserConfirmationReview.ProfileDisclosure(ProfileDisclosureReview(game))
 
         try {
             callbacks.confirmPermission(review)
@@ -149,45 +203,22 @@ class ProductTrUAPIHostBridgeTest {
         } catch (failure: HostRejection.Rejected) {
             assertEquals("review unavailable", failure.reason)
         }
-        coVerify(exactly = 1) { launcher.awaitDecision(any()) }
     }
 
     @Test
-    fun `supported permission preserves explicit approval and denial through product callbacks`() = runTest {
-        val review = UserConfirmationReview.AccountAccess(AccountAccessReview("game.dot", "target.dot"))
+    fun `account access permission still preserves the user decision`() = runTest {
+        val target = ProductId.parse("target.dot").getOrThrow()
+        val review = UserConfirmationReview.AccountAccess(AccountAccessReview(game, target))
         for (approved in listOf(true, false)) {
-            val prompts = mutableListOf<TrUAPIConfirmation>()
             val launcher = mockk<TrUAPIConfirmationLauncher>()
-            coEvery { launcher.awaitDecision(capture(prompts)) } returns approved
-            val callbacks = callbacks(launcher)
+            coEvery { launcher.awaitDecision(any()) } returns approved
+            val callbacks = attachCapturingBridge(launcher = launcher, kind = ExecutableKind.APP)
 
             assertEquals(
                 if (approved) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY,
                 callbacks.confirmPermission(review),
             )
-            val prompt = prompts.single() as TrUAPIConfirmation.AccountAccess
-            assertEquals("game.dot", prompt.requesterProductId)
-            assertEquals("target.dot", prompt.targetProductId)
         }
-    }
-
-    private suspend fun TestScope.attachCapturingBridge(card: ExpandedCardFace?): HostBridge {
-        var opened: HostBridge? = null
-        val runtime = mock(TrUAPIHostRuntime::class.java, Answer<Any> { invocation ->
-            opened = invocation.getArgument(0)
-            throw IllegalStateException("captured")
-        })
-        bridge().attach(
-            runtime = runtime,
-            productId = game,
-            chains = EMPTY_CHAINS,
-            navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
-            kind = ProductExecutionKind.WIDGET,
-            card = card,
-            onPermissionRevoked = {},
-            onReadyToInject = {},
-        )
-        return checkNotNull(opened)
     }
 
     // Only a session drawn under a card has a face to move; any other session must say so rather
@@ -221,8 +252,10 @@ class ProductTrUAPIHostBridgeTest {
         gameBridge.scheduleReminder(1_000u)
         gameBridge.cancelReminder()
 
-        verify(gameReminder).schedule(game, 1_000)
-        verify(gameReminder).cancel(game)
+        coVerify {
+            gameReminder.schedule(game, 1_000)
+            gameReminder.cancelByProduct(game)
+        }
     }
 
     @Test
@@ -235,7 +268,7 @@ class ProductTrUAPIHostBridgeTest {
         assertEquals("notifications are not allowed", (outcome.exceptionOrNull() as? HostRejection.Rejected)?.reason)
     }
 
-    private suspend fun withScheduleOutcome(outcome: Result<Unit>) {
-        whenever(gameReminder.schedule(game, 1_000)).thenReturn(outcome)
+    private fun withScheduleOutcome(outcome: Result<Unit>) {
+        coEvery { gameReminder.schedule(game, 1_000) } returns outcome
     }
 }

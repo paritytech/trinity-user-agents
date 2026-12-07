@@ -3,6 +3,7 @@ import Individuality
 import KeyDerivation
 import SubstrateSdk
 import Testing
+import struct TrUAPIHost.ProductId
 import UIKitExt
 @testable import Products
 
@@ -10,6 +11,7 @@ import UIKitExt
 struct ProductStatementStoreAllowanceTests {
     @Test
     func selectedProductAccountIsFundedWithoutExportingItsKey() async throws {
+        let product = try ProductId("chat.dot")
         let entropy = AllocationTestEntropy()
         let prompt = AllocationTestPrompt()
         let ledger = AllocationTestLedger()
@@ -25,11 +27,11 @@ struct ProductStatementStoreAllowanceTests {
         // Rust AllocatableResource::ProductStatementStoreAllowance(Index(7)).
         let request = try AllocatableResource.fromScaleEncoded(Data([4, 0, 7, 0, 0, 0]))
         let expectedAccount = try ProductAccountHolder(entropyManager: entropy).deriveAccount(
-            ProductAccountId(productId: "chat.dot", derivationIndex: .index(7))
+            ProductAccountId(productId: product, derivationIndex: .index(7))
         )
 
         let outcomes = try await manager.requestResourceAllocation(
-            for: "chat.dot", resources: [request], policy: .increase
+            for: product, resources: [request], policy: .increase
         )
         #expect(await ledger.accounts == [expectedAccount])
         let outcome = try #require(outcomes.first)
@@ -40,7 +42,7 @@ struct ProductStatementStoreAllowanceTests {
 
         prompt.decision = .rejected
         let denied = try await manager.requestResourceAllocation(
-            for: "chat.dot", resources: [request], policy: .increase
+            for: product, resources: [request], policy: .increase
         )
         #expect(denied == [.rejected])
         #expect(await ledger.accounts == [expectedAccount])
