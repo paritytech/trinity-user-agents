@@ -3,7 +3,6 @@ package io.paritytech.polkadotapp.app.telemetry
 import android.os.Build
 import android.util.Log
 import io.paritytech.polkadotapp.app.BuildConfig
-import io.paritytech.polkadotapp.common.data.telemetry.CoreMarkerTable
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
@@ -16,10 +15,6 @@ import io.sentry.Sentry
 import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.protocol.Message
-import uniffi.truapi.CoreAttribute
-import uniffi.truapi.CoreMarker
-import uniffi.truapi.HostEventRecord
-import uniffi.truapi.exportHostEvent
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -60,12 +55,6 @@ internal class RealHostEventCapture @Inject constructor(
             }
         }
     }
-}
-
-/** The table lives in the core, so this is the one place the host asks it anything. */
-internal class RealCoreMarkerTable @Inject constructor() : CoreMarkerTable {
-    override fun admit(marker: CoreMarker, attributes: List<CoreAttribute>): HostEventRecord? =
-        exportHostEvent(marker, attributes)
 }
 
 internal class RealHostEventOriginProvider @Inject constructor() : HostEventOriginProvider {

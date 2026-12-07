@@ -15,7 +15,6 @@ import io.mockk.unmockkAll
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
-import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostMarkerReporter
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
@@ -40,16 +39,7 @@ class RealProductNotificationSchedulerTelemetryTest {
     }
     private val repository = mockk<ScheduledProductNotificationRepository>(relaxUnitFun = true)
     private val timeProvider = mockk<TimeProvider>()
-    private val originProvider = HostEventOriginProvider {
-        HostEventOrigin(
-            appVariant = "nightly",
-            appFlavor = "gp",
-            nativeAppVersion = "1.2.3",
-            platform = "android",
-            osVersion = "35",
-            appBuild = 42,
-        )
-    }
+    private val originProvider = HostEventOriginProvider { testOrigin }
     private val captured = mutableListOf<HostEvent>()
     private val capture = HostEventCapture { build -> build()?.let { captured += it } }
     private val scheduler = RealProductNotificationScheduler(
@@ -59,7 +49,7 @@ class RealProductNotificationSchedulerTelemetryTest {
             timeProvider,
             originProvider,
             capture,
-            HostMarkerReporter(ProductNotificationMarkerTable(), originProvider, capture),
+            HostMarkerReporter(originProvider, capture),
         ),
     )
 
@@ -114,10 +104,10 @@ class RealProductNotificationSchedulerTelemetryTest {
         val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
 
         // Then
-        assertTrue(result.exceptionOrNull() is ProductPushNotificationException.ScheduleLimitReached)
+        assertScheduleLimitReached(result)
         assertEquals(
             listOf(
-                marker(
+                productNotificationMarker(
                     "limit_reached",
                     HostEventLevel.WARNING,
                     tags = mapOf("product" to "acme.dot"),
@@ -364,23 +354,18 @@ class RealProductNotificationSchedulerTelemetryTest {
         scheduledAt = scheduledAt,
     )
 
-    private fun notScheduled(reason: String, errorType: String, id: Int?) = marker(
+    private fun assertScheduleLimitReached(result: Result<*>) {
+        assertTrue(
+            "expected ScheduleLimitReached but was ${result.exceptionOrNull()}",
+            result.exceptionOrNull() is ProductPushNotificationException.ScheduleLimitReached,
+        )
+    }
+
+    private fun notScheduled(reason: String, errorType: String, id: Int?) = productNotificationMarker(
         "not_scheduled",
         HostEventLevel.ERROR,
         tags = mapOf("product" to "acme.dot", "reason" to reason, "error_type" to errorType),
         extras = buildMap { id?.let { put("notification_id", it.toUInt().toLong()) } },
-    )
-
-    private fun marker(
-        name: String,
-        level: HostEventLevel,
-        tags: Map<String, String>,
-        extras: Map<String, Any> = emptyMap(),
-    ) = HostEvent(
-        name = "truapi.product_notification.$name",
-        level = level,
-        tags = originTags + tags,
-        extras = baseExtras + extras,
     )
 
     private fun cancelled(tags: Map<String, String>, id: Int) = event(
@@ -394,21 +379,5 @@ class RealProductNotificationSchedulerTelemetryTest {
 
     private companion object {
         const val DUE = 2_000_000_000_000L
-
-        val originTags = mapOf(
-            "host.platform" to "android",
-            "host.app_variant" to "nightly",
-            "host.app_flavor" to "gp",
-            "host.native_app_version" to "1.2.3",
-            "host.os_version" to "35",
-        )
-        val productTags = mapOf(
-            "host.platform" to "android",
-            "host.app_variant" to "nightly",
-            "host.app_flavor" to "gp",
-            "host.native_app_version" to "1.2.3",
-            "product_notification.product_id" to "acme.dot",
-        )
-        val baseExtras = mapOf<String, Any>("host.app_build" to 42L)
     }
 }

@@ -46,7 +46,7 @@ class RealProductNotificationSchedulerTest {
         mock(),
         mock(),
         capture,
-        HostMarkerReporter(ProductNotificationMarkerTable(), mock(), capture),
+        HostMarkerReporter(mock(), capture),
     )
     private lateinit var scheduler: RealProductNotificationScheduler
 

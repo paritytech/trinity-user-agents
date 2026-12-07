@@ -48,7 +48,7 @@ class HostProcessTelemetryTest {
     }
 
     @Test
-    fun `captures nothing for a signal the core's marker table keeps on the device`() {
+    fun `captures nothing when the event builder answers nothing`() {
         val capture = RealHostEventCapture(
             enabledProvider = HostTelemetryEnabledProvider { true },
             sentryCapture = sentryCapture,

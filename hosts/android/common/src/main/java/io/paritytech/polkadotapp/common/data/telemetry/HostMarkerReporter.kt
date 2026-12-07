@@ -6,28 +6,18 @@ import uniffi.truapi.CoreAttributeValue
 import uniffi.truapi.CoreMarker
 import uniffi.truapi.HostEventRecord
 import uniffi.truapi.Severity
+import uniffi.truapi.exportHostEvent
 import javax.inject.Inject
-
-/**
- * The core's marker table, asked about one signal.
- *
- * It answers with the name the signal carries, how loud it lands and which of
- * the offered attributes it declares, or with nothing when it keeps that
- * marker on the device.
- */
-fun interface CoreMarkerTable {
-    fun admit(marker: CoreMarker, attributes: List<CoreAttribute>): HostEventRecord?
-}
 
 /**
  * Reports a host signal through the core's marker table.
  *
  * The table decides the event's name, the level it lands at and which of the
  * offered attributes survive, so a caller chooses only which marker it raises
- * and what it knows about it.
+ * and what it knows about it. A marker the table keeps on the device answers
+ * nothing and the host reports no event at all.
  */
 class HostMarkerReporter @Inject constructor(
-    private val table: CoreMarkerTable,
     private val originProvider: HostEventOriginProvider,
     private val capture: HostEventCapture,
 ) {
@@ -35,7 +25,7 @@ class HostMarkerReporter @Inject constructor(
     fun report(marker: CoreMarker, attributes: List<CoreAttribute>) {
         runCatching {
             capture.capture {
-                table.admit(marker, originProvider.current().coreAttributes() + attributes)?.toHostEvent()
+                exportHostEvent(marker, originProvider.current().coreAttributes() + attributes)?.toHostEvent()
             }
         }.logFailure("Failed to report $marker")
     }

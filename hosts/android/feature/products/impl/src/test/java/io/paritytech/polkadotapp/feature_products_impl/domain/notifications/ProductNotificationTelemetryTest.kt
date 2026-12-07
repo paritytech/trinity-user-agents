@@ -8,16 +8,12 @@ import io.mockk.verify
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
-import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostMarkerReporter
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotification
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import uniffi.truapi.CoreAttribute
-import uniffi.truapi.CoreAttributeValue
-import uniffi.truapi.CoreMarker
 import uniffi.truapi.ProductId
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -29,14 +25,7 @@ class ProductNotificationTelemetryTest {
         every { now() } returns Instant.fromEpochMilliseconds(NOW)
     }
     private val originProvider = mockk<HostEventOriginProvider> {
-        every { current() } returns HostEventOrigin(
-            appVariant = "nightly",
-            appFlavor = "gp",
-            nativeAppVersion = "1.2.3",
-            platform = "android",
-            osVersion = "35",
-            appBuild = 42,
-        )
+        every { current() } returns testOrigin
     }
 
     @Test
@@ -75,7 +64,7 @@ class ProductNotificationTelemetryTest {
         // Then
         assertEquals(
             listOf(
-                marker(
+                productNotificationMarker(
                     "limit_reached",
                     HostEventLevel.WARNING,
                     tags = mapOf("product" to "acme.dot"),
@@ -98,42 +87,12 @@ class ProductNotificationTelemetryTest {
 
         // Then
         assertEquals(
-            NotScheduledReason.entries.associateWith { reason ->
-                marker(
-                    "not_scheduled",
-                    HostEventLevel.ERROR,
-                    tags = mapOf(
-                        "product" to "acme.dot",
-                        "reason" to reason.value,
-                        "error_type" to "java.lang.IllegalStateException",
-                    ),
-                    extras = mapOf("notification_id" to 7L),
-                )
-            },
-            events,
-        )
-    }
-
-    @Test
-    fun `a key the table does not declare never reaches the event`() {
-        // Given the product's own words, which belong in no signal
-        val events = mutableListOf<HostEvent>()
-        val capture = HostEventCapture { build -> build()?.let { events += it } }
-        val reporter = HostMarkerReporter(ProductNotificationMarkerTable(), originProvider, capture)
-
-        // When
-        reporter.report(
-            CoreMarker.PRODUCT_NOTIFICATION_LIMIT_REACHED,
-            listOf(
-                CoreAttribute("product", CoreAttributeValue.Text("acme.dot")),
-                CoreAttribute("deeplink", CoreAttributeValue.Text("acme.dot/game/7")),
-                CoreAttribute("text", CoreAttributeValue.Text("your game starts soon")),
+            mapOf(
+                NotScheduledReason.ID_COLLISION to failed("id_collision"),
+                NotScheduledReason.ADD_FAILED to failed("add_failed"),
+                NotScheduledReason.STORE_FAILED to failed("store_failed"),
+                NotScheduledReason.READ_FAILED to failed("read_failed"),
             ),
-        )
-
-        // Then
-        assertEquals(
-            listOf(marker("limit_reached", HostEventLevel.WARNING, tags = mapOf("product" to "acme.dot"))),
             events,
         )
     }
@@ -148,7 +107,7 @@ class ProductNotificationTelemetryTest {
         // Then
         assertEquals(
             listOf(
-                marker(
+                productNotificationMarker(
                     "not_scheduled",
                     HostEventLevel.ERROR,
                     tags = mapOf(
@@ -275,17 +234,27 @@ class ProductNotificationTelemetryTest {
     }
 
     @Test
-    fun `a disabled capture never builds the event or asks the table`() {
+    fun `a disabled capture never builds a step event`() {
         // Given
         val telemetry = telemetry(HostEventCapture { })
 
         // When
         telemetry.shown(product, booking, Instant.fromEpochMilliseconds(DUE))
+
+        // Then
+        verify(exactly = 0) { timeProvider.now() }
+    }
+
+    @Test
+    fun `a disabled capture never builds a marker event`() {
+        // Given
+        val telemetry = telemetry(HostEventCapture { })
+
+        // When
         telemetry.refused(product, booked = 64)
 
         // Then
         verify(exactly = 0) { originProvider.current() }
-        verify(exactly = 0) { timeProvider.now() }
     }
 
     private fun captured(report: ProductNotificationTelemetry.() -> Unit): List<HostEvent> {
@@ -298,49 +267,28 @@ class ProductNotificationTelemetryTest {
         timeProvider,
         originProvider,
         capture,
-        HostMarkerReporter(ProductNotificationMarkerTable(), originProvider, capture),
+        HostMarkerReporter(originProvider, capture),
     )
 
     private fun event(step: ProductNotificationStep, tags: Map<String, String>, extras: Map<String, Any>) =
         HostEvent(name = step.eventName, tags = tags, extras = extras, level = HostEventLevel.INFO)
 
-    /**
-     * The event the table builds for a product notification signal, spelled out key by key.
-     *
-     * Every origin key is written here rather than read back from the record, so a key the host stops offering, or
-     * one the table never declared, fails the test that asserts it.
-     */
-    private fun marker(
-        name: String,
-        level: HostEventLevel,
-        tags: Map<String, String>,
-        extras: Map<String, Any> = emptyMap(),
-    ) = HostEvent(
-        name = "truapi.product_notification.$name",
-        level = level,
-        tags = originTags + tags,
-        extras = baseExtras + extras,
+    /** The event a booking that failed at [reason] reports, for an IllegalStateException on booking seven. */
+    private fun failed(reason: String) = productNotificationMarker(
+        "not_scheduled",
+        HostEventLevel.ERROR,
+        tags = mapOf(
+            "product" to "acme.dot",
+            "reason" to reason,
+            "error_type" to "java.lang.IllegalStateException",
+        ),
+        extras = mapOf("notification_id" to 7L),
     )
 
     private companion object {
         const val NOW = 1_000_000_000_000L
         const val DUE = 2_000_000_000_000L
 
-        val originTags = mapOf(
-            "host.platform" to "android",
-            "host.app_variant" to "nightly",
-            "host.app_flavor" to "gp",
-            "host.native_app_version" to "1.2.3",
-            "host.os_version" to "35",
-        )
-        val productTags = mapOf(
-            "host.platform" to "android",
-            "host.app_variant" to "nightly",
-            "host.app_flavor" to "gp",
-            "host.native_app_version" to "1.2.3",
-            "product_notification.product_id" to "acme.dot",
-        )
-        val baseExtras = mapOf<String, Any>("host.app_build" to 42L)
         val bookingExtras = baseExtras + ("product_notification.id" to 7L)
     }
 }
