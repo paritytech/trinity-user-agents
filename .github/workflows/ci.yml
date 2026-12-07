@@ -148,6 +148,8 @@ jobs:
           cat "$RUNNER_TEMP/headless-smoke.log"
           grep -q headless-install-ok "$RUNNER_TEMP/headless-smoke.log"
 
+  # Not in the CI Status gate: it runs against Paseo Next and the provider
+  # published on dotNS, whose outages must not block unrelated pull requests.
   funding-battery:
     name: Funding battery (CLI host)
     needs: [changes, codegen]
@@ -1411,7 +1413,6 @@ jobs:
       [
         rust,
         headless-install,
-        funding-battery,
         wasm-provider,
         licenses,
         codegen,
@@ -1471,7 +1472,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           REQUIRED: >-
-            rust headless-install funding-battery wasm-provider licenses codegen ios-bindings changes
+            rust headless-install wasm-provider licenses codegen ios-bindings changes
             android-bindings provider-android-bindings ios-app ios-lint android-app
             cli-package install-action ts-client
             ts-host host-wasm ts-debugger ts-trinity-stack bundle-size playground explorer e2e workflow-lint
