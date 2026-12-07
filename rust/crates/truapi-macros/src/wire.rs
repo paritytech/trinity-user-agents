@@ -16,6 +16,7 @@ use syn::{
 struct WireArgs {
 	host_initiated: bool,
 	internal: bool,
+	request_fallback: bool,
 	id: Option<u8>,
 }
 
@@ -36,11 +37,16 @@ impl Parse for WireArgs {
 					return Err(syn::Error::new(key.span(), "duplicate `internal`"));
 				}
 				args.internal = true;
+			} else if key == "request_fallback" {
+				if args.request_fallback {
+					return Err(syn::Error::new(key.span(), "duplicate `request_fallback`"));
+				}
+				args.request_fallback = true;
 			} else {
 				if key != "id" {
 					return Err(syn::Error::new(
 						key.span(),
-						"expected `id = N`, `host_initiated`, or `internal`",
+						"expected `id = N`, `host_initiated`, `internal`, or `request_fallback`",
 					));
 				}
 				input.parse::<Token![=]>()?;
@@ -106,6 +112,9 @@ fn wire_tags(args: &WireArgs) -> Vec<String> {
 	if args.internal {
 		tags.push("@wire_internal".to_string());
 	}
+	if args.request_fallback {
+		tags.push("@wire_request_fallback".to_string());
+	}
 	tags
 }
 
@@ -152,29 +161,4 @@ pub fn expand_trait(args: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn internal_methods_keep_their_wire_id_and_other_flags() {
-		let args = syn::parse_str::<WireArgs>("id = 2, host_initiated, internal").unwrap();
-
-		assert_eq!(wire_tags(&args), ["@wire_id=2", "@wire_host_initiated", "@wire_internal"]);
-	}
-
-	#[test]
-	fn repeated_internal_flag_is_rejected() {
-		let error = syn::parse_str::<WireArgs>("id = 2, internal, internal")
-			.err()
-			.expect("duplicate visibility must be rejected");
-
-		assert_eq!(error.to_string(), "duplicate `internal`");
-	}
-
-	#[test]
-	fn methods_are_public_unless_marked_internal() {
-		let args = syn::parse_str::<WireArgs>("id = 2").unwrap();
-
-		assert_eq!(wire_tags(&args), ["@wire_id=2"]);
-	}
-}
+mod tests;

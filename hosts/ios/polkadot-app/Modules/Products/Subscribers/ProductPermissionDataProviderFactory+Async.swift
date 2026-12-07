@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import AsyncExtensions
 import StructuredConcurrency
@@ -39,8 +40,8 @@ extension ProductPermissionDataProviderMaking {
                 let observer = NotificationCenter.default.addObserver(
                     forName: .productPermissionAuthorizationsChanged, object: nil, queue: nil
                 ) { notification in
-                    if let productId, let changed = notification.object as? String,
-                       ProductPermission.bareProductLabel(changed) != ProductPermission.bareProductLabel(productId) {
+                    if let productId, let changed = notification.object as? ProductId,
+                       changed.permissionSubtreeKey != productId.permissionSubtreeKey {
                         return
                     }
                     updates.yield(nil)

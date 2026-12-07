@@ -43,13 +43,13 @@ fn contacts_restore_authenticated_rosters_and_isolate_wallet_network_and_grants(
         let expected = snapshot(&fixture.context, vec![contact(&identity, Some("peer.dot"))]);
         assert_eq!(registry.contacts(&fixture.context).await.unwrap(), expected);
         drop(actor);
-        registry.release();
+        registry.reset_session_cache();
         let restored = NativeChatRegistry::default();
         assert_eq!(restored.contacts(&fixture.context).await.unwrap(), expected);
 
         let mut other_wallet = fixture.context.clone();
         other_wallet.session.public_key = [0x81; 32];
-        other_wallet.entropy = Zeroizing::new(vec![0x82; 16]);
+        other_wallet.entropy = Arc::new(RootEntropy::new([0x82; 16]));
         assert_eq!(
             restored.contacts(&other_wallet).await.unwrap(),
             snapshot(&other_wallet, vec![])
@@ -62,10 +62,9 @@ fn contacts_restore_authenticated_rosters_and_isolate_wallet_network_and_grants(
         );
 
         let product = ProductContext::new_with_execution(
-            PRODUCT.into(),
-            crate::platform::ProductExecutionKind::Worker,
-        )
-        .unwrap();
+            ProductId::for_test(PRODUCT),
+            ExecutableKind::Worker,
+        );
         crate::host_internal::permissions::PermissionsService::new(
             fixture.platform.as_ref(),
             fixture.platform.as_ref(),
@@ -237,11 +236,14 @@ fn contacts_device_removal_invalidates_handles_and_survives_restart() {
         let identity = IdentityFixture::new();
         let device = DeviceFixture::new(1);
         seed_peer(&actor, &identity, &[&device]).await;
-        let handles = crate::runtime::contacts::ContactHandles::from_handle_key([0x55; 32]);
+        let handles = crate::runtime::contacts::ContactHandleKey::from_root_entropy_source(
+            &[0x55; 32],
+            &ProductId::for_test(PRODUCT),
+        );
         let handle = handles.mint(&identity.account);
-        let cache = &fixture.context.services.contact_handles;
+        let cache = &fixture.context.services.contact_handle_cache;
         let generation = cache.generation();
-        cache.insert(handle, identity.account, generation);
+        cache.insert(&handles, handle, identity.account, generation);
         assert_eq!(cache.get(&handle, &handles), Some(identity.account));
         let removal = wire::encode_device_removed_message(
             "removed-device",
@@ -254,14 +256,14 @@ fn contacts_device_removal_invalidates_handles_and_survives_restart() {
             .open_statement(&fixture.context, &registry, packet)
             .await
             .unwrap();
-        cache.insert(handle, identity.account, generation);
+        cache.insert(&handles, handle, identity.account, generation);
         assert_eq!(cache.get(&handle, &handles), None);
         assert_eq!(
             registry.contacts(&fixture.context).await.unwrap(),
             snapshot(&fixture.context, vec![])
         );
         drop(actor);
-        registry.release();
+        registry.reset_session_cache();
         assert_eq!(
             NativeChatRegistry::default()
                 .contacts(&fixture.context)
@@ -308,11 +310,11 @@ fn contacts_reject_tampered_persisted_roster_without_empty_fallback() {
         let actor = registry.chat(&fixture.context, PRODUCT).await.unwrap();
         seed_peer(&actor, &IdentityFixture::new(), &[&DeviceFixture::new(1)]).await;
         drop(actor);
-        registry.release();
+        registry.reset_session_cache();
         let key = core_storage_test_key(CoreStorageKey::NativeChatDevice {
             root_public_key: fixture.context.session.public_key,
             genesis_hash: fixture.context.genesis_hash,
-            product_id: PRODUCT.into(),
+            product_id: ProductId::for_test(PRODUCT),
         });
         *fixture
             .platform

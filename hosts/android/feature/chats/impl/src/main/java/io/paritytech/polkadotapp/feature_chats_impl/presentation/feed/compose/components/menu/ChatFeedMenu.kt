@@ -18,7 +18,9 @@ fun ChatFeedMenu(
     onLeaveChatRequest: () -> Unit,
     onLeaveChatConfirm: () -> Unit,
     onBlockUserRequest: () -> Unit,
-    onBlockUserConfirm: () -> Unit
+    onBlockUserConfirm: () -> Unit,
+    onDeclineChatRequestConfirm: () -> Unit,
+    onCancelChatRequestConfirm: () -> Unit
 ) {
     NovaModalBottomSheet(
         isVisible = state.isVisible,
@@ -56,6 +58,22 @@ fun ChatFeedMenu(
                         )
                     }
 
+                    is ChatMenuType.DeclineRequestConfirmation -> {
+                        DeclineRequestConfirmationContent(
+                            type = it,
+                            onConfirm = onDeclineChatRequestConfirm,
+                            onKeep = onDismiss
+                        )
+                    }
+
+                    is ChatMenuType.CancelRequestConfirmation -> {
+                        CancelRequestConfirmationContent(
+                            type = it,
+                            onConfirm = onCancelChatRequestConfirm,
+                            onKeep = onDismiss
+                        )
+                    }
+
                     is ChatMenuType.MessageHistory -> {
                         MessageHistoryContent(
                             type = it
@@ -64,6 +82,10 @@ fun ChatFeedMenu(
 
                     is ChatMenuType.Custom -> {
                         it.renderer.DrawMenu(onDismiss = onDismiss)
+                    }
+
+                    ChatMenuType.PrivacyDisclaimer -> {
+                        PrivacyDisclaimerContent(onDismiss = onDismiss)
                     }
                 }
             }

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::platform::ProductId;
 use futures::executor::block_on;
 use parity_scale_codec::{Compact, Input};
 use truapi::latest::GenericError;
@@ -54,7 +55,7 @@ fn slot() -> CoreStorageKey {
     CoreStorageKey::NativeChatDevice {
         root_public_key: [1; 32],
         genesis_hash: [2; 32],
-        product_id: "chat.test".into(),
+        product_id: ProductId::for_test("chat.dot"),
     }
 }
 
@@ -129,7 +130,7 @@ async fn open(storage: Arc<DurableSlot>) -> Arc<ChatStateStore<State>> {
         storage,
         slot(),
         &[3; 32],
-        crate::test_support::test_spawner(),
+        Spawner::for_test(),
         initial,
     )
     .await
@@ -160,7 +161,7 @@ fn restart_authenticates_same_device_and_atomic_chat_state() {
             storage,
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || panic!("an existing device must never be reinitialized"),
         )
         .await
@@ -284,7 +285,7 @@ fn canceled_initialization_cannot_mint_a_competing_device() {
             storage.clone(),
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || {
                 calls.fetch_add(1, Ordering::SeqCst);
                 initial()
@@ -297,7 +298,7 @@ fn canceled_initialization_cannot_mint_a_competing_device() {
             storage.clone(),
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || panic!("in-flight initialization owns the device identity"),
         ));
         assert!(futures::poll!(&mut replacement).is_pending());
@@ -324,7 +325,7 @@ fn concurrent_opens_and_owned_updates_keep_exclusive_slot_custody() {
             storage.clone(),
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || panic!("a live store already owns this slot"),
         ));
         assert!(futures::poll!(&mut competing).is_pending());
@@ -346,7 +347,7 @@ fn concurrent_opens_and_owned_updates_keep_exclusive_slot_custody() {
             storage.clone(),
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || panic!("an owned update must finish before the next store opens"),
         ));
         assert!(futures::poll!(&mut replacement).is_pending());
@@ -395,7 +396,7 @@ fn dropped_poisoned_store_keeps_custody_until_durable_repair() {
                 storage.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("dropping the last poisoned store cannot authorize a new device"),
             )
             .await,
@@ -409,7 +410,7 @@ fn dropped_poisoned_store_keeps_custody_until_durable_repair() {
                 storage.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("repair must authenticate the existing device"),
             )
             .await,
@@ -421,7 +422,7 @@ fn dropped_poisoned_store_keeps_custody_until_durable_repair() {
                 storage.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("failed repair must retain poison without a live store"),
             )
             .await,
@@ -477,7 +478,7 @@ fn completed_attachment_chunks_release_bookkeeping_but_preserve_storage() {
             let key = CoreStorageKey::NativeChatFileChunk {
                 root_public_key: [1; 32],
                 genesis_hash: [2; 32],
-                product_id: "chat.test".into(),
+                product_id: ProductId::for_test("chat.dot"),
                 attachment_id: [7; 32],
                 chunk_index,
             };
@@ -485,7 +486,7 @@ fn completed_attachment_chunks_release_bookkeeping_but_preserve_storage() {
                 storage.clone(),
                 key.clone(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || {
                     let mut state = initial()?;
                     state.processed.push(u64::from(chunk_index));
@@ -501,7 +502,7 @@ fn completed_attachment_chunks_release_bookkeeping_but_preserve_storage() {
                 storage.clone(),
                 key,
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("reclaiming a clean gate must not delete durable chunks"),
             )
             .await
@@ -532,7 +533,7 @@ fn ambiguous_initialization_requires_authenticated_bytes_never_absence() {
                 absent.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 initial,
             )
             .await,
@@ -543,7 +544,7 @@ fn ambiguous_initialization_requires_authenticated_bytes_never_absence() {
                 absent.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("absence cannot disprove an earlier initialization attempt"),
             )
             .await,
@@ -558,7 +559,7 @@ fn ambiguous_initialization_requires_authenticated_bytes_never_absence() {
                 accepted.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 initial,
             )
             .await,
@@ -569,7 +570,7 @@ fn ambiguous_initialization_requires_authenticated_bytes_never_absence() {
             accepted.clone(),
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || panic!("authenticated initialization already exists"),
         )
         .await
@@ -593,17 +594,17 @@ fn wrong_owner_network_product_entropy_and_tampering_fail_closed() {
             CoreStorageKey::NativeChatDevice {
                 root_public_key: [4; 32],
                 genesis_hash: [2; 32],
-                product_id: "chat.test".into(),
+                product_id: ProductId::for_test("chat.dot"),
             },
             CoreStorageKey::NativeChatDevice {
                 root_public_key: [1; 32],
                 genesis_hash: [4; 32],
-                product_id: "chat.test".into(),
+                product_id: ProductId::for_test("chat.dot"),
             },
             CoreStorageKey::NativeChatDevice {
                 root_public_key: [1; 32],
                 genesis_hash: [2; 32],
-                product_id: "other.test".into(),
+                product_id: ProductId::for_test("other.dot"),
             },
         ] {
             storage.replace(&key, bytes.clone());
@@ -612,7 +613,7 @@ fn wrong_owner_network_product_entropy_and_tampering_fail_closed() {
                     storage.clone(),
                     key,
                     &[3; 32],
-                    crate::test_support::test_spawner(),
+                    Spawner::for_test(),
                     || panic!("wrong ownership is not an absent slot"),
                 )
                 .await,
@@ -624,7 +625,7 @@ fn wrong_owner_network_product_entropy_and_tampering_fail_closed() {
                 storage.clone(),
                 slot(),
                 &[4; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("wrong entropy is not an absent slot"),
             )
             .await,
@@ -639,7 +640,7 @@ fn wrong_owner_network_product_entropy_and_tampering_fail_closed() {
                     storage.clone(),
                     slot(),
                     &[3; 32],
-                    crate::test_support::test_spawner(),
+                    Spawner::for_test(),
                     || panic!("tampering is not an absent slot"),
                 )
                 .await,
@@ -691,7 +692,7 @@ fn malformed_oversized_and_authenticated_decode_bombs_fail_closed() {
                     storage.clone(),
                     slot(),
                     &[3; 32],
-                    crate::test_support::test_spawner(),
+                    Spawner::for_test(),
                     || panic!("malformed storage must not initialize a device"),
                 )
                 .await,
@@ -708,7 +709,7 @@ fn malformed_oversized_and_authenticated_decode_bombs_fail_closed() {
                 storage.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("depth overflow must not initialize state"),
             )
             .await,
@@ -726,7 +727,7 @@ fn malformed_oversized_and_authenticated_decode_bombs_fail_closed() {
                 storage,
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("allocation overflow must not initialize state"),
             )
             .await,

@@ -5,6 +5,7 @@ import FirebaseRemoteConfig
 import Combine
 import ChainRegistry
 import Revive
+import TrUAPIHost
 
 protocol RemoteConfigDelegate: AnyObject {
     func remoteConfig(didFinishLoading result: Result<Void, Error>)
@@ -82,6 +83,10 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         asyncWaitForRemoteConfigValues(for: .w3sMerchants)
     }
 
+    func syncedCollectiblesEnabled() -> Bool {
+        remoteConfig[.collectiblesEnabled].boolValue
+    }
+
     func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
         guard let json = remoteConfig[.txExtensionVersions].jsonValue as? [String: Any] else {
             return [:]
@@ -104,7 +109,8 @@ final class FirebaseApplicationService: RemoteConfigManaging {
             offrampUrl: fundingConfigValue(.offrampUrl),
             accountDataStoreContract: accountDataStoreContractAddress(),
             paymentAsset: paymentAssetConfig(),
-            appSharingUrl: url(for: .appSharingUrl)
+            appSharingUrl: url(for: .appSharingUrl),
+            fundingProviders: fundingProviders()
         )
     }
 
@@ -163,11 +169,9 @@ private extension FirebaseApplicationService {
     }
 
     /// One JSON object shared with Android, passed through as published:
-    /// `{ "onrampUrl": "getcash.dot", "offrampUrl": "https://getcash.dot/offramp" }`.
+    /// `{ "onrampUrl": "getcash.dot", "offrampUrl": "https://getcash.dot/offramp", "providers": […] }`.
     func fundingConfigValue(_ field: String) -> String? {
-        let json = remoteConfig[.fundingConfig].jsonValue as? [String: String]
-        guard let value = json?[field], !value.isEmpty else { return nil }
-        return value
+        FundingConfig.string(field, in: remoteConfig[.fundingConfig].jsonValue as? [String: Any])
     }
 
     /// One JSON object shared with Android: `{ "contractAddress": "0x…" }`, decoded to an EVM address
@@ -187,6 +191,10 @@ private extension FirebaseApplicationService {
     func paymentAssetConfig() -> PaymentAssetConfig? {
         guard let json = remoteConfig[.paymentAssetConfig].jsonValue as? [String: String] else { return nil }
         return PaymentAssetConfig(json: json)
+    }
+
+    func fundingProviders() -> [String] {
+        FundingConfig.providers(in: remoteConfig[.fundingConfig].jsonValue as? [String: Any], logger: logger)
     }
 
     func dotNsConfigEntry(_ field: String, treatingEmptyAsMissing: Bool = false) -> String? {
@@ -263,12 +271,15 @@ private extension FirebaseApplicationService {
 
 // MARK: - Constants
 
+// These keys have no bundled defaults: values come from Firebase Remote Config at runtime.
+// See README, "Centralised dependencies" (#414).
 private extension String {
     static let latestAppVersion = "latest_ios_version"
     static let chains = "chains_v2"
     static let xcmTransfers = "cross_chain_transfers"
     static let generalXcmConfig = "xcm_general_config"
     static let w3sMerchants = "w3s_merchants"
+    static let collectiblesEnabled = "collectibles_enabled"
     static let txExtensionVersions = "transaction_extension_versions"
     static let identityBackendUrl = "identity_backend_url"
     static let ipfsGatewayUrl = "ipfs_gateway_url"

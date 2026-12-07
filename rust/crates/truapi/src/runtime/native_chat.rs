@@ -19,16 +19,16 @@ use std::{
     sync::Arc,
 };
 
-use crate::platform::{CoreStorageKey, normalize_product_identifier};
+use crate::{host_logic::root_entropy::RootEntropy, platform::{CoreStorageKey, ProductId}};
 use futures::{channel::oneshot, lock::Mutex};
 use parity_scale_codec::{DecodeAll, Encode};
 use truapi::latest::{
     HostProductDeviceChatError as ChatError, HostProductDeviceChatRequest as Request,
     HostProductDeviceChatResponse as Response,
 };
-use zeroize::Zeroizing;
 
 use super::{authority::AuthoritySession, services::RuntimeServices};
+use super::authority::WalletTopUpError;
 use actor::NativeChatActor;
 use payments::WalletCoinage;
 use wallet::{SelectedWallet, WalletBinding};
@@ -63,13 +63,46 @@ pub struct NativeChatContactsSnapshot {
 pub(crate) struct NativeChatContext {
     pub(crate) services: Arc<RuntimeServices>,
     pub(crate) session: AuthoritySession,
-    pub(crate) entropy: Zeroizing<Vec<u8>>,
+    pub(crate) entropy: Arc<RootEntropy>,
     pub(crate) session_valid: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Whether the user allowed Chat for a product for this session only.
-    pub(crate) chat_session_granted: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub(crate) chat_session_granted: Arc<dyn Fn(&ProductId) -> bool + Send + Sync>,
     pub(crate) network_suffix: String,
     pub(crate) genesis_hash: [u8; 32],
     pub(crate) coinage_instance_id: Option<u32>,
+}
+
+/// Incoming bearer keys are wiped before any wallet- or chain-dependent work can fail.
+pub(crate) struct TopUpSource {
+	amount: u128,
+	keys: zeroize::Zeroizing<Vec<[u8; 64]>>,
+}
+
+impl TopUpSource {
+	pub(crate) fn new(
+		request: truapi::latest::HostPaymentTopUpRequest,
+	) -> Result<Self, WalletTopUpError> {
+		use truapi::v01::PaymentTopUpSource;
+		use zeroize::Zeroize;
+		let keys = match request.source {
+			PaymentTopUpSource::Coins { sr25519_secret_keys } => {
+				zeroize::Zeroizing::new(sr25519_secret_keys)
+			},
+			PaymentTopUpSource::PrivateKey { mut sr25519_secret_key } => {
+				sr25519_secret_key.zeroize();
+				return Err(WalletTopUpError::InvalidSource);
+			},
+			PaymentTopUpSource::ProductAccount { .. } => return Err(WalletTopUpError::InvalidSource),
+		};
+		if request.funding.is_some()
+			|| request.into.is_some_and(|purse| purse != truapi::v01::MAIN_PURSE)
+			|| keys.is_empty()
+			|| keys.len() > 4096
+		{
+			return Err(WalletTopUpError::InvalidSource);
+		}
+		Ok(Self { keys, amount: request.amount })
+	}
 }
 
 impl NativeChatContext {
@@ -79,6 +112,14 @@ impl NativeChatContext {
         } else {
             Err(ChatError::NotConnected)
         }
+    }
+
+    fn require_coinage(&self) -> Result<(), ChatError> {
+        self.require_current()?;
+        if !self.services.coinage_available() {
+            return Err(ChatError::NetworkUnavailable);
+        }
+        Ok(())
     }
 }
 
@@ -109,11 +150,14 @@ pub(crate) struct NativeChatRegistry {
 }
 
 impl NativeChatRegistry {
-    /// Release session secrets without cancelling already-owned durable work.
-    /// Store ownership excludes a new allocator until that work ends.
-    pub(crate) fn release(&self) {
-        self.state.recoveries.lock().clear();
+    /// Release the cache without interrupting wallet-owned durable work.
+    pub(crate) fn reset_session_cache(&self) {
         *self.state.cache.lock() = Arc::default();
+    }
+
+    /// Stop only the old activation's background recovery.
+    pub(crate) fn stop_session(&self, session: &AuthoritySession) {
+        self.state.recoveries.lock().retain(|_, task| task.session != session.validation_id);
     }
 
     /// Read authenticated persisted actors, including products not opened this session.
@@ -126,7 +170,7 @@ impl NativeChatRegistry {
         if uncertain.contains(&(context.session.public_key, context.genesis_hash)) {
             return Err(ChatError::StorageUnavailable);
         }
-        let generation = context.services.contact_handles.generation();
+        let generation = context.services.contact_handle_cache.generation();
         let products = self.load_products(context).await?;
         let mut contacts = HashMap::new();
         for product in &products {
@@ -140,7 +184,7 @@ impl NativeChatRegistry {
             background::require_authorized(context, product).await?;
             context.require_current()?;
         }
-        if context.services.contact_handles.generation() != generation {
+        if context.services.contact_handle_cache.generation() != generation {
             return Err(ChatError::StorageUnavailable);
         }
         context.require_current()?;
@@ -196,7 +240,7 @@ impl NativeChatRegistry {
             || products.windows(2).any(|pair| pair[0] >= pair[1])
             || products
                 .iter()
-                .any(|product| normalize_product_identifier(product).as_ref() != Ok(product))
+                .any(|product| !product.parse::<ProductId>().is_ok_and(|id| id.as_str() == product))
         {
             return Err(ChatError::StorageUnavailable);
         }
@@ -233,12 +277,12 @@ impl NativeChatRegistry {
         let product = product.to_owned();
         let spawner = context.services.spawner.clone();
         let (send, receive) = oneshot::channel();
-        spawner(Box::pin(async move {
+        spawner.spawn(async move {
             // Product revocation does not abandon accepted wallet custody.
             registry.resume_wallet_recovery(context.clone());
             let result = registry.forget_product_owned(&context, &product).await;
             let _ = send.send(result);
-        }));
+        });
         receive.await.unwrap_or(Err(ChatError::StorageUnavailable))
     }
 
@@ -248,7 +292,7 @@ impl NativeChatRegistry {
         product: &str,
     ) -> Result<(), ChatError> {
         let mut uncertain = self.state.products.lock().await;
-        context.services.contact_handles.clear();
+        context.services.contact_handle_cache.clear();
         let cache = self.state.cache.lock().clone();
         let key = (
             (context.session.public_key, context.genesis_hash),
@@ -272,41 +316,17 @@ impl NativeChatRegistry {
 
     /// Generic incoming coin import shares the wallet's allocator and recovery
     /// store, but neither creates a Chat device nor requires Chat permission.
-    pub(crate) fn top_up(
+    pub(crate) async fn top_up(
         &self,
         context: NativeChatContext,
-        product: String,
-        request: truapi::v01::HostPaymentTopUpRequest,
-    ) -> impl Future<Output = Result<(), truapi::v01::HostPaymentTopUpError>> + Send + '_ {
-        // Construct the guard before returning the future, including when the
-        // caller cancels it without ever polling wallet initialization.
-        let request = crate::host_internal::sso_messages::PaymentTopUpRequest {
-            calling_product_id: product,
-            payload: truapi::versioned::payment::HostPaymentTopUpRequest::V1(request),
-        };
-        async move {
-            let truapi::versioned::payment::HostPaymentTopUpRequest::V1(payload) = &request.payload;
-            if payload
-                .into
-                .is_some_and(|purse| purse != truapi::v01::MAIN_PURSE)
-                || !matches!(
-                    &payload.source,
-                    truapi::v01::PaymentTopUpSource::Coins { .. }
-                )
-            {
-                return Err(truapi::v01::HostPaymentTopUpError::InvalidSource);
-            }
-            let wallet = self.wallet(&context).await.map_err(|_| {
-                truapi::v01::HostPaymentTopUpError::Unknown {
-                    reason: "Wallet custody is unavailable".into(),
-                }
-            })?;
-            // Install recovery before yielding ownership to the claim task:
-            // a caller may disappear while that task commits its first memo.
-            self.resume_wallet_recovery(context.clone());
-            let (product, request) = request.into_parts();
-            wallet.top_up(&context, &product, request).await
-        }
+        product: &str,
+        source: TopUpSource,
+    ) -> Result<(), WalletTopUpError> {
+        let wallet = self.wallet(&context).await.map_err(|_| WalletTopUpError::Unknown {
+            reason: "Wallet custody is unavailable".into(),
+        })?;
+        self.resume_wallet_recovery(context.clone());
+        wallet.top_up(&context, product, source).await
     }
 
     pub(crate) async fn execute(
@@ -319,12 +339,12 @@ impl NativeChatRegistry {
         let owned = self.clone();
         let spawner = context.services.spawner.clone();
         let (send, receive) = oneshot::channel();
-        spawner(Box::pin(async move {
+        spawner.spawn(async move {
             let result = owned
                 .execute_owned(context, calling_product_id, request)
                 .await;
             let _ = send.send(result);
-        }));
+        });
         receive.await.unwrap_or(Err(ChatError::StorageUnavailable))
     }
 
@@ -384,7 +404,7 @@ impl NativeChatRegistry {
     }
 
     async fn denomination(&self, context: &NativeChatContext) -> Result<u128, ChatError> {
-        context.require_current()?;
+        context.require_coinage()?;
         if context.services.native_wallet.is_some() {
             self.wallet(context).await?.denomination(context).await
         } else {
@@ -399,7 +419,7 @@ impl NativeChatRegistry {
         let key = (context.session.public_key, context.genesis_hash);
         let cache = self.state.cache.lock().clone();
         let mut wallets = cache.wallets.lock().await;
-        context.require_current()?;
+        context.require_coinage()?;
         if let Some(wallet) = wallets.get(&key) {
             wallet.check(context)?;
             return Ok(wallet.clone());
@@ -428,7 +448,7 @@ impl NativeChatRegistry {
         required: bool,
     ) -> Result<Option<Arc<SelectedWallet>>, ChatError> {
         let key = (context.session.public_key, context.genesis_hash);
-        context.require_current()?;
+        context.require_coinage()?;
         if context.services.native_wallet.is_some() {
             return self.wallet(context).await.map(Some);
         }

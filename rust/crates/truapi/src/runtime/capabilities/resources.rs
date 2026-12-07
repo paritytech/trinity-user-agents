@@ -1,6 +1,5 @@
 //! Product-facing resources capability adapters.
 
-use crate::platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, ResourceAllocationReview, UserConfirmationReview};
 use tracing::instrument;
 use truapi::{
 	CallContext, CallError,
@@ -9,308 +8,181 @@ use truapi::{
 	versioned::{
 		entropy::{HostDeriveEntropyError, HostDeriveEntropyRequest, HostDeriveEntropyResponse},
 		resource_allocation::{
-    HostRequestResourceAllocationError, HostRequestResourceAllocationRequest,
-    HostRequestResourceAllocationResponse,
+			HostRequestResourceAllocationError, HostRequestResourceAllocationRequest,
+			HostRequestResourceAllocationResponse,
 		},
 	},
 };
 
-use super::from_latest_error;
-use truapi::versioned::{FromLatest, IntoLatest, Versioned};
-
-use crate::runtime::{
-    ProductRuntimeHost, RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
-    remote_authority_call, remote_authority_context_with_default, until_cancelled,
+use crate::{
+	host_internal::permissions::{authorization_key, authorization_status},
+	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, ResourceAllocationReview, UserConfirmationReview},
+	runtime::{
+		AccountHolder, HostAccounts, ProductConnection, ProductRuntimeHost,
+		authority::{AuthorityError, AuthoritySession}, authority_cancellation_error, until_cancelled, versioning::version,
+	},
 };
 
-impl ProductRuntimeHost {
-    /// Resolve a durable allowance grant in the product connection's storage,
-    /// never the signing host's (potentially differently scoped) storage.
-    pub(in crate::runtime) async fn require_statement_store_allowance(
-        &self,
-        session: &crate::runtime::authority::AuthoritySession,
-        derivation_index: Option<latest::DerivationIndex>,
-    ) -> Result<(), String> {
-        let require_session = || {
-            if self.authority.current_session().as_ref() == Some(session) {
-                Ok(())
-            } else {
-                Err("Statement allowance session changed".to_string())
-            }
-        };
-        require_session()?;
-        let product_id = self.product_id();
-        let service = self.permissions_service();
-        let request = PermissionAuthorizationRequest::StatementStoreAllowance {
-            derivation_index: derivation_index.clone(),
-        };
-        let mut status = service
-            .authorization_status(&request)
-            .await
-            .map_err(|err| {
-                format!(
-                    "statement allowance authorization read failed: {}",
-                    err.reason
-                )
-            })?;
-        require_session()?;
-        if status == PermissionAuthorizationStatus::NotDetermined {
-            let resource = match derivation_index {
-                Some(index) => latest::AllocatableResource::ProductStatementStoreAllowance(index),
-                None => latest::AllocatableResource::StatementStoreAllowance,
-            };
-            let confirmed = self
-                .platform
-                .confirm_user_action(UserConfirmationReview::ResourceAllocation(
-                    ResourceAllocationReview {
-                        calling_product_id: product_id.clone(),
-                        resources: vec![resource],
-                    },
-                ))
-                .await
-                .map_err(|err| {
-                    format!("statement allowance confirmation failed: {}", err.reason)
-                })?;
-            require_session()?;
-            // An administrative decision made while the prompt was open wins.
-            status = service
-                .authorization_status(&request)
-                .await
-                .map_err(|err| {
-                    format!(
-                        "statement allowance authorization read failed: {}",
-                        err.reason
-                    )
-                })?;
-            require_session()?;
-            if status == PermissionAuthorizationStatus::Authorized {
-                return Ok(());
-            }
-            if status != PermissionAuthorizationStatus::NotDetermined {
-                return Err(
-                    "Statement allowance authorization changed during confirmation".to_string(),
-                );
-            }
-            status = if confirmed {
-                PermissionAuthorizationStatus::Authorized
-            } else {
-                PermissionAuthorizationStatus::Denied
-            };
-            service
-                .set_authorization_status(&request, status)
-                .await
-                .map_err(|err| {
-                    format!(
-                        "statement allowance authorization write failed: {}",
-                        err.reason
-                    )
-                })?;
-            require_session()?;
-        }
-        if status != PermissionAuthorizationStatus::Authorized {
-            return Err("Statement allowance authorization denied".to_string());
-        }
-        Ok(())
-    }
+impl<H: AccountHolder> ProductRuntimeHost<H> {
+	pub(in crate::runtime) async fn require_statement_store_allowance(
+		&self, cx: &CallContext, session: &AuthoritySession, index: Option<latest::DerivationIndex>,
+	) -> Result<(), String> {
+		let resource = index.map_or(
+			latest::AllocatableResource::StatementStoreAllowance,
+			latest::AllocatableResource::ProductStatementStoreAllowance,
+		);
+		self.accounts.host_accounts()
+			.review_statement_allowances(cx, session, &self.connection, &[resource], false)
+			.await.map(|_| ()).map_err(|error| error.to_string())
+	}
 
-    pub(in crate::runtime) async fn check_statement_store_allowance(
-        &self,
-        session: &crate::runtime::authority::AuthoritySession,
-        derivation_index: Option<latest::DerivationIndex>,
-    ) -> Result<(), String> {
-        let status = self
-            .permission_authorization_status(
-                PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index },
-            )
-            .await
-            .map_err(|err| {
-                format!(
-                    "statement allowance authorization read failed: {}",
-                    err.reason
-                )
-            })?;
-        if self.authority.current_session().as_ref() != Some(session) {
-            return Err("Statement allowance session changed".to_string());
-        }
-        if status != PermissionAuthorizationStatus::Authorized {
-            return Err("Statement allowance authorization denied".to_string());
-        }
-        Ok(())
-    }
+	pub(in crate::runtime) async fn check_statement_store_allowance(
+		&self, cx: &CallContext, session: &AuthoritySession, derivation_index: Option<latest::DerivationIndex>,
+	) -> Result<(), String> {
+		let service = self.connection.permissions_service();
+		let scope = service.scope();
+		let revision = scope.revision();
+		let request = PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index };
+		let status = until_cancelled(cx, service.authorization_status(&request)).await
+			.map_err(|error| error.to_string())?.map_err(|error| error.reason)?;
+		self.accounts.holder().require_current_session(session).map_err(|error| error.to_string())?;
+		scope.require_revision(revision).map_err(|error| error.reason)?;
+		if status != PermissionAuthorizationStatus::Authorized {
+			return Err("Statement allowance authorization denied".into());
+		}
+		Ok(())
+	}
 }
 
-#[truapi::async_trait]
-impl ResourceAllocation for ProductRuntimeHost {
-    #[instrument(skip_all, fields(runtime.method = "resource_allocation.request"))]
-    async fn request(
-        &self,
-        cx: &CallContext,
-        request: HostRequestResourceAllocationRequest,
-    ) -> Result<HostRequestResourceAllocationResponse, CallError<HostRequestResourceAllocationError>>
-    {
-		let version = request.version();
-		let inner = request.into_latest();
-		let result = async {
-        let Some(session) = self.authority.current_session() else {
-				return Err(CallError::Domain(latest::ResourceAllocationError::Unknown {
-                    reason: "No active session".to_string(),
-				}));
-        };
+impl<H: AccountHolder> HostAccounts<H> {
+	/// Explicit increases always need review. A grant can be reused only for ensuring a slot.
+	pub(in crate::runtime) async fn review_statement_allowances(
+		&self, cx: &CallContext, session: &AuthoritySession, connection: &ProductConnection,
+		resources: &[latest::AllocatableResource], increase: bool,
+	) -> Result<bool, AuthorityError> {
+		use PermissionAuthorizationStatus::{Authorized, Denied, NotDetermined};
+		let service = connection.permissions_service();
+		let scope = service.scope();
+		let revision = scope.revision();
+		let require_current = || {
+			if let Some(reason) = cx.cancel().reason() {
+				return Err(authority_cancellation_error(cx, reason));
+			}
+			self.holder().require_current_session(session)?;
+			scope.require_revision(revision).map_err(|_| AuthorityError::Disconnected)
+		};
+		let unavailable = |error: latest::GenericError| AuthorityError::Unavailable { reason: error.reason };
+		let mut grants = Vec::new();
+		for resource in resources {
+			let derivation_index = match resource {
+				latest::AllocatableResource::StatementStoreAllowance => None,
+				latest::AllocatableResource::ProductStatementStoreAllowance(index) => Some(index.clone()),
+				_ => continue,
+			};
+			let request = PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index };
+			if grants.iter().any(|(existing, _)| existing == &request) {
+				continue;
+			}
+			require_current()?;
+			let status = until_cancelled(cx, service.authorization_status(&request)).await?.map_err(unavailable)?;
+			require_current()?;
+			if status == Denied {
+				return Err(AuthorityError::Rejected);
+			}
+			grants.push((request, status));
+		}
+		if grants.is_empty() {
+			return Ok(false);
+		}
+		if !increase && grants.iter().all(|(_, status)| *status == Authorized) {
+			return Ok(true);
+		}
+		let product = connection.product_id();
+		let review = UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
+			calling_product_id: product.clone(), resources: resources.to_vec(),
+		});
+		let confirmed = until_cancelled(cx,
+			scope.prompt(revision, connection.platform.confirm_user_action(review))
+		).await?.map_err(AuthorityError::ConfirmationFailed)?;
+		let _mutation = until_cancelled(cx, scope.mutation.lock()).await?;
+		require_current()?;
+		// An administrative change always wins. A concurrent implicit approval can
+		// satisfy the same request without writing another decision.
+		for (request, before) in &mut grants {
+			let current = until_cancelled(cx, authorization_status(
+				connection.platform.as_ref(), authorization_key(product, request),
+			)).await?.map_err(unavailable)?;
+			require_current()?;
+			if current != *before && (increase || current != Authorized) {
+				return Err(AuthorityError::Rejected);
+			}
+			*before = current;
+		}
+		for (request, status) in grants {
+			if status == NotDetermined {
+				let decision = if confirmed { Authorized } else { Denied };
+				service.write_authorization_status(&request, decision).await.map_err(unavailable)?;
+				require_current()?;
+			}
+		}
+		if confirmed { Ok(true) } else { Err(AuthorityError::Rejected) }
+	}
+}
 
-        let require_session = || {
-            if self.authority.current_session().as_ref() == Some(&session) {
-                Ok(())
-            } else {
-                Err(CallError::HostFailure {
-                    reason: "Resource allocation session changed".to_string(),
-                })
-            }
-        };
-        let service = self.permissions_service();
-        let mut grants = Vec::new();
-        for resource in &inner.resources {
-            let derivation_index = match resource {
-                latest::AllocatableResource::StatementStoreAllowance => None,
-                latest::AllocatableResource::ProductStatementStoreAllowance(index) => {
-                    Some(index.clone())
-                }
-                _ => continue,
-            };
-            let request =
-                PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index };
-            if grants.iter().any(|(existing, _)| existing == &request) {
-                continue;
-            }
-            let status = service
-                .authorization_status(&request)
-                .await
-                .map_err(|err| CallError::HostFailure { reason: err.reason })?;
-            require_session()?;
-            if status == PermissionAuthorizationStatus::Denied {
-                return Err(CallError::Denied);
-            }
-            grants.push((request, status));
-        }
-
-        // An explicit request means additional quota, not merely ensure. Always
-        // confirm it, even when implicit provisioning has a durable grant. The
-        // same review establishes any missing grants without a second prompt.
-        // A withdrawn call stops waiting on the review and authorizes nothing.
-        let confirmed = until_cancelled(
-            cx,
-            self.platform.confirm_user_action(UserConfirmationReview::ResourceAllocation(
-                ResourceAllocationReview {
-                    calling_product_id: self.product_id(),
-                    resources: inner.resources.clone(),
-                },
-            )),
-        )
-        .await
-        .map_err(|err| {
-				CallError::Domain(latest::ResourceAllocationError::Unknown {
-                    reason: err.to_string(),
-				})
-        })?
-        .map_err(|err| CallError::HostFailure {
-            reason: format!("resource allocation confirmation failed: {err:?}"),
-        })?;
-        require_session()?;
-        for (request, before) in &grants {
-            let current = service
-                .authorization_status(request)
-                .await
-                .map_err(|err| CallError::HostFailure { reason: err.reason })?;
-            require_session()?;
-            // Never overwrite a decision changed by administration during the
-            // review, including Authorized -> NotDetermined resets.
-            if current != *before {
-                return Err(CallError::Denied);
-            }
-        }
-        for (request, before) in &grants {
-            if *before == PermissionAuthorizationStatus::NotDetermined {
-                let decision = if confirmed {
-                    PermissionAuthorizationStatus::Authorized
-                } else {
-                    PermissionAuthorizationStatus::Denied
-                };
-                service
-                    .set_authorization_status(request, decision)
-                    .await
-                    .map_err(|err| CallError::HostFailure { reason: err.reason })?;
-                require_session()?;
-            }
-        }
-        if !confirmed {
-            // Declining an increase does not revoke an existing durable grant.
-            return Err(CallError::Domain(latest::ResourceAllocationError::Unknown {
-                    reason: "User rejected resource allocation".to_string(),
-				}));
-        }
-        for (request, _) in &grants {
-            let status = service
-                .authorization_status(request)
-                .await
-                .map_err(|err| CallError::HostFailure { reason: err.reason })?;
-            require_session()?;
-            if status != PermissionAuthorizationStatus::Authorized {
-                return Err(CallError::Denied);
-            }
-        }
-        let cx = remote_authority_context_with_default(
-            cx,
-            RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
-        );
-        remote_authority_call(
-            &cx,
-				self.authority.allocate_resources(&cx, &session, self.product_id(), inner),
-        )
-        .await
-        .map_err(|err| {
-				CallError::Domain(latest::ResourceAllocationError::Unknown {
-                    reason: err.to_string(),
+#[async_trait::async_trait]
+impl<H: AccountHolder> ResourceAllocation for ProductRuntimeHost<H> {
+	#[instrument(skip_all, fields(runtime.method = "resource_allocation.request"))]
+	async fn request(
+		&self,
+		cx: &CallContext,
+		request: HostRequestResourceAllocationRequest,
+	) -> Result<HostRequestResourceAllocationResponse, CallError<HostRequestResourceAllocationError>>
+	{
+		version(request)
+			.exec(|inner| async move {
+				let session = self.accounts.current_session().ok_or_else(|| {
+					CallError::Domain(latest::ResourceAllocationError::Unknown {
+						reason: "No active session".to_string(),
+					})
+				})?;
+				self.accounts.allocate_resources(cx, &session, inner).await.map_err(|error| {
+					match error {
+						AuthorityError::ConfirmationFailed(error) => CallError::HostFailure {
+							reason: format!("resource allocation confirmation failed: {error:?}"),
+						},
+						error => CallError::Domain(latest::ResourceAllocationError::Unknown {
+							reason: error.to_string(),
+						}),
+					}
 				})
 			})
-		}
-		.await;
-		result
-			.map(|response| HostRequestResourceAllocationResponse::from_latest(response, version))
-			.map_err(|error| {
-				from_latest_error::<HostRequestResourceAllocationError>(error, version)
-        })
-    }
+			.await
+	}
 }
 
-#[truapi::async_trait]
-impl Entropy for ProductRuntimeHost {
-    #[instrument(skip_all, fields(runtime.method = "entropy.derive"))]
-    async fn derive(
-        &self,
-        _cx: &CallContext,
-        request: HostDeriveEntropyRequest,
-    ) -> Result<HostDeriveEntropyResponse, CallError<HostDeriveEntropyError>> {
-		let version = request.version();
-		let latest::HostDeriveEntropyRequest { context } = request.into_latest();
-		let result = async {
-        let Some(session) = self.authority.current_session() else {
-				return Err(CallError::Domain(latest::HostDeriveEntropyError::Unknown {
-                    reason: "Not connected".to_string(),
-				}));
-        };
-        let entropy = self
-            .authority
-            .derive_entropy(&session, &self.product_id(), &context)
-            .map_err(|err| {
+#[async_trait::async_trait]
+impl<H: AccountHolder> Entropy for ProductRuntimeHost<H> {
+	#[instrument(skip_all, fields(runtime.method = "entropy.derive"))]
+	async fn derive(
+		&self,
+		_cx: &CallContext,
+		request: HostDeriveEntropyRequest,
+	) -> Result<HostDeriveEntropyResponse, CallError<HostDeriveEntropyError>> {
+		version(request)
+			.exec(|latest::HostDeriveEntropyRequest { context }| async move {
+				let session = self.accounts.current_session().ok_or_else(|| {
 					CallError::Domain(latest::HostDeriveEntropyError::Unknown {
-                        reason: err.to_string(),
+						reason: "Not connected".to_string(),
 					})
-            })?;
+				})?;
+				let entropy = self.accounts.derive_entropy(&session, &context).map_err(|err| {
+					CallError::Domain(latest::HostDeriveEntropyError::Unknown {
+						reason: err.to_string(),
+					})
+				})?;
 
-			Ok(latest::HostDeriveEntropyResponse { entropy })
-		}
-		.await;
-		result
-			.map(|response| HostDeriveEntropyResponse::from_latest(response, version))
-			.map_err(|error| from_latest_error::<HostDeriveEntropyError>(error, version))
-    }
+				Ok(latest::HostDeriveEntropyResponse { entropy })
+			})
+			.await
+	}
 }

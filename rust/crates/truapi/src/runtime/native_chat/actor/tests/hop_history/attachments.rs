@@ -97,10 +97,9 @@ impl NativeChatFilesHost for Files {
 async fn authorize_upload(platform: &StubPlatform) {
     set_product_grants(platform, PRODUCT, PermissionAuthorizationStatus::Authorized).await;
     let product = crate::platform::ProductContext::new_with_execution(
-        PRODUCT.to_owned(),
-        crate::platform::ProductExecutionKind::Worker,
-    )
-    .expect("product id is valid");
+        ProductId::for_test(PRODUCT),
+        ExecutableKind::Worker,
+    );
     crate::host_internal::permissions::PermissionsService::new(platform, platform, &product)
         .set_authorization_status(
             &PermissionAuthorizationRequest::Remote(RemotePermissionRequest {
@@ -194,11 +193,11 @@ fn attachment_preparation_retries_exact_upload_and_restores_download_custody() {
         let identity = IdentityFixture::new();
         let peer = DeviceFixture::new(1);
         seed_peer(&actor, &identity, &[&peer]).await;
-        let allowance = derive_sr25519_hard_path(
-            &fixture.context.entropy,
-            &["allowance", "bulletin", PRODUCT],
-        )
-        .unwrap();
+        let allowance = fixture
+            .context
+            .entropy
+            .derive_sr25519_hard_path(&["allowance", "bulletin", PRODUCT])
+            .unwrap();
         assert_ne!(allowance.public.to_bytes(), actor.public.account_id);
         *pool.0.expected_sender.lock() = Some(allowance.public.to_bytes());
         actor

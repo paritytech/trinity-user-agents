@@ -19,7 +19,6 @@ use truapi_coinage::{
     VoucherKeypairFactory, VoucherLocalState, VoucherOnChainQueryService, VoucherPrivacyLevel,
     VoucherRemoteState, members::RingPosition,
 };
-use zeroize::Zeroizing;
 
 use crate::runtime::{coinage_chain::HostCoinageChain, coinage_store::HostCoinageStore};
 
@@ -184,13 +183,11 @@ struct QueryScan {
 impl QueryScan {
     fn new(
         chain: Arc<HostCoinageChain>,
-        entropy: Zeroizing<Vec<u8>>,
+        entropy: &[u8],
         crypto: Arc<dyn VoucherCryptography>,
     ) -> Self {
-        let coin_keys = CoinKeypairFactory::new(&entropy);
-        let voucher_keys = Arc::new(VoucherKeypairFactory::new(&entropy));
-        // Factories own zeroize-on-drop key material; no entropy crosses RPC.
-        drop(entropy);
+        let coin_keys = CoinKeypairFactory::new(entropy);
+        let voucher_keys = Arc::new(VoucherKeypairFactory::new(entropy));
         let public_key_provider = {
             let keys = voucher_keys.clone();
             let crypto = crypto.clone();
@@ -281,7 +278,7 @@ impl QueryScan {
 pub(super) async fn refresh_or_resume(
     store: Arc<HostCoinageStore>,
     chain: Arc<HostCoinageChain>,
-    entropy: Zeroizing<Vec<u8>>,
+    entropy: &[u8],
     voucher_crypto: Arc<dyn VoucherCryptography>,
     now_ms: i64,
 ) -> Result<InventoryScanOutcome, String> {

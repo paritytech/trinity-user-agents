@@ -28,7 +28,7 @@ use truapi::latest::HostProductDeviceChatError as ChatError;
 use zeroize::Zeroizing;
 
 use super::NativeChatContext;
-use crate::subscription::Spawner;
+use crate::Spawner;
 
 mod codec;
 #[cfg(test)]
@@ -147,7 +147,15 @@ impl SnapshotCipher {
         let mut aad = b"truapi/host/native-chat/snapshot\0".to_vec();
         aad.extend_from_slice(MAGIC);
         aad.extend_from_slice(&VERSION.to_le_bytes());
+        // Storage tags 14 and 15 moved in 0.33. Keep the authenticated domain
+        // stable so existing Chat devices and chunks remain decryptable.
+        let tag = aad.len();
         storage_key.encode_to(&mut aad);
+        match storage_key {
+            CoreStorageKey::NativeChatDevice { .. } => aad[tag] = 14,
+            CoreStorageKey::NativeChatFileChunk { .. } => aad[tag] = 15,
+            _ => {},
+        }
         let mut key = Zeroizing::new([0; 32]);
         Hkdf::<Sha256>::new(Some(b"truapi/host/native-chat/snapshot-key/v1"), entropy)
             .expand(&aad, &mut *key)
@@ -224,17 +232,17 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
         let key = CoreStorageKey::NativeChatDevice {
             root_public_key: context.session.public_key,
             genesis_hash: context.genesis_hash,
-            product_id: product_id.to_owned(),
+            product_id: product_id.parse().map_err(|_| ChatError::InvalidRequest)?,
         };
         let store = Self::open_storage(
             context.services.platform.clone(),
             key,
-            &context.entropy,
+            context.entropy.secret_bytes(),
             context.services.spawner.clone(),
             initial,
         )
         .await?;
-        let _ = store.contacts.set(context.services.contact_handles.clone());
+        let _ = store.contacts.set(context.services.contact_handle_cache.clone());
         Ok(store)
     }
 
@@ -252,11 +260,11 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
             CoreStorageKey::NativeChatFileChunk {
                 root_public_key: context.session.public_key,
                 genesis_hash: context.genesis_hash,
-                product_id: product_id.to_owned(),
+                product_id: product_id.parse().map_err(|_| ChatError::InvalidRequest)?,
                 attachment_id,
                 chunk_index,
             },
-            &context.entropy,
+            context.entropy.secret_bytes(),
             context.services.spawner.clone(),
             initial,
         )
@@ -322,7 +330,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
         // not let a later open silently replace the attempted device identity.
         store.gate.state.uncertain.store(true, Ordering::Release);
         let (tx, rx) = oneshot::channel();
-        (spawner)(Box::pin(async move {
+        spawner.spawn(async move {
             let result = store
                 .storage
                 .write_core_storage(store.storage_key.clone(), bytes)
@@ -335,7 +343,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
             // Release an undeliverable store before unlocking: a waiting open
             // must not see custody from a canceled initialization's result.
             drop(owner);
-        }));
+        });
         rx.await.map_err(|_| ChatError::StorageUnavailable)?
     }
 
@@ -354,7 +362,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
     ) -> Result<R, ChatError> {
         let store = self.clone();
         let (tx, rx) = oneshot::channel();
-        (self.spawner)(Box::pin(async move {
+        self.spawner.spawn(async move {
             let owner = store.gate.state.owner.clone().lock_owned().await;
             let result = async {
                 if store.gate.state.uncertain.load(Ordering::Acquire) {
@@ -385,7 +393,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
             drop(store);
             let _ = tx.send(result);
             drop(owner);
-        }));
+        });
         rx.await.map_err(|_| ChatError::StorageUnavailable)?
     }
 
@@ -394,7 +402,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
     pub(super) async fn reauthenticate(self: &Arc<Self>) -> Result<(), ChatError> {
         let store = self.clone();
         let (tx, rx) = oneshot::channel();
-        (self.spawner)(Box::pin(async move {
+        self.spawner.spawn(async move {
             let owner = store.gate.state.owner.clone().lock_owned().await;
             let result = async {
                 if !store.gate.state.uncertain.load(Ordering::Acquire) {
@@ -420,7 +428,7 @@ impl<T: Encode + Decode + Clone + Send + 'static> ChatStateStore<T> {
             drop(store);
             let _ = tx.send(result);
             drop(owner);
-        }));
+        });
         rx.await.map_err(|_| ChatError::StorageUnavailable)?
     }
 }

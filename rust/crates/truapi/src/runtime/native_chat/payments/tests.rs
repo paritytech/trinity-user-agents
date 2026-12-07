@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use super::*;
 use crate::{
+    Spawner,
+    host_logic::root_entropy::RootEntropy,
     runtime::{authority::AuthoritySession, services::RuntimeServices},
-    test_support::{StubPlatform, test_spawner},
+    test_support::{StubPlatform, test_stack},
 };
 use futures::executor::block_on;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,10 +20,8 @@ pub(super) fn context(platform: Arc<StubPlatform>) -> NativeChatContext {
                 version: None,
                 platform: latest::HostPlatform::Unknown,
             },
-            [2; 32],
-            [3; 32],
-            [4; 32],
-            test_spawner(),
+            test_stack("dot", [2; 32], [3; 32], [4; 32]),
+            Spawner::for_test(),
         ),
         session: AuthoritySession {
             public_key: [1; 32],
@@ -30,10 +30,10 @@ pub(super) fn context(platform: Arc<StubPlatform>) -> NativeChatContext {
             full_username: None,
             validation_id: vec![1],
         },
-        entropy: Zeroizing::new(vec![0x44; 16]),
+        entropy: Arc::new(RootEntropy::new([0x44; 16])),
         session_valid: Arc::new(|| true),
         chat_session_granted: Arc::new(|_| false),
-        network_suffix: "test".into(),
+        network_suffix: "dot".into(),
         genesis_hash: [2; 32],
         coinage_instance_id: None,
     }

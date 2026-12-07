@@ -15,8 +15,9 @@ use futures::{
 };
 use futures_timer::Delay;
 use truapi::latest::{RemotePermission, RemotePermissionRequest};
-use crate::platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, ProductContext,
-ProductExecutionKind,};
+use crate::platform::{
+    ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus, ProductContext,
+};
 
 use super::{ChatError, NativeChatContext, NativeChatRegistry};
 use crate::host_internal::permissions::PermissionsService;
@@ -26,7 +27,7 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 
 pub(super) struct Recovery {
-    session: Vec<u8>,
+    pub(super) session: Vec<u8>,
     active: Arc<AtomicBool>,
     abort: AbortHandle,
 }
@@ -79,7 +80,7 @@ impl NativeChatRegistry {
         drop(recoveries);
         let registry = self.clone();
         let spawner = context.services.spawner.clone();
-        spawner(Box::pin(async move {
+        spawner.spawn(async move {
             let running = Running(active);
             let _ = Abortable::new(
                 async {
@@ -103,7 +104,7 @@ impl NativeChatRegistry {
             )
             .await;
             drop(running);
-        }));
+        });
     }
 }
 
@@ -162,10 +163,11 @@ pub(super) async fn require_authorized(
     // per-call argument rather than context state. Permission lookups key only
     // on `product_id`; `Worker` is the execution kind because it is the only
     // one that may serve the Chat modality.
-    let product_context =
-        ProductContext::new_with_execution(product.to_owned(), ProductExecutionKind::Worker)
-            .map_err(|_| ChatError::AccessNotGranted)?;
-    let permissions = PermissionsService::new(platform, platform, &product_context);
+    let product_context = ProductContext::new_with_execution(
+        product.parse().map_err(|_| ChatError::AccessNotGranted)?, ExecutableKind::Worker,
+    );
+    let permissions = PermissionsService::new(platform, platform, &product_context)
+        .with_authority(context.services.permissions.clone());
     // A stored decision always wins, so a denial or revocation ends a
     // session-only grant at once.
     let authorized = match permissions
@@ -176,7 +178,7 @@ pub(super) async fn require_authorized(
         PermissionAuthorizationStatus::Authorized => true,
         PermissionAuthorizationStatus::Denied => false,
         PermissionAuthorizationStatus::NotDetermined => {
-            (context.chat_session_granted)(product)
+            (context.chat_session_granted)(&product_context.product_id)
         }
     };
     if !authorized {
@@ -197,10 +199,11 @@ pub(super) async fn require_upload_authorized(
     // per-call argument rather than context state. Permission lookups key only
     // on `product_id`; `Worker` is the execution kind because it is the only
     // one that may serve the Chat modality.
-    let product =
-        ProductContext::new_with_execution(product.to_owned(), ProductExecutionKind::Worker)
-            .map_err(|_| ChatError::AccessNotGranted)?;
-    let permissions = PermissionsService::new(platform, platform, &product);
+    let product = ProductContext::new_with_execution(
+        product.parse().map_err(|_| ChatError::AccessNotGranted)?, ExecutableKind::Worker,
+    );
+    let permissions = PermissionsService::new(platform, platform, &product)
+        .with_authority(context.services.permissions.clone());
     if permissions
         .authorization_status(&PermissionAuthorizationRequest::Remote(
             RemotePermissionRequest {

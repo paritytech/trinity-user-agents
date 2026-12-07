@@ -14,12 +14,11 @@ use truapi::latest::{
 use super::{
     CreateAccountProofResponse, CreateTransactionRequest, CreateTransactionResponse,
     CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, ListRingVrfKeysResponse,
-    PaymentTopUpRequest, PaymentTopUpResponse, ProductDeviceChatResponse, ProductRequest,
-    ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
+	PaymentTopUpRequest, PaymentTopUpResponse, ProductDeviceChatRequest, ProductDeviceChatResponse,
+	ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
     ResourceAllocationRequest, ResourceAllocationResponse, Response, RingVrfSignResponse,
     SignRawWithLegacyAccountRequest, SignRawWithLegacyAccountResponse, SignRequest, SignResponse,
-    SignVrfResponse, SsoProductDeviceChatOperation, StatementStoreProductSignRequest,
-    StatementStoreProductSignResponse, Withdrawal,
+	SignVrfResponse, StatementStoreProductSignRequest, StatementStoreProductSignResponse, Withdrawal,
 };
 
 /// v1 messages exchanged with the paired signing host over the encrypted SSO channel.
@@ -96,7 +95,7 @@ pub enum RemoteMessage {
     // appending to the catalog cannot collide with them and renumber them.
     /// Forward a product-device Chat v2 operation to the Account Holder.
     #[codec(index = 200)]
-    ProductDeviceChatRequest(ProductRequest<SsoProductDeviceChatOperation>),
+	ProductDeviceChatRequest(ProductDeviceChatRequest),
     /// Account Holder's product-device Chat v2 response.
     #[codec(index = 201)]
     ProductDeviceChatResponse(Response<ProductDeviceChatResponse>),

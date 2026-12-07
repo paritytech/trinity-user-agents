@@ -6,11 +6,9 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoMap
-import dagger.multibindings.IntoSet
 import io.paritytech.polkadotapp.chains.network.updaters.system.UpdateSystemFactory
 import io.paritytech.polkadotapp.common.data.storage.SingleValueStorageFactory
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
-import io.paritytech.polkadotapp.common.presentation.tabs.TabWarningProvider
 import io.paritytech.polkadotapp.feature_coinage_api.data.updaters.CoinageUpdateSystem
 import io.paritytech.polkadotapp.feature_coinage_api.domain.CoinsInteractor
 import io.paritytech.polkadotapp.feature_coinage_api.domain.RecyclerVouchersInteractor
@@ -24,6 +22,7 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.recycling.CoinageRec
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageAccountBackupObserver
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageBackupService
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageServiceStarter
+import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
 import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.CoinageTransactionService
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ClaimReceivedCoinsUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinAmountBreakdownUseCase
@@ -38,6 +37,8 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.OnboardingUs
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PrepareCoinageTransferUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ShareCoinageLogsUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.TotalBalanceUseCase
+import io.paritytech.polkadotapp.feature_coinage_impl.data.config.CoinagePrivacyConfigProvider
+import io.paritytech.polkadotapp.feature_coinage_impl.data.config.RemoteConfigCoinagePrivacyConfigProvider
 import io.paritytech.polkadotapp.feature_coinage_impl.data.dataStore.AccountDataStoreConfigProvider
 import io.paritytech.polkadotapp.feature_coinage_impl.data.dataStore.AccountDataStoreRepository
 import io.paritytech.polkadotapp.feature_coinage_impl.data.dataStore.DataStoreAccountKeys
@@ -88,10 +89,9 @@ import io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment.rep
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment.usecase.RealUnloadRecyclerIntoExternalAssetUseCase
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.externalPayment.usecase.UnloadRecyclerIntoExternalAssetUseCase
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.installation.COINAGE_INSTALLATION_DOMAIN_ID
-import io.paritytech.polkadotapp.feature_coinage_impl.domain.installation.CoinageBackupTabWarningProvider
-import io.paritytech.polkadotapp.feature_coinage_impl.domain.installation.CoinageInstallationRegistrar
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.installation.CoinageInstallationRegistrationOracle
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.installation.InstallationRegistrationSubmitter
+import io.paritytech.polkadotapp.feature_coinage_impl.domain.installation.RealCurrentInstallationProvider
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.installation.RealInstallationRegistrationSubmitter
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.model.CoinageTransaction
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.model.CoinageTransactionFactory
@@ -232,22 +232,24 @@ interface CoinageFeatureModule {
     fun bindAccountDataStoreConfigProvider(impl: RemoteConfigAccountDataStoreConfigProvider): AccountDataStoreConfigProvider
 
     @Binds
+    fun bindCoinagePrivacyConfigProvider(impl: RemoteConfigCoinagePrivacyConfigProvider): CoinagePrivacyConfigProvider
+
+    @Binds
     fun bindAccountDataStoreRepository(impl: RealAccountDataStoreRepository): AccountDataStoreRepository
 
     @Binds
     fun bindInstallationRegistrationSubmitter(impl: RealInstallationRegistrationSubmitter): InstallationRegistrationSubmitter
 
     @Binds
-    fun bindCoinageAccountBackupObserver(impl: CoinageInstallationRegistrar): CoinageAccountBackupObserver
+    fun bindCoinageAccountBackupObserver(impl: RealCurrentInstallationProvider): CoinageAccountBackupObserver
+
+    @Binds
+    fun bindCurrentInstallationProvider(impl: RealCurrentInstallationProvider): CurrentInstallationProvider
 
     @Binds
     @IntoMap
     @TxDomainKey(COINAGE_INSTALLATION_DOMAIN_ID)
     fun bindCoinageInstallationRegistrationOracle(impl: CoinageInstallationRegistrationOracle): TxCompletionOracle
-
-    @Binds
-    @IntoSet
-    fun bindCoinageBackupTabWarningProvider(impl: CoinageBackupTabWarningProvider): TabWarningProvider
 
     @Binds
     fun bindVoucherRepository(impl: RealVoucherRepository): VoucherRepository

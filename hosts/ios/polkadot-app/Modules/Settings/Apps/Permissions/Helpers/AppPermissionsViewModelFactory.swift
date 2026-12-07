@@ -33,7 +33,7 @@ extension ProductPermission {
         case let .networkAccessBundle(domains):
             String(localized: .Products.permissionBodyNetworkAccess(domain: domains.joined(separator: ", ")))
         case let .accountAccess(targetProductId):
-            String(localized: .Products.permissionBodyAccountAccess(targetProductId: targetProductId))
+            String(localized: .Products.permissionBodyAccountAccess(targetProductId: targetProductId.rawValue))
         case .balanceAccess: String(localized: .Products.permissionBodyBalanceAccess)
         case .webRtcAccess: String(localized: .Products.permissionBodyWebRtc)
         case .chainSubmitAccess: String(localized: .Products.permissionBodyChainSubmit)
@@ -43,6 +43,8 @@ extension ProductPermission {
         case .chatAuthority: String(localized: .Products.permissionBodyChatAuthority)
         case let .statementStoreAllowance(derivationIndex):
             ProductPermission.statementStoreAllowanceDescription(derivationIndex: derivationIndex)
+        case let .nftPurseRead(ownerProductId):
+            NftPurseReadCopy.description(ownerProductId: ownerProductId)
         }
     }
 
@@ -59,6 +61,7 @@ extension ProductPermission {
         case .userIdentityAccess: "person.text.rectangle"
         case .chatAuthority: "message.badge.shield"
         case .statementStoreAllowance: "externaldrive.badge.plus"
+        case .nftPurseRead: "square.stack.3d.up.fill"
         }
     }
 
@@ -75,6 +78,7 @@ extension ProductPermission {
         case .userIdentityAccess: String(localized: .Products.appPermissionUserIdentityTitle)
         case .chatAuthority: String(localized: .Products.appPermissionChatAuthorityTitle)
         case .statementStoreAllowance: String(localized: .Products.appPermissionStatementStoreAllowanceTitle)
+        case .nftPurseRead: String(localized: .Products.appPermissionNftPursesTitle)
         }
     }
 }
@@ -91,6 +95,7 @@ private extension ProductPermission {
         case .clipboard: String(localized: .Products.appPermissionCapabilityClipboard)
         case .openUrl: String(localized: .Products.appPermissionCapabilityOpenUrl)
         case .biometrics: String(localized: .Products.appPermissionCapabilityBiometrics)
+        case .motion: String(localized: .Products.appPermissionCapabilityMotion)
         }
     }
 
@@ -105,6 +110,7 @@ private extension ProductPermission {
         case .clipboard: String(localized: .Products.permissionCapabilityDescriptionClipboard)
         case .openUrl: String(localized: .Products.permissionCapabilityDescriptionOpenUrl)
         case .biometrics: String(localized: .Products.permissionCapabilityDescriptionBiometrics)
+        case .motion: String(localized: .Products.permissionCapabilityDescriptionMotion)
         }
     }
 
@@ -119,6 +125,7 @@ private extension ProductPermission {
         case .clipboard: "doc.on.clipboard.fill"
         case .openUrl: "safari.fill"
         case .biometrics: "faceid"
+        case .motion: "gyroscope"
         }
     }
 }
