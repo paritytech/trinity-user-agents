@@ -28,7 +28,6 @@ final class DebugPocketFacePreviewViewModel {
     }
 
     private let fetch: @Sendable (URL, Int) async throws -> Data
-    private let resolver: any WidgetDesignTokenResolving
 
     init(
         // The face is edited between draws, so the app's HTTP cache must not answer for the server.
@@ -37,11 +36,9 @@ final class DebugPocketFacePreviewViewModel {
                 URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData),
                 maxBytes: maxBytes
             )
-        },
-        resolver: any WidgetDesignTokenResolving = WidgetDesignTokenResolver()
+        }
     ) {
         self.fetch = fetch
-        self.resolver = resolver
     }
 
     func load() async {
@@ -58,7 +55,7 @@ final class DebugPocketFacePreviewViewModel {
             guard let json = String(bytes: data, encoding: .utf8) else {
                 throw DebugPocketFacePreviewError.notUtf8
             }
-            face = try parseRendererNodeJson(json: json).toWidgetNode(resolver: resolver)
+            face = try parseRendererNodeJson(json: json).toWidgetNode()
             drawnURL = address
             draws += 1
             refusal = nil

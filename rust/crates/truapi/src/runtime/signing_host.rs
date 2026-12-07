@@ -36,7 +36,7 @@ const TEST_NETWORK_SUFFIX: &str = "dot";
 
 /// Fallback renewal tick delay when the system clock is unusable.
 #[cfg(not(target_arch = "wasm32"))]
-const CLOCK_FAILURE_TICK_DELAY: core::time::Duration = core::time::Duration::from_secs(3_600);
+const CLOCK_FAILURE_TICK_DELAY: core::time::Duration = core::time::Duration::from_hours(1);
 
 #[cfg(test)]
 use crate::platform::Platform;
@@ -82,7 +82,7 @@ impl SigningHost {
 		ring_resolver: Arc<dyn RingResolver>,
 	) -> Arc<Self> {
 		let platform = services.platform.clone();
-		let ring_vrf_registry = RingVrfRegistryStore::new(platform.clone());
+		let ring_vrf_registry = RingVrfRegistryStore::new(platform.clone(), services.stack());
 		let consent = Arc::new(ProductConsent::new(platform.clone(), services.stack().clone()));
 		let wallet = Arc::new(WalletAccountHolder::new(
 			services.clone(),
@@ -95,6 +95,7 @@ impl SigningHost {
 			wallet.clone(),
 			Arc::new(HostGrantStore::new(
 				platform.clone(),
+				services.stack().run(),
 				WalletAccountHolder::GRANT_KEEPING,
 				wallet.session_state(),
 			)),

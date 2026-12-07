@@ -402,9 +402,26 @@ fn a_decline_stops_repeating_once_the_provider_carries_on() {
 	);
 }
 
+/// An inbound session that received the user's payment and whose cancel
+/// offer the user accepted.
+fn inbound_cancel_accepted() -> FundingSession {
+	let mut session = served(FundingDirection::In);
+	reported(
+		&mut session,
+		&[FundingUpdate::In(FundingInboundUpdate::PaymentReceived {
+			finalized: true,
+			mismatch: None,
+		})],
+	);
+	cancelled(&mut session);
+	session.answer_cancel(offer(5, 95, None), NOW);
+	session.confirm_cancel(Some(CancelTerms { fee: 5, refund: 95 }), NOW);
+	session
+}
+
 // An accepted offer is the provider's to settle: before any credit it
-// returns the user's payment and fails the session, which it may do
-// although it holds the payment.
+// returns the user's payment and fails the session as refunded, which it
+// may do although it holds the payment.
 #[test]
 fn an_accepted_offer_is_settled_by_the_provider() {
 	let mut session = served(FundingDirection::In);
@@ -421,19 +438,55 @@ fn an_accepted_offer_is_settled_by_the_provider() {
 	let answer = session.confirm_cancel(Some(CancelTerms { fee: 5, refund: 95 }), NOW);
 	let heard = session.cancel_settled(&FundingCancelDecision::Accepted { fee: 5, refund: 95 });
 	let replayed = session.pending_cancel_call();
-	let settled = report(&mut session, FundingUpdate::Failed { reason: FundingFailure::Cancelled });
+	let settled = report(&mut session, FundingUpdate::Failed { reason: FundingFailure::Refunded });
 
 	assert_eq!(
-		(answer, heard, replayed, settled, session.wire_item(), session.cancel),
+		(answer, heard, replayed, settled, session.status(NOW), session.cancel),
 		(
 			CancelConfirmation::Accepted,
 			false,
 			Some(CancelCall::Settle(FundingCancelDecision::Accepted { fee: 5, refund: 95 })),
 			Ok(()),
-			HostFundingStatusSubscribeItem::Failed { reason: FundingFailure::Cancelled },
+			FundingStatus::Refunded,
 			None,
 		)
 	);
+}
+
+// Once the user accepted to have their payment returned, the provider
+// cannot end the session any other way; it can still end it as refunded.
+#[test]
+fn an_accepted_inbound_offer_ends_only_as_refunded() {
+	let mut session = inbound_cancel_accepted();
+
+	let other = [
+		FundingFailure::Cancelled,
+		FundingFailure::Expired,
+		FundingFailure::Other { code: "gone".into(), message: "Gone".into() },
+	]
+	.map(|reason| report(&mut session, FundingUpdate::Failed { reason }));
+	let refunded = report(&mut session, FundingUpdate::Failed { reason: FundingFailure::Refunded });
+
+	assert_eq!(
+		(other, refunded, session.status(NOW)),
+		(
+			[(); 3].map(|()| Err(HostFundingReportError::InvalidDetail)),
+			Ok(()),
+			FundingStatus::Refunded,
+		)
+	);
+}
+
+// A provider may still return an inbound payment it was never asked to
+// cancel, and any other ending stays open to it.
+#[test]
+fn an_inbound_session_without_an_accepted_offer_fails_freely() {
+	let failed = [FundingFailure::Refunded, FundingFailure::Cancelled].map(|reason| {
+		let mut session = served(FundingDirection::In);
+		report(&mut session, FundingUpdate::Failed { reason })
+	});
+
+	assert_eq!(failed, [Ok(()), Ok(())]);
 }
 
 // An offer the user leaves unanswered lapses on the core's clock, which
@@ -641,8 +694,8 @@ fn a_detail_after_delivered_still_settles() {
 		],
 	);
 
-	assert!(
-		matches!(session.settlement_due(), Some(Settlement::TopUps(top_ups)) if top_ups.len() == 1)
+	std::assert_matches!(
+		session.settlement_due(), Some(Settlement::TopUps(top_ups)) if top_ups.len() == 1
 	);
 }
 
