@@ -310,10 +310,7 @@ fn check_value_shape(
 	let mut cursor = bytes;
 	decode_with_visitor(&mut cursor, type_id, types, IgnoreVisitor::new())
 		.map_err(|error| shape_error(error.to_string()))?;
-	if !cursor.is_empty() {
-		return Err(shape_error(format!("{} trailing byte(s)", cursor.len())));
-	}
-	Ok(())
+	cursor.is_empty().ok_or_else(|| shape_error(format!("{} trailing byte(s)", cursor.len())))
 }
 
 fn extension_info(

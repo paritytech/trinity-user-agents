@@ -1,14 +1,12 @@
-import BigInt
 import DesignSystem
 import TrUAPIHost
 import PolkadotUI
-import Products
 import SwiftUI
 
 extension RendererNode {
-    func toWidgetNode(resolver: any WidgetDesignTokenResolving) -> CustomMessageWidgetNode? {
+    func toWidgetNode() -> CustomMessageWidgetNode? {
         var materialsCounter = MaterialsNodeCounter()
-        return toWidgetNode(resolver: resolver, materialsCounter: &materialsCounter)
+        return toWidgetNode(materialsCounter: &materialsCounter)
     }
 }
 
@@ -46,65 +44,59 @@ private struct MaterialsNodeCounter {
 }
 
 private extension RendererNode {
-    func toWidgetNode(
-        resolver: any WidgetDesignTokenResolving,
-        materialsCounter: inout MaterialsNodeCounter
-    ) -> CustomMessageWidgetNode? {
+    func toWidgetNode(materialsCounter: inout MaterialsNodeCounter) -> CustomMessageWidgetNode? {
         switch self {
         case .nil,
              .string,
              .image,
              .spacer,
              .textField:
-            return leafWidgetNode(resolver: resolver)
+            return leafWidgetNode()
 
         case let .text(_, _, children),
              let .button(_, _, children):
             materialsCounter.skip(children)
-            return leafWidgetNode(resolver: resolver)
+            return leafWidgetNode()
 
         case let .materials(_, children):
             let index = materialsCounter.take()
             return CustomMessageWidgetNode(
                 content: .materials(
                     index: index,
-                    children: children.widgetNodes(resolver: resolver, materialsCounter: &materialsCounter)
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
                 modifiers: .empty
             )
 
         case let .box(modifiers, props, children):
             let boxProps = props.contentAlignment.map {
-                CustomMessageWidgetNode.BoxProps(alignment: $0.toScale().swiftUIAlignment)
+                CustomMessageWidgetNode.BoxProps(alignment: $0.swiftUIAlignment)
             }
             return CustomMessageWidgetNode(
-                content: .box(
-                    boxProps ?? .init(),
-                    children: children.widgetNodes(resolver: resolver, materialsCounter: &materialsCounter)
-                ),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                content: .box(boxProps ?? .init(), children: children.widgetNodes(materialsCounter: &materialsCounter)),
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .column(modifiers, props, children):
-            let alignment = props.horizontalAlignment.map { $0.toScale().swiftUIAlignment } ?? .leading
-            let arrangement = props.verticalArrangement?.toScale().toNodeArrangement ?? .start
+            let alignment = props.horizontalAlignment.map(\.swiftUIAlignment) ?? .leading
+            let arrangement = props.verticalArrangement?.nodeArrangement ?? .start
             return CustomMessageWidgetNode(
                 content: .column(
                     .init(alignment: alignment, arrangement: arrangement),
-                    children: children.widgetNodes(resolver: resolver, materialsCounter: &materialsCounter)
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .row(modifiers, props, children):
-            let alignment = props.verticalAlignment.map { $0.toScale().swiftUIAlignment } ?? .top
-            let arrangement = props.horizontalArrangement?.toScale().toNodeArrangement ?? .start
+            let alignment = props.verticalAlignment.map(\.swiftUIAlignment) ?? .top
+            let arrangement = props.horizontalArrangement?.nodeArrangement ?? .start
             return CustomMessageWidgetNode(
                 content: .row(
                     .init(alignment: alignment, arrangement: arrangement),
-                    children: children.widgetNodes(resolver: resolver, materialsCounter: &materialsCounter)
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
         }
     }
@@ -112,7 +104,7 @@ private extension RendererNode {
 
 private extension RendererNode {
     /// Nodes that draw themselves, with no children to lay out.
-    func leafWidgetNode(resolver: any WidgetDesignTokenResolving) -> CustomMessageWidgetNode? {
+    func leafWidgetNode() -> CustomMessageWidgetNode? {
         switch self {
         case .nil,
              .string:
@@ -122,13 +114,13 @@ private extension RendererNode {
             // An image this host cannot draw keeps the size its modifiers give it.
             return CustomMessageWidgetNode(
                 content: props.nodeProps.map { .image($0) } ?? .box(.init(), children: []),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .spacer(modifiers):
             return CustomMessageWidgetNode(
                 content: .spacer,
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .text(modifiers, props, children):
@@ -137,23 +129,23 @@ private extension RendererNode {
                 return nil
             }
             .joined()
-            let labelStyle = props.style?.labelStyle ?? ScaleTypographyStyle.bodyM.toLabelStyle
-            let color = props.color.map { resolver.color(for: $0.toScale()) } ?? resolver.color(for: .textPrimary)
+            let labelStyle = props.style?.labelStyle ?? .body16Regular()
+            let color = (props.color ?? .fgPrimary).color
             return CustomMessageWidgetNode(
                 content: .text(.init(text: text, labelStyle: labelStyle, color: color)),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .button(modifiers, props, _):
             return CustomMessageWidgetNode(
                 content: .button(.init(
                     text: props.text,
-                    variant: (props.variant?.toScale() ?? .primary).toNodeVariant,
+                    variant: props.variant?.nodeVariant ?? .primary,
                     isEnabled: props.enabled ?? true,
                     isLoading: props.loading ?? false,
                     clickAction: props.clickAction
                 )),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .textField(modifiers, props):
@@ -165,7 +157,7 @@ private extension RendererNode {
                     isEnabled: props.enabled ?? true,
                     valueChangeAction: props.valueChangeAction
                 )),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case .box,
@@ -179,17 +171,14 @@ private extension RendererNode {
 
 private extension [RendererNode] {
     /// The children that draw: a node that does not draw leaves no place among them.
-    func widgetNodes(
-        resolver: any WidgetDesignTokenResolving,
-        materialsCounter: inout MaterialsNodeCounter
-    ) -> [CustomMessageWidgetNode] {
-        compactMap { $0.toWidgetNode(resolver: resolver, materialsCounter: &materialsCounter) }
+    func widgetNodes(materialsCounter: inout MaterialsNodeCounter) -> [CustomMessageWidgetNode] {
+        compactMap { $0.toWidgetNode(materialsCounter: &materialsCounter) }
     }
 }
 
 private extension [Modifier] {
     // swiftlint:disable:next cyclomatic_complexity
-    func toNodeModifiers(resolver: any WidgetDesignTokenResolving) -> CustomMessageWidgetNode.Modifiers {
+    func toNodeModifiers() -> CustomMessageWidgetNode.Modifiers {
         var padding = EdgeInsets()
         var margin = EdgeInsets()
         var background: CustomMessageWidgetNode.Background?
@@ -211,14 +200,14 @@ private extension [Modifier] {
                 margin = dimensions.edgeInsets
             case let .background(value):
                 background = CustomMessageWidgetNode.Background(
-                    color: resolver.color(for: value.color.toScale()),
-                    shape: value.shape.map { resolver.shape(for: $0.toScale()) }
+                    color: value.color.color,
+                    shape: value.shape?.anyShape
                 )
             case let .border(style):
                 border = CustomMessageWidgetNode.Border(
-                    color: resolver.color(for: style.color.toScale()),
+                    color: style.color.color,
                     width: CGFloat(style.width),
-                    shape: style.shape.map { resolver.shape(for: $0.toScale()) }
+                    shape: style.shape?.anyShape
                 )
             case let .width(value):
                 width = value.drawableLength
@@ -280,34 +269,30 @@ private extension Dimensions {
     }
 }
 
-// MARK: - Token translation
+// MARK: - Design tokens
 
-//
-// The design-token resolver is defined over the SCALE token enums, so the core's
-// leaf enums are translated into those rather than duplicating the resolver.
-
-private extension TrUAPIHostShape {
-    func toScale() -> ScaleShape {
+private extension ColorToken {
+    var color: Color {
         switch self {
-        case let .rounded(radius): .rounded(BigUInt(radius))
-        case .square: .rounded(0)
-        case .circle: .circle
+        case .fgPrimary: Color(.fgPrimary)
+        case .fgSecondary: Color(.fgSecondary)
+        case .fgTertiary: Color(.fgTertiary)
+        case .bgSurfaceMain: Color(.bgSurfaceMain)
+        case .bgSurfaceContainer: Color(.bgSurfaceContainer)
+        case .bgSurfaceNested: Color(.bgSurfaceNested)
+        case .fgSuccess: Color(.fgSuccess)
+        case .fgError: Color(.fgError)
+        case .fgWarning: Color(.fgWarning)
         }
     }
 }
 
-private extension ColorToken {
-    func toScale() -> ScaleColorToken {
+private extension TrUAPIHostShape {
+    var anyShape: AnyShape {
         switch self {
-        case .fgPrimary: .textPrimary
-        case .fgSecondary: .textSecondary
-        case .fgTertiary: .textTertiary
-        case .bgSurfaceMain: .backgroundPrimary
-        case .bgSurfaceContainer: .backgroundSecondary
-        case .bgSurfaceNested: .backgroundTertiary
-        case .fgSuccess: .success
-        case .fgError: .error
-        case .fgWarning: .warning
+        case let .rounded(radius): AnyShape(RoundedRectangle(cornerRadius: CGFloat(radius)))
+        case .square: AnyShape(Rectangle())
+        case .circle: AnyShape(Capsule())
         }
     }
 }
@@ -321,15 +306,15 @@ private extension TrUAPIHostTypographyStyle {
         case .titleExtraLarge: .init(typography: .titleExtraLarge)
         case .titleLarge: .init(typography: .titleLarge)
         case .titleMediumRegular: .init(typography: .titleMedium)
-        case .bodyLargeRegular: ScaleTypographyStyle.bodyM.toLabelStyle
-        case .bodyMediumRegular: ScaleTypographyStyle.bodyS.toLabelStyle
-        case .bodySmallRegular: ScaleTypographyStyle.caption.toLabelStyle
+        case .bodyLargeRegular: .body16Regular()
+        case .bodyMediumRegular: .body14Regular()
+        case .bodySmallRegular: .caption12Regular()
         }
     }
 }
 
 private extension ButtonVariant {
-    func toScale() -> ScaleButtonVariant {
+    var nodeVariant: CustomMessageWidgetNode.ButtonVariant {
         switch self {
         case .primary: .primary
         case .secondary: .secondary
@@ -338,44 +323,8 @@ private extension ButtonVariant {
     }
 }
 
-private extension ContentAlignment {
-    func toScale() -> ScaleContentAlignment {
-        switch self {
-        case .topStart: .topStart
-        case .topCenter: .topCenter
-        case .topEnd: .topEnd
-        case .centerStart: .centerStart
-        case .center: .center
-        case .centerEnd: .centerEnd
-        case .bottomStart: .bottomStart
-        case .bottomCenter: .bottomCenter
-        case .bottomEnd: .bottomEnd
-        }
-    }
-}
-
-private extension TrUAPIHostHorizontalAlignment {
-    func toScale() -> ScaleHorizontalAlignment {
-        switch self {
-        case .start: .start
-        case .center: .center
-        case .end: .end
-        }
-    }
-}
-
-private extension TrUAPIHostVerticalAlignment {
-    func toScale() -> ScaleVerticalAlignment {
-        switch self {
-        case .top: .top
-        case .center: .center
-        case .bottom: .bottom
-        }
-    }
-}
-
 private extension Arrangement {
-    func toScale() -> ScaleArrangement {
+    var nodeArrangement: CustomMessageWidgetNode.Arrangement {
         switch self {
         case .start: .start
         case .end: .end
@@ -383,6 +332,42 @@ private extension Arrangement {
         case .spaceBetween: .spaceBetween
         case .spaceAround: .spaceAround
         case .spaceEvenly: .spaceEvenly
+        }
+    }
+}
+
+private extension ContentAlignment {
+    var swiftUIAlignment: Alignment {
+        switch self {
+        case .topStart: .topLeading
+        case .topCenter: .top
+        case .topEnd: .topTrailing
+        case .centerStart: .leading
+        case .center: .center
+        case .centerEnd: .trailing
+        case .bottomStart: .bottomLeading
+        case .bottomCenter: .bottom
+        case .bottomEnd: .bottomTrailing
+        }
+    }
+}
+
+private extension TrUAPIHostHorizontalAlignment {
+    var swiftUIAlignment: SwiftUI.HorizontalAlignment {
+        switch self {
+        case .start: .leading
+        case .center: .center
+        case .end: .trailing
+        }
+    }
+}
+
+private extension TrUAPIHostVerticalAlignment {
+    var swiftUIAlignment: SwiftUI.VerticalAlignment {
+        switch self {
+        case .top: .top
+        case .center: .center
+        case .bottom: .bottom
         }
     }
 }

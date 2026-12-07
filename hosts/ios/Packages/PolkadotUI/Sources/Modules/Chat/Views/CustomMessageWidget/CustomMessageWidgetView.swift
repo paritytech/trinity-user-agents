@@ -28,11 +28,15 @@ public struct WidgetImageResolver: Sendable {
 }
 
 /// Draws a Materials node in place of its children. It is handed the node's index in the face, its children laid
-/// out as they draw on their own, which is also how the node draws without a drawer, and whether every image among
-/// them has loaded or failed. Once they have, the children draw every image at once, so a snapshot of them shows
-/// each image as the card does.
+/// out as they draw on their own, which is also how the node draws without a drawer, and a `WidgetMaterialsChildren`
+/// that changes whenever their pictures change. The children draw each image from the pictures their live copy holds,
+/// so a snapshot of them shows every image as the card does.
 public struct WidgetMaterialsDrawer: Sendable {
-    public typealias Draw = @MainActor @Sendable (_ index: Int, _ children: AnyView, _ imagesLoaded: Bool) -> AnyView
+    public typealias Draw = @MainActor @Sendable (
+        _ index: Int,
+        _ children: AnyView,
+        _ state: WidgetMaterialsChildren
+    ) -> AnyView
 
     private let draw: Draw
 
@@ -41,32 +45,33 @@ public struct WidgetMaterialsDrawer: Sendable {
     }
 
     @MainActor
-    public func callAsFunction(_ index: Int, _ children: AnyView, imagesLoaded: Bool) -> AnyView {
-        draw(index, children, imagesLoaded)
+    public func callAsFunction(_ index: Int, _ children: AnyView, state: WidgetMaterialsChildren) -> AnyView {
+        draw(index, children, state)
     }
 }
 
-/// The pictures a Materials node loaded for the image nodes among its children. A source it holds no picture for
-/// failed to load.
-private struct WidgetPreloadedImages {
-    let sources: [CustomMessageWidgetNode.ImageSource]
-    let pictures: [CustomMessageWidgetNode.ImageSource: UIImage]
+/// What a Materials node's children look like now. `revision` changes whenever their pictures change, which takes a
+/// new snapshot of them. `isSettled` is true once no image among them is loading.
+public struct WidgetMaterialsChildren: Equatable, Sendable {
+    public let revision: Int
+    public let isSettled: Bool
+}
 
-    static func load(
-        _ sources: [CustomMessageWidgetNode.ImageSource],
-        with resolveImage: WidgetImageResolver?
-    ) async -> WidgetPreloadedImages {
-        let pictures = await withTaskGroup(of: (CustomMessageWidgetNode.ImageSource, UIImage?).self) { group in
-            for source in Set(sources) {
-                group.addTask { await (source, resolveImage?(source)) }
-            }
-            var pictures: [CustomMessageWidgetNode.ImageSource: UIImage] = [:]
-            for await (source, picture) in group {
-                pictures[source] = picture
-            }
-            return pictures
-        }
-        return WidgetPreloadedImages(sources: sources, pictures: pictures)
+/// What an image node shows for its source: nothing yet, the picture, or a failure.
+private enum Picture: Equatable {
+    case loading
+    case loaded(UIImage)
+    case unavailable
+}
+
+private typealias WidgetPictures = [CustomMessageWidgetNode.ImageSource: Picture]
+
+/// The pictures the live image nodes among a Materials node's children publish, keyed by source.
+private struct WidgetPicturesKey: PreferenceKey {
+    static let defaultValue: WidgetPictures = [:]
+
+    static func reduce(value: inout WidgetPictures, nextValue: () -> WidgetPictures) {
+        value.merge(nextValue()) { _, later in later }
     }
 }
 
@@ -74,7 +79,8 @@ extension EnvironmentValues {
     @Entry var widgetActionHandler: WidgetActionHandler? = nil
     @Entry var widgetImageResolver: WidgetImageResolver? = nil
     @Entry var widgetMaterialsDrawer: WidgetMaterialsDrawer? = nil
-    @Entry fileprivate var widgetPreloadedImages: WidgetPreloadedImages? = nil
+    /// The pictures a Materials node's live children hold, drawn by the children copy a snapshot takes.
+    @Entry fileprivate var widgetChildPictures: WidgetPictures = [:]
 }
 
 // MARK: - Public Entry Point
@@ -143,11 +149,12 @@ private struct NodeMaterialsView: View {
     let children: [CustomMessageWidgetNode]
     @Environment(\.widgetMaterialsDrawer) private var drawer
     @Environment(\.widgetImageResolver) private var resolveImage
-    @State private var preloaded: WidgetPreloadedImages?
+    @Environment(\.widgetChildPictures) private var inheritedPictures
+    @State private var pictures: WidgetPictures = [:]
+    @State private var revision = 0
 
     var body: some View {
         if let drawer {
-            let sources = children.flatMap(\.imageSources)
             // Carried on the children themselves, so a drawer that renders them away from this
             // hierarchy still draws their images.
             drawer(
@@ -155,14 +162,14 @@ private struct NodeMaterialsView: View {
                 AnyView(
                     childrenBox
                         .environment(\.widgetImageResolver, resolveImage)
-                        .environment(\.widgetPreloadedImages, preloaded)
+                        .environment(\.widgetChildPictures, mergedPictures)
                 ),
-                imagesLoaded: preloaded?.sources == sources
+                state: WidgetMaterialsChildren(revision: revision, isSettled: isSettled)
             )
-            .task(id: sources) {
-                let loaded = await WidgetPreloadedImages.load(sources, with: resolveImage)
-                guard !Task.isCancelled else { return }
-                preloaded = loaded
+            .onPreferenceChange(WidgetPicturesKey.self) { livePictures in
+                let updated = keepingSettledPictures(livePictures)
+                if updated != pictures { revision += 1 }
+                pictures = updated
             }
         } else {
             childrenBox
@@ -171,6 +178,35 @@ private struct NodeMaterialsView: View {
 
     private var childrenBox: some View {
         NodeBoxView(props: .init(), children: children, modifiers: .empty)
+    }
+}
+
+private extension NodeMaterialsView {
+    /// An enclosing node's snapshot copy holds this node fresh, with none of its own pictures.
+    /// The inherited pictures fill in what this node has not loaded itself.
+    var mergedPictures: WidgetPictures {
+        inheritedPictures.merging(pictures) { _, live in live }
+    }
+
+    /// True once every image among the children has published a picture and none is loading.
+    var isSettled: Bool {
+        children.flatMap(\.imageSources).allSatisfy { source in
+            guard let picture = pictures[source] else { return false }
+            return picture != .loading
+        }
+    }
+
+    /// A view that comes back with a source it already showed publishes loading again; keeping the settled picture
+    /// stops its layers and its siblings dropping back to a spinner for that frame.
+    func keepingSettledPictures(_ livePictures: WidgetPictures) -> WidgetPictures {
+        livePictures.reduce(into: [:]) { result, entry in
+            let (source, live) = entry
+            if live == .loading, let held = pictures[source], held != .loading {
+                result[source] = held
+            } else {
+                result[source] = live
+            }
+        }
     }
 }
 
@@ -199,14 +235,8 @@ private struct NodeImageView: View {
     let props: CustomMessageWidgetNode.ImageProps
     let modifiers: CustomMessageWidgetNode.Modifiers
 
-    private enum Picture {
-        case loading
-        case loaded(UIImage)
-        case unavailable
-    }
-
     @Environment(\.widgetImageResolver) private var resolveImage
-    @Environment(\.widgetPreloadedImages) private var preloaded
+    @Environment(\.widgetChildPictures) private var childPictures
     @State private var picture: Picture = .loading
 
     var body: some View {
@@ -216,6 +246,8 @@ private struct NodeImageView: View {
                 picture = .loading
                 picture = await resolveImage?(props.source).map(Picture.loaded) ?? .unavailable
             }
+            // Publishes its own state, not shownPicture, so the collected pictures never feed back into themselves.
+            .preference(key: WidgetPicturesKey.self, value: [props.source: picture])
     }
 
     /// Loading and failure both fill the space the node reserves, so a missing
@@ -255,10 +287,10 @@ private struct NodeImageView: View {
         }
     }
 
-    /// What a Materials node preloaded wins: it is there on the first draw, which is the one a snapshot takes.
+    /// The pictures the enclosing Materials node collected win: a snapshot copy never runs `.task`,
+    /// so its own state stays loading.
     private var shownPicture: Picture {
-        guard let preloaded, preloaded.sources.contains(props.source) else { return picture }
-        return preloaded.pictures[props.source].map(Picture.loaded) ?? .unavailable
+        childPictures[props.source] ?? picture
     }
 
     private func placeholder(_ view: some View) -> some View {

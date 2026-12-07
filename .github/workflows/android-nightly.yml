@@ -564,8 +564,63 @@ jobs:
           sparse-checkout: |
             .github/actions/announce-nightly
             .github/actions/mark-nightly-announced
+            .github/actions/publish-to-mission-control
+
+      # The download page people open, beside the GitHub asset. It points at
+      # the asset rather than uploading the APK again. A failure costs the
+      # announcement its link, never the night.
+      - name: Publish to mission-control
+        id: mission-control
+        continue-on-error: true
+        uses: ./.github/actions/publish-to-mission-control
+        with:
+          platform: android
+          version: ${{ needs.nightly.outputs.version_name }}
+          build: ${{ needs.nightly.outputs.build_id }}
+          notes: "Android nightly from ${{ github.sha }}."
+          file_url: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.nightly.outputs.tag }}/app-gp-nightly.apk
+          url: ${{ secrets.MISSION_CONTROL_URL }}
+          token: ${{ secrets.MISSION_CONTROL_TOKEN }}
+
+      # The page's host is internal, so it comes from a secret. A trailing
+      # slash is dropped, and an unset secret posts a sentence, not a broken link.
+      - name: Link the download page
+        id: page
+        env:
+          PAGES_URL: ${{ secrets.MISSION_CONTROL_PAGES_URL }}
+          PUBLISHED: ${{ steps.mission-control.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          base="${PAGES_URL%/}"
+          if [ "${PUBLISHED}" != "true" ]; then
+            line="No download page tonight: publishing to mission-control failed."
+          elif [ -z "${base}" ]; then
+            line="The build is on the download page, whose address is not configured here."
+          else
+            line="[Download page](${base}/android/nightly)"
+          fi
+          echo "line=${line}" >> "$GITHUB_OUTPUT"
+
+      # The release carries the announced marker once the room has been told,
+      # so a re-run of this job publishes again but never posts twice.
+      - name: Check whether this night was announced
+        id: announced
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.nightly.outputs.tag }}
+        run: |
+          set -euo pipefail
+          notes="$(gh release view "$TAG" --json body --jq .body)"
+          if grep -qF '<!-- nightly-announced -->' <<<"$notes"; then
+            echo "An earlier attempt announced this night; nothing to send."
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Send nightly release notification
+        if: steps.announced.outputs.done != 'true'
         uses: ./.github/actions/announce-nightly
         with:
           platform: Android
@@ -584,6 +639,7 @@ jobs:
             ${{ needs.nightly.outputs.vanilla == 'built'
               && format('[Vanilla APK, without Google Play services]({0}/{1}/releases/download/{2}/app-vanilla-nightly.apk)', github.server_url, github.repository, needs.nightly.outputs.tag)
               || 'No vanilla APK tonight: its build failed.' }}
+            ${{ steps.page.outputs.line }}
             Also distributed to Firebase App Distribution (${{ vars.ANDROID_FIREBASE_GROUP }}).
           relay_url: ${{ secrets.NOTIFICATION_BOT_URL }}
           relay_token: ${{ secrets.NOTIFICATION_BOT_TOKEN }}

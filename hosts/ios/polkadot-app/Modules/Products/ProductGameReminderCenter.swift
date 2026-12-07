@@ -56,8 +56,6 @@ final class ProductGameReminderCenter: ProductGameReminderScheduling, ProductGam
     /// How late after the start a wake-up may run and still open the product.
     private static let openGrace: TimeInterval = 30
 
-    /// Calendar events are added only for games at least this far away, as for the native game.
-    private static let calendarLeadTime: TimeInterval = .secondsInHour
     private static let calendarEventDuration: TimeInterval = 30 * .secondsInMinute
     private static let calendarRemindBefore: TimeInterval = 5 * .secondsInMinute
 
@@ -148,6 +146,15 @@ final class ProductGameReminderCenter: ProductGameReminderScheduling, ProductGam
         refresh()
     }
 
+    func refuse(productId: ProductId, startsAt: Date, reason: GameReminderEvent.SkipReason) {
+        diagnostics.notScheduled(productId: productId, startsAt: startsAt, reason: reason)
+        guard slot(for: productId) != nil else {
+            return
+        }
+        drop(productId)
+        refresh()
+    }
+
     func refresh() {
         wakeUp?.cancel()
         wakeUp = nil
@@ -221,8 +228,7 @@ private extension ProductGameReminderCenter {
 
     /// Write-only: events are never removed, so a repeat for the same start adds nothing.
     func addCalendarEventIfNeeded(_ slot: Slot) async {
-        guard slot.startsAt.timeIntervalSince(dateProvider.now) >= Self.calendarLeadTime,
-              slot.calendarStartsAt != slot.startsAt else {
+        guard slot.calendarStartsAt != slot.startsAt else {
             return
         }
         let calendar = services.makeCalendar()

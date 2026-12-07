@@ -30,7 +30,6 @@ final class PocketAddCardViewModel {
     private let productId: ProductId
     private let cardId: PocketCardId
     private let interactor: PocketAddCardInteractor
-    private let resolver: any WidgetDesignTokenResolving
     private let makeMaterialsFace: @MainActor (PocketAddCardOffer) -> MaterialsFace?
 
     init(
@@ -38,13 +37,11 @@ final class PocketAddCardViewModel {
         cardId: PocketCardId,
         interactor: PocketAddCardInteractor,
         images: (ProductId) -> ProductImageResolver?,
-        resolver: any WidgetDesignTokenResolving = WidgetDesignTokenResolver(),
         makeMaterialsFace: @escaping @MainActor (PocketAddCardOffer) -> MaterialsFace? = { _ in nil }
     ) {
         self.productId = productId
         self.cardId = cardId
         self.interactor = interactor
-        self.resolver = resolver
         self.makeMaterialsFace = makeMaterialsFace
         resolveImage = images(productId).map { images in
             WidgetImageResolver.cached { await images.resolve($0) }
@@ -56,7 +53,7 @@ final class PocketAddCardViewModel {
             let offer = try await interactor.loadOffer(productId: productId, cardId: cardId)
             materialsFace = makeMaterialsFace(offer)
             materialsFace?.show(offer.face)
-            state = .offered(offer, face: offer.face.toWidgetNode(resolver: resolver))
+            state = .offered(offer, face: offer.face.toWidgetNode())
         } catch {
             state = .refused(message(for: error))
         }

@@ -16,8 +16,6 @@ struct PocketCollectionCardView: View {
     @State private var streamed: CustomMessageWidgetNode?
     @State private var materialsFace: MaterialsFace?
 
-    private let resolver = WidgetDesignTokenResolver()
-
     var body: some View {
         PocketProductCardView(
             title: card.title,
@@ -63,7 +61,7 @@ struct PocketCollectionCardView: View {
         guard let pocket else { return }
 
         for await face in pocket.faces(for: card.key) {
-            streamed = face.toWidgetNode(resolver: resolver)
+            streamed = face.toWidgetNode()
             materialsFace?.show(face)
         }
     }
