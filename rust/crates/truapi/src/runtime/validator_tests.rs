@@ -7,8 +7,11 @@ use parity_scale_codec::{DecodeAll, Encode};
 use crate::{CallError, v01, versioned::validator as wire};
 use crate::platform::{HostInfo, PlatformInfo, ProductContext, SigningHostConfig, ValidatorPlatform};
 use crate::frame::{Payload, ProtocolMessage, MESSAGE_TYPE_REQUEST};
-use crate::host_core::{FrameSink, SigningHostRuntime};
-use crate::test_support::{StubPlatform, test_spawner};
+use crate::host_core::{FrameSink, HostRuntime};
+use crate::host_logic::root_entropy::RootEntropy;
+use crate::runtime::{HostRole, SigningHost};
+use crate::test_support::{StubPlatform, paseo_test_stack};
+use crate::{ProductId, Spawner};
 
 #[derive(Default)]
 struct Frames(Mutex<Vec<Vec<u8>>>);
@@ -34,7 +37,7 @@ struct Custody {
     full_duties: bool,
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl ValidatorPlatform for Custody {
     async fn validator_open(
         &self,
@@ -145,6 +148,7 @@ fn scoped_adapters(platform: Arc<StubPlatform>, custody: Arc<Custody>) -> crate:
         permission_grants: Arc::default(),
         chat: Arc::new(crate::runtime::ActionChannel::chat()),
         renderer: Arc::new(crate::runtime::ActionChannel::renderer()),
+        renderer_failures: Arc::new(crate::runtime::ActionChannel::renderer_failures()),
         pocket_platform: None,
         game_platform: None,
         scanner_platform: None,
@@ -168,10 +172,10 @@ fn shared_admin_revokes_the_live_scoped_adapter_and_fences_in_flight_signatures(
         let platform = Arc::new(StubPlatform::default());
         let config = SigningHostConfig::new(
             HostInfo { name: "test".into(), icon: None, version: None, platform: v01::HostPlatform::Unknown },
-            PlatformInfo::default(), [0; 32], [0xbb; 32], [0xcc; 32], "paseo".into(),
+            PlatformInfo::default(), paseo_test_stack(),
         ).unwrap();
-        let host = SigningHostRuntime::new(platform.clone(), config, test_spawner());
-        host.activate_local_session(vec![0xab; 32]).await.unwrap();
+        let host = HostRuntime::<SigningHost>::new(platform.clone(), config, Spawner::for_test());
+        host.activate_local_session(RootEntropy::new([0xab; 32])).await.unwrap();
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel();
         let custody = Arc::new(Custody {
@@ -180,9 +184,9 @@ fn shared_admin_revokes_the_live_scoped_adapter_and_fences_in_flight_signatures(
             authoring: false, full_duties: false,
         });
         let sink = Arc::new(Frames::default());
-        let product = "validator.paseo";
+        let product = ProductId::for_test("validator.paseo");
         let runtime = host.product_runtime_with(
-            ProductContext::new(product.into()).unwrap(), scoped_adapters(platform, custody.clone()), sink.clone(),
+            ProductContext::new(product.clone()), scoped_adapters(platform, custody.clone()), sink.clone(),
         );
         runtime.receive_frame(request(0, wire::HostValidatorOpenRequest::V1(
             v01::HostValidatorOpenRequest::Acquire { genesis: [9; 32] },
@@ -192,7 +196,7 @@ fn shared_admin_revokes_the_live_scoped_adapter_and_fences_in_flight_signatures(
             v01::HostValidatorOpenResponse::Acquired { .. }
         ))));
         let authority = custody.authority.lock().clone().unwrap();
-        assert_eq!(authority.product_id, product);
+        assert_eq!(authority.product_id, product.as_str());
         runtime.receive_frame(request(4, wire::HostValidatorVrfOutputRequest::V1(
             v01::HostValidatorVrfOutputRequest {
                 handle: "test-owner".into(), parameters: vec![1],
@@ -256,16 +260,18 @@ fn shared_admin_revokes_the_live_scoped_adapter_and_fences_in_flight_signatures(
             };
             let mut wrong_account = authority.account;
             wrong_account[0] ^= 1;
+            let other = ProductId::for_test("other.paseo");
+            let wrong_execution = if authority.execution_id == "0" { "1" } else { "0" };
             for (target_product, permission) in [
-                ("other.paseo", actual.clone()),
-                (product, v01::RemotePermission::Validator {
+                (&other, actual.clone()),
+                (&product, v01::RemotePermission::Validator {
                     genesis: [9; 32], account: wrong_account, execution: authority.execution_id.clone(),
                 }),
-                (product, v01::RemotePermission::Validator {
+                (&product, v01::RemotePermission::Validator {
                     genesis: [10; 32], account: authority.account, execution: authority.execution_id.clone(),
                 }),
-                (product, v01::RemotePermission::Validator {
-                    genesis: [9; 32], account: authority.account, execution: "18446744073709551615".into(),
+                (&product, v01::RemotePermission::Validator {
+                    genesis: [9; 32], account: authority.account, execution: wrong_execution.into(),
                 }),
             ] {
                 host.set_permission_authorization_status(
@@ -276,7 +282,7 @@ fn shared_admin_revokes_the_live_scoped_adapter_and_fences_in_flight_signatures(
                 assert!(custody.revocations.lock().is_empty());
             }
             host.set_permission_authorization_status(
-                product,
+                &product,
                 crate::platform::PermissionAuthorizationRequest::Remote(v01::RemotePermissionRequest { permission: actual }),
                 crate::platform::PermissionAuthorizationStatus::Denied,
             ).await.unwrap();
@@ -299,10 +305,10 @@ fn full_authority_requires_role_parameters_and_valid_duties_and_revokes_in_fligh
             let platform = Arc::new(StubPlatform::default());
             let config = SigningHostConfig::new(
                 HostInfo { name: "full-test".into(), icon: None, version: None, platform: v01::HostPlatform::Unknown },
-                PlatformInfo::default(), [0; 32], [0xbb; 32], [0xcc; 32], "paseo".into(),
+                PlatformInfo::default(), paseo_test_stack(),
             ).unwrap();
-            let host = SigningHostRuntime::new(platform.clone(), config, test_spawner());
-            host.activate_local_session(vec![0xab; 32]).await.unwrap();
+            let host = HostRuntime::<SigningHost>::new(platform.clone(), config, Spawner::for_test());
+            host.activate_local_session(RootEntropy::new([0xab; 32])).await.unwrap();
             let (entered_tx, entered_rx) = oneshot::channel();
             let (release_tx, release_rx) = oneshot::channel();
             let custody = Arc::new(Custody {
@@ -311,9 +317,9 @@ fn full_authority_requires_role_parameters_and_valid_duties_and_revokes_in_fligh
                 authoring: true, full_duties,
             });
             let sink = Arc::new(Frames::default());
-            let product = "validator.paseo";
+            let product = ProductId::for_test("validator.paseo");
             let runtime = host.product_runtime_with(
-                ProductContext::new(product.into()).unwrap(), scoped_adapters(platform, custody.clone()), sink.clone(),
+                ProductContext::new(product.clone()), scoped_adapters(platform, custody.clone()), sink.clone(),
             );
             runtime.receive_frame(request(0, wire::HostValidatorOpenRequest::V1(
                 v01::HostValidatorOpenRequest::Acquire { genesis: [9; 32] },
@@ -356,7 +362,7 @@ fn full_authority_requires_role_parameters_and_valid_duties_and_revokes_in_fligh
             let revoke = async {
                 entered_rx.await.unwrap();
                 let authority = custody.authority.lock().clone().unwrap();
-                host.set_permission_authorization_status(product,
+                host.set_permission_authorization_status(&product,
                     crate::platform::PermissionAuthorizationRequest::Remote(v01::RemotePermissionRequest {
                         permission: v01::RemotePermission::Validator {
                             genesis: [9; 32], account: authority.account, execution: authority.execution_id,
@@ -383,16 +389,23 @@ fn username_refresh_preserves_custody_but_account_changes_close_it() {
     let mut pool = futures::executor::LocalPool::new();
     let pending = Arc::new(Mutex::new(Vec::new()));
     let spawned = pending.clone();
-    let mut host = super::ProductRuntimeHost::new_compat(
-        Arc::new(StubPlatform::default()),
-        Arc::new(move |future| spawned.lock().push(future)),
+    let platform = Arc::new(StubPlatform::default());
+    let (base, pairing) = super::ProductRuntimeHost::new_compat_with_pairing(
+        platform.clone(),
+        Spawner::with_test_scheduler(move |future| spawned.lock().push(future)),
     );
     let custody = Arc::new(Custody {
         authority: Mutex::new(None), revocations: Mutex::new(vec![]),
         entered: Mutex::new(None), release: Mutex::new(None),
         authoring: true, full_duties: true,
     });
-    host.validator_platform = Some(custody.clone());
+    let host = super::ProductRuntimeHost::from_services(
+        base.connection().services().clone(),
+        scoped_adapters(platform, custody.clone()),
+        pairing.accounts().clone(),
+        pairing.session().clone(),
+        ProductContext::new(ProductId::for_test("validator.paseo")),
+    );
     let sessions = host.test_session_state();
     let mut session = crate::test_support::session_info();
     sessions.set_session(session.clone());
@@ -428,7 +441,7 @@ fn product_validator_permissions_never_prompt_or_persist() {
     use crate::{api::Permissions, versioned::permissions, versioned::IntoLatest};
     futures::executor::block_on(async {
         let platform = Arc::new(StubPlatform::default());
-        let host = super::ProductRuntimeHost::new_compat(platform.clone(), test_spawner());
+        let host = super::ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
         let request = permissions::RemotePermissionRequest::V1(v01::RemotePermissionRequest {
             permission: v01::RemotePermission::Validator {
                 genesis: [9; 32], account: [8; 32], execution: "123".into(),

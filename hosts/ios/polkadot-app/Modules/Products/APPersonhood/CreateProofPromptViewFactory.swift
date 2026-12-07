@@ -30,6 +30,7 @@ private extension CreateProofPromptViewFactory {
         for context: CreateProofConfirmationContext
     ) -> TitleDetailsSheetViewModel {
         let request = context.request
+        let authorizer = DeviceOwnerAuthorizer()
 
         return TitleDetailsSheetViewModel(
             graphics: makeIcon(),
@@ -37,7 +38,14 @@ private extension CreateProofPromptViewFactory {
             message: LocalizableResource { _ in .normal(makeBody(for: request)) },
             mainAction: makeAction(
                 title: String(localized: .Common.approve)
-            ) { context.deliver(.approved) },
+            ) {
+                authorizer.authorize(animated: true, retriable: false) { isAuthorized in
+                    guard isAuthorized else {
+                        return
+                    }
+                    context.deliver(.approved)
+                }
+            },
             secondaryAction: makeAction(
                 title: String(localized: .Common.reject)
             ) { context.deliver(.rejected) }
@@ -48,8 +56,8 @@ private extension CreateProofPromptViewFactory {
         if let callingProductId = request.callingProductId {
             String(
                 localized: .Products.createProofTitle(
-                    productId: callingProductId,
-                    targetProductId: request.onBehalfOfProductId
+                    productId: callingProductId.rawValue,
+                    targetProductId: request.onBehalfOfProductId.rawValue
                 )
             )
         } else {
@@ -61,7 +69,7 @@ private extension CreateProofPromptViewFactory {
         [
             String(
                 localized: .Products.createProofBodyOnBehalfOf(
-                    targetProductId: request.onBehalfOfProductId
+                    targetProductId: request.onBehalfOfProductId.rawValue
                 )
             ),
             String(

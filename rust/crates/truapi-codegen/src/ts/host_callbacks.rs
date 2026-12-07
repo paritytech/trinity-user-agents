@@ -23,32 +23,37 @@ use crate::{
 		raw_callback_type_name, raw_callback_wire_name, stream_item, to_camel_case,
 		trait_object_return_name, uses_scale_result,
 	},
-	rustdoc::{FieldDef, TypeDef, TypeDefKind, TypeRef, VariantDef, VariantFields},
+	rustdoc::{ApiDefinition, FieldDef, TypeDef, TypeDefKind, TypeRef, VariantDef, VariantFields},
 	ts::ts_string_literal,
 };
 
 /// Write the typed host-callbacks TS file and its WASM adapter/worker bridge.
 ///
-/// `codec_types` is the set of `@parity/truapi` type names that carry a SCALE
-/// codec (structs and enums, not primitive aliases); the adapter crosses those
-/// as bytes and passes everything else through unchanged.
+/// Platform callbacks exchange SCALE-encoded structs and enums from the full
+/// protocol schema.
 pub fn generate(
 	definition: &PlatformDefinition,
-	codec_types: &BTreeSet<String>,
+	api: &ApiDefinition,
 	callbacks_output_dir: &str,
 	adapter_output_dir: &str,
 ) -> Result<()> {
 	fs::create_dir_all(callbacks_output_dir)?;
 	fs::create_dir_all(adapter_output_dir)?;
+	let codec_types = api
+		.platform_types()
+		.into_iter()
+		.filter(|(_, ty)| !matches!(ty.kind, TypeDefKind::Alias(_)))
+		.map(|(name, _)| name.to_owned())
+		.collect();
 	let local_codec_types = collect_local_bridge_payload_types(definition)
 		.into_iter()
 		.map(str::to_owned)
 		.collect();
 	let body = emit_host_callbacks(definition, &local_codec_types)?;
 	fs::write(Path::new(callbacks_output_dir).join("host-callbacks.ts"), body)?;
-	let adapter = emit_wasm_adapter(definition, codec_types, &local_codec_types)?;
+	let adapter = emit_wasm_adapter(definition, &codec_types, &local_codec_types)?;
 	fs::write(Path::new(adapter_output_dir).join("host-callbacks-adapter.ts"), adapter)?;
-	let worker_callbacks = emit_worker_callbacks(definition, codec_types, &local_codec_types)?;
+	let worker_callbacks = emit_worker_callbacks(definition, &codec_types, &local_codec_types)?;
 	fs::write(Path::new(adapter_output_dir).join("worker-callbacks.ts"), worker_callbacks)?;
 	Ok(())
 }
@@ -1741,141 +1746,4 @@ fn render_ts_doc_line(line: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-
-	fn named(name: &str) -> TypeRef {
-		TypeRef::Named { name: name.to_string(), args: Vec::new() }
-	}
-
-	fn codec_types() -> BTreeSet<String> {
-		["GenericError", "HostFeatureSupportedRequest", "HostFeatureSupportedResponse"]
-			.into_iter()
-			.map(str::to_string)
-			.collect()
-	}
-
-	#[test]
-	fn local_codec_imports_external_alias_as_runtime_value() {
-		let definition = PlatformDefinition {
-			traits: Vec::new(),
-			types: vec![TypeDef {
-				name: "SessionUiInfo".to_string(),
-				module_path: vec!["truapi".to_string(), "platform".to_string()],
-				generic_params: Vec::new(),
-				kind: TypeDefKind::Struct(vec![FieldDef {
-					name: "public_key".to_string(),
-					type_ref: named("Bytes32"),
-					docs: None,
-				}]),
-				docs: None,
-			}],
-			super_trait: None,
-			optional_super_trait: None,
-		};
-		let local_codec_types = ["SessionUiInfo".to_string()].into_iter().collect();
-
-		let output = emit_host_callbacks(&definition, &local_codec_types)
-			.expect("host callbacks should render");
-
-		assert!(
-			output.contains("import {\n  Bytes32,\n} from \"@parity/truapi\";"),
-			"external aliases used by a local codec must be runtime imports: {output}"
-		);
-		assert!(!output.contains("import type {\n  Bytes32,"));
-		assert!(output.contains("S.Struct({publicKey: Bytes32})"));
-	}
-
-	fn platform_with_method(method: PlatformMethod) -> PlatformDefinition {
-		PlatformDefinition {
-			traits: vec![PlatformTrait {
-				name: "Features".to_string(),
-				docs: None,
-				methods: vec![method],
-			}],
-			types: Vec::new(),
-			super_trait: None,
-			optional_super_trait: None,
-		}
-	}
-
-	fn method_with_return(ok: TypeRef) -> PlatformMethod {
-		PlatformMethod {
-			name: "feature_supported".to_string(),
-			docs: None,
-			params: vec![PlatformParam {
-				name: "request".to_string(),
-				type_ref: named("HostFeatureSupportedRequest"),
-				borrowed: false,
-			}],
-			return_shape: PlatformReturn {
-				is_async: true,
-				inner: PlatformInner::Result { ok, err: named("GenericError") },
-			},
-			has_default: false,
-		}
-	}
-
-	fn method_with_param(param: TypeRef) -> PlatformMethod {
-		PlatformMethod {
-			name: "feature_supported".to_string(),
-			docs: None,
-			params: vec![PlatformParam {
-				name: "request".to_string(),
-				type_ref: param,
-				borrowed: false,
-			}],
-			return_shape: PlatformReturn {
-				is_async: true,
-				inner: PlatformInner::Result {
-					ok: named("HostFeatureSupportedResponse"),
-					err: named("GenericError"),
-				},
-			},
-			has_default: false,
-		}
-	}
-
-	fn assert_rejects_compound_codec(method: PlatformMethod, expected: &str) {
-		let definition = platform_with_method(method);
-		let err = emit_wasm_adapter(&definition, &codec_types(), &BTreeSet::new())
-			.expect_err("compound codec boundary should fail codegen")
-			.to_string();
-		assert!(err.contains("unsupported compound codec type"), "unexpected error: {err}");
-		assert!(err.contains(expected), "unexpected error: {err}");
-	}
-
-	#[test]
-	fn wasm_adapter_rejects_compound_codec_return_shapes() {
-		let codec = named("HostFeatureSupportedResponse");
-		assert_rejects_compound_codec(
-			method_with_return(TypeRef::Vec(Box::new(codec.clone()))),
-			"return value",
-		);
-		assert_rejects_compound_codec(
-			method_with_return(TypeRef::Option(Box::new(codec.clone()))),
-			"return value",
-		);
-		assert_rejects_compound_codec(
-			method_with_return(TypeRef::Tuple(vec![codec])),
-			"return value",
-		);
-	}
-
-	#[test]
-	fn wasm_adapter_rejects_compound_codec_param_shapes() {
-		let codec = named("HostFeatureSupportedRequest");
-		assert_rejects_compound_codec(
-			method_with_param(TypeRef::Vec(Box::new(codec.clone()))),
-			"parameter `request`",
-		);
-		assert_rejects_compound_codec(
-			method_with_param(TypeRef::Option(Box::new(codec.clone()))),
-			"parameter `request`",
-		);
-		assert_rejects_compound_codec(
-			method_with_param(TypeRef::Tuple(vec![codec])),
-			"parameter `request`",
-		);
-	}
-}
+mod tests;

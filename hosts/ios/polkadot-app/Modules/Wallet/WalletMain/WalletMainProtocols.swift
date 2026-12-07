@@ -2,21 +2,26 @@ import Foundation
 import UIKitExt
 import PolkadotUI
 import ChainRegistry
+import Products
 
-protocol WalletMainViewProtocol: ControllerBackedProtocol {
+protocol WalletMainViewProtocol: ControllerBackedProtocol, PocketOrigin {
+    func didReceive(isCollectiblesAvailable: Bool)
     func didReceive(pocketCards: [PocketCardViewModel])
-    func didReceive(titleViewModel: NetworkStatusTitleView.ViewModel)
 }
 
 @MainActor
 protocol WalletMainPresenterProtocol: AnyObject {
     func setup()
+    func showBalanceCard()
+    func showCollectibles()
     func showPocketCard(_ card: PocketCardViewModel)
     func removePocketCard(_ card: PocketCardViewModel)
 }
 
 @MainActor
 protocol WalletMainWireframeProtocol: AnyObject {
+    func showBalanceCard()
+    func showCollectibles(page: ProductPage)
     func showPocketCard(_ card: PocketCardViewModel)
     func confirmPocketCardRemoval(_ card: PocketCardViewModel, onConfirm: @escaping () -> Void)
 }
@@ -28,6 +33,6 @@ protocol WalletMainInteractorInputProtocol: AnyObject {
 
 @MainActor
 protocol WalletMainInteractorOutputProtocol: AnyObject {
-    func didReceive(networkStatus: NetworkStatus)
+    func didReceiveCollectibles(page: ProductPage)
     func didReceive(pocketCards: [PocketCardViewModel])
 }

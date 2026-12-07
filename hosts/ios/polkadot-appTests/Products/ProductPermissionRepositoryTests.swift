@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import Products
 import Testing
@@ -8,6 +9,13 @@ import UIKit
 import UIKitExt
 
 @testable import polkadot_app
+
+private let productId = try! ProductId("test-product.dot")
+private let productA = try! ProductId("product-a.dot")
+private let productB = try! ProductId("product-b.dot")
+private let demo = try! ProductId("demo.paseo")
+private let other = try! ProductId("other.paseo")
+private let native = try! ProductId("native.paseo")
 
 @Suite("ProductPermissionRepository Tests")
 struct ProductPermissionRepositoryTests {
@@ -21,7 +29,6 @@ struct ProductPermissionRepositoryTests {
     @Test("grant persists and getPermissionState returns allowedAlways")
     func grantAndGetState() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
         let permission = ProductPermission.deviceCapability(.camera)
 
         let initial = try await sut.getPermissionState(
@@ -44,10 +51,10 @@ struct ProductPermissionRepositoryTests {
         let sut = makeSUT()
         let permission = ProductPermission.deviceCapability(.camera)
 
-        try await sut.grant(productId: "product-a", permission: permission)
+        try await sut.grant(productId: productA, permission: permission)
 
         let state = try await sut.getPermissionState(
-            productId: "product-b",
+            productId: productB,
             permission: permission
         )
         #expect(state == .notDetermined)
@@ -56,7 +63,6 @@ struct ProductPermissionRepositoryTests {
     @Test("getPermissionState returns notDetermined for different permission")
     func getStateIsolatedByPermission() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
 
         try await sut.grant(productId: productId, permission: .deviceCapability(.camera))
 
@@ -72,7 +78,6 @@ struct ProductPermissionRepositoryTests {
     @Test("deny persists and getPermissionState returns denied")
     func denyAndGetState() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
         let permission = ProductPermission.networkAccess(domain: "evil.com")
 
         try await sut.deny(productId: productId, permission: permission)
@@ -87,7 +92,6 @@ struct ProductPermissionRepositoryTests {
     @Test("deny overrides previously granted permission")
     func denyOverridesGrant() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
         let permission = ProductPermission.deviceCapability(.camera)
 
         try await sut.grant(productId: productId, permission: permission)
@@ -110,7 +114,6 @@ struct ProductPermissionRepositoryTests {
     @Test("deny clears one-time grant")
     func denyClearsOneTime() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
         let permission = ProductPermission.deviceCapability(.camera)
 
         sut.grantOneTime(productId: productId, permission: permission)
@@ -125,7 +128,6 @@ struct ProductPermissionRepositoryTests {
     @Test("getPermissionState returns allowedOnce for one-time grant")
     func getStateOneTimeGrant() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
         let permission = ProductPermission.deviceCapability(.camera)
 
         sut.grantOneTime(productId: productId, permission: permission)
@@ -142,7 +144,6 @@ struct ProductPermissionRepositoryTests {
     @Test("revoke removes a granted permission")
     func revokeSingle() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
         let permission = ProductPermission.networkAccess(domain: "example.com")
 
         try await sut.grant(productId: productId, permission: permission)
@@ -165,7 +166,6 @@ struct ProductPermissionRepositoryTests {
     @Test("revoke clears one-time grant")
     func revokeClearsOneTime() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
         let permission = ProductPermission.networkAccess(domain: "example.com")
 
         sut.grantOneTime(productId: productId, permission: permission)
@@ -183,22 +183,22 @@ struct ProductPermissionRepositoryTests {
         let camera = ProductPermission.deviceCapability(.camera)
         let network = ProductPermission.networkAccess(domain: "api.example.com")
 
-        try await sut.grant(productId: "product-a", permission: camera)
-        try await sut.grant(productId: "product-a", permission: network)
-        try await sut.grant(productId: "product-b", permission: camera)
+        try await sut.grant(productId: productA, permission: camera)
+        try await sut.grant(productId: productA, permission: network)
+        try await sut.grant(productId: productB, permission: camera)
 
-        try await sut.revokeAllByProduct(productId: "product-a")
+        try await sut.revokeAllByProduct(productId: productA)
 
         let stateA1 = try await sut.getPermissionState(
-            productId: "product-a",
+            productId: productA,
             permission: camera
         )
         let stateA2 = try await sut.getPermissionState(
-            productId: "product-a",
+            productId: productA,
             permission: network
         )
         let stateB = try await sut.getPermissionState(
-            productId: "product-b",
+            productId: productB,
             permission: camera
         )
 
@@ -215,20 +215,20 @@ struct ProductPermissionRepositoryTests {
         let camera = ProductPermission.deviceCapability(.camera)
         let mic = ProductPermission.deviceCapability(.microphone)
 
-        try await sut.grant(productId: "product-a", permission: camera)
-        try await sut.grant(productId: "product-a", permission: mic)
-        try await sut.grant(productId: "product-b", permission: camera)
+        try await sut.grant(productId: productA, permission: camera)
+        try await sut.grant(productId: productA, permission: mic)
+        try await sut.grant(productId: productB, permission: camera)
 
-        let grants = try await sut.getAllByProduct(productId: "product-a")
+        let grants = try await sut.getAllByProduct(productId: productA)
         #expect(grants.count == 2)
-        #expect(grants.allSatisfy { $0.productId == "product-a" })
+        #expect(grants.allSatisfy { $0.productId.rawValue == "product-a.dot" })
     }
 
     @Test("getAllByProduct returns empty for unknown product")
     func getAllByProductEmpty() async throws {
         let sut = makeSUT()
 
-        let grants = try await sut.getAllByProduct(productId: "nonexistent")
+        let grants = try await sut.getAllByProduct(productId: try! ProductId("nonexistent.dot"))
         #expect(grants.isEmpty)
     }
 
@@ -237,7 +237,6 @@ struct ProductPermissionRepositoryTests {
     @Test("isAnyAlwaysGranted returns true when one of the keys matches")
     func isAnyAlwaysGrantedMatch() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
 
         try await sut.grant(
             productId: productId,
@@ -256,7 +255,6 @@ struct ProductPermissionRepositoryTests {
     @Test("isAnyAlwaysGranted returns false when no keys match")
     func isAnyAlwaysGrantedNoMatch() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
 
         try await sut.grant(
             productId: productId,
@@ -277,7 +275,7 @@ struct ProductPermissionRepositoryTests {
         let sut = makeSUT()
 
         let result = try await sut.isAnyAlwaysGranted(
-            productId: "test-product",
+            productId: productId,
             typeName: ProductPermission.networkAccessTypeName,
             keys: []
         )
@@ -288,7 +286,6 @@ struct ProductPermissionRepositoryTests {
     @Test("isAnyAlwaysGranted ignores denied permissions")
     func isAnyAlwaysGrantedIgnoresDenied() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
 
         try await sut.deny(
             productId: productId,
@@ -309,7 +306,6 @@ struct ProductPermissionRepositoryTests {
     @Test("grantOneTime and consumeOneTimeGrant work as expected")
     func oneTimeGrantConsumed() {
         let sut = makeSUT()
-        let productId = "test-product"
         let permission = ProductPermission.deviceCapability(.camera)
 
         #expect(!sut.consumeOneTimeGrant(productId: productId, permission: permission))
@@ -322,7 +318,6 @@ struct ProductPermissionRepositoryTests {
     @Test("one-time grant does not affect persistent storage")
     func oneTimeGrantNotPersisted() async throws {
         let sut = makeSUT()
-        let productId = "test-product"
         let permission = ProductPermission.deviceCapability(.microphone)
 
         sut.grantOneTime(productId: productId, permission: permission)
@@ -336,34 +331,34 @@ struct ProductPermissionRepositoryTests {
         let sut = makeSUT()
         let permission = ProductPermission.deviceCapability(.camera)
 
-        sut.grantOneTime(productId: "product-a", permission: permission)
+        sut.grantOneTime(productId: productA, permission: permission)
 
-        #expect(!sut.consumeOneTimeGrant(productId: "product-b", permission: permission))
-        #expect(sut.consumeOneTimeGrant(productId: "product-a", permission: permission))
+        #expect(!sut.consumeOneTimeGrant(productId: productB, permission: permission))
+        #expect(sut.consumeOneTimeGrant(productId: productA, permission: permission))
     }
 }
 
 /// Host-only fixture: models atomic import/CAS and explicit reset tombstones.
 private final class PermissionAuthorityFixture: ProductPermissionAuthority, @unchecked Sendable {
     private let lock = NSLock()
-    private var records: [String: [PermissionAuthorizationEntry]] = [:]
-    private var revisions: [String: UInt64] = [:]
+    private var records: [ProductId: [PermissionAuthorizationEntry]] = [:]
+    private var revisions: [ProductId: UInt64] = [:]
     var failWrites = false
 
     func permissionAuthorizationProducts() async throws -> [String] {
-        lock.withLock { Array(records.keys) }
+        lock.withLock { records.keys.map(\.rawValue) }
     }
 
-    func permissionAuthorizations(productId: String) async throws -> [PermissionAuthorizationEntry] {
+    func permissionAuthorizations(productId: ProductId) async throws -> [PermissionAuthorizationEntry] {
         lock.withLock { records[productId] ?? [] }
     }
 
-    func permissionAuthorizationRevision(productId: String) throws -> UInt64 {
+    func permissionAuthorizationRevision(productId: ProductId) throws -> UInt64 {
         lock.withLock { revisions[productId, default: 0] }
     }
 
     func importPermissionAuthorizations(
-        productId: String, entries: [PermissionAuthorizationEntry]
+        productId: ProductId, entries: [PermissionAuthorizationEntry]
     ) async throws -> [PermissionAuthorizationEntry] {
         lock.withLock {
             for entry in entries where !(records[productId] ?? []).contains(where: { $0.request == entry.request }) {
@@ -374,7 +369,7 @@ private final class PermissionAuthorityFixture: ProductPermissionAuthority, @unc
     }
 
     func setPermissionAuthorizationStatus(
-        productId: String, request: PermissionAuthorizationRequest, status: PermissionAuthorizationStatus
+        productId: ProductId, request: PermissionAuthorizationRequest, status: PermissionAuthorizationStatus
     ) async throws {
         try lock.withLock {
             revisions[productId, default: 0] += 1
@@ -383,7 +378,7 @@ private final class PermissionAuthorityFixture: ProductPermissionAuthority, @unc
     }
 
     func setPermissionAuthorizationStatusIfCurrent(
-        productId: String, request: PermissionAuthorizationRequest,
+        productId: ProductId, request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus, revision: UInt64
     ) async throws -> Bool {
         try lock.withLock {
@@ -395,7 +390,7 @@ private final class PermissionAuthorityFixture: ProductPermissionAuthority, @unc
     }
 
     private func persist(
-        productId: String, request: PermissionAuthorizationRequest, status: PermissionAuthorizationStatus
+        productId: ProductId, request: PermissionAuthorizationRequest, status: PermissionAuthorizationStatus
     ) throws {
         if failWrites { throw NSError(domain: "permission write failed", code: 1) }
         records[productId, default: []].removeAll { $0.request == request }
@@ -407,11 +402,11 @@ private struct PermissionPromptFixture: ProductPermissionRequesting {
     let decision: Products.PermissionDecision
     let whilePrompting: @Sendable () async throws -> Void
 
-    func prompt(productId: String, permission: ProductPermission) async -> Products.PermissionDecision {
+    func prompt(productId: ProductId, permission: ProductPermission) async -> Products.PermissionDecision {
         await promptBatched(productId: productId, permissions: [permission])
     }
 
-    func promptBatched(productId _: String, permissions _: [ProductPermission]) async -> Products.PermissionDecision {
+    func promptBatched(productId _: ProductId, permissions _: [ProductPermission]) async -> Products.PermissionDecision {
         do { try await whilePrompting() } catch { Issue.record(error) }
         return decision
     }
@@ -428,50 +423,50 @@ extension ProductPermissionRepositoryTests {
             storage.createRepository(mapper: AnyCoreDataMapper(ProductPermissionGrantMapper()))
         )
         let rows = [camera, microphone, .balanceAccess].map {
-            ProductPermissionGrant(productId: "demo.paseo", permission: $0, granted: true, grantedAt: nil)
+            ProductPermissionGrant(productId: demo, permission: $0, granted: true, grantedAt: nil)
         }
         try await legacy.saveOperation({ rows }, { [] }).asyncExecute()
         try await authority.setPermissionAuthorizationStatus(
-            productId: "demo.paseo", request: .device(.camera), status: .denied
+            productId: demo, request: .device(.camera), status: .denied
         )
         try await authority.setPermissionAuthorizationStatus(
-            productId: "demo.paseo", request: .identityDisclosure, status: .authorized
+            productId: demo, request: .identityDisclosure, status: .authorized
         )
         let sut = ProductPermissionRepository(storageFacade: storage, authority: { authority })
-        let grants = try await sut.getAllByProduct(productId: "demo.paseo")
+        let grants = try await sut.getAllByProduct(productId: demo)
         #expect(grants.count == 4)
         #expect(grants.first { $0.permission == camera }?.granted == false)
         #expect(grants.first { $0.permission == microphone }?.granted == true)
         #expect(grants.first { $0.permission == .balanceAccess }?.granted == true)
         #expect(grants.first { $0.permission == .userIdentityAccess }?.granted == true)
-        try await sut.revoke(productId: "demo.paseo", permission: microphone)
-        #expect(try await sut.getPermissionState(productId: "demo.paseo", permission: microphone) == .notDetermined)
-        #expect(try await sut.getPermissionState(productId: "demo.paseo", permission: microphone) == .notDetermined)
+        try await sut.revoke(productId: demo, permission: microphone)
+        #expect(try await sut.getPermissionState(productId: demo, permission: microphone) == .notDetermined)
+        #expect(try await sut.getPermissionState(productId: demo, permission: microphone) == .notDetermined)
         #expect(try await sut.settingsGrants(legacy: []).contains { $0.permission == .userIdentityAccess })
     }
 
     @Test("Cross-product signatures do not become legacy permission grants")
     func crossProductSignaturesHaveNoLegacyProjection() async throws {
         let request = PermissionAuthorizationRequest.crossProductSignature(
-            targetProductId: "other", kind: .payload
+            targetProductId: other, kind: .payload
         )
         #expect(try ProductPermission.fromAuthorization(request).isEmpty)
         let authority = PermissionAuthorityFixture()
         try await authority.setPermissionAuthorizationStatus(
-            productId: "demo.paseo", request: request, status: .authorized
+            productId: demo, request: request, status: .authorized
         )
         try await authority.setPermissionAuthorizationStatus(
-            productId: "demo.paseo", request: .device(.camera), status: .authorized
+            productId: demo, request: .device(.camera), status: .authorized
         )
         let sut = ProductPermissionRepository(storageFacade: UserDataStorageTestFacade(), authority: { authority })
 
-        let grants = try await sut.getAllByProduct(productId: "demo.paseo")
+        let grants = try await sut.getAllByProduct(productId: demo)
 
         #expect(grants.count == 1)
         #expect(grants.first?.permission == .deviceCapability(.camera))
         #expect(grants.first?.granted == true)
         #expect(try await sut.getPermissionState(
-            productId: "demo.paseo", permission: .accountAccess(targetProductId: "other")
+            productId: demo, permission: .accountAccess(targetProductId: other)
         ) == .notDetermined)
     }
 
@@ -479,15 +474,15 @@ extension ProductPermissionRepositoryTests {
     func nativeBundleIsNotFlattened() async throws {
         let authority = PermissionAuthorityFixture()
         let request = PermissionAuthorizationRequest.remote(.init(permission: .remote(domains: ["a.test", "b.test"])))
-        try await authority.setPermissionAuthorizationStatus(productId: "demo.paseo", request: request, status: .denied)
+        try await authority.setPermissionAuthorizationStatus(productId: demo, request: request, status: .denied)
         let sut = ProductPermissionRepository(storageFacade: UserDataStorageTestFacade(), authority: { authority })
-        let grants = try await sut.getAllByProduct(productId: "demo.paseo")
+        let grants = try await sut.getAllByProduct(productId: demo)
         let grant = try #require(grants.first)
         #expect(grants.count == 1)
         #expect(grant.permission == .networkAccessBundle(domains: ["a.test", "b.test"]))
-        #expect(try await sut.getPermissionState(productId: "demo.paseo", permission: .networkAccess(domain: "a.test")) == .notDetermined)
-        try await sut.revoke(productId: "demo.paseo", permission: grant.permission)
-        let entries = try await authority.permissionAuthorizations(productId: "demo.paseo")
+        #expect(try await sut.getPermissionState(productId: demo, permission: .networkAccess(domain: "a.test")) == .notDetermined)
+        try await sut.revoke(productId: demo, permission: grant.permission)
+        let entries = try await authority.permissionAuthorizations(productId: demo)
         #expect(entries.count == 1)
         #expect(entries.first?.request == request)
         #expect(entries.first?.status == .notDetermined)
@@ -501,11 +496,11 @@ extension ProductPermissionRepositoryTests {
         let settings = ProductPermissionRepository(storageFacade: storage, authority: { authority })
         let permission = ProductPermission.networkAccess(domain: "example.com")
         let requester = PermissionPromptFixture(decision: decision) {
-            try await settings.revoke(productId: "demo.paseo", permission: permission)
+            try await settings.revoke(productId: demo, permission: permission)
         }
-        #expect(try await reader.promptPermission(productId: "demo.paseo", permission: permission, requester: requester) == false)
-        #expect(try await reader.getPermissionState(productId: "demo.paseo", permission: permission) == .notDetermined)
-        #expect(!reader.consumeOneTimeGrant(productId: "demo.paseo", permission: permission))
+        #expect(try await reader.promptPermission(productId: demo, permission: permission, requester: requester) == false)
+        #expect(try await reader.getPermissionState(productId: demo, permission: permission) == .notDetermined)
+        #expect(!reader.consumeOneTimeGrant(productId: demo, permission: permission))
     }
 
     @Test("Revocation invalidates sibling one-time grants without touching another product")
@@ -514,18 +509,19 @@ extension ProductPermissionRepositoryTests {
         let reader = ProductPermissionRepository(storageFacade: UserDataStorageTestFacade(), authority: { authority })
         let settings = ProductPermissionRepository(storageFacade: UserDataStorageTestFacade(), authority: { authority })
         let permission = ProductPermission.deviceCapability(.camera)
-        reader.grantOneTime(productId: "demo.paseo", permission: permission)
-        reader.grantOneTime(productId: "other.paseo", permission: permission)
-        try await settings.revoke(productId: "demo.paseo", permission: permission)
-        #expect(!reader.consumeOneTimeGrant(productId: "demo.paseo", permission: permission))
-        #expect(reader.consumeOneTimeGrant(productId: "other.paseo", permission: permission))
+        reader.grantOneTime(productId: demo, permission: permission)
+        reader.grantOneTime(productId: other, permission: permission)
+        try await settings.revoke(productId: demo, permission: permission)
+        #expect(!reader.consumeOneTimeGrant(productId: demo, permission: permission))
+        #expect(reader.consumeOneTimeGrant(productId: other, permission: permission))
     }
 
     @Test("Domain and account mapping retain existing core scopes")
     func canonicalPermissionMapping() throws {
         #expect(try ProductPermission.networkAccess(domain: " *.Example.COM. ").canonicalPermission() == .networkAccess(domain: "*.example.com"))
         #expect(try ProductPermission.networkAccess(domain: "Bücher.example").canonicalPermission() == .networkAccess(domain: "xn--bcher-kva.example"))
-        #expect(try ProductPermission.accountAccess(targetProductId: "app.peopl.paseo").authorizationRequest() == .accountAccess(targetProductId: "peopl"))
+        let executable = try ProductId("app.other.paseo")
+        #expect(try ProductPermission.accountAccess(targetProductId: executable).authorizationRequest() == .accountAccess(targetProductId: other))
         #expect(throws: ProductPermissionMappingError.self) {
             try ProductPermission.networkAccess(domain: "https://example.com/path").authorizationRequest()
         }
@@ -570,7 +566,7 @@ extension ProductPermissionRepositoryTests {
         )
         presenter.view = view
         presenter.didReceive(grants: [
-            ProductPermissionGrant(productId: "demo.paseo", permission: .deviceCapability(.camera), granted: true, grantedAt: nil)
+            ProductPermissionGrant(productId: demo, permission: .deviceCapability(.camera), granted: true, grantedAt: nil)
         ])
         let item = try #require(view.items.first)
         presenter.toggle(item, isOn: false)
@@ -593,12 +589,12 @@ extension ProductPermissionRepositoryTests {
     func failedRevokeDoesNotClaimSuccess() async throws {
         let authority = PermissionAuthorityFixture()
         let sut = ProductPermissionRepository(storageFacade: UserDataStorageTestFacade(), authority: { authority })
-        try await sut.grant(productId: "demo.paseo", permission: .deviceCapability(.camera))
+        try await sut.grant(productId: demo, permission: .deviceCapability(.camera))
         authority.failWrites = true
         await #expect(throws: NSError.self) {
-            try await sut.revoke(productId: "demo.paseo", permission: .deviceCapability(.camera))
+            try await sut.revoke(productId: demo, permission: .deviceCapability(.camera))
         }
-        #expect(try await sut.getPermissionState(productId: "demo.paseo", permission: .deviceCapability(.camera)) == .allowedAlways)
+        #expect(try await sut.getPermissionState(productId: demo, permission: .deviceCapability(.camera)) == .allowedAlways)
     }
 }
 
@@ -609,14 +605,14 @@ extension ProductPermissionRepositoryTests {
         let repository = ProductPermissionRepository(storageFacade: storage, authority: { authority })
         let factory = ProductPermissionDataProviderFactory(storageFacade: storage, permissionRepository: repository)
         try await authority.setPermissionAuthorizationStatus(
-            productId: "native.paseo", request: .device(.camera), status: .authorized
+            productId: native, request: .device(.camera), status: .authorized
         )
         var iterator = factory.subscribeAllGrants(grantedOnly: true).makeAsyncIterator()
         let first = try await iterator.next()
         let initial = try #require(first)
-        #expect(initial.contains { $0.productId == "native.paseo" && $0.permission == .deviceCapability(.camera) })
-        try await repository.revoke(productId: "native.paseo", permission: .deviceCapability(.camera))
-        NotificationCenter.default.post(name: .productPermissionAuthorizationsChanged, object: "native.paseo")
+        #expect(initial.contains { $0.productId == native && $0.permission == .deviceCapability(.camera) })
+        try await repository.revoke(productId: native, permission: .deviceCapability(.camera))
+        NotificationCenter.default.post(name: .productPermissionAuthorizationsChanged, object: native)
         while let snapshot = try await iterator.next() {
             if snapshot.isEmpty { return }
         }
@@ -645,10 +641,10 @@ extension ProductPermissionRepositoryTests {
         let authority = PermissionAuthorityFixture()
         let storage = UserDataStorageTestFacade()
         let repository = ProductPermissionRepository(storageFacade: storage, authority: { authority })
-        try await repository.grant(productId: "demo.paseo", permission: .deviceCapability(.camera))
+        try await repository.grant(productId: demo, permission: .deviceCapability(.camera))
         authority.failWrites = true
         let interactor = AppPermissionsInteractor(
-            productId: "demo.paseo",
+            productId: demo,
             providerFactory: ProductPermissionDataProviderFactory(storageFacade: storage, permissionRepository: repository),
             repository: repository,
             notificationScheduler: MockNotificationScheduler()

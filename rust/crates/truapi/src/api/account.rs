@@ -22,7 +22,7 @@ use crate::{
 
 /// Account lookup, aliasing, and proof generation.
 #[wire_trait(id = 2)]
-#[crate::async_trait]
+#[async_trait::async_trait]
 pub trait Account: Send + Sync {
 	/// Subscribe to account connection status changes.
 	///
@@ -49,6 +49,8 @@ pub trait Account: Send + Sync {
 	/// Retrieve a product-scoped account.
 	///
 	/// ```ts
+	/// import { asProductId } from "@parity/truapi";
+	///
 	/// const productContext = await truapi.system.getProductContext();
 	/// assert(productContext.isOk(), "getProductContext failed:", productContext);
 	///
@@ -63,7 +65,7 @@ pub trait Account: Send + Sync {
 	///
 	/// const otherProduct = await truapi.account.getAccount({
 	///   productAccountId: {
-	///     dotNsIdentifier: "other-product.dot",
+	///     dotNsIdentifier: asProductId("other-product.dot"),
 	///     derivationIndex: { tag: "Index", value: 0 },
 	///   },
 	/// });
@@ -82,14 +84,15 @@ pub trait Account: Send + Sync {
 	/// Retrieve the contextual alias for a context and ring.
 	///
 	/// ```ts
+	/// import { ringCollectionId } from "@parity/truapi";
+	///
 	/// const productContext = await truapi.system.getProductContext();
 	/// assert(productContext.isOk(), "getProductContext failed:", productContext);
 	///
 	/// const people = await truapi.chain.getChainInfo({ chain: "People" });
 	/// assert(people.isOk(), "getChainInfo failed:", people);
 	///
-	/// const PEOPLE_COLLECTION_ID =
-	///   "0x706f703a706f6c6b61646f742e6e6574776f726b2f70656f706c652d6c697465" as const;
+	/// const PEOPLE_COLLECTION_ID = ringCollectionId("pop:polkadot.network/people-lite");
 	/// const keyHandle = {
 	///   dotNsIdentifier: productContext.value.productId,
 	///   derivationIndex: { tag: "Index" as const, value: 0 },
@@ -126,18 +129,19 @@ pub trait Account: Send + Sync {
 	/// Generate a ring VRF proof with an explicitly registered member key.
 	///
 	/// ```ts
+	/// import { asProductId, ringCollectionId } from "@parity/truapi";
+	///
 	/// const productContext = await truapi.system.getProductContext();
 	/// assert(productContext.isOk(), "getProductContext failed:", productContext);
 	///
 	/// const people = await truapi.chain.getChainInfo({ chain: "People" });
 	/// assert(people.isOk(), "getChainInfo failed:", people);
 	///
-	/// const PEOPLE_COLLECTION_ID =
-	///   "0x706f703a706f6c6b61646f742e6e6574776f726b2f70656f706c652d6c697465";
+	/// const PEOPLE_COLLECTION_ID = ringCollectionId("pop:polkadot.network/people-lite");
 	///
 	/// const result = await truapi.account.createAccountProof({
 	///   keyHandle: {
-	///     dotNsIdentifier: "peopl.dot",
+	///     dotNsIdentifier: asProductId("peopl.dot"),
 	///     derivationIndex: { tag: "Index", value: 1 },
 	///   },
 	///   context: { productId: productContext.value.productId, suffix: { tag: "Index", value: 0 } },
@@ -213,11 +217,12 @@ pub trait Account: Send + Sync {
 	/// Register a ring-VRF key owned by the calling product.
 	///
 	/// ```ts
+	/// import { ringCollectionId } from "@parity/truapi";
+	///
 	/// const people = await truapi.chain.getChainInfo({ chain: "People" });
 	/// assert(people.isOk(), "getChainInfo failed:", people);
 	///
-	/// const PEOPLE_COLLECTION_ID =
-	///   "0x706f703a706f6c6b61646f742e6e6574776f726b2f70656f706c652d6c697465";
+	/// const PEOPLE_COLLECTION_ID = ringCollectionId("pop:polkadot.network/people-lite");
 	///
 	/// const result = await truapi.account.registerRingVrfKey({
 	///   index: { tag: "Index", value: 0 },
@@ -244,8 +249,10 @@ pub trait Account: Send + Sync {
 	/// List registered ring-VRF keys owned by a product.
 	///
 	/// ```ts
+	/// import { asProductId } from "@parity/truapi";
+	///
 	/// const result = await truapi.account.listRingVrfKeys({
-	///   owner: "peopl.paseo",
+	///   owner: asProductId("peopl.paseo"),
 	///   disclosure: "Anonymized",
 	/// });
 	/// assert(result.isOk(), "listRingVrfKeys failed:", result);

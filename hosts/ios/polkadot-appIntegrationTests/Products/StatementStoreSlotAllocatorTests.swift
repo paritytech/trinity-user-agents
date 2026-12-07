@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 @testable import polkadot_app
 import XCTest
 import Keystore_iOS
@@ -32,8 +33,14 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
             operationManager: OperationManager(operationQueue: operationQueue)
         )
 
-        let liteVrfManager = BandersnatchKeyManager.litePerson(for: "dot", entropyManager: setupResult.entropyManager)
-        let fullVrfManager = BandersnatchKeyManager.fullPerson(for: "dot", entropyManager: setupResult.entropyManager)
+        let liteVrfManager = try BandersnatchKeyManager.litePerson(
+            for: "dot",
+            entropyManager: setupResult.entropyManager
+        )
+        let fullVrfManager = try BandersnatchKeyManager.fullPerson(
+            for: "dot",
+            entropyManager: setupResult.entropyManager
+        )
 
         let keyResolver = BandersnatchKeyResolver(
             liteKeyManager: liteVrfManager,
@@ -48,7 +55,8 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
                 chainId: KnownChainId.previewNetPeople,
                 chainRegistry: chainRegistry,
                 storageRequestFactory: storageRequestFactory
-            )
+            ),
+            signerResolver: DerivationPathSignerResolver(entropyManager: setupResult.entropyManager)
         )
 
         let facade = ExtrinsicSubmissionMonitorFacade(
@@ -100,16 +108,44 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
 
         let serialQueue = SerialOperationQueue()
 
+        let replacementValidator = try SlotReplacementValidator(
+            operationFactory: facade.createOperationFactory(chain: chain),
+            validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),
+            blockInfoProvider: BlockInfoProvider(
+                chainRegistry: chainRegistry,
+                operationQueue: operationQueue,
+                chainId: KnownChainId.previewNetPeople
+            ),
+            logger: MockLogger()
+        )
+
         let allocator = StatementStoreSlotAllocator(
             chainId: KnownChainId.previewNetPeople,
-            originFactory: originFactory,
-            submitter: SlotAssignmentSubmitter(monitorFactory: monitorFactory),
-            slotInfoProvider: slotInfoProvider,
+            dependencies: .init(
+                originFactory: originFactory,
+                submitter: SlotAssignmentSubmitter(monitorFactory: monitorFactory),
+                slotInfoProvider: slotInfoProvider,
+                replacementValidator: replacementValidator,
+                capabilities: StatementStoreRuntimeCapabilities(
+                    chainId: KnownChainId.previewNetPeople,
+                    chainRegistry: chainRegistry
+                ),
+                resourcesParameters: CachedResourcesParametersProvider(
+                    viewFunctionExecutor: ViewFunctionExecutor(
+                        chainRegistry: chainRegistry,
+                        operationQueue: operationQueue
+                    ),
+                    ttl: 0
+                )
+            ),
             serialQueue: serialQueue
         )
 
         let holder = ProductAccountHolder(entropyManager: setupResult.entropyManager)
-        let accountId = try holder.deriveAccount(ProductAccountId(productId: "browse.dot", derivationIndex: .index(0)))
+        let accountId = try holder.deriveAccount(ProductAccountId(
+            productId: try! ProductId("browse.dot"),
+            derivationIndex: .index(0)
+        ))
 
         try await allocator.assignSlot(accountId: accountId, priority: .normal)
     }

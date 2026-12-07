@@ -5,11 +5,18 @@ use futures::{FutureExt, StreamExt};
 use crate::{CallContext, CallError, CancellationToken, v01};
 use crate::versioned::{IntoLatest, validator as wire};
 use crate::platform::{PermissionAuthorizationStatus, ValidatorPlatform};
-use super::{AuthoritySession, ProductRuntimeHost};
+use crate::host_internal::permissions::PermissionAuthority;
+use crate::product_id::ProductId;
+use super::{AccountHolder, AuthoritySession, ProductConnection, ProductRuntimeHost};
 
 #[derive(Default)]
 pub(super) struct ValidatorState {
     owner: Option<ValidatorOwner>,
+}
+
+pub(super) struct ValidatorExecution {
+    id: String,
+    revoked: Arc<AtomicBool>,
 }
 
 struct ValidatorOwner {
@@ -31,25 +38,26 @@ impl Drop for ValidatorOwner {
 }
 
 #[derive(Clone)]
-pub(super) struct ValidatorRevocation {
+pub(crate) struct ValidatorRevocation {
+    product: ProductId,
     account: [u8; 32],
     genesis: [u8; 32],
     revoked: Arc<AtomicBool>,
     platform: Arc<dyn ValidatorPlatform>,
 }
 
-impl super::RuntimeServices {
-    pub(super) fn revoke_validator_permission(&self, product: &str, permission: &v01::RemotePermission) {
-        let v01::RemotePermission::Validator { genesis, account, execution } = permission else {
-            return
-        };
+impl PermissionAuthority {
+    pub(crate) fn revoke_validator_permission(
+        &self, product: &ProductId, genesis: &[u8; 32], account: &[u8; 32], execution: &str,
+    ) {
         let owner = self.validator_owners.lock()
-            .get(&(product.to_owned(), execution.clone()))
-            .filter(|owner| owner.account == *account && owner.genesis == *genesis)
+            .get(execution)
+            .filter(|owner| &owner.product == product && &owner.account == account && &owner.genesis == genesis)
             .cloned();
-        if let Some(owner) = owner {
-            owner.revoked.store(true, Ordering::Release);
-            owner.platform.validator_revoke(execution.clone());
+        if let Some(owner) = owner
+            && !owner.revoked.swap(true, Ordering::AcqRel)
+        {
+            owner.platform.validator_revoke(execution.to_owned());
         }
     }
 }
@@ -78,22 +86,27 @@ fn decimal(value: &str) -> bool {
         && value.parse::<u64>().is_ok()
 }
 
-/// Process-random high half of the trusted execution id. A bare per-process
-/// counter repeats across host restarts while per-execution permission
-/// decisions are stored durably, so the id must not repeat; it stays a
-/// canonical unsigned decimal as `ValidatorAuthority` documents.
-fn execution_epoch() -> u64 {
-    static EPOCH: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
-        let mut bytes = [0u8; 4];
-        getrandom::getrandom(&mut bytes).expect("host entropy");
-        u64::from(u32::from_le_bytes(bytes)) << 32
-    });
-    *EPOCH
-}
+impl ProductConnection {
+    /// Stored permissions are execution-scoped. Do not reuse a key across host
+    /// restarts or independent host runtimes sharing a store.
+    fn validator_execution(&self) -> &ValidatorExecution {
+        self.validator_execution.get_or_init(|| {
+            let mut bytes = [0; 8];
+            getrandom::getrandom(&mut bytes).expect("host entropy");
+            ValidatorExecution {
+                id: u64::from_le_bytes(bytes).to_string(),
+                revoked: Arc::default(),
+            }
+        })
+    }
 
-impl ProductRuntimeHost {
-    pub(super) fn execution_id(&self) -> String {
-        (execution_epoch() | (self.core_instance & 0xffff_ffff)).to_string()
+    pub(super) fn revoke_validator_on_drop(&mut self) {
+        if let Some(execution) = self.validator_execution.take() {
+            self.services.permissions.validator_owners.lock().remove(&execution.id);
+            if let Some(platform) = &self.validator_platform {
+                platform.validator_revoke(execution.id);
+            }
+        }
     }
 }
 
@@ -128,17 +141,17 @@ fn same_authority_session(current: Option<&AuthoritySession>, expected: &Authori
     })
 }
 
-impl ProductRuntimeHost {
+impl<H: AccountHolder> ProductRuntimeHost<H> {
     fn validator_adapter(&self) -> Result<&dyn ValidatorPlatform, v01::HostValidatorError> {
-        self.validator_platform.as_deref().ok_or(v01::HostValidatorError::Unsupported)
+        self.connection.validator_platform.as_deref().ok_or(v01::HostValidatorError::Unsupported)
     }
 
     fn validator_live(&self, owner: &ValidatorOwner, cx: &CallContext) -> Result<(), v01::HostValidatorError> {
         if cx.cancel().is_cancelled() || owner.revoked.load(Ordering::Acquire)
-            || !same_authority_session(self.authority.current_session().as_ref(), &owner.session)
+            || !same_authority_session(self.accounts.current_session().as_ref(), &owner.session)
         {
             owner.revoked.store(true, Ordering::Release);
-            if let Some(platform) = &self.validator_platform {
+            if let Some(platform) = &self.connection.validator_platform {
                 platform.validator_revoke(owner.authority.execution_id.clone());
             }
             return Err(v01::HostValidatorError::Closed)
@@ -170,7 +183,7 @@ impl ProductRuntimeHost {
                 execution: owner.authority.execution_id.clone(),
             },
         };
-        match self.permissions_service().check_or_prompt_remote(request).await {
+        match self.connection.permissions_service().check_or_prompt_remote(request).await {
             Ok(PermissionAuthorizationStatus::Authorized) => Ok(()),
             Ok(_) => {
                 owner.revoked.store(true, Ordering::Release);
@@ -214,14 +227,14 @@ impl ProductRuntimeHost {
     }
 
     fn watch_validator_owner(&self, owner: &ValidatorOwner) {
-        let mut changes = self.authority.session_state().subscribe();
-        let authority = self.authority.clone();
+        let mut changes = self.host_session.session_state().subscribe();
+        let authority = self.accounts.host_accounts().clone();
         let session = owner.session.clone();
-        let platform = self.validator_platform.as_ref().expect("adapter checked").clone();
+        let platform = self.connection.validator_platform.as_ref().expect("adapter checked").clone();
         let execution = owner.authority.execution_id.clone();
         let revoked = owner.revoked.clone();
         let stop = owner.stop.clone();
-        (self.services.spawner)(Box::pin(async move {
+        self.connection.services.spawner.spawn(async move {
             loop {
                 let stopped = stop.cancelled().fuse();
                 let changed = changes.next().fuse();
@@ -237,28 +250,29 @@ impl ProductRuntimeHost {
                     },
                 }
             }
-        }));
+        });
     }
 }
 
 #[crate::async_trait]
-impl crate::api::Validator for ProductRuntimeHost {
+impl<H: AccountHolder> crate::api::Validator for ProductRuntimeHost<H> {
     async fn open(&self, cx: &CallContext, request: wire::HostValidatorOpenRequest)
         -> Result<wire::HostValidatorOpenResponse, CallError<wire::HostValidatorOpenError>>
     {
         let result = async {
             let platform = self.validator_adapter()?;
-            let mut state = self.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
+            let mut state = self.connection.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
             let request = request.into_latest();
             match &request {
                 v01::HostValidatorOpenRequest::Acquire { genesis } => {
                     if state.owner.is_some() { return Err(v01::HostValidatorError::Busy) }
-                    let session = self.authority.current_session().ok_or(v01::HostValidatorError::NotGranted)?;
+                    let session = self.accounts.current_session().ok_or(v01::HostValidatorError::NotGranted)?;
+                    let execution = self.connection.validator_execution();
                     let mut owner = ValidatorOwner {
                         authority: v01::ValidatorAuthority {
-                            product_id: self.product.product_id.clone(),
+                            product_id: self.connection.product_id().as_str().to_owned(),
                             account: session.public_key,
-                            execution_id: self.execution_id(),
+                            execution_id: execution.id.clone(),
                         },
                         session,
                         genesis: *genesis,
@@ -266,16 +280,17 @@ impl crate::api::Validator for ProductRuntimeHost {
                         parameters: [0; 32],
                         authoring: false,
                         full_duties: false,
-                        revoked: self.validator_revoked.clone(),
+                        revoked: execution.revoked.clone(),
                         stop: CancellationToken::default(),
                     };
-                    self.services.validator_owners.lock().insert(
-                        (self.product.product_id.clone(), owner.authority.execution_id.clone()),
+                    self.connection.services.permissions.validator_owners.lock().insert(
+                        owner.authority.execution_id.clone(),
                         ValidatorRevocation {
+                            product: self.connection.product_id().clone(),
                             account: owner.authority.account,
                             genesis: owner.genesis,
                             revoked: owner.revoked.clone(),
-                            platform: self.validator_platform.as_ref().expect("adapter checked").clone(),
+                            platform: self.connection.validator_platform.as_ref().expect("adapter checked").clone(),
                         },
                     );
                     self.watch_validator_owner(&owner);
@@ -340,7 +355,7 @@ impl crate::api::Validator for ProductRuntimeHost {
     {
         let result = async {
             let platform = self.validator_adapter()?;
-            let state = self.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
+            let state = self.connection.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
             let request = request.into_latest();
             let handle = match &request {
                 v01::HostValidatorCommitRequest::Begin { handle, recovery }
@@ -372,7 +387,7 @@ impl crate::api::Validator for ProductRuntimeHost {
     {
         let result = async {
             let platform = self.validator_adapter()?;
-            let state = self.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
+            let state = self.connection.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
             let request = request.into_latest();
             if request.duty.stage > 2 { return Err(v01::HostValidatorError::Unsupported) }
             if !decimal(&request.revision) || !decimal(&request.duty.round)
@@ -388,7 +403,7 @@ impl crate::api::Validator for ProductRuntimeHost {
     {
         let result = async {
             let platform = self.validator_adapter()?;
-            let state = self.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
+            let state = self.connection.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
             let request = request.into_latest();
             let owner = state.owner.as_ref().filter(|owner| owner.handle == request.handle).ok_or(v01::HostValidatorError::Closed)?;
             self.validator_authoring(owner, &request.parameters)?;
@@ -402,7 +417,7 @@ impl crate::api::Validator for ProductRuntimeHost {
     {
         let result = async {
             let platform = self.validator_adapter()?;
-            let state = self.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
+            let state = self.connection.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
             let request = request.into_latest();
             let owner = state.owner.as_ref().filter(|owner| owner.handle == request.handle).ok_or(v01::HostValidatorError::Closed)?;
             self.validator_authoring(owner, &request.parameters)?;
@@ -418,7 +433,7 @@ impl crate::api::Validator for ProductRuntimeHost {
     {
         let result = async {
             let platform = self.validator_adapter()?;
-            let state = self.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
+            let state = self.connection.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
             let request = request.into_latest();
             let owner = state.owner.as_ref().filter(|owner| owner.handle == request.handle).ok_or(v01::HostValidatorError::Closed)?;
             self.validator_authoring(owner, &request.parameters)?;
@@ -432,7 +447,7 @@ impl crate::api::Validator for ProductRuntimeHost {
     {
         let result = async {
             let platform = self.validator_adapter()?;
-            let state = self.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
+            let state = self.connection.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
             let request = request.into_latest();
             let owner = state.owner.as_ref().filter(|owner| owner.handle == request.handle).ok_or(v01::HostValidatorError::Closed)?;
             self.validator_authoring(owner, &request.parameters)?;
@@ -452,7 +467,7 @@ impl crate::api::Validator for ProductRuntimeHost {
     {
         let result = async {
             let platform = self.validator_adapter()?;
-            let state = self.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
+            let state = self.connection.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
             let request = request.into_latest();
             let owner = state.owner.as_ref().filter(|owner| owner.handle == request.handle).ok_or(v01::HostValidatorError::Closed)?;
             self.validator_full(owner, &request.parameters)?;
@@ -469,7 +484,7 @@ impl crate::api::Validator for ProductRuntimeHost {
     {
         let result = async {
             let platform = self.validator_adapter()?;
-            let state = self.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
+            let state = self.connection.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
             let request = request.into_latest();
             let owner = state.owner.as_ref().filter(|owner| owner.handle == request.handle).ok_or(v01::HostValidatorError::Closed)?;
             self.validator_full(owner, &request.parameters)?;
@@ -483,7 +498,7 @@ impl crate::api::Validator for ProductRuntimeHost {
     {
         let result = async {
             let platform = self.validator_adapter()?;
-            let mut state = self.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
+            let mut state = self.connection.validator_state.try_lock().ok_or(v01::HostValidatorError::Busy)?;
             let request = request.into_latest();
             let owner = state.owner.as_ref().filter(|owner| owner.handle == request.handle).ok_or(v01::HostValidatorError::Closed)?;
             // Closing remains possible after revocation; it grants no new signing work.

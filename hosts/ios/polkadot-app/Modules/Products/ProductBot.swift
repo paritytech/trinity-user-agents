@@ -96,7 +96,7 @@ extension ProductBot: ChatExtensionBotProtocol {
             name: product.name,
             icon: .product(domain: product.id),
             input: .inputField(.init(canPay: false, canAttachFile: false)),
-            moreActions: []
+            moreActions: HostPlacedProducts.contains(productId: product.id) ? [] : [.leaveChat]
         )
     }
 
@@ -154,5 +154,13 @@ extension ProductBot: ChatExtensionBotProtocol {
         Task { @MainActor in
             runtime.attach(presentationView: view)
         }
+    }
+}
+
+extension Product {
+    /// How the chat list draws this product's rooms before its bot is built: the name and icon
+    /// the bot itself will show.
+    var peerListMetadata: Chat.PeerListMetadata {
+        Chat.PeerListMetadata(name: name, icon: .product(domain: id))
     }
 }

@@ -1,9 +1,9 @@
 //! Runtime failure behavior when no protected custody backend is installed.
 use std::sync::Arc;
 use parking_lot::Mutex;
-use parity_scale_codec::{Decode, DecodeAll, Encode};
+use parity_scale_codec::{DecodeAll, Encode};
 use truapi::{latest, versioned::validator, CallError};
-use truapi::{FrameSink, PairingHostRuntime};
+use truapi::{FrameSink, HostRuntime, PairingHost};
 use truapi::frame::{Payload, ProtocolMessage, MESSAGE_TYPE_REQUEST};
 
 #[allow(dead_code)]
@@ -18,7 +18,7 @@ impl FrameSink for Sink {
 #[test]
 fn unsupported_host_refuses_custody_through_the_actual_product_dispatcher() {
     let (config, product) = common::test_runtime_config();
-    let runtime = PairingHostRuntime::new(
+    let runtime = HostRuntime::<PairingHost>::new(
         Arc::new(common::WireShapePlatform), config, common::test_spawner());
     let sink = Arc::new(Sink::default());
     let product = runtime.product_runtime(product, sink.clone());
@@ -41,13 +41,13 @@ fn unsupported_host_refuses_custody_through_the_actual_product_dispatcher() {
 }
 
 #[test]
-fn validator_permission_preserves_the_prototype_discriminant() {
+fn validator_permission_does_not_reuse_released_permission_discriminants() {
     let permission = latest::RemotePermission::Validator {
         genesis: [1; 32],
         account: [2; 32],
         execution: "7".into(),
     };
-    let mut expected = vec![6];
+    let mut expected = vec![112];
     expected.extend([1; 32]);
     expected.extend([2; 32]);
     expected.extend([4, b'7']);
@@ -56,5 +56,9 @@ fn validator_permission_preserves_the_prototype_discriminant() {
         latest::RemotePermission::decode_all(&mut &expected[..]).unwrap(),
         permission,
     );
-    assert!(latest::RemotePermission::decode_all(&mut &[5u8][..]).is_err());
+    assert_eq!(latest::RemotePermission::BalanceAccess.encode(), [5]);
+    assert_eq!(
+        latest::RemotePermission::NftPurseRead { owner: latest::NftPurseOwner::Root }.encode()[0],
+        6,
+    );
 }

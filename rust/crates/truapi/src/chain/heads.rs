@@ -16,7 +16,7 @@ pub struct Heads {
 }
 
 /// A new head reported by the node.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeadEvent {
 	/// A block was finalized.
 	Finalized(HashAndNumber),
@@ -29,6 +29,9 @@ pub enum HeadEvent {
 pub trait ChainHeads: Send + Sync {
 	/// The current finalized and best blocks.
 	async fn heads(&self, genesis: H256) -> Result<Heads, RuntimeFailure>;
+
+	/// The current finalized block, without reading the best one.
+	async fn finalized_block(&self, genesis: H256) -> Result<HashAndNumber, RuntimeFailure>;
 
 	/// A fresh stream of the finalized and best blocks the node announces,
 	/// starting with the current ones. Finalized blocks it skips are not
