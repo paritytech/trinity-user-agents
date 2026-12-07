@@ -174,6 +174,27 @@ fn a_pending_restart_is_dropped_when_it_is_no_longer_needed() {
 }
 
 #[test]
+fn a_pending_retry_does_not_keep_its_manager_alive() {
+	let (schedule, tasks) = std::sync::mpsc::channel();
+	let manager = WorkerManager::new(Spawner::with_test_scheduler(move |task| {
+		schedule.send(task).expect("the test executor must receive the retry");
+	}));
+	let recorder = Arc::new(Recorder::default());
+	assert!(manager.install_worker_controller(recorder.clone()), "the controller receives starts");
+	let product = ProductId::for_test("a.dot");
+	manager.acquire(&product);
+	manager.exited(&product, 0);
+	manager.exited(&product, 1);
+	let retry = tasks.try_recv().expect("the second crash must schedule a delayed retry");
+	let owner = Arc::downgrade(&manager);
+	drop(manager);
+
+	assert!(owner.upgrade().is_none(), "a pending retry must not keep the host's manager alive");
+	futures::executor::block_on(retry);
+	assert_eq!(recorder.seen(), vec![(product.to_string(), WorkerTransition::Start); 2]);
+}
+
+#[test]
 fn products_are_counted_separately() {
 	let (manager, recorder) = observed();
 	manager.acquire(&ProductId::for_test("a.dot"));

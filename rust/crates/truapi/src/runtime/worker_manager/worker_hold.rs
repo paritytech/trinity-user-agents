@@ -23,8 +23,9 @@ impl WorkerHold {
 		product: &ProductId,
 	) -> Result<Self, UnservedProduct> {
 		services.stack().require_served(product)?;
-		services.workers().acquire(product);
-		Ok(Self { manager: services.workers().weak.clone(), product: product.clone() })
+		let manager = services.workers();
+		manager.acquire(product);
+		Ok(Self { manager: Arc::downgrade(manager), product: product.clone() })
 	}
 
 	/// The product whose worker this holds.

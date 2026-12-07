@@ -11,7 +11,7 @@ pub use worker_hold::WorkerHold;
 
 use std::{
 	collections::{HashMap, VecDeque},
-	sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
+	sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
 use core::time::Duration;
@@ -87,17 +87,15 @@ pub struct WorkerManager {
 	ledger: Mutex<WorkerLedger>,
 	controller: OnceLock<Arc<dyn WorkerController>>,
 	spawner: Spawner,
-	weak: Weak<Self>,
 }
 
 impl WorkerManager {
 	/// Create a manager whose restarts run on the host's executor.
 	pub fn new(spawner: Spawner) -> Arc<Self> {
-		Arc::new_cyclic(|weak| Self {
+		Arc::new(Self {
 			ledger: Mutex::default(),
 			controller: OnceLock::new(),
 			spawner,
-			weak: weak.clone(),
 		})
 	}
 
@@ -159,7 +157,7 @@ impl WorkerManager {
 	/// crash up to [`RESTART_BACKOFF_LONGEST`]. The run's
 	/// [`CRASH_NOTICE_AFTER`]th crash tells the host through
 	/// [`WorkerController::worker_crashing`].
-	pub(crate) fn exited(&self, product_id: &ProductId, now_ms: u64) -> Option<u64> {
+	pub(crate) fn exited(self: &Arc<Self>, product_id: &ProductId, now_ms: u64) -> Option<u64> {
 		let wait_ms = {
 			let mut ledger = self.ledger();
 			if !ledger.references.contains_key(product_id) {
@@ -191,7 +189,7 @@ impl WorkerManager {
 		};
 		self.drain();
 		if let Some(wait_ms) = wait_ms {
-			let manager = self.weak.clone();
+			let manager = Arc::downgrade(self);
 			let product_id = product_id.clone();
 			self.spawner.spawn(async move {
 				futures_timer::Delay::new(Duration::from_millis(wait_ms)).await;
