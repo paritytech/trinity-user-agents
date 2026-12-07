@@ -319,6 +319,47 @@ async fn cli_platform_preserves_unreadable_core_storage() {
 	);
 }
 
+#[tokio::test]
+async fn cli_migrates_retired_jam_permission_keys_only_once() {
+	use parity_scale_codec::Encode;
+	use truapi::latest::{RemotePermission, RemotePermissionRequest};
+
+	let dir = tempdir().expect("tempdir");
+	let state = CliStoragePaths::new(dir.path().to_owned(), dir.path().join("products"));
+	let path = dir.path().join("core-storage.json");
+	let product = ProductId::for_test("jam.dot");
+	let genesis = [0x3au8; 32];
+	let permission_key = |permission| {
+		CoreStorageKey::remote_permission_authorization(
+			&product,
+			&RemotePermissionRequest { permission },
+		)
+	};
+	let balance = permission_key(RemotePermission::BalanceAccess);
+	let jam = permission_key(RemotePermission::JamPeers { genesis });
+	let submit = permission_key(RemotePermission::ChainSubmit);
+	let old_jam = (2u8, product.as_str(), 1u8, 5u8, genesis).encode();
+	save_hex_key_map(
+		&path,
+		&HashMap::from([(old_jam.clone(), vec![0]), (balance.encode(), vec![0]), (submit.encode(), vec![0])]),
+	)
+	.unwrap();
+	let open = || CliPlatform::new(&test_network(), Some(state.clone()), ApprovalPolicy::Prompt, None);
+	let first = open();
+	assert_eq!(first.read_core_storage(balance.clone()).await.unwrap(), None);
+	assert_eq!(first.read_core_storage(jam.clone()).await.unwrap(), None);
+	assert_eq!(first.read_core_storage(submit.clone()).await.unwrap(), Some(vec![0]));
+	assert!(!load_hex_key_map(&path).contains_key(&old_jam));
+	first.write_core_storage(jam.clone(), vec![0]).await.unwrap();
+	first.write_core_storage(balance.clone(), vec![1]).await.unwrap();
+	drop(first);
+
+	let restarted = open();
+	assert_eq!(restarted.read_core_storage(balance).await.unwrap(), Some(vec![1]));
+	assert_eq!(restarted.read_core_storage(jam).await.unwrap(), Some(vec![0]));
+	assert_eq!(restarted.read_core_storage(submit).await.unwrap(), Some(vec![0]));
+}
+
 /// `read_string_map` collects into a `Result`, so one undecodable value fails
 /// the whole file and the load yields nothing. That is survivable only
 /// because the file is moved aside first — otherwise the next write persists

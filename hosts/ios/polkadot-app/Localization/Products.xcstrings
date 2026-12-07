@@ -1,6 +1,50 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "app.permission.jamPeers.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JAM network peers"
+          }
+        }
+      }
+    },
+    "permission.body.jamPeers": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send and receive messages with peers selected by this app, with no access to your accounts or signing keys."
+          }
+        }
+      }
+    },
+    "permission.label.jamPeers": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to JAM network %1$(genesis)@"
+          }
+        }
+      }
+    },
+    "permission.title.jamPeers": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$(productId)@ would like to connect to JAM network %2$(shortGenesis)@"
+          }
+        }
+      }
+    },
     "action.nftPurseDrain.owner.you": {
       "extractionState": "manual",
       "localizations": {
@@ -283,17 +327,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Chain transactions"
-          }
-        }
-      }
-    },
-    "app.permission.jamPeers.title": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "JAM network peers"
           }
         }
       }
@@ -633,17 +666,6 @@
         }
       }
     },
-    "permission.body.jamPeers": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send and receive messages with peers selected by this app, with no access to your accounts or signing keys."
-          }
-        }
-      }
-    },
     "permission.body.manageInSettingsHint": {
       "extractionState": "manual",
       "localizations": {
@@ -952,17 +974,6 @@
         }
       }
     },
-    "permission.label.jamPeers": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connect to JAM network %1$(genesis)@"
-          }
-        }
-      }
-    },
     "permission.title.accountAccess": {
       "extractionState": "manual",
       "localizations": {
@@ -981,17 +992,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$(productId)@ would like to access %2$(capability)@"
-          }
-        }
-      }
-    },
-    "permission.title.jamPeers": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$(productId)@ would like to connect to JAM network %2$(shortGenesis)@"
           }
         }
       }
