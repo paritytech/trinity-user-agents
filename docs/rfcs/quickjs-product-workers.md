@@ -24,6 +24,7 @@ which fails the lifecycle in three ways:
 - A web view costs about 13 MiB per worker on an iPhone XS, 7.8 MiB on an Android phone and 17 MiB on a Mac, most of it
   in its content process, and iOS caps how many content processes an app may hold.
 - The host cannot cap a web view's memory or stop a script that does not return.
+- A WebSocket channel between the web view and the Core is inefficient and vulnerable because it is visible to all apps on the device.
 
 ### Requirements
 
