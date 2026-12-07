@@ -42,6 +42,7 @@ use futures::StreamExt;
 use truapi::{v01, v02};
 
 use crate::host_internal::sso_messages::{PaymentTopUpPayload, PaymentTopUpRequest};
+use crate::runtime::native_chat::coin_sources_are_valid;
 use crate::runtime::top_ups::TopUpUpdate;
 use crate::runtime::authority::{AuthorityError, PaymentTopUpAuthorityError};
 use crate::runtime::{
@@ -304,7 +305,7 @@ impl ProductRuntimeHost {
         if amount == 0 {
             return Err(CallError::Domain(v02::HostPaymentTopUpError::InvalidAmount));
         }
-        if !matches!(&payload.source, v01::PaymentTopUpSource::Coins { sr25519_secret_keys } if !sr25519_secret_keys.is_empty())
+        if !matches!(&payload.source, v01::PaymentTopUpSource::Coins { sr25519_secret_keys } if coin_sources_are_valid(sr25519_secret_keys))
         {
             return Err(CallError::Domain(v02::HostPaymentTopUpError::InvalidSource));
         }

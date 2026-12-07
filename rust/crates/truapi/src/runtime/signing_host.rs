@@ -2518,6 +2518,19 @@ mod tests {
                     .await,
                 refused(truapi::v02::HostPaymentTopUpError::InvalidSource)
             );
+            // A source the claim would refuse is refused before it is accepted:
+            // a non-canonical secret, or the same coin twice.
+            for sr25519_secret_keys in [vec![[0xff; 64]], vec![[9; 64], [9; 64]]] {
+                assert_eq!(
+                    runtime
+                        .top_up(
+                            &CallContext::default(),
+                            top_up(1, 5, v01::PaymentTopUpSource::Coins { sr25519_secret_keys })
+                        )
+                        .await,
+                    refused(truapi::v02::HostPaymentTopUpError::InvalidSource)
+                );
+            }
             let unknown = runtime
                 .top_up_status_subscribe(
                     &CallContext::default(),

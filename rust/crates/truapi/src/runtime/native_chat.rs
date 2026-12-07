@@ -31,6 +31,7 @@ use zeroize::Zeroizing;
 use super::{authority::AuthoritySession, services::RuntimeServices};
 use actor::NativeChatActor;
 use payments::WalletCoinage;
+pub(crate) use payments::coin_sources_are_valid;
 use wallet::{SelectedWallet, WalletBinding};
 
 /// One authenticated, ready native Chat peer, visible only to the host shell.
