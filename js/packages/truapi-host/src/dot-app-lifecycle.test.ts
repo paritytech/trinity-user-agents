@@ -117,15 +117,12 @@ test("cleanup retains packages committed before their installation pointer is pu
   for (const active of [null, first]) {
     const publishing = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
-    const { lifecycle, packages } = fixture(
-      content,
-      async (cid) => {
-        if (cid === second.cid) {
-          publishing.resolve();
-          await resume.promise;
-        }
-      },
-    );
+    const { lifecycle, packages } = fixture(content, async (cid) => {
+      if (cid === second.cid) {
+        publishing.resolve();
+        await resume.promise;
+      }
+    });
     if (active) await lifecycle.install({ productId, release: active });
     const pending = active
       ? lifecycle.update({ productId, expectedRevision: 1, release: second })
