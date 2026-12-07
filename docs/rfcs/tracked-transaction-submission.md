@@ -146,7 +146,7 @@ transaction, and the host builds a new proof for each attempt.
 #[wire(id = 8)]
 fn create_and_submit_transaction(
     request: HostCreateAndSubmitTransactionRequest,
-) -> Result<(), HostCreateAndSubmitTransactionError>;
+) -> Result<(), CallError<HostCreateAndSubmitTransactionError>>;
 
 struct HostCreateAndSubmitTransactionRequest {
     name: DurableTransactionName,
@@ -221,7 +221,7 @@ enum HostCreateAndSubmitTransactionError {
 #[wire(id = 9)]
 fn submit_transaction(
     request: HostSubmitTransactionRequest,
-) -> Result<(), HostSubmitTransactionError>;
+) -> Result<(), CallError<HostSubmitTransactionError>>;
 
 struct HostSubmitTransactionRequest {
     name: DurableTransactionName,
@@ -308,17 +308,20 @@ the single-effect requirement.
 ```rust
 // The status of every transaction in one of the caller's groups.
 #[wire(id = 10)]
-fn query_group(request: HostDurableGroupRequest) -> Result<DurableGroup, HostDurableGroupError>;
+fn query_group(
+    request: HostDurableGroupRequest,
+) -> Result<DurableGroup, CallError<HostDurableGroupError>>;
 
-// query_group, emitted again after every change.
+// query_group, emitted again after every change. An error ends the
+// subscription, for example GroupNotFound before the first item.
 #[wire(id = 11)]
 fn observe_group(
     request: HostDurableGroupRequest,
-) -> Result<Subscription<DurableGroup>, HostDurableGroupError>;
+) -> Subscription<DurableGroup, CallError<HostDurableGroupError>>;
 
 // The caller's group names, in the order of each group's first transaction.
 #[wire(id = 12)]
-fn list_groups() -> Result<Vec<String>, HostDurableListError>;
+fn list_groups() -> Result<Vec<String>, CallError<HostDurableListError>>;
 
 struct HostDurableGroupRequest {
     group: String,
