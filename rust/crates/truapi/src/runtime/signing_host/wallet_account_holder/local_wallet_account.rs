@@ -32,6 +32,13 @@ impl LocalWalletAccount {
 		self.wallet.upgrade().ok_or(AuthorityError::Disconnected)
 	}
 
+	pub(super) fn with_keys<T>(
+		&self,
+		apply: impl FnOnce(&super::WalletKeys) -> Result<T, AuthorityError>,
+	) -> Result<T, AuthorityError> {
+		self.wallet()?.with_keys(&self.session, apply)
+	}
+
 	/// The root public key of this activation, if it is still current.
 	pub fn root_public_key(&self) -> Result<[u8; 32], AuthorityError> {
 		Ok(self.wallet()?.require_current_session(&self.session)?.public_key)
@@ -50,8 +57,7 @@ impl LocalWalletAccount {
 	/// The previously used `uid.<stack>` account 0, for a host restoring legacy state.
 	/// This does not change which identity the runtime uses for authorization.
 	pub fn legacy_identity_public_key(&self) -> Result<[u8; 32], AuthorityError> {
-		self.wallet()?
-			.with_keys(&self.session, |keys| Ok(legacy_identity_keypair(keys)?.public.to_bytes()))
+		self.with_keys(|keys| Ok(keys.legacy_identity_keypair()?.public.to_bytes()))
 	}
 
 	/// The public key of a product account served by the current stack.
@@ -73,11 +79,11 @@ impl LocalWalletAccount {
 	) -> Result<[u8; 64], AuthorityError> {
 		validate_unsigned_statement_signing_payload(fields)
 			.map_err(|error| AuthorityError::NotSupported { reason: error.to_string() })?;
-		self.wallet()?.with_keys(&self.session, |keys| {
+		self.with_keys(|keys| {
 			let signer = if self.session.identity_account_id == Some(expected_signer) {
 				keys.identity_keypair()?
 			} else {
-				legacy_identity_keypair(keys)?
+				keys.legacy_identity_keypair()?
 			};
 			if signer.public.to_bytes() != expected_signer {
 				return Err(AuthorityError::Unavailable {
@@ -88,13 +94,4 @@ impl LocalWalletAccount {
 			Ok(signer.sign_simple(SR25519_SIGNING_CONTEXT, fields).to_bytes())
 		})
 	}
-}
-
-fn legacy_identity_keypair(
-	keys: &super::WalletKeys,
-) -> Result<schnorrkel::Keypair, AuthorityError> {
-	let product = format!("uid.{}", keys.stack.tld()).parse().expect("validated stack suffix");
-	Ok(keys
-		.entropy
-		.derive_product_keypair(&product, crate::host_logic::product_account::index_bytes(0))?)
 }

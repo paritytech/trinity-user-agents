@@ -73,6 +73,19 @@ impl AccountCaller<'_> {
 	}
 }
 
+// The legacy useragent-kit identity product used account zero under this DotNS
+// name. Keep the entire derivation subtree host-only.
+pub(super) const LEGACY_IDENTITY_PRODUCT_NAME: &str = "uid";
+
+pub(super) fn require_product_account_namespace(product: &ProductId) -> Result<(), AuthorityError> {
+	if product.dotns_name() == Some(LEGACY_IDENTITY_PRODUCT_NAME) {
+		return Err(AuthorityError::NotSupported {
+			reason: "the legacy identity account namespace is reserved for the host".into(),
+		});
+	}
+	Ok(())
+}
+
 /// Validated Bulletin signing material, redacted in diagnostics and zeroized on drop.
 #[derive(Clone, zeroize::Zeroize, zeroize::ZeroizeOnDrop, derive_more::Debug)]
 pub struct BulletinAllowanceKey {
