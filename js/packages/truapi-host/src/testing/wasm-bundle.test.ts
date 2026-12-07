@@ -51,6 +51,19 @@ suite("testing wasm bundle", () => {
     );
   });
 
+  it("keeps credential migration out of the pairing-only bundle", () => {
+    const signing = readFileSync(testingGlue, "utf8");
+    const web = readFileSync(webGlue, "utf8");
+    for (const entry of [
+      "stageLegacyPairing(",
+      "exportActivePairing(",
+      "startPairing(",
+    ]) {
+      expect(signing).toContain(entry);
+      expect(web).not.toContain(entry);
+    }
+  });
+
   it("is the only bundle that can answer allocation as granted", () => {
     // `setGrantAllowancesUnchecked` hands a product a grant nothing allocated.
     // It is gated on the non-default `test-host` Cargo feature, which only

@@ -83,14 +83,17 @@ pub struct BulletinAllowanceKey {
 impl BulletinAllowanceKey {
 	/// Reject invalid sr25519 material before it can be retained.
 	pub fn from_secret_bytes(secret: Vec<u8>) -> Result<Self, AuthorityError> {
-		let secret: [u8; 64] =
-			secret.try_into().map_err(|secret: Vec<u8>| AuthorityError::Unavailable {
-				reason: format!("bulletin allowance key must be 64 bytes, got {}", secret.len()),
-			})?;
-		schnorrkel::SecretKey::from_bytes(&secret).map_err(|_| AuthorityError::Unavailable {
+		Self::from_secret_slice(&zeroize::Zeroizing::new(secret))
+	}
+
+	pub(crate) fn from_secret_slice(secret: &[u8]) -> Result<Self, AuthorityError> {
+		let secret: &[u8; 64] = secret.try_into().map_err(|_| AuthorityError::Unavailable {
+			reason: format!("bulletin allowance key must be 64 bytes, got {}", secret.len()),
+		})?;
+		schnorrkel::SecretKey::from_bytes(secret).map_err(|_| AuthorityError::Unavailable {
 			reason: "invalid bulletin allowance key".to_string(),
 		})?;
-		Ok(Self { secret })
+		Ok(Self { secret: *secret })
 	}
 
 	/// Raw secret for the in-core Bulletin signer.

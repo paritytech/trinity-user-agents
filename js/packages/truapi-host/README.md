@@ -33,12 +33,15 @@ A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
 core storage, which answers asynchronously.
 
-**Pairing migration.** For a trusted host restoring a legacy desktop
-profile, `stageLegacyPairing` accepts the exact decrypted device and
-X25519 V2 session, the expected peer identity, and the source Asset Hub,
-People and Bulletin genesis hashes. An optional decrypted Bulletin map must
-be from that same profile read and include the exact session's BLAKE2b-256
-fingerprint. Legacy AutoSigning keys are not imported.
+**Pairing migration.** A trusted desktop host built with `wasm-signing-host`
+can call `stageLegacyPairing` with the decrypted device and X25519 V2 session
+from the legacy useragent-kit `SsoSessionV2` export, the expected peer identity,
+and the source Asset Hub, People and Bulletin genesis hashes. The old format
+does not let the core verify `peer_root`, `product_entropy_source`, or the
+identity chat secret against the channel keys. The host must authenticate the
+export and trust those fields before importing. An optional decrypted Bulletin
+map must come from the same profile read and include the exact session's
+BLAKE2b-256 fingerprint. Legacy AutoSigning keys are not imported.
 
 The method returns opaque `[encodedKey, value]` records without writing or
 activating them. Stop the old coordinator and commit all records to empty,

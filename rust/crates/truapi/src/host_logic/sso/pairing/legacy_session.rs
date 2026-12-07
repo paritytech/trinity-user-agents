@@ -8,7 +8,7 @@ use crate::host_logic::{session::SessionInfo, x25519_seal::X25519PrivateKey};
 const LEGACY_DESKTOP_V2: u8 = 2;
 const X25519_CHANNELS: u8 = 0;
 
-// Frozen layout of the former desktop persistence blob, not the pairing wire protocol.
+// Frozen layout of the legacy useragent-kit SsoSessionV2 export, not the pairing wire protocol.
 #[derive(Decode, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 struct LegacySessionV2 {
 	device_statement_secret: [u8; 64],
@@ -73,6 +73,8 @@ pub fn decode_session(device: PairingDeviceIdentity, bytes: &[u8]) -> Result<Ses
 	{
 		return Err("legacy session channel identifiers do not match its keys".into());
 	}
+	// The host authenticates the export. The peer root, product entropy source,
+	// and identity chat secret cannot be verified against the V2 channel keys.
 	Ok(SessionInfo {
 		public_key: legacy.peer_root,
 		sso: Some(sso),

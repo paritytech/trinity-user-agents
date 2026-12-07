@@ -53,6 +53,7 @@ use crate::{
 };
 
 mod generated_bridge;
+#[cfg(feature = "wasm-signing-host")]
 mod pairing_migration;
 mod stack;
 

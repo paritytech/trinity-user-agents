@@ -6,10 +6,10 @@ import { wasmIsBuilt } from "./require-wasm.js";
 import { bundledStack } from "../../test/node/support/stack.mjs";
 
 const wasm = new URL(
-  "../../dist/wasm/web/truapi_server_bg.wasm",
+  "../../dist/wasm/testing/truapi_server_bg.wasm",
   import.meta.url,
 );
-const glue = new URL("../../dist/wasm/web/truapi_server.js", import.meta.url);
+const glue = new URL("../../dist/wasm/testing/truapi_server.js", import.meta.url);
 const fixtures = new URL(
   "../../../../../rust/crates/truapi/src/runtime/pairing_migration/fixtures/",
   import.meta.url,
@@ -25,7 +25,7 @@ const externalPeer = Buffer.from(
   "hex",
 );
 
-const artifactTest = wasmIsBuilt("web/truapi_server_bg.wasm")
+const artifactTest = wasmIsBuilt("testing/truapi_server_bg.wasm")
   ? test
   : test.skip;
 

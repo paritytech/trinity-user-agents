@@ -159,9 +159,10 @@ impl<'de> Deserialize<'de> for SlotMap {
 					if slots.len() == MAX_BULLETIN_SLOTS || !seen.insert(product.clone()) {
 						return Err(M::Error::custom("too many or duplicate products"));
 					}
-					let secret = hex::decode(signer.strip_prefix("0x").unwrap_or(&signer))
+					let mut secret = Zeroizing::new([0; 64]);
+					hex::decode_to_slice(signer.strip_prefix("0x").unwrap_or(&signer), &mut *secret)
 						.map_err(|_| M::Error::custom("invalid slot key encoding"))?;
-					let key = BulletinAllowanceKey::from_secret_bytes(secret)
+					let key = BulletinAllowanceKey::from_secret_slice(&*secret)
 						.map_err(|_| M::Error::custom("invalid slot key"))?;
 					slots.push((product, key));
 				}
