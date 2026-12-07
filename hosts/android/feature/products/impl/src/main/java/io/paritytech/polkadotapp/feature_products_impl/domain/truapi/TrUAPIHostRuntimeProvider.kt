@@ -29,6 +29,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -50,6 +51,7 @@ import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.UserConfirmationReview
+import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
@@ -73,6 +75,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val appLifecycleObserver: AppLifecycleObserver,
     private val networkStateService: NetworkStateService,
     private val contactsBridge: AppContactsHostBridge,
+    private val fundingBridge: AppFundingHostBridge,
     private val fundingProviders: TrUAPIFundingProviders,
     private val paymentPlatforms: TrUAPIPaymentPlatforms,
     private val scannerBridge: TrUAPIProductScans,
@@ -134,12 +137,13 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
     private fun wire(runtime: TrUAPIHostRuntime) {
         // Before any product execution opens, so a product never sees the
-        // window where the host lists no contacts or answers payments Unsupported.
+        // window where the host lists no contacts or answers payments or funding unsupported.
         runtime.setContacts(contactsBridge)
         paymentPlatforms.install(runtime)
+        runtime.setFunding(fundingBridge)
         fundingProviders.install(runtime, scope)
         runtime.setScanner(scannerBridge)
-        observeContactRemovals(runtime)
+        observeContacts()
         chainProvider.attach(
             onResponse = runtime::notifyChainResponse,
             onClosed = runtime::notifyChainClosed,
@@ -163,7 +167,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             stack = TrUAPIStack.of(environment).bundled(context),
             localSessionSecret = localSession?.secret,
             localSessionLiteUsername = localSession?.liteUsername,
-            databaseDirectory = context.noBackupFilesDir.resolve(DATABASE_DIRECTORY).apply { mkdirs() }.absolutePath,
+            databaseDirectory = truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
             deviceEncryptionKey = deviceEncryptionKey,
             materialsEnabled = materialsSwitch.isOn(),
         )
@@ -174,11 +178,11 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         return "${packageInfo.versionName.orEmpty()} (${packageInfo.longVersionCode})"
     }
 
-    // The core caches the contact handles it resolves; a removed or blocked
-    // contact has to reach it, or their handle keeps resolving.
-    private fun observeContactRemovals(runtime: TrUAPIHostRuntime) {
+    // Keeps the contacts bridge's snapshot current, so the picker and the
+    // usernames answer from the host's latest list rather than a stale one.
+    private fun observeContacts() {
         scope.launch {
-            contactsBridge.contactRemovals().collect { runtime.notifyContactsChanged() }
+            contactsBridge.observeContacts().collect()
         }
     }
 
@@ -301,15 +305,14 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
     private companion object {
         const val HOST_NAME = "Polkadot"
-
-        /**
-         * Core database directory, under `noBackupFilesDir`: a durable-transaction
-         * ledger restored onto another device would act on transactions that
-         * already settled.
-         */
-        const val DATABASE_DIRECTORY = "truapi"
     }
 }
+
+/**
+ * Where the core keeps its database, and the funding resume marker with it: under `noBackupFilesDir`, as a
+ * durable-transaction ledger restored onto another device would act on transactions that already settled.
+ */
+internal fun truapiDatabaseDirectory(context: Context): File = context.noBackupFilesDir.resolve("truapi")
 
 private object HostLevelStorage : HostStorage {
     override suspend fun read(key: String): ByteArray? = null

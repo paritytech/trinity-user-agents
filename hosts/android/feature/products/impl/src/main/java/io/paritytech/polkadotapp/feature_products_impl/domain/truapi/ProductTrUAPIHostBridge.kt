@@ -150,10 +150,10 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         }
 
         /**
-         * Classified and dispatched by the same rule as the native `navigateTo`
-         * handler, so a link cannot resolve differently depending on the
-         * runtime toggle. Opening every URL externally would push in-app dotNS
-         * navigation into the system browser, where those names do not resolve.
+         * Classified by [DotNsUtils.classifyNavigation] and dispatched through
+         * the session's navigation policy. Opening every URL externally would push
+         * in-app dotNS navigation into the system browser, where those names do
+         * not resolve.
          */
         override suspend fun navigateTo(url: String) {
             val destination = url.toUri()
@@ -173,6 +173,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             hostApiInteractor
                 .publishNotificationAuthorized(
                     callingProductId = callingProductId,
+                    title = request.title,
                     text = request.text,
                     deeplink = request.deeplink,
                     // Wire carries Unix millis UTC; null fires immediately.
@@ -402,8 +403,7 @@ internal suspend fun TrUAPIConfirmationLauncher.decide(
     return awaitDecision(confirmation)
 }
 
-// Reports the theme name the native host's `themeSubscribe` already sends, so a
-// product reads the same theme on either runtime.
+// Reports the app theme as a custom theme name with its light or dark variant.
 private fun ProductTheme.toNativeTheme(): HostThemeSubscribeItem = HostThemeSubscribeItem(
     name = ThemeName.Custom(name),
     variant = when (variant) {
@@ -469,7 +469,6 @@ internal val CORE_MARKER_PRIORITIES: Map<String, Int> by lazy {
         when (markerClass) {
             is MarkerClass.Export ->
                 marker to when (markerClass.severity) {
-                    Severity.INFO -> Log.INFO
                     Severity.WARN -> Log.WARN
                     Severity.ERROR -> Log.ERROR
                 }

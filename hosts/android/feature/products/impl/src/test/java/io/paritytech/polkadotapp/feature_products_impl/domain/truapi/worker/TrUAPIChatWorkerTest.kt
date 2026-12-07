@@ -20,6 +20,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMes
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.argThat
+import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -75,7 +76,7 @@ class TrUAPIChatWorkerTest {
         scope: CoroutineScope = CoroutineScope(StandardTestDispatcher(testScheduler)),
     ): TrUAPIChatWorker {
         whenever(runtime.claimWorker(productId)).thenReturn(claim)
-        return TrUAPIChatWorker(productId, runtime, chatMessaging, scope)
+        return TrUAPIChatWorker(productId, runtime, chatMessaging, scope, testDispatchers())
     }
 
     private fun WorkerExecution.renders(vararg replies: RendererObserver.() -> Unit): NativeSubscription {

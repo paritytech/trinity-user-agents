@@ -23,10 +23,6 @@ let package = Package(
             from: "0.3.0"
         ),
         .package(
-            url: "https://github.com/attaswift/BigInt",
-            from: "5.5.1"
-        ),
-        .package(
             url: "https://github.com/novasamatech/logger-ios",
             from: "0.0.1"
         ),
@@ -64,7 +60,6 @@ let package = Package(
                 .product(name: "TrUAPIHost", package: "trinity-user-agents"),
                 .product(name: "SubstrateSdk", package: "substrate-sdk-ios"),
                 .product(name: "NovaCrypto", package: "crypto-ios"),
-                .product(name: "BigInt", package: "BigInt"),
                 .product(name: "SDKLogger", package: "logger-ios"),
                 "CarParser",
                 "FoundationExt",
@@ -83,8 +78,7 @@ let package = Package(
                 "Revive",
                 "BackgroundExecution",
                 "IssueMonitoring"
-            ],
-            resources: [.process("Resources")]
+            ]
         ),
         .testTarget(
             name: "ProductsTests",

@@ -1,9 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.worker
 
 import dagger.Lazy
-import io.paritytech.polkadotapp.feature_products_api.domain.runtime.ProductRuntimeSettings
+import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.BindableProductsBotApi
-import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.HostApiProductsScriptExecutor
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIChatWorker
 import kotlinx.coroutines.CoroutineScope
@@ -18,8 +17,7 @@ import javax.inject.Inject
 interface WorkerBootFactory {
     /**
      * Boots the worker for [productId] on [scope], wiring [botApi] as its host-call surface.
-     * Throws when the chosen runtime cannot produce one: a product with no worker script fails here
-     * on the JS path, but boots on the core path and surfaces as a supervisor `Failed` state later.
+     * Throws if the runtime cannot claim the product. The core retries a worker whose module fails to start.
      */
     suspend fun boot(
         productId: ProductId,
@@ -29,23 +27,10 @@ interface WorkerBootFactory {
 }
 
 class RealWorkerBootFactory @Inject constructor(
-    private val scriptExecutorFactory: HostApiProductsScriptExecutor.Factory,
-    private val runtimeSettings: ProductRuntimeSettings,
     private val runtimeProvider: Lazy<TrUAPIHostRuntimeProvider>,
+    private val dispatchers: CoroutineDispatchers,
 ) : WorkerBootFactory {
     override suspend fun boot(
-        productId: ProductId,
-        botApi: BindableProductsBotApi,
-        scope: CoroutineScope,
-    ): ProductWorker {
-        return if (runtimeSettings.isTrUAPIRuntimeEnabled()) {
-            bootCore(productId, botApi, scope)
-        } else {
-            bootJs(productId, botApi, scope)
-        }
-    }
-
-    private suspend fun bootCore(
         productId: ProductId,
         botApi: BindableProductsBotApi,
         scope: CoroutineScope,
@@ -54,14 +39,6 @@ class RealWorkerBootFactory @Inject constructor(
         runtime = runtimeProvider.get().runtime().getOrThrow(),
         chatMessaging = botApi,
         scope = scope,
+        dispatchers = dispatchers,
     )
-
-    private suspend fun bootJs(
-        productId: ProductId,
-        botApi: BindableProductsBotApi,
-        scope: CoroutineScope,
-    ): ProductWorker {
-        val executor = scriptExecutorFactory.create(productId)
-        return executor.initializeBot(botApi, scope).map { executor }.getOrThrow()
-    }
 }

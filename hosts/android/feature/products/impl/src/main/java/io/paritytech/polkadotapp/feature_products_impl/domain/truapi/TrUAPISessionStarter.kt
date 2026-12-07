@@ -13,7 +13,6 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 import uniffi.truapi.ProductId
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 /**
@@ -29,7 +28,6 @@ class TrUAPISessionStarter @Inject constructor(
     private val dotNsTldProvider: DotNsTldProvider,
     private val bootstrapInstaller: TrUAPIBootstrapInstaller,
     private val visibleProducts: VisibleProducts,
-    private val hostWebViewCreatedTelemetry: HostWebViewCreatedTelemetry,
 ) {
     fun start(
         provider: BrowserWebViewProvider,
@@ -79,16 +77,9 @@ class TrUAPISessionStarter @Inject constructor(
             )
         }.getOrElse { return Result.failure(it) }
 
-        val webViewEventReported = AtomicBoolean(false)
         return bridge
             .attach(runtime, productId, chainDirectory.resolve(), navigation, card = card) { bootstrap ->
-                val setup = installBootstrap(bootstrap)
-                provider.addWebViewSetup { webView ->
-                    setup(webView)
-                    if (webViewEventReported.compareAndSet(false, true)) {
-                        hostWebViewCreatedTelemetry.report(hostSessionId)
-                    }
-                }
+                provider.addWebViewSetup(installBootstrap(bootstrap))
             }
             .mapCatching { execution ->
                 provider.useTrUAPIPermissions(productId, execution)

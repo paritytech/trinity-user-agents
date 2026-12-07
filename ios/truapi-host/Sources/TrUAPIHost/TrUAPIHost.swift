@@ -298,20 +298,22 @@ public protocol ChatHostBridge: AnyObject, Sendable {
 /// implementations must be safe to enter concurrently.
 ///
 /// The host holds one reminder per product: a schedule replaces the reminder
-/// the same product already holds. The core asks for no per-product consent;
-/// the host asks the OS for what it needs, rings an alarm where the OS allows
-/// one and delivers a notification otherwise, may add the game to the
-/// calendar, keeps the reminder across app kill and reboot, and drops it once
-/// the game starts.
+/// the same product already holds. The core asks for no per-product consent.
+/// On every schedule the host asks the OS for the permission that delivers
+/// the reminder on that device and then for the calendar, adds the game to
+/// the calendar whatever the lead time, keeps the reminder across app kill
+/// and reboot, and drops it once the game starts.
 ///
 /// Both calls throw ``HostRejection`` (or an error conforming to
 /// `LocalizedError`) to decline. A failed schedule reaches the product as a
 /// host failure carrying its reason, a failed cancel as its generic error.
 public protocol GameHostBridge: AnyObject, Sendable {
     /// Hold `startsAt` (Unix milliseconds, UTC) as this product's reminder,
-    /// replacing any it holds. Throw when the OS allows neither alarms nor
-    /// notifications.
-    func scheduleReminder(startsAt: UInt64) async throws
+    /// replacing any it holds, and return what the OS said about each
+    /// permission the host consulted. When the OS refuses the calendar or the
+    /// permission that delivers the reminder, drop the reminder this product
+    /// held and throw.
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse
 
     /// Drop this product's reminder. Dropping none succeeds.
     func cancelReminder() async throws
@@ -325,18 +327,11 @@ public protocol GameHostBridge: AnyObject, Sendable {
 /// and not to any one product. A runtime without one answers `contacts.pick`
 /// with `Unsupported`.
 ///
-/// No account reaches a product, and the accounts on the list never reach the
-/// core: it asks only about the handles a transaction names, and the picker
-/// returns the one person the user chose. Usernames reach the core only through
-/// ``contactUsernames(productId:)``, for the game product. Omit the
-/// contacts the user has blocked, from all three.
+/// No account reaches a product: the picker returns the one person the user
+/// chose. Usernames reach the core only through
+/// ``contactUsernames(productId:)``, for the game product. Omit the contacts
+/// the user has blocked, from both.
 public protocol ContactsHostBridge: AnyObject, Sendable {
-    /// Resolve `lookup.handles` to contacts: one entry per handle, in order,
-    /// `nil` where none matches. A contact's handle is BLAKE2b-256 keyed with
-    /// `lookup.handleKey` over its 32-byte account. Called inline, so answer
-    /// from what is already in hand.
-    func contacts(lookup: HostContactLookup) throws -> HostContactMatches
-
     /// Present the picker on behalf of `productId` and report what the user
     /// did. With no contacts, answer `.noContacts` instead of drawing an empty
     /// overlay.
@@ -607,7 +602,7 @@ private final class GameCallbackAdapter: NativeGameCallbacks, @unchecked Sendabl
         self.bridge = bridge
     }
 
-    func scheduleReminder(startsAt: UInt64) async throws {
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
         try await withHostRejection { try await bridge.scheduleReminder(startsAt: startsAt) }
     }
 
@@ -623,10 +618,6 @@ private final class ContactsCallbackAdapter: NativeContactsCallbacks, @unchecked
 
     init(bridge: ContactsHostBridge) {
         self.bridge = bridge
-    }
-
-    func contacts(lookup: HostContactLookup) throws -> HostContactMatches {
-        try withHostRejection { try bridge.contacts(lookup: lookup) }
     }
 
     func pickContact(productId: ProductId) async throws -> HostContactPick {
@@ -1121,13 +1112,6 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         let adapter = ScannerCallbackAdapter(bridge: scanner)
         scannerRetainer = adapter
         return inner.setScannerCallbacks(callbacks: adapter)
-    }
-
-    /// Tell the core the host's contacts changed. Call it whenever a contact
-    /// is removed or blocked, so a contact handle the core cached stops
-    /// resolving.
-    public func notifyContactsChanged() {
-        inner.notifyContactsChanged()
     }
 
     /// Install the host's funding overlay, which every funding session is

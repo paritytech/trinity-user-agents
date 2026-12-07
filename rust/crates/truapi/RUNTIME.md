@@ -68,6 +68,12 @@ AutoSigning proceed without approval. Legacy-account signing still asks the user
 except for raw bytes signed inside the `<Bytes>` watermark, which cannot pass for a
 transaction's signing payload.
 
+A funding provider the host lists (`RuntimeServices::funding_providers`) gets
+every `RemotePermission` without a prompt or a recorded decision, while it is
+listed (`RuntimeServices::has_trusted_remote_permissions`). It is otherwise an
+ordinary product: device permissions, account access, signing and the `Context`
+manifest scope follow `Stack::trusts`, which covers privileged products only.
+
 ```text
 Product app
 (product_id = "my-product")
@@ -164,8 +170,7 @@ each product connection. Role-specific operations live only on the matching hand
 `activate_local_session` on the signing handle. Both handles expose
 `clear_product_state` to revoke one product's capability material and remove
 the values it wrote to product storage, through `ProductStorage::clear_product`,
-without touching the session or other products, and `notify_contacts_changed` to drop
-the contact handles the core cached once a contact is removed or blocked. Calling the wrong operation is
+without touching the session or other products. Calling the wrong operation is
 a compile error, not a runtime `Unavailable`. Stop a product's executions
 before clearing its state, since a value written after the clear is kept.
 
@@ -183,10 +188,15 @@ pointer, the signed descriptor its build bundles, and the build's
 and which policies it refuses. The core resolves the `Stack` from them with
 `StackRefresh::load`.
 
-A Rust host that resolves its chains itself, such as the CLI, uses
-`Stack::new`, and a test-host browser bundle passes `runtimeConfig.testStack`.
-The core does not refresh a stack built either of those ways. Each constructor
-documents what it refuses.
+A stack its build ships no copy of, such as one a developer passes to the CLI,
+starts through `StackRefresh::import` from its link, signed or not. The core
+starts from the copy it stored for that stack, or fetches the descriptor first
+and stores it. `StackRefresh::fetch_is_due` says whether the copy is due for a
+fetch, and `StackRefresh::fetch_now` makes one fetch a host can wait on, before
+it starts the refresh. A local descriptor file runs through `Stack::local`
+under the tool's own id, and a test-host browser bundle passes
+`runtimeConfig.testStack`. The core does not refresh a stack built either of
+those two ways. Each constructor documents what it refuses.
 
 Reserved identities derive under `peopl.<tld>`, and the People
 chain scopes proof contexts with `NetworkSuffix.NetworkSuffix`, so the two have
@@ -223,7 +233,10 @@ subscriptions on People.
 While a chain is listed, the core fetches the descriptor every five minutes
 instead of every hour, since the operator publishes the new genesis hashes with
 the restart. Once the core holds a descriptor that changes a chain, it sets
-`restart_required` and fetches hourly again.
+`restart_required` and fetches hourly again. It also fetches hourly again when
+the published descriptor changes a pinned field, because only a new build takes
+that descriptor. On a stack that is allowed reserved values the genesis hashes
+are pinned, so this is what happens after its chains restart.
 
 A host learns of a mismatch through its stack callbacks, and can read it from
 `stack_status`. truapi-host's `/web` and `/node` hosts run the core in a worker
@@ -250,8 +263,8 @@ The check has three limits:
 - A light client answers from its chain spec, so a chain that restarted is out
   of its reach and never listed. Only the hourly fetch brings it the new
   descriptor.
-- A `Stack` built any other way, such as with `Stack::new` or from `testStack`,
-  is not checked.
+- A `Stack` built any other way, such as with `Stack::local` or from
+  `testStack`, is not checked.
 
 The core also checks People's `NetworkSuffix.NetworkSuffix` against the
 descriptor's `tld`. It makes no request for this. A signing host already reads
@@ -274,6 +287,20 @@ A failed read changes nothing, and neither does a suffix that is not one to
 sixteen bytes long: a suffix listed before stays listed, and the allowance work
 fails with that error. A pairing host does no allowance work, so it never lists
 a suffix.
+
+#### Storage per stack
+
+Apart from `StackRecord`, the core's storage keys do not say which stack they
+belong to, so the host has to keep stacks apart. A host that can run more than
+one stack gives each one its own `CoreStorage`, `ProductStorage`, encrypted
+store and core database directory, and chooses them before it starts the core.
+
+It chooses them by the stack's pointer, not by anything in the descriptor. A
+fork has the same genesis hashes and TLD as its source, and its descriptor can
+declare any `id`, its source's included.
+
+The CLI keeps each stack's state in a directory of its own, as its
+[README](../truapi-host-cli/README.md#state-directory) describes.
 
 #### Descriptor refresh
 
@@ -298,23 +325,79 @@ under an hour ago, then once an hour and whenever the host calls
 when its app returns to the foreground. `StackFetchRequest` says how to make
 the request.
 
-`trinity-stack`'s `StackReader` decides whether to take a fetched descriptor:
-a failed fetch, a refused descriptor or a lower `sequence` keeps the current
-one. The core also refuses a descriptor it could not start from, such as one
-without a People chain, and one on another TLD than the bundled copy, since
-accounts derive under the TLD. A stored descriptor it would refuse is ignored
-until the next one the core takes replaces it, whatever its `sequence`. After
-a refused or failed fetch, `last_refresh` reports that fetch even if writing
-the record fails.
+`trinity-stack`'s `StackReader` decides whether to take a fetched descriptor: a
+failed fetch, a refused descriptor or a lower `sequence` keeps the current one.
+A stack without a key has no rollback protection, so for it the reader takes a
+lower `sequence` and the record store keeps it. The core also refuses a
+descriptor it could not start from, such as one without a People chain, and one
+on another TLD than its first copy (the bundled one, or for an imported stack
+the first it held), since accounts derive under the TLD. A stored descriptor it
+would refuse is ignored until the next one the core takes replaces it, whatever
+its `sequence`. After a refused or failed fetch, `last_refresh` reports that
+fetch even if writing the record fails.
 
-A newer descriptor that changes a genesis hash, the network or the
-`generation` applies from the next start. Once the core has stored it,
-`StackStatus` has `restart_required` set, and the host builds the runtime
-again. Any other change needs no restart. `StackStatus` carries it once the
-core has stored the descriptor or its store has failed, at most 30 seconds
-after the fetch, and shows the copy from before the fetch until then. It
-documents the rest, including the `generation` a host keys cached chain data
-by.
+On a stack whose build allows it reserved values the core pins more of the
+bundled copy, as `ReservedValuesPolicy` in [`src/stack.rs`](src/stack.rs)
+describes.
+
+A newer descriptor the core takes applies from the next start if it changes the
+genesis hash of the relay, Asset Hub, People or Bulletin chain, the network, the
+`generation` or the `accountDataStore` contract. Once the core has stored such a
+descriptor, `StackStatus` sets `restart_required`, and the host should build the
+runtime again. Any other change needs no restart. `StackStatus` shows a fetched
+descriptor once the core has stored it or failed to store it, at most 30 seconds
+after the fetch, and shows the copy from before the fetch until then. Its rustdoc
+covers the rest, including what a host keys the chain data it caches by.
+
+#### After a wipe
+
+A wipe keeps a stack's id and replaces its chains. The core tells one run of
+the chains from the next by `StackRun`: the stack's id, the descriptor's
+`generation` and the Asset Hub, People and Bulletin genesis hashes. A runtime
+is built on one run, so the core notices a wipe at its next start.
+
+What the core stores about the chains carries the run it was written in:
+
+- Cached manifests and a pairing host's allowance keys from another run, or
+  stored without a run, are ignored until they are written again. Revoking a
+  product clears such a list of allowance keys whole, so the revoked key cannot
+  come back.
+- The ring-VRF registry is the wallet's own record, so a wipe does not drop it
+  whole. Each ring names its chain. The registry loses all the rings on its
+  run's chains when the stack or its `generation` changed, and otherwise only
+  those on chains whose genesis hash the stack no longer has.
+
+The session and the stored permissions are kept.
+
+A ring-VRF registry stored without a run is not read. The registry starts empty
+and the next update replaces it, so every registration and provider choice in it
+is lost. On a signing host, whose registry is the only record, `ring_vrf_sign`
+and the ring-VRF alias calls then fail with `KeyNotRegistered` for every key
+registered before, until its product registers it again. On a pairing host only
+a product that holds an auto-signing key gets `KeyNotRegistered`, without the
+phone being asked, until it lists its keys, which copies the phone's listing
+back in, or registers them again. Other products still ask the phone.
+
+The public-profile cache of a native host does not carry the run. It is keyed
+by username and serves a stored record first, so after a wipe a profile read
+from the old chains still shows. A record counts as fresh for an hour and is
+read again only after that, or when the caller sets `force_fresh`.
+
+A session is installed with the usernames in its blob, without waiting on
+dotNS, whether it is restored from the slot or passed to
+`activate_external_session`. Installing the session that is already selected
+keeps it, with the usernames it has, or with the blob's when it has none. The
+pairing host then looks the usernames up on every activation, as the signing
+host does.
+
+A lookup that fails changes nothing, so after a wipe a device that is offline
+shows the usernames from before it. A lookup that changes them, including one
+that finds no username and clears them, announces `Connected` again, to
+`account.connection_status_subscribe` and as `AuthState::Connected`. It also
+stores them in the `AuthSession` slot, but only over a blob of the same session,
+so an empty slot and another account's sign-in are left alone. A signing host
+replaces the username its host passed only with one dotNS holds, since the host
+may have it from elsewhere.
 
 ### Core database
 
@@ -961,16 +1044,13 @@ for raw bytes signed inside the `<Bytes>` watermark.
 - `ExpandedCardHost`: show or hide the card face drawn above an opened card's
   Widget, and turn that card to its back or front. It is carried per product connection on `ConnectionAdapters`, so only
   the Widget under a card reaches that card.
-- `ContactsPlatform`: resolve the handles a transaction names to contacts,
-  render the picker that selects one, and list the dotNS usernames of the
-  contacts the picker would offer. `contacts` is the only required method.
-  `pick_contact` defaults to `Unsupported`, so a host serving no picker says so
-  rather than looking like a user who declined, and `contact_usernames`
-  defaults to `Unsupported` the same way. The host owns the UI, so no account
-  on the list reaches the product. A product gets a handle for the selection,
-  and the game product may also read the usernames. The core caches resolved
-  handles. A host calls `notify_contacts_changed` on its runtime when a contact
-  is removed or blocked.
+- `ContactsPlatform`: render the picker that selects one contact, and list the
+  dotNS usernames of the contacts the picker would offer. `pick_contact`
+  defaults to `Unsupported`, so a host serving no picker says so rather than
+  looking like a user who declined, and `contact_usernames` defaults to
+  `Unsupported` the same way. The host owns the UI, so no account on the list
+  reaches the product. A product gets a handle for the selection, and the game
+  product may also read the usernames.
   The core serves `contacts.usernames` only to the game product, `dim2` on
   every network, and answers `Unsupported` to any other product without
   calling the host. While nobody is signed in it answers a domain error
@@ -981,11 +1061,14 @@ for raw bytes signed inside the `<Bytes>` watermark.
   The core serves Game only to `dim2`, on every network, and answers
   `Unsupported` to any other product without calling the host. A host
   keeps one reminder per product: a schedule replaces the reminder the same
-  product already holds. The core asks for no per-product consent: the host
-  asks the OS for what the reminder needs, rings an alarm where the OS allows
-  one and delivers a notification otherwise, may add a calendar event, and
-  keeps the reminder across app kill and reboot. A schedule the host cannot
-  hold fails as a host failure carrying its reason.
+  product already holds. The core asks for no per-product consent. On every
+  schedule the host asks the OS for the permission that delivers the reminder
+  on that device and then for the calendar, adds the game to the calendar
+  whatever the lead time, and keeps the reminder across app kill and reboot.
+  When the OS refuses either, the schedule fails as a host failure with a
+  reason that names the refusal, and the host drops the reminder the product
+  held. A schedule that succeeds answers `HostRemindNextGameResponse`, which
+  says what the OS answered for the alarm, notifications and the calendar.
 - `ScannerPlatform`: open the host's QR and barcode viewfinder. Before calling
   it the core refuses an invalid request, a Worker the user has not tapped in
   the last 5 seconds, and a second open scan. After, it refuses a code the

@@ -6,7 +6,7 @@ impl SpecFile {
 	/// Checks a spec's bytes, as served and before HTTP compression, against its `sha256`.
 	pub fn check(&self, bytes: &[u8]) -> Result<(), Error> {
 		let expected = format::hex_bytes::<32>("sha256", &self.sha256)?;
-		if Sha256::digest(bytes).as_slice() == expected { Ok(()) } else { Err(Error::SpecDigest) }
+		(Sha256::digest(bytes).as_slice() == expected).ok_or(Error::SpecDigest)
 	}
 }
 
@@ -19,11 +19,8 @@ impl Chain {
 			.ok_or_else(|| Error::MalformedSpec(format!("{} has no lightSpec", self.role)))?;
 		spec.check(bytes)?;
 		let implied = light_spec_genesis(bytes)?;
-		if implied == format::hex_bytes::<32>("genesisHash", &self.genesis_hash)? {
-			Ok(())
-		} else {
-			Err(Error::SpecGenesis(format::to_hex(&implied)))
-		}
+		(implied == format::hex_bytes::<32>("genesisHash", &self.genesis_hash)?)
+			.ok_or_else(|| Error::SpecGenesis(format::to_hex(&implied)))
 	}
 }
 

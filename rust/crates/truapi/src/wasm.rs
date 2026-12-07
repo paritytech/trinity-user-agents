@@ -536,37 +536,38 @@ fn pairing_host_config_from_js(
 	value: &JsValue,
 	stack: Stack,
 ) -> Result<PairingHostConfig, JsValue> {
-	let host = get_required_object(value, "host", "runtimeConfig.host")?;
-	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
 	let pairing = get_required_object(value, "pairing", "runtimeConfig.pairing")?;
-
 	PairingHostConfig::new(
-		HostInfo {
-			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
-			icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
-			version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
-			platform: host_platform_from_js(get_optional_string_at(
-				&host,
-				"platform",
-				"runtimeConfig.host.platform",
-			)?)?,
-		},
-		PlatformInfo {
-			kind: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "type", "runtimeConfig.platform.type"))
-				.transpose()?
-				.flatten(),
-			version: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "version", "runtimeConfig.platform.version"))
-				.transpose()?
-				.flatten(),
-		},
+		host_info_from_js(value)?,
+		platform_info_from_js(value)?,
 		stack,
 		get_required_string_at(&pairing, "deeplinkScheme", "runtimeConfig.pairing.deeplinkScheme")?,
 	)
 	.map_err(runtime_config_validation_to_js)
+}
+
+fn host_info_from_js(value: &JsValue) -> Result<HostInfo, JsValue> {
+	let host = get_required_object(value, "host", "runtimeConfig.host")?;
+	Ok(HostInfo {
+		name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
+		icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
+		version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
+		platform: host_platform_from_js(get_optional_string_at(
+			&host,
+			"platform",
+			"runtimeConfig.host.platform",
+		)?)?,
+	})
+}
+
+fn platform_info_from_js(value: &JsValue) -> Result<PlatformInfo, JsValue> {
+	let Some(platform) = get_optional_object(value, "platform", "runtimeConfig.platform")? else {
+		return Ok(PlatformInfo::default());
+	};
+	Ok(PlatformInfo {
+		kind: get_optional_string_at(&platform, "type", "runtimeConfig.platform.type")?,
+		version: get_optional_string_at(&platform, "version", "runtimeConfig.platform.version")?,
+	})
 }
 
 /// Parse the optional `runtimeConfig.host.platform` category. Hosts that do
@@ -591,34 +592,8 @@ fn signing_host_config_from_js(
 	value: &JsValue,
 	stack: Stack,
 ) -> Result<SigningHostConfig, JsValue> {
-	let host = get_required_object(value, "host", "runtimeConfig.host")?;
-	let platform = get_optional_object(value, "platform", "runtimeConfig.platform")?;
-	SigningHostConfig::new(
-		HostInfo {
-			name: get_required_string_at(&host, "name", "runtimeConfig.host.name")?,
-			icon: get_optional_string_at(&host, "icon", "runtimeConfig.host.icon")?,
-			version: get_optional_string_at(&host, "version", "runtimeConfig.host.version")?,
-			platform: host_platform_from_js(get_optional_string_at(
-				&host,
-				"platform",
-				"runtimeConfig.host.platform",
-			)?)?,
-		},
-		PlatformInfo {
-			kind: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "type", "runtimeConfig.platform.type"))
-				.transpose()?
-				.flatten(),
-			version: platform
-				.as_ref()
-				.map(|p| get_optional_string_at(p, "version", "runtimeConfig.platform.version"))
-				.transpose()?
-				.flatten(),
-		},
-		stack,
-	)
-	.map_err(runtime_config_validation_to_js)
+	SigningHostConfig::new(host_info_from_js(value)?, platform_info_from_js(value)?, stack)
+		.map_err(runtime_config_validation_to_js)
 }
 
 fn product_context_from_js(value: &JsValue, stack: &Stack) -> Result<ProductContext, JsValue> {
@@ -1134,13 +1109,6 @@ impl WasmPairingHostRuntime {
 		self.runtime.notify_session_store_changed();
 	}
 
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution reads the list.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
-	}
-
 	/// Read a permission authorization status for a product.
 	///
 	/// A device capability resolves the host application's OS gate as well as
@@ -1232,27 +1200,26 @@ impl WasmPairingHostRuntime {
 		workers::observe(self.runtime.workers(), product, listener)
 	}
 
-	/// Whether `productId` is a first-party product the host grants every
-	/// `RemotePermission` without prompting: a trusted label under an id this
-	/// host's stack serves.
+	/// Whether the host grants `productId` every `RemotePermission` without
+	/// prompting, under an id this host's stack serves: a privileged product,
+	/// or a funding provider the host lists, while it lists it.
 	///
-	/// Trusted products bypass recorded permissions and permission prompts.
-	/// Device permissions still need the OS grant. Hosts mediating product
-	/// network access can use this check before storage. An id that does not
-	/// normalize is never trusted.
+	/// Trusted products bypass recorded remote permissions and their prompts.
+	/// Hosts mediating product network access can use this check before
+	/// storage. An id that does not normalize is never trusted.
 	#[wasm_bindgen(js_name = hasTrustedRemotePermissions)]
 	pub fn has_trusted_remote_permissions(&self, raw_product_id: String) -> bool {
-		trusts_raw_product_id(self.runtime.stack(), &raw_product_id)
+		has_trusted_remote_permissions(&self.runtime, &raw_product_id)
 	}
 }
 
-/// Whether `stack` trusts the product `raw_product_id` names, and `false` for
-/// an id that does not normalize, so an unknown spelling is never read as
-/// trusted.
-fn trusts_raw_product_id(stack: &Stack, raw_product_id: &str) -> bool {
+/// Whether `runtime` gives the product `raw_product_id` names every
+/// `RemotePermission` without a prompt, and `false` for an id that does not
+/// normalize, so an unknown spelling is never read as trusted.
+fn has_trusted_remote_permissions<Role>(runtime: &HostRuntime<Role>, raw_product_id: &str) -> bool {
 	raw_product_id
 		.parse::<ProductId>()
-		.is_ok_and(|product_id| stack.trusts(&product_id))
+		.is_ok_and(|product_id| runtime.has_trusted_remote_permissions(&product_id))
 }
 
 /// Strictly decode a SCALE-encoded core-storage key for host storage policy.
@@ -1442,13 +1409,6 @@ impl WasmSigningHostRuntime {
 		Ok(())
 	}
 
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution reads the list.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
-	}
-
 	/// Revoke one product's grants from the current local activation and
 	/// clear the values it wrote to product storage.
 	#[wasm_bindgen(js_name = clearProductState)]
@@ -1534,17 +1494,16 @@ impl WasmSigningHostRuntime {
 		workers::observe(self.runtime.workers(), product, listener)
 	}
 
-	/// Whether `productId` is a first-party product the host grants every
-	/// `RemotePermission` without prompting: a trusted label under an id this
-	/// host's stack serves.
+	/// Whether the host grants `productId` every `RemotePermission` without
+	/// prompting, under an id this host's stack serves: a privileged product,
+	/// or a funding provider the host lists, while it lists it.
 	///
-	/// Trusted products bypass recorded permissions and permission prompts.
-	/// Device permissions still need the OS grant. Hosts mediating product
-	/// network access can use this check before storage. An id that does not
-	/// normalize is never trusted.
+	/// Trusted products bypass recorded remote permissions and their prompts.
+	/// Hosts mediating product network access can use this check before
+	/// storage. An id that does not normalize is never trusted.
 	#[wasm_bindgen(js_name = hasTrustedRemotePermissions)]
 	pub fn has_trusted_remote_permissions(&self, raw_product_id: String) -> bool {
-		trusts_raw_product_id(self.runtime.stack(), &raw_product_id)
+		has_trusted_remote_permissions(&self.runtime, &raw_product_id)
 	}
 }
 
@@ -1711,13 +1670,6 @@ impl WasmProductRuntime {
 		let core = pairing.product_runtime(product, frame_sink);
 		let host = WasmPairingHostRuntime { runtime: pairing, stack_refresh: None };
 		Ok(Self::from_parts(core, channel.dispose, CoreOwner::Standalone(host)))
-	}
-
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution asks the host.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.inner.core.notify_contacts_changed();
 	}
 
 	/// Push a SCALE-encoded protocol frame into the dispatcher. Responses

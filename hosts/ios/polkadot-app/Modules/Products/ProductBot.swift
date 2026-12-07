@@ -24,7 +24,6 @@ final class ProductBot: ChatExtensionBot {
 
     lazy var messageDecoder = ProductMessageDecoder(
         runtime: runtime,
-        tokenResolver: WidgetDesignTokenResolver(),
         description: description,
         resolveImage: resolveImage,
         logger: logger
@@ -130,8 +129,7 @@ extension ProductBot: ChatExtensionBotProtocol {
     func process(action: Chat.Action, context: ChatExtensionActionContextProtocol) async {
         switch action {
         case let .customMessage(actionId, payload, messageId):
-            // Passed as found: the native runtime addresses a body by message id
-            // and answers without a room or a type.
+            // Passed as found: the runtime rejects a body without a room or a type.
             let message = await (try? context.getMessage(messageId: messageId))
             let messageType: String? =
                 if case let .customRendered(content) = message?.content {

@@ -152,7 +152,7 @@ fn a_renderer_action_reaches_the_product_that_rendered_it() {
 		.publish_renderer_action(published.clone())
 		.expect("a Worker execution may publish renderer actions");
 
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	let delivered = match actions.poll_next_unpin(&mut cx) {
 		core::task::Poll::Ready(Some(item)) => item,
 		other => panic!("a published renderer action must be ready, got {other:?}"),
@@ -183,7 +183,7 @@ fn shutting_an_execution_down_closes_its_failure_stream() {
 		truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
 	));
 
-	assert!(matches!(crate::test_support::next(&mut failures), Some(Err(_))));
+	std::assert_matches!(crate::test_support::next(&mut failures), Some(Err(_)));
 }
 
 #[test]

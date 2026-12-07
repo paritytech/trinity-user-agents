@@ -105,6 +105,7 @@ hex = { workspace = true }
 # `Size` is a SCALE `Compact`, which reads and writes as a plain JSON number
 # only with codec's own serde support.
 parity-scale-codec = { workspace = true, features = ["derive", "serde"] }
+paste = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 unicode-normalization = { workspace = true }
 sp-crypto-hashing = { workspace = true }
