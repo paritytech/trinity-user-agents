@@ -116,6 +116,32 @@ fn paired_hosts_are_persisted_in_statement_order_and_preserve_metadata() -> Resu
 	Ok(())
 }
 
+/// A host that changed keys is stored on its new keys alone, in one write, and
+/// replacing an entry restored on old keys whose new keys are stored already
+/// removes it.
+#[test]
+fn a_host_on_new_keys_replaces_its_old_entry() -> Result<()> {
+	let temporary = tempdir()?;
+	let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
+	let profile = catalog.ensure_profile("alice")?;
+	let old_keys = paired_host(1, 11, "device");
+	let new_keys = paired_host(3, 33, "device");
+	let other = paired_host(2, 22, "other");
+	catalog.store_paired_host(&profile, old_keys.clone())?;
+	catalog.store_paired_host(&profile, other.clone())?;
+
+	catalog.replace_paired_host(&profile, &old_keys.statement_account_id(), new_keys.clone())?;
+	let replaced = catalog.paired_hosts(&profile)?;
+	catalog.store_paired_host(&profile, old_keys.clone())?;
+	catalog.replace_paired_host(&profile, &old_keys.statement_account_id(), new_keys.clone())?;
+
+	assert_eq!(
+		(replaced, catalog.paired_hosts(&profile)?),
+		(vec![other.clone(), new_keys.clone()], vec![other, new_keys])
+	);
+	Ok(())
+}
+
 #[test]
 fn repairing_a_host_updates_its_public_key_without_creating_a_duplicate() -> Result<()> {
 	let temporary = tempdir()?;

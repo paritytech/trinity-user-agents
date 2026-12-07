@@ -2151,9 +2151,6 @@ async fn supervise_responder(
 		let peer = paired_sso_peer(&host);
 		let exit = serve_until_pairing_ends(&runtime, peer, &mut pauses).await?;
 		if let ResponderExit::Rekeyed { device } = exit {
-			if !served.follow(device.statement_account_id) {
-				return Ok(());
-			}
 			let rekeyed = PairedHost::new(
 				device.statement_account_id,
 				device.encryption_public_key,
@@ -2161,6 +2158,9 @@ async fn supervise_responder(
 			);
 			if let Some((catalog, profile)) = &persisted {
 				replace_rekeyed_host(catalog, profile, &host, &rekeyed, &mut pauses).await;
+			}
+			if !served.follow(device.statement_account_id) {
+				return Ok(());
 			}
 			host = rekeyed;
 			continue;
@@ -2223,10 +2223,12 @@ async fn replace_rekeyed_host(
 	retry(
 		|| {
 			ready(
-				match catalog.store_paired_host(profile, rekeyed.clone()).and_then(|()| {
-					catalog.remove_paired_host(profile, &host.statement_account_id())
-				}) {
-					Ok(_) => ControlFlow::Break(()),
+				match catalog.replace_paired_host(
+					profile,
+					&host.statement_account_id(),
+					rekeyed.clone(),
+				) {
+					Ok(()) => ControlFlow::Break(()),
 					Err(error) => ControlFlow::Continue(error),
 				},
 			)

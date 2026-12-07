@@ -680,6 +680,31 @@ impl SessionCatalog {
 		write_paired_host_store(&profile.path, &store)
 	}
 
+	/// Store `paired_host` in place of the host on `replaced`, in one write,
+	/// so the old entry cannot outlast a crash between storing one and
+	/// removing the other.
+	pub fn replace_paired_host(
+		&self,
+		profile: &SessionProfile,
+		replaced: &[u8; 32],
+		paired_host: PairedHost,
+	) -> Result<()> {
+		let _lock = PairedHostStoreLock::acquire(&profile.path)?;
+		let mut store = read_paired_host_store(&profile.path)?;
+		let original = store.paired_hosts.clone();
+		let stored = paired_host.statement_account_id();
+		store.paired_hosts.retain(|existing| {
+			let account = existing.statement_account_id();
+			account != *replaced && account != stored
+		});
+		store.paired_hosts.push(paired_host);
+		store.paired_hosts.sort_by_key(PairedHost::statement_account_id);
+		if store.paired_hosts == original {
+			return Ok(());
+		}
+		write_paired_host_store(&profile.path, &store)
+	}
+
 	/// Remove exactly one paired host selected by statement account ID.
 	pub fn remove_paired_host(
 		&self,
