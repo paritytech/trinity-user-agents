@@ -38,7 +38,12 @@ fn manager() -> Arc<WorkerManager> {
 	WorkerManager::new(Spawner::with_test_scheduler(|_| {}))
 }
 
-fn exited(manager: &WorkerManager, product: &ProductId, attempt: u64, now: u64) -> Option<u64> {
+fn exited(
+	manager: &Arc<WorkerManager>,
+	product: &ProductId,
+	attempt: u64,
+	now: u64,
+) -> Option<u64> {
 	match manager.fail(product, attempt, WorkerFailure::Engine("test crash"), None, now) {
 		Some(Retry::After(wait)) => Some(wait.as_millis() as u64),
 		Some(Retry::Now) | None => None,
@@ -216,6 +221,37 @@ fn a_reload_ends_the_run_of_crashes() {
 	assert_eq!(crash(2), Some(2_000), "retry also backs off when the host omits crash notices");
 	manager.reload(&product);
 	assert_eq!(crash(3), None, "the reloaded worker's first crash restarts at once");
+}
+
+#[test]
+fn a_pending_retry_does_not_keep_its_manager_alive() {
+	let (schedule, tasks) = std::sync::mpsc::channel();
+	let manager = WorkerManager::new(Spawner::with_test_scheduler(move |task| {
+		schedule.send(task).expect("the test executor must receive worker tasks");
+	}));
+	let recorder = Arc::new(Recorder::default());
+	assert!(manager.install_engine(recorder.clone()), "the engine receives starts");
+	let product = ProductId::for_test("a.dot");
+	manager.acquire(&product);
+	assert!(recorder.latest().failed("first crash"), "the first crash restarts immediately");
+	tasks.try_iter().for_each(drop);
+	assert!(recorder.latest().failed("second crash"), "another crash schedules a retry");
+	let retry = tasks.try_recv().expect("the second crash must schedule a delayed retry");
+	let owner = Arc::downgrade(&manager);
+	drop(manager);
+
+	assert!(owner.upgrade().is_none(), "a pending retry must not keep the host's manager alive");
+	futures::executor::block_on(retry);
+	assert_eq!(
+		recorder.seen(),
+		vec![
+			(product.to_string(), WorkerTransition::Start),
+			(product.to_string(), WorkerTransition::Stop),
+			(product.to_string(), WorkerTransition::Start),
+			(product.to_string(), WorkerTransition::Stop),
+		],
+		"the queued retry cannot start a third worker after the manager is dropped"
+	);
 }
 
 #[test]
@@ -554,6 +590,22 @@ fn open(
 	manager.open_execution(attempt, |execution| {
 		Ok((execution.clone(), Arc::new(TestTransport(Box::new(|| {})))))
 	})
+}
+
+#[test]
+fn an_attempt_and_its_execution_can_outlive_the_manager() {
+	let (manager, engine) = observed();
+	let owner = Arc::downgrade(&manager);
+	manager.acquire(&ProductId::for_test("card.dot"));
+	let attempt = engine.latest();
+	let execution = open(&manager, &attempt).expect("the current attempt can open an execution");
+
+	drop(manager);
+
+	assert!(owner.upgrade().is_none(), "retaining worker handles must not keep the manager alive");
+	assert!(!execution.is_current(), "dropping the manager revokes its executions");
+	assert!(!attempt.module_started(), "late startup cannot publish a running worker");
+	assert!(!attempt.failed("late failure"), "late failure cannot schedule a retry");
 }
 
 #[test]

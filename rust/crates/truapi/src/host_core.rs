@@ -340,7 +340,7 @@ impl<Role> HostRuntime<Role> {
 	}
 
 	/// The worker manager shared by all connections and core operations on this host.
-	pub fn workers(&self) -> &WorkerManager {
+	pub fn workers(&self) -> &Arc<WorkerManager> {
 		self.services.workers()
 	}
 

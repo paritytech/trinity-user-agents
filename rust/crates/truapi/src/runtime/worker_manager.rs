@@ -228,13 +228,12 @@ pub struct WorkerManager {
 	engine: OnceLock<Arc<dyn WorkerEngine>>,
 	crash_observer: OnceLock<Arc<dyn WorkerCrashObserver>>,
 	spawner: Spawner,
-	weak: Weak<Self>,
 }
 
 impl WorkerManager {
 	/// Create a manager whose deadlines and retries run on the host's executor.
 	pub fn new(spawner: Spawner) -> Arc<Self> {
-		Arc::new_cyclic(|weak| Self {
+		Arc::new(Self {
 			ledger: Mutex::new(WorkerLedger {
 				startup_deadline: STARTUP_DEADLINE,
 				..Default::default()
@@ -243,7 +242,6 @@ impl WorkerManager {
 			engine: OnceLock::new(),
 			crash_observer: OnceLock::new(),
 			spawner,
-			weak: weak.clone(),
 		})
 	}
 
@@ -256,7 +254,7 @@ impl WorkerManager {
 	///
 	/// The host must install each callback once.
 	pub fn install_host_engine(
-		&self,
+		self: &Arc<Self>,
 		opener: Arc<BoundWorkerOpener>,
 		engine: Arc<dyn WorkerEngine>,
 		crash_observer: Option<Arc<dyn WorkerCrashObserver>>,
@@ -345,7 +343,7 @@ impl WorkerManager {
 	}
 
 	/// Hold the product's worker. Its first consumer starts an attempt.
-	fn acquire(&self, product: &ProductId) {
+	fn acquire(self: &Arc<Self>, product: &ProductId) {
 		{
 			let mut ledger = self.ledger();
 			if ledger.closed {
@@ -363,7 +361,7 @@ impl WorkerManager {
 	}
 
 	/// Release one consumer's hold. The last release disposes the worker.
-	fn release(&self, product: &ProductId) {
+	fn release(self: &Arc<Self>, product: &ProductId) {
 		{
 			let mut ledger = self.ledger();
 			let Some(demand) = ledger.references.get_mut(product) else { return };
@@ -382,7 +380,7 @@ impl WorkerManager {
 	}
 
 	fn fail(
-		&self,
+		self: &Arc<Self>,
 		product: &ProductId,
 		id: u64,
 		reason: WorkerFailure<'_>,
@@ -410,7 +408,7 @@ impl WorkerManager {
 		tracing::warn!(%product, %reason, "a worker attempt failed");
 		self.drain();
 		if let Retry::After(wait) = wait {
-			let manager = self.weak.clone();
+			let manager = Arc::downgrade(self);
 			let product = product.clone();
 			self.spawner.spawn(async move {
 				futures_timer::Delay::new(wait).await;
@@ -444,7 +442,7 @@ impl WorkerManager {
 		)
 	}
 
-	fn restart(&self, product: &ProductId, id: u64) {
+	fn restart(self: &Arc<Self>, product: &ProductId, id: u64) {
 		{
 			let mut ledger = self.ledger();
 			let Some(demand) = ledger.references.get(product) else { return };
@@ -456,8 +454,8 @@ impl WorkerManager {
 		self.drain();
 	}
 
-	fn arm_deadline(&self, product: &ProductId, id: u64, generation: u64) {
-		let weak = self.weak.clone();
+	fn arm_deadline(self: &Arc<Self>, product: &ProductId, id: u64, generation: u64) {
+		let weak = Arc::downgrade(self);
 		let target = product.clone();
 		let after = self.ledger().startup_deadline;
 		let task = self.spawner.create_task(async move {
@@ -481,7 +479,7 @@ impl WorkerManager {
 	}
 
 	/// Replace a claimed worker after an update, preserving its consumers.
-	pub fn reload(&self, product: &ProductId) {
+	pub fn reload(self: &Arc<Self>, product: &ProductId) {
 		{
 			let mut ledger = self.ledger();
 			let Some(demand) = ledger.references.get_mut(product) else { return };
@@ -517,7 +515,7 @@ impl WorkerManager {
 
 	/// Install the engine once and deliver requests queued before installation.
 	#[must_use]
-	pub fn install_engine(&self, engine: Arc<dyn WorkerEngine>) -> bool {
+	pub fn install_engine(self: &Arc<Self>, engine: Arc<dyn WorkerEngine>) -> bool {
 		if self.engine.set(engine).is_err() {
 			return false;
 		}
@@ -526,7 +524,7 @@ impl WorkerManager {
 	}
 
 	/// Serialize engine calls without holding the ledger lock across a host callback.
-	fn drain(&self) {
+	fn drain(self: &Arc<Self>) {
 		let Some(engine) = self.engine.get() else { return };
 		{
 			let mut ledger = self.ledger();
@@ -549,7 +547,7 @@ impl WorkerManager {
 					if let Some(generation) = deadline {
 						self.arm_deadline(&product, id, generation);
 					}
-					let attempt = WorkerAttempt::new(product, id, self.weak.clone());
+					let attempt = WorkerAttempt::new(product, id, Arc::downgrade(self));
 					let launch = engine.start(attempt);
 					assert!(started.launch.set(launch).is_ok(), "a start returns one launch");
 				},

@@ -241,7 +241,7 @@ impl NativeTrUApiHostRuntime {
 		Ok(host)
 	}
 
-	fn workers(&self) -> &WorkerManager {
+	fn workers(&self) -> &Arc<WorkerManager> {
 		self.runtime.workers()
 	}
 

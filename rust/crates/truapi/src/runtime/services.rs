@@ -325,7 +325,7 @@ impl RuntimeServices {
 	}
 
 	/// The worker manager shared by host claims and core operations.
-	pub fn workers(&self) -> &WorkerManager {
+	pub fn workers(&self) -> &Arc<WorkerManager> {
 		&self.workers
 	}
 
