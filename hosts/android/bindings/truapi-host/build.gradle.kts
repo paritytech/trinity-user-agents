@@ -78,8 +78,9 @@ android.buildTypes.names.forEach { buildType ->
         }
         coreDir.resolve(path).also { if (!it.isFile) throw GradleException("$property names $it, which is not a file") }
     }
-    val descriptor = config.map { file ->
-        val name = (JsonSlurper().parse(file) as? Map<*, *>)?.get("name")
+    val configText = providers.fileContents(objects.fileProperty().fileProvider(config)).asText
+    val descriptor = config.zip(configText) { file, text ->
+        val name = (JsonSlurper().parseText(text) as? Map<*, *>)?.get("name")
         file.resolveSibling("$name.json").also {
             if (!it.isFile) throw GradleException("$file names $name, but $it is not a file")
         }
