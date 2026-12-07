@@ -73,20 +73,20 @@ public final class MaterialsFace {
         treeRevision += 1
     }
 
-    func model(at index: Int, childImagesLoaded: Bool) -> MaterialsNodeModel {
+    func model(at index: Int, childrenSettled: Bool) -> MaterialsNodeModel {
         let nodes = materials?.nodes ?? []
         return MaterialsNodeModel(
             node: nodes.indices.contains(index) ? nodes[index] : nil,
             context: context,
             compile: prepared[index]?.compile ?? .notStarted,
-            childImagesLoaded: childImagesLoaded
+            childrenSettled: childrenSettled
         )
     }
 
     /// The renderer for node `index`, once its image arguments loaded and its layers compiled, and only while the
     /// node draws them.
-    public func renderer(at index: Int, childImagesLoaded: Bool) -> MaterialStackRenderer? {
-        guard case .layers = model(at: index, childImagesLoaded: childImagesLoaded).draw else { return nil }
+    public func renderer(at index: Int, childrenSettled: Bool) -> MaterialStackRenderer? {
+        guard case .layers = model(at: index, childrenSettled: childrenSettled).draw else { return nil }
         return prepared[index]?.renderer
     }
 
@@ -204,7 +204,7 @@ private extension MaterialsFace {
         guard let resolution, let nodeCount = materials?.nodes.count else { return }
         for index in 0 ..< nodeCount where !reportedNodes.contains(index) {
             // A report never waits for images, so whether they loaded does not change it.
-            guard let report = model(at: index, childImagesLoaded: false).report else { continue }
+            guard let report = model(at: index, childrenSettled: false).report else { continue }
             reportedNodes.insert(index)
             resolution.report(node: UInt32(index), material: report.material, reason: report.reason)
             recordPlain(report)

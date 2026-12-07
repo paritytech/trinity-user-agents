@@ -191,10 +191,10 @@ async fn a_profile_location_rejects_invalid_usernames_even_without_a_gateway() {
 	let mut transport =
 		ProfileContracts { deployed: false, ..ProfileContracts::new(Ok(String::new())) };
 
-	assert!(matches!(
+	std::assert_matches!(
 		ProfileRecordLocation::resolve(&mut transport, "alice.1").await,
 		Err(PublicProfileError::InvalidUsername)
-	));
+	);
 }
 
 #[tokio::test]
@@ -233,11 +233,11 @@ async fn a_profile_failure_retains_the_contract_error_source() {
 		.unwrap_err();
 	let source = core::error::Error::source(&error).expect("dotNS error is retained");
 
-	assert!(matches!(
+	std::assert_matches!(
 		source.downcast_ref::<Box<DotnsError>>().map(Box::as_ref),
 		Some(DotnsError::TextRecord(DotnsCallError::View(EvmContractError::Reverted { detail })))
 			if detail == "profile unavailable"
-	));
+	);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -250,7 +250,7 @@ async fn a_profile_failure_retains_the_database_error_source() {
 	let error = profiles.next().await.unwrap().unwrap_err();
 	let source = core::error::Error::source(&error).expect("database error is retained");
 
-	assert!(matches!(source.downcast_ref::<DbError>(), Some(DbError::NotConfigured)));
+	std::assert_matches!(source.downcast_ref::<DbError>(), Some(DbError::NotConfigured));
 }
 
 #[tokio::test]

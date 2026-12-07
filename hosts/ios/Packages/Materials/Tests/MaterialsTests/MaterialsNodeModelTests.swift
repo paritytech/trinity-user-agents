@@ -19,7 +19,7 @@ struct MaterialsNodeModelTests {
             node: plainCase.node,
             context: plainCase.context,
             compile: plainCase.compile,
-            childImagesLoaded: plainCase.childImagesLoaded
+            childrenSettled: plainCase.childrenSettled
         )
 
         #expect(model.draw == .plain)
@@ -31,7 +31,7 @@ struct MaterialsNodeModelTests {
             node: .ready(layers: Self.layers),
             context: Self.pocket,
             compile: .ready,
-            childImagesLoaded: true
+            childrenSettled: true
         )
 
         #expect(model.draw == .layers(Self.layers))
@@ -43,7 +43,7 @@ struct MaterialsNodeModelTests {
         let node: NodeMaterials?
         let context: RenderContext
         let compile: MaterialsCompileState
-        let childImagesLoaded: Bool
+        let childrenSettled: Bool
         let report: MaterialsNodeModel.Report?
 
         static let all: [PlainCase] = [
@@ -52,7 +52,7 @@ struct MaterialsNodeModelTests {
                 node: .loading,
                 context: pocket,
                 compile: .notStarted,
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: nil
             ),
             PlainCase(
@@ -60,7 +60,7 @@ struct MaterialsNodeModelTests {
                 node: nil,
                 context: pocket,
                 compile: .notStarted,
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: nil
             ),
             PlainCase(
@@ -68,7 +68,7 @@ struct MaterialsNodeModelTests {
                 node: .ready(layers: layers),
                 context: pocket,
                 compile: .notStarted,
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: nil
             ),
             PlainCase(
@@ -76,7 +76,7 @@ struct MaterialsNodeModelTests {
                 node: .ready(layers: layers),
                 context: pocket,
                 compile: .failed(layer: 1),
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: MaterialsNodeModel.Report(material: layers[1].material, reason: .unsupported)
             ),
             PlainCase(
@@ -84,7 +84,7 @@ struct MaterialsNodeModelTests {
                 node: .ready(layers: layers),
                 context: pocket,
                 compile: .ready,
-                childImagesLoaded: false,
+                childrenSettled: false,
                 report: nil
             ),
             PlainCase(
@@ -92,7 +92,7 @@ struct MaterialsNodeModelTests {
                 node: .ready(layers: layers),
                 context: pocket,
                 compile: .imageFailed(layer: 1, reason: .notFound),
-                childImagesLoaded: false,
+                childrenSettled: false,
                 report: MaterialsNodeModel.Report(material: layers[1].material, reason: .notFound)
             ),
             PlainCase(
@@ -100,7 +100,7 @@ struct MaterialsNodeModelTests {
                 node: .ready(layers: layers),
                 context: pocket,
                 compile: .imageFailed(layer: 0, reason: .limitExceeded),
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: MaterialsNodeModel.Report(material: layers[0].material, reason: .limitExceeded)
             ),
             PlainCase(
@@ -108,7 +108,7 @@ struct MaterialsNodeModelTests {
                 node: .ready(layers: layers),
                 context: pocket,
                 compile: .overBudget,
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: MaterialsNodeModel.Report(material: nil, reason: .limitExceeded)
             ),
             PlainCase(
@@ -116,7 +116,7 @@ struct MaterialsNodeModelTests {
                 node: .plain(reason: .limitExceeded),
                 context: pocket,
                 compile: .overBudget,
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: nil
             ),
             PlainCase(
@@ -124,7 +124,7 @@ struct MaterialsNodeModelTests {
                 node: .plain(reason: .unsupported),
                 context: pocket,
                 compile: .failed(layer: 0),
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: nil
             ),
             PlainCase(
@@ -132,7 +132,7 @@ struct MaterialsNodeModelTests {
                 node: .ready(layers: layers),
                 context: .chatMessage(roomId: "room", messageId: "message", messageType: "widget"),
                 compile: .ready,
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: nil
             ),
             PlainCase(
@@ -140,7 +140,7 @@ struct MaterialsNodeModelTests {
                 node: .ready(layers: []),
                 context: pocket,
                 compile: .ready,
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: nil
             ),
             PlainCase(
@@ -148,7 +148,7 @@ struct MaterialsNodeModelTests {
                 node: .ready(layers: layers),
                 context: pocket,
                 compile: .failed(layer: 5),
-                childImagesLoaded: true,
+                childrenSettled: true,
                 report: MaterialsNodeModel.Report(material: nil, reason: .unsupported)
             )
         ]

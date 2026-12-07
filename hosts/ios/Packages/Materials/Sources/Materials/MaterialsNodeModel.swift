@@ -30,8 +30,8 @@ struct MaterialsNodeModel: Equatable {
 
     /// `node` is the core's state for this node, nil while the core has not named it. Only Pocket card faces
     /// draw layers; every other render context draws the node Plain. Layers wait for every image among the node's
-    /// children, `childImagesLoaded`, so they never draw over blank art.
-    init(node: NodeMaterials?, context: RenderContext, compile: MaterialsCompileState, childImagesLoaded: Bool) {
+    /// children, `childrenSettled`, so they never draw over blank art.
+    init(node: NodeMaterials?, context: RenderContext, compile: MaterialsCompileState, childrenSettled: Bool) {
         guard context.drawsMaterials, case let .ready(layers)? = node, !layers.isEmpty else {
             self.init(draw: .plain, report: nil)
             return
@@ -41,7 +41,7 @@ struct MaterialsNodeModel: Equatable {
         case .notStarted:
             self.init(draw: .plain, report: nil)
         case .ready:
-            self.init(draw: childImagesLoaded ? .layers(layers) : .plain, report: nil)
+            self.init(draw: childrenSettled ? .layers(layers) : .plain, report: nil)
         case let .failed(layer):
             self.init(draw: .plain, report: Report(layers: layers, failedLayer: layer, reason: .unsupported))
         case let .imageFailed(layer, reason):

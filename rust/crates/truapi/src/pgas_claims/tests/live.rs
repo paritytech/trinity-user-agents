@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// The person behind a mnemonic, with the chains its claims are built from.
-struct LivePerson {
+pub struct LivePerson {
 	entropy: RootEntropy,
 	network_suffix: Vec<u8>,
 	asset_hub: alloc::rpc::RpcClient,
@@ -42,14 +42,16 @@ struct LivePerson {
 	people: alloc::rpc::RpcClient,
 	people_metadata: alloc::extension::Metadata,
 	extrinsics: ExtrinsicService,
-	chain: ChainRuntime,
-	genesis: H256,
+	/// The one runtime over the stack's Asset Hub and People chain.
+	pub chain: ChainRuntime,
+	/// The Asset Hub's genesis.
+	pub genesis: H256,
 }
 
 impl LivePerson {
 	/// The person behind `entropy` on the Asset Hub and People chain of
 	/// `stack`, both reached through one chain runtime.
-	async fn connect(stack: &Descriptor, entropy: RootEntropy) -> Self {
+	pub async fn connect(stack: &Descriptor, entropy: RootEntropy) -> Self {
 		let asset_hub_chain = stack.chain("AssetHub").expect("the stack has an Asset Hub");
 		let people_chain = stack.chain("People").expect("the stack has a People chain");
 		let chain = live_chains([asset_hub_chain, people_chain]);
@@ -72,7 +74,7 @@ impl LivePerson {
 
 	/// The person's ring-VRF keys in each collection.
 	fn candidates(&self) -> [CollectionCandidate; 2] {
-		let suffix = std::str::from_utf8(&self.network_suffix).unwrap();
+		let suffix = str::from_utf8(&self.network_suffix).unwrap();
 		[
 			CollectionCandidate {
 				collection: PersonhoodCollection::People,
@@ -145,7 +147,7 @@ async fn settled_status(engine: &DurableTxEngine, id: DurableTxId) -> DurableTxS
 	};
 	let statuses = engine.observe_status(id).map(|read| read.unwrap().expect("the claim is kept"));
 	let mut settled = statuses.filter(|status| ready(!under_way(status)));
-	let first_settled = tokio::time::timeout(Duration::from_secs(180), settled.next());
+	let first_settled = tokio::time::timeout(Duration::from_mins(3), settled.next());
 	first_settled
 		.await
 		.expect("the claim settles in time")
@@ -185,11 +187,9 @@ async fn a_durable_claim_lands_on_asset_hub_and_the_engine_sees_it() {
 	let id = claims.claim(dest).await.unwrap();
 	let settled = settled_status(&engine, id).await;
 
-	assert!(
-		matches!(
-			settled,
-			DurableTxStatus::PendingSuccess { .. } | DurableTxStatus::FinalizedSuccess { .. }
-		),
+	std::assert_matches!(
+		settled,
+		DurableTxStatus::PendingSuccess { .. } | DurableTxStatus::FinalizedSuccess { .. },
 		"the claim reaches a block, got {settled:?}"
 	);
 

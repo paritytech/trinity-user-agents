@@ -52,21 +52,21 @@ struct MaterialsFaceTests {
         let original = try drawnLayer(material: 1)
 
         try await awaitChange(of: { harness.face.materials }) { resolution.push(drawing([original])) }
-        try await awaitUntil { harness.face.renderer(at: 0, childImagesLoaded: true) != nil }
-        let drawn = try #require(harness.face.renderer(at: 0, childImagesLoaded: true))
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) != nil }
+        let drawn = try #require(harness.face.renderer(at: 0, childrenSettled: true))
         #expect(harness.noiseSeeds.withLock { $0 } == [7])
 
         try await awaitChange(of: { harness.face.materials }) {
             resolution.push(drawing([original]))
             resolution.push(withPlainNodeAppended(drawing([original])))
         }
-        #expect(harness.face.renderer(at: 0, childImagesLoaded: true) === drawn)
+        #expect(harness.face.renderer(at: 0, childrenSettled: true) === drawn)
 
         let changed = try drawnLayer(material: 2)
         try await awaitChange(of: { harness.face.materials }) { resolution.push(drawing([changed])) }
-        #expect(harness.face.renderer(at: 0, childImagesLoaded: true) !== drawn)
-        try await awaitUntil { harness.face.renderer(at: 0, childImagesLoaded: true) != nil }
-        let redrawn = try #require(harness.face.renderer(at: 0, childImagesLoaded: true))
+        #expect(harness.face.renderer(at: 0, childrenSettled: true) !== drawn)
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) != nil }
+        let redrawn = try #require(harness.face.renderer(at: 0, childrenSettled: true))
         #expect(redrawn !== drawn)
     }
 
@@ -76,13 +76,13 @@ struct MaterialsFaceTests {
         let resolution = try harness.resolution(at: 0)
         let drawn = try drawnLayer(material: 1)
         try await awaitChange(of: { harness.face.materials }) { resolution.push(drawing([drawn])) }
-        try await awaitUntil { harness.face.renderer(at: 0, childImagesLoaded: true) != nil }
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) != nil }
 
         harness.face.fallBackOverBudget(at: 0)
         harness.face.fallBackOverBudget(at: 0)
 
         #expect(resolution.reports == [StubMaterialsResolution.Report(node: 0, material: nil, reason: .limitExceeded)])
-        #expect(harness.face.renderer(at: 0, childImagesLoaded: true) == nil)
+        #expect(harness.face.renderer(at: 0, childrenSettled: true) == nil)
     }
 
     @Test func aFaceOfLoadingAndPlainNodesMakesNoRendererAndAsksForNoNoise() async throws {
@@ -93,8 +93,8 @@ struct MaterialsFaceTests {
 
         try await awaitChange(of: { harness.face.materials }) { resolution.push(nodes) }
 
-        #expect(harness.face.renderer(at: 0, childImagesLoaded: true) == nil)
-        #expect(harness.face.renderer(at: 1, childImagesLoaded: true) == nil)
+        #expect(harness.face.renderer(at: 0, childrenSettled: true) == nil)
+        #expect(harness.face.renderer(at: 1, childrenSettled: true) == nil)
         #expect(harness.noiseSeeds.withLock { $0 }.isEmpty)
         #expect(resolution.reports.isEmpty)
     }

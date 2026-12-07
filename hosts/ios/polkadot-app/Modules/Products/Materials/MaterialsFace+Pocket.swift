@@ -31,10 +31,16 @@ extension MaterialsFace {
 extension MaterialsFace {
     /// Draws this face's Materials nodes for the widget view.
     var drawer: WidgetMaterialsDrawer {
-        WidgetMaterialsDrawer { [weak self] index, children, imagesLoaded in
+        WidgetMaterialsDrawer { [weak self] index, children, childrenState in
             guard let self else { return children }
             return AnyView(
-                MaterialsNodeView(index: index, children: children, childImagesLoaded: imagesLoaded, face: self)
+                MaterialsNodeView(
+                    index: index,
+                    children: children,
+                    childrenRevision: childrenState.revision,
+                    childrenSettled: childrenState.isSettled,
+                    face: self
+                )
             )
         }
     }

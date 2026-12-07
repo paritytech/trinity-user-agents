@@ -30,7 +30,7 @@ pub fn unlocked_wallet(
 		test_stack(network_suffix, [0; 32], [0; 32], [0xcc; 32]),
 		Spawner::for_test(),
 	);
-	let registry = RingVrfRegistryStore::new(services.platform.clone());
+	let registry = RingVrfRegistryStore::new(services.platform.clone(), services.stack());
 	let consent =
 		Arc::new(ProductConsent::new(services.platform.clone(), services.stack().clone()));
 	let ring_resolver = ChainRingResolver::new(services.chain.clone());
@@ -107,10 +107,10 @@ fn direct_signing_rejects_registry_public_key_mismatched_with_wallet() {
 	))
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		RingVrfError::Unknown { reason } if reason.contains("does not match the active wallet")
-	));
+	);
 }
 
 /// Every derivation keyed by a product id refuses an id the stack serves no

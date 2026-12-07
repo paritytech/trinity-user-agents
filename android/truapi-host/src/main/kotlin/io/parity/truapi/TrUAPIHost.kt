@@ -45,6 +45,7 @@ import uniffi.truapi.ResolvedMaterials
 import uniffi.truapi.MaterialFailure
 import uniffi.truapi.ChatRoom
 import uniffi.truapi.ChatRoomFooter
+import uniffi.truapi.HostRemindNextGameResponse
 import uniffi.truapi.HostChatActionSubscribeItem
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
@@ -111,8 +112,6 @@ import uniffi.truapi.WsBridgeStartException
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
-import uniffi.truapi.HostContactLookup
-import uniffi.truapi.HostContactMatches
 import uniffi.truapi.HostContactPick
 import uniffi.truapi.HostContactUsernames
 import uniffi.truapi.NativeContactsCallbacks
@@ -551,23 +550,25 @@ interface ChatHostBridge {
  * hosts without one pass nothing.
  *
  * The host holds one reminder per product: a schedule replaces the reminder
- * the same product already holds. The core asks for no per-product consent;
- * the host asks the OS for what it needs, rings an alarm where the OS allows
- * one and delivers a notification otherwise, may add the game to the
- * calendar, keeps the reminder across app kill and reboot, and drops it once
- * the game starts.
+ * the same product already holds. The core asks for no per-product consent.
+ * On every schedule the host asks the OS for the permission that delivers
+ * the reminder on that device and then for the calendar, adds the game to
+ * the calendar whatever the lead time, keeps the reminder across app kill
+ * and reboot, and drops it once the game starts.
  *
  * Threading: both calls suspend, so an implementation may switch to its own
  * dispatcher to answer; implementations must be safe to enter concurrently.
  */
 interface GameHostBridge {
     /**
-     * Hold [startsAt] (Unix milliseconds, UTC) as this product's reminder, replacing any it holds.
-     * Any exception, including an OS that allows neither alarms nor notifications, reaches the
-     * product as a host failure carrying its reason.
+     * Hold [startsAt] (Unix milliseconds, UTC) as the reminder of this product, replacing any it
+     * holds, and return what the OS said about each permission the host consulted. Any exception,
+     * including a refused calendar or a refused permission that delivers the reminder, reaches
+     * the product as a host failure carrying its reason. When the schedule fails, the host drops
+     * the reminder this product held.
      */
     @Throws(HostRejection::class)
-    suspend fun scheduleReminder(startsAt: ULong)
+    suspend fun scheduleReminder(startsAt: ULong): HostRemindNextGameResponse
 
     /** Drop this product's reminder. Dropping none succeeds. */
     @Throws(HostRejection::class)
@@ -802,22 +803,11 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
  * belongs to the host and not to any one product. A runtime without one
  * answers `contacts.pick` with `Unsupported`.
  *
- * No account reaches a product, and the accounts on the list never reach the
- * core: it asks only about the handles a transaction names, and the picker
- * returns the one person the user chose. Usernames reach the core only through
- * [contactUsernames], for the game product. Omit the contacts the
- * user has blocked, from all three.
+ * No account reaches a product: the picker returns the one person the user
+ * chose. Usernames reach the core only through [contactUsernames], for the game
+ * product. Omit the contacts the user has blocked, from both.
  */
 interface ContactsHostBridge {
-    /**
-     * Resolve [HostContactLookup.handles] to contacts: one entry per handle, in
-     * order, `null` where none matches. A contact's handle is BLAKE2b-256 keyed
-     * with [HostContactLookup.handleKey] over its 32-byte account. Runs inline,
-     * so answer from what is already in hand.
-     */
-    @Throws(HostRejection::class)
-    fun contacts(lookup: HostContactLookup): HostContactMatches
-
     /**
      * Present the picker on behalf of [productId] and report what the user
      * did. With no contacts, answer [HostContactPick.NoContacts] instead of
@@ -838,9 +828,6 @@ interface ContactsHostBridge {
 }
 
 private class ContactsCallbackAdapter(private val bridge: ContactsHostBridge) : NativeContactsCallbacks {
-    override fun contacts(lookup: HostContactLookup): HostContactMatches =
-        withHostRejection { bridge.contacts(lookup) }
-
     override suspend fun pickContact(productId: ProductId): HostContactPick =
         withHostRejection { bridge.pickContact(productId) }
 
@@ -1170,14 +1157,6 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         val adapter = ScannerCallbackAdapter(scanner)
         scannerRetainer = adapter
         return inner.setScannerCallbacks(adapter)
-    }
-
-    /**
-     * Tell the core the host's contacts changed. Call it whenever a contact is
-     * removed or blocked, so a contact handle the core cached stops resolving.
-     */
-    fun notifyContactsChanged() {
-        inner.notifyContactsChanged()
     }
 
     // Co-owns the funding adapter for as long as the runtime holds it.

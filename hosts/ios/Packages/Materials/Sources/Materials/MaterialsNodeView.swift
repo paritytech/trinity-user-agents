@@ -29,22 +29,24 @@ private struct MaterialsScrollVisibility: ViewModifier {
 }
 
 /// One Materials node: its children, and while its layers are ready, the layers drawn over a snapshot of them.
-/// Nothing is snapshotted until every image among the children has loaded or failed, which is when the children
-/// draw them all on their first draw, the one a snapshot takes.
+/// A new snapshot is taken whenever the children's pictures change, which `childrenRevision` counts. Layers wait
+/// until no image among the children is loading, `childrenSettled`, so the snapshot shows every image.
 public struct MaterialsNodeView: View {
     let index: Int
     let children: AnyView
-    let childImagesLoaded: Bool
+    let childrenRevision: Int
+    let childrenSettled: Bool
     let face: MaterialsFace
 
     @State private var size: CGSize = .zero
     @Environment(\.displayScale) private var displayScale
     @Environment(\.materialsVisible) private var isVisible
 
-    public init(index: Int, children: AnyView, childImagesLoaded: Bool, face: MaterialsFace) {
+    public init(index: Int, children: AnyView, childrenRevision: Int, childrenSettled: Bool, face: MaterialsFace) {
         self.index = index
         self.children = children
-        self.childImagesLoaded = childImagesLoaded
+        self.childrenRevision = childrenRevision
+        self.childrenSettled = childrenSettled
         self.face = face
     }
 
@@ -57,9 +59,10 @@ public struct MaterialsNodeView: View {
     }
 }
 
-/// What a Base was snapshotted for. A new tree, size or renderer takes a new one.
+/// What a Base was snapshotted for. A new tree, new children pictures, size or renderer takes a new one.
 private struct BaseKey: Equatable {
     let treeRevision: Int
+    let childrenRevision: Int
     let size: CGSize
     let renderer: ObjectIdentifier?
     let baseRequests: Int
@@ -67,13 +70,14 @@ private struct BaseKey: Equatable {
 
 private extension MaterialsNodeView {
     var renderer: MaterialStackRenderer? {
-        face.renderer(at: index, childImagesLoaded: childImagesLoaded)
+        face.renderer(at: index, childrenSettled: childrenSettled)
     }
 
     var currentBaseKey: BaseKey {
         let renderer = renderer
         return BaseKey(
             treeRevision: face.treeRevision,
+            childrenRevision: childrenRevision,
             size: size,
             renderer: renderer.map(ObjectIdentifier.init),
             baseRequests: renderer?.baseRequests ?? 0
