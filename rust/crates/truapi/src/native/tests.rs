@@ -622,6 +622,37 @@ pub fn native_execution_config(
 	ProductExecutionConfig { product_id: ProductId::for_test(product_id), execution_kind }
 }
 
+/// A host runtime on `config` that reports to `callbacks`.
+pub fn native_host_runtime(
+	callbacks: Arc<dyn HostCallbacks>,
+	config: HostRuntimeConfig,
+) -> Arc<NativeTrUApiHostRuntime> {
+	NativeTrUApiHostRuntime::with_runtime_config(callbacks, config)
+		.expect("host runtime config should be valid")
+}
+
+/// An App execution of `product_id` on `host`, with no Chat or game adapter.
+pub fn open_app(
+	host: &NativeTrUApiHostRuntime,
+	callbacks: Arc<dyn HostCallbacks>,
+	product_id: &str,
+) -> Arc<NativeProductExecution> {
+	let config = native_execution_config(product_id, ExecutableKind::App);
+	host.open_product_execution(callbacks, None, None, config)
+		.expect("open app execution")
+}
+
+/// A Widget execution of `product_id` on `host`, with no Chat or game adapter.
+pub fn open_widget(
+	host: &NativeTrUApiHostRuntime,
+	callbacks: Arc<dyn HostCallbacks>,
+	product_id: &str,
+) -> Arc<NativeProductExecution> {
+	let config = native_execution_config(product_id, ExecutableKind::Widget);
+	host.open_product_execution(callbacks, None, None, config)
+		.expect("open widget execution")
+}
+
 pub fn native_product_execution(
 	callbacks: Arc<dyn HostCallbacks>,
 	product_id: &str,
@@ -629,15 +660,8 @@ pub fn native_product_execution(
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
-		.expect("host runtime config should be valid");
-	host.open_product_execution(
-		callbacks,
-		None,
-		None,
-		native_execution_config(product_id, ExecutableKind::App),
-	)
-	.expect("product execution config should be valid")
+	let host = native_host_runtime(callbacks.clone(), config);
+	open_app(&host, callbacks, product_id)
 }
 
 /// A deeplink that is not hex at all, and one that is hex but not a
@@ -830,11 +854,7 @@ fn a_paired_device_reaches_the_host_callbacks() {
 #[test]
 fn process_runtime_counts_worker_references_per_product() {
 	let callbacks = Arc::new(EventCallbacks::new());
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
+	let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 	let product = || ProductId::for_test("shared.dot");
 
 	let first = host.claim_worker(product());
@@ -914,8 +934,7 @@ fn a_handed_over_device_key_is_adopted_before_the_session_activates() {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let config =
 		HostRuntimeConfig { device_encryption_key: Some([9; 32]), ..native_host_runtime_config() };
-	let host = NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
-		.expect("host runtime config should be valid");
+	let host = native_host_runtime(callbacks.clone(), config);
 
 	let first_connected_key = callbacks
 		.auth_states
@@ -953,9 +972,7 @@ fn the_runtime_pins_humanity_on_the_network_of_the_stack_it_runs() {
 	config.stack = native_bundled_stack(&crate::test_support::test_descriptor(
 		"testnet", [0xa2; 32], [0xbb; 32], [0xcc; 32],
 	));
-	let host =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 	let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
 
 	let _subscription = host.observe_pocket_cards(recorder.clone());
@@ -974,9 +991,7 @@ fn the_runtime_pins_humanity_on_the_network_of_the_stack_it_runs() {
 fn native_chat_entrypoint_is_unsupported_without_an_adapter() {
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = Some(vec![7; 32]);
-	let host =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 	let execution = host
 		.open_product_execution(
 			Arc::new(EventCallbacks::new()),
@@ -2035,11 +2050,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 			.clone()
 	};
 
-	let first = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		config.clone(),
-	)
-	.expect("host runtime config should be valid");
+	let first = native_host_runtime(Arc::new(EventCallbacks::new()), config.clone());
 	assert!(
 		first.set_stack_callbacks(Arc::new(published)),
 		"a fresh runtime has no stack callbacks yet, so this install is the first"
@@ -2047,9 +2058,7 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 	let at_start = next_status();
 	let after_fetch = next_status();
 	drop(first);
-	let rebuilt =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
+	let rebuilt = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 
 	let rebuilt_status = rebuilt.stack_status();
 	assert_eq!(
@@ -2746,14 +2755,7 @@ fn closing_an_execution_releases_its_callbacks_while_the_host_lives() {
 	let host = native_host_runtime_no_session();
 	let callbacks = Arc::new(EventCallbacks::new());
 	let weak_callbacks = Arc::downgrade(&callbacks);
-	let execution = host
-		.open_product_execution(
-			callbacks,
-			None,
-			None,
-			native_execution_config("first.dot", ExecutableKind::App),
-		)
-		.expect("open execution");
+	let execution = open_app(&host, callbacks, "first.dot");
 	execution.start_ws_bridge(0).expect("start bridge");
 
 	execution.shutdown();
@@ -2780,11 +2782,7 @@ fn starting_a_host_proves_the_core_log_channel_reaches_it() {
 	let mut last = Vec::new();
 	for _ in 0..8 {
 		let callbacks = Arc::new(EventCallbacks::new());
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			callbacks.clone(),
-			native_host_runtime_config(),
-		)
-		.expect("create host");
+		let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 		let seen = callbacks.logs.lock().expect("logs mutex poisoned").clone();
 		drop(host);
 		if seen.iter().any(|(marker, _)| marker == "truapi.core.started") {
@@ -2802,11 +2800,7 @@ fn starting_a_host_proves_the_core_log_channel_reaches_it() {
 fn the_core_log_sink_does_not_retain_a_dropped_host() {
 	let callbacks = Arc::new(EventCallbacks::new());
 	let weak = Arc::downgrade(&callbacks);
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-	)
-	.expect("create host");
+	let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 
 	drop(host);
 	drop(callbacks);
@@ -2825,11 +2819,7 @@ fn the_core_log_sink_does_not_retain_a_dropped_host() {
 #[test]
 fn a_failed_host_start_leaves_the_running_host_logging() {
 	let callbacks = Arc::new(EventCallbacks::new());
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks.clone(),
-		native_host_runtime_config(),
-	)
-	.expect("create host");
+	let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
 
 	let mut doomed = native_host_runtime_config();
 	doomed.database_directory = "/truapi-probe-that-cannot-be-opened".to_string();
@@ -2854,20 +2844,9 @@ fn bridge_logs_follow_the_host_and_authenticated_execution() {
 		Arc::new(EventCallbacks::new()),
 		Arc::new(EventCallbacks::new()),
 	];
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		callbacks[0].clone(),
-		native_host_runtime_config(),
-	)
-	.expect("create host");
-	let executions = [(1, "first.dot"), (2, "second.dot")].map(|(index, product_id)| {
-		host.open_product_execution(
-			callbacks[index].clone(),
-			None,
-			None,
-			native_execution_config(product_id, ExecutableKind::App),
-		)
-		.expect("open execution")
-	});
+	let host = native_host_runtime(callbacks[0].clone(), native_host_runtime_config());
+	let executions = [(1, "first.dot"), (2, "second.dot")]
+		.map(|(index, product_id)| open_app(&host, callbacks[index].clone(), product_id));
 	executions[0].start_ws_bridge(0).expect("start first");
 	let endpoint = executions[1].start_ws_bridge(0).expect("start second");
 	let client = tokio::runtime::Builder::new_current_thread()
@@ -2927,19 +2906,8 @@ fn two_executions_share_one_bridge_through_the_native_api() {
 
 	use crate::frame::{Payload, ProtocolMessage, request_ids};
 
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
-	let app = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::new()),
-			None,
-			None,
-			native_execution_config("shared.dot", ExecutableKind::App),
-		)
-		.expect("App execution should open");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
+	let app = open_app(&host, Arc::new(EventCallbacks::new()), "shared.dot");
 	let chat_host = Arc::new(EventCallbacks::new());
 	let chat = host
 		.open_product_execution(
@@ -3041,8 +3009,7 @@ pub fn native_host_runtime_no_session() -> Arc<NativeTrUApiHostRuntime> {
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-		.expect("host runtime config should be valid")
+	native_host_runtime(Arc::new(EventCallbacks::new()), config)
 }
 
 #[test]
@@ -3065,11 +3032,8 @@ fn native_sso_binding_verifies_transport_and_retains_its_activation() {
 			.is_err()
 	);
 	for replacement in [vec![8; 32], entropy.to_vec()] {
-		let runtime = NativeTrUApiHostRuntime::with_runtime_config(
-			Arc::new(EventCallbacks::new()),
-			native_host_runtime_config(),
-		)
-		.unwrap();
+		let runtime =
+			native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 		assert_eq!(
 			(
 				runtime.open_sso_service([0; 32], encryption).is_err(),
@@ -3211,11 +3175,8 @@ fn native_remote_authorization_uses_the_execution_permission_callback() {
 		(Ok(PermissionDecision::Deny), false),
 		(Err(HostRejection::Rejected { reason: "permission UI unavailable".to_string() }), false),
 	] {
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			Arc::new(EventCallbacks::new()),
-			native_host_runtime_config(),
-		)
-		.unwrap();
+		let host =
+			native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 		let callbacks =
 			Arc::new(EventCallbacks { remote_permission_result: answer, ..EventCallbacks::new() });
 		let execution = host
@@ -3281,20 +3242,8 @@ fn native_remote_authorization_reuses_stored_product_decisions() {
 			remote_permission_result: Ok(decision),
 			..EventCallbacks::new()
 		});
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			callbacks.clone(),
-			native_host_runtime_config(),
-		)
-		.unwrap();
-		let open = |product_id| {
-			host.open_product_execution(
-				callbacks.clone(),
-				None,
-				None,
-				native_execution_config(product_id, ExecutableKind::App),
-			)
-			.unwrap()
-		};
+		let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
+		let open = |product_id| open_app(&host, callbacks.clone(), product_id);
 		let first_execution = open("fetch.dot");
 		let next_execution = open("fetch.dot");
 		let other_product = open("other.dot");
@@ -3330,19 +3279,8 @@ fn native_remote_authorization_rejects_closed_and_closing_executions() {
 			remote_permission_reply: Mutex::new(Some(response)),
 			..EventCallbacks::new()
 		});
-		let host = NativeTrUApiHostRuntime::with_runtime_config(
-			callbacks.clone(),
-			native_host_runtime_config(),
-		)
-		.unwrap();
-		let execution = host
-			.open_product_execution(
-				callbacks.clone(),
-				None,
-				None,
-				native_execution_config("fetch.dot", ExecutableKind::App),
-			)
-			.unwrap();
+		let host = native_host_runtime(callbacks.clone(), native_host_runtime_config());
+		let execution = open_app(&host, callbacks.clone(), "fetch.dot");
 		futures::executor::block_on(async {
 			let request =
 				execution.authorize_remote_permission(truapi::latest::RemotePermissionRequest {
@@ -3374,19 +3312,12 @@ fn native_remote_authorization_rejects_closed_and_closing_executions() {
 /// would silently answer from the wrong object.
 #[test]
 fn a_native_status_read_follows_the_os_gate() {
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
-	let execution = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::refusing(v01::HostDevicePermissionRequest::Camera)),
-			None,
-			None,
-			native_execution_config("gated.dot", ExecutableKind::App),
-		)
-		.expect("execution should open");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
+	let execution = open_app(
+		&host,
+		Arc::new(EventCallbacks::refusing(v01::HostDevicePermissionRequest::Camera)),
+		"gated.dot",
+	);
 
 	let camera = futures::executor::block_on(execution.permission_authorization_status(
 		PermissionAuthorizationRequest::Device(v01::HostDevicePermissionRequest::Camera),
@@ -3739,9 +3670,7 @@ fn the_host_reads_back_what_the_core_says_changed() {
 	use super::funding_feed::FundingChangeKind;
 	let config = native_host_runtime_config();
 	let database_directory = config.database_directory.clone();
-	let host =
-		NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
-			.expect("host runtime config should be valid");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 	let funding = Arc::new(RecordingNativeFunding::default());
 	assert!(funding.host.set(Arc::downgrade(&host)).is_ok());
 	assert!(host.set_funding_callbacks(funding.clone()));
@@ -3795,11 +3724,7 @@ fn the_host_reads_back_what_the_core_says_changed() {
 #[test]
 fn providers_change_is_announced_only_when_the_list_changes() {
 	use super::funding_feed::FundingChangeKind;
-	let host = NativeTrUApiHostRuntime::with_runtime_config(
-		Arc::new(EventCallbacks::new()),
-		native_host_runtime_config(),
-	)
-	.expect("host runtime config should be valid");
+	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
 	let funding = Arc::new(RecordingNativeFunding::default());
 	assert!(host.set_funding_callbacks(funding.clone()));
 	let configure = |names: &[&str]| {
