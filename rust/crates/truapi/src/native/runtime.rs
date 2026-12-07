@@ -17,7 +17,7 @@ use crate::{
 	time::{RealTimer, SystemClock},
 };
 use futures::StreamExt;
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::{Compact, Decode, Encode};
 use truapi::{Bytes32, latest, v01, versioned::IntoLatest};
 
 use super::{
@@ -169,9 +169,9 @@ impl NativeTrUApiHostRuntime {
 		let executor = shared_native_executor().map_err(|err| {
 			NativeRuntimeConfigError::RuntimeUnavailable { reason: err.to_string() }
 		})?;
-		futures::executor::block_on(retire_legacy_media_permission_rows(callbacks.as_ref()))
+		futures::executor::block_on(migrate_permission_storage(callbacks.as_ref()))
 			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
-				reason: format!("could not migrate Calling permissions: {err}"),
+				reason: format!("could not migrate native permissions: {err}"),
 			})?;
 		let directory = &runtime_config.database_directory;
 		let unavailable =
@@ -407,7 +407,9 @@ impl NativeTrUApiHostRuntime {
 			.core_storage_keys()
 			.await?
 			.into_iter()
-			.filter(|encoded| encoded != super::MEDIA_PERMISSION_MIGRATION_KEY)
+			// PermissionAuthorization is tag 2. Raw migration checkpoints and
+			// other storage families do not belong in the permission listing.
+			.filter(|encoded| encoded.first() == Some(&2))
 			.map(|encoded| {
 				let mut input = encoded.as_slice();
 				let key = crate::platform::CoreStorageKey::decode(&mut input).map_err(|_| {
@@ -447,13 +449,19 @@ impl NativeTrUApiHostRuntime {
 	}
 }
 
+async fn migrate_permission_storage(callbacks: &dyn HostCallbacks) -> Result<(), HostRejection> {
+	// Serialize startup migrations before any new permission decisions are accepted.
+	static MIGRATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+	let _migration = MIGRATION.lock().await;
+	migrate_chat_authority_permissions(callbacks).await?;
+	retire_legacy_media_permission_rows(callbacks).await
+}
+
 async fn retire_legacy_media_permission_rows(
 	callbacks: &dyn HostCallbacks,
 ) -> Result<(), HostRejection> {
 	use super::{MEDIA_PERMISSION_MIGRATION_KEY, is_retired_media_permission_key};
 
-	static MIGRATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-	let _migration = MIGRATION.lock().await;
 	if callbacks.core_storage_read(MEDIA_PERMISSION_MIGRATION_KEY.to_vec()).await?.is_some() {
 		return Ok(());
 	}
@@ -463,6 +471,86 @@ async fn retire_legacy_media_permission_rows(
 		}
 	}
 	callbacks.core_storage_write(MEDIA_PERMISSION_MIGRATION_KEY.to_vec(), vec![1]).await
+}
+
+/// Raw checkpoint key for the one-time migration of pre-0.33 Chat consent.
+pub const CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY: &[u8] = b"chat-authority-permission-tags/v033";
+const CHAT_AUTHORITY_TAG: u8 = 9;
+const INVALID_DEPLOYED_CHAT_DECISION: &str = "invalid deployed Chat authority decision";
+
+fn is_deployed_chat_authority_key(encoded: &[u8]) -> bool {
+	// #1217 stored PermissionAuthorization (2), a SCALE string, then the
+	// unit ChatAuthority (4). A 0.33 CrossProductSignature has a required
+	// target string and signature kind after the 4, so never admit a tail.
+	let [2, encoded_scope @ .., 4] = encoded else {
+		return false;
+	};
+	let mut scope = encoded_scope;
+	let Ok(Compact(len)) = Compact::<u32>::decode(&mut scope) else {
+		return false;
+	};
+	scope.len() == len as usize && std::str::from_utf8(scope).is_ok()
+}
+
+fn is_deployed_chat_decision(value: &[u8]) -> bool {
+	matches!(value, [0] | [1] | [2])
+}
+
+/// Migrate a raw, lock-held storage snapshot before an atomic checkpoint.
+///
+/// Returns whether to persist the snapshot. An invalid deployed decision
+/// leaves the entire snapshot and its migration marker untouched.
+pub fn migrate_chat_authority_storage_map(
+	values: &mut HashMap<Vec<u8>, Vec<u8>>,
+) -> Result<bool, &'static str> {
+	if values.contains_key(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY) {
+		return Ok(false);
+	}
+	let mut legacy = Vec::new();
+	for (key, value) in values.iter() {
+		if is_deployed_chat_authority_key(key) {
+			if !is_deployed_chat_decision(value) {
+				return Err(INVALID_DEPLOYED_CHAT_DECISION);
+			}
+			legacy.push(key.clone());
+		}
+	}
+	for mut key in legacy {
+		let value = values.remove(&key).expect("key was collected from this snapshot");
+		let tag = key.len() - 1;
+		key[tag] = CHAT_AUTHORITY_TAG;
+		values.entry(key).or_insert(value);
+	}
+	values.insert(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY.to_vec(), vec![1]);
+	Ok(true)
+}
+
+async fn migrate_chat_authority_permissions(
+	callbacks: &dyn HostCallbacks,
+) -> Result<(), HostRejection> {
+	if callbacks.core_storage_read(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY.to_vec()).await?.is_some() {
+		return Ok(());
+	}
+	for key in callbacks.core_storage_keys().await? {
+		if !is_deployed_chat_authority_key(&key) {
+			continue;
+		}
+		let Some(value) = callbacks.core_storage_read(key.clone()).await? else {
+			continue;
+		};
+		if !is_deployed_chat_decision(&value) {
+			return Err(HostRejection::Rejected { reason: INVALID_DEPLOYED_CHAT_DECISION.into() });
+		}
+		let mut canonical = key.clone();
+		canonical[key.len() - 1] = CHAT_AUTHORITY_TAG;
+		// Copy before deleting. On a retry, or if a newer decision already
+		// exists, keep the canonical row, including a denial or reset.
+		if callbacks.core_storage_read(canonical.clone()).await?.is_none() {
+			callbacks.core_storage_write(canonical, value).await?;
+		}
+		callbacks.core_storage_clear(key).await?;
+	}
+	callbacks.core_storage_write(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY.to_vec(), vec![1]).await
 }
 
 /// A refused pairing call on the signing host's responder side.

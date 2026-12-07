@@ -9,7 +9,7 @@
 use std::{
 	collections::HashMap,
 	fs,
-	io::{IsTerminal, Write},
+	io::{self, IsTerminal, Write},
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex, Weak,
@@ -27,7 +27,10 @@ use tokio::{
 };
 use truapi::{
 	BulletinLookup, latest as api,
-	native::{MEDIA_PERMISSION_MIGRATION_KEY, is_retired_media_permission_key},
+	native::{
+		CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY, MEDIA_PERMISSION_MIGRATION_KEY,
+		is_retired_media_permission_key, migrate_chat_authority_storage_map,
+	},
 	platform::{
 		AuthState, ChainProvider, CoreStorage, CoreStorageKey, CreateTransactionReview,
 		DevicePermissionStatus, Features, HopProvider, JsonRpcConnection, LocaleHost,
@@ -87,9 +90,6 @@ pub enum StorageError {
 	/// A persisted store could not be read or decoded.
 	#[display("read {}", path.display())]
 	Read { path: PathBuf, source: std::io::Error },
-	/// The sidecar lock could not be acquired.
-	#[display("lock {}", path.display())]
-	Lock { path: PathBuf, source: std::io::Error },
 	/// An observer could not identify the underlying store.
 	#[display("resolve storage namespace {}", path.display())]
 	ResolveNamespace { path: PathBuf, source: std::io::Error },
@@ -116,23 +116,29 @@ pub enum StorageError {
 	#[cfg(unix)]
 	#[display("sync storage dir {}", path.display())]
 	SyncDirectory { path: PathBuf, source: std::io::Error },
+	/// The advisory lock for the core storage snapshot could not be acquired.
+	#[display("lock core storage {}", path.display())]
+	LockCoreStorage { path: PathBuf, source: io::Error },
+	/// A connected pairing user's storage failed to mount.
+	#[display("pairing session storage could not be opened")]
+	PairingStorageUnavailable,
 }
 
 impl std::error::Error for StorageError {
 	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
 		match self {
-			Self::MissingParent { .. } => None,
+			Self::MissingParent { .. } | Self::PairingStorageUnavailable => None,
 			Self::Serialize(source) => std::error::Error::source(source),
 			Self::CreateStorageDirectory { source } |
 			Self::CreateProductDirectory { source, .. } |
 			Self::Create { source, .. } |
 			Self::Read { source, .. } |
-			Self::Lock { source, .. } |
 			Self::ResolveNamespace { source, .. } |
 			Self::Write { source, .. } |
 			Self::Sync { source, .. } |
 			Self::Remove { source, .. } |
 			Self::Persist { source, .. } |
+			Self::LockCoreStorage { source, .. } |
 			Self::RecordNavigation { source, .. } => Some(source),
 			#[cfg(windows)]
 			Self::Replace { source, .. } => Some(source),
@@ -198,6 +204,17 @@ impl CliStoragePaths {
 	}
 }
 
+struct UserCoreStorage {
+	path: Option<PathBuf>,
+	available: bool,
+}
+
+impl UserCoreStorage {
+	fn require_available(&self) -> Result<(), StorageError> {
+		if self.available { Ok(()) } else { Err(StorageError::PairingStorageUnavailable) }
+	}
+}
+
 /// Headless-host platform shared by both roles.
 pub struct CliPlatform {
 	chain: Arc<CliChainProvider>,
@@ -210,7 +227,8 @@ pub struct CliPlatform {
 	memory_core_storage: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
 	core_storage_changes: Mutex<Vec<mpsc::UnboundedSender<CoreStorageChange>>>,
 	product_storage_dir: Mutex<Option<PathBuf>>,
-	core_storage_path: Mutex<Option<PathBuf>>,
+	user_core_storage: Mutex<UserCoreStorage>,
+	core_storage_lock_path: Option<PathBuf>,
 	/// Device-scoped keys outlive changes to the active pairing namespace.
 	device_storage_path: Option<PathBuf>,
 	state_dir: Mutex<Option<PathBuf>>,
@@ -266,6 +284,11 @@ impl CliPlatform {
 			.unwrap_or((None, None));
 		let product_storage =
 			product_storage_dir.as_deref().map(load_product_storage).unwrap_or_default();
+		let core_storage_lock_path = storage.as_ref().map(|paths| {
+			paths.pairing_scope.as_ref()
+				.map_or(&paths.state_dir, |scope| &scope.bootstrap_dir)
+				.join("core-storage.lock")
+		});
 		// Anchored to the role-level bootstrap directory rather than the active
 		// user's, so switching users keeps this install's device identity.
 		let device_storage_path = storage.as_ref().map(|paths| {
@@ -294,7 +317,8 @@ impl CliPlatform {
 			memory_core_storage: Mutex::new(HashMap::new()),
 			core_storage_changes: Mutex::new(Vec::new()),
 			product_storage_dir: Mutex::new(product_storage_dir),
-			core_storage_path: Mutex::new(core_storage_path),
+			user_core_storage: Mutex::new(UserCoreStorage { path: core_storage_path, available: true }),
+			core_storage_lock_path,
 			device_storage_path,
 			state_dir: Mutex::new(storage.as_ref().map(|paths| paths.state_dir.clone())),
 			pairing_scope: storage.and_then(|paths| paths.pairing_scope),
@@ -374,13 +398,21 @@ impl CliPlatform {
 		operation: impl FnOnce(&mut HashMap<Vec<u8>, Vec<u8>>) -> (R, bool),
 	) -> Result<R, StorageError> {
 		let (result, notification) = {
-			let user_path = self.core_storage_path.lock().expect("core storage path mutex poisoned");
+			let location = self.user_core_storage.lock().expect("user core storage mutex poisoned");
 			let device = Self::is_device_scoped(key);
-			let path = if device { self.device_storage_path.as_deref() } else { user_path.as_deref() };
+			let path = if device {
+				self.device_storage_path.as_deref()
+			} else {
+				location.require_available()?;
+				location.path.as_deref()
+			};
 			if let Some(path) = path {
-				let _file_lock = lock_core_storage_file(path)?;
-				let mut values = read_hex_key_map(path)?;
-				let migrated = !device && retire_media_permission_keys(&mut values);
+				let _file_lock = self.lock_core_storage_file()?;
+				let (mut values, migrated) = if device {
+					(read_hex_key_map(path)?, false)
+				} else {
+					read_migrated_core_storage(path)?
+				};
 				let (result, changed) = operation(&mut values);
 				let notification = (notify && changed)
 					.then(|| self.storage_namespace(Some(path)))
@@ -418,8 +450,9 @@ impl CliPlatform {
 		if Self::is_device_scoped(key) {
 			return self.storage_namespace(self.device_storage_path.as_deref());
 		}
-		let path = self.core_storage_path.lock().expect("core storage path mutex poisoned");
-		self.storage_namespace(path.as_deref())
+		let location = self.user_core_storage.lock().expect("user core storage mutex poisoned");
+		location.require_available()?;
+		self.storage_namespace(location.path.as_deref())
 	}
 
 	pub fn matches_core_storage_change(&self, change: &CoreStorageChange) -> Result<bool, StorageError> {
@@ -453,9 +486,22 @@ impl CliPlatform {
 		receiver
 	}
 
+	/// Lock a stable sidecar shared by stores in this role, even during a user switch.
+	fn lock_core_storage_file(&self) -> Result<fs::File, StorageError> {
+		let path = self.core_storage_lock_path.as_deref().expect("persistent core storage lock path");
+		fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)
+			.and_then(|file| {
+				fs2::FileExt::lock_exclusive(&file)?;
+				Ok(file)
+			})
+			.map_err(|source| StorageError::LockCoreStorage { path: path.to_owned(), source })
+	}
+
 	/// Current identity-owned state directory (or the pairing bootstrap before
 	/// a user has connected).
 	pub fn state_dir(&self) -> Option<PathBuf> {
+		let location = self.user_core_storage.lock().expect("user core storage mutex poisoned");
+		location.require_available().ok()?;
 		self.state_dir.lock().expect("state path mutex poisoned").clone()
 	}
 
@@ -475,13 +521,20 @@ impl CliPlatform {
 		let Some(scope) = &self.pairing_scope else {
 			return Ok(());
 		};
-		let mut current_path = self.core_storage_path.lock().expect("core storage path mutex poisoned");
 		let user_id = pairing_storage_name(user_id);
 		let user_id = user_id.as_ref();
 		let target_state = scope.network_dir.join(format!("{user_id}_pairing_host"));
+		let mut location = self.user_core_storage.lock().expect("user core storage mutex poisoned");
 		let current_state = self.state_dir.lock().expect("state path mutex poisoned").clone();
-		if current_state.as_ref() == Some(&target_state) {
+		let already_mounted = current_state.as_ref() == Some(&target_state);
+		// Never serve the previous user's decisions if the new file cannot be migrated.
+		if !already_mounted {
+			location.available = false;
+		}
+		let _file_lock = self.lock_core_storage_file()?;
+		if already_mounted {
 			persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
+			location.available = true;
 			return Ok(());
 		}
 
@@ -500,38 +553,38 @@ impl CliPlatform {
 			CoreStorageKey::LastProcessedPairingStatement,
 		]
 		.map(|key| Self::core_key(&key));
-		let carried = {
-			let path = current_path.as_deref().expect("pairing host core storage path");
-			let _source_lock = lock_core_storage_file(path)?;
-			let mut current = read_hex_key_map(path)?;
-			let migrated = retire_media_permission_keys(&mut current);
-			if migrating_bootstrap {
-				if migrated {
-					save_hex_key_map(path, &current)?;
-				}
-				current.remove(MEDIA_PERMISSION_MIGRATION_KEY);
-				current
-			} else {
-				let carried: HashMap<_, _> = transient_keys
-					.into_iter()
-					.filter_map(|key| current.remove(&key).map(|value| (key, value)))
-					.collect();
-				if migrated || !carried.is_empty() {
-					save_hex_key_map(path, &current)?;
-				}
-				carried
+		let source_path = location.path.as_deref().expect("pairing core storage path");
+		let (mut current, source_migrated) = read_migrated_core_storage(source_path)?;
+		let (mut target_core, _) = read_migrated_core_storage(&target_core_path)?;
+		let checkpoint_source = if migrating_bootstrap {
+			if source_migrated {
+				save_hex_key_map(source_path, &current)?;
 			}
+			// The target carries its own checkpoint, not the bootstrap's.
+			current.remove(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY);
+			current.remove(MEDIA_PERMISSION_MIGRATION_KEY);
+			use parity_scale_codec::DecodeAll;
+			use truapi::platform::StoredPermissionRequest;
+			current.retain(|key, _| {
+				!target_core.contains_key(key) ||
+					!matches!(CoreStorageKey::decode_all(&mut key.as_slice()), Ok(
+						CoreStorageKey::PermissionAuthorization {
+							request: StoredPermissionRequest::ChatAuthority, ..
+						}
+					))
+			});
+			target_core.extend(current);
+			None
+		} else {
+			let mut changed = false;
+			for key in transient_keys {
+				if let Some(value) = current.remove(&key) {
+					target_core.insert(key, value);
+					changed = true;
+				}
+			}
+			(source_migrated || changed).then_some(current)
 		};
-
-		{
-			let _target_lock = lock_core_storage_file(&target_core_path)?;
-			let mut target = read_hex_key_map(&target_core_path)?;
-			let migrated = retire_media_permission_keys(&mut target);
-			if migrated || !carried.is_empty() {
-				target.extend(carried);
-				save_hex_key_map(&target_core_path, &target)?;
-			}
-		}
 		let mut target_products = load_product_storage(&target_product_dir);
 		if migrating_bootstrap {
 			target_products.extend(
@@ -541,12 +594,18 @@ impl CliPlatform {
 				save_product_storage(&target_product_dir, product_id, values)?;
 			}
 		}
-		*current_path = Some(target_core_path);
+		save_hex_key_map(&target_core_path, &target_core)?;
+		if let Some(current) = checkpoint_source {
+			save_hex_key_map(source_path, &current)?;
+		}
+		persist_current_pairing_user(&scope.bootstrap_dir, user_id)?;
+		location.path = Some(target_core_path);
 		*self.product_storage.lock().expect("product storage mutex poisoned") = target_products;
 		*self.product_storage_dir.lock().expect("product storage path mutex poisoned") =
 			Some(target_product_dir);
 		*self.state_dir.lock().expect("state path mutex poisoned") = Some(target_state);
-		persist_current_pairing_user(&scope.bootstrap_dir, user_id)
+		location.available = true;
+		Ok(())
 	}
 
 	pub async fn decide(&self, action: &str, detail: String) -> bool {
@@ -739,6 +798,8 @@ async fn prompt_decision(action: &str, detail: &str, kind: ApprovalKind) -> Perm
 #[async_trait::async_trait]
 impl ProductStorage for CliPlatform {
 	async fn read(&self, key: String) -> Result<Option<Vec<u8>>, v01::HostLocalStorageReadError> {
+		let location = self.user_core_storage.lock().expect("user core storage mutex poisoned");
+		location.require_available()?;
 		let scoped = ProductStorageKey::decode(&key)?;
 		Ok(self
 			.product_storage
@@ -754,6 +815,8 @@ impl ProductStorage for CliPlatform {
 		key: String,
 		value: Vec<u8>,
 	) -> Result<(), v01::HostLocalStorageReadError> {
+		let location = self.user_core_storage.lock().expect("user core storage mutex poisoned");
+		location.require_available()?;
 		let scoped = ProductStorageKey::decode(&key)?;
 		let mut storage = self.product_storage.lock().expect("product storage mutex poisoned");
 		let values = storage.entry(scoped.product_id().clone()).or_default();
@@ -763,6 +826,8 @@ impl ProductStorage for CliPlatform {
 	}
 
 	async fn clear(&self, key: String) -> Result<(), v01::HostLocalStorageReadError> {
+		let location = self.user_core_storage.lock().expect("user core storage mutex poisoned");
+		location.require_available()?;
 		let scoped = ProductStorageKey::decode(&key)?;
 		let mut storage = self.product_storage.lock().expect("product storage mutex poisoned");
 		let values = storage.entry(scoped.product_id().clone()).or_default();
@@ -775,6 +840,8 @@ impl ProductStorage for CliPlatform {
 		&self,
 		product_id: ProductId,
 	) -> Result<(), v01::HostLocalStorageReadError> {
+		let location = self.user_core_storage.lock().expect("user core storage mutex poisoned");
+		location.require_available()?;
 		let mut storage = self.product_storage.lock().expect("product storage mutex poisoned");
 		storage.remove(&product_id);
 		self.remove_product_storage(&product_id)?;
@@ -785,6 +852,10 @@ impl ProductStorage for CliPlatform {
 		&self,
 		key: String,
 	) -> BoxStream<'static, Result<api::HostLocalStorageChangeItem, api::GenericError>> {
+		let location = self.user_core_storage.lock().expect("user core storage mutex poisoned");
+		if let Err(error) = location.require_available() {
+			return Box::pin(stream::once(async move { Err(error.into()) }));
+		}
 		// TODO: current value only; the CLI never pushes later changes. Needs a
 		// per-key broadcast off write/clear for cross-context storage sync.
 		let value = ProductStorageKey::decode(&key).ok().and_then(|scoped| {
@@ -1562,21 +1633,6 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
 	Ok(())
 }
 
-/// Lock a stable sidecar: atomic replacement changes the data file's inode.
-fn lock_core_storage_file(path: &Path) -> Result<fs::File, StorageError> {
-	let lock_path = path.with_extension("lock");
-	let file = fs::OpenOptions::new()
-		.create(true)
-		.truncate(false)
-		.read(true)
-		.write(true)
-		.open(&lock_path)
-		.map_err(|source| StorageError::Create { path: lock_path.clone(), source })?;
-	fs2::FileExt::lock_exclusive(&file)
-		.map_err(|source| StorageError::Lock { path: lock_path, source })?;
-	Ok(file)
-}
-
 /// Missing is empty. Malformed or unavailable storage must not discard
 /// permission generations or let a write overwrite the unreadable store.
 fn read_hex_key_map(path: &Path) -> Result<HashMap<Vec<u8>, Vec<u8>>, StorageError> {
@@ -1585,13 +1641,20 @@ fn read_hex_key_map(path: &Path) -> Result<HashMap<Vec<u8>, Vec<u8>>, StorageErr
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
 		Err(source) => return Err(StorageError::Read { path: path.to_path_buf(), source }),
 	};
-	values.into_iter().map(|(key, value)| {
+	let mut decoded = HashMap::with_capacity(values.len());
+	for (key, value) in values {
 		let key = hex::decode(key).map_err(|error| StorageError::Read {
 			path: path.to_path_buf(),
-			source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+			source: io::Error::new(io::ErrorKind::InvalidData, error),
 		})?;
-		Ok((key, value))
-	}).collect()
+		if decoded.insert(key, value).is_some() {
+			return Err(StorageError::Read {
+				path: path.to_path_buf(),
+				source: io::Error::new(io::ErrorKind::InvalidData, "duplicate core storage key"),
+			});
+		}
+	}
+	Ok(decoded)
 }
 
 /// Filter old Calling grants by raw storage-key bytes, never by decoding them
@@ -1603,6 +1666,19 @@ fn retire_media_permission_keys(values: &mut HashMap<Vec<u8>, Vec<u8>>) -> bool 
 	values.retain(|key, _| !is_retired_media_permission_key(key));
 	values.insert(MEDIA_PERMISSION_MIGRATION_KEY.to_vec(), Vec::new());
 	true
+}
+
+/// Read raw rows under the CLI role lock and checkpoint both migrations
+/// with any change before releasing the lock.
+fn read_migrated_core_storage(path: &Path) -> Result<(HashMap<Vec<u8>, Vec<u8>>, bool), StorageError> {
+	let mut values = read_hex_key_map(path)?;
+	let chat_changed = migrate_chat_authority_storage_map(&mut values)
+		.map_err(|error| StorageError::Read {
+			path: path.to_path_buf(),
+			source: io::Error::new(io::ErrorKind::InvalidData, error),
+		})?;
+	let media_changed = retire_media_permission_keys(&mut values);
+	Ok((values, chat_changed || media_changed))
 }
 
 /// Directory-safe name for one paired identity's storage namespace.

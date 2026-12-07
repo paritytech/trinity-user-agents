@@ -290,6 +290,66 @@ async fn cli_platform_preserves_unreadable_core_storage() {
 	assert_eq!(std::fs::read_to_string(&core_path).expect("read original"), original);
 }
 
+#[tokio::test]
+async fn cli_reads_and_checkpoints_deployed_chat_consent_once_without_touching_signatures() {
+	let root = tempdir().unwrap();
+	let core_path = root.path().join("core-storage.json");
+	let legacy = b"\x02\x30settings.dot\x04".to_vec();
+	let signature = [legacy.as_slice(), b"\x14other\x00"].concat();
+	let chat = CoreStorageKey::chat_authority_authorization(&ProductId::for_test("settings.dot"));
+	save_hex_key_map(&core_path, &HashMap::from([
+		(legacy.clone(), vec![0]),
+		(signature.clone(), vec![1]),
+	])).unwrap();
+	let open = || CliPlatform::new(
+		&test_network(),
+		Some(CliStoragePaths::new(root.path().to_path_buf(), root.path().join("storage"))),
+		ApprovalPolicy::AutoAccept,
+		None,
+	);
+	assert_eq!(open().read_core_storage(chat.clone()).await.unwrap(), Some(vec![0]));
+	let mut saved = read_hex_key_map(&core_path).unwrap();
+	assert!(!saved.contains_key(&legacy));
+	assert_eq!(saved.get(&signature), Some(&vec![1]));
+	assert_eq!(saved.get(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY), Some(&vec![1]));
+	saved.insert(legacy, vec![0]);
+	saved.insert(CliPlatform::core_key(&chat), vec![2]);
+	save_hex_key_map(&core_path, &saved).unwrap();
+	assert_eq!(open().read_core_storage(chat).await.unwrap(), Some(vec![2]));
+	assert_eq!(read_hex_key_map(&core_path).unwrap(), saved);
+}
+
+#[tokio::test]
+async fn cli_rebind_checks_target_chat_consent_before_exposing_the_new_user_store() {
+	let root = tempdir().unwrap();
+	let network_dir = root.path().join("testnet");
+	let target = network_dir.join("alice_pairing_host");
+	fs::create_dir_all(&target).unwrap();
+	let destination = target.join("core-storage.json");
+	let legacy = b"\x02\x30settings.dot\x04".to_vec();
+	let chat = CoreStorageKey::chat_authority_authorization(&ProductId::for_test("settings.dot"));
+	let invalid = HashMap::from([(legacy.clone(), vec![0, 1])]);
+	save_hex_key_map(&destination, &invalid).unwrap();
+	let platform = CliPlatform::new(
+		&test_network(),
+		Some(CliStoragePaths::pairing(network_dir)),
+		ApprovalPolicy::AutoAccept,
+		None,
+	);
+	platform.write_core_storage(chat.clone(), vec![0]).await.unwrap();
+	assert!(platform.switch_pairing_user_storage("alice").is_err());
+	assert!(platform.read_core_storage(chat.clone()).await.is_err());
+	assert!(platform.write_core_storage(chat.clone(), vec![0]).await.is_err());
+	assert_eq!(read_hex_key_map(&destination).unwrap(), invalid);
+
+	save_hex_key_map(&destination, &HashMap::from([(legacy.clone(), vec![1])])).unwrap();
+	platform.switch_pairing_user_storage("alice").unwrap();
+	assert_eq!(platform.read_core_storage(chat).await.unwrap(), Some(vec![1]));
+	let saved = read_hex_key_map(&destination).unwrap();
+	assert!(!saved.contains_key(&legacy));
+	assert_eq!(saved.get(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY), Some(&vec![1]));
+}
+
 #[test]
 fn independent_file_stores_compare_exchange_one_calling_grant() {
 	use truapi::platform::PermissionAuthorizationRequest;

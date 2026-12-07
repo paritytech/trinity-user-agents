@@ -144,6 +144,7 @@ pub struct EventCallbacks {
 	pub permission_changes: parking_lot::Mutex<Vec<String>>,
 	pub core_storage_write_failure: std::sync::atomic::AtomicBool,
 	pub core_storage_keys_failure: std::sync::atomic::AtomicBool,
+	pub core_storage_clear_failure: std::sync::atomic::AtomicBool,
 	pub core_storage_write_release:
 		parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	/// Disclosure consent is distinct from boolean action confirmation.
@@ -202,6 +203,7 @@ impl EventCallbacks {
 			permission_changes: parking_lot::Mutex::default(),
 			core_storage_write_failure: std::sync::atomic::AtomicBool::new(false),
 			core_storage_keys_failure: std::sync::atomic::AtomicBool::new(false),
+			core_storage_clear_failure: std::sync::atomic::AtomicBool::new(false),
 			core_storage_write_release: parking_lot::Mutex::default(),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -379,6 +381,9 @@ impl HostCallbacks for EventCallbacks {
 		Ok(())
 	}
 	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
+		if self.core_storage_clear_failure.load(Ordering::SeqCst) {
+			return Err(HostRejection::Rejected { reason: "permission removal failed".into() });
+		}
 		self.core_storage.lock().unwrap().remove(&key);
 		Ok(())
 	}
