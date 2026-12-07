@@ -47,6 +47,9 @@ final class TabBarEdgeGlowView: UIView {
     /// Share of the band's width left when the bar is fully shown. The glow narrows toward the edge as the bar comes
     /// out.
     private static let minWidthFraction: CGFloat = 0.5
+    /// Ease of the fade in over a quiet tuck: a bezier within 3% of the progress of the critically damped spring at
+    /// `DockletSpring.quietAngularFrequency`, so a change to that spring needs a new fit.
+    private static let quietTuckFadeCurve = CAMediaTimingFunction(controlPoints: 0.3, 0.5, 0.05, 1)
 
     private let contentLayer = CALayer()
     private let baseLayer = CALayer()
@@ -98,6 +101,19 @@ final class TabBarEdgeGlowView: UIView {
         CATransaction.setDisableActions(true)
         contentLayer.transform = CATransform3DMakeScale(widthScale, 1, 1)
         CATransaction.commit()
+    }
+
+    /// Fades the view in to full opacity over `duration` on the quiet tuck's curve, with the band at full width
+    /// at once.
+    func fadeIn(duration: CFTimeInterval) {
+        let startOpacity = layer.presentation()?.opacity ?? layer.opacity
+        setProgress(1)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = startOpacity
+        fade.toValue = 1
+        fade.duration = duration
+        fade.timingFunction = Self.quietTuckFadeCurve
+        layer.add(fade, forKey: Self.fadeKey)
     }
 
     /// Fades the view from its current opacity to zero. Does nothing once the view is already faded out.

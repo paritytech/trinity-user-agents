@@ -137,9 +137,11 @@ pub const FUNDING_SESSION: &[Attribute] = &[
 /// a label, and the bound and the escaping every host string passes through
 /// is the whole of what it does check.
 ///
-/// A host sends those of these it has. `host.app_flavor` is one Android
-/// holds and iOS has no equivalent of, so a signal from iOS carries the rest
-/// and the field is absent rather than empty.
+/// A host sends those of these it has, and the two hosts do not hold the
+/// same set. `host.app_flavor` is one Android holds and iOS has none of, and
+/// `host.launch_id`, which names one run of the app so a signal can be read
+/// beside the others from that run, is one iOS holds and Android has none of.
+/// A field a host has no equivalent of is absent rather than empty.
 ///
 /// Every key here is text or a count and none is a label, because a label is
 /// a standing claim that the core wrote the value in its own source. These
@@ -153,6 +155,7 @@ pub const HOST_ORIGIN: &[Attribute] = &[
 	Attribute { key: "host.app_flavor", kind: AttributeKind::Text },
 	Attribute { key: "host.native_app_version", kind: AttributeKind::Text },
 	Attribute { key: "host.os_version", kind: AttributeKind::Text },
+	Attribute { key: "host.launch_id", kind: AttributeKind::Text },
 	Attribute { key: "host.app_build", kind: AttributeKind::Count },
 ];
 
