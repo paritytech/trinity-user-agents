@@ -169,10 +169,7 @@ impl NativeTrUApiHostRuntime {
 		let executor = shared_native_executor().map_err(|err| {
 			NativeRuntimeConfigError::RuntimeUnavailable { reason: err.to_string() }
 		})?;
-		futures::executor::block_on(migrate_permission_storage(callbacks.as_ref()))
-			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
-				reason: format!("could not migrate native permissions: {err}"),
-			})?;
+		futures::executor::block_on(migrate_permission_storage(callbacks.as_ref()))?;
 		let directory = &runtime_config.database_directory;
 		let unavailable =
 			|err: crate::store::DbError| NativeRuntimeConfigError::DatabaseUnavailable {
@@ -449,12 +446,22 @@ impl NativeTrUApiHostRuntime {
 	}
 }
 
-async fn migrate_permission_storage(callbacks: &dyn HostCallbacks) -> Result<(), HostRejection> {
+async fn migrate_permission_storage(
+	callbacks: &dyn HostCallbacks,
+) -> Result<(), NativeRuntimeConfigError> {
 	// Serialize startup migrations before any new permission decisions are accepted.
 	static MIGRATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 	let _migration = MIGRATION.lock().await;
-	migrate_chat_authority_permissions(callbacks).await?;
-	retire_legacy_media_permission_rows(callbacks).await
+	migrate_chat_authority_permissions(callbacks).await.map_err(|err| {
+		NativeRuntimeConfigError::RuntimeUnavailable {
+			reason: format!("could not migrate Chat authority permissions: {err}"),
+		}
+	})?;
+	retire_legacy_media_permission_rows(callbacks).await.map_err(|err| {
+		NativeRuntimeConfigError::RuntimeUnavailable {
+			reason: format!("could not migrate Calling permissions: {err}"),
+		}
+	})
 }
 
 async fn retire_legacy_media_permission_rows(
