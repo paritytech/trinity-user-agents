@@ -28,6 +28,8 @@ fn host(callbacks: &Arc<EventCallbacks>) -> Arc<NativeTrUApiHostRuntime> {
 	config.stack = native_bundled_stack(&crate::test_support::test_descriptor(
 		"dot", [0xa2; 32], [0xbb; 32], [0xcc; 32],
 	));
+	// A signed fixture may exercise the reserved Polkadot product namespace.
+	config.stack.allows_reserved_values = true;
 	NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config).unwrap()
 }
 
