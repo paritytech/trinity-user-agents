@@ -27,6 +27,11 @@ the worker, including after a reload.
 
 ## Approach
 
+The Rust `WorkerManager` decides when each product worker starts and stops. It delegates execution to an implementation
+of the `WorkerEngine` trait. Today, the mobile hosts implement this trait using WebViews. Future implementations can
+live directly in the Rust core and use interpreters such as QuickJS for JavaScript workers or Wasmi for WebAssembly
+workers.
+
 A **claim** is one holder's reference to a product's worker. Claims for the same product share one worker. The manager
 asks the engine to start it on the first claim and stop it on the last release. Once the worker's module has started and its
 connection is live, the manager gives callers an **execution**, a handle for sending requests to that worker.
