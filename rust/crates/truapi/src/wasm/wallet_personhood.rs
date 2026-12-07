@@ -1,23 +1,9 @@
 use wasm_bindgen::prelude::*;
 
-use super::WasmSigningHostRuntime;
-use crate::WalletPersonhood;
+use super::local_wallet_account::WasmLocalWalletAccount;
 
-#[wasm_bindgen]
-impl WasmSigningHostRuntime {
-	/// Capture host-only personhood operations for the current activation.
-	#[wasm_bindgen(js_name = walletPersonhood)]
-	pub fn wallet_personhood(&self) -> Option<WasmWalletPersonhood> {
-		self.runtime.wallet_personhood().map(WasmWalletPersonhood)
-	}
-}
-
-/// A host-only capability for one local activation, carrying no key material.
-#[wasm_bindgen(js_name = WalletPersonhood)]
-pub struct WasmWalletPersonhood(WalletPersonhood);
-
-#[wasm_bindgen(js_class = WalletPersonhood)]
-impl WasmWalletPersonhood {
+#[wasm_bindgen(js_class = LocalWalletAccount)]
+impl WasmLocalWalletAccount {
 	/// Build the attester's authentication proof bound to the expected signer and exact body hash.
 	#[wasm_bindgen(js_name = attesterProof)]
 	pub fn attester_proof(

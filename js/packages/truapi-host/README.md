@@ -29,15 +29,34 @@ A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](..
 host and excludes `WasmSigningHostRuntime`; `wasm/testing` adds the Rust `wasm-signing-host` and `test-host` features,
 which is what lets the test host hold keys and answer resource allocation as granted without allocating anything.
 
+### Local wallet setup and host operations
+
+Signing builds expose `generateLocalMnemonic`, `validateLocalMnemonic`, and
+`runtime.activateLocalMnemonic`. Keep them in the trusted host. The host
+protects the stored phrase and decides when to activate or replace an account.
+An invalid phrase does not change the current activation.
+
+Use `runtime.localWalletAccount()` for root and identity public keys, and for
+product public keys selected by a SCALE-encoded `DerivationIndex`. The handle
+does not retain secret keys. Locking, disconnecting, or reactivating even the
+same phrase invalidates earlier handles.
+
+`signStatementPayload` requires the expected statement signer along with
+canonical unsigned Statement Store fields. Hosts restoring previous identities
+can select `legacyIdentityPublicKey()` (`uid.<stack>` account 0) for these
+statements. This does not change the runtime's root, canonical identity,
+allowance, or grant model. Product requests still use the permission-checked
+runtime and never receive this handle.
+
 A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
 core storage, which answers asynchronously.
 
 ### Local registration and allowance inspection
 
-In a signing build, `runtime.walletPersonhood()` captures the active wallet
-for host-owned operations. `registrationBody` takes the intended local
-identity, attester, and username labels and builds the signed JSON from
+In a signing build, use `runtime.localWalletAccount()` for host-owned
+registration and allowance operations. `registrationBody` takes the intended
+local identity, attester, and username labels and builds the signed JSON from
 finalized chain timestamps and signing contexts. `attesterProof` binds the
 attester challenge to the exact identity and SHA-256 body digest. Neither
 operation submits an attestation. Keep attester selection, submission, and

@@ -17,9 +17,10 @@ mod tests;
 pub use allowance_renewal::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use allowance_renewal::{StatementRenewalError, TrackedStatementRenewalTarget};
-pub use personhood::{
-	LiteMembership, Observation, PeopleAllowance, WalletAllowanceView, WalletPersonhood,
-};
+pub use personhood::{LiteMembership, Observation, PeopleAllowance, WalletAllowanceView};
+
+mod local_wallet_account;
+pub use local_wallet_account::LocalWalletAccount;
 
 use std::sync::{Arc, Mutex};
 use truapi::latest::ProductAccountId;
@@ -30,7 +31,7 @@ use crate::{
 	host_internal::{extrinsic::Sr25519Signer, sso_messages::RingVrfError},
 	host_logic::{
 		device_key::{read_or_create_device_encryption_secret, store_device_encryption_secret},
-		product_account::{ProductAccountError, derivation_index_bytes},
+		product_account::{ProductAccountError, derivation_index_bytes, index_bytes},
 		root_entropy::RootEntropy,
 		session::{SessionInfo, SessionState},
 		sso::pairing::ResponderIdentity,
@@ -39,7 +40,8 @@ use crate::{
 	runtime::{
 		RuntimeServices,
 		authority::{
-			AccountHolder, AuthorityError, AuthoritySession, authority_session_validation_id,
+			AccountHolder, AuthorityError, AuthoritySession, LEGACY_IDENTITY_PRODUCT_NAME,
+			authority_session_validation_id, require_product_account_namespace,
 		},
 		contacts::ContactHandleKey,
 		product_consent::ProductConsent,
@@ -403,6 +405,7 @@ impl WalletKeys {
 		product_id: &ProductId,
 	) -> Result<schnorrkel::Keypair, AuthorityError> {
 		self.require_served(product_id)?;
+		require_product_account_namespace(product_id)?;
 		Ok(self.entropy.derive_product_subtree_keypair(product_id)?)
 	}
 
@@ -414,6 +417,7 @@ impl WalletKeys {
 		account: &ProductAccountId,
 	) -> Result<schnorrkel::Keypair, AuthorityError> {
 		self.require_served(&account.dot_ns_identifier)?;
+		require_product_account_namespace(&account.dot_ns_identifier)?;
 		Ok(self.entropy.derive_product_keypair(
 			&account.dot_ns_identifier,
 			derivation_index_bytes(&account.derivation_index),
@@ -422,6 +426,12 @@ impl WalletKeys {
 
 	fn identity_keypair(&self) -> Result<schnorrkel::Keypair, AuthorityError> {
 		Ok(self.entropy.derive_identity_keypair(self.stack.tld())?)
+	}
+
+	fn legacy_identity_keypair(&self) -> Result<schnorrkel::Keypair, AuthorityError> {
+		let product = ProductId::from_name(LEGACY_IDENTITY_PRODUCT_NAME, self.stack.tld())
+			.expect("the legacy identity label and validated stack suffix form a product ID");
+		Ok(self.entropy.derive_product_keypair(&product, index_bytes(0))?)
 	}
 
 	fn identity_keypair_for(

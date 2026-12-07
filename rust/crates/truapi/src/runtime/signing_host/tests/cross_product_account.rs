@@ -358,6 +358,30 @@ fn peopl_account_request() -> HostAccountGetRequest {
 	})
 }
 
+#[test]
+fn a_dotns_product_named_uid_cannot_get_or_sign_with_the_legacy_identity() {
+	let (services, activation) = signing_runtime();
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
+		.expect("the local session activates");
+	let runtime = ProductRuntimeHost::from_services(
+		services.clone(),
+		crate::host_core::ConnectionAdapters::from_services(&services),
+		activation.accounts().clone(),
+		activation,
+		ProductContext::new(ProductId::for_test("uid.dot")),
+	);
+	let cx = CallContext::default();
+	let account = account_id("uid.dot", 0);
+	let get = HostAccountGetRequest::V1(v01::HostAccountGetRequest {
+		product_account_id: account.clone(),
+	});
+	let error = futures::executor::block_on(runtime.get_account(&cx, get)).unwrap_err();
+	assert!(format!("{error:?}").contains("reserved for the host"));
+	let error =
+		futures::executor::block_on(runtime.sign_raw(&cx, raw_request(account))).unwrap_err();
+	assert!(format!("{error:?}").contains("reserved for the host"));
+}
+
 /// A product's prompts open on its own connection, so a host that builds one
 /// platform per product execution shows them as that product's, not the host's.
 #[test]

@@ -90,8 +90,8 @@ pub use renderer::renderer_access_for;
 pub use served::{NamesProducts, Served, serve};
 pub use services::RuntimeServices;
 pub use signing_host::{
-	LiteMembership, LocalActivation, Observation, PeopleAllowance, SigningHost,
-	WalletAllowanceView, WalletPersonhood,
+	LiteMembership, LocalActivation, LocalWalletAccount, Observation, PeopleAllowance, SigningHost,
+	WalletAllowanceView,
 };
 pub use sso_account_holder_service::SsoAccountHolderService;
 pub use sso_responder_service::{

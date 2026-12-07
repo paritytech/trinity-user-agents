@@ -1,20 +1,15 @@
-use std::sync::{Arc, Weak};
-
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use subxt_rpcs::RpcClient as SubxtRpcClient;
 use zeroize::Zeroizing;
 
-use super::{WalletAccountHolder, WalletKeys};
+use super::{LocalWalletAccount, WalletAccountHolder};
 use crate::{
 	host_logic::{
 		attestation::{self, RegistrationRequest, SigningContexts},
 		dotns_gateway::{MAX_BASE_LABEL_LEN, is_registrable_full_label},
-		product_account::{SR25519_SIGNING_CONTEXT, index_bytes},
 	},
 	runtime::{
-		AccountHolder,
-		authority::{AuthorityError, AuthoritySession},
+		authority::AuthorityError,
 		statement_allowance::{
 			StatementAllowance, StatementAllowanceError,
 			collection::PersonhoodCollection,
@@ -27,11 +22,8 @@ use crate::{
 	},
 };
 
-/// A host-only capability for the selected local activation, without key bytes.
-pub struct WalletPersonhood {
-	wallet: Weak<WalletAccountHolder>,
-	session: AuthoritySession,
-}
+// The service appends a separator and a two-digit discriminator to a lite label.
+const LITE_USERNAME_SUFFIX_LEN: usize = ".00".len();
 
 /// Read-only People and Asset Hub observations. Each has its own finalized block.
 #[derive(Serialize)]
@@ -93,18 +85,7 @@ pub enum LiteMembership {
 	},
 }
 
-impl WalletAccountHolder {
-	/// Capture a wallet activation for bounded personhood operations.
-	pub fn wallet_personhood(self: &Arc<Self>, session: AuthoritySession) -> WalletPersonhood {
-		WalletPersonhood { wallet: Arc::downgrade(self), session }
-	}
-}
-
-impl WalletPersonhood {
-	fn wallet(&self) -> Result<Arc<WalletAccountHolder>, AuthorityError> {
-		self.wallet.upgrade().ok_or(AuthorityError::Disconnected)
-	}
-
+impl LocalWalletAccount {
 	/// Authenticate to an attester by signing `SHA256(challenge || client_id || SHA256(body))`.
 	/// `client_id` is also the required signer, so a stale host operation cannot sign as another
 	/// identity.
@@ -117,14 +98,8 @@ impl WalletPersonhood {
 		if challenge.is_empty() || challenge.len() > 1024 {
 			return Err(failed("invalid attester challenge length"));
 		}
-		let mut digest = Sha256::new();
-		digest.update(challenge);
-		digest.update(client_id);
-		digest.update(body_digest);
-		let digest = digest.finalize();
-		self.wallet()?.with_keys(&self.session, |keys| {
-			let signer = attester_signer(keys, client_id)?;
-			Ok(signer.sign_simple(SR25519_SIGNING_CONTEXT, &digest).to_bytes())
+		self.with_host_identity(client_id, |_, signer| {
+			Ok(attestation::auth_challenge_proof(&signer, challenge, body_digest))
 		})
 	}
 
@@ -138,13 +113,13 @@ impl WalletPersonhood {
 		reserved: Option<&str>,
 	) -> Result<String, AuthorityError> {
 		if !is_registrable_full_label(username) ||
-			username.len() + 3 > MAX_BASE_LABEL_LEN ||
+			username.len() + LITE_USERNAME_SUFFIX_LEN > MAX_BASE_LABEL_LEN ||
 			reserved.is_some_and(|name| !is_registrable_full_label(name))
 		{
 			return Err(failed("invalid lite username or reservation label"));
 		}
 		let wallet = self.wallet()?;
-		wallet.require_current_session(&self.session).map_err(failed)?;
+		self.check_activation(&wallet)?;
 		let chains = wallet.services.stack().chains();
 		let (people, asset_hub, vrf) = futures::try_join!(
 			verified_rpc(&wallet, chains.people),
@@ -168,8 +143,7 @@ impl WalletPersonhood {
 				asset_metadata.constant("DotnsGateway", attestation::SIGNING_CONTEXT_CONSTANT),
 			)?,
 		};
-		wallet.with_keys(&self.session, |keys| {
-			let signer = attester_signer(keys, candidate)?;
+		self.with_host_identity(candidate, |keys, signer| {
 			let entropy =
 				Zeroizing::new(keys.entropy.derive_lite_person_ring_vrf_entropy(keys.stack.tld()));
 			let member = vrf.member(&entropy).map_err(failed)?;
@@ -204,10 +178,9 @@ impl WalletPersonhood {
 		pgas_account: [u8; 32],
 	) -> Result<WalletAllowanceView, AuthorityError> {
 		let wallet = self.wallet()?;
-		wallet.require_current_session(&self.session).map_err(failed)?;
+		self.check_activation(&wallet)?;
 		let vrf = vrf::load().await.map_err(failed)?;
-		let member = wallet.with_keys::<_, AuthorityError>(&self.session, |keys| {
-			attester_signer(keys, statement_account)?;
+		let member = self.with_host_identity(statement_account, |keys, _| {
 			let entropy =
 				Zeroizing::new(keys.entropy.derive_lite_person_ring_vrf_entropy(keys.stack.tld()));
 			vrf.member(&entropy).map_err(failed)
@@ -226,7 +199,7 @@ impl WalletPersonhood {
 				pgas::read_balance_at(rpc, &metadata, &pgas_account, at).await
 			}),
 		);
-		wallet.require_current_session(&self.session).map_err(failed)?;
+		self.check_activation(&wallet)?;
 		Ok(WalletAllowanceView { people, asset_hub })
 	}
 
@@ -238,7 +211,7 @@ impl WalletPersonhood {
 		revision: u32,
 	) -> Result<Observation<pgas::RevisionStatus>, AuthorityError> {
 		let wallet = self.wallet()?;
-		wallet.require_current_session(&self.session)?;
+		self.check_activation(&wallet)?;
 		let asset_hub = wallet.services.stack().chains().asset_hub;
 		let result = observe(&wallet, asset_hub, async |rpc, at| {
 			let metadata = fetch_metadata_at(rpc, at).await?;
@@ -253,25 +226,8 @@ impl WalletPersonhood {
 			.await
 		})
 		.await;
-		wallet.require_current_session(&self.session)?;
+		self.check_activation(&wallet)?;
 		Ok(result)
-	}
-}
-
-fn attester_signer(
-	keys: &WalletKeys,
-	expected: [u8; 32],
-) -> Result<schnorrkel::Keypair, AuthorityError> {
-	let canonical = keys.identity_keypair().map_err(failed)?;
-	if canonical.public.to_bytes() == expected {
-		return Ok(canonical);
-	}
-	let uid = format!("uid.{}", keys.stack.tld()).parse().map_err(failed)?;
-	let legacy = keys.entropy.derive_product_keypair(&uid, index_bytes(0)).map_err(failed)?;
-	if legacy.public.to_bytes() == expected {
-		Ok(legacy)
-	} else {
-		Err(failed("account is not a local identity on the selected stack"))
 	}
 }
 

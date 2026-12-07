@@ -14,8 +14,8 @@ use wallet_account_holder::StatementRenewalError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use wallet_account_holder::TrackedStatementRenewalTarget;
 pub use wallet_account_holder::{
-	LiteMembership, Observation, PeopleAllowance, StatementRenewalTarget, WalletAccountHolder,
-	WalletAllowanceView, WalletPersonhood,
+	LiteMembership, LocalWalletAccount, Observation, PeopleAllowance, StatementRenewalTarget,
+	WalletAccountHolder, WalletAllowanceView,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -59,13 +59,6 @@ pub struct SigningHost {
 	sso_responder: SsoResponderService,
 	#[cfg(not(target_arch = "wasm32"))]
 	renewal_loop_started: std::sync::atomic::AtomicBool,
-}
-
-impl SigningHost {
-	/// Capture personhood operations for the active local wallet.
-	pub fn wallet_personhood(&self) -> Option<WalletPersonhood> {
-		Some(self.wallet.wallet_personhood(self.accounts.current_session()?))
-	}
 }
 
 impl HostRole for SigningHost {
@@ -197,6 +190,12 @@ impl SigningHost {
 		product_id: &ProductId,
 	) -> Result<Option<[u8; 32]>, AuthorityError> {
 		self.wallet.derive_subtree_public_key(product_id)
+	}
+
+	/// Capture authority for host-owned operations on the current activation.
+	pub fn local_wallet_account(&self) -> Option<LocalWalletAccount> {
+		let session = self.accounts.current_session()?;
+		Some(self.wallet.local_wallet_account(session))
 	}
 
 	fn clear_local_session(&self) {

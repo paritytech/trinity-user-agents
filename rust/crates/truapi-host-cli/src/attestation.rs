@@ -22,13 +22,12 @@ use tracing::{debug, warn};
 use truapi::{
 	host_logic::{
 		attestation::{
-			SIGNING_CONTEXT_CONSTANT, SigningContexts, build_lite_registration,
-			signing_context_from_constant,
+			SIGNING_CONTEXT_CONSTANT, SigningContexts, auth_challenge_proof,
+			build_lite_registration, signing_context_from_constant,
 		},
 		dotns_gateway::{MAX_BASE_LABEL_LEN, MIN_PERSON_LABEL_LEN, is_registrable_full_label},
 		product_account::{
-			ProductAccountError, SR25519_SIGNING_CONTEXT, personhood_product_id,
-			product_public_key_to_address,
+			ProductAccountError, personhood_product_id, product_public_key_to_address,
 		},
 		root_entropy::RootEntropy,
 	},
@@ -184,15 +183,7 @@ async fn mint_backend_token(
 	// The proof signs SHA256(challenge || clientId || SHA256(body)). It must
 	// cover the exact bytes the request carries, so the body is serialized once.
 	let payload = b"{}";
-	let mut hasher = Sha256::new();
-	hasher.update(&challenge_bytes);
-	hasher.update(client_id);
-	hasher.update(Sha256::digest(payload));
-	let message: [u8; 32] = hasher.finalize().into();
-	let proof = keypair
-		.secret
-		.sign_simple(SR25519_SIGNING_CONTEXT, &message, &keypair.public)
-		.to_bytes();
+	let proof = auth_challenge_proof(&keypair, &challenge_bytes, Sha256::digest(payload).into());
 
 	let url = format!("{backend_base}/auth/token");
 	let response = client

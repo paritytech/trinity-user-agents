@@ -19,6 +19,7 @@
 //! (`host_logic::dotns_gateway`), where the backend's `reserve_name` records it.
 
 use parity_scale_codec::{Decode, Encode};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 #[cfg(not(target_arch = "wasm32"))]
 use verifiable::{GenerateVerifiable, ring::bandersnatch::BandersnatchVrfVerifiable};
@@ -43,6 +44,19 @@ const REGISTER_PREFIX: &[u8] = b"pop:people-lite:register using";
 const IDENTIFIER_KEY_TAG_X25519: u8 = 0x00;
 /// The pallet constant an individuality pallet publishes its signing context in.
 pub const SIGNING_CONTEXT_CONSTANT: &str = "SigningContext";
+
+/// Sign the attester challenge for the exact HTTP body represented by `body_digest`.
+pub fn auth_challenge_proof(
+	keypair: &schnorrkel::Keypair,
+	challenge: &[u8],
+	body_digest: [u8; 32],
+) -> [u8; 64] {
+	let mut digest = Sha256::new();
+	digest.update(challenge);
+	digest.update(keypair.public.to_bytes());
+	digest.update(body_digest);
+	keypair.sign_simple(SR25519_SIGNING_CONTEXT, &digest.finalize()).to_bytes()
+}
 
 /// The signing context a `SigningContext` constant value denotes: its 32
 /// bytes. `None`, for an absent constant or one of another width, means the
