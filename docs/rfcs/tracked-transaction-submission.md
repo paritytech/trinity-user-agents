@@ -243,8 +243,7 @@ enum HostSubmitTransactionError {
     // The transaction is immortal. The host proves a failure by the era
     // running out, so it never reaches a verdict on one that cannot expire.
     ImmortalTransaction,
-    // The caller already used this key in this group, or the host already
-    // tracks this transaction
+    // The caller already used this key in this group
     AlreadySubmitted,
     // `reason` names the field and the expected shape
     InvalidRequest { reason: String },
@@ -281,13 +280,7 @@ the call. The first failing check decides the error.
 // submit_transaction
 // 3. The bytes decode as a transaction of the chain.      FailedToDecode
 // 4. The era is mortal.                                   ImmortalTransaction
-// 5. No transaction of any product with the same hash
-//    is live.                                             AlreadySubmitted
 ```
-
-The hash check keeps one signed transaction to one registration. Two products
-that register the same bytes would otherwise read two verdicts of one
-extrinsic.
 
 ### Retries
 
@@ -464,7 +457,6 @@ only under a grant that covers the origin.
 - A retry runs only after the previous attempt is proven unable to take
   effect, and the host sets the era and nonce of each attempt. No two attempts
   are valid at once.
-- The host refuses a signed transaction it already tracks.
 - The limits bound the work and the fees one product can cause.
 - Only the product that created a group sees its name and statuses. A product
   never sees the engine's ledger ids, which count every durable transaction on
