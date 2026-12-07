@@ -6,7 +6,10 @@ const wasm = new URL(
   "../../dist/wasm/testing/truapi_server_bg.wasm",
   import.meta.url,
 );
-const glue = new URL("../../dist/wasm/testing/truapi_server.js", import.meta.url);
+const glue = new URL(
+  "../../dist/wasm/testing/truapi_server.js",
+  import.meta.url,
+);
 const metadata = new URL(
   "../../../../../rust/crates/truapi/tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale",
   import.meta.url,
@@ -104,15 +107,30 @@ test(
       try {
         const message = new Uint8Array([0x11, 0x22]);
         const signature = signer.sign("watermarked", message);
-        assert.ok(verifyHostSr25519(publicKey, "watermarked", message, signature));
-        const tx = { nonce: 19, period: 64, v5Pipeline: 1, restrictOrigins: false };
+        assert.ok(
+          verifyHostSr25519(publicKey, "watermarked", message, signature),
+        );
+        const tx = {
+          nonce: 19,
+          period: 64,
+          v5Pipeline: 1,
+          restrictOrigins: false,
+        };
         const call = '{"call":"mapAccount"}';
-        const extrinsic = await ctx.signReviveCall(signer, JSON.stringify(tx), call);
+        const extrinsic = await ctx.signReviveCall(
+          signer,
+          JSON.stringify(tx),
+          call,
+        );
         // This fixture's SCALE compact length occupies two bytes.
         assert.deepEqual([...extrinsic.subarray(2, 4)], [0x45, 1]);
         assert.deepEqual([...extrinsic.subarray(-2)], [0x64, 7]);
         await assert.rejects(
-          ctx.signReviveCall(signer, JSON.stringify({ ...tx, v5Pipeline: 255 }), call),
+          ctx.signReviveCall(
+            signer,
+            JSON.stringify({ ...tx, v5Pipeline: 255 }),
+            call,
+          ),
           /pipeline|extension/i,
         );
       } finally {
