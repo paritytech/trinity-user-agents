@@ -29,7 +29,8 @@ use crate::runtime::{
 	statement_allowance::{
 		self, fetch_metadata, find_including_rings,
 		renewal::{
-			RenewalChainContext, ResolvedRenewalTarget, StatementRenewalReport, renew_targets,
+			Eviction, RenewalChainContext, ResolvedRenewalTarget, StatementRenewalReport,
+			renew_targets,
 		},
 	},
 };
@@ -340,14 +341,15 @@ impl WalletAccountHolder {
 	) -> Result<StatementRenewalReport, StatementRenewalError> {
 		let session = self.current_session().ok_or(AuthorityError::Disconnected)?;
 		let (targets, pruned) = self.owned_targets(&session).await?;
-		let mut report = self.renew_targets_for(&session, &targets).await?;
+		let mut report = self.renew_targets_for(&session, &targets, Eviction::Allowed).await?;
 		report.pruned = pruned;
 		Ok(report)
 	}
 
 	/// Track `target` under `session`'s wallet and register its allowance for
 	/// the current period, without renewing the other targets, returning
-	/// whether it holds a slot this period.
+	/// whether it holds a slot this period. With the period's slots full it
+	/// holds none, rather than taking another target's slot.
 	///
 	/// When it holds none, `target` stops being renewed again if this call
 	/// began tracking it; one tracked before stays tracked.
@@ -359,7 +361,7 @@ impl WalletAccountHolder {
 		let added = self.track_new_statement_renewal_targets(session, vec![target.clone()]).await?;
 		let label = target_label(&target);
 		let registered = self
-			.renew_targets_for(session, core::slice::from_ref(&target))
+			.renew_targets_for(session, core::slice::from_ref(&target), Eviction::Refused)
 			.await
 			.map(|report| report.registered(&label));
 		if added &&
@@ -371,11 +373,14 @@ impl WalletAccountHolder {
 		registered
 	}
 
-	/// Register `targets` for the current period under `session`'s wallet.
+	/// Register `targets` for the current period under `session`'s wallet,
+	/// replacing other slots once the period is full only as `eviction`
+	/// allows.
 	async fn renew_targets_for(
 		&self,
 		session: &AuthoritySession,
 		targets: &[StatementRenewalTarget],
+		eviction: Eviction,
 	) -> Result<StatementRenewalReport, StatementRenewalError> {
 		let period = statement_allowance::slot::current_period(current_unix_secs()?);
 		let resolved = self
@@ -418,7 +423,7 @@ impl WalletAccountHolder {
 			memberships: &memberships,
 		};
 		self.require_current_session(session)?;
-		Ok(renew_targets(&context, period, &resolved, self.renewal.registration_lock()).await)
+		Ok(renew_targets(&context, period, &resolved, eviction, self.renewal.registration_lock()).await)
 	}
 
 	/// Renew the active wallet and record the periodic pass result.
