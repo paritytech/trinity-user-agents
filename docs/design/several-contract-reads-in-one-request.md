@@ -124,13 +124,14 @@ continue when that call fails.
 
 ### The address of the Multicall3 contract
 
-The address is not the well-known address (`0xcA11bde05977b3631167028862bE2a173976CA11`) of the Multicall3 contract on
-other EVM chains. dotNS
+The core does not know the address of the Multicall3 contract today. dotNS
 [deploys its own copy](https://github.com/paritytech/dotns/blob/master/DEPLOYMENTS.md#multicall3), at an address that
-can differ between stacks. The core does not know this address today. It cannot rely on the dotNS protocol registry for
-the address, because dotNS no longer registers Multicall3 there.
+can differ between stacks, so the core cannot use the well-known address of Multicall3 on other EVM chains,
+`0xcA11bde05977b3631167028862bE2a173976CA11`. The core cannot read the address from the dotNS protocol registry either,
+because dotNS no longer registers Multicall3 there.
+
 [RFC: Trinity stack descriptor](https://github.com/paritytech/trinity-user-agents/blob/main/docs/rfcs/trinity-stack-descriptor.md)
-puts the address in the descriptor, under `dotns.multicall3`. Every bundled stack has a Multicall3 address in its
+puts the address in the stack descriptor, under `dotns.multicall3`. Every bundled stack has a Multicall3 address in its
 descriptor.
 
 The proposal is that `Stack` keeps the address, and a new `Stack::multicall_address()` returns it as an
