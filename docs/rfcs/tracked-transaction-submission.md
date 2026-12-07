@@ -47,7 +47,7 @@ Requirements:
 - **Survives restarts.** A product registers a transaction once and learns its
   final outcome, even if the product closes or the app restarts in between.
 - **Product-chosen retries.** For a call it hands over, a product chooses
-  which failures the host retries, the maximum number of attempts, and a
+  which failures the host retries, the maximum number of retries, and a
   deadline.
 - **Single effect.** At most one attempt of a transaction takes effect.
 - **No product code.** No product code runs while the host retries or tracks.
@@ -63,9 +63,10 @@ Requirements:
 
 ### Design decisions
 
-- A product submits a call with its origin, or a transaction it signed. The
-  host retries only the call form, because it builds and signs every attempt
-  of that form itself.
+- A product submits a call with its origin when it wants retries, and a
+  transaction it signed otherwise. The host builds and signs every attempt of
+  the call form itself. A product that wants no retries signs through
+  `create_transaction` and submits the signed form.
 - The host does not retry a signed transaction. A retry would mean re-signing
   a call the host did not build, which needs the product's signature verified
   and the product's extensions trusted. A product that wants retries submits
@@ -74,9 +75,9 @@ Requirements:
   that pays the fee or a tip. The host sets every extension itself.
 - The user confirms a call once, and that confirmation covers its retries.
   The user confirms a logical operation, not one signed transaction.
-- A pairing host retries a call only when an `AutoSigning` grant covers its
-  origin. Without the grant it holds no key, and each retry would prompt on
-  the signing host.
+- A pairing host accepts the call form only when an `AutoSigning` grant
+  covers its origin. Without the grant it holds no key, and each retry would
+  prompt on the signing host.
 - `submit_transaction` needs no remote permission, `ChainSubmit` included.
 - One call submits one transaction. A product adds more transactions to a
   group with more calls.
@@ -152,9 +153,9 @@ struct HostSubmitTransactionRequest {
 }
 
 enum DurableSubmission {
-    // The host builds and signs every attempt for `origin`, and retries under
-    // `retry_rules`. The user confirms the call, unless an AutoSigning grant
-    // covers the origin.
+    // A call the product wants retried. The host builds and signs every
+    // attempt for `origin`, and retries under `retry_rules`. The user confirms
+    // the call, unless an AutoSigning grant covers the origin.
     Call {
         origin: TransactionOrigin,
         // SCALE-encoded call of the chain
@@ -168,8 +169,9 @@ enum DurableSubmission {
 }
 
 struct RetryRules {
-    // Total attempts, the first one included. 1 disables retries.
-    max_attempts: u32,
+    // Attempts after the first one. A transaction without retries is
+    // submitted as `Signed`.
+    max_retries: NonZeroU8,
     // Unix time in milliseconds. The host builds no attempt after it.
     deadline: Option<u64>,
     retry_on: RetryableFailures,
@@ -181,7 +183,7 @@ struct RetryableFailures {
     // and nobody paid a fee.
     expired: bool,
     // The node refused the attempt. The next attempt takes a fresh nonce, which
-    // fixes a stale one. An invalid call is retried until max_attempts.
+    // fixes a stale one. An invalid call is retried until max_retries.
     rejected: bool,
 }
 
@@ -202,8 +204,8 @@ enum HostSubmitTransactionError {
     // era running out, so it never reaches a verdict on one that cannot
     // expire.
     ImmortalTransaction,
-    // A pairing host retries only under an AutoSigning grant that covers the
-    // origin, and none does. A call with max_attempts 1 is accepted.
+    // A pairing host accepts a call only under an AutoSigning grant that
+    // covers the origin, and none does. A signed transaction is accepted.
     RetriesNeedAutoSigning,
     // The caller already used this key in this group, or the host already
     // tracks this signed transaction
@@ -235,8 +237,8 @@ checks of its form. The first failing check decides the error.
 // Call
 // 3. `call_data` decodes as a call of the chain.          FailedToDecode
 // 4. `retry_rules` fit the limits.                        InvalidRequest
-// 5. On a pairing host, max_attempts above 1 needs an
-//    AutoSigning grant that covers the origin.            RetriesNeedAutoSigning
+// 5. On a pairing host, an AutoSigning grant covers
+//    the origin.                                          RetriesNeedAutoSigning
 // 6. The user confirms the call, unless an AutoSigning
 //    grant covers the origin.                             Rejected
 
@@ -351,7 +353,7 @@ broadcasts carry the same extrinsic, and the chain includes it at most once.
 // The same on every host, so a product can rely on them.
 const PRODUCT_DURABILITY_LIMITS: ProductDurabilityLimits = ProductDurabilityLimits {
     // Larger values fail with InvalidRequest
-    max_attempts: 5,
+    max_retries: 4,
     // How far ahead `deadline` may be, 6 hours. Later deadlines fail with
     // InvalidRequest.
     max_deadline_ahead_ms: 6 * 60 * 60 * 1000,
@@ -389,8 +391,8 @@ product's ring-VRF domain entropy
 ([RFC 0024](0024-personhood-as-product.md)). With them it signs every attempt
 locally, and it can build aliases and ring proofs for the product's
 registered keys. Without the grant the signing host signs each attempt and
-prompts for it, so a pairing host retries a call only under a grant that
-covers its origin.
+prompts for it, so a pairing host accepts the call form only under a grant
+that covers its origin.
 
 ## Drawbacks
 
@@ -403,11 +405,12 @@ covers its origin.
 - A product that stops between two calls leaves a group with only the first
   transaction.
 - A `Rejected` retry cannot tell a stale nonce from an invalid call, so an
-  invalid call is retried until `max_attempts`.
+  invalid call is retried until `max_retries`.
 - The host never retries a `DispatchFailed` attempt, even when the cause was
   temporary.
 - A retry the host cannot build fails in the background as `Abandoned`.
-- A pairing host without an `AutoSigning` grant tracks but does not retry.
+- A pairing host without an `AutoSigning` grant accepts only signed
+  transactions, which it tracks but does not retry.
 - The web host gets no durability until #2250 lands.
 
 ## Security and privacy
@@ -450,7 +453,7 @@ wire ids 8 to 11, so existing products are unaffected. A product must handle
 
 ## Future directions and related material
 
-- Higher limits on request. A product asks for more attempts, a later
+- Higher limits on request. A product asks for more retries, a later
   deadline or more live transactions, and the user grants it as a permission.
 - A call that returns the limits the host applies to the caller, once they
   can differ per product.
