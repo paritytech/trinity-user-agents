@@ -77,6 +77,17 @@ fn legacy_tag_five_jam_peers_never_grants_balance_and_prompts_again() {
 			storage.insert(balance_key.encode(), vec![0]);
 		}
 
+		callbacks.core_storage_keys_failure.store(true, Ordering::SeqCst);
+		assert!(matches!(
+			NativeTrUApiHostRuntime::with_runtime_config(
+				callbacks.clone(),
+				native_host_runtime_config(),
+			),
+			Err(NativeRuntimeConfigError::RuntimeUnavailable { .. })
+		));
+		assert!(callbacks.core_storage.lock().unwrap().contains_key(&old_key));
+		callbacks.core_storage_keys_failure.store(false, Ordering::SeqCst);
+
 		let runtime = host(&callbacks);
 		assert!(!callbacks.core_storage.lock().unwrap().contains_key(&old_key));
 		assert!(runtime.permission_authorizations(product.clone()).await.unwrap().is_empty());

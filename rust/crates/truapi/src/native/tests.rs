@@ -2218,9 +2218,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 	#[async_trait::async_trait]
 	impl HostCallbacks for Noop {
 		async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
-			Err(HostRejection::Rejected {
-				reason: "storage unavailable in bridge-start fixture".into(),
-			})
+			Ok(Vec::new())
 		}
 		fn permission_authorizations_changed(&self, _product_id: ProductId) {
 			panic!("bridge startup must not change permissions");
@@ -2439,9 +2437,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 	#[async_trait::async_trait]
 	impl HostCallbacks for GatedPermissionCallbacks {
 		async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
-			Err(HostRejection::Rejected {
-				reason: "enumeration unavailable in prompt fixture".into(),
-			})
+			Ok(Vec::new())
 		}
 		fn permission_authorizations_changed(&self, product_id: ProductId) {
 			self.permission_changes.lock().push(product_id.into());
