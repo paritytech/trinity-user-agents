@@ -151,8 +151,8 @@ fn a_failed_host_map_read_fails_the_build_and_is_not_kept() {
 	let first = build_remark(&service, &signer, Some(0));
 	let second = build_remark(&service, &signer, Some(0));
 
-	assert!(
-		matches!(first, Err(ExtrinsicBuildError::HostVersions(reason)) if reason == "remote config unavailable")
+	std::assert_matches!(
+		first, Err(ExtrinsicBuildError::HostVersions(reason)) if reason == "remote config unavailable"
 	);
 	assert!(second.is_err());
 	assert_eq!(host.reads(), 2);

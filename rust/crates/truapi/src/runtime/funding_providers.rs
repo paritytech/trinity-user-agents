@@ -256,6 +256,12 @@ impl FundingProviders {
 		lock(&self.entries).is_empty()
 	}
 
+	/// Whether the host lists `product_id` among its providers, whatever its
+	/// manifest serves.
+	pub fn lists(&self, product_id: &ProductId) -> bool {
+		lock(&self.entries).iter().any(|entry| entry.product_id == *product_id)
+	}
+
 	/// Whether a session can be handed to `provider_id`: it is a quote target.
 	pub fn is_quote_target(&self, provider_id: &ProductId) -> bool {
 		self.quote_targets().contains(provider_id)
@@ -397,9 +403,7 @@ impl RuntimeServices {
 			None => (Vec::new(), FundingAmountLimits::ANY, Vec::new()),
 			Some(selection) => {
 				let countries = asset
-					.as_deref()
-					.map(|asset| providers.countries(session.direction, selection.rail, asset))
-					.unwrap_or_default();
+					.as_deref().map_or_default(|asset| providers.countries(session.direction, selection.rail, asset));
 				let networks = match selection.rail {
 					FundingRail::Crypto => {
 						declared_networks(&candidates, session.direction, asset.as_deref())

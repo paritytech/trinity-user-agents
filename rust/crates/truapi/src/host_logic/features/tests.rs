@@ -8,7 +8,7 @@ impl Features for AlwaysSupported {
 		&self,
 		request: HostFeatureSupportedRequest,
 	) -> Result<HostFeatureSupportedResponse, GenericError> {
-		assert!(matches!(request, HostFeatureSupportedRequest::Chain { .. }));
+		std::assert_matches!(request, HostFeatureSupportedRequest::Chain { .. });
 		Ok(HostFeatureSupportedResponse { supported: true })
 	}
 }
@@ -21,7 +21,7 @@ impl Features for AlwaysUnsupported {
 		&self,
 		request: HostFeatureSupportedRequest,
 	) -> Result<HostFeatureSupportedResponse, GenericError> {
-		assert!(matches!(request, HostFeatureSupportedRequest::Chain { .. }));
+		std::assert_matches!(request, HostFeatureSupportedRequest::Chain { .. });
 		Ok(HostFeatureSupportedResponse { supported: false })
 	}
 }
