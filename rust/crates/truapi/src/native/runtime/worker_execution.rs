@@ -6,9 +6,7 @@ use super::{
 	HostRuntime, NativeMaterialsObserver, NativeMaterialsResolution, NativeSubscription,
 	NativeTrUApiHostRuntime, ProductId, SigningHost, Spawner, resolve_materials,
 };
-use crate::{
-	ProductRuntimeError, RendererObserver, WorkerExecution, WorkerObserver, runtime::worker_manager,
-};
+use crate::{ProductRuntimeError, RendererObserver, WorkerExecution, WorkerObserver};
 use truapi::latest;
 
 #[uniffi::export]
@@ -19,7 +17,7 @@ impl NativeTrUApiHostRuntime {
 		product_id: ProductId,
 		observer: Arc<dyn WorkerObserver>,
 	) -> Arc<NativeSubscription> {
-		Arc::new(worker_manager::observe_with(self.workers(), &product_id, observer).into())
+		Arc::new(self.workers().observe_with(&product_id, observer).into())
 	}
 
 	/// Resolve a tree's materials and report any fallback to the worker that drew it.

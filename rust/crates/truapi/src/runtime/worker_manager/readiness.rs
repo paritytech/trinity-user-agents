@@ -5,15 +5,15 @@ use std::{
 	sync::{Arc, Weak},
 };
 
-use futures::{StreamExt, channel::mpsc};
+use futures::channel::mpsc;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use super::{BoundWorkerOpener, WorkerExecution, WorkerFailure, WorkerManager, execution};
+use super::{BoundWorkerOpener, WorkerExecution, WorkerFailure, WorkerManager};
 use crate::ProductId;
 
 /// The availability of a product's worker to its consumers.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum WorkerState {
 	/// The product has no worker claims.
@@ -36,20 +36,6 @@ pub trait WorkerObserver: Send + Sync + 'static {
 	fn finished(&self);
 }
 
-pub fn observe_with(
-	manager: &WorkerManager,
-	product: &ProductId,
-	observer: Arc<dyn WorkerObserver>,
-) -> crate::BackgroundTask {
-	let mut states = manager.observe(product);
-	manager.spawner.create_task(async move {
-		while let Some(state) = states.next().await {
-			observer.changed(state);
-		}
-		observer.finished();
-	})
-}
-
 /// The engine's capability to open one execution and report the outcome of its start.
 #[derive(Clone, Debug)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
@@ -61,7 +47,7 @@ pub struct WorkerAttempt {
 }
 
 /// Why the core refused to open a worker transport.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum WorkerOpenError {
 	/// The engine tried to use a start with a different host.
 	#[error("worker attempt belongs to a different host")]
@@ -81,16 +67,7 @@ impl From<WorkerOpenError> for wasm_bindgen::JsValue {
 	}
 }
 
-/// Bind the start callback to the identity allocated by this manager.
-pub fn new_attempt(
-	product: ProductId,
-	id: u64,
-	manager: Weak<WorkerManager>,
-) -> Arc<WorkerAttempt> {
-	Arc::new(WorkerAttempt { product, id, manager })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq)]
 enum Signal {
 	Attached,
 	ModuleStarted,
@@ -118,32 +95,73 @@ impl WorkerAttempt {
 
 	/// Retire this attempt and retry it while demand remains.
 	pub fn failed(&self, reason: &str) -> bool {
-		report_failure(self, WorkerFailure::Engine(reason))
+		self.report_failure(WorkerFailure::Engine(reason))
 	}
 }
 
-/// Retire the issuing manager's current attempt and apply its retry policy.
-///
-/// Returns false for a retired attempt or a host that has shut down.
-pub fn report_failure(attempt: &WorkerAttempt, reason: WorkerFailure<'_>) -> bool {
-	attempt.manager().is_some_and(|manager| {
-		manager
-			.fail(&attempt.product, attempt.id, reason, None, crate::current_unix_millis())
-			.is_some()
-	})
-}
-
-/// Upgrade the issuing host for this attempt's platform open operation.
-///
-/// Returns `Closed` when the host or its installed opener is unavailable.
-pub fn opener(attempt: &WorkerAttempt) -> Result<Arc<BoundWorkerOpener>, WorkerOpenError> {
-	attempt
-		.manager()
-		.and_then(|manager| manager.opener.get()?.upgrade())
-		.ok_or(WorkerOpenError::Closed)
-}
-
 impl WorkerAttempt {
+	/// Bind the start callback to the identity allocated by this manager.
+	pub fn new(product: ProductId, id: u64, manager: Weak<WorkerManager>) -> Arc<Self> {
+		Arc::new(Self { product, id, manager })
+	}
+
+	/// Retire the issuing manager's current attempt and apply its retry policy.
+	///
+	/// Returns false for a retired attempt or a host that has shut down.
+	pub fn report_failure(&self, reason: WorkerFailure<'_>) -> bool {
+		self.manager().is_some_and(|manager| {
+			manager
+				.fail(&self.product, self.id, reason, None, crate::current_unix_millis())
+				.is_some()
+		})
+	}
+
+	/// Upgrade the issuing host for this attempt's platform open operation.
+	///
+	/// Returns `Closed` when the host or its installed opener is unavailable.
+	pub fn opener(&self) -> Result<Arc<BoundWorkerOpener>, WorkerOpenError> {
+		self.manager()
+			.and_then(|manager| manager.opener.get()?.upgrade())
+			.ok_or(WorkerOpenError::Closed)
+	}
+
+	/// The execution this attempt reserved, while the attempt is current.
+	pub fn reserved_execution(&self) -> Option<Arc<WorkerExecution>> {
+		let manager = self.manager()?;
+		manager
+			.ledger()
+			.current(&self.product, self.id)?
+			.readiness
+			.as_ref()?
+			.execution
+			.clone()
+	}
+
+	/// Whether `manager` issued this attempt.
+	pub fn belongs_to(&self, manager: &WorkerManager) -> bool {
+		core::ptr::eq(self.manager.as_ptr(), manager)
+	}
+
+	/// Count the transport as attached once `install` has stored it.
+	///
+	/// Returns false for a retired attempt, or when `install` refuses.
+	pub fn attach(&self, install: impl FnOnce() -> bool) -> bool {
+		self.report(Signal::Attached, |connected| install().then_some(connected))
+	}
+
+	/// Record a connection opening or closing.
+	///
+	/// `update` answers whether any connection is live afterwards, or `None` to leave readiness
+	/// as it was. Returns false for a retired attempt or an ignored report.
+	pub fn connection_changed(
+		&self,
+		connected: bool,
+		update: impl FnOnce() -> Option<bool>,
+	) -> bool {
+		let signal = if connected { Signal::Connected } else { Signal::Disconnected };
+		self.report(signal, |_| update())
+	}
+
 	/// The product the engine was asked to start.
 	pub fn product(&self) -> &ProductId {
 		&self.product
@@ -190,34 +208,6 @@ impl WorkerAttempt {
 	}
 }
 
-pub fn reserved_execution(attempt: &WorkerAttempt) -> Option<Arc<WorkerExecution>> {
-	let manager = attempt.manager()?;
-	manager
-		.ledger()
-		.current(attempt.product(), attempt.id())?
-		.readiness
-		.as_ref()?
-		.execution
-		.clone()
-}
-
-pub fn belongs_to(attempt: &WorkerAttempt, manager: &WorkerManager) -> bool {
-	std::ptr::eq(attempt.manager.as_ptr(), manager)
-}
-
-pub fn attach(attempt: &WorkerAttempt, install: impl FnOnce() -> bool) -> bool {
-	attempt.report(Signal::Attached, |connected| install().then_some(connected))
-}
-
-pub fn connection_changed(
-	attempt: &WorkerAttempt,
-	connected: bool,
-	update: impl FnOnce() -> Option<bool>,
-) -> bool {
-	let signal = if connected { Signal::Connected } else { Signal::Disconnected };
-	attempt.report(signal, |_| update())
-}
-
 #[derive(Default)]
 pub struct Readiness {
 	execution: Option<Arc<WorkerExecution>>,
@@ -230,7 +220,7 @@ pub struct Readiness {
 impl Drop for Readiness {
 	fn drop(&mut self) {
 		if let Some(execution) = &self.execution {
-			execution::revocation(execution).store(true, std::sync::atomic::Ordering::Release);
+			execution.revocation().store(true, core::sync::atomic::Ordering::Release);
 		}
 	}
 }
@@ -243,7 +233,7 @@ impl Readiness {
 		if self.execution.is_some() {
 			return Err(WorkerOpenError::AlreadyOpened);
 		}
-		let execution = execution::new(attempt.clone());
+		let execution = WorkerExecution::new(attempt.clone());
 		self.execution = Some(execution.clone());
 		Ok(execution)
 	}

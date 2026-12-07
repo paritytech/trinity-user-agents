@@ -1750,7 +1750,7 @@ impl WasmProductRuntime {
 		{
 			// Manager teardown can synchronously close the JS channel on this call.
 			self.inner.provider_close_result.replace(Some(Ok(())));
-			crate::runtime::worker_manager::report_transport_closed(&execution);
+			execution.report_transport_closed();
 			if let Some(result) = self.inner.provider_close_result.take() {
 				result?;
 			}

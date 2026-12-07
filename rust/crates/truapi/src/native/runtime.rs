@@ -237,12 +237,7 @@ impl NativeTrUApiHostRuntime {
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		});
-		worker_manager::install_host_engine(
-			host.workers(),
-			host.clone(),
-			worker_engine,
-			Some(platform),
-		);
+		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
 		Ok(host)
 	}
 
@@ -277,9 +272,8 @@ impl NativeTrUApiHostRuntime {
 				Arc::new(GameCallbackPlatform { game })
 			});
 		let actions = worker_execution.as_ref().map_or_else(Default::default, |execution| {
-			let rooms: Arc<dyn crate::runtime::worker_manager::WorkerChatRooms> = events.clone();
-			crate::host_core::prepare_worker_actions(
-				&self.runtime,
+			let rooms: Arc<dyn worker_manager::WorkerChatRooms> = events.clone();
+			self.runtime.prepare_worker_actions(
 				execution,
 				chat.is_some(),
 				Some(Arc::downgrade(&rooms)),
@@ -1400,7 +1394,7 @@ impl NativeProductExecution {
 	/// foreign object handle.
 	pub fn shutdown(&self) {
 		if let Some(worker) = &self.worker {
-			worker_manager::report_transport_closed(worker);
+			worker.report_transport_closed();
 		} else {
 			crate::WorkerTransport::close(&*self.transport);
 		}
@@ -1435,7 +1429,7 @@ impl super::ws_bridge::WsProductRuntimeFactory for Weak<NativeExecutionTransport
 			return Some(runtime.product_runtime_with(transport.product.clone(), adapters, sink));
 		};
 		let execution = shared.upgrade()?;
-		let connection = crate::host_core::connect_worker(&runtime, &execution, adapters, sink);
+		let connection = runtime.connect_worker(&execution, adapters, sink);
 		if !execution.is_current() {
 			connection.dispose();
 			return None;
@@ -1538,7 +1532,7 @@ impl WorkerAttempt {
 		&self,
 		callbacks: ExecutionCallbacks,
 	) -> Result<Arc<NativeProductExecution>, HostRejection> {
-		worker_manager::opener(self)?.open(self, callbacks)
+		self.opener()?.open(self, callbacks)
 	}
 }
 

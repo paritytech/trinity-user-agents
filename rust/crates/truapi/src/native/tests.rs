@@ -132,8 +132,7 @@ pub fn claimed_worker(
 
 /// The handle observers call an opened attempt's worker through.
 pub fn worker_calls(attempt: &WorkerAttempt) -> Arc<crate::WorkerExecution> {
-	crate::runtime::worker_manager::reserved_execution(attempt)
-		.expect("an opened attempt has its execution")
+	attempt.reserved_execution().expect("an opened attempt has its execution")
 }
 
 /// A product handshake that names `codec_version` as the codec the product speaks.

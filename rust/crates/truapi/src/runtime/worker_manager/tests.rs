@@ -35,7 +35,7 @@ fn current(manager: &WorkerManager, product: &ProductId) -> u64 {
 }
 
 fn manager() -> Arc<WorkerManager> {
-	super::new(Spawner::with_test_scheduler(|_| {}))
+	WorkerManager::new(Spawner::with_test_scheduler(|_| {}))
 }
 
 fn exited(manager: &WorkerManager, product: &ProductId, attempt: u64, now: u64) -> Option<u64> {
@@ -565,7 +565,7 @@ fn readiness_and_late_reports_follow_the_same_attempt_through_reload() {
 	let mut states = manager.observe(&product);
 	manager.acquire(&product);
 	let first = engine.latest();
-	let other = super::new(crate::Spawner::for_test());
+	let other = WorkerManager::new(crate::Spawner::for_test());
 	assert_eq!(open(&other, &first), Err(WorkerOpenError::WrongHost));
 	let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 	let on_close = closes.clone();

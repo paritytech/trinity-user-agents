@@ -1030,7 +1030,7 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	let attempt = starts.recv().unwrap();
 	let connect = |execution: &Arc<crate::WorkerExecution>| {
 		let sink = Arc::new(RecordingSink::default());
-		let runtime = worker_product_runtime(&host, execution, sink.clone());
+		let runtime = host.worker_product_runtime(execution, sink.clone());
 		futures::executor::block_on(truapi::api::System::handshake(
 			runtime.admin.product_runtime().as_ref(),
 			&CallContext::default(),
@@ -1068,9 +1068,7 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	first.dispose();
 	assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
 	assert!(matches!(render(), Err(ProductRuntimeError::NotConnected)));
-	let pending = host
-		.worker_product_runtime(&attempt, Arc::new(RecordingSink::default()))
-		.unwrap();
+	let pending = host.worker_product_runtime(&execution, Arc::new(RecordingSink::default()));
 	let tap = Arc::new(RecordingDebugSink::default());
 	pending.set_debug_sink(ChannelId("pending".into()), tap.clone());
 	let send_frame = || {

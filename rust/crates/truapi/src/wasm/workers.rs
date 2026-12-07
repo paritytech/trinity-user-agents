@@ -25,7 +25,7 @@ impl WorkerCallbacks {
 			Arc::new(WebCrashObserver(SendWrapper::new(callback)))
 		});
 		let engine = Arc::new(WebWorkerEngine(SendWrapper::new(self.start)));
-		worker_manager::install_host_engine(host.workers(), host.clone(), engine, crash_observer);
+		host.workers().install_host_engine(host.clone(), engine, crash_observer);
 	}
 }
 
@@ -65,7 +65,7 @@ impl WorkerAttempt {
 	/// Open the transport on the host that issued this attempt.
 	#[wasm_bindgen(js_name = openExecution)]
 	pub fn open_execution(&self, callbacks: JsValue) -> Result<WasmProductRuntime, JsValue> {
-		worker_manager::opener(self)?.open(self, callbacks)
+		self.opener()?.open(self, callbacks)
 	}
 }
 
@@ -79,7 +79,7 @@ impl WebObserver {
 	}
 }
 
-impl crate::runtime::worker_manager::WorkerObserver for WebObserver {
+impl worker_manager::WorkerObserver for WebObserver {
 	fn changed(&self, state: WorkerState) {
 		let (name, value) = match state {
 			WorkerState::Idle => ("idle", JsValue::UNDEFINED),
@@ -106,11 +106,7 @@ pub fn observe(
 	listener: Function,
 ) -> Result<WasmWorkerObservation, JsValue> {
 	let observer = Arc::new(WebObserver(SendWrapper::new(listener)));
-	Ok(WasmWorkerObservation(crate::runtime::worker_manager::observe_with(
-		manager,
-		&product_id_from_js(product)?,
-		observer,
-	)))
+	Ok(WasmWorkerObservation(manager.observe_with(&product_id_from_js(product)?, observer)))
 }
 
 impl WorkerEngine for WebWorkerEngine {
@@ -143,7 +139,7 @@ impl<Role: HostRole + Send + Sync> WorkerExecutionOpener for HostRuntime<Role> {
 		let debug_emit = get_optional_function(&callbacks, "debugEmit")?;
 		self.workers().open_execution(attempt, |execution| {
 			let sink = Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
-			let product = crate::host_core::worker_product_runtime(self, execution, sink);
+			let product = self.worker_product_runtime(execution, sink);
 			if let Some(debug_emit) = debug_emit {
 				product.set_debug_sink(
 					ChannelId(attempt.product().to_string()),
