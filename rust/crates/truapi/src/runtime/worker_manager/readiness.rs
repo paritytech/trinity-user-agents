@@ -173,9 +173,20 @@ impl WorkerAttempt {
 	}
 
 	fn report(&self, signal: Signal, connection: impl FnOnce(bool) -> Option<bool>) -> bool {
-		let Some(manager) = self.manager() else { return false };
-		let mut ledger = manager.ledger();
-		let Some(demand) = ledger.current(&self.product, self.id) else { return false };
+		self.manager()
+			.is_some_and(|manager| manager.report_readiness(self, signal, connection))
+	}
+}
+
+impl WorkerManager {
+	fn report_readiness(
+		self: &Arc<Self>,
+		attempt: &WorkerAttempt,
+		signal: Signal,
+		connection: impl FnOnce(bool) -> Option<bool>,
+	) -> bool {
+		let mut ledger = self.ledger();
+		let Some(demand) = ledger.current(&attempt.product, attempt.id) else { return false };
 		let readiness = demand.readiness.as_mut().expect("current worker is active");
 		let was_running = readiness.running().is_some();
 		if was_running && signal == Signal::ModuleStarted {
@@ -195,14 +206,14 @@ impl WorkerAttempt {
 				let execution = execution.clone();
 				demand.ran = true;
 				demand.deadline.take();
-				ledger.observers.send(&self.product, WorkerState::Running { execution });
+				ledger.observers.send(&attempt.product, WorkerState::Running { execution });
 			}
 		} else if was_running {
 			readiness.generation += 1;
 			let generation = readiness.generation;
-			ledger.observers.send(&self.product, WorkerState::Pending);
+			ledger.observers.send(&attempt.product, WorkerState::Pending);
 			drop(ledger);
-			manager.arm_deadline(&self.product, self.id, generation);
+			self.arm_deadline(&attempt.product, attempt.id, generation);
 		}
 		true
 	}
