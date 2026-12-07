@@ -142,6 +142,7 @@ pub struct EventCallbacks {
 	pub permission_changes: parking_lot::Mutex<Vec<String>>,
 	pub core_storage_write_failure: std::sync::atomic::AtomicBool,
 	pub core_storage_keys_failure: std::sync::atomic::AtomicBool,
+	pub core_storage_clear_failure: std::sync::atomic::AtomicBool,
 	pub core_storage_write_release:
 		parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	/// Disclosure consent is distinct from boolean action confirmation.
@@ -199,6 +200,7 @@ impl EventCallbacks {
 			permission_changes: parking_lot::Mutex::default(),
 			core_storage_write_failure: std::sync::atomic::AtomicBool::new(false),
 			core_storage_keys_failure: std::sync::atomic::AtomicBool::new(false),
+			core_storage_clear_failure: std::sync::atomic::AtomicBool::new(false),
 			core_storage_write_release: parking_lot::Mutex::default(),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -376,6 +378,9 @@ impl HostCallbacks for EventCallbacks {
 		Ok(())
 	}
 	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
+		if self.core_storage_clear_failure.load(Ordering::SeqCst) {
+			return Err(HostRejection::Rejected { reason: "permission removal failed".into() });
+		}
 		self.core_storage.lock().unwrap().remove(&key);
 		Ok(())
 	}
@@ -2273,9 +2278,7 @@ fn start_ws_bridge_twice_returns_already_running() {
         async fn allowed_hop_endpoints(&self, _: Vec<u8>) -> Result<Vec<String>, HostRejection> { Ok(Vec::new()) }
         fn hop_connect(&self, _: Vec<u8>, _: String) -> Result<Option<u32>, HostRejection> { Ok(None) }
 		async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
-			Err(HostRejection::Rejected {
-				reason: "storage unavailable in bridge-start fixture".into(),
-			})
+			Ok(Vec::new())
 		}
 		fn permission_authorizations_changed(&self, _product_id: ProductId) {
 			panic!("bridge startup must not change permissions");
@@ -2504,9 +2507,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
         async fn allowed_hop_endpoints(&self, _: Vec<u8>) -> Result<Vec<String>, HostRejection> { Ok(Vec::new()) }
         fn hop_connect(&self, _: Vec<u8>, _: String) -> Result<Option<u32>, HostRejection> { Ok(None) }
 		async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
-			Err(HostRejection::Rejected {
-				reason: "enumeration unavailable in prompt fixture".into(),
-			})
+			Ok(Vec::new())
 		}
 		fn permission_authorizations_changed(&self, product_id: ProductId) {
 			self.permission_changes.lock().push(product_id.into());
