@@ -65,33 +65,35 @@ Requirements:
 
 ### Design decisions
 
-- Two calls, because their permission models differ.
+- The host retries only a transaction it builds and signs itself. Retrying a
+  transaction the product signed would mean re-signing a call the host did
+  not build, which needs the product's signature verified and the product's
+  extensions trusted.
+- So a product that wants retries hands over the call and its origin, and the
+  host builds every attempt. A product that wants no retries signs through
+  `create_transaction` and hands over the signed transaction, which the host
+  only tracks.
+- The two behaviors are two calls, because their permission models differ.
   `create_and_submit_transaction` signs, so it confirms the call as
   `create_transaction` does for the same account: without a prompt when an
   `AutoSigning` grant covers the account, and through the user otherwise.
   `submit_transaction` signs nothing, so it never prompts.
-- A product uses `create_and_submit_transaction` when it wants retries. A
-  product that wants no retries signs through `create_transaction` and calls
-  `submit_transaction`.
-- The host does not retry a signed transaction. A retry would mean re-signing
-  a call the host did not build, which needs the product's signature verified
-  and the product's extensions trusted.
-- `create_and_submit_transaction` carries no origin-independent extensions,
-  such as the asset that pays the fee or a tip. The host sets every extension
-  itself.
 - The user confirms a call once, and that confirmation covers its retries.
   The user confirms a logical operation, not one signed transaction.
 - A pairing host serves `create_and_submit_transaction` only when an
   `AutoSigning` grant covers the origin. Without the grant it holds no key,
   and each retry would prompt on the signing host.
 - Neither call needs a remote permission, `ChainSubmit` included.
+- `create_and_submit_transaction` carries no origin-independent extensions,
+  such as the asset that pays the fee or a tip. The host sets every extension
+  itself.
+- `TransactionOrigin` has one variant in this RFC, `ProductAccount`.
+- The host never retries a `DispatchFailed` attempt. The fee is paid and the
+  call ran, so to avoid repeated draining, the retry is always aborted.
 - One call submits one transaction. A product adds more transactions to a
   group with more calls.
 - A product names a transaction by its group and key. The pair is the
   transaction's idempotency key, and registering it twice fails.
-- The host never retries a `DispatchFailed` attempt. The fee is paid and the
-  call ran, so to avoid repeated draining, the retry is always aborted.
-- `TransactionOrigin` has one variant in this RFC, `ProductAccount`.
 
 ### Overview
 
