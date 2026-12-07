@@ -28,7 +28,7 @@
     }
   </style>
   <rect x="10.5" y="8" width="153" height="55" rx="9" fill="var(--card)" stroke="none" />
-  <text x="87" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="var(--ink)">Consumer</text>
+  <text x="87" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="var(--ink)">Host modality</text>
   <text x="87" y="51" text-anchor="middle" font-size="13" font-weight="545" fill="var(--caption)">Observes and claims</text>
   <rect x="212.0" y="8" width="174" height="55" rx="9" fill="var(--core)" stroke="none" />
   <text x="299" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="#FFFFFF">Rust core</text>

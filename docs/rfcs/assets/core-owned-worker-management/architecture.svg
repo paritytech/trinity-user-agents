@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="724" viewBox="0 0 960 724" font-family="Noto Sans, sans-serif" role="img" aria-labelledby="title description">
   <title id="title">Worker management in the host</title>
-  <desc id="description">Features claim a product's worker, wait for an execution and release their claim. They can also observe that product's state or reload its worker. The Rust WorkerManager tracks claims in its ledger and gives its engine a separate attempt for each start. The engine returns a launch the manager can stop. Mobile hosts use WebViews today. The web host runs the product in a dedicated Web Worker. A later native engine will run QuickJS directly in the Rust host.</desc>
+  <desc id="description">Host modalities claim a product's worker, wait for an execution and release their claim. They can also observe that product's state or reload its worker. The Rust WorkerManager tracks claims in its ledger and gives its engine a separate attempt for each start. The engine returns a launch the manager can stop. Mobile hosts use WebViews today. The web host runs the product in a dedicated Web Worker. Later native engines will run JavaScript or WebAssembly directly in the Rust core.</desc>
   <style>
     .card {fill:#f4f7f8;stroke:#aabdc5}
     .ink {fill:#172f40}
@@ -25,9 +25,9 @@
     }
   </style>
 
-  <g role="group" aria-label="Swift API for host features">
+  <g role="group" aria-label="Swift worker API for host modalities">
     <rect class="card" x="12" y="12" width="936" height="224" rx="9"/>
-    <text class="ink" x="32" y="45" font-size="21" font-weight="650">Host feature API</text>
+    <text class="ink" x="32" y="45" font-size="21" font-weight="650">Host modality API</text>
     <text class="detail" x="928" y="44" text-anchor="end" font-size="16">Swift example. Kotlin and JavaScript expose the same operations.</text>
     <path class="rule" d="M13 60 H947 M32 156 H928"/>
     <g class="ink code" font-size="16">
@@ -38,10 +38,10 @@
       <text x="32" y="213">host.reloadWorker(productId: productId)</text>
     </g>
     <g class="detail" font-size="16">
-      <text x="544" y="87">Hold the worker while the feature needs it.</text>
+      <text x="544" y="87">Hold the worker while the modality needs it.</text>
       <text x="544" y="114">Get a callable execution.</text>
-      <text x="544" y="141">Release this feature's claim.</text>
-      <text x="544" y="185">Observe this product's state in an AsyncStream.</text>
+      <text x="544" y="141">Release this claim.</text>
+      <text x="544" y="185">Subscribe to this product's state as an AsyncStream.</text>
       <text x="544" y="213">Replace the worker and keep its claims.</text>
     </g>
   </g>
@@ -89,7 +89,7 @@
     <g class="detail" font-size="16">
       <text x="308" y="620">The product runs in a WKWebView on iOS or a WebView on Android.</text>
       <text x="308" y="648">dotli runs QuickJS in a dedicated Web Worker, separate from the Wasm host.</text>
-      <text x="308" y="693">The Rust host starts QuickJS directly to run the product worker.</text>
+      <text x="308" y="693">The Rust core runs JavaScript with QuickJS or executes WebAssembly modules.</text>
     </g>
   </g>
 </svg>

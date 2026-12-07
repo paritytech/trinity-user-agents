@@ -9,30 +9,33 @@ status: draft
 ## Summary
 
 This RFC introduces a `WorkerManager` in the Rust core of each host. It starts, stops and monitors product workers.
-Host features share one worker per product and can call it once its module has started and its connection is live.
+Host modalities such as Chat and Pocket claim a product's worker through the manager. Each claim lets its holder wait
+for an **execution**, the handle it uses to call the worker.
 
 ## Motivation
 
-- On iOS, `TrUAPIWorkerManager` exposes a worker when its script loads. On Android, `TrUAPIWorkerSupervisor` does
-  the same. A feature can receive `NotConnected` on its first call and must retry even though the host considers the
-  worker ready.
-- Both hosts report a failed start to the core for retry, but features see different states while they wait. On iOS the
-  worker has no current execution. On Android the supervisor publishes `Failed` with the cause.
+- iOS and Android each implement worker management, so callers can see different behavior for the same failure.
+  On iOS, `TrUAPIWorkerManager` clears the current execution after a failed start. On Android,
+  `TrUAPIWorkerSupervisor` publishes `Failed` with the cause. Both report the failure to the core for retry.
+- Future worker engines will run JavaScript with QuickJS or execute WebAssembly modules inside the Rust core. A
+  core-owned manager can start and monitor those workers directly and apply the same readiness rules to today's WebViews.
 
-The [Worker Lifecycle RFC](worker-lifecycle.md) defines how long a feature holds a reference to a worker. A feature can
-keep that reference across a reload, so it also needs to know when it can call the replacement worker.
+The [Worker Lifecycle RFC](worker-lifecycle.md) defines which modalities hold a reference to a worker and for how long.
+This RFC defines how the host uses those references to start and stop the worker and give each holder a callable
+execution, including after a reload.
 
 ## Approach
 
-A feature takes a **claim** on a product's worker. The manager starts the worker on the first claim and stops it on the
-last release. The manager decides when the worker is ready. The host supplies the engine that runs the product code.
+A **claim** is one holder's reference to a product's worker. Claims for the same product share one worker. The manager
+asks the engine to start it on the first claim and stop it on the last release. It makes the execution available once
+the worker's module has started and its connection is live.
 
-![Worker ownership and the Swift API. Features hold claims, the Rust manager tracks readiness, and the engine runs the worker.](assets/core-owned-worker-management/architecture.svg)
+![Worker ownership and the Swift API. Modalities hold claims, the Rust manager tracks readiness, and the engine runs the worker.](assets/core-owned-worker-management/architecture.svg)
 
 ### Claims and readiness
 
-Swift, Kotlin and JavaScript expose the same operations. In Swift, a Pocket card can hold a claim while it renders.
-The **execution** is the handle the card uses to call the worker.
+Swift, Kotlin and JavaScript expose the same operations. The Swift example shows how a Pocket card holds a claim
+while it displays updates from a product's renderer.
 
 ```swift
 let claim = host.claimWorker(productId: productId)
@@ -44,15 +47,15 @@ for try await tree in try execution.render(request) {
 }
 ```
 
-`waitForExecution()` returns the current execution or waits for the next one. To follow the worker across restarts,
-a feature uses `host.workerExecutionState(productId:)`. In Swift this returns an `AsyncStream` that emits the
-product's current state and then each change. Observing the state does not take a claim.
+`waitForExecution()` returns the current execution or waits for the next one. `host.workerExecutionState(productId:)`
+returns a subscription to one product's worker state. In Swift, the subscription is an `AsyncStream`. It delivers the
+current state and each subsequent change, including when a reload replaces the execution.
 
-| State | Meaning |
-| --- | --- |
-| `Idle` | No feature holds a claim. |
-| `Pending` | A feature holds a claim. The worker is starting, reconnecting or waiting for a retry. |
-| `Running(execution)` | The current worker's module has started and its connection is live. |
+| State                | Meaning                                                                               |
+| -------------------- | ------------------------------------------------------------------------------------- |
+| `Idle`               | The worker has zero claims.                                                           |
+| `Pending`            | At least one claim is active. The worker is starting, reconnecting or awaiting retry. |
+| `Running(execution)` | The current worker's module has started and its connection is live.                   |
 
 ### Manager and engine
 
@@ -70,8 +73,8 @@ pub trait WorkerLaunch: Send + Sync {
 }
 ```
 
-`WorkerEngine::start` returns a handle for that launch. When the manager stops or replaces the worker, it closes
-the execution and calls `WorkerLaunch::stop` once. This also cancels a start in progress.
+`WorkerEngine::start` returns a handle for that launch. When the manager stops or replaces the worker, it closes the
+execution and calls `WorkerLaunch::stop` once. This also cancels a start in progress.
 
 ![The first claim starts the worker. The manager publishes Running after the module starts and the connection is live. Releasing the last claim stops the worker.](assets/core-owned-worker-management/lifecycle.svg)
 
@@ -81,16 +84,16 @@ the execution and calls `WorkerLaunch::stop` once. This also cancels a start in 
   `Pending`, then `Running` with the replacement execution.
 - **Failure.** If startup fails or times out, or the worker crashes, the manager retries while a claim remains. The
   first retry is immediate. The delay increases after repeated failures.
-- **Lost connection.** Observers receive `Pending`. If the worker reconnects before the deadline, they receive
-  `Running` with the same execution. Otherwise the manager replaces the worker if a claim remains.
+- **Lost connection.** Observers receive `Pending`. If the worker reconnects before the deadline, they receive `Running`
+  with the same execution. Otherwise the manager replaces the worker if a claim remains.
 
 ### Host implementations
 
-| Host | Worker engine |
-| --- | --- |
-| iOS and Android today | Product code runs in a `WKWebView` on iOS or a `WebView` on Android. Native bridge callbacks attach the WebView to the execution. |
-| Web today | dotli runs QuickJS in a dedicated Web Worker. The web SDK connects it to the Wasm host through a frame channel. |
-| Native hosts in a later release | The Rust host will start QuickJS directly through the same `WorkerEngine` trait. |
+| Host                            | Worker engine                                                                                                                     |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| iOS and Android today           | Product code runs in a `WKWebView` on iOS or a `WebView` on Android. Native bridge callbacks attach the WebView to the execution. |
+| Web today                       | dotli runs QuickJS in a dedicated Web Worker. The web SDK connects it to the Wasm host through a frame channel.                   |
+| Native hosts in a later release | The Rust core will run JavaScript with QuickJS or execute WebAssembly modules through the same `WorkerEngine` trait.              |
 
 ## Trade-offs
 
