@@ -140,8 +140,8 @@ pins a stack to.
 The other is that the app build itself does not check `expiresAt`. The refresh refuses an expired descriptor, and the
 core reports a stack as expired when it starts from one, but a copy that expires after the last refresh still gets
 bundled. RFC 2 has the step refuse an expired copy when it fetches one, which the refresh does, and says nothing about a
-copy that expires afterwards. Parity's iOS Release pipeline would check the copy with `stack verify --config` before it
-builds.
+copy that expires afterwards. So every pipeline that ships a build to users would check the copy with
+`stack verify --config` before it builds.
 
 During the build, each mobile host copies the config as `stack.build.json` and the descriptor it names as `stack.json`,
 into the place where it keeps its stack files today. Only the build step reads `name`, to find the descriptor. The app
@@ -248,14 +248,15 @@ reads the config and the descriptor next to it and checks them together, without
 
 The CLI and the apps read the config with the same code, so a config that passes `stack verify --config` is one every
 app reads. In the app, the core checks the config, the signature and the policy when it starts, and does not start if
-any of them fails. A publisher whose config is outside this repository, such as PCF, can run `stack verify --config` in
-its pipeline to find such a problem before a build.
+any of them fails.
 
-Parity's iOS Release pipeline would run it on `stacks/release.build.json` before the build, so the build fails on a copy
-that has expired since the last refresh. A copy past `validUntil` still passes: the command reports it as stale, and the
-pipeline would turn that into a warning on the run. We don't fail the build for it, because such a copy still runs and a
-publisher that has not republished has nothing newer for us to bundle. The Android Release app is not built by this
-repository's workflows, so its release pipeline needs the same step.
+Every pipeline that ships a build to users would run `stack verify --config` on that build's config before the build, so
+the build fails on a config the core would refuse or on a copy that has expired since the last refresh. In this
+repository that is the iOS Release pipeline, on `stacks/release.build.json`. The Android Release app, PCF's production
+build and dotli's deployments are built elsewhere, so their pipelines need the same step. dotli's copies in `.trinity/`
+are refreshed by hand, so they can be older than the ones in `stacks/`. A copy past `validUntil` still passes: the
+command reports it as stale, and the pipeline would turn that into a warning on the run. We don't fail the build for it,
+because such a copy still runs and a publisher that has not republished has nothing newer for us to bundle.
 
 For the configs in `stacks/` we need a test in `truapi-host-cli` that runs the format, signature and policy checks on
 every `stacks/*.build.json`. It leaves out `expiresAt`, because every pull request would otherwise fail on the day a
