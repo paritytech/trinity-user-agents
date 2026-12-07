@@ -4392,6 +4392,114 @@ fn host_text_is_escaped_and_bounded() {
 	);
 }
 
+/// Every marker a host raises, so a new one is held to the same checks
+/// without anyone remembering to add it here.
+const HOST_RAISED: &[(markers::CoreMarker, markers::Marker)] = &[
+	(
+		markers::CoreMarker::ProductNotificationNotScheduled,
+		markers::PRODUCT_NOTIFICATION_NOT_SCHEDULED,
+	),
+	(
+		markers::CoreMarker::ProductNotificationLimitReached,
+		markers::PRODUCT_NOTIFICATION_LIMIT_REACHED,
+	),
+];
+
+/// A value of the shape `kind` admits, or `None` for a kind a host cannot
+/// fill at all.
+fn host_value_of(key: &str, kind: markers::AttributeKind) -> Option<crate::logging::CoreAttribute> {
+	match kind {
+		markers::AttributeKind::Text => Some(host_text(key, "a")),
+		markers::AttributeKind::Count => Some(host_count(key, 1)),
+		markers::AttributeKind::Flag => Some(host_flag(key, true)),
+		markers::AttributeKind::Label => None,
+	}
+}
+
+/// Every key a host marker declares is one a host can fill, entry and group
+/// alike. A label is written in the core's own source, so a key declared as
+/// one is dropped from everything crossing this boundary and the field is
+/// absent rather than wrong.
+#[test]
+fn every_key_a_host_marker_declares_is_one_a_host_can_fill() {
+	for (name, listed) in HOST_RAISED {
+		let declared: Vec<&str> =
+			listed.carries.iter().flat_map(|group| group.iter()).map(|a| a.key).collect();
+		let offered: Vec<_> = listed
+			.carries
+			.iter()
+			.flat_map(|group| group.iter())
+			.map(|a| {
+				host_value_of(a.key, a.kind)
+					.unwrap_or_else(|| panic!("{} declares {} as a kind no host can fill", listed.target, a.key))
+			})
+			.collect();
+
+		let record = export_host_event(*name, offered).expect("an exported marker is handed back");
+		assert_eq!(
+			exported_keys(&record),
+			declared,
+			"{} dropped a key it declares",
+			listed.target
+		);
+	}
+}
+
+/// Every marker a host raises names the shared group, so one host signal
+/// carries the same fields a query groups by as the next. Read against the
+/// group rather than against the entry, because an entry that stopped naming
+/// it would otherwise agree with itself.
+#[test]
+fn every_host_marker_names_the_shared_group() {
+	for (_, listed) in HOST_RAISED {
+		for attribute in markers::HOST_ORIGIN {
+			assert!(
+				listed.declares(attribute.key, attribute.kind),
+				"{} does not carry {}, which a query groups by",
+				listed.target,
+				attribute.key
+			);
+		}
+	}
+}
+
+/// A marker keeps the group's fields only where it names the group, which is
+/// what stops one becoming a field only some signals carry.
+#[test]
+fn a_marker_that_names_no_group_keeps_none_of_its_fields() {
+	let offered = markers::HOST_ORIGIN
+		.iter()
+		.map(|a| host_value_of(a.key, a.kind).expect("the group is fillable"))
+		.collect();
+
+	let elsewhere = export_host_event(markers::CoreMarker::ChainCallFailed, offered)
+		.expect("an exported marker is handed back");
+	assert!(
+		exported_keys(&elsewhere).is_empty(),
+		"a marker naming no group kept {:?}",
+		exported_keys(&elsewhere)
+	);
+}
+
+/// A refusal and a failure are separate entries, so each carries its own
+/// severity and neither can be raised at the other's.
+#[test]
+fn a_refusal_and_a_failure_carry_their_own_severity() {
+	let refused = export_host_event(
+		markers::CoreMarker::ProductNotificationLimitReached,
+		vec![host_text("product", "notes-worker-demo.paseo")],
+	)
+	.expect("an exported marker is handed back");
+	assert_eq!(refused.severity, markers::Severity::Warn);
+
+	let failed = export_host_event(
+		markers::CoreMarker::ProductNotificationNotScheduled,
+		vec![host_text("product", "notes-worker-demo.paseo")],
+	)
+	.expect("an exported marker is handed back");
+	assert_eq!(failed.severity, markers::Severity::Error);
+}
+
 /// The cap counts what the table admitted rather than what the host offered,
 /// so a host sending a cap's worth of keys nobody declared still reports the
 /// one key its marker is grouped by.

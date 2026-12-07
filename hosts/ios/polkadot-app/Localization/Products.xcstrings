@@ -95,7 +95,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$(productId)@ Requests Resource Allocation"
+            "value": "%1$(productId)@ is requesting resource allocation"
           }
         }
       }
@@ -150,7 +150,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Account access"
+            "value": "Account Access"
           }
         }
       }
@@ -172,7 +172,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Biometrics"
+            "value": "Face ID or Touch ID"
           }
         }
       }
@@ -271,7 +271,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "External links"
+            "value": "External Links"
           }
         }
       }
@@ -282,7 +282,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Chain transactions"
+            "value": "Chain Transactions"
           }
         }
       }
@@ -293,7 +293,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Network access"
+            "value": "Network Access"
           }
         }
       }
@@ -315,7 +315,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Preimage submission"
+            "value": "Preimage Submission"
           }
         }
       }
@@ -326,7 +326,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Statement submission"
+            "value": "Statement Submission"
           }
         }
       }
@@ -337,7 +337,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "User identity"
+            "value": "User Identity"
           }
         }
       }
@@ -404,7 +404,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$(productId)@ wants to execute anonymous action on behalf of %2$(targetProductId)@"
+            "value": "%1$(productId)@ wants to take an anonymous action on behalf of %2$(targetProductId)@"
           }
         }
       }
@@ -474,7 +474,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Product %1$(productId)@ requests payment"
+            "value": "%1$(productId)@ is requesting a payment"
           }
         }
       }
@@ -518,7 +518,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Account access is required to interact with %1$(targetProductId)@."
+            "value": "Lets it read your %1$(targetProductId)@ account details."
           }
         }
       }
@@ -529,7 +529,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Access to your balance information."
+            "value": "Lets it see how much you have available to spend."
           }
         }
       }
@@ -540,7 +540,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Chain submission access is required to broadcast transactions."
+            "value": "Lets it send transactions you sign to the blockchain."
           }
         }
       }
@@ -562,7 +562,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Network access is required to connect to %1$(domain)@."
+            "value": "Lets it connect to %1$(domain)@."
           }
         }
       }
@@ -595,7 +595,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Preimage submission access is required to submit preimage data."
+            "value": "Lets it upload preimages to the bulletin chain."
           }
         }
       }
@@ -606,7 +606,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Statement submission access is required to publish statements."
+            "value": "Lets it publish statements to the statement store."
           }
         }
       }
@@ -617,7 +617,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Access to your primary username is required for identification."
+            "value": "Shares your main username with it."
           }
         }
       }
@@ -628,7 +628,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "WebRTC access is required for peer-to-peer communication."
+            "value": "Lets it use WebRTC, which can reveal your IP address to whoever it connects to."
           }
         }
       }
@@ -639,7 +639,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Biometrics"
+            "value": "Face ID or Touch ID"
           }
         }
       }
@@ -683,7 +683,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Biometric access is required for authentication."
+            "value": "Lets it confirm it's you with Face ID or Touch ID."
           }
         }
       }
@@ -694,7 +694,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth access is required to connect to nearby devices."
+            "value": "Lets it use Bluetooth to connect to nearby devices."
           }
         }
       }
@@ -705,7 +705,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Camera access is required to take photos."
+            "value": "Lets it use the camera to take photos."
           }
         }
       }
@@ -716,7 +716,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clipboard access is required to read copied content."
+            "value": "Lets it read what you've copied."
           }
         }
       }
@@ -727,7 +727,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Location access is required to determine your position."
+            "value": "Lets it see where you are."
           }
         }
       }
@@ -738,7 +738,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Microphone access is required to record audio."
+            "value": "Lets it use the microphone to record audio."
           }
         }
       }
@@ -760,7 +760,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "NFC access is required to read tags."
+            "value": "Lets it use NFC to read tags near your iPhone."
           }
         }
       }
@@ -771,7 +771,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Notification access is required to send alerts."
+            "value": "Lets it send you notifications."
           }
         }
       }
@@ -782,7 +782,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "URL opening access is required to open links in the system browser."
+            "value": "Lets it open links in your browser."
           }
         }
       }
@@ -793,7 +793,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Location"
+            "value": "your location"
           }
         }
       }
@@ -837,7 +837,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Notifications"
+            "value": "notifications"
           }
         }
       }
@@ -848,7 +848,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open URLs"
+            "value": "external links"
           }
         }
       }
@@ -859,7 +859,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$(productId)@ would like to access account data"
+            "value": "%1$(productId)@ would like to access your account details"
           }
         }
       }
@@ -892,7 +892,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$(productId)@ requests permission"
+            "value": "%1$(productId)@ is asking for permission"
           }
         }
       }
@@ -1033,7 +1033,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This name isn't registered on chain, or its content is no longer available."
+            "value": "This name isn't registered, or its content is no longer available."
           }
         }
       }
@@ -1155,7 +1155,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No open apps"
+            "value": "No Open Apps"
           }
         }
       }
@@ -1243,7 +1243,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$(productId)@ wants to sign statement for later submission."
+            "value": "%1$(productId)@ wants to sign a statement to submit later."
           }
         }
       }
@@ -1265,7 +1265,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The detected amount differs from the amount stated by the product."
+            "value": "The amount received is different from what the app stated."
           }
         }
       }
@@ -1276,7 +1276,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Failed to move coins into the user's coin set"
+            "value": "The funds couldn't be added to your balance."
           }
         }
       }
@@ -1287,7 +1287,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Failed to Accept Funds from %1$(product)@"
+            "value": "Couldn't accept funds from %1$(product)@"
           }
         }
       }
