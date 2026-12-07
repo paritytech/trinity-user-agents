@@ -20,7 +20,6 @@ struct ProductNotificationSchedulerTests {
     private let firedAt = Date(timeIntervalSince1970: 2_000_000_000)
     private let center = FakeScheduledNotificationCenter()
     private let recorder = RecordingHostEventRecorder()
-    private let issues = RecordingIssueReporter()
     private let applicationEvents = NotificationCenter()
 
     private let scheduler: ProductNotificationScheduler
@@ -29,7 +28,7 @@ struct ProductNotificationSchedulerTests {
         scheduler = ProductNotificationScheduler(
             storageFacade: UserDataStorageTestFacade(),
             notificationCenter: center,
-            diagnostics: ProductNotificationDiagnostics.recording(into: recorder, issues: issues),
+            diagnostics: ProductNotificationDiagnostics.recording(into: recorder),
             applicationStateStreams: ApplicationStateStreamFactory(notificationCenter: applicationEvents)
         )
     }
@@ -46,13 +45,19 @@ struct ProductNotificationSchedulerTests {
         expectedProductNotificationHostEvent("gone", productId: Self.product, id: id)
     }
 
-    private func notScheduled(_ id: UInt32?, reason: String, level: HostLogLevel = .error) -> HostEvent {
-        expectedProductNotificationHostEvent(
+    private func notScheduled(_ id: UInt32?, reason: String, errorType: String? = nil) -> HostEvent {
+        var tags = ["reason": reason]
+        tags["error_type"] = errorType
+
+        var extras: [String: HostEventValue] = [:]
+        extras["notification_id"] = id.map { .integer(Int($0)) }
+
+        return expectedProductNotificationMarkerEvent(
             "not_scheduled",
+            level: .error,
             productId: Self.product,
-            id: id,
-            level: level,
-            tags: ["product_notification.reason": reason]
+            tags: tags,
+            extras: extras
         )
     }
 
@@ -62,7 +67,7 @@ struct ProductNotificationSchedulerTests {
         #expect(recorder.events == [scheduled(id)])
     }
 
-    @Test func refusedHandOverRecordsNotScheduledAndStillThrows() async throws {
+    @Test func refusedHandOverRecordsTheFailureWithItsErrorAndStillThrows() async throws {
         center.refuseAdd()
 
         await #expect(throws: FakeScheduledNotificationCenter.AddRefused()) {
@@ -70,22 +75,18 @@ struct ProductNotificationSchedulerTests {
         }
 
         let id = try #require(center.lastAttemptedBookingId)
-        #expect(recorder.events == [notScheduled(id, reason: "add_failed")])
+        #expect(
+            recorder.events == [
+                notScheduled(
+                    id,
+                    reason: "add_failed",
+                    errorType: String(reflecting: FakeScheduledNotificationCenter.AddRefused.self)
+                )
+            ]
+        )
     }
 
-    @Test func refusedHandOverReportsAnIssueWithTheRefusal() async throws {
-        center.refuseAdd()
-
-        await #expect(throws: FakeScheduledNotificationCenter.AddRefused()) {
-            _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
-        }
-
-        #expect(issues.issues.map { [$0.flow, $0.kind, $0.errorType] } == [
-            ["product-notification", "add-failed", String(reflecting: FakeScheduledNotificationCenter.AddRefused.self)]
-        ])
-    }
-
-    @Test func bookingPastTheSlotLimitRecordsNotScheduledWithoutAnId() async throws {
+    @Test func bookingPastTheSlotLimitRecordsTheRefusalAndHowManyWereBooked() async throws {
         var ids: [UInt32] = []
         for _ in 0 ..< Self.slotLimit {
             let id = try await scheduler.schedule(productId: productId, title: nil, request: request)
@@ -97,7 +98,13 @@ struct ProductNotificationSchedulerTests {
         }
 
         #expect(error?.localizedDescription == ProductNativeApiError.scheduleLimitReached.localizedDescription)
-        #expect(recorder.events == ids.map(scheduled) + [notScheduled(nil, reason: "limit_reached", level: .info)])
+        let refused = expectedProductNotificationMarkerEvent(
+            "limit_reached",
+            level: .warning,
+            productId: Self.product,
+            extras: ["booked": .integer(Self.slotLimit)]
+        )
+        #expect(recorder.events == ids.map(scheduled) + [refused])
     }
 
     @Test func cancelRecordsCancelled() async throws {

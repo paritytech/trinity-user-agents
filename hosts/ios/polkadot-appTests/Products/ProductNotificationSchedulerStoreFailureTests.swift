@@ -31,13 +31,16 @@ struct ProductNotificationSchedulerStoreFailureTests {
         expectedProductNotificationHostEvent(step, productId: Self.product, id: id)
     }
 
-    private func notScheduled(_ id: UInt32?, reason: String) -> HostEvent {
-        expectedProductNotificationHostEvent(
+    private func notScheduled(_ id: UInt32?, reason: String, error: Any.Type) -> HostEvent {
+        var extras: [String: HostEventValue] = [:]
+        extras["notification_id"] = id.map { .integer(Int($0)) }
+
+        return expectedProductNotificationMarkerEvent(
             "not_scheduled",
-            productId: Self.product,
-            id: id,
             level: .error,
-            tags: ["product_notification.reason": reason]
+            productId: Self.product,
+            tags: ["reason": reason, "error_type": String(reflecting: error)],
+            extras: extras
         )
     }
 
@@ -57,7 +60,10 @@ struct ProductNotificationSchedulerStoreFailureTests {
             _ = try await book()
         }
 
-        #expect(recorder.events == [event("scheduled", id), notScheduled(nil, reason: "sweep_failed")])
+        #expect(recorder.events == [
+            event("scheduled", id),
+            notScheduled(nil, reason: "sweep_failed", error: StoreRefusingStorageFacade.ReadRefused.self)
+        ])
     }
 
     @Test func aRefusedStoreWriteLeavesNothingPending() async throws {
@@ -69,7 +75,11 @@ struct ProductNotificationSchedulerStoreFailureTests {
 
         let id = try #require(center.lastAttemptedBookingId)
         #expect(await pendingIdentifiers() == [])
-        #expect(recorder.events == [notScheduled(id, reason: "store_failed")])
+        #expect(recorder.events == [notScheduled(
+            id,
+            reason: "store_failed",
+            error: StoreRefusingStorageFacade.WriteRefused.self
+        )])
     }
 
     @Test func aFailedPruneReportsTheStaleBookingOnlyOnTheRetry() async throws {
@@ -86,7 +96,7 @@ struct ProductNotificationSchedulerStoreFailureTests {
         #expect(
             recorder.events == [
                 event("scheduled", lostId),
-                notScheduled(nil, reason: "sweep_failed"),
+                notScheduled(nil, reason: "sweep_failed", error: StoreRefusingStorageFacade.WriteRefused.self),
                 event("gone", lostId),
                 event("scheduled", nextId)
             ]
@@ -112,7 +122,10 @@ struct ProductNotificationSchedulerStoreFailureTests {
             _ = try await book()
         }
 
-        #expect(recorder.events == [event("scheduled", id), notScheduled(nil, reason: "read_failed")])
+        #expect(recorder.events == [
+            event("scheduled", id),
+            notScheduled(nil, reason: "read_failed", error: StoreRefusingStorageFacade.ReadRefused.self)
+        ])
     }
 
     @Test func aCancelWhoseDeleteFailsRecordsNoCancel() async throws {

@@ -4,6 +4,8 @@ import IssueMonitoring
 import Testing
 @testable import polkadot_app
 
+private struct StoreError: Error {}
+
 @Suite("Product notification diagnostics")
 struct ProductNotificationDiagnosticsTests {
     private let deliveredAt = Date(timeIntervalSince1970: 2_000_000_000)
@@ -29,18 +31,9 @@ struct ProductNotificationDiagnosticsTests {
         _ step: String,
         productId: String,
         id: UInt32? = 42,
-        deliveredAt: Date? = nil,
-        level: HostLogLevel = .info,
-        tags: [String: String] = [:]
+        deliveredAt: Date? = nil
     ) -> HostEvent {
-        expectedProductNotificationHostEvent(
-            step,
-            productId: productId,
-            id: id,
-            deliveredAt: deliveredAt,
-            level: level,
-            tags: tags
-        )
+        expectedProductNotificationHostEvent(step, productId: productId, id: id, deliveredAt: deliveredAt)
     }
 
     @Test func shownThenTappedNamesOnlyTheProductNotItsDeeplinkOrText() {
@@ -84,67 +77,59 @@ struct ProductNotificationDiagnosticsTests {
         #expect(recorder.events == [expectedEvent("scheduled", productId: "example.dot")])
     }
 
-    @Test func limitReachedCarriesNoBookingId() {
-        diagnostics.notScheduled(productId: productId, notificationId: nil, reason: .limitReached)
+    @Test func aRefusedBookingNamesTheProductAndHowManyTheStoreHeld() {
+        diagnostics.refused(productId: productId, booked: 64)
 
         #expect(
             recorder.events == [
-                expectedEvent(
-                    "not_scheduled",
+                expectedProductNotificationMarkerEvent(
+                    "limit_reached",
+                    level: .warning,
                     productId: "example.dot",
-                    id: nil,
-                    tags: ["product_notification.reason": "limit_reached"]
+                    extras: ["booked": .integer(64)]
                 )
             ]
         )
     }
 
     @Test(arguments: [
-        (ProductNotificationEvent.Reason.sweepFailed, "sweep_failed"),
+        (ProductNotificationDiagnostics.Reason.sweepFailed, "sweep_failed"),
         (.readFailed, "read_failed"),
         (.addFailed, "add_failed"),
         (.storeFailed, "store_failed")
     ])
-    func aFailedHandOverIsAnErrorCarryingTheBookingIdAndReason(reason: ProductNotificationEvent.Reason, tag: String) {
-        diagnostics.notScheduled(productId: productId, notificationId: 42, reason: reason)
+    func aFailedBookingIsAnErrorNamingItsStepItsErrorAndTheBookingId(
+        reason: ProductNotificationDiagnostics.Reason,
+        name: String
+    ) {
+        diagnostics.notScheduled(productId: productId, notificationId: 42, reason: reason, error: StoreError())
 
         #expect(
             recorder.events == [
-                expectedEvent(
+                expectedProductNotificationMarkerEvent(
                     "not_scheduled",
-                    productId: "example.dot",
                     level: .error,
-                    tags: ["product_notification.reason": tag]
+                    productId: "example.dot",
+                    tags: ["reason": name, "error_type": String(reflecting: StoreError.self)],
+                    extras: ["notification_id": .integer(42)]
                 )
             ]
         )
     }
 
-    @Test(arguments: [
-        (ProductNotificationEvent.Reason.sweepFailed, "sweep-failed"),
-        (.readFailed, "read-failed"),
-        (.addFailed, "add-failed"),
-        (.storeFailed, "store-failed")
-    ])
-    func aFailedHandOverReportsAnIssueWithItsError(reason: ProductNotificationEvent.Reason, kind: String) {
-        struct StoreError: Error {}
-        let issues = RecordingIssueReporter()
-        let diagnostics = ProductNotificationDiagnostics.recording(into: recorder, issues: issues)
+    @Test func aFailureBeforeTheBookingHadAnIdCarriesNone() {
+        diagnostics.notScheduled(productId: productId, notificationId: nil, reason: .sweepFailed, error: StoreError())
 
-        diagnostics.notScheduled(productId: productId, notificationId: 42, reason: reason, error: StoreError())
-
-        #expect(issues.issues.map { [$0.flow, $0.kind, $0.errorType] } == [
-            ["product-notification", kind, String(reflecting: StoreError.self)]
-        ])
-    }
-
-    @Test func limitReachedReportsNoIssue() {
-        let issues = RecordingIssueReporter()
-        let diagnostics = ProductNotificationDiagnostics.recording(into: recorder, issues: issues)
-
-        diagnostics.notScheduled(productId: productId, notificationId: nil, reason: .limitReached)
-
-        #expect(issues.issues.isEmpty)
+        #expect(
+            recorder.events == [
+                expectedProductNotificationMarkerEvent(
+                    "not_scheduled",
+                    level: .error,
+                    productId: "example.dot",
+                    tags: ["reason": "sweep_failed", "error_type": String(reflecting: StoreError.self)]
+                )
+            ]
+        )
     }
 
     @Test func suppressedIsToldFromShown() {

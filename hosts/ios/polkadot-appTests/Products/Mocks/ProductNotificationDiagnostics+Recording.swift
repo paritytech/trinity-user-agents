@@ -4,13 +4,9 @@ import IssueMonitoring
 
 extension ProductNotificationDiagnostics {
     /// Diagnostics whose events land in `recorder` with a fixed origin and clock.
-    static func recording(
-        into recorder: RecordingHostEventRecorder,
-        issues: any IssueReporting = NoopIssueReporter()
-    ) -> ProductNotificationDiagnostics {
+    static func recording(into recorder: RecordingHostEventRecorder) -> ProductNotificationDiagnostics {
         ProductNotificationDiagnostics(
             recorder: recorder,
-            issues: issues,
             origin: GameReminderDiagnostics.testOrigin,
             monotonicMilliseconds: { GameReminderDiagnostics.testMonotonicMilliseconds }
         )
@@ -23,9 +19,7 @@ func expectedProductNotificationHostEvent(
     productId: String,
     id: UInt32?,
     deliveredAt: Date? = nil,
-    scheduledAtMs: Int? = nil,
-    level: HostLogLevel = .info,
-    tags: [String: String] = [:]
+    scheduledAtMs: Int? = nil
 ) -> HostEvent {
     let expectedTags = [
         "host.app_variant": "test",
@@ -48,10 +42,45 @@ func expectedProductNotificationHostEvent(
 
     return HostEvent(
         name: "host.product_notification.\(step)",
-        level: level,
+        level: .info,
         fingerprint: ["host.product_notification.\(step)"],
-        tags: expectedTags.merging(tags) { _, new in new },
+        tags: expectedTags,
         extras: extras,
+        counters: [:]
+    )
+}
+
+/// The host event the core's marker table builds for a product notification signal, spelled out field by field.
+///
+/// Every key is written here rather than read back from the record, so a key the table stops declaring, or one it
+/// never declared, fails the test that asserts it.
+func expectedProductNotificationMarkerEvent(
+    _ marker: String,
+    level: HostLogLevel,
+    productId: String,
+    tags: [String: String] = [:],
+    extras: [String: HostEventValue] = [:]
+) -> HostEvent {
+    let name = "truapi.product_notification.\(marker)"
+
+    let originTags = [
+        "host.platform": "ios",
+        "host.app_variant": "test",
+        "host.native_app_version": "1.2.3",
+        "host.os_version": "26.5",
+        "host.launch_id": "d93fe846-8f3c-4cfa-a440-402b6f7b43d3",
+        "product": productId
+    ]
+
+    var expectedExtras: [String: HostEventValue] = ["host.app_build": .integer(456)]
+    expectedExtras.merge(extras) { _, new in new }
+
+    return HostEvent(
+        name: name,
+        level: level,
+        fingerprint: [name],
+        tags: originTags.merging(tags) { _, new in new },
+        extras: expectedExtras,
         counters: [:]
     )
 }
