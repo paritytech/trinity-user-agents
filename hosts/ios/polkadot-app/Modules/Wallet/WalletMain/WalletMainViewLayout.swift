@@ -153,9 +153,11 @@ private struct TopScrollEdgeEffectHidden: ViewModifier {
 }
 
 private extension View {
-    /// Applied inside any geometry reader, so a card's slot stays where layout puts it.
+    /// Applied inside any geometry reader, so a card's slot stays where layout puts it. Grouped, so a part of the
+    /// card that fades in during a move travels with the card instead of from where it was last drawn.
     func pocketMotion(_ motion: PocketCardMotion) -> some View {
-        offset(motion.offset)
+        geometryGroup()
+            .offset(motion.offset)
             .scaleEffect(motion.scale)
             .opacity(motion.opacity)
     }

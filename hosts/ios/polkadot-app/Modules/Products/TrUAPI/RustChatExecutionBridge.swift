@@ -1,6 +1,5 @@
 import Foundation
 import FoundationExt
-import Products
 import TrUAPIHost
 
 /// Per-execution bridge for the native Chat modality: a
@@ -25,12 +24,12 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
             throw HostRejection.Rejected(reason: "a chat room needs an id")
         }
 
-        let result = try await chatMessaging.createRoom(CreateRoomRequest(
+        let status = try await chatMessaging.createRoom(
             roomId: roomId,
             name: name.nilIfEmpty,
             icon: icon.nilIfEmpty
-        ))
-        return switch result.status {
+        )
+        return switch status {
         case .new: .new
         case .exists: .exists
         }
@@ -53,12 +52,17 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
             throw HostRejection.Rejected(reason: "a chat message needs a room")
         }
 
-        let message: ProductBotMessage =
+        let message: Chat.LocalMessage.Content =
             switch content {
             case let .text(text):
                 .text(text)
             case let .custom(custom):
-                .custom(messageType: custom.messageType, data: custom.payload, alt: alt)
+                .customRendered(Chat.LocalMessage.Content.CustomRenderedData(
+                    decoderId: MessageDecoderIdentifier.product.rawValue,
+                    data: custom.payload,
+                    identifier: custom.messageType,
+                    alt: alt
+                ))
             case .richText,
                  .actions,
                  .file,
@@ -95,14 +99,10 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
     }
 }
 
-extension RoomInfo {
+extension Chat.RoomMetadata {
+    /// The host only lists rooms it hosts for the product, never ones the product joined as a bot.
     func toChatRoom() -> ChatRoom {
-        let participatingAs: ChatRoomParticipation =
-            switch participation {
-            case .roomHost: .roomHost
-            case .bot: .bot
-            }
-        return ChatRoom(roomId: roomId, participatingAs: participatingAs)
+        ChatRoom(roomId: chatRelativeId, participatingAs: .roomHost)
     }
 }
 

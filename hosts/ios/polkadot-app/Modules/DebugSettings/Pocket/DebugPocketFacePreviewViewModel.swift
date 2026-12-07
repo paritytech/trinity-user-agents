@@ -53,7 +53,6 @@ final class DebugPocketFacePreviewViewModel {
     }
 
     private let fetch: @Sendable (URL, Int) async throws -> Data
-    private let resolver: any WidgetDesignTokenResolving
     private let runtime: @Sendable () throws -> TrUAPIHostRuntime
 
     init(
@@ -64,7 +63,6 @@ final class DebugPocketFacePreviewViewModel {
                 maxBytes: maxBytes
             )
         },
-        resolver: any WidgetDesignTokenResolving = WidgetDesignTokenResolver(),
         runtime: @escaping @Sendable () throws -> TrUAPIHostRuntime = {
             guard let provider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency() else {
                 throw DebugPocketFacePreviewError.noRuntime
@@ -73,7 +71,6 @@ final class DebugPocketFacePreviewViewModel {
         }
     ) {
         self.fetch = fetch
-        self.resolver = resolver
         self.runtime = runtime
     }
 
@@ -108,7 +105,7 @@ final class DebugPocketFacePreviewViewModel {
                 throw DebugPocketFacePreviewError.notUtf8
             }
             let tree = try parseRendererNodeJson(json: json)
-            face = tree.toWidgetNode(resolver: resolver)
+            face = tree.toWidgetNode()
             drawnURL = address
             draws += 1
             isOverGPUBudget = false

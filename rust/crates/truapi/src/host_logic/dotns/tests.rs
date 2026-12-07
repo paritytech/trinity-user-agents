@@ -194,6 +194,10 @@ fn pocket_collection() -> Expected {
 	})
 }
 
+fn notification_settings() -> Expected {
+	Expected::Decision(NavigateDecision::NotificationSettings)
+}
+
 fn localhost(host: &str, path: &str) -> Expected {
 	Expected::Decision(NavigateDecision::Localhost {
 		host: ProductId::for_test(host),
@@ -211,7 +215,7 @@ fn external(url: &str) -> Expected {
 #[test]
 fn product_destinations_require_canonical_product_identifiers() {
 	for input in ["polkadot://invalid_name.dot", "localhost.dot", "-invalid.dot"] {
-		assert!(matches!(navigate(input), NavigateDecision::Reject { .. }), "{input}");
+		std::assert_matches!(navigate(input), NavigateDecision::Reject { .. }, "{input}");
 	}
 }
 
@@ -353,6 +357,81 @@ fn parse_navigate_cases() {
 			name: "a product's own pocket path is an app route",
 			input: "polkadot://game.dot/-/pocket/add?card=loyalty",
 			expected: dot("game.paseo", "-/pocket/add?card=loyalty"),
+		},
+		TestCase {
+			name: "notification settings deeplink opens the settings",
+			input: "polkadotapp://settings/notifications",
+			expected: notification_settings(),
+		},
+		TestCase {
+			name: "notification settings deeplink with surrounding spaces opens the settings",
+			input: "  polkadotapp://settings/notifications  ",
+			expected: notification_settings(),
+		},
+		TestCase {
+			name: "notification settings deeplink with a trailing slash is an app link",
+			input: "polkadotapp://settings/notifications/",
+			expected: external("polkadotapp://settings/notifications/"),
+		},
+		TestCase {
+			name: "notification settings deeplink with an upper case scheme opens the settings",
+			input: "POLKADOTAPP://settings/notifications",
+			expected: notification_settings(),
+		},
+		TestCase {
+			name: "notification settings deeplink with a tab inside opens the settings",
+			input: "polkadotapp://settings/notifi\tcations",
+			expected: notification_settings(),
+		},
+		TestCase {
+			name: "notification settings deeplink with a dot segment opens the settings",
+			input: "polkadotapp://settings/./notifications",
+			expected: notification_settings(),
+		},
+		TestCase {
+			name: "notification settings under another host case is an app link",
+			input: "POLKADOTAPP://Settings/notifications",
+			expected: external("polkadotapp://Settings/notifications"),
+		},
+		TestCase {
+			name: "notification settings deeplink with an empty segment is an app link",
+			input: "polkadotapp://settings//notifications",
+			expected: external("polkadotapp://settings//notifications"),
+		},
+		TestCase {
+			name: "settings deeplink without a page is an app link",
+			input: "polkadotapp://settings",
+			expected: external("polkadotapp://settings"),
+		},
+		TestCase {
+			name: "another settings page is an app link",
+			input: "polkadotapp://settings/other",
+			expected: external("polkadotapp://settings/other"),
+		},
+		TestCase {
+			name: "notification settings deeplink with a query is an app link",
+			input: "polkadotapp://settings/notifications?from=card",
+			expected: external("polkadotapp://settings/notifications?from=card"),
+		},
+		TestCase {
+			name: "notification settings deeplink with a fragment is an app link",
+			input: "polkadotapp://settings/notifications#top",
+			expected: external("polkadotapp://settings/notifications#top"),
+		},
+		TestCase {
+			name: "notification settings under a web scheme is an ordinary host",
+			input: "https://settings/notifications",
+			expected: external("https://settings/notifications"),
+		},
+		TestCase {
+			name: "reject the iOS settings scheme",
+			input: "app-settings:",
+			expected: Expected::Reject,
+		},
+		TestCase {
+			name: "reject the iOS notification settings scheme",
+			input: "app-settings:notifications",
+			expected: Expected::Reject,
 		},
 		TestCase {
 			name: "polkadotapp scheme hands off to the app",
@@ -524,8 +603,8 @@ fn parse_navigate_cases() {
 		match case.expected {
 			Expected::Decision(expected) => assert_eq!(actual, expected, "{}", case.name),
 			Expected::Reject => {
-				assert!(
-					matches!(actual, NavigateDecision::Reject { .. }),
+				std::assert_matches!(
+					actual, NavigateDecision::Reject { .. },
 					"{}: expected Reject, got {actual:?}",
 					case.name,
 				)
@@ -583,8 +662,8 @@ fn pocket_deeplinks_screen_the_card_id_the_way_removal_does() {
 		"polkadotapp://pocket/open?product=game.dot&card=a&v=1%".to_string(),
 		"polkadotapp://pocket/open?product=game.dot&card=a&v=%+1".to_string(),
 	] {
-		assert!(
-			matches!(navigate(&input), NavigateDecision::Reject { .. }),
+		std::assert_matches!(
+			navigate(&input), NavigateDecision::Reject { .. },
 			"{input} should be refused"
 		);
 	}
