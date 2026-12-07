@@ -33,6 +33,36 @@ A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
 core storage, which answers asynchronously.
 
+**Pinned chain operations.** `wasm/web` also exposes offline helpers for
+trusted hosts. Create `PinnedChainAbi` with exact SCALE metadata and a JSON
+pin `{ genesis, block, number, specVersion, transactionVersion }`. `genesis`
+and `block` are 32-byte arrays. Obtain metadata and versions from the same
+verified block and reuse the context for multiple reads there.
+
+`storageRead` encodes keys using the named metadata entry (`bytes`,
+`unsigned` decimal, or `text` key values). `reviveOriginalAccountRead` and
+`reviveSimulation` include the block and genesis in a read descriptor for
+the host to route. `decodeReviveSimulation` preserves contract rejection,
+dispatch failure, and invalid results separately. Network and finalized
+submission policy remain with the caller.
+
+`encodeHostAbiCall` and `decodeHostAbiReturns` take explicit `address`,
+`bytes32`, `bytes`, `bool`, and `uint256` fields. Encode input fields as
+`{ type, value }` objects; bytes use byte arrays and `uint256` uses a decimal
+string. The caller supplies the function and return types. No contract
+selectors are built into the helper.
+
+`reviveCallData` encodes `{ call: "mapAccount" }` or `{ call: "call", ... }`
+against the metadata. In a `wasm-signing-host` build, `signReviveCall`
+additionally takes the trusted signer and
+`{ nonce, period, v5Pipeline?, restrictOrigins? }`; it never submits.
+`HostSr25519` imports a host-owned key only with its expected public key and
+declared encoding. Use `schnorrkel` for native Schnorrkel bytes, or
+`ed25519Expanded` for an sr25519 secret serialized in Schnorrkel's compatible
+Ed25519-style format. It does not accept Ed25519 signing keys. The signer and
+`verifyHostSr25519` use the explicit `substrate` or `watermarked` message mode.
+These helpers do not acquire runtime keys or grant a product authority.
+
 `ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
 
 - `pointer`: the stack's link, `polkadotapp://stack?key=0x…&url=…`.

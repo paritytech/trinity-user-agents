@@ -35,13 +35,16 @@ mod subxt_chain;
 mod tx_submitter;
 mod tx_validator;
 
-pub use crate::evm_contract::{EvmContractCaller, EvmContractError, PreparedEvmTransaction};
+pub use crate::evm_contract::{
+	EvmContractCaller, EvmContractError, PreparedEvmTransaction, Simulation as ReviveSimulation,
+	Weight as ReviveWeight,
+};
 pub use account_nonces::AccountNonces;
 pub use block_backend::{BlockBackend, DispatchOutcome};
 pub use extrinsic::{
-	DEFAULT_MORTALITY_PERIOD, ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder,
-	ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion, InheritedImplication,
-	SubstrateSigner, TransactionExtension,
+	ChainPin, DEFAULT_MORTALITY_PERIOD, ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder,
+	ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion, InheritedImplication, PinnedChainAbi,
+	PinnedChainRead, ReviveCall, SubstrateSigner, TransactionExtension, TransactionPin,
 };
 pub use heads::{ChainHeads, HeadEvent, Heads};
 pub use mortality::{MortalExtrinsic, Mortality, MortalityError};
@@ -81,6 +84,11 @@ impl EncodedExtrinsic {
 	/// The encoded extrinsic.
 	pub fn bytes(&self) -> &[u8] {
 		&self.bytes
+	}
+
+	/// Take ownership of the encoded extrinsic bytes.
+	pub fn into_bytes(self) -> Vec<u8> {
+		self.bytes
 	}
 
 	/// The extrinsic's Blake2-256 hash, as reported in blocks and

@@ -13,6 +13,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+alloy-dyn-abi = { version = "1.7", default-features = false }
 alloy-primitives = { version = "1.7", default-features = false }
 alloy-sol-types = { version = "1.7", default-features = false }
 anyhow = "1"

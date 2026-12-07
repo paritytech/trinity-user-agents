@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use alloy_sol_types::{GenericContractError, SolInterface};
 use futures::StreamExt;
-use parity_scale_codec::{Decode, Encode, Input};
+use parity_scale_codec::{Decode, DecodeAll, Encode, Input};
 use subxt::{ext::scale_encode::EncodeAsType, utils::H256};
 use thiserror::Error;
 
@@ -428,23 +428,28 @@ impl<'a> ReviveApiCallArgs<'a> {
 	}
 }
 
+/// Encode a Revive simulation with an explicit origin, destination, and ABI call.
+pub fn encode_simulation(origin: &[u8; 32], destination: &[u8; 20], input: &[u8]) -> Vec<u8> {
+	ReviveApiCallArgs::new(origin, destination, input).encode()
+}
+
 /// What a contract call would do if its origin sent it now: its return data
 /// and the limits a real call must declare.
-struct Simulation {
+pub struct Simulation {
 	/// The contract's return data.
-	output: Vec<u8>,
+	pub output: Vec<u8>,
 	/// Weight the call needs as its limit.
-	weight_required: Weight,
+	pub weight_required: Weight,
 	/// Peak storage charge, including deposits the call later refunds.
-	storage_deposit: u128,
+	pub storage_deposit: u128,
 }
 
 impl Simulation {
 	/// Decodes a `ReviveApi_call` result, rejecting dispatch failures and reverts.
-	fn decode(output: &[u8]) -> Result<Self, EvmContractError> {
+	pub fn decode(mut output: &[u8]) -> Result<Self, EvmContractError> {
 		let ContractResult {
 			weight_required, storage_deposit, max_storage_deposit, result, ..
-		} = ContractResult::decode(&mut &output[..]).map_err(EvmContractError::Malformed)?;
+		} = ContractResult::decode_all(&mut output).map_err(EvmContractError::Malformed)?;
 		let output = match result {
 			Ok(ExecReturnValue { flags, data }) if flags & REVERT_FLAG != 0 => {
 				return Err(EvmContractError::Reverted { detail: describe_revert(&data) });
@@ -465,12 +470,17 @@ impl Simulation {
 /// Arguments of the `Revive.call` extrinsic.
 #[derive(EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
-struct ReviveCallArgs {
-	dest: [u8; 20],
-	value: u128,
-	weight_limit: Weight,
-	storage_deposit_limit: u128,
-	data: Vec<u8>,
+pub struct ReviveCallArgs {
+	/// Contract address.
+	pub dest: [u8; 20],
+	/// Value sent to the contract.
+	pub value: u128,
+	/// Execution weight caps.
+	pub weight_limit: Weight,
+	/// Maximum allowed storage charge.
+	pub storage_deposit_limit: u128,
+	/// ABI call data.
+	pub data: Vec<u8>,
 }
 
 /// Renders a Solidity revert payload: `Error(string)` and `Panic(uint256)` by

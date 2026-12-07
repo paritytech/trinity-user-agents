@@ -93,14 +93,26 @@ impl Sr25519Signer {
 	/// Parse a signer from 64-byte secret material.
 	pub fn from_secret_bytes(secret: &[u8; 64]) -> Result<Self, String> {
 		let secret = sr25519_secret_from_bytes(secret)?;
+		Ok(Self::from_secret(secret))
+	}
+
+	/// Own a parsed sr25519 secret without copying its bytes.
+	pub fn from_secret(secret: SecretKey) -> Self {
 		let public = secret.to_public();
-		Ok(Self { secret, public })
+		Self { secret, public }
 	}
 
 	/// Build a signer from an already-derived schnorrkel keypair (e.g. a
 	/// signing-host product key), reusing the same `sign`/`account_id` path.
 	pub fn from_keypair(keypair: &schnorrkel::Keypair) -> Self {
 		Self { secret: keypair.secret.clone(), public: keypair.public }
+	}
+
+	/// Sign bytes in Substrate's sr25519 context.
+	pub fn sign_sr25519(&self, payload: &[u8]) -> [u8; 64] {
+		self.secret
+			.sign_simple(SR25519_SIGNING_CONTEXT, payload, &self.public)
+			.to_bytes()
 	}
 }
 
@@ -110,9 +122,7 @@ impl Signer<SubstrateConfig> for Sr25519Signer {
 	}
 
 	fn sign(&self, signer_payload: &[u8]) -> MultiSignature {
-		let signature =
-			self.secret.sign_simple(SR25519_SIGNING_CONTEXT, signer_payload, &self.public);
-		MultiSignature::Sr25519(signature.to_bytes())
+		MultiSignature::Sr25519(self.sign_sr25519(signer_payload))
 	}
 }
 
