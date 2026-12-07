@@ -103,14 +103,16 @@ as a `BundledStack`:
   served. The core verifies it under the pointer's key.
 - `reservedValues` is the build's `ReservedValuesPolicy`. Its
   [doc](../../rust/crates/truapi/src/stack.rs) says what the core reserves and
-  which policies it refuses.
+  which policies it refuses. Each `extraGenesisHashes` entry must be 32 bytes:
+  the bindings reject any other length before the core sees the config, so the
+  initializer throws the bindings' internal error, which is `fileprivate` and
+  can only be caught as a plain `Error`, without naming the field.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:)` throw
-`NativeRuntimeConfigError.Invalid(reason:)`. Include this configuration update
-in the embedding app's package upgrade.
+`NativeRuntimeConfigError.Invalid(reason:)`.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
@@ -334,8 +336,9 @@ final class MyGameBridge: GameHostBridge, @unchecked Sendable {
 
     init(reminders: ReminderStore) { self.reminders = reminders }
 
-    func scheduleReminder(startsAt: UInt64) async throws {
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
         try await reminders.hold(startsAt: startsAt)
+        return HostRemindNextGameResponse(alarm: .granted, notifications: .notAsked, calendar: .granted)
     }
 
     func cancelReminder() async throws {
@@ -352,11 +355,14 @@ let execution = try runtime.openProductExecution(
 
 The host holds one reminder per product: a `scheduleReminder` replaces the
 reminder the same product already holds. The core asks for no per-product
-consent: the host asks the OS for what it needs, rings an alarm where the OS
-allows one and delivers an ordinary notification otherwise, may add the game to
-the user's calendar, keeps the reminder across app kill and device reboot, and
-drops it once the game has started. A `scheduleReminder` that throws reaches
-the product as a host failure carrying its reason.
+consent. On every schedule the host asks the OS for the permission that
+delivers the reminder on that device and then for the calendar, adds the game
+to the calendar whatever the lead time, keeps the reminder across app kill and
+device reboot, and drops it once the game has started. When the OS refuses the
+calendar or the permission that delivers the reminder, the host drops the
+reminder the product held and throws. A `scheduleReminder` that throws reaches
+the product as a host failure carrying its reason, and one that returns tells
+the product what the OS said about the alarm, notifications and the calendar.
 
 ## Funding
 

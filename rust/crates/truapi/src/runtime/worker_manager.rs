@@ -101,7 +101,7 @@ pub trait WorkerCrashObserver: Send + Sync {
 
 const CRASH_RUN_WINDOW_MS: u64 = 60_000;
 const RESTART_BACKOFF_FIRST: Duration = Duration::from_secs(1);
-const RESTART_BACKOFF_LONGEST: Duration = Duration::from_secs(5 * 60);
+const RESTART_BACKOFF_LONGEST: Duration = Duration::from_mins(5);
 const CRASH_NOTICE_AFTER: u32 = 3;
 const STARTUP_DEADLINE: Duration = Duration::from_secs(90);
 
