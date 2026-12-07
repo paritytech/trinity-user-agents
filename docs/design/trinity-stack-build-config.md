@@ -132,11 +132,16 @@ server is down. A new descriptor also reaches a release only through a pull requ
 merged.
 
 There are two downsides. One is that the pull request shows a descriptor copy as one line of base64, so whoever approves
-it cannot see what changed inside, including a change to the contracts of a stack that may use reserved values. The
-other is that nothing in an app build checks `expiresAt`. The refresh refuses an expired descriptor, and the core
-reports a stack as expired when it starts from one, but a copy that expires after the last refresh still gets bundled.
-RFC 2 has the step refuse an expired copy when it fetches one, which the refresh does, and says nothing about a copy
-that expires afterwards.
+it cannot see what changed inside. That matters most on a stack allowed reserved values, because the core pins such a
+stack to its bundled copy. A refresh that changes the contracts in that copy changes the pins of the next build. We
+would have the refresh put a decoded diff of each copy it changed in its pull request's body. CODEOWNERS would also ask
+one of the teams to approve the copy of such a stack, as the section on the CLI, scripts and tests describes.
+
+The other is that the app build itself does not check `expiresAt`. The refresh refuses an expired descriptor, and the
+core reports a stack as expired when it starts from one, but a copy that expires after the last refresh still gets
+bundled. RFC 2 has the step refuse an expired copy when it fetches one, which the refresh does, and says nothing about a
+copy that expires afterwards. For Parity's iOS Release builds, the pipeline would check the copy before it builds, as
+the section on the CLI describes.
 
 During the build, each mobile host copies the config as `stack.build.json` and the descriptor it names as `stack.json`,
 into the place where it keeps its stack files today. Only the build step reads `name`, to find the descriptor. The app
@@ -170,7 +175,10 @@ Release too, so they fail until the person running them sets the path.
 
 The config selects only the core's stack. Other parts of the mobile apps still choose their chains by build
 configuration, iOS in `KnownChains.swift` and `SupportedAssets.swift` and Android in `KnownChains.kt`. A build's config
-therefore has to name the stack its build configuration already runs, as the defaults above do.
+therefore has to name the stack its build configuration already runs, as the defaults above do. Nothing checks this
+until those files take their chains by role from the stack the core runs, which is a task in
+[#1903](https://github.com/paritytech/trinity-user-agents/issues/1903) and
+[#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
 
 PCF would not have to change any host code. It keeps its own `production.build.json` outside this repository, with
 `polkadot.json` next to it, and passes the config's path through the same setting. It refreshes `polkadot.json` in its
@@ -202,7 +210,12 @@ in `ProductRuntimeConfig.stack`, and the core reads the config in the worker. Fo
 network, the bundler would read `TRINITY_STACK_BUILD_CONFIG` and import that config and its descriptor as bytes. Today
 dotli takes the link from `.trinity/stacks.json` and the reserved-values flag from a table in `loadStack.ts`. Both would
 come from the config. dotli's descriptor copies are already committed in `.trinity/`, and someone refreshes them by hand
-with `npm run stacks:update`. What a deployment that offers several networks does is up to dotli.
+with `npm run stacks:update`.
+
+`ProductRuntimeConfig.stack` takes nothing but those two byte arrays, so dotli cannot move to the `@parity/truapi-host`
+release that takes a config until every network it offers has one. That includes the deployments that offer several
+networks, such as its Docker image. How such a deployment bundles its configs and lets the person pick a network is up
+to dotli.
 
 polkadot-desktop is not covered here, because [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899)
 only names iOS, Android and web.
@@ -211,8 +224,9 @@ An app update can ship a different config while the device still has a descripto
 already handles the three cases:
 
 - If the key changed, the stack id is different, so the old stored record is never read.
-- If the stored copy breaks the new config's policy, or its TLD differs from the new bundled copy's, the core ignores
-  the stored copy and runs the bundled one.
+- If the stored copy breaks the new config's policy, or changes a field the new bundled copy pins, the core ignores the
+  stored copy and runs the bundled one. That is the TLD on every stack, and on a stack allowed reserved values also each
+  field that the doc comment on `ReservedValuesPolicy` says a newer copy may not change.
 - If only the URL changed, the stored record is still read, because the stack id is the publisher's key and that did not
   change. The core starts from whichever of the stored and bundled copies has the higher `sequence`, and fetches from
   the new URL from then on.
@@ -237,16 +251,26 @@ app reads. In the app, the core checks the config, the signature and the policy 
 any of them fails. A publisher whose config is outside this repository, such as PCF, can run `stack verify --config` in
 its pipeline to find such a problem before a build.
 
+Parity's iOS Release pipeline would run it on `stacks/release.build.json` before the build, so a copy that has expired
+since the last refresh fails there instead of reaching the app. A copy past `validUntil` passes. The command reports it
+as stale, and the pipeline would show that as a warning on the run. Such a copy still runs, and if its publisher has not
+republished, there is nothing newer to bundle. The Android Release app is not built by this repository's workflows, so
+its release pipeline needs the same step.
+
 For the configs in `stacks/` we need a test in `truapi-host-cli` that runs the format, signature and policy checks on
 every `stacks/*.build.json`. It leaves out `expiresAt`, because every pull request would otherwise fail on the day a
 descriptor expires. The test also checks that each config names a signed stack from `known-stacks.json` and carries the
 link that stack has there. A config repeats its stack's link, while the CLI's built-in networks and
 `scripts/update-stacks.sh` take theirs from that list, so without the test the two could drift apart.
 
-The test runs on every pull request, including the daily refresh, so a refreshed descriptor that breaks a config's
-policy fails CI before anyone merges it. The refresh's pull request carries all stacks at once, and the scheduled job
-does not run again while it is open. So someone has to put the failing stack's old copy back on it before the others can
-merge.
+Besides that test, which runs on every pull request, the refresh would check each copy before it opens its pull request.
+After it bundles a stack, `scripts/update-stacks.sh` runs `stack verify --config` on each config in `stacks/` that names
+that stack. If the refreshed copy fails one, the script puts back the stack's previous copy and its
+`stacks/light-specs/` file, and reports the stack as not refreshed, as it does for a stack it cannot fetch. The pull
+request then carries the other stacks and the run goes red. Once that pull request is merged or closed, the next
+scheduled run tries the stack again, so it comes in once its publisher fixes it. The refresh runs the released
+`truapi-host`, so the script skips the check while that release has no `--config`, as it already does for the
+`stack bundle` flags an older release lacks.
 
 The hosts have tests of their own today. An iOS test starts the core on each of the three bundled stacks, and an Android
 test checks each one's TLD and reserved-values flag. With one stack per build, each of those tests would cover the
@@ -261,13 +285,15 @@ three stacks from the synced assets. These tests would read their descriptors fr
 `test_stack_copy_signatures` in the `trinity-stack` crate treats every `stacks/*.json` as a descriptor, so it has to
 skip `*.build.json`. `scripts/write-refresh-changeset.sh` and the step in `update-stacks.yml` that defers refreshes of
 light specs alone use the same glob and should skip them too, although the refresh never changes a config.
-`scripts/update-stacks.sh` needs no change. It writes the `.link` and `.json` of each signed known stack and deletes
-that pair for any other `.link` it finds, so it never touches a `*.build.json`.
+`scripts/update-stacks.sh` only reads the configs. It writes the `.link` and `.json` of each signed known stack and
+deletes that pair for any other `.link` it finds, so it never writes a `*.build.json`.
 
-`.github/CODEOWNERS` lets the refresh be approved without either team, through a rule for `/stacks/*.json`. That rule
-would match the configs too, and a config is where a build gets `allowed: true` and its publisher key. CODEOWNERS cannot
-exclude a pattern and its later entries win, so a later rule for `/stacks/*.build.json` names only the two teams. A
-config change is then approved by the teams like any other code.
+In `.github/CODEOWNERS`, a rule for `/stacks/*.json` lets the refresh's copies be approved without either team. It also
+matches two kinds of file that need one of the teams. One is the configs, where a build gets `allowed: true` and its
+publisher key. The other is the copies the core pins a stack to: `polkadot.json` for the Release build, and
+`pcf-devnet.json`, which the CLI runs with reserved values allowed. So that rule would become one line for each
+testnet's copy, `paseo-next-v2.json` and `previewnet.json`. Every other file in `stacks/` falls under the rule for
+`/stacks/`, including the configs and any copy added later, such as polkadot-test's.
 
 ## Alternatives we rejected
 
@@ -277,8 +303,8 @@ config change is then approved by the teams like any other code.
   a new descriptor would reach a release without going through a pull request.
 - One config could hold several stacks. #1899 and RFC 2 speak of a build's stacks in the plural, but RFC 2 also says
   that each build still runs one stack, and every build in its table has one. Among the hosts covered here, the only
-  ones that offer more are one development deployment of dotli and its Docker image. Whether those take one config per
-  network or keep choosing their networks the way they do now is up to dotli.
+  ones that offer more are one development deployment of dotli and its Docker image. Those would take one config for
+  each network they offer.
 - The config could have only the stack's name, with the link taken from `known-stacks.json`. But the link carries the
   publisher's key. If the config only had a name, a config that says `allowed: true` would not show who gets that
   permission, and a publisher outside this repository would have to add its stack to Parity's list before it could
