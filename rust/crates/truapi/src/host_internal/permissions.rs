@@ -358,7 +358,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			return Ok(PermissionAuthorizationStatus::Denied);
 		}
 		let key = CoreStorageKey::device_permission_authorization(self.product_id(), permission);
-		self.cached_authorization_with_trust(&key, false, self.trusted_product).await
+		self.cached_authorization(&key, false).await
 	}
 
 	/// Returns the current authorization status for a remote permission without
@@ -372,7 +372,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
 		let Some(domains) = requested_domains(request) else {
 			let key = CoreStorageKey::remote_permission_authorization(self.product_id(), request);
-			return self.cached_authorization_with_trust(&key, false, self.trust_applies(&request.permission)).await;
+			return self.cached_remote_authorization(&key, false, &request.permission).await;
 		};
 		match self.resolve_domains(domains).await?.0 {
 			BundleResolution::Authorized => Ok(PermissionAuthorizationStatus::Authorized),
@@ -397,7 +397,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		}
 		if self.trusted_product &&
 			domains.len() > 1 &&
-			peek_stored(self.storage, self.bundle_key(domains)).await? ==
+			self.stored_decision(self.bundle_key(domains)).await? ==
 				Some(StoredAuthorizationStatus::Denied)
 		{
 			return Ok((BundleResolution::Denied, Vec::new()));
@@ -452,7 +452,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		};
 		for candidate in remote_domain_candidates(domain) {
 			let key = CoreStorageKey::remote_domain_authorization(self.product_id(), &candidate);
-			if let Some(stored) = peek_stored(self.storage, key.clone()).await? &&
+			if let Some(stored) = self.stored_decision(key.clone()).await? &&
 				stored != StoredAuthorizationStatus::NotDetermined
 			{
 				fallback = stored.into();
@@ -471,25 +471,37 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		Ok((fallback, None))
 	}
 
+	async fn stored_decision(
+		&self,
+		key: CoreStorageKey,
+	) -> Result<Option<StoredAuthorizationStatus>, GenericError> {
+		match peek_stored(self.storage, key).await {
+			// An integral product has a host-provided grant even without a
+			// decision store; an explicit denial wins whenever one is readable.
+			Err(error) if self.trusted_product => {
+				tracing::warn!(reason = %error.reason, "could not read a trusted product's permission");
+				Ok(None)
+			},
+			result => result,
+		}
+	}
+
 	async fn cached_authorization(
 		&self,
 		key: &CoreStorageKey,
 		consume: bool,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		if let Some(stored) = peek_stored(self.storage, key.clone()).await? &&
-			stored != StoredAuthorizationStatus::NotDetermined
-		{
-			return Ok(stored.into());
-		}
-		Ok(if self.temporary_permissions.authorize(key, consume) {
-			PermissionAuthorizationStatus::Authorized
-		} else {
-			PermissionAuthorizationStatus::NotDetermined
-		})
+		self.cached_authorization_with_trust(key, consume, self.trusted_product).await
 	}
 
-	fn trust_applies(&self, permission: &RemotePermission) -> bool {
-		self.trusted_product && !matches!(permission, RemotePermission::Validator { .. })
+	async fn cached_remote_authorization(
+		&self,
+		key: &CoreStorageKey,
+		consume: bool,
+		permission: &RemotePermission,
+	) -> Result<PermissionAuthorizationStatus, GenericError> {
+		let trusted = self.trusted_product && !matches!(permission, RemotePermission::Validator { .. });
+		self.cached_authorization_with_trust(key, consume, trusted).await
 	}
 
 	async fn cached_authorization_with_trust(
@@ -498,11 +510,20 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		consume: bool,
 		trusted: bool,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		let status = self.cached_authorization(key, consume).await?;
-		Ok(if trusted && status == PermissionAuthorizationStatus::NotDetermined {
+		let stored = if trusted {
+			self.stored_decision(key.clone()).await?
+		} else {
+			peek_stored(self.storage, key.clone()).await?
+		};
+		if let Some(stored) = stored &&
+			stored != StoredAuthorizationStatus::NotDetermined
+		{
+			return Ok(stored.into());
+		}
+		Ok(if trusted || self.temporary_permissions.authorize(key, consume) {
 			PermissionAuthorizationStatus::Authorized
 		} else {
-			status
+			PermissionAuthorizationStatus::NotDetermined
 		})
 	}
 
@@ -521,20 +542,8 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			PermissionAuthorizationRequest::Remote(request) => self.peek_remote(request).await,
 			PermissionAuthorizationRequest::IdentityDisclosure |
 			PermissionAuthorizationRequest::AccountAccess { .. } => {
-				let status = authorization_status(
-					self.storage,
-					authorization_key(self.product_id(), request),
-				)
-				.await?;
-				Ok(
-					if self.trusted_product &&
-						status == PermissionAuthorizationStatus::NotDetermined
-					{
-						PermissionAuthorizationStatus::Authorized
-					} else {
-						status
-					},
-				)
+				self.cached_authorization(&authorization_key(self.product_id(), request), false)
+					.await
 			},
 			PermissionAuthorizationRequest::CrossProductSignature { target_product_id, kind } => {
 				let approved = self.temporary_permissions.authorize(
@@ -757,7 +766,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		if self.os_refuses(permission).await {
 			return Ok(PermissionAuthorizationStatus::Denied);
 		}
-		match self.cached_authorization_with_trust(&key, consume, self.trusted_product).await? {
+		match self.cached_authorization(&key, consume).await? {
 			PermissionAuthorizationStatus::NotDetermined => {},
 			decided => return Ok(decided),
 		}
@@ -810,7 +819,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		let revision = scope.revision();
 		let Some(domains) = requested_domains(&request).map(<[String]>::to_vec) else {
 			let key = CoreStorageKey::remote_permission_authorization(self.product_id(), &request);
-			match self.cached_authorization_with_trust(&key, consume, self.trust_applies(&request.permission)).await? {
+			match self.cached_remote_authorization(&key, consume, &request.permission).await? {
 				PermissionAuthorizationStatus::NotDetermined => {},
 				decided => return Ok(decided),
 			}

@@ -987,6 +987,16 @@ fn first_party_remote_trust_never_grants_validator_custody() {
 				assert_eq!(service.peek_remote(&distinct).await.unwrap(), PermissionAuthorizationStatus::NotDetermined);
 			}
 		}
+		let storage = FailingStorage;
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let service = PermissionsService::new(&storage, &prompt, &PEOPL);
+		let validator = remote(RemotePermission::Validator {
+			genesis: [1; 32],
+			account: [2; 32],
+			execution: "7".into(),
+		});
+		assert!(service.peek_remote(&validator).await.is_err());
+		assert!(service.check_or_prompt_remote(validator).await.is_err());
 	});
 }
 
@@ -1239,7 +1249,7 @@ fn a_trusted_product_is_denied_a_device_capability_the_os_refuses() {
 }
 
 #[test]
-fn a_trusted_product_reads_no_permission_storage() {
+fn trusted_default_remains_available_when_permission_storage_is_unavailable() {
 	let storage = FailingStorage;
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PEOPL);
