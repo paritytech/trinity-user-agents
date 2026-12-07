@@ -35,9 +35,12 @@ one. With extension points, the host puts whatever code it needs between the cor
 
 ## Approach
 
+The core, the extension points it defines and the providers that implement them become separate crates. A host builds
+its runtime from them, natively or on the web.
+
 ### Layering
 
-An arrow points at what a crate depends on:
+Each layer depends only on what it needs. An arrow points at what a crate depends on:
 
 ```mermaid
 flowchart LR
@@ -59,13 +62,14 @@ flowchart LR
     providers --> extension
 ```
 
-The protocol is `truapi`'s, and one adapter on each side speaks it. On the product side that is
-[product-sdk](https://github.com/paritytech/product-sdk), over the `@parity/truapi` client `truapi-codegen` generates.
-On the host side it is the core, which alone translates between protocol payloads and extension point types. The
-extension points sit in `truapi-host-extension`, which depends on neither the core nor the protocol, so a provider
-depends on that crate alone. A host composes the core with providers and code of its own.
+The protocol is `truapi`'s, and one adapter on each side speaks it:
+[product-sdk](https://github.com/paritytech/product-sdk) on the product side, over the `@parity/truapi` client
+`truapi-codegen` generates, and the core on the host side. The core alone translates between protocol payloads and
+extension point types. The extension points depend on neither the core nor the protocol, so a provider depends on them
+alone. The protocol has no UniFFI export, so no host gets bindings for it.
 
-The crates:
+The crates, which the sketch names without the `truapi-` prefix and with `protocol` and `protocol-macros` for the first
+two:
 
 | Crate                          | Holds                                                                         |
 | ------------------------------ | ----------------------------------------------------------------------------- |
@@ -76,58 +80,52 @@ The crates:
 | `truapi-host-extension-macros` | `#[extension_point]` and `#[extension_error]`                                 |
 | `truapi-host-provider-<name>`  | one provider                                                                  |
 
-The sketch names them without the `truapi-` prefix, with `protocol` and `protocol-macros` for the first two. The
-protocol has no UniFFI export, so no host gets bindings for it.
+### Extension points
 
-### Today's runtime
+An extension point is a trait for something the core needs from outside: a platform service, or a part that only some
+hosts need. It is never a Cargo feature. Each is a module of `truapi-host-extension`, such as `storage`, holding the
+trait and the types it names, its error among them. `#[extension_point]` adds the trait's UniFFI foreign-trait export,
+so every host implements it in its own language from generated bindings.
 
-These become extension points in `truapi-host-extension`, with types of their own:
+These parts of today's runtime become extension points:
 
 - the syscall traits of `truapi`'s `platform` module, such as `ProductStorage` and `Navigation`, and the `HostCallbacks`
   native hosts implement;
 - the chain access traits of `truapi-provider`, whose RPC and light client backends become providers;
 - the account holder and the worker runtime, as in the [examples](#examples).
 
-The rest of the runtime, such as the stack, chain and durable transaction modules, moves into `truapi-host-runtime`
-unchanged. A native host that names protocol types through its bindings, in `HostBridge` and its callbacks, names
-extension point types instead.
-
-### Extension points
-
-A core feature that only some hosts need, or that depends on the platform, is an extension point, never a Cargo feature.
-Each is a module of `truapi-host-extension`, such as `storage`, holding the trait and the types it names, its error
-among them. `#[extension_point]` adds the trait's UniFFI foreign-trait export, so every host implements it in its own
-language from generated bindings.
+The rest of the runtime, such as the stack and chain modules, moves into `truapi-host-runtime` unchanged. A native host
+that names protocol types in `HostBridge` and its callbacks names extension point types instead.
 
 Product storage and user confirmation are required. An optional extension point is an `Option`, and a product call that
 needs a missing one fails as `Unsupported`. For each product it frames, the host also passes a `ProductContext` and a
 `FrameSink`, which receives the product's frames.
 
-An extension point names only its own crate's types. The core takes each as an `Arc<dyn Trait>`, so its exported types
-stay non-generic.
+Every extension point keeps the same contract:
 
-A call is `async fn(&self, owned values) -> Result<T, <Trait>Error>`. No call stays pending to deliver changes: state
-the core follows has a plain read, and changes go to a listener the core hands over once through
-`fn set_<value>_listener(&self, Arc<dyn Listener>)`.
-
-`<Trait>Error` lists only the declared failures. `#[extension_error]` adds `Unknown { reason }`, which anything else a
-foreign implementation throws becomes. An error lives in its trait's crate, because UniFFI's Kotlin bindings cannot
-lower another crate's error from a foreign trait's async method.
-
-Natively the core calls every extension point from one shared executor thread, and on the web from the worker's thread.
-So an implementation suspends rather than blocks, and a sync method, a listener's included, returns at once. No
-implementation waits on the core inside a call the core made. Dropping a product runtime drops its calls in flight: a
-Swift or Kotlin task is cancelled, and a TypeScript implementation's `AbortSignal` aborts. If it ignores the signal, the
-core discards its result.
+- It names only its own crate's types. The core takes it as an `Arc<dyn Trait>`, so the core's exported types stay
+  non-generic.
+- A call is `async fn(&self, owned values) -> Result<T, <Trait>Error>`. No call stays pending to deliver changes: state
+  the core follows has a plain read, and changes go to a listener the core hands over once through
+  `fn set_<value>_listener(&self, Arc<dyn Listener>)`.
+- `<Trait>Error` lists only the declared failures. `#[extension_error]` adds `Unknown { reason }`, which anything else a
+  foreign implementation throws becomes. The error lives in its trait's crate, because UniFFI's Kotlin bindings cannot
+  lower another crate's error from a foreign trait's async method.
+- The core calls it from one shared executor thread natively, and from the worker's thread on the web. So an async
+  method suspends rather than blocks, and a sync method returns at once. An implementation never waits on the core
+  inside a call the core made.
+- Dropping a product runtime drops its calls in flight. A Swift or Kotlin task is cancelled, and a TypeScript
+  implementation's `AbortSignal` aborts. If it ignores the signal, the core discards its result.
 
 ### Composition
 
 Every host builds the core the same way: one `HostRuntime`, with each extension point it supplies as an argument.
 `HostRuntime::new` is a UniFFI constructor that Swift, Kotlin and TypeScript call alike. It replaces
 `NativeTrUApiHostRuntime` over `HostCallbacks` on native hosts, and role-specific factories such as
-`createWebWorkerPairingHostRuntime` on the web.
+`createWebWorkerPairingHostRuntime` on the web. A host with several roles links the provider of each and picks one when
+it builds its `HostRuntime`, so one build serves every role.
 
-Each crate is its own UniFFI namespace, composed one of two ways:
+Each crate is its own UniFFI namespace, and a host brings them together one of two ways:
 
 - **Native**: the host's own crate links the core and its providers into one library. Swift compiles the bindings into
   one module, and Kotlin gets a package per crate.
@@ -135,27 +133,23 @@ Each crate is its own UniFFI namespace, composed one of two ways:
   by uniffi-bindgen-react-native. `@parity/truapi-host` exports the core and the extension points. The host composes the
   packages in TypeScript, with no Rust toolchain.
 
-A host with several roles links the provider of each and picks one when it builds its `HostRuntime`, so one build serves
-every role.
-
-On the web the core runs in a Web Worker, as `@parity/truapi-host/web` runs it today, and the host composes the packages
-inside the worker. An extension point that needs the page, such as user confirmation, is implemented in the worker by
-code that forwards each call to the page over a message channel, and forwards an aborted signal too. The sketch composes
-on the page's thread, which needs no forwarding.
+On the web the core runs in a Web Worker, as `@parity/truapi-host/web` runs it today, so the host composes the packages
+inside the worker. An extension point that needs the page, such as user confirmation, forwards each call to the page
+over a message channel, aborts included. The sketch composes on the page's thread instead.
 
 The core and its provider packages release together from this repository. Each provider package names the exact
 `@parity/truapi-host` version it was built against as a peer dependency, so a mismatched pair fails at install rather
 than at a call. A provider from outside this repository builds against the same `truapi-host-extension` version.
 
-Host code between the core and a provider implements the extension point and forwards to the provider, so it sees every
-call. It can add its own UI and state, and make calls of its own. To follow pushed changes, it gives the provider its
-own listener and forwards to the core's. So code around the [remote account holder](#account-holder) can show the status
-of each request sent to the phone, with no status API in the core. `host-container` and `host-papp`, which
-`@parity/truapi-host` replaced, composed a host the same way.
+A host can also put its own code between the core and a provider. That code implements the extension point and forwards
+to the provider, so it sees every call. It can add UI and state of its own, and make calls of its own. To follow pushed
+changes, it gives the provider its own listener and forwards to the core's. So code around the
+[remote account holder](#account-holder) can show the status of each request sent to the phone, with no status API in
+the core. `host-container` and `host-papp`, which `@parity/truapi-host` replaced, composed a host the same way.
 
 ## Proposed solution
 
-An imaginary extension point, `Notifier`, followed through each crate and host.
+An imaginary extension point, `Notifier`, is followed from its declaration to the hosts that use it.
 
 `truapi-host-extension` declares the trait and its error:
 
@@ -235,8 +229,8 @@ impl HostRuntime {
 It serves `Notifications::send_push_notification` through `Notifier::notify`, and maps `NotifierError` to the protocol's
 `HostPushNotificationError`.
 
-The provider depends only on `truapi-host-extension` and exports the implementation to every host. A provider with
-controls of its own exports an object instead, as the sketch's `MockPhone` does.
+The provider depends only on `truapi-host-extension` and exports its implementation to every host. A provider with
+controls of its own exports an object instead, as the sketch's `MockPhone` does:
 
 ```rust
 // "truapi-host-provider-notifier-log" crate, "src/lib.rs"
@@ -266,11 +260,10 @@ impl Notifier for LogNotifier {
 ```
 
 A native host's crate only links the crates it uses, with `use truapi_host_runtime as _;` and the same for each
-provider, since each exports its own API.
+provider, since each exports its own API. Each host then wraps the provider to show the notice in its own UI.
 
-A web host's worker imports the packages, wraps the provider and builds the runtime. The wrapper shows each notice
-through `page`, the host's message channel to the page. The generated `Notifier` interface gives each method an optional
-`{ signal: AbortSignal }` last:
+A web host does it in its worker, showing each notice through `page`, its message channel to the page. The generated
+`Notifier` interface gives each method an optional `{ signal: AbortSignal }` last:
 
 ```ts
 import { logNotifier } from "@parity/truapi-host-provider-notifier-log";
@@ -332,17 +325,17 @@ val runtime = HostRuntime(productStorage, userConfirmation, StatusNotifier(logNo
 
 - Changing an extension point changes every provider. CI builds the core and each provider separately, and each host
   tests its own combination.
+- An extension point type that carries protocol data mirrors a protocol type, and the core translates between them. A
+  protocol change that reaches the host changes both. Native bindings expose extension point types, not canonical
+  protocol types.
 - A native host needs the Rust toolchain to build its library.
 - Each web module links UniFFI and the shared crates again: the sketch's four modules come to about 730 KB, against
   about 310 KB as one binary.
+- On the web, a host implementation in the page answers each call over a message channel to the worker.
 - uniffi-bindgen-react-native pins the workspace to UniFFI 0.31. Building a package needs the `wasm-bindgen` CLI, since
   the core reaches browser timers through it. The build patches the generated TypeScript in two places, so that objects
   pass between modules and inside an `Option`.
 - Dropped: a core generic over its providers, since UniFFI does not export generic types.
-- An extension point type that carries protocol data mirrors a protocol type, and the core translates between them. A
-  protocol change that reaches the host changes both. Native bindings expose extension point types, not canonical
-  protocol types.
-- On the web, a host implementation in the page answers each call over a message channel to the worker.
 - Dropped: one WASM binary per web host, built from a crate of its own, since every web host would need the Rust
   toolchain.
 - Dropped: extension points naming protocol types, which would expose the protocol to providers and to every host's
@@ -360,14 +353,19 @@ The product side: products, `@parity/truapi` and product-sdk stay as they are.
 
 ## Examples
 
+Two parts of today's core show how the split applies to real code.
+
 ### Account holder
 
-The account holder split leaves the account holder as the only difference between a signing host and a remote host. Both
-run one `HostAccounts<H>`, where `H` is the wallet itself or a proxy to the phone's wallet over SSO. `AccountHolder` and
-`HostSession` then become extension points, and each side's implementations move into a provider crate with the services
-only that side uses. The core keeps `HostAccounts` and `ProductConsent`, with grant storage. The SSO wire protocol moves
-into its own crate, which both providers use. `AccountHolder` follows the sketch's `Wallet`: a plain read of the
-accounts, and a listener for their changes.
+A signing host holds the user's accounts itself, and a remote host reaches them on the paired phone over SSO. Once the
+account holder split lands, that is the only difference between the two: both run one `HostAccounts<H>`, where `H` is
+the wallet itself or a proxy to the phone's wallet. `AccountHolder` and `HostSession` then become extension points, and
+each side's implementations move into a provider crate with the services only that side uses. The core keeps
+`HostAccounts` and `ProductConsent`, with grant storage. The SSO wire protocol moves into its own crate, which both
+providers use. `AccountHolder` follows the sketch's `Wallet`: a plain read of the accounts, and a listener for their
+changes.
+
+The two providers:
 
 | Provider              | Carries                                                                                                        | Linked by                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------- |
@@ -376,9 +374,10 @@ accounts, and a listener for their changes.
 
 ### Worker runtime
 
-The core keeps the worker manager, which counts the references held to each worker and serves the calls a worker makes
-into the core. It also keeps each worker's stored state and applies its bundle updates. The core has no sandbox: it runs
-worker code through `WorkerRuntime`, which starts a worker from a bundle with a channel to the core, and stops it.
+A product's worker runs product code in a sandbox, which each platform provides differently. The core keeps the worker
+manager, which counts the references held to each worker and serves the calls a worker makes into the core. It also
+keeps each worker's stored state and applies its bundle updates. The core has no sandbox: it runs worker code through
+`WorkerRuntime`, which starts a worker from a bundle with a channel to the core, and stops it.
 
 The QuickJS runtime is the first provider. A native host links it into its library. A JS host, such as Polkadot Web,
 loads its npm package in a Web Worker and carries the channel in its own TypeScript `WorkerRuntime`. A host with its own
