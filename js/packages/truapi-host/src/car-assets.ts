@@ -385,6 +385,8 @@ class Tree {
             "unsafe or duplicate CAR path component",
           );
         }
+        // NFC plus uppercasing approximates case folding. It does not model all
+        // Unicode or filesystem case-equivalence rules; use path-safe storage.
         const diskName = name.normalize("NFC").toUpperCase().normalize("NFC");
         if (names.has(diskName)) {
           throw new CarVerificationError(
