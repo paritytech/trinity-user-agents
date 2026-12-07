@@ -37,7 +37,7 @@ mod tx_validator;
 
 pub use crate::{
 	evm_contract::{EvmContractCaller, EvmContractError, PreparedEvmTransaction},
-	multicall3_client::{ContractCall, Multicall3Client, MulticallError},
+	multicall_client::{ContractCall, MulticallClient, MulticallError},
 };
 pub use account_nonces::AccountNonces;
 pub use block_backend::{BlockBackend, DispatchOutcome};

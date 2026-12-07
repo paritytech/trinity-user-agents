@@ -16,7 +16,7 @@ use crate::durable::{DurableTxEngine, DurableWorkObserver};
 use crate::store::{Db, DbError};
 use crate::{
 	Spawner,
-	chain::{ExtrinsicService, Multicall3Client},
+	chain::{ExtrinsicService, MulticallClient},
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_logic::worker::WorkerLedger,
 	platform::{
@@ -242,7 +242,7 @@ impl RuntimeServices {
 		let public_profiles = Arc::new(crate::public_profile::PublicProfilesService::new(
 			chain.clone(),
 			stack.chains().asset_hub,
-			stack.multicall3().map(Multicall3Client::new),
+			stack.multicall_address().map(MulticallClient::new),
 			spawner.clone(),
 		));
 		let statement_store = StatementStoreRpc::new(

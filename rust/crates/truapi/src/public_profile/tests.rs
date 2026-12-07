@@ -15,20 +15,63 @@ use parity_scale_codec::Encode;
 use super::*;
 
 use crate::{
-	chain::{EvmContractError, MulticallError},
+	chain::{ContractCall, EvmContractError, MulticallError},
 	chain_runtime::RuntimeFailure,
 	host_logic::dotns_gateway::{
 		DotnsCallError, DotnsPopController, DotnsRegistry, dispatcher_address_key,
 	},
-	multicall3_client::{Call3, CallResult, aggregate3Call},
+	multicall_client::{Call3, CallResult, aggregate3Call},
 };
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
-	Spawner, platform::HostInfo, runtime::services::RuntimeServices, test_support::StubPlatform,
+	Spawner,
+	platform::HostInfo,
+	runtime::services::RuntimeServices,
+	test_support::{StubPlatform, test_stack},
 };
 
-const MULTICALL3: [u8; 20] = [0x99; 20];
+const MULTICALL_ADDRESS: [u8; 20] = [0x99; 20];
+
+/// The Multicall3 contract of a test: it decodes a multicall request into its
+/// calls and encodes their results. The fake that holds it runs the calls.
+#[derive(Default)]
+struct MockMulticall {
+	fails: bool,
+	calls_per_request: Vec<usize>,
+}
+
+impl MockMulticall {
+	fn decode_request(&mut self, request: &[u8]) -> Result<Vec<ContractCall>, EvmContractError> {
+		if self.fails {
+			return Err(EvmContractError::Dispatch { detail: "0x00".to_string() });
+		}
+		let calls = aggregate3Call::abi_decode(request).unwrap().calls;
+		self.calls_per_request.push(calls.len());
+		Ok(calls
+			.into_iter()
+			.map(|Call3 { target, allowFailure, callData }| {
+				assert!(allowFailure, "a view that fails must not fail the other views");
+				ContractCall {
+					contract: target.into_array(),
+					input: callData.into(),
+					allow_failure: allowFailure,
+				}
+			})
+			.collect())
+	}
+
+	fn encode_results(results: Vec<Result<Vec<u8>, EvmContractError>>) -> Vec<u8> {
+		let results: Vec<CallResult> = results
+			.into_iter()
+			.map(|result| CallResult {
+				success: result.is_ok(),
+				returnData: result.unwrap_or_default().into(),
+			})
+			.collect();
+		aggregate3Call::abi_encode_returns(&results)
+	}
+}
 
 struct ProfileContracts {
 	deployed: bool,
@@ -37,9 +80,7 @@ struct ProfileContracts {
 	resolver: Address,
 	text: Option<Result<String, EvmContractError>>,
 	batches: usize,
-	multicall_fails: bool,
-	/// The number of calls in each multicall request.
-	multicalls: Vec<usize>,
+	multicall: MockMulticall,
 }
 
 impl ProfileContracts {
@@ -51,9 +92,17 @@ impl ProfileContracts {
 			resolver: Address::repeat_byte(0x44),
 			text: Some(text),
 			batches: 0,
-			multicall_fails: false,
-			multicalls: Vec::new(),
+			multicall: MockMulticall::default(),
 		}
+	}
+
+	async fn aggregate3(&mut self, request: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
+		let calls = self.multicall.decode_request(&request)?;
+		let mut results = Vec::new();
+		for ContractCall { contract, input, .. } in calls {
+			results.push(self.view(&contract, input).await);
+		}
+		Ok(MockMulticall::encode_results(results))
 	}
 }
 
@@ -79,22 +128,8 @@ impl DotnsTransport for ProfileContracts {
 	}
 
 	async fn view(&mut self, dest: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
-		if dest == &MULTICALL3 {
-			if self.multicall_fails {
-				return Err(EvmContractError::Dispatch { detail: "0x00".to_string() });
-			}
-			let calls = aggregate3Call::abi_decode(&input).unwrap().calls;
-			self.multicalls.push(calls.len());
-			let mut results = Vec::new();
-			for Call3 { target, allowFailure, callData } in calls {
-				assert!(allowFailure, "a view that fails must not fail the other views");
-				let result = self.view(&target.into_array(), callData.into()).await;
-				results.push(CallResult {
-					success: result.is_ok(),
-					returnData: result.unwrap_or_default().into(),
-				});
-			}
-			return Ok(aggregate3Call::abi_encode_returns(&results));
+		if dest == &MULTICALL_ADDRESS {
+			return self.aggregate3(input).await;
 		}
 		if dest == &[0x11; 20] &&
 			DotnsPopController::protocolRegistryCall::abi_decode(&input).is_ok()
@@ -176,12 +211,12 @@ async fn a_profile_location_uses_the_deployments_contracts_and_tld() {
 #[tokio::test]
 async fn a_profile_location_reads_its_components_in_one_multicall_request() {
 	let mut transport = ProfileContracts::new(Ok(String::new()));
-	let multicall3 = Multicall3Client::new(MULTICALL3);
+	let multicall_client = MulticallClient::new(MULTICALL_ADDRESS);
 
 	let location =
-		ProfileRecordLocation::resolve(&mut transport, Some(&multicall3), "alice.01").await;
+		ProfileRecordLocation::resolve(&mut transport, Some(&multicall_client), "alice.01").await;
 	assert_eq!(
-		(location.unwrap(), transport.batches, transport.multicalls),
+		(location.unwrap(), transport.batches, transport.multicall.calls_per_request),
 		(
 			Some(ProfileRecordLocation {
 				node: username_node(".paseo", "alice.01"),
@@ -198,11 +233,11 @@ async fn a_profile_location_reads_its_components_in_one_multicall_request() {
 /// so the lookup fails and keeps the failed request as its source.
 #[tokio::test]
 async fn a_failed_multicall_request_fails_the_profile_location() {
-	let mut transport =
-		ProfileContracts { multicall_fails: true, ..ProfileContracts::new(Ok(String::new())) };
-	let multicall3 = Multicall3Client::new(MULTICALL3);
+	let mut transport = ProfileContracts::new(Ok(String::new()));
+	transport.multicall.fails = true;
+	let multicall_client = MulticallClient::new(MULTICALL_ADDRESS);
 
-	let error = ProfileRecordLocation::resolve(&mut transport, Some(&multicall3), "alice.01")
+	let error = ProfileRecordLocation::resolve(&mut transport, Some(&multicall_client), "alice.01")
 		.await
 		.unwrap_err();
 	let source = core::error::Error::source(&error).expect("dotNS error is retained");
@@ -349,7 +384,23 @@ fn profile_services() -> Arc<RuntimeServices> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const PEOPLE_GENESIS: [u8; 32] = [1; 32];
+#[cfg(not(target_arch = "wasm32"))]
+const BULLETIN_GENESIS: [u8; 32] = [2; 32];
+#[cfg(not(target_arch = "wasm32"))]
+const ASSET_HUB_GENESIS: [u8; 32] = [3; 32];
+
+#[cfg(not(target_arch = "wasm32"))]
 fn services_with_platform(platform: Arc<StubPlatform>) -> Arc<RuntimeServices> {
+	let stack = test_stack("paseo", PEOPLE_GENESIS, BULLETIN_GENESIS, ASSET_HUB_GENESIS);
+	services_on_stack(platform, stack)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn services_on_stack(
+	platform: Arc<StubPlatform>,
+	stack: crate::platform::Stack,
+) -> Arc<RuntimeServices> {
 	RuntimeServices::new(
 		platform,
 		HostInfo {
@@ -358,7 +409,7 @@ fn services_with_platform(platform: Arc<StubPlatform>) -> Arc<RuntimeServices> {
 			version: None,
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
-		crate::test_support::test_stack("paseo", [1; 32], [2; 32], [3; 32]),
+		stack,
 		Spawner::for_test(),
 	)
 }

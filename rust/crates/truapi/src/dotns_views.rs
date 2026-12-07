@@ -5,7 +5,7 @@ use alloy_primitives::B256;
 use alloy_sol_types::SolCall;
 
 use crate::{
-	chain::{ContractCall, EvmContractError, Multicall3Client, MulticallError},
+	chain::{ContractCall, EvmContractError, MulticallClient, MulticallError},
 	host_logic::dotns_gateway::{
 		DotnsCallError, DotnsError, DotnsPopController, DotnsRegistry, DotnsTransport,
 		ProtocolRegistry, discover_pop_controller, namehash_under,
@@ -38,11 +38,11 @@ pub fn decode_view<Call: SolCall>(
 /// Reads independent contract views for one destination in one request,
 /// through the Multicall3 contract.
 ///
-/// Returns what [`Multicall3Client::aggregate3`] returns for one call per
+/// Returns what [`MulticallClient::aggregate3`] returns for one call per
 /// input, each with `allow_failure`.
 pub async fn multicall<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
-	client: &Multicall3Client,
+	client: &MulticallClient,
 	dest: &[u8; 20],
 	inputs: Vec<Vec<u8>>,
 ) -> Result<Vec<Result<Vec<u8>, EvmContractError>>, MulticallError> {

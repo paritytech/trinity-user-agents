@@ -360,7 +360,7 @@ let transaction = contracts.dry_run(&signer, &contract, &input).await?;
 transaction.execute_until_finalized().await?;
 ```
 
-`chain::Multicall3Client` sends several contract calls in one read, through the Multicall3 contract
+`chain::MulticallClient` sends several contract calls in one read, through the Multicall3 contract
 at the stack's `dotns.multicall3` address.
 
 ### Durable transactions

@@ -3,7 +3,7 @@ use futures::executor::block_on;
 
 use super::*;
 
-const MULTICALL3: [u8; 20] = [0x99; 20];
+const MULTICALL_ADDRESS: [u8; 20] = [0x99; 20];
 
 /// `aggregate3` with the calls of [`request_calls`], as `cast calldata` encodes
 /// it.
@@ -83,9 +83,9 @@ fn failure_kind(error: MulticallError) -> &'static str {
 /// A test that builds the request and the answer with the client's own ABI
 /// types passes with a wrong field order, so both come from another encoder.
 #[test]
-fn a_multicall_request_and_its_answer_match_the_multicall3_abi() {
+fn a_multicall_request_and_its_answer_match_the_contract_abi() {
 	let mut reads = Vec::new();
-	let results = block_on(Multicall3Client::new(MULTICALL3).aggregate3(
+	let results = block_on(MulticallClient::new(MULTICALL_ADDRESS).aggregate3(
 		async |contract: &[u8; 20], input: Vec<u8>| {
 			reads.push((*contract, hex::encode(input)));
 			Ok(hex::decode(ANSWER).expect("the answer is hex"))
@@ -96,7 +96,7 @@ fn a_multicall_request_and_its_answer_match_the_multicall3_abi() {
 	assert_eq!(
 		(reads, results.map(call_outcomes).map_err(failure_kind)),
 		(
-			vec![(MULTICALL3, REQUEST.to_string())],
+			vec![(MULTICALL_ADDRESS, REQUEST.to_string())],
 			Ok(vec![
 				Ok(vec![1]),
 				Err("contract reverted: revert: no such name".to_string()),
@@ -122,7 +122,7 @@ fn a_request_without_one_result_per_call_fails_as_a_whole() {
 	]
 	.map(|answer| {
 		let read = async |_: &[u8; 20], _: Vec<u8>| answer;
-		block_on(Multicall3Client::new(MULTICALL3).aggregate3(read, request_calls()))
+		block_on(MulticallClient::new(MULTICALL_ADDRESS).aggregate3(read, request_calls()))
 			.map(call_outcomes)
 			.map_err(failure_kind)
 	});

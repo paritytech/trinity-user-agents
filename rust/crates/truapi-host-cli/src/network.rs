@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use clap::ValueEnum;
 use trinity_stack::Descriptor;
 use truapi::{
-	chain::Multicall3Client,
+	chain::MulticallClient,
 	platform::{ChainExtensionVersion, ExtensionVersionMap, StackRefresh},
 };
 
@@ -139,7 +139,7 @@ pub struct Stack {
 	chains: Roles<ChainEndpoint>,
 	identity_backend: String,
 	pop_controller: [u8; 20],
-	multicall3: Option<Multicall3Client>,
+	multicall_client: Option<MulticallClient>,
 }
 
 /// A chain's genesis hash and the WebSocket RPC URL to connect to it at.
@@ -238,8 +238,8 @@ impl Stack {
 
 	/// The client of the stack's Multicall3 contract, `dotns.multicall3`, or
 	/// `None` when the stack names none.
-	pub fn multicall3(&self) -> Option<&Multicall3Client> {
-		self.multicall3.as_ref()
+	pub fn multicall_client(&self) -> Option<&MulticallClient> {
+		self.multicall_client.as_ref()
 	}
 
 	/// How this run reaches the chains, from `--chain-backend`.

@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::{
-	sign_test_descriptor, test_descriptor, test_descriptor_chain, test_stack_link,
+	published_test_descriptor_at, sign_test_descriptor, test_descriptor, test_descriptor_chain,
+	test_stack_link,
 };
 
 const POLKADOT_PEOPLE: [u8; 32] = [
@@ -709,23 +710,23 @@ fn the_account_data_store_comes_from_the_descriptor() {
 /// Asset Hub, so the address comes from the stack's descriptor alone, and a
 /// stack that names none has none.
 #[test]
-fn the_multicall3_address_comes_from_the_descriptor() {
-	let multicall3 = |dotns: Option<serde_json::Value>| {
-		let mut descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+fn the_multicall_address_comes_from_the_descriptor() {
+	let multicall_address = |dotns: Option<serde_json::Value>| {
+		let mut descriptor = published_test_descriptor_at(1);
 		if let Some(dotns) = dotns {
 			descriptor["dotns"] = dotns;
 		}
 		bundled(&descriptor, &ReservedValuesPolicy::default())
 			.expect("stack is valid")
-			.multicall3()
+			.multicall_address()
 	};
 	let address = format!("0x{}", "22".repeat(20));
 
 	assert_eq!(
 		[
-			multicall3(Some(serde_json::json!({ "multicall3": &address }))),
-			multicall3(Some(serde_json::json!({ "popController": &address }))),
-			multicall3(None),
+			multicall_address(Some(serde_json::json!({ "multicall3": &address }))),
+			multicall_address(Some(serde_json::json!({ "popController": &address }))),
+			multicall_address(None),
 		],
 		[Some([0x22; 20]), None, None]
 	);

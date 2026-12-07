@@ -66,7 +66,7 @@ const RESERVED_GENESIS_HASHES: [[u8; 32]; 4] = [
 const ACCOUNT_DATA_STORE_CONTRACT: &str = "accountDataStore";
 
 /// The `dotns` key of the Multicall3 contract.
-const MULTICALL3_DOTNS_KEY: &str = "multicall3";
+const MULTICALL_DOTNS_KEY: &str = "multicall3";
 
 /// Polkadot's dotNS TLD. The RFC-0022 identities derived under it are a
 /// person's Polkadot identities.
@@ -212,7 +212,7 @@ pub struct Stack {
 	tld: String,
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
-	multicall3: Option<[u8; 20]>,
+	multicall_address: Option<[u8; 20]>,
 	#[debug(skip)]
 	#[partial_eq(skip)]
 	checks: Option<StackChecks>,
@@ -476,7 +476,7 @@ impl Stack {
 		)?;
 		Ok(Self {
 			account_data_store: account_data_store_in(descriptor),
-			multicall3: descriptor.dotns_address(MULTICALL3_DOTNS_KEY),
+			multicall_address: descriptor.dotns_address(MULTICALL_DOTNS_KEY),
 			..stack
 		})
 	}
@@ -532,7 +532,7 @@ impl Stack {
 			tld,
 			chains,
 			account_data_store: None,
-			multicall3: None,
+			multicall_address: None,
 			checks: None,
 		})
 	}
@@ -673,10 +673,11 @@ impl Stack {
 		self.account_data_store
 	}
 
-	/// The Multicall3 contract on Asset Hub, which runs several contract calls
-	/// in one request. `None` when the descriptor names none.
-	pub fn multicall3(&self) -> Option<[u8; 20]> {
-		self.multicall3
+	/// The address of the Multicall3 contract on Asset Hub, a contract that runs
+	/// several contract calls in one request. `None` when the descriptor names
+	/// none.
+	pub fn multicall_address(&self) -> Option<[u8; 20]> {
+		self.multicall_address
 	}
 
 	/// The genesis hash of the chain with this role, or `None` when the stack

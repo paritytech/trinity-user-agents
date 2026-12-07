@@ -47,11 +47,11 @@ pub enum MulticallError {
 }
 
 /// The core's interface to the Multicall3 contract at one address.
-pub struct Multicall3Client {
+pub struct MulticallClient {
 	address: [u8; 20],
 }
 
-impl Multicall3Client {
+impl MulticallClient {
 	/// Creates a client of the Multicall3 contract at `address`.
 	pub fn new(address: [u8; 20]) -> Self {
 		Self { address }

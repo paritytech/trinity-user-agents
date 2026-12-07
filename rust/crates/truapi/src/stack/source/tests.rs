@@ -5,9 +5,9 @@ use crate::{
 	stack::signed_pointer,
 	test_support::{
 		TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, published_test_descriptor,
-		redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
-		sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
-		without_bulletin,
+		published_test_descriptor_at, redeployed_reserved_test_descriptor, refused_for_pinned,
+		reserved_test_descriptor, sign_test_descriptor, stack_status, stored_test_record,
+		test_chain, test_light_spec, without_bulletin,
 	},
 };
 
@@ -203,9 +203,9 @@ fn a_moved_account_data_store_runs_from_the_next_start() {
 /// multicall requests to, so a copy that moves it also runs from the next
 /// start.
 #[test]
-fn a_moved_multicall3_address_runs_from_the_next_start() {
-	let bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
-	let mut moved = published_test_descriptor(2, "first", TEST_STACK_PEOPLE);
+fn a_moved_multicall_address_runs_from_the_next_start() {
+	let bundled = published_test_descriptor_at(1);
+	let mut moved = published_test_descriptor_at(2);
 	moved["dotns"] = serde_json::json!({ "multicall3": format!("0x{}", "22".repeat(20)) });
 	let mut source = load(&bundled, None);
 
@@ -213,7 +213,7 @@ fn a_moved_multicall3_address_runs_from_the_next_start() {
 	source.record_stored();
 
 	assert_eq!(
-		(source.stack().multicall3(), source.status()),
+		(source.stack().multicall_address(), source.status()),
 		(
 			None,
 			StackStatus {
