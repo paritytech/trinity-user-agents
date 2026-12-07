@@ -4,7 +4,7 @@ import UIKitExt
 
 /// Accepts every call and does nothing, for a bot that needs no worker.
 final class IdleChatRuntime: ChatRuntimeProtocol, @unchecked Sendable {
-    func start(messagingSupport _: ProductsNativeApi.MessagingSupport) async throws {}
+    func start(messagingSupport _: ProductChatBinding) async throws {}
     func onUserMessage(text _: String, roomId _: String?) async throws {}
 
     func renderMessage(

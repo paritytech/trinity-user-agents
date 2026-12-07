@@ -70,10 +70,7 @@ async fn start_tcp_server(
 
 /// The default network's stack.
 fn stack() -> Stack {
-	crate::network::Network::default()
-		.bundled_stack(ChainBackend::Rpc)
-		.core_stack()
-		.expect("the bundled stack is valid")
+	crate::network::Network::default().bundled_stack(ChainBackend::Rpc).core_stack()
 }
 
 /// An App selection on [`stack`].
@@ -98,7 +95,7 @@ fn signing_runtime() -> Result<Arc<dyn ProductRuntimeFactory>> {
 			platform: truapi::latest::HostPlatform::Cli,
 		},
 		truapi::platform::PlatformInfo { kind: Some("test".into()), version: None },
-		network.core_stack()?,
+		network.core_stack(),
 	)?;
 	let executor = tokio::runtime::Builder::new_current_thread().build()?;
 	let spawner = Spawner::new(executor.handle().clone());
@@ -506,11 +503,16 @@ mod cross_product_storage {
 		}
 	}
 
-	fn host() -> Result<(Arc<crate::platform::CliPlatform>, HostRuntime<SigningHost>)> {
-		// Every chain routes to a closed port, so nothing connects to live Paseo.
-		let network = crate::network::Network::default()
+	/// The stack the test host runs. Every chain routes to a closed port, so
+	/// nothing connects to live Paseo.
+	fn closed_port_network() -> crate::network::Stack {
+		crate::network::Network::default()
 			.bundled_stack(ChainBackend::Rpc)
-			.with_rpc("ws://127.0.0.1:1");
+			.with_rpc("ws://127.0.0.1:1")
+	}
+
+	fn host() -> Result<(Arc<crate::platform::CliPlatform>, HostRuntime<SigningHost>)> {
+		let network = closed_port_network();
 		let asset_hub_genesis = network.genesis().asset_hub;
 		let platform = crate::platform::CliPlatform::new(
 			&network,
@@ -526,7 +528,7 @@ mod cross_product_storage {
 				platform: truapi::latest::HostPlatform::Cli,
 			},
 			truapi::platform::PlatformInfo { kind: Some("test".into()), version: None },
-			network.core_stack()?,
+			network.core_stack(),
 		)?;
 		assert_eq!(
 			platform.routed_url(&asset_hub_genesis),
@@ -551,7 +553,8 @@ mod cross_product_storage {
 			.duration_since(std::time::UNIX_EPOCH)
 			.expect("clock is after the epoch")
 			.as_secs();
-		let applied = product_config::apply(platform, std::slice::from_ref(&config), now)
+		let run = closed_port_network().core_stack().run();
+		let applied = product_config::apply(platform, &run, std::slice::from_ref(&config), now)
 			.await
 			.expect("the config applies");
 		applied.lines.join("\n")

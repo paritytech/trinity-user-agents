@@ -1,8 +1,8 @@
 import Foundation
 import PolkadotUI
 
-/// Drives the reused `PolkadotSigningViewController` for rust-core signing
-/// confirmations: the sign action approves the request instead of signing.
+/// Drives `PolkadotSigningViewController` for core signing confirmations: the sign action approves the request instead
+/// of signing.
 @MainActor
 final class ProductsSignConfirmPresenter {
     weak var view: PolkadotSigningViewProtocol?
@@ -33,12 +33,7 @@ extension ProductsSignConfirmPresenter: PolkadotSigningPresenterProtocol {
         guard model != nil else {
             return
         }
-        wireframe.authorize(animated: true, retriable: false) { [weak self] isAuthorized in
-            guard isAuthorized, let self else {
-                return
-            }
-            wireframe.hide(view: view, decision: true)
-        }
+        wireframe.hide(view: view, decision: true)
     }
 
     func cancel() {
