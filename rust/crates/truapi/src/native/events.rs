@@ -31,7 +31,11 @@ struct NativeChainEvents {
 
 impl crate::runtime::worker_manager::WorkerChatRooms for NativeEventBus {
 	fn notify_rooms_changed(&self, rooms: Vec<latest::ChatRoom>) {
-		self.notify_chat_rooms_changed(rooms);
+		let item = latest::HostChatListSubscribeItem { rooms };
+		self.chat_room_changes
+			.lock()
+			.expect("native Chat room subscribers mutex poisoned")
+			.send(&(), &item);
 	}
 }
 
@@ -218,15 +222,6 @@ impl NativeEventBus {
 			.expect("native Chat room subscribers mutex poisoned")
 			.register((), tx);
 		rx.boxed()
-	}
-
-	/// Deliver a full room-list replacement to every live Chat subscriber.
-	pub fn notify_chat_rooms_changed(&self, rooms: Vec<latest::ChatRoom>) {
-		let item = latest::HostChatListSubscribeItem { rooms };
-		self.chat_room_changes
-			.lock()
-			.expect("native Chat room subscribers mutex poisoned")
-			.send(&(), &item);
 	}
 }
 

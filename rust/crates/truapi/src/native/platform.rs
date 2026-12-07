@@ -659,6 +659,8 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		request: truapi::latest::HostChatCreateRoomRequest,
 	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
 	{
+		use crate::runtime::worker_manager::WorkerChatRooms;
+
 		let status: truapi::latest::ChatRoomRegistrationStatus = self
 			.chat
 			.create_room(room_id, request.name, request.icon)
@@ -670,7 +672,7 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		if status == truapi::latest::ChatRoomRegistrationStatus::New &&
 			let Ok(rooms) = self.chat.list_rooms().await
 		{
-			self.events.notify_chat_rooms_changed(rooms);
+			self.events.notify_rooms_changed(rooms);
 		}
 
 		Ok(status)
