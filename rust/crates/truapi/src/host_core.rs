@@ -1704,11 +1704,14 @@ impl HostRuntime<SigningHost> {
 	}
 }
 
-/// Action streams shared by every connection of a worker execution.
+/// Action streams shared by every connection of one execution.
 #[derive(Clone)]
 pub struct ConnectionActions {
+	/// Chat actions the host publishes to the product.
 	pub chat: Arc<ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
+	/// Renderer actions the host publishes to the product.
 	pub renderer: Arc<ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>>,
+	/// The `Materials` nodes that fell back in the execution's bodies.
 	pub renderer_failures:
 		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
 }
@@ -1724,6 +1727,7 @@ impl Default for ConnectionActions {
 }
 
 impl ConnectionActions {
+	/// Close every channel and discard its buffered items.
 	pub fn close(&self) {
 		self.chat.close();
 		self.renderer.close();
