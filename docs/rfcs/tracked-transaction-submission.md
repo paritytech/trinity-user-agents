@@ -18,14 +18,11 @@ The core follows its own transactions to a proven verdict through the
 [transaction durability engine](../design/transaction-durability-engine.md),
 across crashes and dropped connections, and retries the ones that failed. This
 RFC opens that engine to products through `submit_transaction`, a new
-`Signing` call. `create_transaction` already abstracts how a product builds and
-signs a transaction. `submit_transaction` abstracts how the product submits
-it. The product hands over the signed bytes from `create_transaction` with
-their origin, a group, a key and retry rules. The host checks the bytes against
-the origin, broadcasts them and tracks them. When an attempt fails in a way
-the product chose to retry, the host rebuilds the transaction and signs the
-new attempt itself. Three more calls let the product read and follow its
-groups.
+`Signing` call. A product submits in one of two forms. It hands over a call
+with its origin, and the host builds, signs, broadcasts and retries each
+attempt. Or it hands over a transaction it already signed, and the host
+broadcasts and tracks it without retrying. Three more calls let the product
+read and follow its groups.
 
 ## Motivation
 
@@ -49,39 +46,42 @@ Requirements:
 
 - **Survives restarts.** A product registers a transaction once and learns its
   final outcome, even if the product closes or the app restarts in between.
-- **Product-chosen retries.** A product chooses, per transaction, which
-  failures the host retries, the maximum number of attempts, and a deadline.
+- **Product-chosen retries.** For a call it hands over, a product chooses
+  which failures the host retries, the maximum number of attempts, and a
+  deadline.
 - **Single effect.** At most one attempt of a transaction takes effect.
 - **No product code.** No product code runs while the host retries or tracks.
   A product cannot block the host, drain the battery in the background, or
   retry more often than the host allows.
-- **One confirmation.** The user confirms a transaction once, through
-  `create_transaction` or an RFC 0010 `AutoSigning` grant. Later attempts do
-  not prompt. A valid signature over the submitted transaction is the host's
-  only proof of that confirmation, so the host verifies it before it signs
-  any retry.
+- **One confirmation.** The user confirms a call once, through the host's
+  prompt or an RFC 0010 `AutoSigning` grant. Retries do not prompt.
+- **No secrets.** A product never receives a secret key or any other key
+  material. The host signs every attempt it builds.
 - **Isolation.** A product sees only its own groups.
 
 ## Explanation
 
 ### Design decisions
 
-- Building and submitting stay separate calls. The product builds and signs
-  through `create_transaction`, whose prompt or `AutoSigning` grant covers the
-  first attempt. `submit_transaction` does not prompt.
-- That confirmation also covers retries. The user confirms a logical
-  operation, not one signed transaction, so the host signs retries of the
-  confirmed call without a new prompt.
+- A product submits a call with its origin, or a transaction it signed. The
+  host retries only the call form, because it builds and signs every attempt
+  of that form itself.
+- The host does not retry a signed transaction. A retry would mean re-signing
+  a call the host did not build, which needs the product's signature verified
+  and the product's extensions trusted. A product that wants retries submits
+  the call.
+- The call form carries no origin-independent extensions, such as the asset
+  that pays the fee or a tip. The host sets every extension itself.
+- The user confirms a call once, and that confirmation covers its retries.
+  The user confirms a logical operation, not one signed transaction.
+- A pairing host retries a call only when an `AutoSigning` grant covers its
+  origin. Without the grant it holds no key, and each retry would prompt on
+  the signing host.
 - `submit_transaction` needs no remote permission, `ChainSubmit` included.
-- The product also names the transaction's origin. The host checks that the
-  signed bytes match what it would build for that origin, then signs later
-  attempts for the same origin.
 - One call submits one transaction. A product adds more transactions to a
   group with more calls.
 - A product names a transaction by its group and key. The pair is the
   transaction's idempotency key, and registering it twice fails.
-- The product holds the signed bytes of the first attempt, because
-  `create_transaction` returned them. It never sees the bytes of a retry.
 - The host never retries a `DispatchFailed` attempt. The fee is paid and the
   call ran, so to avoid repeated draining, the retry is always aborted.
 - `TransactionOrigin` has one variant in this RFC, `ProductAccount`.
@@ -93,15 +93,12 @@ sequenceDiagram
     participant P as Product
     participant H as Host
     participant C as Chain
-    P->>H: signing.createTransaction(payload)
-    H->>H: consent or AutoSigning
-    H-->>P: signed bytes
-    P->>H: signing.submitTransaction(origin, bytes, group, key, retryRules)
-    H->>H: check bytes against origin, verify signature
+    P->>H: signing.submitTransaction(group, key, Call(origin, callData, retryRules))
+    H->>H: confirmation prompt or AutoSigning
     H-->>P: Ok
-    H->>C: attempt 1, the submitted bytes
+    H->>C: attempt 1, built and signed by the host
     C-->>H: expired or rejected
-    H->>C: attempt 2, rebuilt with new era and nonce, signed by the host
+    H->>C: attempt 2, with a new era and nonce
     P->>H: signing.observeGroup(group)
     H-->>P: statuses and attempt counts
 ```
@@ -116,8 +113,8 @@ they are `truapi.signing.submitTransaction`, `queryGroup`, `observeGroup` and
 ### Origin
 
 ```rust
-// What authorizes every attempt, and so which extensions the host checks on
-// the submitted transaction and sets on each retry.
+// What authorizes every attempt of a call, and so which extensions the host
+// sets on it.
 // New origins are appended as variants under a new request version, and a
 // host that does not know a variant refuses it.
 enum TransactionOrigin {
@@ -129,35 +126,45 @@ enum TransactionOrigin {
 RFC 0020 rejected `enum Signer { Product, Legacy }` in favor of a type
 parameter over signers. This RFC uses an enum because the origins expected
 next have no signer. A proof extension authorizes an `AsPersonWithProof`
-transaction. For such an origin the host checks that the proof comes from the
-expected alias, and rebuilds the proof on each retry.
+transaction, and the host builds a new proof for each attempt.
 
 ### Submit
 
 ```rust
-// Register a signed transaction under the caller's group and key, then
-// broadcast and track it, across restarts. Does not prompt.
-// The host stores nothing and broadcasts nothing unless every check passes
-// (see "Validation").
+// Register a transaction under the caller's group and key, then broadcast and
+// track it, across restarts. The host stores nothing and broadcasts nothing
+// unless every check passes (see "Validation").
 #[wire(id = 8)]
 fn submit_transaction(
     request: HostSubmitTransactionRequest,
 ) -> Result<(), HostSubmitTransactionError>;
 
 struct HostSubmitTransactionRequest {
-    // What authorized the transaction, and what authorizes its retries
-    origin: TransactionOrigin,
     // Chain the transaction executes on
     genesis_hash: [u8; 32],
-    // The signed transaction, as create_transaction returned it
-    transaction: Vec<u8>,
     // The caller's name for transactions it reads together.
     // At most 64 bytes of UTF-8, without "/".
     group: String,
     // The caller's name for this transaction within `group`. Unique per
     // product across chains. At most 64 bytes of UTF-8, without "/".
     key: String,
-    retry_rules: RetryRules,
+    submission: DurableSubmission,
+}
+
+enum DurableSubmission {
+    // The host builds and signs every attempt for `origin`, and retries under
+    // `retry_rules`. The user confirms the call, unless an AutoSigning grant
+    // covers the origin.
+    Call {
+        origin: TransactionOrigin,
+        // SCALE-encoded call of the chain
+        call_data: Vec<u8>,
+        retry_rules: RetryRules,
+    },
+    // A transaction the product signed, for example through
+    // create_transaction. The host broadcasts it and tracks it to a verdict,
+    // and never retries it. Does not prompt.
+    Signed { transaction: Vec<u8> },
 }
 
 struct RetryRules {
@@ -181,20 +188,25 @@ struct RetryableFailures {
 enum HostSubmitTransactionError {
     // No user is signed in
     PermissionDenied,
+    // The user declined the call
+    Rejected,
     // The host does not track transactions on this chain
     UnsupportedChain,
-    // The bytes do not decode as a transaction of this chain
-    UndecodableTransaction,
-    // The transaction is not one the host would build for `origin`. It is
-    // unsigned, or its signer is not the origin's account.
-    OriginMismatch,
-    // The transaction is immortal. The host proves a failure by the era
-    // running out, so it cannot retry a transaction that never expires.
+    // The chain stayed unreachable, so the host could not decode the call.
+    // Nothing was registered.
+    ChainUnavailable { reason: String },
+    // The call or the transaction does not decode against the chain's
+    // metadata
+    FailedToDecode,
+    // The signed transaction is immortal. The host proves a failure by the
+    // era running out, so it never reaches a verdict on one that cannot
+    // expire.
     ImmortalTransaction,
-    // The signature does not verify over the transaction on this chain
-    InvalidSignature,
+    // A pairing host retries only under an AutoSigning grant that covers the
+    // origin, and none does. A call with max_attempts 1 is accepted.
+    RetriesNeedAutoSigning,
     // The caller already used this key in this group, or the host already
-    // tracks this transaction
+    // tracks this signed transaction
     AlreadySubmitted,
     // `reason` names the field and the expected shape
     InvalidRequest { reason: String },
@@ -210,77 +222,50 @@ after a reload, calls again with the same group and key. It gets
 
 ### Validation
 
-The host decodes the transaction against the metadata of the chain that
-`genesis_hash` names. It first runs the checks every origin shares, then the
-checks of the request's origin. The first failing check decides the error.
+The host decodes the submission against the metadata of the chain that
+`genesis_hash` names. It runs the checks every submission shares, then the
+checks of its form. The first failing check decides the error.
 
 ```rust
-// Every origin
-// 1. The bytes decode as a transaction of the chain.     UndecodableTransaction
-// 2. The era is mortal. Its period is the period of
-//    every retry.                                        ImmortalTransaction
-// 3. No transaction of any product with the same hash
-//    is live, and the group and key pair is unused.      AlreadySubmitted
+// Every submission
+// 1. The group and key pair is unused.                    AlreadySubmitted
+// 2. The product has fewer live transactions than the
+//    limit.                                               TooManyLiveTransactions
 
-// ProductAccount
-// 4. The transaction is signed: a signed V4 transaction,
-//    or a V5 general transaction whose
-//    VerifyMultiSignature is Signed. An unsigned V5
-//    transaction is refused.                            OriginMismatch
-// 5. The signer is the public key of the origin's
-//    product account.                                    OriginMismatch
-// 6. The signature verifies over the call, the
-//    extensions and their implicit data as this chain
-//    gives them: the genesis hash, the spec and
-//    transaction versions, and the birth block hash.     InvalidSignature
+// Call
+// 3. `call_data` decodes as a call of the chain.          FailedToDecode
+// 4. `retry_rules` fit the limits.                        InvalidRequest
+// 5. On a pairing host, max_attempts above 1 needs an
+//    AutoSigning grant that covers the origin.            RetriesNeedAutoSigning
+// 6. The user confirms the call, unless an AutoSigning
+//    grant covers the origin.                             Rejected
+
+// Signed
+// 3. The bytes decode as a transaction of the chain.      FailedToDecode
+// 4. The era is mortal.                                   ImmortalTransaction
+// 5. No transaction of any product with the same hash
+//    is live.                                             AlreadySubmitted
 ```
 
-The signature check is what lets the host sign retries without a prompt. A
-product could otherwise forge bytes that name its own product account in the
-signer field, and the host would then sign retries of a call the user never
-confirmed. Checking the signature against the implicit data also proves that
-the genesis, the runtime versions and the birth block are consistent.
-
-The hash check keeps one authorization to one effect. Without it, a product
-could register the same bytes under two keys, and the host would build two
-independent retries of the same call.
+The hash check keeps one signed transaction to one registration. Two products
+that register the same bytes would otherwise read two verdicts of one
+extrinsic.
 
 ### Retries
 
-The host broadcasts the submitted bytes as the first attempt. When an attempt
-fails with a failure the product chose to retry, the host rebuilds the
-transaction:
+The host builds every attempt of a call itself:
 
-- It keeps the decoded call and every extension the host does not set.
-- It keeps the extension version and the format, V4 or V5, of the submitted
-  transaction, and the period of its era.
-- It sets the reserved extensions: a new era born at the current best block,
-  the account's next nonce, the runtime versions at that block and its own
-  signature.
+- The call is the submitted `call_data`.
+- The origin decides the origin's extensions. For `ProductAccount`, the host
+  signs with the product account's key and takes the account's next nonce.
+- Each attempt gets a mortal era born at the current best block, and the
+  genesis hash and runtime versions at that block.
+- The host's defaults fill every other extension. The fee is paid in the
+  chain's native token, with no tip.
 
-The host signs a retry without a prompt. The single-effect requirement holds,
-because the host builds a new attempt only once the previous one is proven
-unable to take effect, and it signs the call the user confirmed.
-
-```rust
-// Set by the host on every retry. The submitted transaction holds its own
-// values, which the validation checks.
-
-// For every origin, because each attempt has its own era, birth block and
-// runtime versions.
-const RESERVED_FOR_EVERY_ORIGIN: [&str; 4] =
-    ["CheckMortality", "CheckGenesis", "CheckSpecVersion", "CheckTxVersion"];
-
-fn reserved_by_origin(origin: &TransactionOrigin) -> &'static [&'static str] {
-    match origin {
-        // Each attempt takes the account's next nonce and the host's signature.
-        TransactionOrigin::ProductAccount(_) => &["CheckNonce", "VerifyMultiSignature"],
-    }
-}
-```
-
-The host does not check origin extensions such as `AsPerson`. The runtime
-refuses a conflicting set, and the attempt fails as `Rejected`.
+The host builds a new attempt only once the previous one is proven unable to
+take effect, and only for a failure the product chose to retry. That keeps
+the single-effect requirement.
 
 ### Reading a group
 
@@ -311,16 +296,17 @@ struct DurableGroup {
 struct DurableTransactionState {
     key: String,
     status: DurableTransactionStatus,
-    // Attempts so far, the submitted one included
+    // Attempts so far. Always 1 for a signed transaction.
     attempts: u32,
-    // Hash of the latest attempt's extrinsic
-    tx_hash: [u8; 32],
+    // Hash of the latest attempt's extrinsic. None until the host builds the
+    // first attempt of a call.
+    tx_hash: Option<[u8; 32]>,
 }
 
 enum DurableTransactionStatus {
     // No verdict yet. The latest attempt is submitted with no evidence either
-    // way, or the host is building a retry. A failure the host retries keeps
-    // the transaction here.
+    // way, or the host is building an attempt. A failure the host retries
+    // keeps the transaction here.
     Pending,
     // The latest attempt took effect at a block that is not finalized.
     // Returns to Pending when a reorg removes the block.
@@ -335,10 +321,12 @@ enum DurableTransactionFailure {
     Expired,
     DispatchFailed,
     Rejected,
-    // The host built no further attempt. The attempts or the deadline ran
-    // out, the origin's account is no longer available, or the host could not
-    // rebuild the transaction, for example after a runtime upgrade changed the
-    // call's encoding.
+    // The host built no further attempt of a call. The attempts or the
+    // deadline ran out, the origin's account is no longer available, the
+    // AutoSigning grant a pairing host retries under is gone, for example
+    // after the user signed out, or the host
+    // could not build the call, for example after a runtime upgrade changed
+    // its encoding.
     Abandoned,
 }
 
@@ -353,13 +341,9 @@ Every terminal status is proven. A success the host finds after a restart or
 a dropped connection shows up only once its block is finalized, not at the
 best block.
 
-### Holding the signed bytes
-
-The product has the first attempt's bytes from `create_transaction`, and may
-broadcast them itself through `broadcastTransaction`. That does not break the
-single-effect requirement. Both broadcasts carry the same extrinsic, the host
-follows that extrinsic, and the chain includes it at most once. The host
-builds a retry only once that extrinsic is proven unable to take effect.
+A product that broadcasts its signed transaction itself, through
+`broadcastTransaction`, does not break the single-effect requirement. Both
+broadcasts carry the same extrinsic, and the chain includes it at most once.
 
 ### Limits that protect the user
 
@@ -376,7 +360,9 @@ const PRODUCT_DURABILITY_LIMITS: ProductDurabilityLimits = ProductDurabilityLimi
 };
 ```
 
-The host spaces attempts out, and no product setting shortens that delay.
+The host spaces attempts out, and no product setting shortens that delay. A
+product cannot raise a limit in this RFC. "Future directions" lists how it
+could ask for more.
 
 ### Background execution and lifecycle
 
@@ -396,35 +382,46 @@ web host, and so dotli, until
 [trinity-user-agents#2250](https://github.com/paritytech/trinity-user-agents/issues/2250)
 lands. A product keeps its own retries there.
 
+A pairing host, such as dotli or the CLI's pairing role, holds a product's
+keys only under an `AutoSigning` grant. The grant hands it the product's
+subtree secret key ([RFC 0022](0022-account-derivations.md)) and the
+product's ring-VRF domain entropy
+([RFC 0024](0024-personhood-as-product.md)). With them it signs every attempt
+locally, and it can build aliases and ring proofs for the product's
+registered keys. Without the grant the signing host signs each attempt and
+prompts for it, so a pairing host retries a call only under a grant that
+covers its origin.
+
 ## Drawbacks
 
 - Retries cover only what the host can express. A product whose next attempt
   depends on chain state, such as a fresh proof or an updated call, keeps its
   own retry loop.
-- A product makes two calls per transaction, `create_transaction` and then
-  `submit_transaction`.
-- The user confirms each transaction separately unless `AutoSigning` covers
-  its account. A product that stops between two calls leaves a group with only
-  the first transaction.
+- A signed transaction is never retried. A product that needs its own
+  extensions, such as a fee asset or a tip, gives up retries.
+- The call form pays fees only in the chain's native token.
+- A product that stops between two calls leaves a group with only the first
+  transaction.
 - A `Rejected` retry cannot tell a stale nonce from an invalid call, so an
   invalid call is retried until `max_attempts`.
 - The host never retries a `DispatchFailed` attempt, even when the cause was
   temporary.
-- A retry the host cannot rebuild fails in the background as `Abandoned`.
+- A retry the host cannot build fails in the background as `Abandoned`.
+- A pairing host without an `AutoSigning` grant tracks but does not retry.
 - The web host gets no durability until #2250 lands.
 
 ## Security and privacy
 
-- The host signs a retry only after it verified the signature of the
-  submitted transaction. A product cannot get the host to sign a call that
-  the user or an `AutoSigning` grant did not authorize.
-- A retry signs only the call and the product's extensions from the submitted
-  transaction, and only after the previous attempt is proven unable to take
-  effect.
-- The host refuses bytes it already tracks, so one authorization leads to at
-  most one effect.
-- Reserved extensions stop a product from fixing an era or nonce that would
-  let two attempts both be valid.
+- The host retries only a call that it builds and signs itself, and that the
+  user confirmed or an `AutoSigning` grant covers.
+- A product never receives key material. The host signs every attempt of a
+  call, with keys that stay in the host, and the product submits only a call
+  or bytes it already holds. The keys an `AutoSigning` grant hands a pairing
+  host stay in that host too.
+- A retry runs only after the previous attempt is proven unable to take
+  effect, and the host sets the era and nonce of each attempt. No two attempts
+  are valid at once.
+- The host refuses a signed transaction it already tracks.
 - The limits bound the work and the fees one product can cause.
 - Only the product that created a group sees its name and statuses. A product
   never sees the engine's ledger ids, which count every durable transaction on
@@ -434,11 +431,11 @@ lands. A product keeps its own retries there.
 
 ## Ergonomics and compatibility
 
-A product keeps its `createTransaction` code and replaces its broadcast, watch
-and retry loop with one `submitTransaction` and one `observeGroup`. It can call
-again after a reload without a double submission. The calls are new `Signing`
-methods with wire ids 8 to 11, so existing products are unaffected. A product
-must handle `unavailable` on hosts that do not serve them.
+A product replaces its `createTransaction`, broadcast, watch and retry loop
+with one `submitTransaction` and one `observeGroup`. It can call again after a
+reload without a double submission. The calls are new `Signing` methods with
+wire ids 8 to 11, so existing products are unaffected. A product must handle
+`unavailable` on hosts that do not serve them.
 
 ## Prior art and references
 
@@ -447,11 +444,18 @@ must handle `unavailable` on hosts that do not serve them.
 - `rust/crates/truapi/src/pgas_claims.rs`: a domain that retries `Expired` and
   `Rejected` up to 5 attempts before a deadline, the shape of `RetryRules`.
 - [RFC 0010](0010-allowance.md): `AutoSigning`.
-- [RFC 0020](0020-create-transaction.md): `createTransaction`, which builds
-  the transaction this RFC submits, and the rejected `enum Signer`.
+- [RFC 0020](0020-create-transaction.md): `createTransaction`, which signs
+  the transactions a product submits in the signed form, and the rejected
+  `enum Signer`.
 
 ## Future directions and related material
 
+- Higher limits on request. A product asks for more attempts, a later
+  deadline or more live transactions, and the user grants it as a permission.
+- A call that returns the limits the host applies to the caller, once they
+  can differ per product.
+- Origin-independent extensions in the call form, such as the asset that pays
+  the fee or a tip.
 - Product-defined retry logic. The vision is a generic retry solution, and a
   declarative start is acceptable for now. A product would supply its own
   build and retry logic, run in a worker whose run time and frequency the host
@@ -461,6 +465,7 @@ must handle `unavailable` on hosts that do not serve them.
 - Best-block latency after a restart, through a completion check a product
   describes, such as a storage key and the value it should hold.
 - An `Account([u8; 32])` origin for the user's own accounts.
-- An `AsPersonWithProof` origin. The host checks that the submitted proof
-  comes from the expected alias, rebuilds the proof on every retry and leaves
-  `VerifyMultiSignature` disabled.
+- An `AsPersonWithProof` origin. The host builds a new proof from the
+  expected alias for every attempt and leaves `VerifyMultiSignature`
+  disabled. A pairing host can build those proofs under an `AutoSigning`
+  grant, which carries the product's ring-VRF domain entropy.
