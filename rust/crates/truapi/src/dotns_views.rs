@@ -5,7 +5,7 @@ use alloy_primitives::B256;
 use alloy_sol_types::SolCall;
 
 use crate::{
-	chain::{ContractCall, EvmContractError, MulticallClient, MulticallError},
+	chain::{AggregatedCall, EvmContractError, MulticallClient, MulticallError},
 	host_logic::dotns_gateway::{
 		DotnsCallError, DotnsError, DotnsPopController, DotnsRegistry, DotnsTransport,
 		ProtocolRegistry, discover_pop_controller, namehash_under,
@@ -46,9 +46,9 @@ pub async fn multicall<T: DotnsTransport + ?Sized>(
 	dest: &[u8; 20],
 	inputs: Vec<Vec<u8>>,
 ) -> Result<Vec<Result<Vec<u8>, EvmContractError>>, MulticallError> {
-	let calls: Vec<ContractCall> = inputs
+	let calls: Vec<AggregatedCall> = inputs
 		.into_iter()
-		.map(|input| ContractCall { contract: *dest, input, allow_failure: true })
+		.map(|input| AggregatedCall::new(*dest, input, true))
 		.collect();
 	client
 		.aggregate3(async |contract, input| transport.view(contract, input).await, calls)

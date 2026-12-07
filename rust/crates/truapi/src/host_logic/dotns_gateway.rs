@@ -423,7 +423,7 @@ pub enum DotnsError {
 	#[error("ContentResolver.text()")]
 	TextRecord(#[source] DotnsCallError),
 	/// A multicall request failed as a whole.
-	#[error("Multicall3.aggregate3()")]
+	#[error("multicall request")]
 	Multicall(#[source] MulticallError),
 	/// The stored dispatcher address has the wrong width.
 	#[error("DotnsGateway.DispatcherAddress is {actual} bytes")]

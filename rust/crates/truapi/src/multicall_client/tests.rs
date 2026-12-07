@@ -55,11 +55,11 @@ const ANSWER: &str = concat!(
 	"0000000000000000000000000000000000000000000000000000000000000000",
 );
 
-fn request_calls() -> Vec<ContractCall> {
+fn request_calls() -> Vec<AggregatedCall> {
 	vec![
-		ContractCall { contract: [0x22; 20], input: vec![0xa1, 0xa1], allow_failure: true },
-		ContractCall { contract: [0x33; 20], input: vec![0xb2], allow_failure: false },
-		ContractCall { contract: [0x44; 20], input: Vec::new(), allow_failure: true },
+		AggregatedCall::new([0x22; 20], vec![0xa1, 0xa1], true),
+		AggregatedCall::new([0x33; 20], vec![0xb2], false),
+		AggregatedCall::new([0x44; 20], Vec::new(), true),
 	]
 }
 
@@ -74,9 +74,8 @@ fn call_outcomes(results: Vec<Result<Vec<u8>, EvmContractError>>) -> Vec<Result<
 
 fn failure_kind(error: MulticallError) -> &'static str {
 	match error {
-		MulticallError::ContractNotPresent => "contract not present",
 		MulticallError::CallError(_) => "call error",
-		MulticallError::DecodeError(_) => "decode error",
+		MulticallError::DecodeError { .. } => "decode error",
 	}
 }
 
@@ -84,17 +83,17 @@ fn failure_kind(error: MulticallError) -> &'static str {
 /// types passes with a wrong field order, so both come from another encoder.
 #[test]
 fn a_multicall_request_and_its_answer_match_the_contract_abi() {
-	let mut reads = Vec::new();
+	let mut requests = Vec::new();
 	let results = block_on(MulticallClient::new(MULTICALL_ADDRESS).aggregate3(
 		async |contract: &[u8; 20], input: Vec<u8>| {
-			reads.push((*contract, hex::encode(input)));
+			requests.push((*contract, hex::encode(input)));
 			Ok(hex::decode(ANSWER).expect("the answer is hex"))
 		},
 		request_calls(),
 	));
 
 	assert_eq!(
-		(reads, results.map(call_outcomes).map_err(failure_kind)),
+		(requests, results.map(call_outcomes).map_err(failure_kind)),
 		(
 			vec![(MULTICALL_ADDRESS, REQUEST.to_string())],
 			Ok(vec![
@@ -106,7 +105,7 @@ fn a_multicall_request_and_its_answer_match_the_contract_abi() {
 	);
 }
 
-/// A caller reads `Err` as "no call has a result". A failed read, an answer
+/// A caller reads `Err` as "no call has a result". A failed request, an answer
 /// that is no list of results, and a list with another number of results than
 /// calls each leave it without one result per call.
 #[test]
@@ -121,8 +120,8 @@ fn a_request_without_one_result_per_call_fails_as_a_whole() {
 		Ok(one_result),
 	]
 	.map(|answer| {
-		let read = async |_: &[u8; 20], _: Vec<u8>| answer;
-		block_on(MulticallClient::new(MULTICALL_ADDRESS).aggregate3(read, request_calls()))
+		let run_call = async |_: &[u8; 20], _: Vec<u8>| answer;
+		block_on(MulticallClient::new(MULTICALL_ADDRESS).aggregate3(run_call, request_calls()))
 			.map(call_outcomes)
 			.map_err(failure_kind)
 	});

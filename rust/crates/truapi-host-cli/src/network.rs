@@ -236,8 +236,7 @@ impl Stack {
 		self.pop_controller
 	}
 
-	/// The client of the stack's Multicall3 contract, `dotns.multicall3`, or
-	/// `None` when the stack names none.
+	/// The client of the stack's Multicall3 contract, when the stack names one.
 	pub fn multicall_client(&self) -> Option<&MulticallClient> {
 		self.multicall_client.as_ref()
 	}

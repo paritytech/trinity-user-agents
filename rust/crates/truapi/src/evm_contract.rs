@@ -51,8 +51,8 @@ pub enum EvmContractError {
 		/// Rendered revert reason.
 		detail: String,
 	},
-	/// A call inside a multicall request failed and returned no data: a
-	/// revert without data, a trap or an exhausted limit.
+	/// The call failed and returned no data. The cause can be a revert without
+	/// data, a trap or an exhausted limit.
 	#[error("the call failed and returned no data")]
 	FailedWithoutReturnData,
 	/// The signed extrinsic could not be built, so nothing was submitted.

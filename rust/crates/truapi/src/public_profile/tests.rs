@@ -15,7 +15,7 @@ use parity_scale_codec::Encode;
 use super::*;
 
 use crate::{
-	chain::{ContractCall, EvmContractError, MulticallError},
+	chain::{EvmContractError, MulticallError},
 	chain_runtime::RuntimeFailure,
 	host_logic::dotns_gateway::{
 		DotnsCallError, DotnsPopController, DotnsRegistry, dispatcher_address_key,
@@ -42,23 +42,17 @@ struct MockMulticall {
 }
 
 impl MockMulticall {
-	fn decode_request(&mut self, request: &[u8]) -> Result<Vec<ContractCall>, EvmContractError> {
+	fn decode_request(&mut self, request: &[u8]) -> Result<Vec<Call3>, EvmContractError> {
 		if self.fails {
 			return Err(EvmContractError::Dispatch { detail: "0x00".to_string() });
 		}
 		let calls = aggregate3Call::abi_decode(request).unwrap().calls;
 		self.calls_per_request.push(calls.len());
-		Ok(calls
-			.into_iter()
-			.map(|Call3 { target, allowFailure, callData }| {
-				assert!(allowFailure, "a view that fails must not fail the other views");
-				ContractCall {
-					contract: target.into_array(),
-					input: callData.into(),
-					allow_failure: allowFailure,
-				}
-			})
-			.collect())
+		assert!(
+			calls.iter().all(|call| call.allowFailure),
+			"a view that fails must not fail the other views"
+		);
+		Ok(calls)
 	}
 
 	fn encode_results(results: Vec<Result<Vec<u8>, EvmContractError>>) -> Vec<u8> {
@@ -99,8 +93,8 @@ impl ProfileContracts {
 	async fn aggregate3(&mut self, request: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
 		let calls = self.multicall.decode_request(&request)?;
 		let mut results = Vec::new();
-		for ContractCall { contract, input, .. } in calls {
-			results.push(self.view(&contract, input).await);
+		for Call3 { target, callData, .. } in calls {
+			results.push(self.view(&target.into_array(), callData.into()).await);
 		}
 		Ok(MockMulticall::encode_results(results))
 	}

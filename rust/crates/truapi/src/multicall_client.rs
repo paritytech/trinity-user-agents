@@ -12,7 +12,6 @@ alloy_sol_types::sol! {
 		bytes callData;
 	}
 
-	// `Result` in the contract, which would shadow the standard `Result` here.
 	struct CallResult {
 		bool success;
 		bytes returnData;
@@ -22,31 +21,40 @@ alloy_sol_types::sol! {
 }
 
 /// One call of a multicall request.
-pub struct ContractCall {
-	/// The contract that the call goes to.
-	pub contract: [u8; 20],
-	/// The ABI-encoded input of the call.
-	pub input: Vec<u8>,
-	/// Whether the multicall request continues when this call fails.
-	pub allow_failure: bool,
+pub struct AggregatedCall(Call3);
+
+impl AggregatedCall {
+	/// Creates a call to `contract` with `input`, which must be ABI-encoded.
+	///
+	/// With `allow_failure`, the multicall request continues when this call fails.
+	pub fn new(contract: [u8; 20], input: Vec<u8>, allow_failure: bool) -> Self {
+		Self(Call3 { target: contract.into(), allowFailure: allow_failure, callData: input.into() })
+	}
+}
+
+impl From<AggregatedCall> for Call3 {
+	fn from(call: AggregatedCall) -> Self {
+		call.0
+	}
 }
 
 /// Why a multicall request failed as a whole.
 #[derive(Debug, Error)]
 #[must_use]
 pub enum MulticallError {
-	/// No contract is at the Multicall3 address.
-	#[error("no contract is at the Multicall3 address")]
-	ContractNotPresent,
-	/// The call to the Multicall3 contract failed.
+	/// The request to the Multicall3 contract failed, for example because one
+	/// of its calls failed without `allow_failure` and the contract reverted.
 	#[error("the call to the Multicall3 contract failed")]
 	CallError(#[source] EvmContractError),
-	/// The return data of the Multicall3 contract did not decode.
-	#[error("the return data of the Multicall3 contract did not decode")]
-	DecodeError(#[source] alloy_sol_types::Error),
+	/// The Multicall3 contract returned data that the client could not decode.
+	#[error("the return data of the Multicall3 contract did not decode: {detail}")]
+	DecodeError {
+		/// Decode failure reason.
+		detail: String,
+	},
 }
 
-/// The core's interface to the Multicall3 contract at one address.
+/// Sends multicall requests to one Multicall3 contract.
 pub struct MulticallClient {
 	address: [u8; 20],
 }
@@ -60,57 +68,41 @@ impl MulticallClient {
 	/// Runs `calls` in one multicall request and returns one result per call,
 	/// in call order.
 	///
-	/// The method sends its request with `read`, which makes one contract
-	/// read. A call that fails with return data is
-	/// [`EvmContractError::Reverted`], and a call that fails without return
-	/// data is [`EvmContractError::FailedWithoutReturnData`].
+	/// The method calls `run_call` once, with the Multicall3 address and the
+	/// encoded request, and expects the contract's return data. It reports a
+	/// failed call with return data as [`EvmContractError::Reverted`], and a
+	/// failed call without return data as
+	/// [`EvmContractError::FailedWithoutReturnData`].
 	pub async fn aggregate3(
 		&self,
-		read: impl AsyncFnOnce(&[u8; 20], Vec<u8>) -> Result<Vec<u8>, EvmContractError>,
-		calls: Vec<ContractCall>,
+		run_call: impl AsyncFnOnce(&[u8; 20], Vec<u8>) -> Result<Vec<u8>, EvmContractError>,
+		calls: Vec<AggregatedCall>,
 	) -> Result<Vec<Result<Vec<u8>, EvmContractError>>, MulticallError> {
-		let calls: Vec<Call3> = calls
-			.into_iter()
-			.map(|ContractCall { contract, input, allow_failure }| Call3 {
-				target: contract.into(),
-				allowFailure: allow_failure,
-				callData: input.into(),
-			})
-			.collect();
 		let call_count = calls.len();
+		let calls = calls.into_iter().map(Call3::from).collect();
 		let input = aggregate3Call { calls }.abi_encode();
-		let output = read(&self.address, input).await.map_err(MulticallError::CallError)?;
-		if !is_contract_present(&output) {
-			return Err(MulticallError::ContractNotPresent);
-		}
+		let output = run_call(&self.address, input).await.map_err(MulticallError::CallError)?;
 		let results = aggregate3Call::abi_decode_returns_validate(&output)
-			.map_err(MulticallError::DecodeError)?;
+			.map_err(|error| MulticallError::DecodeError { detail: error.to_string() })?;
 		if results.len() != call_count {
-			return Err(MulticallError::DecodeError(alloy_sol_types::Error::custom(format!(
-				"{} results for {call_count} calls",
-				results.len()
-			))));
+			return Err(MulticallError::DecodeError {
+				detail: format!("{} results for {call_count} calls", results.len()),
+			});
 		}
-		Ok(results.into_iter().map(call_result).collect())
+		Ok(results.into_iter().map(CallResult::into_result).collect())
 	}
 }
 
-/// Stands in for the check of whether `output` came from a contract at the
-/// Multicall3 address: the core assumes that one is there.
-fn is_contract_present(_output: &[u8]) -> bool {
-	true
-}
-
-fn call_result(
-	CallResult { success, returnData }: CallResult,
-) -> Result<Vec<u8>, EvmContractError> {
-	if success {
-		return Ok(returnData.into());
+impl CallResult {
+	fn into_result(self) -> Result<Vec<u8>, EvmContractError> {
+		if self.success {
+			return Ok(self.returnData.into());
+		}
+		if self.returnData.is_empty() {
+			return Err(EvmContractError::FailedWithoutReturnData);
+		}
+		Err(EvmContractError::Reverted { detail: describe_revert(&self.returnData) })
 	}
-	if returnData.is_empty() {
-		return Err(EvmContractError::FailedWithoutReturnData);
-	}
-	Err(EvmContractError::Reverted { detail: describe_revert(&returnData) })
 }
 
 #[cfg(test)]
