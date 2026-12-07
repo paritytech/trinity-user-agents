@@ -445,12 +445,10 @@ fn traverse_exactly<R: TypeResolver>(
 			bytes.len()
 		))
 	})?;
-	cursor.is_empty().ok_or_else(|| {
-		LocalTransactionError::UnsupportedExtensions(format!(
-			"supplied {what} has {} trailing byte(s)",
-			cursor.len()
-		))
-	})
+	cursor.is_empty().ok_or_else(|| LocalTransactionError::UnsupportedExtensions(format!(
+		"supplied {what} has {} trailing byte(s)",
+		cursor.len()
+	)))
 }
 
 /// Assemble and sign an Extrinsic V5 General transaction from the product's

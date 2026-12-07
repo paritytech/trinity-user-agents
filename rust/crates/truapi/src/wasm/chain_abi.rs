@@ -1,12 +1,15 @@
 use serde::{Deserialize, de::DeserializeOwned};
 use subxt::ext::scale_value::Value;
 use wasm_bindgen::prelude::*;
+#[cfg(feature = "wasm-signing-host")]
 use zeroize::Zeroizing;
 
 use crate::{
 	chain::{EvmContractError, PinnedChainAbi, ReviveSimulation},
-	host_logic::chain_abi::{self, HostSr25519, SigningMode},
+	host_logic::chain_abi,
 };
+#[cfg(feature = "wasm-signing-host")]
+use crate::host_logic::chain_abi::{HostSr25519, SigningMode};
 
 /// An offline host context; metadata must have been verified at the given chain and block.
 #[wasm_bindgen(js_name = PinnedChainAbi)]
@@ -89,6 +92,7 @@ impl WasmPinnedChainAbi {
 		self.0.revive_call_data(parse(call_json)?).map_err(rejected)
 	}
 
+	#[cfg(feature = "wasm-signing-host")]
 	/// Build a signed transaction using the specified signer, nonce, era and pipeline. Does not
 	/// submit.
 	#[wasm_bindgen(js_name = signReviveCall)]
@@ -137,10 +141,12 @@ impl WasmReviveSimulation {
 	}
 }
 
+#[cfg(feature = "wasm-signing-host")]
 /// An explicitly imported trusted signing key; no access to runtime-held account secrets.
 #[wasm_bindgen(js_name = HostSr25519)]
 pub struct WasmHostSr25519(HostSr25519);
 
+#[cfg(feature = "wasm-signing-host")]
 #[wasm_bindgen(js_class = HostSr25519)]
 impl WasmHostSr25519 {
 	/// Open a key for the expected public account and explicit `schnorrkel` or `ed25519Expanded`

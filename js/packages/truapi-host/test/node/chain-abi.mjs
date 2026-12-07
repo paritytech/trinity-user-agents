@@ -3,10 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const wasm = new URL(
-  "../../dist/wasm/web/truapi_server_bg.wasm",
+  "../../dist/wasm/testing/truapi_server_bg.wasm",
   import.meta.url,
 );
-const glue = new URL("../../dist/wasm/web/truapi_server.js", import.meta.url);
+const glue = new URL("../../dist/wasm/testing/truapi_server.js", import.meta.url);
 const metadata = new URL(
   "../../../../../rust/crates/truapi/tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale",
   import.meta.url,
@@ -15,19 +15,21 @@ const metadata = new URL(
 const artifactMissing = !existsSync(wasm);
 assert.ok(
   !artifactMissing || process.env.REQUIRE_WASM !== "1",
-  "build wasm/web first",
+  "build wasm/testing first",
 );
 
 test(
-  "host ABI and pinned storage bindings preserve bytes",
+  "host ABI and pinned storage bindings preserve bytes and sign a V5 Revive call",
   { skip: artifactMissing },
   async () => {
     const {
       initSync,
+      HostSr25519,
       PinnedChainAbi,
       decodeHostAbiReturns,
       encodeHostAbiCall,
       hostReviveAddress,
+      verifyHostSr25519,
     } = await import(glue.href);
     initSync({ module: readFileSync(wasm) });
     const genesis = Array(32).fill(0x22);
@@ -91,6 +93,31 @@ test(
       assert.throws(() => ctx.decodeReviveSimulation(new Uint8Array([0xff])), {
         name: "InvalidContractResult",
       });
+      // Synthetic key: scalar one, with the Ristretto base point as its public key.
+      const secret = new Uint8Array(64).fill(0x56, 32);
+      secret[0] = 1;
+      const publicKey = Buffer.from(
+        "e2f2ae0a6abc4e71a884a961c500515f58e30b6aa582dd8db6a65945e08d2d76",
+        "hex",
+      );
+      const signer = new HostSr25519(secret, "schnorrkel", publicKey);
+      try {
+        const message = new Uint8Array([0x11, 0x22]);
+        const signature = signer.sign("watermarked", message);
+        assert.ok(verifyHostSr25519(publicKey, "watermarked", message, signature));
+        const tx = { nonce: 19, period: 64, v5Pipeline: 1, restrictOrigins: false };
+        const call = '{"call":"mapAccount"}';
+        const extrinsic = await ctx.signReviveCall(signer, JSON.stringify(tx), call);
+        // This fixture's SCALE compact length occupies two bytes.
+        assert.deepEqual([...extrinsic.subarray(2, 4)], [0x45, 1]);
+        assert.deepEqual([...extrinsic.subarray(-2)], [0x64, 7]);
+        await assert.rejects(
+          ctx.signReviveCall(signer, JSON.stringify({ ...tx, v5Pipeline: 255 }), call),
+          /pipeline|extension/i,
+        );
+      } finally {
+        signer.free();
+      }
     } finally {
       ctx.free();
     }

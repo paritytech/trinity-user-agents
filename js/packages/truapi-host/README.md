@@ -53,10 +53,13 @@ string. The caller supplies the function and return types. No contract
 selectors are built into the helper.
 
 `reviveCallData` encodes `{ call: "mapAccount" }` or `{ call: "call", ... }`
-against the metadata. `signReviveCall` additionally takes the trusted signer
-and `{ nonce, period, v5Pipeline?, restrictOrigins? }`; it never submits.
-`HostSr25519` can import a host-owned key only alongside its expected public
-key and declared encoding (`schnorrkel` or `ed25519Expanded`). The signer and
+against the metadata. In a `wasm-signing-host` build, `signReviveCall`
+additionally takes the trusted signer and
+`{ nonce, period, v5Pipeline?, restrictOrigins? }`; it never submits.
+`HostSr25519` imports a host-owned key only with its expected public key and
+declared encoding. Use `schnorrkel` for native Schnorrkel bytes, or
+`ed25519Expanded` for an sr25519 secret serialized in Schnorrkel's compatible
+Ed25519-style format. It does not accept Ed25519 signing keys. The signer and
 `verifyHostSr25519` use the explicit `substrate` or `watermarked` message mode.
 These helpers do not acquire runtime keys or grant a product authority.
 
