@@ -9,7 +9,10 @@ const wasm = new URL(
   "../../dist/wasm/testing/truapi_server_bg.wasm",
   import.meta.url,
 );
-const glue = new URL("../../dist/wasm/testing/truapi_server.js", import.meta.url);
+const glue = new URL(
+  "../../dist/wasm/testing/truapi_server.js",
+  import.meta.url,
+);
 const fixtures = new URL(
   "../../../../../rust/crates/truapi/src/runtime/pairing_migration/fixtures/",
   import.meta.url,
