@@ -315,7 +315,16 @@ export type CoreStorageKey =
    * `Self::AuthSession` and shared the same way, so whichever instance
    * finds it finishes the same change.
    */
-  | { tag: "PendingSessionRotation"; value?: undefined };
+  | { tag: "PendingSessionRotation"; value?: undefined }
+  /**
+   * Allowances the signing host registered for a product that no
+   * request has yet carried to it: recorded as each registration lands,
+   * cleared when a request granted the allowance ends with its answer on
+   * the way to the product. The next request for the same product and
+   * resource delivers the registered allowance instead of spending
+   * another of the person's slots.
+   */
+  | { tag: "UndeliveredGrants"; value?: undefined };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -1203,6 +1212,7 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       ] as const,
       SessionTimes: [18, S._void] as const,
       PendingSessionRotation: [19, S._void] as const,
+      UndeliveredGrants: [20, S._void] as const,
     }),
 );
 
