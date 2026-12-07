@@ -151,7 +151,7 @@ private extension DebugPocketFacePreviewViewModel {
     static func lines(forNode index: Int, of face: MaterialsFace) -> [String] {
         guard let node = face.materials?.nodes[index] else { return [] }
         var lines = ["node \(index): \(describe(node))"]
-        let milliseconds = face.renderer(at: index, childImagesLoaded: true)?.compileMilliseconds ?? []
+        let milliseconds = face.renderer(at: index, childrenSettled: true)?.compileMilliseconds ?? []
         for (layer, duration) in milliseconds.enumerated() {
             lines.append("node \(index) compile layer \(layer): \(format(duration, digits: 1)) ms")
         }
