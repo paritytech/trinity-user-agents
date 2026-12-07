@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="724" viewBox="0 0 960 724" font-family="Noto Sans, sans-serif" role="img" aria-labelledby="title description">
   <title id="title">Worker management in the host</title>
-  <desc id="description">Host modalities claim a product's worker, wait for an execution and release their claim. They can also observe that product's state or reload its worker. The Rust WorkerManager tracks claims in its ledger and gives its engine a separate attempt for each start. The engine returns a launch the manager can stop. Mobile hosts use WebViews today. The web host runs the product in a dedicated Web Worker. Later native engines will run JavaScript or WebAssembly directly in the Rust core.</desc>
+  <desc id="description">Host modalities claim a product's worker, wait for an execution and release their claim. They can also observe that product's state or reload its worker. The Rust WorkerManager tracks claims in its ledger and gives its engine a separate attempt for each start. The engine returns a launch the manager can stop. Mobile hosts use WebViews today. The web host runs the product in a dedicated Web Worker. Future native hosts will run workers in interpreters owned by the Rust core, such as QuickJS for JavaScript and Wasmi for WebAssembly.</desc>
   <style>
     .card {fill:#f4f7f8;stroke:#aabdc5}
     .ink {fill:#172f40}
@@ -41,7 +41,7 @@
       <text x="544" y="87">Hold the worker while the modality needs it.</text>
       <text x="544" y="114">Get a callable execution.</text>
       <text x="544" y="141">Release this claim.</text>
-      <text x="544" y="185">Subscribe to this product's state as an AsyncStream.</text>
+      <text x="544" y="185">Subscribe to this product's worker state.</text>
       <text x="544" y="213">Replace the worker and keep its claims.</text>
     </g>
   </g>
@@ -89,7 +89,7 @@
     <g class="detail" font-size="16">
       <text x="308" y="620">The product runs in a WKWebView on iOS or a WebView on Android.</text>
       <text x="308" y="648">dotli runs QuickJS in a dedicated Web Worker, separate from the Wasm host.</text>
-      <text x="308" y="693">The Rust core runs JavaScript with QuickJS or executes WebAssembly modules.</text>
+      <text x="308" y="693">The Rust core owns the interpreters, such as QuickJS and Wasmi.</text>
     </g>
   </g>
 </svg>
