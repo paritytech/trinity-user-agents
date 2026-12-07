@@ -122,7 +122,7 @@
     },
     {
       "target" : {
-        "containerPath" : "container:Packages\/GPURendering",
+        "containerPath" : "container:Packages\/Materials",
         "identifier" : "GPURenderingTests",
         "name" : "GPURenderingTests"
       }

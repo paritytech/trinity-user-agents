@@ -8,13 +8,16 @@ let package = Package(
     platforms: [.iOS(.v17)],
     products: [
         .library(
+            name: "GPURendering",
+            targets: ["GPURendering"]
+        ),
+        .library(
             name: "Materials",
             targets: ["Materials"]
         )
     ],
     dependencies: [
         .package(name: "trinity-user-agents", path: "../../../.."),
-        .package(path: "../GPURendering"),
         .package(path: "../FoundationExt"),
         .package(path: "../IssueMonitoring"),
         .package(path: "../StructuredConcurrency"),
@@ -32,6 +35,10 @@ let package = Package(
         )
     ],
     targets: [
+        .target(
+            name: "GPURendering",
+            dependencies: ["FoundationExt"]
+        ),
         .target(
             name: "Materials",
             dependencies: [
@@ -56,6 +63,10 @@ let package = Package(
                 .product(name: "SDKLogger", package: "logger-ios")
             ],
             resources: [.process("Resources")]
+        ),
+        .testTarget(
+            name: "GPURenderingTests",
+            dependencies: ["GPURendering"]
         )
     ],
     swiftLanguageModes: [.v5]
