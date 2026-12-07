@@ -632,14 +632,7 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 			if close_newest { (second, first) } else { (first, second) };
 		closing.close(None).await.unwrap();
 		crate::test_support::wait_until(
-			|| {
-				callbacks
-					.logs
-					.lock()
-					.unwrap()
-					.iter()
-					.any(|(marker, _)| marker == crate::markers::WS_BRIDGE_CONNECTION_CLOSED.target)
-			},
+			|| bridge_closed_leaving(&callbacks, 1),
 			"the bridge has closed one of the two sockets",
 		);
 		let execution = running(&runtime, &product).expect("one socket is still live");
