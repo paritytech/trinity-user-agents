@@ -1184,7 +1184,7 @@ fn a_trusted_product_is_denied_a_device_capability_the_os_refuses() {
 }
 
 #[test]
-fn a_trusted_product_reads_no_permission_storage() {
+fn trusted_default_remains_available_when_permission_storage_is_unavailable() {
 	let storage = FailingStorage;
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
 	let service = PermissionsService::new(&storage, &prompt, &PEOPL);

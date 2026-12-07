@@ -707,7 +707,7 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 }
 
 /// `descriptor` signed, as a native host bundles it.
-fn native_bundled_stack(descriptor: &serde_json::Value) -> crate::native::BundledStack {
+pub(super) fn native_bundled_stack(descriptor: &serde_json::Value) -> crate::native::BundledStack {
 	let (pointer, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
 	crate::native::BundledStack { pointer, descriptor, allows_reserved_values: false }
 }
