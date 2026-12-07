@@ -2556,6 +2556,64 @@ fn sign_raw_leaves_already_wrapped_payload_untouched() {
 }
 
 #[test]
+fn local_wallet_account_keeps_recovery_keys_and_rejects_previous_activation() {
+	const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+	let (_services, authority) = signing_runtime();
+	assert!(RootEntropy::from_mnemonic("abandon abandon").is_err());
+	let activate = || {
+		futures::executor::block_on(
+			authority.activate_local_session(RootEntropy::from_mnemonic(PHRASE).unwrap()),
+		)
+		.unwrap();
+	};
+	activate();
+	let wallet = authority.local_wallet_account().unwrap();
+	let root = wallet.root_public_key().unwrap();
+	let identity = wallet.identity_public_key().unwrap();
+	let product = wallet
+		.product_public_key(crate::latest::ProductAccountId {
+			dot_ns_identifier: ProductId::for_test("peopl.dot"),
+			derivation_index: crate::latest::DerivationIndex::Index(1),
+		})
+		.unwrap();
+	assert_eq!(
+		[root, identity, product, wallet.legacy_identity_public_key().unwrap()].map(hex::encode),
+		[
+			"66933bd1f37070ef87bd1198af3dacceb095237f803f3d32b173e6b425ed7972",
+			"44b91873386f21fe2c4ad13f39b620d920d5ad1b747ac37ab130de4895689426",
+			"4291d084a5937c7665e784d5031a545ef6a4f348a5351fac38725f5f8229b050",
+			"c4754a07ba764637b83416b7c2833a421e9e88513f7f3d0b795afe69f1859126",
+		],
+	);
+	let fields = [8, 4, 0xab];
+	for key in [identity, wallet.legacy_identity_public_key().unwrap()] {
+		let signature =
+			schnorrkel::Signature::from_bytes(&wallet.sign_statement(key, &fields).unwrap())
+				.unwrap();
+		assert!(
+			schnorrkel::PublicKey::from_bytes(&key)
+				.unwrap()
+				.verify_simple(b"substrate", &fields, &signature)
+				.is_ok()
+		);
+	}
+	assert!(matches!(
+		wallet.sign_statement([0; 32], &fields),
+		Err(AuthorityError::Unavailable { .. })
+	));
+	assert!(matches!(
+		wallet.sign_statement(identity, &[1, 2, 3]),
+		Err(AuthorityError::NotSupported { .. })
+	));
+
+	activate();
+	assert_eq!(wallet.sign_statement(identity, &fields), Err(AuthorityError::Disconnected));
+	assert_eq!(authority.local_wallet_account().unwrap().root_public_key(), Ok(root));
+	futures::executor::block_on(authority.disconnect());
+	assert!(authority.local_wallet_account().is_none());
+}
+
+#[test]
 fn reactivation_invalidates_prior_session_snapshot() {
 	let (_services, authority) = signing_runtime();
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))

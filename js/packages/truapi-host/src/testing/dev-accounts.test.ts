@@ -45,7 +45,12 @@ describe("dev account specs", () => {
 
 suite("dev accounts against the real signing host", () => {
   async function signingRuntime() {
-    const { initSync, WasmSigningHostRuntime } = await import(glueUrl.href);
+    const {
+      initSync,
+      WasmSigningHostRuntime,
+      generateLocalMnemonic,
+      validateLocalMnemonic,
+    } = await import(glueUrl.href);
     const { createWasmRawCallbacks } =
       await import("../generated/host-callbacks-adapter.js");
     initSync({ module: readFileSync(wasmUrl) });
@@ -58,7 +63,13 @@ suite("dev accounts against the real signing host", () => {
       },
       hostConfig,
     );
-    return { runtime, mock, productId };
+    return {
+      runtime,
+      mock,
+      productId,
+      generateLocalMnemonic,
+      validateLocalMnemonic,
+    };
   }
 
   it("activates a session from a dev account's entropy", async () => {
@@ -83,5 +94,33 @@ suite("dev accounts against the real signing host", () => {
     await expect(
       runtime.activateLocalSession(new Uint8Array(0)),
     ).rejects.toBeDefined();
+  });
+
+  it("restores a known phrase without keeping an older signing handle alive", async () => {
+    const { runtime, generateLocalMnemonic, validateLocalMnemonic } =
+      await signingRuntime();
+    const phrase =
+      "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    validateLocalMnemonic(generateLocalMnemonic());
+    await runtime.activateLocalMnemonic(phrase);
+    const account = runtime.localWalletAccount();
+    const root =
+      "66933bd1f37070ef87bd1198af3dacceb095237f803f3d32b173e6b425ed7972";
+    expect(Buffer.from(account.rootPublicKey()).toString("hex")).toBe(root);
+    await expect(
+      runtime.activateLocalMnemonic("abandon abandon"),
+    ).rejects.toBeDefined();
+    expect(Buffer.from(account.rootPublicKey()).toString("hex")).toBe(root);
+    const identity = account.identityPublicKey();
+    expect(() =>
+      account.signStatementPayload(identity, new Uint8Array([1, 2, 3])),
+    ).toThrow();
+    await runtime.activateLocalMnemonic(phrase);
+    expect(() =>
+      account.signStatementPayload(identity, new Uint8Array([8, 4, 0xab])),
+    ).toThrow();
+    account.free();
+    await runtime.disconnectSession();
+    expect(runtime.localWalletAccount()).toBeUndefined();
   });
 });

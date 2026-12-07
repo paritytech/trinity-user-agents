@@ -7,7 +7,7 @@ use super::{
 		AccountCaller, AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation,
 		Allowance, AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
 		CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest, SignRawAuthorityRequest,
-		StatementStoreAllowanceKey, SubtreeResolution,
+		StatementStoreAllowanceKey, SubtreeResolution, require_product_account_namespace,
 	},
 	host_grants::{HostGrantGuard, HostGrantStore},
 	product_consent::ProductConsent,
@@ -305,6 +305,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		confirm: Option<(&ProductConnection, UserConfirmationReview)>,
 	) -> Result<[u8; 32], AuthorityError> {
 		self.services.stack().require_served(product_id)?;
+		require_product_account_namespace(product_id)?;
 		let (current, revision) = self.grant_session(session)?;
 		if let Some(key) = self.grants.known_product_subtree(&current, product_id).await {
 			self.holder.require_current_session(session)?;
@@ -701,6 +702,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		product: &'a ProductContext,
 		account: &'a api::ProductAccountId,
 	) -> Result<Option<KeptSigningKey<'a, H>>, AuthorityError> {
+		require_product_account_namespace(&account.dot_ns_identifier)?;
 		if product.product_id != account.dot_ns_identifier {
 			return Ok(None);
 		}
@@ -780,6 +782,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 			},
 			SignRawAuthorityRequest::IdentityAccount { .. } => None,
 		};
+		if let Some(account) = account {
+			require_product_account_namespace(&account.dot_ns_identifier)?;
+		}
 		// The unwatermarked API is never grant-covered, so a local signature
 		// would skip a prompt the review deliberately raises.
 		let kept = match account {

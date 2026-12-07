@@ -49,6 +49,7 @@ runtime = [
     "dep:alloy-primitives",
     "dep:alloy-sol-types",
     "dep:schnorrkel",
+    "dep:bip39",
     "dep:substrate-bip39",
     "dep:zeroize",
     "dep:getrandom",
@@ -127,6 +128,7 @@ blake2b_simd = { workspace = true, optional = true }
 alloy-primitives = { workspace = true, optional = true }
 alloy-sol-types = { workspace = true, optional = true }
 schnorrkel = { workspace = true, features = ["alloc", "getrandom"], optional = true }
+bip39 = { workspace = true, features = ["zeroize"], optional = true }
 substrate-bip39 = { workspace = true, optional = true }
 zeroize = { workspace = true, features = ["alloc", "derive"], optional = true }
 getrandom = { workspace = true, features = ["js"], optional = true }
@@ -182,7 +184,6 @@ web-time = { workspace = true, optional = true }
 web-sys = { workspace = true, features = ["console"], optional = true }
 
 [dev-dependencies]
-bip39 = { workspace = true }
 scale-info = { workspace = true, features = ["std"] }
 serde_json = { workspace = true }
 

@@ -13,7 +13,7 @@ pub use local_activation::LocalActivation;
 use wallet_account_holder::StatementRenewalError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use wallet_account_holder::TrackedStatementRenewalTarget;
-pub use wallet_account_holder::{StatementRenewalTarget, WalletAccountHolder};
+pub use wallet_account_holder::{LocalWalletAccount, StatementRenewalTarget, WalletAccountHolder};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::allowances::current_unix_secs;
@@ -187,6 +187,12 @@ impl SigningHost {
 		product_id: &ProductId,
 	) -> Result<Option<[u8; 32]>, AuthorityError> {
 		self.wallet.derive_subtree_public_key(product_id)
+	}
+
+	/// Capture authority for host-owned operations on the current activation.
+	pub fn local_wallet_account(&self) -> Option<LocalWalletAccount> {
+		let session = self.accounts.current_session()?;
+		Some(self.wallet.local_wallet_account(session))
 	}
 
 	fn clear_local_session(&self) {
