@@ -353,9 +353,8 @@ extension CoinageCoinsView {
 private extension CoinageCoinsView.Coordinator {
     func loadRenderer() {
         loader.load { [weak self] renderer in
-            guard let self, wantsRenderer else { return }
             // Callers queued during one build are all delivered together, so the first holds it.
-            guard self.renderer == nil else { return }
+            guard let self, wantsRenderer, self.renderer == nil else { return }
 
             self.renderer = renderer
             // Whatever the field was told while there was nothing to draw it with.
