@@ -534,7 +534,7 @@ started meanwhile. On the run's third crash the host hears
 `worker_crashing(product_id, crashes)` and tells the user that product is not
 working. Every `Start` or
 `Stop` the counts produce is requested through the host's
-`request_worker_transition` callback, in the order the ledger produced it and one
+`request_worker_transition` callback, in the order the manager produced it and one
 at a time, whether the host asked for the transition or the core took the
 reference itself for an open render. The host runs the executable and the core
 keeps the count; on the web `@parity/truapi-host` pushes the wanted level to

@@ -19,7 +19,7 @@ use core::time::Duration;
 use crate::{Spawner, host_logic::worker::WorkerTransition, platform::ProductId, time::Backoff};
 
 /// Host control of product workers, driven by reference-counted demand.
-/// Requests arrive in ledger order, whether the host or core took or dropped
+/// Requests arrive in the manager's order, whether the host or core took or dropped
 /// the reference that crossed zero.
 pub trait WorkerController: Send + Sync {
 	/// Request that the host start the worker or allow it to stop.
@@ -221,13 +221,13 @@ impl WorkerManager {
 		self.drain();
 	}
 
-	/// Install the host's controller for every transition the ledger requests.
+	/// Install the host's controller for every transition the manager requests.
 	/// Set-once, so a host cannot be swapped out from under a live reference.
 	/// Returns whether this call installed it.
 	///
 	/// Anything that crossed zero before this is still queued and is delivered
 	/// now: the counts that produced it stand, so dropping it would leave the
-	/// ledger holding a reference the host was never told to start.
+	/// manager holding a reference the host was never told to start.
 	#[must_use]
 	pub fn install_worker_controller(&self, controller: Arc<dyn WorkerController>) -> bool {
 		if self.controller.set(controller).is_err() {
@@ -257,7 +257,7 @@ impl WorkerManager {
 	///
 	/// A [`DrainGuard`] clears `draining` when this scope exits, including by
 	/// an unwinding panic from the controller, so a delivery that panics still
-	/// leaves the ledger able to drain the transitions still queued behind
+	/// leaves the manager able to drain the transitions still queued behind
 	/// it. The panic itself is not caught here: it keeps unwinding into
 	/// whichever `acquire` or `release` call triggered this drain.
 	fn drain(&self) {

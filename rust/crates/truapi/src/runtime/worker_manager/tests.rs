@@ -358,7 +358,7 @@ fn a_reference_taken_before_the_controller_is_reported_once_it_arrives() {
 /// each round is checked while both threads are idle. The interleaving is
 /// the scheduler's, so a regression fails this often rather than always.
 #[test]
-fn nothing_stays_queued_once_the_ledger_falls_quiet() {
+fn nothing_stays_queued_once_the_manager_falls_quiet() {
 	const ROUNDS: usize = 5_000;
 	const THREADS: usize = 2;
 
