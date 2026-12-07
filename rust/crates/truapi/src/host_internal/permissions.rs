@@ -528,7 +528,6 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			},
 			PermissionAuthorizationRequest::Remote(request) => self.peek_remote(request).await,
 			PermissionAuthorizationRequest::IdentityDisclosure |
-			PermissionAuthorizationRequest::ProfileDisclosure |
 			PermissionAuthorizationRequest::AccountAccess { .. } => {
 				self.cached_authorization(&authorization_key(self.product_id(), request), false)
 					.await
@@ -545,6 +544,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 				})
 			},
 			PermissionAuthorizationRequest::ChatAuthority |
+			PermissionAuthorizationRequest::ProfileDisclosure |
 			PermissionAuthorizationRequest::StatementStoreAllowance { .. } => {
 				authorization_status(self.storage, authorization_key(self.product_id(), request)).await
 			},

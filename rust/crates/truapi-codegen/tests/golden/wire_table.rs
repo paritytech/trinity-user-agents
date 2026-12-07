@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "3d3b878e11631a58";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "541e9e6533a5053a";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -620,6 +620,18 @@ pub const CONTACTS_USERNAMES: MethodIds = MethodIds {
     method_id: 1,
 };
 
+/// Wire discriminants for `contacts_pick_many`.
+pub const CONTACTS_PICK_MANY: MethodIds = MethodIds {
+    trait_id: 20,
+    method_id: 2,
+};
+
+/// Wire discriminants for `contacts_place_labels`.
+pub const CONTACTS_PLACE_LABELS: MethodIds = MethodIds {
+    trait_id: 20,
+    method_id: 3,
+};
+
 /// Wire discriminants for `game_remind_next_game`.
 pub const GAME_REMIND_NEXT_GAME: MethodIds = MethodIds {
     trait_id: 21,
@@ -798,6 +810,48 @@ pub const NFT_PURSE_LISTEN_PAYMENT_INBOX: MethodIds = MethodIds {
 pub const NFT_PURSE_LIST_CHEQUES: MethodIds = MethodIds {
     trait_id: 26,
     method_id: 15,
+};
+
+/// Wire discriminants for `profile_present`.
+pub const PROFILE_PRESENT: MethodIds = MethodIds {
+    trait_id: 69,
+    method_id: 0,
+};
+
+/// Wire discriminants for `profile_disclose`.
+pub const PROFILE_DISCLOSE: MethodIds = MethodIds {
+    trait_id: 69,
+    method_id: 1,
+};
+
+/// Wire discriminants for `profile_retract`.
+pub const PROFILE_RETRACT: MethodIds = MethodIds {
+    trait_id: 69,
+    method_id: 2,
+};
+
+/// Wire discriminants for `profile_present_contact`.
+pub const PROFILE_PRESENT_CONTACT: MethodIds = MethodIds {
+    trait_id: 69,
+    method_id: 3,
+};
+
+/// Wire discriminants for `profile_place_contact_avatars`.
+pub const PROFILE_PLACE_CONTACT_AVATARS: MethodIds = MethodIds {
+    trait_id: 69,
+    method_id: 4,
+};
+
+/// Wire discriminants for `profile_own_status`.
+pub const PROFILE_OWN_STATUS: MethodIds = MethodIds {
+    trait_id: 69,
+    method_id: 5,
+};
+
+/// Wire discriminants for `profile_present_own`.
+pub const PROFILE_PRESENT_OWN: MethodIds = MethodIds {
+    trait_id: 69,
+    method_id: 6,
 };
 
 /// The full wire table. Trait ids and per-trait method ordering are
@@ -1189,6 +1243,14 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Request(CONTACTS_USERNAMES),
     },
     WireEntry {
+        method: "contacts_pick_many",
+        kind: WireKind::Request(CONTACTS_PICK_MANY),
+    },
+    WireEntry {
+        method: "contacts_place_labels",
+        kind: WireKind::Request(CONTACTS_PLACE_LABELS),
+    },
+    WireEntry {
         method: "game_remind_next_game",
         kind: WireKind::Request(GAME_REMIND_NEXT_GAME),
     },
@@ -1307,5 +1369,33 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "nft_purse_list_cheques",
         kind: WireKind::Request(NFT_PURSE_LIST_CHEQUES),
+    },
+    WireEntry {
+        method: "profile_present",
+        kind: WireKind::Request(PROFILE_PRESENT),
+    },
+    WireEntry {
+        method: "profile_disclose",
+        kind: WireKind::Request(PROFILE_DISCLOSE),
+    },
+    WireEntry {
+        method: "profile_retract",
+        kind: WireKind::Request(PROFILE_RETRACT),
+    },
+    WireEntry {
+        method: "profile_present_contact",
+        kind: WireKind::Request(PROFILE_PRESENT_CONTACT),
+    },
+    WireEntry {
+        method: "profile_place_contact_avatars",
+        kind: WireKind::Request(PROFILE_PLACE_CONTACT_AVATARS),
+    },
+    WireEntry {
+        method: "profile_own_status",
+        kind: WireKind::Request(PROFILE_OWN_STATUS),
+    },
+    WireEntry {
+        method: "profile_present_own",
+        kind: WireKind::Request(PROFILE_PRESENT_OWN),
     },
 ];

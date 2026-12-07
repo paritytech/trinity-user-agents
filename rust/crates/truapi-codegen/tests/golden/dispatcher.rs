@@ -26,6 +26,7 @@ use truapi::api::{
     Permissions,
     Pocket,
     Preimage,
+    Profile,
     Renderer,
     ResourceAllocation,
     Scanner,
@@ -69,6 +70,7 @@ where
     register_permissions(dispatcher, host.clone());
     register_pocket(dispatcher, host.clone());
     register_preimage(dispatcher, host.clone());
+    register_profile(dispatcher, host.clone());
     register_renderer(dispatcher, host.clone());
     register_resource_allocation(dispatcher, host.clone());
     register_scanner(dispatcher, host.clone());
@@ -1189,7 +1191,7 @@ where
         });
     }
     {
-        let host = host;
+        let host = host.clone();
         dispatcher.on_request(wire_table::CONTACTS_USERNAMES, move |request_id: String, request: versioned::contacts::HostContactsUsernamesRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
@@ -1198,6 +1200,44 @@ where
                 let result: Result<versioned::contacts::HostContactsUsernamesResponse, truapi::CallError<versioned::contacts::HostContactsUsernamesError>> =
                     match host.usernames(&cx, request).await {
                         Ok(response) => Ok(<versioned::contacts::HostContactsUsernamesResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::CONTACTS_PICK_MANY, move |request_id: String, request: versioned::contacts::HostContactsPickManyRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::contacts::HostContactsPickManyResponse, truapi::CallError<versioned::contacts::HostContactsPickManyError>> =
+                    match host.pick_many(&cx, request).await {
+                        Ok(response) => Ok(<versioned::contacts::HostContactsPickManyResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::CONTACTS_PLACE_LABELS, move |request_id: String, request: versioned::contacts::HostContactsPlaceLabelsRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::contacts::HostContactsPlaceLabelsResponse, truapi::CallError<versioned::contacts::HostContactsPlaceLabelsError>> =
+                    match host.place_labels(&cx, request).await {
+                        Ok(response) => Ok(<versioned::contacts::HostContactsPlaceLabelsResponse as truapi::versioned::FromLatest>::from_latest(
                             truapi::versioned::IntoLatest::into_latest(response),
                             target_version,
                         )),
@@ -2266,6 +2306,145 @@ where
                     match host.submit(&cx, request).await {
                         Ok(response) => Ok(<versioned::preimage::RemotePreimageSubmitResponse as truapi::versioned::FromLatest>::from_latest(
                             truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+}
+
+fn register_profile<P>(dispatcher: &mut Dispatcher, host: Arc<P>)
+where
+    P: Profile + Send + Sync + 'static,
+{
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::PROFILE_PRESENT, move |request_id: String, request: versioned::profile::HostProfilePresentRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::profile::HostProfilePresentResponse, truapi::CallError<versioned::profile::HostProfilePresentError>> =
+                    match host.present(&cx, request).await {
+                        Ok(_) => Ok(<versioned::profile::HostProfilePresentResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::PROFILE_DISCLOSE, move |request_id: String, request: versioned::profile::HostProfileDiscloseRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::profile::HostProfileDiscloseResponse, truapi::CallError<versioned::profile::HostProfileDiscloseError>> =
+                    match host.disclose(&cx, request).await {
+                        Ok(_) => Ok(<versioned::profile::HostProfileDiscloseResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::PROFILE_RETRACT, move |request_id: String, request: versioned::profile::HostProfileRetractRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::profile::HostProfileRetractResponse, truapi::CallError<versioned::profile::HostProfileRetractError>> =
+                    match host.retract(&cx, request).await {
+                        Ok(_) => Ok(<versioned::profile::HostProfileRetractResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::PROFILE_PRESENT_CONTACT, move |request_id: String, request: versioned::profile::HostProfilePresentContactRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::profile::HostProfilePresentContactResponse, truapi::CallError<versioned::profile::HostProfilePresentContactError>> =
+                    match host.present_contact(&cx, request).await {
+                        Ok(_) => Ok(<versioned::profile::HostProfilePresentContactResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::PROFILE_PLACE_CONTACT_AVATARS, move |request_id: String, request: versioned::profile::HostProfilePlaceContactAvatarsRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::profile::HostProfilePlaceContactAvatarsResponse, truapi::CallError<versioned::profile::HostProfilePlaceContactAvatarsError>> =
+                    match host.place_contact_avatars(&cx, request).await {
+                        Ok(_) => Ok(<versioned::profile::HostProfilePlaceContactAvatarsResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::PROFILE_OWN_STATUS, move |request_id: String, request: versioned::profile::HostProfileOwnStatusRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::profile::HostProfileOwnStatusResponse, truapi::CallError<versioned::profile::HostProfileOwnStatusError>> =
+                    match host.own_status(&cx, request).await {
+                        Ok(response) => Ok(<versioned::profile::HostProfileOwnStatusResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::PROFILE_PRESENT_OWN, move |request_id: String, request: versioned::profile::HostProfilePresentOwnRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::profile::HostProfilePresentOwnResponse, truapi::CallError<versioned::profile::HostProfilePresentOwnError>> =
+                    match host.present_own(&cx, request).await {
+                        Ok(_) => Ok(<versioned::profile::HostProfilePresentOwnResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
                             target_version,
                         )),
                         Err(err) => Err(downgrade_call_error(err, target_version)),

@@ -8,6 +8,7 @@ import * as S from "@parity/truapi/scale";
 
 import {
   AllocatableResource,
+  AvatarRect,
   Bytes32,
   CodeFormat,
   DerivationIndex,
@@ -62,6 +63,7 @@ import type {
   HostPaymentTopUpStatusSubscribeItem,
   HostPocketListSubscribeItem,
   HostPocketRemoveCardRequest,
+  HostProfilePresentRequest,
   HostPushNotificationRequest,
   HostPushNotificationResponse,
   HostScannerScanRequest,
@@ -160,6 +162,16 @@ export interface ChatAuthorityReview {
    * Product requesting the Chat identity operation.
    */
   productId: ProductId;
+}
+
+/**
+ * Host-private initial selection for a multi-contact picker.
+ */
+export interface ContactSelection {
+  /**
+   * Resolved accounts to preselect, deduplicated and bounded to 256.
+   */
+  selected: Array<Bytes32>;
 }
 
 /**
@@ -313,6 +325,50 @@ export type CoreStorageKey =
    */
   | {
       tag: "NativeChatProducts";
+      value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array };
+    }
+  /**
+   * The profile reference the user disclosed to their chat contacts on one
+   * Chat network, with the product that disclosed it. Wallet-owned: one per
+   * wallet and network, whichever product wrote it. The reference is a
+   * bearer capability.
+   *
+   * Known gap (docs/rfcs/profile-disclosure.md): one slot, so the last product to disclose replaces
+   * the others.
+   */
+  | {
+      tag: "ProfileDisclosure";
+      value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array };
+    }
+  /**
+   * Profile references the contacts on one Chat product's roster disclosed,
+   * the newest per contact, withdrawals included. Scoped like the
+   * `NativeChatDevice` roster it shadows, and product-indexed so clearing
+   * the product clears them. The references are bearer capabilities.
+   */
+  | {
+      tag: "ProfileReferencesReceived";
+      value: {
+        rootPublicKey: Uint8Array;
+        genesisHash: Uint8Array;
+        productId: ProductId;
+      };
+    }
+  /**
+   * Wallet-wide personal profile grants, including replay tombstones.
+   * These bearer capabilities are independent of the receiving product.
+   */
+  | {
+      tag: "ProfilePersonalReferencesReceived";
+      value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array };
+    }
+  /**
+   * The host-channel keys this wallet's contacts handed over in a Chat
+   * bootstrap frame, one per peer (seity `doc/HOST_CHANNEL_PLAN.md`).
+   * Public keys only; the pair secret is derived on use.
+   */
+  | {
+      tag: "HostChannelPeers";
       value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array };
     };
 
@@ -634,6 +690,27 @@ export type HostContactUsernames =
   /**
    * This host resolves contacts but does not list their usernames. The core
    * answers the product `Unsupported`.
+   */
+  | { tag: "Unsupported"; value?: undefined };
+
+/**
+ * The user's complete selection in a host-owned multi-contact picker.
+ */
+export type HostContactsPick =
+  /**
+   * Confirmed accounts, including an empty selection. Never sent to products.
+   */
+  | { tag: "Picked"; value: { accounts: Array<Bytes32> } }
+  /**
+   * The user cancelled without changing the selection.
+   */
+  | { tag: "Dismissed"; value?: undefined }
+  /**
+   * There are no contacts to show.
+   */
+  | { tag: "NoContacts"; value?: undefined }
+  /**
+   * This host cannot present a multi-contact picker.
    */
   | { tag: "Unsupported"; value?: undefined };
 
@@ -1113,7 +1190,11 @@ export type PermissionAuthorizationRequest =
   | {
       tag: "StatementStoreAllowance";
       value: { derivationIndex?: DerivationIndex };
-    };
+    }
+  /**
+   * Product-scoped approval to share a product-referenced profile.
+   */
+  | { tag: "ProfileDisclosure"; value?: undefined };
 
 /**
  * Authorization status for a permission request.
@@ -1132,6 +1213,108 @@ export type PermissionAuthorizationStatus =
 export type PermissionDecision = "AllowOnce" | "AllowAlways" | "Deny";
 
 /**
+ * One avatar to draw over a product.
+ */
+export interface PlacedAvatar {
+  /**
+   * The product's id for this on-screen avatar, stable across updates.
+   */
+  slot: number;
+
+  /**
+   * Bounding box of the avatar circle, in surface units.
+   */
+  rect: AvatarRect;
+
+  /**
+   * Visible region the avatar is cut to, in surface units.
+   */
+  clip: AvatarRect;
+
+  /**
+   * The profile reference the contact disclosed. A bearer capability, as
+   * in `ProfilePlatform::present_profile`.
+   */
+  reference: string;
+
+  /**
+   * Freshness token for this reference. Contact shares use Unix
+   * milliseconds, advanced monotonically for personal revisions even
+   * across relay actors with different clocks. The own avatar uses the
+   * disclosure revision. A changed token invalidates cached contents;
+   * do not interpret an own-profile token as a wall-clock date.
+   */
+  sharedAt: bigint;
+}
+
+/**
+ * The avatars the core found drawable in one product's placement: the slots
+ * whose contact shared a profile with the user, each with the reference that
+ * contact disclosed.
+ */
+export interface PlacedAvatars {
+  /**
+   * Width of the product's surface, in the units of every rect.
+   */
+  surfaceWidth: number;
+
+  /**
+   * Height of the product's surface, in the same units.
+   */
+  surfaceHeight: number;
+
+  /**
+   * Avatars to draw, in the product's slot order.
+   */
+  avatars: Array<PlacedAvatar>;
+}
+
+/**
+ * One contact name to render in host-owned UI, without any Profile grant.
+ */
+export interface PlacedContactLabel {
+  /**
+   * Stable, product-chosen placement id.
+   */
+  slot: number;
+
+  /**
+   * Resolved contact account, never sent to the product.
+   */
+  account: Bytes32;
+
+  /**
+   * Name bounds in surface units.
+   */
+  rect: AvatarRect;
+
+  /**
+   * Visible region in surface units.
+   */
+  clip: AvatarRect;
+}
+
+/**
+ * Complete replacement of names drawn over one product connection.
+ */
+export interface PlacedContactLabels {
+  /**
+   * Width of the product surface.
+   */
+  surfaceWidth: number;
+
+  /**
+   * Height of the product surface.
+   */
+  surfaceHeight: number;
+
+  /**
+   * Host-resolved names to draw. Empty clears the placement.
+   */
+  labels: Array<PlacedContactLabel>;
+}
+
+/**
  * Review shown before a preimage is submitted.
  */
 export interface PreimageSubmitReview {
@@ -1139,6 +1322,32 @@ export interface PreimageSubmitReview {
    * Size of the preimage in bytes.
    */
   size: bigint;
+}
+
+/**
+ * Host-only presentation of a contact's shared profile or its absence.
+ */
+export interface PresentedContactProfile {
+  /**
+   * The profile currently shared with the user. ``undefined`` means no received,
+   * unretracted profile, never a storage or loading failure.
+   */
+  shared?: SharedContactProfile;
+
+  /**
+   * The contact being presented. When shared, their authenticated Chat
+   * device delivered the reference, not necessarily their own profile.
+   */
+  peerIdentity: Uint8Array;
+
+  /**
+   * The contact's username, when the core knows one: the name its Chat
+   * roster holds for `peer_identity`, verified when the contact was bound
+   * or first authenticated, else the peer's verified dotNS name. Never a
+   * name from the product. ``undefined`` when neither is known in time; show the
+   * contact without a name then, never by address.
+   */
+  username?: string;
 }
 
 /**
@@ -1170,6 +1379,18 @@ export interface ProductContext {
 export interface ProductSubtreeReview {
   /**
    * Product resolving its own account.
+   */
+  productId: ProductId;
+}
+
+/**
+ * Review shown before a product discloses a profile reference to an app
+ * audience or selected contacts. Personal grants permit host rendering across
+ * recipient apps. The prompt names the product, never contacts or the reference.
+ */
+export interface ProfileDisclosureReview {
+  /**
+   * Product asking to disclose the profile.
    */
   productId: ProductId;
 }
@@ -1254,6 +1475,23 @@ export interface SessionUiInfo {
    * Fully qualified username from the dotNS identity record on Asset Hub.
    */
   fullUsername?: string;
+}
+
+/**
+ * A profile reference received from an authenticated Chat contact.
+ */
+export interface SharedContactProfile {
+  /**
+   * The profile reference the contact disclosed. A bearer capability, as
+   * in `ProfilePlatform::present_profile`.
+   */
+  reference: string;
+
+  /**
+   * The share's freshness timestamp, as in `PlacedAvatar::shared_at`.
+   * Personal grants advance it monotonically across relay actors.
+   */
+  sharedAt: bigint;
 }
 
 /**
@@ -1384,7 +1622,11 @@ export type StoredPermissionRequest =
   | {
       tag: "StatementStoreAllowance";
       value: { derivationIndex?: DerivationIndex };
-    };
+    }
+  /**
+   * Product-scoped approval to share a product-referenced profile.
+   */
+  | { tag: "ProfileDisclosure"; value?: undefined };
 
 /**
  * Review shown before a user-confirmed core action continues.
@@ -1449,7 +1691,11 @@ export type UserConfirmationReview =
   /**
    * Confirm this exact main-purse payment; never eligible for auto-approval.
    */
-  | { tag: "MainPurseChatPayment"; value: MainPurseChatPaymentReview };
+  | { tag: "MainPurseChatPayment"; value: MainPurseChatPaymentReview }
+  /**
+   * Allow a product to disclose a profile reference.
+   */
+  | { tag: "ProfileDisclosure"; value: ProfileDisclosureReview };
 
 /**
  * Review shown before a product asks to access another product account.
@@ -1511,6 +1757,14 @@ export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
 export const ChatAuthorityReview: S.Codec<ChatAuthorityReview> = S.lazy(
   (): S.Codec<ChatAuthorityReview> =>
     S.Struct({ productId: ProductId }) as S.Codec<ChatAuthorityReview>,
+);
+
+/**
+ * Host-private initial selection for a multi-contact picker.
+ */
+export const ContactSelection: S.Codec<ContactSelection> = S.lazy(
+  (): S.Codec<ContactSelection> =>
+    S.Struct({ selected: S.Vector(Bytes32) }) as S.Codec<ContactSelection>,
 );
 
 /**
@@ -1623,6 +1877,39 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       ] as const,
       NativeChatProducts: [
         25,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+        }) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>,
+      ] as const,
+      ProfileDisclosure: [
+        26,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+        }) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>,
+      ] as const,
+      ProfileReferencesReceived: [
+        27,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+          productId: ProductId,
+        }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+          genesisHash: Uint8Array;
+          productId: ProductId;
+        }>,
+      ] as const,
+      ProfilePersonalReferencesReceived: [
+        28,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+        }) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>,
+      ] as const,
+      HostChannelPeers: [
+        22,
         S.Struct({
           rootPublicKey: S.Bytes(32),
           genesisHash: S.Bytes(32),
@@ -1859,6 +2146,21 @@ export const HostContactUsernames: S.Codec<HostContactUsernames> = S.lazy(
       Listed: S.Struct({ usernames: S.Vector(S.str) }) as S.Codec<{
         usernames: Array<string>;
       }>,
+      Unsupported: S._void,
+    }),
+);
+
+/**
+ * The user's complete selection in a host-owned multi-contact picker.
+ */
+export const HostContactsPick: S.Codec<HostContactsPick> = S.lazy(
+  (): S.Codec<HostContactsPick> =>
+    S.TaggedUnion({
+      Picked: S.Struct({ accounts: S.Vector(Bytes32) }) as S.Codec<{
+        accounts: Array<Bytes32>;
+      }>,
+      Dismissed: S._void,
+      NoContacts: S._void,
       Unsupported: S._void,
     }),
 );
@@ -2185,6 +2487,7 @@ export const PermissionAuthorizationRequest: S.Codec<PermissionAuthorizationRequ
             derivationIndex?: DerivationIndex;
           }>,
         ] as const,
+        ProfileDisclosure: [6, S._void] as const,
       }),
   );
 
@@ -2209,11 +2512,76 @@ export const PermissionDecision: S.Codec<PermissionDecision> = S.lazy(
 );
 
 /**
+ * One avatar to draw over a product.
+ */
+export const PlacedAvatar: S.Codec<PlacedAvatar> = S.lazy(
+  (): S.Codec<PlacedAvatar> =>
+    S.Struct({
+      slot: S.u32,
+      rect: AvatarRect,
+      clip: AvatarRect,
+      reference: S.str,
+      sharedAt: S.u64,
+    }) as S.Codec<PlacedAvatar>,
+);
+
+/**
+ * The avatars the core found drawable in one product's placement: the slots
+ * whose contact shared a profile with the user, each with the reference that
+ * contact disclosed.
+ */
+export const PlacedAvatars: S.Codec<PlacedAvatars> = S.lazy(
+  (): S.Codec<PlacedAvatars> =>
+    S.Struct({
+      surfaceWidth: S.u32,
+      surfaceHeight: S.u32,
+      avatars: S.Vector(PlacedAvatar),
+    }) as S.Codec<PlacedAvatars>,
+);
+
+/**
+ * One contact name to render in host-owned UI, without any Profile grant.
+ */
+export const PlacedContactLabel: S.Codec<PlacedContactLabel> = S.lazy(
+  (): S.Codec<PlacedContactLabel> =>
+    S.Struct({
+      slot: S.u32,
+      account: Bytes32,
+      rect: AvatarRect,
+      clip: AvatarRect,
+    }) as S.Codec<PlacedContactLabel>,
+);
+
+/**
+ * Complete replacement of names drawn over one product connection.
+ */
+export const PlacedContactLabels: S.Codec<PlacedContactLabels> = S.lazy(
+  (): S.Codec<PlacedContactLabels> =>
+    S.Struct({
+      surfaceWidth: S.u32,
+      surfaceHeight: S.u32,
+      labels: S.Vector(PlacedContactLabel),
+    }) as S.Codec<PlacedContactLabels>,
+);
+
+/**
  * Review shown before a preimage is submitted.
  */
 export const PreimageSubmitReview: S.Codec<PreimageSubmitReview> = S.lazy(
   (): S.Codec<PreimageSubmitReview> =>
     S.Struct({ size: S.u64 }) as S.Codec<PreimageSubmitReview>,
+);
+
+/**
+ * Host-only presentation of a contact's shared profile or its absence.
+ */
+export const PresentedContactProfile: S.Codec<PresentedContactProfile> = S.lazy(
+  (): S.Codec<PresentedContactProfile> =>
+    S.Struct({
+      shared: S.Option(SharedContactProfile),
+      peerIdentity: S.Bytes(32),
+      username: S.Option(S.str),
+    }) as S.Codec<PresentedContactProfile>,
 );
 
 /**
@@ -2237,6 +2605,16 @@ export const ProductContext: S.Codec<ProductContext> = S.lazy(
 export const ProductSubtreeReview: S.Codec<ProductSubtreeReview> = S.lazy(
   (): S.Codec<ProductSubtreeReview> =>
     S.Struct({ productId: ProductId }) as S.Codec<ProductSubtreeReview>,
+);
+
+/**
+ * Review shown before a product discloses a profile reference to an app
+ * audience or selected contacts. Personal grants permit host rendering across
+ * recipient apps. The prompt names the product, never contacts or the reference.
+ */
+export const ProfileDisclosureReview: S.Codec<ProfileDisclosureReview> = S.lazy(
+  (): S.Codec<ProfileDisclosureReview> =>
+    S.Struct({ productId: ProductId }) as S.Codec<ProfileDisclosureReview>,
 );
 
 /**
@@ -2270,6 +2648,17 @@ export const SessionUiInfo: S.Codec<SessionUiInfo> = S.lazy(
       liteUsername: S.Option(S.str),
       fullUsername: S.Option(S.str),
     }) as S.Codec<SessionUiInfo>,
+);
+
+/**
+ * A profile reference received from an authenticated Chat contact.
+ */
+export const SharedContactProfile: S.Codec<SharedContactProfile> = S.lazy(
+  (): S.Codec<SharedContactProfile> =>
+    S.Struct({
+      reference: S.str,
+      sharedAt: S.u64,
+    }) as S.Codec<SharedContactProfile>,
 );
 
 /**
@@ -2378,6 +2767,7 @@ export const StoredPermissionRequest: S.Codec<StoredPermissionRequest> = S.lazy(
           derivationIndex?: DerivationIndex;
         }>,
       ] as const,
+      ProfileDisclosure: [6, S._void] as const,
     }),
 );
 
@@ -2402,6 +2792,7 @@ export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
       NftPurseDrain: NftPurseDrainReview,
       ChatAuthority: ChatAuthorityReview,
       MainPurseChatPayment: MainPurseChatPaymentReview,
+      ProfileDisclosure: ProfileDisclosureReview,
     }),
 );
 
@@ -2610,6 +3001,30 @@ export interface ContactsPlatform {
    * the other two contacts callbacks, or the whole group counts as absent.
    */
   contactUsernames?(product: ProductContext): Promise<HostContactUsernames>;
+
+  /**
+   * Edit the complete selection in host-owned UI. Cancellation is not an
+   * empty confirmed selection. Accounts and names stay host-side.
+   */
+  pickContacts?(
+    product: ProductContext,
+    selection: ContactSelection,
+  ): Promise<HostContactsPick>;
+
+  /**
+   * Draw names from the host's contact directory, with an account fallback
+   * when no username exists. Profile sharing must not affect labels.
+   *
+   * Replace the connection's previous placement, and clear it on navigation
+   * or disconnect. On directory invalidation, clear stale names and refresh
+   * the live placement from current contacts. No per-contact result is returned.
+   * Returns whether this host supports label placement, never whether any
+   * individual contact resolved. JS adapters return false for omitted UI.
+   */
+  placeContactLabels?(
+    product: ProductContext,
+    placed: PlacedContactLabels,
+  ): Promise<boolean>;
 }
 
 /**
@@ -3313,6 +3728,65 @@ export interface ProductStorage {
 }
 
 /**
+ * Host-implemented adapter that shows a product-referenced profile in
+ * host-owned UI. Optional: a host that omits it leaves Profile requests
+ * answered `Unsupported`. See `OptionalPlatform`.
+ *
+ * The reference is a bearer capability. The host resolves, decrypts and
+ * renders it; profile bytes and the reference's key never return to the
+ * product. The core screens only the reference's shape, so parsing it and
+ * deciding what it may fetch are the host's.
+ */
+export interface ProfilePlatform {
+  /**
+   * Take one presentation and return once it is shown, never waiting for
+   * the user to dismiss it. Report an unparseable reference as
+   * `InvalidReference`; show load and fetch failures in the UI instead.
+   */
+  presentProfile(
+    product: ProductContext,
+    request: HostProfilePresentRequest,
+  ): Promise<void>;
+
+  /**
+   * Show a Chat contact's shared profile, or host-owned feedback when no
+   * profile is shared. Return once it is shown, without waiting for dismissal.
+   * Report an unparseable shared reference as `InvalidReference`.
+   *
+   * The core holds this reference because it arrived over the
+   * authenticated Chat channel from `peer_identity`'s own device, so the
+   * host can name that contact as who shared it, rather than the product
+   * that asked. It cannot vouch for more: the record behind the reference
+   * is not signed by its owner, so a contact can forward someone else's
+   * reference. The default presents a shared profile as
+   * `ProfilePlatform::present_profile` would, without the contact, and
+   * reports an error when empty-profile feedback is unsupported.
+   */
+  presentContactProfile?(
+    product: ProductContext,
+    presented: PresentedContactProfile,
+  ): Promise<void>;
+
+  /**
+   * Draw the contact avatars a product placed, on the host's own layer over
+   * the product's surface, replacing what was drawn for it before; an empty
+   * `avatars` clears it. The layer must let pointer input through to the
+   * product and must never tell the product what it drew.
+   *
+   * The core calls this again, with the product's last geometry, whenever
+   * a contact on it shares, re-shares or withdraws a profile, and with no
+   * avatars once
+   * the product's connection goes away. Answer `Unsupported` if this host
+   * cannot draw over the product; the product is told so. The default draws
+   * nothing.
+   */
+  placeContactAvatars?(
+    product: ProductContext,
+    placed: PlacedAvatars,
+  ): Promise<void>;
+}
+
+/**
  * Host-owned viewfinder for QR codes and barcodes. Optional. The Swift and
  * Kotlin bridges and the JS `scanner` callbacks follow the same rules.
  *
@@ -3429,6 +3903,7 @@ export interface HostCallbacks {
   identityBackend?: IdentityBackendHost;
   permissionStatus?: PermissionStatusHost;
   pocket?: PocketPlatform;
+  profile?: ProfilePlatform;
   scanner?: ScannerPlatform;
 }
 
@@ -3451,10 +3926,11 @@ export interface RequiredHostCallbacks {
   productOperations: Required<ProductOperations>;
   chat?: Required<ChatPlatform>;
   coinageWallet?: Required<CoinageWalletHost>;
-  contacts?: Required<ContactsPlatform>;
+  contacts?: ContactsPlatform;
   game?: Required<GamePlatform>;
   identityBackend?: Required<IdentityBackendHost>;
   permissionStatus?: Required<PermissionStatusHost>;
   pocket?: Required<PocketPlatform>;
+  profile?: ProfilePlatform;
   scanner?: Required<ScannerPlatform>;
 }

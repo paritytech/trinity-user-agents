@@ -38,6 +38,8 @@ pub struct JsBridge {
     pub contacts: Function,
     pub pick_contact: Function,
     pub contact_usernames: Function,
+    pub pick_contacts: Function,
+    pub place_contact_labels: Function,
     pub read_core_storage: Function,
     pub write_core_storage: Function,
     pub clear_core_storage: Function,
@@ -73,6 +75,9 @@ pub struct JsBridge {
     pub clear: Function,
     pub clear_product: Function,
     pub subscribe_storage: Function,
+    pub present_profile: Function,
+    pub present_contact_profile: Function,
+    pub place_contact_avatars: Function,
     pub scan_code: Function,
     pub subscribe_theme: Function,
     pub confirm_permission: Function,
@@ -84,6 +89,7 @@ pub struct JsBridge {
     pub identity_backend_present: bool,
     pub permission_status_present: bool,
     pub pocket_present: bool,
+    pub profile_present: bool,
     pub scanner_present: bool,
 }
 
@@ -110,6 +116,10 @@ impl JsBridge {
                 .unwrap_or_else(|| missing_callback("pickContact")),
             contact_usernames: get_optional_function(callbacks, "contactUsernames")?
                 .unwrap_or_else(|| missing_callback("contactUsernames")),
+            pick_contacts: get_optional_function(callbacks, "pickContacts")?
+                .unwrap_or_else(|| missing_callback("pickContacts")),
+            place_contact_labels: get_optional_function(callbacks, "placeContactLabels")?
+                .unwrap_or_else(|| missing_callback("placeContactLabels")),
             read_core_storage: get_function(callbacks, "readCoreStorage")?,
             write_core_storage: get_function(callbacks, "writeCoreStorage")?,
             clear_core_storage: get_function(callbacks, "clearCoreStorage")?,
@@ -157,6 +167,12 @@ impl JsBridge {
             clear: get_function(callbacks, "clear")?,
             clear_product: get_function(callbacks, "clearProduct")?,
             subscribe_storage: get_function(callbacks, "subscribeStorage")?,
+            present_profile: get_optional_function(callbacks, "presentProfile")?
+                .unwrap_or_else(|| missing_callback("presentProfile")),
+            present_contact_profile: get_optional_function(callbacks, "presentContactProfile")?
+                .unwrap_or_else(|| missing_callback("presentContactProfile")),
+            place_contact_avatars: get_optional_function(callbacks, "placeContactAvatars")?
+                .unwrap_or_else(|| missing_callback("placeContactAvatars")),
             scan_code: get_optional_function(callbacks, "scanCode")?
                 .unwrap_or_else(|| missing_callback("scanCode")),
             subscribe_theme: get_function(callbacks, "subscribeTheme")?,
@@ -170,7 +186,9 @@ impl JsBridge {
             coinage_wallet_present: get_optional_function(callbacks, "nativeCoinage")?.is_some(),
             contacts_present: get_optional_function(callbacks, "contacts")?.is_some()
                 && get_optional_function(callbacks, "pickContact")?.is_some()
-                && get_optional_function(callbacks, "contactUsernames")?.is_some(),
+                && get_optional_function(callbacks, "contactUsernames")?.is_some()
+                && get_optional_function(callbacks, "pickContacts")?.is_some()
+                && get_optional_function(callbacks, "placeContactLabels")?.is_some(),
             game_present: get_optional_function(callbacks, "scheduleGameReminder")?.is_some()
                 && get_optional_function(callbacks, "cancelGameReminder")?.is_some(),
             identity_backend_present: get_optional_function(
@@ -182,6 +200,9 @@ impl JsBridge {
                 .is_some(),
             pocket_present: get_optional_function(callbacks, "subscribePocketCards")?.is_some()
                 && get_optional_function(callbacks, "removePocketCard")?.is_some(),
+            profile_present: get_optional_function(callbacks, "presentProfile")?.is_some()
+                && get_optional_function(callbacks, "presentContactProfile")?.is_some()
+                && get_optional_function(callbacks, "placeContactAvatars")?.is_some(),
             scanner_present: get_optional_function(callbacks, "scanCode")?.is_some(),
         })
     }
@@ -221,6 +242,11 @@ impl JsBridge {
         self.pocket_present
     }
 
+    /// Whether the host supplied every `profile` callback.
+    pub fn has_profile(&self) -> bool {
+        self.profile_present
+    }
+
     /// Whether the host supplied every `scanner` callback.
     pub fn has_scanner(&self) -> bool {
         self.scanner_present
@@ -254,11 +280,13 @@ impl crate::platform::ChatPlatform for WasmPlatform {
                 Uint8Array::from(request.encode().as_slice()).into(),
             ],
         )
-        .await?;
+        .await
+        .map_err(|reason| latest::HostChatCreateRoomError::Unknown { reason })?;
         Ok(decode_bytes::<latest::ChatRoomRegistrationStatus>(
             bytes,
             "createChatRoom response did not decode",
-        )?)
+        )
+        .map_err(|reason| latest::HostChatCreateRoomError::Unknown { reason })?)
     }
 
     async fn register_chat_bot(
@@ -273,11 +301,13 @@ impl crate::platform::ChatPlatform for WasmPlatform {
                 Uint8Array::from(request.encode().as_slice()).into(),
             ],
         )
-        .await?;
+        .await
+        .map_err(|reason| latest::HostChatRegisterBotError::Unknown { reason })?;
         Ok(decode_bytes::<latest::HostChatRegisterBotResponse>(
             bytes,
             "registerChatBot response did not decode",
-        )?)
+        )
+        .map_err(|reason| latest::HostChatRegisterBotError::Unknown { reason })?)
     }
 
     async fn post_chat_message(
@@ -292,11 +322,13 @@ impl crate::platform::ChatPlatform for WasmPlatform {
                 Uint8Array::from(request.encode().as_slice()).into(),
             ],
         )
-        .await?;
+        .await
+        .map_err(|reason| latest::HostChatPostMessageError::Unknown { reason })?;
         Ok(decode_bytes::<latest::HostChatPostMessageResponse>(
             bytes,
             "postChatMessage response did not decode",
-        )?)
+        )
+        .map_err(|reason| latest::HostChatPostMessageError::Unknown { reason })?)
     }
 
     async fn set_chat_room_footer(
@@ -390,6 +422,41 @@ impl crate::platform::ContactsPlatform for WasmPlatform {
             bytes,
             "contactUsernames response did not decode",
         )?)
+    }
+
+    async fn pick_contacts(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _selection: crate::platform::ContactSelection,
+    ) -> Result<crate::platform::HostContactsPick, latest::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.pick_contacts,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_selection.encode().as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::HostContactsPick>(
+            bytes,
+            "pickContacts response did not decode",
+        )?)
+    }
+
+    async fn place_contact_labels(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _placed: crate::platform::PlacedContactLabels,
+    ) -> Result<bool, latest::HostContactsPlaceLabelsError> {
+        Ok(invoke_bool(
+            &self.bridge.place_contact_labels,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_placed.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|reason| latest::HostContactsPlaceLabelsError::Unknown { reason })?)
     }
 }
 
@@ -645,7 +712,9 @@ impl crate::platform::NativeChatFilesHost for WasmPlatform {
 #[async_trait::async_trait]
 impl crate::platform::Navigation for WasmPlatform {
     async fn navigate_to(&self, url: String) -> Result<(), latest::HostNavigateToError> {
-        invoke_unit(&self.bridge.navigate_to, vec![JsValue::from_str(&url)]).await?;
+        invoke_unit(&self.bridge.navigate_to, vec![JsValue::from_str(&url)])
+            .await
+            .map_err(|reason| latest::HostNavigateToError::Unknown { reason })?;
         Ok(())
     }
 }
@@ -761,7 +830,8 @@ impl crate::platform::PocketPlatform for WasmPlatform {
                 Uint8Array::from(request.encode().as_slice()).into(),
             ],
         )
-        .await?;
+        .await
+        .map_err(|reason| latest::HostPocketRemoveCardError::Unknown { reason })?;
         Ok(())
     }
 }
@@ -793,11 +863,13 @@ impl crate::platform::ProductOperations for WasmPlatform {
                 JsValue::from_str(&label),
             ],
         )
-        .await?;
+        .await
+        .map_err(|reason| latest::HostWorkerOperationError::Unknown { reason })?;
         Ok(decode_bytes::<latest::HostWorkerBeginOperationResponse>(
             bytes,
             "beginOperation response did not decode",
-        )?)
+        )
+        .map_err(|reason| latest::HostWorkerOperationError::Unknown { reason })?)
     }
 
     async fn end_operation(
@@ -812,7 +884,8 @@ impl crate::platform::ProductOperations for WasmPlatform {
                 JsValue::from_f64(f64::from(id)),
             ],
         )
-        .await?;
+        .await
+        .map_err(|reason| latest::HostWorkerOperationError::Unknown { reason })?;
         Ok(())
     }
 }
@@ -828,7 +901,8 @@ impl crate::platform::ProductStorage for WasmPlatform {
             vec![JsValue::from_str(&key)],
             "read must resolve to Uint8Array, null or undefined",
         )
-        .await?)
+        .await
+        .map_err(|reason| truapi::v01::HostLocalStorageReadError::Unknown { reason })?)
     }
 
     async fn write(
@@ -843,12 +917,15 @@ impl crate::platform::ProductStorage for WasmPlatform {
                 Uint8Array::from(value.as_slice()).into(),
             ],
         )
-        .await?;
+        .await
+        .map_err(|reason| truapi::v01::HostLocalStorageReadError::Unknown { reason })?;
         Ok(())
     }
 
     async fn clear(&self, key: String) -> Result<(), truapi::v01::HostLocalStorageReadError> {
-        invoke_unit(&self.bridge.clear, vec![JsValue::from_str(&key)]).await?;
+        invoke_unit(&self.bridge.clear, vec![JsValue::from_str(&key)])
+            .await
+            .map_err(|reason| truapi::v01::HostLocalStorageReadError::Unknown { reason })?;
         Ok(())
     }
 
@@ -860,7 +937,8 @@ impl crate::platform::ProductStorage for WasmPlatform {
             &self.bridge.clear_product,
             vec![JsValue::from_str(product_id.as_str())],
         )
-        .await?;
+        .await
+        .map_err(|reason| truapi::v01::HostLocalStorageReadError::Unknown { reason })?;
         Ok(())
     }
 
@@ -873,6 +951,60 @@ impl crate::platform::ProductStorage for WasmPlatform {
             Some(JsValue::from_str(&key)),
             parse_host_local_storage_change_item_item,
         )
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::platform::ProfilePlatform for WasmPlatform {
+    async fn present_profile(
+        &self,
+        product: &crate::platform::ProductContext,
+        request: latest::HostProfilePresentRequest,
+    ) -> Result<(), latest::HostProfilePresentError> {
+        invoke_unit(
+            &self.bridge.present_profile,
+            vec![
+                Uint8Array::from(product.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|reason| latest::HostProfilePresentError::Unknown { reason })?;
+        Ok(())
+    }
+
+    async fn present_contact_profile(
+        &self,
+        product: &crate::platform::ProductContext,
+        presented: crate::platform::PresentedContactProfile,
+    ) -> Result<(), latest::HostProfilePresentError> {
+        invoke_unit(
+            &self.bridge.present_contact_profile,
+            vec![
+                Uint8Array::from(product.encode().as_slice()).into(),
+                Uint8Array::from(presented.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|reason| latest::HostProfilePresentError::Unknown { reason })?;
+        Ok(())
+    }
+
+    async fn place_contact_avatars(
+        &self,
+        product: &crate::platform::ProductContext,
+        placed: crate::platform::PlacedAvatars,
+    ) -> Result<(), latest::HostProfilePlaceContactAvatarsError> {
+        invoke_unit(
+            &self.bridge.place_contact_avatars,
+            vec![
+                Uint8Array::from(product.encode().as_slice()).into(),
+                Uint8Array::from(placed.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|reason| latest::HostProfilePlaceContactAvatarsError::Unknown { reason })?;
+        Ok(())
     }
 }
 

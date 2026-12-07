@@ -291,24 +291,31 @@ fn emit_result_method(
 	let args = js_arg_vec(method, ctx)?;
 	let ret = format!("Result<{}, {}>", rust_type(ok, ctx)?, rust_type(err, ctx)?);
 	let params = rust_params(method, ctx)?;
+	// A rejected JS callback only carries a reason, not a protocol error.
+	// Preserve the classified Rust error for non-generic platform methods.
+	let map_err = if named_type_name(err)? == "GenericError" {
+		String::new()
+	} else {
+		format!(".map_err(|reason| {}::Unknown {{ reason }})", rust_type(err, ctx)?)
+	};
 	let body = if is_unit(ok) {
 		formatdoc! {
-			"{call}.await?;
+			"{call}.await{map_err}?;
 			Ok(())",
 			call = bridge_call("invoke_unit", &method.name, &args, &[]),
 		}
 	} else if is_bool(ok) {
-		format!("Ok({}.await?)", bridge_call("invoke_bool", &method.name, &args, &[]),)
+		format!("Ok({}.await{map_err}?)", bridge_call("invoke_bool", &method.name, &args, &[]))
 	} else if is_bytes(ok) {
-		format!("Ok({}.await?)", bridge_call("invoke_bytes_return", &method.name, &args, &[]),)
+		format!("Ok({}.await{map_err}?)", bridge_call("invoke_bytes_return", &method.name, &args, &[]))
 	} else if matches!(ok, TypeRef::Option(inner) if is_string(inner)) {
 		format!(
-			"Ok({}.await?)",
+			"Ok({}.await{map_err}?)",
 			bridge_call("invoke_optional_string_return", &method.name, &args, &[])
 		)
 	} else if is_optional_bytes(ok) {
 		format!(
-			"Ok({}.await?)",
+			"Ok({}.await{map_err}?)",
 			bridge_call(
 				"invoke_optional_bytes_return",
 				&method.name,
@@ -317,7 +324,7 @@ fn emit_result_method(
 			),
 		)
 	} else if ctx.is_api_codec(ok) || ctx.is_local_codec(ok) || is_scale_vector_result(ok) {
-		formatdoc_decode_result(method, ok, &raw, &args, ctx)?
+		formatdoc_decode_result(method, ok, &raw, &args, &map_err, ctx)?
 	} else {
 		bail!("unsupported wasm bridge result type for `{raw}`: {ok:?}");
 	};
@@ -400,16 +407,17 @@ fn formatdoc_decode_result(
 	ok: &TypeRef,
 	raw: &str,
 	args: &str,
+	map_err: &str,
 	ctx: &BridgeCtx<'_>,
 ) -> Result<String> {
 	let ty = rust_type(ok, ctx)?;
 	let call = bridge_call("invoke_bytes_return", &method.name, args, &[]);
 	Ok(formatdoc! {
-		"let bytes = {call}.await?;
+		"let bytes = {call}.await{map_err}?;
         Ok(decode_bytes::<{ty}>(
             bytes,
             {message:?},
-        )?)",
+        ){map_err}?)",
 		message = format!("{raw} response did not decode"),
 	})
 }

@@ -35,9 +35,9 @@ pub trait Contacts: Send + Sync {
 	/// list it in `contacts` on the transaction payload: the host replaces it
 	/// with their account before anything is signed or shown. A handle sent
 	/// anywhere else is 32 bytes that resolve to nobody.
+	///
 	/// Profile also accepts handles as recipients and selectors without
 	/// returning accounts or profile data.
-	///
 	///
 	/// ```ts
 	/// const result = await truapi.contacts.pick({});
