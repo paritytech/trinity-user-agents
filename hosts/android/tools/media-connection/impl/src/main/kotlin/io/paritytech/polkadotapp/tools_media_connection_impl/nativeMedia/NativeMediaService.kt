@@ -133,9 +133,8 @@ object NativeMediaConsent {
     internal data class Request(val title: String?, val message: String?, val permission: String?, val result: CompletableDeferred<Intent?>, var activity: WeakReference<Activity>? = null)
     internal val requests = ConcurrentHashMap<String, Request>()
 
-    suspend fun calling(context: Context, product: String, network: ByteArray, account: ByteArray): Boolean {
-        fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
-        return request(context, "Allow calling?", "Product: $product\nNetwork: ${network.hex()}\nAccount (sr25519): ${account.hex()}\n\nAllow this product to make and receive calls for this account on this network?")
+    suspend fun calling(context: Context, product: String): Boolean {
+        return request(context, "Allow calls?", "Allow $product to make and receive calls for this account? Camera, microphone and screen sharing are separate choices.")
             ?.getBooleanExtra("granted", false) ?: throw CancellationException()
     }
 

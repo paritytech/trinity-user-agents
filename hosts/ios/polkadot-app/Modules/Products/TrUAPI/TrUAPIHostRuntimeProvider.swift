@@ -1,18 +1,16 @@
+import AsyncExtensions
 import Foundation
 import UIKit
 import UIKitExt
 import TrUAPIHost
 import ChainRegistry
+import Foundation_iOS
+import FoundationExt
 import Products
 import SubstrateSdk
 import KeyDerivation
 import Keystore_iOS
 import Coinage
-
-/// Runtime configuration error raised while assembling the shared host config.
-enum TrUAPIRuntimeConfigError: Error {
-    case missingGenesisHash(chain: String)
-}
 
 /// Vends the process-wide ``TrUAPIHostRuntime``. Product executions open off
 /// the single shared runtime, so its authentication and core services are
@@ -28,32 +26,44 @@ protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable {
     /// the given view. Until it is attached, host-level prompts deny.
     @MainActor func setPresentationView(_ view: ControllerBackedProtocol)
 
+    /// The view the host's own prompts present from, once attached.
+    @MainActor var presentationView: ControllerBackedProtocol? { get }
+
     /// Attach what runs product workers when the core's reference ledger asks
     /// for them. Called once at startup, before the runtime is first built.
     func attach(workerManager: any TrUAPIWorkerManaging)
 }
 
-/// Lazily builds one ``TrUAPIHostRuntime`` from host identity + people/bulletin
-/// genesis hashes + the local session secret, activates the local session
-/// once, and caches it. Lazy so startup is not blocked and the runtime is only
-/// assembled once chains are synced and a session secret exists.
+/// Lazily builds one ``TrUAPIHostRuntime`` from host identity + the stack the
+/// build bundles + the local session secret, activates the local session once,
+/// and caches it. Lazy so startup is not blocked and the runtime is only
+/// assembled once a session secret exists.
 final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Sendable {
     private let chainRegistry: ChainRegistryProtocol
     private let entropyManager: RootEntropyManaging
     private let settingsManager: SettingsManagerProtocol
     private let coreStorage: TrUAPILocalStoring
     private let confirmationRouterFacade: ProductRoutersFacadeProtocol
+    private let backedUpInstallation = TrUAPIBackedUpInstallation()
     private let tldProvider: DotNsTldProviding
-    private let logger: LoggerProtocol
+    private let remoteConfig: RemoteConfigObserving?
+    private let appliedConfig: () -> RemoteAppConfig?
+    private let deviceEncryptionKeys: DeviceEncryptionKeyManager
+    private let logger: CoreEventLoggerProtocol
     private let coinageAdapter: TrUAPINativeCoinage
 
     private let lock = NSLock()
     private var cachedRuntime: TrUAPIHostRuntime?
     private var contactsChangeNotifier: ContactsChangeNotifier?
+    private var fundingProvidersObservation: Task<Void, Never>?
 
     /// Set once at startup, before any product opens. The runtime is built on
     /// first use, which is long after, so the manager is in place by then.
     private var workerManager: (any TrUAPIWorkerManaging)?
+
+    /// Set once at startup, after the payment engines are assembled. Installed on the runtime when
+    /// it is built, or right away if it already is.
+    private var paymentsBridge: RustPaymentsBridge?
 
     init(
         chainRegistry: ChainRegistryProtocol,
@@ -64,7 +74,10 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         coinageService: any CoinageServicing,
         storageFacade: StorageFacadeProtocol,
         tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
-        logger: LoggerProtocol
+        remoteConfig: RemoteConfigObserving? = nil,
+        appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
+        deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
+        logger: CoreEventLoggerProtocol
     ) {
         self.chainRegistry = chainRegistry
         self.entropyManager = entropyManager
@@ -72,6 +85,9 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.coreStorage = coreStorage
         self.confirmationRouterFacade = confirmationRouterFacade
         self.tldProvider = tldProvider
+        self.remoteConfig = remoteConfig
+        self.appliedConfig = appliedConfig
+        self.deviceEncryptionKeys = deviceEncryptionKeys
         self.logger = logger
         // CoinageService is assembled for this wallet/chain. Live configuration may not relabel that instance.
         let boundScope = try? Self.makeNativeCoinageScope(chainRegistry: chainRegistry, entropyManager: entropyManager)
@@ -98,6 +114,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     deinit {
         // The runtime can outlive its provider. It retains the adapter, not an authorization lease.
         coinageAdapter.setAvailable(false)
+        fundingProvidersObservation?.cancel()
     }
 
     @MainActor
@@ -108,12 +125,44 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     func setCoinageAvailable(_ available: Bool) {
         coinageAdapter.setAvailable(available)
     }
+    @MainActor
+    var presentationView: ControllerBackedProtocol? {
+        confirmationRouterFacade.productsRouter.presentationView
+    }
 
     func attach(workerManager: any TrUAPIWorkerManaging) {
         lock.lock()
         defer { lock.unlock() }
 
         self.workerManager = workerManager
+    }
+
+    /// Serve top-ups, payments and balance to the core from `paymentsSupport`. Approvals and
+    /// privacy warnings are presented like the core's own host-level prompts.
+    func attach(paymentsSupport: PaymentsSupport, hostProvider: ProductHostProviding) {
+        backedUpInstallation.attach(paymentsSupport.coinageService.backedUpInstallationProvider)
+        let productsRouter = confirmationRouterFacade.productsRouter
+        let bridge = RustPaymentsBridge(
+            payments: ProductPayments(
+                support: paymentsSupport,
+                approvalRequester: PaymentApprovalRequesterFactory.create(
+                    router: productsRouter,
+                    fundingProvider: FundingDomainProvider(hostProvider: hostProvider)
+                ),
+                privacyConfirmer: PaymentPrivacyConfirmer(router: productsRouter),
+                recyclingStrategy: CoinageRecyclingStrategyStore.shared
+            ),
+            logger: logger
+        )
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard paymentsBridge == nil else { return }
+        paymentsBridge = bridge
+        if let cachedRuntime {
+            bridge.install(on: cachedRuntime)
+        }
     }
 
     func sharedRuntime() throws -> TrUAPIHostRuntime {
@@ -126,17 +175,20 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
         let secret = try entropyManager.fetchRootEntropy()
         let networkSuffix = try tldProvider.currentTldOrError()
+        let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
         let runtimeConfig = try Self.makeRuntimeConfig(
-            chainRegistry: chainRegistry,
             secret: secret,
             liteUsername: settingsManager.string(for: .username),
             networkSuffix: networkSuffix,
-            coinageInstanceId: AppConfig.Coinage.instanceId,
-            databaseDirectory: Self.coreDatabaseDirectory()
+            coinageInstanceId: appliedConfig()?.coinageInstanceId,
+            databaseDirectory: Self.coreDatabaseDirectory(),
+            deviceEncryptionKey: handedOverKey
         )
 
-        let chainConnections = TrUAPIChainConnectionPool(
+        let chainConnections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,
+            applicationHandler: ApplicationHandler(),
+            dateProvider: NowDateProvider(),
             logger: logger
         )
 
@@ -147,12 +199,17 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             confirmationPresenter: TrUAPIConfirmationPresenter(routerFacade: confirmationRouterFacade),
             chatFiles: TrUAPINativeChatFiles.shared,
             workerManager: workerManager,
+            backedUpInstallation: backedUpInstallation,
+            encryptedStorage: TrUAPIEncryptedStorage(keychain: Keychain()),
             logger: logger
         )
 
         // Always register native custody, including while the service is unavailable.
         // Temporary unavailability must never opt this host into Rust purse storage.
         let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, nativeWallet: coinageAdapter)
+        if handedOverKey != nil {
+            deviceEncryptionKeys.forgetHandedOverKey()
+        }
         bridge.attach(runtime)
         // Before any product execution opens, so a product never sees the
         // window where the host lists no contacts.
@@ -162,6 +219,14 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             routerFacade: confirmationRouterFacade
         )
         runtime.setContacts(contactsBridge)
+        runtime.setScanner(AppScannerHostBridge(
+            routerFacade: confirmationRouterFacade,
+            visibility: ProductVisibility(application: UIApplication.shared)
+        ))
+        paymentsBridge?.install(on: runtime)
+        // Also before any execution opens: the core offers only the providers
+        // the host lists, the ones `funding_config` names.
+        listFundingProviders(on: runtime)
         contactsChangeNotifier = ContactsChangeNotifier(
             dataProviderFactory: ChatContactDataProviderFactory(),
             logger: logger,
@@ -186,7 +251,7 @@ extension TrUAPIHostRuntimeProvider {
     ) throws -> NativeCoinageScope {
         let chain = try chainRegistry.getChainOrError(for: AppConfig.Assets.mainAsset.chainId)
         guard let genesis = chain.explicitGenesisHash else {
-            throw TrUAPIRuntimeConfigError.missingGenesisHash(chain: "coinage")
+            throw HostRejection.Rejected(reason: "Native Coinage chain unavailable")
         }
         let wallet = DynamicDerivedWallet(derivationPath: nil, entropyManager: entropyManager)
         return try NativeCoinageScope(
@@ -196,38 +261,18 @@ extension TrUAPIHostRuntimeProvider {
         )
     }
 
-    /// Assemble the immutable host-wide config. Genesis hashes are fetched from
-    /// the registry and must resolve; a missing hash fails explicitly rather
-    /// than degrading. `networkSuffix` is the dotNS TLD the core derives the
-    /// wallet's reserved identities under, so it has to be the one the app's own
-    /// built-in accounts derive from. Exposed for testing the genesis-validation
-    /// seam.
+    /// Assemble the immutable host-wide config. Every chain fact the core uses
+    /// comes from the stack this build bundles, ``TrUAPIBundledStack/current``.
+    /// `networkSuffix` is the dotNS TLD the app's own built-in accounts derive
+    /// from, which names the products backing the pinned Pocket cards.
     static func makeRuntimeConfig(
-        chainRegistry: ChainRegistryProtocol,
         secret: Data,
         liteUsername: String?,
         networkSuffix: String,
-        coinageInstanceId: UInt32,
-        databaseDirectory: String
+        coinageInstanceId: UInt32? = nil,
+        databaseDirectory: String,
+        deviceEncryptionKey: Data?
     ) throws -> HostRuntimeConfig {
-        let peopleChain = try chainRegistry.getChainOrError(for: AppConfig.Chains.usernameChain)
-        let bulletinChain = try chainRegistry.getChainOrError(for: AppConfig.Chains.bulletInChain)
-        let assetHubChain = try chainRegistry.getChainOrError(for: AppConfig.Chains.assethubChain)
-
-        guard let peopleGenesisHex = peopleChain.explicitGenesisHash else {
-            throw TrUAPIRuntimeConfigError.missingGenesisHash(chain: "people")
-        }
-        guard let bulletinGenesisHex = bulletinChain.explicitGenesisHash else {
-            throw TrUAPIRuntimeConfigError.missingGenesisHash(chain: "bulletin")
-        }
-        // Product manifests are read from the dotNS contracts on Asset Hub, so
-        // a missing hash here refuses every cross-product `trustedProducts`
-        // grant indistinguishably from the other product granting nothing.
-        // Fail explicitly, like its siblings, rather than passing all-zero.
-        guard let assetHubGenesisHex = assetHubChain.explicitGenesisHash else {
-            throw TrUAPIRuntimeConfigError.missingGenesisHash(chain: "assetHub")
-        }
-
         let bundle = Bundle.main
         let version = bundle.appVersion.map { version in
             bundle.appBuild.map { "\(version) (\($0))" } ?? version
@@ -238,13 +283,12 @@ extension TrUAPIHostRuntimeProvider {
             hostVersion: version,
             platformType: "ios",
             platformVersion: UIDevice.current.systemVersion,
-            peopleChainGenesisHash: Data(hexString: peopleGenesisHex),
-            bulletinChainGenesisHash: Data(hexString: bulletinGenesisHex),
-            assetHubChainGenesisHash: Data(hexString: assetHubGenesisHex),
-            networkSuffix: networkSuffix,
+            stack: TrUAPIBundledStack.current.load(),
             databaseDirectory: databaseDirectory,
+            pinnedPocketCards: AssetPinnedPocketCards(tld: networkSuffix).cards(),
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,
+            deviceEncryptionKey: deviceEncryptionKey,
             coinageInstanceId: coinageInstanceId
         )
     }
@@ -261,5 +305,39 @@ extension TrUAPIHostRuntimeProvider {
         values.isExcludedFromBackup = true
         try directory.setResourceValues(values)
         return directory.path
+    }
+}
+
+private extension TrUAPIHostRuntimeProvider {
+    /// List the providers `funding_config` names once per launch: the config
+    /// already applied, or else the first one remote config delivers, as it
+    /// usually lands after the runtime is built. Later refreshes are not
+    /// followed until known products carry the funding providers.
+    func listFundingProviders(on runtime: TrUAPIHostRuntime) {
+        if let config = appliedConfig() {
+            apply(publishedNames: config.fundingProviders, on: runtime)
+            return
+        }
+        apply(publishedNames: [], on: runtime)
+
+        guard let stream = remoteConfig?.remoteConfigStream() else { return }
+
+        fundingProvidersObservation?.cancel()
+        fundingProvidersObservation = Task { [weak self, weak runtime] in
+            do {
+                for try await config in stream {
+                    guard let self, let runtime, !Task.isCancelled else { return }
+
+                    apply(publishedNames: config.fundingProviders, on: runtime)
+                    return
+                }
+            } catch {
+                self?.logger.error("[truapi] funding providers stopped following remote config: \(error)")
+            }
+        }
+    }
+
+    func apply(publishedNames: [String], on runtime: TrUAPIHostRuntime) {
+        runtime.setFundingProviderConfig(publishedNames: publishedNames)
     }
 }

@@ -10,9 +10,9 @@ use futures::{channel::oneshot, future::BoxFuture, pin_mut, select_biased, strea
 use truapi::{api::Media, v01 as v, versioned::media as wire, CallContext, CallError, CancellationToken, Subscription};
 use truapi::versioned::IntoLatest;
 use crate::host_logic::media_protocol::MediaIdentity;
-use crate::platform::{MediaBackendCommand, MediaBackendResponse, MediaPlatform, PermissionAuthorizationRequest, PermissionStatusHost, Platform, ProductContext, ProductExecutionKind};
-use super::{authority::{AuthoritySession, ProductAuthority}, media_identity, media_signaling::{MediaSignaling, MediaSignalingError, MediaSignalingEvent}, services::RuntimeServices, ProductRuntimeHost};
-use crate::host_internal::permissions::PermissionsService;
+use crate::platform::{ExecutableKind, MediaBackendCommand, MediaBackendResponse, MediaPlatform, PermissionAuthorizationRequest, PermissionStatusHost, Platform, ProductContext};
+use super::{AccountHolder, AuthoritySession, ProductConnection, ProductRuntimeHost, media_identity::{self, MediaAuthority}, media_signaling::{MediaSignaling, MediaSignalingError, MediaSignalingEvent}, services::RuntimeServices};
+use crate::host_internal::permissions::{PermissionsService, TemporaryPermissions};
 use backend::{end_all_locked, revoke_permission_locked};
 use group::GroupEngine;
 use state::*;
@@ -47,7 +47,8 @@ pub(crate) struct MediaService {
     services: Arc<RuntimeServices>,
     platform: Arc<dyn Platform>,
     permission_status: Option<Arc<dyn PermissionStatusHost>>,
-    authority: Arc<dyn ProductAuthority>,
+    temporary_permissions: Arc<TemporaryPermissions>,
+    authority: Arc<dyn MediaAuthority>,
     product: ProductContext,
     backend: Arc<dyn MediaPlatform>,
     runtime_id: u64,
@@ -71,13 +72,15 @@ impl Drop for JobGuard {
     }
 }
 impl MediaService {
-    fn new(host: &ProductRuntimeHost, backend: Arc<dyn MediaPlatform>) -> Arc<Self> {
-        Self::with_signaling(host, backend, Arc::new(connect_signaling), Backoff::DEFAULT)
+    fn new(connection: &ProductConnection, backend: Arc<dyn MediaPlatform>, authority: Arc<dyn MediaAuthority>) -> Arc<Self> {
+        Self::with_signaling(connection, backend, authority, Arc::new(connect_signaling), Backoff::DEFAULT)
     }
-    fn with_signaling(host: &ProductRuntimeHost, backend: Arc<dyn MediaPlatform>, connect: Connect, backoff: Backoff) -> Arc<Self> {
+    fn with_signaling(connection: &ProductConnection, backend: Arc<dyn MediaPlatform>, authority: Arc<dyn MediaAuthority>, connect: Connect, backoff: Backoff) -> Arc<Self> {
         let service = Arc::new_cyclic(|weak| Self {
-            services: host.services.clone(), platform: host.platform.clone(), permission_status: host.permission_status.clone(),
-            authority: host.authority.clone(), product: host.product.clone(), backend, runtime_id: host.core_instance,
+            services: connection.services.clone(), platform: connection.platform.clone(),
+            permission_status: connection.permission_status.clone(),
+            temporary_permissions: connection.temporary_permissions.clone(),
+            authority, product: connection.product.clone(), backend, runtime_id: connection.runtime_id(),
             state: Mutex::new(State::new()), init: futures::lock::Mutex::new(()), closed: CancellationToken::default(), weak: weak.clone(),
             connect, backoff,
         });
@@ -85,11 +88,13 @@ impl MediaService {
         service
     }
     fn lock(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|error| error.into_inner()) }
-    fn spawn(&self, future: BoxFuture<'static, ()>) { (self.services.spawner)(future); }
+    fn spawn(&self, future: BoxFuture<'static, ()>) { self.services.spawner.spawn(future); }
     pub(crate) fn product_id(&self) -> &str { self.product.product_id.as_str() }
     fn permissions_service(&self) -> PermissionsService<'_, dyn Platform, dyn Platform> {
         PermissionsService::new(self.platform.as_ref(), self.platform.as_ref(), &self.product)
             .with_status_host(self.permission_status.as_deref())
+            .with_temporary_permissions(self.temporary_permissions.clone())
+            .with_authority(self.services.permissions.clone())
     }
     fn current_authority(&self, state: &State) -> bool {
         !state.closed && !state.fatal && state.binding.as_ref().is_some_and(|binding| {
@@ -424,6 +429,14 @@ fn connect_signaling(service: &MediaService) -> BoxFuture<'static, Result<Signal
     }.boxed()
 }
 
+pub(super) fn is_media_permission(request: &PermissionAuthorizationRequest) -> bool {
+    matches!(
+        request,
+        PermissionAuthorizationRequest::Calling { .. } |
+            PermissionAuthorizationRequest::Device(v::HostDevicePermissionRequest::Microphone | v::HostDevicePermissionRequest::Camera)
+    )
+}
+
 fn signaling_error(error: MediaSignalingError) -> Error {
     domain(match error {
         MediaSignalingError::InvalidPeer => v::HostMediaError::InvalidPeer,
@@ -440,18 +453,34 @@ fn map_error<E>(error: Error, domain: impl FnOnce(v::HostMediaError) -> E) -> Ca
         _ => CallError::HostFailure { reason: "media host failure".into() },
     }
 }
-impl ProductRuntimeHost {
+impl<H: AccountHolder> ProductRuntimeHost<H> {
     fn media_service(&self) -> Result<&Arc<MediaService>> {
-        if self.media_closed.load(std::sync::atomic::Ordering::Acquire) { return Err(host_failure()); }
-        if !matches!(self.product.execution_kind, ProductExecutionKind::App | ProductExecutionKind::Worker) { return Err(CallError::Unsupported); }
-        let backend = self.media_platform.as_ref().ok_or(CallError::Unsupported)?;
-        let service = self.media.get_or_init(|| MediaService::new(self, backend.clone()));
-        if self.media_closed.load(std::sync::atomic::Ordering::Acquire) {
+        let connection = &self.connection;
+        if connection.media_closed.load(std::sync::atomic::Ordering::Acquire) { return Err(host_failure()); }
+        if !matches!(connection.product.execution_kind, ExecutableKind::App | ExecutableKind::Worker) { return Err(CallError::Unsupported); }
+        let backend = connection.media_platform.as_ref().ok_or(CallError::Unsupported)?;
+        let service = connection.media.get_or_init(|| MediaService::new(connection, backend.clone(), self.accounts.media_authority()));
+        if connection.media_closed.load(std::sync::atomic::Ordering::Acquire) {
             service.close();
             return Err(host_failure());
         }
         Ok(service)
     }
+
+    pub(crate) async fn calling_permission_authorization_request(
+        &self,
+    ) -> Result<PermissionAuthorizationRequest, v::GenericError> {
+        let (_, identity) = media_identity::resolve_identity(
+            &self.connection.services,
+            self.accounts.host_accounts(),
+            &self.connection.product,
+            &CallContext::default(),
+        ).await.map_err(|_| v::GenericError { reason: "Calling identity is unavailable".into() })?;
+        Ok(PermissionAuthorizationRequest::Calling { network: identity.network, account: identity.account })
+    }
+}
+
+impl ProductConnection {
     pub(crate) fn close_media(&self) {
         self.media_closed.store(true, std::sync::atomic::Ordering::Release);
         if let Some(service) = self.media.get() { service.close(); }
@@ -459,7 +488,7 @@ impl ProductRuntimeHost {
 }
 
 #[truapi::async_trait]
-impl Media for ProductRuntimeHost {
+impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
     async fn get_capabilities(&self, _cx: &CallContext, _request: wire::HostMediaGetCapabilitiesRequest)
         -> std::result::Result<wire::HostMediaGetCapabilitiesResponse, CallError<wire::HostMediaGetCapabilitiesError>> {
         let convert = wire::HostMediaGetCapabilitiesError::V1;
@@ -553,7 +582,8 @@ mod tests {
     use crate::host_logic::media_protocol::{ACCOUNT_SIGNING_CONTEXT, UnsignedAdvertisement, VerifiedAdvertisement};
     use crate::platform::{MediaBackendCapabilities, MediaBackendEvent};
     use crate::runtime::media_signaling::AuthenticatedMediaMessage;
-    use crate::test_support::{session_info, stub_platform, test_spawner, wait_until};
+    use crate::test_support::{sso_session_info, stub_platform, wait_until};
+    use crate::{host_core::ConnectionAdapters, platform::ProductId, runtime::{HostRole, PairingHost, RemoteAccountHolder}};
     use crate::unix_time::current_unix_secs;
     use group::GroupAction;
 
@@ -579,17 +609,20 @@ mod tests {
         }
     }
 
-    fn host(connect: Connect, backoff: Backoff) -> ProductRuntimeHost {
-        let (mut host, _) = ProductRuntimeHost::new_pairing_for_tests(stub_platform(), ProductRuntimeHost::compat_host_config(),
-            ProductContext::new(PRODUCT.into()).unwrap(), test_spawner());
-        host.test_session_state().set_session(session_info());
+    fn host(connect: Connect, backoff: Backoff) -> ProductRuntimeHost<RemoteAccountHolder> {
+        let config = ProductRuntimeHost::compat_host_config();
+        let services = RuntimeServices::new(stub_platform(), config.host.host_info.clone(), config.stack.clone(), crate::Spawner::for_test());
+        let pairing = PairingHost::new(services.clone(), config);
         let backend: Arc<dyn MediaPlatform> = Arc::new(Backend);
-        host.media_platform = Some(backend.clone());
-        assert!(host.media.set(MediaService::with_signaling(&host, backend, connect, backoff)).is_ok());
+        let mut adapters = ConnectionAdapters::from_services(&services);
+        adapters.media_platform = Some(backend.clone());
+        let host = ProductRuntimeHost::from_services(services, adapters, pairing.accounts().clone(), pairing.session().clone(), ProductContext::new(ProductId::for_test(PRODUCT)));
+        host.test_session_state().set_session(sso_session_info());
+        assert!(host.connection.media.set(MediaService::with_signaling(&host.connection, backend, host.accounts.media_authority(), connect, backoff)).is_ok());
         host
     }
 
-    fn subscribe(host: &ProductRuntimeHost) -> Subscription<wire::HostMediaSessionSubscribeItem, CallError<wire::HostMediaSessionSubscribeError>> {
+    fn subscribe(host: &ProductRuntimeHost<RemoteAccountHolder>) -> Subscription<wire::HostMediaSessionSubscribeItem, CallError<wire::HostMediaSessionSubscribeError>> {
         futures::executor::block_on(host.session_subscribe(&CallContext::default(), wire::HostMediaSessionSubscribeRequest::V1))
     }
 
@@ -666,10 +699,10 @@ mod tests {
         assert!(matches!(event(next_within(&mut subscription, Duration::from_secs(1))),
             v::MediaEvent::Snapshot { sessions, incoming, .. } if sessions.is_empty() && incoming.is_empty()));
         assert!(started.elapsed() < Duration::from_secs(1));
-        assert!(host.media.get().unwrap().lock().signaling.is_none());
+        assert!(host.connection.media.get().unwrap().lock().signaling.is_none());
         // Pending signaling neither terminates nor fills the stream.
         assert!(next_within(&mut subscription, Duration::from_millis(300)).is_none());
-        host.close_media();
+        host.connection.close_media();
         assert!(matches!(next_within(&mut subscription, Duration::from_secs(1)), Some(None)));
     }
 
@@ -682,9 +715,9 @@ mod tests {
         let mut subscription = subscribe(&host);
         assert!(matches!(event(next_within(&mut subscription, Duration::from_secs(1))), v::MediaEvent::Snapshot { .. }));
         wait_until(|| attempts.load(Ordering::SeqCst) >= 3, "signaling start is retried");
-        assert!(host.media.get().unwrap().lock().signaling.is_none());
+        assert!(host.connection.media.get().unwrap().lock().signaling.is_none());
         release.store(true, Ordering::SeqCst);
-        wait_until(|| host.media.get().unwrap().lock().signaling.is_some(), "signaling binds after recovery");
+        wait_until(|| host.connection.media.get().unwrap().lock().signaling.is_some(), "signaling binds after recovery");
 
         let remote = advertisement(2, 21);
         let now = current_unix_secs();
@@ -706,7 +739,7 @@ mod tests {
             }
         };
         assert_eq!(offer.peer.account, v::MediaAccount::Sr25519(remote.advertisement().fields.account));
-        host.close_media();
+        host.connection.close_media();
     }
 
     #[test]
@@ -724,7 +757,7 @@ mod tests {
         // The stream stays open while signaling is retried.
         assert!(next_within(&mut subscription, Duration::from_millis(50)).is_none());
 
-        host.close_media();
+        host.connection.close_media();
         std::thread::sleep(backoff.max * 2);
         let after_close = attempts.lock().unwrap().len();
         std::thread::sleep(backoff.max * 3);
@@ -749,7 +782,7 @@ mod tests {
         let result = create.join().unwrap();
         assert!(started.elapsed() < OPERATION_TIMEOUT, "creation proceeds once signaling binds");
         assert!(matches!(result, Ok(wire::HostMediaCreateSessionResponse::V1(_))), "{result:?}");
-        host.close_media();
+        host.connection.close_media();
     }
 
     #[test]
@@ -785,7 +818,7 @@ mod tests {
         assert!(matches!(result, Ok(wire::HostMediaCreateSessionResponse::V1(_))), "{result:?}");
         assert!(failed_at.elapsed() < Duration::from_secs(1), "the retry request outlives the attempt: {:?}", failed_at.elapsed());
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        host.close_media();
+        host.connection.close_media();
     }
 
     #[test]
@@ -799,7 +832,7 @@ mod tests {
         assert!(created.is_ok(), "{created:?}");
         let admitted = [12; 32];
         let session_id = {
-            let mut state = host.media.get().unwrap().lock();
+            let mut state = host.connection.media.get().unwrap().lock();
             state.viewport = Some(v::MediaViewport { revision: 1, width: 800, height: 600, device_scale_numerator: 1, device_scale_denominator: 1 });
             let session_id = *state.sessions.keys().next().unwrap();
             let peer = v::MediaPeer { network: v::MediaNetwork { genesis_hash: NETWORK }, product_id: PRODUCT.into(),
@@ -825,6 +858,6 @@ mod tests {
         let unknown = place(2, [13; 32]);
         assert!(matches!(unknown, Err(CallError::Domain(wire::HostMediaSetSurfacesError::V1(v::HostMediaError::InvalidHandle)))),
             "{unknown:?}");
-        host.close_media();
+        host.connection.close_media();
     }
 }

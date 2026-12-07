@@ -44,6 +44,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
+import uniffi.truapi.BundledStack
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostPushNotificationRequest
@@ -55,14 +57,25 @@ import uniffi.truapi.NativeMediaBackendResponse
 import uniffi.truapi.NativeMediaCallbacks
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ProductExecutionKind
+import uniffi.truapi.ExecutableKind
+import uniffi.truapi.ProductId
 
 @RunWith(AndroidJUnit4::class)
 class NativeMediaJniInstrumentedTest {
     @Test
+    @OptIn(ExperimentalStdlibApi::class)
     fun capabilitiesCrossRustAsyncCallbackWithoutAnAccount(): Unit = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        val productId = ProductId.parse(PRODUCT).getOrThrow()
+        val descriptor = context.assets.open("stacks/previewnet.json").use { it.readBytes() }
+        val pointer = context.assets.open("stacks/previewnet.link").bufferedReader().use { it.readText().trim() }
+        val stack = BundledStack(pointer, descriptor, false)
+        val payload = Base64.decode(JSONObject(descriptor.decodeToString()).getString("payload"), Base64.DEFAULT)
+        val chains = JSONObject(payload.decodeToString()).getJSONArray("chains")
+        val people = (0 until chains.length()).asSequence().map(chains::getJSONObject)
+            .single { it.getString("role") == "People" }
+        val expectedGenesis = people.getString("genesisHash").removePrefix("0x").hexToByteArray()
         if (Build.VERSION.SDK_INT >= 33) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -85,6 +98,7 @@ class NativeMediaJniInstrumentedTest {
                 override suspend fun read(key: ByteArray) = values[encodedKey(key)]?.copyOf()
                 override suspend fun write(key: ByteArray, value: ByteArray) { values[encodedKey(key)] = value.copyOf() }
                 override suspend fun clear(key: ByteArray) { values.remove(encodedKey(key)) }
+                override suspend fun keys(): List<ByteArray> = values.keys.map { Base64.decode(it, Base64.NO_WRAP) }
             }
             override suspend fun navigateTo(url: String): Unit = unavailable("navigation")
             override suspend fun pushNotification(request: HostPushNotificationRequest): UInt = unavailable("push notification")
@@ -105,7 +119,7 @@ class NativeMediaJniInstrumentedTest {
         )
         val core = WebRtcCore(context)
         val backend = withContext(Dispatchers.Main.immediate) {
-            NativeMediaBackend(context, core, config, PRODUCT)
+            NativeMediaBackend(context, core, config, productId)
         }
         val capabilitiesCalls = AtomicInteger()
         val closeCalls = AtomicInteger()
@@ -127,10 +141,7 @@ class NativeMediaJniInstrumentedTest {
             bridge,
             HostRuntimeConfig(
                 hostName = "Offline Media JNI regression",
-                peopleChainGenesisHash = ByteArray(32),
-                bulletinChainGenesisHash = ByteArray(32),
-                assetHubChainGenesisHash = ByteArray(32),
-                networkSuffix = "paseo",
+                stack = stack,
                 databaseDirectory = createTempDirectory("truapi").toString(),
             ),
         )
@@ -139,7 +150,7 @@ class NativeMediaJniInstrumentedTest {
             withTimeout(45_000) {
                 repeat(2) { index ->
                     val execution = runtime.openProductExecution(
-                        bridge, ProductExecutionConfig(PRODUCT, ProductExecutionKind.APP), media = media,
+                        bridge, ProductExecutionConfig(productId, ExecutableKind.APP), media = media,
                     )
                     try {
                         val endpoint = execution.startWsBridge()
@@ -169,7 +180,7 @@ class NativeMediaJniInstrumentedTest {
                             },
                         )
                         try {
-                            assertCapabilities(withTimeout(15_000) { reply.await() }, requestId)
+                            assertCapabilities(withTimeout(15_000) { reply.await() }, requestId, expectedGenesis)
                             assertTrue("Real NativeMediaBackend capabilities callback must have run", capabilitiesCalls.get() > index)
                             assertEquals(emptyList<String>(), forbidden.toList())
                             assertEquals(AudioCaptureState.IDLE, core.audioCaptureState.value)
@@ -197,7 +208,7 @@ class NativeMediaJniInstrumentedTest {
         }
     }
 
-    private fun assertCapabilities(bytes: ByteArray, requestId: String) {
+    private fun assertCapabilities(bytes: ByteArray, requestId: String, expectedGenesis: ByteArray) {
         val value = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         fun unsignedByte() = value.get().toInt() and 255
         fun unsignedShort() = value.short.toInt() and 65535
@@ -208,14 +219,14 @@ class NativeMediaJniInstrumentedTest {
         }
         val id = ByteArray(compactSmall()).also { value.get(it) }
         assertEquals(requestId, id.toString(Charsets.UTF_8))
-        assertEquals(20, unsignedByte())
+        assertEquals(218, unsignedByte())
         assertEquals(0, unsignedByte())
         assertEquals(1, unsignedByte())
         assertEquals("Capabilities must succeed, not Unsupported/HostFailure", 0, unsignedByte())
         assertEquals("V1 capability response", 0, unsignedByte())
         val versions = List(compactSmall()) { unsignedShort() }
         assertTrue(1 in versions)
-        assertArrayEquals("Configured offline network must survive the JNI round trip", ByteArray(32), ByteArray(32).also { value.get(it) })
+        assertArrayEquals("Configured network must survive the JNI round trip", expectedGenesis, ByteArray(32).also { value.get(it) })
         val remoteLimit = unsignedShort()
         val sessionLimit = unsignedShort()
         val surfaceLimit = unsignedShort()

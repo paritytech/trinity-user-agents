@@ -13,7 +13,7 @@ struct TrUAPIWorkerRuntimeTests {
         let engine = MockJSEngine()
         let runtime = makeRuntime(engine: engine)
 
-        try await runtime.start()
+        try await runtime.start {}
 
         #expect(engine.mediaHandlerWasInstalledAtInitialization)
         let handler = try #require(engine.deviceCapabilityHandler)
@@ -31,7 +31,7 @@ struct TrUAPIWorkerRuntimeTests {
         let execution = MockProductExecution()
         let runtime = makeRuntime(engine: engine, execution: execution)
 
-        try await runtime.start()
+        try await runtime.start {}
 
         #expect(execution.startWsBridgeCallCount == 1)
         #expect(execution.permissionRequests.isEmpty)
@@ -58,7 +58,7 @@ struct TrUAPIWorkerRuntimeTests {
         engine.onInitialize = { await runtime.dispose() }
 
         await #expect(throws: CancellationError.self) {
-            try await runtime.start()
+            try await runtime.start {}
         }
 
         #expect(engine.destroyCallCount == 1)
@@ -95,7 +95,7 @@ struct TrUAPIWorkerRuntimeTests {
             chainConnections: chainConnections
         )
 
-        try await runtime.start()
+        try await runtime.start {}
         await runtime.dispose()
         await runtime.dispose()
 
@@ -115,7 +115,6 @@ private func makeRuntime(
         executionModel: RustRuntimeEnvironment.ExecutionModel(
             execution: execution,
             chainConnections: chainConnections,
-            osPermissionAsker: OSPermissionAsker(),
             media: NativeMediaBackend(productId: "test.dot")
         ),
         engineFactory: { engine }

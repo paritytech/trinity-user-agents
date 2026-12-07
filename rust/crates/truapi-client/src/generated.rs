@@ -5,7 +5,7 @@
 use super::*;
 
 /// Fingerprint of the generated wire contract.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "5e5364e0191bf9d5";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "3993ea75c455a8ca";
 
 /// `account_connection_status_subscribe` method marker.
 pub struct AccountConnectionStatusSubscribe;
@@ -775,6 +775,174 @@ impl RequestMethod for ChatSetRoomFooter {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `chat_set_room_metadata` method marker.
+pub struct ChatSetRoomMetadata;
+impl ChatSetRoomMetadata {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "set_room_metadata",
+		wire_name: "chat_set_room_metadata",
+		request_type: "truapi::versioned::chat::HostChatSetRoomMetadataRequest",
+		response_type: "truapi::versioned::chat::HostChatSetRoomMetadataResponse",
+		error_type: Some("truapi::versioned::chat::HostChatSetRoomMetadataError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 4, method_id: 8 }),
+	};
+}
+impl RequestMethod for ChatSetRoomMetadata {
+	type Request = truapi::versioned::chat::HostChatSetRoomMetadataRequest;
+	type Response = truapi::versioned::chat::HostChatSetRoomMetadataResponse;
+	type Error = truapi::versioned::chat::HostChatSetRoomMetadataError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_set_room_preview` method marker.
+pub struct ChatSetRoomPreview;
+impl ChatSetRoomPreview {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "set_room_preview",
+		wire_name: "chat_set_room_preview",
+		request_type: "truapi::versioned::chat::HostChatSetRoomPreviewRequest",
+		response_type: "truapi::versioned::chat::HostChatSetRoomPreviewResponse",
+		error_type: Some("truapi::versioned::chat::HostChatSetRoomPreviewError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 4, method_id: 9 }),
+	};
+}
+impl RequestMethod for ChatSetRoomPreview {
+	type Request = truapi::versioned::chat::HostChatSetRoomPreviewRequest;
+	type Response = truapi::versioned::chat::HostChatSetRoomPreviewResponse;
+	type Error = truapi::versioned::chat::HostChatSetRoomPreviewError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_delete_room` method marker.
+pub struct ChatDeleteRoom;
+impl ChatDeleteRoom {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "delete_room",
+		wire_name: "chat_delete_room",
+		request_type: "truapi::versioned::chat::HostChatDeleteRoomRequest",
+		response_type: "truapi::versioned::chat::HostChatDeleteRoomResponse",
+		error_type: Some("truapi::versioned::chat::HostChatDeleteRoomError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 4, method_id: 10 }),
+	};
+}
+impl RequestMethod for ChatDeleteRoom {
+	type Request = truapi::versioned::chat::HostChatDeleteRoomRequest;
+	type Response = truapi::versioned::chat::HostChatDeleteRoomResponse;
+	type Error = truapi::versioned::chat::HostChatDeleteRoomError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_update_feed` method marker.
+pub struct ChatUpdateFeed;
+impl ChatUpdateFeed {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "update_feed",
+		wire_name: "chat_update_feed",
+		request_type: "truapi::versioned::chat::HostChatUpdateFeedRequest",
+		response_type: "truapi::versioned::chat::HostChatUpdateFeedResponse",
+		error_type: Some("truapi::versioned::chat::HostChatUpdateFeedError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 4, method_id: 11 }),
+	};
+}
+impl RequestMethod for ChatUpdateFeed {
+	type Request = truapi::versioned::chat::HostChatUpdateFeedRequest;
+	type Response = truapi::versioned::chat::HostChatUpdateFeedResponse;
+	type Error = truapi::versioned::chat::HostChatUpdateFeedError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_messages_query` method marker.
+pub struct ChatMessagesQuery;
+impl ChatMessagesQuery {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "messages_query",
+		wire_name: "chat_messages_query",
+		request_type: "truapi::versioned::chat::ProductChatMessagesQueryRequest",
+		response_type: "truapi::versioned::chat::ProductChatMessagesQueryResponse",
+		error_type: Some("truapi::versioned::chat::ProductChatQueryError"),
+		kind: MethodKind::Request,
+		direction: Direction::HostToProduct,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 4, method_id: 12 }),
+	};
+}
+impl HostRequestMethod for ChatMessagesQuery {
+	type Request = truapi::versioned::chat::ProductChatMessagesQueryRequest;
+	type Response = truapi::versioned::chat::ProductChatMessagesQueryResponse;
+	type Error = truapi::versioned::chat::ProductChatQueryError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_user_action` method marker.
+pub struct ChatUserAction;
+impl ChatUserAction {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "user_action",
+		wire_name: "chat_user_action",
+		request_type: "truapi::versioned::chat::ProductChatUserActionRequest",
+		response_type: "truapi::versioned::chat::ProductChatUserActionResponse",
+		error_type: Some("truapi::versioned::chat::ProductChatUserActionError"),
+		kind: MethodKind::Request,
+		direction: Direction::HostToProduct,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 4, method_id: 13 }),
+	};
+}
+impl HostRequestMethod for ChatUserAction {
+	type Request = truapi::versioned::chat::ProductChatUserActionRequest;
+	type Response = truapi::versioned::chat::ProductChatUserActionResponse;
+	type Error = truapi::versioned::chat::ProductChatUserActionError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `chat_reactions_query` method marker.
+pub struct ChatReactionsQuery;
+impl ChatReactionsQuery {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Chat",
+		method: "reactions_query",
+		wire_name: "chat_reactions_query",
+		request_type: "truapi::versioned::chat::ProductChatReactionsQueryRequest",
+		response_type: "truapi::versioned::chat::ProductChatReactionsQueryResponse",
+		error_type: Some("truapi::versioned::chat::ProductChatQueryError"),
+		kind: MethodKind::Request,
+		direction: Direction::HostToProduct,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 4, method_id: 14 }),
+	};
+}
+impl HostRequestMethod for ChatReactionsQuery {
+	type Request = truapi::versioned::chat::ProductChatReactionsQueryRequest;
+	type Response = truapi::versioned::chat::ProductChatReactionsQueryResponse;
+	type Error = truapi::versioned::chat::ProductChatQueryError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `coin_payment_create_purse` method marker.
 pub struct CoinPaymentCreatePurse;
 impl CoinPaymentCreatePurse {
@@ -1015,6 +1183,30 @@ impl RequestMethod for ContactsPick {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `contacts_usernames` method marker.
+pub struct ContactsUsernames;
+impl ContactsUsernames {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Contacts",
+		method: "usernames",
+		wire_name: "contacts_usernames",
+		request_type: "truapi::versioned::contacts::HostContactsUsernamesRequest",
+		response_type: "truapi::versioned::contacts::HostContactsUsernamesResponse",
+		error_type: Some("truapi::versioned::contacts::HostContactsUsernamesError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 20, method_id: 1 }),
+	};
+}
+impl RequestMethod for ContactsUsernames {
+	type Request = truapi::versioned::contacts::HostContactsUsernamesRequest;
+	type Response = truapi::versioned::contacts::HostContactsUsernamesResponse;
+	type Error = truapi::versioned::contacts::HostContactsUsernamesError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `entropy_derive` method marker.
 pub struct EntropyDerive;
 impl EntropyDerive {
@@ -1063,6 +1255,78 @@ impl RequestMethod for ExpandedCardSetFaceShown {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `expanded_card_set_back_shown` method marker.
+pub struct ExpandedCardSetBackShown;
+impl ExpandedCardSetBackShown {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "ExpandedCard",
+		method: "set_back_shown",
+		wire_name: "expanded_card_set_back_shown",
+		request_type: "truapi::versioned::expanded_card::HostExpandedCardSetBackShownRequest",
+		response_type: "truapi::versioned::expanded_card::HostExpandedCardSetBackShownResponse",
+		error_type: Some("truapi::versioned::expanded_card::HostExpandedCardSetBackShownError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Widget),
+		wire: MethodWire::Request(MethodIds { trait_id: 23, method_id: 1 }),
+	};
+}
+impl RequestMethod for ExpandedCardSetBackShown {
+	type Request = truapi::versioned::expanded_card::HostExpandedCardSetBackShownRequest;
+	type Response = truapi::versioned::expanded_card::HostExpandedCardSetBackShownResponse;
+	type Error = truapi::versioned::expanded_card::HostExpandedCardSetBackShownError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `funding_request` method marker.
+pub struct FundingRequest;
+impl FundingRequest {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Funding",
+		method: "request",
+		wire_name: "funding_request",
+		request_type: "truapi::versioned::funding::HostFundingRequest",
+		response_type: "truapi::versioned::funding::HostFundingResponse",
+		error_type: Some("truapi::versioned::funding::HostFundingError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 22, method_id: 0 }),
+	};
+}
+impl RequestMethod for FundingRequest {
+	type Request = truapi::versioned::funding::HostFundingRequest;
+	type Response = truapi::versioned::funding::HostFundingResponse;
+	type Error = truapi::versioned::funding::HostFundingError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `funding_status_subscribe` method marker.
+pub struct FundingStatusSubscribe;
+impl FundingStatusSubscribe {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Funding",
+		method: "status_subscribe",
+		wire_name: "funding_status_subscribe",
+		request_type: "truapi::versioned::funding::HostFundingStatusSubscribeRequest",
+		response_type: "truapi::versioned::funding::HostFundingStatusSubscribeItem",
+		error_type: Some("truapi::versioned::funding::HostFundingStatusSubscribeError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 22, method_id: 1 }),
+	};
+}
+impl SubscriptionMethod for FundingStatusSubscribe {
+	type Request = truapi::versioned::funding::HostFundingStatusSubscribeRequest;
+	type Error = truapi::versioned::funding::HostFundingStatusSubscribeError;
+	type Item = truapi::versioned::funding::HostFundingStatusSubscribeItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `game_remind_next_game` method marker.
 pub struct GameRemindNextGame;
 impl GameRemindNextGame {
@@ -1108,6 +1372,174 @@ impl RequestMethod for GameCancelNextGame {
 	type Request = truapi::versioned::game::HostCancelNextGameRequest;
 	type Response = truapi::versioned::game::HostCancelNextGameResponse;
 	type Error = truapi::versioned::game::HostCancelNextGameError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `funding_provider_quote` method marker.
+pub struct FundingProviderQuote;
+impl FundingProviderQuote {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "FundingProvider",
+		method: "quote",
+		wire_name: "funding_provider_quote",
+		request_type: "truapi::versioned::funding_provider::ProductFundingQuoteRequest",
+		response_type: "truapi::versioned::funding_provider::ProductFundingQuoteResponse",
+		error_type: Some("truapi::versioned::funding_provider::ProductFundingQuoteError"),
+		kind: MethodKind::Request,
+		direction: Direction::HostToProduct,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 24, method_id: 0 }),
+	};
+}
+impl HostRequestMethod for FundingProviderQuote {
+	type Request = truapi::versioned::funding_provider::ProductFundingQuoteRequest;
+	type Response = truapi::versioned::funding_provider::ProductFundingQuoteResponse;
+	type Error = truapi::versioned::funding_provider::ProductFundingQuoteError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `funding_provider_assign` method marker.
+pub struct FundingProviderAssign;
+impl FundingProviderAssign {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "FundingProvider",
+		method: "assign",
+		wire_name: "funding_provider_assign",
+		request_type: "truapi::versioned::funding_provider::ProductFundingAssignRequest",
+		response_type: "truapi::versioned::funding_provider::ProductFundingAssignResponse",
+		error_type: Some("truapi::versioned::funding_provider::ProductFundingAssignError"),
+		kind: MethodKind::Request,
+		direction: Direction::HostToProduct,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 24, method_id: 1 }),
+	};
+}
+impl HostRequestMethod for FundingProviderAssign {
+	type Request = truapi::versioned::funding_provider::ProductFundingAssignRequest;
+	type Response = truapi::versioned::funding_provider::ProductFundingAssignResponse;
+	type Error = truapi::versioned::funding_provider::ProductFundingAssignError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `funding_provider_cancel` method marker.
+pub struct FundingProviderCancel;
+impl FundingProviderCancel {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "FundingProvider",
+		method: "cancel",
+		wire_name: "funding_provider_cancel",
+		request_type: "truapi::versioned::funding_provider::ProductFundingCancelRequest",
+		response_type: "truapi::versioned::funding_provider::ProductFundingCancelResponse",
+		error_type: Some("truapi::versioned::funding_provider::ProductFundingCancelError"),
+		kind: MethodKind::Request,
+		direction: Direction::HostToProduct,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 24, method_id: 2 }),
+	};
+}
+impl HostRequestMethod for FundingProviderCancel {
+	type Request = truapi::versioned::funding_provider::ProductFundingCancelRequest;
+	type Response = truapi::versioned::funding_provider::ProductFundingCancelResponse;
+	type Error = truapi::versioned::funding_provider::ProductFundingCancelError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `funding_provider_settle_cancel` method marker.
+pub struct FundingProviderSettleCancel;
+impl FundingProviderSettleCancel {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "FundingProvider",
+		method: "settle_cancel",
+		wire_name: "funding_provider_settle_cancel",
+		request_type: "truapi::versioned::funding_provider::ProductFundingSettleCancelRequest",
+		response_type: "truapi::versioned::funding_provider::ProductFundingSettleCancelResponse",
+		error_type: Some("truapi::versioned::funding_provider::ProductFundingSettleCancelError"),
+		kind: MethodKind::Request,
+		direction: Direction::HostToProduct,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 24, method_id: 3 }),
+	};
+}
+impl HostRequestMethod for FundingProviderSettleCancel {
+	type Request = truapi::versioned::funding_provider::ProductFundingSettleCancelRequest;
+	type Response = truapi::versioned::funding_provider::ProductFundingSettleCancelResponse;
+	type Error = truapi::versioned::funding_provider::ProductFundingSettleCancelError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `funding_provider_report` method marker.
+pub struct FundingProviderReport;
+impl FundingProviderReport {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "FundingProvider",
+		method: "report",
+		wire_name: "funding_provider_report",
+		request_type: "truapi::versioned::funding_provider::HostFundingReportRequest",
+		response_type: "truapi::versioned::funding_provider::HostFundingReportResponse",
+		error_type: Some("truapi::versioned::funding_provider::HostFundingReportError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 24, method_id: 4 }),
+	};
+}
+impl RequestMethod for FundingProviderReport {
+	type Request = truapi::versioned::funding_provider::HostFundingReportRequest;
+	type Response = truapi::versioned::funding_provider::HostFundingReportResponse;
+	type Error = truapi::versioned::funding_provider::HostFundingReportError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `funding_provider_present_frame` method marker.
+pub struct FundingProviderPresentFrame;
+impl FundingProviderPresentFrame {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "FundingProvider",
+		method: "present_frame",
+		wire_name: "funding_provider_present_frame",
+		request_type: "truapi::versioned::funding_provider::HostFundingPresentFrameRequest",
+		response_type: "truapi::versioned::funding_provider::HostFundingPresentFrameResponse",
+		error_type: Some("truapi::versioned::funding_provider::HostFundingPresentFrameError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 24, method_id: 5 }),
+	};
+}
+impl RequestMethod for FundingProviderPresentFrame {
+	type Request = truapi::versioned::funding_provider::HostFundingPresentFrameRequest;
+	type Response = truapi::versioned::funding_provider::HostFundingPresentFrameResponse;
+	type Error = truapi::versioned::funding_provider::HostFundingPresentFrameError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `funding_provider_close_frame` method marker.
+pub struct FundingProviderCloseFrame;
+impl FundingProviderCloseFrame {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "FundingProvider",
+		method: "close_frame",
+		wire_name: "funding_provider_close_frame",
+		request_type: "truapi::versioned::funding_provider::HostFundingCloseFrameRequest",
+		response_type: "truapi::versioned::funding_provider::HostFundingCloseFrameResponse",
+		error_type: Some("truapi::versioned::funding_provider::HostFundingCloseFrameError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Request(MethodIds { trait_id: 24, method_id: 6 }),
+	};
+}
+impl RequestMethod for FundingProviderCloseFrame {
+	type Request = truapi::versioned::funding_provider::HostFundingCloseFrameRequest;
+	type Response = truapi::versioned::funding_provider::HostFundingCloseFrameResponse;
+	type Error = truapi::versioned::funding_provider::HostFundingCloseFrameError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
@@ -1519,6 +1951,390 @@ impl RequestMethod for MediaCancelOperation {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `nft_purse_create_purse` method marker.
+pub struct NftPurseCreatePurse;
+impl NftPurseCreatePurse {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "create_purse",
+		wire_name: "nft_purse_create_purse",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseCreatePurseRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseCreatePurseResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseCreatePurseError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 0 }),
+	};
+}
+impl RequestMethod for NftPurseCreatePurse {
+	type Request = truapi::versioned::nft_purse::HostNftPurseCreatePurseRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseCreatePurseResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseCreatePurseError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_create_items` method marker.
+pub struct NftPurseCreateItems;
+impl NftPurseCreateItems {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "create_items",
+		wire_name: "nft_purse_create_items",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseCreateItemsRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseCreateItemsResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseCreateItemsError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 1 }),
+	};
+}
+impl RequestMethod for NftPurseCreateItems {
+	type Request = truapi::versioned::nft_purse::HostNftPurseCreateItemsRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseCreateItemsResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseCreateItemsError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_query_purse` method marker.
+pub struct NftPurseQueryPurse;
+impl NftPurseQueryPurse {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "query_purse",
+		wire_name: "nft_purse_query_purse",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseQueryPurseRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseQueryPurseResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseQueryPurseError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 2 }),
+	};
+}
+impl RequestMethod for NftPurseQueryPurse {
+	type Request = truapi::versioned::nft_purse::HostNftPurseQueryPurseRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseQueryPurseResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseQueryPurseError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_list_purses` method marker.
+pub struct NftPurseListPurses;
+impl NftPurseListPurses {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "list_purses",
+		wire_name: "nft_purse_list_purses",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseListPursesRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseListPursesResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseListPursesError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 3 }),
+	};
+}
+impl RequestMethod for NftPurseListPurses {
+	type Request = truapi::versioned::nft_purse::HostNftPurseListPursesRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseListPursesResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseListPursesError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_rebalance_purse` method marker.
+pub struct NftPurseRebalancePurse;
+impl NftPurseRebalancePurse {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "rebalance_purse",
+		wire_name: "nft_purse_rebalance_purse",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseRebalancePurseRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseRebalancePurseResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseRebalancePurseError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 4 }),
+	};
+}
+impl RequestMethod for NftPurseRebalancePurse {
+	type Request = truapi::versioned::nft_purse::HostNftPurseRebalancePurseRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseRebalancePurseResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseRebalancePurseError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_create_receive_key` method marker.
+pub struct NftPurseCreateReceiveKey;
+impl NftPurseCreateReceiveKey {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "create_receive_key",
+		wire_name: "nft_purse_create_receive_key",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseCreateReceiveKeyRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseCreateReceiveKeyResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseCreateReceiveKeyError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 5 }),
+	};
+}
+impl RequestMethod for NftPurseCreateReceiveKey {
+	type Request = truapi::versioned::nft_purse::HostNftPurseCreateReceiveKeyRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseCreateReceiveKeyResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseCreateReceiveKeyError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_listen_one_time_payment` method marker.
+pub struct NftPurseListenOneTimePayment;
+impl NftPurseListenOneTimePayment {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "listen_one_time_payment",
+		wire_name: "nft_purse_listen_one_time_payment",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseListenOneTimePaymentRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseListenOneTimePaymentItem",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseListenOneTimePaymentError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 26, method_id: 6 }),
+	};
+}
+impl SubscriptionMethod for NftPurseListenOneTimePayment {
+	type Request = truapi::versioned::nft_purse::HostNftPurseListenOneTimePaymentRequest;
+	type Error = truapi::versioned::nft_purse::HostNftPurseListenOneTimePaymentError;
+	type Item = truapi::versioned::nft_purse::HostNftPurseListenOneTimePaymentItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_create_cheque` method marker.
+pub struct NftPurseCreateCheque;
+impl NftPurseCreateCheque {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "create_cheque",
+		wire_name: "nft_purse_create_cheque",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseCreateChequeRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseCreateChequeResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseCreateChequeError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 7 }),
+	};
+}
+impl RequestMethod for NftPurseCreateCheque {
+	type Request = truapi::versioned::nft_purse::HostNftPurseCreateChequeRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseCreateChequeResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseCreateChequeError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_revoke_cheque` method marker.
+pub struct NftPurseRevokeCheque;
+impl NftPurseRevokeCheque {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "revoke_cheque",
+		wire_name: "nft_purse_revoke_cheque",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseRevokeChequeRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseRevokeChequeResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseRevokeChequeError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 8 }),
+	};
+}
+impl RequestMethod for NftPurseRevokeCheque {
+	type Request = truapi::versioned::nft_purse::HostNftPurseRevokeChequeRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseRevokeChequeResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseRevokeChequeError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_deposit` method marker.
+pub struct NftPurseDeposit;
+impl NftPurseDeposit {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "deposit",
+		wire_name: "nft_purse_deposit",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseDepositRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseDepositResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseDepositError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 9 }),
+	};
+}
+impl RequestMethod for NftPurseDeposit {
+	type Request = truapi::versioned::nft_purse::HostNftPurseDepositRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseDepositResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseDepositError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_refund` method marker.
+pub struct NftPurseRefund;
+impl NftPurseRefund {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "refund",
+		wire_name: "nft_purse_refund",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseRefundRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseRefundResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseRefundError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 10 }),
+	};
+}
+impl RequestMethod for NftPurseRefund {
+	type Request = truapi::versioned::nft_purse::HostNftPurseRefundRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseRefundResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseRefundError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_transfer_item` method marker.
+pub struct NftPurseTransferItem;
+impl NftPurseTransferItem {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "transfer_item",
+		wire_name: "nft_purse_transfer_item",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseTransferItemRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseTransferItemResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseTransferItemError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 11 }),
+	};
+}
+impl RequestMethod for NftPurseTransferItem {
+	type Request = truapi::versioned::nft_purse::HostNftPurseTransferItemRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseTransferItemResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseTransferItemError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_observe_operation_status` method marker.
+pub struct NftPurseObserveOperationStatus;
+impl NftPurseObserveOperationStatus {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "observe_operation_status",
+		wire_name: "nft_purse_observe_operation_status",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseObserveOperationStatusRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseObserveOperationStatusItem",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseObserveOperationStatusError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 26, method_id: 12 }),
+	};
+}
+impl SubscriptionMethod for NftPurseObserveOperationStatus {
+	type Request = truapi::versioned::nft_purse::HostNftPurseObserveOperationStatusRequest;
+	type Error = truapi::versioned::nft_purse::HostNftPurseObserveOperationStatusError;
+	type Item = truapi::versioned::nft_purse::HostNftPurseObserveOperationStatusItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_static_receive_key` method marker.
+pub struct NftPurseStaticReceiveKey;
+impl NftPurseStaticReceiveKey {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "static_receive_key",
+		wire_name: "nft_purse_static_receive_key",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseStaticReceiveKeyRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseStaticReceiveKeyResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseStaticReceiveKeyError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 13 }),
+	};
+}
+impl RequestMethod for NftPurseStaticReceiveKey {
+	type Request = truapi::versioned::nft_purse::HostNftPurseStaticReceiveKeyRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseStaticReceiveKeyResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseStaticReceiveKeyError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_listen_payment_inbox` method marker.
+pub struct NftPurseListenPaymentInbox;
+impl NftPurseListenPaymentInbox {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "listen_payment_inbox",
+		wire_name: "nft_purse_listen_payment_inbox",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseListenPaymentInboxRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseListenPaymentInboxItem",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseListenPaymentInboxError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 26, method_id: 14 }),
+	};
+}
+impl SubscriptionMethod for NftPurseListenPaymentInbox {
+	type Request = truapi::versioned::nft_purse::HostNftPurseListenPaymentInboxRequest;
+	type Error = truapi::versioned::nft_purse::HostNftPurseListenPaymentInboxError;
+	type Item = truapi::versioned::nft_purse::HostNftPurseListenPaymentInboxItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `nft_purse_list_cheques` method marker.
+pub struct NftPurseListCheques;
+impl NftPurseListCheques {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "NftPurse",
+		method: "list_cheques",
+		wire_name: "nft_purse_list_cheques",
+		request_type: "truapi::versioned::nft_purse::HostNftPurseListChequesRequest",
+		response_type: "truapi::versioned::nft_purse::HostNftPurseListChequesResponse",
+		error_type: Some("truapi::versioned::nft_purse::HostNftPurseListChequesError"),
+		kind: MethodKind::Request,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Request(MethodIds { trait_id: 26, method_id: 15 }),
+	};
+}
+impl RequestMethod for NftPurseListCheques {
+	type Request = truapi::versioned::nft_purse::HostNftPurseListChequesRequest;
+	type Response = truapi::versioned::nft_purse::HostNftPurseListChequesResponse;
+	type Error = truapi::versioned::nft_purse::HostNftPurseListChequesError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `notifications_send_push_notification` method marker.
 pub struct NotificationsSendPushNotification;
 impl NotificationsSendPushNotification {
@@ -1660,6 +2476,30 @@ impl RequestMethod for PaymentTopUp {
 	type Request = truapi::versioned::payment::HostPaymentTopUpRequest;
 	type Response = truapi::versioned::payment::HostPaymentTopUpResponse;
 	type Error = truapi::versioned::payment::HostPaymentTopUpError;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `payment_top_up_status_subscribe` method marker.
+pub struct PaymentTopUpStatusSubscribe;
+impl PaymentTopUpStatusSubscribe {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Payment",
+		method: "top_up_status_subscribe",
+		wire_name: "payment_top_up_status_subscribe",
+		request_type: "truapi::versioned::payment::HostPaymentTopUpStatusSubscribeRequest",
+		response_type: "truapi::versioned::payment::HostPaymentTopUpStatusSubscribeItem",
+		error_type: Some("truapi::versioned::payment::HostPaymentTopUpStatusSubscribeError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 9, method_id: 4 }),
+	};
+}
+impl SubscriptionMethod for PaymentTopUpStatusSubscribe {
+	type Request = truapi::versioned::payment::HostPaymentTopUpStatusSubscribeRequest;
+	type Error = truapi::versioned::payment::HostPaymentTopUpStatusSubscribeError;
+	type Item = truapi::versioned::payment::HostPaymentTopUpStatusSubscribeItem;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
@@ -1841,7 +2681,7 @@ impl PreimageSubmit {
 		wire_name: "preimage_submit",
 		request_type: "truapi::versioned::preimage::RemotePreimageSubmitRequest",
 		response_type: "truapi::versioned::preimage::RemotePreimageSubmitResponse",
-		error_type: Some("truapi::versioned::preimage::RemotePreimageSubmitError"),
+		error_type: Some("truapi::versioned::preimage::PreimageSubmitError"),
 		kind: MethodKind::Request,
 		direction: Direction::ProductToHost,
 		required_execution: None,
@@ -1851,7 +2691,7 @@ impl PreimageSubmit {
 impl RequestMethod for PreimageSubmit {
 	type Request = truapi::versioned::preimage::RemotePreimageSubmitRequest;
 	type Response = truapi::versioned::preimage::RemotePreimageSubmitResponse;
-	type Error = truapi::versioned::preimage::RemotePreimageSubmitError;
+	type Error = truapi::versioned::preimage::PreimageSubmitError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
@@ -1900,6 +2740,30 @@ impl SubscriptionMethod for RendererActionSubscribe {
 	type Request = truapi::versioned::renderer::HostRendererActionSubscribeRequest;
 	type Error = truapi::versioned::renderer::HostRendererActionSubscribeError;
 	type Item = truapi::versioned::renderer::HostRendererActionSubscribeItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
+/// `renderer_failure_subscribe` method marker.
+pub struct RendererFailureSubscribe;
+impl RendererFailureSubscribe {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Renderer",
+		method: "failure_subscribe",
+		wire_name: "renderer_failure_subscribe",
+		request_type: "truapi::versioned::renderer::HostRendererFailureSubscribeRequest",
+		response_type: "truapi::versioned::renderer::HostRendererFailureSubscribeItem",
+		error_type: Some("truapi::versioned::renderer::HostRendererFailureSubscribeError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: Some(ExecutionKind::Worker),
+		wire: MethodWire::Subscription(MethodIds { trait_id: 17, method_id: 2 }),
+	};
+}
+impl SubscriptionMethod for RendererFailureSubscribe {
+	type Request = truapi::versioned::renderer::HostRendererFailureSubscribeRequest;
+	type Error = truapi::versioned::renderer::HostRendererFailureSubscribeError;
+	type Item = truapi::versioned::renderer::HostRendererFailureSubscribeItem;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
@@ -1961,7 +2825,7 @@ impl SigningCreateTransaction {
 		service: "Signing",
 		method: "create_transaction",
 		wire_name: "signing_create_transaction",
-		request_type: "truapi::versioned::signing::HostCreateTransactionRequest",
+		request_type: "truapi::versioned::signing::ProductAccountTxPayload",
 		response_type: "truapi::versioned::signing::HostCreateTransactionResponse",
 		error_type: Some("truapi::versioned::signing::HostCreateTransactionError"),
 		kind: MethodKind::Request,
@@ -1971,7 +2835,7 @@ impl SigningCreateTransaction {
 	};
 }
 impl RequestMethod for SigningCreateTransaction {
-	type Request = truapi::versioned::signing::HostCreateTransactionRequest;
+	type Request = truapi::versioned::signing::ProductAccountTxPayload;
 	type Response = truapi::versioned::signing::HostCreateTransactionResponse;
 	type Error = truapi::versioned::signing::HostCreateTransactionError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
@@ -1985,7 +2849,7 @@ impl SigningCreateTransactionWithLegacyAccount {
 		service: "Signing",
 		method: "create_transaction_with_legacy_account",
 		wire_name: "signing_create_transaction_with_legacy_account",
-		request_type: "truapi::versioned::signing::HostCreateTransactionWithLegacyAccountRequest",
+		request_type: "truapi::versioned::signing::LegacyAccountTxPayload",
 		response_type: "truapi::versioned::signing::HostCreateTransactionWithLegacyAccountResponse",
 		error_type: Some("truapi::versioned::signing::HostCreateTransactionWithLegacyAccountError"),
 		kind: MethodKind::Request,
@@ -1995,7 +2859,7 @@ impl SigningCreateTransactionWithLegacyAccount {
 	};
 }
 impl RequestMethod for SigningCreateTransactionWithLegacyAccount {
-	type Request = truapi::versioned::signing::HostCreateTransactionWithLegacyAccountRequest;
+	type Request = truapi::versioned::signing::LegacyAccountTxPayload;
 	type Response = truapi::versioned::signing::HostCreateTransactionWithLegacyAccountResponse;
 	type Error = truapi::versioned::signing::HostCreateTransactionWithLegacyAccountError;
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
@@ -2477,7 +3341,10 @@ pub const APP_METHODS: &[MethodDescriptor] = &[
 	CoinPaymentRefund::DESCRIPTOR,
 	CoinPaymentListenForPayment::DESCRIPTOR,
 	ContactsPick::DESCRIPTOR,
+	ContactsUsernames::DESCRIPTOR,
 	EntropyDerive::DESCRIPTOR,
+	FundingRequest::DESCRIPTOR,
+	FundingStatusSubscribe::DESCRIPTOR,
 	GameRemindNextGame::DESCRIPTOR,
 	GameCancelNextGame::DESCRIPTOR,
 	LocalStorageRead::DESCRIPTOR,
@@ -2497,12 +3364,29 @@ pub const APP_METHODS: &[MethodDescriptor] = &[
 	MediaEndSession::DESCRIPTOR,
 	MediaGetOperation::DESCRIPTOR,
 	MediaCancelOperation::DESCRIPTOR,
+	NftPurseCreatePurse::DESCRIPTOR,
+	NftPurseCreateItems::DESCRIPTOR,
+	NftPurseQueryPurse::DESCRIPTOR,
+	NftPurseListPurses::DESCRIPTOR,
+	NftPurseRebalancePurse::DESCRIPTOR,
+	NftPurseCreateReceiveKey::DESCRIPTOR,
+	NftPurseListenOneTimePayment::DESCRIPTOR,
+	NftPurseCreateCheque::DESCRIPTOR,
+	NftPurseRevokeCheque::DESCRIPTOR,
+	NftPurseDeposit::DESCRIPTOR,
+	NftPurseRefund::DESCRIPTOR,
+	NftPurseTransferItem::DESCRIPTOR,
+	NftPurseObserveOperationStatus::DESCRIPTOR,
+	NftPurseStaticReceiveKey::DESCRIPTOR,
+	NftPurseListenPaymentInbox::DESCRIPTOR,
+	NftPurseListCheques::DESCRIPTOR,
 	NotificationsSendPushNotification::DESCRIPTOR,
 	NotificationsCancelPushNotification::DESCRIPTOR,
 	PaymentBalanceSubscribe::DESCRIPTOR,
 	PaymentRequest::DESCRIPTOR,
 	PaymentStatusSubscribe::DESCRIPTOR,
 	PaymentTopUp::DESCRIPTOR,
+	PaymentTopUpStatusSubscribe::DESCRIPTOR,
 	PermissionsRequestDevicePermission::DESCRIPTOR,
 	PermissionsRequestRemotePermission::DESCRIPTOR,
 	PermissionsAuthorizeRemotePermission::DESCRIPTOR,
@@ -2569,8 +3453,12 @@ pub const WIDGET_METHODS: &[MethodDescriptor] = &[
 	CoinPaymentRefund::DESCRIPTOR,
 	CoinPaymentListenForPayment::DESCRIPTOR,
 	ContactsPick::DESCRIPTOR,
+	ContactsUsernames::DESCRIPTOR,
 	EntropyDerive::DESCRIPTOR,
 	ExpandedCardSetFaceShown::DESCRIPTOR,
+	ExpandedCardSetBackShown::DESCRIPTOR,
+	FundingRequest::DESCRIPTOR,
+	FundingStatusSubscribe::DESCRIPTOR,
 	GameRemindNextGame::DESCRIPTOR,
 	GameCancelNextGame::DESCRIPTOR,
 	LocalStorageRead::DESCRIPTOR,
@@ -2590,12 +3478,29 @@ pub const WIDGET_METHODS: &[MethodDescriptor] = &[
 	MediaEndSession::DESCRIPTOR,
 	MediaGetOperation::DESCRIPTOR,
 	MediaCancelOperation::DESCRIPTOR,
+	NftPurseCreatePurse::DESCRIPTOR,
+	NftPurseCreateItems::DESCRIPTOR,
+	NftPurseQueryPurse::DESCRIPTOR,
+	NftPurseListPurses::DESCRIPTOR,
+	NftPurseRebalancePurse::DESCRIPTOR,
+	NftPurseCreateReceiveKey::DESCRIPTOR,
+	NftPurseListenOneTimePayment::DESCRIPTOR,
+	NftPurseCreateCheque::DESCRIPTOR,
+	NftPurseRevokeCheque::DESCRIPTOR,
+	NftPurseDeposit::DESCRIPTOR,
+	NftPurseRefund::DESCRIPTOR,
+	NftPurseTransferItem::DESCRIPTOR,
+	NftPurseObserveOperationStatus::DESCRIPTOR,
+	NftPurseStaticReceiveKey::DESCRIPTOR,
+	NftPurseListenPaymentInbox::DESCRIPTOR,
+	NftPurseListCheques::DESCRIPTOR,
 	NotificationsSendPushNotification::DESCRIPTOR,
 	NotificationsCancelPushNotification::DESCRIPTOR,
 	PaymentBalanceSubscribe::DESCRIPTOR,
 	PaymentRequest::DESCRIPTOR,
 	PaymentStatusSubscribe::DESCRIPTOR,
 	PaymentTopUp::DESCRIPTOR,
+	PaymentTopUpStatusSubscribe::DESCRIPTOR,
 	PermissionsRequestDevicePermission::DESCRIPTOR,
 	PermissionsRequestRemotePermission::DESCRIPTOR,
 	PermissionsAuthorizeRemotePermission::DESCRIPTOR,
@@ -2658,6 +3563,13 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	ChatPostMessage::DESCRIPTOR,
 	ChatActionSubscribe::DESCRIPTOR,
 	ChatSetRoomFooter::DESCRIPTOR,
+	ChatSetRoomMetadata::DESCRIPTOR,
+	ChatSetRoomPreview::DESCRIPTOR,
+	ChatDeleteRoom::DESCRIPTOR,
+	ChatUpdateFeed::DESCRIPTOR,
+	ChatMessagesQuery::DESCRIPTOR,
+	ChatUserAction::DESCRIPTOR,
+	ChatReactionsQuery::DESCRIPTOR,
 	CoinPaymentCreatePurse::DESCRIPTOR,
 	CoinPaymentQueryPurse::DESCRIPTOR,
 	CoinPaymentRebalancePurse::DESCRIPTOR,
@@ -2668,9 +3580,19 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	CoinPaymentRefund::DESCRIPTOR,
 	CoinPaymentListenForPayment::DESCRIPTOR,
 	ContactsPick::DESCRIPTOR,
+	ContactsUsernames::DESCRIPTOR,
 	EntropyDerive::DESCRIPTOR,
+	FundingRequest::DESCRIPTOR,
+	FundingStatusSubscribe::DESCRIPTOR,
 	GameRemindNextGame::DESCRIPTOR,
 	GameCancelNextGame::DESCRIPTOR,
+	FundingProviderQuote::DESCRIPTOR,
+	FundingProviderAssign::DESCRIPTOR,
+	FundingProviderCancel::DESCRIPTOR,
+	FundingProviderSettleCancel::DESCRIPTOR,
+	FundingProviderReport::DESCRIPTOR,
+	FundingProviderPresentFrame::DESCRIPTOR,
+	FundingProviderCloseFrame::DESCRIPTOR,
 	LocalStorageRead::DESCRIPTOR,
 	LocalStorageWrite::DESCRIPTOR,
 	LocalStorageClear::DESCRIPTOR,
@@ -2688,12 +3610,29 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	MediaEndSession::DESCRIPTOR,
 	MediaGetOperation::DESCRIPTOR,
 	MediaCancelOperation::DESCRIPTOR,
+	NftPurseCreatePurse::DESCRIPTOR,
+	NftPurseCreateItems::DESCRIPTOR,
+	NftPurseQueryPurse::DESCRIPTOR,
+	NftPurseListPurses::DESCRIPTOR,
+	NftPurseRebalancePurse::DESCRIPTOR,
+	NftPurseCreateReceiveKey::DESCRIPTOR,
+	NftPurseListenOneTimePayment::DESCRIPTOR,
+	NftPurseCreateCheque::DESCRIPTOR,
+	NftPurseRevokeCheque::DESCRIPTOR,
+	NftPurseDeposit::DESCRIPTOR,
+	NftPurseRefund::DESCRIPTOR,
+	NftPurseTransferItem::DESCRIPTOR,
+	NftPurseObserveOperationStatus::DESCRIPTOR,
+	NftPurseStaticReceiveKey::DESCRIPTOR,
+	NftPurseListenPaymentInbox::DESCRIPTOR,
+	NftPurseListCheques::DESCRIPTOR,
 	NotificationsSendPushNotification::DESCRIPTOR,
 	NotificationsCancelPushNotification::DESCRIPTOR,
 	PaymentBalanceSubscribe::DESCRIPTOR,
 	PaymentRequest::DESCRIPTOR,
 	PaymentStatusSubscribe::DESCRIPTOR,
 	PaymentTopUp::DESCRIPTOR,
+	PaymentTopUpStatusSubscribe::DESCRIPTOR,
 	PermissionsRequestDevicePermission::DESCRIPTOR,
 	PermissionsRequestRemotePermission::DESCRIPTOR,
 	PermissionsAuthorizeRemotePermission::DESCRIPTOR,
@@ -2704,6 +3643,7 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	PreimageSubmit::DESCRIPTOR,
 	RendererRender::DESCRIPTOR,
 	RendererActionSubscribe::DESCRIPTOR,
+	RendererFailureSubscribe::DESCRIPTOR,
 	ResourceAllocationRequest::DESCRIPTOR,
 	ScannerScan::DESCRIPTOR,
 	SigningCreateTransaction::DESCRIPTOR,
@@ -2736,10 +3676,25 @@ pub const WORKER_ONLY_METHODS: &[MethodDescriptor] = &[
 	ChatPostMessage::DESCRIPTOR,
 	ChatActionSubscribe::DESCRIPTOR,
 	ChatSetRoomFooter::DESCRIPTOR,
+	ChatSetRoomMetadata::DESCRIPTOR,
+	ChatSetRoomPreview::DESCRIPTOR,
+	ChatDeleteRoom::DESCRIPTOR,
+	ChatUpdateFeed::DESCRIPTOR,
+	ChatMessagesQuery::DESCRIPTOR,
+	ChatUserAction::DESCRIPTOR,
+	ChatReactionsQuery::DESCRIPTOR,
+	FundingProviderQuote::DESCRIPTOR,
+	FundingProviderAssign::DESCRIPTOR,
+	FundingProviderCancel::DESCRIPTOR,
+	FundingProviderSettleCancel::DESCRIPTOR,
+	FundingProviderReport::DESCRIPTOR,
+	FundingProviderPresentFrame::DESCRIPTOR,
+	FundingProviderCloseFrame::DESCRIPTOR,
 	PocketListSubscribe::DESCRIPTOR,
 	PocketRemoveCard::DESCRIPTOR,
 	RendererRender::DESCRIPTOR,
 	RendererActionSubscribe::DESCRIPTOR,
+	RendererFailureSubscribe::DESCRIPTOR,
 	WorkerBeginOperation::DESCRIPTOR,
 	WorkerEndOperation::DESCRIPTOR,
 ];

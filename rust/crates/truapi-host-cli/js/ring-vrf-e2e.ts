@@ -1,5 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import {
+  asProductId,
+  ringCollectionId,
+  type ProductId,
   type ProductAccountId,
   type RegisteredRingVrfKey,
   type RingLocation,
@@ -12,10 +15,10 @@ import {
 } from "./auto-signing-e2e.ts";
 import type { DiagnosisRow } from "./diagnosis.ts";
 
-const PEOPLE_COLLECTION_ID =
-  "0x706f703a706f6c6b61646f742e6e6574776f726b2f70656f706c652020202020";
-const PEOPLE_LITE_COLLECTION_ID =
-  "0x706f703a706f6c6b61646f742e6e6574776f726b2f70656f706c652d6c697465";
+const PEOPLE_COLLECTION_ID = ringCollectionId("pop:polkadot.network/people");
+const PEOPLE_LITE_COLLECTION_ID = ringCollectionId(
+  "pop:polkadot.network/people-lite",
+);
 const ACCOUNT_ACCESS_ACTION = "access another product account";
 const PROOF_ACTION = "create account proof";
 
@@ -146,7 +149,7 @@ function finish(
 /** Exercise the RFC-0024 registry and authorization contract before examples run. */
 export async function runRingVrfRegistryE2e(
   client: TrUApiClient,
-  productId: string,
+  productId: ProductId,
   approvalsLogPath: string | undefined,
 ): Promise<DiagnosisRow> {
   const startedAt = performance.now();
@@ -317,7 +320,7 @@ export async function runRingVrfRegistryE2e(
     );
     requireHexBytes(signature, 64, "ring VRF signature");
 
-    const foreignOwner = `rfc24${Date.now().toString(36)}.dot`;
+    const foreignOwner = asProductId(`rfc24${Date.now().toString(36)}.dot`);
     const beforeForeignRead = readTranscript();
     const foreignAnonymous = okValue<RegisteredRingVrfKey[]>(
       await client.account.listRingVrfKeys({
@@ -422,7 +425,7 @@ export async function runRingVrfRegistryE2e(
 /** Verify an AutoSigning host can create and immediately use a new registry entry. */
 export async function runAutoSigningRingVrfE2e(
   client: TrUApiClient,
-  productId: string,
+  productId: ProductId,
 ): Promise<DiagnosisRow> {
   const startedAt = performance.now();
   const index = {

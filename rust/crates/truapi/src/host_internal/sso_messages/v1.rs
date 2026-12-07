@@ -14,13 +14,12 @@ use truapi::latest::{
 use super::{
     CreateAccountProofResponse, CreateTransactionRequest, CreateTransactionResponse,
     CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, ListRingVrfKeysResponse,
-    PaymentTopUpRequest, PaymentTopUpResponse, ProductDeviceChatResponse, ProductRequest,
-    ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
+    MediaEndpointCertificationRequest, MediaEndpointCertificationResponse,
+	PaymentTopUpRequest, PaymentTopUpResponse, ProductDeviceChatRequest, ProductDeviceChatResponse,
+	ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
     ResourceAllocationRequest, ResourceAllocationResponse, Response, RingVrfSignResponse,
     SignRawWithLegacyAccountRequest, SignRawWithLegacyAccountResponse, SignRequest, SignResponse,
-    SignVrfResponse, SsoProductDeviceChatOperation, StatementStoreProductSignRequest,
-    StatementStoreProductSignResponse, Withdrawal,
-    MediaEndpointCertificationRequest, MediaEndpointCertificationResponse,
+	SignVrfResponse, StatementStoreProductSignRequest, StatementStoreProductSignResponse, Withdrawal,
 };
 
 /// v1 messages exchanged with the paired signing host over the encrypted SSO channel.
@@ -92,12 +91,11 @@ pub enum RemoteMessage {
     /// the pairing host.
     #[codec(index = 24)]
     Cancel(Withdrawal),
-    // Released messages are appended from 25 upward. These unreleased Chat v2
-    // and payment messages sit in a block of their own at 200, so a release
-    // appending to the catalog cannot collide with them and renumber them.
+    // Media retains its already deployed tags 30–31. The unreleased Chat v2
+    // and payment messages use a separate block to avoid catalog collisions.
     /// Forward a product-device Chat v2 operation to the Account Holder.
     #[codec(index = 200)]
-    ProductDeviceChatRequest(ProductRequest<SsoProductDeviceChatOperation>),
+	ProductDeviceChatRequest(ProductDeviceChatRequest),
     /// Account Holder's product-device Chat v2 response.
     #[codec(index = 201)]
     ProductDeviceChatResponse(Response<ProductDeviceChatResponse>),

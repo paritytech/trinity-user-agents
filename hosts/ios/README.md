@@ -20,6 +20,8 @@ If you experience problems with any product or service that was built on or depl
 
 </div>
 
+The app uses the in-tree TrUAPIHost SDK in this repository.
+
 ## Features
 
 - **Identity** — On-chain username with an allowance for free transactions, verified by Proof-of-Unique-Device.
@@ -62,6 +64,9 @@ cd polkadot-ios-community
 # Scaffold gitignored secret files from templates and generate build-time config.
 ./Runscripts/setup-secrets.sh
 
+# Block commits that add a hardcoded UI string.
+git config core.hooksPath Runscripts/hooks
+
 open polkadot-app.xcodeproj
 ```
 
@@ -76,7 +81,7 @@ the placeholder plists point at nothing. [docs/PUBLISHING.md](./docs/PUBLISHING.
 lists every Remote Config parameter and build-time variable and the brand
 identity keys in `Configs/brand.xcconfig`; the identity backend is open source
 as [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community). Optional
-integrations (fiat on-ramp, crash reporting) are enabled by filling in
+integrations (crash reporting) are enabled by filling in
 `polkadot-app/env-vars.sh`.
 
 The app talks to Polkadot system chains (People Chain, Asset Hub, Bulletin Chain); the chain set is
@@ -131,9 +136,19 @@ only its own wait; a concurrent Chat request or Media cache warmup is preserved.
 - It does **not** route your chats and calls through any 1st or 3rd party messaging servers — messages travel through the public chain, voice and video calls go peer-to-peer.
 - It is **not** a production-hardened product — treat it as a reference implementation (see the warning at the top).
 
+### Centralised dependencies
+
+- **Runtime configuration (Firebase Remote Config).** The chain list and RPC nodes, the identity-backend URL, DotNS and other contract addresses, the IPFS gateway and the on/off-ramp URLs are fetched from Firebase Remote Config. This repository ships no defaults: the first start needs a successful fetch, and later starts use the last fetched values while a new fetch runs in the background. So the owner of the Firebase project can change these values without an app update, and a fresh install cannot start without Firebase. Forks point the same build at their own project ([docs/PUBLISHING.md §3](./docs/PUBLISHING.md#remote-config-parameters)). This is a known trade-off, tracked in [#414](https://github.com/paritytech/polkadot-ios-community/issues/414).
+
 ### Under the hood
 
 Built with **UIKit** and programmatic layout (no Storyboards), using **VIPER** for every feature module: code is split between the main app target and 28 local Swift packages under [`Packages/`](./Packages) with `AppDependencies` as the root package, chain access goes through [substrate-sdk-ios](https://github.com/novasamatech/substrate-sdk-ios) (JSON-RPC, storage subscriptions, extrinsics), and local data lives in CoreData.
+
+Non-release TrUAPI SPA runtimes publish an immutable `globalThis.__trinityHostTelemetry` schema-v1 object before
+the product container starts. It contains the WebView's `hostSessionId` plus the native app version, build, variant,
+platform, OS version and TrUAPI host version used to correlate product diagnostics with `host.webview.created`.
+
+With the Rust runtime enabled, the SSO coordinator binds its transport keys to one wallet activation and retains a separate account-holder service for each peer. Ordinary requests share one FIFO queue; cancellation reaches its peer's service immediately. Replies validate the same wallet activation before posting.
 
 This repository ships a **GitHub Actions + Fastlane CI/CD setup** — PR build and
 tests, plus maintainer-gated TestFlight and Firebase App Distribution. Build-time

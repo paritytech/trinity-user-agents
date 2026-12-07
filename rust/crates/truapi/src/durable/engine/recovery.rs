@@ -1,7 +1,10 @@
 //! The recovery loop: passes on every head and wake until nothing is live.
 
 use core::ops::ControlFlow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	sync::Arc,
+};
 
 use futures::{
 	FutureExt,
@@ -9,6 +12,7 @@ use futures::{
 	future::ready,
 	stream::{self, BoxStream, StreamExt},
 };
+use rusqlite::Connection;
 use subxt::utils::H256;
 use tracing::warn;
 
@@ -17,6 +21,7 @@ use crate::{
 	chain::HeadEvent,
 	chain_runtime::RuntimeFailure,
 	durable::{dao, model::DomainId},
+	store::DbError,
 };
 
 /// What wakes the loop.
@@ -72,14 +77,17 @@ pub enum RecoveryError {
 
 impl DurableTxEngine {
 	/// Runs recovery passes until no pending transaction is left whose outcome
-	/// recovery can look up.
+	/// recovery can look up, and none waits to be built.
 	///
 	/// Recovery looks up a transaction's outcome on chain only when no sending
-	/// task is following it and its domain has a registered oracle.
+	/// task is following it and its domain has a registered oracle. It also
+	/// starts building waiting transactions, since after a restart nothing
+	/// else does.
 	///
 	/// The first pass runs as soon as this is called. After that, a pass runs on
-	/// each new block of a registered chain, and whenever a sending task stops
-	/// following a transaction. Anything that arrives while a pass runs is
+	/// each new block of a registered chain, whenever a sending task stops
+	/// following a transaction, and whenever the last transaction waiting
+	/// to be built stops waiting. Anything that arrives while a pass runs is
 	/// handled by the next pass.
 	///
 	/// If the ledger cannot be read, recovery keeps running. When it can no
@@ -87,14 +95,15 @@ impl DurableTxEngine {
 	/// then fails with [`RecoveryError::HeadsLost`] if that chain still has
 	/// pending transactions. Failing or being dropped leaves every pending
 	/// transaction in the ledger for the next run.
-	pub async fn run_until_settled(&self) -> Result<(), RecoveryError> {
+	pub async fn run_until_settled(self: &Arc<Self>) -> Result<(), RecoveryError> {
 		let wakes = self.recovery_wakes.subscribe();
+		let built = self.built_triggers().await;
 		let mut lost = LostChains::default();
 		self.run_pass().await;
 		if let ControlFlow::Break(ended) = self.after_pass(&lost).await {
 			return ended;
 		}
-		let mut triggers = self.triggers(wakes).await;
+		let mut triggers = self.triggers(wakes, built).await;
 		loop {
 			next_trigger(&mut triggers, &mut lost).await;
 			self.run_pass().await;
@@ -104,15 +113,27 @@ impl DurableTxEngine {
 		}
 	}
 
-	/// Every head of every registered chain, and every wake. Subscribed only
-	/// after the first pass, so a ledger that is already settled needs no
-	/// head at all.
-	async fn triggers(&self, wakes: mpsc::Receiver<()>) -> Triggers {
-		let mut sources = vec![wakes.map(|()| Trigger::Pass).boxed()];
+	/// Every head of every registered chain, every wake, and `built`.
+	/// Heads are subscribed only after the first pass, so a ledger that is
+	/// already settled needs no head at all.
+	async fn triggers(&self, wakes: mpsc::Receiver<()>, built: Triggers) -> Triggers {
+		let mut sources = vec![wakes.map(|()| Trigger::Pass).boxed(), built];
 		for genesis in self.registry.chains() {
 			sources.push(self.head_triggers(genesis).await);
 		}
 		stream::select_all(sources).boxed()
+	}
+
+	/// One trigger each time the last row waiting to be built stops
+	/// waiting, from now on. Building follows no chain's heads, so a row
+	/// given up after they were lost would otherwise end recovery's work
+	/// with no pass left to notice.
+	async fn built_triggers(&self) -> Triggers {
+		let registry = self.registry.clone();
+		let mut waiting = dao::observe_waiting_domains(&self.db)
+			.map(move |domains| domains.map(|domains| registry.serves_any(&domains)));
+		waiting.next().await;
+		waiting.filter_map(|waiting| ready(as_built_trigger(waiting))).boxed()
 	}
 
 	/// One trigger per head of the chain with `genesis`, ending in
@@ -131,9 +152,10 @@ impl DurableTxEngine {
 
 	/// Whether recovery goes on after a pass. It goes on while a transaction
 	/// some registered domain can decide is live on a chain whose heads it
-	/// still receives. Rows of a domain without an oracle do not count: no
-	/// pass could decide them. Once it stops, it fails if a chain whose
-	/// heads were lost still has live transactions.
+	/// still receives. Rows of an unregistered domain do not count: no
+	/// pass could decide them. Once no such chain is left, it fails if a
+	/// chain whose heads were lost still has live transactions, and
+	/// otherwise goes on only while a transaction waits to be built.
 	async fn after_pass(&self, lost: &LostChains) -> ControlFlow<Result<(), RecoveryError>> {
 		let Some(live_chains) = self.readable_live_chains().await else {
 			return ControlFlow::Continue(());
@@ -141,32 +163,48 @@ impl DurableTxEngine {
 		if !lost.contains_all(&live_chains) {
 			return ControlFlow::Continue(());
 		}
-		match lost.heads_lost_error(&live_chains) {
-			Some(error) => ControlFlow::Break(Err(error)),
-			None => ControlFlow::Break(Ok(())),
+		if let Some(error) = lost.heads_lost_error(&live_chains) {
+			return ControlFlow::Break(Err(error));
+		}
+		match self.waits_to_be_built().await {
+			true => ControlFlow::Continue(()),
+			false => ControlFlow::Break(Ok(())),
 		}
 	}
 
 	/// The chains with live transactions, or `None` when the ledger cannot
-	/// be read. An unreadable ledger keeps recovery running: abandoning
-	/// transactions is far worse than one more pass.
+	/// be read.
 	async fn readable_live_chains(&self) -> Option<BTreeSet<H256>> {
-		match self.db.read(dao::live_domains).await {
-			Ok(domains) => Some(self.chains_of(&domains)),
-			Err(error) => {
-				warn!(%error, "durable recovery could not read the ledger");
-				None
-			},
-		}
+		let domains = self.read_or_warn(dao::live_domains).await?;
+		Some(self.chains_of(&domains))
 	}
 
-	/// The chains `domains` live on, skipping domains without an oracle.
+	/// Whether a transaction of a registered domain waits to be built. An unreadable ledger counts
+	/// as one waiting.
+	async fn waits_to_be_built(&self) -> bool {
+		let waiting = self.read_or_warn(dao::waiting_domains).await;
+		waiting.is_none_or(|domains| self.registry.serves_any(&domains))
+	}
+
+	/// The result of `query`, or `None` when the ledger cannot be read.
+	/// An unreadable ledger keeps recovery running: abandoning transactions
+	/// is far worse than one more pass.
+	async fn read_or_warn<T: Send + 'static>(
+		&self,
+		query: fn(&Connection) -> Result<T, DbError>,
+	) -> Option<T> {
+		self.db
+			.read(query)
+			.await
+			.inspect_err(|error| {
+				warn!(%error, "durable recovery could not read the ledger");
+			})
+			.ok()
+	}
+
+	/// The chains `domains` live on, skipping unregistered domains.
 	fn chains_of(&self, domains: &[DomainId]) -> BTreeSet<H256> {
-		domains
-			.iter()
-			.filter_map(|domain| self.registry.oracle(domain))
-			.map(|oracle| oracle.chain())
-			.collect()
+		domains.iter().filter_map(|domain| self.registry.chain(domain)).collect()
 	}
 }
 
@@ -179,6 +217,15 @@ fn as_trigger(genesis: H256, head: Result<HeadEvent, RuntimeFailure>) -> Option<
 			warn!(?genesis, %error, "durable recovery missed a head");
 			None
 		},
+	}
+}
+
+/// A pass once nothing waits to be built. A failed read is skipped: the
+/// ledger is observed again on the next commit.
+fn as_built_trigger(waiting: Result<bool, DbError>) -> Option<Trigger> {
+	match waiting {
+		Ok(false) => Some(Trigger::Pass),
+		Ok(true) | Err(_) => None,
 	}
 }
 
@@ -204,313 +251,4 @@ fn record(trigger: Trigger, lost: &mut LostChains) {
 }
 
 #[cfg(test)]
-mod tests {
-	use std::sync::{
-		Arc,
-		atomic::{AtomicUsize, Ordering},
-	};
-
-	use futures::executor::block_on;
-
-	use super::*;
-	use crate::{
-		chain::{HeadEvent, Heads},
-		chain_runtime::RuntimeFailure,
-		durable::{
-			model::{DomainId, DurableTxEntry, DurableTxStatus, HeadKind},
-			oracle::{CompletionOracle, DurableRegistry, LedgerView, PassScope},
-			testing::{FakeChain, GENESIS, block, engine_with, extrinsic, insert},
-		},
-		test_support::wait_until,
-	};
-
-	fn test_domain() -> DomainId {
-		DomainId::new("test")
-	}
-
-	/// Counts the passes that reached the domain, and proves its
-	/// transactions completed from the `complete_from`th one on.
-	struct CountingOracle {
-		chain: H256,
-		opened: AtomicUsize,
-		complete_from: usize,
-	}
-
-	impl CountingOracle {
-		fn new(chain: H256, complete_from: usize) -> Arc<Self> {
-			Arc::new(Self { chain, opened: AtomicUsize::new(0), complete_from })
-		}
-	}
-
-	#[async_trait::async_trait]
-	impl CompletionOracle for CountingOracle {
-		fn chain(&self) -> H256 {
-			self.chain
-		}
-
-		async fn open_pass(
-			&self,
-			_transactions: &[DurableTxEntry],
-			_ledger: &LedgerView,
-			_heads: &Heads,
-		) -> Result<Box<dyn PassScope>, RuntimeFailure> {
-			let opened = self.opened.fetch_add(1, Ordering::SeqCst) + 1;
-			Ok(Box::new(Completes(opened >= self.complete_from)))
-		}
-	}
-
-	struct Completes(bool);
-
-	impl PassScope for Completes {
-		fn proven_completed(&self, _tx: &DurableTxEntry, head: HeadKind) -> bool {
-			self.0 && head == HeadKind::Finalized
-		}
-	}
-
-	struct Fixture {
-		_dir: tempfile::TempDir,
-		engine: Arc<DurableTxEngine>,
-		oracle: Arc<CountingOracle>,
-		heads: mpsc::UnboundedSender<Result<HeadEvent, RuntimeFailure>>,
-	}
-
-	fn fixture(complete_from: usize) -> Fixture {
-		let chain = FakeChain::new(130, 140);
-		let heads = chain.script_heads();
-		let oracle = CountingOracle::new(GENESIS, complete_from);
-		let (dir, engine, _timer) =
-			engine_with(&chain, DurableRegistry::new().with_domain(test_domain(), oracle.clone()));
-		insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-		Fixture { _dir: dir, engine, oracle, heads }
-	}
-
-	fn run_in_background(
-		engine: &Arc<DurableTxEngine>,
-	) -> std::thread::JoinHandle<Result<(), RecoveryError>> {
-		let engine = engine.clone();
-		std::thread::spawn(move || block_on(engine.run_until_settled()))
-	}
-
-	fn passes(fixture: &Fixture) -> usize {
-		fixture.oracle.opened.load(Ordering::SeqCst)
-	}
-
-	/// The app was killed after its last transaction was finalized but before
-	/// its row was updated; the launch pass settles it and recovery stops
-	/// without waiting for a head.
-	#[test]
-	fn a_ledger_settled_by_the_first_pass_costs_one_pass() {
-		let fixture = fixture(1);
-		fixture.heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
-
-		block_on(fixture.engine.run_until_settled()).unwrap();
-
-		assert_eq!(passes(&fixture), 1);
-	}
-
-	#[test]
-	fn one_pass_per_head_until_nothing_is_live() {
-		let fixture = fixture(3);
-		let running = run_in_background(&fixture.engine);
-		wait_until(|| passes(&fixture) == 1, "the first pass runs at once");
-
-		fixture.heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
-		wait_until(|| passes(&fixture) == 2, "a finalized head runs a pass");
-		fixture.heads.unbounded_send(Ok(HeadEvent::Finalized(block(132)))).unwrap();
-
-		assert_eq!(running.join().unwrap(), Ok(()));
-		assert_eq!(passes(&fixture), 3);
-	}
-
-	/// Pre-finality success is read at the best head, so a new best block can
-	/// decide a transaction several blocks before finality does.
-	#[test]
-	fn a_best_head_drives_a_pass() {
-		let fixture = fixture(2);
-		let running = run_in_background(&fixture.engine);
-		wait_until(|| passes(&fixture) == 1, "the first pass runs at once");
-
-		fixture.heads.unbounded_send(Ok(HeadEvent::Best(block(141)))).unwrap();
-
-		assert_eq!(running.join().unwrap(), Ok(()));
-		assert_eq!(passes(&fixture), 2);
-	}
-
-	/// A released watch hands its transaction back without waiting a block.
-	#[test]
-	fn a_nudge_drives_a_pass() {
-		let fixture = fixture(2);
-		let running = run_in_background(&fixture.engine);
-		wait_until(|| passes(&fixture) == 1, "the first pass runs at once");
-
-		fixture.engine.recovery_wakes.wake();
-
-		assert_eq!(running.join().unwrap(), Ok(()));
-		assert_eq!(passes(&fixture), 2);
-	}
-
-	/// An error item is one missed head; the subscription goes on.
-	#[test]
-	fn a_failed_head_read_is_skipped() {
-		let fixture = fixture(2);
-		let running = run_in_background(&fixture.engine);
-		wait_until(|| passes(&fixture) == 1, "the first pass runs at once");
-
-		fixture
-			.heads
-			.unbounded_send(Err(RuntimeFailure::host_failure("head", "glitch")))
-			.unwrap();
-		fixture.heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
-
-		assert_eq!(running.join().unwrap(), Ok(()));
-		assert_eq!(passes(&fixture), 2);
-	}
-
-	/// The app went to background and the node connection closed. Without heads
-	/// nothing would drive the next pass, so the loop fails and the host
-	/// retries it.
-	#[test]
-	fn a_head_subscription_that_ends_fails_the_loop() {
-		let fixture = fixture(usize::MAX);
-		let running = run_in_background(&fixture.engine);
-		wait_until(|| passes(&fixture) == 1, "the first pass runs at once");
-
-		drop(fixture.heads);
-
-		assert!(matches!(
-			running.join().unwrap(),
-			Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-		));
-	}
-
-	/// Sorts before [`GENESIS`], so the fake chain hands it the first
-	/// scripted head stream.
-	const OTHER_GENESIS: H256 = H256([0x01; 32]);
-
-	/// One chain's node connection closed while a transaction on another
-	/// chain was still waiting for its verdict. The healthy chain keeps
-	/// recovery running until it settles; the host then retries for the
-	/// lost one.
-	#[test]
-	fn a_lost_chain_does_not_stop_recovery_on_another_chain() {
-		let chain = FakeChain::new(130, 140);
-		let _other_heads = chain.script_heads();
-		let lost_heads = chain.script_heads();
-		let other_oracle = CountingOracle::new(OTHER_GENESIS, 2);
-		let registry = DurableRegistry::new()
-			.with_domain(DomainId::new("lost"), CountingOracle::new(GENESIS, usize::MAX))
-			.with_domain(DomainId::new("other"), other_oracle.clone());
-		let (_dir, engine, _timer) = engine_with(&chain, registry);
-		insert(&engine.db, &DomainId::new("lost"), extrinsic(1, 100, 64));
-		let other = insert(&engine.db, &DomainId::new("other"), extrinsic(2, 100, 64));
-		let running = run_in_background(&engine);
-		wait_until(
-			|| other_oracle.opened.load(Ordering::SeqCst) == 1,
-			"the first pass runs at once",
-		);
-
-		drop(lost_heads);
-
-		assert!(matches!(
-			running.join().unwrap(),
-			Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-		));
-		assert_eq!(
-			block_on(engine.status(other)).unwrap(),
-			Some(DurableTxStatus::FinalizedSuccess { at: None })
-		);
-	}
-
-	/// A chain whose node connection closed has nothing waiting on it, so
-	/// recovery has nothing to retry there.
-	#[test]
-	fn a_lost_chain_with_nothing_live_does_not_fail_recovery() {
-		let chain = FakeChain::new(130, 140);
-		let _other_heads = chain.script_heads();
-		let lost_heads = chain.script_heads();
-		let other_oracle = CountingOracle::new(OTHER_GENESIS, 2);
-		let registry = DurableRegistry::new()
-			.with_domain(DomainId::new("lost"), CountingOracle::new(GENESIS, usize::MAX))
-			.with_domain(DomainId::new("other"), other_oracle.clone());
-		let (_dir, engine, _timer) = engine_with(&chain, registry);
-		insert(&engine.db, &DomainId::new("other"), extrinsic(2, 100, 64));
-		let running = run_in_background(&engine);
-		wait_until(
-			|| other_oracle.opened.load(Ordering::SeqCst) == 1,
-			"the first pass runs at once",
-		);
-
-		drop(lost_heads);
-
-		assert_eq!(running.join().unwrap(), Ok(()));
-	}
-
-	#[test]
-	fn a_head_subscription_that_cannot_open_fails_the_loop() {
-		let chain = FakeChain::new(130, 140);
-		let (_dir, engine, _timer) = engine_with(
-			&chain,
-			DurableRegistry::new().with_domain(
-				test_domain(),
-				Arc::new(crate::durable::oracle::Unobservable(GENESIS)),
-			),
-		);
-		insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
-
-		assert!(matches!(
-			block_on(engine.run_until_settled()),
-			Err(RecoveryError::HeadsLost { .. })
-		));
-	}
-
-	/// Abandoning live transactions because the ledger could not be read once
-	/// is far worse than one more pass.
-	#[test]
-	fn an_unreadable_ledger_counts_as_live() {
-		let fixture = fixture(1);
-		block_on(fixture.engine.db.close()).unwrap();
-
-		assert_eq!(
-			block_on(fixture.engine.after_pass(&LostChains::default())),
-			ControlFlow::Continue(())
-		);
-	}
-
-	/// Nothing could decide a domain without an oracle, so its rows must not
-	/// keep recovery running.
-	#[test]
-	fn live_rows_no_oracle_can_decide_do_not_keep_recovery_running() {
-		let chain = FakeChain::new(130, 140);
-		chain.script_heads();
-		let (_dir, engine, _timer) = engine_with(
-			&chain,
-			DurableRegistry::new().with_domain(
-				test_domain(),
-				Arc::new(crate::durable::oracle::Unobservable(GENESIS)),
-			),
-		);
-		insert(&engine.db, &DomainId::new("orphan"), extrinsic(1, 100, 64));
-
-		let running = run_in_background(&engine);
-
-		wait_until(|| running.is_finished(), "recovery returns");
-		assert_eq!(running.join().unwrap(), Ok(()));
-	}
-
-	/// The device is offline at launch with nothing live. Recovery must finish
-	/// rather than fail on a head subscription it never needed, or the host
-	/// would retry it forever.
-	#[test]
-	fn a_settled_ledger_needs_no_head_subscription() {
-		let chain = FakeChain::new(130, 140);
-		let (_dir, engine, _timer) = engine_with(
-			&chain,
-			DurableRegistry::new().with_domain(
-				test_domain(),
-				Arc::new(crate::durable::oracle::Unobservable(GENESIS)),
-			),
-		);
-
-		assert_eq!(block_on(engine.run_until_settled()), Ok(()));
-	}
-}
+mod tests;

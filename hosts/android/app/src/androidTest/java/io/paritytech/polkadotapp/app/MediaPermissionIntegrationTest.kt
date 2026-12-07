@@ -12,15 +12,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
-import uniffi.truapi.HostRuntimeConfig
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LocalhostBridgeBootstrap
-import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ProductExecutionKind
 import io.parity.truapi.TrUAPIHostRuntime
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.FixedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIBootstrapInstaller
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIStack
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ProductWebChromeClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,11 +30,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
-import uniffi.truapi.RemotePermission
-import uniffi.truapi.RemotePermissionRequest
+import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
+import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ExecutableKind
+import uniffi.truapi.ProductId
+import uniffi.truapi.RemotePermission
+import uniffi.truapi.RemotePermissionRequest
 import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -55,39 +56,39 @@ class MediaPermissionIntegrationTest {
         for (permission in listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, permission)
         }
+        val testSdk = instrumentation.context.assets.open("truapi-test-sdk.js").bufferedReader().use { it.readText() }
         val bridge = PermissionBridge()
         val reports = Reports()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val productId = ProductId.parse("media.paseo").getOrThrow()
         val config = HostRuntimeConfig(
             hostName = "Media isolation test",
-            peopleChainGenesisHash = ByteArray(32),
-            bulletinChainGenesisHash = ByteArray(32),
-            assetHubChainGenesisHash = ByteArray(32),
-            networkSuffix = "paseo",
+            stack = TrUAPIStack.PREVIEWNET.bundled(context),
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
         TrUAPIHostRuntime(bridge, config).use { runtime ->
             runBlocking {
                 for (capability in listOf(HostDevicePermissionRequest.CAMERA, HostDevicePermissionRequest.MICROPHONE)) {
                     runtime.setPermissionAuthorizationStatus(
-                        "media.paseo", PermissionAuthorizationRequest.Device(capability),
+                        productId, PermissionAuthorizationRequest.Device(capability),
                         PermissionAuthorizationStatus.AUTHORIZED,
                     )
                 }
                 runtime.setPermissionAuthorizationStatus(
-                    "media.paseo",
+                    productId,
                     PermissionAuthorizationRequest.Remote(RemotePermissionRequest(RemotePermission.WebRtc)),
                     PermissionAuthorizationStatus.AUTHORIZED,
                 )
             }
-            runtime.openProductExecution(bridge, ProductExecutionConfig("media.paseo", ProductExecutionKind.APP)).use { execution ->
+            runtime.openProductExecution(bridge, ProductExecutionConfig(productId, ExecutableKind.APP)).use { execution ->
                 val endpoint = execution.startWsBridge()
                 lateinit var webView: WebView
                 instrumentation.runOnMainSync {
                     webView = WebView(context)
                     webView.settings.javaScriptEnabled = true
-                    val chrome = ProductWebChromeClient(unused(), unused(), "Media test",
-                        FixedProductId(ProductId.fromStoredValue("media.paseo")), scope, null)
+                    val chrome = ProductWebChromeClient(
+                        unused(), unused(), "Media test", FixedProductId(productId), scope, null,
+                    )
                     webView.webChromeClient = chrome
                     var nativeDenied = false
                     chrome.onPermissionRequest(object : PermissionRequest() {
@@ -102,8 +103,11 @@ class MediaPermissionIntegrationTest {
                         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
                             WebResourceResponse("text/html", "UTF-8", PAGE.byteInputStream())
                     }
-                    TrUAPIBootstrapInstaller(context).installerFor(setOf("http://localhost"))(
-                        LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token),
+                    TrUAPIBootstrapInstaller(context).installerFor(
+                        setOf("http://localhost"),
+                        "media-permission-test",
+                    )(
+                        LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token) + "\n" + testSdk,
                     )(webView)
                     webView.loadUrl("http://localhost/")
                 }
@@ -123,7 +127,6 @@ class MediaPermissionIntegrationTest {
     }
 
     private class PermissionBridge : HostBridge {
-        override fun permissionAuthorizationsChanged(productId: String) = Unit
         override val storage: HostStorage = unused()
         override val coreStorage = object : HostCoreStorage {
             override val storageIdentifier = "media-isolation-${UUID.randomUUID()}"

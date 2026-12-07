@@ -5,8 +5,7 @@ import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.EncryptedHostCoreStorage
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.PermissionAuthorizationChanges
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductTrUAPIHostBridge
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia.NativeMediaConsent
@@ -20,6 +19,7 @@ import kotlinx.coroutines.withContext
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
+import uniffi.truapi.ProductId
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -27,7 +27,7 @@ data class NativeMediaPermissionStatus(
     val request: PermissionAuthorizationRequest,
     val granted: Boolean,
     val ownerAccountId: Long,
-    val productId: String,
+    val productId: ProductId,
     val runtimeGeneration: Long,
 )
 
@@ -38,10 +38,11 @@ class NativeMediaPermissions @Inject constructor(
     private val accounts: AccountRepository,
     private val runtimeProvider: TrUAPIHostRuntimeProvider,
     private val bridgeFactory: ProductTrUAPIHostBridge.Factory,
+    private val permissionChanges: PermissionAuthorizationChanges,
 ) {
     fun observeMediaPermissions(product: ProductId): Flow<List<NativeMediaPermissionStatus>> = flow {
         runtimeProvider.runtime().getOrThrow()
-        emitAll(combine(EncryptedHostCoreStorage.storageChanges, runtimeProvider.sessionRevision) { _, _ ->
+        emitAll(combine(permissionChanges.observe(product), runtimeProvider.sessionRevision) { _, _ ->
             withPermissionAdmin(product) { execution ->
                 runtimeProvider.withSessionMutation {
                     val owner = accounts.getWalletAccount().id
@@ -54,7 +55,7 @@ class NativeMediaPermissions @Inject constructor(
                     requests.map { request ->
                         NativeMediaPermissionStatus(request,
                             execution.permissionAuthorizationStatus(request) == PermissionAuthorizationStatus.AUTHORIZED,
-                            owner, product.value, runtimeProvider.sessionRevision.value)
+                            owner, product, runtimeProvider.sessionRevision.value)
                     }
                 }
             }
@@ -67,7 +68,7 @@ class NativeMediaPermissions @Inject constructor(
             val request = permission.request
             val granted = if (permission.granted) false else when (request) {
                 is PermissionAuthorizationRequest.Calling ->
-                    NativeMediaConsent.calling(context, product.value, request.network, request.account)
+                    NativeMediaConsent.calling(context, product.value)
                 is PermissionAuthorizationRequest.Device -> NativeMediaConsent.device(context, product.value,
                     when (request.v1) {
                         HostDevicePermissionRequest.CAMERA -> Manifest.permission.CAMERA
@@ -90,7 +91,7 @@ class NativeMediaPermissions @Inject constructor(
     }
 
     private suspend fun checkScope(product: ProductId, permission: NativeMediaPermissionStatus, execution: TrUAPIProductExecution) {
-        check(product.value == permission.productId &&
+        check(product == permission.productId &&
             runtimeProvider.sessionOwner == permission.ownerAccountId &&
             accounts.getWalletAccount().id == permission.ownerAccountId &&
             runtimeProvider.sessionRevision.value == permission.runtimeGeneration) { "Wallet session changed" }

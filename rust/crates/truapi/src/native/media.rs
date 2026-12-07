@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use futures::stream::{BoxStream, StreamExt};
 use truapi::v01;
 
-use crate::platform::{ProductContext, async_trait};
+use async_trait::async_trait;
+use crate::platform::ProductContext;
 
 /// Finite, redacted failures on the trusted native Media bridge.
 #[derive(Debug, Clone, Copy, thiserror::Error, uniffi::Error)]
@@ -278,9 +279,17 @@ impl From<v01::MediaPictureKind> for NativeMediaPictureKind {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum NativeMediaPictureSource {
     /// Self-preview uses the same isolated compositor as remote pictures.
-    Local { picture: NativeMediaPictureKind },
+    Local {
+        /// Capture track shown in the preview.
+        picture: NativeMediaPictureKind,
+    },
     /// Picture belonging to an owned participant in this session.
-    Remote { participant_id: Vec<u8>, picture: NativeMediaPictureKind },
+    Remote {
+        /// Owner of the remote track.
+        participant_id: Vec<u8>,
+        /// Track shown in the remote picture.
+        picture: NativeMediaPictureKind,
+    },
 }
 
 impl From<v01::MediaPictureSource> for NativeMediaPictureSource {
@@ -441,15 +450,24 @@ pub enum NativeMediaDomainError {
     /// No runtime listener has an initial snapshot enqueued.
     SubscriptionRequired,
     /// Live endpoint capacity would be exceeded before any signaling.
-    CapacityExceeded { limit: u16 },
+    CapacityExceeded {
+        /// Maximum live endpoint count.
+        limit: u16,
+    },
     /// Mutation is invalid or superseded by a newer admitted intent.
     InvalidState,
     /// Invalid surface set, including conflicting reuse of a layout revision.
     InvalidSurface,
     /// Submitted viewport transform is no longer current.
-    StaleViewport { current_revision: u64 },
+    StaleViewport {
+        /// Host's latest viewport revision.
+        current_revision: u64,
+    },
     /// Submitted layout revision predates the committed or queued layout.
-    StaleLayout { current_revision: u64 },
+    StaleLayout {
+        /// Latest committed or queued layout revision.
+        current_revision: u64,
+    },
     /// No authorized rendering attachment is available.
     SurfaceUnavailable,
     /// A required capture device is currently unavailable.
@@ -467,7 +485,10 @@ pub enum NativeMediaDomainError {
     /// Cancellation tombstone prevents the mutation from acting.
     OperationCancelled,
     /// A finite runtime budget would be exceeded before effects begin.
-    ResourceExhausted { resource: NativeMediaResource },
+    ResourceExhausted {
+        /// Capacity exhausted by the requested operation.
+        resource: NativeMediaResource,
+    },
 }
 
 impl From<NativeMediaDomainError> for v01::HostMediaError {
@@ -506,7 +527,10 @@ pub enum NativeMediaOperationFailure {
     /// User or authority denied the operation.
     Denied,
     /// Bounded Media domain failure.
-    Domain { error: NativeMediaDomainError },
+    Domain {
+        /// Product-safe reason for the failed operation.
+        error: NativeMediaDomainError,
+    },
     /// Host failure without a diagnostic string.
     HostFailure,
 }
@@ -525,7 +549,12 @@ impl From<NativeMediaOperationFailure> for v01::MediaOperationFailure {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum NativeMediaConsentRequest {
     /// Calling under the immutable active authority.
-    Calling { network: Vec<u8>, account: Vec<u8> },
+    Calling {
+        /// Authenticated network genesis hash.
+        network: Vec<u8>,
+        /// Authority-derived product account public key.
+        account: Vec<u8>,
+    },
     /// Host-owned microphone capture, not raw product capture.
     Microphone,
     /// Host-owned camera capture, not raw product capture.
@@ -577,6 +606,7 @@ impl From<NativeMediaDescriptionKind> for crate::platform::MediaDescriptionKind 
 pub struct NativeMediaDescription {
     /// Negotiation role of this description.
     pub kind: NativeMediaDescriptionKind,
+    /// Host-private session description.
     #[debug("<redacted>")]
     pub sdp: String,
 }
@@ -596,8 +626,10 @@ impl From<NativeMediaDescription> for crate::platform::MediaDescription {
 /// Native mirror of [`crate::platform::MediaIceCandidate`].
 #[derive(derive_more::Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NativeMediaIceCandidate {
+    /// Host-private transport candidate.
     #[debug("<redacted>")]
     pub candidate: String,
+    /// Identifier of the owning media section, if supplied.
     #[debug("<redacted>")]
     pub mid: Option<String>,
     /// Optional media section index.
@@ -622,31 +654,88 @@ pub enum NativeMediaBackendCommand {
     /// Prepare a local session and authorized capture with a trusted pending
     /// indicator. Returns `Done`; does not attach/send tracks, create peers,
     /// or publish committed state before `CommitOperation`.
-    OpenSession { session_id: Vec<u8>, operation_id: Vec<u8>, tracks: NativeMediaLocalTracks },
+    OpenSession {
+        /// Newly admitted session.
+        session_id: Vec<u8>,
+        /// Operation that owns the prepared capture.
+        operation_id: Vec<u8>,
+        /// Complete capture intent.
+        tracks: NativeMediaLocalTracks,
+    },
     /// Prepare replacement capture without attaching/sending the new tracks
     /// or publishing committed state. Returns `Done`. A newer revision
     /// supersedes uncommitted work; failed or cancelled acquisition preserves
     /// the last committed intent until `CommitOperation`.
-    SetTracks { session_id: Vec<u8>, operation_id: Vec<u8>, intent_revision: u64, tracks: NativeMediaLocalTracks },
+    SetTracks {
+        /// Session replacing its capture intent.
+        session_id: Vec<u8>,
+        /// Operation that owns the prepared replacement.
+        operation_id: Vec<u8>,
+        /// Revision fencing older track work.
+        intent_revision: u64,
+        /// Complete replacement capture intent.
+        tracks: NativeMediaLocalTracks,
+    },
     /// Cancel pending picker/device work, drop prepared capture, and stop
     /// late-acquired resources. The core dispatches this only if cancellation
     /// won before its commit decision; it must not undo committed state.
-    CancelOperation { operation_id: Vec<u8> },
+    CancelOperation {
+        /// Pending operation to release.
+        operation_id: Vec<u8>,
+    },
     /// Stop capture/sending, clear surfaces, and release session resources.
     /// Cleanup is idempotent and must not ask permission or allocate quota.
-    CloseSession { session_id: Vec<u8> },
+    CloseSession {
+        /// Session whose resources should be released.
+        session_id: Vec<u8>,
+    },
     /// Create one participant's connection; local descriptions/candidates are
     /// returned through the trusted event stream, never through product frames.
-    CreatePeer { session_id: Vec<u8>, participant_id: Vec<u8>, offerer: bool },
+    CreatePeer {
+        /// Session the peer belongs to.
+        session_id: Vec<u8>,
+        /// Participant whose transport is opened.
+        participant_id: Vec<u8>,
+        /// Whether the local endpoint starts negotiation.
+        offerer: bool,
+    },
     /// Apply a description delivered by core-authenticated signaling.
-    ApplyDescription { session_id: Vec<u8>, participant_id: Vec<u8>, description: NativeMediaDescription },
+    ApplyDescription {
+        /// Session the peer belongs to.
+        session_id: Vec<u8>,
+        /// Participant who authored the description.
+        participant_id: Vec<u8>,
+        /// Host-private remote description.
+        description: NativeMediaDescription,
+    },
     /// Apply a candidate delivered by core-authenticated signaling.
-    AddIceCandidate { session_id: Vec<u8>, participant_id: Vec<u8>, candidate: NativeMediaIceCandidate },
+    AddIceCandidate {
+        /// Session the peer belongs to.
+        session_id: Vec<u8>,
+        /// Participant who authored the candidate.
+        participant_id: Vec<u8>,
+        /// Host-private remote candidate.
+        candidate: NativeMediaIceCandidate,
+    },
     /// Idempotently close and release one participant's connection.
-    RemovePeer { session_id: Vec<u8>, participant_id: Vec<u8> },
+    RemovePeer {
+        /// Session the peer belongs to.
+        session_id: Vec<u8>,
+        /// Participant whose transport is retired.
+        participant_id: Vec<u8>,
+    },
     /// Atomically replace this session's pictures for the current viewport.
     /// An empty list clears its surfaces; no product-readable frame is returned.
-    SetSurfaces { session_id: Vec<u8>, viewport_revision: u64, layout_revision: u64, surfaces: Vec<NativeMediaSurface> },
+    SetSurfaces {
+        /// Session whose surfaces are replaced.
+        session_id: Vec<u8>,
+        /// Viewport transform expected by this layout.
+        viewport_revision: u64,
+        /// Revision fencing older layouts.
+        layout_revision: u64,
+        /// Complete replacement surface list.
+        surfaces: Vec<NativeMediaSurface>,
+    },
     /// Idempotently release every resource owned by this product runtime and
     /// fence all late work so it cannot recreate capture, peers, or surfaces.
     CloseRuntime,
@@ -654,11 +743,19 @@ pub enum NativeMediaBackendCommand {
     /// tracks, and return `LocalState`. The core records its commit decision
     /// before dispatch; later cancellation waits for the committed/failed
     /// outcome and must never report the operation as cancelled.
-    CommitOperation { operation_id: Vec<u8> },
+    CommitOperation {
+        /// Operation whose capture was prepared and accepted.
+        operation_id: Vec<u8>,
+    },
     /// Present an operation-scoped trusted consent prompt only when the core
     /// has no stored decision. CancelOperation/CloseRuntime must dismiss it;
     /// a late answer must never prepare capture or write a permission grant.
-    RequestConsent { operation_id: Vec<u8>, request: NativeMediaConsentRequest },
+    RequestConsent {
+        /// Pending operation that owns the prompt.
+        operation_id: Vec<u8>,
+        /// Capability to present to the user.
+        request: NativeMediaConsentRequest,
+    },
 }
 
 impl From<crate::platform::MediaBackendCommand> for NativeMediaBackendCommand {
@@ -768,24 +865,73 @@ impl From<NativeMediaRevocationSource> for crate::platform::MediaRevocationSourc
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum NativeMediaBackendEvent {
     /// Current host rendering attachment; `None` also clears its surfaces.
-    ViewportChanged { viewport: Option<NativeMediaViewport> },
+    ViewportChanged {
+        /// Replacement rendering attachment, if any.
+        viewport: Option<NativeMediaViewport>,
+    },
     /// Observed capture state, fenced by the accepted track intent revision.
-    LocalStateChanged { session_id: Vec<u8>, intent_revision: u64, state: NativeMediaLocalState },
+    LocalStateChanged {
+        /// Session reporting capture state.
+        session_id: Vec<u8>,
+        /// Intent revision associated with the observation.
+        intent_revision: u64,
+        /// Observed camera, microphone and screen capture state.
+        state: NativeMediaLocalState,
+    },
     /// Observed connectivity, not inferred media quality.
-    PeerStateChanged { session_id: Vec<u8>, participant_id: Vec<u8>, state: NativeMediaBackendPeerState },
+    PeerStateChanged {
+        /// Session receiving the observation.
+        session_id: Vec<u8>,
+        /// Participant whose transport changed.
+        participant_id: Vec<u8>,
+        /// Observed transport state.
+        state: NativeMediaBackendPeerState,
+    },
     /// Observed remote track availability.
-    RemoteStateChanged { session_id: Vec<u8>, participant_id: Vec<u8>, state: NativeMediaRemoteState },
+    RemoteStateChanged {
+        /// Session receiving the observation.
+        session_id: Vec<u8>,
+        /// Participant whose tracks changed.
+        participant_id: Vec<u8>,
+        /// Observed remote track availability.
+        state: NativeMediaRemoteState,
+    },
     /// Locally generated description for authenticated signaling.
-    Description { session_id: Vec<u8>, participant_id: Vec<u8>, description: NativeMediaDescription },
+    Description {
+        /// Session negotiating the description.
+        session_id: Vec<u8>,
+        /// Remote participant the description is intended for.
+        participant_id: Vec<u8>,
+        /// Host-private local description.
+        description: NativeMediaDescription,
+    },
     /// Locally generated candidate for authenticated signaling.
-    IceCandidate { session_id: Vec<u8>, participant_id: Vec<u8>, candidate: NativeMediaIceCandidate },
+    IceCandidate {
+        /// Session gathering the candidate.
+        session_id: Vec<u8>,
+        /// Remote participant the candidate is intended for.
+        participant_id: Vec<u8>,
+        /// Host-private local candidate.
+        candidate: NativeMediaIceCandidate,
+    },
     /// Trusted screen-stop control invalidated prior pending screen intent.
-    ScreenStopped { session_id: Vec<u8> },
+    ScreenStopped {
+        /// Session whose screen capture was stopped.
+        session_id: Vec<u8>,
+    },
     /// Trusted host hangup control ended the session.
-    HostEnded { session_id: Vec<u8> },
+    HostEnded {
+        /// Session ended through the host's controls.
+        session_id: Vec<u8>,
+    },
     /// End affected sessions without silently downgrading capture. Only an
     /// explicit product-setting withdrawal changes the persisted core grant.
-    PermissionRevoked { permission: NativeMediaRevokedPermission, source: NativeMediaRevocationSource },
+    PermissionRevoked {
+        /// Capability that was withdrawn.
+        permission: NativeMediaRevokedPermission,
+        /// Whether the product setting or OS permission changed.
+        source: NativeMediaRevocationSource,
+    },
 }
 
 impl TryFrom<NativeMediaBackendEvent> for crate::platform::MediaBackendEvent {
@@ -832,7 +978,10 @@ pub enum NativeMediaBackendResponse {
     /// Command completed without publishing new committed capture state.
     Done,
     /// Accepted capture intent's currently observed device state.
-    LocalState { state: NativeMediaLocalState },
+    LocalState {
+        /// Observed state of the accepted capture intent.
+        state: NativeMediaLocalState,
+    },
     /// Expected refusal or domain failure. Unexpected callback errors remain
     /// [`NativeMediaError`] and are sanitized to `HostFailure` by the core.
     Rejected {

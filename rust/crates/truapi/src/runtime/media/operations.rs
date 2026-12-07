@@ -508,7 +508,7 @@ impl MediaService {
             if self.services.media_permission_revision() != revision { return Err(CallError::Denied); }
             // A genuine product answer cannot turn OS withdrawal into a stored
             // product refusal, nor overwrite a concurrent settings decision.
-            if self.permissions_service().authorization_status(request).await.map_err(|_| host_failure())?
+            if self.permissions_service().media_authorization_status(request).await.map_err(|_| host_failure())?
                 != PermissionAuthorizationStatus::NotDetermined { return Err(CallError::Denied); }
             self.operation_window(id, false)?;
             if self.services.media_permission_revision() != revision { return Err(CallError::Denied); }
@@ -530,7 +530,7 @@ impl MediaService {
     async fn read_permissions(&self, requirements: &[(PermissionAuthorizationRequest, MediaConsentRequest)]) -> Result<()> {
         let service = self.permissions_service();
         for (request, _) in requirements {
-            if service.authorization_status(request).await.map_err(|_| host_failure())? != PermissionAuthorizationStatus::Authorized {
+            if service.media_authorization_status(request).await.map_err(|_| host_failure())? != PermissionAuthorizationStatus::Authorized {
                 return Err(CallError::Denied);
             }
         }

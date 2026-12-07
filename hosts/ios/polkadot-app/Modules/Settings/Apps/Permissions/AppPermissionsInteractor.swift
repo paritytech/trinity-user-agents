@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import Products
 
@@ -59,11 +60,11 @@ extension AppPermissionsInteractor: AppPermissionsInteractorInputProtocol {
             }
         }
         mediaSubscriptionTask = Task { [weak self, productId] in
-            let updates = NotificationCenter.default.notifications(named: TrUAPIMediaPermissionSettings.didChange)
+            let updates = NotificationCenter.default.notifications(named: .productPermissionAuthorizationsChanged)
             await self?.refreshMediaPermissions()
             for await update in updates {
                 guard !Task.isCancelled else { return }
-                if update.userInfo?["productId"] as? String == productId {
+                if update.object as? ProductId == productId {
                     await self?.refreshMediaPermissions()
                 }
             }

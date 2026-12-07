@@ -17,13 +17,13 @@ fun TrUAPIConfirmation.Prompt.toUiState(): TrUAPIConfirmationUiState = when (thi
 
     is TrUAPIConfirmation.AccountAlias -> build(
         RCommon.string.truapi_confirm_title_account_alias,
-        detail(RCommon.string.truapi_confirm_label_context, proofContext),
+        detail(RCommon.string.truapi_confirm_label_context, proofContext.value),
         detail(RCommon.string.truapi_confirm_label_ring, ring),
     )
 
     is TrUAPIConfirmation.CreateProof -> build(
         RCommon.string.truapi_confirm_title_create_proof,
-        detail(RCommon.string.truapi_confirm_label_context, proofContext),
+        detail(RCommon.string.truapi_confirm_label_context, proofContext.value),
         detail(RCommon.string.truapi_confirm_label_ring, ring),
         detail(RCommon.string.truapi_confirm_label_message_size, "$messageSize"),
     )
@@ -58,7 +58,7 @@ fun TrUAPIConfirmation.Prompt.toUiState(): TrUAPIConfirmationUiState = when (thi
 
     is TrUAPIConfirmation.AccountAccess -> build(
         RCommon.string.truapi_confirm_title_account_access,
-        detail(RCommon.string.truapi_confirm_label_target_product, targetProductId),
+        detail(RCommon.string.truapi_confirm_label_target_product, targetProductId.value),
     )
 
     is TrUAPIConfirmation.ProductSubtree -> build(
@@ -66,22 +66,27 @@ fun TrUAPIConfirmation.Prompt.toUiState(): TrUAPIConfirmationUiState = when (thi
     )
     is TrUAPIConfirmation.Calling -> build(
         RCommon.string.truapi_confirm_title_calling,
-        detail(RCommon.string.truapi_confirm_label_chain, network),
-        detail(RCommon.string.truapi_confirm_label_signer, account),
     )
-    is TrUAPIConfirmation.ChatAuthority -> build(
-        RCommon.string.truapi_confirm_title_chat_authority,
-        detailRes(RCommon.string.truapi_confirm_label_request, RCommon.string.truapi_confirm_chat_authority_details),
+
+    is TrUAPIConfirmation.NftPurseDrain -> build(
+        RCommon.string.truapi_confirm_title_nft_purse_drain,
+        detail(RCommon.string.truapi_confirm_label_nft_from_purse, "$fromPurse"),
+        ownerProductId?.let { detail(RCommon.string.truapi_confirm_label_nft_owner, it.value) }
+            ?: detailRes(RCommon.string.truapi_confirm_label_nft_owner, RCommon.string.truapi_confirm_value_nft_owner_you),
+        detail(RCommon.string.truapi_confirm_label_nft_item_count, "$itemCount"),
+        destination.toDetail(),
     )
-    is TrUAPIConfirmation.MainPurseChatPayment -> build(
-        RCommon.string.truapi_confirm_title_main_purse_payment,
-        detail(RCommon.string.truapi_confirm_label_recipient, recipient),
-        detail(RCommon.string.truapi_confirm_label_amount_cents, amountCents.toString()),
-        detail(RCommon.string.truapi_confirm_label_max_debit_cents, maxDebitCents.toString()),
-        detail(RCommon.string.truapi_confirm_label_chain, chain),
-        detail(RCommon.string.truapi_confirm_label_asset_instance, assetInstance),
-        detail(RCommon.string.truapi_confirm_label_operation, operationId),
-    )
+}
+
+private fun TrUAPIConfirmation.NftPurseDrain.Destination.toDetail() = when (this) {
+    is TrUAPIConfirmation.NftPurseDrain.Destination.Purse ->
+        detail(RCommon.string.truapi_confirm_label_nft_to_purse, "$purse")
+    is TrUAPIConfirmation.NftPurseDrain.Destination.ExternalKey ->
+        detail(RCommon.string.truapi_confirm_label_nft_to_key, keyHex)
+    TrUAPIConfirmation.NftPurseDrain.Destination.Cheque ->
+        detailRes(RCommon.string.truapi_confirm_label_nft_to, RCommon.string.truapi_confirm_value_nft_cheque)
+    TrUAPIConfirmation.NftPurseDrain.Destination.Refund ->
+        detailRes(RCommon.string.truapi_confirm_label_nft_to, RCommon.string.truapi_confirm_value_nft_refund)
 }
 
 private fun TrUAPIConfirmation.Prompt.build(

@@ -16,12 +16,17 @@
 //!   WebSocket dialing), which declines `wss`, so those bootnodes are reached through the loopback
 //!   TLS tunnels in `wss_tunnel`; on `wasm32` it runs on a vendored browser platform (JS event
 //!   loop, browser `WebSocket`, which speaks TLS itself). `EmbeddedChainProvider::lifecycle`
-//!   reports its sync progress per chain.
-//! - `networks` feature — a bundled catalog so `connect(genesis_hash)` resolves the whole network
-//!   (relay wiring + statement placement included) from the genesis hash alone, with no prior
-//!   registration.
+//!   reports its sync progress per chain. A provider built with a `LightStack` runs the chains of a
+//!   Trinity stack descriptor from the light specs the host fetched, each checked against the
+//!   descriptor before it is loaded.
+//! - `networks` feature — a bundled catalog: `add_network` registers a whole network by name, and a
+//!   provider built with `catalog()` resolves any bundled network from its genesis hash.
 //! - `js` feature — a JavaScript-facing API (the `js` module) on `wasm32`, so web hosts can consume
 //!   the provider directly without a Rust caller.
+//!
+//! On native targets every `wss` connection, to a remote node or a light-client bootnode, checks
+//! the server certificate against the webpki roots compiled into the crate, not the operating
+//! system's trust store. On `wasm32` the browser checks it.
 
 // The `uniffi` feature pulls in UniFFI's generated scaffolding, which contains
 // `unsafe` extern-"C" glue; scope the allowance to that feature so every other
@@ -57,7 +62,15 @@ pub mod platform;
 #[cfg(any(feature = "ws", feature = "smoldot"))]
 mod provider;
 #[cfg(feature = "smoldot")]
+mod stack;
+#[cfg(feature = "smoldot")]
 mod storage;
+#[cfg(all(test, feature = "smoldot"))]
+mod test_specs;
+#[cfg(all(test, feature = "smoldot"))]
+mod test_stack;
+#[cfg(all(any(feature = "ws", feature = "smoldot"), not(target_arch = "wasm32")))]
+mod tls;
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
 mod ws;
 #[cfg(all(feature = "ws", target_arch = "wasm32"))]
@@ -70,7 +83,7 @@ mod wss_tunnel;
 pub use config::ChainSource;
 #[cfg(feature = "smoldot")]
 pub use config::LightClientBuilder;
-#[cfg(all(feature = "smoldot", target_arch = "wasm32"))]
+#[cfg(feature = "smoldot")]
 pub use connection_types::ConnectionTypes;
 pub use error::ProviderError;
 #[cfg(feature = "smoldot")]
@@ -79,6 +92,8 @@ pub use lifecycle::{ChainHealth, ChainLifecycle, ChainPhase, StallReason};
 pub use networks::{NetworkChains, known_networks};
 #[cfg(any(feature = "ws", feature = "smoldot"))]
 pub use provider::{EmbeddedChainProvider, EmbeddedChainProviderBuilder};
+#[cfg(feature = "smoldot")]
+pub use stack::{LightSpecSource, LightStack};
 #[cfg(feature = "smoldot")]
 pub use storage::{StorageClient, StorageClientError};
 

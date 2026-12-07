@@ -4,191 +4,187 @@ pub use spawner::test_spawner;
 use futures::stream::{self, BoxStream};
 use parity_scale_codec::Encode;
 use truapi::{
-    frame::ProtocolMessage,
-    platform::{
-    AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, Features, HostInfo,
+	ProductId,
+	platform::{
+		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, Features, HostInfo,
     JsonRpcConnection, LocaleHost, NativeChatFileExportRequest, NativeChatFilePickRequest,
     NativeChatFilesHost, NativeChatPickedFile, Navigation, Notifications, PairingHostConfig,
     Permissions, PlatformInfo, PreimageHost, ProductContext, ProductOperations, ProductStorage,
-    ProviderError, ThemeHost, UserConfirmation, UserConfirmationReview,
-    },
-    v01,
+		ProviderError, ThemeHost, UserConfirmation, UserConfirmationReview,
+	},
+	v01,
 };
 
 /// Runtime configuration shared by integration tests.
 pub fn test_runtime_config() -> (PairingHostConfig, ProductContext) {
-    (
-        PairingHostConfig::new(
-            HostInfo {
-                name: "Polkadot Web".to_string(),
-                icon: Some("https://dot.li/dotli.png".to_string()),
-                version: None,
-                platform: truapi::latest::HostPlatform::Web,
-            },
-            PlatformInfo::default(),
-            [0xa2; 32],
-            [0xbb; 32],
-            [0xcc; 32],
-            "polkadotapp".to_string(),
-        )
-        .expect("test host runtime config is valid"),
-        ProductContext::new("dotli.dot".to_string()).expect("test product context is valid"),
-    )
+	(
+		PairingHostConfig::new(
+			HostInfo {
+				name: "Polkadot Web".to_string(),
+				icon: Some("https://dot.li/dotli.png".to_string()),
+				version: None,
+				platform: truapi::latest::HostPlatform::Web,
+			},
+			PlatformInfo::default(),
+			truapi::platform::mock::mock_stack([0xa2; 32], [0xbb; 32], [0xcc; 32]),
+			"polkadotapp".to_string(),
+		)
+		.expect("test host runtime config is valid"),
+		ProductContext::new(ProductId::for_test("dotli.paseo")),
+	)
 }
 
 /// Platform stub whose callbacks return fixed no-op values, enough for
 /// wire-shape tests that only inspect emitted frames.
 #[derive(Default)]
 pub struct WireShapePlatform {
-    core_storage: parking_lot::Mutex<std::collections::HashMap<Vec<u8>, Vec<u8>>>,
-    storage_changes: parking_lot::Mutex<Vec<CoreStorageKey>>,
+	core_storage: parking_lot::Mutex<std::collections::HashMap<Vec<u8>, Vec<u8>>>,
+	storage_changes: parking_lot::Mutex<Vec<CoreStorageKey>>,
 }
 
-#[truapi::platform::async_trait]
+#[async_trait::async_trait]
 impl ProductStorage for WireShapePlatform {
-    async fn read(&self, _key: String) -> Result<Option<Vec<u8>>, v01::HostLocalStorageReadError> {
-        Err(v01::HostLocalStorageReadError::Full)
-    }
-    async fn write(
-        &self,
-        _key: String,
-        _value: Vec<u8>,
-    ) -> Result<(), v01::HostLocalStorageReadError> {
-        Ok(())
-    }
-    async fn clear(&self, _key: String) -> Result<(), v01::HostLocalStorageReadError> {
-        Ok(())
-    }
-    fn subscribe_storage(
-        &self,
-        _key: String,
-    ) -> BoxStream<'static, Result<v01::HostLocalStorageChangeItem, v01::GenericError>> {
-        Box::pin(stream::empty())
-    }
+	async fn read(&self, _key: String) -> Result<Option<Vec<u8>>, v01::HostLocalStorageReadError> {
+		Err(v01::HostLocalStorageReadError::Full)
+	}
+	async fn write(
+		&self,
+		_key: String,
+		_value: Vec<u8>,
+	) -> Result<(), v01::HostLocalStorageReadError> {
+		Ok(())
+	}
+	async fn clear(&self, _key: String) -> Result<(), v01::HostLocalStorageReadError> {
+		Ok(())
+	}
+	async fn clear_product(
+		&self,
+		_product_id: ProductId,
+	) -> Result<(), v01::HostLocalStorageReadError> {
+		Ok(())
+	}
+	fn subscribe_storage(
+		&self,
+		_key: String,
+	) -> BoxStream<'static, Result<v01::HostLocalStorageChangeItem, v01::GenericError>> {
+		Box::pin(stream::empty())
+	}
 }
 
-#[truapi::platform::async_trait]
+#[async_trait::async_trait]
 impl ProductOperations for WireShapePlatform {
-    async fn begin_operation(
-        &self,
-        _product: &ProductContext,
-        _label: String,
-    ) -> Result<v01::HostWorkerBeginOperationResponse, v01::HostWorkerOperationError> {
-        Ok(v01::HostWorkerBeginOperationResponse { id: 1 })
-    }
-    async fn end_operation(
-        &self,
-        _product: &ProductContext,
-        _id: u32,
-    ) -> Result<(), v01::HostWorkerOperationError> {
-        Ok(())
-    }
+	async fn begin_operation(
+		&self,
+		_product: &ProductContext,
+		_label: String,
+	) -> Result<v01::HostWorkerBeginOperationResponse, v01::HostWorkerOperationError> {
+		Ok(v01::HostWorkerBeginOperationResponse { id: 1 })
+	}
+	async fn end_operation(
+		&self,
+		_product: &ProductContext,
+		_id: u32,
+	) -> Result<(), v01::HostWorkerOperationError> {
+		Ok(())
+	}
 }
 
-#[truapi::platform::async_trait]
+#[async_trait::async_trait]
 impl Navigation for WireShapePlatform {
-    async fn navigate_to(&self, _url: String) -> Result<(), v01::HostNavigateToError> {
-        Ok(())
-    }
+	async fn navigate_to(&self, _url: String) -> Result<(), v01::HostNavigateToError> {
+		Ok(())
+	}
 }
 
-#[truapi::platform::async_trait]
+#[async_trait::async_trait]
 impl Notifications for WireShapePlatform {
-    async fn push_notification(
-        &self,
-        _notification: v01::HostPushNotificationRequest,
-    ) -> Result<v01::HostPushNotificationResponse, v01::GenericError> {
-        Ok(v01::HostPushNotificationResponse { id: 0 })
-    }
+	async fn push_notification(
+		&self,
+		_notification: truapi::latest::HostPushNotificationRequest,
+	) -> Result<truapi::latest::HostPushNotificationResponse, truapi::latest::GenericError> {
+		Ok(truapi::latest::HostPushNotificationResponse { id: 0 })
+	}
 
-    async fn cancel_notification(&self, _id: u32) -> Result<(), v01::GenericError> {
-        Ok(())
-    }
+	async fn cancel_notification(&self, _id: u32) -> Result<(), v01::GenericError> {
+		Ok(())
+	}
 }
 
-#[truapi::platform::async_trait]
+#[async_trait::async_trait]
 impl Permissions for WireShapePlatform {
-    async fn device_permission(
-        &self,
-        _product: &ProductContext,
-        _request: v01::HostDevicePermissionRequest,
-    ) -> Result<truapi::platform::PermissionDecision, v01::GenericError> {
-        Ok(truapi::platform::PermissionDecision::AllowAlways)
-    }
-    async fn remote_permission(
-        &self,
-        _product: &ProductContext,
-        _request: v01::RemotePermissionRequest,
-    ) -> Result<truapi::platform::PermissionDecision, v01::GenericError> {
-        Ok(truapi::platform::PermissionDecision::AllowAlways)
-    }
+	async fn device_permission(
+		&self,
+		_product: &ProductContext,
+		_request: v01::HostDevicePermissionRequest,
+	) -> Result<truapi::platform::PermissionDecision, v01::GenericError> {
+		Ok(truapi::platform::PermissionDecision::AllowAlways)
+	}
+	async fn remote_permission(
+		&self,
+		_product: &ProductContext,
+		_request: v01::RemotePermissionRequest,
+	) -> Result<truapi::platform::PermissionDecision, v01::GenericError> {
+		Ok(truapi::platform::PermissionDecision::AllowAlways)
+	}
 }
 
-#[truapi::platform::async_trait]
-impl Features for WireShapePlatform {
-    async fn feature_supported(
-        &self,
-        _request: v01::HostFeatureSupportedRequest,
-    ) -> Result<v01::HostFeatureSupportedResponse, v01::GenericError> {
-        Ok(v01::HostFeatureSupportedResponse { supported: true })
-    }
+impl truapi::platform::ExtrinsicVersionHost for WireShapePlatform {}
 
-    async fn supported_chains(&self) -> Result<truapi::platform::HostChainSet, v01::GenericError> {
-        Ok(truapi::platform::HostChainSet {
-            network: "paseo".to_string(),
-            chains: vec![truapi::platform::HostChainEntry {
-                identifier: v01::ChainIdentifier::AssetHub,
-                genesis_hash: [0xaa; 32],
-            }],
-        })
-    }
+#[async_trait::async_trait]
+impl Features for WireShapePlatform {
+	async fn feature_supported(
+		&self,
+		_request: v01::HostFeatureSupportedRequest,
+	) -> Result<v01::HostFeatureSupportedResponse, v01::GenericError> {
+		Ok(v01::HostFeatureSupportedResponse { supported: true })
+	}
 }
 
 struct DeadConnection;
 
 impl JsonRpcConnection for DeadConnection {
-    fn send(&self, _request: String) {}
-    fn responses(&self) -> BoxStream<'static, String> {
-        Box::pin(stream::empty())
-    }
-    fn close(&self) {}
+	fn send(&self, _request: String) {}
+	fn responses(&self) -> BoxStream<'static, String> {
+		Box::pin(stream::empty())
+	}
+	fn close(&self) {}
 }
 
-#[truapi::platform::async_trait]
+#[async_trait::async_trait]
 impl ChainProvider for WireShapePlatform {
-    async fn connect(
-        &self,
-        _genesis_hash: [u8; 32],
-    ) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
-        Ok(Box::new(DeadConnection))
-    }
+	async fn connect(
+		&self,
+		_genesis_hash: [u8; 32],
+	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
+		Ok(Box::new(DeadConnection))
+	}
 }
 
-#[truapi::platform::async_trait]
+#[async_trait::async_trait]
 impl truapi::platform::HopProvider for WireShapePlatform {}
 
 impl AuthPresenter for WireShapePlatform {}
 
-#[truapi::platform::async_trait]
+#[async_trait::async_trait]
 impl CoreStorage for WireShapePlatform {
-    async fn read_core_storage(
-        &self,
+	async fn read_core_storage(
+		&self,
         key: CoreStorageKey,
-    ) -> Result<Option<Vec<u8>>, v01::GenericError> {
+	) -> Result<Option<Vec<u8>>, v01::GenericError> {
         Ok(self.core_storage.lock().get(&key.encode()).cloned())
-    }
-    async fn write_core_storage(
-        &self,
+	}
+	async fn write_core_storage(
+		&self,
         key: CoreStorageKey,
         value: Vec<u8>,
-    ) -> Result<(), v01::GenericError> {
+	) -> Result<(), v01::GenericError> {
         self.core_storage.lock().insert(key.encode(), value);
-        Ok(())
-    }
+		Ok(())
+	}
     async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), v01::GenericError> {
         self.core_storage.lock().remove(&key.encode());
-        Ok(())
-    }
+		Ok(())
+	}
 
     async fn compare_exchange_core_storage(
         &self,
@@ -203,6 +199,7 @@ impl CoreStorage for WireShapePlatform {
             return Ok(false);
         }
         storage.insert(encoded, replacement);
+        drop(storage);
         if notify_on_success {
             self.core_storage_changed(key);
         }
@@ -214,40 +211,39 @@ impl CoreStorage for WireShapePlatform {
     }
 }
 
-#[truapi::platform::async_trait]
+#[async_trait::async_trait]
 impl UserConfirmation for WireShapePlatform {
-    async fn confirm_user_action(
-        &self,
-        _review: UserConfirmationReview,
-    ) -> Result<bool, v01::GenericError> {
-        Ok(false)
-    }
+	async fn confirm_user_action(
+		&self,
+		_review: UserConfirmationReview,
+	) -> Result<bool, v01::GenericError> {
+		Ok(false)
+	}
 }
 
 impl ThemeHost for WireShapePlatform {
-    fn subscribe_theme(
-        &self,
-    ) -> BoxStream<'static, Result<v01::HostThemeSubscribeItem, v01::GenericError>> {
-        Box::pin(stream::empty())
-    }
+	fn subscribe_theme(
+		&self,
+	) -> BoxStream<'static, Result<v01::HostThemeSubscribeItem, v01::GenericError>> {
+		Box::pin(stream::empty())
+	}
 }
 
 impl LocaleHost for WireShapePlatform {
-    fn subscribe_locale(
-        &self,
-    ) -> BoxStream<'static, Result<truapi::latest::HostLocaleSubscribeItem, v01::GenericError>>
-    {
-        Box::pin(stream::empty())
-    }
+	fn subscribe_locale(
+		&self,
+	) -> BoxStream<'static, Result<truapi::latest::HostLocaleSubscribeItem, v01::GenericError>> {
+		Box::pin(stream::empty())
+	}
 }
 
 impl PreimageHost for WireShapePlatform {
-    fn lookup_preimage(
-        &self,
-        _key: Vec<u8>,
-    ) -> BoxStream<'static, Result<Option<Vec<u8>>, v01::GenericError>> {
-        Box::pin(stream::empty())
-    }
+	fn lookup_preimage(
+		&self,
+		_key: [u8; 32],
+	) -> BoxStream<'static, Result<Option<Vec<u8>>, v01::GenericError>> {
+		Box::pin(stream::empty())
+	}
 }
 
 fn unavailable_chat_files<T>() -> Result<T, v01::GenericError> {
@@ -256,7 +252,7 @@ fn unavailable_chat_files<T>() -> Result<T, v01::GenericError> {
     })
 }
 
-#[truapi::platform::async_trait]
+#[async_trait::async_trait]
 impl NativeChatFilesHost for WireShapePlatform {
     async fn pick_chat_files(
         &self,

@@ -6,9 +6,7 @@ mod tests;
 
 use super::*;
 use std::collections::BTreeSet;
-use truapi::v01::{
-    HostPaymentTopUpError as TopUpError, HostPaymentTopUpRequest, PaymentTopUpSource,
-};
+use crate::runtime::{authority::WalletTopUpError as TopUpError, native_chat::TopUpSource};
 
 pub(super) const OPERATION_MAGIC: &[u8; 4] = b"HCT1";
 const MAX_SOURCES: usize = 4096;
@@ -39,36 +37,9 @@ impl WalletCoinage {
         self: &Arc<Self>,
         context: &NativeChatContext,
         product_id: &str,
-        request: HostPaymentTopUpRequest,
+        source: TopUpSource,
     ) -> Result<(), TopUpError> {
-        // Wrap all incoming secret material before any early return or suspension.
-        let keys = match request.source {
-            PaymentTopUpSource::Coins {
-                sr25519_secret_keys,
-            } => Zeroizing::new(sr25519_secret_keys),
-            PaymentTopUpSource::PrivateKey {
-                mut sr25519_secret_key,
-            } => {
-                sr25519_secret_key.zeroize();
-                return Err(TopUpError::InvalidSource);
-            }
-            PaymentTopUpSource::ProductAccount { .. } => return Err(TopUpError::InvalidSource),
-        };
-        if request
-            .into
-            .is_some_and(|purse| purse != truapi::v01::MAIN_PURSE)
-        {
-            return Err(TopUpError::Unknown {
-                reason: "unsupported top-up purse".into(),
-            });
-        }
-        if product_id.is_empty()
-            || product_id.len() > 1024
-            || keys.is_empty()
-            || keys.len() > MAX_SOURCES
-        {
-            return Err(TopUpError::InvalidSource);
-        }
+        let TopUpSource { amount, keys } = source;
         let memo = TransferMemo {
             entries: keys.iter().copied().map(MemoEntry).collect(),
             total_value: 0,
@@ -80,7 +51,7 @@ impl WalletCoinage {
         let context = context.clone();
         let product_id = product_id.to_owned();
         let (tx, rx) = futures::channel::oneshot::channel();
-        (context.services.spawner.clone())(Box::pin(async move {
+        context.services.spawner.clone().spawn(async move {
             let result = wallet
                 .top_up_once(&context, &product_id, memo, public)
                 .await;
@@ -88,14 +59,14 @@ impl WalletCoinage {
             // result, so closing and reopening the wallet never conflicts.
             drop(wallet);
             let _ = tx.send(result);
-        }));
+        });
         let credited = rx
             .await
             .map_err(|_| top_up_error(Error::StorageUnavailable))?
             .map_err(top_up_error)?;
         if credited == 0 {
             Err(TopUpError::InsufficientFunds)
-        } else if request.amount > credited {
+        } else if amount > credited {
             Err(TopUpError::PartialPayment { credited })
         } else {
             Ok(())
@@ -313,11 +284,11 @@ impl WalletCoinage {
         let wallet = self.clone();
         let context = context.clone();
         let (tx, rx) = futures::channel::oneshot::channel();
-        (context.services.spawner.clone())(Box::pin(async move {
+        context.services.spawner.clone().spawn(async move {
             let result = wallet.reconcile_top_ups_once(&context).await;
             drop(wallet);
             let _ = tx.send(result);
-        }));
+        });
         rx.await.map_err(|_| Error::StorageUnavailable)?
     }
 

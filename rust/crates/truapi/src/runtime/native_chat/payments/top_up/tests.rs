@@ -2,6 +2,7 @@
 use super::super::tests::{context, source};
 use super::*;
 use crate::test_support::StubPlatform;
+use truapi::{latest::HostPaymentTopUpRequest, v01::PaymentTopUpSource};
 use futures::executor::block_on;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,7 +19,13 @@ fn request(entries: &[MemoEntry], amount: u128) -> HostPaymentTopUpRequest {
         source: PaymentTopUpSource::Coins {
             sr25519_secret_keys: entries.iter().map(|entry| entry.0).collect(),
         },
+        id: [1; 32],
+        funding: None,
     }
+}
+
+fn claim_source(entries: &[MemoEntry], amount: u128) -> TopUpSource {
+    TopUpSource::new(request(entries, amount)).unwrap()
 }
 
 fn offline_context() -> NativeChatContext {
@@ -40,30 +47,25 @@ fn top_up_rejects_duplicate_invalid_and_over_limit_sources_before_custody() {
             vec![MemoEntry([255; 64])],
             vec![key; MAX_SOURCES + 1],
         ] {
-            assert_eq!(
-                wallet
-                    .top_up(&context, "chat.dot", request(&entries, 0))
-                    .await,
-                Err(TopUpError::InvalidSource)
-            );
+            let result = match TopUpSource::new(request(&entries, 0)) {
+                Ok(source) => wallet.top_up(&context, "chat.dot", source).await,
+                Err(error) => Err(error),
+            };
+            assert_eq!(result, Err(TopUpError::InvalidSource));
         }
         let mut unsupported = request(&[source(40)], 0);
         unsupported.into = Some(7);
-        assert!(matches!(
-            wallet.top_up(&context, "chat.dot", unsupported).await,
-            Err(TopUpError::Unknown { .. })
-        ));
+        assert_eq!(TopUpSource::new(unsupported).err(), Some(TopUpError::InvalidSource));
         let unsupported = HostPaymentTopUpRequest {
             into: None,
             amount: 1,
             source: PaymentTopUpSource::PrivateKey {
                 sr25519_secret_key: source(40).0,
             },
+            id: [1; 32],
+            funding: None,
         };
-        assert_eq!(
-            wallet.top_up(&context, "chat.dot", unsupported).await,
-            Err(TopUpError::InvalidSource)
-        );
+        assert_eq!(TopUpSource::new(unsupported).err(), Some(TopUpError::InvalidSource));
         assert!(wallet.store.list_operations().await.unwrap().is_empty());
         assert_eq!(
             wallet.store.current_index(IndexKind::Coin).await.unwrap(),
@@ -83,13 +85,11 @@ fn top_up_caller_drop_keeps_owned_custody_and_reordered_offline_retry() {
         caller_context.services = crate::runtime::services::RuntimeServices::new(
             context.services.platform.clone(),
             context.services.host_info.clone(),
-            [2; 32],
-            [3; 32],
-            [4; 32],
-            Arc::new(move |job| capture.lock().push(job)),
+            context.services.stack().clone(),
+            crate::Spawner::with_test_scheduler(move |job| capture.lock().push(job)),
         );
         let entries = vec![source(41), source(42)];
-        let mut call = Box::pin(wallet.top_up(&caller_context, "chat.dot", request(&entries, 0)));
+        let mut call = Box::pin(wallet.top_up(&caller_context, "chat.dot", claim_source(&entries, 0)));
         assert!(futures::poll!(call.as_mut()).is_pending());
         drop(call);
         let job = queued.lock().pop().unwrap();
@@ -103,7 +103,7 @@ fn top_up_caller_drop_keeps_owned_custody_and_reordered_offline_retry() {
         let reversed = vec![entries[1].clone(), entries[0].clone()];
         assert!(matches!(
             wallet
-                .top_up(&context, "chat.dot", request(&reversed, 80))
+                .top_up(&context, "chat.dot", claim_source(&reversed, 80))
                 .await,
             Err(TopUpError::Unknown { .. })
         ));
@@ -176,7 +176,7 @@ fn claimer(
     chain: Arc<AmbiguousChain>,
 ) -> ExternalSecretClaimService {
     ExternalSecretClaimService::new(
-        &context.entropy,
+        context.entropy.secret_bytes(),
         Arc::new(CoinAllocator::new(wallet.store.clone())),
         wallet.store.clone(),
         wallet.store.clone(),
@@ -288,29 +288,30 @@ fn top_up_ambiguous_retry_preserves_plan_and_credit_across_restart() {
         let entries = vec![memo.entries[1].clone(), memo.entries[0].clone()];
         assert_eq!(
             wallet
-                .top_up(&context, "chat.dot", request(&entries, 80))
+                .top_up(&context, "chat.dot", claim_source(&entries, 80))
                 .await,
             Err(TopUpError::PartialPayment { credited: 60 })
         );
         assert_eq!(
             wallet
-                .top_up(&context, "chat.dot", request(&entries, 60))
+                .top_up(&context, "chat.dot", claim_source(&entries, 60))
                 .await,
             Ok(())
         );
         let mut all = request(&entries, 0);
         all.into = Some(truapi::v01::MAIN_PURSE);
+        let all = TopUpSource::new(all).unwrap();
         assert_eq!(wallet.top_up(&context, "chat.dot", all).await, Ok(()));
         let overlap = vec![entries[0].clone(), source(45)];
         assert_eq!(
             wallet
-                .top_up(&context, "chat.dot", request(&overlap, 0))
+                .top_up(&context, "chat.dot", claim_source(&overlap, 0))
                 .await,
             Err(TopUpError::InvalidSource)
         );
         assert_eq!(
             wallet
-                .top_up(&context, "other.dot", request(&entries, 0))
+                .top_up(&context, "other.dot", claim_source(&entries, 0))
                 .await,
             Err(TopUpError::InvalidSource)
         );
@@ -387,13 +388,13 @@ fn top_up_reports_coins_spent_elsewhere_as_partial_or_insufficient() {
         assert_eq!(chain.transfers.load(Ordering::SeqCst), 1);
         assert_eq!(
             wallet
-                .top_up(&context, "chat.dot", request(&partial.entries, 60))
+                .top_up(&context, "chat.dot", claim_source(&partial.entries, 60))
                 .await,
             Err(TopUpError::PartialPayment { credited: 20 })
         );
         assert_eq!(
             wallet
-                .top_up(&context, "chat.dot", request(&empty.entries, 20))
+                .top_up(&context, "chat.dot", claim_source(&empty.entries, 20))
                 .await,
             Err(TopUpError::InsufficientFunds)
         );
@@ -546,7 +547,7 @@ fn top_up_reuses_legacy_incoming_custody_through_finality() {
         );
         assert_eq!(
             wallet
-                .top_up(&context, "chat.dot", request(&memo.entries, 0))
+                .top_up(&context, "chat.dot", claim_source(&memo.entries, 0))
                 .await,
             Ok(())
         );
@@ -575,15 +576,14 @@ fn wallet_recovery_without_existing_purse_does_not_activate_allocator_or_chat() 
         context.services = crate::runtime::services::RuntimeServices::new(
             platform.clone(),
             context.services.host_info.clone(),
-            [2; 32],
-            [3; 32],
-            [4; 32],
-            Arc::new(move |job| capture.lock().push(job)),
+            context.services.stack().clone(),
+            crate::Spawner::with_test_scheduler(move |job| capture.lock().push(job)),
         );
         let registry = crate::runtime::native_chat::NativeChatRegistry::default();
 
         // A wallet unlock alone has neither product metadata nor Chat grants.
         // Drive the actual worker, rather than calling the purse directly.
+        let session = context.session.clone();
         registry.resume_wallet_recovery(context);
         let mut worker = queued
             .lock()
@@ -608,6 +608,6 @@ fn wallet_recovery_without_existing_purse_does_not_activate_allocator_or_chat() 
         );
         assert!(platform.chat_authority_reviews.lock().is_empty());
         assert!(queued.lock().is_empty());
-        registry.release();
+        registry.stop_session(&session);
     });
 }

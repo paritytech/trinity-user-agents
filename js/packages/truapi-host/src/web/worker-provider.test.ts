@@ -1,3 +1,4 @@
+import { asProductId, type ProductId } from "@parity/truapi";
 import { afterEach, describe, expect, it, jest } from "bun:test";
 import { err, ok } from "neverthrow";
 
@@ -28,6 +29,7 @@ import {
   NativeChatFilePickRequest,
   NativeCoinageRequest,
   NativeCoinageResponse,
+  PermissionAuthorizationRequest,
   ProductContext,
 } from "../generated/host-callbacks.js";
 import type {
@@ -129,15 +131,10 @@ async function readySigningRuntime(worker: FakeWorker) {
   const runtimePromise = createWebWorkerSigningHostRuntime(
     asWorker(worker),
     makeHostCallbacks(),
-    {
-      hostConfig: {
-        ...hostConfigFromRuntimeConfig(runtimeConfig()),
-        networkSuffix: "paseo",
-      },
-    },
+    { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
   );
   worker.emit({ kind: "loaded" });
-  worker.emit({ kind: "ready" });
+  worker.emit({ kind: "ready", networkSuffix: "paseo" });
   return runtimePromise;
 }
 async function readyProvider(worker: FakeWorker, options: ReadyOptions = {}) {
@@ -183,13 +180,13 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const runtime = await runtimePromise;
     const old = await finishProviderReady(
       worker,
-      runtime.createProvider({ productId: "test.dot" }, callbacks("old")),
+      runtime.createProvider({ productId: asProductId("test.dot") }, callbacks("old")),
     );
     const oldId = lastMessageOfKind(worker, "createCore").coreId;
     const replacement = await finishProviderReady(
       worker,
       runtime.createProvider(
-        { productId: "test.dot" },
+        { productId: asProductId("test.dot") },
         callbacks("replacement"),
       ),
     );
@@ -232,7 +229,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect((await notify(replacementId)).ok).toBe(false);
     replacement.dispose();
     const failed = runtime.createProvider(
-      { productId: "test.dot" },
+      { productId: asProductId("test.dot") },
       callbacks("failed"),
     );
     const failedId = lastMessageOfKind(worker, "createCore").coreId;
@@ -296,7 +293,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect(createCore).toEqual({
       kind: "createCore",
       coreId: 1,
-      product: { productId: "dotli.dot" },
+      product: { productId: asProductId("dotli.dot") },
     });
     worker.emit({ kind: "coreReady", coreId: 1 });
     const provider = await providerPromise;
@@ -307,10 +304,8 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("activates a browser-local signing session in the worker", async () => {
     const worker = new FakeWorker();
-    const hostConfig = {
-      ...hostConfigFromRuntimeConfig(runtimeConfig()),
-      networkSuffix: "paseo",
-    } satisfies CreateWebWorkerSigningHostRuntimeOptions["hostConfig"];
+    const hostConfig: CreateWebWorkerSigningHostRuntimeOptions["hostConfig"] =
+      hostConfigFromRuntimeConfig(runtimeConfig());
     const runtimePromise = createWebWorkerSigningHostRuntime(
       asWorker(worker),
       makeHostCallbacks(),
@@ -323,7 +318,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       hostConfig,
       role: "signing",
     });
-    worker.emit({ kind: "ready" });
+    worker.emit({ kind: "ready", networkSuffix: "paseo" });
     const runtime = await runtimePromise;
 
     const secret = new Uint8Array(32).fill(7);
@@ -447,7 +442,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     void createWebWorkerPairingHostRuntime(
       asWorker(worker),
       makeHostCallbacks({
-        chat: { createChatRoom: async () => ({ status: "New" }) },
+        chat: { createChatRoom: async () => "New" },
       }),
       { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
     );
@@ -514,10 +509,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
         },
       }),
       {
-        hostConfig: {
-          ...hostConfigFromRuntimeConfig(runtimeConfig()),
-          networkSuffix: "paseo",
-        },
+        hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()),
       },
     );
     worker.emit({ kind: "loaded" });
@@ -563,10 +555,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       asWorker(worker),
       makeHostCallbacks(),
       {
-        hostConfig: {
-          ...hostConfigFromRuntimeConfig(runtimeConfig()),
-          networkSuffix: "paseo",
-        },
+        hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()),
       },
     );
     worker.emit({ kind: "loaded" });
@@ -577,7 +566,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     let productWalletCalls = 0;
     try {
       const providerPromise = runtime.createProvider(
-        { productId: "chat.dot" },
+        { productId: asProductId("chat.dot") },
         makeHostCallbacks({
           coinageWallet: {
             nativeCoinage: async () => {
@@ -633,10 +622,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
         },
       }),
       {
-        hostConfig: {
-          ...hostConfigFromRuntimeConfig(runtimeConfig()),
-          networkSuffix: "paseo",
-        },
+        hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()),
       },
     );
     worker.emit({ kind: "loaded" });
@@ -646,7 +632,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const runtime = await runtimePromise;
     let productWalletCalls = 0;
     const providerPromise = runtime.createProvider(
-      { productId: "chat.dot" },
+      { productId: asProductId("chat.dot") },
       makeHostCallbacks({
         coinageWallet: {
           nativeCoinage: async () => {
@@ -720,7 +706,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       expect(failure.error).not.toContain("bearer material");
       // Recreating product execution callbacks after failure keeps the runtime owner.
       const recreatedProvider = runtime.createProvider(
-        { productId: "chat.dot" },
+        { productId: asProductId("chat.dot") },
         makeHostCallbacks(),
       );
       const productCapabilities = lastMessageOfKind(worker, "createCore")
@@ -782,7 +768,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const worker = new FakeWorker();
     const runtime = await readyRuntime(worker);
     const providerPromise = runtime.createProvider(
-      { productId: "dim2.dot" },
+      { productId: asProductId("dim2.dot") },
       makeHostCallbacks({
         game: {
           scheduleGameReminder: async () => {},
@@ -798,6 +784,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       game: true,
       identityBackend: false,
       coinageWallet: false,
+      scanner: false,
       media: false,
     });
     const provider = await finishProviderReady(worker, providerPromise);
@@ -819,18 +806,22 @@ describe("createWebWorkerPairingHostRuntime", () => {
     worker.emit({ kind: "ready" });
     const runtime = await runtimePromise;
 
-    const firstPromise = runtime.createProvider({ productId: "first.dot" });
-    const secondPromise = runtime.createProvider({ productId: "second.dot" });
+    const firstPromise = runtime.createProvider({
+      productId: asProductId("first.dot"),
+    });
+    const secondPromise = runtime.createProvider({
+      productId: asProductId("second.dot"),
+    });
 
     expect(worker.messages.at(-2)).toEqual({
       kind: "createCore",
       coreId: 1,
-      product: { productId: "first.dot" },
+      product: { productId: asProductId("first.dot") },
     });
     expect(worker.messages.at(-1)).toEqual({
       kind: "createCore",
       coreId: 2,
-      product: { productId: "second.dot" },
+      product: { productId: asProductId("second.dot") },
     });
 
     worker.emit({ kind: "coreReady", coreId: 1 });
@@ -883,7 +874,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect(createCore).toEqual({
       kind: "createCore",
       coreId: 1,
-      product: { productId: "dotli.dot", executionKind: "Worker" },
+      product: { productId: asProductId("dotli.dot"), executionKind: "Worker" },
     });
     worker.emit({ kind: "coreReady", coreId: 1 });
     (await providerPromise).dispose();
@@ -1100,7 +1091,10 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const provider = await finishProviderReady(worker, providerPromise);
 
     const keyBytes = new Uint8Array(32).fill(0x31);
-    const pending = provider.getProductSubtreePublicKey("myapp.dot", 5000);
+    const pending = provider.getProductSubtreePublicKey(
+      asProductId("myapp.dot"),
+      5000,
+    );
     const msg = worker.messages.at(-1)!;
     expect(msg.kind).toBe("getProductSubtreePublicKey");
     expect(msg.productId).toBe("myapp.dot");
@@ -1117,7 +1111,10 @@ describe("createWebWorkerPairingHostRuntime", () => {
     // A wallet that never answers ends at the deadline, and that is an error
     // rather than an absent key, so a host can tell it apart from having no
     // session at all.
-    const late = provider.getProductSubtreePublicKey("slow.dot", 1);
+    const late = provider.getProductSubtreePublicKey(
+      asProductId("slow.dot"),
+      1,
+    );
     worker.emit({
       kind: "productSubtreePublicKeyResponse",
       requestId: worker.messages.at(-1)!.requestId,
@@ -1129,7 +1126,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     provider.dispose();
   });
 
-  it("returns the device encryption key as hex and fails once disposed", async () => {
+  it("returns the device encryption key as hex, and undefined when absent", async () => {
     const worker = new FakeWorker();
     const providerPromise = createProviderFromRuntime(
       asWorker(worker),
@@ -1155,20 +1152,61 @@ describe("createWebWorkerPairingHostRuntime", () => {
     });
     expect(await pending).toBe(bytesToHex(keyBytes));
 
+    // A pairing host's key is the one its pairing proposal advertised, so
+    // without an active session there is none, and that is not an error.
+    const missing = provider.getDeviceEncryptionKey();
+    worker.emit({
+      kind: "deviceEncryptionKeyResponse",
+      requestId: lastMessageOfKind(worker, "getDeviceEncryptionKey").requestId,
+      ok: true,
+      key: undefined,
+    });
+    expect(await missing).toBeUndefined();
+
     const failing = provider.getDeviceEncryptionKey();
     worker.emit({
       kind: "deviceEncryptionKeyResponse",
-      requestId: worker.messages.at(-1)!.requestId,
+      requestId: lastMessageOfKind(worker, "getDeviceEncryptionKey").requestId,
       ok: false,
-      error: "no device key",
+      error: "runtime is not ready",
     });
-    await expect(failing).rejects.toThrow("no device key");
+    await expect(failing).rejects.toThrow("runtime is not ready");
 
-    // A key has no safe empty value, so a closed connection rejects.
     provider.dispose();
-    await expect(provider.getDeviceEncryptionKey()).rejects.toThrow(
-      "product connection is closed",
+    expect(await provider.getDeviceEncryptionKey()).toBeUndefined();
+  });
+
+  it("refreshes only the Calling authorization for the provider's product and account", async () => {
+    const worker = new FakeWorker();
+    const runtime = await readyRuntime(worker);
+    const productId = asProductId("media.dot");
+    const provider = await finishProviderReady(
+      worker,
+      runtime.createProvider({ productId }),
     );
+    const request = {
+      tag: "Calling" as const,
+      value: {
+        network: new Uint8Array(32).fill(1),
+        account: new Uint8Array(32).fill(2),
+      },
+    };
+    try {
+      const pending = provider.refreshPermissionAuthorization(request);
+      const message = lastMessageOfKind(worker, "refreshPermissionAuthorization");
+      expect(message.productId).toBe(productId);
+      expect(PermissionAuthorizationRequest.dec(message.request)).toEqual(request);
+      worker.emit({
+        kind: "refreshPermissionAuthorizationResponse",
+        requestId: message.requestId,
+        ok: true,
+      });
+      await pending;
+      expect(indexOfKind(worker, "setPermissionAuthorizationStatus")).toBe(-1);
+    } finally {
+      provider.dispose();
+      runtime.dispose();
+    }
   });
 
   it("rejects permission changes after the product connection closes", async () => {
@@ -1299,6 +1337,46 @@ describe("createWebWorkerPairingHostRuntime", () => {
     });
 
     provider.dispose();
+  });
+
+  it("answers the worker's host calls before it is ready", async () => {
+    // Building the core reads its stack record from core storage through the
+    // host while the worker is still in init. Left unanswered until `ready`,
+    // every start would wait out the read's timeout and lose the record.
+    const worker = new FakeWorker();
+    const stackRecordKey = CoreStorageKey.enc({
+      tag: "StackRecord",
+      value: { stackId: "0xabc" },
+    });
+    const reads: unknown[] = [];
+    const runtimePromise = createWebWorkerPairingHostRuntime(
+      asWorker(worker),
+      makeHostCallbacks({
+        coreStorage: {
+          readCoreStorage: async (key) => {
+            reads.push(key);
+            return undefined;
+          },
+        },
+      }),
+      { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
+    );
+    worker.emit({ kind: "loaded" });
+
+    worker.emit({
+      kind: "callbackRequest",
+      requestId: 3,
+      name: "readCoreStorage",
+      args: [stackRecordKey],
+    });
+    await settle();
+
+    expect([
+      reads.length,
+      lastMessageOfKind(worker, "callbackResponse"),
+    ]).toEqual([1, expect.objectContaining({ requestId: 3, ok: true })]);
+    worker.emit({ kind: "ready" });
+    (await runtimePromise).dispose();
   });
 
   it("reports unknown callback requests", async () => {
@@ -1945,7 +2023,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     });
 
     const product = ProductContext.enc({
-      productId: "dotli.dot",
+      productId: asProductId("dotli.dot"),
       executionKind: "Worker",
     });
 
@@ -1981,7 +2059,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     });
 
     const product = ProductContext.enc({
-      productId: "dotli.dot",
+      productId: asProductId("dotli.dot"),
       executionKind: "Worker",
     });
     worker.emit({
@@ -2017,7 +2095,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const provider = await finishProviderReady(worker, providerPromise);
 
     const product = ProductContext.enc({
-      productId: "dotli.dot",
+      productId: asProductId("dotli.dot"),
       executionKind: "Worker",
     });
     const begin = (requestId: number) =>
@@ -2070,10 +2148,10 @@ describe("createWebWorkerPairingHostRuntime", () => {
     worker.emit({ kind: "ready" });
     const provider = await finishProviderReady(worker, providerPromise);
 
-    const productFor = (productId: string) =>
+    const productFor = (productId: ProductId) =>
       ProductContext.enc({ productId, executionKind: "Worker" });
-    const first = productFor("first.dot");
-    const second = productFor("second.dot");
+    const first = productFor(asProductId("first.dot"));
+    const second = productFor(asProductId("second.dot"));
 
     worker.emit({
       kind: "callbackRequest",
@@ -2145,6 +2223,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
     );
     worker.emit({ kind: "loaded" });
+    expect(lastMessageOfKind(worker, "init").capabilities?.media).toBe(true);
     worker.emit({ kind: "ready" });
     const runtime = await runtimePromise;
     worker.emit({
@@ -2152,7 +2231,10 @@ describe("createWebWorkerPairingHostRuntime", () => {
       subId: 8,
       name: "mediaBackendEvents",
       args: [
-        ProductContext.enc({ productId: "media.dot", executionKind: "App" }),
+        ProductContext.enc({
+          productId: asProductId("media.dot"),
+          executionKind: "App",
+        }),
         1n,
       ],
     });
@@ -2505,7 +2587,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     const runtime = await readyRuntime(worker);
     const provider = await finishProviderReady(
       worker,
-      runtime.createProvider({ productId: "dotli.dot" }),
+      runtime.createProvider({ productId: asProductId("dotli.dot") }),
     );
     const seen: WorkerDemandChange[] = [];
     runtime.subscribeWorkerDemand((change) => seen.push(change));
@@ -2517,21 +2599,23 @@ describe("createWebWorkerPairingHostRuntime", () => {
     // The demand the core's own reference caused still reaches the host.
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "dotli.dot",
+      productId: asProductId("dotli.dot"),
       wanted: true,
     });
-    expect(seen).toEqual([{ productId: "dotli.dot", wanted: true }]);
+    expect(seen).toEqual([
+      { productId: asProductId("dotli.dot"), wanted: true },
+    ]);
 
     stop();
     expect(indexOfKind(worker, "releaseWorker")).toBe(-1);
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "dotli.dot",
+      productId: asProductId("dotli.dot"),
       wanted: false,
     });
     expect(seen).toEqual([
-      { productId: "dotli.dot", wanted: true },
-      { productId: "dotli.dot", wanted: false },
+      { productId: asProductId("dotli.dot"), wanted: true },
+      { productId: asProductId("dotli.dot"), wanted: false },
     ]);
     runtime.dispose();
   });
@@ -2626,14 +2710,14 @@ describe("worker demand", () => {
     const runtime = await readyRuntime(worker);
     const seen: WorkerDemandChange[] = [];
 
-    runtime.acquireWorker("a.dot");
+    runtime.acquireWorker(asProductId("a.dot"));
     expect(worker.messages.at(-1)).toEqual({
       kind: "acquireWorker",
-      productId: "a.dot",
+      productId: asProductId("a.dot"),
     });
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "a.dot",
+      productId: asProductId("a.dot"),
       wanted: true,
     });
 
@@ -2641,35 +2725,35 @@ describe("worker demand", () => {
     const unsubscribe = runtime.subscribeWorkerDemand((change) =>
       seen.push(change),
     );
-    expect(seen).toEqual([{ productId: "a.dot", wanted: true }]);
+    expect(seen).toEqual([{ productId: asProductId("a.dot"), wanted: true }]);
 
-    runtime.acquireWorker("b.dot");
+    runtime.acquireWorker(asProductId("b.dot"));
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "b.dot",
+      productId: asProductId("b.dot"),
       wanted: true,
     });
 
-    runtime.releaseWorker("a.dot");
+    runtime.releaseWorker(asProductId("a.dot"));
     expect(worker.messages.at(-1)).toEqual({
       kind: "releaseWorker",
-      productId: "a.dot",
+      productId: asProductId("a.dot"),
     });
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "a.dot",
+      productId: asProductId("a.dot"),
       wanted: false,
     });
     expect(seen).toEqual([
-      { productId: "a.dot", wanted: true },
-      { productId: "b.dot", wanted: true },
-      { productId: "a.dot", wanted: false },
+      { productId: asProductId("a.dot"), wanted: true },
+      { productId: asProductId("b.dot"), wanted: true },
+      { productId: asProductId("a.dot"), wanted: false },
     ]);
 
     unsubscribe();
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "b.dot",
+      productId: asProductId("b.dot"),
       wanted: false,
     });
     expect(seen).toHaveLength(3);
@@ -2683,19 +2767,19 @@ describe("worker demand", () => {
     runtime.subscribeWorkerDemand((change) => seen.push(change));
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "a.dot",
+      productId: asProductId("a.dot"),
       wanted: true,
     });
 
     runtime.dispose();
     expect(seen).toEqual([
-      { productId: "a.dot", wanted: true },
-      { productId: "a.dot", wanted: false },
+      { productId: asProductId("a.dot"), wanted: true },
+      { productId: asProductId("a.dot"), wanted: false },
     ]);
 
     // Nothing is posted to a disposed worker, and a late subscriber sees nothing.
     const before = worker.messages.length;
-    runtime.acquireWorker("a.dot");
+    runtime.acquireWorker(asProductId("a.dot"));
     expect(worker.messages.length).toBe(before);
     const late: WorkerDemandChange[] = [];
     runtime.subscribeWorkerDemand((change) => late.push(change));
@@ -2710,7 +2794,7 @@ describe("worker demand", () => {
     // The worker posted this before it saw the dispose, so it lands afterwards.
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "a.dot",
+      productId: asProductId("a.dot"),
       wanted: true,
     });
 
@@ -2731,13 +2815,13 @@ describe("worker demand", () => {
 
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "a.dot",
+      productId: asProductId("a.dot"),
       wanted: true,
     });
 
     // The replay tells it the product is wanted; the delivery still running
     // must not tell it again.
-    expect(nested).toEqual([{ productId: "a.dot", wanted: true }]);
+    expect(nested).toEqual([{ productId: asProductId("a.dot"), wanted: true }]);
     runtime.dispose();
   });
 
@@ -2746,7 +2830,7 @@ describe("worker demand", () => {
     const runtime = await readyRuntime(worker);
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "a.dot",
+      productId: asProductId("a.dot"),
       wanted: true,
     });
 
@@ -2762,12 +2846,12 @@ describe("worker demand", () => {
     runtime.subscribeWorkerDemand((change) => seen.push(change));
     worker.emit({
       kind: "workerDemandChanged",
-      productId: "b.dot",
+      productId: asProductId("b.dot"),
       wanted: true,
     });
     expect(seen).toEqual([
-      { productId: "a.dot", wanted: true },
-      { productId: "b.dot", wanted: true },
+      { productId: asProductId("a.dot"), wanted: true },
+      { productId: asProductId("b.dot"), wanted: true },
     ]);
 
     unsubscribe();
@@ -2841,6 +2925,50 @@ describe("wallet allowance inspection isolation", () => {
     await identity;
     return runtime;
   }
+
+  it("accepts allowance data only for the verified stack, even after clearing a product", async () => {
+    const worker = new FakeWorker();
+    const runtime = await resolvedRuntime(worker);
+    const read = runtime.getWalletAllowanceSnapshot([]);
+    const readRequest = lastMessageOfKind(worker, "getWalletAllowanceSnapshot");
+    const cleared = runtime.clearProductState(asProductId("demo.paseo"));
+    worker.emit({
+      kind: "sessionActivationResponse",
+      requestId: lastMessageOfKind(worker, "clearProductState").requestId,
+      ok: true,
+    });
+    await cleared;
+
+    const unavailable = { status: "unavailable", reason: "unserved" };
+    const snapshot = {
+      schemaVersion: 1,
+      identityAccountId: account,
+      networkSuffix: "paseo",
+      productIds: [],
+      statementStore: unavailable,
+      pgasClaims: unavailable,
+      pgasBalances: unavailable,
+      bulletinClaims: unavailable,
+      bulletinQuotas: unavailable,
+    };
+    worker.emit({
+      kind: "walletAllowanceSnapshotResponse",
+      requestId: readRequest.requestId,
+      ok: true,
+      snapshot,
+    });
+    await expect(read).resolves.toEqual(snapshot);
+
+    const mismatched = runtime.getWalletAllowanceSnapshot([]);
+    worker.emit({
+      kind: "walletAllowanceSnapshotResponse",
+      requestId: lastMessageOfKind(worker, "getWalletAllowanceSnapshot").requestId,
+      ok: true,
+      snapshot: { ...snapshot, networkSuffix: "testnet" },
+    });
+    await expect(mismatched).rejects.toThrow("current identity");
+    runtime.dispose();
+  });
 
   it("denies wallet-wide inspection to pairing hosts", async () => {
     const pairingWorker = new FakeWorker();

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
+import { asProductId } from "@parity/truapi";
 import { Window } from "happy-dom";
 
 import type {
@@ -9,7 +10,7 @@ import type {
 import { createBrowserMediaBackend } from "./browser-media-backend.js";
 
 const product: ProductContext = {
-  productId: "media-test.dot",
+  productId: asProductId("media-test.dot"),
   executionKind: "App",
 };
 const sessionId = `0x${"01".repeat(32)}` as const;

@@ -10,13 +10,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import uniffi.truapi.HostRejection
+import uniffi.truapi.ProductId
 import uniffi.truapi.nativeDescribeCoreStorageKey
 
 /** One coordinator for every adapter in this process, including independent Rust roots. */
 internal object CoreStorageAccess {
     // Collisions only serialize unrelated slots. The bounded table never forgets a held slot lock.
     private val locks = Array(256) { Mutex() }
-    private data class Owner(val storageIdentifier: String, val group: Any, val productId: String)
+    private data class Owner(val storageIdentifier: String, val group: Any, val productId: ProductId)
     private val executions = WeakHashMap<TrUAPIProductExecution, Owner>()
     private val failures = WeakHashMap<Any, Boolean>()
     private sealed interface Notice {
@@ -61,7 +62,7 @@ internal object CoreStorageAccess {
         return locks[hash and (locks.size - 1)].withLock { operation() }
     }
 
-    fun register(execution: TrUAPIProductExecution, storageIdentifier: String, group: Any, productId: String) {
+    fun register(execution: TrUAPIProductExecution, storageIdentifier: String, group: Any, productId: ProductId) {
         synchronized(executions) { executions[execution] = Owner(storageIdentifier, group, productId) }
     }
 
@@ -89,7 +90,7 @@ internal object CoreStorageAccess {
         val targets = synchronized(executions) {
             executions.entries.filter { (execution, owner) ->
                 !execution.isClosed && owner.storageIdentifier == notice.storage.storageIdentifier &&
-                    owner.productId == productId
+                    owner.productId.value == productId
             }.map { it.key to it.value.group }.groupBy({ it.second }, { it.first })
         }
         var failed = false

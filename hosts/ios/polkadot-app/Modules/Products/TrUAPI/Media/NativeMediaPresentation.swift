@@ -138,9 +138,9 @@ final class NativeMediaPresentation: NSObject, CXProviderDelegate {
         }
     }
 
-    func confirmCalling(network: Data, account: Data) async throws -> Bool {
-        try await confirm(title: "Allow calling?", detail:
-            "Product: \(productId)\nNetwork genesis: \(network.toHex(includePrefix: true))\nAccount (sr25519): \(account.toHex(includePrefix: true))\n\nAllow this exact product, network and account to place and receive calls? Camera, microphone and screen sharing are separate choices.")
+    func confirmCalling() async throws -> Bool {
+        try await confirm(title: "Allow calls?", detail:
+            "Allow \(productId) to make and receive calls for this account? Camera, microphone and screen sharing are separate choices.")
     }
 
     func confirm(title: String, detail: String) async throws -> Bool {

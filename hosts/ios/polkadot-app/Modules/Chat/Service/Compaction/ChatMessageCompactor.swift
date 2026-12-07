@@ -11,8 +11,8 @@ final class ChatMessageCompactor: MessageCompacting, @unchecked Sendable {
 
     private let nodeProvider: HOPNodeProviding
     private let loaderFactory: HOPFileLoaderMaking
-    private let proofWallet: WalletManaging
-    private let allowanceManager: AllowanceManaging
+    private let signerProvider: AttachmentsSenderProviding
+    private let allowanceManager: any AllowanceManaging<AccountId>
     private let logger: LoggerProtocol
     private let maxAttempts: Int
     private let retryDelay: Duration
@@ -20,15 +20,15 @@ final class ChatMessageCompactor: MessageCompacting, @unchecked Sendable {
     init(
         nodeProvider: HOPNodeProviding,
         loaderFactory: HOPFileLoaderMaking,
-        proofWallet: WalletManaging,
-        allowanceManager: AllowanceManaging,
+        signerProvider: AttachmentsSenderProviding,
+        allowanceManager: any AllowanceManaging<AccountId>,
         maxAttempts: Int = 3,
         retryDelay: Duration = .seconds(2),
         logger: LoggerProtocol
     ) {
         self.nodeProvider = nodeProvider
         self.loaderFactory = loaderFactory
-        self.proofWallet = proofWallet
+        self.signerProvider = signerProvider
         self.allowanceManager = allowanceManager
         self.maxAttempts = maxAttempts
         self.retryDelay = retryDelay
@@ -60,8 +60,15 @@ private extension ChatMessageCompactor {
         let recipients = try FileRecipients(ticket: ticket)
         let loader = try loaderFactory.makeLoader(for: node)
 
+        let proofWallet = try await signerProvider.getWallet()
+
         let accountId = try proofWallet.getRawPublicKey()
-        try await allowanceManager.allocate(accountId: accountId, policy: .ignore, priority: .normal)
+        try await allowanceManager.allocate(
+            accountId: accountId,
+            policy: .ignore,
+            priority: .normal,
+            domain: .chat
+        )
 
         let sender = try SenderProofProvider(sender: proofWallet.getMultiSigner()) { [proofWallet] data in
             try proofWallet.sign(data: data)

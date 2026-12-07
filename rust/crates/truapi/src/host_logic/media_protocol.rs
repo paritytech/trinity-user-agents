@@ -16,7 +16,7 @@ use hpke::{
 use parity_scale_codec::{Compact, Decode, Encode};
 use rand_core::{OsRng, RngCore};
 use schnorrkel::{ExpansionMode, MiniSecretKey, PublicKey, Signature};
-use crate::platform::normalize_product_identifier;
+use crate::platform::ProductId;
 use zeroize::Zeroizing;
 
 /// This context cannot be reached through substrate-context raw signing.
@@ -108,14 +108,23 @@ impl MediaIdentity {
 #[derive(Clone, PartialEq, Eq, Encode, derive_more::Debug)]
 #[debug("UnsignedAdvertisement(<redacted>)")]
 pub struct UnsignedAdvertisement {
+    /// Advertisement wire format version.
     pub version: u16,
+    /// Genesis hash of the authenticated network.
     pub network: [u8; 32],
+    /// Canonical product identifier bound to the endpoint.
     pub product_id: String,
+    /// Product's authority-derived account key.
     pub account: [u8; 32],
+    /// Random identifier for this endpoint incarnation.
     pub endpoint_id: [u8; 32],
+    /// Endpoint's public key for sealed signaling packets.
     pub encryption_key: [u8; 32],
+    /// Endpoint's public verification key for signaling packets.
     pub signing_key: [u8; 32],
+    /// Issuance time, as Unix seconds.
     pub issued_at: u64,
+    /// Expiration time, as Unix seconds.
     pub expires_at: u64,
 }
 
@@ -553,8 +562,8 @@ fn validate_product(product: &str) -> Result<()> {
     if product.is_empty() || product.len() > MAX_PRODUCT_ID_BYTES {
         return Err(MediaProtocolError::InvalidProduct);
     }
-    let normalized = normalize_product_identifier(product).map_err(|_| MediaProtocolError::InvalidProduct)?;
-    if normalized != product {
+    let canonical = product.parse::<ProductId>().map_err(|_| MediaProtocolError::InvalidProduct)?;
+    if canonical.as_str() != product {
         return Err(MediaProtocolError::InvalidProduct);
     }
     Ok(())

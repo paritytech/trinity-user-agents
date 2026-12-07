@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import ChainRegistry
 import Foundation
 import Products
@@ -7,7 +8,7 @@ import Products
 /// are exercised, so the rest are inert stand-ins.
 @MainActor
 func makeChatBridgeDependencies(
-    productId: String = "test.dot"
+    productId: ProductId = try! ProductId("test.dot")
 ) -> RustProductExecutionBridge.Dependencies {
     let suiteName = "io.parity.tests.chat-bridge"
     let defaults = UserDefaults(suiteName: suiteName)!
@@ -20,8 +21,10 @@ func makeChatBridgeDependencies(
         reminderPermissionAsker: MockReminderPermissionAsker(),
         navigationRouter: MockNavigationRouter(),
         chainRegistry: MockChainRegistry(),
-        chainConnections: TrUAPIChainConnectionPool(
-            engineResolver: { _ in nil },
+        chainConnections: TrUAPIV2SpecConnectionPool(
+            chainRegistry: MockChainRegistry(),
+            applicationHandler: MockApplicationHandler(),
+            dateProvider: MockDateProvider(),
             logger: Logger.shared
         ),
         productStorage: TrUAPILocalStorage.createProductLocalStorage(

@@ -7,12 +7,12 @@ mod hop_history;
 mod native_wallet;
 
 use super::*;
-use crate::platform::CoreStorageKey;
 use crate::{
-    host_logic::statement_store::decode_verified_statement_data,
+    Spawner,
+    host_logic::{root_entropy::RootEntropy, statement_store::decode_verified_statement_data},
+    platform::{CoreStorageKey, ExecutableKind, ProductId},
     runtime::{authority::AuthoritySession, services::RuntimeServices},
-    subscription::Spawner,
-    test_support::{StubPlatform, core_storage_test_key},
+    test_support::{StubPlatform, core_storage_test_key, test_stack},
 };
 use futures::{
     executor::block_on,
@@ -42,7 +42,7 @@ impl SessionTasks {
 
     fn spawner(&self) -> Spawner {
         let tasks = self.tasks.clone();
-        Arc::new(move |future| {
+        Spawner::with_test_scheduler(move |future| {
             let (abort, registration) = AbortHandle::new_pair();
             let thread = std::thread::spawn(move || {
                 let _ = block_on(Abortable::new(future, registration));
@@ -102,7 +102,7 @@ impl Fixture {
         let tasks = SessionTasks::new();
         let live = tasks.live.clone();
         let context = NativeChatContext {
-            services: RuntimeServices::with_chat_platform(
+            services: RuntimeServices::with_wallet(
                 platform.clone(),
                 crate::platform::HostInfo {
                     name: "Native actor test".into(),
@@ -110,12 +110,12 @@ impl Fixture {
                     version: None,
                     platform: HostPlatform::Unknown,
                 },
-                [2; 32],
-                [3; 32],
-                [4; 32],
+                test_stack("dot", [2; 32], [3; 32], [4; 32]),
                 tasks.spawner(),
                 None,
+                None,
                 native_wallet,
+                None,
             ),
             session: AuthoritySession {
                 public_key: [1; 32],
@@ -124,10 +124,10 @@ impl Fixture {
                 full_username: None,
                 validation_id: vec![1],
             },
-            entropy: Zeroizing::new(vec![0x44; 16]),
+            entropy: Arc::new(RootEntropy::new([0x44; 16])),
             session_valid: Arc::new(move || live.load(Ordering::Acquire)),
             chat_session_granted: Arc::new(|_| false),
-            network_suffix: "test".into(),
+            network_suffix: "dot".into(),
             genesis_hash: [2; 32],
             coinage_instance_id: None,
         };
@@ -489,10 +489,9 @@ async fn set_product_grants(
     use crate::host_internal::permissions::PermissionsService;
     use crate::platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus};
     let product = crate::platform::ProductContext::new_with_execution(
-        product.to_owned(),
-        crate::platform::ProductExecutionKind::Worker,
-    )
-    .expect("test product id is valid");
+        ProductId::for_test(product),
+        ExecutableKind::Worker,
+    );
     let permissions = PermissionsService::new(platform, platform, &product);
     permissions
         .set_authorization_status(

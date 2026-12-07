@@ -10,17 +10,16 @@ use truapi::latest::{
     HostNativeChatPayment as Payment, HostNativeChatPaymentDirection as Direction,
     HostNativeChatPaymentState as State, HostProductDeviceChatError as Error,
 };
-use truapi::v01::{
-    HostPaymentTopUpError as TopUpError, HostPaymentTopUpRequest, PaymentTopUpSource,
-};
+use crate::runtime::authority::WalletTopUpError as TopUpError;
 use truapi_coinage::{MemoEntry, TransferMemo};
 use crate::platform::{CoinageWalletHost, NativeCoinageFailure, NativeCoinageMemo,
 NativeCoinageOperation as Operation, NativeCoinagePaymentIntent, NativeCoinageRequest,
 NativeCoinageResponse as Response, NativeCoinageScope, NativeCoinageTopUpOutcome,};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use super::{
     NativeChatContext,
+    TopUpSource,
     payments::{self, PaymentIntent, PaymentTransport, WalletCoinage},
 };
 
@@ -213,9 +212,9 @@ impl SelectedWallet {
                 let wallet = self.clone();
                 let context = context.clone();
                 let (tx, rx) = oneshot::channel();
-                (context.services.spawner.clone())(Box::pin(async move {
+                context.services.spawner.clone().spawn(async move {
                     let _ = tx.send(wallet.send_native(&context, intent, transport).await);
-                }));
+                });
                 rx.await.map_err(|_| Error::StorageUnavailable)?
             }
         }
@@ -456,32 +455,12 @@ impl SelectedWallet {
         self: &Arc<Self>,
         context: &NativeChatContext,
         product: &str,
-        request: HostPaymentTopUpRequest,
+        source: TopUpSource,
     ) -> Result<(), TopUpError> {
         if let Self::Rust(wallet) = self.as_ref() {
-            return wallet.top_up(context, product, request).await;
+            return wallet.top_up(context, product, source).await;
         }
-        let keys = match request.source {
-            PaymentTopUpSource::Coins {
-                sr25519_secret_keys,
-            } => Zeroizing::new(sr25519_secret_keys),
-            PaymentTopUpSource::PrivateKey {
-                mut sr25519_secret_key,
-            } => {
-                sr25519_secret_key.zeroize();
-                return Err(TopUpError::InvalidSource);
-            }
-            PaymentTopUpSource::ProductAccount { .. } => return Err(TopUpError::InvalidSource),
-        };
-        if request
-            .into
-            .is_some_and(|purse| purse != truapi::v01::MAIN_PURSE)
-            || validate_product(product).is_err()
-            || keys.is_empty()
-            || keys.len() > MAX_SOURCES
-        {
-            return Err(TopUpError::InvalidSource);
-        }
+        let TopUpSource { amount: minimum, keys } = source;
         let mut public = Vec::with_capacity(keys.len());
         for key in keys.iter() {
             let source = schnorrkel::SecretKey::from_bytes(key)
@@ -510,9 +489,8 @@ impl SelectedWallet {
         let wallet = self.clone();
         let context = context.clone();
         let product = product.to_owned();
-        let minimum = request.amount;
         let (tx, rx) = oneshot::channel();
-        (context.services.spawner.clone())(Box::pin(async move {
+        context.services.spawner.clone().spawn(async move {
             let Self::Native { binding, gate } = wallet.as_ref() else {
                 unreachable!()
             };
@@ -552,7 +530,7 @@ impl SelectedWallet {
                 }
             });
             let _ = tx.send(result);
-        }));
+        });
         rx.await
             .map_err(|_| top_up_error(Error::StorageUnavailable))?
     }

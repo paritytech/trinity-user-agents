@@ -29,6 +29,7 @@ impl Engine {
             .map_err(|_| Error::NetworkUnavailable)?;
         let chain = Arc::new(HostCoinageChain::new(
             context.services.platform.clone(),
+            context.services.extrinsics.clone(),
             context.genesis_hash,
             context.coinage_instance_id,
             context.entropy.clone(),
@@ -46,10 +47,11 @@ impl Engine {
             .await
             .map_err(|_| Error::NetworkUnavailable)?;
         let allocator = Arc::new(CoinAllocator::new(store.clone()));
+        let spawner = context.services.spawner.clone();
         let sender = Arc::new(RegularCoinTransferService::new(
-            &context.entropy,
+            context.entropy.secret_bytes(),
             RegularCoinTransferParts {
-                spawner: context.services.spawner.clone(),
+                spawner: Arc::new(move |task| spawner.spawn(task)),
                 coins: store.clone(),
                 vouchers: store.clone(),
                 wal: store.clone(),
@@ -63,7 +65,7 @@ impl Engine {
             },
         ));
         let claimer = ExternalSecretClaimService::new(
-            &context.entropy,
+            context.entropy.secret_bytes(),
             allocator,
             store.clone(),
             store.clone(),
@@ -93,7 +95,7 @@ impl Engine {
         super::inventory::refresh_or_resume(
             store.clone(),
             self.chain.clone(),
-            context.entropy.clone(),
+            context.entropy.secret_bytes(),
             self.chain.voucher_crypto(),
             SystemClock.now_ms(),
         )
@@ -108,7 +110,7 @@ impl Engine {
             .finalized_head()
             .await
             .map_err(|_| Error::NetworkUnavailable)?;
-        let key_factory = CoinKeypairFactory::new(&context.entropy);
+        let key_factory = CoinKeypairFactory::new(context.entropy.secret_bytes());
         let coins = CoinRepository::list(store.as_ref())
             .await
             .map_err(|_| Error::StorageUnavailable)?;

@@ -23,7 +23,7 @@ use subxt_rpcs::{RpcClient, client::RpcSubscription};
 use truapi::{CallContext, CancellationReason, CancellationToken};
 use zeroize::Zeroizing;
 
-use super::{AuthoritySession, ProductAuthority, RuntimeServices, statement_store_rpc};
+use super::{AuthoritySession, RuntimeServices, media_identity::MediaAuthority, statement_store_rpc};
 use crate::{
 	host_logic::{
 		media_protocol::{
@@ -125,7 +125,7 @@ struct State {
 
 struct Inner {
 	services: Arc<RuntimeServices>,
-	authority: Arc<dyn ProductAuthority>,
+	authority: Arc<dyn MediaAuthority>,
 	session: AuthoritySession,
 	identity: MediaIdentity,
 	origin: Instant,
@@ -140,7 +140,7 @@ struct Inner {
 impl MediaSignaling {
 	pub(super) async fn start(
 		services: Arc<RuntimeServices>,
-		authority: Arc<dyn ProductAuthority>,
+		authority: Arc<dyn MediaAuthority>,
 		session: AuthoritySession,
 		identity: MediaIdentity,
 		cx: &CallContext,
@@ -157,7 +157,7 @@ impl MediaSignaling {
 		let changes = inner.authority.session_state().subscribe();
 		inner.ensure_current()?;
 		let watcher = inner.clone();
-		(inner.services.spawner)(Box::pin(async move {
+		inner.services.spawner.spawn(Box::pin(async move {
 			watcher.watch_authority(changes).await;
 		}));
 		let (connection, subscription) = inner
@@ -179,7 +179,7 @@ impl MediaSignaling {
 			.await?;
 		inner.emit(MediaSignalingEvent::Ready)?;
 		let driver = inner.clone();
-		(inner.services.spawner)(Box::pin(async move {
+		inner.services.spawner.spawn(Box::pin(async move {
 			let result = driver.drive(connection, subscription).await;
 			driver.terminate(result.err().unwrap_or(MediaSignalingError::Closed));
 		}));
@@ -192,7 +192,7 @@ impl MediaSignaling {
 	#[cfg(test)]
 	pub(super) fn connected_for_test(
 		services: Arc<RuntimeServices>,
-		authority: Arc<dyn ProductAuthority>,
+		authority: Arc<dyn MediaAuthority>,
 		session: AuthoritySession,
 		identity: MediaIdentity,
 		advertisement: VerifiedAdvertisement,
@@ -442,7 +442,7 @@ impl Drop for MediaSignaling {
 impl Inner {
 	fn new(
 		services: Arc<RuntimeServices>,
-		authority: Arc<dyn ProductAuthority>,
+		authority: Arc<dyn MediaAuthority>,
 		session: AuthoritySession,
 		identity: MediaIdentity,
 		secrets: RuntimeSecrets,
@@ -475,9 +475,7 @@ impl Inner {
 			return Err(error);
 		}
 		let valid = self.authority.current_session().is_some_and(|current| {
-			current.validation_id == self.session.validation_id &&
-				current.public_key == self.session.public_key &&
-				current.identity_account_id == self.session.identity_account_id
+			super::media_identity::same_session(&current, &self.session)
 		});
 		if !valid {
 			self.terminate(MediaSignalingError::NotConnected);
@@ -657,7 +655,7 @@ impl Inner {
 		// A cancelled in-flight request must not leave a pending request on a
 		// reused client forever. Retire that transport, retaining the key epoch.
 		let mut pending = FailConnectionOnDrop(Some(connection.failed.clone()));
-		if statement_store_rpc::submit(&connection.rpc, statement).await.is_err() {
+		if statement_store_rpc::submit(&connection.rpc, &statement).await.is_err() {
 			connection.failed.cancel();
 			return Err(MediaSignalingError::Unavailable);
 		}
@@ -999,10 +997,10 @@ mod tests {
 	use super::*;
 	use crate::{
 		host_logic::media_protocol::ACCOUNT_SIGNING_CONTEXT,
-		runtime::pairing_host::PairingHost,
+		runtime::{HostRole, pairing_host::PairingHost},
 		test_support::{
 			StubPlatform, new_statements_frame, runtime_config, sso_session_info,
-			subscribe_ack_frame, test_spawner,
+			subscribe_ack_frame,
 		},
 	};
 	use schnorrkel::{ExpansionMode, MiniSecretKey};
@@ -1076,13 +1074,12 @@ mod tests {
 		let services = RuntimeServices::new(
 			Arc::new(StubPlatform::default()),
 			config.host.host_info.clone(),
-			config.people_chain_genesis_hash,
-			config.bulletin_chain_genesis_hash,
-			config.asset_hub_chain_genesis_hash,
-			test_spawner(),
+			config.stack.clone(),
+			crate::Spawner::for_test(),
 		);
-		let authority = PairingHost::new(services.clone(), config);
-		futures::executor::block_on(authority.set_connected_session_for_tests(sso_session_info()));
+		let pairing = PairingHost::new(services.clone(), config);
+		pairing.accounts().session_state().set_session(sso_session_info());
+		let authority = pairing.accounts().clone();
 		let session = authority.current_session().unwrap();
 		let now = current_unix_secs();
 		let (local_secrets, local) = endpoint(1, now);
@@ -1147,13 +1144,12 @@ mod tests {
 		let signer_services = RuntimeServices::new(
 			Arc::new(StubPlatform::default()),
 			config.host.host_info.clone(),
-			config.people_chain_genesis_hash,
-			config.bulletin_chain_genesis_hash,
-			config.asset_hub_chain_genesis_hash,
-			test_spawner(),
+			config.stack.clone(),
+			crate::Spawner::for_test(),
 		);
-		let signer = PairingHost::new(signer_services, config.clone());
-		futures::executor::block_on(signer.set_connected_session_for_tests(sso_session_info()));
+		let signing_pairing = PairingHost::new(signer_services, config.clone());
+		signing_pairing.accounts().session_state().set_session(sso_session_info());
+		let signer = signing_pairing.accounts();
 		let statement = signer
 			.sign_media_statement(
 				&signer.current_session().unwrap(),
@@ -1178,13 +1174,12 @@ mod tests {
 		let services = RuntimeServices::new(
 			Arc::new(platform),
 			config.host.host_info.clone(),
-			config.people_chain_genesis_hash,
-			config.bulletin_chain_genesis_hash,
-			config.asset_hub_chain_genesis_hash,
-			test_spawner(),
+			config.stack.clone(),
+			crate::Spawner::for_test(),
 		);
-		let authority = PairingHost::new(services.clone(), config);
-		futures::executor::block_on(authority.set_connected_session_for_tests(sso_session_info()));
+		let pairing = PairingHost::new(services.clone(), config);
+		pairing.accounts().session_state().set_session(sso_session_info());
+		let authority = pairing.accounts().clone();
 		let session = authority.current_session().unwrap();
 		let identity = MediaIdentity {
 			network: NETWORK,

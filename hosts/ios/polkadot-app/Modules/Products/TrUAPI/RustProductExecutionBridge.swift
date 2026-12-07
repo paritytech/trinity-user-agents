@@ -34,7 +34,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         let preimageCache: TrUAPIPreimageLookuping
         let hostProvider: ProductHostProviding
         let themeManager: ThemeManagerProtocol
-        let logger: LoggerProtocol
+        let logger: CoreEventLoggerProtocol
     }
 
     let storage: HostStorageBackend
@@ -43,14 +43,17 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
 
     private let dependencies: Dependencies
     private weak var execution: TrUAPIProductExecutionProtocol?
+    /// Weak because the face owns the runtime that retains this bridge.
+    private weak var cardFace: (any ExpandedCardFaceShowing)?
     private let cachedTheme = OSAllocatedUnfairLock(
         uncheckedState: HostThemeSubscribeItem(name: .default, variant: .dark)
     )
     private var themeObservation: Task<Void, Never>?
 
-    init(dependencies: Dependencies) {
+    init(dependencies: Dependencies, cardFace: (any ExpandedCardFaceShowing)? = nil) {
         self.dependencies = dependencies
-        media = NativeMediaBackend(productId: dependencies.productId)
+        media = NativeMediaBackend(productId: dependencies.productId.rawValue)
+        self.cardFace = cardFace
         storage = ProductStorageBackend(storage: dependencies.productStorage)
         coreStorage = CoreStorageBackend(storage: dependencies.coreStorage)
     }
@@ -66,14 +69,12 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         themeObservation?.cancel()
     }
 
-    func permissionAuthorizationsChanged(productId: String) {
-        NotificationCenter.default.post(
-            name: .productPermissionAuthorizationsChanged, object: productId
-        )
+    func onCoreLog(marker: String, detail: String) {
+        dependencies.logger.logCoreLine(marker: marker, detail: detail)
     }
 
-    func onCoreLog(marker: String, detail: String) {
-        dependencies.logger.debug("[truapi:\(marker)] \(detail)")
+    func onCoreEvent(marker: String, attributes: [CoreAttribute]) {
+        dependencies.logger.logCoreEvent(marker: marker, attributes: attributes)
     }
 
     func navigateTo(url: String) async throws {
@@ -112,7 +113,8 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
              .nfc,
              .clipboard,
              .openUrl,
-             .biometrics:
+             .biometrics,
+             .motion:
             .notApplicable
         }
     }
@@ -121,15 +123,17 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         product _: ProductExecutionConfig,
         request: RemotePermission
     ) async throws -> TrUAPIPermissionDecision {
-        try await dependencies.permissionGuard.requestPermissionsDecision(
+        guard request != .calling, request != .webRtc else { return .deny }
+        return try await dependencies.permissionGuard.requestPermissionsDecision(
             productId: dependencies.productId,
-            permissions: request.toDomainRequest().toDomainPermissions()
+            permissions: request.toDomainPermissions()
         ).hostDecision
     }
 
     func pushNotification(request: HostPushNotificationRequest) async throws -> UInt32 {
         try await dependencies.notificationScheduler.schedule(
             productId: dependencies.productId,
+            title: request.title,
             request: request.toScheduledNotificationRequest()
         )
     }
@@ -148,7 +152,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     func pickChatFiles(request: NativeChatFilePickRequest) async throws -> [NativeChatPickedFile] {
-        guard request.productId == dependencies.productId else { throw ChatFileFailure.unavailable }
+        guard request.productId == dependencies.productId.rawValue else { throw ChatFileFailure.unavailable }
         return try await dependencies.chatFiles.pickChatFiles(request: request)
     }
 
@@ -161,7 +165,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     func beginChatFileExport(request: NativeChatFileExportRequest) async throws -> String? {
-        guard request.productId == dependencies.productId else { throw ChatFileFailure.unavailable }
+        guard request.productId == dependencies.productId.rawValue else { throw ChatFileFailure.unavailable }
         return try await dependencies.chatFiles.beginChatFileExport(request: request)
     }
 
@@ -178,11 +182,14 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        await dependencies.confirmationPresenter.confirm(review: review, from: dependencies.productId)
+        await dependencies.confirmationPresenter.confirm(review: review, from: dependencies.productId.rawValue)
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
-        await dependencies.confirmationPresenter.confirmPermission(review: review, from: dependencies.productId)
+        await dependencies.confirmationPresenter.confirmPermission(
+            review: review,
+            from: dependencies.productId.rawValue
+        )
     }
 
     func chainConnect(genesisHash: Data) throws -> UInt32? {
@@ -215,6 +222,12 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         cachedTheme.withLock { $0 }
     }
 
+    func setExpandedCardFaceShown(shown: Bool) async throws -> ExpandedCardFaceOutcome {
+        guard let cardFace else { return .notPresented }
+
+        return await cardFace.setFaceShown(shown)
+    }
+
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {
         switch request {
         case let .chain(genesisHash):
@@ -226,11 +239,13 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
                 return false
             }
             return dependencies.chainRegistry.getConnection(for: chain.chainId) != nil
+        case .materials:
+            return false
         }
     }
 
-    func supportedChains() throws -> HostChainSet {
-        TrUAPISupportedChains.make(chainRegistry: dependencies.chainRegistry)
+    func transactionExtensionVersions() async throws -> ExtensionVersionMap {
+        try TrUAPIExtensionVersions.make(chainRegistry: dependencies.chainRegistry)
     }
 
     func authStateChanged(state: AuthState) {
@@ -238,21 +253,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         case .disconnected, .loginFailed: media.authorityLost()
         default: break
         }
-        let details =
-            switch state {
-            case .disconnected:
-                "disconnected"
-            case .pairing:
-                "pairing"
-            case .connected:
-                "connected"
-            case .loginFailed:
-                "loging failed"
-            case .authenticating:
-                "authenticating"
-            }
-
-        dependencies.logger.debug("[truapi] auth state: \(details)")
+        dependencies.logger.info("[truapi.auth] \(dependencies.productId): \(state.logMarker)")
     }
 }
 
@@ -336,20 +337,33 @@ extension HostDevicePermissionRequest {
         case .clipboard: .clipboard
         case .openUrl: .openUrl
         case .biometrics: .biometrics
+        case .motion: .motion
         }
     }
 }
 
 extension RemotePermission {
-    /// Maps the TrUAPI remote permission to the Products domain request.
-    func toDomainRequest() -> Products.RemotePermissionRequest? {
+    /// The Products permissions the guard asks the user about.
+    func toDomainPermissions() -> [ProductPermission] {
         switch self {
-        case let .remote(domains): .remote(domains: domains)
-        case .webRtc: .webRTC
-        case .chainSubmit: .chainSubmit
-        case .preimageSubmit: .preimageSubmit
-        case .statementSubmit: .statementSubmit
-        case .calling: nil
+        case let .remote(domains): Products.RemotePermissionRequest.remote(domains: domains).toDomainPermissions()
+        case .webRtc: Products.RemotePermissionRequest.webRTC.toDomainPermissions()
+        case .chainSubmit: Products.RemotePermissionRequest.chainSubmit.toDomainPermissions()
+        case .preimageSubmit: Products.RemotePermissionRequest.preimageSubmit.toDomainPermissions()
+        case .statementSubmit: Products.RemotePermissionRequest.statementSubmit.toDomainPermissions()
+        case .balanceAccess: [.balanceAccess]
+        case let .nftPurseRead(owner): [.nftPurseRead(ownerProductId: owner.productId)]
+        case .calling: []
+        }
+    }
+}
+
+extension NftPurseOwner {
+    /// The owning product, or `nil` for purses of the user's own account.
+    var productId: ProductId? {
+        switch self {
+        case let .product(productId): productId
+        case .root: nil
         }
     }
 }

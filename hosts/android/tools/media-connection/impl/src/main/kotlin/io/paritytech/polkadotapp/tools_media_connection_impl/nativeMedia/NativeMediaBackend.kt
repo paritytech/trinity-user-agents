@@ -38,7 +38,7 @@ class NativeMediaBackendFactory @Inject internal constructor(
     private val core: WebRtcCore,
     private val rtcConfig: ExternalRtcConfigProvider,
 ) {
-    fun create(productId: String): NativeMediaBackend = NativeMediaBackend(context, core, rtcConfig, productId)
+    fun create(productId: ProductId): NativeMediaBackend = NativeMediaBackend(context, core, rtcConfig, productId)
 }
 
 /** One independently authenticated native product execution, including Worker executions with no view. */
@@ -46,7 +46,7 @@ class NativeMediaBackend internal constructor(
     private val context: Context,
     private val core: WebRtcCore,
     private val rtcConfig: ExternalRtcConfigProvider,
-    private val productId: String,
+    private val productId: ProductId,
 ) : NativeMediaCallbacks, AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, _ ->
         runtimes.values.toList().forEach { runtime ->
@@ -240,10 +240,10 @@ class NativeMediaBackend internal constructor(
         if (runtime.closed || key in runtime.cancelled) throw MediaDomainFailure(NativeMediaDomainError.OperationCancelled)
         runtime.consentJobs[key] = currentCoroutineContext().job
         try {
-            val granted = when (val request = command.request) {
-                is NativeMediaConsentRequest.Calling -> NativeMediaConsent.calling(context, productId, request.network, request.account)
-                NativeMediaConsentRequest.Microphone -> NativeMediaConsent.device(context, productId, Manifest.permission.RECORD_AUDIO)
-                NativeMediaConsentRequest.Camera -> NativeMediaConsent.device(context, productId, Manifest.permission.CAMERA)
+            val granted = when (command.request) {
+                is NativeMediaConsentRequest.Calling -> NativeMediaConsent.calling(context, productId.value)
+                NativeMediaConsentRequest.Microphone -> NativeMediaConsent.device(context, productId.value, Manifest.permission.RECORD_AUDIO)
+                NativeMediaConsentRequest.Camera -> NativeMediaConsent.device(context, productId.value, Manifest.permission.CAMERA)
             }
             if (runtime.closed || key in runtime.cancelled) throw MediaDomainFailure(NativeMediaDomainError.OperationCancelled)
             NativeMediaBackendResponse.Consent(granted)
@@ -278,7 +278,7 @@ class NativeMediaBackend internal constructor(
                 if (tracks.camera || session.capture?.camera != null) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
                 if (projection || session.capture?.screen != null) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 pending.foregroundTypes = types
-                MediaServiceLeases.acquire(context, session.lease, MediaServiceLeases.Lease(productId, types,
+                MediaServiceLeases.acquire(context, session.lease, MediaServiceLeases.Lease(productId.value, types,
                     { scope.launch { if (runtime.sessions[session.key] === session) { end(session); emit(runtime, NativeMediaBackendEvent.HostEnded(session.id)) } } },
                     { scope.launch { stopScreen(session) } }))
             }

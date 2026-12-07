@@ -23,11 +23,11 @@ use super::{
     payments::{PaymentIntent, PaymentTransport},
     store::ChatStateStore,
 };
+use crate::host_logic::product_account::SR25519_SIGNING_CONTEXT;
 use crate::host_logic::statement_store::{
     decode_signed_statement, sign_statement_fields, signed_statement_to_scale,
     statement_fields_from_v01,
 };
-use crate::host_logic::{product_account::*, sso::pairing::derive_identity_chat_private_key};
 use crate::runtime::{
     chat_device::{HostChatDevice, PeerDevice},
     chat_identity::*,
@@ -395,26 +395,21 @@ impl NativeChatActor {
         let (index, secret) = store
             .read(|state| (state.index, Zeroizing::new(state.secret.0)))
             .await?;
-        let root = derive_root_keypair_from_entropy(&context.entropy)
+        let product_id = product.parse().map_err(|_| Error::InvalidRequest)?;
+        let signer = context.entropy.derive_product_keypair(&product_id, index)
             .map_err(|_| Error::InvalidRequest)?;
-        let signer =
-            derive_product_keypair(&root, product, index).map_err(|_| Error::InvalidRequest)?;
-        let legacy_account = derive_product_keypair(&root, product, index_bytes(0))
-            .map_err(|_| Error::InvalidRequest)?
-            .public
-            .to_bytes();
-        let identity_account_id =
-            derive_identity_keypair(&context.entropy, &context.network_suffix)
-                .map_err(|_| Error::InvalidRequest)?
-                .public
-                .to_bytes();
-        let root_secret = Zeroizing::new(derive_identity_chat_private_key(&context.entropy));
+        let legacy_account = context.entropy.derive_product_keypair(
+            &product_id, crate::host_logic::product_account::index_bytes(0),
+        ).map_err(|_| Error::InvalidRequest)?.public.to_bytes();
+        let identity_account_id = context.entropy.derive_identity_keypair(&context.network_suffix)
+            .map_err(|_| Error::InvalidRequest)?.public.to_bytes();
+        let root_secret = Zeroizing::new(context.entropy.derive_identity_chat_private_key());
         let device = HostChatDevice::from_secret(signer.public.to_bytes(), *secret);
         let public = HostNativeChatDevice {
             identity_account_id,
             identity_chat_public_key: wire::x25519_public_key(&root_secret),
             product_account: ProductAccountId {
-                dot_ns_identifier: product.to_owned(),
+                dot_ns_identifier: product_id,
                 derivation_index: DerivationIndex::Raw(index),
             },
             account_id: signer.public.to_bytes(),

@@ -37,18 +37,17 @@ final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
     }
 
     func read(key: Data) throws -> Data? {
-        if TrUAPIWalletStorage.owns(key) {
-            return try withHostRejection { try TrUAPIWalletStorage.shared.read(key: key) }
+        if let physicalKey = TrUAPIWalletStorage.physicalKey(for: key) {
+            return try withHostRejection { try TrUAPIWalletStorage.shared.read(key: physicalKey) }
         }
         return try withHostRejection { try storage.read(key: key.toHex()) }
     }
 
     func write(key: Data, value: Data) throws {
-        if TrUAPIWalletStorage.owns(key) {
-            return try withHostRejection { try TrUAPIWalletStorage.shared.write(key: key, value: value) }
+        if let physicalKey = TrUAPIWalletStorage.physicalKey(for: key) {
+            return try withHostRejection { try TrUAPIWalletStorage.shared.write(key: physicalKey, value: value) }
         }
         try withHostRejection { try storage.write(key: key.toHex(), value: value) }
-        notifyPermissionChange(key: key)
     }
 
     func keys() throws -> [Data] {
@@ -58,20 +57,10 @@ final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
     }
 
     func clear(key: Data) throws {
-        if TrUAPIWalletStorage.owns(key) {
-            return try withHostRejection { try TrUAPIWalletStorage.shared.clear(key: key) }
+        if let physicalKey = TrUAPIWalletStorage.physicalKey(for: key) {
+            return try withHostRejection { try TrUAPIWalletStorage.shared.clear(key: physicalKey) }
         }
         try withHostRejection { try storage.clear(key: key.toHex()) }
-        notifyPermissionChange(key: key)
-    }
-
-    // UI metadata observation only; cross-core policy refresh is exclusively
-    // driven by explicit policy-change intent, never raw writes or Ask stamping.
-    private func notifyPermissionChange(key: Data) {
-        guard let description = try? nativeDescribeCoreStorageKey(encoded: key),
-              description.permissionRequest != nil, let productId = description.productId else { return }
-        NotificationCenter.default.post(name: TrUAPIMediaPermissionSettings.didChange,
-            object: nil, userInfo: ["productId": productId])
     }
 }
 

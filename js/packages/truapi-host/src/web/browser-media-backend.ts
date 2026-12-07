@@ -11,6 +11,7 @@ import type {
   MediaSurface,
   MediaTrackState,
   MediaViewport,
+  ProductId,
   Result,
 } from "@parity/truapi";
 import type {
@@ -110,7 +111,7 @@ export interface BrowserMediaBackendOptions {
    * this callback and its results must never be exposed to product code.
    */
   toWebIdlValue?<T>(value: T): T;
-  productId: string;
+  productId: ProductId;
   getProductElement(runtimeId: bigint): Element | null;
   getCompositorMount(runtimeId: bigint): Element | null;
   isProductIsolated(product: Element, runtimeId: bigint): boolean;
@@ -131,6 +132,8 @@ export interface BrowserMediaBackendOptions {
   /**
    * Optional host-owned STUN/TURN configuration, never exposed to products.
    * Missing or failed credentials still permit direct peer connections.
+   * A provider may share and cache discovery independently: a peer's two-second
+   * wait expiring does not cancel the provider's request.
    */
   iceServers?:
     | readonly RTCIceServer[]
@@ -154,7 +157,7 @@ export interface BrowserMediaBackendOptions {
 
 /** Operation identity and cancellation owned by the trusted host runtime. */
 export interface BrowserMediaConsentContext {
-  readonly productId: string;
+  readonly productId: ProductId;
   readonly runtimeId: bigint;
   readonly operationId: OperationId;
   readonly signal: AbortSignal;

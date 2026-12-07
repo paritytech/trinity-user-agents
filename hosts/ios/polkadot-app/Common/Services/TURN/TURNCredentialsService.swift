@@ -69,7 +69,7 @@ private extension TURNCredentialsService {
                 try await clock.sleep(for: .seconds(15))
                 complete(request, id: id, result: .failure(TimeoutError()))
             } catch {
-                // Completion or the last consumer's cancellation already ended the request.
+                // The shared request has already completed.
             }
         }
         inflight[request] = PendingRequest(id: id, task: task, deadline: deadline, waiters: [:])
@@ -97,6 +97,8 @@ private extension TURNCredentialsService {
 
     func removeWaiter(_ waiter: UUID, from request: TURNIssueRequest) {
         guard inflight[request]?.waiters.removeValue(forKey: waiter) != nil else { return }
+        // Optional ICE deadlines leave their waiter alive to warm the cache;
+        // explicit cancellation stops an abandoned fetch only after the last waiter leaves.
         if let pending = inflight[request], pending.waiters.isEmpty {
             inflight[request] = nil
             pending.task.cancel()

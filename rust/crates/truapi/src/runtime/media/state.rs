@@ -98,7 +98,7 @@ pub(super) fn starting(tracks: &MediaLocalTracks) -> MediaLocalState {
     MediaLocalState { microphone: state(tracks.microphone), camera: state(tracks.camera), screen: state(tracks.screen), camera_kind: None, audio_route: None }
 }
 pub(super) fn same_authority(a: &AuthoritySession, b: &AuthoritySession) -> bool {
-    a.public_key == b.public_key && a.validation_id == b.validation_id
+    a.public_key == b.public_key && a.validation_id == b.validation_id && a.identity_account_id == b.identity_account_id
 }
 
 #[derive(Clone, Encode)]

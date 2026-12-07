@@ -39,7 +39,7 @@ final class NativeMediaBackend: NativeMediaCallbacks, @unchecked Sendable {
 
     private func bind(product: ProductContext, runtimeId: UInt64, allowClosed: Bool = false) throws {
         lock.lock(); defer { lock.unlock() }
-        guard (!closed || allowClosed), product.productId == productId,
+        guard (!closed || allowClosed), product.productId.rawValue == productId,
               product.executionKind == .app || product.executionKind == .worker,
               self.runtimeId == nil || self.runtimeId == runtimeId else { throw NativeMediaError.Closed }
         self.runtimeId = runtimeId
@@ -61,7 +61,7 @@ final class NativeMediaBackend: NativeMediaCallbacks, @unchecked Sendable {
     }
 
     func capabilities(product: ProductContext) async throws -> NativeMediaBackendCapabilities {
-        guard !isClosed, product.productId == productId else { throw NativeMediaError.Closed }
+        guard !isClosed, product.productId.rawValue == productId else { throw NativeMediaError.Closed }
         let supported = await NativeMediaPresentation.available
         return NativeMediaBackendCapabilities(supported: supported, maxSessions: supported ? 1 : 0,
             maxRemoteParticipants: supported ? 5 : 0, maxSurfacesPerSession: supported ? 12 : 0)
@@ -362,14 +362,14 @@ private final class NativeMediaRuntime {
         defer { if promptOperation == operationId { promptOperation = nil } }
         let granted: Bool
         switch request {
-        case let .calling(network, account):
-            granted = try await presentation.confirmCalling(network: network, account: account)
+        case .calling:
+            granted = try await presentation.confirmCalling()
         case .microphone:
             granted = try await presentation.confirm(title: "Allow microphone?",
-                detail: "Allow \(productId) to use the microphone through host-owned Media?")
+                detail: "Allow \(productId) to use your microphone for calls?")
         case .camera:
             granted = try await presentation.confirm(title: "Allow camera?",
-                detail: "Allow \(productId) to use the camera through host-owned Media?")
+                detail: "Allow \(productId) to use your camera for calls?")
         }
         guard !closed, !cancelled.contains(operationId), !Task.isCancelled else { throw NativeMediaFailure.cancelled }
         return .consent(granted: granted)

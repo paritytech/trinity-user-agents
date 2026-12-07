@@ -1,32 +1,11 @@
 // swift-tools-version: 6.0
-import Foundation
 import PackageDescription
-
-// Media consumes the generated ABI and native binary from this same checkout.
-let corePath = "../../../.."
-let coreRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(corePath)
-for artifact in [
-    "ios/truapi-host/Binaries/truapi_server.xcframework",
-    "ios/truapi-host/Sources/TrUAPIHost/truapi.swift"
-] {
-    precondition(FileManager.default.fileExists(atPath: coreRoot.appendingPathComponent(artifact).path),
-        "Build and stage this checkout's TrUAPIHost SDK before resolving the iOS app: missing \(artifact)")
-}
-let coreIsInTree: Bool = {
-    var root = URL(fileURLWithPath: #filePath)
-    for _ in 0 ..< 5 {
-        root.deleteLastPathComponent()
-    }
-    return FileManager.default.fileExists(
-        atPath: root.appendingPathComponent("rust/crates/truapi").path
-    )
-}()
 
 let dependencyConfigs: [DependencyConfig] = [
     .init(
         name: "extrinsic-service-ios",
         url: "https://github.com/novasamatech/extrinsic-service-ios",
-        version: .exact("1.20.0"),
+        version: .exact("1.21.0"),
         products: ["ExtrinsicService"]
     ),
     .init(
@@ -59,7 +38,7 @@ let dependencyConfigs: [DependencyConfig] = [
     .init(
         name: "Kingfisher",
         url: "https://github.com/onevcat/Kingfisher",
-        version: .exact("8.2.0"),
+        version: .exact("8.14.0"),
         products: ["Kingfisher"]
     ),
     .init(
@@ -77,7 +56,7 @@ let dependencyConfigs: [DependencyConfig] = [
     .init(
         name: "substrate-sdk-ios",
         url: "https://github.com/novasamatech/substrate-sdk-ios",
-        version: .exact("5.17.0"),
+        version: .exact("5.18.0"),
         products: [
             "SubstrateSdk",
             "SubstrateMetadataHash"
@@ -145,7 +124,7 @@ let dependencyConfigs: [DependencyConfig] = [
     ),
     .init(
         name: "trinity-user-agents",
-        url: corePath,
+        url: "../../../..",
         version: .local,
         products: ["TrUAPIHost"]
     ),

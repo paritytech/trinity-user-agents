@@ -1,4 +1,5 @@
-//! [`DurableRegistry`]: the oracle of every domain the engine serves.
+//! [`DurableRegistry`]: every domain the engine serves, with the chain it
+//! lives on, the oracle that decides it and the policy that builds it.
 
 use std::{
 	collections::{BTreeSet, HashMap},
@@ -8,13 +9,20 @@ use std::{
 use subxt::utils::H256;
 
 use super::CompletionOracle;
-use crate::durable::model::DomainId;
+use crate::durable::{model::DomainId, policy::SubmissionPolicy};
 
-/// The oracle of every domain the engine serves. A domain without one cannot
-/// register transactions.
+/// Every domain the engine serves. A domain missing from it cannot register
+/// transactions.
 #[derive(Default)]
 pub struct DurableRegistry {
-	oracles: HashMap<DomainId, Arc<dyn CompletionOracle>>,
+	domains: HashMap<DomainId, RegisteredDomain>,
+}
+
+/// What serves one domain.
+struct RegisteredDomain {
+	chain: H256,
+	oracle: Arc<dyn CompletionOracle>,
+	policy: Arc<dyn SubmissionPolicy>,
 }
 
 impl DurableRegistry {
@@ -23,40 +31,51 @@ impl DurableRegistry {
 		Self::default()
 	}
 
-	/// Adds `domain`, decided by `oracle`.
+	/// Adds `domain`, living on the chain with genesis hash `chain`, decided
+	/// by `oracle` and built by `policy`.
 	///
 	/// # Panics
 	///
-	/// When `domain` is already registered: two oracles for one domain is a
-	/// wiring bug.
-	pub fn with_domain(mut self, domain: DomainId, oracle: Arc<dyn CompletionOracle>) -> Self {
-		assert!(!self.oracles.contains_key(&domain), "durable domain {domain:?} registered twice");
-		self.oracles.insert(domain, oracle);
+	/// When `domain` is already registered: two registrations of one domain
+	/// is a wiring bug.
+	pub fn with_domain(
+		mut self,
+		domain: DomainId,
+		chain: H256,
+		oracle: Arc<dyn CompletionOracle>,
+		policy: Arc<dyn SubmissionPolicy>,
+	) -> Self {
+		assert!(!self.domains.contains_key(&domain), "durable domain {domain:?} registered twice");
+		self.domains.insert(domain, RegisteredDomain { chain, oracle, policy });
 		self
+	}
+
+	/// The policy that builds the transactions of `domain`.
+	pub fn submission_policy(&self, domain: &DomainId) -> Option<&Arc<dyn SubmissionPolicy>> {
+		self.domains.get(domain).map(|registered| &registered.policy)
 	}
 
 	/// The oracle of `domain`.
 	pub fn oracle(&self, domain: &DomainId) -> Option<&Arc<dyn CompletionOracle>> {
-		self.oracles.get(domain)
+		self.domains.get(domain).map(|registered| &registered.oracle)
+	}
+
+	/// Genesis hash of the chain `domain` lives on.
+	pub fn chain(&self, domain: &DomainId) -> Option<H256> {
+		self.domains.get(domain).map(|registered| registered.chain)
+	}
+
+	/// Whether any of `domains` is registered. Transactions of anything else
+	/// are left as they are: the domain may be back on a later start.
+	pub fn serves_any(&self, domains: &[DomainId]) -> bool {
+		domains.iter().any(|domain| self.domains.contains_key(domain))
 	}
 
 	/// Genesis hashes of every chain a registered domain lives on.
 	pub fn chains(&self) -> BTreeSet<H256> {
-		self.oracles.values().map(|oracle| oracle.chain()).collect()
+		self.domains.values().map(|registered| registered.chain).collect()
 	}
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::durable::oracle::Unobservable;
-
-	#[test]
-	#[should_panic(expected = "registered twice")]
-	fn a_domain_registered_twice_is_a_wiring_bug() {
-		let oracle: Arc<dyn CompletionOracle> = Arc::new(Unobservable(H256::zero()));
-		let _ = DurableRegistry::new()
-			.with_domain(DomainId::new("test"), oracle.clone())
-			.with_domain(DomainId::new("test"), oracle);
-	}
-}
+mod tests;

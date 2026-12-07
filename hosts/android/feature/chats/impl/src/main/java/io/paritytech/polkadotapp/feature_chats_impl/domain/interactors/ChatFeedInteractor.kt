@@ -19,7 +19,6 @@ import io.paritytech.polkadotapp.feature_calls_api.domain.CallController
 import io.paritytech.polkadotapp.feature_calls_api.domain.CallStateTracker
 import io.paritytech.polkadotapp.feature_chats_api.domain.ContactChatSessionManager
 import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.AddContactUseCase
-import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.RemoveContactUseCase
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatFooterRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatHeaderRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatMenuRenderer
@@ -32,11 +31,14 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReaction
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReactionContent
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatVariant
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactWithChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.MessageRevision
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.OpenChatRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.contactOrNull
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.isIncoming
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.isOutgoing
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.onContact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.userDeclinedIncomingRequest
@@ -47,6 +49,8 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.hop.upload.FileUploadSt
 import io.paritytech.polkadotapp.feature_chats_impl.data.notifications.ChatNotificationPublisher
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatDraftRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRequestRepository
+import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatSeenRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.FileUploadRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.getContactResult
@@ -56,24 +60,35 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatActiveTrackerInte
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatEngine
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatDisplay.ChatDisplayGenerator
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.IncomingChatRequestProcessor
+import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.cancel.OutgoingChatRequestCanceller
 import io.paritytech.polkadotapp.feature_chats_impl.domain.error.ChatRequestError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.LeftChatNotSentError
 import io.paritytech.polkadotapp.feature_chats_impl.domain.hop.FileUpload
+import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.IdentitySigningConsent
+import io.paritytech.polkadotapp.feature_chats_impl.domain.identitySigning.IdentitySigningConsentUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.DmChatMessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
+import io.paritytech.polkadotapp.feature_chats_impl.domain.sessions.signer.ContactChatSigners
+import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.DeleteLocalChatUseCase
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.flowOf as flowOfValue
 
 private val MAX_ATTACHMENT_SIZE = 128.megabytes
+
+private class ContactSnapshot(val current: ContactWithChatRequest?, val lastKnown: ContactWithChatRequest?)
 
 class ChatFeedInteractor @Inject internal constructor(
     private val chatMessageRepository: ChatMessageRepository,
@@ -88,7 +103,7 @@ class ChatFeedInteractor @Inject internal constructor(
     private val dmChatMessageOriginDisplayResolver: DmChatMessageOriginDisplayResolver.Factory,
     private val accountRepository: AccountRepository,
     private val addContactUseCase: AddContactUseCase,
-    private val removeContactUseCase: RemoveContactUseCase,
+    private val deleteLocalChat: DeleteLocalChatUseCase,
     private val incomingChatRequestProcessor: IncomingChatRequestProcessor,
     private val callController: CallController,
     private val callStateTracker: CallStateTracker,
@@ -97,6 +112,11 @@ class ChatFeedInteractor @Inject internal constructor(
     private val attachmentMetaBuilder: AttachmentMetaBuilder,
     private val attachmentFileStorage: AttachmentFileStorage,
     private val hopNodeUrlProvider: HopNodeUrlProvider,
+    private val chatSigners: ContactChatSigners,
+    private val identitySigningConsent: IdentitySigningConsentUseCase,
+    private val chatSeenRepository: ChatSeenRepository,
+    private val chatRequestRepository: ChatRequestRepository,
+    private val outgoingChatRequestCanceller: OutgoingChatRequestCanceller,
 ) {
     fun initiateCall(chatId: ChatId, callerName: String, withVideo: Boolean): InitiateCallResult {
         val activeCall = callStateTracker.getActiveCall()
@@ -175,11 +195,20 @@ class ChatFeedInteractor @Inject internal constructor(
 
     fun subscribeMessages(chatId: ChatId) = chatEngine.subscribeMessagesFeed(chatId)
 
+    fun subscribePeerSeenOrder(chatId: ChatId): Flow<Long> {
+        return when (chatId.chatVariant()) {
+            is ChatVariant.Extension -> flowOfValue(Long.MAX_VALUE)
+            is ChatVariant.Contact -> chatSeenRepository.subscribePeerSeenOrder(chatId).inBackground()
+        }
+    }
+
     suspend fun sendTextMessage(
         chatId: ChatId,
         text: String,
         replyToMessageId: ChatMessageId?
     ) {
+        reopenIdentitySigningConsent(chatId)
+
         val content = ChatMessage.Content.Text(text)
         chatEngine.sendUserMessage(
             chatId = chatId,
@@ -199,6 +228,8 @@ class ChatFeedInteractor @Inject internal constructor(
         if (fileSize > MAX_ATTACHMENT_SIZE) {
             throw FileTooLargeException(fileSize, MAX_ATTACHMENT_SIZE)
         }
+
+        reopenIdentitySigningConsent(chatId)
 
         // we have to make a copy since this uri will become unavailable once user closes the app
         // this process is quick, so we can do that right when we received original uri
@@ -269,6 +300,7 @@ class ChatFeedInteractor @Inject internal constructor(
 
     fun setChatActive(chatId: ChatId) {
         chatActiveTracker.setActive(chatId)
+        chatNotificationPublisher.cancelChatNotification(chatId)
     }
 
     fun setChatInactive() {
@@ -303,9 +335,14 @@ class ChatFeedInteractor @Inject internal constructor(
     suspend fun getCustomMessageRenderersForChat(chatId: ChatId): Map<String, CustomChatMessageRenderer<*>> =
         chatEngine.getCustomRenderersForChat(chatId)
 
+    // A blocked chat signs nothing, and after unblocking it asks again before signing with the identity account.
     suspend fun blockUser(chatId: ChatId): Result<Unit> = runCatching {
         chatId.onContact { contactChat ->
-            contactsRepository.setBlocked(contactChat.contactAccountId, true)
+            contactsRepository.withTransaction {
+                contactsRepository.setBlocked(contactChat.contactAccountId, true)
+                identitySigningConsent.revoke(contactChat.contactAccountId)
+            }
+            releaseChatSigner(contactChat.contactAccountId)
         }
     }
 
@@ -316,9 +353,42 @@ class ChatFeedInteractor @Inject internal constructor(
     }
 
     suspend fun leaveChat(chatId: ChatId): Result<Unit> {
-        tryNotifyPeerLeftChat(chatId)
+        // LeftChat is signed by the chat signer, so the slot is released only after it was sent.
+        return notifyPeerLeftChat(chatId)
+            .flatMap {
+                chatId.onContact { contactChat -> releaseChatSigner(contactChat.contactAccountId) }
+                runCancellableCatching { deleteLocalChat(chatId) }
+            }
+    }
 
-        return deleteContactChatLocalData(chatId)
+    fun subscribeIsIdentitySigningAllowed(chatId: ChatId): Flow<Boolean> {
+        val contactChat = chatId.contactOrNull() ?: return flowOf { false }
+
+        return identitySigningConsent.subscribe(contactChat.contactAccountId)
+            .map { consent -> consent == IdentitySigningConsent.GRANTED }
+    }
+
+    suspend fun allowIdentitySigning(chatId: ChatId): Result<Unit> {
+        val contactChat = chatId.contactOrNull() ?: return Result.success(Unit)
+
+        return identitySigningConsent.allow(contactChat.contactAccountId)
+    }
+
+    suspend fun declineIdentitySigning(chatId: ChatId): Result<Unit> {
+        val contactChat = chatId.contactOrNull() ?: return Result.success(Unit)
+
+        return identitySigningConsent.decline(contactChat.contactAccountId)
+    }
+
+    private suspend fun reopenIdentitySigningConsent(chatId: ChatId) {
+        val contactChat = chatId.contactOrNull() ?: return
+
+        identitySigningConsent.reopenIfDeclined(contactChat.contactAccountId)
+            .logFailure("Failed to reopen the identity signing consent")
+    }
+
+    private suspend fun releaseChatSigner(contactAccountId: AccountId) {
+        chatSigners.release(contactAccountId).logFailure("Failed to release chat signer slot")
     }
 
     fun subscribeRevisions(chatId: ChatId): Flow<Map<ChatMessageId, MessageRevision>> {
@@ -349,22 +419,32 @@ class ChatFeedInteractor @Inject internal constructor(
         }
     }
 
-    private suspend fun tryNotifyPeerLeftChat(chatId: ChatId) {
-        val contactId = chatId.contactOrNull()?.contactAccountId ?: return
+    suspend fun cancelOutgoingRequest(contactAccountId: AccountId): Result<Unit> {
+        return withContext(coroutineDispatchers.io) {
+            outgoingChatRequestCanceller.cancel(contactAccountId)
+        }
+    }
 
-        chatSessionManager.getSession(contactId) ?: return
+    private suspend fun notifyPeerLeftChat(chatId: ChatId): Result<Unit> {
+        val contact = chatId.contactOrNull()?.let { contactsRepository.getContact(it.contactAccountId) }
 
-        runCancellableCatching {
+        if (contact == null || contact.isPeerLeft || chatSessionManager.getSession(contact.accountId) == null) {
+            return Result.success(Unit)
+        }
+
+        return runCancellableCatching {
             val message = chatEngine.sendUserMessage(
                 chatId = chatId,
                 content = ChatMessage.Content.LeftChat
             )
 
-            withTimeout(LEFT_CHAT_SENT_TIMEOUT) {
+            withTimeoutOrNull(LEFT_CHAT_SENT_TIMEOUT) {
                 chatMessageRepository.subscribeMessageStatus(message.id)
-                    .first { it == ChatMessage.Status.IS_SENT || it == ChatMessage.Status.IS_READ }
+                    .first { it == ChatMessage.Status.IS_SENT || it == ChatMessage.Status.IS_DELIVERED }
             }
-        }.logFailure("Failed to notify peer about leaving chat")
+        }
+            .flatMap { sentStatus -> if (sentStatus != null) Result.success(Unit) else Result.failure(LeftChatNotSentError()) }
+            .logFailure("Failed to notify peer about leaving chat")
     }
 
     private fun getChatDisplay(startNewContact: OpenChatRequest.StartChatWithContact): ChatDisplay {
@@ -383,9 +463,17 @@ class ChatFeedInteractor @Inject internal constructor(
     }
 
     private fun subscribeUserInputStateForContact(contactId: AccountId): Flow<ChatUserInputState> {
-        return contactsRepository.subscribeContactWithChatRequest(contactId).map { contactWithRequest ->
+        return combine(
+            subscribeContactWithLastKnown(contactId),
+            identitySigningConsent.subscribe(contactId),
+        ) { contactSnapshot, consent ->
+            val contactWithRequest = contactSnapshot.current
+            val lastKnown = contactSnapshot.lastKnown
+
             when {
-                contactWithRequest == null -> ChatUserInputState.SendChatRequest
+                contactWithRequest == null -> if (lastKnown == null) ChatUserInputState.SendChatRequest else removedContactInputState(lastKnown)
+
+                consent == IdentitySigningConsent.REQUESTED -> ChatUserInputState.IdentitySigningConsentRequired
 
                 contactWithRequest.pendingChatRequest != null && contactWithRequest.pendingChatRequest?.isOutgoing() == true -> ChatUserInputState.WaitChatRequestApproval
 
@@ -405,28 +493,27 @@ class ChatFeedInteractor @Inject internal constructor(
         }
     }
 
+    private fun subscribeContactWithLastKnown(contactId: AccountId): Flow<ContactSnapshot> {
+        return contactsRepository.subscribeContactWithChatRequest(contactId)
+            .scan(ContactSnapshot(current = null, lastKnown = null)) { previous, current ->
+                ContactSnapshot(current = current, lastKnown = current ?: previous.lastKnown)
+            }
+            .drop(1)
+    }
+
+    private suspend fun removedContactInputState(lastKnown: ContactWithChatRequest): ChatUserInputState {
+        val incomingRequest = lastKnown.pendingChatRequest?.takeIf { it.isIncoming() } ?: return ChatUserInputState.ChatRemoved
+        val cancelled = chatRequestRepository.getById(incomingRequest.id)?.status == ChatRequest.Status.CANCELLED
+
+        return if (cancelled) ChatUserInputState.ChatRequestCancelled else ChatUserInputState.ChatRemoved
+    }
+
     private fun Contact.constructUserInputStatePayment(): ChatUserInputState.SendMessage.Payment {
         val paymentAvailable = chatEngine.findOriginConfiguration(origin)?.paymentAvailable() ?: true
         return if (paymentAvailable) {
             ChatUserInputState.SendMessage.Payment.Available(accountId)
         } else {
             ChatUserInputState.SendMessage.Payment.NotAvailable
-        }
-    }
-
-    private suspend fun deleteContactChatLocalData(chatId: ChatId): Result<Unit> = runCatching {
-        deleteLocalMessages(chatId)
-        deleteLocalContact(chatId)
-        chatDraftRepository.deleteDraft(chatId)
-    }
-
-    private suspend fun deleteLocalMessages(chatId: ChatId) {
-        chatMessageRepository.deleteAllChatMessages(chatId)
-    }
-
-    private suspend fun deleteLocalContact(chatId: ChatId) {
-        chatId.onContact { contactChat ->
-            removeContactUseCase.removeContact(contactChat.contactAccountId)
         }
     }
 

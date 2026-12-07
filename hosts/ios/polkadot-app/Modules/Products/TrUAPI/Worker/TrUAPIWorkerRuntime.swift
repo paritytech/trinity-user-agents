@@ -15,7 +15,7 @@ import TrUAPIHost
 /// `dispose` flips `disposed` before its first await and `start` re-checks it
 /// after every one: a half-booted worker left behind would swallow every later
 /// start while the core keeps counting the reference its holder took.
-actor TrUAPIWorkerRuntime {
+actor TrUAPIWorkerRuntime: ProductWorkerRunning {
     private let productUrl: URL
     private let executionModel: RustRuntimeEnvironment.ExecutionModel
     private let engineFactory: @Sendable () -> JSEngineProtocol
@@ -40,12 +40,14 @@ actor TrUAPIWorkerRuntime {
 
     nonisolated var execution: TrUAPIProductExecutionProtocol { executionModel.execution }
 
-    func start() async throws {
+    /// `onEngineLost` runs if the engine dies once it is up. For example,
+    /// iOS might kill engine once the app goes background.
+    func start(onEngineLost: @escaping @Sendable () -> Void) async throws {
         try checkNotDisposed()
 
         let bootstrap = try executionModel.startBridge()
         let scripts = try RustRuntimeScriptsFactory(bootstrapScript: bootstrap).makeScripts()
-        let jsEngine = try await bootEngine(scripts: scripts)
+        let jsEngine = try await bootEngine(scripts: scripts, onEngineLost: onEngineLost)
         try checkNotDisposed()
 
         let bridge = JSESModuleBridge(engine: jsEngine)
@@ -67,7 +69,6 @@ actor TrUAPIWorkerRuntime {
         engineMonitor = nil
         await executionModel.media.close()
 
-
         let moduleBridge = moduleBridge
         self.moduleBridge = nil
         await moduleBridge?.dispose()
@@ -83,11 +84,17 @@ actor TrUAPIWorkerRuntime {
         logger.debug("[truapi] worker stopped: \(productUrl)")
     }
 
-    /// Direct page capture stays denied; the native Media backend owns capture.
-    private func bootEngine(scripts: [JSEngineScript]) async throws -> JSEngineProtocol {
+    /// Install the motion gate before the page exists. Raw capture stays denied.
+    private func bootEngine(
+        scripts: [JSEngineScript],
+        onEngineLost: @escaping @Sendable () -> Void
+    ) async throws -> JSEngineProtocol {
         let jsEngine = engineFactory()
         do {
-            await jsEngine.registerJSDeviceCapabilityHandler { _ in .denied }
+            await jsEngine.registerJSDeviceCapabilityHandler(
+                executionModel.execution.makeDeviceCapabilityHandler()
+            )
+            await jsEngine.onTermination(onEngineLost)
             try checkNotDisposed()
             try await jsEngine.initialize(with: scripts)
             guard await jsEngine.getState() == .ready else { throw ScriptExecutorError.engineInitFailed }
@@ -106,7 +113,6 @@ actor TrUAPIWorkerRuntime {
             await jsEngine.destroy()
             throw CancellationError()
         }
-
 
         let monitor = JSEngineMonitor(
             engine: jsEngine,

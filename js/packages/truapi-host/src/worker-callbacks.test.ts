@@ -55,6 +55,24 @@ describe("worker raw callbacks", () => {
     expect(callbacks.subscribeTheme).toBeDefined();
   });
 
+  it("proxies chat through the bridge when the capability is reported", async () => {
+    const { bridge, requests, subscriptions } = stubBridge();
+    const callbacks = createWorkerRawCallbacks(
+      bridge as unknown as Parameters<typeof createWorkerRawCallbacks>[0],
+      { chat: true },
+    ) as unknown as RawCallbacks;
+    const product = new Uint8Array([1]);
+    const request = new Uint8Array([2]);
+    await callbacks.createChatRoom!(product, "0x01", request);
+    callbacks.subscribeChatRooms!(product, () => {}, () => {});
+    expect(requests).toEqual([
+      { name: "createChatRoom", args: [product, "0x01", request] },
+    ]);
+    expect(subscriptions).toEqual([
+      { name: "subscribeChatRooms", args: [product] },
+    ]);
+  });
+
   it("starts no chat room subscription when chat is absent", () => {
     const { bridge, subscriptions } = stubBridge();
     const callbacks = createWorkerRawCallbacks(
@@ -82,5 +100,23 @@ describe("worker raw callbacks", () => {
 
     expect(callbacks.subscribePocketCards).toBeUndefined();
     expect(callbacks.removePocketCard).toBeUndefined();
+  });
+
+  it("proxies pocket through the bridge when the capability is reported", async () => {
+    const { bridge, requests, subscriptions } = stubBridge();
+    const callbacks = createWorkerRawCallbacks(
+      bridge as unknown as Parameters<typeof createWorkerRawCallbacks>[0],
+      { pocket: true },
+    ) as unknown as RawCallbacks;
+    const product = new Uint8Array([1]);
+    const request = new Uint8Array([2]);
+    await callbacks.removePocketCard!(product, request);
+    callbacks.subscribePocketCards!(product, () => {}, () => {});
+    expect(requests).toEqual([
+      { name: "removePocketCard", args: [product, request] },
+    ]);
+    expect(subscriptions).toEqual([
+      { name: "subscribePocketCards", args: [product] },
+    ]);
   });
 });

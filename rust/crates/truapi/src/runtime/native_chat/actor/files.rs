@@ -224,7 +224,7 @@ impl NativeChatActor {
         let allowed = context
             .services
             .platform
-            .allowed_hop_endpoints(context.services.bulletin.genesis_hash())
+            .allowed_hop_endpoints(context.services.stack().chains().bulletin)
             .await
             .map_err(|_| Error::NetworkUnavailable)?;
         context.require_current()?;
@@ -397,7 +397,7 @@ impl NativeChatActor {
         let allowed = context
             .services
             .platform
-            .allowed_hop_endpoints(context.services.bulletin.genesis_hash())
+            .allowed_hop_endpoints(context.services.stack().chains().bulletin)
             .await
             .map_err(|_| Error::NetworkUnavailable)?;
         let endpoint = allowed

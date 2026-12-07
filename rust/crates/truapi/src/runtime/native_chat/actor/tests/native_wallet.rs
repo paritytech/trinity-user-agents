@@ -4,9 +4,8 @@
 use super::*;
 use crate::test_support::wait_until;
 use std::sync::atomic::AtomicUsize;
-use truapi::v01::{
-    HostPaymentTopUpError as TopUpError, HostPaymentTopUpRequest, PaymentTopUpSource,
-};
+use crate::runtime::{authority::WalletTopUpError as TopUpError, native_chat::TopUpSource};
+use truapi::{latest::HostPaymentTopUpRequest, v01::PaymentTopUpSource};
 use crate::platform::{CoinageWalletHost, NativeCoinageFailure as Failure, NativeCoinageMemo,
 NativeCoinageOperation as Operation, NativeCoinagePaymentIntent, NativeCoinageRequest,
 NativeCoinageResponse as Response, NativeCoinageScope, NativeCoinageTopUpOutcome as Outcome,};
@@ -41,7 +40,7 @@ impl NativeService {
     }
 }
 
-#[crate::platform::async_trait]
+#[async_trait::async_trait]
 impl CoinageWalletHost for NativeService {
     async fn native_coinage(
         &self,
@@ -430,7 +429,7 @@ fn unavailable_injected_wallet_stays_native_across_session_release() {
                 wallet.views(&fixture.context, PRODUCT).await,
                 Err(Error::StorageUnavailable)
             );
-            registry.release();
+            registry.reset_session_cache();
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_native_isolation(&platform);
@@ -460,14 +459,20 @@ fn unlock_recovery_reaches_native_owner_without_opening_guarded_rust_custody() {
     assert_native_isolation(&platform);
 }
 
-fn top_up(keys: Vec<[u8; 64]>, amount: u128) -> HostPaymentTopUpRequest {
+fn coin_request(keys: Vec<[u8; 64]>, amount: u128) -> HostPaymentTopUpRequest {
     HostPaymentTopUpRequest {
         into: None,
         amount,
         source: PaymentTopUpSource::Coins {
             sr25519_secret_keys: keys,
         },
+        id: [1; 32],
+        funding: None,
     }
+}
+
+fn top_up(keys: Vec<[u8; 64]>, amount: u128) -> TopUpSource {
+    TopUpSource::new(coin_request(keys, amount)).unwrap()
 }
 
 #[test]
@@ -620,12 +625,11 @@ fn native_incoming_minimum_and_source_identity_survive_partial_and_ambiguous_ret
             .unwrap();
         assert_ne!(receipts.lock().last().unwrap().2, id);
         for invalid in [vec![], vec![keys[0], keys[0]], vec![[255; 64]]] {
-            assert_eq!(
-                wallet
-                    .top_up(&fixture.context, PRODUCT, top_up(invalid, 50))
-                    .await,
-                Err(TopUpError::InvalidSource)
-            );
+            let result = match TopUpSource::new(coin_request(invalid, 50)) {
+                Ok(source) => wallet.top_up(&fixture.context, PRODUCT, source).await,
+                Err(error) => Err(error),
+            };
+            assert_eq!(result, Err(TopUpError::InvalidSource));
         }
         for invalid in [
             "030",
@@ -725,15 +729,15 @@ fn cancelled_incoming_caller_does_not_cancel_owned_native_custody() {
         let mut caller_context = fixture.context.clone();
         let queued = Arc::new(Mutex::new(Vec::new()));
         let queue = queued.clone();
-        caller_context.services = RuntimeServices::with_chat_platform(
+        caller_context.services = RuntimeServices::with_wallet(
             platform.clone(),
             fixture.context.services.host_info.clone(),
-            [2; 32],
-            [3; 32],
-            [4; 32],
-            Arc::new(move |job| queue.lock().push(job)),
+            fixture.context.services.stack().clone(),
+            Spawner::with_test_scheduler(move |job| queue.lock().push(job)),
+            None,
             None,
             Some(service),
+            None,
         );
         let keys = vec![
             keypair(0x51).secret.to_bytes(),
