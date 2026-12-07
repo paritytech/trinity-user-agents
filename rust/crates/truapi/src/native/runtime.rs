@@ -1052,14 +1052,13 @@ impl NativeTrUApiHostRuntime {
 		float_filterable: bool,
 		observer: Box<dyn NativeMaterialsObserver>,
 	) -> Arc<NativeMaterialsResolution> {
-		let failures = Box::new(|_| {});
 		resolve_materials(
 			&self.runtime,
 			tree,
 			context,
 			float_filterable,
 			observer.into(),
-			failures,
+			|_| {},
 			&self.spawner,
 		)
 	}
@@ -1452,20 +1451,17 @@ impl NativeProductExecution {
 		observer: Box<dyn NativeMaterialsObserver>,
 	) -> Arc<NativeMaterialsResolution> {
 		let channel = self.renderer_failures.clone();
-		let reported = context.clone();
-		let failures = Box::new(move |failure: crate::NodeFallback| {
-			let item = failure.report(reported.clone());
-			// A product that never subscribes fills the buffer, and later
-			// reports are dropped: the device log still has them.
-			let _ = channel.publish(item.into());
-		});
 		resolve_materials(
 			&self.runtime,
 			tree,
 			context,
 			float_filterable,
 			observer.into(),
-			failures,
+			move |failure| {
+				// A product that never subscribes fills the buffer, and later
+				// reports are dropped: the device log still has them.
+				let _ = channel.publish(failure.into());
+			},
 			&self.spawner,
 		)
 	}
