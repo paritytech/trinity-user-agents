@@ -267,11 +267,12 @@ keys: store `device` in place of the peer and resume it, as
 `HostBridge.deviceRekeyed(old:new:at:)` also reports. The host persists the
 peer between answering and serving, which is why those are separate calls.
 
-Only `resumePairing` enforces those limits and answers key changes. Nothing
-asks `peerStanding(peer:)` for a host that serves a peer on its own transport,
-through `handleSsoRequest`, so that host has to ask it before serving the peer
-and stop on any exit it returns, or when it throws, until a later call answers;
-such a transport answers a key change with `Unsupported`.
+Only `resumePairing` enforces those limits and answers key changes. A host
+that serves a peer on its own transport, through `handleSsoRequest`, gets none
+of them, and that transport answers a key change with `Unsupported`.
+`peerStanding(peer:)` knows when a pairing began only for one answered through
+`establishPairing(deeplink:)`, so it reads any other pairing as expired 30 days
+after the core's records began.
 
 Two steps around them are the host's. `establishPairing` signs its answer with
 this host's own SSO statement identity, so `.walletSso` has to be allocated

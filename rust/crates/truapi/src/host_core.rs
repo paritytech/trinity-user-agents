@@ -1420,9 +1420,11 @@ impl HostRuntime<SigningHost> {
 
 	/// Whether a paired host's keys are still served: `None` when they are,
 	/// or the exit [`Self::resume_pairing`] would return when its pairing
-	/// ended. A host serving the peer on its own transport stops when this
-	/// says so, and serves the peer only once a call answers: a failure leaves
-	/// its standing unknown.
+	/// ended. It knows when a pairing began only for one answered through
+	/// [`Self::establish_pairing`] or [`Self::respond_to_pairing`]: any other
+	/// counts as beginning when the core's records did, so this reads it as
+	/// expired 30 days after them. A failure leaves the peer's standing
+	/// unknown.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.peer_standing"))]
 	pub async fn peer_standing(
 		&self,

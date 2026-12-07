@@ -565,14 +565,15 @@ impl SsoResponderService {
 
 	/// Whether `peer`'s keys are still served: `None` when they are, or the
 	/// exit [`Self::resume_pairing`] would return for them when their pairing
-	/// ended. For a host that serves the peer on its own transport, which
-	/// stops serving the peer when this says so.
+	/// ended. It knows when a pairing began only for one answered through
+	/// [`Self::establish_pairing`] or [`Self::respond_to_pairing`]: any other
+	/// counts as beginning when these records did, so this reads it as
+	/// expired 30 days after them.
 	///
 	/// Fails when the peer records cannot be read or stored, which leaves
-	/// the peer's standing unknown: the host serves it only once a later call
-	/// answers. [`ResumePairingError::Interrupted`] may pass on its own;
-	/// [`ResumePairingError::CannotServe`] lasts until the local session
-	/// changes or a newer core's records can be read again.
+	/// the peer's standing unknown. [`ResumePairingError::Interrupted`] may
+	/// pass on its own; [`ResumePairingError::CannotServe`] lasts until the
+	/// local session changes or a newer core's records can be read again.
 	pub async fn peer_standing(
 		&self,
 		peer: PairedSsoPeer,

@@ -1480,11 +1480,11 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
 
     /**
      * Whether a paired host's keys are still served: `null` when they are,
-     * or the exit [resumePairing] would return when its pairing ended. A host
-     * serving the peer on its own transport, through `handleSsoRequest`, asks
-     * before serving it and stops when this says so. When this throws, the
-     * peer's standing is unknown: do not serve the peer until a later call
-     * answers.
+     * or the exit [resumePairing] would return when its pairing ended. It
+     * knows when a pairing began only for one answered through
+     * [establishPairing]: any other counts as beginning when the core's
+     * records did, so this reads it as expired 30 days after them. When this
+     * throws, the peer's standing is unknown.
      */
     suspend fun peerStanding(peer: PairedSsoPeer): ResponderExit? = inner.peerStanding(peer)
 
