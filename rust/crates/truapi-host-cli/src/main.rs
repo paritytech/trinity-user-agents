@@ -8,8 +8,8 @@
 //!
 //! Plus the diagnostics and one-shot commands: `identity-check` for the dotNS
 //! usernames of a mnemonic's accounts, `register-name` for a full-person
-//! username, `alloc-check` for statement-store allowance, and `pgas-check` for
-//! an Asset Hub PGAS allowance claim.
+//! username, `alloc-check` for statement-store allowance, `pgas-check` for
+//! an Asset Hub PGAS allowance claim, and `stack` for Trinity stack descriptors.
 
 mod accounts;
 mod attestation;
@@ -17,14 +17,20 @@ mod bootstrap;
 mod bulletin_lookup;
 mod chain;
 mod chat;
+mod cleartext_storage;
 mod contacts;
 mod dotns_read;
 mod frame_server;
+#[cfg(feature = "test-host")]
+mod funding_host;
 mod game;
+mod installation;
+mod materials;
 mod network;
 mod platform;
 mod pocket;
 mod product_config;
+mod profile;
 mod qr_scanner;
 mod register_name;
 mod scanner;
@@ -32,14 +38,18 @@ mod script_project;
 mod script_runner;
 mod sessions;
 mod signing_shell;
+mod stack;
+mod stack_descriptor;
 mod terminal_ui;
+mod transcript;
 mod update;
 
 use std::{
 	collections::HashMap,
 	fmt,
-	future::Future,
+	future::{Future, ready},
 	net::{Ipv4Addr, SocketAddr},
+	ops::ControlFlow,
 	path::{Path, PathBuf},
 	process::ExitStatus,
 	str::FromStr,
@@ -52,23 +62,32 @@ use clap::{
 	ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 	parser::ValueSource,
 };
-use futures::future::BoxFuture;
+use subxt::utils::H256;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
-	AnnouncedPairing, DebugSink, PairedSsoPeer, PairingHostConfig, PairingHostRuntime,
-	PairingProposal, ResponderExit, SigningHostConfig, SigningHostRuntime, StatementRenewalTarget,
-	WsDebugSink,
-	host_logic::dotns_gateway::{
-		MAX_BASE_LABEL_LEN, MIN_PERSON_LABEL_LEN, is_lite_label, is_registrable_full_label,
+	AnnouncedPairing, DebugSink, HostRuntime, PairedSsoPeer, PairingHost, PairingHostConfig,
+	PairingProposal, ResponderExit, ResumePairingError, SigningHost, SigningHostConfig, Spawner,
+	StatementRenewalTarget, WsDebugSink,
+	chain::{EvmContractCaller, ExtrinsicService},
+	host_logic::{
+		dotns_gateway::{
+			MAX_BASE_LABEL_LEN, MIN_PERSON_LABEL_LEN, is_lite_label, is_registrable_full_label,
+		},
+		root_entropy::RootEntropy,
 	},
-	platform::{ChatPlatform, HostInfo, PermissionStatusHost, PlatformInfo, ProductExecutionKind},
+	latest::GenericError,
+	platform::{
+		ChatPlatform, ExecutableKind, HostInfo, PermissionStatusHost, PlatformInfo, ProductId,
+	},
 	statement_allowance as alloc,
-	subscription::Spawner,
+	statement_allowance::{ExtrinsicTarget, PersonhoodSigner, collection::PersonhoodCollection},
+	time::{Backoff, retry},
 };
 
 use crate::{
-	accounts::{ResolveSignerConfig, ResolvedSigner},
-	network::{Network, NetworkConfig},
+	accounts::{ResolveSignerConfig, ResolvedSigner, SignerAccount},
+	chain::{ChainAccess, ChainBackend},
+	network::{Network, NetworkSource, STACK_ENV, Stack, StackArg},
 	platform::{ApprovalPolicy, CliPlatform, CliStoragePaths},
 	sessions::{
 		CurrentSession, DEFAULT_SESSION_NAME, PairedHost, PairedHostMetadata, SessionCatalog,
@@ -76,7 +95,7 @@ use crate::{
 	},
 	signing_shell::{
 		ApprovalCommand, DeviceCommand, HELP_TEXT, PAIRING_HELP_TEXT, PairCommand, ProductCommand,
-		ScriptCommand, SessionCommand, ShellCommand, parse_command,
+		ProfileCommand, ScriptCommand, SessionCommand, ShellCommand, parse_command,
 	},
 	terminal_ui::{
 		ActiveTerminalUi, ActivityState, DriveResult, PairingImageInput, SystemEvent, TerminalUi,
@@ -112,11 +131,27 @@ struct Cli {
 	/// `pairing-host`, `dev` and `signing-host` read this.
 	#[arg(long, global = true, env = "TRUAPI_DEBUGGER_URL", value_name = "URL")]
 	debugger: Option<String>,
+	/// How the hosts reach the chains: `rpc` dials the network's RPC nodes, and
+	/// `light-client` syncs them with the embedded light client, from the light
+	/// specs the stack's descriptor names.
+	#[arg(long, global = true, value_enum, default_value = "rpc", env = "TRUAPI_CHAIN_BACKEND")]
+	chain_backend: ChainBackend,
+	/// Built-in network to run against; paseo-next-v2 when neither this nor
+	/// `--stack` is set.
+	#[arg(long, global = true, value_enum)]
+	network: Option<Network>,
+	/// Run against this Trinity stack instead of a built-in network: a
+	/// descriptor URL, a stack link (`polkadotapp://stack?...`) or a local
+	/// descriptor file. Its chains, identity backend and TLD are used, under
+	/// the product namespace of the descriptor's `id` without a trailing
+	/// `-fork`. Defaults to `HOST_CLI_STACK` when that is not blank.
+	#[arg(long, global = true, value_name = "STACK")]
+	stack: Option<String>,
 	#[command(subcommand)]
 	command: Command,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, derive_more::Display)]
+#[derive(Clone, ValueEnum, derive_more::Display, Debug, PartialEq, Copy)]
 #[display(rename_all = "lowercase")]
 enum LogLevel {
 	Error,
@@ -127,24 +162,19 @@ enum LogLevel {
 }
 
 impl LogLevel {
-	const fn as_filter(self) -> &'static str {
-		match self {
-			Self::Error => "error",
-			Self::Warn => "warn",
-			Self::Info => "info",
-			Self::Debug => "debug",
-			Self::Trace => "trace",
-		}
-	}
-
 	fn scoped_filter(self) -> String {
-		let level = self.as_filter();
-		format!("warn,truapi={level},truapi_host={level}")
+		format!("warn,truapi={self},truapi_host={self}")
 	}
 }
 
+#[derive(Clone, derive_more::Display, derive_more::Error, Debug, PartialEq)]
+#[display("invalid log level `{value}`; expected error, warn, info, debug, or trace")]
+struct InvalidLogLevel {
+	value: String,
+}
+
 impl FromStr for LogLevel {
-	type Err = String;
+	type Err = InvalidLogLevel;
 
 	fn from_str(value: &str) -> Result<Self, Self::Err> {
 		match value.trim().to_ascii_lowercase().as_str() {
@@ -153,9 +183,7 @@ impl FromStr for LogLevel {
 			"info" => Ok(Self::Info),
 			"debug" => Ok(Self::Debug),
 			"trace" => Ok(Self::Trace),
-			_ => Err(format!(
-				"invalid log level `{value}`; expected error, warn, info, debug, or trace"
-			)),
+			_ => Err(InvalidLogLevel { value: value.to_string() }),
 		}
 	}
 }
@@ -187,32 +215,33 @@ fn load_log_level(base_path: &Path) -> Result<Option<LogLevel>> {
 		.trim()
 		.parse()
 		.map(Some)
-		.map_err(anyhow::Error::msg)
 		.with_context(|| format!("read saved log level from {}", path.display()))
 }
 
 fn store_log_level(base_path: &Path, level: LogLevel) -> Result<()> {
 	let path = base_path.join(LOG_LEVEL_FILE);
 	platform::atomic_write(&path, format!("{level}\n").as_bytes())
-		.map_err(anyhow::Error::msg)
 		.with_context(|| format!("persist saved log level {}", path.display()))
 }
 
 #[derive(Clone)]
 struct LogController {
-	reload: Arc<dyn Fn(LogLevel) -> Result<(), String> + Send + Sync>,
+	reload: Arc<dyn Fn(LogLevel) -> Result<(), tracing_subscriber::reload::Error> + Send + Sync>,
 	base_path: PathBuf,
 }
 
 impl LogController {
 	fn set(&self, level: LogLevel) -> Result<()> {
 		store_log_level(&self.base_path, level)?;
-		(self.reload)(level).map_err(anyhow::Error::msg)
+		(self.reload)(level)?;
+		Ok(())
 	}
 }
 
 #[derive(Subcommand)]
 enum Command {
+	/// Resolve the network and print it as JSON without contacting any chain.
+	NetworkCheck,
 	/// Run a seedless pairing host for product scripts or interactive pairing.
 	///
 	/// With `--script`, exits with the script's status. Without it, stays in an
@@ -235,22 +264,16 @@ enum Command {
 	/// identity/username.
 	IdentityCheck {
 		/// BIP-39 mnemonic to probe.
-		#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC")]
+		#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC", hide_env_values = true)]
 		mnemonic: String,
-		/// Network preset to probe.
-		#[arg(long, value_enum, default_value = "paseo-next-v2")]
-		network: Network,
 	},
 	/// Register a full-person username on dotNS via
 	/// `DotnsGateway.register_name` on Asset Hub. Requires a recognized full
 	/// person. That person's People ring must have propagated to Asset Hub.
 	RegisterName {
 		/// BIP-39 mnemonic of the recognized full person.
-		#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC")]
+		#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC", hide_env_values = true)]
 		mnemonic: String,
-		/// Network preset to use.
-		#[arg(long, value_enum, default_value = "paseo-next-v2")]
-		network: Network,
 		/// Base label to register (lowercase ASCII letters only).
 		#[arg(long)]
 		label: String,
@@ -263,16 +286,25 @@ enum Command {
 		#[arg(long)]
 		chat_key: Option<String>,
 	},
+	/// Attest a mnemonic's `peopl.<tld>` identity for a lite username, wait until
+	/// it is a personhood ring member, and print `{address, publicKey,
+	/// liteUsername}` as one JSON line. For e2e suites that hold their own
+	/// test mnemonics; the account store is not touched.
+	Attest {
+		/// BIP-39 mnemonic of the identity to attest.
+		#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC", hide_env_values = true)]
+		mnemonic: String,
+		/// Lite username base (6+ lowercase ASCII letters).
+		#[arg(long)]
+		username: String,
+	},
 	/// Check (and optionally submit) a statement-store allowance registration
 	/// against the real People chain: ring membership, the chosen slot, and
 	/// (with `--submit`) the `set_statement_store_account` extrinsic.
 	AllocCheck {
 		/// BIP-39 mnemonic proving LitePeople ring membership.
-		#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC")]
+		#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC", hide_env_values = true)]
 		mnemonic: String,
-		/// Network preset to use for People-chain RPC.
-		#[arg(long, value_enum, default_value = "paseo-next-v2")]
-		network: Network,
 		/// Target account (hex, 32 bytes) to grant allowance to. Defaults to
 		/// all-zero (read-only slot scan only).
 		#[arg(long)]
@@ -289,11 +321,8 @@ enum Command {
 	/// slot, and the `Pgas.claim_pgas` extrinsic.
 	PgasCheck {
 		/// BIP-39 mnemonic proving LitePeople ring membership.
-		#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC")]
+		#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC", hide_env_values = true)]
 		mnemonic: String,
-		/// Network preset to use for People and Asset Hub RPC.
-		#[arg(long, value_enum, default_value = "paseo-next-v2")]
-		network: Network,
 		/// Account (hex, 32 bytes) the claim credits. Required with `--submit`.
 		#[arg(long)]
 		target: Option<String>,
@@ -309,10 +338,20 @@ enum Command {
 	/// Only works for a binary the installer put in place; a `cargo install`
 	/// copy or a source build is reported and left alone.
 	Update,
+	/// Publish, check and bundle Trinity stack descriptors.
+	Stack {
+		#[command(subcommand)]
+		command: stack::StackCommand,
+	},
+	/// Resolve card faces' materials as a phone would, to check materials without one.
+	Materials {
+		#[command(subcommand)]
+		command: materials::MaterialsCommand,
+	},
 }
 
 /// Execution kind the CLI serves a product as.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Default, ValueEnum, Copy)]
 enum ExecutionKind {
 	/// Ordinary full-page product. Chat requests answer `Denied`, as they do
 	/// on any host that does not serve chat.
@@ -324,10 +363,10 @@ enum ExecutionKind {
 }
 
 impl ExecutionKind {
-	fn context(self) -> ProductExecutionKind {
+	fn context(self) -> ExecutableKind {
 		match self {
-			Self::App => ProductExecutionKind::App,
-			Self::Worker => ProductExecutionKind::Worker,
+			Self::App => ExecutableKind::App,
+			Self::Worker => ExecutableKind::Worker,
 		}
 	}
 
@@ -355,7 +394,7 @@ struct PairingHostArgs {
 	script: Option<PathBuf>,
 	/// Product id the host serves; scopes storage and product accounts.
 	#[arg(long = "product-id", default_value = DEFAULT_PRODUCT_ID)]
-	product_id: String,
+	product_id: ProductId,
 	/// TCP address to serve product WebSocket frames on. When omitted, use a
 	/// private per-process Unix-domain socket.
 	#[arg(long)]
@@ -363,9 +402,6 @@ struct PairingHostArgs {
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
 	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
 	base_path: Option<PathBuf>,
-	/// Network preset that supplies all RPC/backend/genesis config.
-	#[arg(long, value_enum, default_value = "paseo-next-v2")]
-	network: Network,
 	/// Approve every confirmation without prompting on the CLI.
 	#[arg(long)]
 	auto_accept: bool,
@@ -388,17 +424,14 @@ struct DevArgs {
 	/// Product id the host serves. Defaults to the development server's own
 	/// origin, which is what a product derives for itself locally.
 	#[arg(long = "product-id")]
-	product_id: Option<String>,
-	/// Network preset that supplies all RPC/backend/genesis config.
-	#[arg(long, value_enum, default_value = "paseo-next-v2")]
-	network: Network,
+	product_id: Option<ProductId>,
 	/// Persistent signing-host session to restore or create.
 	#[arg(long)]
 	session: Option<String>,
 	/// BIP-39 mnemonic for the wallet root, to sign as an existing identity
 	/// instead of the auto-managed one. Confirmations are auto-approved here,
 	/// so the connected product can sign anything: testnet keys only.
-	#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC")]
+	#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC", hide_env_values = true)]
 	mnemonic: Option<String>,
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
 	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
@@ -413,7 +446,7 @@ struct DevArgs {
 	command: Vec<String>,
 }
 
-#[derive(Args, Default)]
+#[derive(Args)]
 struct SigningHostArgs {
 	/// Execution kind the served product runs as. `worker` installs the CLI's
 	/// in-memory chat host; `app` leaves Chat unserved. `worker` also installs
@@ -425,7 +458,7 @@ struct SigningHostArgs {
 	script: Option<PathBuf>,
 	/// Product id used by scripts and product-scoped operations.
 	#[arg(long = "product-id", default_value = DEFAULT_PRODUCT_ID)]
-	product_id: String,
+	product_id: ProductId,
 	/// Pairing deeplink to add. Managed interactive and serve sessions also
 	/// restore responders for every previously paired host.
 	#[arg(long)]
@@ -433,7 +466,7 @@ struct SigningHostArgs {
 	/// BIP-39 mnemonic for the wallet root. If omitted, the
 	/// `HOST_CLI_SIGNER_MNEMONIC` env var is used when set. Any mnemonic
 	/// bypasses account auto-management.
-	#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC")]
+	#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC", hide_env_values = true)]
 	mnemonic: Option<String>,
 	/// Named stored account to use. Omit this and `--mnemonic` to auto-select
 	/// or create a usable account.
@@ -450,9 +483,6 @@ struct SigningHostArgs {
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
 	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
 	base_path: Option<PathBuf>,
-	/// Network preset that supplies all RPC/backend/genesis config.
-	#[arg(long, value_enum, default_value = "paseo-next-v2")]
-	network: Network,
 	/// TCP address to serve product WebSocket frames on. When omitted, use a
 	/// private per-process Unix-domain socket.
 	#[arg(long)]
@@ -476,6 +506,27 @@ struct SigningHostArgs {
 	action: Option<SigningHostAction>,
 }
 
+impl Default for SigningHostArgs {
+	fn default() -> Self {
+		Self {
+			execution_kind: ExecutionKind::default(),
+			script: None,
+			product_id: DEFAULT_PRODUCT_ID.parse().expect("default product id is valid"),
+			deeplink: None,
+			mnemonic: None,
+			account: None,
+			session: None,
+			reserved_username: None,
+			base_path: None,
+			frame_listen: None,
+			auto_accept: false,
+			serve: false,
+			product_config: Vec::new(),
+			action: None,
+		}
+	}
+}
+
 #[derive(Subcommand)]
 enum SigningHostAction {
 	/// Execute one slash command and exit.
@@ -490,6 +541,9 @@ fn command_base_path(command: &Command) -> PathBuf {
 		Command::PairingHost(args) => args.base_path.clone(),
 		Command::Dev(args) => args.base_path.clone(),
 		Command::SigningHost(args) => args.base_path.clone(),
+		Command::Materials { command: materials::MaterialsCommand::Resolve { base_path, .. } } => {
+			base_path.clone()
+		},
 		_ => None,
 	};
 	state_base_path(base_path)
@@ -505,10 +559,6 @@ fn script_project_directory(base_path: Option<PathBuf>) -> PathBuf {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-	// Install a rustls crypto provider so `wss://` chain connections work;
-	// rustls 0.23 panics without a process-level default provider.
-	let _ = rustls::crypto::ring::default_provider().install_default();
-
 	let matches = Cli::command().get_matches();
 	let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
 	let debugger = cli
@@ -526,9 +576,7 @@ async fn main() -> Result<()> {
 	let (filter, reload) = tracing_subscriber::reload::Layer::new(filter);
 	let log_controller = LogController {
 		reload: Arc::new(move |level| {
-			reload
-				.reload(tracing_subscriber::EnvFilter::new(level.scoped_filter()))
-				.map_err(|error| error.to_string())
+			reload.reload(tracing_subscriber::EnvFilter::new(level.scoped_filter()))
 		}),
 		base_path,
 	};
@@ -551,16 +599,33 @@ async fn main() -> Result<()> {
 		tracing::warn!(%error, "could not restore saved log level; using fallback");
 	}
 
+	// Read here rather than through clap's `env`, so an exported blank value is
+	// unset rather than a `--stack` next to `--network`.
+	let stack = match normalized(cli.stack) {
+		Some(value) => Some(StackArg { value, source: "--stack" }),
+		None => normalized(std::env::var(STACK_ENV).ok())
+			.map(|value| StackArg { value, source: STACK_ENV }),
+	};
+	// Outside any `--base-path`: a light spec is the same for every session.
+	let chain_access = match cli.chain_backend {
+		ChainBackend::Rpc => ChainAccess::Rpc,
+		ChainBackend::LightClient => {
+			ChainAccess::LightClient { spec_directory: default_base_path().join("light-specs") }
+		},
+	};
+	let source = NetworkSource::new(chain_access, cli.network, stack)?;
+
 	// A background check runs alongside the command rather than delaying it, and
 	// reports through `tracing`, which the terminal UI renders in its transcript
 	// so it cannot corrupt the full-screen display. The command then waits for
 	// it at exit, so even a short one completes the download it started.
-	let check = (!matches!(cli.command, Command::Update)).then(|| {
+	// `stack` runs inside builds and publish jobs, which must not stall on or swap the binary.
+	let check = (!matches!(cli.command, Command::Update | Command::Stack { .. })).then(|| {
 		update::report_install();
 		tokio::spawn(update::run_background_check())
 	});
 
-	let outcome = dispatch(cli.command, log_filter, log_controller, debugger).await;
+	let outcome = dispatch(cli.command, log_filter, log_controller, debugger, source).await;
 
 	if let Some(check) = check {
 		update::finish_background_check(check).await;
@@ -577,6 +642,7 @@ async fn dispatch(
 	log_filter: String,
 	log_controller: LogController,
 	debugger: Option<DebuggerSwitch>,
+	source: NetworkSource,
 ) -> Result<()> {
 	// The switch is global but resolved per command, by the three arms that build
 	// a frame server and still before they bind a port. `update`,
@@ -586,23 +652,23 @@ async fn dispatch(
 	// carries the switch.
 	match command {
 		Command::Update => update::run_update_command().await,
+		Command::NetworkCheck => {
+			print_network(&source.resolve().await?);
+			Ok(())
+		},
 		Command::PairingHost(args) => {
-			run_pairing_host(args, log_filter, log_controller, debugger).await
+			run_pairing_host(args, log_filter, log_controller, debugger, &source).await
 		},
-		Command::Dev(args) => run_dev(args, log_filter, log_controller, debugger).await,
+		Command::Dev(args) => run_dev(args, log_filter, log_controller, debugger, &source).await,
 		Command::SigningHost(args) => {
-			run_signing_host(args, log_filter, log_controller, None, debugger).await
+			run_signing_host(args, log_filter, log_controller, None, debugger, &source).await
 		},
-		Command::IdentityCheck { mnemonic, network } => {
-			let entropy = bip39::Mnemonic::parse(mnemonic.trim())
-				.context("invalid BIP-39 mnemonic")?
-				.to_entropy();
-			attestation::check_identity(network.config(), &entropy).await
+		Command::IdentityCheck { mnemonic } => {
+			let entropy = accounts::root_entropy_from_mnemonic(&mnemonic)?;
+			attestation::check_identity(&source.resolve_checked().await?, &entropy).await
 		},
-		Command::RegisterName { mnemonic, network, label, link_lite, chat_key } => {
-			let entropy = bip39::Mnemonic::parse(mnemonic.trim())
-				.context("invalid BIP-39 mnemonic")?
-				.to_entropy();
+		Command::RegisterName { mnemonic, label, link_lite, chat_key } => {
+			let entropy = accounts::root_entropy_from_mnemonic(&mnemonic)?;
 			let chat_key = chat_key
 				.map(|value| -> Result<[u8; 65]> {
 					let bytes = hex::decode(value.strip_prefix("0x").unwrap_or(&value))
@@ -613,7 +679,7 @@ async fn dispatch(
 				})
 				.transpose()?;
 			register_name::register_name(&register_name::RegisterNameConfig {
-				network: network.config(),
+				network: source.resolve_checked().await?,
 				entropy,
 				label,
 				link_lite,
@@ -621,13 +687,48 @@ async fn dispatch(
 			})
 			.await
 		},
-		Command::AllocCheck { mnemonic, network, target, lookback, submit } => {
-			run_alloc_check(mnemonic, network.config(), target, lookback, submit).await
+		Command::AllocCheck { mnemonic, target, lookback, submit } => {
+			run_alloc_check(mnemonic, source.resolve_checked().await?, target, lookback, submit)
+				.await
 		},
-		Command::PgasCheck { mnemonic, network, target, lookback, submit } => {
-			run_pgas_check(mnemonic, network.config(), target, lookback, submit).await
+		Command::PgasCheck { mnemonic, target, lookback, submit } => {
+			run_pgas_check(mnemonic, source.resolve_checked().await?, target, lookback, submit)
+				.await
 		},
+		Command::Attest { mnemonic, username } => {
+			let network = source.resolve_checked().await?;
+			let attested = accounts::attest_mnemonic(&network, &mnemonic, &username).await?;
+			println!(
+				"{}",
+				serde_json::json!({
+					"address": attested.address,
+					"publicKey": format!("0x{}", hex::encode(attested.public_key)),
+					"liteUsername": attested.lite_username,
+				})
+			);
+			Ok(())
+		},
+		Command::Stack { command } => stack::run(command).await,
+		Command::Materials { command } => materials::run(command, &source.resolve().await?).await,
 	}
+}
+
+/// Prints `stack`'s routing as the one JSON line `network-check` writes.
+fn print_network(stack: &Stack) {
+	let chain = |endpoint: &network::ChainEndpoint| serde_json::json!({ "ws": endpoint.ws, "genesis": format!("0x{}", hex::encode(endpoint.genesis)) });
+	let chains = stack.chains();
+	println!(
+		"{}",
+		serde_json::json!({
+			"schema_version": 1,
+			"network": stack.namespace(),
+			"namespace": stack.tld(),
+			"identity_backend_base": stack.identity_backend(),
+			"people": chain(&chains.people),
+			"asset_hub": chain(&chains.asset_hub),
+			"bulletin": chain(&chains.bulletin),
+		})
+	);
 }
 
 /// Diagnose an Asset Hub PGAS claim, and optionally submit it.
@@ -638,19 +739,22 @@ async fn dispatch(
 /// as a role, so this is a choice about the subcommand rather than a workaround.
 async fn run_pgas_check(
 	mnemonic: String,
-	network: crate::network::NetworkConfig,
+	network: crate::network::Stack,
 	target: Option<String>,
 	lookback: u32,
 	submit: bool,
 ) -> Result<()> {
-	use std::sync::Arc;
-
 	use truapi::statement_allowance::pgas;
 
-	let entropy = bip39::Mnemonic::parse(mnemonic.trim())
-		.context("invalid BIP-39 mnemonic")?
-		.to_entropy();
-	let candidates = accounts::collection_candidates(&entropy, network.network_suffix);
+	if submit && network.chain_backend() == chain::ChainBackend::LightClient {
+		bail!(
+			"--submit needs --chain-backend rpc: the light client drops a PGAS claim, because \
+			 smoldot refuses the proof Asset Hub's nodes return for its validation"
+		);
+	}
+	let entropy = accounts::root_entropy_from_mnemonic(&mnemonic)?;
+	let candidates = accounts::collection_candidates(&entropy, network.tld());
+	let signer = alloc::FixedPersonhoodSigner::new(&candidates).await?;
 
 	if submit && target.is_none() {
 		bail!("--target is required with --submit; a claim has to credit an account");
@@ -665,53 +769,67 @@ async fn run_pgas_check(
 		None => [0u8; 32],
 	};
 
-	let people_rpc = alloc::rpc::RpcClient::connect(network.people_ws)
-		.await
-		.map_err(anyhow::Error::msg)?;
+	let chains = chain::CliChainProvider::new(&network);
+	let people_location = chains.location(network.genesis().people);
+	let people_rpc = alloc::rpc::RpcClient::new(
+		chains
+			.rpc_client(network.genesis().people)
+			.await
+			.with_context(|| format!("connect to People ({people_location})"))?,
+	);
 	let people_metadata = alloc::fetch_metadata(&people_rpc).await.map_err(anyhow::Error::msg)?;
-	let asset_hub_rpc = alloc::rpc::RpcClient::connect(network.asset_hub_ws)
-		.await
-		.map_err(anyhow::Error::msg)?;
+	let asset_hub_location = chains.location(network.genesis().asset_hub);
+	let asset_hub_rpc = alloc::rpc::RpcClient::new(
+		chains
+			.rpc_client(network.genesis().asset_hub)
+			.await
+			.with_context(|| format!("connect to Asset Hub ({asset_hub_location})"))?,
+	);
 	let asset_hub_metadata =
 		alloc::fetch_metadata(&asset_hub_rpc).await.map_err(anyhow::Error::msg)?;
-	let asset_hub_state =
-		alloc::fetch_chain_state(&asset_hub_rpc).await.map_err(anyhow::Error::msg)?;
+	let (spec_version, transaction_version) =
+		alloc::fetch_runtime_version(&asset_hub_rpc).await.map_err(anyhow::Error::msg)?;
+	let genesis_hash =
+		alloc::fetch_genesis_hash(&asset_hub_rpc).await.map_err(anyhow::Error::msg)?;
 	let network_suffix = alloc::slot::read_network_suffix(&asset_hub_rpc)
 		.await
 		.map_err(anyhow::Error::msg)?;
 	println!(
-		"asset hub: metadata V{} specVersion={} txVersion={} genesis=0x{}",
+		"asset hub: metadata V{} specVersion={spec_version} txVersion={transaction_version} \
+		 genesis=0x{}",
 		asset_hub_metadata.metadata_version(),
-		asset_hub_state.spec_version,
-		asset_hub_state.transaction_version,
-		hex::encode(asset_hub_state.genesis_hash),
+		hex::encode(genesis_hash),
 	);
 
 	for candidate in &candidates {
 		println!(
 			"{} member=0x{}",
 			candidate.collection,
-			hex::encode(alloc::proof::member_key(candidate.entropy).await?)
+			hex::encode(signer.member(candidate.collection)?)
 		);
 	}
-	let memberships =
-		alloc::find_including_rings(&people_rpc, &people_metadata, &candidates, lookback)
-			.await
-			.map_err(anyhow::Error::msg)?;
+	let memberships = alloc::find_including_rings(
+		&people_rpc,
+		&people_metadata,
+		&signer,
+		&PersonhoodCollection::ALL,
+		lookback,
+	)
+	.await
+	.map_err(anyhow::Error::msg)?;
 	for membership in &memberships {
 		println!(
 			"member INCLUDED in {} ring_index={} exponent={} members={}",
-			membership.collection(),
-			membership.ring.ring_index,
-			membership.ring.exponent,
-			membership.ring.members.len()
+			membership.collection,
+			membership.ring_index,
+			membership.exponent,
+			membership.members.len()
 		);
 	}
 	// The widest membership the signer actually holds; a claim needs exactly one.
-	let Some(membership) = memberships.first() else {
+	let Some(ring) = memberships.first() else {
 		bail!("member is not in the last {lookback} rings of any collection (onboarding pending)");
 	};
-	let ring = &membership.ring;
 
 	let revision = alloc::ring::read_ring_revision(
 		&people_rpc,
@@ -748,7 +866,7 @@ async fn run_pgas_check(
 		&asset_hub_rpc,
 		&asset_hub_metadata,
 		ring.collection,
-		membership.entropy,
+		&signer,
 		&network_suffix,
 		day,
 		&[],
@@ -763,17 +881,19 @@ async fn run_pgas_check(
 		return Ok(());
 	}
 
-	let asset_hub =
-		alloc::ChainContext { metadata: Arc::new(asset_hub_metadata), state: asset_hub_state };
+	let extrinsics = extrinsic_service(&network);
+	let asset_hub_target =
+		ExtrinsicTarget { extrinsics: &extrinsics, genesis: H256(network.genesis().asset_hub) };
 	let outcome = pgas::claim_pgas(pgas::PgasClaim {
 		asset_hub_rpc: &asset_hub_rpc,
-		asset_hub: &asset_hub,
+		asset_hub_metadata: &asset_hub_metadata,
+		asset_hub_target,
 		people_rpc: &people_rpc,
 		people_metadata: &people_metadata,
-		entropy: membership.entropy,
+		signer: &signer,
 		network_suffix: &network_suffix,
 		target: &target,
-		ring: &membership.ring,
+		ring,
 	})
 	.await
 	.map_err(|err| anyhow::anyhow!("claim failed: {err}"))?;
@@ -796,15 +916,14 @@ fn log_target_is_visible(target: &str) -> bool {
 /// slot, and (with `submit`) the `set_statement_store_account` extrinsic.
 async fn run_alloc_check(
 	mnemonic: String,
-	network: NetworkConfig,
+	network: Stack,
 	target: Option<String>,
 	lookback: u32,
 	submit: bool,
 ) -> Result<()> {
-	let entropy = bip39::Mnemonic::parse(mnemonic.trim())
-		.context("invalid BIP-39 mnemonic")?
-		.to_entropy();
-	let candidates = accounts::collection_candidates(&entropy, network.network_suffix);
+	let entropy = accounts::root_entropy_from_mnemonic(&mnemonic)?;
+	let candidates = accounts::collection_candidates(&entropy, network.tld());
+	let signer = alloc::FixedPersonhoodSigner::new(&candidates).await?;
 
 	if submit && target.is_none() {
 		bail!("--target is required with --submit; the all-zero default is read-only");
@@ -820,43 +939,49 @@ async fn run_alloc_check(
 		None => [0u8; 32],
 	};
 
-	let rpc = alloc::rpc::RpcClient::connect(network.people_ws)
-		.await
-		.map_err(anyhow::Error::msg)?;
+	let chains = chain::CliChainProvider::new(&network);
+	let location = chains.location(network.genesis().people);
+	let rpc = alloc::rpc::RpcClient::new(
+		chains
+			.rpc_client(network.genesis().people)
+			.await
+			.with_context(|| format!("connect to People ({location})"))?,
+	);
 	let metadata = alloc::fetch_metadata(&rpc).await.map_err(anyhow::Error::msg)?;
-	let chain_state = alloc::fetch_chain_state(&rpc).await.map_err(anyhow::Error::msg)?;
+	let (spec_version, transaction_version) =
+		alloc::fetch_runtime_version(&rpc).await.map_err(anyhow::Error::msg)?;
+	let genesis_hash = alloc::fetch_genesis_hash(&rpc).await.map_err(anyhow::Error::msg)?;
 	let network_suffix =
 		alloc::slot::read_network_suffix(&rpc).await.map_err(anyhow::Error::msg)?;
 	println!(
-		"chain: specVersion={} txVersion={} genesis=0x{}",
-		chain_state.spec_version,
-		chain_state.transaction_version,
-		hex::encode(chain_state.genesis_hash),
+		"chain: specVersion={spec_version} txVersion={transaction_version} genesis=0x{}",
+		hex::encode(genesis_hash),
 	);
 
 	for candidate in &candidates {
 		println!(
 			"{} member=0x{} current_ring_index={}",
 			candidate.collection,
-			hex::encode(alloc::proof::member_key(candidate.entropy).await?),
+			hex::encode(signer.member(candidate.collection)?),
 			alloc::ring::read_current_ring_index(&rpc, candidate.collection)
 				.await
 				.map_err(anyhow::Error::msg)?,
 		);
 	}
-	let memberships = alloc::find_including_rings(&rpc, &metadata, &candidates, lookback)
-		.await
-		.map_err(anyhow::Error::msg)?;
+	let memberships =
+		alloc::find_including_rings(&rpc, &metadata, &signer, &PersonhoodCollection::ALL, lookback)
+			.await
+			.map_err(anyhow::Error::msg)?;
 	if memberships.is_empty() {
 		println!("member NOT in the last {lookback} rings of any collection (onboarding pending)");
 	}
 	for membership in &memberships {
 		println!(
 			"member INCLUDED in {} ring_index={} exponent={} included_members={}",
-			membership.collection(),
-			membership.ring.ring_index,
-			membership.ring.exponent,
-			membership.ring.members.len(),
+			membership.collection,
+			membership.ring_index,
+			membership.exponent,
+			membership.members.len(),
 		);
 	}
 
@@ -873,8 +998,21 @@ async fn run_alloc_check(
 			continue;
 		}
 		print!("{}: ", candidate.collection);
-		report_slot_scan(&rpc, &metadata, *candidate, &network_suffix, period, &target, now)
-			.await?;
+		report_slot_scan(
+			&rpc,
+			&metadata,
+			alloc::slot::SlotScan {
+				collection: candidate.collection,
+				signer: &signer,
+				network_suffix: &network_suffix,
+				period,
+				target: &target,
+				excluded: &[],
+				reuse_existing: true,
+			},
+			now,
+		)
+		.await?;
 	}
 
 	if submit {
@@ -884,18 +1022,25 @@ async fn run_alloc_check(
 		let scans = alloc::scan_collections(
 			&rpc,
 			&metadata,
-			&candidates,
-			&network_suffix,
-			period,
-			&target,
-			true,
+			&signer,
+			&PersonhoodCollection::ALL,
+			alloc::CollectionScanParams {
+				network_suffix: &network_suffix,
+				period,
+				target: &target,
+				reuse_existing: true,
+			},
 		)
 		.await
 		.map_err(anyhow::Error::msg)?;
+		let extrinsics = extrinsic_service(&network);
+		let target_chain =
+			ExtrinsicTarget { extrinsics: &extrinsics, genesis: H256(network.genesis().people) };
 		match alloc::register_statement_account_pooled(
 			&rpc,
 			&metadata,
-			&chain_state,
+			target_chain,
+			&signer,
 			&scans,
 			&memberships,
 			alloc::PooledRegistrationParams {
@@ -936,27 +1081,11 @@ async fn run_alloc_check(
 async fn report_slot_scan(
 	rpc: &alloc::rpc::RpcClient,
 	metadata: &alloc::extension::Metadata,
-	candidate: alloc::CollectionCandidate,
-	network_suffix: &[u8],
-	period: u32,
-	target: &[u8; 32],
+	scan: alloc::slot::SlotScan<'_>,
 	now: u64,
 ) -> Result<()> {
-	match alloc::slot::scan_slot_excluding(
-		rpc,
-		metadata,
-		alloc::slot::SlotScan {
-			collection: candidate.collection,
-			entropy: candidate.entropy,
-			network_suffix,
-			period,
-			target,
-			excluded: &[],
-			reuse_existing: true,
-		},
-	)
-	.await
-	{
+	let target = scan.target;
+	match alloc::slot::scan_slot_excluding(rpc, metadata, scan).await {
 		Ok(alloc::slot::SlotSelection::Free(seq)) => println!("slot scan: free seq={seq}"),
 		Ok(alloc::slot::SlotSelection::FreeSlotsExcluded) => {
 			println!("slot scan: free slots exist but are awaiting earlier submissions");
@@ -994,27 +1123,32 @@ async fn report_slot_scan(
 	Ok(())
 }
 
-/// Map the `--auto-accept` flag to an approval policy: auto-accept, or prompt
-/// each confirmation on the CLI.
 fn approval_policy(auto_accept: bool) -> ApprovalPolicy {
 	if auto_accept { ApprovalPolicy::AutoAccept } else { ApprovalPolicy::Prompt }
 }
 
-/// Spawner that runs runtime futures on the tokio runtime, so their WebSocket
-/// connects and timers have a reactor.
-///
-/// The core spawns teardown work from `Drop`, which can run after the runtime
-/// has shut down; `tokio::spawn` panics there, so the handle is looked up
-/// rather than assumed.
-fn tokio_spawner() -> Spawner {
-	Arc::new(|fut: BoxFuture<'static, ()>| match tokio::runtime::Handle::try_current() {
-		Ok(handle) => {
-			handle.spawn(fut);
-		},
-		Err(error) => {
-			tracing::warn!(%error, "dropping a runtime future: no tokio runtime is running");
-		},
-	})
+/// Builds the CLI's own extrinsics over `network`'s chains, with the
+/// network's V5 pipelines as the default extrinsic versions.
+fn extrinsic_service(network: &Stack) -> ExtrinsicService {
+	let provider = Arc::new(chain::CliChainProvider::new(network));
+	let versions = Arc::new(chain::PresetExtensionVersions(network.extension_versions()));
+	ExtrinsicService::from_provider(
+		provider,
+		Spawner::new(tokio::runtime::Handle::current()),
+		versions,
+	)
+}
+
+/// Reads and writes contracts on `network`'s Asset Hub over the CLI's chains.
+fn asset_hub_contracts(network: &Stack) -> EvmContractCaller {
+	let provider = Arc::new(chain::CliChainProvider::new(network));
+	let versions = Arc::new(chain::PresetExtensionVersions(network.extension_versions()));
+	EvmContractCaller::from_provider(
+		provider,
+		Spawner::new(tokio::runtime::Handle::current()),
+		versions,
+		H256(network.genesis().asset_hub),
+	)
 }
 
 fn host_info(name: &str) -> HostInfo {
@@ -1105,51 +1239,12 @@ fn tap_for_debugger(
 	}
 }
 
-#[cfg(test)]
-mod debugger_tap_tests {
-	use super::*;
-	use truapi::{DebugEvent, FrameSink, ProductContext, ProductRuntime};
-
-	struct SilentSink;
-
-	impl DebugSink for SilentSink {
-		fn emit(&self, _event: DebugEvent) {}
-	}
-
-	struct UnusedFactory;
-
-	impl frame_server::ProductRuntimeFactory for UnusedFactory {
-		fn product_runtime(
-			&self,
-			_product: ProductContext,
-			_sink: Arc<dyn FrameSink>,
-		) -> ProductRuntime {
-			panic!("this test observes the wrapping decision only")
-		}
-	}
-
-	/// What `DebugTappedRuntime` does once installed is covered next to it. This
-	/// covers whether it is installed at all: a `tap_for_debugger` that returned
-	/// `factory` in both arms leaves a host that accepts `--debugger`, announces
-	/// the dial, and streams nothing.
-	#[test]
-	fn the_tap_wraps_the_factory_exactly_when_a_sink_was_opened() {
-		let factory: Arc<dyn frame_server::ProductRuntimeFactory> = Arc::new(UnusedFactory);
-		let tapped = tap_for_debugger(factory.clone(), Some(Arc::new(SilentSink)));
-		let untapped = tap_for_debugger(factory.clone(), None);
-
-		assert_eq!(
-			(Arc::ptr_eq(&factory, &tapped), Arc::ptr_eq(&factory, &untapped)),
-			(false, true)
-		);
-	}
-}
-
 async fn run_pairing_host(
 	args: PairingHostArgs,
 	initial_log_filter: String,
 	log_controller: LogController,
 	debugger: Option<DebuggerSwitch>,
+	source: &NetworkSource,
 ) -> Result<()> {
 	let script_projects = script_project_directory(args.base_path.clone());
 	let interactive = args.script.is_none();
@@ -1158,21 +1253,25 @@ async fn run_pairing_host(
 			"interactive pairing-host requires a TTY; use pairing-host --script <path>",
 		);
 	}
-	let network = args.network.config();
+	let network = source.resolve_checked().await?;
 	let base_path = state_base_path(args.base_path);
 	let product =
-		frame_server::ProductSelection::new(args.product_id, args.execution_kind.context())?;
+		frame_server::ProductSelection::new(args.product_id, args.execution_kind.context());
 	let product_id = product.current();
-	let storage_paths = CliStoragePaths::pairing(base_path.join(network.id));
+	let storage_paths = CliStoragePaths::pairing(base_path.join(network.namespace()));
 	let (terminal_ui, ui_handle) = if interactive {
-		let (ui, handle) =
-			TerminalUi::new_pairing(network.id, product_id.clone(), initial_log_filter);
+		let (ui, handle) = TerminalUi::new_pairing(
+			network.namespace(),
+			network.chain_backend(),
+			product_id.clone(),
+			initial_log_filter,
+		);
 		(Some(ui.enter()?), Some(handle))
 	} else {
 		(None, None)
 	};
 	let platform = CliPlatform::new(
-		network,
+		&network,
 		Some(storage_paths),
 		approval_policy(args.auto_accept),
 		ui_handle,
@@ -1182,9 +1281,7 @@ async fn run_pairing_host(
 	let config = PairingHostConfig::new(
 		host_info("Headless Pairing Host"),
 		platform_info(),
-		network.people_genesis,
-		network.bulletin_genesis,
-		network.asset_hub_genesis,
+		network.core_stack().context("invalid stack")?,
 		DEEPLINK_SCHEME.to_string(),
 	)
 	.context("invalid pairing host config")?;
@@ -1192,10 +1289,10 @@ async fn run_pairing_host(
 	let chat_host = args.execution_kind.chat_host();
 	let pocket_host = args.execution_kind.pocket_host();
 	let status_host = platform.clone() as Arc<dyn PermissionStatusHost>;
-	let pairing_runtime = Arc::new(PairingHostRuntime::with_chat_platform(
+	let pairing_runtime = Arc::new(HostRuntime::<PairingHost>::with_chat_platform(
 		platform,
 		config,
-		tokio_spawner(),
+		Spawner::new(tokio::runtime::Handle::current()),
 		chat_host.map(|chat| chat as Arc<dyn ChatPlatform>),
 	));
 	pairing_runtime.set_permission_status_host(status_host);
@@ -1258,6 +1355,7 @@ async fn run_signing_host(
 	log_controller: LogController,
 	dev_command: Option<Vec<String>>,
 	debugger: Option<DebuggerSwitch>,
+	source: &NetworkSource,
 ) -> Result<()> {
 	if let Err(error) = validate_signing_args(&args) {
 		invalid_invocation(error);
@@ -1273,19 +1371,18 @@ async fn run_signing_host(
 	let exec_command = exec_input
 		.as_deref()
 		.map(|input| parse_command(input).unwrap_or_else(|error| invalid_invocation(error)));
-	let product = frame_server::ProductSelection::new(
-		args.product_id.clone(),
-		args.execution_kind.context(),
-	)?;
+	let product =
+		frame_server::ProductSelection::new(args.product_id.clone(), args.execution_kind.context());
 	let product_id = product.current();
-	let network = args.network.config();
+	let network = source.resolve_checked().await?;
 	let base_path = state_base_path(args.base_path.clone());
-	let session_catalog = SessionCatalog::new(base_path.clone(), network.id)?;
+	let session_catalog = SessionCatalog::new(base_path.clone(), network.namespace())?;
 	let initial_session_name = initial_session_name(&args, &session_catalog)?;
 	let initial_session_names = session_catalog.list()?;
 	let (terminal_ui, ui_handle) = if interactive {
 		let (ui, handle) = TerminalUi::new(
-			network.id,
+			network.namespace(),
+			network.chain_backend(),
 			product_id,
 			initial_session_name.clone(),
 			initial_session_names,
@@ -1315,8 +1412,12 @@ async fn run_signing_host(
 		terminal_ui::output_event(SystemEvent::BridgeReady { url });
 	}
 	report_debugger(debugger.as_ref());
-	let runtime_for_frames =
-		tap_for_debugger(session.runtime_factory.clone(), debugger.map(|d| d.sink));
+	let tapped = tap_for_debugger(session.runtime_factory.clone(), debugger.map(|d| d.sink));
+	// Outside the tap, so the debugger sees each card's render from its first frame.
+	let runtime_for_frames: Arc<dyn frame_server::ProductRuntimeFactory> = match &session.pocket {
+		Some(pocket) => pocket::PocketFaces::new(tapped, pocket.clone()),
+		None => tapped,
+	};
 
 	if let Some(script) = args.script {
 		let product_id = product.current();
@@ -1428,17 +1529,17 @@ async fn run_signing_host(
 }
 
 struct SigningHostSession {
-	runtime: Arc<SigningHostRuntime>,
+	runtime: Arc<HostRuntime<SigningHost>>,
 	platform: Arc<CliPlatform>,
 	runtime_factory: Arc<frame_server::SwitchableSigningRuntime>,
 	responders: ResponderManager,
-	signer: Option<ResolvedSigner>,
+	signer: Option<SignerAccount>,
 	cached_user_id: Option<String>,
 	last_script: Option<PathBuf>,
 	script_projects: PathBuf,
 	catalog: SessionCatalog,
 	profile: Option<SessionProfile>,
-	network: NetworkConfig,
+	network: Stack,
 	mnemonic: Option<String>,
 	default_account: Option<String>,
 	reserved_username: Option<String>,
@@ -1449,6 +1550,22 @@ struct SigningHostSession {
 	/// Set when this host serves a Pocket product. Held across runtime rebuilds
 	/// so switching session keeps the card set it was seeded with.
 	pocket: Option<Arc<pocket::CliPocketHost>>,
+}
+
+#[derive(derive_more::Display, derive_more::Error, Debug)]
+enum SessionOperationError {
+	#[display("failed to activate cached session")]
+	CachedActivation(GenericError),
+	#[display("failed to activate local session")]
+	LocalActivation(GenericError),
+	#[display("failed to activate imported session {session_name:?}")]
+	ImportedActivation { session_name: String, source: GenericError },
+	#[display("pairing failed")]
+	Pairing(GenericError),
+	#[display("failed to record pairing allowances")]
+	RecordPairingAllowances(GenericError),
+	#[display("allowance renewal failed")]
+	AllowanceRenewal(GenericError),
 }
 
 #[derive(Default)]
@@ -1534,7 +1651,7 @@ async fn resolve_session_signer(config: ResolveSignerConfig<'_>) -> Result<Resol
 	if config.mnemonic.is_none() &&
 		let Some(signer) = accounts::resolve_cached_signer(
 			config.base_path,
-			config.network.id,
+			config.network,
 			config.account.as_deref(),
 		)? {
 		return Ok(signer);
@@ -1546,9 +1663,10 @@ async fn start_signing_host(
 	args: &SigningHostArgs,
 	catalog: SessionCatalog,
 	session_name: String,
-	network: NetworkConfig,
+	network: Stack,
 	ui: Option<UiHandle>,
 ) -> Result<SigningHostSession> {
+	let approval = approval_policy(args.auto_accept);
 	let mnemonic = normalized(args.mnemonic.clone());
 	let mut profile =
 		if mnemonic.is_some() { None } else { Some(catalog.ensure_profile(&session_name)?) };
@@ -1568,14 +1686,14 @@ async fn start_signing_host(
 		.map(|profile| {
 			accounts::resolve_cached_signer(
 				&profile.account_base_path,
-				network.id,
+				&network,
 				selected_account.as_deref(),
 			)
 		})
 		.transpose()?
 		.flatten();
 	let promotion = if let (Some(current), Some(user_id)) =
-		(&profile, signer.as_ref().and_then(|signer| signer.lite_username.as_ref())) &&
+		(&profile, signer.as_ref().and_then(|signer| signer.account.lite_username.as_ref())) &&
 		current.name != *user_id
 	{
 		let promotion = catalog.prepare_promotion(current, user_id)?;
@@ -1591,26 +1709,25 @@ async fn start_signing_host(
 	if signer.is_none() && mnemonic.is_some() {
 		let mut explicit_signer = accounts::resolve_signer(ResolveSignerConfig {
 			base_path: &storage_profile.account_base_path,
-			network,
+			network: &network,
 			mnemonic: mnemonic.clone(),
 			account: None,
 			lite_username_prefix: None,
 			reserved_username: None,
 		})
 		.await?;
-		match attestation::registered_lite_username(network, &explicit_signer.entropy).await {
-			Ok(user_id) => explicit_signer.lite_username = Some(user_id),
+		match attestation::registered_lite_username(&network, &explicit_signer.entropy).await {
+			Ok(user_id) => explicit_signer.account.lite_username = Some(user_id),
 			Err(error) => {
-				tracing::warn!(%error, "explicit signer has no resolvable dotNS username")
+				tracing::warn!(error = %format!("{error:#}"), "explicit signer has no resolvable dotNS username")
 			},
 		}
 		signer = Some(explicit_signer);
 	}
-	let approval = approval_policy(args.auto_accept);
 	let chat = args.execution_kind.chat_host();
 	let pocket = args.execution_kind.pocket_host();
 	let (runtime, platform) = build_signing_runtime(
-		network,
+		&network,
 		storage_profile.path,
 		storage_profile.product_storage_dir,
 		approval,
@@ -1625,16 +1742,11 @@ async fn start_signing_host(
 		.map(|profile| catalog.last_script(profile))
 		.transpose()?
 		.flatten();
-	if let Some(cached_signer) = &signer {
+	let signer = if let Some(ResolvedSigner { entropy, account: cached_signer }) = signer {
 		runtime
-			.activate_local_session_with_identity(
-				cached_signer.entropy.clone(),
-				cached_signer.lite_username.clone(),
-			)
+			.activate_local_session_with_identity(entropy, cached_signer.lite_username.clone())
 			.await
-			.map_err(|error| {
-				anyhow::anyhow!("failed to activate cached session: {}", error.reason)
-			})?;
+			.map_err(SessionOperationError::CachedActivation)?;
 		if let (Some(profile), Some(user_id)) = (&profile, &cached_signer.lite_username) {
 			if let Some(account_name) = &cached_signer.account_name {
 				catalog.store_signer_binding(profile, user_id, account_name)?;
@@ -1647,7 +1759,10 @@ async fn start_signing_host(
 			}
 		}
 		terminal_ui::output_event(SystemEvent::SigningHostReady);
-	}
+		Some(cached_signer)
+	} else {
+		None
+	};
 	if let Some(profile) = &profile {
 		if profile.name != session_name &&
 			let Some(ui) = &ui
@@ -1687,51 +1802,73 @@ async fn start_signing_host(
 }
 
 fn build_signing_runtime(
-	network: NetworkConfig,
+	network: &Stack,
 	storage_path: PathBuf,
 	product_storage_dir: PathBuf,
 	approval: ApprovalPolicy,
 	ui: Option<UiHandle>,
 	chat: Option<Arc<chat::CliChatHost>>,
 	pocket: Option<Arc<pocket::CliPocketHost>>,
-) -> Result<(Arc<SigningHostRuntime>, Arc<CliPlatform>)> {
+) -> Result<(Arc<HostRuntime<SigningHost>>, Arc<CliPlatform>)> {
 	std::fs::create_dir_all(&storage_path)
 		.with_context(|| format!("creating state directory {}", storage_path.display()))?;
 	let core_db = futures::executor::block_on(truapi::store::Db::open(
 		truapi::store::core_db_config(&storage_path),
 	))
-	.with_context(|| format!("opening the core database in {}", storage_path.display()))?;
+	.with_context(|| core_db_cleanup_request(&storage_path))?;
+	let installation_path = storage_path.join("installation");
+	let installation = Arc::new(installation::CliInstallation::new(installation_path));
+	let cleartext_storage_path = storage_path.join("cleartext-storage.json");
+	let cleartext_storage =
+		Arc::new(cleartext_storage::CliCleartextStorage::new(cleartext_storage_path));
 	let platform = CliPlatform::new(
 		network,
 		Some(CliStoragePaths::new(storage_path, product_storage_dir)),
 		approval,
 		ui,
 	);
-	let config = SigningHostConfig::new(
+	let mut config = SigningHostConfig::new(
 		host_info("Headless Signing Host"),
 		platform_info(),
-		network.people_genesis,
-		network.bulletin_genesis,
-		network.asset_hub_genesis,
-		network.network_suffix.to_string(),
+		network.core_stack().context("invalid stack")?,
 	)
 	.context("invalid signing host config")?;
+	// It draws nothing, but with a Pocket host it resolves the materials of every face its Worker
+	// renders, as a phone does.
+	config.materials_enabled = pocket.is_some();
 	let status_host = platform.clone() as Arc<dyn PermissionStatusHost>;
-	let runtime = Arc::new(SigningHostRuntime::with_chat_platform(
+	let runtime = Arc::new(HostRuntime::<SigningHost>::with_chat_platform(
 		platform.clone(),
 		config,
-		tokio_spawner(),
+		Spawner::new(tokio::runtime::Handle::current()),
 		chat.map(|chat| chat as Arc<dyn ChatPlatform>),
 	));
 	runtime.set_permission_status_host(status_host);
 	if let Some(pocket) = pocket {
 		runtime.set_pocket_platform(pocket);
 	}
+	#[cfg(feature = "test-host")]
+	funding_host::CliFundingHost::install_from_env(&runtime);
 	runtime.set_game_platform(Arc::new(game::CliGameHost));
 	runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
 	runtime.set_core_db(core_db);
+	runtime.set_installation_provider(installation);
+	runtime.set_encrypted_storage(cleartext_storage);
+	runtime.start_core_services();
 	runtime.start_statement_allowance_renewal();
 	Ok((runtime, platform))
+}
+
+fn core_db_cleanup_request(storage_path: &Path) -> String {
+	let database = storage_path.join(truapi::store::CORE_DB_FILE).display().to_string();
+	let files = ["", "-wal", "-shm"].map(|suffix| format!("{database}{suffix}"));
+	let cleanup = shlex::try_join(["rm", "-f"].into_iter().chain(files.iter().map(String::as_str)))
+		.expect("paths contain no NUL byte");
+	format!(
+		"cannot open the core database {database}. A newer truapi-host may have written it, \
+		 or it is damaged. Run a newer truapi-host, or delete it to start clean; the session \
+		 keeps its accounts and pairings:\n  {cleanup}"
+	)
 }
 
 impl Drop for SigningHostSession {
@@ -1770,7 +1907,7 @@ fn validate_signing_args(args: &SigningHostArgs) -> Result<()> {
 		bail!("--session cannot be combined with --account");
 	}
 	if let Some(session) = session {
-		sessions::validate_selectable_name(&session).map_err(anyhow::Error::msg)?;
+		sessions::validate_selectable_name(&session)?;
 	}
 	let reserved = normalized(args.reserved_username.clone());
 	if mnemonic.is_some() && reserved.is_some() {
@@ -1849,72 +1986,111 @@ fn persist_paired_host(session: &SigningHostSession, host: &PairedHost) -> Resul
 	Ok(())
 }
 
-fn spawn_supervised_responder(
-	runtime: Arc<SigningHostRuntime>,
+/// Pauses between restarts of a paired responder, also used when removing a
+/// host that disconnected.
+const RESPONDER_RETRY_PAUSES: Backoff =
+	Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
+
+/// A responder that ran this long before failing restarts after one second
+/// again.
+const RESET_RESTART_PAUSES_AFTER: Duration = Duration::from_secs(30);
+
+/// Serve `host` until it sends `Disconnected`, restarting the responder after
+/// a failure or an ended subscription.
+///
+/// Fails without restarting when the session cannot be served at all, such
+/// as without an active local session.
+async fn supervise_responder(
+	runtime: Arc<HostRuntime<SigningHost>>,
 	host: PairedHost,
 	persisted: Option<(SessionCatalog, SessionProfile)>,
-) -> tokio::task::JoinHandle<()> {
-	tokio::spawn(async move {
-		let peer = paired_sso_peer(&host);
-		let mut retry_delay = std::time::Duration::from_secs(1);
-		loop {
-			let result = runtime.resume_pairing(peer).await;
-			match result {
-				Ok(ResponderExit::PeerDisconnected) => {
-					if let Some((catalog, profile)) = &persisted {
-						loop {
-							match catalog.remove_paired_host(profile, &peer.statement_account_id) {
-								Ok(_) => break,
-								Err(error) => {
-									terminal_ui::output_event(SystemEvent::SigningHostError {
-										reason: format!(
-											"failed to remove disconnected paired device: {error}"
-										),
-									});
-									tokio::time::sleep(retry_delay).await;
-									retry_delay =
-										(retry_delay * 2).min(std::time::Duration::from_secs(30));
-								},
-							}
-						}
-						if let Err(error) = runtime
-							.untrack_statement_renewal_account(&peer.statement_account_id)
-							.await
-						{
-							terminal_ui::output_event(SystemEvent::SigningHostError {
-								reason: format!(
-									"failed to stop renewing disconnected paired device: {}",
-									error.reason
-								),
-							});
-						}
-					}
-					terminal_ui::output_event(SystemEvent::SigningHostExit {
-						outcome: format!("{:?}", ResponderExit::PeerDisconnected),
-					});
-					return;
+) -> Result<(), ResumePairingError> {
+	let peer = paired_sso_peer(&host);
+	let mut pauses = RESPONDER_RETRY_PAUSES;
+	retry(
+		|| async {
+			let started = std::time::Instant::now();
+			let event = match runtime.resume_pairing(peer).await {
+				Ok(ResponderExit::PeerDisconnected) => return ControlFlow::Break(Ok(())),
+				Ok(exit @ ResponderExit::SubscriptionEnded) => {
+					SystemEvent::SigningHostExit { outcome: format!("{exit:?}") }
 				},
-				Ok(ResponderExit::SubscriptionEnded) => {
-					terminal_ui::output_event(SystemEvent::SigningHostExit {
-						outcome: format!("{:?}", ResponderExit::SubscriptionEnded),
-					});
+				Err(ResumePairingError::Interrupted { reason }) => {
+					SystemEvent::SigningHostError { reason }
 				},
-				Err(error) => {
-					terminal_ui::output_event(SystemEvent::SigningHostError {
-						reason: error.reason,
-					});
+				Err(error @ ResumePairingError::CannotServe { .. }) => {
+					return ControlFlow::Break(Err(error));
 				},
+			};
+			ControlFlow::Continue((event, started.elapsed()))
+		},
+		|(event, served_for)| {
+			terminal_ui::output_event(event);
+			if served_for > RESET_RESTART_PAUSES_AFTER {
+				pauses.reset();
 			}
-			tokio::time::sleep(retry_delay).await;
-			retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(30));
-		}
-	})
+			pauses.next_pause()
+		},
+	)
+	.await?;
+	if let Some((catalog, profile)) = &persisted {
+		forget_disconnected_peer(&runtime, peer, catalog, profile, &mut pauses).await;
+	}
+	terminal_ui::output_event(SystemEvent::SigningHostExit {
+		outcome: format!("{:?}", ResponderExit::PeerDisconnected),
+	});
+	Ok(())
+}
+
+/// Remove a disconnected pairing host from the session and stop renewing its
+/// statement allowance.
+async fn forget_disconnected_peer(
+	runtime: &HostRuntime<SigningHost>,
+	peer: PairedSsoPeer,
+	catalog: &SessionCatalog,
+	profile: &SessionProfile,
+	pauses: &mut Backoff,
+) {
+	retry(
+		|| {
+			ready(match catalog.remove_paired_host(profile, &peer.statement_account_id) {
+				Ok(_) => ControlFlow::Break(()),
+				Err(error) => ControlFlow::Continue(error),
+			})
+		},
+		|error| {
+			terminal_ui::output_event(SystemEvent::SigningHostError {
+				reason: format!("failed to remove disconnected paired device: {error}"),
+			});
+			pauses.next_pause()
+		},
+	)
+	.await;
+	if let Err(error) = runtime.untrack_statement_renewal_account(&peer.statement_account_id).await
+	{
+		terminal_ui::output_event(SystemEvent::SigningHostError {
+			reason: format!("failed to stop renewing disconnected paired device: {}", error.reason),
+		});
+	}
+}
+
+/// The catalog and profile that record `session`'s paired hosts, if it has a
+/// profile.
+fn paired_host_catalog(session: &SigningHostSession) -> Option<(SessionCatalog, SessionProfile)> {
+	session.profile.clone().map(|profile| (session.catalog.clone(), profile))
 }
 
 fn start_paired_host_responder(session: &mut SigningHostSession, host: PairedHost) {
 	let statement_account_id = host.statement_account_id();
-	let persisted = session.profile.clone().map(|profile| (session.catalog.clone(), profile));
-	let task = spawn_supervised_responder(session.runtime.clone(), host, persisted);
+	let responder =
+		supervise_responder(session.runtime.clone(), host, paired_host_catalog(session));
+	let task = tokio::spawn(async move {
+		if let Err(error) = responder.await {
+			terminal_ui::output_event(SystemEvent::SigningHostError {
+				reason: format!("stopped serving the paired host: {error}"),
+			});
+		}
+	});
 	session.responders.insert(statement_account_id, task);
 	terminal_ui::output_event(SystemEvent::SigningHostResponderStarted);
 }
@@ -1999,25 +2175,30 @@ async fn run_dev(
 	initial_log_filter: String,
 	log_controller: LogController,
 	debugger: Option<DebuggerSwitch>,
+	source: &NetworkSource,
 ) -> Result<()> {
 	bootstrap::read_container(&bootstrap::container_path())?;
-	let product_id = args.product_id.unwrap_or_else(|| format!("localhost:{}", args.app_port));
+	let product_id = match args.product_id {
+		Some(product_id) => product_id,
+		None => format!("localhost:{}", args.app_port)
+			.parse()
+			.expect("localhost with a u16 port is a valid product id; qed"),
+	};
 	let signing = SigningHostArgs {
 		product_id,
-		network: args.network,
 		session: args.session,
 		mnemonic: args.mnemonic,
 		base_path: args.base_path,
 		product_config: args.product_config,
 		frame_listen: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, args.port))),
-		// A process with no terminal cannot prompt, which is why this pairs
-		// with a testnet-only network preset.
+		// A process with no terminal cannot prompt, so `dev` approves every
+		// confirmation.
 		serve: true,
 		auto_accept: true,
 		..Default::default()
 	};
 	let command = (!args.command.is_empty()).then_some(args.command);
-	run_signing_host(signing, initial_log_filter, log_controller, command, debugger).await
+	run_signing_host(signing, initial_log_filter, log_controller, command, debugger, source).await
 }
 
 /// Run the wrapped development command, returning the code to exit with.
@@ -2163,18 +2344,17 @@ async fn ensure_signer(session: &mut SigningHostSession) -> Result<()> {
 		return Ok(());
 	}
 	let profile = session.catalog.profile(DEFAULT_SESSION_NAME)?;
-	session.signer = Some(
-		resolve_session_signer(ResolveSignerConfig {
-			base_path: &profile.account_base_path,
-			network: session.network,
-			mnemonic: session.mnemonic.clone(),
-			account: None,
-			lite_username_prefix: None,
-			reserved_username: None,
-		})
-		.await?,
-	);
-	if let Err(error) = activate_current_signer(session).await {
+	let ResolvedSigner { entropy, account } = resolve_session_signer(ResolveSignerConfig {
+		base_path: &profile.account_base_path,
+		network: &session.network,
+		mnemonic: session.mnemonic.clone(),
+		account: None,
+		lite_username_prefix: None,
+		reserved_username: None,
+	})
+	.await?;
+	session.signer = Some(account);
+	if let Err(error) = activate_current_signer(session, entropy).await {
 		session.signer = None;
 		return Err(error);
 	}
@@ -2189,13 +2369,16 @@ fn current_account_base_path(session: &SigningHostSession) -> Result<PathBuf> {
 		.unwrap_or(session.catalog.profile(DEFAULT_SESSION_NAME)?.account_base_path))
 }
 
-async fn activate_current_signer(session: &mut SigningHostSession) -> Result<()> {
+async fn activate_current_signer(
+	session: &mut SigningHostSession,
+	entropy: RootEntropy,
+) -> Result<()> {
 	let signer = session.signer.as_ref().context("signer has not been resolved")?;
 	session
 		.runtime
-		.activate_local_session_with_identity(signer.entropy.clone(), signer.lite_username.clone())
+		.activate_local_session_with_identity(entropy, signer.lite_username.clone())
 		.await
-		.map_err(|err| anyhow::anyhow!("failed to activate local session: {}", err.reason))?;
+		.map_err(SessionOperationError::LocalActivation)?;
 	if let (Some(profile), Some(user_id)) = (&session.profile, &signer.lite_username) {
 		if let Some(account_name) = &signer.account_name {
 			session.catalog.store_signer_binding(profile, user_id, account_name)?;
@@ -2222,7 +2405,7 @@ async fn prepare_own_allowance(session: &mut SigningHostSession) -> bool {
 	use truapi::statement_allowance::renewal::TargetRenewalStatus;
 
 	if let Err(error) = ensure_signer(session).await {
-		tracing::warn!(%error, "no signer to register the wallet allowance under");
+		tracing::warn!(error = %format!("{error:#}"), "no signer to register the wallet allowance under");
 		return false;
 	}
 	if let Err(error) = session
@@ -2289,8 +2472,9 @@ async fn announce_allowance_allocation(
 async fn report_pairing_failure(
 	session: &SigningHostSession,
 	announced: &AnnouncedPairing,
-	reason: String,
+	error: &anyhow::Error,
 ) {
+	let reason = pairing_failure_reason(error).to_string();
 	if let Err(error) = session.runtime.notify_pairing_failed(announced, reason).await {
 		terminal_ui::output_event(SystemEvent::SigningHostError {
 			reason: format!(
@@ -2298,6 +2482,14 @@ async fn report_pairing_failure(
 				error.reason
 			),
 		});
+	}
+}
+
+fn pairing_failure_reason(error: &anyhow::Error) -> &'static str {
+	if is_statement_slot_exhaustion(error) {
+		"No free StatementStore slot. Remove a paired device or wait for a new allowance period."
+	} else {
+		"Pairing failed. Check the signing host for details."
 	}
 }
 
@@ -2328,7 +2520,7 @@ async fn prepare_pairing_response(
 					let account_base_path = current_account_base_path(session)?;
 					accounts::mark_account_exhausted(
 						&account_base_path,
-						session.network.id,
+						session.network.namespace(),
 						name,
 						period,
 					)?;
@@ -2343,18 +2535,18 @@ async fn prepare_pairing_response(
 					.as_ref()
 					.map_or(DEFAULT_SESSION_NAME, |profile| profile.name.as_str());
 				let lite_username_prefix = sessions::lite_username_prefix(session_name);
-				session.signer = Some(
+				let ResolvedSigner { entropy, account } =
 					accounts::resolve_signer(ResolveSignerConfig {
 						base_path: &account_base_path,
-						network: session.network,
+						network: &session.network,
 						mnemonic: None,
 						account: None,
 						lite_username_prefix,
 						reserved_username: session.reserved_username.clone(),
 					})
-					.await?,
-				);
-				activate_current_signer(session).await?;
+					.await?;
+				session.signer = Some(account);
+				activate_current_signer(session, entropy).await?;
 			},
 			Err(err) if !existing.is_empty() && is_statement_slot_exhaustion(&err) => {
 				return Err(err).context(
@@ -2387,7 +2579,7 @@ async fn establish_paired_host(
 
 	if let Err(error) = prepare_pairing_response(session, &candidate, &existing).await {
 		if let Some(announced) = &announced {
-			report_pairing_failure(session, announced, error.to_string()).await;
+			report_pairing_failure(session, announced, &error).await;
 		}
 		discard_new_pairing_candidate(session, &candidate, candidate_is_existing).await;
 		return Err(error);
@@ -2398,13 +2590,13 @@ async fn establish_paired_host(
 			.runtime
 			.establish_pairing(deeplink)
 			.await
-			.map_err(|error| anyhow::anyhow!("pairing failed: {}", error.reason))?;
+			.map_err(SessionOperationError::Pairing)?;
 		persist_paired_host(session, &candidate)
 	}
 	.await;
 	if let Err(error) = result {
 		if let Some(announced) = &announced {
-			report_pairing_failure(session, announced, error.to_string()).await;
+			report_pairing_failure(session, announced, &error).await;
 		}
 		discard_new_pairing_candidate(session, &candidate, candidate_is_existing).await;
 		return Err(error);
@@ -2431,7 +2623,7 @@ async fn discard_new_pairing_candidate(
 }
 
 fn is_statement_slot_exhaustion(err: &anyhow::Error) -> bool {
-	truapi::reports_exhausted_period(&err.to_string())
+	err.chain().any(|cause| truapi::reports_exhausted_period(&cause.to_string()))
 }
 
 fn signer_identity_may_rotate(auto_managed: bool, paired_host_count: usize) -> bool {
@@ -2472,9 +2664,7 @@ async fn renew_pairing_allowances(
 		.runtime
 		.track_statement_renewal_targets(targets)
 		.await
-		.map_err(|error| {
-			anyhow::anyhow!("failed to record pairing allowances: {}", error.reason)
-		})?;
+		.map_err(SessionOperationError::RecordPairingAllowances)?;
 	let report = match session.runtime.renew_statement_allowances().await {
 		Ok(report) => report,
 		Err(error) => {
@@ -2528,7 +2718,7 @@ async fn run_renew(session: &mut SigningHostSession) -> Result<()> {
 		.runtime
 		.renew_statement_allowances()
 		.await
-		.map_err(|err| anyhow::anyhow!("allowance renewal failed: {}", err.reason))?;
+		.map_err(SessionOperationError::AllowanceRenewal)?;
 
 	let (mut renewed, mut fresh, mut failed, mut skipped) = (0usize, 0usize, 0usize, 0usize);
 	for outcome in &report.outcomes {
@@ -2604,22 +2794,23 @@ fn mark_current_account_exhausted(session: &SigningHostSession) -> Result<()> {
 	};
 	let period = accounts::current_statement_period()?;
 	let account_base_path = current_account_base_path(session)?;
-	accounts::mark_account_exhausted(&account_base_path, session.network.id, &name, period)?;
+	accounts::mark_account_exhausted(
+		&account_base_path,
+		session.network.namespace(),
+		&name,
+		period,
+	)?;
 	terminal_ui::output_event(SystemEvent::SigningHostAccountExhausted { name, period });
 	Ok(())
 }
 
 async fn respond_to_deeplink(session: &mut SigningHostSession, deeplink: String) -> Result<()> {
 	let host = establish_paired_host(session, &deeplink).await?;
-	let exit = session
-		.runtime
-		.resume_pairing(paired_sso_peer(&host))
+	supervise_responder(session.runtime.clone(), host, paired_host_catalog(session))
 		.await
-		.map_err(|err| anyhow::anyhow!("pairing failed: {}", err.reason))?;
-	if exit == ResponderExit::PeerDisconnected && session.profile.is_some() {
-		remove_paired_host_locally(session, &host.statement_account_id()).await?;
-	}
-	terminal_ui::output_event(SystemEvent::SigningHostExit { outcome: format!("{exit:?}") });
+		.map_err(|error| {
+			SessionOperationError::Pairing(GenericError { reason: error.to_string() })
+		})?;
 	Ok(())
 }
 
@@ -2898,7 +3089,7 @@ async fn switch_session(session: &mut SigningHostSession, name: String) -> Resul
 	if session.mnemonic.is_some() {
 		bail!("session switching is unavailable when launched with --mnemonic");
 	}
-	sessions::validate_selectable_name(&name).map_err(anyhow::Error::msg)?;
+	sessions::validate_selectable_name(&name)?;
 	// A name that already provisioned a session was promoted to its Lite
 	// username, so it selects that session rather than creating another.
 	let name = session.catalog.resolve_session_name(&name)?;
@@ -2922,7 +3113,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 	)?;
 	if is_lite_label(&name) &&
 		accounts::AccountStore::load(&provisional_profile.account_base_path)?
-			.created_at(session.network.id, account.as_deref())?
+			.created_at(session.network.namespace(), account.as_deref())?
 			.is_none()
 	{
 		bail!("session {name:?} has no saved account; choose a username base to create one");
@@ -2958,9 +3149,9 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 	if !provisional_profile.is_provisioned() {
 		terminal_ui::output_event(SystemEvent::SigningHostProvisioning);
 	}
-	let signer = resolve_session_signer(ResolveSignerConfig {
+	let ResolvedSigner { entropy, account: signer } = resolve_session_signer(ResolveSignerConfig {
 		base_path: &provisional_profile.account_base_path,
-		network: session.network,
+		network: &session.network,
 		mnemonic: None,
 		account,
 		lite_username_prefix,
@@ -2975,7 +3166,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 	};
 	let last_script = session.catalog.last_script(&profile)?;
 	let (runtime, platform) = build_signing_runtime(
-		session.network,
+		&session.network,
 		profile.path.clone(),
 		profile.product_storage_dir.clone(),
 		session.platform.approval_policy(),
@@ -2986,7 +3177,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 	let available_sessions = session.catalog.list()?;
 
 	if let Err(error) = runtime
-		.activate_local_session_with_identity(signer.entropy.clone(), signer.lite_username.clone())
+		.activate_local_session_with_identity(entropy, signer.lite_username.clone())
 		.await
 	{
 		bail!("failed to activate session {name:?}: {}", error.reason);
@@ -3038,10 +3229,10 @@ async fn import_mnemonic_session(
 		ActivityState::Running,
 	);
 	let imported =
-		accounts::inspect_imported_signer(session.network, mnemonic.expose_secret()).await?;
+		accounts::inspect_imported_signer(&session.network, mnemonic.expose_secret()).await?;
 	let username = imported.username().map(str::to_string);
 	let session_name = imported.session_name().to_string();
-	sessions::validate_selectable_name(&session_name).map_err(anyhow::Error::msg)?;
+	sessions::validate_selectable_name(&session_name)?;
 
 	let old_name = session
 		.profile
@@ -3060,7 +3251,7 @@ async fn import_mnemonic_session(
 	let profile = session.catalog.ensure_profile(&session_name)?;
 	let last_script = session.catalog.last_script(&profile)?;
 	let (runtime, platform) = build_signing_runtime(
-		session.network,
+		&session.network,
 		profile.path.clone(),
 		profile.product_storage_dir.clone(),
 		session.platform.approval_policy(),
@@ -3069,20 +3260,15 @@ async fn import_mnemonic_session(
 		session.pocket.clone(),
 	)?;
 	runtime
-		.activate_local_session_with_identity(imported.entropy().to_vec(), username.clone())
+		.activate_local_session_with_identity(imported.root_entropy()?, username.clone())
 		.await
-		.map_err(|error| {
-			anyhow::anyhow!(
-				"failed to activate imported session {session_name:?}: {}",
-				error.reason
-			)
+		.map_err(|source| SessionOperationError::ImportedActivation {
+			session_name: session_name.clone(),
+			source,
 		})?;
 
-	let signer = accounts::persist_imported_signer(
-		&profile.account_base_path,
-		session.network.id,
-		&imported,
-	)?;
+	let signer =
+		accounts::persist_imported_signer(&profile.account_base_path, &session.network, &imported)?;
 	let account_name = signer
 		.account_name
 		.as_deref()
@@ -3135,7 +3321,7 @@ async fn import_mnemonic_session(
 async fn pairing_interactive_loop(
 	frame_url: String,
 	product: Arc<frame_server::ProductSelection>,
-	runtime: Arc<PairingHostRuntime>,
+	runtime: Arc<HostRuntime<PairingHost>>,
 	storage: Arc<CliPlatform>,
 	script_projects: PathBuf,
 	mut ui: ActiveTerminalUi,
@@ -3152,7 +3338,7 @@ async fn pairing_interactive_loop(
 		let command = match parse_command(&input) {
 			Ok(command) => command,
 			Err(error) => {
-				ui.error(error);
+				ui.error(error.to_string());
 				continue;
 			},
 		};
@@ -3187,17 +3373,15 @@ async fn pairing_interactive_loop(
 			},
 			ShellCommand::Product(ProductCommand::Current) => ui.system(product.current()),
 			ShellCommand::Product(ProductCommand::Switch(product_id)) => {
-				match product.select(product_id) {
-					Ok(true) => {
-						let product_id = product.current();
-						ui.set_product(product_id.clone());
-						ui.success(
-							format!("Product set to {product_id}"),
-							Some("Reconnect product clients to continue.".to_string()),
-						);
-					},
-					Ok(false) => ui.system(product.current()),
-					Err(error) => ui.error(error.to_string()),
+				if product.select(product_id) {
+					let product_id = product.current();
+					ui.set_product(product_id.clone());
+					ui.success(
+						format!("Product set to {product_id}"),
+						Some("Reconnect product clients to continue.".to_string()),
+					);
+				} else {
+					ui.system(product.current());
 				}
 			},
 			ShellCommand::Quit => return Ok(()),
@@ -3230,6 +3414,7 @@ async fn pairing_interactive_loop(
 			ShellCommand::Devices(_) |
 			ShellCommand::Approval(_) |
 			ShellCommand::Session(_) |
+			ShellCommand::Profile(_) |
 			ShellCommand::Renew => {
 				ui.error("command is only available on the signing host");
 			},
@@ -3238,8 +3423,8 @@ async fn pairing_interactive_loop(
 }
 
 async fn run_pairing_login(
-	runtime: &PairingHostRuntime,
-	product_id: &str,
+	runtime: &HostRuntime<PairingHost>,
+	product_id: &ProductId,
 	label: String,
 	ui: &mut ActiveTerminalUi,
 ) -> Result<()> {
@@ -3272,7 +3457,7 @@ async fn run_pairing_login(
 
 async fn run_pairing_script(
 	frame_url: &str,
-	product_id: &str,
+	product_id: &ProductId,
 	script: &std::path::Path,
 	label: String,
 	ui: &mut ActiveTerminalUi,
@@ -3332,7 +3517,7 @@ async fn signing_interactive_loop(
 		let command = match parse_command(&input) {
 			Ok(command) => command,
 			Err(error) => {
-				ui.error(error);
+				ui.error(error.to_string());
 				continue;
 			},
 		};
@@ -3376,17 +3561,15 @@ async fn signing_interactive_loop(
 			},
 			ShellCommand::Product(ProductCommand::Current) => ui.system(product.current()),
 			ShellCommand::Product(ProductCommand::Switch(product_id)) => {
-				match product.select(product_id) {
-					Ok(true) => {
-						let product_id = product.current();
-						ui.set_product(product_id.clone());
-						ui.success(
-							format!("Product set to {product_id}"),
-							Some("Reconnect product clients to continue.".to_string()),
-						);
-					},
-					Ok(false) => ui.system(product.current()),
-					Err(error) => ui.error(error.to_string()),
+				if product.select(product_id) {
+					let product_id = product.current();
+					ui.set_product(product_id.clone());
+					ui.success(
+						format!("Product set to {product_id}"),
+						Some("Reconnect product clients to continue.".to_string()),
+					);
+				} else {
+					ui.system(product.current());
 				}
 			},
 			ShellCommand::Session(SessionCommand::Current) => {
@@ -3542,7 +3725,7 @@ async fn signing_interactive_loop(
 async fn run_interactive_operation(
 	session: &mut SigningHostSession,
 	frame_url: &str,
-	product_id: &str,
+	product_id: &ProductId,
 	command: ShellCommand,
 	label: String,
 	ui: &mut ActiveTerminalUi,
@@ -3604,7 +3787,7 @@ async fn run_interactive_pairing_image(
 async fn execute_interactive_operation(
 	session: &mut SigningHostSession,
 	frame_url: &str,
-	product_id: &str,
+	product_id: &ProductId,
 	command: ShellCommand,
 	ui: UiHandle,
 ) -> Result<()> {
@@ -3644,6 +3827,7 @@ async fn execute_interactive_operation(
 			import_mnemonic_session(session, &mnemonic).await?;
 		},
 		ShellCommand::Renew => run_renew(session).await?,
+		ShellCommand::Profile(command) => run_profile_command(session, command).await?,
 		ShellCommand::Login => bail!("/login is only available on the pairing host"),
 		ShellCommand::Logout => bail!("/logout is only available on the pairing host"),
 		ShellCommand::Product(_) | ShellCommand::Devices(_) | ShellCommand::Approval(_) => {
@@ -3730,7 +3914,7 @@ async fn execute_non_interactive_command(
 			println!("{}", product.current());
 		},
 		ShellCommand::Product(ProductCommand::Switch(product_id)) => {
-			if product.select(product_id)? {
+			if product.select(product_id) {
 				terminal_ui::output_success(
 					format!("Product set to {}", product.current()),
 					Some("Reconnect product clients to continue.".to_string()),
@@ -3784,8 +3968,32 @@ async fn execute_non_interactive_command(
 			return Ok(Some(target));
 		},
 		ShellCommand::Renew => run_renew(session).await?,
+		ShellCommand::Profile(command) => run_profile_command(session, command).await?,
 	}
 	Ok(None)
+}
+
+async fn run_profile_command(session: &SigningHostSession, command: ProfileCommand) -> Result<()> {
+	let output = match command {
+		ProfileCommand::Current => {
+			profile::read(&session.runtime, profile_identity(session)?).await?
+		},
+		ProfileCommand::Get(username) => profile::read(&session.runtime, &username).await?,
+		ProfileCommand::Upload(path) => {
+			let username = profile_identity(session)?;
+			profile::upload(&session.runtime, &session.network, username, &path).await?
+		},
+	};
+	terminal_ui::output_info(output);
+	Ok(())
+}
+
+fn profile_identity(session: &SigningHostSession) -> Result<&str> {
+	session
+		.signer
+		.as_ref()
+		.and_then(|signer| signer.lite_username.as_deref())
+		.context("no active identity username; select an existing identity with /session <name>")
 }
 
 fn select_script_to_edit(
@@ -3914,980 +4122,4 @@ fn default_base_path() -> PathBuf {
 }
 
 #[cfg(test)]
-mod cli_tests {
-	use super::*;
-	use crate::frame_server::ProductRuntimeFactory;
-	use parity_scale_codec::Encode;
-
-	const SESSION_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-
-	async fn unfinished_session(base_path: &Path, name: &str) -> Result<SigningHostSession> {
-		let network = Network::default().config();
-		let catalog = SessionCatalog::new(base_path.to_path_buf(), network.id)?;
-		catalog.set_current(name)?;
-		start_signing_host(&SigningHostArgs::default(), catalog, name.to_string(), network, None)
-			.await
-	}
-
-	fn finish_session_account(session: &SigningHostSession) -> Result<Vec<u8>> {
-		let profile = session.profile.as_ref().unwrap();
-		let accounts = serde_json::to_vec(&serde_json::json!({
-			"version": 1,
-			"accounts": [{
-				"name": "auto-1",
-				"network": session.network.id,
-				"mnemonic": SESSION_MNEMONIC,
-				"lite_username": "pending.01",
-				"public_key_hex": "0x00",
-				"address": "test",
-				"created_at_unix": 1,
-				"attested": true
-			}]
-		}))?;
-		std::fs::write(profile.account_base_path.join("accounts.json"), &accounts)?;
-		Ok(accounts)
-	}
-
-	#[tokio::test]
-	async fn session_selection_retries_the_active_unfinished_profile() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let mut session = unfinished_session(temporary.path(), "pending").await?;
-		session.network.identity_backend_base = "invalid-backend-url";
-		let runtime = session.runtime.clone();
-
-		let error = switch_session(&mut session, "pending".to_string())
-			.await
-			.expect_err("an unfinished active session must attempt provisioning");
-
-		assert_eq!(
-			(
-				error.to_string(),
-				Arc::ptr_eq(&runtime, &session.runtime),
-				session.catalog.current_session()?,
-				session.runtime.has_active_session(),
-			),
-			(
-				"check lite username \"pending\" availability".to_string(),
-				true,
-				CurrentSession::Pointed("pending".to_string()),
-				false,
-			)
-		);
-		Ok(())
-	}
-
-	#[tokio::test]
-	async fn session_selection_activates_a_finished_account_without_reprovisioning() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let mut session = unfinished_session(temporary.path(), "pending").await?;
-		let accounts = finish_session_account(&session)?;
-		session.network.identity_backend_base = "invalid-backend-url";
-		let mut resets = session.runtime_factory.connection_reset().unwrap();
-		let expected_key =
-			truapi::host_logic::product_account::derive_root_keypair_from_entropy(&[0; 16])
-				.unwrap()
-				.public
-				.to_bytes();
-
-		switch_session(&mut session, "pending".to_string()).await?;
-
-		assert_eq!(
-			(
-				session.runtime.has_active_session(),
-				session.runtime.statement_renewal_owner_key().ok(),
-				session.signer.as_ref().map(|signer| signer.entropy.clone()),
-				session.profile.as_ref().map(|profile| profile.name.as_str()),
-				session.catalog.current_session()?,
-				*resets.borrow_and_update(),
-				std::fs::read(
-					session.profile.as_ref().unwrap().account_base_path.join("accounts.json")
-				)?,
-			),
-			(
-				true,
-				Some(expected_key),
-				Some(vec![0; 16]),
-				Some("pending.01"),
-				CurrentSession::Pointed("pending.01".to_string()),
-				1,
-				accounts,
-			)
-		);
-		let runtime = session.runtime.clone();
-		switch_session(&mut session, "pending".to_string()).await?;
-		assert_eq!((Arc::ptr_eq(&runtime, &session.runtime), resets.has_changed()?), (true, false));
-		Ok(())
-	}
-
-	#[tokio::test]
-	async fn session_selection_preserves_the_active_profile_when_promotion_cannot_commit()
-	-> Result<()> {
-		for (name, slash_command) in
-			[(DEFAULT_SESSION_NAME, false), ("pending", true), ("pending", false)]
-		{
-			let temporary = tempfile::tempdir()?;
-			let mut session = unfinished_session(temporary.path(), name).await?;
-			let profile = session.profile.clone().unwrap();
-			let accounts = finish_session_account(&session)?;
-			let contents = [
-				(
-					profile.path.join("session.json"),
-					br#"{"version":1,"last_script":"saved.ts"}"#.to_vec(),
-				),
-				(profile.path.join("core-storage.json"), br#"{"values":{}}"#.to_vec()),
-				(profile.path.join("scripts/saved.ts"), b"console.log('saved');".to_vec()),
-				(profile.product_storage_dir.join("saved"), b"product data".to_vec()),
-			];
-			for (path, bytes) in &contents {
-				std::fs::create_dir_all(path.parent().unwrap())?;
-				std::fs::write(path, bytes)?;
-			}
-			let role = session.catalog.profile(DEFAULT_SESSION_NAME)?;
-			let blocked_pointer =
-				role.path.join(format!(".current-session.{}.tmp", std::process::id()));
-			std::fs::create_dir(&blocked_pointer)?;
-			let runtime = session.runtime.clone();
-			let resets = session.runtime_factory.connection_reset().unwrap();
-
-			let result = if slash_command {
-				switch_session(&mut session, "pending".to_string()).await
-			} else {
-				ensure_signer(&mut session).await
-			};
-			let error =
-				result.expect_err("failed persistence must leave the active profile usable");
-
-			assert!(error.to_string().contains("write current session"), "{error:#}");
-			assert_eq!(
-				(
-					Arc::ptr_eq(&runtime, &session.runtime),
-					session.profile.as_ref(),
-					session.catalog.current_session()?,
-					resets.has_changed()?,
-					std::fs::read(profile.account_base_path.join("accounts.json"))?,
-				),
-				(
-					true,
-					Some(&profile),
-					CurrentSession::Pointed(name.to_string()),
-					false,
-					accounts.clone(),
-				)
-			);
-			for (path, bytes) in &contents {
-				assert_eq!(
-					std::fs::read(path)
-						.with_context(|| format!("read restored {}", path.display()))?,
-					*bytes,
-					"{}",
-					path.display()
-				);
-			}
-
-			std::fs::remove_dir(blocked_pointer)?;
-			if slash_command {
-				switch_session(&mut session, "pending".to_string()).await?;
-			} else {
-				ensure_signer(&mut session).await?;
-			}
-			assert_eq!(
-				(
-					session.runtime.has_active_session(),
-					session.signer.as_ref().map(|signer| signer.entropy.clone()),
-					std::fs::read(
-						session.profile.as_ref().unwrap().account_base_path.join("accounts.json")
-					)?,
-				),
-				(true, Some(vec![0; 16]), accounts)
-			);
-		}
-		Ok(())
-	}
-
-	#[tokio::test]
-	async fn session_selection_failure_keeps_the_working_identity_and_responders() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let mut session = unfinished_session(temporary.path(), "pending").await?;
-		finish_session_account(&session)?;
-		switch_session(&mut session, "pending".to_string()).await?;
-		let runtime = session.runtime.clone();
-		let owner = runtime.statement_renewal_owner_key().unwrap();
-		let resets = session.runtime_factory.connection_reset().unwrap();
-		let responder = tokio::spawn(std::future::pending::<()>());
-		let responder_abort = responder.abort_handle();
-		session.responders.insert([7; 32], responder);
-		session.network.identity_backend_base = "invalid-backend-url";
-
-		session.catalog.ensure_profile("workbench.99")?;
-		for name in ["foo", "carol", "workbench.99", "another"] {
-			let expected_error = match name {
-				"foo" | "carol" => {
-					format!(
-						"session name {name:?} must contain at least 6 lowercase ASCII letters to create an account; digits and separators do not count"
-					)
-				},
-				"workbench.99" => {
-					format!(
-						"session {name:?} has no saved account; choose a username base to create one"
-					)
-				},
-				_ => format!("check lite username {name:?} availability"),
-			};
-			let error = switch_session(&mut session, name.to_string())
-				.await
-				.expect_err("failed selection must preserve the active signer");
-
-			assert_eq!(
-				(
-					error.to_string(),
-					Arc::ptr_eq(&runtime, &session.runtime),
-					session.runtime.statement_renewal_owner_key().ok(),
-					session.catalog.current_session()?,
-					resets.has_changed()?,
-					session.responders.tasks.keys().copied().collect::<Vec<_>>(),
-					responder_abort.is_finished(),
-					session.catalog.exists(name),
-				),
-				(
-					expected_error,
-					true,
-					Some(owner),
-					CurrentSession::Pointed("pending.01".to_string()),
-					false,
-					vec![[7; 32]],
-					false,
-					matches!(name, "workbench.99" | "another"),
-				)
-			);
-		}
-		Ok(())
-	}
-
-	#[tokio::test]
-	async fn the_signing_runtime_keeps_its_core_database_in_the_profile_directory() {
-		// Each profile keeps its own durable state, so switching users never
-		// mixes two ledgers.
-		let profile = tempfile::tempdir().unwrap();
-		let (runtime, _platform) = build_signing_runtime(
-			crate::network::Network::PaseoNextV2.config(),
-			profile.path().to_path_buf(),
-			profile.path().join("storage"),
-			ApprovalPolicy::AutoAccept,
-			None,
-			None,
-			None,
-		)
-		.unwrap();
-
-		let status = runtime.core_database_status().await.unwrap();
-
-		let file = profile.path().canonicalize().unwrap().join(truapi::store::CORE_DB_FILE);
-		assert_eq!(
-			status.path,
-			Some(file.to_string_lossy().into_owned()),
-			"the core database lives in the profile directory"
-		);
-	}
-
-	#[test]
-	fn pairing_deeplink_becomes_a_public_persistable_host_record() {
-		use truapi::host_logic::sso::pairing::{
-			VersionedHandshakeProposal,
-			v2::{Device, MetadataEntry, MetadataKey, Proposal},
-		};
-
-		let proposal = VersionedHandshakeProposal::V2(Proposal {
-			device: Device { statement_account_id: [1; 32], encryption_public_key: [2; 32] },
-			metadata: vec![
-				MetadataEntry(
-					MetadataKey::HostName,
-					" Desk\u{202e}top\u{2066}\nHost\u{061c} ".to_string(),
-				),
-				MetadataEntry(MetadataKey::HostVersion, "1.2.3".to_string()),
-			],
-		});
-		let deeplink = format!("polkadotapp://pair?handshake={}", hex::encode(proposal.encode()));
-
-		assert_eq!(
-			paired_host_from_deeplink(&deeplink).unwrap(),
-			PairedHost::new(
-				[1; 32],
-				[2; 32],
-				PairedHostMetadata {
-					host_name: Some("DesktopHost".to_string()),
-					host_version: Some("1.2.3".to_string()),
-					..PairedHostMetadata::default()
-				}
-			)
-		);
-	}
-
-	#[tokio::test]
-	async fn responder_manager_keeps_unrelated_peers_and_replaces_only_the_same_peer() {
-		let mut manager = ResponderManager::default();
-		let first = tokio::spawn(std::future::pending::<()>());
-		let first_abort = first.abort_handle();
-		let second = tokio::spawn(std::future::pending::<()>());
-		let second_abort = second.abort_handle();
-		manager.insert([1; 32], first);
-		manager.insert([2; 32], second);
-
-		let replacement = tokio::spawn(std::future::pending::<()>());
-		manager.insert([1; 32], replacement);
-		tokio::task::yield_now().await;
-
-		assert_eq!(
-			(
-				manager.tasks.keys().copied().collect::<std::collections::HashSet<_>>(),
-				first_abort.is_finished(),
-				second_abort.is_finished(),
-			),
-			([[1; 32], [2; 32]].into_iter().collect(), true, false,)
-		);
-	}
-
-	#[tokio::test]
-	async fn responder_manager_removes_only_the_selected_peer() {
-		let mut manager = ResponderManager::default();
-		let first = tokio::spawn(std::future::pending::<()>());
-		let first_abort = first.abort_handle();
-		let second = tokio::spawn(std::future::pending::<()>());
-		let second_abort = second.abort_handle();
-		manager.insert([1; 32], first);
-		manager.insert([2; 32], second);
-
-		assert!(manager.remove(&[1; 32]));
-		tokio::task::yield_now().await;
-
-		assert_eq!(
-			(
-				manager.tasks.keys().copied().collect::<Vec<_>>(),
-				first_abort.is_finished(),
-				second_abort.is_finished(),
-			),
-			(vec![[2; 32]], true, false)
-		);
-	}
-
-	#[test]
-	fn paired_device_list_is_sorted_and_includes_available_display_metadata() {
-		let named = PairedHost::new(
-			[2; 32],
-			[22; 32],
-			PairedHostMetadata {
-				host_name: Some("Desktop".to_string()),
-				host_version: Some("1.2.3".to_string()),
-				host_icon: None,
-				platform_type: Some("macOS".to_string()),
-				platform_version: Some("26.1".to_string()),
-			},
-		);
-		let unknown = PairedHost::new([1; 32], [11; 32], PairedHostMetadata::default());
-
-		assert_eq!(
-			format_paired_device_list("alice.01", vec![named, unknown]),
-			format!(
-				"Paired devices for session alice.01\n0x{}  <unknown device>\n0x{}  Desktop · 1.2.3 · macOS 26.1",
-				hex::encode([1; 32]),
-				hex::encode([2; 32])
-			)
-		);
-	}
-
-	#[test]
-	fn paired_device_list_reports_an_empty_session() {
-		assert_eq!(
-			format_paired_device_list("alice.01", Vec::new()),
-			"No paired devices for session alice.01"
-		);
-	}
-
-	#[test]
-	fn a_session_name_promoted_away_still_selects_its_own_session() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
-		let provisional = catalog.ensure_profile("worker-0")?;
-		catalog.promote_to_user(&provisional, "alice.01")?;
-		let args =
-			SigningHostArgs { session: Some("worker-0".to_string()), ..SigningHostArgs::default() };
-
-		assert_eq!(initial_session_name(&args, &catalog)?, "alice.01");
-		Ok(())
-	}
-
-	#[test]
-	fn a_base_path_with_several_provisioned_sessions_and_no_pointer_refuses_to_guess() -> Result<()>
-	{
-		let temporary = tempfile::tempdir()?;
-		let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
-		for name in ["alice.01", "bob.02"] {
-			let profile = catalog.ensure_profile(name)?;
-			std::fs::write(profile.path.join("accounts.json"), "{}")?;
-		}
-
-		let error = initial_session_name(&SigningHostArgs::default(), &catalog)
-			.expect_err("an ambiguous base path must not select an identity");
-
-		let message = error.to_string();
-		assert!(message.contains("alice.01"), "{message}");
-		assert!(message.contains("bob.02"), "{message}");
-		assert!(message.contains("--session"), "{message}");
-		Ok(())
-	}
-
-	#[test]
-	fn a_lost_pointer_reselects_the_provisioned_session_instead_of_the_bootstrap_profile()
-	-> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
-		let profile = catalog.ensure_profile("alice.01")?;
-		std::fs::write(profile.path.join("accounts.json"), "{}")?;
-
-		assert_eq!(initial_session_name(&SigningHostArgs::default(), &catalog)?, "alice.01");
-		Ok(())
-	}
-
-	#[test]
-	fn an_auto_managed_signer_never_rotates_while_a_paired_host_depends_on_it() {
-		assert!(signer_identity_may_rotate(true, 0));
-		assert!(!signer_identity_may_rotate(true, 1));
-		assert!(!signer_identity_may_rotate(true, 2));
-		assert!(!signer_identity_may_rotate(false, 0));
-	}
-
-	#[test]
-	fn trace_log_level_is_available_before_or_after_the_subcommand() {
-		let before = Cli::try_parse_from(["truapi-host", "--log-level", "trace", "signing-host"])
-			.expect("global log level before subcommand should parse");
-		let after = Cli::try_parse_from(["truapi-host", "signing-host", "--log-level", "trace"])
-			.expect("global log level after subcommand should parse");
-
-		assert_eq!(before.log_level, Some(LogLevel::Trace));
-		assert_eq!(after.log_level, Some(LogLevel::Trace));
-		assert_eq!(LogLevel::Trace.as_filter(), "trace");
-		assert_eq!(LogLevel::Trace.scoped_filter(), "warn,truapi=trace,truapi_host=trace");
-	}
-
-	#[test]
-	fn noisy_transport_targets_are_always_excluded_from_cli_logs() {
-		assert!(!log_target_is_visible(terminal_ui::SSO_TRANSCRIPT_TARGET));
-		assert!(!log_target_is_visible("rustls"));
-		assert!(!log_target_is_visible("rustls::client::tls13"));
-		assert!(!log_target_is_visible("tungstenite::protocol"));
-		assert!(!log_target_is_visible("tungstenite::protocol::frame::socket"));
-		assert!(log_target_is_visible("tungstenite::handshake"));
-		assert!(log_target_is_visible("truapi::runtime"));
-	}
-
-	#[test]
-	fn signing_host_exec_accepts_one_slash_command() {
-		let cli =
-			Cli::try_parse_from(["truapi-host", "signing-host", "--auto-accept", "exec", "/help"])
-				.expect("exec slash command should parse");
-		let Command::SigningHost(args) = cli.command else {
-			panic!("expected signing-host command");
-		};
-		let Some(SigningHostAction::Exec { command }) = args.action else {
-			panic!("expected exec action");
-		};
-		assert_eq!(command, "/help");
-		assert_eq!(args.frame_listen, None);
-	}
-
-	/// The product id and the frame port are the two values the host and the
-	/// product must agree on, and `dev` derives both so they cannot drift.
-	#[test]
-	fn dev_derives_the_product_id_from_the_app_port_and_wraps_a_command() {
-		let cli = Cli::try_parse_from([
-			"truapi-host",
-			"dev",
-			"--app-port",
-			"5173",
-			"--",
-			"pnpm",
-			"dev",
-			"--host",
-		])
-		.expect("dev should parse a wrapped command");
-		let Command::Dev(args) = cli.command else {
-			panic!("expected dev command");
-		};
-
-		assert_eq!(args.app_port, 5173);
-		assert_eq!(args.port, DEFAULT_DEV_PORT);
-		assert_eq!(args.product_id, None);
-		assert_eq!(args.command, ["pnpm", "dev", "--host"]);
-	}
-
-	#[test]
-	fn dev_runs_a_bare_host_when_no_command_is_wrapped() {
-		let cli = Cli::try_parse_from(["truapi-host", "dev", "--product-id", "playground.paseo"])
-			.expect("dev should parse without a wrapped command");
-		let Command::Dev(args) = cli.command else {
-			panic!("expected dev command");
-		};
-
-		assert_eq!(args.product_id.as_deref(), Some("playground.paseo"));
-		assert_eq!(args.app_port, 3000);
-		assert!(args.command.is_empty());
-	}
-
-	#[cfg(unix)]
-	#[tokio::test]
-	async fn script_completion_removes_the_private_frame_socket_before_returning() -> Result<()> {
-		struct UnusedRuntimeFactory;
-
-		impl frame_server::ProductRuntimeFactory for UnusedRuntimeFactory {
-			fn product_runtime(
-				&self,
-				_product: truapi::ProductContext,
-				_sink: Arc<dyn truapi::FrameSink>,
-			) -> truapi::ProductRuntime {
-				panic!("the completed script must not open a product connection")
-			}
-		}
-
-		for script_failed in [false, true] {
-			let frame_server = frame_server::bind(None).await?;
-			let socket = PathBuf::from(
-				frame_server
-					.endpoint()
-					.strip_prefix("ws+unix:")
-					.context("expected a private Unix socket")?,
-			);
-			let directory = socket.parent().context("socket has no directory")?;
-			assert!(socket.exists());
-			let product = frame_server::ProductSelection::new(
-				"script-cleanup.testnet".to_string(),
-				ProductExecutionKind::App,
-			)?;
-			let result = with_frame_server(
-				Arc::new(UnusedRuntimeFactory),
-				product,
-				frame_server,
-				async move {
-					anyhow::ensure!(!script_failed, "script failed");
-					Ok(())
-				},
-			)
-			.await;
-
-			assert_eq!(
-				(result.is_err(), socket.exists(), directory.exists()),
-				(script_failed, false, false),
-			);
-		}
-		Ok(())
-	}
-
-	#[cfg(unix)]
-	#[tokio::test]
-	async fn dev_force_kills_a_term_ignoring_descendant_after_its_launcher_exits() -> Result<()> {
-		const READY_PATH_ENV: &str = "TRUAPI_DEV_COMMAND_TEST_READY_PATH";
-
-		if let Some(ready_path) = std::env::var_os(READY_PATH_ENV) {
-			let _terminate =
-				tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-			let _listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-			std::fs::write(
-				ready_path,
-				format!("{} {}", _listener.local_addr()?, std::process::id()),
-			)?;
-			return std::future::pending().await;
-		}
-
-		let temporary = tempfile::tempdir()?;
-		let ready_path = temporary.path().join("descendant-ready");
-		let executable = std::env::current_exe()?.to_string_lossy().into_owned();
-		let launcher = r#"
-"$1" --exact cli_tests::dev_force_kills_a_term_ignoring_descendant_after_its_launcher_exits --nocapture &
-attempts=0
-while [ ! -s "$TRUAPI_DEV_COMMAND_TEST_READY_PATH" ] && [ "$attempts" -lt 500 ]; do
-    attempts=$((attempts + 1))
-    sleep 0.01
-done
-test -s "$TRUAPI_DEV_COMMAND_TEST_READY_PATH"
-"#;
-		let started = std::time::Instant::now();
-		let exit_code = run_dev_command(vec![
-			"env".to_string(),
-			format!("{READY_PATH_ENV}={}", ready_path.display()),
-			"sh".to_string(),
-			"-c".to_string(),
-			launcher.to_string(),
-			"sh".to_string(),
-			executable,
-		])
-		.await?;
-		let ready = std::fs::read_to_string(&ready_path)?;
-		let (address, pid) =
-			ready.split_once(' ').context("descendant readiness record is incomplete")?;
-		let address = address.parse::<SocketAddr>()?;
-		let port_was_released = std::net::TcpListener::bind(address).is_ok();
-		if !port_was_released {
-			let pid = pid
-				.trim()
-				.parse::<i32>()
-				.ok()
-				.and_then(rustix::process::Pid::from_raw)
-				.context("descendant pid is invalid")?;
-			let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-		}
-
-		assert_eq!(
-			(exit_code, port_was_released, started.elapsed() >= DEV_COMMAND_GRACE,),
-			(0, true, true)
-		);
-		Ok(())
-	}
-
-	#[test]
-	fn frame_listen_explicitly_selects_tcp_websockets() {
-		let cli =
-			Cli::try_parse_from(["truapi-host", "pairing-host", "--frame-listen", "127.0.0.1:0"])
-				.expect("explicit TCP frame listener should parse");
-		let Command::PairingHost(args) = cli.command else {
-			panic!("expected pairing-host command");
-		};
-
-		assert_eq!(args.frame_listen, Some("127.0.0.1:0".parse().expect("valid socket address")));
-	}
-
-	#[test]
-	fn signing_host_rejects_script_and_exec_together() {
-		let cli = Cli::try_parse_from([
-			"truapi-host",
-			"signing-host",
-			"--script",
-			"smoke.ts",
-			"exec",
-			"/help",
-		])
-		.expect("clap should parse parent options before exec");
-		let Command::SigningHost(args) = cli.command else {
-			panic!("expected signing-host command");
-		};
-		assert!(
-			validate_signing_args(&args)
-				.unwrap_err()
-				.to_string()
-				.contains("--script cannot be combined")
-		);
-	}
-
-	#[test]
-	fn signing_host_serve_needs_no_tty_and_refuses_one_shot_modes() {
-		let cli = Cli::try_parse_from([
-			"truapi-host",
-			"signing-host",
-			"--serve",
-			"--frame-listen",
-			"127.0.0.1:9955",
-			"--auto-accept",
-		])
-		.expect("serve should parse");
-		let Command::SigningHost(args) = cli.command else {
-			panic!("expected signing-host command");
-		};
-		assert!(args.serve);
-		assert!(validate_signing_args(&args).is_ok());
-
-		let with_script =
-			Cli::try_parse_from(["truapi-host", "signing-host", "--serve", "--script", "smoke.ts"])
-				.expect("serve with a script should parse");
-		let Command::SigningHost(args) = with_script.command else {
-			panic!("expected signing-host command");
-		};
-		assert!(
-			validate_signing_args(&args)
-				.unwrap_err()
-				.to_string()
-				.contains("--serve cannot be combined with --script")
-		);
-
-		let with_exec =
-			Cli::try_parse_from(["truapi-host", "signing-host", "--serve", "exec", "/help"])
-				.expect("serve with exec should parse");
-		let Command::SigningHost(args) = with_exec.command else {
-			panic!("expected signing-host command");
-		};
-		assert!(
-			validate_signing_args(&args)
-				.unwrap_err()
-				.to_string()
-				.contains("--serve cannot be combined with the exec subcommand")
-		);
-	}
-
-	#[test]
-	fn serve_ready_names_the_endpoint_and_the_approval_policy() {
-		let prompting = terminal_ui::SystemEvent::ServeReady {
-			url: "ws://127.0.0.1:9955".to_string(),
-			auto_accept: false,
-		}
-		.human();
-		assert!(prompting.contains("ws://127.0.0.1:9955"));
-		assert!(prompting.contains("--auto-accept"));
-
-		let accepting = terminal_ui::SystemEvent::ServeReady {
-			url: "ws://127.0.0.1:9955".to_string(),
-			auto_accept: true,
-		}
-		.human();
-		assert!(accepting.contains("approved automatically"));
-	}
-
-	#[test]
-	fn signing_host_accepts_a_startup_session() {
-		let cli = Cli::try_parse_from([
-			"truapi-host",
-			"signing-host",
-			"--session",
-			"alice",
-			"exec",
-			"/session",
-		])
-		.expect("startup session should parse");
-		let Command::SigningHost(args) = cli.command else {
-			panic!("expected signing-host command");
-		};
-
-		assert_eq!(args.session.as_deref(), Some("alice"));
-		assert!(validate_signing_args(&args).is_ok());
-	}
-
-	#[test]
-	fn rerun_without_a_selected_script_does_not_create_or_edit_a_project() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let projects = temporary.path().join("scripts");
-
-		let error = select_script(&ScriptCommand::Run(None), &projects, &mut None).unwrap_err();
-
-		assert_eq!(
-			(error.to_string(), projects.exists()),
-			(
-				"no script selected; use /script to create one or /script <path> to select one"
-					.to_string(),
-				false
-			)
-		);
-		Ok(())
-	}
-
-	#[test]
-	fn clearing_sessions_keeps_managed_script_projects() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let base = Some(temporary.path().to_path_buf());
-		let catalog = SessionCatalog::new(state_base_path(base.clone()), "testnet")?;
-		let profile = catalog.ensure_profile(DEFAULT_SESSION_NAME)?;
-		let projects = script_project_directory(base);
-		let script = select_script_to_edit(&projects, &mut None)?;
-		sessions::store_session_last_script(&profile.path, &script)?;
-
-		catalog.clear(&SessionClearTarget::All)?;
-
-		assert_eq!(
-			(projects, script.is_file(), profile.path.exists()),
-			(temporary.path().join("scripts"), true, false)
-		);
-		Ok(())
-	}
-
-	#[test]
-	fn bare_script_selection_reuses_the_last_existing_script() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let mut last_script = None;
-
-		let first = select_script_to_edit(temporary.path(), &mut last_script)?;
-		let second = select_script_to_edit(temporary.path(), &mut last_script)?;
-		assert_eq!(second, first);
-
-		std::fs::remove_file(&first)?;
-		let replacement = select_script_to_edit(temporary.path(), &mut last_script)?;
-		assert_ne!(replacement, first);
-		assert!(replacement.is_file());
-		Ok(())
-	}
-
-	#[test]
-	fn explicit_script_becomes_the_next_bare_script_selection() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let scripts = temporary.path().join("scripts");
-		std::fs::create_dir_all(&scripts)?;
-		let scratch = scripts.join("scratch.ts");
-		std::fs::write(&scratch, "console.log('scratch');")?;
-		let mut last_script = Some(scratch);
-		let explicit = temporary.path().join("product-script.ts");
-		std::fs::write(&explicit, "console.log('product');")?;
-
-		let remembered =
-			remember_script(Some(temporary.path()), &mut last_script, explicit.clone())?;
-		let selected = select_script_to_edit(&scripts, &mut last_script)?;
-
-		assert_eq!(remembered, explicit);
-		assert_eq!(selected, explicit);
-		assert_eq!(
-			sessions::session_last_script(temporary.path())?.as_deref(),
-			Some(explicit.as_path())
-		);
-		Ok(())
-	}
-
-	#[test]
-	fn signing_host_rejects_managed_session_with_mnemonic() {
-		let cli = Cli::try_parse_from([
-			"truapi-host",
-			"signing-host",
-			"--mnemonic",
-			"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-			"--session",
-			"alice",
-			"exec",
-			"/session",
-		])
-		.expect("clap should parse conflicting signer options");
-		let Command::SigningHost(args) = cli.command else {
-			panic!("expected signing-host command");
-		};
-
-		assert!(
-			validate_signing_args(&args)
-				.unwrap_err()
-				.to_string()
-				.contains("--session cannot be used")
-		);
-	}
-
-	#[test]
-	fn paired_device_management_rejects_an_ephemeral_mnemonic_session() {
-		let cli = Cli::try_parse_from([
-			"truapi-host",
-			"signing-host",
-			"--mnemonic",
-			"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-			"exec",
-			"/devices",
-		])
-		.expect("clap should parse the command before lifecycle validation");
-		let Command::SigningHost(args) = cli.command else {
-			panic!("expected signing-host command");
-		};
-
-		assert_eq!(
-			validate_signing_args(&args).unwrap_err().to_string(),
-			"paired-device management is unavailable when launched with --mnemonic"
-		);
-	}
-
-	#[test]
-	fn saved_log_level_is_the_default_but_explicit_selection_wins() {
-		assert_eq!(
-			[
-				resolve_log_level(None, None),
-				resolve_log_level(None, Some(LogLevel::Debug)),
-				resolve_log_level(Some(LogLevel::Trace), Some(LogLevel::Debug)),
-			],
-			[LogLevel::Info, LogLevel::Debug, LogLevel::Trace]
-		);
-	}
-
-	#[test]
-	fn log_levels_display_in_lowercase() {
-		assert_eq!(
-			[LogLevel::Error, LogLevel::Warn, LogLevel::Info, LogLevel::Debug, LogLevel::Trace,]
-				.map(|level| level.to_string()),
-			["error", "warn", "info", "debug", "trace"]
-		);
-	}
-
-	#[test]
-	fn valid_rust_log_value_replaces_the_resolved_level() {
-		let (filter, displayed) = startup_filter(Some(" warn,truapi=trace "), LogLevel::Info);
-		let (_, fallback) = startup_filter(Some("truapi=verbose"), LogLevel::Debug);
-
-		assert_eq!(
-			(filter.to_string(), displayed, fallback),
-			("truapi=trace,warn".to_string(), "warn,truapi=trace".to_string(), "debug".to_string())
-		);
-	}
-
-	#[test]
-	fn log_preference_uses_the_selected_host_base_path() {
-		for arguments in [
-			vec!["truapi-host", "pairing-host", "--base-path", "custom-state"],
-			vec!["truapi-host", "signing-host", "--base-path", "custom-state"],
-			vec!["truapi-host", "dev", "--base-path", "custom-state"],
-		] {
-			let cli = Cli::try_parse_from(arguments).expect("host command should parse");
-
-			assert_eq!(command_base_path(&cli.command), PathBuf::from("custom-state/v2"));
-		}
-	}
-
-	#[test]
-	fn log_level_preference_round_trips() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-
-		assert_eq!(load_log_level(temporary.path())?, None);
-		store_log_level(temporary.path(), LogLevel::Debug)?;
-		store_log_level(temporary.path(), LogLevel::Trace)?;
-
-		assert_eq!(load_log_level(temporary.path())?, Some(LogLevel::Trace));
-		Ok(())
-	}
-
-	#[test]
-	fn invalid_saved_log_level_is_reported() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		std::fs::write(temporary.path().join(LOG_LEVEL_FILE), "verbose\n")?;
-
-		let error = format!("{:#}", load_log_level(temporary.path()).unwrap_err());
-
-		assert!(error.contains("invalid log level `verbose`"), "{error}");
-		Ok(())
-	}
-
-	#[test]
-	fn log_controller_persists_successful_updates() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let reloaded = Arc::new(std::sync::Mutex::new(None));
-		let observed = reloaded.clone();
-		let controller = LogController {
-			reload: Arc::new(move |level| {
-				*observed.lock().expect("reload observation lock") = Some(level);
-				Ok(())
-			}),
-			base_path: temporary.path().to_path_buf(),
-		};
-
-		controller.set(LogLevel::Debug)?;
-
-		assert_eq!(
-			(*reloaded.lock().expect("reload observation lock"), load_log_level(temporary.path())?,),
-			(Some(LogLevel::Debug), Some(LogLevel::Debug))
-		);
-		Ok(())
-	}
-
-	#[test]
-	fn log_controller_does_not_reload_when_persistence_fails() -> Result<()> {
-		let temporary = tempfile::tempdir()?;
-		let base_path = temporary.path().join("not-a-directory");
-		std::fs::write(&base_path, "occupied")?;
-		let reloaded = Arc::new(std::sync::Mutex::new(None));
-		let observed = reloaded.clone();
-		let controller = LogController {
-			reload: Arc::new(move |level| {
-				*observed.lock().expect("reload observation lock") = Some(level);
-				Ok(())
-			}),
-			base_path,
-		};
-
-		let error = controller.set(LogLevel::Debug).unwrap_err().to_string();
-
-		assert!(error.contains("persist saved log level"), "{error}");
-		assert_eq!(*reloaded.lock().expect("reload observation lock"), None);
-		Ok(())
-	}
-}
+mod tests;

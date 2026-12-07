@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 
 /// Permission a product can request from the host.
@@ -15,21 +16,23 @@ public enum ProductPermission: Equatable, Sendable {
     public static let statementSubmitAccessTypeName = "statement_submit"
     public static let jamPeersAccessTypeName = "jam_peers"
     public static let userIdentityAccessTypeName = "user_identity_access"
+    public static let nftPurseReadTypeName = "nft_purse_read"
 
     case deviceCapability(DeviceCapabilityType)
     case networkAccess(domain: String)
     /// Exact native domain-set decision; not equivalent to separate domain decisions.
     case networkAccessBundle(domains: [String])
-    case accountAccess(targetProductId: String)
+    case accountAccess(targetProductId: ProductId)
     case balanceAccess
     case webRtcAccess
     case chainSubmitAccess
     case preimageSubmitAccess
     case statementSubmitAccess
-    /// Peer messaging access to the JAM network whose genesis header hash is
-    /// `genesis` (lowercase `0x`-prefixed hex).
+    /// Peer messaging access scoped to the network's lowercase `0x`-prefixed genesis.
     case jamPeersAccess(genesis: String)
     case userIdentityAccess
+    /// Reading the NFT purses of another owner: a product, or the user's own account when `nil`.
+    case nftPurseRead(ownerProductId: ProductId?)
 
     /// Whether this is one of the core's `RemotePermission` cases: a product's
     /// own outbound access.
@@ -40,21 +43,21 @@ public enum ProductPermission: Equatable, Sendable {
     /// prompt, whoever asks, so they must not ride along on that trust.
     public var isRemoteAccess: Bool {
         switch self {
-        case .networkAccess, .networkAccessBundle, .webRtcAccess, .chainSubmitAccess, .preimageSubmitAccess,
-             .statementSubmitAccess, .jamPeersAccess:
+        case .networkAccess,
+             .networkAccessBundle,
+             .webRtcAccess,
+             .chainSubmitAccess,
+             .preimageSubmitAccess,
+             .statementSubmitAccess,
+             .jamPeersAccess:
             true
         case .deviceCapability,
              .accountAccess,
              .balanceAccess,
-             .userIdentityAccess:
+             .userIdentityAccess,
+             .nftPurseRead:
             false
         }
-    }
-
-    /// A JAM genesis as shown to the user: `0x`, its first 8 hex digits and `…`.
-    public static func shortGenesis(_ genesis: String) -> String {
-        let digits = genesis.hasPrefix("0x") ? genesis.dropFirst(2) : Substring(genesis)
-        return "0x\(digits.prefix(8))…"
     }
 
     public var typeName: String {
@@ -81,6 +84,8 @@ public enum ProductPermission: Equatable, Sendable {
             Self.jamPeersAccessTypeName
         case .userIdentityAccess:
             Self.userIdentityAccessTypeName
+        case .nftPurseRead:
+            Self.nftPurseReadTypeName
         }
     }
 
@@ -93,7 +98,9 @@ public enum ProductPermission: Equatable, Sendable {
         case let .networkAccessBundle(domains):
             domains.joined(separator: "\n")
         case let .accountAccess(targetProductId):
-            targetProductId
+            targetProductId.rawValue
+        case let .nftPurseRead(ownerProductId):
+            ownerProductId?.rawValue ?? ""
         case let .jamPeersAccess(genesis):
             genesis
         case .balanceAccess,
@@ -118,7 +125,8 @@ public enum ProductPermission: Equatable, Sendable {
         case networkAccessBundleTypeName:
             return .networkAccessBundle(domains: key.components(separatedBy: "\n"))
         case accountAccessTypeName:
-            return .accountAccess(targetProductId: key)
+            guard let target = try? ProductId(key) else { return nil }
+            return .accountAccess(targetProductId: target)
         case balanceAccessTypeName:
             return .balanceAccess
         case webRtcAccessTypeName:
@@ -133,6 +141,10 @@ public enum ProductPermission: Equatable, Sendable {
             return .jamPeersAccess(genesis: key)
         case userIdentityAccessTypeName:
             return .userIdentityAccess
+        case nftPurseReadTypeName:
+            if key.isEmpty { return .nftPurseRead(ownerProductId: nil) }
+            guard let owner = try? ProductId(key) else { return nil }
+            return .nftPurseRead(ownerProductId: owner)
         default:
             return nil
         }

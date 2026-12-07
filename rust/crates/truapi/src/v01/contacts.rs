@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use alloc::string::String;
 use parity_scale_codec::{Decode, Encode};
 
@@ -20,13 +21,13 @@ pub struct ContactHandle {
 ///
 /// Distinguishing these matters to a product deciding what to do next: a
 /// dismissal is worth retrying, an empty list is not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum ContactPickOutcome {
 	/// The user chose someone.
 	///
-	/// `handle` is the same value for this person in every product, and on every
-	/// host of this user. It is not an address and cannot be turned into one:
-	/// the core resolves it when it builds a transaction, so a product can name
+	/// `handle` is the same value for this person on every host of this user,
+	/// and a different one in every other product. It is not an address and cannot be turned into
+	/// one: the core resolves it when it builds a transaction, so a product can name
 	/// a recipient it never learns the account of.
 	Picked {
 		/// Stable pseudonym for the chosen contact.
@@ -42,11 +43,11 @@ pub enum ContactPickOutcome {
 ///
 /// Carries no arguments: the host owns the overlay, draws it from its own chat
 /// contacts, and nothing the product supplies appears in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HostContactsPickRequest {}
 
 /// Outcome of a pick.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HostContactsPickResponse {
 	/// How the pick ended.
 	pub outcome: ContactPickOutcome,
@@ -66,4 +67,24 @@ pub enum HostContactsPickError {
 		/// Human-readable reason.
 		reason: String,
 	},
+}
+
+/// Request for the usernames of the chat contacts of the user.
+///
+/// Carries no arguments: the host answers from the contacts it already holds,
+/// with no prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostContactsUsernamesRequest {}
+
+/// The dotNS usernames of the unblocked chat contacts of the user.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostContactsUsernamesResponse {
+	/// One username per contact, in host order, and empty when the user has no
+	/// contacts. A contact without a username is left out, and so is any name
+	/// the host holds that is not a bare dotNS label.
+	///
+	/// Each entry is a bare dotNS label with no top-level domain, as the host
+	/// last stored it: a personhood name (`alice`) or a device name with its
+	/// two-digit index (`alice.07`).
+	pub usernames: Vec<String>,
 }

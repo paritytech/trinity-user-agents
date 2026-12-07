@@ -32,9 +32,9 @@ dependencies {
     implementation(project(":feature:prices:api"))
     implementation(project(":feature:coinage:api"))
     implementation(project(":feature:scan:api"))
-    implementation(project(":feature:fund:api"))
     implementation(project(":feature:dotns:api"))
     implementation(project(":feature:products:api"))
+    implementation(project(":tools:remoteconfig:api"))
 
     testImplementation(project(":test-shared"))
     testImplementation(libs.mockk)
@@ -44,4 +44,10 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.manifest)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.mockk.android) {
+        exclude(group = "org.junit.jupiter")
+        exclude(group = "org.junit.platform")
+    }
 }
+
+apply(from = rootProject.file("gradle/truapi-unit-tests.gradle.kts"))

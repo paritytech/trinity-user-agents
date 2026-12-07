@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 
 const UPLOADS = 3;
 const PERMISSION_PROMPT = "approved remote permission";
-const UPLOAD_PROMPT = "approved submit preimage";
+const UPLOAD_PROMPT = "approved allow this upload";
 
 const log = process.env.TRUAPI_APPROVALS_LOG;
 assert(
