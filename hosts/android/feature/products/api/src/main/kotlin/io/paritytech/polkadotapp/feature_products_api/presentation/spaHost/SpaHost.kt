@@ -40,6 +40,9 @@ enum class FaceShownAnswer {
 
     /** The user is dragging the face, so it was left alone. */
     USER_MOVING,
+
+    /** The card left before the face could move. */
+    NOT_PRESENTED,
 }
 
 interface SpaHostSession {
@@ -50,6 +53,9 @@ interface SpaHostSession {
 
     /** Page load progress for the hosted product, for a progress indicator. */
     val loadProgress: StateFlow<DotNsLoadProgress>
+
+    /** Whether the page is visible; one waiting for its initial theme is not, even once [loadProgress] completes. */
+    val isPageRevealed: StateFlow<Boolean>
 
     /** Current page title, updated as the product navigates. */
     val title: StateFlow<String>

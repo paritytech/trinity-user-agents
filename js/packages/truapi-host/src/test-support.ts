@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+
 import type { RequiredHostCallbacks } from "./generated/host-callbacks.js";
 import { localizeTimestamps } from "./locale.js";
+import type { BundledStack } from "./runtime.js";
 
 /** `HostCallbacks` with every optional member required, for exhaustive test fixtures. */
 export type CompleteHostCallbacks = RequiredHostCallbacks;
@@ -28,12 +31,15 @@ export function makeHostCallbacks(
     },
     features: {
       featureSupported: async () => ({ supported: false }),
-      supportedChains: async () => ({ network: "paseo", chains: [] }),
+    },
+    extrinsicVersion: {
+      transactionExtensionVersions: async () => ({ chains: [] }),
     },
     productStorage: {
       read: async () => undefined,
       write: async () => {},
       clear: async () => {},
+      clearProduct: async () => {},
       async *subscribeStorage() {},
     },
     productOperations: {
@@ -75,6 +81,10 @@ export function makeHostCallbacks(
       ...overrides.permissions,
     },
     features: { ...defaults.features, ...overrides.features },
+    extrinsicVersion: {
+      ...defaults.extrinsicVersion,
+      ...overrides.extrinsicVersion,
+    },
     productStorage: {
       ...defaults.productStorage,
       ...overrides.productStorage,
@@ -101,7 +111,7 @@ export function makeHostCallbacks(
     ...(overrides.chat
       ? {
           chat: {
-            createChatRoom: async () => ({ status: "New" as const }),
+            createChatRoom: async () => "New" as const,
             registerChatBot: async () => ({ status: "New" as const }),
             postChatMessage: async () => ({ messageId: "message" }),
             setChatRoomFooter: async () => {},
@@ -158,4 +168,18 @@ export function makeHostCallbacks(
 /** Resolve after the current microtask/immediate queue, letting pending async work run. */
 export function settle(): Promise<void> {
   return new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/**
+ * The previewnet stack as a host build bundles it: the link and signed copy
+ * in the repository's `stacks/`.
+ */
+export function bundledTestStack(): BundledStack {
+  const stacks = new URL("../../../../stacks/", import.meta.url);
+  return {
+    pointer: readFileSync(new URL("previewnet.link", stacks), "utf8").trim(),
+    descriptor: new Uint8Array(
+      readFileSync(new URL("previewnet.json", stacks)),
+    ),
+  };
 }

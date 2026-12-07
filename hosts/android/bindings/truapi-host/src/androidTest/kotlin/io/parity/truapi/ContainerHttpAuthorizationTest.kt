@@ -27,8 +27,9 @@ import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.ProductId
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ProductExecutionKind
+import uniffi.truapi.ExecutableKind
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -45,19 +46,16 @@ import kotlin.io.path.createTempDirectory
 @RunWith(AndroidJUnit4::class)
 class ContainerHttpAuthorizationTest {
     @Test
-    fun appSharesOneUseHttpGrantsWithRustAndRecovers() = verifyAuthorization(ProductExecutionKind.APP)
+    fun appSharesOneUseHttpGrantsWithRustAndRecovers() = verifyAuthorization(ExecutableKind.APP)
 
     @Test
-    fun hiddenWorkerSharesOneUseHttpGrantsWithRustAndRecovers() = verifyAuthorization(ProductExecutionKind.WORKER)
+    fun hiddenWorkerSharesOneUseHttpGrantsWithRustAndRecovers() = verifyAuthorization(ExecutableKind.WORKER)
 
-    private fun verifyAuthorization(kind: ProductExecutionKind) {
-        listOf("script", "image", "fetch", "xhr").forEach { verifyAuthorization(kind, it) }
-    }
-
-    private fun verifyAuthorization(kind: ProductExecutionKind, operation: String) {
+    private fun verifyAuthorization(kind: ExecutableKind) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val container = ContainerScriptBundle.load(context)
+        val testSdk = instrumentation.context.assets.open("truapi-test-sdk.js").bufferedReader().use { it.readText() }
         val reports = Reports()
         val bridge = PermissionBridge()
         val permission = RemotePermissionRequest(RemotePermission.Remote(listOf("localhost")))
@@ -65,21 +63,12 @@ class ContainerHttpAuthorizationTest {
         val authorizedLoads = AtomicInteger()
         val config = HostRuntimeConfig(
             hostName = "HTTP authorization test",
-            peopleChainGenesisHash = ByteArray(32),
-            bulletinChainGenesisHash = ByteArray(32),
-            assetHubChainGenesisHash = ByteArray(32),
-            networkSuffix = "paseo",
+            stack = previewnetStack(),
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
 
         TrUAPIHostRuntime(bridge, config).use { runtime ->
-            runBlocking {
-                runtime.setPermissionAuthorizationStatus(
-                    "http-policy.paseo", PermissionAuthorizationRequest.Remote(permission),
-                    PermissionAuthorizationStatus.NOT_DETERMINED,
-                )
-            }
-            runtime.openProductExecution(bridge, ProductExecutionConfig("http-policy.paseo", kind)).use { execution ->
+            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("http-policy.paseo").getOrThrow(), kind)).use { execution ->
                 val endpoint = execution.startWsBridge()
                 BridgeProxy(endpoint.port.toInt()).use { proxy ->
                     MockWebServer().use { server ->
@@ -121,7 +110,7 @@ class ContainerHttpAuthorizationTest {
                             val bootstrap = LocalhostBridgeBootstrap.script(proxy.port.toUShort(), endpoint.token)
                             WebViewCompat.addDocumentStartJavaScript(
                                 webView,
-                                "$bootstrap\nwindow.__truapi_localhost.nativeHttp = true;\n$container",
+                                "$bootstrap\nwindow.__truapi_localhost.nativeHttp = true;\n$container\n$testSdk",
                                 setOf("http://product.test"),
                             )
                             webView.loadUrl("http://product.test/")
@@ -141,25 +130,32 @@ class ContainerHttpAuthorizationTest {
 
                         try {
                             assertTrue("product script did not load", reports.ready.await(15, TimeUnit.SECONDS))
-                            bridge.decisions.add(PermissionDecision.ALLOW_ONCE)
-                            call("requestPermission()", "true")
-                            call("loadResource('$operation', '${server.url("/$operation-allowed")}')", "true")
-                            assertEquals(listOf("/$operation-allowed"), hits.toList())
-                            assertEquals(listOf(permission.permission), bridge.requests.toList())
-                            assertEquals(listOf(1, 1), listOf(authorizedLoads.get(), proxy.connections.get()))
+                            val operations = listOf("script", "image", "fetch", "xhr")
+                            for (operation in operations) {
+                                execution.setPermissionAuthorizationStatus(
+                                    PermissionAuthorizationRequest.Remote(permission), PermissionAuthorizationStatus.NOT_DETERMINED,
+                                )
+                                bridge.decisions.add(PermissionDecision.ALLOW_ONCE)
+                                call("requestPermission()", "true")
+                                call("loadResource('$operation', '${server.url("/$operation-allowed")}')", "true")
+                                bridge.decisions.add(PermissionDecision.DENY)
+                                call("loadResource('$operation', '${server.url("/$operation-denied")}')", "false")
+                            }
+                            assertEquals(operations.map { "/$it-allowed" }, hits.toList())
+                            assertEquals(List(8) { permission.permission }, bridge.requests.toList())
+                            assertEquals(listOf(8, 1), listOf(authorizedLoads.get(), proxy.connections.get()))
 
                             proxy.disconnect()
                             assertTrue("socket loss did not notify the page", reports.reset.await(15, TimeUnit.SECONDS))
+                            execution.setPermissionAuthorizationStatus(
+                                PermissionAuthorizationRequest.Remote(permission), PermissionAuthorizationStatus.NOT_DETERMINED,
+                            )
                             bridge.decisions.add(PermissionDecision.ALLOW_ONCE)
                             call("requestPermission()", "true")
                             call("loadResource('fetch', '${server.url("/reconnected")}')", "true")
-                            assertEquals(listOf("/$operation-allowed", "/reconnected"), hits.toList())
-                            assertEquals(List(2) { permission.permission }, bridge.requests.toList())
-                            assertEquals(listOf(2, 2), listOf(authorizedLoads.get(), proxy.connections.get()))
-                            bridge.decisions.add(PermissionDecision.DENY)
-                            call("loadResource('$operation', '${server.url("/$operation-denied")}')", "false")
-                            assertEquals(listOf("/$operation-allowed", "/reconnected"), hits.toList())
-                            assertEquals(List(3) { permission.permission }, bridge.requests.toList())
+                            assertEquals(operations.map { "/$it-allowed" } + "/reconnected", hits.toList())
+                            assertEquals(List(9) { permission.permission }, bridge.requests.toList())
+                            assertEquals(listOf(9, 2), listOf(authorizedLoads.get(), proxy.connections.get()))
                         } finally {
                             instrumentation.runOnMainSync { webView.destroy() }
                         }
@@ -170,7 +166,6 @@ class ContainerHttpAuthorizationTest {
     }
 
     private class PermissionBridge : HostBridge {
-        override fun permissionAuthorizationsChanged(productId: String) = Unit
         val decisions = LinkedBlockingQueue<PermissionDecision>()
         val requests = LinkedBlockingQueue<RemotePermission>()
         private val memory = MemoryStorage()
@@ -187,15 +182,15 @@ class ContainerHttpAuthorizationTest {
     }
 
     private class MemoryStorage : HostStorage, HostCoreStorage {
-        private val values = ConcurrentHashMap<Any, ByteArray>()
-        override suspend fun keys(): List<ByteArray> =
-            values.keys.filterIsInstance<List<Byte>>().map { it.toByteArray() }
+        private val values = ConcurrentHashMap<String, ByteArray>()
+        private val core = ConcurrentHashMap<List<Byte>, ByteArray>()
         override suspend fun read(key: String): ByteArray? = values[key]
         override suspend fun write(key: String, value: ByteArray) { values[key] = value }
         override suspend fun clear(key: String) { values.remove(key) }
-        override suspend fun read(key: ByteArray): ByteArray? = values[key.toList()]
-        override suspend fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }
-        override suspend fun clear(key: ByteArray) { values.remove(key.toList()) }
+        override suspend fun read(key: ByteArray): ByteArray? = core[key.toList()]
+        override suspend fun write(key: ByteArray, value: ByteArray) { core[key.toList()] = value }
+        override suspend fun clear(key: ByteArray) { core.remove(key.toList()) }
+        override suspend fun keys(): List<ByteArray> = core.keys.map { it.toByteArray() }
     }
 
     private class Reports {
@@ -253,10 +248,9 @@ class ContainerHttpAuthorizationTest {
         const val PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
         val PAGE = """
             <!doctype html><html><body><script>
-            const host = window.__HOST_API_CLIENT__;
-            const client = host.client;
+            const client = truapiTestSdk.getClientSync();
             let connected = false;
-            host.subscribeConnectionStatus(status => {
+            truapiTestSdk.subscribeConnectionStatus(status => {
               if (status === 'connected') connected = true;
               if (connected && status === 'disconnected') httpReport.disconnected();
             });
@@ -264,7 +258,7 @@ class ContainerHttpAuthorizationTest {
               const result = await client.permissions.requestRemotePermission({
                 permission: { tag: 'Remote', value: { domains: ['localhost'] } }
               });
-              return result.isOk() && result.value.granted && host.client === client;
+              return result.isOk() && result.value.granted && truapiTestSdk.getClientSync() === client;
             };
             window.loadResource = (kind, url) => new Promise((resolve, reject) => {
               if (kind === 'fetch') { fetch(url).then(response => resolve(response.ok), reject); return; }

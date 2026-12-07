@@ -1,12 +1,12 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.permissions
 
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.handlers.ProductPermissionHandler
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.PermissionDecision
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission.RemotePermission
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import uniffi.truapi.ProductId
 import javax.inject.Inject
 
 interface ProductPermissionGuard {
@@ -49,6 +49,7 @@ class RealProductPermissionGuard @Inject constructor(
     private val balanceAccessHandler: ProductPermissionHandler<ProductPermission.BalanceAccess>,
     private val deviceCapabilityHandler: ProductPermissionHandler<ProductPermission.DeviceCapability>,
     private val userIdentityAccessHandler: ProductPermissionHandler<ProductPermission.UserIdentityAccess>,
+    private val nftPurseReadHandler: ProductPermissionHandler<ProductPermission.NftPurseRead>,
     private val repository: ProductPermissionRepository,
     private val requester: ProductPermissionRequester,
 ) : ProductPermissionGuard {
@@ -76,7 +77,7 @@ class RealProductPermissionGuard @Inject constructor(
             val stillNotGranted = notYetGranted.filterNot { check(productId, it) }
             if (stillNotGranted.isEmpty()) return@withLock true
 
-            repository.withPermissionRequest(productId, stillNotGranted) {
+            repository.withPermissionRequest(productId) {
                 if (stillNotGranted.any { repository.isDenied(productId, it) }) return@withPermissionRequest false
                 when (requester.promptBatched(productId, stillNotGranted)) {
                     PermissionDecision.AllowAlways -> {
@@ -117,6 +118,7 @@ class RealProductPermissionGuard @Inject constructor(
             is ProductPermission.BalanceAccess -> balanceAccessHandler.isGranted(productId, permission)
             is ProductPermission.DeviceCapability -> deviceCapabilityHandler.isGranted(productId, permission)
             is ProductPermission.UserIdentityAccess -> userIdentityAccessHandler.isGranted(productId, permission)
+            is ProductPermission.NftPurseRead -> nftPurseReadHandler.isGranted(productId, permission)
         }
     }
 
@@ -128,7 +130,7 @@ class RealProductPermissionGuard @Inject constructor(
         // A concurrent request may have granted this while we waited for the lock
         if (check(productId, permission)) return true
 
-        return repository.withPermissionRequest(productId, listOf(permission)) {
+        return repository.withPermissionRequest(productId) {
             if (repository.isDenied(productId, permission)) return@withPermissionRequest false
             when (permission) {
                 is RemotePermission -> remotePermissionHandler.request(productId, permission)
@@ -136,6 +138,7 @@ class RealProductPermissionGuard @Inject constructor(
                 is ProductPermission.BalanceAccess -> balanceAccessHandler.request(productId, permission)
                 is ProductPermission.DeviceCapability -> deviceCapabilityHandler.request(productId, permission)
                 is ProductPermission.UserIdentityAccess -> userIdentityAccessHandler.request(productId, permission)
+                is ProductPermission.NftPurseRead -> nftPurseReadHandler.request(productId, permission)
             }
         }
     }
