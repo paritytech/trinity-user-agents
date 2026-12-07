@@ -311,12 +311,12 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       break;
     case "parseProductId":
       try {
-        if (!wasm) throw new Error("runtime is not ready");
+        if (!host) throw new Error("runtime is not ready");
         postToMain({
           kind: "parseProductIdResponse",
           requestId: msg.requestId,
           ok: true,
-          value: wasm.parseProductId(msg.value),
+          value: host.runtime.parseProductId(msg.value),
         });
       } catch (error) {
         postToMain({
@@ -337,9 +337,6 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
     case "notifySessionStoreChanged":
       // Only a pairing host restores its session from the store.
       if (host?.role === "pairing") host.runtime.notifySessionStoreChanged();
-      break;
-    case "notifyContactsChanged":
-      host?.runtime.notifyContactsChanged();
       break;
     case "claimWorker": {
       const claim = host?.runtime.claimWorker(msg.productId);

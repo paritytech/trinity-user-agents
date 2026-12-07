@@ -47,12 +47,6 @@ use crate::{
 	provider::{EmbeddedChainProvider, EmbeddedChainProviderBuilder},
 };
 
-/// Lock a mutex, recovering the guard if a previous holder panicked.
-#[cfg(feature = "smoldot")]
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-	mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Route the embedded provider's (and smoldot's) `tracing` output to the
 /// browser console at `level` (`error`|`warn`|`info`|`debug`|`trace`; anything
 /// else disables it). Installs the console subscriber on the first call and is
@@ -321,11 +315,11 @@ const FIRST_SNAPSHOT_DELAY: core::time::Duration = core::time::Duration::from_se
 /// because the finalized state of a chain stops being newsworthy long before the
 /// snapshot stops costing a round trip and a multi-megabyte write.
 #[cfg(feature = "smoldot")]
-const SNAPSHOT_INTERVAL: core::time::Duration = core::time::Duration::from_secs(60);
+const SNAPSHOT_INTERVAL: core::time::Duration = core::time::Duration::from_mins(1);
 
 /// Longest gap the backoff reaches.
 #[cfg(feature = "smoldot")]
-const SNAPSHOT_INTERVAL_MAX: core::time::Duration = core::time::Duration::from_secs(600);
+const SNAPSHOT_INTERVAL_MAX: core::time::Duration = core::time::Duration::from_mins(10);
 
 /// How long storage gets to answer before a chain gives up and syncs
 /// from the chain-spec checkpoint. A host-supplied store is arbitrary JS whose
@@ -371,7 +365,12 @@ impl ChainProviderHandle {
 		if !self.inner.has_storage() {
 			return;
 		}
-		if !lock(&self.persisting).insert(genesis) {
+		if !self
+			.persisting
+			.lock()
+			.expect("persisting chains mutex poisoned")
+			.insert(genesis)
+		{
 			return;
 		}
 
@@ -407,7 +406,7 @@ impl ChainProviderHandle {
 			// starting a second loop that doubles the snapshot cost and resets
 			// the backoff. The break paths above reach this too, which is what
 			// lets a later connect restart persistence once the chain is gone.
-			lock(&persisting).remove(&genesis);
+			persisting.lock().expect("persisting chains mutex poisoned").remove(&genesis);
 		});
 	}
 }

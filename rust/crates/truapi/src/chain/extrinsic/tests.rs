@@ -401,7 +401,7 @@ fn build_error(
 fn a_v4_extrinsic_without_a_signer_is_refused() {
 	let error = build_error(PEOPLE, None, |builder| builder);
 
-	assert!(matches!(error, ExtrinsicBuildError::UnsignedV4));
+	std::assert_matches!(error, ExtrinsicBuildError::UnsignedV4);
 }
 
 /// The signature is an ordinary extension, so a pipeline that does not list it
@@ -413,11 +413,11 @@ fn a_signer_on_a_pipeline_without_verify_multi_signature_is_refused() {
 	let error =
 		build_error(ASSET_HUB, Some(&signer), |builder| builder.with_extrinsic_version(v5_zero));
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		ExtrinsicBuildError::UndeclaredExtension { extension, extension_version: 0, .. }
 			if extension == "VerifyMultiSignature"
-	));
+	);
 }
 
 #[test]
@@ -429,8 +429,8 @@ fn an_extension_the_pipeline_does_not_list_is_refused() {
 			.with_extrinsic_version(pgas_v0)
 	});
 
-	assert!(
-		matches!(error, ExtrinsicBuildError::UndeclaredExtension { extension, .. } if extension == "AsPgas")
+	std::assert_matches!(
+		error, ExtrinsicBuildError::UndeclaredExtension { extension, .. } if extension == "AsPgas"
 	);
 }
 
@@ -443,8 +443,8 @@ fn an_extension_supplied_twice_is_refused() {
 			.with_extension(FixedBytesExtension::explicit_only("RestrictOrigins", vec![0x00]))
 	});
 
-	assert!(
-		matches!(error, ExtrinsicBuildError::DuplicateExtension { extension } if extension == "RestrictOrigins")
+	std::assert_matches!(
+		error, ExtrinsicBuildError::DuplicateExtension { extension } if extension == "RestrictOrigins"
 	);
 }
 
@@ -462,7 +462,7 @@ fn a_supplied_era_is_refused() {
 		})
 	});
 
-	assert!(matches!(error, ExtrinsicBuildError::SuppliedMortality));
+	std::assert_matches!(error, ExtrinsicBuildError::SuppliedMortality);
 }
 
 #[test]
@@ -473,17 +473,17 @@ fn a_value_that_does_not_match_its_type_is_refused() {
 			.with_extension(FixedBytesExtension::explicit_only("RestrictOrigins", vec![0x00, 0x00]))
 	});
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		ExtrinsicBuildError::ExtensionShape { extension, value: "explicit", .. } if extension == "RestrictOrigins"
-	));
+	);
 }
 
 #[test]
 fn a_build_without_a_call_is_refused() {
 	let source = people();
 
-	assert!(matches!(build_offline(source.start_build()), Err(ExtrinsicBuildError::NoCall)));
+	std::assert_matches!(build_offline(source.start_build()), Err(ExtrinsicBuildError::NoCall));
 }
 
 /// A call the runtime does not have fails by its pallet and call name, before
@@ -495,10 +495,10 @@ fn a_call_the_runtime_does_not_have_is_refused() {
 
 	let error = build_offline(source.start_build().with_call(unknown)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		ExtrinsicBuildError::Call { pallet, call, .. } if pallet == "NoSuchPallet" && call == "no_such_call"
-	));
+	);
 }
 
 /// The signature `VerifyMultiSignature` carries in a V5 `extrinsic` whose
@@ -566,7 +566,7 @@ fn the_implication_carries_the_given_genesis() {
 	let implication = seen.lock().unwrap().clone().unwrap();
 	let carries_configured = implication
 		.encoded()
-		.windows(32)
+		.array_windows::<32>()
 		.any(|window| window == configured.0.as_slice());
 	assert!(carries_configured);
 }
@@ -609,7 +609,23 @@ fn a_version_the_runtime_does_not_accept_is_refused() {
 
 	let error = build_offline(builder).unwrap_err();
 
-	assert!(
-		matches!(error, ExtrinsicBuildError::UnsupportedVersion { supported, .. } if supported == [4])
+	std::assert_matches!(
+		error, ExtrinsicBuildError::UnsupportedVersion { supported, .. } if supported == [4]
 	);
+}
+
+/// A node checks a V4 signature against the implication itself up to 256
+/// bytes and against its Blake2-256 hash beyond that. The builder,
+/// `createTransaction`'s V4 path and `signPayload` all sign what this returns,
+/// so a boundary off by one fails every signature of exactly that length.
+#[test]
+fn a_v4_signer_payload_is_hashed_only_past_256_bytes() {
+	let at_limit = vec![7; 256];
+	let past_limit = vec![7; 257];
+
+	let signer_payloads = [&at_limit, &past_limit].map(|encoded| {
+		InheritedImplication::new(encoded.clone(), ExtrinsicVersion::V4).signer_payload()
+	});
+
+	assert_eq!(signer_payloads, [at_limit, blake2_256(&past_limit).to_vec()]);
 }

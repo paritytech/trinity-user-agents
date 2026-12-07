@@ -169,10 +169,10 @@ fn sign_vrf_rejects_declined_pairing_host_confirmation_before_mobile_sso() {
 	))
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountSignVrfError::V1(v01::HostAccountSignVrfError::Rejected))
-	));
+	);
 	assert_eq!(
 		*platform
 			.sign_vrf_reviews
@@ -205,12 +205,12 @@ fn sign_vrf_rejects_oversized_transcript_before_sso() {
 	)
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountSignVrfError::V1(
 			v01::HostAccountSignVrfError::Unknown { reason }
 		)) if reason.contains("at most 32")
-	));
+	);
 }
 
 #[test]
@@ -224,10 +224,10 @@ fn sign_raw_rejects_invalid_product_account() {
 		payload: raw_payload(),
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::PermissionDenied))
-	));
+	);
 }
 
 #[test]
@@ -240,10 +240,10 @@ fn sign_raw_rejects_without_session_after_valid_account() {
 		payload: raw_payload(),
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
+	);
 }
 
 #[test]
@@ -260,10 +260,10 @@ fn sign_raw_denies_when_chain_submit_denied() {
 		payload: raw_payload(),
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::PermissionDenied))
-	));
+	);
 }
 
 #[test]
@@ -277,10 +277,10 @@ fn sign_raw_rejects_when_user_declines_confirmation() {
 		payload: raw_payload(),
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
+	);
 }
 
 #[test]
@@ -307,14 +307,14 @@ fn sign_raw_accepts_confirmation_then_returns_sso_response() {
 	assert_eq!(inner.signature, vec![7, 7]);
 	assert_eq!(inner.signed_transaction, None);
 	let message = submitted_remote_message(&platform, &session);
-	assert!(matches!(
+	std::assert_matches!(
 		&message.data,
 		crate::host_internal::sso_messages::RemoteMessageData::V1(
 			crate::host_internal::sso_messages::v1::RemoteMessage::SignRequest(
 				crate::host_internal::sso_messages::SignRequest::Raw(_)
 			)
 		)
-	));
+	);
 	let sent = platform.sent_rpc.lock().expect("rpc list mutex poisoned");
 	let methods = sent
 		.iter()
@@ -360,7 +360,10 @@ fn sign_raw_uses_call_context_timeout_for_sso_response_wait() {
 		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session);
 	let mut cx = CallContext::with_request_id(message_id.to_string());
-	cx.set_timeout(std::time::Duration::from_millis(1));
+	// The People connection is dialled in a task of its own, so the timeout
+	// leaves it time to subscribe. No sign response is scripted, so the call
+	// still ends by the timeout.
+	cx.set_timeout(std::time::Duration::from_millis(500));
 	let request = HostSignRawRequest::V1(v01::HostSignRawRequest {
 		account: account_id("myapp.dot", 0),
 		payload: raw_payload(),
@@ -369,7 +372,10 @@ fn sign_raw_uses_call_context_timeout_for_sso_response_wait() {
 
 	match err {
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Unknown { reason })) => {
-			assert_eq!(reason, "Account authority request timed out after 1ms for sign-raw-timeout")
+			assert_eq!(
+				reason,
+				"Account authority request timed out after 500ms for sign-raw-timeout"
+			)
 		},
 		other => panic!("expected SSO response timeout, got {other:?}"),
 	}
@@ -455,10 +461,10 @@ fn sign_raw_peer_disconnect_clears_session_store_and_broadcasts() {
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
+	);
 	assert!(host.test_session_state().current().is_none());
 	assert_eq!(*platform.session_clears.lock().expect("session clear counter mutex poisoned"), 1);
 	assert_eq!(
@@ -483,10 +489,10 @@ fn sign_payload_denies_when_chain_submit_denied() {
 		payload: sign_payload_data(),
 	});
 	let err = futures::executor::block_on(host.sign_payload(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignPayloadError::V1(v01::HostSignPayloadError::PermissionDenied))
-	));
+	);
 }
 
 #[test]
@@ -503,7 +509,7 @@ fn sign_payload_maps_confirmation_failure_to_host_failure() {
 		payload: sign_payload_data(),
 	});
 	let err = futures::executor::block_on(host.sign_payload(&cx, request)).unwrap_err();
-	assert!(matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed")));
+	std::assert_matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed"));
 }
 
 #[test]
@@ -532,14 +538,14 @@ fn sign_payload_accepts_confirmation_then_returns_sso_response() {
 	assert_eq!(inner.signature, vec![8, 8]);
 	assert_eq!(inner.signed_transaction, Some(vec![0xab, 0xcd]));
 	let message = submitted_remote_message(&platform, &session);
-	assert!(matches!(
+	std::assert_matches!(
 		&message.data,
 		crate::host_internal::sso_messages::RemoteMessageData::V1(
 			crate::host_internal::sso_messages::v1::RemoteMessage::SignRequest(
 				crate::host_internal::sso_messages::SignRequest::Payload(_)
 			)
 		)
-	));
+	);
 }
 
 #[test]
@@ -576,12 +582,12 @@ fn create_transaction_accepts_confirmation_then_returns_sso_response() {
 		})
 	);
 	let message = submitted_remote_message(&platform, &session);
-	assert!(matches!(
+	std::assert_matches!(
 		message.data,
 		crate::host_internal::sso_messages::RemoteMessageData::V1(
 			crate::host_internal::sso_messages::v1::RemoteMessage::CreateTransactionRequest(_)
 		)
-	));
+	);
 }
 
 /// A paired host whose first `halted_subscribes` SSO subscriptions get dotli's
@@ -839,7 +845,10 @@ fn legacy_sign_payload_review_names_the_product_account() {
 
 	assert_eq!(
 		*platform.sign_payload_reviews.lock().unwrap(),
-		vec![SignPayloadReview::LegacyAccount { account: account_id("myapp.dot", 0), request }]
+		vec![SignPayloadReview::LegacyAccount {
+			account: account_id("myapp.dot", 0),
+			request: Box::new(request),
+		}]
 	);
 }
 
@@ -881,12 +890,12 @@ fn legacy_sign_raw_denies_when_chain_submit_denied() {
 		});
 	let err =
 		futures::executor::block_on(host.sign_raw_with_legacy_account(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawWithLegacyAccountError::V1(
 			v01::HostSignPayloadError::PermissionDenied
 		))
-	));
+	);
 }
 
 #[test]
@@ -931,11 +940,11 @@ fn legacy_sign_raw_accepts_derived_ss58_then_returns_sso_response() {
 			derivation_index: v01::DerivationIndex::Index(0),
 		}
 	);
-	assert!(matches!(
+	std::assert_matches!(
 		&request.payload,
 		truapi::latest::RawPayload::Bytes { bytes }
 			if bytes == b"hello"
-	));
+	);
 	assert_eq!(
 		*platform.sign_raw_reviews.lock().unwrap(),
 		vec![SignRawReview::LegacyAccount {
@@ -1043,12 +1052,12 @@ fn create_transaction_rejects_invalid_product_account() {
 	let cx = CallContext::default();
 	let request = ProductAccountTxPayload::V1(product_tx_payload("other.dot"));
 	let err = futures::executor::block_on(host.create_transaction(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostCreateTransactionError::V1(
 			v01::HostCreateTransactionError::PermissionDenied
 		))
-	));
+	);
 }
 
 /// Remembering approvals is for another product's account only. A product
