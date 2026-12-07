@@ -22,6 +22,9 @@ struct GameReminderEvent: Equatable {
 
     enum SkipReason: String {
         case notAuthorized = "not_authorized"
+        case notificationsRefused = "notifications_refused"
+        case alarmsRefused = "alarms_refused"
+        case calendarRefused = "calendar_refused"
         case startInPast = "start_in_past"
         case failed
     }

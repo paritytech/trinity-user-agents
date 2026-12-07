@@ -99,12 +99,13 @@ truapi-macros = { path = "../truapi-macros" }
 strum = { workspace = true }
 async-lock = { workspace = true, optional = true }
 async-trait = { workspace = true }
-derive_more = { workspace = true, features = ["debug", "display", "error", "from"] }
+derive_more = { workspace = true, features = ["debug", "display", "eq", "error", "from"] }
 futures = { workspace = true }
 hex = { workspace = true }
 # `Size` is a SCALE `Compact`, which reads and writes as a plain JSON number
 # only with codec's own serde support.
 parity-scale-codec = { workspace = true, features = ["derive", "serde"] }
+paste = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 unicode-normalization = { workspace = true }
 sp-crypto-hashing = { workspace = true }

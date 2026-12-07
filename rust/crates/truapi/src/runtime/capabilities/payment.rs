@@ -50,7 +50,7 @@ use crate::{
 		ProductContext,
 	},
 	runtime::{
-		AccountHolder, ProductRuntimeHost,
+		AccountHolder, ProductRuntimeHost, RuntimeServices,
 		funding::{Claim, FundsAsked, engine_holds},
 		payment_id::host_payment_id,
 		versioning::version,
@@ -434,7 +434,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 					next,
 					Some(Err(latest::HostPaymentBalanceSubscribeError::PermissionDenied))
 				);
-				futures::future::ready(next)
+				core::future::ready(next)
 			})
 			.boxed()
 	}
@@ -450,6 +450,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			status: self.connection.permission_status.clone(),
 			temporary: self.connection.temporary_permissions.clone(),
 			product: self.connection.product.clone(),
+			services: self.connection.services.clone(),
 		}
 	}
 
@@ -573,19 +574,28 @@ struct BalanceAccessCheck {
 	status: Option<Arc<dyn PermissionStatusHost>>,
 	temporary: Arc<TemporaryPermissions>,
 	product: ProductContext,
+	services: Arc<RuntimeServices>,
 }
 
 impl BalanceAccessCheck {
 	/// Whether the product holds balance access, without asking.
 	async fn holds(&self) -> bool {
 		matches!(
-			PermissionsService::new(self.platform.as_ref(), self.platform.as_ref(), &self.product)
-				.with_status_host(self.status.as_deref())
-				.with_temporary_permissions(self.temporary.clone())
-				.peek_remote(&latest::RemotePermissionRequest {
-					permission: latest::RemotePermission::BalanceAccess,
-				})
-				.await,
+			PermissionsService::new(
+				self.platform.as_ref(),
+				self.platform.as_ref(),
+				&self.product,
+				self.services.stack(),
+			)
+			.with_trusted_remote_permissions(
+				self.services.has_trusted_remote_permissions(&self.product.product_id),
+			)
+			.with_status_host(self.status.as_deref())
+			.with_temporary_permissions(self.temporary.clone())
+			.peek_remote(&latest::RemotePermissionRequest {
+				permission: latest::RemotePermission::BalanceAccess,
+			})
+			.await,
 			Ok(PermissionAuthorizationStatus::Authorized)
 		)
 	}

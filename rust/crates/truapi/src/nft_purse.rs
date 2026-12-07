@@ -55,7 +55,7 @@ impl NftPurseOwner {
 		if tag.0.is_empty() {
 			return Some(Self::Root);
 		}
-		let id = core::str::from_utf8(&tag.0).ok()?;
+		let id = str::from_utf8(&tag.0).ok()?;
 		id.parse().ok().map(Self::Product)
 	}
 }
