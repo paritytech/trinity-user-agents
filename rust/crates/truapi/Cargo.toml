@@ -37,6 +37,7 @@ host-api = [
     "derive_more/std",
     "hex/std",
     "parity-scale-codec/std",
+    "unicode-normalization/std",
 ]
 # The host runtime: dispatcher, frames, host logic, native and WASM surfaces.
 # With no features the crate contains only no_std protocol payloads and envelopes.
