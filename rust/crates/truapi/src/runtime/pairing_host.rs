@@ -2639,7 +2639,7 @@ impl ProductAuthority for PairingHost {
         let current = require_current_session(&self.session_state, session)?;
         request.calling_product_id = normalize_product_identifier(&request.calling_product_id)
             .map_err(|_| {
-                PaymentTopUpAuthorityError::Domain(latest::HostPaymentTopUpError::InvalidSource)
+                PaymentTopUpAuthorityError::Domain(truapi::v01::HostPaymentTopUpError::InvalidSource)
             })?;
         self.remote_payment_top_up(cx, &current, request).await
     }

@@ -487,13 +487,22 @@ pub type ProductDeviceChatResponse = Result<
 pub struct PaymentTopUpRequest {
     /// Caller authenticated by the product connection or paired host.
     pub calling_product_id: String,
-    /// Existing versioned payment request, including caller-supplied funding keys.
-    pub payload: truapi::versioned::payment::HostPaymentTopUpRequest,
+    /// Payment request, including caller-supplied funding keys.
+    pub payload: PaymentTopUpPayload,
+}
+
+/// The v0.1 top-up request this channel has always carried. Products' v0.2
+/// top-ups reach a wallet as this shape too: their id and funding session stay
+/// with the calling host, so the channel's wire never changed.
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+pub enum PaymentTopUpPayload {
+    /// Version 1 payload.
+    V1(truapi::v01::HostPaymentTopUpRequest),
 }
 
 impl PaymentTopUpRequest {
     pub(crate) fn into_parts(mut self) -> (String, truapi::v01::HostPaymentTopUpRequest) {
-        let truapi::versioned::payment::HostPaymentTopUpRequest::V1(payload) = &mut self.payload;
+        let PaymentTopUpPayload::V1(payload) = &mut self.payload;
         let payload = core::mem::replace(
             payload,
             truapi::v01::HostPaymentTopUpRequest {
@@ -520,7 +529,7 @@ impl fmt::Debug for PaymentTopUpRequest {
 impl Drop for PaymentTopUpRequest {
     fn drop(&mut self) {
         use zeroize::Zeroize;
-        let truapi::versioned::payment::HostPaymentTopUpRequest::V1(payload) = &mut self.payload;
+        let PaymentTopUpPayload::V1(payload) = &mut self.payload;
         match &mut payload.source {
             truapi::v01::PaymentTopUpSource::PrivateKey { sr25519_secret_key } => {
                 sr25519_secret_key.zeroize();
@@ -1486,7 +1495,7 @@ mod tests {
             String::new(),
             PaymentTopUpRequest {
                 calling_product_id: "myapp.dot".to_string(),
-                payload: truapi::versioned::payment::HostPaymentTopUpRequest::V1(
+                payload: super::PaymentTopUpPayload::V1(
                     truapi::v01::HostPaymentTopUpRequest {
                         into: None,
                         amount: 1,

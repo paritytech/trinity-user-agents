@@ -341,8 +341,8 @@ impl From<ProductDeviceChatAuthorityError> for HostProductDeviceChatError {
 pub enum PaymentTopUpAuthorityError {
 	/// Session, consent, or backend authority failure.
 	Authority(AuthorityError),
-	/// A typed wallet top-up failure.
-	Domain(truapi::latest::HostPaymentTopUpError),
+	/// A typed wallet top-up outcome, in the v0.1 shape wallets answer with.
+	Domain(truapi::v01::HostPaymentTopUpError),
 }
 
 impl From<AuthorityError> for PaymentTopUpAuthorityError {
@@ -351,7 +351,7 @@ impl From<AuthorityError> for PaymentTopUpAuthorityError {
 	}
 }
 
-impl From<PaymentTopUpAuthorityError> for truapi::latest::HostPaymentTopUpError {
+impl From<PaymentTopUpAuthorityError> for truapi::v01::HostPaymentTopUpError {
 	fn from(error: PaymentTopUpAuthorityError) -> Self {
 		match error {
 			PaymentTopUpAuthorityError::Domain(error) if !matches!(error, Self::Unknown { .. }) => {

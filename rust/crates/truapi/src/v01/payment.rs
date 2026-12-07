@@ -183,3 +183,47 @@ pub struct HostPaymentStatusSubscribeRequest {
 	/// Payment identifier to watch.
 	pub payment_id: String,
 }
+
+/// Request to follow one top-up.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostPaymentTopUpStatusSubscribeRequest {
+	/// Id the top-up was started with.
+	pub id: [u8; 32],
+}
+
+/// Progress of a top-up. `Claimed { finalized: true }`, `ClaimedPartially` and
+/// `NotClaimed` are terminal, and stay readable after the top-up ends.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HostPaymentTopUpStatusSubscribeItem {
+	/// Waiting for the source's funds to be seen.
+	Detecting,
+	/// Claiming the funds into the balance.
+	Claiming,
+	/// The full amount was claimed.
+	Claimed {
+		/// Whether the claim is finalized on chain.
+		finalized: bool,
+	},
+	/// Less than the requested amount was claimed, such as when an amount
+	/// below the smallest coin denomination remains.
+	ClaimedPartially {
+		/// Amount actually credited.
+		actual_claimed: u128,
+	},
+	/// Nothing was claimed.
+	NotClaimed,
+}
+
+/// Error from [`crate::api::Payment::top_up_status_subscribe`].
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
+pub enum HostPaymentTopUpStatusSubscribeError {
+	/// No top-up with this id for the calling product.
+	#[display("no such top-up")]
+	TopUpNotFound,
+	/// Catch-all.
+	#[display("{reason}")]
+	Unknown {
+		/// Human-readable failure reason.
+		reason: String,
+	},
+}

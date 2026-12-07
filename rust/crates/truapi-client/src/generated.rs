@@ -5,7 +5,7 @@
 use super::*;
 
 /// Fingerprint of the generated wire contract.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "23cbc2eeec8fac84";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "8dd6e298e9ade59e";
 
 /// `account_connection_status_subscribe` method marker.
 pub struct AccountConnectionStatusSubscribe;
@@ -2151,6 +2151,30 @@ impl RequestMethod for PaymentTopUp {
 	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
 }
 
+/// `payment_top_up_status_subscribe` method marker.
+pub struct PaymentTopUpStatusSubscribe;
+impl PaymentTopUpStatusSubscribe {
+	/// Canonical metadata and frame ids for this method.
+	pub const DESCRIPTOR: MethodDescriptor = MethodDescriptor {
+		service: "Payment",
+		method: "top_up_status_subscribe",
+		wire_name: "payment_top_up_status_subscribe",
+		request_type: "truapi::versioned::payment::HostPaymentTopUpStatusSubscribeRequest",
+		response_type: "truapi::versioned::payment::HostPaymentTopUpStatusSubscribeItem",
+		error_type: Some("truapi::versioned::payment::HostPaymentTopUpStatusSubscribeError"),
+		kind: MethodKind::Subscription,
+		direction: Direction::ProductToHost,
+		required_execution: None,
+		wire: MethodWire::Subscription(MethodIds { trait_id: 9, method_id: 4 }),
+	};
+}
+impl SubscriptionMethod for PaymentTopUpStatusSubscribe {
+	type Request = truapi::versioned::payment::HostPaymentTopUpStatusSubscribeRequest;
+	type Error = truapi::versioned::payment::HostPaymentTopUpStatusSubscribeError;
+	type Item = truapi::versioned::payment::HostPaymentTopUpStatusSubscribeItem;
+	const DESCRIPTOR: MethodDescriptor = Self::DESCRIPTOR;
+}
+
 /// `permissions_request_device_permission` method marker.
 pub struct PermissionsRequestDevicePermission;
 impl PermissionsRequestDevicePermission {
@@ -3419,6 +3443,7 @@ pub const APP_METHODS: &[MethodDescriptor] = &[
 	PaymentRequest::DESCRIPTOR,
 	PaymentStatusSubscribe::DESCRIPTOR,
 	PaymentTopUp::DESCRIPTOR,
+	PaymentTopUpStatusSubscribe::DESCRIPTOR,
 	PermissionsRequestDevicePermission::DESCRIPTOR,
 	PermissionsRequestRemotePermission::DESCRIPTOR,
 	PermissionsAuthorizeRemotePermission::DESCRIPTOR,
@@ -3549,6 +3574,7 @@ pub const WIDGET_METHODS: &[MethodDescriptor] = &[
 	PaymentRequest::DESCRIPTOR,
 	PaymentStatusSubscribe::DESCRIPTOR,
 	PaymentTopUp::DESCRIPTOR,
+	PaymentTopUpStatusSubscribe::DESCRIPTOR,
 	PermissionsRequestDevicePermission::DESCRIPTOR,
 	PermissionsRequestRemotePermission::DESCRIPTOR,
 	PermissionsAuthorizeRemotePermission::DESCRIPTOR,
@@ -3684,6 +3710,7 @@ pub const WORKER_METHODS: &[MethodDescriptor] = &[
 	PaymentRequest::DESCRIPTOR,
 	PaymentStatusSubscribe::DESCRIPTOR,
 	PaymentTopUp::DESCRIPTOR,
+	PaymentTopUpStatusSubscribe::DESCRIPTOR,
 	PermissionsRequestDevicePermission::DESCRIPTOR,
 	PermissionsRequestRemotePermission::DESCRIPTOR,
 	PermissionsAuthorizeRemotePermission::DESCRIPTOR,

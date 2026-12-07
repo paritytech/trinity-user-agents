@@ -44,6 +44,7 @@ mod ring_vrf_registry;
 /// Role-neutral runtime services shared by product-facing runtimes.
 pub mod services;
 mod signing_host;
+mod top_ups;
 /// Pairing flow for wallet login.
 pub mod sso_pairing;
 /// SSO remote request/response messaging over the statement store.

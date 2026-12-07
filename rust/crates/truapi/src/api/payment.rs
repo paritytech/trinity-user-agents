@@ -7,7 +7,8 @@ use crate::{
 		HostPaymentBalanceSubscribeRequest, HostPaymentError, HostPaymentRequest,
 		HostPaymentResponse, HostPaymentStatusSubscribeError, HostPaymentStatusSubscribeItem,
 		HostPaymentStatusSubscribeRequest, HostPaymentTopUpError, HostPaymentTopUpRequest,
-		HostPaymentTopUpResponse,
+		HostPaymentTopUpResponse, HostPaymentTopUpStatusSubscribeError,
+		HostPaymentTopUpStatusSubscribeItem, HostPaymentTopUpStatusSubscribeRequest,
 	},
 	wire, wire_trait,
 };
@@ -117,5 +118,30 @@ pub trait Payment: Send + Sync {
 		_request: HostPaymentTopUpRequest,
 	) -> Result<HostPaymentTopUpResponse, CallError<HostPaymentTopUpError>> {
 		Err(CallError::unavailable())
+	}
+
+	/// Follow a top-up started with `top_up` under `id`, until it reaches a
+	/// terminal status: `Claimed { finalized: true }`, `ClaimedPartially` or
+	/// `NotClaimed`.
+	///
+	/// ```ts
+	/// import { firstValueFrom, from } from "rxjs";
+	///
+	/// const id = "0x0101010101010101010101010101010101010101010101010101010101010101";
+	/// const status = await firstValueFrom(
+	///   from(truapi.payment.topUpStatusSubscribe({ request: { id } })),
+	/// ).catch((error) => error);
+	/// console.log("top-up status:", status);
+	/// ```
+	#[wire(id = 4)]
+	async fn top_up_status_subscribe(
+		&self,
+		_cx: &CallContext,
+		_request: HostPaymentTopUpStatusSubscribeRequest,
+	) -> Subscription<
+		HostPaymentTopUpStatusSubscribeItem,
+		CallError<HostPaymentTopUpStatusSubscribeError>,
+	> {
+		Subscription::interrupted(CallError::unavailable())
 	}
 }

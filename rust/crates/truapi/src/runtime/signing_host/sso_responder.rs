@@ -2009,7 +2009,7 @@ mod tests {
         use crate::host_internal::sso_messages::{PaymentTopUpRequest, SsoSessionStatement, decode_sso_session_statement,};
         use crate::host_internal::sso_wire::SsoRequest;
         use crate::test_support::sso_host_and_responder_sessions;
-        use truapi::versioned::payment::HostPaymentTopUpRequest;
+        use crate::host_internal::sso_messages::PaymentTopUpPayload;
 
         let platform = Arc::new(StubPlatform {
             chain_connect_error: Some("offline"),
@@ -2021,7 +2021,7 @@ mod tests {
             let (pairing, responder) = sso_host_and_responder_sessions();
             let request = PaymentTopUpRequest {
                 calling_product_id: "MYAPP.DOT".to_string(),
-                payload: HostPaymentTopUpRequest::V1(truapi::v01::HostPaymentTopUpRequest {
+                payload: PaymentTopUpPayload::V1(truapi::v01::HostPaymentTopUpRequest {
                     into: None,
                     amount: 1,
                     source: truapi::v01::PaymentTopUpSource::PrivateKey {
@@ -2091,7 +2091,7 @@ mod tests {
                 "top-up-disconnected".to_string(),
                 PaymentTopUpRequest {
                     calling_product_id: "myapp.dot".to_string(),
-                    payload: HostPaymentTopUpRequest::V1(truapi::v01::HostPaymentTopUpRequest {
+                    payload: PaymentTopUpPayload::V1(truapi::v01::HostPaymentTopUpRequest {
                         into: None,
                         amount: 1,
                         source: truapi::v01::PaymentTopUpSource::Coins {

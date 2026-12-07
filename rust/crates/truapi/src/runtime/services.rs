@@ -149,6 +149,8 @@ pub struct RuntimeServices {
     statement_cache: Mutex<StatementCache>,
     /// Task spawner for background runtime work.
     pub spawner: Spawner,
+    /// Product top-ups being claimed or settled, by product and id.
+    pub(crate) top_ups: crate::runtime::top_ups::TopUps,
     /// Serializes the read-or-create of the persisted device encryption key.
     /// Concurrent first-time readers would otherwise each generate a secret and
     /// persist it, leaving peers addressing an overwritten key.
@@ -252,6 +254,7 @@ impl RuntimeServices {
             local_preimages: Mutex::new(std::collections::HashMap::new()),
             statement_cache: Mutex::new(StatementCache::default()),
             spawner,
+            top_ups: Default::default(),
             device_encryption_key: futures::lock::Mutex::new(()),
             next_core_instance: AtomicU64::new(1),
         })

@@ -2389,7 +2389,7 @@ mod tests {
 
     #[test]
     fn payment_top_up_requires_current_wallet_session_without_chat_grants() {
-        use crate::host_internal::sso_messages::PaymentTopUpRequest;
+        use crate::host_internal::sso_messages::{PaymentTopUpPayload, PaymentTopUpRequest};
         use crate::runtime::authority::PaymentTopUpAuthorityError;
         use truapi::api::Payment;
         use truapi::versioned::payment::{HostPaymentTopUpError, HostPaymentTopUpRequest};
@@ -2401,17 +2401,15 @@ mod tests {
             });
             let (services, authority) = signing_runtime_with_platform(platform.clone());
             let runtime = product_runtime(services, authority.clone());
-            let request = || {
-                HostPaymentTopUpRequest::V1(v01::HostPaymentTopUpRequest {
-                    into: None,
-                    amount: 1,
-                    source: v01::PaymentTopUpSource::ProductAccount {
-                        derivation_index: v01::DerivationIndex::Index(0),
-                    },
-                })
+            let request = || v01::HostPaymentTopUpRequest {
+                into: None,
+                amount: 1,
+                source: v01::PaymentTopUpSource::ProductAccount {
+                    derivation_index: v01::DerivationIndex::Index(0),
+                },
             };
             assert!(matches!(
-                runtime.top_up(&CallContext::default(), request()).await,
+                runtime.top_up(&CallContext::default(), HostPaymentTopUpRequest::V1(request())).await,
                 Err(CallError::Domain(HostPaymentTopUpError::V1(
                     v01::HostPaymentTopUpError::Unknown { .. }
                 )))
@@ -2423,7 +2421,7 @@ mod tests {
             let session = authority.current_session().unwrap();
             // An active wallet reaches source validation, not a Chat/signing prompt.
             assert_eq!(
-                runtime.top_up(&CallContext::default(), request()).await,
+                runtime.top_up(&CallContext::default(), HostPaymentTopUpRequest::V1(request())).await,
                 Err(CallError::Domain(HostPaymentTopUpError::V1(
                     v01::HostPaymentTopUpError::InvalidSource
                 )))
@@ -2457,13 +2455,118 @@ mod tests {
                         &session,
                         PaymentTopUpRequest {
                             calling_product_id: "myapp.dot".to_string(),
-                            payload: request(),
+                            payload: PaymentTopUpPayload::V1(request()),
                         },
                     )
                     .await,
                 Err(PaymentTopUpAuthorityError::Authority(
                     AuthorityError::Disconnected
                 ))
+            );
+        });
+    }
+
+    #[test]
+    fn a_v2_top_up_is_accepted_under_its_id_and_followed_by_it() {
+        use futures::StreamExt;
+        use truapi::api::Payment;
+        use truapi::versioned::payment::{
+            HostPaymentTopUpError, HostPaymentTopUpRequest, HostPaymentTopUpResponse,
+            HostPaymentTopUpStatusSubscribeError, HostPaymentTopUpStatusSubscribeItem,
+            HostPaymentTopUpStatusSubscribeRequest,
+        };
+
+        futures::executor::block_on(async {
+            let platform = Arc::new(StubPlatform {
+                chain_connect_error: Some("offline"),
+                ..Default::default()
+            });
+            let (services, authority) = signing_runtime_with_platform(platform);
+            let runtime = product_runtime(services, authority.clone());
+            let top_up = |id: u8, amount: u128, source: v01::PaymentTopUpSource| {
+                HostPaymentTopUpRequest::V2(truapi::v02::HostPaymentTopUpRequest {
+                    into: None,
+                    amount,
+                    source,
+                    id: [id; 32],
+                    funding: None,
+                })
+            };
+            let coins = || v01::PaymentTopUpSource::Coins { sr25519_secret_keys: vec![[9; 64]] };
+            let refused = |error| Err(CallError::Domain(HostPaymentTopUpError::V2(error)));
+
+            assert!(matches!(
+                runtime.top_up(&CallContext::default(), top_up(1, 5, coins())).await,
+                Err(CallError::Domain(HostPaymentTopUpError::V2(
+                    truapi::v02::HostPaymentTopUpError::Unknown { .. }
+                )))
+            ));
+            authority
+                .activate_local_session(ENTROPY.to_vec())
+                .await
+                .unwrap();
+            assert_eq!(
+                runtime.top_up(&CallContext::default(), top_up(1, 0, coins())).await,
+                refused(truapi::v02::HostPaymentTopUpError::InvalidAmount)
+            );
+            assert_eq!(
+                runtime
+                    .top_up(
+                        &CallContext::default(),
+                        top_up(1, 5, v01::PaymentTopUpSource::Coins { sr25519_secret_keys: vec![] })
+                    )
+                    .await,
+                refused(truapi::v02::HostPaymentTopUpError::InvalidSource)
+            );
+            let unknown = runtime
+                .top_up_status_subscribe(
+                    &CallContext::default(),
+                    HostPaymentTopUpStatusSubscribeRequest::V1(
+                        v01::HostPaymentTopUpStatusSubscribeRequest { id: [1; 32] },
+                    ),
+                )
+                .await
+                .collect::<Vec<_>>()
+                .await;
+            assert_eq!(
+                unknown,
+                [Err(CallError::Domain(HostPaymentTopUpStatusSubscribeError::V1(
+                    v01::HostPaymentTopUpStatusSubscribeError::TopUpNotFound
+                )))]
+            );
+
+            assert_eq!(
+                runtime.top_up(&CallContext::default(), top_up(1, 5, coins())).await,
+                Ok(HostPaymentTopUpResponse::V2)
+            );
+            // The claim cannot reach the offline chain, so the follower learns
+            // why, and the id is free to start again. Whether it still saw the
+            // top-up claiming depends on how fast the claim failed.
+            let statuses = runtime
+                .top_up_status_subscribe(
+                    &CallContext::default(),
+                    HostPaymentTopUpStatusSubscribeRequest::V1(
+                        v01::HostPaymentTopUpStatusSubscribeRequest { id: [1; 32] },
+                    ),
+                )
+                .await
+                .collect::<Vec<_>>()
+                .await;
+            let claiming = Ok(HostPaymentTopUpStatusSubscribeItem::V1(
+                v01::HostPaymentTopUpStatusSubscribeItem::Claiming,
+            ));
+            assert!(
+                matches!(
+                    statuses.as_slice(),
+                    [.., Err(CallError::Domain(HostPaymentTopUpStatusSubscribeError::V1(
+                        v01::HostPaymentTopUpStatusSubscribeError::Unknown { .. }
+                    )))] if statuses[..statuses.len() - 1].iter().all(|status| *status == claiming)
+                ),
+                "{statuses:?}"
+            );
+            assert_eq!(
+                runtime.top_up(&CallContext::default(), top_up(1, 5, coins())).await,
+                Ok(HostPaymentTopUpResponse::V2)
             );
         });
     }

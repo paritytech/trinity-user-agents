@@ -354,10 +354,10 @@ impl NativeChatRegistry {
 		// caller cancels it without ever polling wallet initialization.
 		let request = crate::host_internal::sso_messages::PaymentTopUpRequest {
 			calling_product_id: product,
-			payload: truapi::versioned::payment::HostPaymentTopUpRequest::V1(request),
+			payload: crate::host_internal::sso_messages::PaymentTopUpPayload::V1(request),
 		};
 		async move {
-			let truapi::versioned::payment::HostPaymentTopUpRequest::V1(payload) = &request.payload;
+			let crate::host_internal::sso_messages::PaymentTopUpPayload::V1(payload) = &request.payload;
 			if payload.into.is_some_and(|purse| purse != truapi::v01::MAIN_PURSE) ||
 				!matches!(&payload.source, truapi::v01::PaymentTopUpSource::Coins { .. })
 			{
