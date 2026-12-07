@@ -1,8 +1,8 @@
 import CoreGraphics
-import CoreMotion
 import Foundation
 import GPURendering
 import Metal
+import Observation
 import simd
 import TrUAPIHost
 
@@ -19,31 +19,42 @@ struct MaterialLayerFailure: Error, CustomStringConvertible {
 enum MaterialStackRendererError: Error {
     case notPrepared
     case scratchUnavailable
+    /// A texture slot names an argument that holds no loaded image.
+    case imageMissing(argument: UInt32)
 }
 
 /// Draws one node's ready layers in order over its base, each layer reading the output of the one before it.
+@Observable
 final class MaterialStackRenderer: GPURenderableProtocol {
     let family: GPURendererFamily = .materials
     let wantsContinuousFrames: Bool
     let wantsMotion: Bool
 
     /// How long each layer's pipeline took to get, in milliseconds. A cached pipeline takes next to none.
-    private(set) var compileMilliseconds: [Double] = []
+    @ObservationIgnored private(set) var compileMilliseconds: [Double] = []
+    /// Counts the Bases uploaded. Views observe it to redraw once the first Base is in.
+    private(set) var baseRevision = 0
+    /// Whether a Base has been uploaded. Until then the renderer draws nothing over its node.
+    var hasBase: Bool { baseRevision > 0 }
 
-    private static let noiseSide = 1_024
     private static let quadCorners: [SIMD2<Float>] = [SIMD2(-1, -1), SIMD2(1, -1), SIMD2(-1, 1), SIMD2(1, 1)]
 
     private let layers: [ReadyLayer]
     private let noiseSeed: UInt32
-    private var context: GPUContextProtocol?
-    private var compiled: [CompiledLayer] = []
-    private var noise: MTLTexture?
-    private var base: MTLTexture?
-    private var scratch: [MTLTexture] = []
+    private let images: MaterialImages
+    private let noiseCache: MaterialNoiseCache
+    @ObservationIgnored private var context: GPUContextProtocol?
+    @ObservationIgnored private var compiled: [CompiledLayer] = []
+    @ObservationIgnored private var noise: MTLTexture?
+    @ObservationIgnored private var base: MTLTexture?
+    @ObservationIgnored private var scratch: [MTLTexture] = []
 
-    init(layers: [ReadyLayer], noiseSeed: UInt32) {
+    /// `images` holds every image argument of `layers`, loaded and checked.
+    init(layers: [ReadyLayer], noiseSeed: UInt32, images: MaterialImages, noiseCache: MaterialNoiseCache) {
         self.layers = layers
         self.noiseSeed = noiseSeed
+        self.images = images
+        self.noiseCache = noiseCache
         wantsContinuousFrames = layers.contains { $0.shader.readsTime || $0.shader.readsMotion }
         wantsMotion = layers.contains { $0.shader.readsMotion }
     }
@@ -61,11 +72,7 @@ final class MaterialStackRenderer: GPURenderableProtocol {
             try Task.checkCancellation()
             milliseconds.append(Date().timeIntervalSince(started) * 1_000)
         }
-        noise = try context.texture(
-            r8: materialNoise(seed: noiseSeed),
-            width: Self.noiseSide,
-            height: Self.noiseSide
-        )
+        noise = try await noiseCache.texture(seed: noiseSeed)
         compiled = compiledLayers
         compileMilliseconds = milliseconds
         self.context = context
@@ -74,6 +81,7 @@ final class MaterialStackRenderer: GPURenderableProtocol {
     func setBase(_ image: CGImage) throws {
         guard let context else { throw MaterialStackRendererError.notPrepared }
         base = try context.texture(from: image)
+        baseRevision += 1
     }
 
     func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture) {
@@ -81,18 +89,22 @@ final class MaterialStackRenderer: GPURenderableProtocol {
             clear(target, into: commandBuffer)
             return
         }
-        let inputs = Self.frameInputs(frame, target: target)
+        let inputs = MaterialFrameInputs(frame: frame, target: target)
         var input = base
         for (index, compiledLayer) in compiled.enumerated() {
             let output = index == compiled.count - 1 ? target : pingPong[index % 2]
-            let textures = compiledLayer.binding.slots.map { source -> (MTLTexture, MTLSamplerState) in
+            let binding = compiledLayer.binding
+            let floatSamplers = binding.shaderFiltered.map { $0 ? context.nearestClamp : context.linearClamp }
+            let textures = binding.slots.enumerated().compactMap { slot, source -> (MTLTexture, MTLSamplerState)? in
                 switch source {
                 case .base:
                     (base, context.linearClamp)
                 case .input:
-                    (input, context.linearClamp)
+                    (input, floatSamplers[slot])
                 case .noise:
                     (noise, context.nearestRepeat)
+                case let .image(argument):
+                    compiledLayer.images[argument].map { ($0, floatSamplers[slot]) }
                 }
             }
             encode(compiledLayer, into: commandBuffer, output: output, textures: textures, inputs: inputs)
@@ -104,22 +116,47 @@ final class MaterialStackRenderer: GPURenderableProtocol {
 private struct CompiledLayer {
     let binding: MaterialBinding
     let pipeline: MTLRenderPipelineState
+    /// By argument index. `prepare` checks every image slot has one.
+    let images: [UInt32: MTLTexture]
 }
 
 private extension MaterialStackRenderer {
     func compile(_ layer: ReadyLayer, index: Int, context: GPUContextProtocol) async throws -> CompiledLayer {
-        let binding = try MaterialBinding(layer: layer, index: index)
+        let binding = MaterialBinding(
+            layer: layer,
+            inputIsFloat: index > 0,
+            floatFilterable: context.device.supports32BitFloatFiltering
+        )
+        let textures = try imageTextures(for: binding, layer: index, context: context)
+        let isLastLayer = index == layers.count - 1
         let pipeline = try await context.pipeline(
             GPUPipelineDescription(
                 vertexSource: layer.shader.vertex,
                 vertexFunction: "material_vertex",
                 fragmentSource: layer.shader.fragment,
                 fragmentFunction: "material_fragment",
-                pixelFormat: .bgra8Unorm,
-                vertexLayout: .float2Position
+                // Intermediate layers keep 32-bit float; only the last one writes the 8-bit surface.
+                pixelFormat: isLastLayer ? .bgra8Unorm : .rgba32Float,
+                vertexLayout: .float2Position,
+                blending: isLastLayer ? .sourceOver : .none
             )
         )
-        return CompiledLayer(binding: binding, pipeline: pipeline)
+        return CompiledLayer(binding: binding, pipeline: pipeline, images: textures)
+    }
+
+    func imageTextures(
+        for binding: MaterialBinding,
+        layer: Int,
+        context: GPUContextProtocol
+    ) throws -> [UInt32: MTLTexture] {
+        var textures: [UInt32: MTLTexture] = [:]
+        for case let .image(argument) in binding.slots where textures[argument] == nil {
+            guard let image = images[layer]?[argument] else {
+                throw MaterialStackRendererError.imageMissing(argument: argument)
+            }
+            textures[argument] = try context.texture(floatChannels: image.channels, from: image.image)
+        }
+        return textures
     }
 
     func encode(
@@ -131,7 +168,8 @@ private extension MaterialStackRenderer {
     ) {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = output
-        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
 
@@ -170,7 +208,7 @@ private extension MaterialStackRenderer {
         }
         guard let device = context?.device else { return nil }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
+            pixelFormat: .rgba32Float,
             width: target.width,
             height: target.height,
             mipmapped: false
@@ -182,26 +220,28 @@ private extension MaterialStackRenderer {
         scratch = textures
         return textures
     }
+}
 
-    static func frameInputs(_ frame: GPUFrame, target: MTLTexture) -> MaterialFrameInputs {
-        let yaw = Float(frame.motion?.yaw ?? 0)
-        let pitch = Float(frame.motion?.pitch ?? 0)
-        let roll = Float(frame.motion?.roll ?? 0)
-        return MaterialFrameInputs(
+private extension MaterialFrameInputs {
+    init(frame: GPUFrame, target: MTLTexture) {
+        let motion = frame.motion.map { MaterialMotion(deviceToWorld: $0.rotationMatrix.deviceToWorldRows) } ?? .still
+        self.init(
             time: Float(frame.time),
-            tilt: SIMD2(roll / 90, pitch / 90),
-            orientation: SIMD3(yaw, pitch, roll),
-            rotation: frame.motion.map { rotation(of: $0.rotationMatrix) } ?? matrix_identity_float3x3,
+            tilt: motion.tilt,
+            orientation: motion.orientation,
+            rotation: simd_float3x3(columns: motion.rotation),
             resolution: SIMD2(Float(target.width), Float(target.height))
         )
     }
+}
 
-    /// The matrix's columns, as `simd_float3x3` reads them.
-    static func rotation(of matrix: CMRotationMatrix) -> simd_float3x3 {
-        simd_float3x3(
-            SIMD3(Float(matrix.m11), Float(matrix.m21), Float(matrix.m31)),
-            SIMD3(Float(matrix.m12), Float(matrix.m22), Float(matrix.m32)),
-            SIMD3(Float(matrix.m13), Float(matrix.m23), Float(matrix.m33))
+private extension simd_float3x3 {
+    /// `values` holds the matrix column after column, as `MaterialMotion.rotation` does.
+    init(columns values: [Float]) {
+        self.init(
+            SIMD3(values[0], values[1], values[2]),
+            SIMD3(values[3], values[4], values[5]),
+            SIMD3(values[6], values[7], values[8])
         )
     }
 }

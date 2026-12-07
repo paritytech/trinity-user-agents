@@ -3,23 +3,13 @@ import Testing
 @testable import GPURendering
 
 struct MotionInputTests {
-    @Test func firstWatcherStartsSensor() {
-        let sensor = StubMotionSensor()
-        let input = MotionInput(sensor: sensor)
-
-        let tokens = [input.observe { _ in }]
-
-        #expect(sensor.startCount == 1)
-        withExtendedLifetime(tokens) {}
-    }
-
-    @Test func secondWatcherDoesNotRestartSensor() {
+    @Test func watchersShareOneSensorStartedAtFortyHertz() {
         let sensor = StubMotionSensor()
         let input = MotionInput(sensor: sensor)
 
         let tokens = [input.observe { _ in }, input.observe { _ in }]
 
-        #expect(sensor.startCount == 1)
+        #expect(sensor.starts == [1.0 / 40])
         withExtendedLifetime(tokens) {}
     }
 
@@ -38,50 +28,32 @@ struct MotionInputTests {
     @Test func everyWatcherReceivesTheSameReading() {
         let sensor = StubMotionSensor()
         let input = MotionInput(sensor: sensor)
-        var firstYaws: [Double] = []
-        var secondYaws: [Double] = []
+        var firstReadings: [Double] = []
+        var secondReadings: [Double] = []
         let tokens = [
-            input.observe { firstYaws.append($0.yaw) },
-            input.observe { secondYaws.append($0.yaw) }
+            input.observe { firstReadings.append($0.gravity.x) },
+            input.observe { secondReadings.append($0.gravity.x) }
         ]
 
-        sensor.deliver(reading(yaw: 42))
+        sensor.deliver(reading(gravityX: 0.42))
 
-        #expect([firstYaws, secondYaws] == [[42], [42]])
-        withExtendedLifetime(tokens) {}
-    }
-
-    @Test func sensorRunsAtFortyHertz() {
-        let sensor = StubMotionSensor()
-        let input = MotionInput(sensor: sensor)
-
-        let tokens = [input.observe { _ in }]
-
-        #expect(sensor.startedInterval == 1.0 / 40)
+        #expect([firstReadings, secondReadings] == [[0.42], [0.42]])
         withExtendedLifetime(tokens) {}
     }
 }
 
-private func reading(yaw: Double) -> MotionReading {
-    MotionReading(
-        gravity: CMAcceleration(x: 0, y: -1, z: 0),
-        yaw: yaw,
-        pitch: 0,
-        roll: 0,
-        rotationMatrix: CMRotationMatrix()
-    )
+private func reading(gravityX: Double) -> MotionReading {
+    MotionReading(gravity: CMAcceleration(x: gravityX, y: -1, z: 0), rotationMatrix: CMRotationMatrix())
 }
 
 private final class StubMotionSensor: MotionSensorProtocol {
     let isAvailable = true
-    private(set) var startCount = 0
+    private(set) var starts: [TimeInterval] = []
     private(set) var stopCount = 0
-    private(set) var startedInterval: TimeInterval?
     private var handler: ((MotionReading) -> Void)?
 
     func start(interval: TimeInterval, handler: @escaping (MotionReading) -> Void) {
-        startCount += 1
-        startedInterval = interval
+        starts.append(interval)
         self.handler = handler
     }
 

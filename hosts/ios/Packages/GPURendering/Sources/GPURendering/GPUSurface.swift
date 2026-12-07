@@ -9,6 +9,8 @@ public struct GPUSurface: UIViewRepresentable {
     let context: GPUContextProtocol
     let systemState: GPUSystemState
     let isVisible: Bool
+    /// Changing it asks for one redraw, for content the renderable changed in place.
+    let contentRevision: Int
     let onStats: @MainActor (GPUFrameStats) -> Void
     let onPlain: @MainActor () -> Void
 
@@ -18,6 +20,7 @@ public struct GPUSurface: UIViewRepresentable {
         context: GPUContextProtocol,
         systemState: GPUSystemState,
         isVisible: Bool = true,
+        contentRevision: Int = 0,
         onStats: @escaping @MainActor (GPUFrameStats) -> Void = { _ in },
         onPlain: @escaping @MainActor () -> Void = {}
     ) {
@@ -25,6 +28,7 @@ public struct GPUSurface: UIViewRepresentable {
         self.context = context
         self.systemState = systemState
         self.isVisible = isVisible
+        self.contentRevision = contentRevision
         self.onStats = onStats
         self.onPlain = onPlain
     }
@@ -51,6 +55,7 @@ public struct GPUSurface: UIViewRepresentable {
         coordinator.onStats = onStats
         coordinator.onPlain = onPlain
         coordinator.update(view: view, isVisible: isVisible)
+        coordinator.update(contentRevision: contentRevision)
     }
 
     public static func dismantleUIView(_ view: GPUSurfaceView, coordinator: Coordinator) {
@@ -78,11 +83,12 @@ public struct GPUSurface: UIViewRepresentable {
         private var decision = GPUFramePolicyInputs().decision
         private var hasReportedPlain = false
         private var systemStateToken: ObservationToken?
-        private var startedAt: CFTimeInterval?
+        private var clock = GPUSurfaceClock()
         private var motionToken: ObservationToken?
         private var latestMotion: MotionReading?
         private var recentMilliseconds: [Double] = []
         private var lastReport: CFTimeInterval = 0
+        private var contentRevision = 0
 
         init(context: GPUContextProtocol, systemState: GPUSystemState) {
             self.context = context
@@ -140,6 +146,13 @@ extension GPUSurface.Coordinator {
         if view.enableSetNeedsDisplay { view.setNeedsDisplay() }
     }
 
+    func update(contentRevision revision: Int) {
+        guard revision != contentRevision else { return }
+        contentRevision = revision
+        guard let view, view.enableSetNeedsDisplay else { return }
+        view.setNeedsDisplay()
+    }
+
     func stop() {
         systemStateToken = nil
         motionToken = nil
@@ -152,6 +165,7 @@ private extension GPUSurface.Coordinator {
         guard let view, let renderable else { return }
         let inputs = systemState.policyInputs(isVisible: isVisible, budgetLevel: budgetLevel)
         decision = inputs.decision
+        if !decision.isRunning { clock.stop() }
         observesMotion(renderable.wantsMotion && decision.motionEnabled)
         view.preferredFramesPerSecond = decision.framesPerSecond
         resizeDrawable()
@@ -165,11 +179,8 @@ private extension GPUSurface.Coordinator {
     }
 
     func nextFrame() -> GPUFrame {
-        guard !decision.timeFrozen else { return GPUFrame(time: 0, motion: nil) }
-        let now = CACurrentMediaTime()
-        let startedAt = startedAt ?? now
-        self.startedAt = startedAt
-        return GPUFrame(time: now - startedAt, motion: latestMotion)
+        let time = clock.frameTime(at: CACurrentMediaTime(), frozen: decision.timeFrozen)
+        return GPUFrame(time: time, motion: decision.timeFrozen ? nil : latestMotion)
     }
 
     func reportPlainOnce() {

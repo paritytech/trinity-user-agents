@@ -1508,7 +1508,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// Keeps `text` on the device as a material and returns its 32-byte ID, for
     /// resolutions started afterwards to draw without Bulletin. Keep it before
     /// anything resolves the material: a resolution already waiting on Bulletin
-    /// for it does not get the kept text. Throws `KeepMaterialError`.
+    /// for it does not get the kept text. Throws `NativeKeepMaterialError`.
     public func keepMaterial(text: Data) async throws -> Bytes32 {
         try await inner.keepMaterial(text: text)
     }
