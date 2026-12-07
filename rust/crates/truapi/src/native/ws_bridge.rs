@@ -165,6 +165,7 @@ impl EntryConnections {
 }
 
 #[derive(Default)]
+#[must_use]
 struct RevokedConnections {
 	runtimes: Vec<Weak<ProductRuntime>>,
 	tasks: Vec<tokio::task::JoinHandle<()>>,

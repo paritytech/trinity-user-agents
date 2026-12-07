@@ -11,11 +11,14 @@ use super::subscribers::Subscribers;
 /// connections that wait on them.
 #[derive(Default)]
 pub struct NativeEventBus {
-	theme_changes: Mutex<Subscribers<(), Result<latest::HostThemeSubscribeItem, latest::GenericError>>>,
-	locale_changes: Mutex<Subscribers<(), Result<latest::HostLocaleSubscribeItem, latest::GenericError>>>,
+	theme_changes:
+		Mutex<Subscribers<(), Result<latest::HostThemeSubscribeItem, latest::GenericError>>>,
+	locale_changes:
+		Mutex<Subscribers<(), Result<latest::HostLocaleSubscribeItem, latest::GenericError>>>,
 	preimage_changes: Mutex<Subscribers<Vec<u8>, Option<Vec<u8>>>>,
-	storage_changes:
-		Mutex<Subscribers<String, Result<latest::HostLocalStorageChangeItem, latest::GenericError>>>,
+	storage_changes: Mutex<
+		Subscribers<String, Result<latest::HostLocalStorageChangeItem, latest::GenericError>>,
+	>,
 	chain_events: Mutex<NativeChainEvents>,
 	chat_room_changes: Mutex<Subscribers<(), latest::HostChatListSubscribeItem>>,
 }
@@ -100,7 +103,8 @@ impl NativeEventBus {
 	pub fn subscribe_storage_changes(
 		&self,
 		key: String,
-	) -> mpsc::UnboundedReceiver<Result<latest::HostLocalStorageChangeItem, latest::GenericError>> {
+	) -> mpsc::UnboundedReceiver<Result<latest::HostLocalStorageChangeItem, latest::GenericError>>
+	{
 		let (tx, rx) = mpsc::unbounded();
 		self.storage_changes
 			.lock()
