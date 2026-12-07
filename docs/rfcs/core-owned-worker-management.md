@@ -66,8 +66,8 @@ change, including the new execution after a reload.
 ### Manager and engine
 
 The manager uses `WorkerLedger` to count claims and track the state of each product's worker. Each time it starts a
-worker, it gives the engine a new `WorkerAttempt`. The engine uses that attempt to open one execution on the host and
-report when the module starts or the worker fails. The manager ignores reports from an attempt it has replaced.
+worker, it gives the engine a new `WorkerAttempt`. The engine uses the attempt to open one execution for the worker and
+report when the module starts or the worker fails.
 
 ```rust
 pub trait WorkerEngine: Send + Sync {
