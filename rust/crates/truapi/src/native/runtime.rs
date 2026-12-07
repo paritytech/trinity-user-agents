@@ -1205,10 +1205,6 @@ impl crate::WorkerTransport for NativeExecutionTransport {
 }
 
 impl NativeProductExecution {
-	fn is_closed(&self) -> bool {
-		self.transport.is_closed()
-	}
-
 	fn admin(&self) -> crate::HostAdmin {
 		self.runtime
 			.product_admin_with(self.transport.product.clone(), self.transport.adapters.clone())
@@ -1222,7 +1218,7 @@ impl NativeProductExecution {
 		&self,
 		request: truapi::latest::RemotePermissionRequest,
 	) -> Result<bool, HostRejection> {
-		if self.is_closed() {
+		if self.transport.is_closed() {
 			return Err(HostRejection::Rejected {
 				reason: "product execution is closed".to_string(),
 			});
@@ -1233,7 +1229,7 @@ impl NativeProductExecution {
 			.authorize_remote_permission(&truapi::CallContext::default(), request.into())
 			.await
 			.map_err(|error| HostRejection::Rejected { reason: format!("{error:?}") })?;
-		if self.is_closed() {
+		if self.transport.is_closed() {
 			return Err(HostRejection::Rejected {
 				reason: "product execution is closed".to_string(),
 			});
@@ -1248,7 +1244,7 @@ impl NativeProductExecution {
 		&self,
 		request: truapi::latest::HostDevicePermissionRequest,
 	) -> Result<bool, HostRejection> {
-		if self.is_closed() {
+		if self.transport.is_closed() {
 			return Err(HostRejection::Rejected {
 				reason: "product execution is closed".to_string(),
 			});
@@ -1259,7 +1255,7 @@ impl NativeProductExecution {
 			.authorize_device_permission(&truapi::CallContext::default(), request.into())
 			.await
 			.map_err(|error| HostRejection::Rejected { reason: format!("{error:?}") })?;
-		if self.is_closed() {
+		if self.transport.is_closed() {
 			return Err(HostRejection::Rejected {
 				reason: "product execution is closed".to_string(),
 			});
@@ -1461,7 +1457,7 @@ impl NativeProductExecution {
 			.bridge_token
 			.lock()
 			.expect("native product bridge mutex poisoned");
-		if self.is_closed() {
+		if self.transport.is_closed() {
 			return Err(WsBridgeStartError::Io("product execution is closed".to_string()));
 		}
 		if guard.is_some() {
