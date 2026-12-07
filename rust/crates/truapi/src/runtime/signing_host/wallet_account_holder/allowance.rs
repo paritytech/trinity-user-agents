@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use futures::{channel::oneshot, lock::MutexGuard};
+use futures::{channel::oneshot, lock::OwnedMutexGuard};
 use tracing::{debug, warn};
 use truapi::{CallContext, latest as api};
 
@@ -86,23 +86,23 @@ fn require_waiting(call: &CallContext) -> Result<(), AllowanceAllocationError> {
 }
 
 /// What an allocation step holds for the request that started it: whether
-/// its submission has reached the chain, and the wallet's allocation lock
-/// until then.
+/// its submission has reached the chain, and the lock on the grant it
+/// allocates until then.
 ///
-/// The lock exists so a request arriving while another's registration is in
-/// flight reads what that registration leaves owed. The owed record is
-/// written at the commit point, so the lock is released there and the work
-/// after it, verification, the renewal ledger, the Bulletin authorization
-/// wait and key reads, runs unlocked. A step that never commits releases it
-/// when it ends.
+/// The lock exists so a request for the same grant arriving while another's
+/// registration is in flight reads what that registration leaves owed. The
+/// owed record is written at the commit point, so the lock is released there
+/// and the work after it, verification, the renewal ledger, the Bulletin
+/// authorization wait and key reads, runs unlocked. A step that never
+/// commits releases it when it ends.
 #[derive(Default)]
-pub struct Commitment<'a> {
+pub struct Commitment {
 	committed: AtomicBool,
-	allocating: std::sync::Mutex<Option<MutexGuard<'a, ()>>>,
+	allocating: std::sync::Mutex<Option<OwnedMutexGuard<()>>>,
 }
 
-impl<'a> Commitment<'a> {
-	fn holding(allocating: MutexGuard<'a, ()>) -> Self {
+impl Commitment {
+	fn holding(allocating: OwnedMutexGuard<()>) -> Self {
 		Self {
 			committed: AtomicBool::new(false),
 			allocating: std::sync::Mutex::new(Some(allocating)),
@@ -147,15 +147,16 @@ impl WalletAccountHolder {
 	///
 	/// A resource that spends one of the person's slots is allocated on a
 	/// task of its own, which finishes whatever it submitted whether or not
-	/// `invocation`'s call is still waiting. The task holds the wallet's
-	/// allocation lock from reading what the product is owed until its
-	/// registration is recorded at the commit point, so a request arriving
-	/// while another's registration is in flight waits for that outcome and
-	/// decides its policy on it: a product owed the resource is served from
-	/// what was registered instead of registering more, and a request
-	/// withdrawn while it waits answers at once. The step records what it
-	/// registers as owed; only the end of a request that was not withdrawn
-	/// settles that debt, in [`AccountHolder::allocate_grants`].
+	/// `invocation`'s call is still waiting. The task holds the lock on the
+	/// grant from reading what the product is owed until its registration is
+	/// recorded at the commit point, so a request for the same product and
+	/// resource arriving while another's registration is in flight waits for
+	/// that outcome and decides its policy on it: a product owed the resource
+	/// is served from what was registered instead of registering more, and a
+	/// request withdrawn while it waits answers at once. Allocations of other
+	/// grants run alongside. The step records what it registers as owed; only
+	/// the end of a request that was not withdrawn settles that debt, in
+	/// [`AccountHolder::allocate_grants`].
 	pub(super) async fn allocate_resource_detached(
 		&self,
 		invocation: &AccountInvocation<'_>,
@@ -182,7 +183,8 @@ impl WalletAccountHolder {
 		let call = invocation.call.clone();
 		let (deliver, delivered) = oneshot::channel();
 		self.services.spawner.spawn(async move {
-			let commitment = Commitment::holding(wallet.undelivered.allocation_lock().lock().await);
+			let commitment =
+				Commitment::holding(wallet.undelivered.allocation_lock(&owed).lock_owned().await);
 			let outcome: Result<IssuedGrant, AllowanceAllocationError> = async {
 				require_waiting(&call)?;
 				let downgraded = matches!(policy, OnExistingAllowancePolicy::Increase) &&
@@ -209,7 +211,7 @@ impl WalletAccountHolder {
 		resource: api::AllocatableResource,
 		policy: OnExistingAllowancePolicy,
 		call: &CallContext,
-		commitment: &Commitment<'_>,
+		commitment: &Commitment,
 	) -> Result<AccountGrant, AllowanceAllocationError> {
 		Ok(match resource {
 			api::AllocatableResource::StatementStoreAllowance => {
@@ -264,7 +266,7 @@ impl WalletAccountHolder {
 		product_id: &ProductId,
 		policy: OnExistingAllowancePolicy,
 		call: &CallContext,
-		commitment: &Commitment<'_>,
+		commitment: &Commitment,
 	) -> Result<StatementStoreAllocation, AllowanceAllocationError> {
 		let target = self.with_keys::<_, AllowanceAllocationError>(session, |keys| {
 			Ok(keys.statement_allowance_key(product_id)?.public.to_bytes())
@@ -288,7 +290,7 @@ impl WalletAccountHolder {
 		target: [u8; 32],
 		policy: OnExistingAllowancePolicy,
 		call: &CallContext,
-		commitment: &Commitment<'_>,
+		commitment: &Commitment,
 	) -> Result<u32, AllowanceAllocationError> {
 		use super::allowance_renewal::StatementRenewalTarget;
 		use crate::runtime::statement_allowance::{
@@ -429,7 +431,7 @@ impl WalletAccountHolder {
 		product_id: &ProductId,
 		policy: OnExistingAllowancePolicy,
 		call: &CallContext,
-		commitment: &Commitment<'_>,
+		commitment: &Commitment,
 	) -> Result<Vec<u8>, AllowanceAllocationError> {
 		use crate::runtime::statement_allowance::{
 			self, claim_long_term_storage, collection::PersonhoodCollection,
@@ -549,7 +551,7 @@ impl WalletAccountHolder {
 		session: &AuthoritySession,
 		product_id: &ProductId,
 		kind: UndeliveredGrantKind,
-		commitment: &Commitment<'_>,
+		commitment: &Commitment,
 	) {
 		self.mark_grant_undelivered(UndeliveredGrant::new(session, product_id.clone(), kind)).await;
 		commitment.commit();
@@ -570,7 +572,7 @@ impl WalletAccountHolder {
 		derivation_index: api::DerivationIndex,
 		policy: OnExistingAllowancePolicy,
 		call: &CallContext,
-		commitment: &Commitment<'_>,
+		commitment: &Commitment,
 	) -> Result<(), AllowanceAllocationError> {
 		use crate::runtime::statement_allowance::{
 			self, ChainClient, collection::PersonhoodCollection, find_including_rings, pgas,

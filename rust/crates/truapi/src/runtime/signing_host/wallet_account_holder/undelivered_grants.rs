@@ -7,6 +7,8 @@
 //! and resource is served from what was already registered and the
 //! withdrawal costs the person nothing beyond the one slot.
 
+use std::sync::{Arc, Weak};
+
 use futures::lock::Mutex;
 use parity_scale_codec::{Decode, Encode};
 use tracing::warn;
@@ -72,17 +74,35 @@ pub struct UndeliveredGrantsState {
 	/// Serializes read-modify-write cycles on the stored set, so two
 	/// allocations finishing together cannot drop each other's entry.
 	lock: Mutex<()>,
-	/// Serializes a wallet's slot-spending allocations, so one that arrives
-	/// while another's registration is in flight decides its policy on what
-	/// that registration leaves owed. Never taken by the renewal loop.
-	allocation: Mutex<()>,
+	/// One lock per grant being allocated, so an allocation that arrives
+	/// while another's registration of the same grant is in flight decides
+	/// its policy on what that registration leaves owed, while allocations
+	/// of other grants, for another product or resource, run alongside.
+	/// Never taken by the renewal loop.
+	allocation: std::sync::Mutex<Vec<(UndeliveredGrant, Weak<Mutex<()>>)>>,
 }
 
 impl UndeliveredGrantsState {
-	/// The lock each slot-spending allocation holds from reading the owed
-	/// set until its registration is recorded.
-	pub(super) fn allocation_lock(&self) -> &Mutex<()> {
-		&self.allocation
+	/// The lock the allocation of `grant` holds from reading the owed set
+	/// until its registration is recorded. Shared with every allocation of
+	/// the same grant in flight and dropped with the last of them.
+	pub(super) fn allocation_lock(&self, grant: &UndeliveredGrant) -> Arc<Mutex<()>> {
+		let mut locks = self.allocation.lock().expect("allocation locks mutex poisoned");
+		let mut held = None;
+		locks.retain(|(owed, lock)| match lock.upgrade() {
+			Some(lock) => {
+				if owed == grant {
+					held = Some(lock);
+				}
+				true
+			},
+			None => false,
+		});
+		held.unwrap_or_else(|| {
+			let lock = Arc::new(Mutex::new(()));
+			locks.push((grant.clone(), Arc::downgrade(&lock)));
+			lock
+		})
 	}
 }
 

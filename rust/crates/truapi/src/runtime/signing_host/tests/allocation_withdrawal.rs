@@ -35,6 +35,9 @@ use truapi::versioned::resource_allocation::HostRequestResourceAllocationError;
 
 const PRODUCT_ID: &str = "myapp.dot";
 
+/// A second product on the same wallet.
+const OTHER_PRODUCT_ID: &str = "other.dot";
+
 const PEOPLE_METADATA: &[u8] =
 	include_bytes!("../../../../tests/fixtures/paseo-next-v2-metadata-v16.scale");
 
@@ -67,13 +70,21 @@ fn allowance_target() -> [u8; 32] {
 	allowance_keypair().public.to_bytes()
 }
 
-/// The account the product's Bulletin allowance is claimed for.
-fn bulletin_target() -> [u8; 32] {
+/// The account `product_id`'s Bulletin allowance is claimed for.
+fn bulletin_target_for(product_id: &str) -> [u8; 32] {
 	RootEntropy::new(ENTROPY)
-		.derive_sr25519_hard_path(&["allowance", "bulletin", PRODUCT_ID])
+		.derive_sr25519_hard_path(&["allowance", "bulletin", product_id])
 		.expect("allowance derivation succeeds")
 		.public
 		.to_bytes()
+}
+
+/// Whether `extrinsic` claims long-term storage for a product's Bulletin
+/// account.
+fn claims_bulletin(extrinsic: &str) -> bool {
+	[PRODUCT_ID, OTHER_PRODUCT_ID]
+		.iter()
+		.any(|product_id| extrinsic.contains(&hex::encode(bulletin_target_for(product_id))))
 }
 
 fn period() -> u32 {
@@ -157,7 +168,7 @@ struct PeopleChain {
 	slots: Vec<(String, Value)>,
 	/// How many of `slots` the chain holds, each taken by one submission.
 	registered: usize,
-	/// Long-term storage claims that landed for the product's Bulletin account.
+	/// Long-term storage claims that landed for a product's Bulletin account.
 	bulletin_claims: usize,
 	/// Whether the Bulletin side answers authorization reads with an error,
 	/// as a node that fell behind does.
@@ -233,7 +244,7 @@ impl PeopleChain {
 				let extrinsic = params[0].as_str().expect("an extrinsic").to_string();
 				if extrinsic.contains(&hex::encode(allowance_target())) {
 					self.registered += 1;
-				} else if extrinsic.contains(&hex::encode(bulletin_target())) {
+				} else if claims_bulletin(&extrinsic) {
 					self.bulletin_claims += 1;
 				}
 				self.submitted.push(extrinsic);
@@ -1191,6 +1202,59 @@ fn a_request_withdrawn_while_queued_scans_and_submits_nothing() {
 			Err(cancelled("alloc-2")),
 			1,
 			scans_at_withdrawal.get(),
+			Vec::new(),
+		),
+	);
+}
+
+/// An allocation of another grant does not wait on a registration in
+/// flight: a Bulletin request from a second product reads its allowance,
+/// the first thing past the lock, while the first product's statement
+/// registration is still awaiting the chain.
+#[test]
+fn an_allocation_of_another_grant_does_not_wait_on_an_in_flight_registration() {
+	let chain = Arc::new(Mutex::new(PeopleChain::new()));
+	let (release, submit_gate) = oneshot::channel();
+	let (platform, services, signing_host) = host_on(&chain, submit_gate);
+	let runtime = product_runtime(services.clone(), signing_host.clone());
+	let other = product_runtime_for(services, signing_host.clone(), OTHER_PRODUCT_ID);
+	let (first_cx, second_cx) = (CallContext::default(), CallContext::default());
+
+	let (first, second) = futures::executor::block_on(async {
+		let first = ResourceAllocation::request(
+			&runtime,
+			&first_cx,
+			allocation_request(v01::AllocatableResource::StatementStoreAllowance),
+		);
+		let second = async {
+			once_submitted(&chain, 1, || {}).await;
+			let second = ResourceAllocation::request(
+				&other,
+				&second_cx,
+				allocation_request(v01::AllocatableResource::BulletinAllowance),
+			);
+			let release = once_sent(&platform, bulletin_authorization_prefix(), || {
+				release.send(()).expect("the statement registration is still held at its submit");
+			});
+			futures::join!(second, release).0
+		};
+		futures::join!(first, second)
+	});
+
+	let state = chain.lock().expect("chain mutex poisoned");
+	assert_eq!(
+		(
+			outcomes_of(first.expect("the statement request is answered")),
+			outcomes_of(second.expect("the Bulletin request is answered")),
+			state.registered,
+			state.bulletin_claims,
+			host_records(&signing_host).undelivered,
+		),
+		(
+			vec![v01::AllocationOutcome::Allocated],
+			vec![v01::AllocationOutcome::Allocated],
+			1,
+			1,
 			Vec::new(),
 		),
 	);
