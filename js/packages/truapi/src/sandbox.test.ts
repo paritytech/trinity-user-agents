@@ -226,7 +226,7 @@ describe("sandbox iframe MessagePort handshake", () => {
 
         expect(sandbox.getClientSync()).not.toBeNull();
         expect(currentWindow.parentPostMessage.mock.calls).toEqual([
-            [{ type: "truapi-ready" }, "https://host.example"],
+            [{ type: "truapi-ready", connectionId: expect.any(String) }, "https://host.example"],
         ]);
     });
 
@@ -240,7 +240,7 @@ describe("sandbox iframe MessagePort handshake", () => {
 
         expect(sandbox.getClientSync()).not.toBeNull();
         expect(currentWindow.parentPostMessage.mock.calls).toEqual([
-            [{ type: "truapi-ready" }, "*"],
+            [{ type: "truapi-ready", connectionId: expect.any(String) }, "*"],
         ]);
     });
 
