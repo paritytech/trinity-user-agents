@@ -158,7 +158,7 @@ impl WasmPlatform {
 		if self.bridge.has_scanner() {
 			runtime.set_scanner_platform(self.clone());
 		}
-		install_worker_controller(runtime.worker_ledger(), callbacks)
+		install_worker_controller(runtime.workers(), callbacks)
 	}
 }
 
@@ -938,16 +938,16 @@ impl crate::host_logic::worker::WorkerController for WasmWorkerController {
 	}
 }
 
-/// Install the host's `requestWorkerTransition` callback as `ledger`'s controller.
+/// Install the host's `requestWorkerTransition` callback as `workers`' controller.
 /// Required: a host that omits it would never learn that a worker is wanted.
 fn install_worker_controller(
-	ledger: &crate::host_logic::worker::WorkerLedger,
+	workers: &crate::host_logic::worker::WorkerManager,
 	callbacks: &JsValue,
 ) -> Result<(), JsValue> {
 	let request = get_function(callbacks, "requestWorkerTransition")?;
 	let crashing = get_optional_function(callbacks, "workerCrashing")?;
 	assert!(
-		ledger.install_worker_controller(Arc::new(WasmWorkerController {
+		workers.install_worker_controller(Arc::new(WasmWorkerController {
 			request: SendWrapper::new(request),
 			crashing: crashing.map(SendWrapper::new),
 		})),

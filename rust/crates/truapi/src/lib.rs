@@ -511,7 +511,7 @@ cfg_select! {
 				ExternalPairedSession, SsoSessionInfo, decode_persisted_session,
 				encode_external_paired_session,
 			},
-			worker::{WorkerLedger, WorkerTransition},
+			worker::{WorkerManager, WorkerTransition},
 		};
 		pub use host_rpc_client::HostRpcClient;
 		pub use image_loader::{ImageError, ImageFormat, ImageReference, LoadedImage, check_image};

@@ -198,7 +198,7 @@ impl NativeTrUApiHostRuntime {
 		let runtime =
 			Arc::new(HostRuntime::<SigningHost>::new(platform.clone(), signing, spawner.clone()));
 		assert!(
-			runtime.worker_ledger().install_worker_controller(platform.clone()),
+			runtime.workers().install_worker_controller(platform.clone()),
 			"a freshly built runtime installs its worker controller once"
 		);
 		assert!(

@@ -2,7 +2,7 @@
 //!
 //! A product has one worker. The host keeps one reference count per worker:
 //! the first reference starts it, and when the count returns to zero the host
-//! may stop it. The ledger owns the counts; starting and stopping the
+//! may stop it. The manager owns the counts; starting and stopping the
 //! executable stays with the host.
 
 mod worker_hold;
@@ -11,12 +11,12 @@ pub use worker_hold::WorkerHold;
 
 use std::{
 	collections::{HashMap, VecDeque},
-	sync::{Arc, Mutex, MutexGuard, OnceLock},
+	sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
 };
 
 use core::time::Duration;
 
-use crate::{host_logic::worker::WorkerTransition, platform::ProductId, time::Backoff};
+use crate::{Spawner, host_logic::worker::WorkerTransition, platform::ProductId, time::Backoff};
 
 /// Host control of product workers, driven by reference-counted demand.
 /// Requests arrive in ledger order, whether the host or core took or dropped
@@ -62,7 +62,7 @@ struct CrashRun {
 
 /// Counts and the transitions they have produced but not yet reported.
 #[derive(Default)]
-struct LedgerState {
+struct WorkerLedger {
 	/// Reference counts keyed by product id. A product with no references has
 	/// no entry.
 	references: HashMap<ProductId, usize>,
@@ -74,42 +74,53 @@ struct LedgerState {
 	draining: bool,
 }
 
-impl LedgerState {
+impl WorkerLedger {
 	/// Queue asking the host to move `product_id`'s worker by `transition`.
 	fn request(&mut self, product_id: &ProductId, transition: WorkerTransition) {
 		self.pending.push_back(LedgerEvent::Transition(product_id.clone(), transition));
 	}
 }
 
-/// Reference counts for every product worker the host tracks, keyed by
-/// product id. A product with no references has no entry.
-#[derive(Default)]
-pub struct WorkerLedger {
-	state: Mutex<LedgerState>,
+/// One manager per host for the demand on its product workers and the
+/// restarts of the ones that crash.
+pub struct WorkerManager {
+	ledger: Mutex<WorkerLedger>,
 	controller: OnceLock<Arc<dyn WorkerController>>,
+	spawner: Spawner,
+	weak: Weak<Self>,
 }
 
-impl WorkerLedger {
-	fn state(&self) -> MutexGuard<'_, LedgerState> {
-		self.state.lock().expect("worker ledger mutex poisoned")
+/// Create a manager whose restarts run on the host's executor.
+pub fn new(spawner: Spawner) -> Arc<WorkerManager> {
+	Arc::new_cyclic(|weak| WorkerManager {
+		ledger: Mutex::default(),
+		controller: OnceLock::new(),
+		spawner,
+		weak: weak.clone(),
+	})
+}
+
+impl WorkerManager {
+	fn ledger(&self) -> MutexGuard<'_, WorkerLedger> {
+		self.ledger.lock().expect("worker ledger mutex poisoned")
 	}
 
 	/// Take one reference on the product's worker. The first one requests
 	/// [`WorkerTransition::Start`] through the installed controller.
-	pub fn acquire(&self, product_id: &ProductId) {
+	fn acquire(&self, product_id: &ProductId) {
 		{
-			let mut state = self.state();
-			let count = state.references.entry(product_id.clone()).or_insert(0);
+			let mut ledger = self.ledger();
+			let count = ledger.references.entry(product_id.clone()).or_insert(0);
 			*count += 1;
 			if *count != 1 {
 				return;
 			}
 			// Started now, so a restart still waiting on its backoff has
 			// nothing left to do.
-			if let Some(run) = state.crashes.get_mut(product_id) {
+			if let Some(run) = ledger.crashes.get_mut(product_id) {
 				run.restart_pending = false;
 			}
-			state.request(product_id, WorkerTransition::Start);
+			ledger.request(product_id, WorkerTransition::Start);
 		}
 		self.drain();
 	}
@@ -117,10 +128,10 @@ impl WorkerLedger {
 	/// Release one reference. The last one requests [`WorkerTransition::Stop`]
 	/// through the installed controller. Releasing a product with no reference
 	/// is a no-op.
-	pub fn release(&self, product_id: &ProductId) {
+	fn release(&self, product_id: &ProductId) {
 		{
-			let mut state = self.state();
-			let Some(count) = state.references.get_mut(product_id) else {
+			let mut ledger = self.ledger();
+			let Some(count) = ledger.references.get_mut(product_id) else {
 				return;
 			};
 			if *count > 1 {
@@ -129,8 +140,8 @@ impl WorkerLedger {
 			}
 			// The last one: an entry is dropped rather than left at zero, so
 			// every stored count is at least one and none of this can wrap.
-			state.references.remove(product_id);
-			state.request(product_id, WorkerTransition::Stop);
+			ledger.references.remove(product_id);
+			ledger.request(product_id, WorkerTransition::Stop);
 		}
 		self.drain();
 	}
@@ -143,18 +154,18 @@ impl WorkerLedger {
 	/// Otherwise the exit joins the product's run of crashes, which starts
 	/// anew after [`CRASH_RUN_WINDOW_MS`] without one. The first crash of a
 	/// run requests [`WorkerTransition::Start`] at once and answers `None`.
-	/// A later one answers the wait before the caller calls
+	/// A later one answers the wait after which the manager calls
 	/// [`Self::restart`]: [`RESTART_BACKOFF_FIRST`], doubling with each
 	/// crash up to [`RESTART_BACKOFF_LONGEST`]. The run's
 	/// [`CRASH_NOTICE_AFTER`]th crash tells the host through
 	/// [`WorkerController::worker_crashing`].
 	pub(crate) fn exited(&self, product_id: &ProductId, now_ms: u64) -> Option<u64> {
 		let wait_ms = {
-			let mut state = self.state();
-			if !state.references.contains_key(product_id) {
+			let mut ledger = self.ledger();
+			if !ledger.references.contains_key(product_id) {
 				return None;
 			}
-			let run = state.crashes.entry(product_id.clone()).or_insert(CrashRun {
+			let run = ledger.crashes.entry(product_id.clone()).or_insert(CrashRun {
 				crashes: 0,
 				backoff: Backoff::new(RESTART_BACKOFF_FIRST, RESTART_BACKOFF_LONGEST),
 				last_exit_ms: now_ms,
@@ -171,31 +182,41 @@ impl WorkerLedger {
 			let wait_ms = (crashes > 1).then(|| run.backoff.next_pause().as_millis() as u64);
 			run.restart_pending = wait_ms.is_some();
 			if crashes == CRASH_NOTICE_AFTER {
-				state.pending.push_back(LedgerEvent::Crashing(product_id.clone(), crashes));
+				ledger.pending.push_back(LedgerEvent::Crashing(product_id.clone(), crashes));
 			}
 			if wait_ms.is_none() {
-				state.request(product_id, WorkerTransition::Start);
+				ledger.request(product_id, WorkerTransition::Start);
 			}
 			wait_ms
 		};
 		self.drain();
+		if let Some(wait_ms) = wait_ms {
+			let manager = self.weak.clone();
+			let product_id = product_id.clone();
+			self.spawner.spawn(async move {
+				futures_timer::Delay::new(Duration::from_millis(wait_ms)).await;
+				if let Some(manager) = manager.upgrade() {
+					manager.restart(&product_id);
+				}
+			});
+		}
 		wait_ms
 	}
 
 	/// Restart a crashed worker once its backoff has passed: requests
 	/// [`WorkerTransition::Start`] unless nothing holds the worker any more
 	/// or it was started meanwhile.
-	pub(crate) fn restart(&self, product_id: &ProductId) {
+	fn restart(&self, product_id: &ProductId) {
 		{
-			let mut state = self.state();
-			let held = state.references.contains_key(product_id);
-			let Some(run) = state.crashes.get_mut(product_id) else {
+			let mut ledger = self.ledger();
+			let held = ledger.references.contains_key(product_id);
+			let Some(run) = ledger.crashes.get_mut(product_id) else {
 				return;
 			};
 			if !core::mem::take(&mut run.restart_pending) || !held {
 				return;
 			}
-			state.request(product_id, WorkerTransition::Start);
+			ledger.request(product_id, WorkerTransition::Start);
 		}
 		self.drain();
 	}
@@ -219,7 +240,7 @@ impl WorkerLedger {
 	/// References currently held on a product's worker.
 	#[cfg(test)]
 	pub fn count(&self, product_id: &ProductId) -> usize {
-		self.state().references.get(product_id).copied().unwrap_or(0)
+		self.ledger().references.get(product_id).copied().unwrap_or(0)
 	}
 
 	/// Request queued transitions through the controller, one thread at a time and in
@@ -246,23 +267,23 @@ impl WorkerLedger {
 			return;
 		};
 		{
-			let mut state = self.state();
-			if state.draining {
+			let mut ledger = self.ledger();
+			if ledger.draining {
 				return;
 			}
-			state.draining = true;
+			ledger.draining = true;
 		}
-		let mut guard = DrainGuard { ledger: self, armed: true };
+		let mut guard = DrainGuard { manager: self, armed: true };
 		loop {
 			let next = {
-				let mut state = self.state();
-				let Some(next) = state.pending.pop_front() else {
+				let mut ledger = self.ledger();
+				let Some(next) = ledger.pending.pop_front() else {
 					// Clearing the flag under the same lock that found the
 					// queue empty is what makes stopping safe. Clearing it
 					// after the unlock leaves a gap in which another thread
 					// queues a transition, sees a drain still in progress and
 					// returns, and then finds no drain left to deliver it.
-					state.draining = false;
+					ledger.draining = false;
 					guard.armed = false;
 					return;
 				};
@@ -280,7 +301,7 @@ impl WorkerLedger {
 	}
 }
 
-/// Clears [`LedgerState::draining`] for a drain that ends without clearing it
+/// Clears [`WorkerLedger::draining`] for a drain that ends without clearing it
 /// itself, which is a delivery unwinding out of a controller panic, so the
 /// transitions queued behind it stay drainable by the next `acquire` or
 /// `release`. A drain that runs the queue dry clears the flag under the lock
@@ -290,14 +311,14 @@ impl WorkerLedger {
 /// `wasm32-unknown-unknown`, where a trap has no unwind to run this guard's
 /// `Drop`: a controller that traps on that target still leaves `draining` set.
 struct DrainGuard<'a> {
-	ledger: &'a WorkerLedger,
+	manager: &'a WorkerManager,
 	armed: bool,
 }
 
 impl Drop for DrainGuard<'_> {
 	fn drop(&mut self) {
 		if self.armed {
-			self.ledger.state().draining = false;
+			self.manager.ledger().draining = false;
 		}
 	}
 }
