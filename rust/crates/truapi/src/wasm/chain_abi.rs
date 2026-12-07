@@ -4,12 +4,12 @@ use wasm_bindgen::prelude::*;
 #[cfg(feature = "wasm-signing-host")]
 use zeroize::Zeroizing;
 
+#[cfg(feature = "wasm-signing-host")]
+use crate::host_logic::chain_abi::{HostSr25519, SigningMode};
 use crate::{
 	chain::{EvmContractError, PinnedChainAbi, ReviveSimulation},
 	host_logic::chain_abi,
 };
-#[cfg(feature = "wasm-signing-host")]
-use crate::host_logic::chain_abi::{HostSr25519, SigningMode};
 
 /// An offline host context; metadata must have been verified at the given chain and block.
 #[wasm_bindgen(js_name = PinnedChainAbi)]
