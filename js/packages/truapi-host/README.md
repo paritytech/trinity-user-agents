@@ -439,6 +439,11 @@ fetched again. A signing host that refuses the change, or cannot decode the requ
 until the next restore asks again. A signing host that served another change of the same keys first ends the session,
 unless within a minute the store holds the session on other keys, as it does when another instance made that change.
 
+A signing host records every allowance registration that reaches the chain in the `UndeliveredGrants` slot, and clears
+the record once a request that was granted the resource ends with its answer on the way to the product, so a request
+withdrawn or failed after its registration landed is served from that registration next time. Back it with the same
+store as `AuthSession`, shared the same way, so every instance serves the same debt.
+
 | Runtime method                  | Use it to                                                                    |
 | ------------------------------- | ---------------------------------------------------------------------------- |
 | `activateStoredSession()`       | Await the restore of the `AuthSession` slot before opening providers.        |
