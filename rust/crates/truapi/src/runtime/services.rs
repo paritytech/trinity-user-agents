@@ -285,7 +285,7 @@ impl RuntimeServices {
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_work_observer: OnceLock::new(),
 			stack,
-			workers: super::worker_manager::new(spawner.clone()),
+			workers: WorkerManager::new(spawner.clone()),
 			chain,
 			extrinsics,
 			statement_store,

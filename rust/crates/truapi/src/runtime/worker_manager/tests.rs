@@ -32,7 +32,7 @@ impl WorkerController for Recorder {
 }
 
 fn manager() -> Arc<WorkerManager> {
-	super::new(Spawner::with_test_scheduler(|_| {}))
+	WorkerManager::new(Spawner::with_test_scheduler(|_| {}))
 }
 
 fn observed() -> (Arc<WorkerManager>, Arc<Recorder>) {

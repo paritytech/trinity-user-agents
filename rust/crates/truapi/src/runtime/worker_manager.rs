@@ -90,17 +90,17 @@ pub struct WorkerManager {
 	weak: Weak<Self>,
 }
 
-/// Create a manager whose restarts run on the host's executor.
-pub fn new(spawner: Spawner) -> Arc<WorkerManager> {
-	Arc::new_cyclic(|weak| WorkerManager {
-		ledger: Mutex::default(),
-		controller: OnceLock::new(),
-		spawner,
-		weak: weak.clone(),
-	})
-}
-
 impl WorkerManager {
+	/// Create a manager whose restarts run on the host's executor.
+	pub fn new(spawner: Spawner) -> Arc<Self> {
+		Arc::new_cyclic(|weak| Self {
+			ledger: Mutex::default(),
+			controller: OnceLock::new(),
+			spawner,
+			weak: weak.clone(),
+		})
+	}
+
 	fn ledger(&self) -> MutexGuard<'_, WorkerLedger> {
 		self.ledger.lock().expect("worker ledger mutex poisoned")
 	}
