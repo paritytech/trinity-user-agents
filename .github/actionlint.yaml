@@ -1,5 +1,9 @@
-# Labels of the Parity-hosted macOS runners, which actionlint cannot know.
+# Labels of the Parity-hosted macOS runners, which actionlint cannot know. Each
+# runner carries one Xcode label, and every job that builds with Xcode asks for
+# the one its pinned version is on.
 self-hosted-runner:
   labels:
     - parity-macos
     - parity-macos-large
+    - parity-macos-xcode26
+    - parity-macos-xcode27

@@ -72,7 +72,7 @@ jobs:
     name: Build & publish simulator .app
     # The Parity pool, out of the hosted macOS queue. The install action pins
     # the Xcode the app builds with, so the machine's default does not matter.
-    runs-on: parity-macos
+    runs-on: [parity-macos, parity-macos-xcode26]
     timeout-minutes: 60
     outputs:
       tag: ${{ steps.published.outputs.tag }}

@@ -77,7 +77,7 @@ jobs:
   core:
     name: Build the in-tree core
     needs: core-lookup
-    runs-on: ${{ needs.core-lookup.outputs.run-id != '' && 'ubuntu-latest' || 'parity-macos-large' }}
+    runs-on: ${{ needs.core-lookup.outputs.run-id != '' && 'ubuntu-latest' || fromJSON('["parity-macos-large", "parity-macos-xcode26"]') }}
     timeout-minutes: 45
     permissions:
       contents: read

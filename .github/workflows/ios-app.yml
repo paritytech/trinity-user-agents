@@ -193,7 +193,7 @@ jobs:
     if: ${{ !cancelled() && (inputs.preview || inputs.package || needs.bindings.outputs.unchanged != 'true') && !startsWith(github.head_ref, 'release/') }}
     # Fetching a core main already built needs no Mac, so it does not wait for
     # one in the large runner pool.
-    runs-on: ${{ needs.core-lookup.outputs.run-id != '' && 'ubuntu-latest' || 'parity-macos-large' }}
+    runs-on: ${{ needs.core-lookup.outputs.run-id != '' && 'ubuntu-latest' || fromJSON('["parity-macos-large", "parity-macos-xcode26"]') }}
     timeout-minutes: 45
     env:
       REUSE: ${{ needs.core-lookup.outputs.run-id != '' }}
@@ -298,7 +298,7 @@ jobs:
     name: TrUAPIHost package (Swift + WebKit)
     needs: core
     if: ${{ !cancelled() && needs.core.result == 'success' && inputs.package && !inputs.preview && !startsWith(github.head_ref, 'release/') }}
-    runs-on: parity-macos
+    runs-on: [parity-macos, parity-macos-xcode26]
     timeout-minutes: 30
     env:
       # Resolving the package resolves both binary targets, whichever scheme builds.
@@ -428,7 +428,7 @@ jobs:
     needs: [bindings, core]
     if: ${{ !inputs.preview && needs.bindings.outputs.unchanged != 'true' && !startsWith(github.head_ref, 'release/') }}
     timeout-minutes: 30
-    runs-on: parity-macos
+    runs-on: [parity-macos, parity-macos-xcode26]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -563,7 +563,7 @@ jobs:
     # bindings, so the core's result is checked directly.
     if: ${{ !cancelled() && needs.core.result == 'success' && inputs.preview && !startsWith(github.head_ref, 'release/') }}
     # The Parity pool, out of the hosted macOS queue.
-    runs-on: parity-macos
+    runs-on: [parity-macos, parity-macos-xcode26]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -706,7 +706,7 @@ jobs:
     needs: [bindings, core]
     if: ${{ !cancelled() && needs.core.result == 'success' && !inputs.preview && needs.bindings.outputs.unchanged != 'true' && !startsWith(github.head_ref, 'release/') }}
     timeout-minutes: 30
-    runs-on: parity-macos-large
+    runs-on: [parity-macos-large, parity-macos-xcode26]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

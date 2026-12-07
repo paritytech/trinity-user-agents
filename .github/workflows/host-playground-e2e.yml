@@ -208,7 +208,7 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     continue-on-error: ${{ inputs.release_tag != '' }}
     # The Parity pool, out of the hosted macOS queue.
-    runs-on: parity-macos
+    runs-on: [parity-macos, parity-macos-xcode26]
     timeout-minutes: 150
     env:
       IOS_BUNDLE_ID: "io.parity.polkadotapp"

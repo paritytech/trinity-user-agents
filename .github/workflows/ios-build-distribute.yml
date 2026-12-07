@@ -107,7 +107,7 @@ jobs:
     # The Parity pool, like the TestFlight build it gates: reading the build
     # number needs fastlane and Xcode, and the hosted macOS queue can hold this
     # short job for hours.
-    runs-on: parity-macos-large
+    runs-on: [parity-macos-large, parity-macos-xcode26]
     # Reading two numbers. A hung job here holds the night's concurrency group,
     # and with it every retry, so it is bounded.
     timeout-minutes: 15
@@ -274,7 +274,7 @@ jobs:
     name: Check and Build TestFlight (${{ inputs.build_configuration }})
     # The same runner as the pull request test gate, because the app's
     # timing-sensitive tests exceed their limits on shared hosted runners.
-    runs-on: parity-macos-large
+    runs-on: [parity-macos-large, parity-macos-xcode26]
     needs: prepare_build_metadata
     # Twice the longest upload in October. A hung upload holds the night's
     # concurrency group, and with it every retry, so it is bounded.
