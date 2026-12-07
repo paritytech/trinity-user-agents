@@ -24,6 +24,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
+	runtime::worker_manager::WorkerChatRooms,
 };
 
 use super::{
@@ -1480,7 +1481,7 @@ fn native_chat_room_subscription_emits_current_then_notified_replacement() {
 	let mut stream = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
 
 	let first = ready_rooms(stream.as_mut(), "initial room list");
-	events.notify_chat_rooms_changed(vec![v01::ChatRoom {
+	events.notify_rooms_changed(vec![v01::ChatRoom {
 		room_id: "support".to_string(),
 		participating_as: v01::ChatRoomParticipation::Bot,
 	}]);
@@ -1807,7 +1808,7 @@ fn native_chat_adapter_preserves_bot_status_and_leaves_rooms_alone() {
 	std::assert_matches!(rooms.as_mut().poll_next(&mut cx), core::task::Poll::Pending);
 
 	// Still live for genuine room changes.
-	events.notify_chat_rooms_changed(vec![v01::ChatRoom {
+	events.notify_rooms_changed(vec![v01::ChatRoom {
 		room_id: "support".to_string(),
 		participating_as: v01::ChatRoomParticipation::Bot,
 	}]);

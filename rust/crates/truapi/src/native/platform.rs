@@ -28,6 +28,7 @@ use crate::{
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationId, InstallationIdProvider},
+	runtime::worker_manager::WorkerChatRooms,
 	time::{RealTimer, Timer, retry},
 };
 
@@ -670,7 +671,7 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		if status == truapi::latest::ChatRoomRegistrationStatus::New &&
 			let Ok(rooms) = self.chat.list_rooms().await
 		{
-			self.events.notify_chat_rooms_changed(rooms);
+			self.events.notify_rooms_changed(rooms);
 		}
 
 		Ok(status)
