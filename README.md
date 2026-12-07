@@ -379,7 +379,8 @@ cascade.
 
 The host keeps recovery alive. `durableWorkChanged(pending: true)` asks it to
 run a background task that awaits `runDurableRecovery()`, which returns once
-nothing is live: a WorkManager worker on Android, a `BGProcessingTask` on iOS.
+nothing is live: a WorkManager worker on Android, a `BGProcessingTask` on iOS,
+and a task in the CLI's signing host that retries a run that stops early.
 Transactions of a domain or policy the core did not register on this start
 are left as they are and do not count as live, so they resume once it is
 registered again.

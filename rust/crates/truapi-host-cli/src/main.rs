@@ -20,6 +20,7 @@ mod chat;
 mod cleartext_storage;
 mod contacts;
 mod dotns_read;
+mod durable_recovery;
 mod file_access;
 mod frame_server;
 #[cfg(feature = "test-host")]
@@ -1917,6 +1918,7 @@ fn build_signing_runtime(
 	runtime.set_core_db(core_db);
 	runtime.set_installation_provider(installation);
 	runtime.set_encrypted_storage(cleartext_storage);
+	durable_recovery::install(&runtime);
 	runtime.start_core_services();
 	runtime.start_statement_allowance_renewal();
 	Ok((runtime, platform))
