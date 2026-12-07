@@ -949,6 +949,9 @@ pub enum PermissionAuthorizationRequest {
 	/// Product-scoped permission to disclose the user's primary identity.
 	IdentityDisclosure,
 	/// Product-scoped permission to access another product's account context.
+	///
+	/// One decision covers every executable of both products, so any executable
+	/// id of either names the same decision.
 	AccountAccess {
 		/// Product whose account context may be accessed.
 		target_product_id: ProductId,
@@ -1491,7 +1494,11 @@ impl CoreStorageKey {
 		)
 	}
 
-	/// Persist an account decision under exact executable identities.
+	/// An account decision filed under exact executable identities.
+	///
+	/// Only a refusal here still acts, by blocking the publisher's manifest
+	/// grant. Settings read it when the product has no decision of its own, and
+	/// clear it on every change.
 	pub fn account_access_authorization(
 		product_id: &ProductId,
 		target_product_id: &ProductId,
