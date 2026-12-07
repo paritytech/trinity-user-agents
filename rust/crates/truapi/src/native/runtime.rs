@@ -388,9 +388,34 @@ impl NativeTrUApiHostRuntime {
 		}
 		Ok(keys)
 	}
+
+	fn require_permission_network(&self, product_id: &ProductId) -> Result<(), HostRejection> {
+		let stack = self.stack_refresh.stack();
+		if product_id.matches_network(stack.tld()) {
+			Ok(())
+		} else {
+			Err(HostRejection::Rejected {
+				reason: format!("Product {product_id} is not on the {} stack", stack.tld()),
+			})
+		}
+	}
+
+	fn require_permission_request_network(
+		&self,
+		request: &PermissionAuthorizationRequest,
+	) -> Result<(), HostRejection> {
+		match request {
+			PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
+				self.require_permission_network(target_product_id)
+			},
+			_ => Ok(()),
+		}
+	}
 }
 
-async fn retire_legacy_jam_permission_rows(callbacks: &dyn HostCallbacks) -> Result<(), HostRejection> {
+async fn retire_legacy_jam_permission_rows(
+	callbacks: &dyn HostCallbacks,
+) -> Result<(), HostRejection> {
 	use crate::jam_peer_transport::{PERMISSION_MIGRATION_KEY, is_retired_permission_key};
 
 	// Two starts in the same process must not race a fresh tag-5 decision
@@ -406,10 +431,6 @@ async fn retire_legacy_jam_permission_rows(callbacks: &dyn HostCallbacks) -> Res
 		}
 	}
 	callbacks.core_storage_write(PERMISSION_MIGRATION_KEY.to_vec(), vec![1]).await
-}
-
-fn permission_product(product_id: ProductId) -> ProductContext {
-	ProductContext::new(product_id)
 }
 
 /// A refused pairing call on the signing host's responder side.
@@ -770,7 +791,8 @@ impl NativeTrUApiHostRuntime {
 			host_internal::permissions::{authorization_key, stored_authorization_status},
 			platform::{CoreStorageKey, StoredPermissionRequest},
 		};
-		let admin = self.runtime.product_admin(permission_product(product_id.clone()));
+		self.require_permission_network(&product_id)?;
+		let admin = self.runtime.product_admin(ProductContext::new(product_id.clone()));
 		let connection = admin.product_runtime().connection();
 		let scope = connection.permissions_service().scope();
 		let _mutation = scope.mutation.lock().await;
@@ -830,7 +852,8 @@ impl NativeTrUApiHostRuntime {
 		&self,
 		product_id: ProductId,
 	) -> Result<u64, HostRejection> {
-		let product = permission_product(product_id);
+		self.require_permission_network(&product_id)?;
+		let product = ProductContext::new(product_id);
 		Ok(self
 			.runtime
 			.product_admin(product)
@@ -849,7 +872,9 @@ impl NativeTrUApiHostRuntime {
 		request: PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
 	) -> Result<(), HostRejection> {
-		let product = permission_product(product_id);
+		self.require_permission_network(&product_id)?;
+		self.require_permission_request_network(&request)?;
+		let product = ProductContext::new(product_id);
 		let admin = self.runtime.product_admin(product.clone());
 		let result = admin
 			.product_runtime()
@@ -874,7 +899,9 @@ impl NativeTrUApiHostRuntime {
 		status: PermissionAuthorizationStatus,
 		revision: u64,
 	) -> Result<bool, HostRejection> {
-		let product = permission_product(product_id);
+		self.require_permission_network(&product_id)?;
+		self.require_permission_request_network(&request)?;
+		let product = ProductContext::new(product_id);
 		let admin = self.runtime.product_admin(product.clone());
 		let result = admin
 			.product_runtime()
@@ -895,7 +922,11 @@ impl NativeTrUApiHostRuntime {
 		product_id: ProductId,
 		entries: Vec<PermissionAuthorizationEntry>,
 	) -> Result<Vec<PermissionAuthorizationEntry>, HostRejection> {
-		let product = permission_product(product_id);
+		self.require_permission_network(&product_id)?;
+		for entry in &entries {
+			self.require_permission_request_network(&entry.request)?;
+		}
+		let product = ProductContext::new(product_id);
 		let admin = self.runtime.product_admin(product.clone());
 		for entry in entries {
 			admin
