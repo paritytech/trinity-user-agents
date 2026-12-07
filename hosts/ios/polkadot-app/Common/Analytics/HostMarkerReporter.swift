@@ -18,12 +18,14 @@ struct HostMarkerReporter: Sendable {
     }
 
     /// Offers `attributes`, and this run of this app, to `marker`.
+    ///
+    /// The table is asked inside the recorder's autoclosure, so a build without
+    /// reporting support never crosses into the core at all.
     func report(_ marker: CoreMarker, attributes: [CoreAttribute]) {
-        guard let record = exportHostEvent(marker: marker, attributes: origin.coreAttributes + attributes) else {
-            return
-        }
-
-        recorder.record(HostEvent(record: record))
+        recorder.record(
+            exportHostEvent(marker: marker, attributes: origin.coreAttributes + attributes)
+                .map(HostEvent.init(record:))
+        )
     }
 }
 
