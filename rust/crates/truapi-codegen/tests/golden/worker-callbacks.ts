@@ -8,10 +8,7 @@
 import type { RawCallbacks } from "./host-callbacks-adapter.js";
 import type { GenericError } from "@parity/truapi";
 
-import type {
-  ChainConnect,
-  HopConnect,
-} from "../runtime.js";
+import type { ChainConnect, HopConnect } from "../runtime.js";
 
 export const CALLBACK_NAMES = [
   "authStateChanged",
@@ -61,7 +58,7 @@ export const CALLBACK_NAMES = [
   "confirmPermission",
   "confirmUserAction",
 ] as const;
-export type CallbackName = typeof CALLBACK_NAMES[number];
+export type CallbackName = (typeof CALLBACK_NAMES)[number];
 
 export const SUBSCRIPTION_NAMES = [
   "subscribeChatRooms",
@@ -72,10 +69,13 @@ export const SUBSCRIPTION_NAMES = [
   "subscribeStorage",
   "subscribeTheme",
 ] as const;
-export type SubscriptionName = typeof SUBSCRIPTION_NAMES[number];
+export type SubscriptionName = (typeof SUBSCRIPTION_NAMES)[number];
 
 export interface WorkerCallbackBridge {
-  callbackRequest(name: CallbackName, args: readonly unknown[]): Promise<unknown>;
+  callbackRequest(
+    name: CallbackName,
+    args: readonly unknown[],
+  ): Promise<unknown>;
   startSubscription<T>(
     name: SubscriptionName,
     args: readonly unknown[],
@@ -86,72 +86,180 @@ export interface WorkerCallbackBridge {
   hopConnect: HopConnect;
 }
 
-function rawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "authStateChanged" | "readCoreStorage" | "writeCoreStorage" | "clearCoreStorage" | "compareExchangeCoreStorage" | "coreStorageChanged" | "transactionExtensionVersions" | "featureSupported" | "allowedHopEndpoints" | "localizeTimestamps" | "pickChatFiles" | "readChatFile" | "releaseChatFile" | "beginChatFileExport" | "writeChatFileExport" | "finishChatFileExport" | "cancelChatFileExport" | "navigateTo" | "pushNotification" | "cancelNotification" | "devicePermission" | "remotePermission" | "beginOperation" | "endOperation" | "read" | "write" | "clear" | "clearProduct" | "confirmPermission" | "confirmUserAction">> {
+function rawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<
+  Pick<
+    RawCallbacks,
+    | "authStateChanged"
+    | "readCoreStorage"
+    | "writeCoreStorage"
+    | "clearCoreStorage"
+    | "compareExchangeCoreStorage"
+    | "coreStorageChanged"
+    | "transactionExtensionVersions"
+    | "featureSupported"
+    | "allowedHopEndpoints"
+    | "localizeTimestamps"
+    | "pickChatFiles"
+    | "readChatFile"
+    | "releaseChatFile"
+    | "beginChatFileExport"
+    | "writeChatFileExport"
+    | "finishChatFileExport"
+    | "cancelChatFileExport"
+    | "navigateTo"
+    | "pushNotification"
+    | "cancelNotification"
+    | "devicePermission"
+    | "remotePermission"
+    | "beginOperation"
+    | "endOperation"
+    | "read"
+    | "write"
+    | "clear"
+    | "clearProduct"
+    | "confirmPermission"
+    | "confirmUserAction"
+  >
+> {
   return {
     authStateChanged: (state) =>
       void bridge.callbackRequest("authStateChanged", [state]).catch(() => {}),
     readCoreStorage: (key) =>
-      bridge.callbackRequest("readCoreStorage", [key]) as ReturnType<Required<RawCallbacks>["readCoreStorage"]>,
+      bridge.callbackRequest("readCoreStorage", [key]) as ReturnType<
+        Required<RawCallbacks>["readCoreStorage"]
+      >,
     writeCoreStorage: (key, value) =>
-      bridge.callbackRequest("writeCoreStorage", [key, value]) as ReturnType<Required<RawCallbacks>["writeCoreStorage"]>,
+      bridge.callbackRequest("writeCoreStorage", [key, value]) as ReturnType<
+        Required<RawCallbacks>["writeCoreStorage"]
+      >,
     clearCoreStorage: (key) =>
-      bridge.callbackRequest("clearCoreStorage", [key]) as ReturnType<Required<RawCallbacks>["clearCoreStorage"]>,
+      bridge.callbackRequest("clearCoreStorage", [key]) as ReturnType<
+        Required<RawCallbacks>["clearCoreStorage"]
+      >,
     compareExchangeCoreStorage: (key, expected, replacement, notifyOnSuccess) =>
-      bridge.callbackRequest("compareExchangeCoreStorage", [key, expected, replacement, notifyOnSuccess]) as ReturnType<Required<RawCallbacks>["compareExchangeCoreStorage"]>,
+      bridge.callbackRequest("compareExchangeCoreStorage", [
+        key,
+        expected,
+        replacement,
+        notifyOnSuccess,
+      ]) as ReturnType<Required<RawCallbacks>["compareExchangeCoreStorage"]>,
     coreStorageChanged: (key) =>
       void bridge.callbackRequest("coreStorageChanged", [key]).catch(() => {}),
     transactionExtensionVersions: () =>
-      bridge.callbackRequest("transactionExtensionVersions", []) as ReturnType<Required<RawCallbacks>["transactionExtensionVersions"]>,
+      bridge.callbackRequest("transactionExtensionVersions", []) as ReturnType<
+        Required<RawCallbacks>["transactionExtensionVersions"]
+      >,
     featureSupported: (request) =>
-      bridge.callbackRequest("featureSupported", [request]) as ReturnType<Required<RawCallbacks>["featureSupported"]>,
+      bridge.callbackRequest("featureSupported", [request]) as ReturnType<
+        Required<RawCallbacks>["featureSupported"]
+      >,
     allowedHopEndpoints: (bulletinGenesisHash) =>
-      bridge.callbackRequest("allowedHopEndpoints", [bulletinGenesisHash]) as ReturnType<Required<RawCallbacks>["allowedHopEndpoints"]>,
+      bridge.callbackRequest("allowedHopEndpoints", [
+        bulletinGenesisHash,
+      ]) as ReturnType<Required<RawCallbacks>["allowedHopEndpoints"]>,
     localizeTimestamps: (request) =>
-      bridge.callbackRequest("localizeTimestamps", [request]) as ReturnType<Required<RawCallbacks>["localizeTimestamps"]>,
+      bridge.callbackRequest("localizeTimestamps", [request]) as ReturnType<
+        Required<RawCallbacks>["localizeTimestamps"]
+      >,
     pickChatFiles: (request) =>
-      bridge.callbackRequest("pickChatFiles", [request]) as ReturnType<Required<RawCallbacks>["pickChatFiles"]>,
+      bridge.callbackRequest("pickChatFiles", [request]) as ReturnType<
+        Required<RawCallbacks>["pickChatFiles"]
+      >,
     readChatFile: (sourceId, offset, length) =>
-      bridge.callbackRequest("readChatFile", [sourceId, offset, length]) as ReturnType<Required<RawCallbacks>["readChatFile"]>,
+      bridge.callbackRequest("readChatFile", [
+        sourceId,
+        offset,
+        length,
+      ]) as ReturnType<Required<RawCallbacks>["readChatFile"]>,
     releaseChatFile: (sourceId) =>
-      bridge.callbackRequest("releaseChatFile", [sourceId]) as ReturnType<Required<RawCallbacks>["releaseChatFile"]>,
+      bridge.callbackRequest("releaseChatFile", [sourceId]) as ReturnType<
+        Required<RawCallbacks>["releaseChatFile"]
+      >,
     beginChatFileExport: (request) =>
-      bridge.callbackRequest("beginChatFileExport", [request]) as ReturnType<Required<RawCallbacks>["beginChatFileExport"]>,
+      bridge.callbackRequest("beginChatFileExport", [request]) as ReturnType<
+        Required<RawCallbacks>["beginChatFileExport"]
+      >,
     writeChatFileExport: (exportId, offset, data) =>
-      bridge.callbackRequest("writeChatFileExport", [exportId, offset, data]) as ReturnType<Required<RawCallbacks>["writeChatFileExport"]>,
+      bridge.callbackRequest("writeChatFileExport", [
+        exportId,
+        offset,
+        data,
+      ]) as ReturnType<Required<RawCallbacks>["writeChatFileExport"]>,
     finishChatFileExport: (exportId) =>
-      bridge.callbackRequest("finishChatFileExport", [exportId]) as ReturnType<Required<RawCallbacks>["finishChatFileExport"]>,
+      bridge.callbackRequest("finishChatFileExport", [exportId]) as ReturnType<
+        Required<RawCallbacks>["finishChatFileExport"]
+      >,
     cancelChatFileExport: (exportId) =>
-      bridge.callbackRequest("cancelChatFileExport", [exportId]) as ReturnType<Required<RawCallbacks>["cancelChatFileExport"]>,
+      bridge.callbackRequest("cancelChatFileExport", [exportId]) as ReturnType<
+        Required<RawCallbacks>["cancelChatFileExport"]
+      >,
     navigateTo: (url) =>
-      bridge.callbackRequest("navigateTo", [url]) as ReturnType<Required<RawCallbacks>["navigateTo"]>,
+      bridge.callbackRequest("navigateTo", [url]) as ReturnType<
+        Required<RawCallbacks>["navigateTo"]
+      >,
     pushNotification: (notification) =>
-      bridge.callbackRequest("pushNotification", [notification]) as ReturnType<Required<RawCallbacks>["pushNotification"]>,
+      bridge.callbackRequest("pushNotification", [notification]) as ReturnType<
+        Required<RawCallbacks>["pushNotification"]
+      >,
     cancelNotification: (id) =>
-      bridge.callbackRequest("cancelNotification", [id]) as ReturnType<Required<RawCallbacks>["cancelNotification"]>,
+      bridge.callbackRequest("cancelNotification", [id]) as ReturnType<
+        Required<RawCallbacks>["cancelNotification"]
+      >,
     devicePermission: (product, request) =>
-      bridge.callbackRequest("devicePermission", [product, request]) as ReturnType<Required<RawCallbacks>["devicePermission"]>,
+      bridge.callbackRequest("devicePermission", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["devicePermission"]>,
     remotePermission: (product, request) =>
-      bridge.callbackRequest("remotePermission", [product, request]) as ReturnType<Required<RawCallbacks>["remotePermission"]>,
+      bridge.callbackRequest("remotePermission", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["remotePermission"]>,
     beginOperation: (product, label) =>
-      bridge.callbackRequest("beginOperation", [product, label]) as ReturnType<Required<RawCallbacks>["beginOperation"]>,
+      bridge.callbackRequest("beginOperation", [product, label]) as ReturnType<
+        Required<RawCallbacks>["beginOperation"]
+      >,
     endOperation: (product, id) =>
-      bridge.callbackRequest("endOperation", [product, id]) as ReturnType<Required<RawCallbacks>["endOperation"]>,
+      bridge.callbackRequest("endOperation", [product, id]) as ReturnType<
+        Required<RawCallbacks>["endOperation"]
+      >,
     read: (key) =>
-      bridge.callbackRequest("read", [key]) as ReturnType<Required<RawCallbacks>["read"]>,
+      bridge.callbackRequest("read", [key]) as ReturnType<
+        Required<RawCallbacks>["read"]
+      >,
     write: (key, value) =>
-      bridge.callbackRequest("write", [key, value]) as ReturnType<Required<RawCallbacks>["write"]>,
+      bridge.callbackRequest("write", [key, value]) as ReturnType<
+        Required<RawCallbacks>["write"]
+      >,
     clear: (key) =>
-      bridge.callbackRequest("clear", [key]) as ReturnType<Required<RawCallbacks>["clear"]>,
+      bridge.callbackRequest("clear", [key]) as ReturnType<
+        Required<RawCallbacks>["clear"]
+      >,
     clearProduct: (productId) =>
-      bridge.callbackRequest("clearProduct", [productId]) as ReturnType<Required<RawCallbacks>["clearProduct"]>,
+      bridge.callbackRequest("clearProduct", [productId]) as ReturnType<
+        Required<RawCallbacks>["clearProduct"]
+      >,
     confirmPermission: (review) =>
-      bridge.callbackRequest("confirmPermission", [review]) as ReturnType<Required<RawCallbacks>["confirmPermission"]>,
+      bridge.callbackRequest("confirmPermission", [review]) as ReturnType<
+        Required<RawCallbacks>["confirmPermission"]
+      >,
     confirmUserAction: (review) =>
-      bridge.callbackRequest("confirmUserAction", [review]) as ReturnType<Required<RawCallbacks>["confirmUserAction"]>,
+      bridge.callbackRequest("confirmUserAction", [review]) as ReturnType<
+        Required<RawCallbacks>["confirmUserAction"]
+      >,
   };
 }
 
-function subscriptionRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "subscribeLocale" | "lookupPreimage" | "subscribeStorage" | "subscribeTheme">> {
+function subscriptionRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<
+  Pick<
+    RawCallbacks,
+    "subscribeLocale" | "lookupPreimage" | "subscribeStorage" | "subscribeTheme"
+  >
+> {
   return {
     subscribeLocale: (sendItem, sendError) =>
       bridge.startSubscription("subscribeLocale", [], sendItem, sendError),
@@ -164,86 +272,177 @@ function subscriptionRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<R
   };
 }
 
-function chatRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "createChatRoom" | "registerChatBot" | "postChatMessage" | "setChatRoomFooter" | "subscribeChatRooms">> {
+function chatRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<
+  Pick<
+    RawCallbacks,
+    | "createChatRoom"
+    | "registerChatBot"
+    | "postChatMessage"
+    | "setChatRoomFooter"
+    | "subscribeChatRooms"
+  >
+> {
   return {
     createChatRoom: (product, roomId, request) =>
-      bridge.callbackRequest("createChatRoom", [product, roomId, request]) as ReturnType<Required<RawCallbacks>["createChatRoom"]>,
+      bridge.callbackRequest("createChatRoom", [
+        product,
+        roomId,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["createChatRoom"]>,
     registerChatBot: (product, request) =>
-      bridge.callbackRequest("registerChatBot", [product, request]) as ReturnType<Required<RawCallbacks>["registerChatBot"]>,
+      bridge.callbackRequest("registerChatBot", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["registerChatBot"]>,
     postChatMessage: (product, request) =>
-      bridge.callbackRequest("postChatMessage", [product, request]) as ReturnType<Required<RawCallbacks>["postChatMessage"]>,
+      bridge.callbackRequest("postChatMessage", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["postChatMessage"]>,
     setChatRoomFooter: (product, request) =>
-      bridge.callbackRequest("setChatRoomFooter", [product, request]) as ReturnType<Required<RawCallbacks>["setChatRoomFooter"]>,
+      bridge.callbackRequest("setChatRoomFooter", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["setChatRoomFooter"]>,
     subscribeChatRooms: (product, sendItem, sendError) =>
-      bridge.startSubscription("subscribeChatRooms", [product], sendItem, sendError),
+      bridge.startSubscription(
+        "subscribeChatRooms",
+        [product],
+        sendItem,
+        sendError,
+      ),
   };
 }
 
-function coinageWalletRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "nativeCoinage">> {
+function coinageWalletRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<Pick<RawCallbacks, "nativeCoinage">> {
   return {
     nativeCoinage: (request) =>
-      bridge.callbackRequest("nativeCoinage", [request]) as ReturnType<Required<RawCallbacks>["nativeCoinage"]>,
+      bridge.callbackRequest("nativeCoinage", [request]) as ReturnType<
+        Required<RawCallbacks>["nativeCoinage"]
+      >,
   };
 }
 
-function contactsRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "contacts" | "pickContact" | "contactUsernames">> {
+function contactsRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<
+  Pick<RawCallbacks, "contacts" | "pickContact" | "contactUsernames">
+> {
   return {
     contacts: (lookup) =>
-      bridge.callbackRequest("contacts", [lookup]) as ReturnType<Required<RawCallbacks>["contacts"]>,
+      bridge.callbackRequest("contacts", [lookup]) as ReturnType<
+        Required<RawCallbacks>["contacts"]
+      >,
     pickContact: (product) =>
-      bridge.callbackRequest("pickContact", [product]) as ReturnType<Required<RawCallbacks>["pickContact"]>,
+      bridge.callbackRequest("pickContact", [product]) as ReturnType<
+        Required<RawCallbacks>["pickContact"]
+      >,
     contactUsernames: (product) =>
-      bridge.callbackRequest("contactUsernames", [product]) as ReturnType<Required<RawCallbacks>["contactUsernames"]>,
+      bridge.callbackRequest("contactUsernames", [product]) as ReturnType<
+        Required<RawCallbacks>["contactUsernames"]
+      >,
   };
 }
 
-function gameRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "scheduleGameReminder" | "cancelGameReminder">> {
+function gameRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<Pick<RawCallbacks, "scheduleGameReminder" | "cancelGameReminder">> {
   return {
     scheduleGameReminder: (product, startsAt) =>
-      bridge.callbackRequest("scheduleGameReminder", [product, startsAt]) as ReturnType<Required<RawCallbacks>["scheduleGameReminder"]>,
+      bridge.callbackRequest("scheduleGameReminder", [
+        product,
+        startsAt,
+      ]) as ReturnType<Required<RawCallbacks>["scheduleGameReminder"]>,
     cancelGameReminder: (product) =>
-      bridge.callbackRequest("cancelGameReminder", [product]) as ReturnType<Required<RawCallbacks>["cancelGameReminder"]>,
+      bridge.callbackRequest("cancelGameReminder", [product]) as ReturnType<
+        Required<RawCallbacks>["cancelGameReminder"]
+      >,
   };
 }
 
-function identityBackendRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "identityUsernameCandidates">> {
+function identityBackendRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<Pick<RawCallbacks, "identityUsernameCandidates">> {
   return {
     identityUsernameCandidates: (username, peopleChainGenesisHash) =>
-      bridge.callbackRequest("identityUsernameCandidates", [username, peopleChainGenesisHash]) as ReturnType<Required<RawCallbacks>["identityUsernameCandidates"]>,
+      bridge.callbackRequest("identityUsernameCandidates", [
+        username,
+        peopleChainGenesisHash,
+      ]) as ReturnType<Required<RawCallbacks>["identityUsernameCandidates"]>,
   };
 }
 
-function mediaRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "mediaBackendCapabilities" | "mediaBackendEvents" | "mediaBackendCommand">> {
+function mediaRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<
+  Pick<
+    RawCallbacks,
+    "mediaBackendCapabilities" | "mediaBackendEvents" | "mediaBackendCommand"
+  >
+> {
   return {
     mediaBackendCapabilities: (product) =>
-      bridge.callbackRequest("mediaBackendCapabilities", [product]) as ReturnType<Required<RawCallbacks>["mediaBackendCapabilities"]>,
+      bridge.callbackRequest("mediaBackendCapabilities", [
+        product,
+      ]) as ReturnType<Required<RawCallbacks>["mediaBackendCapabilities"]>,
     mediaBackendEvents: (product, runtimeId, sendItem, sendError) =>
-      bridge.startSubscription("mediaBackendEvents", [product, runtimeId], sendItem, sendError),
+      bridge.startSubscription(
+        "mediaBackendEvents",
+        [product, runtimeId],
+        sendItem,
+        sendError,
+      ),
     mediaBackendCommand: (product, runtimeId, command) =>
-      bridge.callbackRequest("mediaBackendCommand", [product, runtimeId, command]) as ReturnType<Required<RawCallbacks>["mediaBackendCommand"]>,
+      bridge.callbackRequest("mediaBackendCommand", [
+        product,
+        runtimeId,
+        command,
+      ]) as ReturnType<Required<RawCallbacks>["mediaBackendCommand"]>,
   };
 }
 
-function permissionStatusRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "devicePermissionStatus">> {
+function permissionStatusRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<Pick<RawCallbacks, "devicePermissionStatus">> {
   return {
     devicePermissionStatus: (request) =>
-      bridge.callbackRequest("devicePermissionStatus", [request]) as ReturnType<Required<RawCallbacks>["devicePermissionStatus"]>,
+      bridge.callbackRequest("devicePermissionStatus", [request]) as ReturnType<
+        Required<RawCallbacks>["devicePermissionStatus"]
+      >,
   };
 }
 
-function pocketRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "subscribePocketCards" | "removePocketCard">> {
+function pocketRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<Pick<RawCallbacks, "subscribePocketCards" | "removePocketCard">> {
   return {
     subscribePocketCards: (product, sendItem, sendError) =>
-      bridge.startSubscription("subscribePocketCards", [product], sendItem, sendError),
+      bridge.startSubscription(
+        "subscribePocketCards",
+        [product],
+        sendItem,
+        sendError,
+      ),
     removePocketCard: (product, request) =>
-      bridge.callbackRequest("removePocketCard", [product, request]) as ReturnType<Required<RawCallbacks>["removePocketCard"]>,
+      bridge.callbackRequest("removePocketCard", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["removePocketCard"]>,
   };
 }
 
-function scannerRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, "scanCode">> {
+function scannerRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<Pick<RawCallbacks, "scanCode">> {
   return {
     scanCode: (product, request) =>
-      bridge.callbackRequest("scanCode", [product, request]) as ReturnType<Required<RawCallbacks>["scanCode"]>,
+      bridge.callbackRequest("scanCode", [product, request]) as ReturnType<
+        Required<RawCallbacks>["scanCode"]
+      >,
   };
 }
 
@@ -284,14 +483,19 @@ export function createWorkerRawCallbacks(
     hopConnect: bridge.hopConnect,
   };
   if (capabilities.chat) Object.assign(callbacks, chatRawCallbacks(bridge));
-  if (capabilities.coinageWallet) Object.assign(callbacks, coinageWalletRawCallbacks(bridge));
-  if (capabilities.contacts) Object.assign(callbacks, contactsRawCallbacks(bridge));
+  if (capabilities.coinageWallet)
+    Object.assign(callbacks, coinageWalletRawCallbacks(bridge));
+  if (capabilities.contacts)
+    Object.assign(callbacks, contactsRawCallbacks(bridge));
   if (capabilities.game) Object.assign(callbacks, gameRawCallbacks(bridge));
-  if (capabilities.identityBackend) Object.assign(callbacks, identityBackendRawCallbacks(bridge));
+  if (capabilities.identityBackend)
+    Object.assign(callbacks, identityBackendRawCallbacks(bridge));
   if (capabilities.media) Object.assign(callbacks, mediaRawCallbacks(bridge));
-  if (capabilities.permissionStatus) Object.assign(callbacks, permissionStatusRawCallbacks(bridge));
+  if (capabilities.permissionStatus)
+    Object.assign(callbacks, permissionStatusRawCallbacks(bridge));
   if (capabilities.pocket) Object.assign(callbacks, pocketRawCallbacks(bridge));
-  if (capabilities.scanner) Object.assign(callbacks, scannerRawCallbacks(bridge));
+  if (capabilities.scanner)
+    Object.assign(callbacks, scannerRawCallbacks(bridge));
   return callbacks;
 }
 
@@ -308,7 +512,11 @@ export function startRawSubscription(
         sendError({ reason: "invalid subscription arguments" });
         return undefined;
       }
-      return callbacks.subscribeChatRooms?.(args[0] as Parameters<Required<RawCallbacks>["subscribeChatRooms"]>[0], sendItem, sendError);
+      return callbacks.subscribeChatRooms?.(
+        args[0] as Parameters<Required<RawCallbacks>["subscribeChatRooms"]>[0],
+        sendItem,
+        sendError,
+      );
     case "subscribeLocale":
       if (args.length !== 0) {
         sendError({ reason: "invalid subscription arguments" });
@@ -316,29 +524,52 @@ export function startRawSubscription(
       }
       return callbacks.subscribeLocale(sendItem, sendError);
     case "mediaBackendEvents":
-      if (args.length !== 2 || !(args[0] instanceof Uint8Array) || typeof args[1] !== "bigint") {
+      if (
+        args.length !== 2 ||
+        !(args[0] instanceof Uint8Array) ||
+        typeof args[1] !== "bigint"
+      ) {
         sendError({ reason: "invalid subscription arguments" });
         return undefined;
       }
-      return callbacks.mediaBackendEvents?.(args[0] as Parameters<Required<RawCallbacks>["mediaBackendEvents"]>[0], args[1] as Parameters<Required<RawCallbacks>["mediaBackendEvents"]>[1], sendItem, sendError);
+      return callbacks.mediaBackendEvents?.(
+        args[0] as Parameters<Required<RawCallbacks>["mediaBackendEvents"]>[0],
+        args[1] as Parameters<Required<RawCallbacks>["mediaBackendEvents"]>[1],
+        sendItem,
+        sendError,
+      );
     case "subscribePocketCards":
       if (args.length !== 1 || !(args[0] instanceof Uint8Array)) {
         sendError({ reason: "invalid subscription arguments" });
         return undefined;
       }
-      return callbacks.subscribePocketCards?.(args[0] as Parameters<Required<RawCallbacks>["subscribePocketCards"]>[0], sendItem, sendError);
+      return callbacks.subscribePocketCards?.(
+        args[0] as Parameters<
+          Required<RawCallbacks>["subscribePocketCards"]
+        >[0],
+        sendItem,
+        sendError,
+      );
     case "lookupPreimage":
       if (args.length !== 1 || !(args[0] instanceof Uint8Array)) {
         sendError({ reason: "invalid subscription arguments" });
         return undefined;
       }
-      return callbacks.lookupPreimage(args[0] as Parameters<Required<RawCallbacks>["lookupPreimage"]>[0], sendItem, sendError);
+      return callbacks.lookupPreimage(
+        args[0] as Parameters<Required<RawCallbacks>["lookupPreimage"]>[0],
+        sendItem,
+        sendError,
+      );
     case "subscribeStorage":
       if (args.length !== 1 || typeof args[0] !== "string") {
         sendError({ reason: "invalid subscription arguments" });
         return undefined;
       }
-      return callbacks.subscribeStorage(args[0] as Parameters<Required<RawCallbacks>["subscribeStorage"]>[0], sendItem, sendError);
+      return callbacks.subscribeStorage(
+        args[0] as Parameters<Required<RawCallbacks>["subscribeStorage"]>[0],
+        sendItem,
+        sendError,
+      );
     case "subscribeTheme":
       if (args.length !== 0) {
         sendError({ reason: "invalid subscription arguments" });

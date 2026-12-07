@@ -210,7 +210,10 @@ export type CoreStorageKey =
   /**
    * Persisted authorization for one product-scoped permission request.
    */
-  | { tag: "PermissionAuthorization"; value: { scope: string; request: StoredPermissionRequest } }
+  | {
+      tag: "PermissionAuthorization";
+      value: { scope: string; request: StoredPermissionRequest };
+    }
   /**
    * Persisted allowance-slot keys for one paired SSO session.
    */
@@ -257,13 +260,23 @@ export type CoreStorageKey =
    * public keys: every address derived from them already appears on the
    * reviews the host draws.
    */
-  | { tag: "ProductSubtree"; value: { sessionId: string; productId: ProductId } }
+  | {
+      tag: "ProductSubtree";
+      value: { sessionId: string; productId: ProductId };
+    }
   /**
    * Signing-host request replay state for one wallet and pairing peer.
    *
    * The value is a versioned, bounded replay ledger owned by the core.
    */
-  | { tag: "SsoResponderRequestLedger"; value: { rootPublicKey: Uint8Array; peerStatementAccountId: Uint8Array; peerEncryptionPublicKey: Uint8Array } }
+  | {
+      tag: "SsoResponderRequestLedger";
+      value: {
+        rootPublicKey: Uint8Array;
+        peerStatementAccountId: Uint8Array;
+        peerEncryptionPublicKey: Uint8Array;
+      };
+    }
   /**
    * Cached root manifest of one product, as published to dotNS.
    *
@@ -275,7 +288,10 @@ export type CoreStorageKey =
   /**
    * Wallet-owned encrypted main-purse inventory and recovery journal.
    */
-  | { tag: "MainPurseCoinage"; value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array } }
+  | {
+      tag: "MainPurseCoinage";
+      value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array };
+    }
   /**
    * A product's Worker executable manifest as last read from dotNS, and when,
    * cached for the same lifetime as `Self::ProductManifest`.
@@ -300,15 +316,34 @@ export type CoreStorageKey =
   /**
    * Encrypted Chat state scoped to a wallet, network and authenticated product.
    */
-  | { tag: "NativeChatDevice"; value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array; productId: ProductId } }
+  | {
+      tag: "NativeChatDevice";
+      value: {
+        rootPublicKey: Uint8Array;
+        genesisHash: Uint8Array;
+        productId: ProductId;
+      };
+    }
   /**
    * One encrypted, bounded Chat attachment cache chunk.
    */
-  | { tag: "NativeChatFileChunk"; value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array; productId: ProductId; attachmentId: Uint8Array; chunkIndex: number } }
+  | {
+      tag: "NativeChatFileChunk";
+      value: {
+        rootPublicKey: Uint8Array;
+        genesisHash: Uint8Array;
+        productId: ProductId;
+        attachmentId: Uint8Array;
+        chunkIndex: number;
+      };
+    }
   /**
    * Wallet-owned index of initialized products, not a permission grant.
    */
-  | { tag: "NativeChatProducts"; value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array } };
+  | {
+      tag: "NativeChatProducts";
+      value: { rootPublicKey: Uint8Array; genesisHash: Uint8Array };
+    };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -342,11 +377,17 @@ export type CreateTransactionReview =
   /**
    * Product-account transaction request.
    */
-  | { tag: "Product"; value: { callingProductId?: ProductId; payload: ProductAccountTxPayload } }
+  | {
+      tag: "Product";
+      value: { callingProductId?: ProductId; payload: ProductAccountTxPayload };
+    }
   /**
    * Legacy-account transaction request.
    */
-  | { tag: "LegacyAccount"; value: { account: LegacySigningAccount; payload: LegacyAccountTxPayload } };
+  | {
+      tag: "LegacyAccount";
+      value: { account: LegacySigningAccount; payload: LegacyAccountTxPayload };
+    };
 
 /**
  * A kind of signature a product makes with another product's account.
@@ -354,7 +395,11 @@ export type CreateTransactionReview =
  * The user approves each kind separately: approving one never lets another
  * through without a prompt.
  */
-export type CrossProductSignatureKind = "Payload" | "Transaction" | "Raw" | "StatementProof";
+export type CrossProductSignatureKind =
+  | "Payload"
+  | "Transaction"
+  | "Raw"
+  | "StatementProof";
 
 /**
  * What the operating system currently says about a device capability.
@@ -364,17 +409,30 @@ export type CrossProductSignatureKind = "Payload" | "Transaction" | "Raw" | "Sta
  * and are combined rather than substituted: a capability is usable only when
  * the product holds a grant *and* the OS still allows it.
  */
-export type DevicePermissionStatus = "Granted" | "Denied" | "NotDetermined" | "NotApplicable";
+export type DevicePermissionStatus =
+  | "Granted"
+  | "Denied"
+  | "NotDetermined"
+  | "NotApplicable";
 
 /**
  * What the host did with a request to cover or uncover the expanded card face.
  */
-export type ExpandedCardFaceOutcome = "Applied" | "NotPresented" | "UserMoving" | "Unsupported";
+export type ExpandedCardFaceOutcome =
+  | "Applied"
+  | "NotPresented"
+  | "UserMoving"
+  | "Unsupported";
 
 /**
  * What the host did with a request to turn the expanded card.
  */
-export type ExpandedCardTurnOutcome = "Applied" | "NotPresented" | "UserMoving" | "Unsupported" | "NoBack";
+export type ExpandedCardTurnOutcome =
+  | "Applied"
+  | "NotPresented"
+  | "UserMoving"
+  | "Unsupported"
+  | "NoBack";
 
 /**
  * The chains a host builds as V5 general transactions. A chain not listed is
@@ -753,14 +811,29 @@ export type MediaBackendCommand =
    * indicator. Returns `Done`; does not attach/send tracks, create peers,
    * or publish committed state before `CommitOperation`.
    */
-  | { tag: "OpenSession"; value: { sessionId: MediaSessionId; operationId: MediaOperationId; tracks: MediaLocalTracks } }
+  | {
+      tag: "OpenSession";
+      value: {
+        sessionId: MediaSessionId;
+        operationId: MediaOperationId;
+        tracks: MediaLocalTracks;
+      };
+    }
   /**
    * Prepare replacement capture without attaching/sending the new tracks
    * or publishing committed state. Returns `Done`. A newer revision
    * supersedes uncommitted work; failed or cancelled acquisition preserves
    * the last committed intent until `CommitOperation`.
    */
-  | { tag: "SetTracks"; value: { sessionId: MediaSessionId; operationId: MediaOperationId; intentRevision: bigint; tracks: MediaLocalTracks } }
+  | {
+      tag: "SetTracks";
+      value: {
+        sessionId: MediaSessionId;
+        operationId: MediaOperationId;
+        intentRevision: bigint;
+        tracks: MediaLocalTracks;
+      };
+    }
   /**
    * Cancel pending picker/device work, drop prepared capture, and stop
    * late-acquired resources. The core dispatches this only if cancellation
@@ -776,24 +849,56 @@ export type MediaBackendCommand =
    * Create one participant's connection; local descriptions/candidates are
    * returned through the trusted event stream, never through product frames.
    */
-  | { tag: "CreatePeer"; value: { sessionId: MediaSessionId; participantId: MediaParticipantId; offerer: boolean } }
+  | {
+      tag: "CreatePeer";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        offerer: boolean;
+      };
+    }
   /**
    * Apply a description delivered by core-authenticated signaling.
    */
-  | { tag: "ApplyDescription"; value: { sessionId: MediaSessionId; participantId: MediaParticipantId; description: MediaDescription } }
+  | {
+      tag: "ApplyDescription";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        description: MediaDescription;
+      };
+    }
   /**
    * Apply a candidate delivered by core-authenticated signaling.
    */
-  | { tag: "AddIceCandidate"; value: { sessionId: MediaSessionId; participantId: MediaParticipantId; candidate: MediaIceCandidate } }
+  | {
+      tag: "AddIceCandidate";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        candidate: MediaIceCandidate;
+      };
+    }
   /**
    * Idempotently close and release one participant's connection.
    */
-  | { tag: "RemovePeer"; value: { sessionId: MediaSessionId; participantId: MediaParticipantId } }
+  | {
+      tag: "RemovePeer";
+      value: { sessionId: MediaSessionId; participantId: MediaParticipantId };
+    }
   /**
    * Atomically replace this session's pictures for the current viewport.
    * An empty list clears its surfaces; no product-readable frame is returned.
    */
-  | { tag: "SetSurfaces"; value: { sessionId: MediaSessionId; viewportRevision: bigint; layoutRevision: bigint; surfaces: Array<MediaSurface> } }
+  | {
+      tag: "SetSurfaces";
+      value: {
+        sessionId: MediaSessionId;
+        viewportRevision: bigint;
+        layoutRevision: bigint;
+        surfaces: Array<MediaSurface>;
+      };
+    }
   /**
    * Idempotently release every resource owned by this product runtime and
    * fence all late work so it cannot recreate capture, peers, or surfaces.
@@ -811,7 +916,10 @@ export type MediaBackendCommand =
    * has no stored decision. CancelOperation/CloseRuntime must dismiss it;
    * a late answer must never prepare capture or write a permission grant.
    */
-  | { tag: "RequestConsent"; value: { operationId: MediaOperationId; request: MediaConsentRequest } };
+  | {
+      tag: "RequestConsent";
+      value: { operationId: MediaOperationId; request: MediaConsentRequest };
+    };
 
 /**
  * Trusted events scoped to the product/runtime that opened the stream.
@@ -828,23 +936,58 @@ export type MediaBackendEvent =
   /**
    * Observed capture state, fenced by the accepted track intent revision.
    */
-  | { tag: "LocalStateChanged"; value: { sessionId: MediaSessionId; intentRevision: bigint; state: MediaLocalState } }
+  | {
+      tag: "LocalStateChanged";
+      value: {
+        sessionId: MediaSessionId;
+        intentRevision: bigint;
+        state: MediaLocalState;
+      };
+    }
   /**
    * Observed connectivity, not inferred media quality.
    */
-  | { tag: "PeerStateChanged"; value: { sessionId: MediaSessionId; participantId: MediaParticipantId; state: MediaBackendPeerState } }
+  | {
+      tag: "PeerStateChanged";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        state: MediaBackendPeerState;
+      };
+    }
   /**
    * Observed remote track availability.
    */
-  | { tag: "RemoteStateChanged"; value: { sessionId: MediaSessionId; participantId: MediaParticipantId; state: MediaRemoteState } }
+  | {
+      tag: "RemoteStateChanged";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        state: MediaRemoteState;
+      };
+    }
   /**
    * Locally generated description for authenticated signaling.
    */
-  | { tag: "Description"; value: { sessionId: MediaSessionId; participantId: MediaParticipantId; description: MediaDescription } }
+  | {
+      tag: "Description";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        description: MediaDescription;
+      };
+    }
   /**
    * Locally generated candidate for authenticated signaling.
    */
-  | { tag: "IceCandidate"; value: { sessionId: MediaSessionId; participantId: MediaParticipantId; candidate: MediaIceCandidate } }
+  | {
+      tag: "IceCandidate";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        candidate: MediaIceCandidate;
+      };
+    }
   /**
    * Trusted screen-stop control invalidated prior pending screen intent.
    */
@@ -857,12 +1000,23 @@ export type MediaBackendEvent =
    * End affected sessions without silently downgrading capture. Only an
    * explicit product-setting withdrawal changes the persisted core grant.
    */
-  | { tag: "PermissionRevoked"; value: { permission: MediaRevokedPermission; source: MediaRevocationSource } };
+  | {
+      tag: "PermissionRevoked";
+      value: {
+        permission: MediaRevokedPermission;
+        source: MediaRevocationSource;
+      };
+    };
 
 /**
  * Backend-observed connection state for one remote endpoint.
  */
-export type MediaBackendPeerState = "Connecting" | "Connected" | "Reconnecting" | "Failed" | "Closed";
+export type MediaBackendPeerState =
+  | "Connecting"
+  | "Connected"
+  | "Reconnecting"
+  | "Failed"
+  | "Closed";
 
 /**
  * Bounded result of a trusted backend command, without diagnostic strings.
@@ -1025,7 +1179,14 @@ export interface NativeChatPickedFile {
 /**
  * Sanitized failures. Never forward secret-bearing native exception descriptions.
  */
-export type NativeCoinageFailure = "Unavailable" | "InvalidRequest" | "InvalidSource" | "OperationConflict" | "OperationNotFound" | "InsufficientBalance" | "UserRejected";
+export type NativeCoinageFailure =
+  | "Unavailable"
+  | "InvalidRequest"
+  | "InvalidSource"
+  | "OperationConflict"
+  | "OperationNotFound"
+  | "InsufficientBalance"
+  | "UserRejected";
 
 /**
  * Host-private bearer material. Never return this through the product API or log it.
@@ -1062,7 +1223,10 @@ export type NativeCoinageOperation =
    * Called only after the authenticated Host durably accepts encrypted delivery.
    * Records transport acceptance; it is not the first durable native custody mark.
    */
-  | { tag: "CommitHandoff"; value: { productId: string; operationId: Uint8Array } }
+  | {
+      tag: "CommitHandoff";
+      value: { productId: string; operationId: Uint8Array };
+    }
   /**
    * Immutable public cards; do not initialize or claim an unrelated wallet.
    */
@@ -1070,15 +1234,24 @@ export type NativeCoinageOperation =
   /**
    * Accepted ids come from the Host's durable ciphertext custody ledger.
    */
-  | { tag: "PendingHandoffs"; value: { productId: string; acceptedOperations: Array<Uint8Array> } }
+  | {
+      tag: "PendingHandoffs";
+      value: { productId: string; acceptedOperations: Array<Uint8Array> };
+    }
   /**
    * Read an existing recoverable handoff without approval, selection or spending.
    */
-  | { tag: "ReadHandoff"; value: { productId: string; operationId: Uint8Array } }
+  | {
+      tag: "ReadHandoff";
+      value: { productId: string; operationId: Uint8Array };
+    }
   /**
    * Peer acknowledgment is not monetary settlement.
    */
-  | { tag: "NoteDelivery"; value: { productId: string; operationId: Uint8Array } }
+  | {
+      tag: "NoteDelivery";
+      value: { productId: string; operationId: Uint8Array };
+    }
   /**
    * Resume already-owned work only; never authorize a fresh debit.
    */
@@ -1087,7 +1260,15 @@ export type NativeCoinageOperation =
    * Persist source custody before returning. Only finalized credit is successful.
    * Reordered sources reuse the same id; changed minimum or overlapping custody conflicts.
    */
-  | { tag: "TopUp"; value: { productId: string; operationId: Uint8Array; minimumAmountRaw: string; secretKeys: Array<Uint8Array> } };
+  | {
+      tag: "TopUp";
+      value: {
+        productId: string;
+        operationId: Uint8Array;
+        minimumAmountRaw: string;
+        secretKeys: Array<Uint8Array>;
+      };
+    };
 
 /**
  * Immutable, Host-authenticated outgoing intent. No field is a product display hint.
@@ -1150,7 +1331,10 @@ export type NativeCoinageResponse =
   /**
    * Existing durable native preparation, or a terminal public payment.
    */
-  | { tag: "Prepared"; value: { payment: HostNativeChatPayment; memo?: NativeCoinageMemo } }
+  | {
+      tag: "Prepared";
+      value: { payment: HostNativeChatPayment; memo?: NativeCoinageMemo };
+    }
   /**
    * Product-scoped public payment cards, never a spendable balance.
    */
@@ -1288,7 +1472,10 @@ export type PermissionAuthorizationRequest =
    * product's accounts. It is held in memory only and ends when the product
    * execution closes.
    */
-  | { tag: "CrossProductSignature"; value: { targetProductId: ProductId; kind: CrossProductSignatureKind } }
+  | {
+      tag: "CrossProductSignature";
+      value: { targetProductId: ProductId; kind: CrossProductSignatureKind };
+    }
   /**
    * Wallet-held Chat identity authority, separate from product trust.
    */
@@ -1296,7 +1483,10 @@ export type PermissionAuthorizationRequest =
   /**
    * Consent to ensure existing Statement Store quota, not to increase it.
    */
-  | { tag: "StatementStoreAllowance"; value: { derivationIndex?: DerivationIndex } }
+  | {
+      tag: "StatementStoreAllowance";
+      value: { derivationIndex?: DerivationIndex };
+    }
   /**
    * Calling consent for the active authority-derived network and account.
    * An unscoped `Remote(Calling)` grant cannot authorize a call.
@@ -1309,7 +1499,10 @@ export type PermissionAuthorizationRequest =
  * `NotDetermined` means the core has no saved or one-use answer and will prompt the
  * host the next time the product requests this permission.
  */
-export type PermissionAuthorizationStatus = "NotDetermined" | "Denied" | "Authorized";
+export type PermissionAuthorizationStatus =
+  | "NotDetermined"
+  | "Denied"
+  | "Authorized";
 
 /**
  * User decision including how long an authorization should last.
@@ -1448,12 +1641,21 @@ export type SignPayloadReview =
   /**
    * Product-account signing request.
    */
-  | { tag: "Product"; value: { callingProductId?: ProductId; request: HostSignPayloadRequest } }
+  | {
+      tag: "Product";
+      value: { callingProductId?: ProductId; request: HostSignPayloadRequest };
+    }
   /**
    * Legacy-account signing request, which only the product's account at
    * index 0 may sign.
    */
-  | { tag: "LegacyAccount"; value: { account: ProductAccountId; request: HostSignPayloadWithLegacyAccountRequest } };
+  | {
+      tag: "LegacyAccount";
+      value: {
+        account: ProductAccountId;
+        request: HostSignPayloadWithLegacyAccountRequest;
+      };
+    };
 
 /**
  * Review shown before a sign-raw request is sent to the paired wallet.
@@ -1464,11 +1666,25 @@ export type SignRawReview =
   /**
    * Product-account raw signing request.
    */
-  | { tag: "Product"; value: { callingProductId?: ProductId; request: HostSignRawRequest; watermarked: boolean } }
+  | {
+      tag: "Product";
+      value: {
+        callingProductId?: ProductId;
+        request: HostSignRawRequest;
+        watermarked: boolean;
+      };
+    }
   /**
    * Legacy-account raw signing request.
    */
-  | { tag: "LegacyAccount"; value: { account: LegacySigningAccount; request: HostSignRawWithLegacyAccountRequest; watermarked: boolean } };
+  | {
+      tag: "LegacyAccount";
+      value: {
+        account: LegacySigningAccount;
+        request: HostSignRawWithLegacyAccountRequest;
+        watermarked: boolean;
+      };
+    };
 
 /**
  * Review shown before signing an RFC-0023 VRF transcript.
@@ -1532,7 +1748,10 @@ export type StoredPermissionRequest =
   /**
    * Execution-local approval for one signature kind.
    */
-  | { tag: "CrossProductSignature"; value: { target: string; kind: CrossProductSignatureKind } }
+  | {
+      tag: "CrossProductSignature";
+      value: { target: string; kind: CrossProductSignatureKind };
+    }
   /**
    * Consent for wallet-held Chat identity authority.
    */
@@ -1540,7 +1759,10 @@ export type StoredPermissionRequest =
   /**
    * Consent to ensure one Statement Store account's quota.
    */
-  | { tag: "StatementStoreAllowance"; value: { derivationIndex?: DerivationIndex } }
+  | {
+      tag: "StatementStoreAllowance";
+      value: { derivationIndex?: DerivationIndex };
+    }
   /**
    * Consent scoped to the authority's network and account.
    */
@@ -1618,35 +1840,76 @@ export type UserConfirmationReview =
 /**
  * Review shown before a product asks to access another product account.
  */
-export const AccountAccessReview: S.Codec<AccountAccessReview> = S.lazy((): S.Codec<AccountAccessReview> => S.Struct({requestingProductId: ProductId, targetProductId: ProductId}) as S.Codec<AccountAccessReview>);
+export const AccountAccessReview: S.Codec<AccountAccessReview> = S.lazy(
+  (): S.Codec<AccountAccessReview> =>
+    S.Struct({
+      requestingProductId: ProductId,
+      targetProductId: ProductId,
+    }) as S.Codec<AccountAccessReview>,
+);
 
 /**
  * Review shown before a product derives a contextual alias (RFC 0004).
  */
-export const AccountAliasReview: S.Codec<AccountAliasReview> = S.lazy((): S.Codec<AccountAliasReview> => S.Struct({callingProductId: ProductId, context: ProductProofContext, ringLocation: RingLocation}) as S.Codec<AccountAliasReview>);
+export const AccountAliasReview: S.Codec<AccountAliasReview> = S.lazy(
+  (): S.Codec<AccountAliasReview> =>
+    S.Struct({
+      callingProductId: ProductId,
+      context: ProductProofContext,
+      ringLocation: RingLocation,
+    }) as S.Codec<AccountAliasReview>,
+);
 
 /**
  * Auth/session lifecycle state the core projects for host UI. The core owns
  * every transition and emits states in order; hosts render the current state
  * and never derive auth UI from any other signal.
  */
-export const AuthState: S.Codec<AuthState> = S.lazy((): S.Codec<AuthState> => S.TaggedUnion({Disconnected: S._void, Pairing: S.Struct({deeplink: S.str}) as S.Codec<{ deeplink: string }>, Connected: SessionUiInfo, LoginFailed: S.Struct({kind: LoginFailureKind, reason: S.str}) as S.Codec<{ kind: LoginFailureKind; reason: string }>, Authenticating: S._void}));
+export const AuthState: S.Codec<AuthState> = S.lazy(
+  (): S.Codec<AuthState> =>
+    S.TaggedUnion({
+      Disconnected: S._void,
+      Pairing: S.Struct({ deeplink: S.str }) as S.Codec<{ deeplink: string }>,
+      Connected: SessionUiInfo,
+      LoginFailed: S.Struct({
+        kind: LoginFailureKind,
+        reason: S.str,
+      }) as S.Codec<{ kind: LoginFailureKind; reason: string }>,
+      Authenticating: S._void,
+    }),
+);
 
 /**
  * Immutable Calling consent resolved from the product's active authority.
  */
-export const CallingReview: S.Codec<CallingReview> = S.lazy((): S.Codec<CallingReview> => S.Struct({productId: ProductId, network: S.Bytes(32), account: S.Bytes(32)}) as S.Codec<CallingReview>);
+export const CallingReview: S.Codec<CallingReview> = S.lazy(
+  (): S.Codec<CallingReview> =>
+    S.Struct({
+      productId: ProductId,
+      network: S.Bytes(32),
+      account: S.Bytes(32),
+    }) as S.Codec<CallingReview>,
+);
 
 /**
  * A chain the host builds as V5 general transactions, and the transaction
  * extension pipeline it uses there.
  */
-export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy((): S.Codec<ChainExtensionVersion> => S.Struct({genesisHash: Bytes32, extensionVersion: S.u8}) as S.Codec<ChainExtensionVersion>);
+export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
+  (): S.Codec<ChainExtensionVersion> =>
+    S.Struct({
+      genesisHash: Bytes32,
+      extensionVersion: S.u8,
+    }) as S.Codec<ChainExtensionVersion>,
+);
 
 /**
  * Review shown before a product binds or uses wallet-held Chat identity authority.
  */
-export const ChatAuthorityReview: S.Codec<ChatAuthorityReview> = S.lazy((): S.Codec<ChatAuthorityReview> => S.Struct({productId: ProductId}) as S.Codec<ChatAuthorityReview>);
+export const ChatAuthorityReview: S.Codec<ChatAuthorityReview> = S.lazy(
+  (): S.Codec<ChatAuthorityReview> =>
+    S.Struct({ productId: ProductId }) as S.Codec<ChatAuthorityReview>,
+);
 
 /**
  * Core-owned host-private storage slots. Products never address these slots;
@@ -1655,17 +1918,152 @@ export const ChatAuthorityReview: S.Codec<ChatAuthorityReview> = S.lazy((): S.Co
  * Storage is host-local; `storage.md` records the current status quo:
  * <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/storage.md?plain=1#L1-L7>
  */
-export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy((): S.Codec<CoreStorageKey> => S.indexedTaggedUnion({AuthSession: [0, S._void] as const, PairingDeviceIdentity: [1, S._void] as const, PermissionAuthorization: [2, S.Struct({scope: S.str, request: StoredPermissionRequest}) as S.Codec<{ scope: string; request: StoredPermissionRequest }>] as const, AllowanceKeys: [3, S.Struct({sessionId: S.str}) as S.Codec<{ sessionId: string }>] as const, LastProcessedPairingStatement: [4, S._void] as const, AutoSigningKey: [5, S.Struct({productId: ProductId}) as S.Codec<{ productId: ProductId }>] as const, AutoSigningKeys: [6, S._void] as const, RingVrfRegistry: [7, S.Struct({rootPublicKey: S.Bytes(32)}) as S.Codec<{ rootPublicKey: Uint8Array }>] as const, StatementRenewalTargets: [8, S._void] as const, DeviceEncryptionKey: [9, S._void] as const, ProductSubtree: [10, S.Struct({sessionId: S.str, productId: ProductId}) as S.Codec<{ sessionId: string; productId: ProductId }>] as const, SsoResponderRequestLedger: [11, S.Struct({rootPublicKey: S.Bytes(32), peerStatementAccountId: S.Bytes(32), peerEncryptionPublicKey: S.Bytes(32)}) as S.Codec<{ rootPublicKey: Uint8Array; peerStatementAccountId: Uint8Array; peerEncryptionPublicKey: Uint8Array }>] as const, ProductManifest: [12, S.Struct({productLabel: S.str}) as S.Codec<{ productLabel: string }>] as const, MainPurseCoinage: [13, S.Struct({rootPublicKey: S.Bytes(32), genesisHash: S.Bytes(32)}) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>] as const, WorkerManifest: [14, S.Struct({productLabel: S.str}) as S.Codec<{ productLabel: string }>] as const, FundingSupport: [15, S._void] as const, AppManifest: [16, S.Struct({productLabel: S.str}) as S.Codec<{ productLabel: string }>] as const, StackRecord: [17, S.Struct({stackId: S.str}) as S.Codec<{ stackId: string }>] as const, NativeChatDevice: [23, S.Struct({rootPublicKey: S.Bytes(32), genesisHash: S.Bytes(32), productId: ProductId}) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array; productId: ProductId }>] as const, NativeChatFileChunk: [24, S.Struct({rootPublicKey: S.Bytes(32), genesisHash: S.Bytes(32), productId: ProductId, attachmentId: S.Bytes(32), chunkIndex: S.u32}) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array; productId: ProductId; attachmentId: Uint8Array; chunkIndex: number }>] as const, NativeChatProducts: [25, S.Struct({rootPublicKey: S.Bytes(32), genesisHash: S.Bytes(32)}) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>] as const}));
+export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
+  (): S.Codec<CoreStorageKey> =>
+    S.indexedTaggedUnion({
+      AuthSession: [0, S._void] as const,
+      PairingDeviceIdentity: [1, S._void] as const,
+      PermissionAuthorization: [
+        2,
+        S.Struct({
+          scope: S.str,
+          request: StoredPermissionRequest,
+        }) as S.Codec<{ scope: string; request: StoredPermissionRequest }>,
+      ] as const,
+      AllowanceKeys: [
+        3,
+        S.Struct({ sessionId: S.str }) as S.Codec<{ sessionId: string }>,
+      ] as const,
+      LastProcessedPairingStatement: [4, S._void] as const,
+      AutoSigningKey: [
+        5,
+        S.Struct({ productId: ProductId }) as S.Codec<{ productId: ProductId }>,
+      ] as const,
+      AutoSigningKeys: [6, S._void] as const,
+      RingVrfRegistry: [
+        7,
+        S.Struct({ rootPublicKey: S.Bytes(32) }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+        }>,
+      ] as const,
+      StatementRenewalTargets: [8, S._void] as const,
+      DeviceEncryptionKey: [9, S._void] as const,
+      ProductSubtree: [
+        10,
+        S.Struct({ sessionId: S.str, productId: ProductId }) as S.Codec<{
+          sessionId: string;
+          productId: ProductId;
+        }>,
+      ] as const,
+      SsoResponderRequestLedger: [
+        11,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          peerStatementAccountId: S.Bytes(32),
+          peerEncryptionPublicKey: S.Bytes(32),
+        }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+          peerStatementAccountId: Uint8Array;
+          peerEncryptionPublicKey: Uint8Array;
+        }>,
+      ] as const,
+      ProductManifest: [
+        12,
+        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
+      ] as const,
+      MainPurseCoinage: [
+        13,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+        }) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>,
+      ] as const,
+      WorkerManifest: [
+        14,
+        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
+      ] as const,
+      FundingSupport: [15, S._void] as const,
+      AppManifest: [
+        16,
+        S.Struct({ productLabel: S.str }) as S.Codec<{ productLabel: string }>,
+      ] as const,
+      StackRecord: [
+        17,
+        S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
+      ] as const,
+      NativeChatDevice: [
+        23,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+          productId: ProductId,
+        }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+          genesisHash: Uint8Array;
+          productId: ProductId;
+        }>,
+      ] as const,
+      NativeChatFileChunk: [
+        24,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+          productId: ProductId,
+          attachmentId: S.Bytes(32),
+          chunkIndex: S.u32,
+        }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+          genesisHash: Uint8Array;
+          productId: ProductId;
+          attachmentId: Uint8Array;
+          chunkIndex: number;
+        }>,
+      ] as const,
+      NativeChatProducts: [
+        25,
+        S.Struct({
+          rootPublicKey: S.Bytes(32),
+          genesisHash: S.Bytes(32),
+        }) as S.Codec<{ rootPublicKey: Uint8Array; genesisHash: Uint8Array }>,
+      ] as const,
+    }),
+);
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
  */
-export const CreateProofReview: S.Codec<CreateProofReview> = S.lazy((): S.Codec<CreateProofReview> => S.Struct({callingProductId: ProductId, context: ProductProofContext, ringLocation: RingLocation, message: S.Bytes()}) as S.Codec<CreateProofReview>);
+export const CreateProofReview: S.Codec<CreateProofReview> = S.lazy(
+  (): S.Codec<CreateProofReview> =>
+    S.Struct({
+      callingProductId: ProductId,
+      context: ProductProofContext,
+      ringLocation: RingLocation,
+      message: S.Bytes(),
+    }) as S.Codec<CreateProofReview>,
+);
 
 /**
  * Review shown before a transaction-creation request is sent to the paired wallet.
  */
-export const CreateTransactionReview: S.Codec<CreateTransactionReview> = S.lazy((): S.Codec<CreateTransactionReview> => S.TaggedUnion({Product: S.Struct({callingProductId: S.Option(ProductId), payload: ProductAccountTxPayload}) as S.Codec<{ callingProductId?: ProductId; payload: ProductAccountTxPayload }>, LegacyAccount: S.Struct({account: LegacySigningAccount, payload: LegacyAccountTxPayload}) as S.Codec<{ account: LegacySigningAccount; payload: LegacyAccountTxPayload }>}));
+export const CreateTransactionReview: S.Codec<CreateTransactionReview> = S.lazy(
+  (): S.Codec<CreateTransactionReview> =>
+    S.TaggedUnion({
+      Product: S.Struct({
+        callingProductId: S.Option(ProductId),
+        payload: ProductAccountTxPayload,
+      }) as S.Codec<{
+        callingProductId?: ProductId;
+        payload: ProductAccountTxPayload;
+      }>,
+      LegacyAccount: S.Struct({
+        account: LegacySigningAccount,
+        payload: LegacyAccountTxPayload,
+      }) as S.Codec<{
+        account: LegacySigningAccount;
+        payload: LegacyAccountTxPayload;
+      }>,
+    }),
+);
 
 /**
  * A kind of signature a product makes with another product's account.
@@ -1673,7 +2071,11 @@ export const CreateTransactionReview: S.Codec<CreateTransactionReview> = S.lazy(
  * The user approves each kind separately: approving one never lets another
  * through without a prompt.
  */
-export const CrossProductSignatureKind: S.Codec<CrossProductSignatureKind> = S.lazy((): S.Codec<CrossProductSignatureKind> => S.Status("Payload", "Transaction", "Raw", "StatementProof"));
+export const CrossProductSignatureKind: S.Codec<CrossProductSignatureKind> =
+  S.lazy(
+    (): S.Codec<CrossProductSignatureKind> =>
+      S.Status("Payload", "Transaction", "Raw", "StatementProof"),
+  );
 
 /**
  * What the operating system currently says about a device capability.
@@ -1683,58 +2085,125 @@ export const CrossProductSignatureKind: S.Codec<CrossProductSignatureKind> = S.l
  * and are combined rather than substituted: a capability is usable only when
  * the product holds a grant *and* the OS still allows it.
  */
-export const DevicePermissionStatus: S.Codec<DevicePermissionStatus> = S.lazy((): S.Codec<DevicePermissionStatus> => S.Status("Granted", "Denied", "NotDetermined", "NotApplicable"));
+export const DevicePermissionStatus: S.Codec<DevicePermissionStatus> = S.lazy(
+  (): S.Codec<DevicePermissionStatus> =>
+    S.Status("Granted", "Denied", "NotDetermined", "NotApplicable"),
+);
 
 /**
  * What the host did with a request to cover or uncover the expanded card face.
  */
-export const ExpandedCardFaceOutcome: S.Codec<ExpandedCardFaceOutcome> = S.lazy((): S.Codec<ExpandedCardFaceOutcome> => S.Status("Applied", "NotPresented", "UserMoving", "Unsupported"));
+export const ExpandedCardFaceOutcome: S.Codec<ExpandedCardFaceOutcome> = S.lazy(
+  (): S.Codec<ExpandedCardFaceOutcome> =>
+    S.Status("Applied", "NotPresented", "UserMoving", "Unsupported"),
+);
 
 /**
  * What the host did with a request to turn the expanded card.
  */
-export const ExpandedCardTurnOutcome: S.Codec<ExpandedCardTurnOutcome> = S.lazy((): S.Codec<ExpandedCardTurnOutcome> => S.Status("Applied", "NotPresented", "UserMoving", "Unsupported", "NoBack"));
+export const ExpandedCardTurnOutcome: S.Codec<ExpandedCardTurnOutcome> = S.lazy(
+  (): S.Codec<ExpandedCardTurnOutcome> =>
+    S.Status("Applied", "NotPresented", "UserMoving", "Unsupported", "NoBack"),
+);
 
 /**
  * The chains a host builds as V5 general transactions. A chain not listed is
  * built as V4.
  */
-export const ExtensionVersionMap: S.Codec<ExtensionVersionMap> = S.lazy((): S.Codec<ExtensionVersionMap> => S.Struct({chains: S.Vector(ChainExtensionVersion)}) as S.Codec<ExtensionVersionMap>);
+export const ExtensionVersionMap: S.Codec<ExtensionVersionMap> = S.lazy(
+  (): S.Codec<ExtensionVersionMap> =>
+    S.Struct({
+      chains: S.Vector(ChainExtensionVersion),
+    }) as S.Codec<ExtensionVersionMap>,
+);
 
 /**
  * Why an amount cannot go ahead.
  */
-export const FundingAmountIssue: S.Codec<FundingAmountIssue> = S.lazy((): S.Codec<FundingAmountIssue> => S.TaggedUnion({NotEnoughBalance: S._void, BelowMinimum: S.Struct({min: S.u128}) as S.Codec<{ min: bigint }>, AboveMaximum: S.Struct({max: S.u128}) as S.Codec<{ max: bigint }>}));
+export const FundingAmountIssue: S.Codec<FundingAmountIssue> = S.lazy(
+  (): S.Codec<FundingAmountIssue> =>
+    S.TaggedUnion({
+      NotEnoughBalance: S._void,
+      BelowMinimum: S.Struct({ min: S.u128 }) as S.Codec<{ min: bigint }>,
+      AboveMaximum: S.Struct({ max: S.u128 }) as S.Codec<{ max: bigint }>,
+    }),
+);
 
 /**
  * How the user left the funding overlay.
  */
-export const FundingPresentOutcome: S.Codec<FundingPresentOutcome> = S.lazy((): S.Codec<FundingPresentOutcome> => S.Status("Started", "Dismissed"));
+export const FundingPresentOutcome: S.Codec<FundingPresentOutcome> = S.lazy(
+  (): S.Codec<FundingPresentOutcome> => S.Status("Started", "Dismissed"),
+);
 
 /**
  * A funding session as the host overlay needs it to open on the right screen.
  */
-export const FundingPresentation: S.Codec<FundingPresentation> = S.lazy((): S.Codec<FundingPresentation> => S.Struct({intent: S.str, direction: FundingDirection, amount: S.Option(S.u128)}) as S.Codec<FundingPresentation>);
+export const FundingPresentation: S.Codec<FundingPresentation> = S.lazy(
+  (): S.Codec<FundingPresentation> =>
+    S.Struct({
+      intent: S.str,
+      direction: FundingDirection,
+      amount: S.Option(S.u128),
+    }) as S.Codec<FundingPresentation>,
+);
 
 /**
  * The providers' quotes for one ask, as the host draws its provider list.
  */
-export const FundingQuoteList: S.Codec<FundingQuoteList> = S.lazy((): S.Codec<FundingQuoteList> => S.Struct({requestId: S.u64, rows: S.Vector(FundingQuoteRow), best: S.Option(ProductId), refreshAtMs: S.u64, amount: S.u128, refusal: S.Option(FundingQuoteUnavailable), issue: S.Option(FundingAmountIssue), complete: S.bool}) as S.Codec<FundingQuoteList>);
+export const FundingQuoteList: S.Codec<FundingQuoteList> = S.lazy(
+  (): S.Codec<FundingQuoteList> =>
+    S.Struct({
+      requestId: S.u64,
+      rows: S.Vector(FundingQuoteRow),
+      best: S.Option(ProductId),
+      refreshAtMs: S.u64,
+      amount: S.u128,
+      refusal: S.Option(FundingQuoteUnavailable),
+      issue: S.Option(FundingAmountIssue),
+      complete: S.bool,
+    }) as S.Codec<FundingQuoteList>,
+);
 
 /**
  * One provider's place in the list a quote request fills in.
  */
-export const FundingQuoteRow: S.Codec<FundingQuoteRow> = S.lazy((): S.Codec<FundingQuoteRow> => S.Struct({providerId: ProductId, state: FundingQuoteState}) as S.Codec<FundingQuoteRow>);
+export const FundingQuoteRow: S.Codec<FundingQuoteRow> = S.lazy(
+  (): S.Codec<FundingQuoteRow> =>
+    S.Struct({
+      providerId: ProductId,
+      state: FundingQuoteState,
+    }) as S.Codec<FundingQuoteRow>,
+);
 
 /**
  * Where a provider's quote stands.
  */
-export const FundingQuoteState: S.Codec<FundingQuoteState> = S.lazy((): S.Codec<FundingQuoteState> => S.TaggedUnion({Pending: S._void, Quoted: S.Struct({quote: FundingQuote}) as S.Codec<{ quote: FundingQuote }>, Unavailable: S.Struct({reason: FundingQuoteUnavailable}) as S.Codec<{ reason: FundingQuoteUnavailable }>}));
+export const FundingQuoteState: S.Codec<FundingQuoteState> = S.lazy(
+  (): S.Codec<FundingQuoteState> =>
+    S.TaggedUnion({
+      Pending: S._void,
+      Quoted: S.Struct({ quote: FundingQuote }) as S.Codec<{
+        quote: FundingQuote;
+      }>,
+      Unavailable: S.Struct({ reason: FundingQuoteUnavailable }) as S.Codec<{
+        reason: FundingQuoteUnavailable;
+      }>,
+    }),
+);
 
 /**
  * Why a provider cannot be offered for an ask.
  */
-export const FundingQuoteUnavailable: S.Codec<FundingQuoteUnavailable> = S.lazy((): S.Codec<FundingQuoteUnavailable> => S.TaggedUnion({Refused: S.Struct({reason: FundingQuoteRefusal}) as S.Codec<{ reason: FundingQuoteRefusal }>, Timeout: S._void}));
+export const FundingQuoteUnavailable: S.Codec<FundingQuoteUnavailable> = S.lazy(
+  (): S.Codec<FundingQuoteUnavailable> =>
+    S.TaggedUnion({
+      Refused: S.Struct({ reason: FundingQuoteRefusal }) as S.Codec<{
+        reason: FundingQuoteRefusal;
+      }>,
+      Timeout: S._void,
+    }),
+);
 
 /**
  * Contact handles the core needs turned back into accounts, and the key they
@@ -1746,46 +2215,93 @@ export const FundingQuoteUnavailable: S.Codec<FundingQuoteUnavailable> = S.lazy(
  * handles up. The key differs per product and per session, so a host that
  * keeps the hashes keeps them per key.
  */
-export const HostContactLookup: S.Codec<HostContactLookup> = S.lazy((): S.Codec<HostContactLookup> => S.Struct({handleKey: Bytes32, handles: S.Vector(Bytes32)}) as S.Codec<HostContactLookup>);
+export const HostContactLookup: S.Codec<HostContactLookup> = S.lazy(
+  (): S.Codec<HostContactLookup> =>
+    S.Struct({
+      handleKey: Bytes32,
+      handles: S.Vector(Bytes32),
+    }) as S.Codec<HostContactLookup>,
+);
 
 /**
  * The host's answer to a `HostContactLookup`.
  *
  * A named wrapper because the callback emitter cannot return a bare `Vec`.
  */
-export const HostContactMatches: S.Codec<HostContactMatches> = S.lazy((): S.Codec<HostContactMatches> => S.Struct({accounts: S.Vector(S.Option(Bytes32))}) as S.Codec<HostContactMatches>);
+export const HostContactMatches: S.Codec<HostContactMatches> = S.lazy(
+  (): S.Codec<HostContactMatches> =>
+    S.Struct({
+      accounts: S.Vector(S.Option(Bytes32)),
+    }) as S.Codec<HostContactMatches>,
+);
 
 /**
  * How a host's contact picker ended.
  */
-export const HostContactPick: S.Codec<HostContactPick> = S.lazy((): S.Codec<HostContactPick> => S.TaggedUnion({Picked: S.Struct({account: Bytes32}) as S.Codec<{ account: Bytes32 }>, Dismissed: S._void, NoContacts: S._void, Unsupported: S._void}));
+export const HostContactPick: S.Codec<HostContactPick> = S.lazy(
+  (): S.Codec<HostContactPick> =>
+    S.TaggedUnion({
+      Picked: S.Struct({ account: Bytes32 }) as S.Codec<{ account: Bytes32 }>,
+      Dismissed: S._void,
+      NoContacts: S._void,
+      Unsupported: S._void,
+    }),
+);
 
 /**
  * The usernames a host lists for the game product.
  */
-export const HostContactUsernames: S.Codec<HostContactUsernames> = S.lazy((): S.Codec<HostContactUsernames> => S.TaggedUnion({Listed: S.Struct({usernames: S.Vector(S.str)}) as S.Codec<{ usernames: Array<string> }>, Unsupported: S._void}));
+export const HostContactUsernames: S.Codec<HostContactUsernames> = S.lazy(
+  (): S.Codec<HostContactUsernames> =>
+    S.TaggedUnion({
+      Listed: S.Struct({ usernames: S.Vector(S.str) }) as S.Codec<{
+        usernames: Array<string>;
+      }>,
+      Unsupported: S._void,
+    }),
+);
 
 /**
  * How the host's scanner ended.
  */
-export const HostScan: S.Codec<HostScan> = S.lazy((): S.Codec<HostScan> => S.TaggedUnion({Scanned: S.Struct({text: S.str, format: CodeFormat}) as S.Codec<{ text: string; format: CodeFormat }>, Dismissed: S._void, CameraUnavailable: S._void, NotVisible: S._void}));
+export const HostScan: S.Codec<HostScan> = S.lazy(
+  (): S.Codec<HostScan> =>
+    S.TaggedUnion({
+      Scanned: S.Struct({ text: S.str, format: CodeFormat }) as S.Codec<{
+        text: string;
+        format: CodeFormat;
+      }>,
+      Dismissed: S._void,
+      CameraUnavailable: S._void,
+      NotVisible: S._void,
+    }),
+);
 
 /**
  * Review shown before a product learns the user's primary identity.
  */
-export const IdentityDisclosureReview: S.Codec<IdentityDisclosureReview> = S.lazy((): S.Codec<IdentityDisclosureReview> => S.Struct({productId: ProductId}) as S.Codec<IdentityDisclosureReview>);
+export const IdentityDisclosureReview: S.Codec<IdentityDisclosureReview> =
+  S.lazy(
+    (): S.Codec<IdentityDisclosureReview> =>
+      S.Struct({ productId: ProductId }) as S.Codec<IdentityDisclosureReview>,
+  );
 
 /**
  * Account a legacy-account request resolved to, so a host knows the signer
  * without resolving the request's address itself.
  */
-export const LegacySigningAccount: S.Codec<LegacySigningAccount> = S.lazy((): S.Codec<LegacySigningAccount> => S.TaggedUnion({Identity: S._void, Product: ProductAccountId}));
+export const LegacySigningAccount: S.Codec<LegacySigningAccount> = S.lazy(
+  (): S.Codec<LegacySigningAccount> =>
+    S.TaggedUnion({ Identity: S._void, Product: ProductAccountId }),
+);
 
 /**
  * Why a login attempt failed, for hosts that need to act on the cause rather
  * than only display it.
  */
-export const LoginFailureKind: S.Codec<LoginFailureKind> = S.lazy((): S.Codec<LoginFailureKind> => S.Status("NoFreeAllowanceSlots", "Other"));
+export const LoginFailureKind: S.Codec<LoginFailureKind> = S.lazy(
+  (): S.Codec<LoginFailureKind> => S.Status("NoFreeAllowanceSlots", "Other"),
+);
 
 /**
  * Exact Host-resolved payment reviewed before debiting the user's main purse.
@@ -1793,7 +2309,20 @@ export const LoginFailureKind: S.Codec<LoginFailureKind> = S.lazy((): S.Codec<Lo
  * This review never grants a reusable spending permission. Chat authority and
  * automatic product signing do not authorize it.
  */
-export const MainPurseChatPaymentReview: S.Codec<MainPurseChatPaymentReview> = S.lazy((): S.Codec<MainPurseChatPaymentReview> => S.Struct({callingProductId: S.str, recipientIdentity: S.Bytes(32), recipientUsername: S.Option(S.str), amountCents: S.u64, maxDebitCents: S.u64, genesisHash: S.Bytes(32), coinageInstanceId: S.Option(S.u32), operationId: S.Bytes(32)}) as S.Codec<MainPurseChatPaymentReview>);
+export const MainPurseChatPaymentReview: S.Codec<MainPurseChatPaymentReview> =
+  S.lazy(
+    (): S.Codec<MainPurseChatPaymentReview> =>
+      S.Struct({
+        callingProductId: S.str,
+        recipientIdentity: S.Bytes(32),
+        recipientUsername: S.Option(S.str),
+        amountCents: S.u64,
+        maxDebitCents: S.u64,
+        genesisHash: S.Bytes(32),
+        coinageInstanceId: S.Option(S.u32),
+        operationId: S.Bytes(32),
+      }) as S.Codec<MainPurseChatPaymentReview>,
+  );
 
 /**
  * Complete backend availability and simultaneous live-resource limits.
@@ -1804,7 +2333,16 @@ export const MainPurseChatPaymentReview: S.Codec<MainPurseChatPaymentReview> = S
  * absence or user denial does not mean a facility is unimplemented. There are
  * deliberately no per-facility public support flags.
  */
-export const MediaBackendCapabilities: S.Codec<MediaBackendCapabilities> = S.lazy((): S.Codec<MediaBackendCapabilities> => S.Struct({supported: S.bool, maxSessions: S.u16, maxRemoteParticipants: S.u16, maxSurfacesPerSession: S.u16}) as S.Codec<MediaBackendCapabilities>);
+export const MediaBackendCapabilities: S.Codec<MediaBackendCapabilities> =
+  S.lazy(
+    (): S.Codec<MediaBackendCapabilities> =>
+      S.Struct({
+        supported: S.bool,
+        maxSessions: S.u16,
+        maxRemoteParticipants: S.u16,
+        maxSurfacesPerSession: S.u16,
+      }) as S.Codec<MediaBackendCapabilities>,
+  );
 
 /**
  * Trusted operations scoped by the method's product and runtime parameters.
@@ -1813,7 +2351,93 @@ export const MediaBackendCapabilities: S.Codec<MediaBackendCapabilities> = S.laz
  * backend must fence delayed callbacks and release capture obtained after an
  * operation was cancelled, superseded, or its session/runtime was closed.
  */
-export const MediaBackendCommand: S.Codec<MediaBackendCommand> = S.lazy((): S.Codec<MediaBackendCommand> => S.TaggedUnion({OpenSession: S.Struct({sessionId: MediaSessionId, operationId: MediaOperationId, tracks: MediaLocalTracks}) as S.Codec<{ sessionId: MediaSessionId; operationId: MediaOperationId; tracks: MediaLocalTracks }>, SetTracks: S.Struct({sessionId: MediaSessionId, operationId: MediaOperationId, intentRevision: S.u64, tracks: MediaLocalTracks}) as S.Codec<{ sessionId: MediaSessionId; operationId: MediaOperationId; intentRevision: bigint; tracks: MediaLocalTracks }>, CancelOperation: S.Struct({operationId: MediaOperationId}) as S.Codec<{ operationId: MediaOperationId }>, CloseSession: S.Struct({sessionId: MediaSessionId}) as S.Codec<{ sessionId: MediaSessionId }>, CreatePeer: S.Struct({sessionId: MediaSessionId, participantId: MediaParticipantId, offerer: S.bool}) as S.Codec<{ sessionId: MediaSessionId; participantId: MediaParticipantId; offerer: boolean }>, ApplyDescription: S.Struct({sessionId: MediaSessionId, participantId: MediaParticipantId, description: MediaDescription}) as S.Codec<{ sessionId: MediaSessionId; participantId: MediaParticipantId; description: MediaDescription }>, AddIceCandidate: S.Struct({sessionId: MediaSessionId, participantId: MediaParticipantId, candidate: MediaIceCandidate}) as S.Codec<{ sessionId: MediaSessionId; participantId: MediaParticipantId; candidate: MediaIceCandidate }>, RemovePeer: S.Struct({sessionId: MediaSessionId, participantId: MediaParticipantId}) as S.Codec<{ sessionId: MediaSessionId; participantId: MediaParticipantId }>, SetSurfaces: S.Struct({sessionId: MediaSessionId, viewportRevision: S.u64, layoutRevision: S.u64, surfaces: S.Vector(MediaSurface)}) as S.Codec<{ sessionId: MediaSessionId; viewportRevision: bigint; layoutRevision: bigint; surfaces: Array<MediaSurface> }>, CloseRuntime: S._void, CommitOperation: S.Struct({operationId: MediaOperationId}) as S.Codec<{ operationId: MediaOperationId }>, RequestConsent: S.Struct({operationId: MediaOperationId, request: MediaConsentRequest}) as S.Codec<{ operationId: MediaOperationId; request: MediaConsentRequest }>}));
+export const MediaBackendCommand: S.Codec<MediaBackendCommand> = S.lazy(
+  (): S.Codec<MediaBackendCommand> =>
+    S.TaggedUnion({
+      OpenSession: S.Struct({
+        sessionId: MediaSessionId,
+        operationId: MediaOperationId,
+        tracks: MediaLocalTracks,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        operationId: MediaOperationId;
+        tracks: MediaLocalTracks;
+      }>,
+      SetTracks: S.Struct({
+        sessionId: MediaSessionId,
+        operationId: MediaOperationId,
+        intentRevision: S.u64,
+        tracks: MediaLocalTracks,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        operationId: MediaOperationId;
+        intentRevision: bigint;
+        tracks: MediaLocalTracks;
+      }>,
+      CancelOperation: S.Struct({ operationId: MediaOperationId }) as S.Codec<{
+        operationId: MediaOperationId;
+      }>,
+      CloseSession: S.Struct({ sessionId: MediaSessionId }) as S.Codec<{
+        sessionId: MediaSessionId;
+      }>,
+      CreatePeer: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        offerer: S.bool,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        offerer: boolean;
+      }>,
+      ApplyDescription: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        description: MediaDescription,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        description: MediaDescription;
+      }>,
+      AddIceCandidate: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        candidate: MediaIceCandidate,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        candidate: MediaIceCandidate;
+      }>,
+      RemovePeer: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+      }>,
+      SetSurfaces: S.Struct({
+        sessionId: MediaSessionId,
+        viewportRevision: S.u64,
+        layoutRevision: S.u64,
+        surfaces: S.Vector(MediaSurface),
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        viewportRevision: bigint;
+        layoutRevision: bigint;
+        surfaces: Array<MediaSurface>;
+      }>,
+      CloseRuntime: S._void,
+      CommitOperation: S.Struct({ operationId: MediaOperationId }) as S.Codec<{
+        operationId: MediaOperationId;
+      }>,
+      RequestConsent: S.Struct({
+        operationId: MediaOperationId,
+        request: MediaConsentRequest,
+      }) as S.Codec<{
+        operationId: MediaOperationId;
+        request: MediaConsentRequest;
+      }>,
+    }),
+);
 
 /**
  * Trusted events scoped to the product/runtime that opened the stream.
@@ -1822,122 +2446,428 @@ export const MediaBackendCommand: S.Codec<MediaBackendCommand> = S.lazy((): S.Co
  * and candidates go exclusively to core-authenticated signaling; they must
  * never become product events, error diagnostics, or product debug logs.
  */
-export const MediaBackendEvent: S.Codec<MediaBackendEvent> = S.lazy((): S.Codec<MediaBackendEvent> => S.TaggedUnion({ViewportChanged: S.Struct({viewport: S.Option(MediaViewport)}) as S.Codec<{ viewport?: MediaViewport }>, LocalStateChanged: S.Struct({sessionId: MediaSessionId, intentRevision: S.u64, state: MediaLocalState}) as S.Codec<{ sessionId: MediaSessionId; intentRevision: bigint; state: MediaLocalState }>, PeerStateChanged: S.Struct({sessionId: MediaSessionId, participantId: MediaParticipantId, state: MediaBackendPeerState}) as S.Codec<{ sessionId: MediaSessionId; participantId: MediaParticipantId; state: MediaBackendPeerState }>, RemoteStateChanged: S.Struct({sessionId: MediaSessionId, participantId: MediaParticipantId, state: MediaRemoteState}) as S.Codec<{ sessionId: MediaSessionId; participantId: MediaParticipantId; state: MediaRemoteState }>, Description: S.Struct({sessionId: MediaSessionId, participantId: MediaParticipantId, description: MediaDescription}) as S.Codec<{ sessionId: MediaSessionId; participantId: MediaParticipantId; description: MediaDescription }>, IceCandidate: S.Struct({sessionId: MediaSessionId, participantId: MediaParticipantId, candidate: MediaIceCandidate}) as S.Codec<{ sessionId: MediaSessionId; participantId: MediaParticipantId; candidate: MediaIceCandidate }>, ScreenStopped: S.Struct({sessionId: MediaSessionId}) as S.Codec<{ sessionId: MediaSessionId }>, HostEnded: S.Struct({sessionId: MediaSessionId}) as S.Codec<{ sessionId: MediaSessionId }>, PermissionRevoked: S.Struct({permission: MediaRevokedPermission, source: MediaRevocationSource}) as S.Codec<{ permission: MediaRevokedPermission; source: MediaRevocationSource }>}));
+export const MediaBackendEvent: S.Codec<MediaBackendEvent> = S.lazy(
+  (): S.Codec<MediaBackendEvent> =>
+    S.TaggedUnion({
+      ViewportChanged: S.Struct({
+        viewport: S.Option(MediaViewport),
+      }) as S.Codec<{ viewport?: MediaViewport }>,
+      LocalStateChanged: S.Struct({
+        sessionId: MediaSessionId,
+        intentRevision: S.u64,
+        state: MediaLocalState,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        intentRevision: bigint;
+        state: MediaLocalState;
+      }>,
+      PeerStateChanged: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        state: MediaBackendPeerState,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        state: MediaBackendPeerState;
+      }>,
+      RemoteStateChanged: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        state: MediaRemoteState,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        state: MediaRemoteState;
+      }>,
+      Description: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        description: MediaDescription,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        description: MediaDescription;
+      }>,
+      IceCandidate: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        candidate: MediaIceCandidate,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        candidate: MediaIceCandidate;
+      }>,
+      ScreenStopped: S.Struct({ sessionId: MediaSessionId }) as S.Codec<{
+        sessionId: MediaSessionId;
+      }>,
+      HostEnded: S.Struct({ sessionId: MediaSessionId }) as S.Codec<{
+        sessionId: MediaSessionId;
+      }>,
+      PermissionRevoked: S.Struct({
+        permission: MediaRevokedPermission,
+        source: MediaRevocationSource,
+      }) as S.Codec<{
+        permission: MediaRevokedPermission;
+        source: MediaRevocationSource;
+      }>,
+    }),
+);
 
 /**
  * Backend-observed connection state for one remote endpoint.
  */
-export const MediaBackendPeerState: S.Codec<MediaBackendPeerState> = S.lazy((): S.Codec<MediaBackendPeerState> => S.Status("Connecting", "Connected", "Reconnecting", "Failed", "Closed"));
+export const MediaBackendPeerState: S.Codec<MediaBackendPeerState> = S.lazy(
+  (): S.Codec<MediaBackendPeerState> =>
+    S.Status("Connecting", "Connected", "Reconnecting", "Failed", "Closed"),
+);
 
 /**
  * Bounded result of a trusted backend command, without diagnostic strings.
  */
-export const MediaBackendResponse: S.Codec<MediaBackendResponse> = S.lazy((): S.Codec<MediaBackendResponse> => S.TaggedUnion({Done: S._void, LocalState: S.Struct({state: MediaLocalState}) as S.Codec<{ state: MediaLocalState }>, Rejected: S.Struct({failure: MediaOperationFailure}) as S.Codec<{ failure: MediaOperationFailure }>, Consent: S.Struct({granted: S.bool}) as S.Codec<{ granted: boolean }>}));
+export const MediaBackendResponse: S.Codec<MediaBackendResponse> = S.lazy(
+  (): S.Codec<MediaBackendResponse> =>
+    S.TaggedUnion({
+      Done: S._void,
+      LocalState: S.Struct({ state: MediaLocalState }) as S.Codec<{
+        state: MediaLocalState;
+      }>,
+      Rejected: S.Struct({ failure: MediaOperationFailure }) as S.Codec<{
+        failure: MediaOperationFailure;
+      }>,
+      Consent: S.Struct({ granted: S.bool }) as S.Codec<{ granted: boolean }>,
+    }),
+);
 
 /**
  * User decision presented by trusted host UI for one cancellable operation.
  * The core alone reads and persists grants; these prompts never delegate
  * browser capture permission or media objects into the product realm.
  */
-export const MediaConsentRequest: S.Codec<MediaConsentRequest> = S.lazy((): S.Codec<MediaConsentRequest> => S.TaggedUnion({Calling: S.Struct({network: S.Bytes(32), account: S.Bytes(32)}) as S.Codec<{ network: Uint8Array; account: Uint8Array }>, Microphone: S._void, Camera: S._void}));
+export const MediaConsentRequest: S.Codec<MediaConsentRequest> = S.lazy(
+  (): S.Codec<MediaConsentRequest> =>
+    S.TaggedUnion({
+      Calling: S.Struct({
+        network: S.Bytes(32),
+        account: S.Bytes(32),
+      }) as S.Codec<{ network: Uint8Array; account: Uint8Array }>,
+      Microphone: S._void,
+      Camera: S._void,
+    }),
+);
 
 /**
  * Host-only session description; Debug never includes SDP.
  */
-export const MediaDescription: S.Codec<MediaDescription> = S.lazy((): S.Codec<MediaDescription> => S.Struct({kind: MediaDescriptionKind, sdp: S.str}) as S.Codec<MediaDescription>);
+export const MediaDescription: S.Codec<MediaDescription> = S.lazy(
+  (): S.Codec<MediaDescription> =>
+    S.Struct({
+      kind: MediaDescriptionKind,
+      sdp: S.str,
+    }) as S.Codec<MediaDescription>,
+);
 
 /**
  * Negotiation role of a host-only description.
  */
-export const MediaDescriptionKind: S.Codec<MediaDescriptionKind> = S.lazy((): S.Codec<MediaDescriptionKind> => S.Status("Offer", "Answer"));
+export const MediaDescriptionKind: S.Codec<MediaDescriptionKind> = S.lazy(
+  (): S.Codec<MediaDescriptionKind> => S.Status("Offer", "Answer"),
+);
 
 /**
  * Host-only ICE candidate; Debug never includes candidate or media-ID strings.
  */
-export const MediaIceCandidate: S.Codec<MediaIceCandidate> = S.lazy((): S.Codec<MediaIceCandidate> => S.Struct({candidate: S.str, mid: S.Option(S.str), mlineIndex: S.Option(S.u16)}) as S.Codec<MediaIceCandidate>);
+export const MediaIceCandidate: S.Codec<MediaIceCandidate> = S.lazy(
+  (): S.Codec<MediaIceCandidate> =>
+    S.Struct({
+      candidate: S.str,
+      mid: S.Option(S.str),
+      mlineIndex: S.Option(S.u16),
+    }) as S.Codec<MediaIceCandidate>,
+);
 
 /**
  * OS gating must not overwrite a separately remembered product decision.
  */
-export const MediaRevocationSource: S.Codec<MediaRevocationSource> = S.lazy((): S.Codec<MediaRevocationSource> => S.Status("Product", "OperatingSystem"));
+export const MediaRevocationSource: S.Codec<MediaRevocationSource> = S.lazy(
+  (): S.Codec<MediaRevocationSource> => S.Status("Product", "OperatingSystem"),
+);
 
 /**
  * Revocation observations; screen stopping is not a permission revocation.
  */
-export const MediaRevokedPermission: S.Codec<MediaRevokedPermission> = S.lazy((): S.Codec<MediaRevokedPermission> => S.Status("Calling", "Microphone", "Camera"));
+export const MediaRevokedPermission: S.Codec<MediaRevokedPermission> = S.lazy(
+  (): S.Codec<MediaRevokedPermission> =>
+    S.Status("Calling", "Microphone", "Camera"),
+);
 
 /**
  * Trusted context for exporting a verified native Chat attachment.
  */
-export const NativeChatFileExportRequest: S.Codec<NativeChatFileExportRequest> = S.lazy((): S.Codec<NativeChatFileExportRequest> => S.Struct({productId: S.str, peerIdentity: S.Bytes(32), peerUsername: S.Option(S.str), metadata: HostNativeChatAttachmentMetadata}) as S.Codec<NativeChatFileExportRequest>);
+export const NativeChatFileExportRequest: S.Codec<NativeChatFileExportRequest> =
+  S.lazy(
+    (): S.Codec<NativeChatFileExportRequest> =>
+      S.Struct({
+        productId: S.str,
+        peerIdentity: S.Bytes(32),
+        peerUsername: S.Option(S.str),
+        metadata: HostNativeChatAttachmentMetadata,
+      }) as S.Codec<NativeChatFileExportRequest>,
+  );
 
 /**
  * Trusted native Chat selection context; never passed to a product.
  */
-export const NativeChatFilePickRequest: S.Codec<NativeChatFilePickRequest> = S.lazy((): S.Codec<NativeChatFilePickRequest> => S.Struct({productId: S.str, peerIdentity: S.Bytes(32), peerUsername: S.Option(S.str), maxFiles: S.u32}) as S.Codec<NativeChatFilePickRequest>);
+export const NativeChatFilePickRequest: S.Codec<NativeChatFilePickRequest> =
+  S.lazy(
+    (): S.Codec<NativeChatFilePickRequest> =>
+      S.Struct({
+        productId: S.str,
+        peerIdentity: S.Bytes(32),
+        peerUsername: S.Option(S.str),
+        maxFiles: S.u32,
+      }) as S.Codec<NativeChatFilePickRequest>,
+  );
 
 /**
  * Immutable Host-owned source and metadata derived from its actual bytes.
  */
-export const NativeChatPickedFile: S.Codec<NativeChatPickedFile> = S.lazy((): S.Codec<NativeChatPickedFile> => S.Struct({sourceId: S.str, metadata: HostNativeChatAttachmentMetadata}) as S.Codec<NativeChatPickedFile>);
+export const NativeChatPickedFile: S.Codec<NativeChatPickedFile> = S.lazy(
+  (): S.Codec<NativeChatPickedFile> =>
+    S.Struct({
+      sourceId: S.str,
+      metadata: HostNativeChatAttachmentMetadata,
+    }) as S.Codec<NativeChatPickedFile>,
+);
 
 /**
  * Sanitized failures. Never forward secret-bearing native exception descriptions.
  */
-export const NativeCoinageFailure: S.Codec<NativeCoinageFailure> = S.lazy((): S.Codec<NativeCoinageFailure> => S.Status("Unavailable", "InvalidRequest", "InvalidSource", "OperationConflict", "OperationNotFound", "InsufficientBalance", "UserRejected"));
+export const NativeCoinageFailure: S.Codec<NativeCoinageFailure> = S.lazy(
+  (): S.Codec<NativeCoinageFailure> =>
+    S.Status(
+      "Unavailable",
+      "InvalidRequest",
+      "InvalidSource",
+      "OperationConflict",
+      "OperationNotFound",
+      "InsufficientBalance",
+      "UserRejected",
+    ),
+);
 
 /**
  * Host-private bearer material. Never return this through the product API or log it.
  * Raw amounts are canonical unsigned decimal u128 strings, avoiding FFI truncation.
  */
-export const NativeCoinageMemo: S.Codec<NativeCoinageMemo> = S.lazy((): S.Codec<NativeCoinageMemo> => S.Struct({secretKeys: S.Vector(S.Bytes()), totalValueRaw: S.str}) as S.Codec<NativeCoinageMemo>);
+export const NativeCoinageMemo: S.Codec<NativeCoinageMemo> = S.lazy(
+  (): S.Codec<NativeCoinageMemo> =>
+    S.Struct({
+      secretKeys: S.Vector(S.Bytes()),
+      totalValueRaw: S.str,
+    }) as S.Codec<NativeCoinageMemo>,
+);
 
 /**
  * Durable native-wallet operations, not an alternative inventory ledger.
  */
-export const NativeCoinageOperation: S.Codec<NativeCoinageOperation> = S.lazy((): S.Codec<NativeCoinageOperation> => S.TaggedUnion({Denomination: S._void, PreparePayment: S.Struct({intent: NativeCoinagePaymentIntent}) as S.Codec<{ intent: NativeCoinagePaymentIntent }>, CommitHandoff: S.Struct({productId: S.str, operationId: S.Bytes(32)}) as S.Codec<{ productId: string; operationId: Uint8Array }>, Views: S.Struct({productId: S.str}) as S.Codec<{ productId: string }>, PendingHandoffs: S.Struct({productId: S.str, acceptedOperations: S.Vector(S.Bytes(32))}) as S.Codec<{ productId: string; acceptedOperations: Array<Uint8Array> }>, ReadHandoff: S.Struct({productId: S.str, operationId: S.Bytes(32)}) as S.Codec<{ productId: string; operationId: Uint8Array }>, NoteDelivery: S.Struct({productId: S.str, operationId: S.Bytes(32)}) as S.Codec<{ productId: string; operationId: Uint8Array }>, Reconcile: S._void, TopUp: S.Struct({productId: S.str, operationId: S.Bytes(32), minimumAmountRaw: S.str, secretKeys: S.Vector(S.Bytes())}) as S.Codec<{ productId: string; operationId: Uint8Array; minimumAmountRaw: string; secretKeys: Array<Uint8Array> }>}));
+export const NativeCoinageOperation: S.Codec<NativeCoinageOperation> = S.lazy(
+  (): S.Codec<NativeCoinageOperation> =>
+    S.TaggedUnion({
+      Denomination: S._void,
+      PreparePayment: S.Struct({
+        intent: NativeCoinagePaymentIntent,
+      }) as S.Codec<{ intent: NativeCoinagePaymentIntent }>,
+      CommitHandoff: S.Struct({
+        productId: S.str,
+        operationId: S.Bytes(32),
+      }) as S.Codec<{ productId: string; operationId: Uint8Array }>,
+      Views: S.Struct({ productId: S.str }) as S.Codec<{ productId: string }>,
+      PendingHandoffs: S.Struct({
+        productId: S.str,
+        acceptedOperations: S.Vector(S.Bytes(32)),
+      }) as S.Codec<{
+        productId: string;
+        acceptedOperations: Array<Uint8Array>;
+      }>,
+      ReadHandoff: S.Struct({
+        productId: S.str,
+        operationId: S.Bytes(32),
+      }) as S.Codec<{ productId: string; operationId: Uint8Array }>,
+      NoteDelivery: S.Struct({
+        productId: S.str,
+        operationId: S.Bytes(32),
+      }) as S.Codec<{ productId: string; operationId: Uint8Array }>,
+      Reconcile: S._void,
+      TopUp: S.Struct({
+        productId: S.str,
+        operationId: S.Bytes(32),
+        minimumAmountRaw: S.str,
+        secretKeys: S.Vector(S.Bytes()),
+      }) as S.Codec<{
+        productId: string;
+        operationId: Uint8Array;
+        minimumAmountRaw: string;
+        secretKeys: Array<Uint8Array>;
+      }>,
+    }),
+);
 
 /**
  * Immutable, Host-authenticated outgoing intent. No field is a product display hint.
  */
-export const NativeCoinagePaymentIntent: S.Codec<NativeCoinagePaymentIntent> = S.lazy((): S.Codec<NativeCoinagePaymentIntent> => S.Struct({operationId: S.Bytes(32), productId: S.str, requestId: S.str, peerIdentity: S.Bytes(32), recipientUsername: S.Option(S.str), amountCents: S.u64}) as S.Codec<NativeCoinagePaymentIntent>);
+export const NativeCoinagePaymentIntent: S.Codec<NativeCoinagePaymentIntent> =
+  S.lazy(
+    (): S.Codec<NativeCoinagePaymentIntent> =>
+      S.Struct({
+        operationId: S.Bytes(32),
+        productId: S.str,
+        requestId: S.str,
+        peerIdentity: S.Bytes(32),
+        recipientUsername: S.Option(S.str),
+        amountCents: S.u64,
+      }) as S.Codec<NativeCoinagePaymentIntent>,
+  );
 
 /**
  * One native operation with the immutable wallet/network scope to authenticate.
  */
-export const NativeCoinageRequest: S.Codec<NativeCoinageRequest> = S.lazy((): S.Codec<NativeCoinageRequest> => S.Struct({scope: NativeCoinageScope, operation: NativeCoinageOperation}) as S.Codec<NativeCoinageRequest>);
+export const NativeCoinageRequest: S.Codec<NativeCoinageRequest> = S.lazy(
+  (): S.Codec<NativeCoinageRequest> =>
+    S.Struct({
+      scope: NativeCoinageScope,
+      operation: NativeCoinageOperation,
+    }) as S.Codec<NativeCoinageRequest>,
+);
 
 /**
  * Typed native results. Only the trusted Host may consume a Prepared memo.
  */
-export const NativeCoinageResponse: S.Codec<NativeCoinageResponse> = S.lazy((): S.Codec<NativeCoinageResponse> => S.TaggedUnion({Denomination: S.Struct({centsUnitRaw: S.str}) as S.Codec<{ centsUnitRaw: string }>, Prepared: S.Struct({payment: HostNativeChatPayment, memo: S.Option(NativeCoinageMemo)}) as S.Codec<{ payment: HostNativeChatPayment; memo?: NativeCoinageMemo }>, Payments: S.Struct({payments: S.Vector(HostNativeChatPayment)}) as S.Codec<{ payments: Array<HostNativeChatPayment> }>, TopUp: S.Struct({outcome: NativeCoinageTopUpOutcome}) as S.Codec<{ outcome: NativeCoinageTopUpOutcome }>, Done: S._void, Failed: S.Struct({reason: NativeCoinageFailure}) as S.Codec<{ reason: NativeCoinageFailure }>}));
+export const NativeCoinageResponse: S.Codec<NativeCoinageResponse> = S.lazy(
+  (): S.Codec<NativeCoinageResponse> =>
+    S.TaggedUnion({
+      Denomination: S.Struct({ centsUnitRaw: S.str }) as S.Codec<{
+        centsUnitRaw: string;
+      }>,
+      Prepared: S.Struct({
+        payment: HostNativeChatPayment,
+        memo: S.Option(NativeCoinageMemo),
+      }) as S.Codec<{
+        payment: HostNativeChatPayment;
+        memo?: NativeCoinageMemo;
+      }>,
+      Payments: S.Struct({
+        payments: S.Vector(HostNativeChatPayment),
+      }) as S.Codec<{ payments: Array<HostNativeChatPayment> }>,
+      TopUp: S.Struct({ outcome: NativeCoinageTopUpOutcome }) as S.Codec<{
+        outcome: NativeCoinageTopUpOutcome;
+      }>,
+      Done: S._void,
+      Failed: S.Struct({ reason: NativeCoinageFailure }) as S.Codec<{
+        reason: NativeCoinageFailure;
+      }>,
+    }),
+);
 
 /**
  * Wallet and asset binding checked by the native service before every operation.
  */
-export const NativeCoinageScope: S.Codec<NativeCoinageScope> = S.lazy((): S.Codec<NativeCoinageScope> => S.Struct({rootPublicKey: S.Bytes(32), genesisHash: S.Bytes(32), coinageInstanceId: S.Option(S.u32)}) as S.Codec<NativeCoinageScope>);
+export const NativeCoinageScope: S.Codec<NativeCoinageScope> = S.lazy(
+  (): S.Codec<NativeCoinageScope> =>
+    S.Struct({
+      rootPublicKey: S.Bytes(32),
+      genesisHash: S.Bytes(32),
+      coinageInstanceId: S.Option(S.u32),
+    }) as S.Codec<NativeCoinageScope>,
+);
 
 /**
  * Incoming settlement result; acceptance and best-head observations are not finality.
  */
-export const NativeCoinageTopUpOutcome: S.Codec<NativeCoinageTopUpOutcome> = S.lazy((): S.Codec<NativeCoinageTopUpOutcome> => S.TaggedUnion({Cleared: S._void, Partial: S.Struct({creditedAmountRaw: S.str}) as S.Codec<{ creditedAmountRaw: string }>, Pending: S._void, NotClaimed: S._void}));
+export const NativeCoinageTopUpOutcome: S.Codec<NativeCoinageTopUpOutcome> =
+  S.lazy(
+    (): S.Codec<NativeCoinageTopUpOutcome> =>
+      S.TaggedUnion({
+        Cleared: S._void,
+        Partial: S.Struct({ creditedAmountRaw: S.str }) as S.Codec<{
+          creditedAmountRaw: string;
+        }>,
+        Pending: S._void,
+        NotClaimed: S._void,
+      }),
+  );
 
 /**
  * Where items drained from a purse go.
  */
-export const NftPurseDrainDestination: S.Codec<NftPurseDrainDestination> = S.lazy((): S.Codec<NftPurseDrainDestination> => S.TaggedUnion({Purse: S.Struct({purse: S.u32}) as S.Codec<{ purse: number }>, ExternalKey: S.Struct({key: Bytes32}) as S.Codec<{ key: Bytes32 }>, Cheque: S._void, Refund: S._void}));
+export const NftPurseDrainDestination: S.Codec<NftPurseDrainDestination> =
+  S.lazy(
+    (): S.Codec<NftPurseDrainDestination> =>
+      S.TaggedUnion({
+        Purse: S.Struct({ purse: S.u32 }) as S.Codec<{ purse: number }>,
+        ExternalKey: S.Struct({ key: Bytes32 }) as S.Codec<{ key: Bytes32 }>,
+        Cheque: S._void,
+        Refund: S._void,
+      }),
+  );
 
 /**
  * Review shown before a product moves items out of an NFT purse it does
  * not own: Root's, or another product's.
  */
-export const NftPurseDrainReview: S.Codec<NftPurseDrainReview> = S.lazy((): S.Codec<NftPurseDrainReview> => S.Struct({callingProductId: ProductId, fromPurse: S.u32, owner: NftPurseOwner, itemCount: S.u32, destination: NftPurseDrainDestination}) as S.Codec<NftPurseDrainReview>);
+export const NftPurseDrainReview: S.Codec<NftPurseDrainReview> = S.lazy(
+  (): S.Codec<NftPurseDrainReview> =>
+    S.Struct({
+      callingProductId: ProductId,
+      fromPurse: S.u32,
+      owner: NftPurseOwner,
+      itemCount: S.u32,
+      destination: NftPurseDrainDestination,
+    }) as S.Codec<NftPurseDrainReview>,
+);
 
 /**
  * Permission request whose authorization status can be inspected or updated
  * by host administration UI.
  */
-export const PermissionAuthorizationRequest: S.Codec<PermissionAuthorizationRequest> = S.lazy((): S.Codec<PermissionAuthorizationRequest> => S.indexedTaggedUnion({Device: [0, HostDevicePermissionRequest] as const, Remote: [1, RemotePermissionRequest] as const, IdentityDisclosure: [2, S._void] as const, AccountAccess: [3, S.Struct({targetProductId: ProductId}) as S.Codec<{ targetProductId: ProductId }>] as const, CrossProductSignature: [4, S.Struct({targetProductId: ProductId, kind: CrossProductSignatureKind}) as S.Codec<{ targetProductId: ProductId; kind: CrossProductSignatureKind }>] as const, ChatAuthority: [9, S._void] as const, StatementStoreAllowance: [5, S.Struct({derivationIndex: S.Option(DerivationIndex)}) as S.Codec<{ derivationIndex?: DerivationIndex }>] as const, Calling: [7, S.Struct({network: S.Bytes(32), account: S.Bytes(32)}) as S.Codec<{ network: Uint8Array; account: Uint8Array }>] as const}));
+export const PermissionAuthorizationRequest: S.Codec<PermissionAuthorizationRequest> =
+  S.lazy(
+    (): S.Codec<PermissionAuthorizationRequest> =>
+      S.indexedTaggedUnion({
+        Device: [0, HostDevicePermissionRequest] as const,
+        Remote: [1, RemotePermissionRequest] as const,
+        IdentityDisclosure: [2, S._void] as const,
+        AccountAccess: [
+          3,
+          S.Struct({ targetProductId: ProductId }) as S.Codec<{
+            targetProductId: ProductId;
+          }>,
+        ] as const,
+        CrossProductSignature: [
+          4,
+          S.Struct({
+            targetProductId: ProductId,
+            kind: CrossProductSignatureKind,
+          }) as S.Codec<{
+            targetProductId: ProductId;
+            kind: CrossProductSignatureKind;
+          }>,
+        ] as const,
+        ChatAuthority: [9, S._void] as const,
+        StatementStoreAllowance: [
+          5,
+          S.Struct({ derivationIndex: S.Option(DerivationIndex) }) as S.Codec<{
+            derivationIndex?: DerivationIndex;
+          }>,
+        ] as const,
+        Calling: [
+          7,
+          S.Struct({ network: S.Bytes(32), account: S.Bytes(32) }) as S.Codec<{
+            network: Uint8Array;
+            account: Uint8Array;
+          }>,
+        ] as const,
+      }),
+  );
 
 /**
  * Authorization status for a permission request.
@@ -1945,17 +2875,27 @@ export const PermissionAuthorizationRequest: S.Codec<PermissionAuthorizationRequ
  * `NotDetermined` means the core has no saved or one-use answer and will prompt the
  * host the next time the product requests this permission.
  */
-export const PermissionAuthorizationStatus: S.Codec<PermissionAuthorizationStatus> = S.lazy((): S.Codec<PermissionAuthorizationStatus> => S.Status("NotDetermined", "Denied", "Authorized"));
+export const PermissionAuthorizationStatus: S.Codec<PermissionAuthorizationStatus> =
+  S.lazy(
+    (): S.Codec<PermissionAuthorizationStatus> =>
+      S.Status("NotDetermined", "Denied", "Authorized"),
+  );
 
 /**
  * User decision including how long an authorization should last.
  */
-export const PermissionDecision: S.Codec<PermissionDecision> = S.lazy((): S.Codec<PermissionDecision> => S.Status("AllowOnce", "AllowAlways", "Deny"));
+export const PermissionDecision: S.Codec<PermissionDecision> = S.lazy(
+  (): S.Codec<PermissionDecision> =>
+    S.Status("AllowOnce", "AllowAlways", "Deny"),
+);
 
 /**
  * Review shown before a preimage is submitted.
  */
-export const PreimageSubmitReview: S.Codec<PreimageSubmitReview> = S.lazy((): S.Codec<PreimageSubmitReview> => S.Struct({size: S.u64}) as S.Codec<PreimageSubmitReview>);
+export const PreimageSubmitReview: S.Codec<PreimageSubmitReview> = S.lazy(
+  (): S.Codec<PreimageSubmitReview> =>
+    S.Struct({ size: S.u64 }) as S.Codec<PreimageSubmitReview>,
+);
 
 /**
  * Product identity attached to one product-facing TrUAPI connection.
@@ -1963,43 +2903,118 @@ export const PreimageSubmitReview: S.Codec<PreimageSubmitReview> = S.lazy((): S.
  * A host may create multiple product runtimes from the same long-lived host
  * runtime, each with its own product context.
  */
-export const ProductContext: S.Codec<ProductContext> = S.lazy((): S.Codec<ProductContext> => S.Struct({productId: ProductId, executionKind: ExecutableKind}) as S.Codec<ProductContext>);
+export const ProductContext: S.Codec<ProductContext> = S.lazy(
+  (): S.Codec<ProductContext> =>
+    S.Struct({
+      productId: ProductId,
+      executionKind: ExecutableKind,
+    }) as S.Codec<ProductContext>,
+);
 
 /**
  * Review shown before a product resolves its own account subtree over SSO,
  * when the value is not cached and the core must ask the Account Holder.
  */
-export const ProductSubtreeReview: S.Codec<ProductSubtreeReview> = S.lazy((): S.Codec<ProductSubtreeReview> => S.Struct({productId: ProductId}) as S.Codec<ProductSubtreeReview>);
+export const ProductSubtreeReview: S.Codec<ProductSubtreeReview> = S.lazy(
+  (): S.Codec<ProductSubtreeReview> =>
+    S.Struct({ productId: ProductId }) as S.Codec<ProductSubtreeReview>,
+);
 
 /**
  * Review shown before allocating resources for a product. Names the
  * beneficiary product so the user knows which product receives the
  * (signing-capable) allowance key they are approving.
  */
-export const ResourceAllocationReview: S.Codec<ResourceAllocationReview> = S.lazy((): S.Codec<ResourceAllocationReview> => S.Struct({callingProductId: ProductId, resources: S.Vector(AllocatableResource)}) as S.Codec<ResourceAllocationReview>);
+export const ResourceAllocationReview: S.Codec<ResourceAllocationReview> =
+  S.lazy(
+    (): S.Codec<ResourceAllocationReview> =>
+      S.Struct({
+        callingProductId: ProductId,
+        resources: S.Vector(AllocatableResource),
+      }) as S.Codec<ResourceAllocationReview>,
+  );
 
 /**
  * Decoded session fields a host shell needs to render account UI without
  * parsing the opaque session blob the core persists through `CoreStorage`.
  */
-export const SessionUiInfo: S.Codec<SessionUiInfo> = S.lazy((): S.Codec<SessionUiInfo> => S.Struct({publicKey: Bytes32, identityAccountId: S.Option(Bytes32), chatPublicKey: S.Option(Bytes32), peerDeviceEncPublicKey: S.Option(Bytes32), peerStatementAccountId: S.Option(Bytes32), deviceStatementAccountId: S.Option(Bytes32), deviceEncPublicKey: S.Option(Bytes32), liteUsername: S.Option(S.str), fullUsername: S.Option(S.str)}) as S.Codec<SessionUiInfo>);
+export const SessionUiInfo: S.Codec<SessionUiInfo> = S.lazy(
+  (): S.Codec<SessionUiInfo> =>
+    S.Struct({
+      publicKey: Bytes32,
+      identityAccountId: S.Option(Bytes32),
+      chatPublicKey: S.Option(Bytes32),
+      peerDeviceEncPublicKey: S.Option(Bytes32),
+      peerStatementAccountId: S.Option(Bytes32),
+      deviceStatementAccountId: S.Option(Bytes32),
+      deviceEncPublicKey: S.Option(Bytes32),
+      liteUsername: S.Option(S.str),
+      fullUsername: S.Option(S.str),
+    }) as S.Codec<SessionUiInfo>,
+);
 
 /**
  * Review shown before a sign-payload request is sent to the paired wallet.
  */
-export const SignPayloadReview: S.Codec<SignPayloadReview> = S.lazy((): S.Codec<SignPayloadReview> => S.TaggedUnion({Product: S.Struct({callingProductId: S.Option(ProductId), request: HostSignPayloadRequest}) as S.Codec<{ callingProductId?: ProductId; request: HostSignPayloadRequest }>, LegacyAccount: S.Struct({account: ProductAccountId, request: HostSignPayloadWithLegacyAccountRequest}) as S.Codec<{ account: ProductAccountId; request: HostSignPayloadWithLegacyAccountRequest }>}));
+export const SignPayloadReview: S.Codec<SignPayloadReview> = S.lazy(
+  (): S.Codec<SignPayloadReview> =>
+    S.TaggedUnion({
+      Product: S.Struct({
+        callingProductId: S.Option(ProductId),
+        request: HostSignPayloadRequest,
+      }) as S.Codec<{
+        callingProductId?: ProductId;
+        request: HostSignPayloadRequest;
+      }>,
+      LegacyAccount: S.Struct({
+        account: ProductAccountId,
+        request: HostSignPayloadWithLegacyAccountRequest,
+      }) as S.Codec<{
+        account: ProductAccountId;
+        request: HostSignPayloadWithLegacyAccountRequest;
+      }>,
+    }),
+);
 
 /**
  * Review shown before a sign-raw request is sent to the paired wallet.
  * Hosts must display the payload according to `watermarked` and warn that
  * unwatermarked signatures can authorize transactions.
  */
-export const SignRawReview: S.Codec<SignRawReview> = S.lazy((): S.Codec<SignRawReview> => S.TaggedUnion({Product: S.Struct({callingProductId: S.Option(ProductId), request: HostSignRawRequest, watermarked: S.bool}) as S.Codec<{ callingProductId?: ProductId; request: HostSignRawRequest; watermarked: boolean }>, LegacyAccount: S.Struct({account: LegacySigningAccount, request: HostSignRawWithLegacyAccountRequest, watermarked: S.bool}) as S.Codec<{ account: LegacySigningAccount; request: HostSignRawWithLegacyAccountRequest; watermarked: boolean }>}));
+export const SignRawReview: S.Codec<SignRawReview> = S.lazy(
+  (): S.Codec<SignRawReview> =>
+    S.TaggedUnion({
+      Product: S.Struct({
+        callingProductId: S.Option(ProductId),
+        request: HostSignRawRequest,
+        watermarked: S.bool,
+      }) as S.Codec<{
+        callingProductId?: ProductId;
+        request: HostSignRawRequest;
+        watermarked: boolean;
+      }>,
+      LegacyAccount: S.Struct({
+        account: LegacySigningAccount,
+        request: HostSignRawWithLegacyAccountRequest,
+        watermarked: S.bool,
+      }) as S.Codec<{
+        account: LegacySigningAccount;
+        request: HostSignRawWithLegacyAccountRequest;
+        watermarked: boolean;
+      }>,
+    }),
+);
 
 /**
  * Review shown before signing an RFC-0023 VRF transcript.
  */
-export const SignVrfReview: S.Codec<SignVrfReview> = S.lazy((): S.Codec<SignVrfReview> => S.Struct({callingProductId: ProductId, request: HostAccountSignVrfRequest}) as S.Codec<SignVrfReview>);
+export const SignVrfReview: S.Codec<SignVrfReview> = S.lazy(
+  (): S.Codec<SignVrfReview> =>
+    S.Struct({
+      callingProductId: ProductId,
+      request: HostAccountSignVrfRequest,
+    }) as S.Codec<SignVrfReview>,
+);
 
 /**
  * Review shown before a product account signs a Statement Store proof
@@ -2007,17 +3022,77 @@ export const SignVrfReview: S.Codec<SignVrfReview> = S.lazy((): S.Codec<SignVrfR
  * unsigned statement, signed as-is (no `<Bytes>` envelope), so the host must
  * not present it with the raw-signing convention.
  */
-export const StatementStoreProductSignReview: S.Codec<StatementStoreProductSignReview> = S.lazy((): S.Codec<StatementStoreProductSignReview> => S.Struct({callingProductId: S.Option(ProductId), account: ProductAccountId, payload: S.Bytes()}) as S.Codec<StatementStoreProductSignReview>);
+export const StatementStoreProductSignReview: S.Codec<StatementStoreProductSignReview> =
+  S.lazy(
+    (): S.Codec<StatementStoreProductSignReview> =>
+      S.Struct({
+        callingProductId: S.Option(ProductId),
+        account: ProductAccountId,
+        payload: S.Bytes(),
+      }) as S.Codec<StatementStoreProductSignReview>,
+  );
 
 /**
  * Permission storage payload, whose targets can be bare manifest labels.
  */
-export const StoredPermissionRequest: S.Codec<StoredPermissionRequest> = S.lazy((): S.Codec<StoredPermissionRequest> => S.indexedTaggedUnion({Device: [0, HostDevicePermissionRequest] as const, Remote: [1, RemotePermissionRequest] as const, IdentityDisclosure: [2, S._void] as const, AccountAccess: [3, S.Struct({target: S.str}) as S.Codec<{ target: string }>] as const, CrossProductSignature: [4, S.Struct({target: S.str, kind: CrossProductSignatureKind}) as S.Codec<{ target: string; kind: CrossProductSignatureKind }>] as const, ChatAuthority: [9, S._void] as const, StatementStoreAllowance: [5, S.Struct({derivationIndex: S.Option(DerivationIndex)}) as S.Codec<{ derivationIndex?: DerivationIndex }>] as const, Calling: [7, S.Struct({network: S.Bytes(32), account: S.Bytes(32)}) as S.Codec<{ network: Uint8Array; account: Uint8Array }>] as const}));
+export const StoredPermissionRequest: S.Codec<StoredPermissionRequest> = S.lazy(
+  (): S.Codec<StoredPermissionRequest> =>
+    S.indexedTaggedUnion({
+      Device: [0, HostDevicePermissionRequest] as const,
+      Remote: [1, RemotePermissionRequest] as const,
+      IdentityDisclosure: [2, S._void] as const,
+      AccountAccess: [
+        3,
+        S.Struct({ target: S.str }) as S.Codec<{ target: string }>,
+      ] as const,
+      CrossProductSignature: [
+        4,
+        S.Struct({
+          target: S.str,
+          kind: CrossProductSignatureKind,
+        }) as S.Codec<{ target: string; kind: CrossProductSignatureKind }>,
+      ] as const,
+      ChatAuthority: [9, S._void] as const,
+      StatementStoreAllowance: [
+        5,
+        S.Struct({ derivationIndex: S.Option(DerivationIndex) }) as S.Codec<{
+          derivationIndex?: DerivationIndex;
+        }>,
+      ] as const,
+      Calling: [
+        7,
+        S.Struct({ network: S.Bytes(32), account: S.Bytes(32) }) as S.Codec<{
+          network: Uint8Array;
+          account: Uint8Array;
+        }>,
+      ] as const,
+    }),
+);
 
 /**
  * Review shown before a user-confirmed core action continues.
  */
-export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy((): S.Codec<UserConfirmationReview> => S.TaggedUnion({SignPayload: SignPayloadReview, SignRaw: SignRawReview, StatementStoreProductSign: StatementStoreProductSignReview, CreateTransaction: CreateTransactionReview, AccountAlias: AccountAliasReview, CreateProof: CreateProofReview, IdentityDisclosure: IdentityDisclosureReview, ResourceAllocation: ResourceAllocationReview, PreimageSubmit: PreimageSubmitReview, AccountAccess: AccountAccessReview, SignVrf: SignVrfReview, ProductSubtree: ProductSubtreeReview, NftPurseDrain: NftPurseDrainReview, ChatAuthority: ChatAuthorityReview, MainPurseChatPayment: MainPurseChatPaymentReview, Calling: CallingReview}));
+export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
+  (): S.Codec<UserConfirmationReview> =>
+    S.TaggedUnion({
+      SignPayload: SignPayloadReview,
+      SignRaw: SignRawReview,
+      StatementStoreProductSign: StatementStoreProductSignReview,
+      CreateTransaction: CreateTransactionReview,
+      AccountAlias: AccountAliasReview,
+      CreateProof: CreateProofReview,
+      IdentityDisclosure: IdentityDisclosureReview,
+      ResourceAllocation: ResourceAllocationReview,
+      PreimageSubmit: PreimageSubmitReview,
+      AccountAccess: AccountAccessReview,
+      SignVrf: SignVrfReview,
+      ProductSubtree: ProductSubtreeReview,
+      NftPurseDrain: NftPurseDrainReview,
+      ChatAuthority: ChatAuthorityReview,
+      MainPurseChatPayment: MainPurseChatPaymentReview,
+      Calling: CallingReview,
+    }),
+);
 
 /**
  * Host auth UI driven by core-owned `AuthState` transitions.
@@ -2049,7 +3124,12 @@ export interface BalancePlatform {
    * Emit the balance of `purse` (``undefined`` for the main purse) now and on
    * every change.
    */
-  subscribeBalance(product: ProductContext, purse: number | undefined): AsyncIterable<Result<HostPaymentBalanceSubscribeItem, HostPaymentBalanceSubscribeError>>;
+  subscribeBalance(
+    product: ProductContext,
+    purse: number | undefined,
+  ): AsyncIterable<
+    Result<HostPaymentBalanceSubscribeItem, HostPaymentBalanceSubscribeError>
+  >;
 }
 
 /**
@@ -2103,19 +3183,29 @@ export interface ChatPlatform {
    * gave. The host stores the room under this id, and every later call names
    * the room with it.
    */
-  createChatRoom(product: ProductContext, roomId: string, request: HostChatCreateRoomRequest): Promise<ChatRoomRegistrationStatus>;
+  createChatRoom(
+    product: ProductContext,
+    roomId: string,
+    request: HostChatCreateRoomRequest,
+  ): Promise<ChatRoomRegistrationStatus>;
 
   /**
    * Register or resolve a product-scoped native chat bot. Host-owned in the
    * same way rooms are.
    */
-  registerChatBot(product: ProductContext, request: HostChatRegisterBotRequest): Promise<HostChatRegisterBotResponse>;
+  registerChatBot(
+    product: ProductContext,
+    request: HostChatRegisterBotRequest,
+  ): Promise<HostChatRegisterBotResponse>;
 
   /**
    * Persist a product-authored message in a native chat room. A host that
    * cannot store a given content variant reports a domain error for it.
    */
-  postChatMessage(product: ProductContext, request: HostChatPostMessageRequest): Promise<HostChatPostMessageResponse>;
+  postChatMessage(
+    product: ProductContext,
+    request: HostChatPostMessageRequest,
+  ): Promise<HostChatPostMessageResponse>;
 
   /**
    * Set what a product-scoped room shows below its messages, for the room
@@ -2123,12 +3213,17 @@ export interface ChatPlatform {
    * checked the product created the room. A room the product never set a
    * footer on shows the text input.
    */
-  setChatRoomFooter(product: ProductContext, request: HostChatSetRoomFooterRequest): Promise<void>;
+  setChatRoomFooter(
+    product: ProductContext,
+    request: HostChatSetRoomFooterRequest,
+  ): Promise<void>;
 
   /**
    * Emit the current product-scoped room list and later replacements.
    */
-  subscribeChatRooms(product: ProductContext): AsyncIterable<Result<HostChatListSubscribeItem, GenericError>>;
+  subscribeChatRooms(
+    product: ProductContext,
+  ): AsyncIterable<Result<HostChatListSubscribeItem, GenericError>>;
 }
 
 /**
@@ -2226,7 +3321,9 @@ export interface CoreAdmin {
    * OS refusal reads as `Denied` whatever is stored. Remote,
    * identity-disclosure and account-access decisions have no OS gate.
    */
-  getPermissionAuthorizationStatus(request: PermissionAuthorizationRequest): Promise<PermissionAuthorizationStatus>;
+  getPermissionAuthorizationStatus(
+    request: PermissionAuthorizationRequest,
+  ): Promise<PermissionAuthorizationStatus>;
 
   /**
    * Read stored permission authorization statuses without prompting.
@@ -2237,19 +3334,26 @@ export interface CoreAdmin {
    *
    * Results are returned in the same order as `requests`.
    */
-  getPermissionAuthorizationStatuses(requests: Array<PermissionAuthorizationRequest>): Promise<Array<PermissionAuthorizationStatus>>;
+  getPermissionAuthorizationStatuses(
+    requests: Array<PermissionAuthorizationRequest>,
+  ): Promise<Array<PermissionAuthorizationStatus>>;
 
   /**
    * Update a stored permission authorization status. `NotDetermined` resets
    * the decision to ask again, retaining a tombstone against legacy re-import.
    */
-  setPermissionAuthorizationStatus(request: PermissionAuthorizationRequest, status: PermissionAuthorizationStatus): Promise<void>;
+  setPermissionAuthorizationStatus(
+    request: PermissionAuthorizationRequest,
+    status: PermissionAuthorizationStatus,
+  ): Promise<void>;
 
   /**
    * Re-read a stored product decision and fence revoked Media authorization.
    * Host-only, read-only, and never prompts or consults OS permission state.
    */
-  refreshPermissionAuthorization(request: PermissionAuthorizationRequest): Promise<void>;
+  refreshPermissionAuthorization(
+    request: PermissionAuthorizationRequest,
+  ): Promise<void>;
 
   /**
    * Read the active session's X25519 chat identity private key, for hosts
@@ -2315,7 +3419,10 @@ export interface CoreAdmin {
    * ``undefined`` means no active session. Derive account public keys from the
    * answer with `deriveProductAccountPublicKey`.
    */
-  getProductSubtreePublicKey(productId: ProductId, timeoutMs: number | undefined): Promise<Bytes32 | undefined>;
+  getProductSubtreePublicKey(
+    productId: ProductId,
+    timeoutMs: number | undefined,
+  ): Promise<Bytes32 | undefined>;
 }
 
 /**
@@ -2358,7 +3465,12 @@ export interface CoreStorage {
    * before completion even if the requester was cancelled. Initial unanswered
    * snapshots pass false; explicit policy decisions pass true.
    */
-  compareExchangeCoreStorage(key: CoreStorageKey, expected: Uint8Array | undefined, replacement: Uint8Array, notifyOnSuccess: boolean): Promise<boolean>;
+  compareExchangeCoreStorage(
+    key: CoreStorageKey,
+    expected: Uint8Array | undefined,
+    replacement: Uint8Array,
+    notifyOnSuccess: boolean,
+  ): Promise<boolean>;
 
   /**
    * Nonblocking notification after an explicit policy decision or reset.
@@ -2409,7 +3521,9 @@ export interface Features {
   /**
    * Report whether the requested feature is supported.
    */
-  featureSupported(request: HostFeatureSupportedRequest): Promise<HostFeatureSupportedResponse>;
+  featureSupported(
+    request: HostFeatureSupportedRequest,
+  ): Promise<HostFeatureSupportedResponse>;
 }
 
 /**
@@ -2424,7 +3538,10 @@ export interface FundingPlatform {
    * drops this call, and the host takes the overlay down when it is
    * dropped.
    */
-  presentFunding(product: ProductContext | undefined, session: FundingPresentation): Promise<FundingPresentOutcome>;
+  presentFunding(
+    product: ProductContext | undefined,
+    session: FundingPresentation,
+  ): Promise<FundingPresentOutcome>;
 
   /**
    * `provider` asked to show a screen for session `intent`. The core
@@ -2444,7 +3561,11 @@ export interface FundingPlatform {
    * core closes the frame itself, through `Self::close_provider_frame`,
    * once the session's payment moved.
    */
-  presentProviderFrame(provider: ProductContext, intent: string, target: FundingFrameTarget): Promise<FundingFrameOutcome>;
+  presentProviderFrame(
+    provider: ProductContext,
+    intent: string,
+    target: FundingFrameTarget,
+  ): Promise<FundingFrameOutcome>;
 
   /**
    * Close the frame `present_provider_frame` shows for `provider`'s
@@ -2467,14 +3588,20 @@ export interface FundingPlatform {
    * Observe a session's status change, for host UI such as the in-flight
    * pill.
    */
-  fundingSessionChanged?(intent: string, status: HostFundingStatusSubscribeItem): void;
+  fundingSessionChanged?(
+    intent: string,
+    status: HostFundingStatusSubscribeItem,
+  ): void;
 
   /**
    * Observe the quote list the host requested, for the provider list:
    * again whenever a provider answers, and each time the core asks every
    * provider again. ``undefined`` once a selection on another route withdrew it.
    */
-  fundingQuotesChanged?(intent: string, quotes: FundingQuoteList | undefined): void;
+  fundingQuotesChanged?(
+    intent: string,
+    quotes: FundingQuoteList | undefined,
+  ): void;
 }
 
 /**
@@ -2497,7 +3624,10 @@ export interface GamePlatform {
    * replacing any it holds. An error, including an OS that allows neither
    * alarms nor notifications, reaches the product as a host failure.
    */
-  scheduleGameReminder(product: ProductContext, startsAt: bigint): Promise<void>;
+  scheduleGameReminder(
+    product: ProductContext,
+    startsAt: bigint,
+  ): Promise<void>;
 
   /**
    * Drop the product's reminder. Idempotent: dropping none succeeds.
@@ -2523,7 +3653,10 @@ export interface HopProvider {
    * Open one private HOP connection, sharing the JSON-RPC lifecycle only.
    * The caller closes the returned lease when the private operation ends.
    */
-  connectHop?(bulletinGenesisHash: Uint8Array, endpoint: string): Promise<JsonRpcConnection>;
+  connectHop?(
+    bulletinGenesisHash: Uint8Array,
+    endpoint: string,
+  ): Promise<JsonRpcConnection>;
 }
 
 /**
@@ -2537,7 +3670,10 @@ export interface IdentityBackendHost {
    * unavailable configuration/authentication and incomplete search results.
    * Neither a guest URL nor a backend display label crosses this boundary.
    */
-  identityUsernameCandidates(username: string, peopleChainGenesisHash: Uint8Array): Promise<Array<Uint8Array>>;
+  identityUsernameCandidates(
+    username: string,
+    peopleChainGenesisHash: Uint8Array,
+  ): Promise<Array<Uint8Array>>;
 }
 
 /**
@@ -2570,12 +3706,16 @@ export interface LocaleHost {
   /**
    * Emits the currently selected locale immediately, then future changes.
    */
-  subscribeLocale(): AsyncIterable<Result<HostLocaleSubscribeItem, GenericError>>;
+  subscribeLocale(): AsyncIterable<
+    Result<HostLocaleSubscribeItem, GenericError>
+  >;
 
   /**
    * Convert a bounded UTC batch using the supplied host locale snapshot.
    */
-  localizeTimestamps?(request: HostLocaleLocalizeTimestampsRequest): Promise<HostLocaleLocalizeTimestampsResponse>;
+  localizeTimestamps?(
+    request: HostLocaleLocalizeTimestampsRequest,
+  ): Promise<HostLocaleLocalizeTimestampsResponse>;
 }
 
 /**
@@ -2595,20 +3735,29 @@ export interface MediaPlatform {
   /**
    * Probe complete backend availability without prompting or capturing.
    */
-  mediaBackendCapabilities(product: ProductContext): Promise<MediaBackendCapabilities>;
+  mediaBackendCapabilities(
+    product: ProductContext,
+  ): Promise<MediaBackendCapabilities>;
 
   /**
    * Observe only this runtime's backend state. Emit its current viewport
    * first. Dropping an event listener does not implicitly close sessions;
    * runtime destruction explicitly issues `CloseRuntime`.
    */
-  mediaBackendEvents(product: ProductContext, runtimeId: bigint): AsyncIterable<Result<MediaBackendEvent, GenericError>>;
+  mediaBackendEvents(
+    product: ProductContext,
+    runtimeId: bigint,
+  ): AsyncIterable<Result<MediaBackendEvent, GenericError>>;
 
   /**
    * Execute one admitted command. Cancellation and teardown must remain
    * actionable while a picker or other capture operation is pending.
    */
-  mediaBackendCommand(product: ProductContext, runtimeId: bigint, command: MediaBackendCommand): Promise<MediaBackendResponse>;
+  mediaBackendCommand(
+    product: ProductContext,
+    runtimeId: bigint,
+    command: MediaBackendCommand,
+  ): Promise<MediaBackendResponse>;
 }
 
 /**
@@ -2622,13 +3771,19 @@ export interface NativeChatFilesHost {
    * Present trusted selection and durably snapshot the selected files.
    * An empty result denotes user cancellation, not an unavailable backend.
    */
-  pickChatFiles(request: NativeChatFilePickRequest): Promise<Array<NativeChatPickedFile>>;
+  pickChatFiles(
+    request: NativeChatFilePickRequest,
+  ): Promise<Array<NativeChatPickedFile>>;
 
   /**
    * Read exactly `length` bytes from an immutable source. Reject lengths
    * above 2,000,000 and checked ranges extending beyond its actual u32 size.
    */
-  readChatFile(sourceId: string, offset: bigint, length: number): Promise<Uint8Array>;
+  readChatFile(
+    sourceId: string,
+    offset: bigint,
+    length: number,
+  ): Promise<Uint8Array>;
 
   /**
    * Release durable source custody. Repeated release is harmless.
@@ -2639,13 +3794,19 @@ export interface NativeChatFilesHost {
    * Present trusted export consent and create a private partial output.
    * ``undefined`` denotes user cancellation. Never overwrite without consent.
    */
-  beginChatFileExport(request: NativeChatFileExportRequest): Promise<string | undefined>;
+  beginChatFileExport(
+    request: NativeChatFileExportRequest,
+  ): Promise<string | undefined>;
 
   /**
    * Append a bounded chunk at the exact current offset; never allow holes,
    * rewrites, or bytes beyond the declared export size.
    */
-  writeChatFileExport(exportId: string, offset: bigint, data: Uint8Array): Promise<void>;
+  writeChatFileExport(
+    exportId: string,
+    offset: bigint,
+    data: Uint8Array,
+  ): Promise<void>;
 
   /**
    * Publish only an exact-size completed output through safe native UI.
@@ -2679,7 +3840,9 @@ export interface Notifications {
    * Schedule or immediately display the given notification and return the
    * host-assigned id.
    */
-  pushNotification(notification: HostPushNotificationRequest): Promise<HostPushNotificationResponse>;
+  pushNotification(
+    notification: HostPushNotificationRequest,
+  ): Promise<HostPushNotificationResponse>;
 
   /**
    * Cancel a notification by id. Idempotent: cancelling an already-fired or
@@ -2721,13 +3884,21 @@ export interface PaymentPlatform {
    * `Ok` when they authorized it and the host took it on; the payment's
    * outcome arrives through its status.
    */
-  requestPayment(product: ProductContext, request: HostPaymentRequest): Promise<void>;
+  requestPayment(
+    product: ProductContext,
+    request: HostPaymentRequest,
+  ): Promise<void>;
 
   /**
    * Emit a payment's current status and every later one, ending after a
    * terminal status.
    */
-  subscribePaymentStatus(product: ProductContext, id: Bytes32): AsyncIterable<Result<HostPaymentStatusSubscribeItem, HostPaymentStatusSubscribeError>>;
+  subscribePaymentStatus(
+    product: ProductContext,
+    id: Bytes32,
+  ): AsyncIterable<
+    Result<HostPaymentStatusSubscribeItem, HostPaymentStatusSubscribeError>
+  >;
 }
 
 /**
@@ -2748,7 +3919,9 @@ export interface PermissionStatusHost {
   /**
    * Current OS status of a device capability. Must not prompt.
    */
-  devicePermissionStatus(request: HostDevicePermissionRequest): Promise<DevicePermissionStatus>;
+  devicePermissionStatus(
+    request: HostDevicePermissionRequest,
+  ): Promise<DevicePermissionStatus>;
 }
 
 /**
@@ -2760,12 +3933,18 @@ export interface Permissions {
   /**
    * Prompt the user for a device-level permission `product` requested.
    */
-  devicePermission(product: ProductContext, request: HostDevicePermissionRequest): Promise<PermissionDecision>;
+  devicePermission(
+    product: ProductContext,
+    request: HostDevicePermissionRequest,
+  ): Promise<PermissionDecision>;
 
   /**
    * Prompt the user for a remote permission bundle `product` requested.
    */
-  remotePermission(product: ProductContext, request: RemotePermissionRequest): Promise<PermissionDecision>;
+  remotePermission(
+    product: ProductContext,
+    request: RemotePermissionRequest,
+  ): Promise<PermissionDecision>;
 }
 
 /**
@@ -2778,13 +3957,18 @@ export interface PocketPlatform {
   /**
    * Emit the calling product's current cards and every later replacement.
    */
-  subscribePocketCards(product: ProductContext): AsyncIterable<Result<HostPocketListSubscribeItem, GenericError>>;
+  subscribePocketCards(
+    product: ProductContext,
+  ): AsyncIterable<Result<HostPocketListSubscribeItem, GenericError>>;
 
   /**
    * Remove one of the calling product's cards. Removing an absent card
    * succeeds; a privileged card is refused with `Privileged`.
    */
-  removePocketCard(product: ProductContext, request: HostPocketRemoveCardRequest): Promise<void>;
+  removePocketCard(
+    product: ProductContext,
+    request: HostPocketRemoveCardRequest,
+  ): Promise<void>;
 }
 
 /**
@@ -2797,7 +3981,9 @@ export interface PreimageHost {
    * Emits current value/miss immediately, then future updates. `key` is
    * the blake2b-256 digest of the preimage.
    */
-  lookupPreimage(key: Uint8Array): AsyncIterable<Result<Uint8Array | undefined, GenericError>>;
+  lookupPreimage(
+    key: Uint8Array,
+  ): AsyncIterable<Result<Uint8Array | undefined, GenericError>>;
 }
 
 /**
@@ -2816,7 +4002,10 @@ export interface ProductOperations {
    * ending it once drops the demand both were holding. Ids may repeat
    * across products, and may be reused once an operation has ended.
    */
-  beginOperation(product: ProductContext, label: string): Promise<HostWorkerBeginOperationResponse>;
+  beginOperation(
+    product: ProductContext,
+    label: string,
+  ): Promise<HostWorkerBeginOperationResponse>;
 
   /**
    * Remove a pending operation. Idempotent: an unknown or already-ended id
@@ -2881,7 +4070,9 @@ export interface ProductStorage {
    * drops an item repeating the value it last delivered, so the product
    * sees only real changes whether or not a host filters them itself.
    */
-  subscribeStorage(key: string): AsyncIterable<Result<HostLocalStorageChangeItem, GenericError>>;
+  subscribeStorage(
+    key: string,
+  ): AsyncIterable<Result<HostLocalStorageChangeItem, GenericError>>;
 }
 
 /**
@@ -2901,7 +4092,10 @@ export interface ScannerPlatform {
   /**
    * Open the viewfinder on behalf of `product` and wait for the user.
    */
-  scanCode(product: ProductContext, request: HostScannerScanRequest): Promise<HostScan>;
+  scanCode(
+    product: ProductContext,
+    request: HostScannerScanRequest,
+  ): Promise<HostScan>;
 }
 
 /**
@@ -2928,13 +4122,24 @@ export interface TopUpPlatform {
   /**
    * Start a top-up. Returns once the host has accepted it.
    */
-  topUp(product: ProductContext, request: HostPaymentTopUpRequest): Promise<void>;
+  topUp(
+    product: ProductContext,
+    request: HostPaymentTopUpRequest,
+  ): Promise<void>;
 
   /**
    * Emit a top-up's current status and every later one, ending after a
    * terminal status.
    */
-  subscribeTopUpStatus(product: ProductContext, id: Bytes32): AsyncIterable<Result<HostPaymentTopUpStatusSubscribeItem, HostPaymentTopUpStatusSubscribeError>>;
+  subscribeTopUpStatus(
+    product: ProductContext,
+    id: Bytes32,
+  ): AsyncIterable<
+    Result<
+      HostPaymentTopUpStatusSubscribeItem,
+      HostPaymentTopUpStatusSubscribeError
+    >
+  >;
 }
 
 /**
@@ -2944,7 +4149,9 @@ export interface UserConfirmation {
   /**
    * Preserve the lifetime of consent for identity and account disclosures.
    */
-  confirmPermission?(review: UserConfirmationReview): Promise<PermissionDecision>;
+  confirmPermission?(
+    review: UserConfirmationReview,
+  ): Promise<PermissionDecision>;
 
   /**
    * Confirm a reviewed action before the core continues.
