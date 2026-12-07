@@ -26,8 +26,8 @@ struct RemoteAppConfig {
     /// remote object, the only published ones the overlay offers. Empty when
     /// none are configured.
     var fundingProviders: [String] = []
-    /// The `materials_enabled` remote switch. A missing key leaves Materials on.
-    var materialsEnabled = true
+    /// The `materials_enabled` remote switch. A missing key turns Materials off.
+    var materialsEnabled = false
 }
 
 extension RemoteAppConfig {

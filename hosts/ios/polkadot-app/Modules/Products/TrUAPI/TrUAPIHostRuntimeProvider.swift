@@ -158,7 +158,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             liteUsername: settingsManager.string(for: .username),
             databaseDirectory: Self.coreDatabaseDirectory(),
             deviceEncryptionKey: handedOverKey,
-            materialsEnabled: appliedConfig()?.materialsEnabled ?? true
+            materialsEnabled: appliedConfig()?.materialsEnabled ?? false
         )
 
         let chainConnections = TrUAPIV2SpecConnectionPool(

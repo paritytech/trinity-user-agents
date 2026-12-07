@@ -197,8 +197,7 @@ private extension FirebaseApplicationService {
     }
 
     func materialsEnabled() -> Bool {
-        let value = remoteConfig[.materialsEnabled]
-        return value.source == .static || value.boolValue
+        remoteConfig[.materialsEnabled].boolValue
     }
 
     func dotNsConfigEntry(_ field: String, treatingEmptyAsMissing: Bool = false) -> String? {
