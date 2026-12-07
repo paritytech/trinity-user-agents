@@ -19,7 +19,7 @@ use crate::{
 
 /// Leave the product runtime one minute to receive and process the SSO response
 /// before its 300-second remote-authority deadline expires.
-const BULLETIN_AUTHORIZATION_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
+const BULLETIN_AUTHORIZATION_WAIT: std::time::Duration = std::time::Duration::from_mins(4);
 
 /// Failure while deriving or allocating a Statement Store/Bulletin allowance.
 #[derive(Debug, thiserror::Error)]

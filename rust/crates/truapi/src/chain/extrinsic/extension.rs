@@ -52,7 +52,7 @@ pub struct InheritedImplication {
 }
 
 impl InheritedImplication {
-	/// Wraps the implication bytes the builder assembled for `version`.
+	/// Wraps implication bytes assembled for `version`.
 	pub fn new(encoded: Vec<u8>, version: ExtrinsicVersion) -> Self {
 		Self { encoded, version }
 	}

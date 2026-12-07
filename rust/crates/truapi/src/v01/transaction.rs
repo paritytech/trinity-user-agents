@@ -22,7 +22,6 @@ pub struct TxPayloadExtension {
 /// The signer is a [`ProductAccountId`]; the host resolves the
 /// corresponding key pair through its account management layer.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ProductAccountTxPayload {
 	/// Product account that will sign the transaction.
 	pub signer: ProductAccountId,
@@ -35,14 +34,8 @@ pub struct ProductAccountTxPayload {
 	/// Version of the transaction extensions in `extensions`, as the runtime
 	/// numbers them.
 	pub tx_ext_version: u8,
-	/// Contact handles `call_data` names, which the host replaces with the
-	/// accounts they resolve to before anything is signed or shown.
-	///
-	/// A product declares them rather than passing offsets: an offset is a
-	/// number it computes about its own encoding and gets wrong silently,
-	/// while a declared handle is either in the call or it is not, and a host
-	/// that cannot find one refuses rather than signing a call that names
-	/// somebody else. A call naming nobody leaves this empty.
+	/// Contact handles the caller declared. Deprecated: the host ignores them
+	/// and signs the call as given. v0.3 drops the field.
 	pub contacts: Vec<ContactHandle>,
 }
 
@@ -85,8 +78,7 @@ pub enum HostCreateTransactionError {
 		/// Human-readable failure reason.
 		reason: String,
 	},
-	/// A contact handle is unknown, missing from the call, or used without
-	/// being declared. One error for all three, so it does not reveal whether
-	/// a handle is current.
+	/// Deprecated: the host ignores the `contacts` a caller declares, so no
+	/// call fails with this.
 	UnknownContact,
 }

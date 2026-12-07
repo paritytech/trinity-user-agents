@@ -10,7 +10,6 @@ public protocol StatementStorageParametersProviding: Sendable {
 }
 
 public extension ResourcesPallet.StatementAllowance {
-    /// Applies while the parameter is unset and no metadata exposes it.
     static let notificationDefault = ResourcesPallet.StatementAllowance(maxCount: 1, maxSize: 5 * 1_024 / 2)
 }
 
@@ -45,9 +44,23 @@ public final class StatementStorageParametersProvider: StatementStorageParameter
 
 private extension StatementStorageParametersProvider {
     func parameter(codingFactory: RuntimeCoderFactoryProtocol) async throws -> ResourcesPallet.StatementAllowance? {
+        let parameter = ParametersPallet.StatementStorageParameter.notificationAllowance
+
+        do {
+            return try await parameterValue(parameter, codingFactory: codingFactory)
+        } catch let DynamicScaleEncoderError.unexpectedEnumCase(caseName) where caseName == parameter.rawValue {
+            // missing enum case means that parameter is unsupported
+            return nil
+        }
+    }
+
+    func parameterValue(
+        _ parameter: ParametersPallet.StatementStorageParameter,
+        codingFactory: RuntimeCoderFactoryProtocol
+    ) async throws -> ResourcesPallet.StatementAllowance? {
         let connection = try chainRegistry.getRpcConnectionOrError(for: chainId)
 
-        let key = ParametersPallet.StatementStorageKey(parameter: .notificationAllowance)
+        let key = ParametersPallet.StatementStorageKey(parameter: parameter)
         let responses: [StorageResponse<ParametersPallet.StatementStorageValue<ResourcesPallet.StatementAllowance>>]
         responses = try await storageRequestFactory.queryItems(
             engine: connection,

@@ -46,7 +46,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let lock = NSLock()
     private var cachedRuntime: TrUAPIHostRuntime?
     private var sessionEnded = false
-    private var contactsChangeNotifier: ContactsChangeNotifier?
+    private var contactsSnapshotObserver: ContactsSnapshotObserver?
     private var fundingProvidersObservation: Task<Void, Never>?
 
     /// Set once at startup, after the payment engines are assembled. Installed on the runtime when
@@ -109,7 +109,11 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         let bridge = RustPaymentsBridge(
             payments: ProductPayments(
                 support: paymentsSupport,
-                approvalRequester: PaymentApprovalRequesterFactory.create(router: productsRouter),
+                approvalRequester: PaymentApprovalRequesterFactory.create(
+                    router: productsRouter,
+                    paymentsSupport: paymentsSupport,
+                    chainRegistry: chainRegistry
+                ),
                 privacyConfirmer: PaymentPrivacyConfirmer(router: productsRouter),
                 recyclingStrategy: CoinageRecyclingStrategyStore.shared
             ),
@@ -194,14 +198,11 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             fundingHandler?.workerCrashing(productId: productId)
         }
         listFundingProviders(on: runtime)
-        contactsChangeNotifier = ContactsChangeNotifier(
+        contactsSnapshotObserver = ContactsSnapshotObserver(
             dataProviderFactory: ChatContactDataProviderFactory(),
             logger: logger,
             onSnapshot: { [weak contactsBridge] contacts in
                 contactsBridge?.update(contacts: contacts)
-            },
-            onRemoval: { [weak runtime] in
-                runtime?.notifyContactsChanged()
             }
         )
         try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))

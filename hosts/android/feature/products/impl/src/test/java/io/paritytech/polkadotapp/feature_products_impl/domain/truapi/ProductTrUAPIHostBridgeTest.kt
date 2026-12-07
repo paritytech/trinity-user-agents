@@ -30,6 +30,8 @@ import org.mockito.Mockito.mock
 import org.mockito.stubbing.Answer
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
+import uniffi.truapi.GameReminderPermission
+import uniffi.truapi.HostRemindNextGameResponse
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ProductId
 import uniffi.truapi.WsBridgeEndpoint
@@ -143,7 +145,7 @@ class ProductTrUAPIHostBridgeTest {
 
     @Test
     fun `the game bridge schedules and cancels for the calling product`() = runTest {
-        withScheduleOutcome(Result.success(Unit))
+        withScheduleOutcome(Result.success(EVERY_PERMISSION_GRANTED))
         val gameBridge = bridge().gameBridge(game)
 
         gameBridge.scheduleReminder(1_000u)
@@ -156,6 +158,26 @@ class ProductTrUAPIHostBridgeTest {
     }
 
     @Test
+    fun `the game bridge returns the permissions the reminder reported`() = runTest {
+        withScheduleOutcome(Result.success(EVERY_PERMISSION_GRANTED))
+        val gameBridge = bridge().gameBridge(game)
+
+        val reply = gameBridge.scheduleReminder(1_000u)
+
+        assertEquals(EVERY_PERMISSION_GRANTED, reply)
+    }
+
+    @Test
+    fun `the game bridge rejects a schedule refused for the calendar with that reason`() = runTest {
+        withScheduleOutcome(Result.failure(IllegalStateException("calendar access is turned off")))
+        val gameBridge = bridge().gameBridge(game)
+
+        val outcome = runCatching { gameBridge.scheduleReminder(1_000u) }
+
+        assertEquals("calendar access is turned off", (outcome.exceptionOrNull() as? HostRejection.Rejected)?.reason)
+    }
+
+    @Test
     fun `the game bridge rejects a schedule the reminder fails`() = runTest {
         withScheduleOutcome(Result.failure(IllegalStateException("notifications are not allowed")))
         val gameBridge = bridge().gameBridge(game)
@@ -165,7 +187,15 @@ class ProductTrUAPIHostBridgeTest {
         assertEquals("notifications are not allowed", (outcome.exceptionOrNull() as? HostRejection.Rejected)?.reason)
     }
 
-    private fun withScheduleOutcome(outcome: Result<Unit>) {
+    private fun withScheduleOutcome(outcome: Result<HostRemindNextGameResponse>) {
         coEvery { gameReminder.schedule(game, 1_000) } returns outcome
+    }
+
+    private companion object {
+        val EVERY_PERMISSION_GRANTED = HostRemindNextGameResponse(
+            alarm = GameReminderPermission.GRANTED,
+            notifications = GameReminderPermission.GRANTED,
+            calendar = GameReminderPermission.GRANTED,
+        )
     }
 }

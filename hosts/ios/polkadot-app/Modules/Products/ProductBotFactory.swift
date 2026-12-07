@@ -1,19 +1,17 @@
 import Foundation
 import FoundationExt
 import UIKit
-import Keystore_iOS
 import PolkadotUI
 import Products
 
 /// Creates ``ProductBot`` instances for a given product.
 ///
-/// The Rust chat handler shares the product's core-owned worker and presentation context.
+/// A bot binds Chat to the product's worker for the active dashboard session.
 final class ProductBotFactory {
     private let productFileProvider: ChatProductFileProviding
-    private let settingsManager: SettingsManagerProtocol
     private let runtime: ProductWorkerRuntimeProvider
     private let contexts: ProductWorkerContexts
-    private let workerManager: ProductWorkerManaging
+    private let sessionIsActive: @Sendable () -> Bool
     private let productImages: ProductImageSources
     private let logger: LoggerProtocol
 
@@ -21,16 +19,14 @@ final class ProductBotFactory {
         productFileProvider: ChatProductFileProviding,
         runtime: @escaping ProductWorkerRuntimeProvider,
         contexts: ProductWorkerContexts,
-        workerManager: ProductWorkerManaging,
+        sessionIsActive: @Sendable @escaping () -> Bool,
         productImages: ProductImageSources,
-        settingsManager: SettingsManagerProtocol = SettingsManager.shared,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productFileProvider = productFileProvider
-        self.settingsManager = settingsManager
         self.runtime = runtime
         self.contexts = contexts
-        self.workerManager = workerManager
+        self.sessionIsActive = sessionIsActive
         self.productImages = productImages
         self.logger = logger
     }
@@ -43,27 +39,21 @@ final class ProductBotFactory {
         let images = productImages.resolver(contentId: { source.contentId })
         let resolveImage = WidgetImageResolver.cached { await images.resolve($0) }
 
-        if settingsManager.isTrUAPIRuntimeEnabled {
-            let handler = TrUAPIChatHandler(
-                productId: product.id,
-                runtime: runtime,
-                context: contexts.context(for: product.id),
-                logger: logger
-            )
-            return ProductBot(
-                product: product,
-                description: description,
-                runtime: handler,
-                resolveImage: resolveImage,
-                logger: logger
-            )
+        guard sessionIsActive() else {
+            logger.debug("No running workers, so no bot for \(product.id)")
+            return nil
         }
 
-        let runtime = ManagedChatRuntime(productId: product.id, manager: workerManager)
+        let handler = TrUAPIChatHandler(
+            productId: product.id,
+            runtime: runtime,
+            context: contexts.context(for: product.id),
+            logger: logger
+        )
         return ProductBot(
             product: product,
             description: description,
-            runtime: runtime,
+            runtime: handler,
             resolveImage: resolveImage,
             logger: logger
         )

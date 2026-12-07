@@ -339,10 +339,7 @@ impl Descriptor {
 			}
 		}
 		let relays = self.chains.iter().filter(|chain| chain.role == RELAY_ROLE).count();
-		if relays != 1 {
-			return Err(Error::RelayCount(relays));
-		}
-		Ok(())
+		(relays == 1).ok_or(Error::RelayCount(relays))
 	}
 
 	fn validate_services(&self) -> Result<(), Error> {

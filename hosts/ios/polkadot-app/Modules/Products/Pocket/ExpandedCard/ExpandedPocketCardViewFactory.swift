@@ -1,4 +1,3 @@
-import IssueMonitoring
 import Products
 import UIKit
 import UIKitExt
@@ -107,8 +106,7 @@ private struct ExpandedPocketCardRuntimeFactory: ExpandedPocketCardRuntimeMaking
                 resolver: flowState.productResolver
             ),
             schemeHandlerProxy: schemeHandlerProxy,
-            logger: rust.services.logger,
-            hostEventRecorder: IssueMonitoringFactory.createHostEventRecorder()
+            logger: rust.services.logger
         )
     }
 }

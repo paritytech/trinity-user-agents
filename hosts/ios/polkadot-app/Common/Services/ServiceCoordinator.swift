@@ -52,9 +52,6 @@ final class ServiceCoordinator {
     let polkadotHandshakeService: PolkadotHandshakeServicing
     let signInHostCoordinator: MessageExchangeSignInHostCoordinating
     let chatExtensionsRegistry: ChatExtensionsRegistering
-    /// Held so the product-worker ref counter and its operations stay alive while
-    /// the main tab bar is, rather than living in a process-wide singleton.
-    let productWorkerFacade: ProductWorkerFacade
     let callCoordinator: CallCoordinating
     let chatRequestCoordinator: ChatRequestCoordinatorServicing
     let chatRequestCancelService: ChatRequestCancelServicing
@@ -101,7 +98,6 @@ final class ServiceCoordinator {
         polkadotHandshakeService: PolkadotHandshakeServicing,
         signInHostCoordinator: MessageExchangeSignInHostCoordinating,
         chatExtensionsRegistry: ChatExtensionsRegistering,
-        productWorkerFacade: ProductWorkerFacade,
         callCoordinator: CallCoordinating,
         chatRequestCoordinator: ChatRequestCoordinatorServicing,
         chatRequestCancelService: ChatRequestCancelServicing,
@@ -135,7 +131,6 @@ final class ServiceCoordinator {
         self.polkadotHandshakeService = polkadotHandshakeService
         self.signInHostCoordinator = signInHostCoordinator
         self.chatExtensionsRegistry = chatExtensionsRegistry
-        self.productWorkerFacade = productWorkerFacade
         self.callCoordinator = callCoordinator
         self.chatRequestCoordinator = chatRequestCoordinator
         self.chatRequestCancelService = chatRequestCancelService
@@ -213,23 +208,11 @@ extension ServiceCoordinator {
             tokenProvider: JWTTokenManager.shared
         )
 
-        let resourceKeyManager = ProductResourceKeyManager(
-            keychain: Keychain(),
-            userDefaults: SharedContainerGroup.userDefaults
-        )
-
         let sponsorVrfRepo: BandersnatchManagerRepositoryProtocol = .shared
         guard let personKeyResolver = try? sponsorVrfRepo.keyResolver() else {
             return nil
         }
 
-        let sponsorFactory = HostTransactionSponsorFactory(
-            accountManager: accountManager,
-            resourceKeyManager: resourceKeyManager,
-            chainRegistry: ChainRegistryFacade.sharedRegistry,
-            keyResolver: personKeyResolver,
-            logger: logger
-        )
 
         let gameReminders = ProductGameReminderCenter.makeDefault()
         RootDependencyLocator.setDependency(gameReminders as ProductGameReminderScheduling)
@@ -302,8 +285,6 @@ extension ServiceCoordinator {
             let signInHostCoordinator = createSignInHostCoordinator(
                 factory: chatCoordinatorFactory,
                 runtimeProvider: truapiRuntimeProvider,
-                accountManager: accountManager,
-                sponsorFactory: sponsorFactory,
                 logger: logger
             ),
             let chatCoordinator = createChatCoordinator(factory: chatCoordinatorFactory, logger: logger),
@@ -364,16 +345,13 @@ extension ServiceCoordinator {
         truApiDependencies.setDependency(paymentsSupport)
         RootDependencyLocator.setDependency(truApiDependencies)
 
-        let (chatExtensionsRegistry, productWorkerFacade) = createChatExtensionsRegistry(
-            accountManager: accountManager,
+        let chatExtensionsRegistry = createChatExtensionsRegistry(
             spaFlowState: spaFlowState,
             productFileProvider: productFileProvider,
             runtime: runtime,
-            contexts: contexts
+            contexts: contexts,
+            pocket: pocket
         )
-        // Registered so the SPA screen, opened outside this assembly, resolves the
-        // same facade.
-        RootDependencyLocator.setDependency(productWorkerFacade)
         registerProductUpdates(
             contentLoader: spaFlowState.contentLoader,
             iconFactory: spaFlowState.iconViewModelFactory,
@@ -392,7 +370,10 @@ extension ServiceCoordinator {
 
         let notificationBadgeSyncService = NotificationBadgeSyncService(logger: logger)
 
-        let messageExpansionService = createCompactedMessageExpansionService(logger: logger)
+        let messageExpansionService = createCompactedMessageExpansionService(
+            inboxService: chatCoordinator.inboxService,
+            logger: logger
+        )
         let statementRenewalLoop = StatementRenewalLoop(
             durabilityRenewal: durabilityRenewal,
             backgroundExecutor: ConnectionRetainingExecutor(provider: ChainRegistryFacade.sharedRegistry)
@@ -445,7 +426,6 @@ extension ServiceCoordinator {
             ),
             signInHostCoordinator: signInHostCoordinator,
             chatExtensionsRegistry: chatExtensionsRegistry,
-            productWorkerFacade: productWorkerFacade,
             callCoordinator: callCoordinator,
             chatRequestCoordinator: chatRequestCoordinator,
             chatRequestCancelService: chatRequestServiceFactory,
@@ -488,24 +468,13 @@ private extension ServiceCoordinator {
         }
     }
 
-    /// - Note: The runtime flag is read once at coordinator creation (app start), so toggling it
-    ///   takes effect on the next launch. An unset flag means TrUAPI — see `isTrUAPIRuntimeEnabled`.
     static func createSignInHostCoordinator(
         factory: MessageExchangeCoordinatorMaking,
         runtimeProvider: TrUAPIHostRuntimeProviding,
-        accountManager: ProductsAccountManaging,
-        sponsorFactory: TransactionSponsorMaking,
         logger: LoggerProtocol
     ) -> MessageExchangeSignInHostCoordinating? {
         do {
-            if SettingsManager.shared.isTrUAPIRuntimeEnabled {
-                return try factory.makeTrUAPIHostCoordinator(runtimeProvider: runtimeProvider)
-            }
-
-            return try factory.makeNativeHostCoordinator(
-                accountManager: accountManager,
-                sponsorFactory: sponsorFactory
-            )
+            return try factory.makeTrUAPIHostCoordinator(runtimeProvider: runtimeProvider)
         } catch {
             logger.error("Message exchange sign in host coordinator error: \(error)")
             return nil
