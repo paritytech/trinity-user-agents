@@ -28,7 +28,6 @@ use crate::{
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
 	installation::{InstallationId, InstallationIdProvider},
-	runtime::worker_manager::WorkerChatRooms,
 	time::{RealTimer, Timer, retry},
 };
 
@@ -660,6 +659,8 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		request: truapi::latest::HostChatCreateRoomRequest,
 	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
 	{
+		use crate::runtime::worker_manager::WorkerChatRooms;
+
 		let status: truapi::latest::ChatRoomRegistrationStatus = self
 			.chat
 			.create_room(room_id, request.name, request.icon)

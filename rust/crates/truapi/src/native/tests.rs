@@ -24,7 +24,6 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
-	runtime::worker_manager::WorkerChatRooms,
 };
 
 use super::{
@@ -1474,6 +1473,8 @@ fn a_key_that_is_not_32_bytes_is_a_miss_without_asking_the_host() {
 
 #[test]
 fn native_chat_room_subscription_emits_current_then_notified_replacement() {
+	use crate::runtime::worker_manager::WorkerChatRooms;
+
 	let (callbacks, events, _platform) = event_platform();
 	let platform = ChatCallbackPlatform { chat: callbacks, events: events.clone() };
 	let product =
@@ -1760,6 +1761,8 @@ fn native_chat_adapter_surfaces_a_bot_registration_rejection() {
 
 #[test]
 fn native_chat_adapter_preserves_bot_status_and_leaves_rooms_alone() {
+	use crate::runtime::worker_manager::WorkerChatRooms;
+
 	let callbacks = Arc::new(EventCallbacks::new());
 	let events = Arc::new(NativeEventBus::default());
 	let platform = ChatCallbackPlatform { chat: callbacks.clone(), events: events.clone() };
