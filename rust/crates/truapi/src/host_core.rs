@@ -2003,7 +2003,7 @@ impl ProductRuntimeControl {
 		&self,
 		request: truapi::latest::ProductRendererRenderRequest,
 	) -> Result<
-		truapi::Subscription<v01::RendererNode, truapi::CallError<v01::GenericError>>,
+		truapi::Subscription<latest::RendererNode, truapi::CallError<latest::GenericError>>,
 		ProductRuntimeError,
 	> {
 		use core::task::{Poll, ready};
