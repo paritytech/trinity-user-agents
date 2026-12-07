@@ -13,6 +13,20 @@ use truapi::v01::{
 pub(super) const OPERATION_MAGIC: &[u8; 4] = b"HCT1";
 const MAX_SOURCES: usize = 4096;
 
+/// Whether `keys` can fund a top-up: 1..=MAX_SOURCES well-formed sr25519
+/// secrets of distinct coins, the checks the claim itself makes. A caller that
+/// answers before the claim runs refuses a bad source with it up front.
+pub(crate) fn coin_sources_are_valid(keys: &[[u8; 64]]) -> bool {
+	if keys.is_empty() || keys.len() > MAX_SOURCES {
+		return false;
+	}
+	let mut public = BTreeSet::new();
+	keys.iter().all(|key| {
+		schnorrkel::SecretKey::from_bytes(key)
+			.is_ok_and(|secret| public.insert(secret.to_public().to_bytes()))
+	})
+}
+
 // No Debug: the final field contains bearer secrets, including while awaiting funding.
 #[derive(Encode, Decode)]
 pub(super) struct CoinTopUp {

@@ -8,6 +8,8 @@ mod inventory;
 mod tests;
 mod top_up;
 
+pub(crate) use top_up::coin_sources_are_valid;
+
 use super::NativeChatContext;
 use crate::{
 	platform::{MainPurseChatPaymentReview, UserConfirmationReview, async_trait},

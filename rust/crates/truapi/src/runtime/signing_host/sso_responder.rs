@@ -931,9 +931,6 @@ pub async fn allocate_statement_store_allowance(
     product_id: &str,
     policy: OnExistingAllowancePolicy,
 ) -> Result<StatementStoreAllocation, AllowanceAllocationError> {
-    #[cfg(any(test, not(target_arch = "wasm32")))]
-    use super::allowance_renewal::{self, StatementRenewalTarget};
-
     signing_host.require_current_product_session(session, product_id)?;
     let entropy = signing_host.root_entropy()?;
     let allowance =
@@ -958,17 +955,6 @@ pub async fn allocate_statement_store_allowance(
         policy,
     )
     .await?;
-    #[cfg(any(test, not(target_arch = "wasm32")))]
-    if let Err(reason) = allowance_renewal::track(
-        signing_host,
-        vec![StatementRenewalTarget::ProductStatementAllowance {
-            product_id: product_id.to_string(),
-        }],
-    )
-    .await
-    {
-        warn!(%product_id, %reason, "failed to record statement-store renewal target");
-    }
     signing_host.require_current_product_session(session, product_id)?;
     Ok(StatementStoreAllocation {
         secret: allowance.secret.to_bytes().to_vec(),
@@ -1960,7 +1946,7 @@ mod tests {
                 )
                 .unwrap();
                 let Some(SsoSessionStatement::RemoteMessages(mut responses)) =
-                    decode_sso_session_statement(&pairing, &response_statement, message_id)
+                    decode_sso_session_statement(&pairing, &response_statement, message_id, Some(message_id))
                         .unwrap()
                 else {
                     panic!("expected encrypted Chat answer");
@@ -2009,7 +1995,7 @@ mod tests {
         use crate::host_internal::sso_messages::{PaymentTopUpRequest, SsoSessionStatement, decode_sso_session_statement,};
         use crate::host_internal::sso_wire::SsoRequest;
         use crate::test_support::sso_host_and_responder_sessions;
-        use truapi::versioned::payment::HostPaymentTopUpRequest;
+        use crate::host_internal::sso_messages::PaymentTopUpPayload;
 
         let platform = Arc::new(StubPlatform {
             chain_connect_error: Some("offline"),
@@ -2021,7 +2007,7 @@ mod tests {
             let (pairing, responder) = sso_host_and_responder_sessions();
             let request = PaymentTopUpRequest {
                 calling_product_id: "MYAPP.DOT".to_string(),
-                payload: HostPaymentTopUpRequest::V1(truapi::v01::HostPaymentTopUpRequest {
+                payload: PaymentTopUpPayload::V1(truapi::v01::HostPaymentTopUpRequest {
                     into: None,
                     amount: 1,
                     source: truapi::v01::PaymentTopUpSource::PrivateKey {
@@ -2056,7 +2042,7 @@ mod tests {
             )
             .unwrap();
             let Some(SsoSessionStatement::RemoteMessages(mut responses)) =
-                decode_sso_session_statement(&pairing, &response_statement, "top-up-1").unwrap()
+                decode_sso_session_statement(&pairing, &response_statement, "top-up-1", Some("top-up-1")).unwrap()
             else {
                 panic!("expected encrypted top-up answer");
             };
@@ -2091,7 +2077,7 @@ mod tests {
                 "top-up-disconnected".to_string(),
                 PaymentTopUpRequest {
                     calling_product_id: "myapp.dot".to_string(),
-                    payload: HostPaymentTopUpRequest::V1(truapi::v01::HostPaymentTopUpRequest {
+                    payload: PaymentTopUpPayload::V1(truapi::v01::HostPaymentTopUpRequest {
                         into: None,
                         amount: 1,
                         source: truapi::v01::PaymentTopUpSource::Coins {

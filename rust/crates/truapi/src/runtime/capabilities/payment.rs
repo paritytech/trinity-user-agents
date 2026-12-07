@@ -29,16 +29,25 @@ use truapi::{
 			HostPaymentBalanceSubscribeRequest, HostPaymentError, HostPaymentRequest,
 			HostPaymentResponse, HostPaymentStatusSubscribeError, HostPaymentStatusSubscribeItem,
     HostPaymentStatusSubscribeRequest, HostPaymentTopUpError, HostPaymentTopUpRequest,
-    HostPaymentTopUpResponse,
+    HostPaymentTopUpResponse, HostPaymentTopUpStatusSubscribeError,
+			HostPaymentTopUpStatusSubscribeItem, HostPaymentTopUpStatusSubscribeRequest,
 		},
 	},
 };
 
 use super::from_latest_error;
-use crate::host_internal::sso_messages::PaymentTopUpRequest;
+use core::time::Duration;
+
+use futures::StreamExt;
+use truapi::{v01, v02};
+
+use crate::host_internal::sso_messages::{PaymentTopUpPayload, PaymentTopUpRequest};
+use crate::runtime::native_chat::coin_sources_are_valid;
+use crate::runtime::top_ups::TopUpUpdate;
 use crate::runtime::authority::{AuthorityError, PaymentTopUpAuthorityError};
 use crate::runtime::{
     PAYMENTS_NOT_IMPLEMENTED, ProductRuntimeHost, remote_authority_call, remote_authority_context,
+    remote_authority_context_with_default,
 };
 use crate::platform::normalize_product_identifier;
 
@@ -203,32 +212,147 @@ impl Payment for ProductRuntimeHost {
         cx: &CallContext,
         request: HostPaymentTopUpRequest,
     ) -> Result<HostPaymentTopUpResponse, CallError<HostPaymentTopUpError>> {
-        let version = request.version();
-        // Install the secret guard before any rejection or suspension point.
-        // Keep the versioned payload inside its zeroizing SSO envelope.
-        let mut request = PaymentTopUpRequest {
-            calling_product_id: self.product_id(),
-            payload: request,
-        };
-        let result = async {
-            request.calling_product_id = normalize_product_identifier(&request.calling_product_id)
-                .map_err(|_| CallError::Domain(latest::HostPaymentTopUpError::InvalidSource))?;
-            let session = self
-                .authority
-                .current_session()
-                .ok_or_else(|| payment_top_up_error(AuthorityError::Disconnected.into()))?;
-            let cx = remote_authority_context(cx);
-            remote_authority_call(&cx, self.authority.payment_top_up(&cx, &session, request))
+        match request {
+            HostPaymentTopUpRequest::V1(request) => self
+                .claim_top_up(cx, request)
                 .await
-                .map_err(payment_top_up_error)
+                .map(|()| HostPaymentTopUpResponse::V1)
+                .map_err(|error| error.map_domain(HostPaymentTopUpError::V1)),
+            HostPaymentTopUpRequest::V2(request) => self
+                .start_top_up(request)
+                .map(|()| HostPaymentTopUpResponse::V2)
+                .map_err(|error| error.map_domain(HostPaymentTopUpError::V2)),
         }
-        .await;
-        result
-            .map(|response| HostPaymentTopUpResponse::from_latest(response, version))
-            .map_err(|error| from_latest_error::<HostPaymentTopUpError>(error, version))
+    }
+
+    #[instrument(skip_all, fields(runtime.method = "payment.top_up_status_subscribe"))]
+    async fn top_up_status_subscribe(
+        &self,
+        _cx: &CallContext,
+        request: HostPaymentTopUpStatusSubscribeRequest,
+    ) -> Subscription<
+        HostPaymentTopUpStatusSubscribeItem,
+        CallError<HostPaymentTopUpStatusSubscribeError>,
+    > {
+        let HostPaymentTopUpStatusSubscribeRequest::V1(v01::HostPaymentTopUpStatusSubscribeRequest {
+            id,
+        }) = request;
+        let followed = normalize_product_identifier(&self.product_id())
+            .ok()
+            .and_then(|product| self.services.top_ups.follow(&product, id));
+        let Some(updates) = followed else {
+            return Subscription::interrupted(CallError::Domain(
+                HostPaymentTopUpStatusSubscribeError::V1(
+                    v01::HostPaymentTopUpStatusSubscribeError::TopUpNotFound,
+                ),
+            ));
+        };
+        Subscription::new(updates.map(|update| match update {
+            TopUpUpdate::Status(status) => Ok(HostPaymentTopUpStatusSubscribeItem::V1(status)),
+            TopUpUpdate::Failed(reason) => Err(CallError::Domain(
+                HostPaymentTopUpStatusSubscribeError::V1(
+                    v01::HostPaymentTopUpStatusSubscribeError::Unknown { reason },
+                ),
+            )),
+        }))
     }
 }
 
-fn payment_top_up_error(error: PaymentTopUpAuthorityError) -> CallError<latest::HostPaymentTopUpError> {
+/// How long a background top-up claim may take: the wallet waits for the
+/// coins to reach a finalized block, then for its own claim to.
+const TOP_UP_CLAIM_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+impl ProductRuntimeHost {
+    /// A v0.1 top-up: claim the coins now, and answer with the outcome.
+    async fn claim_top_up(
+        &self,
+        cx: &CallContext,
+        request: v01::HostPaymentTopUpRequest,
+    ) -> Result<(), CallError<v01::HostPaymentTopUpError>> {
+        // Install the secret guard before any rejection or suspension point.
+        let mut request = PaymentTopUpRequest {
+            calling_product_id: self.product_id(),
+            payload: PaymentTopUpPayload::V1(request),
+        };
+        request.calling_product_id = normalize_product_identifier(&request.calling_product_id)
+            .map_err(|_| CallError::Domain(v01::HostPaymentTopUpError::InvalidSource))?;
+        let session = self
+            .authority
+            .current_session()
+            .ok_or_else(|| payment_top_up_error(AuthorityError::Disconnected.into()))?;
+        let cx = remote_authority_context(cx);
+        remote_authority_call(&cx, self.authority.payment_top_up(&cx, &session, request))
+            .await
+            .map_err(payment_top_up_error)
+    }
+
+    /// A v0.2 top-up: accept it under its id, then claim in the background
+    /// and publish the outcome to the id's followers.
+    fn start_top_up(
+        &self,
+        request: v02::HostPaymentTopUpRequest,
+    ) -> Result<(), CallError<v02::HostPaymentTopUpError>> {
+        let v02::HostPaymentTopUpRequest { into, amount, source, id, funding } = request;
+        // Install the secret guard before any rejection.
+        let mut request = PaymentTopUpRequest {
+            calling_product_id: self.product_id(),
+            payload: PaymentTopUpPayload::V1(v01::HostPaymentTopUpRequest { into, amount, source }),
+        };
+        let PaymentTopUpPayload::V1(payload) = &request.payload;
+        if funding.is_some() {
+            return Err(CallError::Domain(v02::HostPaymentTopUpError::FundingNotServed));
+        }
+        if amount == 0 {
+            return Err(CallError::Domain(v02::HostPaymentTopUpError::InvalidAmount));
+        }
+        if !matches!(&payload.source, v01::PaymentTopUpSource::Coins { sr25519_secret_keys } if coin_sources_are_valid(sr25519_secret_keys))
+        {
+            return Err(CallError::Domain(v02::HostPaymentTopUpError::InvalidSource));
+        }
+        let product = normalize_product_identifier(&request.calling_product_id)
+            .map_err(|_| CallError::Domain(v02::HostPaymentTopUpError::InvalidSource))?;
+        request.calling_product_id = product.clone();
+        let session = self.authority.current_session().ok_or_else(|| {
+            CallError::Domain(v02::HostPaymentTopUpError::Unknown {
+                reason: "Wallet session is not active".to_string(),
+            })
+        })?;
+        if !self.services.top_ups.begin(&product, id) {
+            return Err(CallError::Domain(v02::HostPaymentTopUpError::AlreadyExists));
+        }
+        let authority = self.authority.clone();
+        let services = self.services.clone();
+        (self.services.spawner)(Box::pin(async move {
+            let cx = remote_authority_context_with_default(&CallContext::default(), TOP_UP_CLAIM_TIMEOUT);
+            let result =
+                remote_authority_call(&cx, authority.payment_top_up(&cx, &session, request)).await;
+            services.top_ups.update(&product, id, top_up_outcome(result));
+        }));
+        Ok(())
+    }
+}
+
+/// What a finished claim tells the top-up's followers.
+fn top_up_outcome(result: Result<(), PaymentTopUpAuthorityError>) -> TopUpUpdate {
+    match result {
+        Ok(()) => TopUpUpdate::Status(v01::HostPaymentTopUpStatusSubscribeItem::Claimed {
+            finalized: true,
+        }),
+        Err(PaymentTopUpAuthorityError::Domain(v01::HostPaymentTopUpError::PartialPayment {
+            credited,
+        })) => TopUpUpdate::Status(v01::HostPaymentTopUpStatusSubscribeItem::ClaimedPartially {
+            actual_claimed: credited,
+        }),
+        Err(PaymentTopUpAuthorityError::Domain(v01::HostPaymentTopUpError::InsufficientFunds)) => {
+            TopUpUpdate::Status(v01::HostPaymentTopUpStatusSubscribeItem::NotClaimed)
+        },
+        Err(error) => TopUpUpdate::Failed(match v01::HostPaymentTopUpError::from(error) {
+            v01::HostPaymentTopUpError::Unknown { reason } => reason,
+            other => format!("{other:?}"),
+        }),
+    }
+}
+
+fn payment_top_up_error(error: PaymentTopUpAuthorityError) -> CallError<v01::HostPaymentTopUpError> {
     CallError::Domain(error.into())
 }
