@@ -32,7 +32,7 @@ fn unsupported_host_refuses_custody_through_the_actual_product_dispatcher() {
     };
     futures::executor::block_on(product.receive_frame(request.encode())).unwrap();
     let frames = sink.0.lock();
-    let response = frames.iter().map(|frame| ProtocolMessage::decode(&mut &frame[..]).unwrap())
+    let response = frames.iter().map(|frame| ProtocolMessage::decode_all(&mut frame.as_slice()).unwrap())
         .find(|frame| frame.request_id == "custody-acquire").expect("custody refusal");
     let result = Result::<validator::HostValidatorOpenResponse,
         CallError<validator::HostValidatorOpenError>>::decode_all(&mut &response.payload.value[..]).unwrap();
