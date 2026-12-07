@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import SubstrateSdk
 import KeyDerivation
@@ -123,9 +124,13 @@ private extension ProductsAccountManager {
                 let wallet = try accountHolder.deriveStatementStoreAccount(for: productId)
                 let accountId = try wallet.getRawPublicKey()
                 try await allowanceSupport.sssManager.allocate(
-                    accountId: accountId,
+                    holder: .local(
+                        accountId: accountId,
+                        signerKeyId: accountHolder.statementStoreSignerKeyId(for: productId)
+                    ),
                     policy: policy,
-                    priority: .normal
+                    priority: .normal,
+                    domain: .product
                 )
                 let privateKey = try wallet.fetchRawSecretKey()
                 return .allocated(.statementStoreAllowance(privateKey: privateKey))
@@ -135,7 +140,8 @@ private extension ProductsAccountManager {
                 try await allowanceSupport.bulletInManager.allocate(
                     accountId: accountId,
                     policy: policy,
-                    priority: .normal
+                    priority: .normal,
+                    domain: .product
                 )
                 let privateKey = try wallet.fetchRawSecretKey()
                 return .allocated(.bulletInAllowance(privateKey: privateKey))
@@ -148,7 +154,8 @@ private extension ProductsAccountManager {
                 try await allowanceSupport.smartContractManager.allocate(
                     accountId: accountId,
                     policy: policy,
-                    priority: .normal
+                    priority: .normal,
+                    domain: .product
                 )
                 return .allocated(.smartContractAllowance)
             }

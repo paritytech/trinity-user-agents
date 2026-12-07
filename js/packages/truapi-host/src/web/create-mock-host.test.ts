@@ -1,3 +1,4 @@
+import { asProductId, type ProductId } from "@parity/truapi";
 import { describe, expect, it } from "bun:test";
 import { err, ok } from "neverthrow";
 
@@ -14,7 +15,10 @@ import {
 import { createWebWorkerPairingHostRuntime } from "./index.js";
 import { encodeStatement } from "./loopback-statements.js";
 
-const PRODUCT: ProductContext = { productId: "mock.dot", executionKind: "App" };
+const PRODUCT: ProductContext = {
+  productId: asProductId("mock.dot"),
+  executionKind: "App",
+};
 
 /** Lowercase hex without `0x`. */
 function hex(bytes: Uint8Array): string {
@@ -67,11 +71,35 @@ describe("createMockHost callbacks", () => {
     expect(await callbacks.productStorage.read("k")).toBeUndefined();
   });
 
+  it("clearing a product removes only the values it owns", async () => {
+    const host = createMockHost();
+    const storage = host.callbacks.productStorage;
+    // The second id starts with the first, so a bare prefix match would hit it.
+    const cleared = "truapi:product-storage:v1:9:myapp.dot:theme";
+    const neighbour = "truapi:product-storage:v1:16:myapp.dotapp.dot:theme";
+    await storage.write(cleared, new Uint8Array([1]));
+    await storage.write(neighbour, new Uint8Array([2]));
+    const updates = storage.subscribeStorage(cleared)[Symbol.asyncIterator]();
+    await updates.next();
+
+    await storage.clearProduct(asProductId("myapp.dot"));
+
+    expect([
+      await storage.read(cleared),
+      await storage.read(neighbour),
+    ]).toEqual([undefined, new Uint8Array([2])]);
+    // A running product following the key must not keep the deleted value.
+    expect(await drain(updates, 1)).toEqual([ok({ value: undefined })]);
+  });
+
   it("core storage round-trips per slot", async () => {
     const { callbacks } = createMockHost();
     const key: CoreStorageKey = {
       tag: "PermissionAuthorization",
-      value: { productId: "p", request: { tag: "Device", value: "Camera" } },
+      value: {
+        scope: "p.dot",
+        request: { tag: "Device", value: "Camera" },
+      },
     };
     await callbacks.coreStorage.writeCoreStorage(key, new Uint8Array([9]));
     expect(await callbacks.coreStorage.readCoreStorage(key)).toEqual(
@@ -139,7 +167,7 @@ describe("createMockHost callbacks", () => {
     expect(
       await denied.callbacks.userConfirmation.confirmUserAction({
         tag: "ResourceAllocation",
-        value: { callingProductId: "mock.dot", resources: [] },
+        value: { callingProductId: asProductId("mock.dot"), resources: [] },
       }),
     ).toBe(false);
 
@@ -147,6 +175,41 @@ describe("createMockHost callbacks", () => {
     const conn = await host.callbacks.chain.connect(new Uint8Array(32));
     conn.send("rpc-1");
     expect(host.sentRpc()).toEqual(["rpc-1"]);
+  });
+
+  it("declines reviews after setConfirmUserActions(false), until reset", async () => {
+    const host = createMockHost();
+    const review = {
+      tag: "ResourceAllocation" as const,
+      value: { callingProductId: asProductId("mock.dot"), resources: [] },
+    };
+    const confirm = () =>
+      host.callbacks.userConfirmation.confirmUserAction(review);
+    const permission = () =>
+      host.callbacks.userConfirmation.confirmPermission(review);
+
+    expect(await confirm()).toBe(true);
+    host.setConfirmUserActions(false);
+    expect(await confirm()).toBe(false);
+    expect(await permission()).toBe("Deny");
+    host.setConfirmUserActions(true);
+    expect(await confirm()).toBe(true);
+
+    host.setConfirmUserActions(false);
+    host.reset();
+    expect(await confirm()).toBe(true);
+  });
+
+  it("restores a declining boot value on reset", async () => {
+    const host = createMockHost({ confirmUserActions: false });
+    host.setConfirmUserActions(true);
+    host.reset();
+    expect(
+      await host.callbacks.userConfirmation.confirmUserAction({
+        tag: "ResourceAllocation",
+        value: { callingProductId: asProductId("mock.dot"), resources: [] },
+      }),
+    ).toBe(false);
   });
 
   it("replays scripted chain frames", async () => {
@@ -163,7 +226,7 @@ describe("createMockHost callbacks", () => {
     const host = createMockHost();
     await host.callbacks.userConfirmation.confirmUserAction({
       tag: "ResourceAllocation",
-      value: { callingProductId: "mock.dot", resources: [] },
+      value: { callingProductId: asProductId("mock.dot"), resources: [] },
     });
     expect(host.confirmations()).toEqual(["ResourceAllocation"]);
 
@@ -210,6 +273,79 @@ describe("createMockHost callbacks", () => {
       [Symbol.asyncIterator]()
       .next();
     expect(miss.value).toEqual(ok(undefined));
+  });
+
+  it("a preimage lookup receives a value seeded after it opened", async () => {
+    // A product subscribes and waits for content to land, as it does under a
+    // real host, so a seed made after the lookup opened has to reach it.
+    const value = new Uint8Array([1, 2, 3]);
+    const key = createMockHost().seedPreimage(value);
+    const host = createMockHost();
+    const waiting = host.callbacks.preimage
+      .lookupPreimage(key)
+      [Symbol.asyncIterator]();
+    const other = host.callbacks.preimage
+      .lookupPreimage(new Uint8Array(32).fill(9))
+      [Symbol.asyncIterator]();
+    expect(await drain(waiting, 1)).toEqual([ok(undefined)]);
+    expect(await drain(other, 1)).toEqual([ok(undefined)]);
+
+    host.seedPreimage(value);
+
+    expect(await drain(waiting, 1)).toEqual([ok(value)]);
+    // A seed reaches only the lookups waiting on its own key.
+    await expect(drain(other, 1)).rejects.toThrow("delivered 0 of 1");
+  });
+
+  it("seeding a preimage already held does not deliver it again", async () => {
+    const value = new Uint8Array([1, 2, 3]);
+    const host = createMockHost();
+    const key = host.seedPreimage(value);
+    const lookup = host.callbacks.preimage
+      .lookupPreimage(key)
+      [Symbol.asyncIterator]();
+    expect(await drain(lookup, 1)).toEqual([ok(value)]);
+
+    host.seedPreimage(value);
+
+    await expect(drain(lookup, 1)).rejects.toThrow("delivered 0 of 1");
+  });
+
+  it("reports unserved chains as unsupported unless told otherwise", async () => {
+    const unserved = `0x${"ab".repeat(32)}`;
+    const supported = async (
+      genesisHash: string,
+      options: { featureSupported?: boolean; onlyServedChains?: boolean } = {},
+    ) =>
+      (
+        await createMockHost(options).callbacks.features.featureSupported({
+          tag: "Chain",
+          value: { genesisHash },
+        })
+      ).supported;
+    // The default answers as a real host does, which makes a product's
+    // "network unavailable" path reachable.
+    expect(await supported(MOCK_GENESIS.assetHub)).toBe(true);
+    expect(await supported(unserved)).toBe(false);
+    // Turning it off answers every chain as supported.
+    expect(await supported(unserved, { onlyServedChains: false })).toBe(true);
+    expect(
+      await supported(MOCK_GENESIS.assetHub, { featureSupported: false }),
+    ).toBe(false);
+  });
+
+  it("writeProductStorage seeds an entry without counting as a host call", async () => {
+    const host = createMockHost();
+    const stored = host.callbacks.productStorage.subscribeStorage("k");
+    const updates = stored[Symbol.asyncIterator]();
+    await updates.next();
+    const calls = host.getHostCallCount();
+    host.writeProductStorage("k", new Uint8Array([7]));
+    expect(host.getHostCallCount()).toBe(calls);
+    expect(await host.callbacks.productStorage.read("k")).toEqual(
+      new Uint8Array([7]),
+    );
+    expect(await drain(updates, 1)).toEqual([ok({ value: "0x07" })]);
   });
 
   it("permission policy can deny device and allow remote", async () => {
@@ -322,7 +458,7 @@ describe("createMockHost with createWebWorkerPairingHostRuntime", () => {
 });
 
 describe("createMockHost control surface", () => {
-  const review = (callingProductId: string) =>
+  const review = (callingProductId: ProductId) =>
     ({
       tag: "ResourceAllocation",
       value: { callingProductId, resources: [] },
@@ -333,10 +469,10 @@ describe("createMockHost control surface", () => {
     // recording cannot tell these apart.
     const host = createMockHost();
     await host.callbacks.userConfirmation.confirmUserAction(
-      review("first.dot"),
+      review(asProductId("first.dot")),
     );
     await host.callbacks.userConfirmation.confirmUserAction(
-      review("second.dot"),
+      review(asProductId("second.dot")),
     );
 
     expect(host.confirmations()).toEqual([
@@ -348,10 +484,10 @@ describe("createMockHost control surface", () => {
         .reviews()
         .map(
           (r) =>
-            (r as { value: { callingProductId: string } }).value
+            (r as { value: { callingProductId: ProductId } }).value
               .callingProductId,
         ),
-    ).toEqual(["first.dot", "second.dot"]);
+    ).toEqual([asProductId("first.dot"), asProductId("second.dot")]);
   });
 
   it("answers permissions per capability, overriding the policy", async () => {
@@ -409,7 +545,7 @@ describe("createMockHost control surface", () => {
     // deliberate limit.
     expect(
       () => (host.payment as unknown as { setBalance: unknown }).setBalance,
-    ).toThrow(/no host implements them/);
+    ).toThrow(/bridge cannot carry the payment platforms/);
     expect(
       () => (host.coinPayment as unknown as { transfer: unknown }).transfer,
     ).toThrow(/no host implements them/);
@@ -422,7 +558,9 @@ describe("createMockHost control surface", () => {
   it("reset returns the mock to its constructed state", async () => {
     const host = createMockHost();
     await host.callbacks.navigation.navigateTo("https://a");
-    await host.callbacks.userConfirmation.confirmUserAction(review("mock.dot"));
+    await host.callbacks.userConfirmation.confirmUserAction(
+      review(asProductId("mock.dot")),
+    );
     host.seedPreimage(new Uint8Array([1]));
     host.setTheme("Light");
     host.setEnforcePermissions(true);
@@ -449,7 +587,7 @@ describe("createMockHost TestHostAPI parity", () => {
   } as const;
   const allocation = {
     tag: "ResourceAllocation",
-    value: { callingProductId: "mock.dot", resources: [] },
+    value: { callingProductId: asProductId("mock.dot"), resources: [] },
   } as const;
 
   it("getSigningLog reports only the reviews that gate a signature", async () => {
@@ -541,13 +679,23 @@ describe("createMockHost TestHostAPI parity", () => {
     // has to be answered the same way by either, and dropping one here would
     // otherwise only show up as a chain-routed call failing much later.
     const host = createMockHost();
-    expect(await host.callbacks.features.supportedChains()).toEqual({
+    const supported = (genesisHash: string) =>
+      host.callbacks.features
+        .featureSupported({ tag: "Chain", value: { genesisHash } })
+        .then((answer) => answer.supported);
+    expect(
+      await Promise.all(
+        [...Object.values(MOCK_GENESIS), `0x${"44".repeat(32)}`].map(supported),
+      ),
+    ).toEqual([true, true, true, false]);
+    expect(mockRuntimeConfig().testStack).toEqual({
+      id: "mock",
+      generation: "mock",
       network: "mock",
-      chains: [
-        { identifier: "People", genesisHash: MOCK_GENESIS.people },
-        { identifier: "Bulletin", genesisHash: MOCK_GENESIS.bulletin },
-        { identifier: "AssetHub", genesisHash: MOCK_GENESIS.assetHub },
-      ],
+      tld: "paseo",
+      people: { genesisHash: MOCK_GENESIS.people },
+      bulletin: { genesisHash: MOCK_GENESIS.bulletin },
+      assetHub: { genesisHash: MOCK_GENESIS.assetHub },
     });
   });
 
@@ -575,8 +723,8 @@ describe("createMockHost TestHostAPI parity", () => {
     // value instead of finding nothing.
     const host = createMockHost();
     const { coreStorage } = host.callbacks;
-    const manifest = (productId: string) =>
-      ({ tag: "ProductManifest", value: { productId } }) as const;
+    const manifest = (productLabel: string) =>
+      ({ tag: "ProductManifest", value: { productLabel } }) as const;
 
     await coreStorage.writeCoreStorage(manifest("a.dot"), new Uint8Array([1]));
     await coreStorage.writeCoreStorage(manifest("b.dot"), new Uint8Array([2]));
@@ -595,12 +743,12 @@ describe("createMockHost TestHostAPI parity", () => {
     // protocol payload, not just an assertion oracle.
     const host = createMockHost();
     const product = {
-      productId: "p",
+      productId: asProductId("p"),
       executionKind: { tag: "Unknown" } as const,
     };
     for (const roomId of ["zulu", "alpha", "mike"]) {
-      await host.callbacks.chat!.createChatRoom(product, {
-        roomId,
+      await host.callbacks.chat!.createChatRoom(product, roomId, {
+        roomIdSource: roomId,
         name: roomId,
         icon: "https://example.invalid/i.png",
       });
@@ -707,8 +855,13 @@ describe("createMockHost TestHostAPI parity", () => {
     const host = createMockHost();
     const rooms = host.callbacks.chat!.subscribeChatRooms();
     await host.callbacks.chat!.createChatRoom(
-      { productId: "p", executionKind: { tag: "Unknown" } },
-      { roomId: "lobby", name: "Lobby", icon: "https://example.invalid/i.png" },
+      { productId: asProductId("p"), executionKind: { tag: "Unknown" } },
+      "lobby",
+      {
+        roomIdSource: "lobby",
+        name: "Lobby",
+        icon: "https://example.invalid/i.png",
+      },
     );
 
     const seen = await drain(rooms, 2);
@@ -721,7 +874,7 @@ describe("createMockHost TestHostAPI parity", () => {
     const host = createMockHost({ devicePermissions: "allow-all" });
     host.setPermissionBehavior("deny-all");
     await host.callbacks.productOperations.beginOperation(
-      { productId: "p", executionKind: { tag: "Unknown" } },
+      { productId: asProductId("p"), executionKind: { tag: "Unknown" } },
       "sync",
     );
 
@@ -770,6 +923,9 @@ describe("createMockHost TestHostAPI parity", () => {
       "disk",
     );
     await expect(
+      storage.callbacks.productStorage.clearProduct(asProductId("mock.dot")),
+    ).rejects.toThrow("disk");
+    await expect(
       storage.callbacks.coreStorage.readCoreStorage({ tag: "AuthSession" }),
     ).rejects.toThrow("disk");
     await expect(
@@ -817,16 +973,13 @@ describe("createMockHost TestHostAPI parity", () => {
         value: { genesisHash: "0x00" },
       }),
     ).rejects.toThrow("unknown");
-    await expect(feature.callbacks.features.supportedChains()).rejects.toThrow(
-      "unknown",
-    );
 
     const confirmation = createMockHost({
       faults: { confirmationError: "no ui" },
     });
     const review = {
       tag: "ResourceAllocation",
-      value: { callingProductId: "mock.dot", resources: [] },
+      value: { callingProductId: asProductId("mock.dot"), resources: [] },
     } as const;
     await expect(
       confirmation.callbacks.userConfirmation.confirmUserAction(review),
@@ -844,13 +997,13 @@ describe("createMockHost TestHostAPI parity", () => {
     ]);
 
     const product = {
-      productId: "p",
+      productId: asProductId("p"),
       executionKind: { tag: "Unknown" } as const,
     };
     const chat = createMockHost({ faults: { chatError: "chat down" } });
     await expect(
-      chat.callbacks.chat!.createChatRoom(product, {
-        roomId: "r",
+      chat.callbacks.chat!.createChatRoom(product, "r", {
+        roomIdSource: "r",
         name: "R",
         icon: "https://example.invalid/i.png",
       }),
@@ -888,6 +1041,7 @@ describe("the notification log", () => {
       scheduledAt: 1_700_000_000_000n,
     });
     const second = await callbacks.notifications.pushNotification({
+      title: "Daily Dollar",
       text: "two",
       deeplink: "https://example.test/x",
     });
@@ -906,6 +1060,7 @@ describe("the notification log", () => {
     });
     expect(scheduled[1]).toMatchObject({
       id: second.id,
+      title: "Daily Dollar",
       deeplink: "https://example.test/x",
       cancelled: false,
     });
@@ -1005,6 +1160,29 @@ describe("statement injection through the chain connection", () => {
         },
       },
     });
+  });
+
+  it("reports the channel, expiry and decryption key a statement carries", () => {
+    const host = createMockHost();
+    const channel = `0x${"cc".repeat(32)}`;
+    const decryptionKey = `0x${"dd".repeat(32)}`;
+    const injected = host.injectStatement({
+      topics: [`0x${"aa".repeat(32)}`],
+      channel,
+      expiry: 7688681351006057567n,
+      decryptionKey,
+    });
+    expect(injected).toMatchObject({
+      channel,
+      expiry: 7688681351006057567n,
+      decryptionKey,
+    });
+    expect(host.getStatements()[0]).toMatchObject({ channel, decryptionKey });
+
+    const plain = host.injectStatement({ topics: [] });
+    expect(plain.channel).toBeUndefined();
+    expect(plain.expiry).toBeUndefined();
+    expect(plain.decryptionKey).toBeUndefined();
   });
 
   it("retains a statement injected before the product subscribes", async () => {

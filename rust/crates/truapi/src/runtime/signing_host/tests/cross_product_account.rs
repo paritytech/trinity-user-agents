@@ -8,16 +8,19 @@
 use super::*;
 
 use crate::{
-	platform::CoreStorage,
-	runtime::product_manifest::{CachedManifest, manifest_cache_key},
+	platform::{CoreStorage, CoreStorageKey},
+	runtime::product_manifest::CachedManifest,
 	test_support::account_id,
 	unix_time::current_unix_secs,
 };
 use futures::FutureExt as _;
 use parity_scale_codec::Encode;
-use truapi::versioned::signing::{
-	HostCreateTransactionRequest, HostSignPayloadError, HostSignPayloadRequest,
-	HostSignPayloadResponse, HostSignRawRequest,
+use truapi::versioned::{
+	account::{HostAccountSignVrfError, HostAccountSignVrfRequest},
+	signing::{
+		HostSignPayloadError, HostSignPayloadRequest, HostSignPayloadResponse, HostSignRawRequest,
+		ProductAccountTxPayload,
+	},
 };
 
 /// Seed `owner`'s manifest cache, so the grant resolves without a chain.
@@ -26,15 +29,16 @@ fn cache_grant(platform: &StubPlatform, owner: &str, trusted: &str) {
 		fetched_at_secs: current_unix_secs(),
 		json: Some(format!(r#"{{"$v":1,"trustedProducts":{trusted}}}"#)),
 	};
-	futures::executor::block_on(
-		platform.write_core_storage(manifest_cache_key(owner), entry.encode()),
-	)
+	futures::executor::block_on(platform.write_core_storage(
+		CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
+		entry.encode(),
+	))
 	.expect("stub core storage accepts the entry");
 }
 
 fn dim2_account() -> v01::ProductAccountId {
 	v01::ProductAccountId {
-		dot_ns_identifier: "dim2.paseo".to_string(),
+		dot_ns_identifier: ProductId::for_test("dim2.paseo"),
 		derivation_index: v01::DerivationIndex::Index(0),
 	}
 }
@@ -45,7 +49,7 @@ fn sign_as(
 	caller: &str,
 ) -> Result<v01::HostSignPayloadResponse, CallError<HostSignPayloadError>> {
 	let (services, activation) = signing_runtime_with_platform(platform);
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("the local session activates");
 	let runtime = product_runtime_for(services, activation, caller);
 
@@ -68,9 +72,9 @@ fn a_context_grant_signs_with_the_granting_products_account() {
 
 	// The account that signed is the one the grant was published for, not the
 	// caller's own: a product acting for another does not sign as itself.
-	let root = derive_root_keypair_from_entropy(&ENTROPY).expect("root derives");
-	let owner =
-		derive_product_keypair(&root, "dim2.paseo", index_bytes(0)).expect("owner key derives");
+	let owner = RootEntropy::new(ENTROPY)
+		.derive_product_keypair(&ProductId::for_test("dim2.paseo"), index_bytes(0))
+		.expect("owner key derives");
 	let preimage = crate::host_internal::transaction::extrinsic_payload_preimage(
 		&crate::test_support::sign_payload_data(),
 	)
@@ -142,13 +146,42 @@ fn a_blessed_product_signs_with_another_products_account_only_when_granted() {
 	}
 }
 
+/// A game's draw tickets are VRF signatures with the game's account, so a
+/// blessed product registering the player is not asked once per ticket.
+#[test]
+fn a_blessed_product_signs_a_vrf_with_another_products_account_only_when_granted() {
+	for (trusted, expected) in [
+		(
+			"{}",
+			Err(CallError::Domain(HostAccountSignVrfError::V1(
+				v01::HostAccountSignVrfError::Rejected,
+			))),
+		),
+		(r#"{"stash":["context"]}"#, Ok(())),
+	] {
+		let platform = Arc::new(StubPlatform::default());
+		cache_grant(&platform, "dim2.paseo", trusted);
+		let (services, activation) = signing_runtime_with_platform(platform.clone());
+		futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
+			.expect("the local session activates");
+		let runtime = product_runtime_for(services, activation, "stash.paseo");
+
+		let result = futures::executor::block_on(runtime.sign_vrf(
+			&CallContext::default(),
+			HostAccountSignVrfRequest::V1(vrf_request("dim2.paseo")),
+		))
+		.map(|_| ());
+		assert_eq!((result, platform.sign_vrf_reviews.lock().unwrap().len()), (expected, 0));
+	}
+}
+
 /// A `dim2next.paseo` execution that `dim2.paseo` granted its accounts, on a
 /// local signing session. One runtime is one execution, so what the user
 /// approved carries from one call to the next.
-fn dim2next_runtime(platform: Arc<StubPlatform>) -> ProductRuntimeHost {
+fn dim2next_runtime(platform: Arc<StubPlatform>) -> ProductRuntimeHost<WalletAccountHolder> {
 	cache_grant(&platform, "dim2.paseo", r#"{"dim2next":["context"]}"#);
 	let (services, activation) = signing_runtime_with_platform(platform);
-	futures::executor::block_on(activation.activate_local_session(ENTROPY.to_vec()))
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("the local session activates");
 	product_runtime_for(services, activation, "dim2next.paseo")
 }
@@ -167,27 +200,36 @@ fn raw_request(account: v01::ProductAccountId) -> HostSignRawRequest {
 	})
 }
 
-fn transaction_request(account: v01::ProductAccountId) -> HostCreateTransactionRequest {
+fn transaction_request(account: v01::ProductAccountId) -> ProductAccountTxPayload {
 	let mut payload = crate::test_support::product_tx_payload("dim2.paseo");
 	payload.signer = account;
-	HostCreateTransactionRequest::V1(payload)
+	ProductAccountTxPayload::V1(payload)
 }
 
-fn sign_payload_with(runtime: &ProductRuntimeHost, account: v01::ProductAccountId) {
+fn sign_payload_with(
+	runtime: &ProductRuntimeHost<WalletAccountHolder>,
+	account: v01::ProductAccountId,
+) {
 	futures::executor::block_on(
 		runtime.sign_payload(&CallContext::default(), payload_request(account)),
 	)
 	.expect("the grant admits the account and the user approves");
 }
 
-fn sign_raw_with(runtime: &ProductRuntimeHost, account: v01::ProductAccountId) {
+fn sign_raw_with(
+	runtime: &ProductRuntimeHost<WalletAccountHolder>,
+	account: v01::ProductAccountId,
+) {
 	futures::executor::block_on(runtime.sign_raw(&CallContext::default(), raw_request(account)))
 		.expect("the grant admits the account and the user approves");
 }
 
 /// Starts a transaction and leaves it once it has been confirmed and handed to
 /// the authority, which would then wait on a chain these tests do not run.
-fn create_transaction_with(runtime: &ProductRuntimeHost, account: v01::ProductAccountId) {
+fn create_transaction_with(
+	runtime: &ProductRuntimeHost<WalletAccountHolder>,
+	account: v01::ProductAccountId,
+) {
 	let cx = CallContext::default();
 	let call = runtime.create_transaction(&cx, transaction_request(account));
 	assert!(call.now_or_never().is_none(), "the grant admits the account and the user approves",);
@@ -306,5 +348,100 @@ fn an_approved_signature_does_not_wait_for_another_prompt() {
 	assert!(
 		matches!(signed, Some(Ok(_))),
 		"the approved payload signature does not wait: {signed:?}",
+	);
+}
+
+fn peopl_account_request() -> HostAccountGetRequest {
+	HostAccountGetRequest::V1(v01::HostAccountGetRequest {
+		product_account_id: v01::ProductAccountId {
+			dot_ns_identifier: ProductId::for_test("peopl.dot"),
+			derivation_index: v01::DerivationIndex::Index(0),
+		},
+	})
+}
+
+/// A product's prompts open on its own connection, so a host that builds one
+/// platform per product execution shows them as that product's, not the host's.
+#[test]
+fn a_product_is_asked_on_its_own_connection() {
+	let runtime_platform = Arc::new(StubPlatform::default());
+	let connection_platform = Arc::new(StubPlatform {
+		permission_confirmation_decisions: std::sync::Mutex::new(
+			[crate::platform::PermissionDecision::AllowOnce].into(),
+		),
+		..StubPlatform::default()
+	});
+	let (services, activation) = signing_runtime_with_platform(runtime_platform.clone());
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
+		.expect("the local session activates");
+	let runtime = ProductRuntimeHost::from_services(
+		services.clone(),
+		crate::host_core::ConnectionAdapters {
+			platform: connection_platform.clone(),
+			..crate::host_core::ConnectionAdapters::from_services(&services)
+		},
+		activation.accounts().clone(),
+		activation,
+		ProductContext::new(ProductId::for_test("myapp.dot")),
+	);
+
+	let _ = futures::executor::block_on(
+		runtime.get_account(&CallContext::default(), peopl_account_request()),
+	);
+	let _ = futures::executor::block_on(
+		runtime.sign_payload(&CallContext::default(), payload_request(account_id("myapp.dot", 0))),
+	);
+	let _ = futures::executor::block_on(runtime.sign_vrf(
+		&CallContext::default(),
+		truapi::versioned::account::HostAccountSignVrfRequest::V1(vrf_request("myapp.dot")),
+	));
+
+	let reviews = |platform: &StubPlatform| {
+		(
+			platform.account_access_reviews.lock().unwrap().len(),
+			platform.sign_payload_reviews.lock().unwrap().len(),
+			platform.sign_vrf_reviews.lock().unwrap().len(),
+		)
+	};
+	assert_eq!((reviews(&connection_platform), reviews(&runtime_platform)), ((1, 1, 1), (0, 0, 0)));
+}
+
+/// A product that gives up on its request stops waiting for the account-access
+/// prompt, as a paired host's withdrawn request does.
+#[test]
+fn a_cancelled_account_request_stops_waiting_for_the_prompt() {
+	let (_release, gate) = futures::channel::oneshot::channel();
+	let platform = Arc::new(StubPlatform {
+		account_access_confirmation_gate: std::sync::Mutex::new(Some(gate)),
+		..StubPlatform::default()
+	});
+	let (services, activation) = signing_runtime_with_platform(platform.clone());
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
+		.expect("the local session activates");
+	let runtime = product_runtime(services, activation);
+	let cancel = truapi::CancellationToken::default();
+	let cx = CallContext::with_parts("get-account-cancelled".to_string(), cancel.clone());
+
+	let (result, ()) = futures::executor::block_on(async {
+		futures::select! {
+			outcome = async {
+				futures::join!(runtime.get_account(&cx, peopl_account_request()), async {
+					cancel.cancel()
+				})
+			}.fuse() => outcome,
+			() = futures_timer::Delay::new(std::time::Duration::from_secs(5)).fuse() => {
+				panic!("the request kept waiting for the prompt after it was cancelled")
+			},
+		}
+	});
+
+	assert!(
+		matches!(
+			result,
+			Err(CallError::Domain(HostAccountGetError::V1(
+				v01::HostAccountGetError::Unknown { .. }
+			)))
+		),
+		"{result:?}"
 	);
 }

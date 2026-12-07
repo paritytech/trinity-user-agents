@@ -10,8 +10,8 @@ struct HostBridgeDefaultsTests {
     func defaultBeginOperationNamesEachOperationSeparately() async throws {
         let bridge = StubHostBridge()
 
-        let first = try await bridge.beginOperation(productId: "test.dot", label: "funding")
-        let second = try await bridge.beginOperation(productId: "test.dot", label: "")
+        let first = try await bridge.beginOperation(productId: ProductId("test.dot"), label: "funding")
+        let second = try await bridge.beginOperation(productId: ProductId("test.dot"), label: "")
 
         #expect(first != second)
         #expect(first != 0)
@@ -67,17 +67,16 @@ struct HostBridgeDefaultsTests {
         let bridge = StubHostBridge()
         let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: HostRuntimeConfig(
             hostName: "permission-tests",
-            peopleChainGenesisHash: Data(repeating: 0, count: 32),
-            bulletinChainGenesisHash: Data(repeating: 0, count: 32),
-            assetHubChainGenesisHash: Data(repeating: 1, count: 32),
-            networkSuffix: "paseo",
+            stack: previewnetStack(),
             databaseDirectory: temporaryDatabaseDirectory()
         ))
+        let productId = try ProductId("demo.testnet")
+        let otherId = try ProductId("other.testnet")
         let product = try runtime.openProductExecution(
-            bridge: bridge, configuration: .init(productId: "demo.paseo", executionKind: .app)
+            bridge: bridge, configuration: .init(productId: productId, executionKind: .app)
         )
         let other = try runtime.openProductExecution(
-            bridge: bridge, configuration: .init(productId: "other.paseo", executionKind: .app)
+            bridge: bridge, configuration: .init(productId: otherId, executionKind: .app)
         )
         defer {
             product.close()
@@ -85,35 +84,57 @@ struct HostBridgeDefaultsTests {
             runtime.disconnect()
         }
         let request = PermissionAuthorizationRequest.device(.camera)
-        try await runtime.setPermissionAuthorizationStatus(productId: "demo.paseo", request: request, status: .authorized)
+        try await runtime.setPermissionAuthorizationStatus(productId: productId, request: request, status: .authorized)
         #expect(!product.isClosed())
-        #expect(try await runtime.permissionAuthorizationProducts().contains("demo.paseo"))
-        #expect(try await runtime.permissionAuthorizations(productId: "demo.paseo").contains {
+        #expect(try await runtime.permissionAuthorizationProducts().contains(productId.rawValue))
+        #expect(try await runtime.permissionAuthorizations(productId: productId).contains {
             $0.request == request && $0.status == .authorized
         })
-        let revision = try runtime.permissionAuthorizationRevision(productId: "demo.paseo")
-        try await runtime.setPermissionAuthorizationStatus(productId: "demo.paseo", request: request, status: .notDetermined)
+        let revision = try runtime.permissionAuthorizationRevision(productId: productId)
+        try await runtime.setPermissionAuthorizationStatus(productId: productId, request: request, status: .notDetermined)
         #expect(product.isClosed())
         #expect(!other.isClosed())
         #expect(try await runtime.setPermissionAuthorizationStatusIfCurrent(
-            productId: "demo.paseo", request: request, status: .authorized, revision: revision
+            productId: productId, request: request, status: .authorized, revision: revision
         ) == false)
         _ = try await runtime.importPermissionAuthorizations(
-            productId: "demo.paseo", entries: [.init(request: request, status: .authorized)]
+            productId: productId, entries: [.init(request: request, status: .authorized)]
         )
-        #expect(try await runtime.permissionAuthorizations(productId: "demo.paseo").contains {
+        #expect(try await runtime.permissionAuthorizations(productId: productId).contains {
             $0.request == request && $0.status == .notDetermined
         })
-        #expect(bridge.coreLogs.contains("permissions changed demo.paseo"))
+        #expect(bridge.coreLogs.contains("permissions changed \(productId)"))
     }
 
-    /// An app that never implemented cards must say so, not pretend it moved one.
+    /// An app that never implemented cards must say so, not pretend it moved or turned one.
     @Test
-    func defaultExpandedCardFaceIsUnsupported() async throws {
+    func defaultExpandedCardIsUnsupported() async throws {
         let bridge: HostBridge = StubHostBridge()
 
-        let outcome = try await bridge.setExpandedCardFaceShown(shown: false)
+        let face = try await bridge.setExpandedCardFaceShown(shown: false)
+        let back = try await bridge.setExpandedCardBackShown(shown: true)
 
-        #expect(outcome == .unsupported)
+        #expect(face == .unsupported && back == .unsupported)
+    }
+
+    /// A host that resolves and picks contacts but never lists usernames must
+    /// say so, not hand the game product an empty list.
+    @Test
+    func defaultContactUsernamesIsUnsupported() throws {
+        let bridge: ContactsHostBridge = LookupAndPickContactsBridge()
+
+        let listing = try bridge.contactUsernames(productId: ProductId("dim2.dot"))
+
+        #expect(listing == .unsupported)
+    }
+}
+
+private final class LookupAndPickContactsBridge: ContactsHostBridge, @unchecked Sendable {
+    func contacts(lookup: HostContactLookup) throws -> HostContactMatches {
+        HostContactMatches(accounts: lookup.handles.map { _ in nil })
+    }
+
+    func pickContact(productId _: ProductId) async throws -> HostContactPick {
+        .dismissed
     }
 }

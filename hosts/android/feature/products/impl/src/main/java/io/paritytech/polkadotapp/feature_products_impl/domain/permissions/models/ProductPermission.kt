@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models
 
 import androidx.compose.runtime.Immutable
+import uniffi.truapi.ProductId
 
 @Immutable
 sealed interface ProductPermission {
@@ -25,8 +26,12 @@ sealed interface ProductPermission {
 
         /** Historical core bundle: keep its exact identity, especially for a bundle denial. */
         data class NetworkAccessSet(val domains: List<String>) : RemotePermission {
-            override val typeName: String get() = "network_access_set"
+            override val typeName: String get() = TYPE_NAME
             override val key: String get() = domains.joinToString("|")
+
+            companion object {
+                const val TYPE_NAME = "network_access_set"
+            }
         }
 
         data object WebRtcAccess : RemotePermission {
@@ -66,10 +71,10 @@ sealed interface ProductPermission {
     }
 
     data class AccountAccess(
-        val targetProductId: String,
+        val targetProductId: ProductId,
     ) : ProductPermission {
         override val typeName: String get() = TYPE_NAME
-        override val key: String get() = targetProductId
+        override val key: String get() = targetProductId.value
 
         companion object {
             const val TYPE_NAME = "account_access"
@@ -88,14 +93,28 @@ sealed interface ProductPermission {
         override val key: String get() = ""
     }
 
+    /** Reading the NFT purses of another owner: a product, or the user's own account when `null`. */
+    data class NftPurseRead(
+        val ownerProductId: ProductId?,
+    ) : ProductPermission {
+        override val typeName: String get() = TYPE_NAME
+        override val key: String get() = ownerProductId?.value.orEmpty()
+
+        companion object {
+            const val TYPE_NAME = "nft_purse_read"
+        }
+    }
+
     companion object {
         fun fromLocal(typeName: String, key: String): ProductPermission {
             return when (typeName) {
                 DeviceCapability.TYPE_NAME -> DeviceCapability(DeviceCapabilityType.valueOf(key))
-                AccountAccess.TYPE_NAME -> AccountAccess(key)
+                AccountAccess.TYPE_NAME -> AccountAccess(ProductId.parse(key).getOrThrow())
                 BalanceAccess.TYPE_NAME -> BalanceAccess
                 UserIdentityAccess.TYPE_NAME -> UserIdentityAccess
+                NftPurseRead.TYPE_NAME -> NftPurseRead(key.takeIf { it.isNotEmpty() }?.let { ProductId.parse(it).getOrThrow() })
                 RemotePermission.NetworkAccess.TYPE_NAME -> RemotePermission.NetworkAccess(key)
+                RemotePermission.NetworkAccessSet.TYPE_NAME -> RemotePermission.NetworkAccessSet(key.split('|'))
                 RemotePermission.WebRtcAccess.TYPE_NAME -> RemotePermission.WebRtcAccess
                 RemotePermission.ChainSubmitAccess.TYPE_NAME -> RemotePermission.ChainSubmitAccess
                 RemotePermission.StatementSubmitAccess.TYPE_NAME -> RemotePermission.StatementSubmitAccess
@@ -121,4 +140,5 @@ enum class DeviceCapabilityType {
     Clipboard,
     Biometrics,
     OpenUrl,
+    Motion,
 }

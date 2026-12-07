@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 @testable import polkadot_app
 import Foundation
 import KeyDerivation
@@ -8,9 +9,9 @@ import SubstrateSdk
 import StatementStore
 
 final class MockChatScriptStorage: ChatScriptStorageProtocol {
-    private let scripts: [String: String]
+    private let scripts: [ProductId: String]
 
-    init(scripts: [String: String]) {
+    init(scripts: [ProductId: String]) {
         self.scripts = scripts
     }
 
@@ -57,6 +58,7 @@ final class MockProductsNativeApi: ProductsNativeApiProtocol, @unchecked Sendabl
     }
 
     func accountGetAlias(
+        keyHandle _: RingVrfKeyHandle,
         context: ProductProofContext,
         ring _: RingLocation
     ) async throws -> AccountGetAliasResult {
@@ -69,6 +71,7 @@ final class MockProductsNativeApi: ProductsNativeApiProtocol, @unchecked Sendabl
     }
 
     func accountCreateProof(
+        keyHandle _: RingVrfKeyHandle,
         context _: ProductProofContext,
         ring _: RingLocation,
         message _: Data
@@ -79,6 +82,13 @@ final class MockProductsNativeApi: ProductsNativeApiProtocol, @unchecked Sendabl
             ringIndex: 0,
             ringRevision: 0
         )
+    }
+
+    func listRingVrfKeys(
+        owner _: ProductId,
+        disclosure _: RingVrfKeyDisclosure
+    ) async throws -> [RegisteredRingVrfKey] {
+        []
     }
 
     func signVrf(_: SignVrfPayload) async throws -> VrfSignature {

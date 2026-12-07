@@ -22,7 +22,11 @@ final class AssetDetailsWireframe: AssetDetailsWireframeProtocol {
     }
 
     func showProduct(page: ProductPage) {
-        moduleNavigator.openProduct(page: page)
+        moduleNavigator.presentProduct(page: page)
+    }
+
+    func showBackupSettings() {
+        moduleNavigator.openBackupSettings()
     }
 
     func showTransfer(from view: ControllerBackedProtocol?, chainAsset: ChainAsset) {
