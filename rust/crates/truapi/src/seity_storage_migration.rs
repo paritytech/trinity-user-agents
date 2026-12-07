@@ -11,7 +11,8 @@ use crate::{
 	ProductId,
 };
 
-pub(crate) const MARKER: &[u8] = b"seity-profile-storage-keys/v033";
+/// Raw completion key, excluded when a host transfers bootstrap values between stores.
+pub const MARKER: &[u8] = b"seity-profile-storage-keys/v033";
 pub(crate) const COMPLETE: &[u8] = &[1];
 
 pub(crate) fn migration_complete(value: Option<&[u8]>) -> Result<bool, String> {
