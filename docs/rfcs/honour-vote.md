@@ -31,10 +31,13 @@ Aliases depend only on the person's key and the context. Honour's contexts are t
 ```rust
 /// What a vote is about. The Host shows it on the sheet.
 enum HonourSubject {
-    /// Something `owner` lists, by the owner's own `id`: a product in browse.dot, an item in market.dot, an article in blog.dot.
+    /// A word that anyone can vote on, shared by every product, such as `rust`.
+    Tag(String),
+    /// Something `owner` publishes, by the owner's own `id`: a product in browse.dot's listing, an item market.dot sells, an article on blog.dot, a video by alice.dot.
     /// Any product can vote on any owner's item, so products can share a subject.
-    Item { owner: ProductId, id: String },
-    // Later: `Person`, see "Subject id".
+    Item { owner: DotNsName, id: String },
+    /// A person, by their dotNS username, such as `alice`.
+    Person(String),
 }
 
 enum HonourDirection {
@@ -59,7 +62,7 @@ trait Honour {
 }
 
 enum HonourVoteError {
-    /// `owner` is a development `localhost` id, or `id` isn't 1 to 128 bytes of `a-z`, `0-9`, `-`, `.` and `_`.
+    /// The subject is outside its format (see "Subject id"), `owner` is a development `localhost` id, or dotNS doesn't have the person's username.
     InvalidSubject,
     /// A vote or clear on `subject`, or on the point that contains its vote, doesn't have a final status yet.
     InProgress,
@@ -124,62 +127,64 @@ enum HonourFailure {
 Products call them through the SDK. The examples below use these products:
 
 - browse.dot lists products, and people vote on the products they like.
-- market.dot sells items, and people vote on the items they bought.
+- market.dot sells items, and people vote on the items they bought and on the people who sold them.
 - blog.dot publishes articles, and people vote on the articles they read.
+- tube.dot shows videos that people publish under their own dotNS names.
 
 ```ts
-// browse.dot: the product chess.dot
-await truapi.honour.vote({ subject: { tag: "Item", value: { owner: asProductId("browse.dot"), id: "chess.dot" } }, direction: "Up" });
-
-// market.dot: item 8f3a, which the user bought
-await truapi.honour.vote({ subject: { tag: "Item", value: { owner: asProductId("market.dot"), id: "item-8f3a" } }, direction: "Up" });
-
-// blog.dot: the article my-first-post
-await truapi.honour.vote({ subject: { tag: "Item", value: { owner: asProductId("blog.dot"), id: "my-first-post" } }, direction: "Down" });
+// browse.dot: its listing of the product chess.dot
+await truapi.honour.vote({ subject: { tag: "Item", value: { owner: "browse.dot", id: "chess.dot" } }, direction: "Up" });
 
 // chess.dot asks the user to rate it in browse.dot's listing. This is browse.dot's subject, so the vote adds to the same score.
-await truapi.honour.vote({ subject: { tag: "Item", value: { owner: asProductId("browse.dot"), id: "chess.dot" } }, direction: "Up" });
+await truapi.honour.vote({ subject: { tag: "Item", value: { owner: "browse.dot", id: "chess.dot" } }, direction: "Up" });
+
+// market.dot: item 8f3a, which the user bought
+await truapi.honour.vote({ subject: { tag: "Item", value: { owner: "market.dot", id: "item-8f3a" } }, direction: "Up" });
+
+// market.dot: alice, who sold item 8f3a
+await truapi.honour.vote({ subject: { tag: "Person", value: "alice" }, direction: "Up" });
+
+// blog.dot: the article my-first-post
+await truapi.honour.vote({ subject: { tag: "Item", value: { owner: "blog.dot", id: "my-first-post" } }, direction: "Down" });
+
+// tube.dot: alice's video my-video. The video belongs to alice, so its score follows it to every product that shows it.
+await truapi.honour.vote({ subject: { tag: "Item", value: { owner: "alice.dot", id: "my-video" } }, direction: "Up" });
+
+// blog.dot: the tag rust, which every product that uses it shares
+await truapi.honour.vote({ subject: { tag: "Tag", value: "rust" }, direction: "Up" });
 
 // market.dot follows its vote on item 8f3a
-from(truapi.honour.statusSubscribe({ request: { subject: { tag: "Item", value: { owner: asProductId("market.dot"), id: "item-8f3a" } } } })).subscribe(render);
+from(truapi.honour.statusSubscribe({ request: { subject: { tag: "Item", value: { owner: "market.dot", id: "item-8f3a" } } } })).subscribe(render);
 ```
 
 ### Subject id
 
-The subject id on chain is:
+Each type of subject hashes with its own prefix, so a subject of one type never shares an id with a subject of another:
 
 ```
-blake2_256("honour/subject/item:" ++ owner ++ ":" ++ id)
+Tag:    blake2_256("honour/subject/tag:" ++ tag)
+Item:   blake2_256("honour/subject/item:" ++ owner ++ "/" ++ id)
+Person: blake2_256("honour/subject/person:" ++ username ++ "." ++ network_suffix)
 ```
 
-| Product | Votes on | Subject | Hashed text |
-|---|---|---|---|
-| browse.dot | the product chess.dot | `Item { owner: browse.dot, id: "chess.dot" }` | `honour/subject/item:browse.dot:chess.dot` |
-| market.dot | item 8f3a | `Item { owner: market.dot, id: "item-8f3a" }` | `honour/subject/item:market.dot:item-8f3a` |
-| blog.dot | the article my-first-post | `Item { owner: blog.dot, id: "my-first-post" }` | `honour/subject/item:blog.dot:my-first-post` |
-| chess.dot | itself, in browse.dot's listing | `Item { owner: browse.dot, id: "chess.dot" }` | `honour/subject/item:browse.dot:chess.dot` |
+| Product | Votes on | Subject | Hashed text | Sheet |
+|---|---|---|---|---|
+| browse.dot | its listing of chess.dot | `Item { owner: browse.dot, id: "chess.dot" }` | `honour/subject/item:browse.dot/chess.dot` | Up on browse.dot/chess.dot |
+| chess.dot | itself, in browse.dot's listing | `Item { owner: browse.dot, id: "chess.dot" }` | `honour/subject/item:browse.dot/chess.dot` | Up on browse.dot/chess.dot |
+| market.dot | item 8f3a | `Item { owner: market.dot, id: "item-8f3a" }` | `honour/subject/item:market.dot/item-8f3a` | Up on market.dot/item-8f3a |
+| market.dot | the seller alice | `Person("alice")` | `honour/subject/person:alice.dot` | Up on alice |
+| blog.dot | the article my-first-post | `Item { owner: blog.dot, id: "my-first-post" }` | `honour/subject/item:blog.dot/my-first-post` | Down on blog.dot/my-first-post |
+| tube.dot | alice's video my-video | `Item { owner: alice.dot, id: "my-video" }` | `honour/subject/item:alice.dot/my-video` | Up on alice.dot/my-video |
+| blog.dot | the tag rust | `Tag("rust")` | `honour/subject/tag:rust` | Up on #rust |
 
-- `owner` is the owner's `ProductId` in its normalized form, trimmed and in ASCII lower case. A dotNS name doesn't contain `:`, so two owners can't produce the same hashed text.
-- `id` is the owner's own id for the item. It is 1 to 128 bytes of `a-z`, `0-9`, `-`, `.` and `_`. The Host rejects any other id with `InvalidSubject` instead of normalizing it, so `Chess.dot` can't start a second score next to `chess.dot`.
-- The subject contains the owner, not the product that calls `vote`. Votes on the same owner and id add to one score whichever product they come from, and two owners never share a score by accident.
+- `Tag` is 1 to 128 bytes of `a-z`, `0-9`, `-` and `_`. It can't contain `.` or `/`, so it never reads like an item, and the sheet shows it with a `#`. Products that pick the same tag share its score: that is what a tag is for.
+- `Item.owner` is a product's or a person's dotNS name, parsed and normalized like a `ProductId`. A name that doesn't parse fails with `MalformedFrame`, as for any other request field that contains a product id, and a development `localhost` owner fails with `InvalidSubject`. The Host doesn't check that dotNS serves the owner.
+- `Item.id` is the owner's own id for the item, 1 to 128 bytes of `a-z`, `0-9`, `-`, `.`, `_` and `/`. A dotNS name doesn't contain `/`, so the first `/` in the hashed text always ends the owner.
+- `Item` contains the owner, not the product that calls `vote`. Votes on the same owner and id add to one score whichever product they come from, and two owners never share a score by accident.
+- `Person` is the bare username, such as `alice`, and the hash appends the network's suffix, as in [George's proposal](https://github.com/paritytech/trinity-user-agents/pull/1206#discussion_r4644625002). The Host checks that dotNS has the username before it shows the sheet, so a typo can't start a score that nobody collects. A person's score belongs to the person, so votes on alice from market.dot, blog.dot and tube.dot add to one score. Because `Item` always has an `id`, it can't name alice herself, and her score can't split between two types.
+- The Host rejects any other spelling with `InvalidSubject` instead of normalizing it, so `Rust` can't start a second score next to `rust`.
 
-The core parses `owner` as a `ProductId` when it decodes the request, so an owner `ProductId` rejects, such as one without a TLD, fails with `MalformedFrame`, as for any other request field that contains a product id. The Host rejects a development `localhost` owner with `InvalidSubject`, doesn't check that dotNS serves the owner, and shows the item and its owner on the sheet, such as "Up on chess.dot in browse.dot".
-
-#### Later: `Person`
-
-A vote can also be about a person, such as the seller of an item or the author of an article. A person's score belongs to the person, not to a product, so `Person` has no owner, and votes on Alice from market.dot, blog.dot and chess.dot add to one score. Following [George's proposal](https://github.com/paritytech/trinity-user-agents/pull/1206#discussion_r4644625002), the person is named by their dotNS username:
-
-```ts
-// market.dot: alice, who sold item 8f3a
-await truapi.honour.vote({ subject: { tag: "Person", value: "alice" }, direction: "Up" });
-// blake2_256("honour/subject/person:alice.dot"): the username with the network's suffix
-```
-
-`Person` isn't part of this RFC, because it needs more than `Item`:
-
-- The Host checks that the username exists before it shows the sheet, so a typo can't start a score nobody collects. It shows the username on the sheet, such as "Up on alice.dot".
-- A Down vote puts a public negative score on someone's identity. That needs its own review before `Person` ships.
-- Alice can claim her score only with the pallet change in "Trade-offs".
+A Down vote on a `Person` puts a public negative score on someone's identity. Whether the Host allows it, or shows a different sheet for it, is open for review. Alice can claim her score only with the pallet change in "Trade-offs".
 
 ### Vote and clear
 
