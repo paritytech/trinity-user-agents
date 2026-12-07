@@ -3970,7 +3970,7 @@ fn render_outcome(worker: &crate::WorkerExecution) -> Result<(), crate::ProductR
 	worker.render_for_observer(request, Arc::new(IgnoredRender)).map(drop)
 }
 
-fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
+pub fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
 	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
 		marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
 			attributes.iter().any(|attribute| {
