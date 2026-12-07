@@ -174,7 +174,7 @@ Release has none, so a release build fails until one is passed. Parity's is
 `stacks/` allowed Polkadot's reserved genesis hashes and `dot` TLD.
 `:bindings:truapi-host` copies the config and the signed descriptor copy it
 names, which sits beside it, into the `stacks/` assets at build time, so the
-app holds no copy. Parity's configs and copies are in `stacks/` in the core
+app's source tree holds no copy. Parity's configs and copies are in `stacks/` in the core
 checkout, where `scripts/update-stacks.sh` refreshes the descriptors.
 `TrUAPIStack` reads both files into the `BundledStack` the
 core starts from. The core reads the stack's link from the config and checks
