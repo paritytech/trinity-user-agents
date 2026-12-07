@@ -32,16 +32,7 @@ struct ProductNotificationSchedulerStoreFailureTests {
     }
 
     private func notScheduled(_ id: UInt32?, reason: String, error: Any.Type) -> HostEvent {
-        var extras: [String: HostEventValue] = [:]
-        extras["notification_id"] = id.map { .integer(Int($0)) }
-
-        return expectedProductNotificationMarkerEvent(
-            "not_scheduled",
-            level: .error,
-            productId: Self.product,
-            tags: ["reason": reason, "error_type": String(reflecting: error)],
-            extras: extras
-        )
+        expectedNotScheduledMarkerEvent(productId: Self.product, id: id, reason: reason, error: error)
     }
 
     private func pendingIdentifiers() async -> [String] {

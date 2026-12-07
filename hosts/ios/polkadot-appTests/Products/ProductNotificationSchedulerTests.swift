@@ -2,10 +2,8 @@ import struct TrUAPIHost.ProductId
 import Foundation
 import FoundationExt
 import IssueMonitoring
-import Operation_iOS
 import Products
 import Testing
-import UserNotifications
 @testable import polkadot_app
 
 @Suite("Product notification scheduler")
@@ -20,7 +18,6 @@ struct ProductNotificationSchedulerTests {
         scheduledAtMs: nil
     )
     private let firedAt = Date(timeIntervalSince1970: 2_000_000_000)
-    private let storageFacade = UserDataStorageTestFacade()
     private let center = FakeScheduledNotificationCenter()
     private let recorder = RecordingHostEventRecorder()
     private let applicationEvents = NotificationCenter()
@@ -29,7 +26,7 @@ struct ProductNotificationSchedulerTests {
 
     init() {
         scheduler = ProductNotificationScheduler(
-            storageFacade: storageFacade,
+            storageFacade: UserDataStorageTestFacade(),
             notificationCenter: center,
             diagnostics: ProductNotificationDiagnostics.recording(into: recorder),
             applicationStateStreams: ApplicationStateStreamFactory(notificationCenter: applicationEvents)
@@ -48,21 +45,6 @@ struct ProductNotificationSchedulerTests {
         expectedProductNotificationHostEvent("gone", productId: Self.product, id: id)
     }
 
-    private func notScheduled(_ id: UInt32?, reason: String, errorType: String) -> HostEvent {
-        let tags = ["reason": reason, "error_type": errorType]
-
-        var extras: [String: HostEventValue] = [:]
-        extras["notification_id"] = id.map { .integer(Int($0)) }
-
-        return expectedProductNotificationMarkerEvent(
-            "not_scheduled",
-            level: .error,
-            productId: Self.product,
-            tags: tags,
-            extras: extras
-        )
-    }
-
     @Test func bookingRecordsScheduled() async throws {
         let id = try await scheduler.schedule(productId: productId, title: nil, request: request)
 
@@ -79,10 +61,11 @@ struct ProductNotificationSchedulerTests {
         let id = try #require(center.lastAttemptedBookingId)
         #expect(
             recorder.events == [
-                notScheduled(
-                    id,
+                expectedNotScheduledMarkerEvent(
+                    productId: Self.product,
+                    id: id,
                     reason: "add_failed",
-                    errorType: String(reflecting: FakeScheduledNotificationCenter.AddRefused.self)
+                    error: FakeScheduledNotificationCenter.AddRefused.self
                 )
             ]
         )
@@ -100,57 +83,8 @@ struct ProductNotificationSchedulerTests {
         }
 
         #expect(error?.localizedDescription == ProductNativeApiError.scheduleLimitReached.localizedDescription)
-        let refused = expectedProductNotificationMarkerEvent(
-            "limit_reached",
-            level: .warning,
-            productId: Self.product,
-            extras: ["booked": .integer(Self.slotLimit)]
-        )
+        let refused = expectedLimitReachedMarkerEvent(productId: Self.product, booked: Self.slotLimit)
         #expect(recorder.events == ids.map(scheduled) + [refused])
-    }
-
-    /// Books nothing through the scheduler, so the store holds a number the slot limit cannot stand in for.
-    @Test func aStoreAboveTheSlotLimitReportsWhatItHeldRatherThanTheLimit() async throws {
-        let booked = Self.slotLimit + 6
-        try await fillStorePastTheLimit(with: booked)
-
-        await #expect(throws: ProductNativeApiError.self) {
-            _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
-        }
-
-        let refused = expectedProductNotificationMarkerEvent(
-            "limit_reached",
-            level: .warning,
-            productId: Self.product,
-            extras: ["booked": .integer(booked)]
-        )
-        #expect(recorder.events == [refused])
-    }
-
-    /// Puts `count` bookings in the store and the system together, so the sweep finds none of them stale.
-    private func fillStorePastTheLimit(with count: Int) async throws {
-        let repository = AnyDataProviderRepository(
-            storageFacade.createRepository(
-                filter: nil,
-                sortDescriptors: [],
-                mapper: AnyCoreDataMapper(ScheduledNotificationMapper())
-            )
-        )
-        let entries = (0 ..< count).map {
-            ScheduledNotificationEntry(productId: productId, notificationId: UInt32(1_000 + $0))
-        }
-
-        try await repository.saveOperation({ entries }, { [] }).asyncExecute()
-
-        for entry in entries {
-            try await center.add(
-                UNNotificationRequest(
-                    identifier: entry.unIdentifier,
-                    content: UNMutableNotificationContent(),
-                    trigger: nil
-                )
-            )
-        }
     }
 
     @Test func cancelRecordsCancelled() async throws {

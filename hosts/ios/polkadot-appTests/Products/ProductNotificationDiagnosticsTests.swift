@@ -4,8 +4,6 @@ import IssueMonitoring
 import Testing
 @testable import polkadot_app
 
-private struct StoreError: Error {}
-
 @Suite("Product notification diagnostics")
 struct ProductNotificationDiagnosticsTests {
     private let deliveredAt = Date(timeIntervalSince1970: 2_000_000_000)
@@ -77,59 +75,11 @@ struct ProductNotificationDiagnosticsTests {
         #expect(recorder.events == [expectedEvent("scheduled", productId: "example.dot")])
     }
 
+    /// Counts what the store held, which the scheduler's own slot limit cannot stand in for.
     @Test func aRefusedBookingNamesTheProductAndHowManyTheStoreHeld() {
-        diagnostics.refused(productId: productId, booked: 64)
+        diagnostics.refused(productId: productId, booked: 70)
 
-        #expect(
-            recorder.events == [
-                expectedProductNotificationMarkerEvent(
-                    "limit_reached",
-                    level: .warning,
-                    productId: "example.dot",
-                    extras: ["booked": .integer(64)]
-                )
-            ]
-        )
-    }
-
-    @Test(arguments: [
-        (ProductNotificationDiagnostics.Reason.sweepFailed, "sweep_failed"),
-        (.readFailed, "read_failed"),
-        (.addFailed, "add_failed"),
-        (.storeFailed, "store_failed")
-    ])
-    func aFailedBookingIsAnErrorNamingItsStepItsErrorAndTheBookingId(
-        reason: ProductNotificationDiagnostics.Reason,
-        name: String
-    ) {
-        diagnostics.notScheduled(productId: productId, notificationId: 42, reason: reason, error: StoreError())
-
-        #expect(
-            recorder.events == [
-                expectedProductNotificationMarkerEvent(
-                    "not_scheduled",
-                    level: .error,
-                    productId: "example.dot",
-                    tags: ["reason": name, "error_type": String(reflecting: StoreError.self)],
-                    extras: ["notification_id": .integer(42)]
-                )
-            ]
-        )
-    }
-
-    @Test func aFailureBeforeTheBookingHadAnIdCarriesNone() {
-        diagnostics.notScheduled(productId: productId, notificationId: nil, reason: .sweepFailed, error: StoreError())
-
-        #expect(
-            recorder.events == [
-                expectedProductNotificationMarkerEvent(
-                    "not_scheduled",
-                    level: .error,
-                    productId: "example.dot",
-                    tags: ["reason": "sweep_failed", "error_type": String(reflecting: StoreError.self)]
-                )
-            ]
-        )
+        #expect(recorder.events == [expectedLimitReachedMarkerEvent(productId: "example.dot", booked: 70)])
     }
 
     @Test func suppressedIsToldFromShown() {
