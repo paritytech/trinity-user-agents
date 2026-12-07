@@ -1,145 +1,95 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="969" viewBox="0 0 1020 969" font-family="Noto Sans, sans-serif" role="img" aria-labelledby="title description">
-  <title id="title">Worker architecture across the consumer SDKs, Rust core and engines</title>
-  <desc id="description">Consumers in Swift, Kotlin and JavaScript use the host to claim, observe or reload a worker. A claim can wait for one running execution or release its hold. State observations use AsyncStream on iOS, Flow on Android and AsyncIterable in @parity/truapi-host/web. All three SDKs call the shared Rust WorkerManager. Its ledger tracks claim counts, readiness, observers and retries. The core or the host can implement the WorkerEngine trait. Today, iOS runs product code in WKWebView and Android in WebView. On the web, dotli runs product JavaScript in a QuickJS VM inside a dedicated Web Worker, separate from the host's Wasm worker. Rust drops its record to stop the returned launch. Future native engines could run WebAssembly with Wasmi or JavaScript with QuickJS inside the Rust core.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="724" viewBox="0 0 960 724" font-family="Noto Sans, sans-serif" role="img" aria-labelledby="title description">
+  <title id="title">Worker management in the host</title>
+  <desc id="description">Features claim a product's worker, wait for an execution and release their claim. They can also observe that product's state or reload its worker. The Rust WorkerManager tracks claims in its ledger and gives its engine a separate attempt for each start. The engine returns a launch the manager can stop. Mobile hosts use WebViews today. The web host runs the product in a dedicated Web Worker. A later native engine will run QuickJS directly in the Rust host.</desc>
   <style>
-.canvas-ink {fill:#172f40}
-.soft-ink {fill:#365568}
-.rule {stroke:#587585}
-.edge {fill:none;stroke:#587585;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.card {fill:#f4f7f8;stroke:#aabdc5}
-.core {fill:#153c51;stroke:#285a6c}
-.core-ink {fill:#f5fbfc}
-.core-detail {fill:#daedf0}
-.core-rule {stroke:#638797}
+    .card {fill:#f4f7f8;stroke:#aabdc5}
+    .ink {fill:#172f40}
+    .detail {fill:#365568}
+    .rule {stroke:#b7c8cd}
+    .edge {fill:none;stroke:#587585;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+    .core {fill:#153c51;stroke:#285a6c}
+    .core-ink {fill:#f5fbfc}
+    .core-detail {fill:#daedf0}
+    .core-rule {stroke:#638797}
+    .code {font-family:Noto Sans Mono,monospace}
+    @media (prefers-color-scheme: dark) {
+      .card {fill:#233540;stroke:#5a737f}
+      .ink {fill:#e2edf2}
+      .detail {fill:#c0d2dc}
+      .rule {stroke:#526c7a}
+      .edge {stroke:#9bb4c2}
+      .core {fill:#254c5c;stroke:#7297a5}
+      .core-ink {fill:#f3fbfc}
+      .core-detail {fill:#d7ecef}
+      .core-rule {stroke:#73919f}
+    }
+  </style>
 
-
-.panel {fill:#edf3f4;stroke:#b7c8cd}
-.panel-card {fill:#fbfdfd;stroke:#a8bec6}
-
-@media (prefers-color-scheme: dark) {
-  .canvas-ink {fill:#e2edf2}
-  .soft-ink {fill:#c0d2dc}
-  .rule {stroke:#9bb4c2}
-  .edge {stroke:#9bb4c2}
-  .card {fill:#233540;stroke:#5a737f}
-  .core {fill:#254c5c;stroke:#7297a5}
-  .core-ink {fill:#f3fbfc}
-  .core-detail {fill:#d7ecef}
-  .core-rule {stroke:#73919f}
-
-
-  .panel {fill:#1b2b35;stroke:#526c7a}
-  .panel-card {fill:#253943;stroke:#647f8b}
-
-  .arrowHead {fill:#9bb4c2}
-
-}
-</style>
-  <defs>
-    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-      <path class="arrowHead" fill="#587585" d="M0 .4 L7.2 4 L0 7.6 Z" />
-    </marker>
-  </defs>
-  <style>
- .inner {fill:#204b5c;stroke:#72939f}
- @media (prefers-color-scheme: dark) {.inner {fill:#1b3c4b;stroke:#7496a3}}
-</style>
-  <g role="group" aria-label="Consumer SDKs">
-    <rect class="card" x="20" y="16" width="980" height="221" rx="9" stroke-width="1.35" />
-    <text class="canvas-ink" x="40" y="46" font-size="21" font-weight="650">Consumer SDKs</text>
-    <path d="M21 58 H999" class="rule" stroke-width="1" opacity=".6" />
-    <g class="canvas-ink" font-family="Noto Sans Mono, monospace" font-size="16">
-      <text x="40" y="83">claim = host.claimWorker(productId)</text>
-      <text x="40" y="109">claim.waitForExecution()</text>
-      <text x="40" y="135">host.workerExecutionState(productId)</text>
-      <text x="40" y="161">host.reloadWorker(productId)</text>
-      <text x="40" y="187">claim.release()</text>
+  <g role="group" aria-label="Swift API for host features">
+    <rect class="card" x="12" y="12" width="936" height="224" rx="9"/>
+    <text class="ink" x="32" y="45" font-size="21" font-weight="650">Host feature API</text>
+    <text class="detail" x="928" y="44" text-anchor="end" font-size="16">Swift example. Kotlin and JavaScript expose the same operations.</text>
+    <path class="rule" d="M13 60 H947 M32 156 H928"/>
+    <g class="ink code" font-size="16">
+      <text x="32" y="87">let claim = host.claimWorker(productId: productId)</text>
+      <text x="32" y="114">await claim.waitForExecution()</text>
+      <text x="32" y="141">claim.release()</text>
+      <text x="32" y="185">host.workerExecutionState(productId: productId)</text>
+      <text x="32" y="213">host.reloadWorker(productId: productId)</text>
     </g>
-    <g class="soft-ink" font-size="16">
-      <text x="435" y="83">Take a claim while this consumer needs the worker.</text>
-      <text x="435" y="109">Wait once for the current or next running execution.</text>
-      <text x="435" y="135">Follow Idle, Pending and Running(execution) over time.</text>
-      <text x="435" y="161">Replace the worker while keeping its claims.</text>
-      <text x="435" y="187">Release this claim. The last release stops the worker.</text>
-    </g>
-    <path d="M21 200 H999 M569 206 V231" class="rule" stroke-width="1" opacity=".6" />
-    <g font-size="15">
-      <text class="soft-ink" x="40" y="224">State streams</text>
-      <text class="canvas-ink" x="166" y="224" font-weight="650">Swift (iOS)<tspan class="soft-ink" dx="8" font-weight="400">AsyncStream</tspan></text>
-      <text class="canvas-ink" x="373" y="224" font-weight="650">Kotlin (Android)<tspan class="soft-ink" dx="8" font-weight="400">Flow</tspan></text>
-      <text class="canvas-ink" x="594" y="224" font-weight="650">JavaScript (web)<tspan class="soft-ink" dx="8" font-weight="400">AsyncIterable</tspan></text>
+    <g class="detail" font-size="16">
+      <text x="544" y="87">Hold the worker while the feature needs it.</text>
+      <text x="544" y="114">Get a callable execution.</text>
+      <text x="544" y="141">Release this feature's claim.</text>
+      <text x="544" y="185">Observe this product's state in an AsyncStream.</text>
+      <text x="544" y="213">Replace the worker and keep its claims.</text>
     </g>
   </g>
-  <g transform="translate(0 105)">
-    <path class="edge" d="M135 132 L135 178" marker-end="url(#arrow)" />
-    <path class="edge" d="M149 178 L149 132" marker-end="url(#arrow)" />
-    <text class="soft-ink" x="167" y="160" font-size="16" font-weight="400" text-anchor="start">UniFFI</text>
-    <path class="edge" d="M596 132 L596 178" marker-end="url(#arrow)" />
-    <path class="edge" d="M610 178 L610 132" marker-end="url(#arrow)" />
-    <text class="soft-ink" x="628" y="160" font-size="16" font-weight="400" text-anchor="start">postMessage + wasm-bindgen</text>
-    <g role="group" aria-label="Shared Rust core">
-      <rect class="core" x="20" y="178" width="980" height="352" rx="9" stroke-width="1.35" />
-      <text class="core-ink" x="40" y="210" font-size="23" font-weight="650" text-anchor="start">Shared Rust core</text>
-      <text class="core-detail" x="980" y="209" font-size="16" font-weight="400" text-anchor="end">Native library on mobile  ·  Wasm in the host Web Worker on web</text>
-      <g role="group" aria-label="WorkerManager">
-        <rect class="inner" x="40" y="227" width="940" height="172" rx="9" stroke-width="1.35" />
-        <text class="core-ink" x="57" y="256" font-size="21" font-weight="650" text-anchor="start">WorkerManager</text>
-        <text class="core-detail" x="962" y="255" font-size="16" font-weight="400" text-anchor="end">one per host</text>
-        <path d="M41 267 L979 267" class="core-rule" stroke-width="1" opacity=".6" fill="none" />
-        <path d="M496 279 L496 352" class="core-rule" stroke-width="1" opacity=".6" fill="none" />
-        <text class="core-ink" x="57" y="293" font-size="18" font-weight="650" text-anchor="start">WorkerLedger</text>
-        <text class="core-detail" x="57" y="318" font-size="16" font-weight="400" text-anchor="start">Claim counts, readiness, observers and retries.</text>
-        <text class="core-detail" x="57" y="345" font-size="14.5" font-weight="400" text-anchor="start">The manager retains a launch for each start.</text>
-        <text class="core-ink" x="515" y="293" font-size="18" font-weight="650" text-anchor="start">WorkerAttempt</text>
-        <text class="core-detail" x="515" y="318" font-size="16" font-weight="400" text-anchor="start">Open one execution on the host that issued this start.</text>
-        <text class="core-detail" x="515" y="345" font-family="Noto Sans Mono, monospace" font-size="14.5" font-weight="400" text-anchor="start">productId · openExecution · moduleStarted · failed</text>
-        <path d="M57 360 L963 360" class="core-rule" stroke-width="1" opacity=".6" fill="none" />
-        <text class="core-detail" x="57" y="384" font-size="16" font-weight="400" text-anchor="start">Publishes Running(execution) when that attempt’s module has started and its transport is live.</text>
-      </g>
-      <path d="M288 399 V434 M284 428 L288 434 L292 428" stroke="#90b5c0" stroke-width="2" fill="none" />
-      <text class="core-detail" x="304" y="422" font-size="15" font-weight="400" text-anchor="start">starts and retains the returned launch</text>
-      <g role="group" aria-label="WorkerEngine">
-        <rect class="inner" x="40" y="435" width="940" height="77" rx="9" stroke-width="1.35" />
-        <text class="core-ink" x="57" y="463" font-size="20" font-weight="650" text-anchor="start">WorkerEngine</text>
-        <text class="core-ink" x="580" y="463" font-size="20" font-weight="650" text-anchor="start">WorkerLaunch</text>
-        <path d="M560 444 L560 505" class="core-rule" stroke-width="1" opacity=".6" fill="none" />
-        <path d="M41 474 L979 474" class="core-rule" stroke-width="1" opacity=".6" fill="none" />
-        <text class="core-ink" x="57" y="499" font-family="Noto Sans Mono, monospace" font-size="16" font-weight="400" text-anchor="start">start(attempt) -&gt; WorkerLaunch</text>
-        <text class="core-ink" x="580" y="499" font-family="Noto Sans Mono, monospace" font-size="16" font-weight="400" text-anchor="start">stop()</text>
-      </g>
+
+  <path class="edge" d="M52 237 V273 M47 267 L52 273 L57 267"/>
+  <text class="detail" x="70" y="261" font-size="15">All three SDKs call the same manager.</text>
+
+  <g role="group" aria-label="Rust core">
+    <rect class="core" x="12" y="274" width="936" height="233" rx="9"/>
+    <text class="core-ink" x="32" y="308" font-size="21" font-weight="650">WorkerManager</text>
+    <text class="core-detail" x="928" y="307" text-anchor="end" font-size="16">One per host, owned by the Rust core</text>
+    <path class="core-rule" d="M13 322 H947 M466 337 V414 M32 426 H928"/>
+    <g class="core-ink" font-size="18" font-weight="650">
+      <text x="32" y="353">WorkerLedger</text>
+      <text x="486" y="353">WorkerAttempt</text>
     </g>
-    <path class="edge" d="M135 530 L135 576" marker-end="url(#arrow)" />
-    <path class="edge" d="M149 576 L149 530" marker-end="url(#arrow)" />
-    <text class="soft-ink" x="167" y="558" font-size="16" font-weight="400" text-anchor="start">UniFFI engine callbacks</text>
-    <path class="edge" d="M596 530 L596 576" marker-end="url(#arrow)" />
-    <path class="edge" d="M610 576 L610 530" marker-end="url(#arrow)" />
-    <text class="soft-ink" x="628" y="558" font-size="16" font-weight="400" text-anchor="start">wasm-bindgen + postMessage</text>
-    <g role="group" aria-label="Host engine implementations">
-      <rect class="panel" x="20" y="576" width="980" height="272" rx="9" stroke-width="1.35" />
-      <text class="canvas-ink" x="40" y="607" font-size="21" font-weight="650" text-anchor="start">Host engine implementations</text>
-      <text class="soft-ink" x="980" y="606" font-size="16" font-weight="400" text-anchor="end">Launch the product’s worker and report on its attempt</text>
-      <path d="M21 619 L999 619" class="rule" stroke-width="1" opacity=".6" fill="none" />
-      <g role="group" aria-label="Swift or Kotlin host">
-        <rect class="panel-card" x="37" y="631" width="464" height="201" rx="9" stroke-width="1.35" />
-        <text class="canvas-ink" x="52" y="659" font-size="19" font-weight="650" text-anchor="start">Swift or Kotlin host</text>
-        <text class="soft-ink" x="52" y="687" font-size="16" font-weight="400" text-anchor="start">Returns a launch for the WebView startup task.</text>
-        <text class="soft-ink" x="52" y="711" font-size="16" font-weight="400" text-anchor="start">Opens the execution through the attempt and attaches</text>
-        <text class="soft-ink" x="52" y="734" font-size="16" font-weight="400" text-anchor="start">the WebView using native bridge callbacks.</text>
-        <path d="M52 748 L485 748" class="rule" stroke-width="1" opacity=".6" fill="none" />
-        <text class="canvas-ink" x="52" y="771" font-size="15" font-weight="650" text-anchor="start">Where the product code runs</text>
-        <text class="soft-ink" x="52" y="794" font-size="15" font-weight="400" text-anchor="start">WKWebView on iOS or WebView on Android.</text>
-        <text class="soft-ink" x="52" y="817" font-size="15" font-weight="400" text-anchor="start">Future engines could use Wasmi or QuickJS in the Rust core.</text>
-      </g>
-      <g role="group" aria-label="JavaScript host on the browser page">
-        <rect class="panel-card" x="519" y="631" width="464" height="201" rx="9" stroke-width="1.35" />
-        <text class="canvas-ink" x="534" y="659" font-size="19" font-weight="650" text-anchor="start">JavaScript host on the browser page</text>
-        <text class="soft-ink" x="534" y="687" font-size="16" font-weight="400" text-anchor="start">Returns a launch for the product worker.</text>
-        <text class="soft-ink" x="534" y="711" font-size="16" font-weight="400" text-anchor="start">Opens the execution through the attempt. The SDK</text>
-        <text class="soft-ink" x="534" y="734" font-size="16" font-weight="400" text-anchor="start">routes open and stop across the worker boundary.</text>
-        <path d="M534 748 L967 748" class="rule" stroke-width="1" opacity=".6" fill="none" />
-        <text class="canvas-ink" x="534" y="771" font-size="15" font-weight="650" text-anchor="start">Where the product code runs</text>
-        <text class="soft-ink" x="534" y="794" font-size="15" font-weight="400" text-anchor="start">dotli uses a QuickJS VM in a dedicated Web Worker.</text>
-      </g>
+    <g class="core-detail" font-size="16">
+      <text x="32" y="378">Counts each product's claims and tracks whether</text>
+      <text x="32" y="401">its worker is ready to receive calls.</text>
+      <text x="486" y="378">Lets the engine open one execution for this start</text>
+      <text x="486" y="401">and report when the module starts or the worker fails.</text>
+    </g>
+    <g class="core-ink code" font-size="16">
+      <text x="32" y="457">WorkerEngine::start(attempt)</text>
+      <text x="32" y="485">WorkerLaunch::stop()</text>
+    </g>
+    <g class="core-detail" font-size="16">
+      <text x="343" y="457">Starts the worker and returns its launch handle.</text>
+      <text x="343" y="485">Stops that worker, including a start still in progress.</text>
+    </g>
+  </g>
+
+  <path class="edge" d="M52 508 V544 M47 538 L52 544 L57 538"/>
+  <text class="detail" x="70" y="532" font-size="15">The manager starts and stops workers through the engine.</text>
+
+  <g role="group" aria-label="Host engine implementations">
+    <rect class="card" x="12" y="545" width="936" height="167" rx="9"/>
+    <text class="ink" x="32" y="578" font-size="21" font-weight="650">Host implementations</text>
+    <path class="rule" d="M13 593 H947 M32 665 H928"/>
+    <g class="ink" font-size="16" font-weight="650">
+      <text x="32" y="620">iOS and Android today</text>
+      <text x="32" y="648">Web today</text>
+      <text x="32" y="693">Native hosts in a later release</text>
+    </g>
+    <g class="detail" font-size="16">
+      <text x="308" y="620">The product runs in a WKWebView on iOS or a WebView on Android.</text>
+      <text x="308" y="648">dotli runs QuickJS in a dedicated Web Worker, separate from the Wasm host.</text>
+      <text x="308" y="693">The Rust host starts QuickJS directly to run the product worker.</text>
     </g>
   </g>
 </svg>

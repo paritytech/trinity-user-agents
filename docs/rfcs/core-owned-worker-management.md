@@ -8,30 +8,57 @@ status: draft
 
 ## Summary
 
-Each host has one Rust `WorkerManager`. It starts a product's worker on the first claim, publishes an execution when the
-worker can answer calls, and stops it on the last release. The engine supplies the platform-specific code to run the
-worker.
-
-![The five worker calls shared by Swift, Kotlin and JavaScript, the Rust manager and engine traits, and where each platform runs product code.](assets/core-owned-worker-management/architecture.svg)
+This RFC introduces a `WorkerManager` in the Rust core of each host. It starts, stops and monitors product workers.
+Host features share one worker per product and can call it once its module has started and its connection is live.
 
 ## Motivation
 
-The iOS manager and Android supervisor each decide when a WebView worker is ready. Both expose it as soon as its script
-loads. A consumer that calls it before its connection is live receives `NotConnected` and has to retry. The apps also
-handle startup failures differently. iOS reports a failure to the core for retry. Android leaves the worker failed.
+- On iOS, `TrUAPIWorkerManager` exposes a worker when its script loads. On Android, `TrUAPIWorkerSupervisor` does
+  the same. A feature can receive `NotConnected` on its first call and must retry even though the host considers the
+  worker ready.
+- Both hosts report a failed start to the core for retry, but features see different states while they wait. On iOS the
+  worker has no current execution. On Android the supervisor publishes `Failed` with the cause.
 
-The [Worker Lifecycle RFC](worker-lifecycle.md) defines which features hold a reference to a worker and for how long.
-Every host needs the same rule to turn those references into a callable worker. The rule must also hold when a reload
-replaces a worker that a feature still references.
+The [Worker Lifecycle RFC](worker-lifecycle.md) defines how long a feature holds a reference to a worker. A feature can
+keep that reference across a reload, so it also needs to know when it can call the replacement worker.
 
 ## Approach
 
-### Engine
+A feature takes a **claim** on a product's worker. The manager starts the worker on the first claim and stops it on the
+last release. The manager decides when the worker is ready. The host supplies the engine that runs the product code.
 
-For each start, the manager gives the engine a **worker attempt**. It identifies the product, lets the engine open one
-execution on the issuing host, and accepts startup and failure reports for this start. The engine returns a **launch**
-as soon as it schedules startup. The manager keeps that launch so it can stop the worker even while its module is
-loading.
+![Worker ownership and the Swift API. Features hold claims, the Rust manager tracks readiness, and the engine runs the worker.](assets/core-owned-worker-management/architecture.svg)
+
+### Claims and readiness
+
+Swift, Kotlin and JavaScript expose the same operations. In Swift, a Pocket card can hold a claim while it renders.
+The **execution** is the handle the card uses to call the worker.
+
+```swift
+let claim = host.claimWorker(productId: productId)
+defer { claim.release() }
+
+guard let execution = await claim.waitForExecution() else { return }
+for try await tree in try execution.render(request) {
+    updateCard(tree)
+}
+```
+
+`waitForExecution()` returns the current execution or waits for the next one. To follow the worker across restarts,
+a feature uses `host.workerExecutionState(productId:)`. In Swift this returns an `AsyncStream` that emits the
+product's current state and then each change. Observing the state does not take a claim.
+
+| State | Meaning |
+| --- | --- |
+| `Idle` | No feature holds a claim. |
+| `Pending` | A feature holds a claim. The worker is starting, reconnecting or waiting for a retry. |
+| `Running(execution)` | The current worker's module has started and its connection is live. |
+
+### Manager and engine
+
+The manager uses `WorkerLedger` to count claims and track the state of each product's worker. Each time it starts a
+worker, it gives the engine a new `WorkerAttempt`. The engine uses that attempt to open one execution on the host and
+report when the module starts or the worker fails. The manager ignores reports from an attempt it has replaced.
 
 ```rust
 pub trait WorkerEngine: Send + Sync {
@@ -43,56 +70,27 @@ pub trait WorkerLaunch: Send + Sync {
 }
 ```
 
-Swift, Kotlin and JavaScript engines call `attempt.openExecution(…)`. The iOS and Android engines attach a WebView
-through native bridge callbacks. The web SDK connects the product worker to the Wasm host through a frame channel.
+`WorkerEngine::start` returns a handle for that launch. When the manager stops or replaces the worker, it closes
+the execution and calls `WorkerLaunch::stop` once. This also cancels a start in progress.
 
-The engine calls `attempt.moduleStarted()` when the product module starts and `attempt.failed(reason)` if startup fails
-or the worker later crashes. Only reports for the current attempt can change the worker's state.
-
-When the manager retires an attempt, it closes any open execution and calls `launch.stop()` exactly once. The engine
-cancels any pending startup work and disposes any worker it created for that launch. An engine that fails before
-returning a launch cleans up any resources it acquired.
-
-### Claims and observation
-
-A consumer takes a claim while it needs a product's worker. Consumers of the same product share one worker and each
-releases its own claim. Observing a worker gives the consumer its current state and then each change.
-
-| Observed state       | Meaning                                                                  |
-| -------------------- | ------------------------------------------------------------------------ |
-| `Idle`               | The product has no claims. The first claim starts a worker.              |
-| `Pending`            | A claim is held. The worker is starting, reconnecting or awaiting retry. |
-| `Running(execution)` | The current attempt's module has started and its connection is live.     |
-
-An **execution** lets a consumer send requests to that worker. For example, Pocket uses it to request a card and display
-each redraw.
-
-```swift
-let claim = host.claimWorker(productId: productId)
-defer { claim.release() }
-
-guard let execution = await claim.waitForExecution() else { return }
-let request = ProductRendererRenderRequest(
-    context: .pocketCard(cardId: "weather"),
-    payload: Data()
-)
-for try await tree in try execution.render(request) {
-    updateCard(tree) // Display each redraw in the UI.
-}
-```
-
-![A first claim starts a launch. The module-start report and a live connection make the execution callable. On the last release, the manager publishes Idle and stops that launch.](assets/core-owned-worker-management/lifecycle.svg)
+![The first claim starts the worker. The manager publishes Running after the module starts and the connection is live. Releasing the last claim stops the worker.](assets/core-owned-worker-management/lifecycle.svg)
 
 ### Replacement and recovery
 
-- **Reload.** Claims stay held across a reload. When a reload replaces a running worker, the manager publishes
-  `Pending`, then `Running` with a new execution once the replacement is ready. Calls through the old execution can no
-  longer reach the worker.
-- **Failure.** While a consumer holds a claim, the manager retries a failed or timed-out start. The first retry is
-  immediate. Repeated failures increase the delay.
-- **Lost connection.** A running worker returns to `Pending` when its last live connection drops. If the worker
-  reconnects before the deadline, the manager restores `Running` with the same execution. If the deadline expires while
-  a consumer holds a claim, the manager replaces the worker.
+- **Reload.** `host.reloadWorker(productId:)` keeps existing claims and closes the old execution. Observers receive
+  `Pending`, then `Running` with the replacement execution.
+- **Failure.** If startup fails or times out, or the worker crashes, the manager retries while a claim remains. The
+  first retry is immediate. The delay increases after repeated failures.
+- **Lost connection.** Observers receive `Pending`. If the worker reconnects before the deadline, they receive
+  `Running` with the same execution. Otherwise the manager replaces the worker if a claim remains.
+
+### Host implementations
+
+| Host | Worker engine |
+| --- | --- |
+| iOS and Android today | Product code runs in a `WKWebView` on iOS or a `WebView` on Android. Native bridge callbacks attach the WebView to the execution. |
+| Web today | dotli runs QuickJS in a dedicated Web Worker. The web SDK connects it to the Wasm host through a frame channel. |
+| Native hosts in a later release | The Rust host will start QuickJS directly through the same `WorkerEngine` trait. |
 
 ## Trade-offs
 
