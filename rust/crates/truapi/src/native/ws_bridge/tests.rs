@@ -34,7 +34,7 @@ fn runtime_factory_for(platform: Arc<StubPlatform>) -> Arc<dyn WsProductRuntimeF
 	.expect("test signing host config is valid");
 	let runtime = Arc::new(HostRuntime::<SigningHost>::new(platform, config, Spawner::for_test()));
 	let product = ProductContext::new(ProductId::for_test("dotli.dot"));
-	Arc::new(move |sink| runtime.product_runtime(product.clone(), sink))
+	Arc::new(move |sink| Some(runtime.product_runtime(product.clone(), sink)))
 }
 
 fn no_log() -> BridgeLogger {
@@ -339,16 +339,36 @@ fn wrong_or_unknown_token_is_rejected_at_handshake() {
 	drop(bridge);
 }
 
+#[test]
+fn a_connection_with_nothing_to_connect_to_releases_its_slot() {
+	let bridge = start_test_bridge();
+	let nothing_to_connect = |_: Arc<dyn FrameSink>| None::<ProductRuntime>;
+	let endpoint = bridge.register(Arc::new(nothing_to_connect), no_log());
+	let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
+	let client = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.build()
+		.expect("client runtime");
+
+	let _peer_stays_connected =
+		client.block_on(tokio_tungstenite::connect_async(&url)).expect("dial");
+
+	crate::test_support::wait_until(
+		|| bridge.registry.total_connections.load(Ordering::Acquire) == 0,
+		"the bridge kept a connection nothing serves",
+	);
+}
+
 struct DisposalWatchFactory {
 	inner: Arc<dyn WsProductRuntimeFactory>,
 	control: Mutex<Option<crate::ProductRuntimeControl>>,
 }
 
 impl WsProductRuntimeFactory for DisposalWatchFactory {
-	fn product_runtime(&self, sink: Arc<dyn FrameSink>) -> ProductRuntime {
-		let runtime = self.inner.product_runtime(sink);
+	fn product_runtime(&self, sink: Arc<dyn FrameSink>) -> Option<ProductRuntime> {
+		let runtime = self.inner.product_runtime(sink)?;
 		*self.control.lock().expect("disposal watch mutex poisoned") = Some(runtime.control());
-		runtime
+		Some(runtime)
 	}
 }
 
@@ -403,7 +423,7 @@ fn retained_controls_do_not_keep_ended_connections_alive() {
 
 		match ending {
 			"close" => client.block_on(socket.close(None)).expect("close client"),
-			"revoke" => join_aborted_connections(bridge.revoke(&endpoint.token)),
+			"revoke" => bridge.revoke(&endpoint.token).finish(),
 			"shutdown" => bridge.stop(),
 			_ => unreachable!(),
 		}
@@ -461,6 +481,38 @@ fn a_full_handshake_backlog_does_not_lock_out_a_new_connection() {
 }
 
 #[test]
+fn a_socket_callback_can_revoke_its_connection_before_returning() {
+	let bridge = Arc::new(SharedWsBridge::new(no_log()));
+	let token = Arc::new(std::sync::OnceLock::<String>::new());
+	let control = Arc::new(std::sync::OnceLock::<crate::ProductRuntimeControl>::new());
+	let (result, observed) = std::sync::mpsc::channel();
+	let factory = test_runtime_factory();
+	let control_for_factory = control.clone();
+	let runtime = Arc::new(move |sink| {
+		let runtime = factory.product_runtime(sink)?;
+		control_for_factory.set(runtime.control()).ok().unwrap();
+		Some(runtime)
+	});
+	let socket_owner = Arc::downgrade(&bridge);
+	let socket_token = token.clone();
+	let logger = Arc::new(move |event: CoreEvent| {
+		if event.marker().target == markers::WS_BRIDGE_TEXT_FRAME_IGNORED.target {
+			socket_owner.upgrade().unwrap().revoke(socket_token.get().unwrap());
+			result.send(control.get().unwrap().is_disposed()).unwrap();
+		}
+	});
+	let endpoint = bridge.register(0, runtime, logger).unwrap();
+	let url = format!("ws://127.0.0.1:{}/?t={}", endpoint.port, endpoint.token);
+	token.set(endpoint.token).unwrap();
+	let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+	rt.block_on(async {
+		let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+		socket.send(WsMessage::Text("probe".into())).await.unwrap();
+		assert!(observed.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+	});
+}
+
+#[test]
 fn revoking_one_token_leaves_another_operational() {
 	let bridge = start_test_bridge();
 	let revoked = bridge.register(test_runtime_factory(), no_log());
@@ -478,7 +530,7 @@ fn revoking_one_token_leaves_another_operational() {
 			.0
 	});
 
-	bridge.revoke(&revoked.token);
+	bridge.revoke(&revoked.token).finish();
 
 	// Cancellation need not complete a WebSocket close handshake.
 	rt.block_on(async {
@@ -519,7 +571,7 @@ fn revoking_one_token_leaves_another_operational() {
 fn reconnecting_after_revoke_gets_a_fresh_token() {
 	let bridge = start_test_bridge();
 	let first = bridge.register(test_runtime_factory(), no_log());
-	bridge.revoke(&first.token);
+	bridge.revoke(&first.token).finish();
 
 	let second = bridge.register(test_runtime_factory(), no_log());
 	assert_ne!(first.token, second.token);
@@ -874,9 +926,9 @@ fn total_capacity_is_reusable_after_a_retained_connection_closes() {
 	let factory: Arc<dyn WsProductRuntimeFactory> = Arc::new({
 		let controls = controls.clone();
 		move |sink| {
-			let runtime = inner.product_runtime(sink);
+			let runtime = inner.product_runtime(sink)?;
 			controls.lock().expect("controls mutex poisoned").push(runtime.control());
-			runtime
+			Some(runtime)
 		}
 	});
 
@@ -937,7 +989,7 @@ fn total_capacity_is_reusable_after_a_retained_connection_closes() {
 #[test]
 fn a_panicking_execution_does_not_affect_a_sibling() {
 	let panicking_factory: Arc<dyn WsProductRuntimeFactory> =
-		Arc::new(|_sink: Arc<dyn FrameSink>| -> ProductRuntime {
+		Arc::new(|_sink: Arc<dyn FrameSink>| -> Option<ProductRuntime> {
 			panic!("intentional test panic: simulating a failing product execution")
 		});
 

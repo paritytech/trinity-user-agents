@@ -1542,7 +1542,7 @@ impl NativeProductExecution {
 				product_controls.lock().expect("native product control mutex poisoned");
 			controls.retain(|control| !control.is_disposed());
 			controls.push(product_runtime.control());
-			product_runtime
+			Some(product_runtime)
 		});
 		let endpoint = self.ws_bridge.register(bind_port, runtime_factory, logger)?;
 		*guard = Some(endpoint.token.clone());
