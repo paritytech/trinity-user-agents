@@ -109,7 +109,8 @@ final class FirebaseApplicationService: RemoteConfigManaging {
             paymentAsset: paymentAssetConfig(),
             appSharingUrl: url(for: .appSharingUrl),
             coinagePrivacyConfig: coinagePrivacyConfigData(),
-            fundingProviders: fundingProviders()
+            fundingProviders: fundingProviders(),
+            materialsEnabled: materialsEnabled()
         )
     }
 
@@ -205,6 +206,10 @@ private extension FirebaseApplicationService {
         FundingConfig.providers(in: remoteConfig[.fundingConfig].jsonValue as? [String: Any], logger: logger)
     }
 
+    func materialsEnabled() -> Bool {
+        remoteConfig[.materialsEnabled].boolValue
+    }
+
     func dotNsResolverAddress() -> String? {
         let config: DotNsConfigPayload? = payload(for: .dotNsResolver)
         return config?.resolverContractAddress
@@ -294,6 +299,7 @@ private extension String {
     static let paymentAssetConfig = "payment_asset_config"
     static let coinagePrivacyConfig = "coinage_privacy_config"
     static let appSharingUrl = "app_sharing_url"
+    static let materialsEnabled = "materials_enabled"
     static let issueProxyUrl = "issue_proxy_url"
     static let issueProxyApiKey = "issue_proxy_api_key"
 }
