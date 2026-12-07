@@ -6,7 +6,8 @@ use trinity_stack::{Pointer, Refresh, Served, StackReader};
 use super::*;
 use crate::{
 	native::{
-		NativeRuntimeConfigError, NativeTrUApiHostRuntime, events::NativeEventBus,
+		CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY, NativeRuntimeConfigError,
+		NativeTrUApiHostRuntime, events::NativeEventBus,
 		platform::CallbackPlatform,
 		tests::{EventCallbacks, native_host_runtime_config},
 	},
@@ -117,7 +118,11 @@ fn storage_errors_refuse_startup_without_removing_the_legacy_row_or_marking_comp
 	let value = ("seity.paseo", "profile-reference").encode();
 	for fail_listing in [true, false] {
 		let callbacks = Arc::new(EventCallbacks::new());
-		callbacks.core_storage.lock().unwrap().insert(old.clone(), value.clone());
+		let initial = std::collections::HashMap::from([
+			(old.clone(), value.clone()),
+			(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY.to_vec(), vec![1]),
+		]);
+		*callbacks.core_storage.lock().unwrap() = initial.clone();
 		callbacks.core_storage_keys_failure.store(fail_listing, Ordering::SeqCst);
 		callbacks.core_storage_write_failure.store(!fail_listing, Ordering::SeqCst);
 		let result =
@@ -125,8 +130,7 @@ fn storage_errors_refuse_startup_without_removing_the_legacy_row_or_marking_comp
 		assert!(matches!(result, Err(NativeRuntimeConfigError::RuntimeUnavailable { reason })
 			if reason.starts_with("could not migrate Seity profile storage:")));
 		let storage = callbacks.core_storage.lock().unwrap();
-		assert_eq!(storage.len(), 1);
-		assert_eq!(storage[&old], value);
+		assert_eq!(*storage, initial);
 	}
 }
 
