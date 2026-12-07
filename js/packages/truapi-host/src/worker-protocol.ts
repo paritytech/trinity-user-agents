@@ -90,7 +90,6 @@ export type MainToWorker =
   | { kind: "parseProductId"; requestId: number; value: string }
   | { kind: "cancelPairing" }
   | { kind: "notifySessionStoreChanged" }
-  | { kind: "notifyContactsChanged" }
   | { kind: "claimWorker"; claimId: number; productId: ProductId }
   | { kind: "releaseWorker"; claimId: number }
   | { kind: "openWorkerExecution"; attemptId: bigint; coreId: number }

@@ -41,7 +41,7 @@ use truapi::{
 use crate::{
 	host_internal::product_manifest::Granted,
 	host_logic::{
-		dotns::{NavigateDecision, parse_navigate},
+		dotns::{NOTIFICATION_SETTINGS_URL, NavigateDecision, parse_navigate},
 		features::feature_supported,
 	},
 	runtime::{AccountHolder, PERMISSION_DENIED_REASON, ProductRuntimeHost, versioning::version},
@@ -144,6 +144,7 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 					NavigateDecision::Localhost { canonical_url, .. } |
 					NavigateDecision::Pocket { canonical_url, .. } |
 					NavigateDecision::PocketCollection { canonical_url, .. } => canonical_url,
+					NavigateDecision::NotificationSettings => NOTIFICATION_SETTINGS_URL.to_owned(),
 					NavigateDecision::External { url } => {
 						let status = self
 							.connection
@@ -386,7 +387,7 @@ impl<H: AccountHolder> LocalStorage for ProductRuntimeHost<H> {
 								Some(Err(CallError::HostFailure { reason: error.reason }))
 							},
 						};
-						futures::future::ready(next)
+						core::future::ready(next)
 					});
 				Subscription::new(stream)
 			})

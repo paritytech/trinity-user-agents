@@ -9,12 +9,11 @@ use super::*;
 
 use crate::{
 	platform::{CoreStorage, CoreStorageKey},
-	runtime::product_manifest::CachedManifest,
-	test_support::account_id,
+	runtime::product_manifest::encode_cached_root_manifest,
+	test_support::{UNSERVED_GENESIS, account_id, test_run},
 	unix_time::current_unix_secs,
 };
 use futures::FutureExt as _;
-use parity_scale_codec::Encode;
 use truapi::versioned::{
 	account::{HostAccountSignVrfError, HostAccountSignVrfRequest},
 	signing::{
@@ -25,14 +24,17 @@ use truapi::versioned::{
 
 /// Seed `owner`'s manifest cache, so the grant resolves without a chain.
 fn cache_grant(platform: &StubPlatform, owner: &str, trusted: &str) {
-	let entry = CachedManifest {
-		fetched_at_secs: current_unix_secs(),
-		json: Some(format!(r#"{{"$v":1,"trustedProducts":{trusted}}}"#)),
-	};
-	futures::executor::block_on(platform.write_core_storage(
-		CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-		entry.encode(),
-	))
+	let entry = encode_cached_root_manifest(
+		&test_run(UNSERVED_GENESIS),
+		Some(&format!(r#"{{"$v":1,"trustedProducts":{trusted}}}"#)),
+		current_unix_secs(),
+	);
+	futures::executor::block_on(
+		platform.write_core_storage(
+			CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
+			entry,
+		),
+	)
 	.expect("stub core storage accepts the entry");
 }
 
@@ -94,13 +96,11 @@ fn an_ungranted_product_cannot_sign_with_the_account() {
 
 	let error = sign_as(platform, "dim2next.dot").expect_err("no grant names this caller");
 
-	assert!(
-		matches!(
-			error,
-			CallError::Domain(HostSignPayloadError::V1(
-				v01::HostSignPayloadError::PermissionDenied
-			))
-		),
+	std::assert_matches!(
+		error,
+		CallError::Domain(HostSignPayloadError::V1(
+			v01::HostSignPayloadError::PermissionDenied
+		)),
 		"expected PermissionDenied, got {error:?}",
 	);
 }
@@ -343,8 +343,8 @@ fn an_approved_signature_does_not_wait_for_another_prompt() {
 	let signed = runtime
 		.sign_payload(&cx, payload_request(account_id("dim2.dot", 0)))
 		.now_or_never();
-	assert!(
-		matches!(signed, Some(Ok(_))),
+	std::assert_matches!(
+		signed, Some(Ok(_)),
 		"the approved payload signature does not wait: {signed:?}",
 	);
 }
@@ -433,13 +433,11 @@ fn a_cancelled_account_request_stops_waiting_for_the_prompt() {
 		}
 	});
 
-	assert!(
-		matches!(
-			result,
-			Err(CallError::Domain(HostAccountGetError::V1(
-				v01::HostAccountGetError::Unknown { .. }
-			)))
-		),
+	std::assert_matches!(
+		result,
+		Err(CallError::Domain(HostAccountGetError::V1(
+			v01::HostAccountGetError::Unknown { .. }
+		))),
 		"{result:?}"
 	);
 }

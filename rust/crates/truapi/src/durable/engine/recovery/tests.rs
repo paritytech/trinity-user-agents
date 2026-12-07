@@ -169,10 +169,10 @@ fn a_head_subscription_that_ends_fails_the_loop() {
 
 	drop(fixture.heads);
 
-	assert!(matches!(
+	std::assert_matches!(
 		running.join().unwrap(),
 		Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-	));
+	);
 }
 
 /// Sorts before [`GENESIS`], so the fake chain hands it the first
@@ -200,10 +200,10 @@ fn a_lost_chain_does_not_stop_recovery_on_another_chain() {
 
 	drop(lost_heads);
 
-	assert!(matches!(
+	std::assert_matches!(
 		running.join().unwrap(),
 		Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-	));
+	);
 	assert_eq!(
 		block_on(engine.status(other)).unwrap(),
 		Some(DurableTxStatus::FinalizedSuccess { at: None })
@@ -241,7 +241,7 @@ fn a_head_subscription_that_cannot_open_fails_the_loop() {
 	);
 	insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
 
-	assert!(matches!(block_on(engine.run_until_settled()), Err(RecoveryError::HeadsLost { .. })));
+	std::assert_matches!(block_on(engine.run_until_settled()), Err(RecoveryError::HeadsLost { .. }));
 }
 
 /// Abandoning live transactions because the ledger could not be read once
@@ -373,10 +373,10 @@ fn a_lost_chain_fails_recovery_while_a_row_waits_to_be_built() {
 	harness.end_heads();
 
 	wait_until(|| running.is_finished(), "recovery returns");
-	assert!(matches!(
+	std::assert_matches!(
 		running.join().unwrap(),
 		Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-	));
+	);
 }
 
 /// A watch that fails a dependency wakes nothing, since the failure is
