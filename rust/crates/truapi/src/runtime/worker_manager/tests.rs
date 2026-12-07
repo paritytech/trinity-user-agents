@@ -547,15 +547,13 @@ impl WorkerTransport for TestTransport {
 	}
 }
 
-fn transport() -> Arc<TestTransport> {
-	Arc::new(TestTransport(Box::new(|| {})))
-}
-
 fn open(
 	manager: &WorkerManager,
 	attempt: &WorkerAttempt,
 ) -> Result<Arc<WorkerExecution>, WorkerOpenError> {
-	manager.open_execution(attempt, |execution| Ok((execution.clone(), transport())))
+	manager.open_execution(attempt, |execution| {
+		Ok((execution.clone(), Arc::new(TestTransport(Box::new(|| {})))))
+	})
 }
 
 #[test]

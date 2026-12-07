@@ -199,11 +199,12 @@ impl RendererObserver for WebRenderObserver {
 pub struct WasmWorkerExecution(Arc<WorkerExecution>);
 
 impl WasmWorkerExecution {
-	fn decode<T: Decode>(&self, bytes: &[u8], name: &str) -> Result<T, JsValue> {
+	fn decode<T: Decode>(&self, mut bytes: &[u8], name: &str) -> Result<T, JsValue> {
 		if !self.0.is_current() {
 			return Err(worker_call_error(crate::ProductRuntimeError::Closed));
 		}
-		decode_worker_call(bytes, name)
+		T::decode(&mut bytes)
+			.map_err(|error| JsValue::from_str(&format!("{name} did not decode: {error}")))
 	}
 }
 
