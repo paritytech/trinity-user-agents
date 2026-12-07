@@ -12,7 +12,6 @@ const val PRODUCT_NOTIFICATION_INTENT_NOTIFICATION_ID = "product_notification_id
 
 enum class ProductNotificationStep(val value: String) {
     SCHEDULED("scheduled"),
-    NOT_SCHEDULED("not_scheduled"),
 
     // iOS sends this only in the foreground and reports the rest as delivered or gone, so counts differ by host.
     SHOWN("shown"),
@@ -24,12 +23,12 @@ enum class ProductNotificationStep(val value: String) {
     val eventName: String get() = "host.product_notification.$value"
 }
 
-enum class NotScheduledReason(val value: String, val issueKind: String?) {
-    LIMIT_REACHED("limit_reached", issueKind = null),
-    ID_COLLISION("id_collision", issueKind = "id-collision"),
-    ADD_FAILED("add_failed", issueKind = "add-failed"),
-    STORE_FAILED("store_failed", issueKind = "store-failed"),
-    READ_FAILED("read_failed", issueKind = "read-failed"),
+/** Which step of a booking failed. */
+enum class NotScheduledReason(val value: String) {
+    ID_COLLISION("id_collision"),
+    ADD_FAILED("add_failed"),
+    STORE_FAILED("store_failed"),
+    READ_FAILED("read_failed"),
 }
 
 enum class SuppressedReason(val value: String) {
@@ -38,12 +37,12 @@ enum class SuppressedReason(val value: String) {
     BOOKING_MISSING("booking_missing"),
 }
 
+/** A step of the trail, which is the host saying what it did rather than that something went wrong. */
 internal fun HostEventOrigin.productNotification(
     step: ProductNotificationStep,
     productId: String,
     notificationId: Int?,
     reason: String?,
-    level: HostEventLevel,
     scheduledAtMillis: Long?,
     deliveredAtMillis: Long?,
 ): HostEvent {
@@ -58,5 +57,5 @@ internal fun HostEventOrigin.productNotification(
         scheduledAtMillis?.let { put("product_notification.scheduled_at_unix_ms", it) }
         deliveredAtMillis?.let { put("product_notification.delivered_at_unix_ms", it) }
     }
-    return HostEvent(name = step.eventName, tags = tags, extras = extras, level = level)
+    return HostEvent(name = step.eventName, tags = tags, extras = extras, level = HostEventLevel.INFO)
 }

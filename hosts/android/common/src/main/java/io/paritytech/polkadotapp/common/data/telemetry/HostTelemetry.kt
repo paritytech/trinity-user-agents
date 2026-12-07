@@ -45,8 +45,14 @@ fun interface HostEventOriginProvider {
     fun current(): HostEventOrigin
 }
 
+/**
+ * Captures a host event, unless host telemetry is off or [event] answers
+ * nothing. A signal the core's marker table keeps on the device answers
+ * nothing, and the event is built inside [event] so a capture that drops it
+ * builds none.
+ */
 fun interface HostEventCapture {
-    fun capture(event: () -> HostEvent)
+    fun capture(event: () -> HostEvent?)
 }
 
 fun interface CriticalIssueCapture {

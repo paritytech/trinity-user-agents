@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.app.telemetry
 import android.os.Build
 import android.util.Log
 import io.paritytech.polkadotapp.app.BuildConfig
+import io.paritytech.polkadotapp.common.data.telemetry.CoreMarkerTable
 import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssue
 import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssueCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
@@ -19,6 +20,10 @@ import io.sentry.Sentry
 import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.protocol.Message
+import uniffi.truapi.CoreAttribute
+import uniffi.truapi.CoreMarker
+import uniffi.truapi.HostEventRecord
+import uniffi.truapi.exportHostEvent
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -46,9 +51,9 @@ internal class RealHostEventCapture @Inject constructor(
     // A Provider, so the sink reads the Sentry logger once Sentry has started rather than when this is built.
     private val logSink: Provider<HostLogSink>,
 ) : HostEventCapture {
-    override fun capture(event: () -> HostEvent) {
+    override fun capture(event: () -> HostEvent?) {
         if (enabledProvider.isEnabled()) {
-            val hostEvent = event()
+            val hostEvent = event() ?: return
             when (hostEvent.level) {
                 HostEventLevel.INFO ->
                     logSink.get().log(Log.INFO, HOST_TELEMETRY_LOGGER, hostEvent.name, hostEvent.toLogAttributes())
@@ -71,6 +76,12 @@ internal class RealCriticalIssueCapture @Inject constructor(
             sentryCapture.capture(issue.toSentryEvent(originProvider.current()))
         }
     }
+}
+
+/** The table lives in the core, so this is the one place the host asks it anything. */
+internal class RealCoreMarkerTable @Inject constructor() : CoreMarkerTable {
+    override fun admit(marker: CoreMarker, attributes: List<CoreAttribute>): HostEventRecord? =
+        exportHostEvent(marker, attributes)
 }
 
 internal class RealHostEventOriginProvider @Inject constructor() : HostEventOriginProvider {
