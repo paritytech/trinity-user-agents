@@ -136,11 +136,6 @@ pub fn worker_calls(attempt: &WorkerAttempt) -> Arc<crate::WorkerExecution> {
 		.expect("an opened attempt has its execution")
 }
 
-/// The frame a product sends first on a new connection, which makes that connection live.
-pub fn product_handshake() -> tokio_tungstenite::tungstenite::Message {
-	handshake_frame(truapi::WIRE_CODEC_VERSION)
-}
-
 /// A product handshake that names `codec_version` as the codec the product speaks.
 pub fn handshake_frame(codec_version: u8) -> tokio_tungstenite::tungstenite::Message {
 	use crate::frame::{MESSAGE_TYPE_REQUEST, Payload, ProtocolMessage, request_ids};
@@ -3913,7 +3908,9 @@ fn dial_until_rendering(
 	use futures::SinkExt;
 
 	let (mut ws, _) = client.block_on(tokio_tungstenite::connect_async(url)).expect("dial");
-	client.block_on(ws.send(product_handshake())).expect("handshake");
+	client
+		.block_on(ws.send(handshake_frame(truapi::WIRE_CODEC_VERSION)))
+		.expect("handshake");
 	crate::test_support::wait_until(
 		|| render_outcome(worker).is_ok(),
 		"the dialled connection never served a render",
@@ -4031,7 +4028,7 @@ fn render_uses_the_newest_open_connection() {
 		.block_on(tokio_tungstenite::connect_async(&bridge.url))
 		.expect("dial second");
 	client
-		.block_on(futures::SinkExt::send(&mut second, product_handshake()))
+		.block_on(futures::SinkExt::send(&mut second, handshake_frame(truapi::WIRE_CODEC_VERSION)))
 		.expect("handshake");
 	let reached_second = (0..40).any(|_| {
 		let outcome = render_outcome(&bridge.worker);
