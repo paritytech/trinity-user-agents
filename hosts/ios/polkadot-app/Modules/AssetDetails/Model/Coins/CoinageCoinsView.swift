@@ -1,3 +1,4 @@
+import GPURendering
 import MetalKit
 import PolkadotUI
 import SwiftUI
@@ -60,7 +61,7 @@ struct CoinageCoinsView: UIViewRepresentable {
     /// this view is built from is state and callbacks and threading a renderer and a sensor
     /// through it would put more in the wrong place than it took out. A test passes its own.
     var loader: CoinageRendererLoading = CoinageRendererLoader.shared
-    var motion: DeviceMotionObservable = DeviceMotionSource.shared
+    var motion: MotionInputProtocol = MotionInput.shared
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -191,7 +192,7 @@ extension CoinageCoinsView {
             focus: CoinageArrangement.Focus?,
             stripHeight: CGFloat,
             loader: CoinageRendererLoading,
-            motion: DeviceMotionObservable,
+            motion: MotionInputProtocol,
             report: @escaping (Metrics) -> Void
         ) {
             self.coins = coins

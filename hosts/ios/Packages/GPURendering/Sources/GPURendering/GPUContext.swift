@@ -1,0 +1,252 @@
+import CoreGraphics
+import Foundation
+import Metal
+import os
+
+/// A group of renderers that share one command queue, so one family's work never waits behind another's.
+public enum GPURendererFamily: CaseIterable, Sendable {
+    case materials
+    case coinage
+}
+
+/// How the vertices of a pipeline are laid out.
+public enum GPUVertexLayout: Hashable, Sendable {
+    /// One `float2` position, attribute 0, read from vertex buffer 0.
+    case float2Position
+}
+
+/// What a render pipeline is built from. Pipelines are cached for the session by this whole value.
+public struct GPUPipelineDescription: Hashable, Sendable {
+    public let vertexSource: String
+    public let vertexFunction: String
+    public let fragmentSource: String
+    public let fragmentFunction: String
+    public let pixelFormat: MTLPixelFormat
+    public let vertexLayout: GPUVertexLayout
+
+    public init(
+        vertexSource: String,
+        vertexFunction: String,
+        fragmentSource: String,
+        fragmentFunction: String,
+        pixelFormat: MTLPixelFormat,
+        vertexLayout: GPUVertexLayout
+    ) {
+        self.vertexSource = vertexSource
+        self.vertexFunction = vertexFunction
+        self.fragmentSource = fragmentSource
+        self.fragmentFunction = fragmentFunction
+        self.pixelFormat = pixelFormat
+        self.vertexLayout = vertexLayout
+    }
+}
+
+public enum GPUContextError: Error, Equatable {
+    case noDevice
+    case resourceUnavailable(String)
+    case libraryFailed(function: String, reason: String)
+    case functionMissing(String)
+    case pipelineFailed(reason: String)
+    case bitmapUnavailable
+    case byteCountMismatch(expected: Int, actual: Int)
+}
+
+/// The app's one Metal device and what renderers share on it.
+public protocol GPUContextProtocol: AnyObject, Sendable {
+    var device: MTLDevice { get }
+    /// Linear filtering with clamped edges.
+    var linearClamp: MTLSamplerState { get }
+    /// Nearest filtering, repeated.
+    var nearestRepeat: MTLSamplerState { get }
+
+    func queue(for family: GPURendererFamily) -> MTLCommandQueue
+
+    /// Compiles off the main thread, once per description for the session.
+    func pipeline(_ description: GPUPipelineDescription) async throws -> MTLRenderPipelineState
+
+    /// An 8-bit BGRA texture, drawn through an 8-bit sRGB bitmap first.
+    func texture(from image: CGImage) throws -> MTLTexture
+
+    /// A single-channel 8-bit texture holding `bytes`, row after row.
+    func texture(r8 bytes: Data, width: Int, height: Int) throws -> MTLTexture
+}
+
+public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
+    /// Nil only on a device without a Metal GPU.
+    public static let shared: GPUContext? = try? GPUContext()
+
+    public let device: MTLDevice
+    public let linearClamp: MTLSamplerState
+    public let nearestRepeat: MTLSamplerState
+
+    private let materialsQueue: MTLCommandQueue
+    private let coinageQueue: MTLCommandQueue
+    private let pipelines = OSAllocatedUnfairLock(initialState: [GPUPipelineDescription: Task<Pipeline, Error>]())
+
+    init() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw GPUContextError.noDevice }
+        self.device = device
+        linearClamp = try Self.makeSampler(device: device, filter: .linear, address: .clampToEdge)
+        nearestRepeat = try Self.makeSampler(device: device, filter: .nearest, address: .repeat)
+        materialsQueue = try Self.makeQueue(device: device)
+        coinageQueue = try Self.makeQueue(device: device)
+    }
+
+    public func queue(for family: GPURendererFamily) -> MTLCommandQueue {
+        switch family {
+        case .materials:
+            materialsQueue
+        case .coinage:
+            coinageQueue
+        }
+    }
+
+    public func pipeline(_ description: GPUPipelineDescription) async throws -> MTLRenderPipelineState {
+        let device = device
+        let compile = pipelines.withLock { pipelines in
+            if let existing = pipelines[description] { return existing }
+            let task = Task.detached { try await Self.compile(description, device: device) }
+            pipelines[description] = task
+            return task
+        }
+        return try await compile.value.state
+    }
+
+    public func texture(from image: CGImage) throws -> MTLTexture {
+        let width = image.width
+        let height = image.height
+        let bytesPerRow = width * 4
+        guard
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+            let bitmap = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            ),
+            let pixels = bitmap.data
+        else { throw GPUContextError.bitmapUnavailable }
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        let texture = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
+        texture.replace(
+            region: MTLRegionMake2D(0, 0, width, height),
+            mipmapLevel: 0,
+            withBytes: pixels,
+            bytesPerRow: bytesPerRow
+        )
+        return texture
+    }
+
+    public func texture(r8 bytes: Data, width: Int, height: Int) throws -> MTLTexture {
+        guard bytes.count == width * height else {
+            throw GPUContextError.byteCountMismatch(expected: width * height, actual: bytes.count)
+        }
+        let texture = try makeTexture(pixelFormat: .r8Unorm, width: width, height: height)
+        bytes.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            texture.replace(
+                region: MTLRegionMake2D(0, 0, width, height),
+                mipmapLevel: 0,
+                withBytes: base,
+                bytesPerRow: width
+            )
+        }
+        return texture
+    }
+}
+
+/// Carries a compiled pipeline out of the task that built it. Pipeline states are immutable.
+private struct Pipeline: @unchecked Sendable {
+    let state: MTLRenderPipelineState
+}
+
+private extension GPUContext {
+    static func compile(_ description: GPUPipelineDescription, device: MTLDevice) async throws -> Pipeline {
+        let pipeline = MTLRenderPipelineDescriptor()
+        pipeline.vertexFunction = try await function(
+            description.vertexFunction,
+            source: description.vertexSource,
+            device: device
+        )
+        pipeline.fragmentFunction = try await function(
+            description.fragmentFunction,
+            source: description.fragmentSource,
+            device: device
+        )
+        pipeline.vertexDescriptor = vertexDescriptor(description.vertexLayout)
+        pipeline.colorAttachments[0].pixelFormat = description.pixelFormat
+        do {
+            return try await Pipeline(state: device.makeRenderPipelineState(descriptor: pipeline))
+        } catch {
+            throw GPUContextError.pipelineFailed(reason: "\(error)")
+        }
+    }
+
+    static func function(_ name: String, source: String, device: MTLDevice) async throws -> MTLFunction {
+        let options = MTLCompileOptions()
+        options.languageVersion = .version3_1
+        let library: MTLLibrary
+        do {
+            library = try await device.makeLibrary(source: source, options: options)
+        } catch {
+            throw GPUContextError.libraryFailed(function: name, reason: "\(error)")
+        }
+        guard let function = library.makeFunction(name: name) else {
+            throw GPUContextError.functionMissing(name)
+        }
+        return function
+    }
+
+    static func vertexDescriptor(_ layout: GPUVertexLayout) -> MTLVertexDescriptor {
+        let descriptor = MTLVertexDescriptor()
+        switch layout {
+        case .float2Position:
+            descriptor.attributes[0].format = .float2
+            descriptor.attributes[0].bufferIndex = 0
+            descriptor.attributes[0].offset = 0
+            descriptor.layouts[0].stride = MemoryLayout<SIMD2<Float>>.stride
+        }
+        return descriptor
+    }
+
+    static func makeQueue(device: MTLDevice) throws -> MTLCommandQueue {
+        guard let queue = device.makeCommandQueue() else {
+            throw GPUContextError.resourceUnavailable("command queue")
+        }
+        return queue
+    }
+
+    static func makeSampler(
+        device: MTLDevice,
+        filter: MTLSamplerMinMagFilter,
+        address: MTLSamplerAddressMode
+    ) throws -> MTLSamplerState {
+        let descriptor = MTLSamplerDescriptor()
+        descriptor.minFilter = filter
+        descriptor.magFilter = filter
+        descriptor.sAddressMode = address
+        descriptor.tAddressMode = address
+        guard let sampler = device.makeSamplerState(descriptor: descriptor) else {
+            throw GPUContextError.resourceUnavailable("sampler")
+        }
+        return sampler
+    }
+
+    func makeTexture(pixelFormat: MTLPixelFormat, width: Int, height: Int) throws -> MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: pixelFormat,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor) else {
+            throw GPUContextError.resourceUnavailable("texture")
+        }
+        return texture
+    }
+}

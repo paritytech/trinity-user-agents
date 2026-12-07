@@ -239,6 +239,7 @@ extension TrUAPIHostRuntimeProvider {
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.current.load(),
             databaseDirectory: databaseDirectory,
+            materialsEnabled: drawsMaterials,
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,
             deviceEncryptionKey: deviceEncryptionKey
@@ -261,6 +262,12 @@ extension TrUAPIHostRuntimeProvider {
 }
 
 private extension TrUAPIHostRuntimeProvider {
+    #if F_DEV
+        static let drawsMaterials = true
+    #else
+        static let drawsMaterials = false
+    #endif
+
     /// List the providers `funding_config` names once per launch: the config
     /// already applied, or else the first one remote config delivers, as it
     /// usually lands after the runtime is built. Later refreshes are not
