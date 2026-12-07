@@ -2556,6 +2556,53 @@ fn sign_raw_leaves_already_wrapped_payload_untouched() {
 }
 
 #[test]
+fn lite_personhood_uses_the_legacy_ring_member() {
+	let entropy = RootEntropy::new([0; 16]);
+	let ring_entropy = entropy.derive_lite_person_ring_vrf_entropy("dot");
+	let backend = futures::executor::block_on(crate::runtime::vrf::load()).unwrap();
+	assert_eq!(
+		hex::encode(backend.member(&ring_entropy).unwrap()),
+		"e6a72b2c49a1ad2d4076089aea301e5398eb499d13c9164e691d20538e584050"
+	);
+}
+
+#[test]
+fn wallet_personhood_authenticates_exact_legacy_attester_transcript() {
+	let (_services, host) = signing_runtime();
+	let activate = || {
+		futures::executor::block_on(host.activate_local_session(RootEntropy::new([0; 16]))).unwrap()
+	};
+	activate();
+	let wallet = host.local_wallet_account().unwrap();
+	let client = hex::decode("c4754a07ba764637b83416b7c2833a421e9e88513f7f3d0b795afe69f1859126")
+		.unwrap()
+		.try_into()
+		.unwrap();
+	let body_hash = hex::decode("cd7533c16f1cfaf22b7c2b72d08e726eee1e37eb8923167deb38823a65255643")
+		.unwrap()
+		.try_into()
+		.unwrap();
+	let digest =
+		hex::decode("af2741d02bd50f378f7f1b64e425ce1f235abb5ce6e102fbef6d2d7421b7d962").unwrap();
+	let challenge = b"example challenge";
+	let proof = schnorrkel::Signature::from_bytes(
+		&wallet.attester_proof(client, challenge, body_hash).unwrap(),
+	)
+	.unwrap();
+	schnorrkel::PublicKey::from_bytes(&client)
+		.unwrap()
+		.verify_simple(b"substrate", &digest, &proof)
+		.unwrap();
+	assert!(wallet.attester_proof([42; 32], challenge, body_hash).is_err());
+
+	activate();
+	assert_eq!(
+		wallet.attester_proof(client, challenge, body_hash),
+		Err(AuthorityError::Disconnected)
+	);
+}
+
+#[test]
 fn local_wallet_account_keeps_recovery_keys_and_rejects_previous_activation() {
 	const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 	let (_services, authority) = signing_runtime();

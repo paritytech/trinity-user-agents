@@ -47,7 +47,7 @@ impl WasmSigningHostRuntime {
 
 /// Access only to the activation that created this handle, with no key bytes.
 #[wasm_bindgen(js_name = LocalWalletAccount)]
-pub struct WasmLocalWalletAccount(LocalWalletAccount);
+pub struct WasmLocalWalletAccount(pub(super) LocalWalletAccount);
 
 #[wasm_bindgen(js_class = LocalWalletAccount)]
 impl WasmLocalWalletAccount {

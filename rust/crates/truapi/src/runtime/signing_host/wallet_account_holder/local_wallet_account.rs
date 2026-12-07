@@ -28,15 +28,42 @@ impl WalletAccountHolder {
 }
 
 impl LocalWalletAccount {
-	fn wallet(&self) -> Result<Arc<WalletAccountHolder>, AuthorityError> {
+	pub(super) fn wallet(&self) -> Result<Arc<WalletAccountHolder>, AuthorityError> {
 		self.wallet.upgrade().ok_or(AuthorityError::Disconnected)
 	}
 
-	pub(super) fn with_keys<T>(
+	fn with_keys<T>(
 		&self,
 		apply: impl FnOnce(&super::WalletKeys) -> Result<T, AuthorityError>,
 	) -> Result<T, AuthorityError> {
 		self.wallet()?.with_keys(&self.session, apply)
+	}
+
+	pub(super) fn check_activation(
+		&self,
+		wallet: &WalletAccountHolder,
+	) -> Result<(), AuthorityError> {
+		wallet.require_current_session(&self.session).map(drop)
+	}
+
+	pub(super) fn with_host_identity<T>(
+		&self,
+		expected: [u8; 32],
+		apply: impl FnOnce(&super::WalletKeys, schnorrkel::Keypair) -> Result<T, AuthorityError>,
+	) -> Result<T, AuthorityError> {
+		self.with_keys(|keys| {
+			let signer = if self.session.identity_account_id == Some(expected) {
+				keys.identity_keypair()?
+			} else {
+				keys.legacy_identity_keypair()?
+			};
+			if signer.public.to_bytes() != expected {
+				return Err(AuthorityError::Unavailable {
+					reason: "requested signer is not a local identity on this stack".into(),
+				});
+			}
+			apply(keys, signer)
+		})
 	}
 
 	/// The root public key of this activation, if it is still current.
@@ -79,18 +106,7 @@ impl LocalWalletAccount {
 	) -> Result<[u8; 64], AuthorityError> {
 		validate_unsigned_statement_signing_payload(fields)
 			.map_err(|error| AuthorityError::NotSupported { reason: error.to_string() })?;
-		self.with_keys(|keys| {
-			let signer = if self.session.identity_account_id == Some(expected_signer) {
-				keys.identity_keypair()?
-			} else {
-				keys.legacy_identity_keypair()?
-			};
-			if signer.public.to_bytes() != expected_signer {
-				return Err(AuthorityError::Unavailable {
-					reason: "requested statement signer is not a local identity on this stack"
-						.into(),
-				});
-			}
+		self.with_host_identity(expected_signer, |_, signer| {
 			Ok(signer.sign_simple(SR25519_SIGNING_CONTEXT, fields).to_bytes())
 		})
 	}

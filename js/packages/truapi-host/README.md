@@ -52,6 +52,24 @@ A host that uses the raw glue builds each runtime with an async `create`, as in
 `await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
 core storage, which answers asynchronously.
 
+### Local registration and allowance inspection
+
+In a signing build, use `runtime.localWalletAccount()` for host-owned
+registration and allowance operations. `registrationBody` takes the intended
+local identity, attester, and username labels and builds the signed JSON from
+finalized chain timestamps and signing contexts. `attesterProof` binds the
+attester challenge to the exact identity and SHA-256 body digest. Neither
+operation submits an attestation. Keep attester selection, submission, and
+retry or outbox policy in the trusted host.
+
+`allowanceView` reads statement limits and lite-ring membership on People and
+the PGAS balance and claim size on Asset Hub. Each observation includes its
+own finalized block or an unavailable status; an absent record is not a
+failed read. `liteRingRevision` separately reports whether the Asset Hub
+subscriber has imported the People ring's proof revision. Inspection never
+claims resources. A handle from an earlier activation cannot sign or return
+results from its previous wallet.
+
 `ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
 
 - `pointer`: the stack's link, `polkadotapp://stack?key=0x…&url=…`.

@@ -56,6 +56,8 @@ mod generated_bridge;
 #[cfg(feature = "wasm-signing-host")]
 mod local_wallet_account;
 mod stack;
+#[cfg(feature = "wasm-signing-host")]
+mod wallet_personhood;
 
 use generated_bridge::JsBridge;
 use stack::{stack_from_js, stack_status_to_js, start_refresh};

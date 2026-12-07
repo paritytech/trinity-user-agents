@@ -13,7 +13,10 @@ pub use local_activation::LocalActivation;
 use wallet_account_holder::StatementRenewalError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use wallet_account_holder::TrackedStatementRenewalTarget;
-pub use wallet_account_holder::{LocalWalletAccount, StatementRenewalTarget, WalletAccountHolder};
+pub use wallet_account_holder::{
+	LiteMembership, LocalWalletAccount, Observation, PeopleAllowance, StatementRenewalTarget,
+	WalletAccountHolder, WalletAllowanceView,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::allowances::current_unix_secs;

@@ -1,4 +1,4 @@
-//! Lite-person username registration parameters (signing host, native only).
+//! Lite-person username registration parameters for a signing host.
 //!
 //! Builds the client-side proofs the identity backend needs to
 //! attest a lite username for an account: an sr25519 proof-of-ownership, a
@@ -19,10 +19,10 @@
 //! (`host_logic::dotns_gateway`), where the backend's `reserve_name` records it.
 
 use parity_scale_codec::{Decode, Encode};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
-use verifiable::{
-	Error as VerifiableError, GenerateVerifiable, ring::bandersnatch::BandersnatchVrfVerifiable,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use verifiable::{GenerateVerifiable, ring::bandersnatch::BandersnatchVrfVerifiable};
 
 use crate::host_logic::{
 	dotns_gateway::build_reservation_message,
@@ -44,6 +44,19 @@ const REGISTER_PREFIX: &[u8] = b"pop:people-lite:register using";
 const IDENTIFIER_KEY_TAG_X25519: u8 = 0x00;
 /// The pallet constant an individuality pallet publishes its signing context in.
 pub const SIGNING_CONTEXT_CONSTANT: &str = "SigningContext";
+
+/// Sign the attester challenge for the exact HTTP body represented by `body_digest`.
+pub fn auth_challenge_proof(
+	keypair: &schnorrkel::Keypair,
+	challenge: &[u8],
+	body_digest: [u8; 32],
+) -> [u8; 64] {
+	let mut digest = Sha256::new();
+	digest.update(challenge);
+	digest.update(keypair.public.to_bytes());
+	digest.update(body_digest);
+	keypair.sign_simple(SR25519_SIGNING_CONTEXT, &digest.finalize()).to_bytes()
+}
 
 /// The signing context a `SigningContext` constant value denotes: its 32
 /// bytes. `None`, for an absent constant or one of another width, means the
@@ -99,6 +112,35 @@ pub struct LiteRegistration {
 	pub dotns_signature: [u8; 64],
 }
 
+impl LiteRegistration {
+	/// JSON body accepted by the attester's `POST /usernames`, without HTTP or retry policy.
+	pub fn request_body(
+		&self,
+		username_base: &str,
+		reserved_username: Option<&str>,
+		signed_at: u64,
+	) -> serde_json::Value {
+		let encode = |bytes: &[u8]| format!("0x{}", hex::encode(bytes));
+		let mut dotns = serde_json::json!({
+			"signature": encode(&self.dotns_signature),
+			"signedAt": signed_at,
+		});
+		if let Some(name) = reserved_username {
+			dotns["reservedUsername"] = name.into();
+		}
+		serde_json::json!({
+			"username": username_base,
+			"candidateAccountId": self.candidate_account_id,
+			"candidateSignature": encode(&self.candidate_signature),
+			"ringVrfKey": encode(&self.ring_vrf_key),
+			"proofOfOwnership": encode(&self.proof_of_ownership),
+			"identifierKey": encode(&self.identifier_key),
+			"consumerRegistrationSignature": encode(&self.consumer_registration_signature),
+			"dotns": dotns,
+		})
+	}
+}
+
 /// Error while building lite-person registration parameters.
 #[derive(Debug, Error, derive_more::From)]
 pub enum LiteRegistrationError {
@@ -106,8 +148,8 @@ pub enum LiteRegistrationError {
 	#[error("identity account derivation failed: {0}")]
 	CandidateDerivation(#[source] ProductAccountError),
 	/// Ring-VRF proof-of-ownership failed.
-	#[error("ring-VRF proof-of-ownership failed: {0:?}")]
-	ProofOfOwnership(VerifiableError),
+	#[error("ring-VRF proof-of-ownership failed: {0}")]
+	ProofOfOwnership(String),
 }
 
 /// Build the lite-person registration parameters for `username_base`
@@ -132,6 +174,7 @@ pub struct SigningContexts {
 /// rejects signatures more than 30 seconds in the chain's future.
 /// `people_signing_context` and `asset_hub_signing_context` come from
 /// [`signing_context_from_constant`] on each chain's metadata.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build_lite_registration(
 	entropy: &RootEntropy,
 	network_suffix: &str,
@@ -139,20 +182,60 @@ pub fn build_lite_registration(
 	username_base: &str,
 	reserved_username: Option<&str>,
 	dotns_signed_at_secs: u64,
-	SigningContexts {
-		people: people_signing_context,
-		asset_hub: asset_hub_signing_context,
-	}: SigningContexts,
+	contexts: SigningContexts,
 ) -> Result<LiteRegistration, LiteRegistrationError> {
-	// Registration, local activation, and the SSO responder all use the
-	// RFC-0028 identity account.
-	let candidate = entropy.derive_identity_keypair(network_suffix)?;
+	let vrf_entropy =
+		zeroize::Zeroizing::new(entropy.derive_lite_person_ring_vrf_entropy(network_suffix));
+	let secret = BandersnatchVrfVerifiable::new_secret(*vrf_entropy);
+	build_lite_registration_with(
+		entropy,
+		entropy.derive_identity_keypair(network_suffix)?,
+		RegistrationRequest {
+			verifier_account_id,
+			username_base,
+			reserved_username,
+			dotns_signed_at_secs,
+			contexts,
+		},
+		BandersnatchVrfVerifiable::member_from_secret(&secret),
+		|message| {
+			BandersnatchVrfVerifiable::sign(&secret, message).map_err(|error| format!("{error:?}"))
+		},
+	)
+}
+
+/// Explicit request data used to construct registration proofs.
+pub struct RegistrationRequest<'a> {
+	/// Attester account selected by the trusted host.
+	pub verifier_account_id: [u8; 32],
+	/// Base username without the discriminator.
+	pub username_base: &'a str,
+	/// Optional name to reserve for full personhood.
+	pub reserved_username: Option<&'a str>,
+	/// Asset Hub timestamp in seconds at the pinned block.
+	pub dotns_signed_at_secs: u64,
+	/// Signing contexts from the selected networks' metadata.
+	pub contexts: SigningContexts,
+}
+
+/// Build the same registration proofs using the host's ring-VRF backend.
+pub fn build_lite_registration_with(
+	entropy: &RootEntropy,
+	candidate: schnorrkel::Keypair,
+	request: RegistrationRequest<'_>,
+	ring_vrf_key: [u8; 32],
+	sign_vrf: impl FnOnce(&[u8]) -> Result<[u8; 64], String>,
+) -> Result<LiteRegistration, LiteRegistrationError> {
+	let RegistrationRequest {
+		verifier_account_id,
+		username_base,
+		reserved_username,
+		dotns_signed_at_secs,
+		contexts,
+	} = request;
+	let SigningContexts { people: people_signing_context, asset_hub: asset_hub_signing_context } =
+		contexts;
 	let candidate_public_key = candidate.public.to_bytes();
-
-	let vrf_entropy = entropy.derive_lite_person_ring_vrf_entropy(network_suffix);
-	let vrf_secret = BandersnatchVrfVerifiable::new_secret(vrf_entropy);
-	let ring_vrf_key = BandersnatchVrfVerifiable::member_from_secret(&vrf_secret);
-
 	let mut proof_message = Vec::with_capacity(REGISTER_PREFIX.len() + 64);
 	proof_message.extend_from_slice(REGISTER_PREFIX);
 	proof_message.extend_from_slice(&candidate_public_key);
@@ -166,7 +249,8 @@ pub fn build_lite_registration(
 			&candidate.public,
 		)
 		.to_bytes();
-	let proof_of_ownership = BandersnatchVrfVerifiable::sign(&vrf_secret, &proof_message)?;
+	let proof_of_ownership =
+		sign_vrf(&proof_message).map_err(LiteRegistrationError::ProofOfOwnership)?;
 
 	let identifier_key = derive_identifier_key(entropy);
 
@@ -231,5 +315,5 @@ fn derive_identifier_key(entropy: &RootEntropy) -> [u8; 65] {
 	identifier_key
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
