@@ -17,12 +17,13 @@ status: draft
 The core follows its own transactions to a proven verdict through the
 [transaction durability engine](../design/transaction-durability-engine.md),
 across crashes and dropped connections, and retries the ones that failed. This
-RFC opens that engine to products through `submit_transaction`, a new
-`Signing` call. A product submits in one of two forms. It hands over a call
-with its origin, and the host builds, signs, broadcasts and retries each
-attempt. Or it hands over a transaction it already signed, and the host
-broadcasts and tracks it without retrying. Three more calls let the product
-read and follow its groups.
+RFC opens that engine to products through two new `Signing` calls.
+`create_and_submit_transaction` takes a call with its origin, and the host
+builds, signs, broadcasts and retries each attempt. It confirms the call as
+`create_transaction` does. `submit_transaction` takes a transaction the
+product already signed, and the host broadcasts and tracks it without
+retrying or prompting. Three more calls let the product read and follow its
+groups.
 
 ## Motivation
 
@@ -46,7 +47,8 @@ Requirements:
 
 - **Survives restarts.** A product registers a transaction once and learns its
   final outcome, even if the product closes or the app restarts in between.
-- **Product-chosen retries.** For a call it hands over, a product chooses
+- **Product-chosen retries.** For a call it hands over through
+  `create_and_submit_transaction`, a product chooses
   which failures the host retries, the maximum number of retries, and a
   deadline.
 - **Single effect.** At most one attempt of a transaction takes effect.
@@ -63,22 +65,26 @@ Requirements:
 
 ### Design decisions
 
-- A product submits a call with its origin when it wants retries, and a
-  transaction it signed otherwise. The host builds and signs every attempt of
-  the call form itself. A product that wants no retries signs through
-  `create_transaction` and submits the signed form.
+- Two calls, because their permission models differ.
+  `create_and_submit_transaction` signs, so it confirms the call as
+  `create_transaction` does for the same account: without a prompt when an
+  `AutoSigning` grant covers the account, and through the user otherwise.
+  `submit_transaction` signs nothing, so it never prompts.
+- A product uses `create_and_submit_transaction` when it wants retries. A
+  product that wants no retries signs through `create_transaction` and calls
+  `submit_transaction`.
 - The host does not retry a signed transaction. A retry would mean re-signing
   a call the host did not build, which needs the product's signature verified
-  and the product's extensions trusted. A product that wants retries submits
-  the call.
-- The call form carries no origin-independent extensions, such as the asset
-  that pays the fee or a tip. The host sets every extension itself.
+  and the product's extensions trusted.
+- `create_and_submit_transaction` carries no origin-independent extensions,
+  such as the asset that pays the fee or a tip. The host sets every extension
+  itself.
 - The user confirms a call once, and that confirmation covers its retries.
   The user confirms a logical operation, not one signed transaction.
-- A pairing host accepts the call form only when an `AutoSigning` grant
-  covers its origin. Without the grant it holds no key, and each retry would
-  prompt on the signing host.
-- `submit_transaction` needs no remote permission, `ChainSubmit` included.
+- A pairing host serves `create_and_submit_transaction` only when an
+  `AutoSigning` grant covers the origin. Without the grant it holds no key,
+  and each retry would prompt on the signing host.
+- Neither call needs a remote permission, `ChainSubmit` included.
 - One call submits one transaction. A product adds more transactions to a
   group with more calls.
 - A product names a transaction by its group and key. The pair is the
@@ -94,7 +100,7 @@ sequenceDiagram
     participant P as Product
     participant H as Host
     participant C as Chain
-    P->>H: signing.submitTransaction(group, key, Call(origin, callData, retryRules))
+    P->>H: signing.createAndSubmitTransaction(name, origin, callData, retryRules)
     H->>H: confirmation prompt or AutoSigning
     H-->>P: Ok
     H->>C: attempt 1, built and signed by the host
@@ -107,9 +113,9 @@ sequenceDiagram
 ### API placement
 
 The calls join the `Signing` trait, trait id 13, after its existing methods,
-which take wire ids 0 to 7. The new calls take wire ids 8 to 11. In TypeScript
-they are `truapi.signing.submitTransaction`, `queryGroup`, `observeGroup` and
-`listGroups`.
+which take wire ids 0 to 7. The new calls take wire ids 8 to 12. In TypeScript
+they are `truapi.signing.createAndSubmitTransaction`, `submitTransaction`,
+`queryGroup`, `observeGroup` and `listGroups`.
 
 ### Origin
 
@@ -129,48 +135,41 @@ parameter over signers. This RFC uses an enum because the origins expected
 next have no signer. A proof extension authorizes an `AsPersonWithProof`
 transaction, and the host builds a new proof for each attempt.
 
-### Submit
+### Create and submit
 
 ```rust
-// Register a transaction under the caller's group and key, then broadcast and
-// track it, across restarts. The host stores nothing and broadcasts nothing
-// unless every check passes (see "Validation").
+// Build, sign and broadcast a call for `origin`, register it under the
+// caller's group and key, and retry it under `retry_rules`, across restarts.
+// Confirms the call as create_transaction does for the same account. The host
+// stores nothing and broadcasts nothing unless every check passes (see
+// "Validation").
 #[wire(id = 8)]
-fn submit_transaction(
-    request: HostSubmitTransactionRequest,
-) -> Result<(), HostSubmitTransactionError>;
+fn create_and_submit_transaction(
+    request: HostCreateAndSubmitTransactionRequest,
+) -> Result<(), HostCreateAndSubmitTransactionError>;
 
-struct HostSubmitTransactionRequest {
+struct HostCreateAndSubmitTransactionRequest {
+    name: DurableTransactionName,
+    origin: TransactionOrigin,
     // Chain the transaction executes on
     genesis_hash: [u8; 32],
+    // SCALE-encoded call of the chain
+    call_data: Vec<u8>,
+    retry_rules: RetryRules,
+}
+
+struct DurableTransactionName {
     // The caller's name for transactions it reads together.
     // At most 64 bytes of UTF-8, without "/".
     group: String,
     // The caller's name for this transaction within `group`. Unique per
     // product across chains. At most 64 bytes of UTF-8, without "/".
     key: String,
-    submission: DurableSubmission,
-}
-
-enum DurableSubmission {
-    // A call the product wants retried. The host builds and signs every
-    // attempt for `origin`, and retries under `retry_rules`. The user confirms
-    // the call, unless an AutoSigning grant covers the origin.
-    Call {
-        origin: TransactionOrigin,
-        // SCALE-encoded call of the chain
-        call_data: Vec<u8>,
-        retry_rules: RetryRules,
-    },
-    // A transaction the product signed, for example through
-    // create_transaction. The host broadcasts it and tracks it to a verdict,
-    // and never retries it. Does not prompt.
-    Signed { transaction: Vec<u8> },
 }
 
 struct RetryRules {
-    // Attempts after the first one. A transaction without retries is
-    // submitted as `Signed`.
+    // Attempts after the first one. A transaction without retries goes
+    // through submit_transaction.
     max_retries: NonZeroU8,
     // Unix time in milliseconds. The host builds no attempt after it.
     deadline: Option<u64>,
@@ -187,7 +186,7 @@ struct RetryableFailures {
     rejected: bool,
 }
 
-enum HostSubmitTransactionError {
+enum HostCreateAndSubmitTransactionError {
     // No user is signed in
     PermissionDenied,
     // The user declined the call
@@ -197,18 +196,53 @@ enum HostSubmitTransactionError {
     // The chain stayed unreachable, so the host could not decode the call.
     // Nothing was registered.
     ChainUnavailable { reason: String },
-    // The call or the transaction does not decode against the chain's
-    // metadata
+    // The call does not decode against the chain's metadata
     FailedToDecode,
-    // The signed transaction is immortal. The host proves a failure by the
-    // era running out, so it never reaches a verdict on one that cannot
-    // expire.
-    ImmortalTransaction,
-    // A pairing host accepts a call only under an AutoSigning grant that
-    // covers the origin, and none does. A signed transaction is accepted.
+    // A pairing host serves this call only under an AutoSigning grant that
+    // covers the origin, and none does
     RetriesNeedAutoSigning,
+    // The caller already used this key in this group
+    AlreadySubmitted,
+    // `reason` names the field and the expected shape
+    InvalidRequest { reason: String },
+    // The product has as many live transactions as the host allows
+    TooManyLiveTransactions { limit: u32 },
+    Unknown { reason: String },
+}
+```
+
+### Submit a signed transaction
+
+```rust
+// Register a transaction the product signed, for example through
+// create_transaction, under the caller's group and key. The host broadcasts
+// it and tracks it to a verdict across restarts, and never retries it. Does
+// not prompt.
+#[wire(id = 9)]
+fn submit_transaction(
+    request: HostSubmitTransactionRequest,
+) -> Result<(), HostSubmitTransactionError>;
+
+struct HostSubmitTransactionRequest {
+    name: DurableTransactionName,
+    // Chain the transaction executes on
+    genesis_hash: [u8; 32],
+    // The signed transaction
+    transaction: Vec<u8>,
+}
+
+enum HostSubmitTransactionError {
+    // No user is signed in
+    PermissionDenied,
+    // The host does not track transactions on this chain
+    UnsupportedChain,
+    // The bytes do not decode as a transaction of the chain
+    FailedToDecode,
+    // The transaction is immortal. The host proves a failure by the era
+    // running out, so it never reaches a verdict on one that cannot expire.
+    ImmortalTransaction,
     // The caller already used this key in this group, or the host already
-    // tracks this signed transaction
+    // tracks this transaction
     AlreadySubmitted,
     // `reason` names the field and the expected shape
     InvalidRequest { reason: String },
@@ -224,17 +258,17 @@ after a reload, calls again with the same group and key. It gets
 
 ### Validation
 
-The host decodes the submission against the metadata of the chain that
-`genesis_hash` names. It runs the checks every submission shares, then the
-checks of its form. The first failing check decides the error.
+The host decodes the request against the metadata of the chain that
+`genesis_hash` names. It runs the checks both calls share, then the checks of
+the call. The first failing check decides the error.
 
 ```rust
-// Every submission
+// Both calls
 // 1. The group and key pair is unused.                    AlreadySubmitted
 // 2. The product has fewer live transactions than the
 //    limit.                                               TooManyLiveTransactions
 
-// Call
+// create_and_submit_transaction
 // 3. `call_data` decodes as a call of the chain.          FailedToDecode
 // 4. `retry_rules` fit the limits.                        InvalidRequest
 // 5. On a pairing host, an AutoSigning grant covers
@@ -242,7 +276,7 @@ checks of its form. The first failing check decides the error.
 // 6. The user confirms the call, unless an AutoSigning
 //    grant covers the origin.                             Rejected
 
-// Signed
+// submit_transaction
 // 3. The bytes decode as a transaction of the chain.      FailedToDecode
 // 4. The era is mortal.                                   ImmortalTransaction
 // 5. No transaction of any product with the same hash
@@ -273,17 +307,17 @@ the single-effect requirement.
 
 ```rust
 // The status of every transaction in one of the caller's groups.
-#[wire(id = 9)]
+#[wire(id = 10)]
 fn query_group(request: HostDurableGroupRequest) -> Result<DurableGroup, HostDurableGroupError>;
 
 // query_group, emitted again after every change.
-#[wire(id = 10)]
+#[wire(id = 11)]
 fn observe_group(
     request: HostDurableGroupRequest,
 ) -> Result<Subscription<DurableGroup>, HostDurableGroupError>;
 
 // The caller's group names, in the order of each group's first transaction.
-#[wire(id = 11)]
+#[wire(id = 12)]
 fn list_groups() -> Result<Vec<String>, HostDurableListError>;
 
 struct HostDurableGroupRequest {
@@ -378,7 +412,7 @@ product. A product has no call to delete a group.
 
 ### Where the calls are served
 
-iOS, Android and the CLI host serve the four calls. Hosts without the
+iOS, Android and the CLI host serve the five calls. Hosts without the
 durability engine answer each of them with `unavailable`. Today that is the
 web host, and so dotli, until
 [trinity-user-agents#2250](https://github.com/paritytech/trinity-user-agents/issues/2250)
@@ -391,8 +425,8 @@ product's ring-VRF domain entropy
 ([RFC 0024](0024-personhood-as-product.md)). With them it signs every attempt
 locally, and it can build aliases and ring proofs for the product's
 registered keys. Without the grant the signing host signs each attempt and
-prompts for it, so a pairing host accepts the call form only under a grant
-that covers its origin.
+prompts for it, so a pairing host serves `create_and_submit_transaction`
+only under a grant that covers the origin.
 
 ## Drawbacks
 
@@ -401,7 +435,8 @@ that covers its origin.
   own retry loop.
 - A signed transaction is never retried. A product that needs its own
   extensions, such as a fee asset or a tip, gives up retries.
-- The call form pays fees only in the chain's native token.
+- `create_and_submit_transaction` pays fees only in the chain's native
+  token.
 - A product that stops between two calls leaves a group with only the first
   transaction.
 - A `Rejected` retry cannot tell a stale nonce from an invalid call, so an
@@ -409,8 +444,8 @@ that covers its origin.
 - The host never retries a `DispatchFailed` attempt, even when the cause was
   temporary.
 - A retry the host cannot build fails in the background as `Abandoned`.
-- A pairing host without an `AutoSigning` grant accepts only signed
-  transactions, which it tracks but does not retry.
+- A pairing host without an `AutoSigning` grant serves only
+  `submit_transaction`, which tracks but does not retry.
 - The web host gets no durability until #2250 lands.
 
 ## Security and privacy
@@ -435,9 +470,11 @@ that covers its origin.
 ## Ergonomics and compatibility
 
 A product replaces its `createTransaction`, broadcast, watch and retry loop
-with one `submitTransaction` and one `observeGroup`. It can call again after a
-reload without a double submission. The calls are new `Signing` methods with
-wire ids 8 to 11, so existing products are unaffected. A product must handle
+with one `createAndSubmitTransaction` and one `observeGroup`. A product that
+wants no retries keeps `createTransaction` and replaces only its broadcast and
+watch with `submitTransaction`. It can call again after a reload without a
+double submission. The calls are new `Signing` methods with
+wire ids 8 to 12, so existing products are unaffected. A product must handle
 `unavailable` on hosts that do not serve them.
 
 ## Prior art and references
@@ -448,7 +485,7 @@ wire ids 8 to 11, so existing products are unaffected. A product must handle
   `Rejected` up to 5 attempts before a deadline, the shape of `RetryRules`.
 - [RFC 0010](0010-allowance.md): `AutoSigning`.
 - [RFC 0020](0020-create-transaction.md): `createTransaction`, which signs
-  the transactions a product submits in the signed form, and the rejected
+  the transactions a product passes to `submit_transaction`, and the rejected
   `enum Signer`.
 
 ## Future directions and related material
@@ -457,8 +494,8 @@ wire ids 8 to 11, so existing products are unaffected. A product must handle
   deadline or more live transactions, and the user grants it as a permission.
 - A call that returns the limits the host applies to the caller, once they
   can differ per product.
-- Origin-independent extensions in the call form, such as the asset that pays
-  the fee or a tip.
+- Origin-independent extensions in `create_and_submit_transaction`, such as
+  the asset that pays the fee or a tip.
 - Product-defined retry logic. The vision is a generic retry solution, and a
   declarative start is acceptable for now. A product would supply its own
   build and retry logic, run in a worker whose run time and frequency the host
