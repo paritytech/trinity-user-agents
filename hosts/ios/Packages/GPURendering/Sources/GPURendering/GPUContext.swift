@@ -184,34 +184,18 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     }
 
     public func texture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
-        let bytesPerRow = width * 4
-        guard
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-            let bitmap = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: bytesPerRow,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            ),
-            let pixels = bitmap.data
-        else { throw GPUContextError.bitmapUnavailable }
-        bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        draw(bitmap)
-
-        return try withExtendedLifetime(bitmap) {
-            try Self.unpremultiply(pixels, width: width, height: height, bytesPerRow: bytesPerRow)
-            let texture = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
+        let bytes = try Self.straightBGRA(width: width, height: height, draw: draw)
+        let texture = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
+        bytes.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
             texture.replace(
                 region: MTLRegionMake2D(0, 0, width, height),
                 mipmapLevel: 0,
-                withBytes: pixels,
-                bytesPerRow: bytesPerRow
+                withBytes: base,
+                bytesPerRow: width * 4
             )
-            return texture
         }
+        return texture
     }
 
     public func texture(r8 bytes: Data, width: Int, height: Int) throws -> MTLTexture {
@@ -233,25 +217,18 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
 
     public func texture(floatChannels channels: Int, from image: CGImage) throws -> MTLTexture {
         let (pixelFormat, kept) = Self.floatFormat(channels: channels)
-        return try image.withFloatRGBA { rgba in
-            let texture = try makeTexture(pixelFormat: pixelFormat, width: image.width, height: image.height)
-            let region = MTLRegionMake2D(0, 0, image.width, image.height)
-            if kept == 4 {
-                texture.replace(region: region, mipmapLevel: 0, withBytes: rgba.data, bytesPerRow: rgba.rowBytes)
-            } else {
-                let values = Self.keptFloats(of: rgba, width: image.width, height: image.height, kept: kept)
-                values.withUnsafeBytes { buffer in
-                    guard let base = buffer.baseAddress else { return }
-                    texture.replace(
-                        region: region,
-                        mipmapLevel: 0,
-                        withBytes: base,
-                        bytesPerRow: image.width * kept * MemoryLayout<Float>.stride
-                    )
-                }
-            }
-            return texture
+        let values = try Self.floatChannels(kept, from: image)
+        let texture = try makeTexture(pixelFormat: pixelFormat, width: image.width, height: image.height)
+        values.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            texture.replace(
+                region: MTLRegionMake2D(0, 0, image.width, image.height),
+                mipmapLevel: 0,
+                withBytes: base,
+                bytesPerRow: image.width * kept * MemoryLayout<Float>.stride
+            )
         }
+        return texture
     }
 
     public func scratchTextures(
@@ -270,6 +247,40 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
             }
             boxesByKey[key] = textures.map(WeakBox.init)
             return Array(textures.prefix(count))
+        }
+    }
+}
+
+extension GPUContext {
+    /// Straight-alpha BGRA bytes of what `draw` paints into an 8-bit sRGB bitmap of that size.
+    static func straightBGRA(width: Int, height: Int, draw: (CGContext) -> Void) throws -> [UInt8] {
+        let bytesPerRow = width * 4
+        guard
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+            let bitmap = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            ),
+            let pixels = bitmap.data
+        else { throw GPUContextError.bitmapUnavailable }
+        bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        draw(bitmap)
+
+        return try withExtendedLifetime(bitmap) {
+            try Self.unpremultiply(pixels, width: width, height: height, bytesPerRow: bytesPerRow)
+            return Array(UnsafeRawBufferPointer(start: pixels, count: width * height * 4))
+        }
+    }
+
+    /// The first `kept` channels of every pixel of `image`, as floats from 0 to 1.
+    static func floatChannels(_ kept: Int, from image: CGImage) throws -> [Float] {
+        try image.withFloatRGBA { rgba in
+            Self.keptFloats(of: rgba, width: image.width, height: image.height, kept: kept)
         }
     }
 }
