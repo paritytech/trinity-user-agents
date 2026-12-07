@@ -132,16 +132,16 @@ server is down. A new descriptor also reaches a release only through a pull requ
 merged.
 
 There are two downsides. One is that the pull request shows a descriptor copy as one line of base64, so whoever approves
-it cannot see what changed inside. That matters most on a stack allowed reserved values, because the core pins such a
-stack to its bundled copy. A refresh that changes the contracts in that copy changes the pins of the next build. We
-would have the refresh put a decoded diff of each copy it changed in its pull request's body. CODEOWNERS would also ask
-one of the teams to approve the copy of such a stack, as the section on the CLI, scripts and tests describes.
+it cannot see what changed inside. On a stack allowed reserved values the core pins the stack to its bundled copy, so
+new contracts in that copy become the next build's pins without anyone seeing them. The refresh would put a decoded diff
+of each copy it changed in its pull request's body, and CODEOWNERS would ask one of the teams to approve a copy the core
+pins a stack to.
 
 The other is that the app build itself does not check `expiresAt`. The refresh refuses an expired descriptor, and the
 core reports a stack as expired when it starts from one, but a copy that expires after the last refresh still gets
 bundled. RFC 2 has the step refuse an expired copy when it fetches one, which the refresh does, and says nothing about a
-copy that expires afterwards. For Parity's iOS Release builds, the pipeline would check the copy before it builds, as
-the section on the CLI describes.
+copy that expires afterwards. Parity's iOS Release pipeline would check the copy with `stack verify --config` before it
+builds.
 
 During the build, each mobile host copies the config as `stack.build.json` and the descriptor it names as `stack.json`,
 into the place where it keeps its stack files today. Only the build step reads `name`, to find the descriptor. The app
@@ -175,8 +175,8 @@ Release too, so they fail until the person running them sets the path.
 
 The config selects only the core's stack. Other parts of the mobile apps still choose their chains by build
 configuration, iOS in `KnownChains.swift` and `SupportedAssets.swift` and Android in `KnownChains.kt`. A build's config
-therefore has to name the stack its build configuration already runs, as the defaults above do. Nothing checks this
-until those files take their chains by role from the stack the core runs, which is a task in
+therefore has to name the stack its build configuration already runs, as the defaults above do. Nothing checks this. The
+requirement goes away once those files take their chains by role from the stack the core runs, which is a task in
 [#1903](https://github.com/paritytech/trinity-user-agents/issues/1903) and
 [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
 
@@ -213,9 +213,9 @@ come from the config. dotli's descriptor copies are already committed in `.trini
 with `npm run stacks:update`.
 
 `ProductRuntimeConfig.stack` takes nothing but those two byte arrays, so dotli cannot move to the `@parity/truapi-host`
-release that takes a config until every network it offers has one. That includes the deployments that offer several
-networks, such as its Docker image. How such a deployment bundles its configs and lets the person pick a network is up
-to dotli.
+release that takes a config until every network it offers has one, including each network of a deployment that offers
+several, such as its Docker image. How such a deployment bundles its configs and lets the person pick a network is up to
+dotli.
 
 polkadot-desktop is not covered here, because [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899)
 only names iOS, Android and web.
@@ -225,8 +225,8 @@ already handles the three cases:
 
 - If the key changed, the stack id is different, so the old stored record is never read.
 - If the stored copy breaks the new config's policy, or changes a field the new bundled copy pins, the core ignores the
-  stored copy and runs the bundled one. That is the TLD on every stack, and on a stack allowed reserved values also each
-  field that the doc comment on `ReservedValuesPolicy` says a newer copy may not change.
+  stored copy and runs the bundled one. Every stack pins its TLD. A stack allowed reserved values also pins each field
+  that the doc comment on `ReservedValuesPolicy` says a newer copy may not change.
 - If only the URL changed, the stored record is still read, because the stack id is the publisher's key and that did not
   change. The core starts from whichever of the stored and bundled copies has the higher `sequence`, and fetches from
   the new URL from then on.
@@ -251,11 +251,11 @@ app reads. In the app, the core checks the config, the signature and the policy 
 any of them fails. A publisher whose config is outside this repository, such as PCF, can run `stack verify --config` in
 its pipeline to find such a problem before a build.
 
-Parity's iOS Release pipeline would run it on `stacks/release.build.json` before the build, so a copy that has expired
-since the last refresh fails there instead of reaching the app. A copy past `validUntil` passes. The command reports it
-as stale, and the pipeline would show that as a warning on the run. Such a copy still runs, and if its publisher has not
-republished, there is nothing newer to bundle. The Android Release app is not built by this repository's workflows, so
-its release pipeline needs the same step.
+Parity's iOS Release pipeline would run it on `stacks/release.build.json` before the build, so the build fails on a copy
+that has expired since the last refresh. A copy past `validUntil` still passes: the command reports it as stale, and the
+pipeline would turn that into a warning on the run. We don't fail the build for it, because such a copy still runs and a
+publisher that has not republished has nothing newer for us to bundle. The Android Release app is not built by this
+repository's workflows, so its release pipeline needs the same step.
 
 For the configs in `stacks/` we need a test in `truapi-host-cli` that runs the format, signature and policy checks on
 every `stacks/*.build.json`. It leaves out `expiresAt`, because every pull request would otherwise fail on the day a
@@ -267,8 +267,8 @@ Besides that test, which runs on every pull request, the refresh would check eac
 After it bundles a stack, `scripts/update-stacks.sh` runs `stack verify --config` on each config in `stacks/` that names
 that stack. If the refreshed copy fails one, the script puts back the stack's previous copy and its
 `stacks/light-specs/` file, and reports the stack as not refreshed, as it does for a stack it cannot fetch. The pull
-request then carries the other stacks and the run goes red. Once that pull request is merged or closed, the next
-scheduled run tries the stack again, so it comes in once its publisher fixes it. The refresh runs the released
+request then carries the other stacks and the run goes red. The first scheduled run after that pull request is merged or
+closed tries the stack again, so the stack comes in when its publisher fixes it. The refresh runs the released
 `truapi-host`, so the script skips the check while that release has no `--config`, as it already does for the
 `stack bundle` flags an older release lacks.
 
