@@ -118,6 +118,9 @@ struct CoinageCoinsView: UIViewRepresentable {
         field.onVisibility = { [weak coordinator = context.coordinator] visible in
             coordinator?.visibilityChanged(visible)
         }
+        field.onWindowPresence = { [weak coordinator = context.coordinator] inWindow in
+            coordinator?.windowPresenceChanged(inWindow)
+        }
 
         return field
     }
@@ -194,6 +197,9 @@ extension CoinageCoinsView {
         private var isAppActive = false
         private var decision = GPUFramePolicyInputs(isVisible: false).decision
         private let systemState: GPUSystemState
+        private let loader: CoinageRendererLoading
+        /// Off out of a window and once detached, so a renderer that arrives then is dropped.
+        private var wantsRenderer = true
         private var systemStateToken: ObservationToken?
 
         init(
@@ -212,18 +218,12 @@ extension CoinageCoinsView {
             self.stripHeight = stripHeight
             self.report = report
             self.systemState = systemState
+            self.loader = loader
             tilt = CoinageTilt(motion: motion)
             sampleCount = loader.sampleCount(for: device)
             super.init()
 
-            loader.load { [weak self] renderer in
-                guard let self else { return }
-
-                self.renderer = renderer
-                // Whatever the field was told while there was nothing to draw it with.
-                laidOut = .zero
-                run()
-            }
+            loadRenderer()
         }
 
         func attach(to view: CoinageMetalView) {
@@ -241,11 +241,29 @@ extension CoinageCoinsView {
             tilt.stop()
             systemStateToken = nil
             view = nil
+            wantsRenderer = false
+            renderer = nil
         }
 
         func visibilityChanged(_ visible: Bool) {
             isVisible = visible
             applyPolicy()
+        }
+
+        /// A tab switch keeps the view alive out of the window, so the renderer and the drawables
+        /// are given back here rather than when the view is dismantled.
+        func windowPresenceChanged(_ inWindow: Bool) {
+            wantsRenderer = inWindow && view != nil
+
+            guard wantsRenderer else {
+                view?.isPaused = true
+                view?.releaseDrawables()
+                renderer = nil
+                endMovementReport()
+                return
+            }
+
+            if renderer == nil { loadRenderer() }
         }
 
         func update(coins: [CoinageScene.Coin], isExpanded: Bool, focus: CoinageArrangement.Focus?) {
@@ -306,9 +324,8 @@ extension CoinageCoinsView {
                 withinTransaction: (view as? CoinageMetalView)?.isDrawingWithinTransaction == true
             )
 
-            if !field.isMoving, reported.isMoving {
-                reported.isMoving = false
-                report(reported)
+            if !field.isMoving {
+                endMovementReport()
             }
 
             if !field.isMoving, !moved {
@@ -334,6 +351,27 @@ extension CoinageCoinsView {
 // MARK: - Driving
 
 private extension CoinageCoinsView.Coordinator {
+    func loadRenderer() {
+        loader.load { [weak self] renderer in
+            guard let self, wantsRenderer else { return }
+            // Callers queued during one build are all delivered together, so the first holds it.
+            guard self.renderer == nil else { return }
+
+            self.renderer = renderer
+            // Whatever the field was told while there was nothing to draw it with.
+            laidOut = .zero
+            run()
+        }
+    }
+
+    /// The card holds the surface still while coins move, so it is told once when they stop or stop being drawn.
+    func endMovementReport() {
+        guard reported.isMoving else { return }
+
+        reported.isMoving = false
+        report(reported)
+    }
+
     /// Wakes the view unless the frame policy has it paused. Everything else is the springs' business.
     func run() {
         lastFrame = nil
