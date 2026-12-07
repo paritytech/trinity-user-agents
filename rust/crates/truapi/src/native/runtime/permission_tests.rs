@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
-	native::tests::{EventCallbacks, native_execution_config, native_host_runtime_config},
+	native::tests::{
+		EventCallbacks, native_bundled_stack, native_execution_config, native_host_runtime_config,
+	},
 	platform::{CoreStorageKey, PermissionDecision},
 };
 use truapi::latest::{RemotePermission, RemotePermissionRequest};
@@ -22,8 +24,11 @@ fn request() -> PermissionAuthorizationRequest {
 }
 
 fn host(callbacks: &Arc<EventCallbacks>) -> Arc<NativeTrUApiHostRuntime> {
-	NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), native_host_runtime_config())
-		.unwrap()
+	let mut config = native_host_runtime_config();
+	config.stack = native_bundled_stack(&crate::test_support::test_descriptor(
+		"dot", [0xa2; 32], [0xbb; 32], [0xcc; 32],
+	));
+	NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config).unwrap()
 }
 
 fn open(

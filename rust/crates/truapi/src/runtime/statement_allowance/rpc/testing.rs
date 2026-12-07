@@ -63,7 +63,7 @@ fn batched_storage_answer(responses: &mut Vec<String>, params: &str) -> String {
 			serde_json::json!([key, value])
 		})
 		.collect();
-	serde_json::json!([{ "block": "0xscripted", "changes": changes }]).to_string()
+	serde_json::json!([{ "block": params[1], "changes": changes }]).to_string()
 }
 
 fn params_json(params: Option<Box<RawValue>>) -> String {
