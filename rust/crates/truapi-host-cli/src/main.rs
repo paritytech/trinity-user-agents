@@ -1567,6 +1567,9 @@ struct SigningHostSession {
 	/// Set when this host serves a Pocket product. Held across runtime rebuilds
 	/// so switching session keeps the card set it was seeded with.
 	pocket: Option<Arc<pocket::CliPocketHost>>,
+	/// Runs the funding providers' workers `runtime` asks for; shut down when
+	/// `runtime` is replaced, so no worker keeps the old one alive.
+	workers: Arc<worker_host::CliWorkerHost>,
 }
 
 #[derive(derive_more::Display, derive_more::Error, Debug)]
@@ -1744,7 +1747,7 @@ async fn start_signing_host(
 	}
 	let chat = args.execution_kind.chat_host();
 	let pocket = args.execution_kind.pocket_host();
-	let (runtime, platform) = build_signing_runtime(
+	let (runtime, platform, workers) = build_signing_runtime(
 		&network,
 		core_stack,
 		&storage_profile,
@@ -1818,8 +1821,14 @@ async fn start_signing_host(
 		ui,
 		chat,
 		pocket,
+		workers,
 	})
 }
+
+/// A signing runtime, its platform, and the host running the funding
+/// providers' workers it asks for.
+type SigningRuntime =
+	(Arc<HostRuntime<SigningHost>>, Arc<CliPlatform>, Arc<worker_host::CliWorkerHost>);
 
 fn build_signing_runtime(
 	network: &Stack,
@@ -1829,7 +1838,7 @@ fn build_signing_runtime(
 	ui: Option<UiHandle>,
 	chat: Option<Arc<chat::CliChatHost>>,
 	pocket: Option<Arc<pocket::CliPocketHost>>,
-) -> Result<(Arc<HostRuntime<SigningHost>>, Arc<CliPlatform>)> {
+) -> Result<SigningRuntime> {
 	let storage_path = profile.path.clone();
 	file_access::create_dir_all(&storage_path, FileAccess::Private)
 		.with_context(|| format!("creating state directory {}", storage_path.display()))?;
@@ -1867,14 +1876,14 @@ fn build_signing_runtime(
 	if let Some(pocket) = pocket {
 		runtime.set_pocket_platform(pocket);
 	}
-	funding_host::CliFundingHost::install(&runtime, network, platform.clone(), ui)?;
+	let workers = funding_host::CliFundingHost::install(&runtime, network, platform.clone(), ui)?;
 	runtime.set_game_platform(Arc::new(game::CliGameHost));
 	runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
 	runtime.set_installation_provider(installation);
 	runtime.set_encrypted_storage(cleartext_storage);
 	runtime.start_core_services();
 	runtime.start_statement_allowance_renewal();
-	Ok((runtime, platform))
+	Ok((runtime, platform, workers))
 }
 
 fn core_db_cleanup_request(storage_path: &Path) -> String {
@@ -3239,7 +3248,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 		(provisional_profile, None)
 	};
 	let last_script = session.catalog.last_script(&profile)?;
-	let (runtime, platform) = build_signing_runtime(
+	let (runtime, platform, workers) = build_signing_runtime(
 		&session.network,
 		session.runtime.stack().clone(),
 		&profile,
@@ -3268,10 +3277,12 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 	// provisioned or imported after startup serves them as the first did.
 	funding_host::offer_providers(&runtime);
 	session.responders.stop_all();
+	session.workers.shut_down();
 	session.runtime_factory.replace(runtime.clone());
 	session.runtime_factory.set_platform(platform.clone());
 	session.runtime = runtime;
 	session.platform = platform;
+	session.workers = workers;
 	session.cached_user_id = signer.lite_username.clone();
 	session.signer = Some(signer);
 	session.last_script = last_script;
@@ -3328,7 +3339,7 @@ async fn import_mnemonic_session(
 
 	let profile = session.catalog.ensure_profile(&session_name)?;
 	let last_script = session.catalog.last_script(&profile)?;
-	let (runtime, platform) = build_signing_runtime(
+	let (runtime, platform, workers) = build_signing_runtime(
 		&session.network,
 		session.runtime.stack().clone(),
 		&profile,
@@ -3363,10 +3374,12 @@ async fn import_mnemonic_session(
 	// provisioned or imported after startup serves them as the first did.
 	funding_host::offer_providers(&runtime);
 	session.responders.stop_all();
+	session.workers.shut_down();
 	session.runtime_factory.replace(runtime.clone());
 	session.runtime_factory.set_platform(platform.clone());
 	session.runtime = runtime;
 	session.platform = platform;
+	session.workers = workers;
 	session.cached_user_id = username.clone();
 	session.signer = Some(signer);
 	session.last_script = last_script;

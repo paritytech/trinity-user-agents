@@ -6,6 +6,11 @@
 //! worker that exits on its own is reported with `worker_exited`, and the core
 //! starts it again while a session still holds it.
 //!
+//! A worker serves the runtime that started it, and holds it while it runs.
+//! When `/session` or an import replaces that runtime, the host is shut down:
+//! its workers are killed and it starts none again, so the old runtime is let
+//! go, and the new one starts its own.
+//!
 //! Every start, stop and exit goes to the funding transcript, so a battery
 //! can tell a worker the core started from one already running.
 
@@ -57,31 +62,60 @@ pub struct CliWorkerHost {
 struct Running {
 	next: u64,
 	live: HashMap<ProductId, (u64, AbortHandle)>,
+	/// Set once the host is shut down; it starts no worker after.
+	shut_down: bool,
 }
 
 impl CliWorkerHost {
-	/// Run the workers in `sources` on `runtime`'s demand. Must be called
-	/// inside the Tokio runtime the workers run on.
+	/// Run the workers in `sources` on `runtime`'s demand, until the host
+	/// answered is shut down. Must be called inside the Tokio runtime the
+	/// workers run on.
 	pub fn install(
 		runtime: &Arc<HostRuntime<SigningHost>>,
 		sources: HashMap<ProductId, WorkerSource>,
 		ui: Option<UiHandle>,
 		transcript: Arc<Transcript>,
-	) -> anyhow::Result<()> {
-		let host = Arc::new_cyclic(|this| Self {
+	) -> anyhow::Result<Arc<Self>> {
+		let host = Self::new(Arc::downgrade(runtime), sources, ui, transcript);
+		anyhow::ensure!(
+			runtime.worker_ledger().install_worker_controller(host.clone()),
+			"the signing host already has a worker controller"
+		);
+		Ok(host)
+	}
+
+	fn new(
+		runtime: Weak<HostRuntime<SigningHost>>,
+		sources: HashMap<ProductId, WorkerSource>,
+		ui: Option<UiHandle>,
+		transcript: Arc<Transcript>,
+	) -> Arc<Self> {
+		Arc::new_cyclic(|this| Self {
 			sources,
-			runtime: Arc::downgrade(runtime),
+			runtime,
 			ui,
 			transcript,
 			tokio: tokio::runtime::Handle::current(),
 			running: Mutex::default(),
 			this: this.clone(),
-		});
-		anyhow::ensure!(
-			runtime.worker_ledger().install_worker_controller(host),
-			"the signing host already has a worker controller"
-		);
-		Ok(())
+		})
+	}
+
+	/// Kill every live worker and start none again, as the runtime they
+	/// serve is being replaced. Each one's runtime handle goes with it.
+	pub fn shut_down(&self) {
+		let live = {
+			let mut running = self.running();
+			running.shut_down = true;
+			std::mem::take(&mut running.live)
+		};
+		for (product_id, (_, task)) in live {
+			task.abort();
+			self.record(
+				&product_id,
+				serde_json::json!({ "transition": "Stop", "shut_down": true }),
+			);
+		}
 	}
 
 	fn running(&self) -> MutexGuard<'_, Running> {
@@ -99,7 +133,7 @@ impl CliWorkerHost {
 		// Held while the task is spawned, so its exit cannot be handled before
 		// it is recorded as live.
 		let mut running = self.running();
-		if running.live.contains_key(product_id) {
+		if running.shut_down || running.live.contains_key(product_id) {
 			return;
 		}
 		let launch = running.next;
@@ -149,7 +183,8 @@ impl CliWorkerHost {
 	}
 
 	/// Serve `product_id` as a Worker on a frame socket of its own and run
-	/// its worker against it. Dropping the future kills the worker.
+	/// its worker against it. Dropping the future kills the worker and lets
+	/// go of the runtime.
 	async fn run(
 		&self,
 		product_id: &ProductId,
@@ -192,3 +227,6 @@ impl WorkerController for CliWorkerHost {
 		}
 	}
 }
+
+#[cfg(test)]
+mod tests;

@@ -145,17 +145,18 @@ pub struct CliFundingHost {
 
 impl CliFundingHost {
 	/// Serve funding on `runtime`, asking `user`. Worker output goes to `ui`
-	/// when the host runs one.
+	/// when the host runs one. Answers the host running the providers'
+	/// workers, to shut down when `runtime` is replaced.
 	pub fn install(
 		runtime: &Arc<HostRuntime<SigningHost>>,
 		network: &Stack,
 		user: Arc<CliPlatform>,
 		ui: Option<UiHandle>,
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<Arc<CliWorkerHost>> {
 		let sources = worker_sources(network, &user);
 		let transcript = transcript();
 		let offers_providers = !sources.is_empty();
-		CliWorkerHost::install(runtime, sources, ui, transcript.clone())?;
+		let workers = CliWorkerHost::install(runtime, sources, ui, transcript.clone())?;
 		let host = Arc::new(Self {
 			user,
 			transcript,
@@ -172,7 +173,7 @@ impl CliFundingHost {
 			runtime.set_top_up_platform(payments.clone());
 			runtime.set_payment_platform(payments);
 		}
-		Ok(())
+		Ok(workers)
 	}
 
 	fn asked(&self) -> MutexGuard<'_, HashSet<String>> {

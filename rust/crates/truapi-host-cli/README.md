@@ -937,6 +937,9 @@ the overlay and provider screens.
      depth;
    - or, for a provider `TRUAPI_FUNDING_WORKERS` names
      (`<product id>=<script>`, comma-separated), that local script.
+
+   Switching session with `/session` or importing a mnemonic kills the
+   workers the previous session started; the new session starts its own.
 5. **Screens.** A provider's `presentFrame` prints a link: its App at
    `https://dot.li/<product><route>`, or the page URL. Under `--auto-accept`
    the screen finishes at once (a page at its return URL). Otherwise it stays
