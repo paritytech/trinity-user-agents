@@ -17,7 +17,7 @@ use crate::{
 		sso_messages::{RemoteMessage, RemoteMessageData, Response, v1},
 		sso_wire::ResponseOutcome,
 	},
-	platform::{PairingProposalMetadata, ProductId},
+	platform::ProductId,
 };
 
 /// Per-request context handed to every service method.
@@ -26,20 +26,13 @@ pub struct SsoRequestContext {
 	pub call: CallContext,
 	/// Signing session resolved once for the request.
 	pub session: AuthoritySession,
-	/// The paired host that sent the request, when it came through a transport the wallet opened.
-	pub paired_host: Option<PairingProposalMetadata>,
 }
 
 impl SsoRequestContext {
-	/// Context for the request `paired_host` sent as `message_id`, which it
+	/// Context for the request sent as `message_id`, which the pairing host
 	/// withdraws by firing `cancel`.
-	pub fn new(
-		message_id: &str,
-		session: AuthoritySession,
-		cancel: CancellationToken,
-		paired_host: Option<PairingProposalMetadata>,
-	) -> Self {
-		Self { call: CallContext::with_parts(String::from(message_id), cancel), session, paired_host }
+	pub fn new(message_id: &str, session: AuthoritySession, cancel: CancellationToken) -> Self {
+		Self { call: CallContext::with_parts(String::from(message_id), cancel), session }
 	}
 
 	/// Bind the product the peer reported, once the stack serves it. Stored
@@ -52,10 +45,7 @@ impl SsoRequestContext {
 		AccountInvocation {
 			call: &self.call,
 			session: &self.session,
-			caller: AccountCaller::Remote {
-				product_id: product_id.map(|served| &**served),
-				paired_host: self.paired_host.as_ref(),
-			},
+			caller: AccountCaller::Remote { product_id: product_id.map(|served| &**served) },
 		}
 	}
 }

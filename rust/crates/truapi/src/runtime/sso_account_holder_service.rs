@@ -28,8 +28,7 @@ use crate::{
 	},
 	host_logic::product_account::product_public_key_to_address,
 	platform::{
-		PairingProposalMetadata, Platform, ProductId, ResourceAllocationReview, SignVrfReview,
-		UserConfirmationReview,
+		Platform, ProductId, ResourceAllocationReview, SignVrfReview, UserConfirmationReview,
 	},
 	runtime::{
 		authority::{
@@ -47,29 +46,19 @@ pub struct SsoAccountHolderService {
 	consent: Arc<ProductConsent>,
 	platform: Arc<dyn Platform>,
 	session: AuthoritySession,
-	paired_host: Option<PairingProposalMetadata>,
 	withdrawals: SsoWithdrawals,
 }
 
 impl SsoAccountHolderService {
 	/// Bind one peer to the activation that authenticated its transport, confirming
-	/// each of its requests through `consent` with prompts on `platform` that name
-	/// `paired_host`.
+	/// each of its requests through `consent` with prompts on `platform`.
 	pub fn new(
 		wallet: Arc<WalletAccountHolder>,
 		consent: Arc<ProductConsent>,
 		platform: Arc<dyn Platform>,
 		session: AuthoritySession,
-		paired_host: Option<PairingProposalMetadata>,
 	) -> Self {
-		Self {
-			wallet,
-			consent,
-			platform,
-			session,
-			paired_host,
-			withdrawals: SsoWithdrawals::default(),
-		}
+		Self { wallet, consent, platform, session, withdrawals: SsoWithdrawals::default() }
 	}
 
 	/// Run the wallet's `operation` only once the user confirms the paired host's request.
@@ -121,7 +110,6 @@ impl SsoAccountHolderService {
 			&message.message_id,
 			self.session.clone(),
 			request.cancel.clone(),
-			self.paired_host.clone(),
 		);
 		let dispatch = self.dispatch(Some(cx), message.clone()).await;
 		if matches!(dispatch, Dispatch::Response(_)) {

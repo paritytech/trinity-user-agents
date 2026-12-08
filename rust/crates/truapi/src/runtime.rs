@@ -94,7 +94,7 @@ pub use signing_host::{LocalActivation, SigningHost};
 pub use sso_account_holder_service::SsoAccountHolderService;
 pub use sso_responder_service::{
 	AnnouncedPairing, DevicePairingObserver, MAX_PAIRING_METADATA_CHARS, PairedSsoPeer,
-	PairingProposal, ResponderExit, ResumePairingError,
+	PairingProposal, PairingProposalMetadata, ResponderExit, ResumePairingError,
 };
 use versioning::version;
 #[cfg(all(target_arch = "wasm32", feature = "test-host"))]
@@ -103,7 +103,7 @@ pub use worker_hold::WorkerHold;
 // `TrackedStatementRenewalTarget` is only read back by the native renewal
 // reporting, so re-exporting it on wasm leaves an unused import.
 use crate::platform::{
-	ChatFieldError, ConfirmationRequester, IdentityDisclosureReview, PermissionAuthorizationRequest,
+	ChatFieldError, IdentityDisclosureReview, PermissionAuthorizationRequest,
 	PermissionAuthorizationStatus, PermissionDecision, Platform, ProductContext, ProductId,
 	ProductStorageKey, SessionUiInfo, UserConfirmationReview, normalize_chat_identifier,
 	validate_chat_custom_message, validate_chat_icon, validate_chat_message_content,
@@ -652,14 +652,10 @@ impl ProductConnection {
 		// A dismissed confirmation must not persist a refusal.
 		let Ok(decision) = self
 			.platform
-			.confirm_permission(
-				UserConfirmationReview::IdentityDisclosure(IdentityDisclosureReview {
-					product_id: self.product_id().clone(),
-				}),
-				ConfirmationRequester::Product { product_id: self.product_id().clone() },
-			)
-			.await
-		else {
+			.confirm_permission(UserConfirmationReview::IdentityDisclosure(
+				IdentityDisclosureReview { product_id: self.product_id().clone() },
+			))
+			.await else {
 			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		let status = match decision {

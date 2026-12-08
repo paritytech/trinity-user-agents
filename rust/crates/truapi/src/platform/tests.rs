@@ -1100,3 +1100,44 @@ fn a_review_names_the_caller_and_every_product_it_asks_about() {
 		assert_eq!(named, expected, "{review:?}");
 	}
 }
+
+/// Every host titles a confirmation with the product asking. A paired host
+/// relays signatures without naming the caller, so the product whose account
+/// signs stands in for it; only the identity account leaves nothing to name.
+#[test]
+fn a_review_names_its_caller_or_else_the_signing_accounts_product() {
+	use crate::test_support::{account_id, raw_payload};
+
+	let sign_raw = |calling_product_id: Option<&str>| {
+		UserConfirmationReview::SignRaw(SignRawReview::Product {
+			calling_product_id: calling_product_id.map(ProductId::for_test),
+			request: HostSignRawRequest {
+				account: account_id("owner.dot", 0),
+				payload: raw_payload(),
+			},
+			watermarked: true,
+		})
+	};
+	let identity_raw = UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount {
+		account: LegacySigningAccount::Identity,
+		request: HostSignRawWithLegacyAccountRequest {
+			signer: "5LegacySigner".to_string(),
+			payload: raw_payload(),
+		},
+		watermarked: true,
+	});
+	let access = UserConfirmationReview::AccountAccess(AccountAccessReview {
+		requesting_product_id: ProductId::for_test("caller.dot"),
+		target_product_id: ProductId::for_test("owner.dot"),
+	});
+
+	let asking: Vec<Option<String>> = [sign_raw(None), sign_raw(Some("caller.dot")), identity_raw, access]
+		.iter()
+		.map(|review| review.asking_product().map(ToString::to_string))
+		.collect();
+
+	assert_eq!(
+		asking,
+		[Some("owner.dot".to_string()), Some("caller.dot".to_string()), None, Some("caller.dot".to_string())]
+	);
+}

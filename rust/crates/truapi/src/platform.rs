@@ -2057,47 +2057,56 @@ impl NamesProducts for UserConfirmationReview {
 	}
 }
 
-/// Peer-supplied description of the host proposing a pairing.
-///
-/// Sanitized for direct rendering: every value is trimmed, stripped of control
-/// characters and bidirectional overrides, capped at
-/// [`crate::MAX_PAIRING_METADATA_CHARS`] characters, and left `None` when nothing
-/// survives. A value the peer did not send is `None` too.
-///
-/// Sanitized is not verified. Nothing signs this metadata, so a prompt built
-/// from it states what the peer calls itself, never who it is.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct PairingProposalMetadata {
-	/// Human-readable host name.
-	pub host_name: Option<String>,
-	/// Host software version.
-	pub host_version: Option<String>,
-	/// Host icon URL.
-	pub host_icon: Option<String>,
-	/// Platform kind, such as a browser or operating system name.
-	pub platform_type: Option<String>,
-	/// Platform version.
-	pub platform_version: Option<String>,
-}
-
-/// Who asked for an action the user is confirming.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum ConfirmationRequester {
-	/// A product running on this host.
-	Product {
-		/// The product.
-		product_id: ProductId,
-	},
-	/// A paired host relaying a request.
-	PairedHost {
-		/// What the host called itself when it paired, cleaned for display but
-		/// not verified. Empty when the core's own responder serves the pairing.
-		host: PairingProposalMetadata,
-		/// The product the request was relayed for, when it named one.
-		product_id: Option<ProductId>,
-	},
+impl UserConfirmationReview {
+	/// The product a host names as asking for this confirmation.
+	///
+	/// The caller when the review has one, otherwise the product whose account
+	/// signs. `None` only for a signature with the wallet's identity account
+	/// relayed without a caller, which names no product.
+	pub fn asking_product(&self) -> Option<&ProductId> {
+		fn caller_or_owner<'a>(
+			calling: Option<&'a ProductId>,
+			account: &'a ProductAccountId,
+		) -> &'a ProductId {
+			calling.unwrap_or(&account.dot_ns_identifier)
+		}
+		fn legacy(account: &LegacySigningAccount) -> Option<&ProductId> {
+			match account {
+				LegacySigningAccount::Identity => None,
+				LegacySigningAccount::Product(account) => Some(&account.dot_ns_identifier),
+			}
+		}
+		match self {
+			Self::SignPayload(SignPayloadReview::Product { calling_product_id, request }) => {
+				Some(caller_or_owner(calling_product_id.as_ref(), &request.account))
+			},
+			Self::SignPayload(SignPayloadReview::LegacyAccount { account, .. }) => {
+				Some(&account.dot_ns_identifier)
+			},
+			Self::SignRaw(SignRawReview::Product { calling_product_id, request, .. }) => {
+				Some(caller_or_owner(calling_product_id.as_ref(), &request.account))
+			},
+			Self::SignRaw(SignRawReview::LegacyAccount { account, .. }) => legacy(account),
+			Self::StatementStoreProductSign(review) => {
+				Some(caller_or_owner(review.calling_product_id.as_ref(), &review.account))
+			},
+			Self::CreateTransaction(CreateTransactionReview::Product {
+				calling_product_id,
+				payload,
+			}) => Some(caller_or_owner(calling_product_id.as_ref(), &payload.signer)),
+			Self::CreateTransaction(CreateTransactionReview::LegacyAccount { account, .. }) => {
+				legacy(account)
+			},
+			Self::AccountAlias(review) => Some(&review.calling_product_id),
+			Self::CreateProof(review) => Some(&review.calling_product_id),
+			Self::IdentityDisclosure(review) => Some(&review.product_id),
+			Self::ResourceAllocation(review) => Some(&review.calling_product_id),
+			Self::AccountAccess(review) => Some(&review.requesting_product_id),
+			Self::SignVrf(review) => Some(&review.calling_product_id),
+			Self::ProductSubtree(review) => Some(&review.product_id),
+			Self::NftPurseDrain(review) => Some(&review.calling_product_id),
+		}
+	}
 }
 
 /// Local user confirmation UI for sensitive core-owned operations.
@@ -2107,16 +2116,15 @@ pub trait UserConfirmation: Send + Sync {
 	async fn confirm_permission(
 		&self,
 		review: UserConfirmationReview,
-		requester: ConfirmationRequester,
 	) -> Result<PermissionDecision, GenericError> {
-		Ok(if self.confirm_user_action(review, requester).await? {
+		Ok(if self.confirm_user_action(review).await? {
 			PermissionDecision::AllowAlways
 		} else {
 			PermissionDecision::Deny
 		})
 	}
 
-	/// Confirm a reviewed action `requester` asked for before the core continues.
+	/// Confirm a reviewed action before the core continues.
 	///
 	/// The core drops this future when the request behind the review is
 	/// withdrawn, and an answer given afterwards reaches nobody. A host should
@@ -2124,7 +2132,6 @@ pub trait UserConfirmation: Send + Sync {
 	async fn confirm_user_action(
 		&self,
 		review: UserConfirmationReview,
-		requester: ConfirmationRequester,
 	) -> Result<bool, GenericError>;
 }
 

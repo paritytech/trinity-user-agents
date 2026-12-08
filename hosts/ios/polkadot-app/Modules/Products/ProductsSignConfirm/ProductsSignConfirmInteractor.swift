@@ -33,10 +33,7 @@ private extension ProductsSignConfirmInteractor {
             await self.presenter?.didStartParsingRequest()
 
             do {
-                let model = try await modelFactory.makeModel(
-                    from: context.input,
-                    requester: context.requester
-                )
+                let model = try await modelFactory.makeModel(from: context.input)
                 await self.presenter?.didFinishParsingRequest(with: model)
             } catch {
                 logger.error("Failed to parse rust-core signing review: \(error)")

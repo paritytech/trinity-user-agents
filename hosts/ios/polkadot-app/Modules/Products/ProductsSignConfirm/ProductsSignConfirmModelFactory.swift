@@ -1,4 +1,5 @@
 import Foundation
+import FoundationExt
 import TrUAPIHost
 import ChainRegistry
 import SubstrateSdk
@@ -9,10 +10,7 @@ protocol ProductsSignConfirmModelMaking {
     /// resolution — the rust core signs after approval. Best-effort: a call
     /// that cannot be decoded is shown as raw hex (the user reviews it), so
     /// throwing is reserved for genuinely corrupt raw payloads.
-    func makeModel(
-        from input: ProductsSignConfirmInput,
-        requester: PolkadotSigningRequester
-    ) async throws -> ProductsSignConfirmModel
+    func makeModel(from input: ProductsSignConfirmInput) async throws -> ProductsSignConfirmModel
 }
 
 struct ProductsSignConfirmModelFactory: ProductsSignConfirmModelMaking {
@@ -27,56 +25,57 @@ struct ProductsSignConfirmModelFactory: ProductsSignConfirmModelMaking {
         self.renderer = renderer
     }
 
-    func makeModel(
-        from input: ProductsSignConfirmInput,
-        requester: PolkadotSigningRequester
-    ) async throws -> ProductsSignConfirmModel {
-        switch input {
-        case let .signPayload(review):
-            let (callBytes, genesisHash) = payloadCall(from: review)
-            return try await makeTransactionModel(
-                callBytes: callBytes,
-                genesisHash: genesisHash,
-                requester: requester
-            )
-        case let .createTransaction(review):
-            let (callBytes, genesisHash) = transactionCall(from: review)
-            return try await makeTransactionModel(
-                callBytes: callBytes,
-                genesisHash: genesisHash,
-                requester: requester
-            )
-        case let .signRaw(review):
-            let (payload, watermarked) = rawPayload(from: review)
-            return try makeRawModel(payload: payload, watermarked: watermarked, requester: requester)
-        }
+    func makeModel(from input: ProductsSignConfirmInput) async throws -> ProductsSignConfirmModel {
+        let content = try await makeContent(from: input)
+
+        return ProductsSignConfirmModel(
+            askingProductName: confirmationAskingProduct(review: input.review)?.rawValue
+                ?? String(localized: .Products.signingUnknownCaller),
+            signingAccountText: signingAccountText(for: input),
+            descriptionText: content.descriptionText,
+            detailsText: content.detailsText,
+            isTransaction: content.isTransaction
+        )
     }
 }
 
-// MARK: - Model builders
+// MARK: - Content builders
+
+private struct SigningContent {
+    let descriptionText: String
+    let detailsText: String
+    let isTransaction: Bool
+}
 
 private extension ProductsSignConfirmModelFactory {
-    func makeTransactionModel(
-        callBytes: Data,
-        genesisHash: Data,
-        requester: PolkadotSigningRequester
-    ) async throws -> ProductsSignConfirmModel {
+    func makeContent(from input: ProductsSignConfirmInput) async throws -> SigningContent {
+        switch input {
+        case let .signPayload(review):
+            let (callBytes, genesisHash) = payloadCall(from: review)
+            return try await makeTransactionContent(callBytes: callBytes, genesisHash: genesisHash)
+        case let .createTransaction(review):
+            let (callBytes, genesisHash) = transactionCall(from: review)
+            return try await makeTransactionContent(callBytes: callBytes, genesisHash: genesisHash)
+        case let .signRaw(review):
+            let (payload, watermarked) = rawPayload(from: review)
+            return try makeRawContent(payload: payload, watermarked: watermarked)
+        case let .signVrf(review):
+            return makeVrfContent(request: review.request)
+        }
+    }
+
+    func makeTransactionContent(callBytes: Data, genesisHash: Data) async throws -> SigningContent {
         let codingFactory = await codingFactory(forGenesis: genesisHash)
         let call = renderer.parseCall(from: callBytes, codingFactory: codingFactory)
 
-        return try ProductsSignConfirmModel(
-            requester: requester,
+        return try SigningContent(
             descriptionText: call.descriptionText,
             detailsText: renderer.callDetailsText(call, codingFactory: codingFactory),
             isTransaction: true
         )
     }
 
-    func makeRawModel(
-        payload: RawPayload,
-        watermarked: Bool,
-        requester: PolkadotSigningRequester
-    ) throws -> ProductsSignConfirmModel {
+    func makeRawContent(payload: RawPayload, watermarked: Bool) throws -> SigningContent {
         let rawBytes: Data =
             switch payload {
             case let .bytes(data): data
@@ -84,12 +83,29 @@ private extension ProductsSignConfirmModelFactory {
             }
         let signingBytes = watermarked ? try renderer.wrappedBytes(rawBytes) : rawBytes
 
-        return ProductsSignConfirmModel(
-            requester: requester,
+        return SigningContent(
             descriptionText: watermarked ? "Raw bytes" : "Unprotected signature: may authorize transactions",
             detailsText: signingBytes.toHex(includePrefix: true),
             isTransaction: !watermarked
         )
+    }
+
+    func makeVrfContent(request: HostAccountSignVrfRequest) -> SigningContent {
+        let transcriptLabel = readableText(request.transcriptLabel)
+        let lines = ["label: \(transcriptLabel)"] + request.items.map {
+            "\(readableText($0.label)): \($0.value.toHex(includePrefix: true))"
+        }
+
+        return SigningContent(
+            descriptionText: transcriptLabel,
+            detailsText: lines.joined(separator: "\n"),
+            isTransaction: false
+        )
+    }
+
+    /// Transcript labels are domain-separation strings in practice but opaque bytes on the wire.
+    func readableText(_ data: Data) -> String {
+        data.printableUTF8String ?? data.toHex(includePrefix: true)
     }
 
     /// Best-effort coding factory for the chain; `nil` when the chain is not
@@ -110,6 +126,37 @@ private extension ProductsSignConfirmModelFactory {
 // MARK: - Review extraction
 
 private extension ProductsSignConfirmModelFactory {
+    func signingAccountText(for input: ProductsSignConfirmInput) -> String {
+        switch input {
+        case let .signPayload(.product(_, request)): productAccountText(request.account)
+        case let .signPayload(.legacyAccount(account, _)): productAccountText(account)
+        case let .signRaw(.product(_, request, _)): productAccountText(request.account)
+        case let .signRaw(.legacyAccount(account, _, _)): legacyAccountText(account)
+        case let .createTransaction(.product(_, payload)): productAccountText(payload.signer)
+        case let .createTransaction(.legacyAccount(account, _)): legacyAccountText(account)
+        case let .signVrf(review): productAccountText(review.request.account)
+        }
+    }
+
+    func legacyAccountText(_ account: LegacySigningAccount) -> String {
+        switch account {
+        case .identity: String(localized: .Products.signingPolkadotAccount)
+        case let .product(account): productAccountText(account)
+        }
+    }
+
+    func productAccountText(_ account: TrUAPIHostProductAccountId) -> String {
+        let index =
+            switch account.derivationIndex {
+            case let .index(value): String(value)
+            case let .raw(bytes): bytes.toHex(includePrefix: true)
+            }
+        return String(localized: .Products.signingProductAccount(
+            productId: account.dotNsIdentifier.rawValue,
+            index: index
+        ))
+    }
+
     func payloadCall(from review: SignPayloadReview) -> (call: Data, genesisHash: Data) {
         switch review {
         case let .product(_, request): (request.payload.method, request.payload.genesisHash)

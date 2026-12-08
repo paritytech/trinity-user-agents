@@ -63,7 +63,6 @@ import uniffi.truapi.AuthState
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
-import uniffi.truapi.ConfirmationRequester
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.DbStatus
 import uniffi.truapi.CoreAttribute
@@ -343,12 +342,12 @@ interface HostBridge {
      * user decides.
      */
     @Throws(HostRejection::class)
-    suspend fun confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester): Boolean = false
+    suspend fun confirmUserAction(review: UserConfirmationReview): Boolean = false
 
     /** Preserve the selected lifetime for identity and account access consent. */
     @Throws(HostRejection::class)
-    suspend fun confirmPermission(review: UserConfirmationReview, requester: ConfirmationRequester): PermissionDecision =
-        if (confirmUserAction(review, requester)) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY
+    suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision =
+        if (confirmUserAction(review)) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY
 
     /** Return the current preimage value for [key], or null for a miss. */
     @Throws(HostRejection::class)
@@ -693,14 +692,11 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     override fun chainClose(connectionId: UInt) =
         withHostRejection { bridge.chainClose(connectionId) }
 
-    override suspend fun confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester): Boolean =
-        withHostRejection { bridge.confirmUserAction(review, requester) }
+    override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
+        withHostRejection { bridge.confirmUserAction(review) }
 
-    override suspend fun confirmPermission(
-        review: UserConfirmationReview,
-        requester: ConfirmationRequester,
-    ): PermissionDecision =
-        withHostRejection { bridge.confirmPermission(review, requester) }
+    override suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision =
+        withHostRejection { bridge.confirmPermission(review) }
 
     override suspend fun lookupPreimage(key: ByteArray): ByteArray? =
         withHostRejection { bridge.lookupPreimage(key) }

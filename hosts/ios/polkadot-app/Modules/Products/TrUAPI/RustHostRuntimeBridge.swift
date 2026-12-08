@@ -111,15 +111,12 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         chainConnections.close(connectionId: connectionId)
     }
 
-    func confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester) async throws -> Bool {
-        await confirmationPresenter.confirm(review: review, from: PolkadotSigningRequester(requester: requester))
+    func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
+        await confirmationPresenter.confirm(review: review)
     }
 
-    func confirmPermission(
-        review: UserConfirmationReview,
-        requester: ConfirmationRequester
-    ) async throws -> TrUAPIPermissionDecision {
-        await confirmationPresenter.confirmPermission(review: review, from: PolkadotSigningRequester(requester: requester))
+    func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
+        await confirmationPresenter.confirmPermission(review: review)
     }
 
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {
