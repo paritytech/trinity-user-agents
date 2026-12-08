@@ -871,7 +871,7 @@ mod tests {
             },
             has_default: true,
         };
-        let output = emit_result_method(&method, &ok, &error, &context()).unwrap();
+        let output = emit_result_method(&method, &ok, &error, &context(), false).unwrap();
         assert!(output.contains("product: &str"), "{output}");
         assert!(output.contains(".await?;"), "{output}");
         assert!(

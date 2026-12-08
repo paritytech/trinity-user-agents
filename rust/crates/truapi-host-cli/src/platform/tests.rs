@@ -314,7 +314,7 @@ async fn pairing_switch_checkpoints_legacy_profile_keys_before_first_read() {
 	);
 	platform.switch_pairing_user_storage("alice.dot").expect("select alice");
 
-	let persisted = load_hex_key_map(&target);
+	let persisted = read_hex_key_map(&target).expect("read migrated storage");
 	assert!(!persisted.contains_key(&legacy_key));
 	assert_eq!(persisted.get(&new_key), Some(&value));
 	assert_eq!(platform.read_core_storage(key).await.expect("read migrated slot"), Some(value));
@@ -907,7 +907,7 @@ async fn cli_migrates_retired_jam_permission_keys_only_once() {
 	assert_eq!(first.read_core_storage(balance.clone()).await.unwrap(), None);
 	assert_eq!(first.read_core_storage(jam.clone()).await.unwrap(), None);
 	assert_eq!(first.read_core_storage(submit.clone()).await.unwrap(), Some(vec![0]));
-	assert!(!load_hex_key_map(&path).contains_key(&old_jam));
+	assert!(!read_hex_key_map(&path).unwrap().contains_key(&old_jam));
 	first.write_core_storage(jam.clone(), vec![0]).await.unwrap();
 	first.write_core_storage(balance.clone(), vec![1]).await.unwrap();
 	drop(first);

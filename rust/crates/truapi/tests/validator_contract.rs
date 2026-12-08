@@ -19,7 +19,7 @@ impl FrameSink for Sink {
 fn unsupported_host_refuses_custody_through_the_actual_product_dispatcher() {
     let (config, product) = common::test_runtime_config();
     let runtime = HostRuntime::<PairingHost>::new(
-        Arc::new(common::WireShapePlatform), config, common::test_spawner());
+        Arc::new(common::WireShapePlatform::default()), config, common::test_spawner());
     let sink = Arc::new(Sink::default());
     let product = runtime.product_runtime(product, sink.clone());
     let request = ProtocolMessage {

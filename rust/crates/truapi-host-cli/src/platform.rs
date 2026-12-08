@@ -119,6 +119,9 @@ pub enum StorageError {
 	/// The advisory lock for the core storage snapshot could not be acquired.
 	#[display("lock core storage {}", path.display())]
 	LockCoreStorage { path: PathBuf, source: io::Error },
+	/// Legacy core storage could not be migrated without losing data.
+	#[display("migrate core storage {}: {reason}", path.display())]
+	MigrateCoreStorage { path: PathBuf, reason: String },
 	/// A connected pairing user's storage failed to mount.
 	#[display("pairing session storage could not be opened")]
 	PairingStorageUnavailable,
@@ -127,7 +130,9 @@ pub enum StorageError {
 impl std::error::Error for StorageError {
 	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
 		match self {
-			Self::MissingParent { .. } | Self::PairingStorageUnavailable => None,
+			Self::MissingParent { .. } |
+			Self::MigrateCoreStorage { .. } |
+			Self::PairingStorageUnavailable => None,
 			Self::Serialize(source) => std::error::Error::source(source),
 			Self::CreateStorageDirectory { source } |
 			Self::CreateProductDirectory { source, .. } |
@@ -1706,10 +1711,7 @@ fn read_migrated_core_storage(path: &Path) -> Result<(HashMap<Vec<u8>, Vec<u8>>,
 			source: io::Error::new(io::ErrorKind::InvalidData, error),
 		})?;
 	let seity_changed = truapi::seity_storage_migration::migrate_core_storage_map(&mut values)
-		.map_err(|reason| StorageError::Read {
-			path: path.to_path_buf(),
-			source: io::Error::new(io::ErrorKind::InvalidData, reason),
-		})?;
+		.map_err(|reason| StorageError::MigrateCoreStorage { path: path.to_owned(), reason })?;
 	use truapi::jam_peer_transport::{PERMISSION_MIGRATION_KEY, is_retired_permission_key};
 	let jam_changed = !values.contains_key(PERMISSION_MIGRATION_KEY);
 	if jam_changed {
