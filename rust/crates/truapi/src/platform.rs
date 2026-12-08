@@ -9,6 +9,15 @@
 //! Async capability traits use `async_trait` so the combined [`Platform`]
 //! surface can be used as a trait object by the runtime.
 
+pub mod media;
+
+pub use media::{
+    MediaBackendCapabilities, MediaBackendCommand, MediaBackendEvent, MediaBackendPeerState,
+    MediaBackendResponse, MediaDescription, MediaDescriptionKind, MediaIceCandidate, MediaPlatform,
+    MediaConsentRequest, MediaRevocationSource,
+    MediaRevokedPermission,
+};
+
 use std::collections::BTreeSet;
 
 use futures::stream::BoxStream;
@@ -122,6 +131,7 @@ pub struct SigningHostConfig {
 /// runtime, each with its own product context.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ProductContext {
 	/// Product identifier used for account derivation and product-scoped
 	/// storage/permission namespaces.
@@ -1065,6 +1075,15 @@ pub enum PermissionAuthorizationRequest {
 	/// Product-scoped approval to share a product-referenced profile.
 	#[codec(index = 6)]
 	ProfileDisclosure,
+	/// Calling consent for the active authority-derived network and account.
+	/// An unscoped `Remote(Calling)` grant cannot authorize a call.
+	#[codec(index = 7)]
+	Calling {
+		/// Genesis hash of the authenticated network.
+		network: [u8; 32],
+		/// Product's authority-derived `Index(0)` sr25519 public key.
+		account: [u8; 32],
+	},
 }
 
 /// A kind of signature a product makes with another product's account.
@@ -1138,6 +1157,13 @@ pub trait CoreAdmin: Send + Sync {
 		request: PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
 	) -> Result<(), GenericError>;
+
+    /// Re-read a stored product decision and fence revoked Media authorization.
+    /// Host-only, read-only, and never prompts or consults OS permission state.
+    async fn refresh_permission_authorization(
+        &self,
+        request: PermissionAuthorizationRequest,
+    ) -> Result<(), GenericError>;
 
 	/// Read the active session's X25519 chat identity private key, for hosts
 	/// that run their own P2P chat channel for the paired identity.
@@ -1872,6 +1898,14 @@ pub enum StoredPermissionRequest {
 	/// Product-scoped approval to share a product-referenced profile.
 	#[codec(index = 6)]
 	ProfileDisclosure,
+	/// Consent scoped to the authority's network and account.
+	#[codec(index = 7)]
+	Calling {
+		/// Genesis hash of the authenticated network.
+		network: [u8; 32],
+		/// Authority-derived product account public key.
+		account: [u8; 32],
+	},
 }
 
 impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
@@ -1891,7 +1925,35 @@ impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
 				Self::StatementStoreAllowance { derivation_index }
 			},
 			PermissionAuthorizationRequest::ProfileDisclosure => Self::ProfileDisclosure,
+			PermissionAuthorizationRequest::Calling { network, account } => {
+				Self::Calling { network, account }
+			},
 		}
+	}
+}
+
+impl StoredPermissionRequest {
+	/// Interpret an exact authorization as a host admin request. Bare label
+	/// targets have no network here, so they cannot name a public request.
+	fn into_description(self) -> Option<PermissionAuthorizationRequest> {
+		use PermissionAuthorizationRequest as Request;
+		Some(match self {
+			Self::Device(permission) => Request::Device(permission),
+			Self::Remote(request) => Request::Remote(request),
+			Self::IdentityDisclosure => Request::IdentityDisclosure,
+			Self::AccountAccess { target } => Request::AccountAccess {
+				target_product_id: target.parse().ok()?,
+			},
+			Self::CrossProductSignature { target, kind } => Request::CrossProductSignature {
+				target_product_id: target.parse().ok()?,
+				kind,
+			},
+			Self::ChatAuthority => Request::ChatAuthority,
+			Self::StatementStoreAllowance { derivation_index } => {
+				Request::StatementStoreAllowance { derivation_index }
+			},
+			Self::Calling { network, account } => Request::Calling { network, account },
+		})
 	}
 }
 
@@ -1905,6 +1967,8 @@ pub struct CoreStorageKeyDescription {
 	pub kind: &'static str,
 	/// Product or manifest label that owns this slot.
 	pub owner: Option<CoreStorageKeyOwner>,
+	/// Exact authorization request, including a Calling network and account.
+	pub permission_request: Option<PermissionAuthorizationRequest>,
 }
 
 /// The identity used to scope a persisted slot.
@@ -1938,10 +2002,12 @@ pub fn describe_core_storage_key(
 	if !input.is_empty() {
 		return Err(CoreStorageKeyDescriptionError::TrailingBytes);
 	}
+	let mut permission_request = None;
 	let (kind, owner) = match key {
 		CoreStorageKey::AuthSession => ("AuthSession", None),
 		CoreStorageKey::PairingDeviceIdentity => ("PairingDeviceIdentity", None),
-		CoreStorageKey::PermissionAuthorization { scope, .. } => {
+		CoreStorageKey::PermissionAuthorization { scope, request } => {
+			permission_request = request.into_description();
 			let owner = match scope.parse() {
 				Ok(product_id) => CoreStorageKeyOwner::Product(product_id),
 				Err(_) if is_dns_label(&scope) => CoreStorageKeyOwner::ProductLabel(scope),
@@ -1989,10 +2055,18 @@ pub fn describe_core_storage_key(
 			("NativeChatFileChunk", Some(CoreStorageKeyOwner::Product(product_id)))
 		},
 	};
-	Ok(CoreStorageKeyDescription { kind, owner })
+	Ok(CoreStorageKeyDescription { kind, owner, permission_request })
 }
 
 impl CoreStorageKey {
+	/// Persist consent for one canonical product and authority network/account.
+	pub fn calling_authorization(product_id: &ProductId, network: [u8; 32], account: [u8; 32]) -> Self {
+		Self::permission_authorization(
+			product_id,
+			PermissionAuthorizationRequest::Calling { network, account },
+		)
+	}
+
 	/// Cache key for `product_id`'s root manifest.
 	///
 	/// Keyed by [`ProductId::bare_label`], which is what the lookup resolves on
@@ -2237,6 +2311,21 @@ pub trait CoreStorage: Send + Sync {
 
 	/// Clear a core-owned value by typed slot.
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError>;
+
+    /// Atomically replace exactly `expected` decoded bytes in this physical slot.
+    /// `None` differs from an empty value. Serialize with every write, clear and
+    /// compare-exchange across all cores sharing the store, through actual
+    /// persistence completion even if the requesting future is dropped.
+    /// On persisted success, `notify_on_success` enqueues `core_storage_changed`
+    /// before completion even if the requester was cancelled. Initial unanswered
+    /// snapshots pass false; explicit policy decisions pass true.
+    async fn compare_exchange_core_storage(&self, key: CoreStorageKey, expected: Option<Vec<u8>>, replacement: Vec<u8>, notify_on_success: bool) -> Result<bool, GenericError>;
+
+    /// Nonblocking notification after an explicit policy decision or reset.
+    /// Queue deferred refreshes for every core group sharing the store and exact
+    /// product, including the writer. Never await or reenter a core here. Raw
+    /// writes/clears and CAS with `notify_on_success == false` must not emit this.
+    fn core_storage_changed(&self, key: CoreStorageKey);
 }
 
 /// Decoded session fields a host shell needs to render account UI without
@@ -2602,6 +2691,18 @@ pub struct ProfileDisclosureReview {
 	pub product_id: ProductId,
 }
 
+/// Immutable Calling consent resolved from the product's active authority.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct CallingReview {
+	/// Exact canonical product requesting Calling.
+	pub product_id: ProductId,
+	/// Genesis hash of the authenticated network.
+	pub network: [u8; 32],
+	/// Product's authority-derived `Index(0)` sr25519 public key.
+	pub account: [u8; 32],
+}
+
 /// Review shown before a user-confirmed core action continues.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2646,6 +2747,9 @@ pub enum UserConfirmationReview {
 	/// Allow a product to disclose a profile reference.
 	#[codec(index = 15)]
 	ProfileDisclosure(ProfileDisclosureReview),
+	/// Allow Calling only for this authenticated product, account and network.
+	#[codec(index = 16)]
+	Calling(CallingReview),
 }
 
 /// Local user confirmation UI for sensitive core-owned operations.
@@ -3698,6 +3802,7 @@ pub trait OptionalPlatform:
 	+ ProfilePlatform
         + IdentityBackendHost
         + CoinageWalletHost
+        + MediaPlatform
 	+ GamePlatform
 	+ ScannerPlatform
 {
@@ -3711,6 +3816,7 @@ impl<T> OptionalPlatform for T where
 		+ ProfilePlatform
     + IdentityBackendHost
     + CoinageWalletHost
+    + MediaPlatform
 		+ GamePlatform
 		+ ScannerPlatform
 {

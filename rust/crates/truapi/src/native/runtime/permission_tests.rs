@@ -48,6 +48,7 @@ fn open(
 		callbacks.clone(),
 		None,
 		None,
+		None,
 		native_execution_config(product, ExecutableKind::App),
 	)
 	.unwrap()
@@ -216,6 +217,7 @@ fn migrated_chat_consent_preserves_exact_decisions_and_cross_product_signatures(
 			storage.insert(b"\x02\x24reset.dot\x04".to_vec(), vec![2]);
 			storage.insert(cross_product.clone(), vec![0]);
 			storage.insert(same_prefix.clone(), vec![1]);
+			storage.insert(b"other-permission-migration/v034".to_vec(), vec![1]);
 		}
 
 		let runtime = host(&callbacks);
@@ -246,6 +248,11 @@ fn migrated_chat_consent_preserves_exact_decisions_and_cross_product_signatures(
 		assert_eq!(storage.get(&cross_product), Some(&vec![0]));
 		assert_eq!(storage.get(&same_prefix), Some(&vec![1]));
 		assert_eq!(storage.get(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY), Some(&vec![1]));
+		assert_eq!(
+			storage.get(crate::native::MEDIA_PERMISSION_MIGRATION_KEY),
+			Some(&vec![1]),
+		);
+		assert_eq!(storage.get(b"other-permission-migration/v034".as_slice()), Some(&vec![1]));
 	});
 }
 
@@ -401,6 +408,90 @@ fn native_permission_settings_enumerate_existing_grants_and_preserve_canonical_r
 				.contains(&"settings.dot".to_string())
 		);
 		assert!(callbacks.permission_changes.lock().contains(&"settings.dot".to_string()));
+	});
+}
+
+#[test]
+fn native_migration_removes_legacy_remote_calling_without_granting_nft_purse_read() {
+	block_on(async {
+		let callbacks = Arc::new(EventCallbacks::new());
+		let product = ProductId::for_test("media-settings.dot");
+		let mut legacy_calling = vec![2];
+		legacy_calling.extend(product.as_str().encode());
+		legacy_calling.extend([1, 6]);
+		let nft = RemotePermissionRequest {
+			permission: RemotePermission::NftPurseRead { owner: truapi::v01::NftPurseOwner::Root },
+		};
+		let nft_key = CoreStorageKey::remote_permission_authorization(&product, &nft).encode();
+		{
+			let mut storage = callbacks.core_storage.lock().unwrap();
+			storage.insert(legacy_calling.clone(), vec![0]);
+			// This prefix also matches a row with a tail that decodes as an NFT grant.
+			storage.insert(nft_key.clone(), vec![0]);
+		}
+
+		let runtime = host(&callbacks);
+		assert!(runtime.permission_authorizations(product.clone()).await.unwrap().is_empty());
+		let storage = callbacks.core_storage.lock().unwrap();
+		assert!(!storage.contains_key(&legacy_calling));
+		assert!(!storage.contains_key(&nft_key));
+	});
+}
+
+#[test]
+fn native_migration_preserves_grants_written_after_the_marker() {
+	block_on(async {
+		let callbacks = Arc::new(EventCallbacks::new());
+		let product = ProductId::for_test("media-settings.dot");
+		let nft = PermissionAuthorizationRequest::Remote(RemotePermissionRequest {
+			permission: RemotePermission::NftPurseRead { owner: truapi::v01::NftPurseOwner::Root },
+		});
+		let runtime = host(&callbacks);
+		assert!(
+			callbacks.core_storage.lock().unwrap()
+				.contains_key(crate::native::MEDIA_PERMISSION_MIGRATION_KEY),
+		);
+		runtime
+			.set_permission_authorization_status(
+				product.clone(),
+				nft.clone(),
+				PermissionAuthorizationStatus::Authorized,
+			)
+			.await
+			.unwrap();
+		drop(runtime);
+
+		let restarted = host(&callbacks);
+		let grants = restarted.permission_authorizations(product).await.unwrap();
+		let [grant] = grants.as_slice() else { panic!("expected one persisted grant: {grants:?}") };
+		assert_eq!(grant.request, nft);
+		assert_eq!(grant.status, PermissionAuthorizationStatus::Authorized);
+	});
+}
+
+#[test]
+fn native_migration_preserves_scoped_calling_grants_unchanged() {
+	block_on(async {
+		let callbacks = Arc::new(EventCallbacks::new());
+		let product = ProductId::for_test("media-settings.dot");
+		let network = [1; 32];
+		let account = [2; 32];
+		let mut scoped_calling = vec![2];
+		scoped_calling.extend(product.as_str().encode());
+		scoped_calling.push(7);
+		scoped_calling.extend(network);
+		scoped_calling.extend(account);
+		callbacks.core_storage.lock().unwrap().insert(scoped_calling.clone(), vec![0]);
+
+		let runtime = host(&callbacks);
+		let grants = runtime.permission_authorizations(product).await.unwrap();
+		let [grant] = grants.as_slice() else { panic!("expected one scoped grant: {grants:?}") };
+		assert_eq!(grant.request, PermissionAuthorizationRequest::Calling { network, account });
+		assert_eq!(grant.status, PermissionAuthorizationStatus::Authorized);
+		assert_eq!(
+			callbacks.core_storage.lock().unwrap().get(&scoped_calling).map(Vec::as_slice),
+			Some(&[0][..]),
+		);
 	});
 }
 

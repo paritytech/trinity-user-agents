@@ -25,7 +25,9 @@ final class TrUAPIStorageTests {
         defaults.set(Data([2]), forKey: "io.polkadotapp.truapi.core.\(Data([3]).toHex())")
         defaults.set(Data([3]), forKey: "io.polkadotapp.truapi.core-other.0x04")
         defaults.set(Data([4]), forKey: "io.polkadotapp.truapi.product.store.demo.0x05")
-        let backend = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults))
+        let backend = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage(
+            defaults: defaults, storageDomain: suiteName
+        ))
         #expect(Set(try backend.keys()) == Set([Data([1, 2]), Data([3])]))
         try backend.clear(key: Data([3]))
         #expect(try backend.keys() == [Data([1, 2])])
@@ -34,7 +36,7 @@ final class TrUAPIStorageTests {
     @Test func productStorageRoundTrip() throws {
         let storage = TrUAPILocalStorage.createProductLocalStorage(
             productId: try! ProductId("test.product.dot"),
-            defaults: defaults
+            defaults: defaults, storageDomain: suiteName
         )
         let value = Data([0x01, 0x02])
 
@@ -46,10 +48,11 @@ final class TrUAPIStorageTests {
     }
 
     @Test func productStorageIsolatesProducts() throws {
-        let first = TrUAPILocalStorage.createProductLocalStorage(productId: try! ProductId("a.dot"), defaults: defaults)
+        let first = TrUAPILocalStorage.createProductLocalStorage(
+            productId: try ProductId("a.dot"), defaults: defaults, storageDomain: suiteName
+        )
         let second = TrUAPILocalStorage.createProductLocalStorage(
-            productId: try! ProductId("b.dot"),
-            defaults: defaults
+            productId: try ProductId("b.dot"), defaults: defaults, storageDomain: suiteName
         )
 
         try first.write(key: "k", value: Data([0x01]))
@@ -62,11 +65,11 @@ final class TrUAPIStorageTests {
     @Test func foreignReadReachesTheOwnersStorage() throws {
         let owner = TrUAPILocalStorage.createProductLocalStorage(
             productId: try! ProductId("counter.paseo"),
-            defaults: defaults
+            defaults: defaults, storageDomain: suiteName
         )
         let reader = TrUAPILocalStorage.createProductLocalStorage(
             productId: try! ProductId("oracle.paseo"),
-            defaults: defaults
+            defaults: defaults, storageDomain: suiteName
         )
         let key = "truapi:product-storage:v1:13:counter.paseo:count"
 
@@ -80,11 +83,11 @@ final class TrUAPIStorageTests {
     @Test func writesAndClearsStayInTheCallersStore() throws {
         let owner = TrUAPILocalStorage.createProductLocalStorage(
             productId: try! ProductId("counter.paseo"),
-            defaults: defaults
+            defaults: defaults, storageDomain: suiteName
         )
         let other = TrUAPILocalStorage.createProductLocalStorage(
             productId: try! ProductId("oracle.paseo"),
-            defaults: defaults
+            defaults: defaults, storageDomain: suiteName
         )
         let key = "truapi:product-storage:v1:13:counter.paseo:count"
         try owner.write(key: key, value: Data([0x01]))
@@ -98,7 +101,7 @@ final class TrUAPIStorageTests {
     @Test func ownKeysKeepTheirPhysicalKey() throws {
         let storage = TrUAPILocalStorage.createProductLocalStorage(
             productId: try! ProductId("counter.paseo"),
-            defaults: defaults
+            defaults: defaults, storageDomain: suiteName
         )
         let key = "truapi:product-storage:v1:13:counter.paseo:count"
 
@@ -120,7 +123,7 @@ final class TrUAPIStorageTests {
     }
 
     @Test func coreStorageRoundTrip() throws {
-        let storage = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
+        let storage = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults, storageDomain: suiteName)
         let key = Data([0x00]).toHex() // CoreStorageKey.AuthSession
         let value = Data([0xAA])
 
@@ -132,10 +135,10 @@ final class TrUAPIStorageTests {
     }
 
     @Test func coreStorageIsolatedFromProductStorage() throws {
-        let core = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults)
+        let core = TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults, storageDomain: suiteName)
         let product = TrUAPILocalStorage.createProductLocalStorage(
             productId: try! ProductId("test.product.dot"),
-            defaults: defaults
+            defaults: defaults, storageDomain: suiteName
         )
 
         try core.write(key: "k", value: Data([0x01]))
@@ -144,7 +147,7 @@ final class TrUAPIStorageTests {
     }
 
     @Test func independentNativeWalletRefusesRustPurseCustody() throws {
-        let storage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults))
+        let storage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults, storageDomain: suiteName))
         // MainPurseCoinage is wallet-root/network scoped. Refusing its read is
         // essential: nil would authorize Core to create a competing allocator.
         let key = Data([13]) + Data(repeating: 0x42, count: 64)
@@ -159,7 +162,9 @@ final class TrUAPIStorageTests {
         let oldChatKey = Data([16]) + scope
         let chatKey = Data([25]) + scope
         let manifestKey = Data([16, 16]) + Data("chat".utf8)
-        let storage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults))
+        let storage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage(
+            defaults: defaults, storageDomain: suiteName
+        ))
         defer { try? TrUAPIWalletStorage.shared.clear(key: oldChatKey) }
 
         try TrUAPIWalletStorage.shared.write(key: oldChatKey, value: Data([1, 2]))

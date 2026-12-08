@@ -63,6 +63,7 @@ use super::{
 		PaymentCallbackPlatform, ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
 	},
 };
+use super::media::{MediaCallbackPlatform, NativeMediaCallbacks};
 #[cfg(doc)]
 use crate::WorkerTransition;
 
@@ -170,19 +171,7 @@ impl NativeTrUApiHostRuntime {
 		let executor = shared_native_executor().map_err(|err| {
 			NativeRuntimeConfigError::RuntimeUnavailable { reason: err.to_string() }
 		})?;
-		futures::executor::block_on(migrate_chat_authority_permissions(callbacks.as_ref()))
-			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
-				reason: format!("could not migrate Chat authority permissions: {err}"),
-			})?;
-		futures::executor::block_on(seity_storage_migration::migrate(callbacks.as_ref())).map_err(
-			|err| NativeRuntimeConfigError::RuntimeUnavailable {
-				reason: format!("could not migrate Seity profile storage: {err}"),
-			},
-		)?;
-		futures::executor::block_on(retire_legacy_jam_permission_rows(callbacks.as_ref()))
-			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
-				reason: format!("could not migrate JAM peer permissions: {err}"),
-			})?;
+		futures::executor::block_on(migrate_permission_storage(callbacks.as_ref()))?;
 		let directory = &runtime_config.database_directory;
 		let unavailable =
 			|err: crate::store::DbError| NativeRuntimeConfigError::DatabaseUnavailable {
@@ -307,6 +296,7 @@ impl NativeTrUApiHostRuntime {
 		callbacks: Arc<dyn HostCallbacks>,
 		chat_callbacks: Option<Arc<dyn NativeChatCallbacks>>,
 		game_callbacks: Option<Arc<dyn NativeGameCallbacks>>,
+		media_callbacks: Option<Arc<dyn NativeMediaCallbacks>>,
 		product: ProductContext,
 	) -> Arc<NativeProductExecution> {
 		let events = Arc::new(NativeEventBus::default());
@@ -329,6 +319,9 @@ impl NativeTrUApiHostRuntime {
 			game_callbacks.map(|game| -> Arc<dyn crate::platform::GamePlatform> {
 				Arc::new(GameCallbackPlatform { game })
 			});
+		let media = media_callbacks.map(|callbacks| -> Arc<dyn crate::platform::MediaPlatform> {
+			Arc::new(MediaCallbackPlatform { callbacks })
+		});
 		let execution = Arc::new(NativeProductExecution {
 			runtime: self.runtime.clone(),
 			product: product.clone(),
@@ -336,6 +329,7 @@ impl NativeTrUApiHostRuntime {
 			chat,
 			pocket: self.pocket.clone(),
 			game,
+			media,
 			permission_status,
 			expanded_card,
 			permission_grants: Arc::new(TemporaryPermissions::default()),
@@ -412,14 +406,8 @@ impl NativeTrUApiHostRuntime {
 			.core_storage_keys()
 			.await?
 			.into_iter()
-			.filter(|encoded| {
-				!matches!(
-					encoded.as_slice(),
-					CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY
-						| crate::seity_storage_migration::MARKER
-						| crate::jam_peer_transport::PERMISSION_MIGRATION_KEY
-				)
-			})
+			// Only typed permission rows, never raw migration checkpoints.
+			.filter(|encoded| encoded.first() == Some(&2))
 			.map(|encoded| {
 				let mut input = encoded.as_slice();
 				let key = crate::platform::CoreStorageKey::decode(&mut input).map_err(|_| {
@@ -465,10 +453,6 @@ async fn retire_legacy_jam_permission_rows(
 ) -> Result<(), HostRejection> {
 	use crate::jam_peer_transport::{PERMISSION_MIGRATION_KEY, is_retired_permission_key};
 
-	// Two starts in the same process must not race a fresh tag-5 decision
-	// against a second sweep of what was originally the same store.
-	static MIGRATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-	let _migration = MIGRATION.lock().await;
 	if callbacks.core_storage_read(PERMISSION_MIGRATION_KEY.to_vec()).await?.is_some() {
 		return Ok(());
 	}
@@ -478,6 +462,50 @@ async fn retire_legacy_jam_permission_rows(
 		}
 	}
 	callbacks.core_storage_write(PERMISSION_MIGRATION_KEY.to_vec(), vec![1]).await
+}
+
+async fn migrate_permission_storage(
+	callbacks: &dyn HostCallbacks,
+) -> Result<(), NativeRuntimeConfigError> {
+	// Serialize startup migrations before any new permission decisions are accepted.
+	static MIGRATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+	let _migration = MIGRATION.lock().await;
+	migrate_chat_authority_permissions(callbacks).await.map_err(|err| {
+		NativeRuntimeConfigError::RuntimeUnavailable {
+			reason: format!("could not migrate Chat authority permissions: {err}"),
+		}
+	})?;
+	seity_storage_migration::migrate(callbacks).await.map_err(|err| {
+		NativeRuntimeConfigError::RuntimeUnavailable {
+			reason: format!("could not migrate Seity profile storage: {err}"),
+		}
+	})?;
+	retire_legacy_jam_permission_rows(callbacks).await.map_err(|err| {
+		NativeRuntimeConfigError::RuntimeUnavailable {
+			reason: format!("could not migrate JAM peer permissions: {err}"),
+		}
+	})?;
+	retire_legacy_media_permission_rows(callbacks).await.map_err(|err| {
+		NativeRuntimeConfigError::RuntimeUnavailable {
+			reason: format!("could not migrate Calling permissions: {err}"),
+		}
+	})
+}
+
+async fn retire_legacy_media_permission_rows(
+	callbacks: &dyn HostCallbacks,
+) -> Result<(), HostRejection> {
+	use super::{MEDIA_PERMISSION_MIGRATION_KEY, is_retired_media_permission_key};
+
+	if callbacks.core_storage_read(MEDIA_PERMISSION_MIGRATION_KEY.to_vec()).await?.is_some() {
+		return Ok(());
+	}
+	for key in callbacks.core_storage_keys().await? {
+		if is_retired_media_permission_key(&key) {
+			callbacks.core_storage_clear(key).await?;
+		}
+	}
+	callbacks.core_storage_write(MEDIA_PERMISSION_MIGRATION_KEY.to_vec(), vec![1]).await
 }
 
 /// Raw checkpoint key for the one-time migration of pre-0.33 Chat consent.
@@ -535,10 +563,6 @@ pub fn migrate_chat_authority_storage_map(
 async fn migrate_chat_authority_permissions(
 	callbacks: &dyn HostCallbacks,
 ) -> Result<(), HostRejection> {
-	// A second native start must not sweep a store after the first starts
-	// accepting decisions under the new tag.
-	static MIGRATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-	let _migration = MIGRATION.lock().await;
 	if callbacks.core_storage_read(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY.to_vec()).await?.is_some() {
 		return Ok(());
 	}
@@ -1121,6 +1145,9 @@ impl NativeTrUApiHostRuntime {
 						derivation_index: derivation_index.clone(),
 					}
 				},
+				StoredPermissionRequest::Calling { network, account } if scope == product_id.as_str() => {
+					PermissionAuthorizationRequest::Calling { network: *network, account: *account }
+				},
 				_ => continue,
 			};
 			if key != authorization_key(&product_id, &request) {
@@ -1175,7 +1202,8 @@ impl NativeTrUApiHostRuntime {
 		self.require_permission_request_network(&request)?;
 		let product = ProductContext::new(product_id);
 		let admin = self.runtime.product_admin(product.clone());
-		let result = if matches!(request, PermissionAuthorizationRequest::ChatAuthority) {
+		let calling = matches!(request, PermissionAuthorizationRequest::Calling { .. });
+		let result = if calling || matches!(request, PermissionAuthorizationRequest::ChatAuthority) {
 			admin.set_permission_authorization_status(request.clone(), status).await
 		} else {
 			admin
@@ -1186,7 +1214,7 @@ impl NativeTrUApiHostRuntime {
 				.await
 		}
 		.map_err(Into::into);
-		if status != PermissionAuthorizationStatus::Authorized {
+		if !calling && status != PermissionAuthorizationStatus::Authorized {
 			self.close_permission_executions(&product.product_id, &request);
 		}
 		result
@@ -1213,7 +1241,11 @@ impl NativeTrUApiHostRuntime {
 			.commit_if_current(&request, status, revision)
 			.await;
 		if status != PermissionAuthorizationStatus::Authorized && !matches!(result, Ok(false)) {
-			self.close_permission_executions(&product.product_id, &request);
+			if matches!(request, PermissionAuthorizationRequest::Calling { .. }) {
+				admin.refresh_permission_authorization(request).await?;
+			} else {
+				self.close_permission_executions(&product.product_id, &request);
+			}
 		}
 		result.map_err(Into::into)
 	}
@@ -1320,12 +1352,14 @@ impl NativeTrUApiHostRuntime {
 		callbacks: Arc<dyn HostCallbacks>,
 		chat_callbacks: Option<Arc<dyn NativeChatCallbacks>>,
 		game_callbacks: Option<Arc<dyn NativeGameCallbacks>>,
+		media_callbacks: Option<Arc<dyn NativeMediaCallbacks>>,
 		execution_config: ProductExecutionConfig,
 	) -> Result<Arc<NativeProductExecution>, NativeRuntimeConfigError> {
 		Ok(self.open_product_execution_with_callbacks(
 			callbacks,
 			chat_callbacks,
 			game_callbacks,
+			media_callbacks,
 			execution_config.into(),
 		))
 	}
@@ -1471,6 +1505,18 @@ impl NativeTrUApiHostRuntime {
 	pub fn disconnect(&self) {
 		futures::executor::block_on(self.runtime.disconnect_session());
 	}
+
+    /// Refresh exactly one product's stored policy after another host core writes it.
+    pub async fn refresh_permission_authorization(
+        &self,
+        product_id: ProductId,
+        request: PermissionAuthorizationRequest,
+    ) -> Result<(), HostRejection> {
+        self.runtime
+            .refresh_permission_authorization(&product_id, request)
+            .await?;
+        Ok(())
+    }
 
 	/// Record the accounts a renewal pass should keep allowed. The ledger
 	/// persists, so this only has to be called when the set changes, not on
@@ -1746,6 +1792,7 @@ pub struct NativeProductExecution {
 	chat: Option<Arc<dyn crate::platform::ChatPlatform>>,
 	pocket: PocketCards,
 	game: Option<Arc<dyn crate::platform::GamePlatform>>,
+	media: Option<Arc<dyn crate::platform::MediaPlatform>>,
 	/// The same `CallbackPlatform` as `platform`, kept separately because
 	/// `Arc<dyn Platform>` cannot be downcast to the optional capability.
 	permission_status: Arc<dyn crate::platform::PermissionStatusHost>,
@@ -1795,6 +1842,7 @@ impl NativeProductExecution {
 			renderer: self.renderer_connection.clone(),
 			renderer_failures: self.renderer_failures.clone(),
 			pocket_platform: Some(Arc::new(self.pocket.clone())),
+			media_platform: self.media.clone(),
 			expanded_card: Some(self.expanded_card.clone()),
 			game_platform: self.game.clone(),
 			scanner_platform: None,
@@ -1900,6 +1948,24 @@ impl NativeProductExecution {
 			.map_err(Into::into)
 	}
 
+    /// Canonical context used by this execution's core permission/storage scope.
+    pub fn product_context(&self) -> ProductContext {
+        self.product.clone()
+    }
+
+    /// Resolve the current authority-derived Calling settings slot, without
+    /// consent UI, backend initialization or signaling.
+    pub async fn calling_permission_authorization_request(
+        &self,
+    ) -> Result<PermissionAuthorizationRequest, HostRejection> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(HostRejection::Rejected {
+                reason: "Product execution is closed".into(),
+            });
+        }
+        Ok(self.admin().calling_permission_authorization_request().await?)
+    }
+
 	/// Read a product-scoped permission authorization without prompting.
 	///
 	/// A device capability resolves the host application's OS gate as well as
@@ -1917,6 +1983,15 @@ impl NativeProductExecution {
 	pub fn is_closed(&self) -> bool {
 		self.closed.load(Ordering::Acquire)
 	}
+
+    /// Re-read stored product authorization without prompting or OS queries.
+    pub async fn refresh_permission_authorization(
+        &self,
+        request: PermissionAuthorizationRequest,
+    ) -> Result<(), HostRejection> {
+        self.admin().refresh_permission_authorization(request).await?;
+        Ok(())
+    }
 
 	/// Read the active session's X25519 chat identity private key, or `None`
 	/// when no session is active.

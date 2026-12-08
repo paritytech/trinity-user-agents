@@ -60,6 +60,10 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		&self.accounts
 	}
 
+	pub(super) fn media_authority(&self) -> Arc<dyn super::media_identity::MediaAuthority> {
+		self.accounts.clone()
+	}
+
 	/// Current account-authority session, if connected.
 	pub fn current_session(&self) -> Option<AuthoritySession> {
 		self.accounts.current_session()

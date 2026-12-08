@@ -57,6 +57,20 @@ function memoryStorage() {
       async clearCoreStorage(key) {
         entries.delete(JSON.stringify(key));
       },
+      async compareExchangeCoreStorage(key, expected, replacement) {
+        const slot = JSON.stringify(key);
+        const current = entries.get(slot);
+        if (
+          current === undefined
+            ? expected !== undefined
+            : expected === undefined ||
+              current.length !== expected.length ||
+              current.some((byte, index) => byte !== expected[index])
+        ) return false;
+        entries.set(slot, replacement.slice());
+        return true;
+      },
+      coreStorageChanged() {},
     },
   };
 }

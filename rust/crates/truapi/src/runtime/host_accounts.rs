@@ -10,6 +10,7 @@ use super::{
 		StatementStoreAllowanceKey, SubtreeResolution,
 	},
 	host_grants::{HostGrantGuard, HostGrantStore},
+	media_identity::{MediaAuthority, canonical_product, index_zero_identity, same_session},
 	product_consent::ProductConsent,
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure},
 	services::RuntimeServices,
@@ -23,6 +24,7 @@ use crate::{
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
+		media_protocol::{UnsignedAdvertisement, validate_unsigned_advertisement},
 		product_account::{
 			SR25519_SIGNING_CONTEXT, derivation_index_bytes,
 			derive_product_keypair_from_subtree_secret, derive_product_public_key,
@@ -1284,6 +1286,71 @@ impl<H: AccountHolder> HostAccounts<H> {
 			self.holder.ring_vrf_sign(local_invocation(cx, session, product), request).await
 		})
 		.await
+	}
+}
+
+#[async_trait::async_trait]
+impl<H: AccountHolder> MediaAuthority for HostAccounts<H> {
+	fn current_session(&self) -> Option<AuthoritySession> {
+		HostAccounts::current_session(self)
+	}
+
+	fn session_state(&self) -> Arc<crate::host_logic::session::SessionState> {
+		self.holder.session_state()
+	}
+
+	async fn product_subtree(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product: &ProductContext,
+	) -> Result<[u8; 32], AuthorityError> {
+		self.resolve_product_subtree(session, cx, product, &product.product_id, None).await
+	}
+
+	async fn certify_media_endpoint(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		unsigned: UnsignedAdvertisement,
+	) -> Result<[u8; 64], AuthorityError> {
+		let (_, revision) = self.grant_session(session)?;
+		let cx = super::remote_authority_context(cx);
+		super::remote_authority_call(&cx, async {
+			// A local wallet independently derives the exact signer itself.
+			if H::GRANT_KEEPING == super::authority::GrantKeeping::Wallet {
+				return self.holder.certify_media_endpoint(&cx, session, unsigned).await;
+			}
+
+			let network = self.services.statement_store.genesis_hash();
+			if unsigned.network != network {
+				return Err(AuthorityError::Rejected);
+			}
+			let product = ProductContext::new(canonical_product(&unsigned.product_id)?);
+			// Use the same kept subtree as the consent-free identity query.
+			let subtree = self.product_subtree(&cx, session, &product).await?;
+			let expected = index_zero_identity(network, &product.product_id, subtree)?;
+			validate_unsigned_advertisement(&unsigned, &expected, current_unix_secs()?)
+				.map_err(|_| AuthorityError::Rejected)?;
+			drop(self.hold_grant(session, revision)?);
+			let signature = self.holder.certify_media_endpoint(&cx, session, unsigned).await?;
+			let _lifecycle = self.hold_grant(session, revision)?;
+			if !self.current_session().is_some_and(|current| same_session(&current, session)) {
+				return Err(AuthorityError::Disconnected);
+			}
+			Ok(signature)
+		})
+		.await
+	}
+
+	fn sign_media_statement(
+		&self,
+		session: &AuthoritySession,
+		payload: Vec<u8>,
+		topics: Vec<[u8; 32]>,
+		expires_at: u64,
+	) -> Result<Vec<u8>, AuthorityError> {
+		self.holder.sign_media_statement(session, payload, topics, expires_at)
 	}
 }
 

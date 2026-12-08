@@ -132,9 +132,11 @@ class ContainerHttpAuthorizationTest {
                             assertTrue("product script did not load", reports.ready.await(15, TimeUnit.SECONDS))
                             val operations = listOf("script", "image", "fetch", "xhr")
                             for (operation in operations) {
-                                execution.setPermissionAuthorizationStatus(
-                                    PermissionAuthorizationRequest.Remote(permission), PermissionAuthorizationStatus.NOT_DETERMINED,
-                                )
+                                runBlocking {
+                                    execution.setPermissionAuthorizationStatus(
+                                        PermissionAuthorizationRequest.Remote(permission), PermissionAuthorizationStatus.NOT_DETERMINED,
+                                    )
+                                }
                                 bridge.decisions.add(PermissionDecision.ALLOW_ONCE)
                                 call("requestPermission()", "true")
                                 call("loadResource('$operation', '${server.url("/$operation-allowed")}')", "true")
@@ -147,9 +149,11 @@ class ContainerHttpAuthorizationTest {
 
                             proxy.disconnect()
                             assertTrue("socket loss did not notify the page", reports.reset.await(15, TimeUnit.SECONDS))
-                            execution.setPermissionAuthorizationStatus(
-                                PermissionAuthorizationRequest.Remote(permission), PermissionAuthorizationStatus.NOT_DETERMINED,
-                            )
+                            runBlocking {
+                                execution.setPermissionAuthorizationStatus(
+                                    PermissionAuthorizationRequest.Remote(permission), PermissionAuthorizationStatus.NOT_DETERMINED,
+                                )
+                            }
                             bridge.decisions.add(PermissionDecision.ALLOW_ONCE)
                             call("requestPermission()", "true")
                             call("loadResource('fetch', '${server.url("/reconnected")}')", "true")
@@ -182,6 +186,7 @@ class ContainerHttpAuthorizationTest {
     }
 
     private class MemoryStorage : HostStorage, HostCoreStorage {
+        override val storageIdentifier = "http-policy-${java.util.UUID.randomUUID()}"
         private val values = ConcurrentHashMap<String, ByteArray>()
         private val core = ConcurrentHashMap<List<Byte>, ByteArray>()
         override suspend fun read(key: String): ByteArray? = values[key]

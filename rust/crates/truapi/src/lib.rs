@@ -121,6 +121,18 @@ pub mod latest {
 		NotificationActivations, ReceivingEvent, ReceivingEventKind,
 		ReceivingReceiptKind, ReceivingWatch,
 	};
+	pub use crate::v01::{
+		MediaAccount, MediaAudioRoute, MediaCallOutcome, MediaCameraKind, MediaCapabilities,
+		MediaEvent, MediaFit, MediaIncomingDecision, MediaIncomingId, MediaIncomingOffer,
+		MediaIncomingResolution, MediaIncomingResponse, MediaLocalState, MediaLocalTracks,
+		MediaNetwork, MediaOperationFailure, MediaOperationId, MediaOperationKind,
+		MediaOperationResult, MediaOperationSnapshot, MediaOperationState, MediaParticipantId,
+		MediaParticipantSnapshot, MediaParticipantState, MediaPeer, MediaPictureKind,
+		MediaPictureSource, MediaPlacement, MediaRect, MediaRemoteState, MediaResource,
+		MediaRuntimeLimits, MediaSessionId, MediaSessionSnapshot, MediaSessionState, MediaSurface,
+		MediaTrackState, MediaViewport,
+	};
+
 	pub use crate::v02::{
 		ChatCallClose, ChatCallRecord, ChatContactEvent, ChatCustomBody, ChatFeedUpdate,
 		ChatMediaItem, ChatMediaMeta, ChatMessage, ChatMessageBody, ChatMessageOrigin,
@@ -149,7 +161,7 @@ pub mod latest {
 		account::latest::*, chain::latest::*, chat::latest::*, coin_payment::latest::*,
 		contacts::latest::*, entropy::latest::*, expanded_card::latest::*, funding::latest::*,
 		funding_provider::latest::*, game::latest::*, jam_peer_transport::latest::*,
-		local_storage::latest::*, locale::latest::*, nft_purse::latest::*,
+		local_storage::latest::*, locale::latest::*, media::latest::*, nft_purse::latest::*,
 		notifications::latest::*, payment::latest::*, permissions::latest::*, pocket::latest::*,
 		preimage::latest::*, profile::latest::*, renderer::latest::*,
 		resource_allocation::latest::*, scanner::latest::*, signing::latest::*,

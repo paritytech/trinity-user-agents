@@ -207,3 +207,74 @@ fn host_callbacks_encode_and_decode_the_latest_registration_status() {
 	let bridge = crate::rust::generate_wasm_bridge(&platform, &api).unwrap();
 	assert!(bridge.contains("decode_bytes::<latest::ChatRoomRegistrationStatus>"), "{bridge}");
 }
+
+#[test]
+fn media_event_bridge_keeps_the_product_and_runtime_scope() {
+	use crate::platform::PlatformSuperTrait;
+
+	let mut probe = method_with_return(TypeRef::Unit);
+	probe.name = "media_backend_capabilities".into();
+	probe.params.clear();
+	let mut events = method_with_param(named("ProductContext"));
+	events.name = "media_backend_events".into();
+	events.params[0].name = "product".into();
+	events.params[0].borrowed = true;
+	events.params.push(PlatformParam {
+		name: "runtime_id".into(),
+		type_ref: TypeRef::Primitive("u64".into()),
+		borrowed: false,
+	});
+	events.return_shape = PlatformReturn {
+		is_async: false,
+		inner: PlatformInner::Stream(TypeRef::Named {
+			name: "Result".into(),
+			args: vec![named("MediaBackendEvent"), named("GenericError")],
+		}),
+	};
+	let local_names = BTreeSet::from(["ProductContext".into(), "MediaBackendEvent".into()]);
+	let mut platform = platform_with_method(probe);
+	platform.traits[0].name = "MediaPlatform".into();
+	platform.traits[0].methods.push(events);
+	platform.optional_super_trait = Some(PlatformSuperTrait {
+		name: "OptionalPlatform".into(),
+		composes: vec!["MediaPlatform".into()],
+		docs: None,
+	});
+	platform.types = local_names
+		.iter()
+		.map(|name: &String| TypeDef {
+			name: name.clone(),
+			module_path: vec!["truapi".into(), "platform".into()],
+			generic_params: Vec::new(),
+			kind: TypeDefKind::Struct(vec![]),
+			docs: None,
+		})
+		.collect();
+	let api = ApiDefinition {
+		types: vec![],
+		traits: vec![],
+		public_trait_order: vec![],
+		framework_types: vec![],
+	};
+
+	let adapter = emit_wasm_adapter(&platform, &BTreeSet::new(), &local_names).unwrap();
+	assert!(adapter.contains(
+		"typeof media?.mediaBackendCapabilities === \"function\" && typeof media?.mediaBackendEvents === \"function\"",
+	));
+	assert!(adapter.contains(
+		"driveResultStream(media.mediaBackendEvents(ProductContext.dec(product), runtimeId), (item) => sendItem(MediaBackendEvent.enc(item)), sendError, true)",
+	));
+	let worker = emit_worker_callbacks(&platform, &BTreeSet::new(), &local_names).unwrap();
+	assert!(worker.contains(
+		"bridge.startSubscription(\"mediaBackendEvents\", [product, runtimeId], sendItem, sendError)",
+	));
+	assert!(worker.contains(
+		"args.length !== 2 || !(args[0] instanceof Uint8Array) || typeof args[1] !== \"bigint\"",
+	));
+	let bridge = crate::rust::generate_wasm_bridge(&platform, &api).unwrap();
+	assert!(bridge.contains(
+		"&[Uint8Array::from(product.encode().as_slice()).into(), js_sys::BigInt::from(runtime_id).into()]",
+	));
+	assert!(bridge.contains("invoke_js_media_subscription(\n            &self.bridge.media_backend_events,"));
+	assert!(bridge.contains(".map_err(|_| \"media backend failure\".to_string())?"));
+}

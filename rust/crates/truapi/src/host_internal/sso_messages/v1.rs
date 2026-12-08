@@ -14,6 +14,7 @@ use truapi::latest::{
 use super::{
     CreateAccountProofResponse, CreateTransactionRequest, CreateTransactionResponse,
     CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, ListRingVrfKeysResponse,
+    MediaEndpointCertificationRequest, MediaEndpointCertificationResponse,
 	PaymentTopUpRequest, PaymentTopUpResponse, ProductDeviceChatRequest, ProductDeviceChatResponse,
 	ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
     ResourceAllocationRequest, ResourceAllocationResponse, Response, RingVrfSignResponse,
@@ -90,9 +91,8 @@ pub enum RemoteMessage {
     /// the pairing host.
     #[codec(index = 24)]
     Cancel(Withdrawal),
-    // Released messages are appended from 25 upward. These unreleased Chat v2
-    // and payment messages sit in a block of their own at 200, so a release
-    // appending to the catalog cannot collide with them and renumber them.
+    // Media retains its already deployed tags 30–31. The unreleased Chat v2
+    // and payment messages use a separate block to avoid catalog collisions.
     /// Forward a product-device Chat v2 operation to the Account Holder.
     #[codec(index = 200)]
 	ProductDeviceChatRequest(ProductDeviceChatRequest),
@@ -111,4 +111,10 @@ pub enum RemoteMessage {
     /// Account Holder's answer after incoming funding has been credited.
     #[codec(index = 205)]
     PaymentTopUpResponse(Response<PaymentTopUpResponse>),
+    /// Certify a core-owned endpoint under the private Media account domain.
+    #[codec(index = 30)]
+    MediaEndpointCertificationRequest(MediaEndpointCertificationRequest),
+    /// Account Holder's fixed-domain endpoint signature.
+    #[codec(index = 31)]
+    MediaEndpointCertificationResponse(Response<MediaEndpointCertificationResponse>),
 }

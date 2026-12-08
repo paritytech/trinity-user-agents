@@ -4,6 +4,7 @@ import Keystore_iOS
 import KeyDerivation
 import Products
 import ChainRegistry
+import DesignSystem
 
 enum DefaultProductWorkerFactoryError: Error {
     case noWorker(ProductId)
@@ -11,11 +12,9 @@ enum DefaultProductWorkerFactoryError: Error {
     case invalidNativeApi
 }
 
-/// Boots one product's headless native worker for the ``ProductWorkerManager``.
-///
-/// This is the single place the native worker is assembled — the same wiring the
-/// chat bot used inline before unification, now sourced by product id so SPA,
-/// operations and chat all keep the one shared instance alive.
+/// Boots the product's shared worker for ``ProductWorkerManager``. Declared
+/// background-only workers use the Rust product boundary; the legacy Chat
+/// worker path keeps its existing native API and messaging lifecycle.
 final class DefaultProductWorkerFactory: ProductWorkerFactory, @unchecked Sendable {
     private let contentLoader: ProductContentLoading
     private let productFileProvider: ChatProductFileProviding
@@ -77,8 +76,39 @@ final class DefaultProductWorkerFactory: ProductWorkerFactory, @unchecked Sendab
             logger: logger
         )
 
-        let nativeApi = try makeNativeApi(productId: productId)
+        if resolved.executables.worker?.includesChat == false {
+            guard let runtimeProvider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency() else {
+                throw DefaultProductWorkerFactoryError.dependenciesUnavailable
+            }
+            let environment = RustRuntimeEnvironment(
+                runtime: try runtimeProvider.sharedRuntime(),
+                chainRegistry: chainRegistry,
+                notificationScheduler: ProductNotificationScheduler.shared,
+                gameReminders: nil,
+                ipfsFetcher: IpfsFetcher(ipfsBaseURL: AppConfig.KnownIPFS.main),
+                hostProvider: hostProvider,
+                themeManager: ThemeManager.shared,
+                logger: Logger.shared
+            )
+            let execution = try environment.makeWorkerExecution(
+                productId: productId, routers: ProductRoutersFacade.worker()
+            )
+            let worker = TrUAPIWorkerRuntime(
+                productUrl: engineContext.productUrl,
+                executionModel: execution,
+                engineFactory: engineContext.engineFactory,
+                logger: logger
+            )
+            do {
+                try await worker.start { [weak worker] in Task { await worker?.dispose() } }
+            } catch {
+                await worker.dispose()
+                throw error
+            }
+            return worker
+        }
 
+        let nativeApi = try makeNativeApi(productId: productId)
         let scriptExecutor = ProductsScriptExecutor(
             productUrl: engineContext.productUrl,
             scriptsFactory: nativeScriptsFactory,
@@ -141,9 +171,9 @@ private extension DefaultProductWorkerFactory {
     }
 
     func workerSource(for resolved: ResolvedProduct) -> ProductWorkerSource? {
-        ProductWorkerSource.published(for: resolved, serving: .chat)
+        ProductWorkerSource.published(for: resolved)
             ?? ProductWorkerSource.installedByHand(for: resolved) {
                 productFileProvider.manualScriptEntryPath(productId: $0)
-            }
+        }
     }
 }

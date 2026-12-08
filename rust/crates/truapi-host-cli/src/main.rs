@@ -78,7 +78,8 @@ use truapi::{
 	},
 	latest::GenericError,
 	platform::{
-		ChatPlatform, ExecutableKind, HostInfo, PermissionStatusHost, PlatformInfo, ProductId,
+		ChatPlatform, CoreStorageKey, ExecutableKind, HostInfo, PermissionAuthorizationRequest,
+		PermissionStatusHost, PlatformInfo, ProductId, StoredPermissionRequest,
 	},
 	statement_allowance as alloc,
 	statement_allowance::{ExtrinsicTarget, PersonhoodSigner, collection::PersonhoodCollection},
@@ -1314,6 +1315,13 @@ async fn run_pairing_host(
 	pairing_runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
 	pairing_runtime
 		.set_contacts_platform(contacts::CliContactsHost::from_env(storage_platform.clone()));
+	observe_permission_changes(
+		&storage_platform,
+		&pairing_runtime,
+		|runtime, product, request| async move {
+			runtime.refresh_permission_authorization(&product, request).await
+		},
+	);
 
 	// Resolved before the port is bound, so a bad URL still fails on the argument
 	// rather than half-way through startup - but reported below, once the UI
@@ -1815,6 +1823,49 @@ async fn start_signing_host(
 	})
 }
 
+/// Re-read the committed policy outside storage locks, for the exact product
+/// and capability that changed, without prompting or starting Media.
+fn observe_permission_changes<R, F, Fut>(platform: &Arc<CliPlatform>, runtime: &Arc<R>, refresh: F)
+where
+	R: Send + Sync + 'static,
+	F: Fn(Arc<R>, ProductId, PermissionAuthorizationRequest) -> Fut + Send + 'static,
+	Fut: Future<Output = Result<(), truapi::v01::GenericError>> + Send + 'static,
+{
+	let mut changes = platform.subscribe_core_storage_changes();
+	let platform = Arc::downgrade(platform);
+	let runtime = Arc::downgrade(runtime);
+	tokio::spawn(async move {
+		while let Some(change) = changes.recv().await {
+			let (Some(platform), Some(runtime)) = (platform.upgrade(), runtime.upgrade()) else {
+				break;
+			};
+			// Ignore other policy changes, including entries shared by a bare manifest label.
+			let CoreStorageKey::PermissionAuthorization { scope, request } = &change.key else {
+				continue;
+			};
+			let request = match request {
+				StoredPermissionRequest::Calling { network, account } =>
+					PermissionAuthorizationRequest::Calling { network: *network, account: *account },
+				StoredPermissionRequest::Device(
+					permission @ (truapi::v01::HostDevicePermissionRequest::Microphone |
+						truapi::v01::HostDevicePermissionRequest::Camera),
+				) => PermissionAuthorizationRequest::Device(*permission),
+				_ => continue,
+			};
+			let Ok(product) = scope.parse::<ProductId>() else { continue };
+			// The user can switch namespaces after enqueue, before this task runs.
+			match platform.matches_core_storage_change(&change) {
+				Ok(false) => continue,
+				Ok(true) => {},
+				Err(error) => tracing::warn!(%error, "could not resolve permission refresh namespace"),
+			}
+			if let Err(error) = refresh(runtime, product, request).await {
+				tracing::warn!(product = %scope, reason = %error.reason, "could not refresh committed permission policy");
+			}
+		}
+	});
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_signing_runtime(
 	network: &Stack,
@@ -1876,6 +1927,9 @@ fn build_signing_runtime(
 	runtime.set_core_db(core_db);
 	runtime.set_installation_provider(installation);
 	runtime.set_encrypted_storage(cleartext_storage);
+	observe_permission_changes(&platform, &runtime, |runtime, product, request| async move {
+		runtime.refresh_permission_authorization(&product, request).await
+	});
 	runtime.start_core_services();
 	runtime.start_statement_allowance_renewal();
 	Ok((runtime, platform))

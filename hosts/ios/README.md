@@ -126,6 +126,11 @@ Profile sharing is a separate permission that can be revoked independently.
 The native prompt offers sharing once, always, or not at all. A prompt that
 cannot be presented does not record a denial.
 
+Native Media waits up to two seconds for optional TURN credentials before using
+direct ICE. The shared credential request continues for up to fifteen seconds
+and caches successful responses for later peers. Cancelling a caller releases
+only its own wait; a concurrent Chat request or Media cache warmup is preserved.
+
 ### What it doesn't do
 
 - There is no custodian, and nobody (including the developers) can freeze, recover, or move your account. If you lose your device and have no backup, the account is gone.

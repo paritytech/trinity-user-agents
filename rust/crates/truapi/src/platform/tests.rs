@@ -557,6 +557,7 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 		Ok(CoreStorageKeyDescription {
 			kind: "PermissionAuthorization",
 			owner: Some(CoreStorageKeyOwner::Product(ProductId::for_test("product.dot"))),
+			permission_request: Some(PermissionAuthorizationRequest::Device(HostDevicePermissionRequest::Camera)),
 		})
 	);
 	for (key, kind, owner) in [
@@ -600,7 +601,7 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 		),
 	] {
 		let description = describe_core_storage_key(&key.encode()).expect("valid key");
-		assert_eq!(description, CoreStorageKeyDescription { kind, owner });
+		assert_eq!(description, CoreStorageKeyDescription { kind, owner, permission_request: None });
 	}
 
 	assert_eq!(
@@ -629,12 +630,14 @@ fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
 			(2u8, "app.caller.dot", 3u8, "worker.target.dot").encode(),
 			"PermissionAuthorization",
 			CoreStorageKeyOwner::Product(caller.clone()),
+			Some(PermissionAuthorizationRequest::AccountAccess { target_product_id: target.clone() }),
 		),
 		(
 			CoreStorageKey::product_account_access_authorization(&caller, &target),
 			(2u8, "caller", 3u8, "target").encode(),
 			"PermissionAuthorization",
 			CoreStorageKeyOwner::ProductLabel("caller".to_string()),
+			None,
 		),
 		(
 			CoreStorageKey::product_signature_authorization(
@@ -645,20 +648,22 @@ fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
 			(2u8, "caller", 4u8, "target", 2u8).encode(),
 			"PermissionAuthorization",
 			CoreStorageKeyOwner::ProductLabel("caller".to_string()),
+			None,
 		),
 		(
 			CoreStorageKey::product_manifest(&target),
 			(12u8, "target").encode(),
 			"ProductManifest",
 			CoreStorageKeyOwner::ProductLabel("target".to_string()),
+			None,
 		),
 	];
-	for (key, encoded, kind, owner) in cases {
+	for (key, encoded, kind, owner, permission_request) in cases {
 		assert_eq!(key.encode(), encoded);
 		assert_eq!(CoreStorageKey::decode(&mut encoded.as_slice()), Ok(key));
 		assert_eq!(
 			describe_core_storage_key(&encoded),
-			Ok(CoreStorageKeyDescription { kind, owner: Some(owner) })
+			Ok(CoreStorageKeyDescription { kind, owner: Some(owner), permission_request })
 		);
 	}
 }

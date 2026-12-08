@@ -26,6 +26,7 @@ mod funding;
 mod funding_feed;
 mod funding_page;
 mod materials;
+mod media;
 mod platform;
 mod pocket;
 mod product_archive;
@@ -65,6 +66,7 @@ pub use funding_page::{
 	funding_page_origin,
 };
 pub use materials::{NativeMaterialsObserver, NativeMaterialsResolution};
+pub use media::*;
 pub use pocket::NativePocketObserver;
 pub use product_archive::{ArchiveFile, archive_files};
 pub use product_source::{ProductSource, product_source};
@@ -112,6 +114,8 @@ pub struct NativeCoreStorageKeyDescription {
 	pub kind: String,
 	/// Product identifier or manifest label owning the slot, if any.
 	pub product_id: Option<String>,
+	/// The exact permission slot, not a decision or information on current authority.
+	pub permission_request: Option<crate::platform::PermissionAuthorizationRequest>,
 }
 
 /// Describe exactly one encoded storage key without duplicating SCALE in hosts.
@@ -129,6 +133,7 @@ pub fn native_describe_core_storage_key(
 			CoreStorageKeyOwner::Product(product_id) => product_id.into(),
 			CoreStorageKeyOwner::ProductLabel(label) => label,
 		}),
+		permission_request: description.permission_request,
 	})
 }
 
@@ -136,6 +141,22 @@ pub fn native_describe_core_storage_key(
 // The caller owns namespace separation from the unrelated 0.33 slots at these
 // legacy tags. MainPurseCoinage still uses tag 13 and needs no translation.
 const CHAT_STORAGE_TAGS: [(u8, u8); 3] = [(23, 14), (24, 15), (25, 16)];
+
+/// Marker for the native core-storage migration of the prototype Calling tag.
+pub const MEDIA_PERMISSION_MIGRATION_KEY: &[u8] = b"media-calling-permission-tags/v033";
+
+/// Detect a pre-migration tag-6 remote permission without decoding it.
+pub fn is_retired_media_permission_key(encoded: &[u8]) -> bool {
+	use parity_scale_codec::{Compact, Decode};
+
+	let Some((&2, mut rest)) = encoded.split_first() else {
+		return false;
+	};
+	let Ok(Compact(scope_len)) = Compact::<u32>::decode(&mut rest) else {
+		return false;
+	};
+	matches!(rest.get(scope_len as usize..), Some([1, 6, ..]))
+}
 
 /// Find the deployed physical key for a complete canonical Chat key.
 #[uniffi::export]

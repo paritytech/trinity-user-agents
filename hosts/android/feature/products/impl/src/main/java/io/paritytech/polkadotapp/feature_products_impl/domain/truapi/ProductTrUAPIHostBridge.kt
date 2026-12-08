@@ -1,6 +1,16 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Log
+import android.webkit.WebView
+import androidx.core.content.ContextCompat
+import dagger.hilt.android.qualifiers.ApplicationContext
+import io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia.NativeMediaBackend
+import io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia.NativeMediaBackendFactory
+import io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia.NativeMediaConsent
+import uniffi.truapi.DevicePermissionStatus
 import androidx.core.net.toUri
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
@@ -92,6 +102,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     private val appLifecycleObserver: AppLifecycleObserver,
     private val networkStateService: NetworkStateService,
     private val dotNsTldProvider: DotNsTldProvider,
+    @param:ApplicationContext private val context: Context,
+    private val mediaFactory: NativeMediaBackendFactory,
     private val hostLocale: TrUAPIHostLocale,
     private val permissionRepository: Lazy<ProductPermissionRepository>,
     private val permissionChanges: PermissionAuthorizationChanges,
@@ -128,6 +140,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     private val cachedLocale = AtomicReference<HostLocaleSubscribeItem>()
     private var localeJob: Job? = null
     private var permissionChangesJob: Job? = null
+
+    private var mediaBackend: NativeMediaBackend? = null
 
     init {
         // Tear the execution down with the owning scope: otherwise a closed
@@ -216,7 +230,22 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         }
 
         override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
-            confirmationLauncher.decide(review, requesterFallback = callingProductId)
+            if (review is UserConfirmationReview.Calling) {
+                review.v1.productId == callingProductId &&
+                    NativeMediaConsent.calling(context, callingProductId.value)
+            } else {
+                confirmationLauncher.decide(review, requesterFallback = callingProductId)
+            }
+
+        override suspend fun devicePermissionStatus(request: HostDevicePermissionRequest): DevicePermissionStatus {
+            val permission = when (request) {
+                HostDevicePermissionRequest.CAMERA -> Manifest.permission.CAMERA
+                HostDevicePermissionRequest.MICROPHONE -> Manifest.permission.RECORD_AUDIO
+                else -> return DevicePermissionStatus.NOT_APPLICABLE
+            }
+            return if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED)
+                DevicePermissionStatus.GRANTED else DevicePermissionStatus.NOT_DETERMINED
+        }
 
         override suspend fun confirmPermission(review: UserConfirmationReview): TrUAPIPermissionDecision =
             confirmationLauncher.decidePermission(review, requesterFallback = callingProductId)
@@ -240,8 +269,10 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         override suspend fun remotePermission(
             product: ProductExecutionConfig,
             request: RemotePermission,
-        ): TrUAPIPermissionDecision =
-            when (request) {
+        ): TrUAPIPermissionDecision {
+            return when (request) {
+                // Calling consent requires the core's typed network/account review.
+                RemotePermission.Calling, RemotePermission.WebRtc -> return TrUAPIPermissionDecision.DENY
                 RemotePermission.BalanceAccess -> hostApiInteractor.requestBalanceAccessDecision(callingProductId)
                 is RemotePermission.NftPurseRead ->
                     hostApiInteractor.requestNftPurseReadDecision(callingProductId, request.owner.productId)
@@ -249,6 +280,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             }
                 .getOrElse { throw it }
                 .toNative()
+        }
 
         /**
          * Answered from the same snapshot [chainConnect] dials rather than the
@@ -316,10 +348,13 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             permissionRepository.get().getAllByProduct(productId)
             cachedChains.set(chains)
             cachedLocale.set(hostLocale.current())
+            val media = mediaFactory.create(productId)
+            mediaBackend = media
             val opened = runtime.openProductExecution(
                 bridge = buildBridge(productId, navigationPolicy, card),
                 configuration = ProductExecutionConfig(productId, kind),
                 chat = chat,
+                media = media,
                 game = gameBridge(productId),
             )
             execution = opened
@@ -383,6 +418,28 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         execution?.notifyThemeChanged(theme)
     }
 
+    fun viewportChanged() {
+        mediaBackend?.viewportChanged()
+    }
+
+    /** Composites native media over [webView]; register through `addWebViewSetup` so a replacement WebView is attached too. */
+    fun attachMediaView(webView: WebView) {
+        mediaBackend?.attach(webView)
+    }
+
+    /** Fails media closed after the product's renderer died, leaving the execution to the WebView replacement. */
+    fun releaseMedia() {
+        mediaBackend?.close()
+        mediaBackend = null
+    }
+
+    /** Settings use the same callbacks/storage and process runtime, without a second backend. */
+    fun openPermissionExecution(runtime: TrUAPIHostRuntime, productId: ProductId): TrUAPIProductExecution =
+        runtime.openProductExecution(
+            buildBridge(productId, NavigationPolicy.DeeplinkNavigation { error("Navigation unavailable in permission settings") }),
+            ProductExecutionConfig(productId, ExecutableKind.APP),
+        )
+
     /**
      * Tears down the execution and its chain connections; the shared runtime
      * stays up for other products. Idempotent. Detaches the provider before
@@ -390,6 +447,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
      * being disposed.
      */
     fun stop() {
+        releaseMedia()
         val opened = execution ?: return
         execution = null
         permissionChangesJob?.cancel()
@@ -472,6 +530,7 @@ private fun RemotePermission.toRemoteAccessRequest(): RemotePermissionRequest = 
     RemotePermission.PreimageSubmit -> RemotePermissionRequest.PreimageSubmit
     RemotePermission.StatementSubmit -> RemotePermissionRequest.StatementSubmit
     is RemotePermission.JamPeers -> RemotePermissionRequest.JamPeers(genesis.toHexString(withPrefix = true))
+    RemotePermission.Calling -> error("Calling requires a scoped core review")
     RemotePermission.BalanceAccess -> error("balance access has its own prompt")
     is RemotePermission.NftPurseRead -> error("NFT purse reads have their own prompt")
 }

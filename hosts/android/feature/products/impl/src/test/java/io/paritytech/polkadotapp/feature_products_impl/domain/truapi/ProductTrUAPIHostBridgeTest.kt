@@ -81,6 +81,11 @@ class ProductTrUAPIHostBridgeTest {
             coEvery { current() } returns HostLocaleSubscribeItem("en-US", "UTC")
             every { updates } returns emptyFlow()
         },
+        context = mock(android.content.Context::class.java),
+        mediaFactory = mock(io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia.NativeMediaBackendFactory::class.java).also {
+            org.mockito.Mockito.`when`(it.create(ProductId.parse("game.dot").getOrThrow()))
+                .thenReturn(mock(io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia.NativeMediaBackend::class.java))
+        },
         permissionRepository = Lazy { mockk(relaxed = true) },
         permissionChanges = PermissionAuthorizationChanges(),
         productGameReminder = gameReminder,

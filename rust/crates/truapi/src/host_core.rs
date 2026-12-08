@@ -22,6 +22,7 @@ use crate::platform::{
 	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
 	CoinageWalletHost,
 	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
+	MediaPlatform,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
 	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, TopUpPlatform,
 	ProfilePlatform,
@@ -351,6 +352,11 @@ impl<Role> HostRuntime<Role> {
 }
 
 impl<Role: HostRole> HostRuntime<Role> {
+	/// Install the complete Media backend once, before serving products.
+	pub fn set_media_platform(&self, platform: Arc<dyn MediaPlatform>) -> bool {
+		self.services.install_media_platform(platform)
+	}
+
 	/// Keep preimage submissions in the core instead of the Bulletin chain.
 	///
 	/// For test hosts only, with the `test-host` feature enabled.
@@ -463,6 +469,16 @@ impl<Role: HostRole> HostRuntime<Role> {
 			.map_err(ring_vrf_admin_error)
 	}
 
+    /// Resolve the current immutable Calling slot for trusted host settings.
+    pub async fn calling_permission_authorization_request(
+        &self,
+        product_id: &ProductId,
+    ) -> Result<PermissionAuthorizationRequest, v01::GenericError> {
+        self.product_admin(product_context(product_id))
+            .calling_permission_authorization_request()
+            .await
+    }
+
 	/// Read a stored permission authorization status for a product without prompting.
 	///
 	/// A device capability also resolves the host application's OS gate, so an
@@ -507,6 +523,17 @@ impl<Role: HostRole> HostRuntime<Role> {
 			.set_permission_authorization_status(request, status)
 			.await
 	}
+
+    /// Re-read a product's stored authorization after another core changes it.
+    pub async fn refresh_permission_authorization(
+        &self,
+        product_id: &ProductId,
+        request: PermissionAuthorizationRequest,
+    ) -> Result<(), v01::GenericError> {
+        self.product_admin(product_context(product_id))
+            .refresh_permission_authorization(request)
+            .await
+    }
 }
 
 impl HostRuntime<PairingHost> {
@@ -1772,6 +1799,7 @@ pub struct ConnectionAdapters {
 	pub renderer_failures:
 		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
+	pub media_platform: Option<Arc<dyn MediaPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
 	pub scanner_platform: Option<Arc<dyn ScannerPlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -1792,6 +1820,7 @@ impl ConnectionAdapters {
 			renderer: Arc::new(ActionChannel::renderer()),
 			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
 			pocket_platform: services.pocket_platform(),
+			media_platform: services.media_platform(),
 			expanded_card: None,
 			game_platform: services.game_platform(),
 			scanner_platform: services.scanner_platform(),
@@ -1851,6 +1880,13 @@ impl HostAdmin {
 		self.host_session.disconnect().await;
 	}
 
+    /// Resolve Calling's authority-derived scope without prompting or opening Media.
+    pub async fn calling_permission_authorization_request(
+        &self,
+    ) -> Result<PermissionAuthorizationRequest, v01::GenericError> {
+        self.product_runtime.calling_permission_authorization_request().await
+    }
+
 	/// Read a stored permission authorization status without prompting.
 	///
 	/// A device capability also resolves the host application's OS gate, so an
@@ -1889,6 +1925,14 @@ impl HostAdmin {
 	) -> Result<(), v01::GenericError> {
 		self.product_runtime.set_permission_authorization_status(request, status).await
 	}
+
+    /// Re-read stored product authorization without prompting or writing.
+    pub async fn refresh_permission_authorization(
+        &self,
+        request: PermissionAuthorizationRequest,
+    ) -> Result<(), v01::GenericError> {
+        self.product_runtime.connection().refresh_permission_authorization(request).await
+    }
 }
 
 #[async_trait::async_trait]
@@ -1919,6 +1963,13 @@ impl CoreAdmin for HostAdmin {
 	) -> Result<(), v01::GenericError> {
 		HostAdmin::set_permission_authorization_status(self, request, status).await
 	}
+
+    async fn refresh_permission_authorization(
+        &self,
+        request: PermissionAuthorizationRequest,
+    ) -> Result<(), v01::GenericError> {
+        HostAdmin::refresh_permission_authorization(self, request).await
+    }
 
 	async fn get_session_chat_identity_key(&self) -> Result<Option<[u8; 32]>, v01::GenericError> {
 		Ok(self
@@ -2002,6 +2053,18 @@ impl ProductRuntimeControl {
 		}
 		Ok(&self.connection)
 	}
+
+
+    /// Re-read this connection's stored authorization without starting Media.
+    pub async fn refresh_permission_authorization(
+        &self,
+        request: PermissionAuthorizationRequest,
+    ) -> Result<(), v01::GenericError> {
+        self.connection()
+            .map_err(|_| v01::GenericError { reason: "Product runtime is closed".into() })?
+            .refresh_permission_authorization(request)
+            .await
+    }
 
 	/// Publish one host-authored Chat action into this connection's action
 	/// stream, buffering it until the product subscribes.
@@ -2335,6 +2398,11 @@ impl ProductRuntime {
 		}
 	}
 
+    /// Trusted connection identity for binding host-only adapters.
+    pub fn runtime_id(&self) -> u64 {
+        self.admin.product_runtime.connection().runtime_id()
+    }
+
 	/// Push one SCALE-encoded protocol frame into the dispatcher.
 	///
 	/// Calls after [`Self::dispose`] are ignored and return `Ok(())` without
@@ -2411,6 +2479,13 @@ impl ProductRuntime {
 		self.admin.disconnect_session().await;
 	}
 
+    /// Resolve Calling's authority-derived scope without prompting or opening Media.
+    pub async fn calling_permission_authorization_request(
+        &self,
+    ) -> Result<PermissionAuthorizationRequest, v01::GenericError> {
+        self.admin.calling_permission_authorization_request().await
+    }
+
 	/// Read a stored permission authorization status without prompting.
 	///
 	/// A device capability also resolves the host application's OS gate, so an
@@ -2438,7 +2513,7 @@ impl ProductRuntime {
 	}
 
 	/// Update a stored permission authorization status. `NotDetermined`
-	/// clears the stored value so the next product request prompts again.
+    /// resets the decision so the next product request prompts again.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.set_permission_authorization_status"))]
 	pub async fn set_permission_authorization_status(
 		&self,
@@ -2447,6 +2522,14 @@ impl ProductRuntime {
 	) -> Result<(), v01::GenericError> {
 		self.admin.set_permission_authorization_status(request, status).await
 	}
+
+    /// Re-read stored authorization after a host-private storage notification.
+    pub async fn refresh_permission_authorization(
+        &self,
+        request: PermissionAuthorizationRequest,
+    ) -> Result<(), v01::GenericError> {
+        self.control().refresh_permission_authorization(request).await
+    }
 
 	/// Install a dev-only [`DebugSink`] that observes every product frame in
 	/// both directions for `channel_id`. Absent by default and inert in
@@ -2467,7 +2550,8 @@ impl ProductRuntime {
 	/// futures, cancels active subscriptions, and closes the connection’s JAM peers.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.dispose"))]
 	pub fn dispose(&self) {
-		// Aborting under the lock can wake code that re-enters disposal.
+        // Fence Media before transport disposal or in-flight dispatch abortion.
+        self.admin.product_runtime.connection().close_media();
 		if self.disposed.load(Ordering::Acquire) {
 			return;
 		}
