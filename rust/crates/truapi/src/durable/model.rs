@@ -283,6 +283,26 @@ pub struct DurableTxEntry {
 	pub plan: Option<SubmissionPlan>,
 }
 
+/// The blocks a transaction awaiting a verdict can still be searched in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AwaitingWindow {
+	/// Ledger id.
+	pub id: DurableTxId,
+	/// The domain that registered it.
+	pub domain: DomainId,
+	/// The window of its attempt's era.
+	pub window: Window,
+	/// The last block already searched, as [`DurableTxEntry::scanned_to`].
+	pub scanned_to: Option<u64>,
+}
+
+impl AwaitingWindow {
+	/// The first block the search still has to read.
+	pub fn next_unread(&self) -> u64 {
+		self.scanned_to.map_or(self.window.birth, |scanned| scanned + 1)
+	}
+}
+
 /// A transaction waiting for its policy to build an attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeferredDurableTx {

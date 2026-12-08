@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
 	Spawner,
-	chain::{AccountNonces, HashAndNumber, WatchedStorage},
+	chain::{AccountNonces, ChainHeads, HashAndNumber, WatchedStorage},
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	platform::{ChainProvider, ExtrinsicVersionHost},
 };
@@ -25,7 +25,9 @@ mod tests;
 
 /// What [`ExtrinsicService`] reads from the chain and the host.
 pub struct ExtrinsicServiceDeps {
-	/// The runtime at the finalized head.
+	/// The finalized head an extrinsic is born at.
+	pub heads: Arc<dyn ChainHeads>,
+	/// The runtime at the birth block.
 	pub storage: Arc<dyn WatchedStorage>,
 	/// The signer's next nonce.
 	pub nonces: Arc<dyn AccountNonces>,
@@ -36,6 +38,7 @@ pub struct ExtrinsicServiceDeps {
 /// Builds signed or authorized extrinsics born at a chain's finalized head,
 /// or at the block a cached runtime was read at. It does not submit them.
 pub struct ExtrinsicService {
+	heads: Arc<dyn ChainHeads>,
 	storage: Arc<dyn WatchedStorage>,
 	nonces: Arc<dyn AccountNonces>,
 	versions: Arc<VersionMapCache>,
@@ -51,9 +54,9 @@ struct CachedRuntime {
 impl ExtrinsicService {
 	/// A service over `deps`.
 	pub fn new(deps: ExtrinsicServiceDeps) -> Self {
-		let ExtrinsicServiceDeps { storage, nonces, versions } = deps;
+		let ExtrinsicServiceDeps { heads, storage, nonces, versions } = deps;
 		let versions = Arc::new(VersionMapCache::new(versions));
-		Self { storage, nonces, versions, cached_runtime: None }
+		Self { heads, storage, nonces, versions, cached_runtime: None }
 	}
 
 	/// A service that reaches chains through `provider`, for programs that
@@ -71,6 +74,7 @@ impl ExtrinsicService {
 	/// connections.
 	pub fn over_chain(chain: ChainRuntime, versions: Arc<dyn ExtrinsicVersionHost>) -> Self {
 		Self::new(ExtrinsicServiceDeps {
+			heads: Arc::new(chain.clone()),
 			storage: Arc::new(chain.clone()),
 			nonces: Arc::new(chain),
 			versions,
@@ -95,6 +99,7 @@ impl ExtrinsicService {
 		let client = self.storage.client_at(genesis, block).await?;
 		let cached_runtime = CachedRuntime { genesis, runtime: runtime_at(&client) };
 		Ok(Self {
+			heads: self.heads.clone(),
 			storage: self.storage.clone(),
 			nonces: self.nonces.clone(),
 			versions: self.versions.clone(),
@@ -126,7 +131,8 @@ impl BuildSource for ExtrinsicService {
 		if let Some(runtime) = self.cached_runtime_of(genesis) {
 			return Ok(runtime);
 		}
-		let client = self.storage.client_at_finalized_head(genesis).await?;
+		let finalized = self.heads.finalized_block(genesis).await?;
+		let client = self.storage.client_at(genesis, finalized).await?;
 		Ok(runtime_at(&client))
 	}
 
@@ -143,5 +149,16 @@ impl BuildSource for ExtrinsicService {
 		account: AccountId32,
 	) -> Result<u64, ExtrinsicBuildError> {
 		Ok(self.nonces.next_nonce(genesis, &account).await?)
+	}
+
+	fn note_signed(
+		&self,
+		genesis: H256,
+		account: &AccountId32,
+		nonce: u64,
+		hash: H256,
+		death: u64,
+	) {
+		self.nonces.note_signed(genesis, account, nonce, hash, death);
 	}
 }

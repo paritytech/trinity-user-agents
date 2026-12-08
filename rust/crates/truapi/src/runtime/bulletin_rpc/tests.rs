@@ -160,10 +160,9 @@ mod orchestration {
 	};
 	use subxt::{
 		config::DefaultExtrinsicParamsBuilder,
-		utils::{Era, H256},
+		utils::{AccountId32, Era, H256},
 	};
 
-	const FOLLOW_ID: &str = "bulletin-follow";
 	const BLOCK_HASH: &str = "0x1111111111111111111111111111111111111111111111111111111111111111";
 	const INCLUDED_HASH: &str =
 		"0x2222222222222222222222222222222222222222222222222222222222222222";
@@ -196,9 +195,15 @@ mod orchestration {
 		stall_headers: bool,
 		replayed_finalized_blocks: usize,
 		replay_header_delay: Option<Duration>,
-		legacy_finalized_block: Option<usize>,
+		/// The block the follow the build reads from reports finalized, ahead
+		/// of what the submission client's follow has seen.
+		build_finalized_block: Option<usize>,
 		last_transaction: Option<String>,
 		omit_transaction_from_next_body: bool,
+		/// The follows the node holds open. Every one hears of every block.
+		follows: Vec<String>,
+		/// Follows opened so far. The newest is `bulletin-follow-<count>`.
+		follow_count: usize,
 	}
 
 	struct BulletinScriptedProvider {
@@ -231,9 +236,11 @@ mod orchestration {
 					stall_headers,
 					replayed_finalized_blocks: 0,
 					replay_header_delay: None,
-					legacy_finalized_block: None,
+					build_finalized_block: None,
 					last_transaction: None,
 					omit_transaction_from_next_body: false,
+					follows: Vec::new(),
+					follow_count: 0,
 				})),
 				sent: Arc::new(Mutex::new(Vec::new())),
 				sender: Arc::new(Mutex::new(Some(sender))),
@@ -264,16 +271,17 @@ mod orchestration {
 			self
 		}
 
-		/// The build reads block `count` as finalized while the best-block
-		/// stream still stands on the first block: the `count` blocks it
-		/// announces have headers that answer only after `delay`.
+		/// The build reads block `count` as finalized, on the follow opened
+		/// after the submission client's, while the best-block stream still
+		/// stands on the first block: the `count` blocks it announces have
+		/// headers that answer only after `delay`.
 		fn with_finalized_ahead_of_best(self, count: usize, delay: Duration) -> Self {
 			{
 				let mut state = self.state.lock().unwrap();
 				state.next_best_block = count;
 				state.current_best_hash = scripted_block_hash(count);
 				state.replay_header_delay = Some(delay);
-				state.legacy_finalized_block = Some(count);
+				state.build_finalized_block = Some(count);
 			}
 			self
 		}
@@ -434,19 +442,30 @@ mod orchestration {
 		let method = request["method"].as_str().unwrap();
 		let response =
 			|result: JsonValue| json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
-		let follow_event = |result: JsonValue| {
+		let event_on = |follow: &str, result: JsonValue| {
 			json!({
 				"jsonrpc": "2.0",
 				"method": "chainHead_v1_followEvent",
-				"params": {"subscription": FOLLOW_ID, "result": result}
+				"params": {"subscription": follow, "result": result}
 			})
 			.to_string()
+		};
+		// The follow a chainHead request names, which hears of its operation.
+		let asking = request["params"][0].as_str().unwrap_or_default().to_string();
+		let follow_event = |result: JsonValue| event_on(&asking, result);
+		let follows = state.follows.clone();
+		let to_every_follow = |result: JsonValue| -> Vec<String> {
+			follows.iter().map(|follow| event_on(follow, result.clone())).collect()
 		};
 
 		match method {
 			"chainHead_v1_follow" => {
+				state.follow_count += 1;
+				let follow = format!("bulletin-follow-{}", state.follow_count);
+				state.follows.push(follow.clone());
+				let follow_event = |result: JsonValue| event_on(&follow, result);
 				let mut frames = vec![
-					response(json!(FOLLOW_ID)),
+					response(json!(follow)),
 					follow_event(json!({
 						"event": "initialized",
 						"finalizedBlockHashes": std::iter::once(BLOCK_HASH.to_string())
@@ -467,6 +486,17 @@ mod orchestration {
 				frames.push(follow_event(json!({
 					"event": "bestBlockChanged", "bestBlockHash": state.current_best_hash
 				})));
+				// The submission client follows first, the build second.
+				if let Some(finalized) = state.build_finalized_block &&
+					state.follow_count == 2
+				{
+					frames.push(follow_event(json!({
+						"event": "finalized",
+						"finalizedBlockHashes":
+							(1..=finalized).map(scripted_block_hash).collect::<Vec<_>>(),
+						"prunedBlockHashes": []
+					})));
+				}
 				frames
 			},
 			"chainHead_v1_header" if state.stall_headers => Vec::new(),
@@ -492,7 +522,7 @@ mod orchestration {
 				let output = if runtime_method == "AccountNonceApi_account_nonce" &&
 					request["params"][1] != BLOCK_HASH
 				{
-					7u32.encode()
+					u32::try_from(POOL_NONCE).unwrap().encode()
 				} else {
 					runtime_call_output(runtime_method, validation_outcome)
 				};
@@ -511,13 +541,13 @@ mod orchestration {
 					let block_hash = scripted_block_hash(state.next_best_block);
 					let parent_block_hash =
 						std::mem::replace(&mut state.current_best_hash, block_hash.clone());
-					frames.push(follow_event(json!({
+					frames.extend(to_every_follow(json!({
 						"event": "newBlock",
 						"blockHash": block_hash,
 						"parentBlockHash": parent_block_hash,
 						"newRuntime": null
 					})));
-					frames.push(follow_event(json!({
+					frames.extend(to_every_follow(json!({
 						"event": "bestBlockChanged",
 						"bestBlockHash": block_hash
 					})));
@@ -560,10 +590,10 @@ mod orchestration {
 						if matches!(outcome, TransactionOutcome::FollowStopWithMissingBody) {
 							state.omit_transaction_from_next_body = true;
 						}
-						return vec![
-							response(json!(subscription_id)),
-							follow_event(json!({"event": "stop"})),
-						];
+						state.follows.clear();
+						let mut frames = vec![response(json!(subscription_id))];
+						frames.extend(to_every_follow(json!({"event": "stop"})));
+						return frames;
 					},
 				};
 				vec![
@@ -612,7 +642,6 @@ mod orchestration {
 					})),
 				]
 			},
-			"chain_getFinalizedHead" => vec![response(json!(legacy_finalized_hash(state)))],
 			"chain_getHeader" => {
 				vec![response(legacy_header(request["params"][0].as_str().unwrap()))]
 			},
@@ -621,8 +650,11 @@ mod orchestration {
 				let output = runtime_call_output(runtime_method, ValidationOutcome::Valid);
 				vec![response(json!(format!("0x{}", hex::encode(output))))]
 			},
-			"system_accountNextIndex" => vec![response(json!(POOL_NONCE))],
-			"chainHead_v1_unpin" | "chainHead_v1_unfollow" | "transactionWatch_v1_unwatch" => {
+			"chainHead_v1_unfollow" => {
+				state.follows.retain(|follow| *follow != asking);
+				vec![response(JsonValue::Null)]
+			},
+			"chainHead_v1_unpin" | "transactionWatch_v1_unwatch" => {
 				vec![response(JsonValue::Null)]
 			},
 			other => {
@@ -653,19 +685,8 @@ mod orchestration {
 		format!("0x{}", hex::encode(bytes))
 	}
 
-	/// The nonce `system_accountNextIndex` answers.
+	/// The nonce the chain answers above its first block.
 	const POOL_NONCE: u64 = 7;
-
-	/// The newest finalized block the follow subscription announces.
-	fn legacy_finalized_hash(state: &ScriptedState) -> String {
-		if let Some(block) = state.legacy_finalized_block {
-			return scripted_block_hash(block);
-		}
-		match state.replayed_finalized_blocks {
-			0 => BLOCK_HASH.to_string(),
-			newest => scripted_block_hash(newest),
-		}
-	}
 
 	/// A header in the legacy JSON form, numbered as `encoded_header` numbers it.
 	fn legacy_header(hash: &str) -> JsonValue {
@@ -809,7 +830,7 @@ mod orchestration {
 		assert_eq!(nonce, POOL_NONCE);
 		assert!(store_signature_verifies_at(&transaction, value, finalized_hash));
 		assert!(!store_signature_verifies_at(&transaction, value, best_hash));
-		assert_eq!(provider.method_count("system_accountNextIndex"), 1);
+		assert_eq!(provider.runtime_call_count("AccountNonceApi_account_nonce"), 1);
 		assert_eq!(
 			provider.runtime_call_blocks("TaggedTransactionQueue_validate_transaction"),
 			vec![best_hash]
@@ -836,7 +857,7 @@ mod orchestration {
 		let transactions = provider.submitted_transactions();
 		let transaction = hex::decode(transactions[0].trim_start_matches("0x")).unwrap();
 		assert!(store_signature_verifies_at(&transaction, value, finalized_hash));
-		assert_eq!(provider.method_count("system_accountNextIndex"), 1);
+		assert_eq!(provider.runtime_call_count("AccountNonceApi_account_nonce"), 1);
 		assert_eq!(
 			provider.runtime_call_blocks("TaggedTransactionQueue_validate_transaction"),
 			vec![finalized_hash]
@@ -1037,6 +1058,46 @@ mod orchestration {
 		assert_eq!(provider.method_count("transactionWatch_v1_submitAndWatch"), 2);
 	}
 
+	/// A transaction whose every watch failed is one nothing says the node
+	/// holds, so its nonce is not kept from the next build.
+	#[test]
+	fn submit_preimage_does_not_hold_the_nonce_of_a_transaction_whose_watch_failed() {
+		let provider = Arc::new(BulletinScriptedProvider::new([
+			TransactionOutcome::FollowStopWithMissingBody,
+			TransactionOutcome::FollowStopWithMissingBody,
+		]));
+		let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
+		let extrinsics = Arc::new(ExtrinsicService::over_chain(
+			chain.clone(),
+			Arc::new(crate::chain::V4OnlyHost),
+		));
+		let rpc = BulletinRpc::new(chain.clone(), extrinsics, [0x42; 32])
+			.with_allowance_block_wait_timeout(Duration::from_millis(25));
+
+		futures::executor::block_on(rpc.submit_preimage(
+			&CallContext::default(),
+			Instant::now() + Duration::from_secs(2),
+			&allowance_fixture(),
+			b"scripted watch that fails twice",
+		))
+		.unwrap_err();
+
+		let submitted = provider.submitted_transactions();
+		assert_eq!(submitted.len(), 2);
+		let transaction = hex::decode(submitted[0].trim_start_matches("0x")).unwrap();
+		let (account, _, tail) = split_v4(&transaction);
+		let mut extra = &tail[..];
+		Era::decode(&mut extra).unwrap();
+		let nonce = Compact::<u64>::decode(&mut extra).unwrap().0;
+		let next = chain.nonce_tracker().lock().unwrap().next_nonce(
+			H256([0x42; 32]),
+			&AccountId32(account),
+			nonce,
+			0,
+		);
+		assert_eq!(next, nonce);
+	}
+
 	#[test]
 	fn submit_preimage_does_not_infer_allowance_rejection_from_authoring_invalidity() {
 		let provider = Arc::new(BulletinScriptedProvider::new([
@@ -1098,7 +1159,10 @@ mod orchestration {
 		))
 		.unwrap_err();
 
-		std::assert_matches!(&error, BulletinSubmitError::Timeout { phase: SubmissionPhase::Connect });
+		std::assert_matches!(
+			&error,
+			BulletinSubmitError::Timeout { phase: SubmissionPhase::Connect }
+		);
 		assert_eq!(error.to_string(), "timeout: connect");
 	}
 

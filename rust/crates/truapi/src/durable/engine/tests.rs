@@ -1,3 +1,5 @@
+mod held_blocks;
+
 use futures::{StreamExt, executor::block_on};
 
 use super::*;

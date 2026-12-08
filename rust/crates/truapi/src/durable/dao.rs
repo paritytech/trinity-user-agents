@@ -18,8 +18,8 @@ pub use dependency::{
 };
 
 use super::model::{
-	DeferredDurableTx, DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxId, DurableTxState,
-	DurableTxStatus, GroupId, PolicyParams, SubmissionPlan, Window,
+	AwaitingWindow, DeferredDurableTx, DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxId,
+	DurableTxState, DurableTxStatus, GroupId, PolicyParams, SubmissionPlan, Window,
 };
 use crate::{
 	chain::{HashAndNumber, MortalExtrinsic},
@@ -323,6 +323,37 @@ pub fn observe_live_transaction_domains(
 	db: &Db,
 ) -> BoxStream<'static, Result<Vec<DomainId>, DbError>> {
 	db.observe(LIVE_TRANSACTION_DOMAINS, |stmt| stmt.query_map([], domain_from_row))
+}
+
+const AWAITING_WINDOWS: &str = "SELECT id, domain, birth_number, period, scanned_number
+    FROM durable_tx WHERE status IN ('PENDING', 'PENDING_SUCCESS') ORDER BY id";
+
+/// The window and the search cursor of every row awaiting a verdict, in
+/// registration order.
+pub fn awaiting_windows(conn: &Connection) -> Result<Vec<AwaitingWindow>, DbError> {
+	Ok(conn
+		.prepare_cached(AWAITING_WINDOWS)?
+		.query_map([], AwaitingWindow::from_row)?
+		.collect::<rusqlite::Result<_>>()?)
+}
+
+/// [`awaiting_windows`], re-read after every commit that changes it: a row
+/// that starts or stops awaiting a verdict, a new attempt, a moved cursor.
+pub fn observe_awaiting_windows(
+	db: &Db,
+) -> BoxStream<'static, Result<Vec<AwaitingWindow>, DbError>> {
+	db.observe(AWAITING_WINDOWS, |stmt| stmt.query_map([], AwaitingWindow::from_row))
+}
+
+impl AwaitingWindow {
+	fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+		Ok(Self {
+			id: DurableTxId(row.get("id")?),
+			domain: domain_from_row(row)?,
+			window: Window { birth: row.get("birth_number")?, period: row.get("period")? },
+			scanned_to: row.get("scanned_number")?,
+		})
+	}
 }
 
 impl DurableTxEntry {

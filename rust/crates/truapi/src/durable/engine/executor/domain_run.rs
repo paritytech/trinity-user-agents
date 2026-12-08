@@ -22,6 +22,7 @@ use super::{
 };
 use crate::{
 	durable::{
+		block_keeper::BlockKeeper,
 		dao,
 		engine::DurableTxEngine,
 		model::{DeferredDurableTx, DomainId, DurableTxId},
@@ -43,6 +44,7 @@ pub struct DomainRun {
 	schedule: Schedule,
 	finished: UnboundedSender<DomainId>,
 	ownership: Arc<Ownership>,
+	keeper: Arc<BlockKeeper>,
 	/// Heard only while `held` is not empty.
 	releases: Receiver<()>,
 	/// Waiting rows a round skipped because a watch owned them, kept until
@@ -75,6 +77,7 @@ impl DomainRun {
 			schedule: Schedule::default(),
 			finished,
 			ownership: engine.ownership.clone(),
+			keeper: engine.keeper.clone(),
 			releases: engine.ownership.releases(),
 			held: Vec::new(),
 		})
@@ -175,9 +178,12 @@ impl DomainRun {
 		}
 	}
 
-	/// Builds `batch` with the domain's policy.
+	/// Builds `batch` with the domain's policy. The chain's finalized blocks
+	/// are held from before the policy picks a birth block until every
+	/// attempt it built is committed, so the search of each finds its blocks.
 	async fn prepare_and_apply(&self, batch: Vec<DeferredDurableTx>) {
 		let resolved = &self.resolved;
+		let _building = self.keeper.guard(resolved.genesis).await;
 		match resolved.policy.prepare(&batch).await {
 			Ok(answers) => self.apply_all(resolved.genesis, batch, answers).await,
 			Err(error) => {

@@ -35,8 +35,9 @@ pub trait ChainHeads: Send + Sync {
 
 	/// A fresh stream of the finalized and best blocks the node announces,
 	/// starting with the current ones. Finalized blocks it skips are not
-	/// filled in. An error is reported as an item and later heads still
-	/// follow; the stream ends when both of the node's subscriptions end.
+	/// filled in. Opening it fails when the chain cannot be followed, and the
+	/// stream ends when the node stops announcing heads and cannot be
+	/// followed again.
 	async fn head_events(
 		&self,
 		genesis: H256,

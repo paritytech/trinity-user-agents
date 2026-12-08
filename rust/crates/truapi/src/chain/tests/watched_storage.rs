@@ -10,8 +10,8 @@ use serde_json::json;
 use sp_crypto_hashing::twox_128;
 
 use super::{
-	BEST_SUBSCRIPTION, FINALIZED_SUBSCRIPTION, GENESIS, Node, TIMEOUT, head_notification,
-	method_count, serve, storage_notification, wait_for_subscriptions,
+	GENESIS, Node, TIMEOUT, announce, best_event, finalized_event, method_count, serve,
+	storage_notification,
 };
 use crate::{
 	chain::{RawStorageChanges, WatchedHead, WatchedStorage},
@@ -30,8 +30,8 @@ fn last_runtime_upgrade_key() -> Vec<u8> {
 	[twox_128(b"System"), twox_128(b"LastRuntimeUpgrade")].concat()
 }
 
-/// Polls `changes` on a thread, since the node only announces heads after the
-/// subscriptions are open, and hands each item over as it arrives.
+/// Polls `changes` on a thread, since the node announces heads while the
+/// test goes on, and hands each item over as it arrives.
 fn forward_on_thread(
 	mut changes: BoxStream<'static, Result<RawStorageChanges, RuntimeFailure>>,
 ) -> ReceivedRawChanges {
@@ -55,30 +55,20 @@ fn start_watch(chain: &ChainRuntime, head: WatchedHead, keys: &[&[u8]]) -> Recei
 	forward_on_thread(changes)
 }
 
-/// Starts a finalized watch of `keys` and waits until its head subscriptions
-/// are open.
+/// Starts a finalized watch of `keys` and takes its first item, the read at
+/// the finalized head the watch opens on.
 fn start_finalized_watch(
-	provider: &ScriptedProvider,
 	chain: &ChainRuntime,
 	keys: &[&[u8]],
-) -> ReceivedRawChanges {
+) -> (ReceivedRawChanges, RawStorageChanges) {
 	let received = start_watch(chain, WatchedHead::Finalized, keys);
-	wait_for_subscriptions(provider);
-	received
+	let first = next_item_within_timeout(&received).unwrap();
+	(received, first)
 }
 
-fn announce_head(
-	node: &Arc<Mutex<Node>>,
-	provider: &ScriptedProvider,
-	subscription: &str,
-	number: u64,
-) {
-	let header = node.lock().unwrap().headers
-		[usize::try_from(number).expect("block number fits in usize")]
-	.clone();
-	notification_sender(provider)
-		.unbounded_send(head_notification(subscription, &header))
-		.unwrap();
+/// The node finalizes the block at `number` and tells every follow.
+fn announce_finalized(node: &Arc<Mutex<Node>>, provider: &ScriptedProvider, number: u64) {
+	announce(node, provider, finalized_event(node, number));
 }
 
 /// Pushes a `state_storage` notification at block `number` naming `changes`.
@@ -148,17 +138,22 @@ fn next_item_within_timeout(
 #[test]
 fn each_finalized_head_reads_every_watched_key_in_one_call() {
 	let mut node = Node::new(3, 5);
-	store_values_at_block(&mut node, 4, &[(WATCHED, b"one")]);
-	let at = node.block(4);
+	store_values_at_block(&mut node, 3, &[(WATCHED, b"one")]);
+	store_values_at_block(&mut node, 4, &[(WATCHED, b"two")]);
+	let (opened_at, at) = (node.block(3), node.block(4));
 	let (node, provider, chain) = serve(node);
-	let received = start_finalized_watch(&provider, &chain, &[WATCHED, OTHER]);
+	let (received, first) = start_finalized_watch(&chain, &[WATCHED, OTHER]);
+	let first_reads = method_count(&provider, "state_queryStorageAt");
 
-	announce_head(&node, &provider, FINALIZED_SUBSCRIPTION, 4);
+	announce_finalized(&node, &provider, 4);
 	let changes = next_item_within_timeout(&received).unwrap();
 
+	assert_eq!(first.at, opened_at);
+	assert_eq!(first.value, vec![(0, Some(b"one".to_vec())), (1, None)]);
+	assert_eq!(first_reads, 1);
 	assert_eq!(changes.at, at);
-	assert_eq!(changes.value, vec![(0, Some(b"one".to_vec())), (1, None)]);
-	assert_eq!(method_count(&provider, "state_queryStorageAt"), 1);
+	assert_eq!(changes.value, vec![(0, Some(b"two".to_vec()))]);
+	assert_eq!(method_count(&provider, "state_queryStorageAt"), 2);
 }
 
 #[test]
@@ -168,13 +163,13 @@ fn a_finalized_watch_does_not_read_at_best_heads() {
 	store_values_at_block(&mut node, 5, &[(WATCHED, b"best")]);
 	let at = node.block(4);
 	let (node, provider, chain) = serve(node);
-	let received = start_finalized_watch(&provider, &chain, &[WATCHED]);
+	let (received, _) = start_finalized_watch(&chain, &[WATCHED]);
 
-	announce_head(&node, &provider, BEST_SUBSCRIPTION, 5);
+	announce(&node, &provider, best_event(&node, 5));
 	// Long enough for a wrongly accepted best head to be read before the
 	// finalized one arrives, so the two cannot collapse into one read.
 	std::thread::sleep(core::time::Duration::from_millis(200));
-	announce_head(&node, &provider, FINALIZED_SUBSCRIPTION, 4);
+	announce_finalized(&node, &provider, 4);
 	let changes = next_item_within_timeout(&received).unwrap();
 
 	assert_eq!(changes.at, at);
@@ -187,13 +182,14 @@ fn a_finalized_watch_fetches_metadata_again_only_after_a_runtime_upgrade() {
 	// counting them counts the fetches.
 	let upgrade = last_runtime_upgrade_key();
 	let mut node = Node::new(3, 7);
+	store_values_at_block(&mut node, 3, &[(&upgrade, b"spec 1")]);
 	store_values_at_block(&mut node, 4, &[(&upgrade, b"spec 1"), (WATCHED, b"a")]);
 	store_values_at_block(&mut node, 5, &[(&upgrade, b"spec 1"), (WATCHED, b"b")]);
 	store_values_at_block(&mut node, 6, &[(&upgrade, b"spec 2"), (WATCHED, b"c")]);
 	let (node, provider, chain) = serve(node);
-	let received = start_finalized_watch(&provider, &chain, &[WATCHED]);
+	let (received, _) = start_finalized_watch(&chain, &[WATCHED]);
 	let fetches_after = |number: u64| {
-		announce_head(&node, &provider, FINALIZED_SUBSCRIPTION, number);
+		announce_finalized(&node, &provider, number);
 		next_item_within_timeout(&received).unwrap();
 		method_count(&provider, "Core_version")
 	};
@@ -208,10 +204,9 @@ fn a_finalized_watch_fetches_metadata_again_only_after_a_runtime_upgrade() {
 fn a_key_the_node_leaves_out_is_an_error_rather_than_an_absent_value() {
 	let mut node = Node::new(3, 5);
 	node.unanswered_keys.insert(OTHER.to_vec());
-	let (node, provider, chain) = serve(node);
-	let received = start_finalized_watch(&provider, &chain, &[WATCHED, OTHER]);
+	let (_node, _provider, chain) = serve(node);
+	let received = start_watch(&chain, WatchedHead::Finalized, &[WATCHED, OTHER]);
 
-	announce_head(&node, &provider, FINALIZED_SUBSCRIPTION, 4);
 	let error = next_item_within_timeout(&received).unwrap_err();
 
 	let key = hex::encode(OTHER);
@@ -350,23 +345,24 @@ fn a_best_watch_reports_a_change_again_after_its_read_failed() {
 
 #[test]
 fn a_finalized_watch_reads_over_a_new_connection_after_the_old_one_closes() {
-	// The head subscriptions reconnect on their own. If reads kept using the
-	// closed connection, every read after the drop would fail.
+	// The hub follows the chain again on a new connection. If reads kept
+	// using the closed connection, every read after the drop would fail.
 	let mut node = Node::new(3, 7);
 	store_values_at_block(&mut node, 4, &[(WATCHED, b"one")]);
 	store_values_at_block(&mut node, 5, &[(WATCHED, b"two")]);
 	let (node, provider, chain) = serve(node);
-	let received = start_finalized_watch(&provider, &chain, &[WATCHED]);
-	announce_head(&node, &provider, FINALIZED_SUBSCRIPTION, 4);
+	let (received, _) = start_finalized_watch(&chain, &[WATCHED]);
+	announce_finalized(&node, &provider, 4);
 	next_item_within_timeout(&received).unwrap();
 
 	close_first_connection(&provider);
-	wait_for_second(&provider, "chain_subscribeFinalizedHeads");
-	let header = node.lock().unwrap().headers[5].clone();
-	later_notification_sender(&provider, 0)
-		.expect("a second connection")
-		.unbounded_send(head_notification(FINALIZED_SUBSCRIPTION, &header))
-		.unwrap();
+	wait_for_second(&provider, "chainHead_v1_follow");
+	let finalized = finalized_event(&node, 5);
+	let frames = node.lock().unwrap().announce(finalized);
+	let second_connection = later_notification_sender(&provider, 0).expect("a second connection");
+	for frame in frames {
+		second_connection.unbounded_send(frame).unwrap();
+	}
 	let changes = next_change_within_timeout(&received);
 
 	let at = node.lock().unwrap().block(5);

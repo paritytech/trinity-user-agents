@@ -11,6 +11,7 @@
 
 #[macro_use]
 mod dao;
+mod block_keeper;
 mod engine;
 mod ladder;
 mod model;

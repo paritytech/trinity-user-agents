@@ -52,7 +52,20 @@ pub async fn assemble(
 		choose_extrinsic_version(builder.version, source, genesis, signed, &runtime.metadata)
 			.await?;
 	let nonce = choose_nonce(builder.nonce, signer, source, genesis).await?;
-	encode_extrinsic(builder, runtime, version, nonce)
+	let built = encode_extrinsic(builder, runtime, version, nonce.value)?;
+	if let Some(account) = &nonce.read_for {
+		let (hash, death) = (built.extrinsic.hash(), built.mortality.death());
+		source.note_signed(genesis, account, nonce.value, hash, death);
+	}
+	Ok(built)
+}
+
+/// The nonce a build carries.
+struct ChosenNonce {
+	value: u64,
+	/// The signer whose next nonce was read from the source, `None` for a
+	/// nonce the caller pinned or one nobody signs.
+	read_for: Option<AccountId32>,
 }
 
 /// The nonce `CheckNonce` carries: the caller's, else the signer's next index
@@ -62,14 +75,16 @@ async fn choose_nonce(
 	signer: Option<&SubstrateSigner>,
 	source: &dyn BuildSource,
 	genesis: H256,
-) -> Result<u64, ExtrinsicBuildError> {
-	if let Some(nonce) = pinned {
-		return Ok(nonce);
+) -> Result<ChosenNonce, ExtrinsicBuildError> {
+	if let Some(value) = pinned {
+		return Ok(ChosenNonce { value, read_for: None });
 	}
 	let Some(signer) = signer else {
-		return Ok(0);
+		return Ok(ChosenNonce { value: 0, read_for: None });
 	};
-	source.account_nonce(genesis, signer.account_id()).await
+	let account = signer.account_id();
+	let value = source.account_nonce(genesis, account).await?;
+	Ok(ChosenNonce { value, read_for: Some(account) })
 }
 
 /// Encodes the extrinsic once its version and nonce are settled.
@@ -310,7 +325,9 @@ fn check_value_shape(
 	let mut cursor = bytes;
 	decode_with_visitor(&mut cursor, type_id, types, IgnoreVisitor::new())
 		.map_err(|error| shape_error(error.to_string()))?;
-	cursor.is_empty().ok_or_else(|| shape_error(format!("{} trailing byte(s)", cursor.len())))
+	cursor
+		.is_empty()
+		.ok_or_else(|| shape_error(format!("{} trailing byte(s)", cursor.len())))
 }
 
 fn extension_info(
