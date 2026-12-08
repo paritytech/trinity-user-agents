@@ -68,19 +68,12 @@ export interface WorkerPairingHostRuntime {
   cancelPairing(): void;
   notifySessionStoreChanged(): void;
   /**
-   * Tell the core the host's contacts changed. Call it whenever a contact is
-   * removed or blocked, so a contact handle the core cached stops resolving.
-   */
-  notifyContactsChanged(): void;
-  /**
    * The handles `productId` knows `accounts` by under the current session, in
    * order: the ones `contacts.pick` gives `productId` for the same people.
    * Undefined without a session. Rejects when an account is not 32 bytes, the
    * core cannot mint, or the runtime is disposed before the core answers.
    *
-   * Host only, for naming people the host already knows. It writes no cache,
-   * so a handle resolves in a transaction only while the host's contacts
-   * lookup still answers for its account.
+   * Host only, for naming people the host already knows. It writes no cache.
    */
   contactHandles(
     productId: string,
@@ -1697,9 +1690,6 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
       state.worker.postMessage({
         kind: "notifySessionStoreChanged",
       } satisfies MainToWorker);
-    },
-    notifyContactsChanged(): void {
-      postUnlessDisposed(state, { kind: "notifyContactsChanged" });
     },
     async contactHandles(
       productId: string,

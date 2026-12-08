@@ -19,8 +19,6 @@ export interface WorkerRendererSubscription {
 /** One product-scoped core inside the worker. */
 export interface WorkerProductRuntime {
   receiveFrame(frame: Uint8Array): Promise<void>;
-  /** Drop cached contact handles after a contact is removed or blocked. */
-  notifyContactsChanged(): void;
   dispose(): void;
   free(): void;
   /** Throws when the connection may not reach Chat. */
@@ -57,7 +55,6 @@ export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
     coreCallbacks: unknown,
   ): WorkerProductRuntime;
   disconnectSession(): Promise<void>;
-  notifyContactsChanged(): void;
   /**
    * The handles this user knows `accounts` by under the current session, the
    * ones `contacts.pick` gives a product. `accounts` holds 32-byte accounts

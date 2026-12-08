@@ -251,7 +251,7 @@ pub fn data_type_id_from_ts(value: &str) -> Option<String> {
 	{
 		return None;
 	}
-	if !trimmed.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) {
+	if !trimmed.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
 		return None;
 	}
 	Some(name_to_kebab_id(trimmed))

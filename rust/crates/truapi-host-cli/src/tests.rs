@@ -5,6 +5,16 @@ use crate::frame_server::ProductRuntimeFactory;
 use parity_scale_codec::Encode;
 use truapi::{DebugEvent, FrameSink, ProductContext, ProductRuntime};
 
+/// A script turns `HOST_CLI_ALLOW_RESERVED_VALUES` off with `0` or `false`, so
+/// a spelling of "no" must not turn the flag on.
+#[test]
+fn an_environment_flag_is_unset_by_a_blank_value_or_a_spelling_of_no() {
+	let set = ["1", "true", "yes"];
+	let unset = ["", "  ", "0", "false", "No", "OFF", "n", "f"];
+
+	assert_eq!((set.map(sets_flag), unset.map(sets_flag)), ([true; 3], [false; 8]));
+}
+
 const SESSION_MNEMONIC: &str =
 	"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -340,7 +350,7 @@ async fn a_responder_without_a_local_session_stops_instead_of_restarting() {
 			.await
 			.expect("the responder stops instead of restarting");
 
-	assert!(matches!(served, Err(ResumePairingError::CannotServe { .. })), "{served:?}");
+	std::assert_matches!(served, Err(ResumePairingError::CannotServe { .. }), "{served:?}");
 }
 
 #[tokio::test]
@@ -756,7 +766,7 @@ async fn dev_force_kills_a_term_ignoring_descendant_after_its_launcher_exits() -
 	let ready_path = temporary.path().join("descendant-ready");
 	let executable = std::env::current_exe()?.to_string_lossy().into_owned();
 	let launcher = r#"
-"$1" --exact tests::dev_force_kills_a_term_ignoring_descendant_after_its_launcher_exits --nocapture &
+"$1" --exact tests::dev_force_kills_a_term_ignoring_descendant_after_its_launcher_exits --no-capture &
 attempts=0
 while [ ! -s "$TRUAPI_DEV_COMMAND_TEST_READY_PATH" ] && [ "$attempts" -lt 500 ]; do
     attempts=$((attempts + 1))

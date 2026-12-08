@@ -1,4 +1,6 @@
 mod activation;
+#[cfg(not(target_arch = "wasm32"))]
+mod allocation_withdrawal;
 mod allowance_keys;
 mod auto_signing;
 mod backup;
@@ -45,7 +47,7 @@ use crate::{
 			signing_runtime_on_asset_hub,
 		},
 	},
-	test_support::StubPlatform,
+	test_support::{StubPlatform, paseo_test_stack},
 };
 use truapi::{
 	CallContext, CallError,
@@ -244,15 +246,16 @@ fn cache_grant(platform: &StubPlatform, owner: &str, trusted_products: &str) {
 		r#"{{"$v":1,"displayName":"D","description":"d",
              "icon":{{"cid":"c","format":"png"}},"trustedProducts":{trusted_products}}}"#
 	);
-	let entry = crate::runtime::product_manifest::CachedManifest {
-		fetched_at_secs: crate::unix_time::current_unix_secs(),
-		json: Some(json),
-	};
+	let entry = crate::runtime::product_manifest::encode_cached_root_manifest(
+		&paseo_test_stack().run(),
+		Some(&json),
+		crate::unix_time::current_unix_secs(),
+	);
 	futures::executor::block_on(
 		<StubPlatform as crate::platform::CoreStorage>::write_core_storage(
 			platform,
 			CoreStorageKey::product_manifest(&ProductId::for_test(owner)),
-			parity_scale_codec::Encode::encode(&entry),
+			entry,
 		),
 	)
 	.expect("stub core storage accepts the entry");
@@ -542,6 +545,7 @@ fn refusal_lines_from_an_hour_old_cache(trusted_products: Option<&str>) -> Vec<S
 					platform,
 					CoreStorageKey::product_manifest(&ProductId::for_test("peopl.dot")),
 					crate::runtime::product_manifest::encode_cached_root_manifest(
+						&paseo_test_stack().run(),
 						json.as_deref(),
 						fetched_at_secs,
 					),
@@ -792,6 +796,7 @@ fn third_product_context(
 				&platform,
 				CoreStorageKey::product_manifest(&ProductId::for_test("dim2.dot")),
 				crate::runtime::product_manifest::encode_cached_root_manifest(
+					&paseo_test_stack().run(),
 					None,
 					crate::unix_time::current_unix_secs(),
 				),
@@ -2373,7 +2378,7 @@ fn sign_raw_legacy_accepts_only_the_peopl_dot_identity_key() {
 		true,
 	))
 	.expect_err("unknown legacy account is rejected");
-	assert!(matches!(error, AuthorityError::Unavailable { .. }));
+	std::assert_matches!(error, AuthorityError::Unavailable { .. });
 }
 
 #[test]
@@ -2389,7 +2394,7 @@ fn sign_raw_requires_active_session() {
 		payload: v01::RawPayload::Bytes { bytes: vec![1, 2, 3] },
 	});
 	let err = futures::executor::block_on(runtime.sign_raw(&cx, request)).expect_err("no session");
-	assert!(matches!(err, CallError::Domain(HostSignRawError::V1(_))));
+	std::assert_matches!(err, CallError::Domain(HostSignRawError::V1(_)));
 }
 
 fn product_account(index: u32) -> v01::ProductAccountId {
@@ -2399,8 +2404,8 @@ fn product_account(index: u32) -> v01::ProductAccountId {
 	}
 }
 
-fn tx_payload(tx_ext_version: u8) -> v01::ProductAccountTxPayload {
-	v01::ProductAccountTxPayload {
+fn tx_payload(tx_ext_version: u8) -> truapi::latest::ProductAccountTxPayload {
+	truapi::latest::ProductAccountTxPayload {
 		signer: product_account(0),
 		genesis_hash: [0xaa; 32],
 		call_data: vec![0x00, 0x00],
@@ -2410,7 +2415,6 @@ fn tx_payload(tx_ext_version: u8) -> v01::ProductAccountTxPayload {
 			additional_signed: vec![2, 3],
 		}],
 		tx_ext_version,
-		contacts: Vec::new(),
 	}
 }
 
@@ -2431,8 +2435,8 @@ fn create_transaction_reaches_chain_metadata_resolution() {
 		CreateTransactionAuthorityRequest::Product(served(tx_payload(0))),
 	))
 	.expect_err("fixture cannot resolve metadata");
-	assert!(
-		matches!(err, AuthorityError::Unavailable { reason } if reason.contains("cannot load chain metadata")),
+	std::assert_matches!(
+		err, AuthorityError::Unavailable { reason } if reason.contains("cannot load chain metadata"),
 		"choosing the extrinsic format reads the runtime metadata"
 	);
 }
@@ -2460,7 +2464,7 @@ fn create_transaction_legacy_signer_mismatch_errors() {
 		activation.wallet.create_transaction(relayed(&cx, &session), request),
 	)
 	.expect_err("mismatched legacy signer");
-	assert!(matches!(err, AuthorityError::Unknown { reason } if reason.contains("does not match")));
+	std::assert_matches!(err, AuthorityError::Unknown { reason } if reason.contains("does not match"));
 }
 
 #[test]
@@ -2512,10 +2516,10 @@ fn get_account_gates_on_local_session() {
 	});
 	let err =
 		futures::executor::block_on(runtime.get_account(&cx, request)).expect_err("no session yet");
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected))
-	));
+	);
 }
 
 #[test]
@@ -2648,7 +2652,7 @@ fn a_pgas_request_waits_on_the_asset_hub_connection() {
 			)],
 		},
 	));
-	let waker = futures::task::noop_waker();
+	let waker = core::task::Waker::noop().clone();
 	let mut task_cx = Context::from_waker(&waker);
 
 	match allocation.as_mut().poll(&mut task_cx) {

@@ -77,7 +77,7 @@ impl Node {
 	pub fn new(finalized: u64, best: u64) -> Self {
 		let mut headers: Vec<SubstrateHeader<H256>> = Vec::new();
 		for number in 0..=best {
-			let parent_hash = headers.last().map(header_hash).unwrap_or_default();
+			let parent_hash = headers.last().map_or_default(header_hash);
 			headers.push(header(number, parent_hash));
 		}
 		Self {
@@ -156,7 +156,9 @@ impl Node {
 		json!({"block": at, "changes": changes})
 	}
 
-	fn respond(&mut self, request: &str) -> Vec<String> {
+	/// The frames the node answers one JSON-RPC request frame with: the
+	/// response, followed by the notifications it starts.
+	pub fn respond(&mut self, request: &str) -> Vec<String> {
 		let request: Value = serde_json::from_str(request).unwrap();
 		let id = request["id"].clone();
 		let params = &request["params"];

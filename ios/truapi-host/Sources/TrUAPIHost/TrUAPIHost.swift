@@ -343,18 +343,11 @@ public protocol GameHostBridge: AnyObject, Sendable {
 /// and not to any one product. A runtime without one answers `contacts.pick`
 /// with `Unsupported`.
 ///
-/// No account reaches a product, and the accounts on the list never reach the
-/// core: it asks only about the handles a transaction names, and the picker
-/// returns the one person the user chose. Usernames reach the core only through
-/// ``contactUsernames(productId:)``, for the game product. Omit the
-/// contacts the user has blocked, from all three.
+/// No account reaches a product: the picker returns the one person the user
+/// chose. Usernames reach the core only through
+/// ``contactUsernames(productId:)``, for the game product. Omit the contacts
+/// the user has blocked, from both.
 public protocol ContactsHostBridge: AnyObject, Sendable {
-    /// Resolve `lookup.handles` to contacts: one entry per handle, in order,
-    /// `nil` where none matches. A contact's handle is BLAKE2b-256 keyed with
-    /// `lookup.handleKey` over its 32-byte account. Called inline, so answer
-    /// from what is already in hand.
-    func contacts(lookup: HostContactLookup) throws -> HostContactMatches
-
     /// Present the picker on behalf of `productId` and report what the user
     /// did. With no contacts, answer `.noContacts` instead of drawing an empty
     /// overlay.
@@ -642,10 +635,6 @@ private final class ContactsCallbackAdapter: NativeContactsCallbacks, @unchecked
 
     init(bridge: ContactsHostBridge) {
         self.bridge = bridge
-    }
-
-    func contacts(lookup: HostContactLookup) throws -> HostContactMatches {
-        try withHostRejection { try bridge.contacts(lookup: lookup) }
     }
 
     func pickContact(productId: ProductId) async throws -> HostContactPick {
@@ -1140,13 +1129,6 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         return inner.setScannerCallbacks(callbacks: adapter)
     }
 
-    /// Tell the core the host's contacts changed. Call it whenever a contact
-    /// is removed or blocked, so a contact handle the core cached stops
-    /// resolving.
-    public func notifyContactsChanged() {
-        inner.notifyContactsChanged()
-    }
-
     /// Install the host's funding overlay, which every funding session is
     /// started from, whoever opened it.
     ///
@@ -1521,6 +1503,14 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         observedStream(PocketCardsStreamObserver.init(continuation:)) { observer in
             inner.observePocketCards(observer: observer)
         }
+    }
+
+    /// Keeps `text` on the device as a material and returns its 32-byte ID, for
+    /// resolutions started afterwards to draw without Bulletin. Keep it before
+    /// anything resolves the material: a resolution already waiting on Bulletin
+    /// for it does not get the kept text. Throws `NativeKeepMaterialError`.
+    public func keepMaterial(text: Data) async throws -> Bytes32 {
+        try await inner.keepMaterial(text: text)
     }
 
     /// The materials of `tree`, a saved face or a preview, in `context`: for each

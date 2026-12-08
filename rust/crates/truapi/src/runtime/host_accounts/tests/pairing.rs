@@ -17,7 +17,7 @@ use crate::{
 	test_support::*,
 };
 use truapi::{
-	api::Account,
+	api::Account, v01,
 	versioned::account::{
 		HostAccountRingVrfSignError, HostAccountRingVrfSignRequest, HostAccountRingVrfSignResponse,
 	},
@@ -62,12 +62,12 @@ fn auto_signing_ring_vrf_requires_registration_and_signs_locally() {
 	});
 	let error = futures::executor::block_on(host.ring_vrf_sign(&CallContext::default(), request))
 		.unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		CallError::Domain(HostAccountRingVrfSignError::V1(
 			v01::HostAccountRingVrfSignError::KeyNotRegistered
 		))
-	));
+	);
 
 	let ring = ring_location_fixture();
 	let entropy = crate::host_logic::product_account::derive_ring_vrf_entropy_from_domain(
@@ -121,12 +121,12 @@ fn auto_signing_ring_vrf_requires_registration_and_signs_locally() {
 		}),
 	))
 	.unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		error,
 		CallError::Domain(HostAccountRingVrfSignError::V1(
 			v01::HostAccountRingVrfSignError::Unknown { reason }
 		)) if reason.contains("does not match the AutoSigning capability")
-	));
+	);
 }
 
 #[test]
@@ -220,9 +220,9 @@ fn stale_secret_allocations_cannot_persist_after_reset_and_same_owner_reactivati
 		panic!("the old Bulletin allocation completion must be rejected");
 	};
 
-	assert!(matches!(auto_signing_error, AuthorityError::Disconnected));
-	assert!(matches!(statement_store_error, AuthorityError::Disconnected));
-	assert!(matches!(bulletin_error, AuthorityError::Disconnected));
+	std::assert_matches!(auto_signing_error, AuthorityError::Disconnected);
+	std::assert_matches!(statement_store_error, AuthorityError::Disconnected);
+	std::assert_matches!(bulletin_error, AuthorityError::Disconnected);
 	assert!(
 		!platform
 			.local_storage
@@ -355,7 +355,7 @@ fn product_clear_preserves_other_capabilities_and_fences_stale_work() {
 		.is_some()
 	);
 
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(remember_auto_key(
 			&pairing_host,
 			&session,
@@ -366,8 +366,8 @@ fn product_clear_preserves_other_capabilities_and_fences_stale_work() {
 			[0x42; 32],
 		)),
 		Err(AuthorityError::Disconnected)
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		futures::executor::block_on(retain_allowance_key(
 			&pairing_host,
 			AllowanceResource::StatementStore,
@@ -377,7 +377,7 @@ fn product_clear_preserves_other_capabilities_and_fences_stale_work() {
 			first.secret.to_bytes().to_vec(),
 		)),
 		Err(AuthorityError::Disconnected)
-	));
+	);
 	assert_eq!(cache_sizes(&pairing_host), (1, 1, 1, 1));
 	assert_eq!(
 		platform.local_storage.lock().expect("local storage mutex poisoned").len(),

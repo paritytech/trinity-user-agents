@@ -32,9 +32,9 @@ pub use crate::{
 	privileged_product::PrivilegedProduct,
 	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
 	stack::{
-		CoreStorageRecords, ReplaceCheck, ReservedValuesPolicy, Stack, StackChains, StackError,
-		StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
-		StackRecords, StackRefresh, StackRefreshOutcome, StackStatus, UnservedProduct,
+		CoreStorageRecords, Pinned, ReplaceCheck, ReservedValuesPolicy, Stack, StackChains,
+		StackError, StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
+		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackStatus, UnservedProduct,
 	},
 };
 
@@ -949,6 +949,9 @@ pub enum PermissionAuthorizationRequest {
 	/// Product-scoped permission to disclose the user's primary identity.
 	IdentityDisclosure,
 	/// Product-scoped permission to access another product's account context.
+	///
+	/// One decision covers every executable of both products, so any executable
+	/// id of either names the same decision.
 	AccountAccess {
 		/// Product whose account context may be accessed.
 		target_product_id: ProductId,
@@ -986,7 +989,7 @@ impl NamesProducts for PermissionAuthorizationRequest {
 pub enum CrossProductSignatureKind {
 	/// `sign_payload`.
 	Payload,
-	/// `create_transaction` naming no contacts.
+	/// `create_transaction`.
 	Transaction,
 	/// Watermarked `sign_raw`.
 	Raw,
@@ -1177,7 +1180,8 @@ pub enum CoreStorageKey {
 	/// Opaque SSO/auth session blob.
 	#[codec(index = 0)]
 	AuthSession,
-	/// Pairing device identity used during SSO flows.
+	/// The pairing host's keys for its current login attempt. The core deletes
+	/// the slot once that session is committed.
 	PairingDeviceIdentity,
 	/// Persisted authorization for one product-scoped permission request.
 	PermissionAuthorization {
@@ -1251,9 +1255,10 @@ pub enum CoreStorageKey {
 	},
 	/// Cached root manifest of one product, as published to dotNS.
 	///
-	/// The value carries the manifest JSON alongside the time it was read. The
-	/// core honours it for a bounded lifetime, which is what makes a revoked
-	/// trust grant eventually take effect.
+	/// The value carries the manifest JSON alongside the time it was read and
+	/// the [`StackRun`] it was read in. The core honours it in that run for a
+	/// bounded lifetime, which is what makes a revoked trust grant eventually
+	/// take effect.
 	#[codec(index = 12)]
 	ProductManifest {
 		/// Bare product label whose manifest was cached.
@@ -1285,6 +1290,25 @@ pub enum CoreStorageKey {
 		/// The stack's `stack_id`, the key in its link.
 		stack_id: String,
 	},
+	/// When the pairing host's paired session began and when its keys last
+	/// changed. Kept beside [`Self::AuthSession`] rather than inside it, and
+	/// shared the same way.
+	#[codec(index = 18)]
+	SessionTimes,
+	/// The pairing host's change to new session keys while the signing host
+	/// has not answered it, holding those keys. Kept beside
+	/// [`Self::AuthSession`] and shared the same way, so whichever instance
+	/// finds it finishes the same change.
+	#[codec(index = 19)]
+	PendingSessionRotation,
+	/// Allowances the signing host registered for a product that no
+	/// request has yet carried to it: recorded as each registration lands,
+	/// cleared when a request granted the allowance ends with its answer on
+	/// the way to the product. The next request for the same product and
+	/// resource delivers the registered allowance instead of spending
+	/// another of the person's slots.
+	#[codec(index = 20)]
+	UndeliveredGrants,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1404,6 +1428,9 @@ pub fn describe_core_storage_key(
 			("AppManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
 		},
 		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
+		CoreStorageKey::SessionTimes => ("SessionTimes", None),
+		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
+		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }
@@ -1476,7 +1503,11 @@ impl CoreStorageKey {
 		)
 	}
 
-	/// Persist an account decision under exact executable identities.
+	/// An account decision filed under exact executable identities.
+	///
+	/// Only a refusal here still acts, by blocking the publisher's manifest
+	/// grant. Settings read it when the product has no decision of its own, and
+	/// clear it on every change.
 	pub fn account_access_authorization(
 		product_id: &ProductId,
 		target_product_id: &ProductId,
@@ -1575,10 +1606,7 @@ pub fn remote_domain_candidates(host: &str) -> Vec<String> {
 	}
 	let mut candidates = vec![normalized.clone()];
 	let mut descendant = normalized.as_str();
-	while let Some((_label, parent)) = descendant.split_once('.') {
-		if !parent.contains('.') {
-			break;
-		}
+	while let Some((_label, parent)) = descendant.split_once('.') && parent.contains('.') {
 		candidates.push(format!("*.{parent}"));
 		descendant = parent;
 	}
@@ -1758,7 +1786,7 @@ pub enum SignPayloadReview {
 		/// `context` grant, and the user is the one who has to see that.
 		calling_product_id: Option<ProductId>,
 		/// Signing request.
-		request: HostSignPayloadRequest,
+		request: Box<HostSignPayloadRequest>,
 	},
 	/// Legacy-account signing request, which only the product's account at
 	/// index 0 may sign.
@@ -1766,7 +1794,7 @@ pub enum SignPayloadReview {
 		/// Account that will sign.
 		account: ProductAccountId,
 		/// Signing request.
-		request: HostSignPayloadWithLegacyAccountRequest,
+		request: Box<HostSignPayloadWithLegacyAccountRequest>,
 	},
 }
 
@@ -2580,35 +2608,6 @@ pub trait ExpandedCardHost: Send + Sync {
 	) -> Result<ExpandedCardTurnOutcome, GenericError>;
 }
 
-/// Contact handles the core needs turned back into accounts, and the key they
-/// were minted under.
-///
-/// A handle is `BLAKE2b-256(key = handle_key, message = account)`, the account
-/// being its 32 raw bytes. The host holds the accounts, so it is the one that
-/// can match: hash each contact's account under `handle_key` and look the
-/// handles up. The key differs per product and per session, so a host that
-/// keeps the hashes keeps them per key.
-#[derive(Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostContactLookup {
-	/// The key every handle here was minted under. Per session and product,
-	/// and never given to a product.
-	pub handle_key: Bytes32,
-	/// The handles to resolve, in the order the answer must follow.
-	pub handles: Vec<Bytes32>,
-}
-
-/// The host's answer to a [`HostContactLookup`].
-///
-/// A named wrapper because the callback emitter cannot return a bare `Vec`.
-#[derive(Debug, Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostContactMatches {
-	/// One entry per requested handle, in order: the contact's account, or
-	/// `None` when no current contact hashes to it.
-	pub accounts: Vec<Option<Bytes32>>,
-}
-
 /// How a host's contact picker ended.
 #[derive(Debug, Clone, Copy, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2653,31 +2652,18 @@ pub enum HostContactUsernames {
 /// Optional, and listed on [`OptionalPlatform`] as [`ChatPlatform`] is.
 ///
 /// The host owns the UI and the list. It draws the names, so nothing it renders
-/// reaches the product, and the accounts on the list never cross to the core:
-/// the core asks only about the handles a transaction names. Usernames cross
-/// only through [`Self::contact_usernames`], for the game product. A
-/// host omits contacts the user has blocked, from the picker, from lookups and
+/// reaches the product, and the accounts on the list never cross to the core.
+/// Usernames cross only through [`Self::contact_usernames`], for the game
+/// product. A host omits contacts the user has blocked, from the picker and
 /// from usernames alike.
 #[async_trait::async_trait]
 pub trait ContactsPlatform: Send + Sync {
-	/// Resolve `lookup.handles` to the contacts they name.
-	///
-	/// The one method a host has to write. Answer one entry per handle, in
-	/// order, with `None` for a handle no current contact hashes to — a
-	/// removed or blocked contact, or a handle a product made up. The core
-	/// re-hashes every account returned and refuses one that does not match
-	/// its handle, so a wrong answer is caught rather than trusted.
-	async fn contacts(
-		&self,
-		lookup: &HostContactLookup,
-	) -> Result<HostContactMatches, GenericError>;
-
 	/// Present the contact picker on behalf of `product` and return the user's
 	/// choice.
 	///
-	/// Defaults to [`HostContactPick::Unsupported`], so a Rust host that
-	/// implements [`Self::contacts`] alone still compiles and its products get
-	/// a truthful answer rather than a dismissal they would retry forever.
+	/// Defaults to [`HostContactPick::Unsupported`], so a Rust host that serves
+	/// no picker still compiles and its products get a truthful answer rather
+	/// than a dismissal they would retry forever.
 	///
 	/// A JS host reaches the same answer by another route: the generated
 	/// surface types this method optional, but a capability group counts as

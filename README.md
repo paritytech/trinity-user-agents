@@ -988,7 +988,10 @@ night whose run succeeded, and on dispatch by someone in `IOS_SIGNING_ACTORS`.
 One run is the whole night: it prepares the build, fetches the core main
 published for the same inputs or builds it once, then uploads to TestFlight,
 publishes the simulator `.app` as a prerelease and runs the host-playground e2e
-from that core, all from one commit, and announces the night once. A failed leg
+from that core, all from one commit, and announces the night once. Once
+TestFlight has the build, `ios-nightly-adhoc.yml` signs the same build ad-hoc
+under the develop bundle id and puts it on the download page, whose
+link the announcement carries. A failed leg
 is re-run in place with "Re-run failed jobs"; the TestFlight upload re-runs only
 for someone in the same list. A re-run never announces the night a second
 time. A re-run reuses the night's build number, so once an upload has reached
@@ -1008,9 +1011,10 @@ Every run on `main` also refreshes the `nightly-android` release, so the latest
 build always downloads from the same two links:
 `https://github.com/paritytech/trinity-user-agents/releases/download/nightly-android/app-gp-nightly.apk`
 and the same path ending in `app-vanilla-nightly.apk`.
-Each announcement links both APKs and lists the pull
+The gp APK is also listed on the download page.
+Each announcement links both APKs and the download page, and lists the pull
 requests the build carries, with breaking changes, the titles carrying `!`,
-listed first and marked `Breaking:`. Both nightlies skip a scheduled night
+listed first and marked `Breaking:`. A re-run never announces the night a second time. Both nightlies skip a scheduled night
 when `main` has not moved past what their last successful run built. `android-debug-distribution.yml` runs
 on every push to `main`, and answers what `main` does right now. It builds the
 pushed commit, the one that landed. A push rather than the pull request's merge
@@ -1103,7 +1107,7 @@ Prerequisites:
 The `TRUAPI_ANDROID_E2E_*` environment variables override every default
 (device, APK, product, room, message, username, URL, report path).
 
-The public `host-playground` test list runs inside the native host apps; see [e2e/host-playground/README.md](e2e/host-playground/README.md). On iOS the same workflow then drives the app's own screens with the Maestro flows in [e2e/native-ui/README.md](e2e/native-ui/README.md).
+The public `host-playground` test list runs inside the native host apps; see [e2e/host-playground/README.md](e2e/host-playground/README.md). The same workflow then drives each app's own screens with the Maestro flows in [e2e/native-ui/README.md](e2e/native-ui/README.md).
 
 ## Regenerate the TypeScript client
 

@@ -45,7 +45,7 @@ pub fn write_resume_marker(database_directory: &Path, in_progress: bool) {
 		tracing::error!(%error, op, "funding resume marker not written");
 		crate::logging::CoreEvent::new(crate::markers::FUNDING_STORE_RESUME_MARKER_UNWRITTEN)
 			.label("op", op)
-			.text("cause", format!("{:?}", error.kind()))
+			.label("cause", crate::native::io_kind_tag(error.kind()))
 			.emit();
 	}
 }
