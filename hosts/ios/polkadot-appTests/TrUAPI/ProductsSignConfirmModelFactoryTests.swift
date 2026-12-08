@@ -5,8 +5,6 @@ import TrUAPIHost
 @testable import polkadot_app
 
 struct ProductsSignConfirmModelFactoryTests {
-    private let requester = PolkadotSigningRequester(name: "test.product.dot", iconUrl: nil)
-
     private func makeFactory() -> ProductsSignConfirmModelFactory {
         ProductsSignConfirmModelFactory(chainRegistry: MockChainRegistry())
     }
@@ -23,12 +21,11 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         )
 
-        let model = try await makeFactory().makeModel(from: input, requester: requester)
+        let model = try await makeFactory().makeModel(from: input)
 
         #expect(model.isTransaction)
         #expect(model.descriptionText == "Raw call")
         #expect(!model.detailsText.isEmpty)
-        #expect(model.requester.name == "test.product.dot")
     }
 
     @Test func signPayloadLegacyFallsBackToRawCall() async throws {
@@ -46,7 +43,7 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         )
 
-        let model = try await makeFactory().makeModel(from: input, requester: requester)
+        let model = try await makeFactory().makeModel(from: input)
 
         #expect(model.isTransaction)
         #expect(model.descriptionText == "Raw call")
@@ -66,7 +63,7 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         ))
 
-        let model = try await makeFactory().makeModel(from: input, requester: requester)
+        let model = try await makeFactory().makeModel(from: input)
 
         #expect(model.isTransaction)
         #expect(model.descriptionText == "Raw call")
@@ -84,7 +81,7 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         ))
 
-        let model = try await makeFactory().makeModel(from: input, requester: requester)
+        let model = try await makeFactory().makeModel(from: input)
 
         #expect(model.isTransaction)
         #expect(model.descriptionText == "Raw call")
@@ -103,7 +100,7 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         )
 
-        let model = try await makeFactory().makeModel(from: input, requester: requester)
+        let model = try await makeFactory().makeModel(from: input)
 
         #expect(!model.isTransaction)
         #expect(model.descriptionText == "Raw bytes")
@@ -119,7 +116,7 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         )
 
-        let model = try await makeFactory().makeModel(from: input, requester: requester)
+        let model = try await makeFactory().makeModel(from: input)
 
         #expect(!model.isTransaction)
         #expect(model.detailsText == Self.wrapped(Data("hello".utf8)).toHex(includePrefix: true))
@@ -135,7 +132,7 @@ struct ProductsSignConfirmModelFactoryTests {
         )
 
         await #expect(throws: (any Error).self) {
-            _ = try await makeFactory().makeModel(from: input, requester: requester)
+            _ = try await makeFactory().makeModel(from: input)
         }
     }
 
@@ -162,11 +159,72 @@ struct ProductsSignConfirmModelFactoryTests {
                 watermarked: false
             )
 
-        let model = try await makeFactory().makeModel(from: .signRaw(review), requester: requester)
+        let model = try await makeFactory().makeModel(from: .signRaw(review))
 
         #expect(model.isTransaction)
         #expect(model.descriptionText == "Unprotected signature: may authorize transactions")
         #expect(model.detailsText == bytes.toHex(includePrefix: true))
+    }
+
+    // MARK: - The sheet names the product asking and the account that signs
+
+    /// A paired host relays a product's request without naming a caller; the person still
+    /// needs to know which product is asking, which is the one whose account signs.
+    @Test func relayedSignatureNamesTheSigningAccountsProduct() async throws {
+        let input = ProductsSignConfirmInput.signRaw(
+            .product(
+                callingProductId: nil,
+                request: HostSignRawRequest(
+                    account: TrUAPIHostProductAccountId(
+                        dotNsIdentifier: try! ProductId("p.dot"),
+                        derivationIndex: .index(3)
+                    ),
+                    payload: .bytes(bytes: Data([0x01]))
+                ),
+                watermarked: true
+            )
+        )
+
+        let model = try await makeFactory().makeModel(from: input)
+
+        #expect((model.askingProductName, model.signingAccountText) == ("p.dot", "Product account p.dot #3"))
+    }
+
+    /// The identity account belongs to no product, so the sheet must not name one.
+    @Test func identitySignatureNamesNoProduct() async throws {
+        let input = ProductsSignConfirmInput.signRaw(
+            .legacyAccount(
+                account: .identity,
+                request: HostSignRawWithLegacyAccountRequest(signer: "5Fff", payload: .payload(payload: "hello")),
+                watermarked: true
+            )
+        )
+
+        let model = try await makeFactory().makeModel(from: input)
+
+        #expect((model.askingProductName, model.signingAccountText) == ("A connected app", "Polkadot account"))
+    }
+
+    @Test func signVrfShowsTheTranscriptLabelOnTheSigningSheet() async throws {
+        let input = ProductsSignConfirmInput.signVrf(SignVrfReview(
+            callingProductId: try! ProductId("caller.dot"),
+            request: HostAccountSignVrfRequest(
+                account: TrUAPIHostProductAccountId(
+                    dotNsIdentifier: try! ProductId("p.dot"),
+                    derivationIndex: .index(0)
+                ),
+                transcriptLabel: Data("lottery".utf8),
+                items: [VrfTranscriptItem(label: Data("round".utf8), value: Data([0x01, 0x02]))]
+            )
+        ))
+
+        let model = try await makeFactory().makeModel(from: input)
+
+        #expect(
+            (model.askingProductName, model.signingAccountText, model.descriptionText, model.detailsText)
+                == ("caller.dot", "Product account p.dot #0", "lottery", "label: lottery\nround: 0x0102")
+        )
+        #expect(!model.isTransaction)
     }
 }
 

@@ -158,8 +158,6 @@ pub struct StubPlatform {
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
-	/// Requester named by each confirmation, in order.
-	pub requesters: Arc<Mutex<Vec<crate::platform::ConfirmationRequester>>>,
 	pub sign_payload_confirmed: bool,
 	/// Every `SignPayload` review passed to `confirm_user_action`, in order.
 	/// Empty proves an AutoSigning grant suppressed the prompt.
@@ -2183,9 +2181,8 @@ impl UserConfirmation for StubPlatform {
 	async fn confirm_permission(
 		&self,
 		review: UserConfirmationReview,
-		requester: crate::platform::ConfirmationRequester,
 	) -> Result<crate::platform::PermissionDecision, v01::GenericError> {
-		let confirmed = self.confirm_user_action(review, requester).await?;
+		let confirmed = self.confirm_user_action(review).await?;
 		Ok(self
 			.permission_confirmation_decisions
 			.lock()
@@ -2201,9 +2198,7 @@ impl UserConfirmation for StubPlatform {
 	async fn confirm_user_action(
 		&self,
 		review: UserConfirmationReview,
-		requester: crate::platform::ConfirmationRequester,
 	) -> Result<bool, v01::GenericError> {
-		self.requesters.lock().expect("requester list mutex poisoned").push(requester);
 		let (error, confirmed) = match review {
 			UserConfirmationReview::SignPayload(review) => {
 				self.sign_payload_reviews

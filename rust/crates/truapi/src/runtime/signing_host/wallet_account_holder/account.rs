@@ -250,12 +250,7 @@ impl WalletAccountHolder {
 		requester: &ProductId,
 		owner: &ProductId,
 	) -> Result<(), RingVrfError> {
-		let access = self.consent.account_access(
-			requester,
-			owner,
-			invocation.caller.requester(),
-			self.services.platform.as_ref(),
-		);
+		let access = self.consent.account_access(requester, owner, self.services.platform.as_ref());
 		let status = until_cancelled(invocation.call, access)
 			.await?
 			.map_err(|error| RingVrfError::Unknown { reason: error.to_string() })?;

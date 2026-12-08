@@ -34,7 +34,6 @@ use parity_scale_codec::Encode;
 use tracing::{debug, instrument, warn};
 
 use crate::{
-	platform::PairingProposalMetadata,
 	host_internal::{
 		sso_messages::{
 			IncomingSsoRequest, RemoteMessage, RemoteMessageData, SsoResponseCode,
@@ -165,6 +164,30 @@ pub struct PairedSsoPeer {
 	pub encryption_public_key: [u8; 32],
 }
 
+/// Peer-supplied description of the host proposing a pairing.
+///
+/// Sanitized for direct rendering: every value is trimmed, stripped of control
+/// characters and bidirectional overrides, capped at
+/// [`MAX_PAIRING_METADATA_CHARS`] characters, and left `None` when nothing
+/// survives. A value the peer did not send is `None` too.
+///
+/// Sanitized is not verified. Nothing signs this metadata, so a prompt built
+/// from it states what the peer calls itself, never who it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PairingProposalMetadata {
+	/// Human-readable host name.
+	pub host_name: Option<String>,
+	/// Host software version.
+	pub host_version: Option<String>,
+	/// Host icon URL.
+	pub host_icon: Option<String>,
+	/// Platform kind, such as a browser or operating system name.
+	pub platform_type: Option<String>,
+	/// Platform version.
+	pub platform_version: Option<String>,
+}
+
 /// Everything a pairing deeplink offers a host before it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -224,7 +247,7 @@ impl PairingProposal {
 		let VersionedHandshakeProposal::V2(proposal) = decode_pairing_deeplink(deeplink)?;
 		let mut metadata = PairingProposalMetadata::default();
 		for v2::MetadataEntry(key, value) in proposal.metadata {
-			let value = Some(value);
+			let value = sanitize_pairing_metadata(value);
 			match key {
 				v2::MetadataKey::HostName => metadata.host_name = value,
 				v2::MetadataKey::HostVersion => metadata.host_version = value,
@@ -239,24 +262,8 @@ impl PairingProposal {
 				statement_account_id: proposal.device.statement_account_id,
 				encryption_public_key: proposal.device.encryption_public_key,
 			},
-			metadata: metadata.sanitized(),
+			metadata,
 		})
-	}
-}
-
-impl PairingProposalMetadata {
-	/// Every value trimmed, stripped of control characters and bidirectional
-	/// overrides, capped at [`MAX_PAIRING_METADATA_CHARS`] characters, and `None`
-	/// when nothing renderable is left.
-	pub fn sanitized(self) -> Self {
-		let clean = |value: Option<String>| value.and_then(sanitize_pairing_metadata);
-		Self {
-			host_name: clean(self.host_name),
-			host_version: clean(self.host_version),
-			host_icon: clean(self.host_icon),
-			platform_type: clean(self.platform_type),
-			platform_version: clean(self.platform_version),
-		}
 	}
 }
 
@@ -346,17 +353,12 @@ impl SsoResponderService {
 		}
 	}
 
-	fn account_holder_service(
-		&self,
-		session: AuthoritySession,
-		paired_host: Option<PairingProposalMetadata>,
-	) -> SsoAccountHolderService {
+	fn account_holder_service(&self, session: AuthoritySession) -> SsoAccountHolderService {
 		SsoAccountHolderService::new(
 			self.wallet.clone(),
 			self.consent.clone(),
 			self.services.platform.clone(),
 			session,
-			paired_host,
 		)
 	}
 
@@ -498,14 +500,10 @@ impl SsoResponderService {
 	}
 
 	/// Bind an external SSO transport to the wallet matching both of its keys.
-	///
-	/// The confirmations its requests raise name `paired_host`, the metadata
-	/// the peer gave when it paired, made safe to render.
 	pub fn open_service(
 		&self,
 		own_statement_account_id: [u8; 32],
 		own_encryption_public_key: [u8; 32],
-		paired_host: PairingProposalMetadata,
 	) -> Result<SsoAccountHolderService, AuthorityError> {
 		let session = self.wallet.current_session().ok_or(AuthorityError::Disconnected)?;
 		self.wallet.require_sso_identity(
@@ -513,7 +511,7 @@ impl SsoResponderService {
 			own_statement_account_id,
 			own_encryption_public_key,
 		)?;
-		Ok(self.account_holder_service(session, Some(paired_host.sanitized())))
+		Ok(self.account_holder_service(session))
 	}
 }
 
@@ -558,7 +556,7 @@ async fn serve_session(
 	replay_scope: SsoReplayScope,
 	wallet_session: AuthoritySession,
 ) -> Result<ResponderExit, String> {
-	let service = responder.account_holder_service(wallet_session, None);
+	let service = responder.account_holder_service(wallet_session);
 	let services = &responder.services;
 	let rpc_client = services
 		.statement_store

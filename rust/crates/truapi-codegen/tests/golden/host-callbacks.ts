@@ -149,22 +149,6 @@ export interface ChainExtensionVersion {
 }
 
 /**
- * Who asked for an action the user is confirming.
- */
-export type ConfirmationRequester =
-  /**
-   * A product running on this host.
-   */
-  | { tag: "Product"; value: { productId: ProductId } }
-  /**
-   * A paired host relaying a request.
-   */
-  | {
-      tag: "PairedHost";
-      value: { host: PairingProposalMetadata; productId?: ProductId };
-    };
-
-/**
  * Core-owned host-private storage slots. Products never address these slots;
  * the host chooses the backing store for each slot.
  *
@@ -716,44 +700,6 @@ export interface NftPurseDrainReview {
 }
 
 /**
- * Peer-supplied description of the host proposing a pairing.
- *
- * Sanitized for direct rendering: every value is trimmed, stripped of control
- * characters and bidirectional overrides, capped at
- * `crate::MAX_PAIRING_METADATA_CHARS` characters, and left ``undefined`` when nothing
- * survives. A value the peer did not send is ``undefined`` too.
- *
- * Sanitized is not verified. Nothing signs this metadata, so a prompt built
- * from it states what the peer calls itself, never who it is.
- */
-export interface PairingProposalMetadata {
-  /**
-   * Human-readable host name.
-   */
-  hostName?: string;
-
-  /**
-   * Host software version.
-   */
-  hostVersion?: string;
-
-  /**
-   * Host icon URL.
-   */
-  hostIcon?: string;
-
-  /**
-   * Platform kind, such as a browser or operating system name.
-   */
-  platformType?: string;
-
-  /**
-   * Platform version.
-   */
-  platformVersion?: string;
-}
-
-/**
  * Permission request whose authorization status can be inspected or updated
  * by host administration UI.
  */
@@ -1142,22 +1088,6 @@ export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
 );
 
 /**
- * Who asked for an action the user is confirming.
- */
-export const ConfirmationRequester: S.Codec<ConfirmationRequester> = S.lazy(
-  (): S.Codec<ConfirmationRequester> =>
-    S.TaggedUnion({
-      Product: S.Struct({ productId: ProductId }) as S.Codec<{
-        productId: ProductId;
-      }>,
-      PairedHost: S.Struct({
-        host: PairingProposalMetadata,
-        productId: S.Option(ProductId),
-      }) as S.Codec<{ host: PairingProposalMetadata; productId?: ProductId }>,
-    }),
-);
-
-/**
  * Core-owned host-private storage slots. Products never address these slots;
  * the host chooses the backing store for each slot.
  *
@@ -1536,28 +1466,6 @@ export const NftPurseDrainReview: S.Codec<NftPurseDrainReview> = S.lazy(
       itemCount: S.u32,
       destination: NftPurseDrainDestination,
     }) as S.Codec<NftPurseDrainReview>,
-);
-
-/**
- * Peer-supplied description of the host proposing a pairing.
- *
- * Sanitized for direct rendering: every value is trimmed, stripped of control
- * characters and bidirectional overrides, capped at
- * `crate::MAX_PAIRING_METADATA_CHARS` characters, and left ``undefined`` when nothing
- * survives. A value the peer did not send is ``undefined`` too.
- *
- * Sanitized is not verified. Nothing signs this metadata, so a prompt built
- * from it states what the peer calls itself, never who it is.
- */
-export const PairingProposalMetadata: S.Codec<PairingProposalMetadata> = S.lazy(
-  (): S.Codec<PairingProposalMetadata> =>
-    S.Struct({
-      hostName: S.Option(S.str),
-      hostVersion: S.Option(S.str),
-      hostIcon: S.Option(S.str),
-      platformType: S.Option(S.str),
-      platformVersion: S.Option(S.str),
-    }) as S.Codec<PairingProposalMetadata>,
 );
 
 /**
@@ -2621,20 +2529,16 @@ export interface UserConfirmation {
    */
   confirmPermission?(
     review: UserConfirmationReview,
-    requester: ConfirmationRequester,
   ): Promise<PermissionDecision>;
 
   /**
-   * Confirm a reviewed action `requester` asked for before the core continues.
+   * Confirm a reviewed action before the core continues.
    *
    * The core drops this future when the request behind the review is
    * withdrawn, and an answer given afterwards reaches nobody. A host should
    * dismiss its prompt when that happens.
    */
-  confirmUserAction(
-    review: UserConfirmationReview,
-    requester: ConfirmationRequester,
-  ): Promise<boolean>;
+  confirmUserAction(review: UserConfirmationReview): Promise<boolean>;
 }
 
 /**

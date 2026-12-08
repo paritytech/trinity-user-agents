@@ -32,7 +32,7 @@ final class SSOTruAPICoordinator {
         serviceFactory: MessageExchageServiceMaking,
         signerResolver: PeerSessionSignerResolving,
         runtimeProvider: TrUAPIHostRuntimeProviding,
-        makeAccountHolderService: @escaping (PolkadotSignInHost) throws -> SsoAccountHolderService,
+        makeAccountHolderService: @escaping () throws -> SsoAccountHolderService,
         chainId: ChainModel.Id = AppConfig.Chains.chatChain,
         chainRegistry: ChainRegistryProtocol = ChainRegistryFacade.sharedRegistry,
         hostsDataProviderFactory: PolkadotSignInHostDataProviderMaking = PolkadotSignInHostDataProviderFactory(),
@@ -206,14 +206,14 @@ private extension SSOTruAPICoordinator {
             let service: SsoAccountHolderService
         }
 
-        private let makeService: (PolkadotSignInHost) throws -> SsoAccountHolderService
+        private let makeService: () throws -> SsoAccountHolderService
         private let logger: LoggerProtocol
         private var hostsByAccountId = [Data: PolkadotSignInHost]()
         private var exchangeService: AnyMessageExchangeService<OpaqueSSORawHostMessage>?
         private var peersByAccountId = [Data: Peer]()
         private var hostSubscriptionTask: Task<Void, Never>?
 
-        init(makeService: @escaping (PolkadotSignInHost) throws -> SsoAccountHolderService, logger: LoggerProtocol) {
+        init(makeService: @escaping () throws -> SsoAccountHolderService, logger: LoggerProtocol) {
             self.makeService = makeService
             self.logger = logger
         }
@@ -230,7 +230,7 @@ private extension SSOTruAPICoordinator {
                 return entry
             }
             do {
-                let entry = try Peer(host: host, service: makeService(host))
+                let entry = try Peer(host: host, service: makeService())
                 peersByAccountId[peer.accountId] = entry
                 return entry
             } catch {

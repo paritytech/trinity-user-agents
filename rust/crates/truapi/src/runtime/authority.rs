@@ -3,7 +3,7 @@
 //! Caller origin separates local host permissions from remote wallet consent.
 
 use super::{allowances::AllowanceResource, served::Served};
-use crate::platform::{ConfirmationRequester, PairingProposalMetadata, ProductContext, ProductId};
+use crate::platform::{ProductContext, ProductId};
 use truapi::{
 	CallContext, CancellationReason,
 	latest::{
@@ -60,8 +60,6 @@ pub enum AccountCaller<'a> {
 	Remote {
 		/// Some SSO operations carry no product identity.
 		product_id: Option<&'a ProductId>,
-		/// The paired host, when the request came through a transport the wallet opened.
-		paired_host: Option<&'a PairingProposalMetadata>,
 	},
 }
 
@@ -70,20 +68,7 @@ impl AccountCaller<'_> {
 	pub fn product_id(&self) -> Option<&ProductId> {
 		match self {
 			Self::Local { product } => Some(&product.product_id),
-			Self::Remote { product_id, .. } => *product_id,
-		}
-	}
-
-	/// Who a confirmation of this call names as asking.
-	pub fn requester(&self) -> ConfirmationRequester {
-		match self {
-			Self::Local { product } => {
-				ConfirmationRequester::Product { product_id: product.product_id.clone() }
-			},
-			Self::Remote { product_id, paired_host } => ConfirmationRequester::PairedHost {
-				host: paired_host.cloned().unwrap_or_default(),
-				product_id: product_id.cloned(),
-			},
+			Self::Remote { product_id } => *product_id,
 		}
 	}
 }

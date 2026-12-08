@@ -1,5 +1,4 @@
 protocol ProductsSignConfirmContextProtocol: AnyObject {
-    var requester: PolkadotSigningRequester { get }
     var input: ProductsSignConfirmInput { get }
 
     /// Resume the awaiting core call with the user's decision; called from the

@@ -1093,13 +1093,24 @@
         }
       }
     },
+    "polkadot.signing.account" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signing account"
+          }
+        }
+      }
+    },
     "polkadot.signing.title" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$(name)@ requires signature"
+            "value" : "%1$(name)@ requests signature"
           }
         }
       }

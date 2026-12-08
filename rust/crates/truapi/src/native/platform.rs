@@ -7,7 +7,7 @@ use std::sync::{
 use crate::{
 	markers,
 	platform::{
-		AuthPresenter, ChainProvider, ConfirmationRequester, CoreStorage, CoreStorageKey, DevicePermissionStatus,
+		AuthPresenter, ChainProvider, CoreStorage, CoreStorageKey, DevicePermissionStatus,
 		ExtrinsicVersionHost, Features, JsonRpcConnection, LocaleHost, Navigation, Notifications,
 		PermissionDecision, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
 		ProductStorageKey, ProviderError, StackFetchRequest, StackFetchResponse, StackHost,
@@ -535,27 +535,22 @@ impl UserConfirmation for CallbackPlatform {
 	async fn confirm_permission(
 		&self,
 		review: UserConfirmationReview,
-		requester: ConfirmationRequester,
-	) -> Result<PermissionDecision, latest::GenericError> {
+	) -> Result<PermissionDecision, v01::GenericError> {
 		self.callbacks
 			.on_core_log(markers::NATIVE_CONFIRM_PERMISSION.target.to_string(), String::new());
-		self.callbacks
-			.confirm_permission(review, requester)
-			.await
-			.map_err(latest::GenericError::from)
+		self.callbacks.confirm_permission(review).await.map_err(v01::GenericError::from)
 	}
 
 	async fn confirm_user_action(
 		&self,
 		review: UserConfirmationReview,
-		requester: ConfirmationRequester,
-	) -> Result<bool, latest::GenericError> {
+	) -> Result<bool, v01::GenericError> {
 		self.callbacks
 			.on_core_log(markers::NATIVE_CONFIRM_USER_ACTION.target.to_string(), String::new());
 		self.callbacks
-			.confirm_user_action(review, requester)
+			.confirm_user_action(review)
 			.await
-			.map_err(latest::GenericError::from)
+			.map_err(v01::GenericError::from)
 	}
 }
 

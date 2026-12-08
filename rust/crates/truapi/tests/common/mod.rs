@@ -163,7 +163,6 @@ impl UserConfirmation for WireShapePlatform {
 	async fn confirm_user_action(
 		&self,
 		_review: UserConfirmationReview,
-		_requester: truapi::platform::ConfirmationRequester,
 	) -> Result<bool, v01::GenericError> {
 		Ok(false)
 	}

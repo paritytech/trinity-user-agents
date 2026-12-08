@@ -9827,7 +9827,6 @@ fn a_listed_funding_provider_is_not_first_party() {
 		futures::executor::block_on(host.accounts.consent().account_access(
 			host.connection.product_id(),
 			&ProductId::for_test("other.dot"),
-			crate::platform::ConfirmationRequester::Product { product_id: host.connection.product_id().clone() },
 			platform.as_ref(),
 		))
 		.expect("the stub answers every prompt");

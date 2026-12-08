@@ -481,7 +481,9 @@ The core's `Permissions` platform trait has two methods, and so does `HostCallba
 
 Both return `PermissionDecision`: `.allowOnce`, `.allowAlways`, or `.deny`. Preserve the user’s choice; the core keeps one-use grants in memory and consumes them at the authorized operation. OS refusal after app consent should throw instead of returning `.deny`, which records a product denial. The same typed values drive the `TrUAPIProductExecution` permission admin API (`permissionAuthorizationStatus`, `setPermissionAuthorizationStatus`), which reads and updates the persisted decisions without prompting.
 
-Identity and account access reviews use `confirmPermission(review:requester:)`, which also returns `PermissionDecision`. Override it to preserve Allow once. Its compatibility default maps `confirmUserAction`'s Boolean approval to `.allowAlways`; signing and other single-action reviews continue to use that Boolean callback.
+Identity and account access reviews use `confirmPermission(review:)`, which also returns `PermissionDecision`. Override it to preserve Allow once. Its compatibility default maps `confirmUserAction`'s Boolean approval to `.allowAlways`; signing and other single-action reviews continue to use that Boolean callback.
+
+Title each prompt with the product `confirmationAskingProduct(review:)` returns, so every host names the same product for the same review. It is nil only for a relayed signature with the wallet's identity account, which names no product.
 
 Fetch, XHR, WebSocket connections, notification scheduling, external navigation and existing remote-operation gates consume temporary grants. The shared container authorizes each `getUserMedia` call through `authorize_device_permission`, camera before microphone. Each approval consumes its one-use grant for that attempt: a later microphone denial or native capture failure does not restore the camera grant. The returned stream remains usable until stopped; another capture requires new authorization.
 
@@ -496,8 +498,7 @@ An externally owned SSO transport calls `openSsoService` for each peer with its 
 ```swift
 let service = try runtime.openSsoService(
     ownStatementAccountId: statementAccountId,
-    ownEncryptionPublicKey: encryptionPublicKey,
-    pairedHost: pairingMetadata
+    ownEncryptionPublicKey: encryptionPublicKey
 )
 ```
 
@@ -509,7 +510,7 @@ The generated `SsoRequestOutcome` distinguishes these results:
 - `.disconnected`: the peer ended the session; tear down its transport and records.
 - `.ignored`: nothing to post.
 
-`pairedHost` is the `PairingProposalMetadata` the peer gave when it paired: its name, version, icon URL and platform, as stored with the pairing. Confirmation-gated requests suspend on `confirmUserAction` or `confirmPermission` with `ConfirmationRequester.pairedHost` carrying that metadata, so the prompt can say who is asking. The core cleans every value the way `parsePairingDeeplink` does, but nothing verifies them. Release each service with its peer transport. An invalid binding cannot be reused after wallet activation; recreate the coordinator and verify its transport keys again.
+Confirmation-gated requests suspend on `confirmUserAction` or `confirmPermission`. Release each service with its peer transport. An invalid binding cannot be reused after wallet activation; recreate the coordinator and verify its transport keys again.
 
 `runtime.prepareDisconnectRequest()` builds the SCALE-encoded `Disconnected` message without requiring an active wallet. Posting and record cleanup stay with the host.
 
@@ -675,16 +676,13 @@ final class MyBridge: HostBridge, @unchecked Sendable {
         /* close host connection */
     }
 
-    func confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester) async throws -> Bool {
+    func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
         // Switch on the review variant (.signPayload, .createTransaction, ...)
         // to render the confirmation prompt with its typed fields.
         await MainActor.run { /* render review; */ false }
     }
 
-    func confirmPermission(
-        review: UserConfirmationReview,
-        requester: ConfirmationRequester
-    ) async throws -> PermissionDecision {
+    func confirmPermission(review: UserConfirmationReview) async throws -> PermissionDecision {
         await MainActor.run { /* render permission review; */ PermissionDecision.deny }
     }
 

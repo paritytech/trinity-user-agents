@@ -28,12 +28,12 @@ use tokio::{
 use truapi::{
 	BulletinLookup, latest as api,
 	platform::{
-		AuthState, ChainProvider, ConfirmationRequester, CoreStorage, CoreStorageKey,
-		CreateTransactionReview, DevicePermissionStatus, Features, JsonRpcConnection, LocaleHost,
-		Navigation, NftPurseDrainDestination, Notifications, PermissionDecision,
-		PermissionStatusHost, Permissions, PreimageHost, ProductContext, ProductId, ProductStorage,
-		ProductStorageKey, ProviderError, SessionUiInfo, SignPayloadReview, SignRawReview,
-		ThemeHost, UserConfirmation, UserConfirmationReview,
+		AuthState, ChainProvider, CoreStorage, CoreStorageKey, CreateTransactionReview,
+		DevicePermissionStatus, Features, JsonRpcConnection, LocaleHost, Navigation,
+		NftPurseDrainDestination, Notifications, PermissionDecision, PermissionStatusHost,
+		Permissions, PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
+		ProviderError, SessionUiInfo, SignPayloadReview, SignRawReview, ThemeHost,
+		UserConfirmation, UserConfirmationReview,
 	},
 	v01,
 };
@@ -857,7 +857,6 @@ impl UserConfirmation for CliPlatform {
 	async fn confirm_permission(
 		&self,
 		review: UserConfirmationReview,
-		_requester: ConfirmationRequester,
 	) -> Result<PermissionDecision, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
 		Ok(self.decide_with(action, detail, ApprovalKind::Permission).await)
@@ -866,32 +865,27 @@ impl UserConfirmation for CliPlatform {
 	async fn confirm_user_action(
 		&self,
 		review: UserConfirmationReview,
-		_requester: ConfirmationRequester,
 	) -> Result<bool, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
 		Ok(self.decide(action, detail).await)
 	}
 }
 
-/// Names the product that asked, for the reviews that carry one. A relayed
-/// request carries no caller, and saying so is more use than naming nobody.
-fn asking(calling_product_id: Option<&ProductId>) -> String {
-	match calling_product_id {
+/// Names the product asking, by the rule every host titles its prompt with.
+fn asking(review: &UserConfirmationReview) -> String {
+	match review.asking_product() {
 		Some(product_id) => format!("Product {product_id}"),
-		None => "A paired host".to_string(),
+		None => "A connected app".to_string(),
 	}
 }
 
 fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
 	match review {
-        UserConfirmationReview::SignPayload(SignPayloadReview::Product {
-            calling_product_id,
-            request,
-        }) => (
+        UserConfirmationReview::SignPayload(SignPayloadReview::Product { request, .. }) => (
             "sign payload",
             format!(
                 "{} requested a SCALE payload signature for the {} account.",
-                asking(calling_product_id.as_ref()),
+                asking(review),
                 request.account.dot_ns_identifier,
             ),
         ),
@@ -900,14 +894,14 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
             "A product requested a SCALE payload signature.".to_string(),
         ),
         UserConfirmationReview::SignRaw(SignRawReview::Product {
-            calling_product_id,
             request,
             watermarked: true,
+            ..
         }) => (
             "sign raw data",
             format!(
                 "{} requested a raw-data signature for the {} account. The payload is hidden here.",
-                asking(calling_product_id.as_ref()),
+                asking(review),
                 request.account.dot_ns_identifier,
             ),
         ),
@@ -931,23 +925,23 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 review.request.items.len()
             ),
         ),
-        UserConfirmationReview::StatementStoreProductSign(review) => (
+        UserConfirmationReview::StatementStoreProductSign(statement) => (
             "sign statement proof",
             format!(
                 "{} requested a Statement Store proof signature for the {} account over a {}-byte payload.",
-                asking(review.calling_product_id.as_ref()),
-                review.account.dot_ns_identifier,
-                review.payload.len()
+                asking(review),
+                statement.account.dot_ns_identifier,
+                statement.payload.len()
             ),
         ),
         UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
-            calling_product_id,
             payload,
+            ..
         }) => (
             "create transaction",
             format!(
                 "{} requested a transaction from the {} account.",
-                asking(calling_product_id.as_ref()),
+                asking(review),
                 payload.signer.dot_ns_identifier,
             ),
         ),

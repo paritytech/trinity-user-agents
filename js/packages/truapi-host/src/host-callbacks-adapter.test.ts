@@ -24,18 +24,12 @@ import type {
 import { createWasmRawCallbacks } from "./generated/host-callbacks-adapter.js";
 import {
   AuthState,
-  ConfirmationRequester,
   CoreStorageKey,
   PermissionDecision,
   ProductContext,
   UserConfirmationReview,
 } from "./generated/host-callbacks.js";
 import { makeHostCallbacks, settle } from "./test-support.js";
-
-const PLAYGROUND: ConfirmationRequester = {
-  tag: "Product",
-  value: { productId: asProductId("playground.dot") },
-};
 
 // The generated `createWasmRawCallbacks` adapter speaks the symmetric SCALE
 // byte boundary: codec-typed requests arrive as `Uint8Array` and are decoded
@@ -50,12 +44,12 @@ it("preserves one-use permission decisions across the WASM callback", async () =
     value: { productId: asProductId("playground.dot") },
   };
   for (const decision of ["AllowOnce", "AllowAlways", "Deny"] as const) {
-    const asked: [UserConfirmationReview, ConfirmationRequester][] = [];
+    const reviews: UserConfirmationReview[] = [];
     const raw = createWasmRawCallbacks(
       makeHostCallbacks({
         userConfirmation: {
-          confirmPermission: async (request, requester) => {
-            asked.push([request, requester]);
+          confirmPermission: async (request) => {
+            reviews.push(request);
             return decision;
           },
         },
@@ -63,11 +57,10 @@ it("preserves one-use permission decisions across the WASM callback", async () =
     );
     const encoded = await raw.confirmPermission(
       UserConfirmationReview.enc(review),
-      ConfirmationRequester.enc(PLAYGROUND),
     );
-    expect({ decision: PermissionDecision.dec(encoded), asked }).toEqual({
+    expect({ decision: PermissionDecision.dec(encoded), reviews }).toEqual({
       decision,
-      asked: [[review, PLAYGROUND]],
+      reviews: [review],
     });
   }
 });
@@ -338,7 +331,6 @@ describe("createWasmRawCallbacks", () => {
             },
           },
         }),
-        ConfirmationRequester.enc(PLAYGROUND),
       ),
     ).toBe(true);
     expect(
@@ -360,7 +352,6 @@ describe("createWasmRawCallbacks", () => {
             },
           },
         }),
-        ConfirmationRequester.enc(PLAYGROUND),
       ),
     ).toBe(true);
     expect(
@@ -382,7 +373,6 @@ describe("createWasmRawCallbacks", () => {
             },
           },
         }),
-        ConfirmationRequester.enc(PLAYGROUND),
       ),
     ).toBe(true);
     expect(
@@ -395,7 +385,6 @@ describe("createWasmRawCallbacks", () => {
             ringLocation: RING_LOCATION,
           },
         }),
-        ConfirmationRequester.enc(PLAYGROUND),
       ),
     ).toBe(true);
     expect(
@@ -409,7 +398,6 @@ describe("createWasmRawCallbacks", () => {
             message: new Uint8Array([7, 8]),
           },
         }),
-        ConfirmationRequester.enc(PLAYGROUND),
       ),
     ).toBe(true);
     expect(
@@ -421,7 +409,6 @@ describe("createWasmRawCallbacks", () => {
             targetProductId: asProductId("wallet.dot"),
           },
         }),
-        ConfirmationRequester.enc(PLAYGROUND),
       ),
     ).toBe(true);
     expect(
@@ -433,7 +420,6 @@ describe("createWasmRawCallbacks", () => {
             resources: [{ tag: "StatementStoreAllowance" }],
           },
         }),
-        ConfirmationRequester.enc(PLAYGROUND),
       ),
     ).toBe(true);
 

@@ -17,7 +17,7 @@ use crate::{
 	},
 	platform::{
 		AccountAccessReview, CoreStorageKey, CreateTransactionReview, CrossProductSignatureKind,
-		ConfirmationRequester, PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
+		PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
 		SignRawReview, UserConfirmationReview,
 	},
 	stack::Stack,
@@ -44,7 +44,7 @@ impl ProductConsent {
 	}
 
 	/// Whether `requester` may use `target`'s accounts, prompting through `prompt`
-	/// when nothing is decided, and naming `asker` as the one asking.
+	/// when nothing is decided.
 	///
 	/// Allow once lasts until this runtime forgets it; only one prompt runs at a time,
 	/// and a request that waited for it reuses the answer.
@@ -52,7 +52,6 @@ impl ProductConsent {
 		&self,
 		requester: &ProductId,
 		target: &ProductId,
-		asker: ConfirmationRequester,
 		prompt: &dyn Platform,
 	) -> Result<PermissionAuthorizationStatus, AccountAccessError> {
 		if requester == target || self.stack.trusts(requester) {
@@ -68,12 +67,11 @@ impl ProductConsent {
 		if let Some(status) = self.decided(requester, target).await? {
 			return Ok(status);
 		}
-		let review = UserConfirmationReview::AccountAccess(AccountAccessReview {
-			requesting_product_id: requester.clone(),
-			target_product_id: target.clone(),
-		});
 		let decision = prompt
-			.confirm_permission(review, asker)
+			.confirm_permission(UserConfirmationReview::AccountAccess(AccountAccessReview {
+				requesting_product_id: requester.clone(),
+				target_product_id: target.clone(),
+			}))
 			.await
 			.map_err(AccountAccessError::Confirmation)?;
 		let status = match decision {
@@ -102,10 +100,10 @@ impl ProductConsent {
 		prompt: &dyn Platform,
 		review: UserConfirmationReview,
 	) -> Result<(), AuthorityError> {
-		if skips_review(&self.stack, &caller, &review) {
+		if skips_review(&self.stack, caller, &review) {
 			return Ok(());
 		}
-		let approved = super::until_cancelled(cx, prompt.confirm_user_action(review, caller.requester()))
+		let approved = super::until_cancelled(cx, prompt.confirm_user_action(review))
 			.await?
 			.map_err(AuthorityError::ConfirmationFailed)?;
 		approved.ok_or(AuthorityError::Rejected)
@@ -197,11 +195,7 @@ pub enum AccountAccessError {
 
 /// Reviews a product bound by this host may skip when `stack` trusts it; a
 /// paired caller never skips one.
-fn skips_review(
-	stack: &Stack,
-	caller: &AccountCaller<'_>,
-	review: &UserConfirmationReview,
-) -> bool {
+fn skips_review(stack: &Stack, caller: AccountCaller<'_>, review: &UserConfirmationReview) -> bool {
 	let AccountCaller::Local { product } = caller else {
 		return false;
 	};
