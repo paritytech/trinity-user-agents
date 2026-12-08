@@ -16,10 +16,7 @@ use std::sync::Arc;
 
 use truapi::{
 	latest::GenericError,
-	platform::{
-		ContactsPlatform, HostContactLookup, HostContactMatches, HostContactPick,
-		HostContactUsernames, ProductContext,
-	},
+	platform::{ContactsPlatform, HostContactPick, HostContactUsernames, ProductContext},
 };
 
 use crate::platform::CliPlatform;
@@ -94,25 +91,6 @@ fn development_contacts() -> Vec<HostContact> {
 
 #[async_trait::async_trait]
 impl ContactsPlatform for CliContactsHost {
-	async fn contacts(
-		&self,
-		lookup: &HostContactLookup,
-	) -> Result<HostContactMatches, GenericError> {
-		// A handful of configured contacts, so hashing each per lookup is fine;
-		// a host with a real store would keep the hash as an indexed column.
-		let accounts = lookup
-			.handles
-			.iter()
-			.map(|handle| {
-				self.contacts
-					.iter()
-					.map(|contact| contact.account)
-					.find(|account| &truapi::contact_handle(&lookup.handle_key, account) == handle)
-			})
-			.collect();
-		Ok(HostContactMatches { accounts })
-	}
-
 	async fn pick_contact(
 		&self,
 		product: &ProductContext,

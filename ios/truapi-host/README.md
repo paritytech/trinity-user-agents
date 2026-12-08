@@ -112,17 +112,13 @@ one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:)` throw
 `NativeRuntimeConfigError.Invalid(reason:)`.
 
-Install a `StackHostBridge` with `runtime.setStack(_:)` and the runtime follows
-the descriptor its operator publishes. While the app runs, it fetches the
-descriptor with URLSession on the core's schedule and whenever the app returns
-to the foreground. It passes the current `StackStatus` to
-`stackChanged(status:)`, then the status each time it changes.
-`stackStatus()` reads the current one, and `refreshStack()` fetches at once.
-A status's `notice()` picks the one state of it to show the user. A
-runtime without the bridge stays on the copy it started from. What each status
-field means and when a newer copy needs the runtime built again is in
-`StackStatus`'s rustdoc in
-[source.rs](../../rust/crates/truapi/src/stack/source.rs).
+Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
+descriptor the stack's operator publishes. The runtime refetches it on the
+core's schedule and when the app returns to the foreground, and reports each
+`StackStatus` to the bridge. A status's `notice()` picks the one state of it to
+show the user. Without the bridge the runtime keeps the copy it started from.
+`StackStatus` in [source.rs](../../rust/crates/truapi/src/stack/source.rs)
+documents its fields.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
@@ -133,9 +129,38 @@ Run the package tests in their UIKit host on an iOS simulator (the xcframework h
 
 ## Chat
 
-A host serving the Chat modality implements `ChatHostBridge` and opens the
-execution with `ExecutableKind.worker`. Hosts without it pass nothing and
-Chat calls answer unsupported.
+A host serving the Chat modality implements `ChatHostBridge` and passes it
+when it opens the product's `.worker` execution. Hosts without it pass nothing
+and Chat calls answer unsupported.
+
+The bridge carries the requests of Chat Extension v2. `registerBot`,
+`postMessage`, `setRoomFooter` and `listRooms` have no default, and a host
+implements one of the two `createRoom` methods: the default
+`createRoom(roomId:name:icon:)` refuses the room. The other requests have
+defaults for a host that does not serve them yet:
+`createRoom(roomId:name:icon:config:)` creates the room only with
+`ChatRoomConfig.hostDefault`, through `createRoom(roomId:name:icon:)`, and
+refuses any other configuration before it creates anything, `room(roomId:)`
+finds the room in `listRooms()` and pairs a room that the product hosts with
+`ChatRoomConfig.hostDefault`, and every other request answers
+`ChatRoomChangeOutcome.unsupported`, which the product receives as
+`Unsupported`. A host that serves one of them answers
+`.applied`. A room the product declares nothing for is a room the host stores,
+with the name and icon of `createRoom` and the text input.
+
+| Request | What the host does |
+| --- | --- |
+| `createRoom(roomId:name:icon:config:)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is an `ImageSource` the core accepted (inline PNG, JPEG or WebP bytes of at most 64 KiB, a Bulletin CID, or a path in the product archive), or nil for no icon. For a request of the earlier client, an icon that the earlier rules refuse still fails the request. Of the icons they accept, an inline PNG, JPEG or WebP image sent as a `data:` URL with a Base64 payload arrives as its bytes, and any other, such as an `https` URL, an inline GIF or AVIF image, or an image `data:` URL without a Base64 payload, creates the room without a custom icon. The default passes the icon to the three-argument `createRoom` as text, made by `chatRoomIconText`. Throw `HostChatCreateRoomError.Unknown` for a configuration the host cannot keep, before it creates anything |
+| `room(roomId:)` | Answers how the product takes part in the room: `.unknown` for a room the product never created, `.bot` for a room it takes part in as a bot, or `.hosted(config:)` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room |
+| `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and keep, remove or replace the icon (`ChatIconChange`); and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
+| `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
+| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores |
+| `setRoomFooter` | Shows the text input, nothing, or a card that the product draws |
+
+The core checks that the product created the room before it calls any of
+these, except `createRoom` and `deleteRoom`, and bounds and screens every
+field. It calls `deleteRoom` for every room except one that the product takes
+part in as a bot, so a room that does not exist is not an error.
 
 ```swift
 // Called from a shared dispatch pool, so the backing store must be
@@ -145,10 +170,11 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
 
     init(store: ChatStore) { self.store = store }
 
-    func createRoom(roomId: String, name: String, icon: String) throws
+    // The room and its configuration land in one write.
+    func createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) throws
         -> ChatRoomRegistrationStatus
     {
-        store.putRoom(roomId, name: name, icon: icon) ? .new : .exists
+        store.putRoom(roomId, name: name, icon: icon, config: config) ? .new : .exists
     }
 
     func registerBot(botId: String, name: String, icon: String) throws
@@ -172,6 +198,15 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     }
 
     func listRooms() throws -> [ChatRoom] { store.rooms() }
+
+    // How the product takes part in the room, and its configuration, in one
+    // read: `.unknown`, `.bot` or `.hosted(config:)`.
+    func room(roomId: String) throws -> ChatRoomState { store.room(roomId) }
+
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) throws -> ChatRoomChangeOutcome {
+        store.apply(update, to: roomId, persist: persist)
+        return .applied
+    }
 }
 
 let runtime = try TrUAPIHostRuntime(
@@ -186,7 +221,7 @@ try runtime.activateLocalSession(secret: secret)
 
 let execution = try runtime.openProductExecution(
     bridge: bridge,
-    configuration: ProductExecutionConfig(productId: try ProductId("chat.paseo"), executionKind: .chat),
+    configuration: ProductExecutionConfig(productId: try ProductId("chat.paseo"), executionKind: .worker),
     chat: MyChatBridge(store: store)
 )
 let endpoint = try execution.startWsBridge()

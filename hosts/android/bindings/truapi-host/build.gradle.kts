@@ -64,13 +64,9 @@ val syncHostShell by tasks.registering(Sync::class) {
     into(hostShellDir)
 }
 
-// truapi owns the signed stack descriptors and Parity's build configs too.
-// Each build type ships the config its `truapi.stackBuildConfig.<buildType>`
-// property selects as the `stacks/stack.build.json` asset, and the descriptor
-// copy the config names, `<name>.json` beside it, as `stacks/stack.json`, so
-// this tree holds no copy of either. The app reads those two names and the
-// core reads the stack's link and policy from the config. A build type without
-// a config fails only when a task that reads its stack runs.
+// Each build type ships two files synced from the core, like the host shell:
+// the build config `truapi.stackBuildConfig.<buildType>` points to, and the
+// descriptor copy that config names.
 android.buildTypes.names.forEach { buildType ->
     val variantName = buildType.replaceFirstChar { it.uppercase() }
     val property = "truapi.stackBuildConfig.$buildType"
@@ -82,8 +78,9 @@ android.buildTypes.names.forEach { buildType ->
         }
         coreDir.resolve(path).also { if (!it.isFile) throw GradleException("$property names $it, which is not a file") }
     }
-    val descriptor = config.map { file ->
-        val name = (JsonSlurper().parse(file) as? Map<*, *>)?.get("name")
+    val configText = providers.fileContents(objects.fileProperty().fileProvider(config)).asText
+    val descriptor = config.zip(configText) { file, text ->
+        val name = (JsonSlurper().parseText(text) as? Map<*, *>)?.get("name")
         file.resolveSibling("$name.json").also {
             if (!it.isFile) throw GradleException("$file names $name, but $it is not a file")
         }
@@ -235,9 +232,18 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.squareup.okhttp3.mockwebserver)
+    // The Android JNA artifact lacks the desktop dispatch library used by JVM tests.
+    testRuntimeOnly("net.java.dev.jna:jna:5.14.0")
 
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.webkit)
     androidTestImplementation(libs.squareup.okhttp3.mockwebserver)
+}
+
+// The shell's defaults call the core, so JVM tests load the host cdylib, as
+// gradle/truapi-unit-tests.gradle.kts sets up for the modules that consume this one.
+tasks.withType<Test>().configureEach {
+    dependsOn(buildHostCdylib)
+    systemProperty("jna.library.path", file("$truapiDir/target/codegen").path)
 }
