@@ -20,7 +20,7 @@ fn item(scope: &str, id: &str) -> HonourSubject {
 	HonourSubject::decode(&mut &(2u8, scope, id).encode()[..]).unwrap()
 }
 
-fn hex_id(subject: &HonourSubject) -> String {
+fn encode_subject_id(subject: &HonourSubject) -> String {
 	hex::encode(subject_id(subject).unwrap())
 }
 
@@ -29,7 +29,7 @@ fn hex_id(subject: &HonourSubject) -> String {
 #[test]
 fn dotns_subject_id() {
 	assert_eq!(
-		hex_id(&dotns("chess.dot")),
+		encode_subject_id(&dotns("chess.dot")),
 		"4e30d167e62d6b44fb601c5cb285de76b2226a3baa138f19633dc65fb01c24f9",
 	);
 }
@@ -37,7 +37,7 @@ fn dotns_subject_id() {
 #[test]
 fn tag_subject_id() {
 	assert_eq!(
-		hex_id(&tag("rust")),
+		encode_subject_id(&tag("rust")),
 		"e642e918294489510eff9446ef8ba5283cea51d09b462ee14571d4da15126af0",
 	);
 }
@@ -45,7 +45,7 @@ fn tag_subject_id() {
 #[test]
 fn item_subject_id() {
 	assert_eq!(
-		hex_id(&item("market.dot", "item-8f3a")),
+		encode_subject_id(&item("market.dot", "item-8f3a")),
 		"705e4a76f2b648e4e7ba7ea5529fad16f8b26646954f9e3150eafab8a442632b",
 	);
 }
@@ -69,7 +69,7 @@ fn malformed_name_decode_failure() {
 #[test]
 fn non_dotns_subject_id() {
 	assert_eq!(
-		hex_id(&dotns("example.com")),
+		encode_subject_id(&dotns("example.com")),
 		"3b420485a1aad75a75abf71e9f9273a687a5075a795a0c486433d26d8bb53dfe",
 	);
 }
@@ -84,32 +84,40 @@ fn development_id_rejection() {
 
 #[test]
 fn invalid_tag_rejection() {
-	for invalid in
+	for text in
 		[String::new(), "a".repeat(129), "Rust".into(), "a.b".into(), "a/b".into(), "a b".into()]
 	{
-		assert_eq!(subject_id(&tag(&invalid)), None);
+		assert_eq!(subject_id(&tag(&text)), None);
 	}
 }
 
 #[test]
 fn invalid_item_id_rejection() {
-	for invalid in [String::new(), "a".repeat(129), "Item".into(), "a b".into()] {
-		assert_eq!(subject_id(&item("market.dot", &invalid)), None);
+	for text in [String::new(), "a".repeat(129), "Item".into(), "a b".into()] {
+		assert_eq!(subject_id(&item("market.dot", &text)), None);
 	}
 }
 
 #[test]
 fn longest_tag_subject_id() {
 	assert_eq!(
-		hex_id(&tag(&"a".repeat(128))),
+		encode_subject_id(&tag(&"a".repeat(128))),
 		"47729c9be916dff3813a6d69e8a4ce067d81cdf71f884c78dbe2d3ba235f8d69",
+	);
+}
+
+#[test]
+fn tag_symbols_subject_id() {
+	assert_eq!(
+		encode_subject_id(&tag("web3-rust_lang")),
+		"bfe793036f6b6a8f5ad8a5120d0bbc3adf455f4fe235ec652b370b09da6953bb",
 	);
 }
 
 #[test]
 fn item_id_symbols_subject_id() {
 	assert_eq!(
-		hex_id(&item("market.dot", "a.b_c/d")),
+		encode_subject_id(&item("market.dot", "a.b_c/d")),
 		"b60de46ac9331dc7073fd82717ffbefc3c3c7bf999a46a02f8d96cac756737fa",
 	);
 }

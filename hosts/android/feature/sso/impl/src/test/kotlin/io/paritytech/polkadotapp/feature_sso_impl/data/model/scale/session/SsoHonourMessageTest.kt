@@ -1,5 +1,7 @@
 package io.paritytech.polkadotapp.feature_sso_impl.data.model.scale.session
 
+import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.BinaryScale
+import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.decodeFromByteArray
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.HonourRequestKind
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionId
@@ -29,31 +31,19 @@ class SsoHonourMessageTest {
     }
 
     @Test
-    fun `forwarded Tag vote decoding`() {
-        // Message id "r", V1, HonourRequest, calling product "game.dot", Tag("rust"), Vote(Up).
-        val encoded = bytes("04 72 00 1b 20") + "game.dot".encodeToByteArray() +
-            bytes("01 10") + "rust".encodeToByteArray() + bytes("00 00")
+    fun `Tag subject decoding`() {
+        val subject = BinaryScale.decodeFromByteArray<HonourSubjectScale>(bytes("01 10") + "rust".encodeToByteArray())
 
-        val request = encoded.toSsoSessionRequest(SESSION_ID, requireNotNull(DotNsTld.parse("dot"))).getOrThrow()
-
-        val content = request.content as SsoSessionRequest.Content.HonourRequest
-        assertEquals("game.dot", content.callingProduct.value)
-        assertEquals(HonourRequestKind.SUBMIT, content.kind)
+        assertEquals("rust", (subject as HonourSubjectScale.Tag).tag)
     }
 
     @Test
-    fun `forwarded Item vote decoding`() {
-        // Message id "r", V1, HonourRequest, calling product "game.dot",
-        // Item { scope: "market.dot", id: "item-8f3a" }, Vote(Down).
-        val encoded = bytes("04 72 00 1b 20") + "game.dot".encodeToByteArray() +
-            bytes("02 28") + "market.dot".encodeToByteArray() +
-            bytes("24") + "item-8f3a".encodeToByteArray() + bytes("00 01")
+    fun `Item subject decoding`() {
+        val encoded = bytes("02 28") + "market.dot".encodeToByteArray() + bytes("24") + "item-8f3a".encodeToByteArray()
 
-        val request = encoded.toSsoSessionRequest(SESSION_ID, requireNotNull(DotNsTld.parse("dot"))).getOrThrow()
+        val item = BinaryScale.decodeFromByteArray<HonourSubjectScale>(encoded) as HonourSubjectScale.Item
 
-        val content = request.content as SsoSessionRequest.Content.HonourRequest
-        assertEquals("game.dot", content.callingProduct.value)
-        assertEquals(HonourRequestKind.SUBMIT, content.kind)
+        assertEquals(listOf("market.dot", "item-8f3a"), listOf(item.scope, item.id))
     }
 
     @Test

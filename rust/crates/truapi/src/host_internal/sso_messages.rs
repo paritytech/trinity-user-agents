@@ -215,7 +215,7 @@ pub struct HonourOperation {
 /// report its status.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
 pub enum HonourError {
-	/// The subject is a development `localhost` id.
+	/// The subject breaks a rule of [`HonourSubject`].
 	InvalidSubject,
 	/// A vote or clear on the subject or on its point has no final status.
 	InProgress,

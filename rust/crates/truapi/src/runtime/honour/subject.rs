@@ -37,8 +37,6 @@ pub fn subject_id(subject: &HonourSubject) -> Option<[u8; 32]> {
 	Some(blake2_256(&preimage))
 }
 
-/// Whether `text` is 1 to [`MAX_LEN`] bytes of `a-z`, `0-9` and the bytes
-/// `is_symbol` accepts.
 fn is_valid_text(text: &str, is_symbol: impl Fn(u8) -> bool) -> bool {
 	(1..=MAX_LEN).contains(&text.len()) &&
 		text.bytes()
