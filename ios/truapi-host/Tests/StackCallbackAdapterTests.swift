@@ -28,6 +28,17 @@ struct StackCallbackAdapterTests {
         #expect(try await Self.fetch(ifNoneMatch: "\"7\"") == .notModified)
     }
 
+    /// The core takes a 304 as the server vouching for the copy it holds, which
+    /// only the ETag sent with the request names.
+    @Test
+    func aNotModifiedNobodyAskedForFails() async throws {
+        StubServer.answer { _ in .init(status: 304) }
+
+        let error = await #expect(throws: HostRejection.self) { try await Self.fetch(ifNoneMatch: nil) }
+
+        #expect(error == .Rejected(reason: "the server answered HTTP 304"))
+    }
+
     @Test
     func aBodyPastTheLimitFails() async throws {
         StubServer.answer { _ in .init(status: 200, body: Data("abcd".utf8)) }
