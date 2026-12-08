@@ -28,16 +28,25 @@ private struct MaterialsScrollVisibility: ViewModifier {
     }
 }
 
+/// What a Materials node's children look like now. Until every image among them has loaded once they are `loading`
+/// and the node draws Plain. `reloading` means an image among the live children is loading again; the layers keep the
+/// last Base and no new one is taken. `settled` carries a revision that changes whenever their pictures change, and
+/// each new revision takes a new Base.
+public enum MaterialsChildrenState: Equatable, Sendable {
+    case loading
+    case reloading
+    case settled(revision: Int)
+}
+
 /// One Materials node. Its children draw live in a hosting view, and while its layers are ready, the layers draw over
-/// a snapshot of that view. A new snapshot is taken whenever the children's pictures change, which `childrenRevision`
-/// counts. Layers wait until no image among the children is loading, `childrenSettled`, so the snapshot shows every
-/// image. While an image among the children is loading again, the layers keep the last Base and the snapshot waits.
+/// a snapshot of that view. A new snapshot is taken whenever the children's pictures change, which `childrenState`
+/// carries as the revision of `settled`. Layers wait until every image among the children has loaded once, while
+/// `loading`, so the snapshot shows every image. While an image among the children is `reloading`, the layers keep the
+/// last Base and the snapshot waits.
 public struct MaterialsNodeView: View {
     let index: Int
     let children: AnyView
-    let childrenRevision: Int
-    let childrenSettled: Bool
-    let childrenLoading: Bool
+    let childrenState: MaterialsChildrenState
     let face: MaterialsFace
 
     @State private var size: CGSize = .zero
@@ -48,16 +57,12 @@ public struct MaterialsNodeView: View {
     public init(
         index: Int,
         children: AnyView,
-        childrenRevision: Int,
-        childrenSettled: Bool,
-        childrenLoading: Bool,
+        childrenState: MaterialsChildrenState,
         face: MaterialsFace
     ) {
         self.index = index
         self.children = children
-        self.childrenRevision = childrenRevision
-        self.childrenSettled = childrenSettled
-        self.childrenLoading = childrenLoading
+        self.childrenState = childrenState
         self.face = face
     }
 
@@ -72,16 +77,9 @@ public struct MaterialsNodeView: View {
         )
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .overlay { surface }
-        .onChange(of: currentBaseKey, initial: true) { requestBase() }
+        .onChange(of: currentBaseKey, initial: true) { updateBaseRequest() }
         .onChange(of: isVisible) { _, isNowVisible in
             face.baseScheduler.setVisible(node: liveHost, isVisible: isNowVisible)
-        }
-        .onChange(of: childrenLoading) { _, isLoading in
-            if isLoading {
-                face.baseScheduler.cancel(node: liveHost)
-            } else {
-                requestBase()
-            }
         }
         .onDisappear { face.baseScheduler.cancel(node: liveHost) }
     }
@@ -90,7 +88,7 @@ public struct MaterialsNodeView: View {
 /// What a Base was snapshotted for. A new tree, new children pictures, size or renderer takes a new one.
 private struct BaseKey: Equatable {
     let treeRevision: Int
-    let childrenRevision: Int
+    let childrenState: MaterialsChildrenState
     let size: CGSize
     let renderer: ObjectIdentifier?
     let baseRequests: Int
@@ -162,14 +160,14 @@ private struct LiveChildren: UIViewRepresentable {
 
 private extension MaterialsNodeView {
     var renderer: MaterialStackRenderer? {
-        face.renderer(at: index, childrenSettled: childrenSettled)
+        face.renderer(at: index, childrenSettled: childrenState != .loading)
     }
 
     var currentBaseKey: BaseKey {
         let renderer = renderer
         return BaseKey(
             treeRevision: face.treeRevision,
-            childrenRevision: childrenRevision,
+            childrenState: childrenState,
             size: size,
             renderer: renderer.map(ObjectIdentifier.init),
             baseRequests: renderer?.baseRequests ?? 0
@@ -202,10 +200,14 @@ private extension MaterialsNodeView {
         }
     }
 
-    /// Queues this node's Base on the shared scheduler. A newer key replaces the queued closure in place, so a burst of
+    /// Queues this node's Base on the shared scheduler while its children are settled, and cancels a queued one
+    /// otherwise, so the layers keep the last Base. A newer key replaces the queued closure in place, so a burst of
     /// changes takes one Base.
-    func requestBase() {
-        guard !childrenLoading else { return }
+    func updateBaseRequest() {
+        guard case .settled = childrenState else {
+            face.baseScheduler.cancel(node: liveHost)
+            return
+        }
         face.baseScheduler.request(node: liveHost, isVisible: isVisible) { snapshotBase() }
     }
 

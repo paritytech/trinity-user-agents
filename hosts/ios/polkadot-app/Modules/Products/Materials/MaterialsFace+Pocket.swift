@@ -37,12 +37,27 @@ extension MaterialsFace {
                 MaterialsNodeView(
                     index: index,
                     children: children,
-                    childrenRevision: childrenState.revision,
-                    childrenSettled: childrenState.isSettled,
-                    childrenLoading: childrenState.isLoading,
+                    childrenState: MaterialsChildrenState(
+                        revision: childrenState.revision,
+                        isSettled: childrenState.isSettled,
+                        isLoading: childrenState.isLoading
+                    ),
                     face: self
                 )
             )
+        }
+    }
+}
+
+extension MaterialsChildrenState {
+    /// Maps the widget's view of a Materials node's children onto the state the node draws from.
+    init(revision: Int, isSettled: Bool, isLoading: Bool) {
+        if !isSettled {
+            self = .loading
+        } else if isLoading {
+            self = .reloading
+        } else {
+            self = .settled(revision: revision)
         }
     }
 }
