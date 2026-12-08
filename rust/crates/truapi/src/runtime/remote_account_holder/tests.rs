@@ -46,7 +46,7 @@ mod honour {
 	};
 
 	fn subject() -> HonourSubject {
-		HonourSubject::Product(ProductId::for_test("chess.dot"))
+		HonourSubject::DotNs(ProductId::for_test("chess.dot"))
 	}
 
 	/// A paired `myapp.dot` host whose phone answers its requests with

@@ -183,7 +183,7 @@ fn late_remote_message_variants_match_host_papp_order() {
 /// retain their indices and their responses decode on the other side.
 #[test]
 fn honour_message_indices_27_to_30() {
-	let subject = truapi::latest::HonourSubject::Product(ProductId::for_test("chess.dot"));
+	let subject = truapi::latest::HonourSubject::DotNs(ProductId::for_test("chess.dot"));
 	let caller = ProductId::for_test("caller.dot");
 	let operation = ProductRequest {
 		calling_product_id: caller.clone(),
