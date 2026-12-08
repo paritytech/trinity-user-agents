@@ -12,10 +12,19 @@
 # any distribution service: the archive is attached to the run and nothing else.
 # Installing it needs the device's UDID in that profile, which is a separate
 # piece of Apple bookkeeping tracked on #681.
+#
+# on-label.yml also calls it for a pull request labelled ci:ios-xcode27, which
+# builds with Xcode 27 on the one runner that carries it, so the app can be
+# seen on a phone the way Xcode 27 lays it out.
 name: iOS device preview
 
 on:
   workflow_call:
+    inputs:
+      xcode27:
+        description: "Build with Xcode 27 on its runner rather than with the pinned Xcode 26"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,15 +44,20 @@ env:
   # Never reaches App Store Connect, so this only has to be monotonic within a
   # branch, not unique against an app record.
   BUILD_NUMBER: ${{ github.run_number }}
+  # 26.4.1 is the install action's own pin.
+  XCODE_VERSION: ${{ inputs.xcode27 && '27' || '26.4.1' }}
+  # Kept apart from the Xcode 26 build's, so a pull request carrying both
+  # labels gets both archives and both comments.
+  FLAVOUR: ${{ inputs.xcode27 && '-xcode27' || '' }}
 
 jobs:
   build:
     name: Signed device build
     # A newer commit on the branch supersedes the archive being built.
     concurrency:
-      group: ios-device-preview-${{ github.event.pull_request.number }}
+      group: ios-device-preview-${{ github.event.pull_request.number }}${{ inputs.xcode27 && '-xcode27' || '' }}
       cancel-in-progress: true
-    runs-on: parity-macos
+    runs-on: ${{ inputs.xcode27 && 'parity-macos-xcode27' || 'parity-macos' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +69,7 @@ jobs:
       - name: Setup iOS Environment
         uses: ./hosts/ios/.github/actions/install
         with:
+          xcode-version: ${{ env.XCODE_VERSION }}
           match_auth_required: "true"
           match_repository_pat: ${{ secrets.FASTLANE_RO_PAT }}
 
@@ -141,15 +156,15 @@ jobs:
           codesign --verify --deep --strict --verbose=1 "${apps[0]}"
 
           short="${COMMIT:0:9}"
-          mv "${archives[0]}" "polkadot-app-${short}.ipa"
+          mv "${archives[0]}" "polkadot-app-${short}${FLAVOUR}.ipa"
           echo "short=${short}" >> "$GITHUB_OUTPUT"
-          echo "archive=hosts/ios/polkadot-app-${short}.ipa" >> "$GITHUB_OUTPUT"
+          echo "archive=hosts/ios/polkadot-app-${short}${FLAVOUR}.ipa" >> "$GITHUB_OUTPUT"
 
       - name: Upload the device build
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: device-preview-${{ steps.package.outputs.short }}
+          name: device-preview-${{ steps.package.outputs.short }}${{ env.FLAVOUR }}
           path: ${{ steps.package.outputs.archive }}
           retention-days: 14
           if-no-files-found: error
@@ -160,6 +175,7 @@ jobs:
         env:
           SHORT: ${{ steps.package.outputs.short }}
           URL: ${{ steps.upload.outputs.artifact-url }}
+          TITLE: ${{ inputs.xcode27 && 'iOS device preview, built with Xcode 27' || 'iOS device preview' }}
         run: |
           set -euo pipefail
 
@@ -173,7 +189,7 @@ jobs:
           fi
 
           cat > "$RUNNER_TEMP/preview.md" <<EOF
-          ### iOS device preview
+          ### ${TITLE}
 
           Built from \`${SHORT}\`, stamped with it in \`TrUAPICommit\`.
 
@@ -188,5 +204,5 @@ jobs:
 
       - uses: ./.github/actions/upsert-pr-comment
         with:
-          marker: "<!-- ios-device-preview -->"
+          marker: "<!-- ios-device-preview${{ env.FLAVOUR }} -->"
           body-file: ${{ runner.temp }}/preview.md
