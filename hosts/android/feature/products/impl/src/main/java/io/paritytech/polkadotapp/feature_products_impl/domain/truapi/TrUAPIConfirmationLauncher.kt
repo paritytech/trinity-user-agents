@@ -6,7 +6,6 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotMa
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import uniffi.truapi.PairingProposalMetadata
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -77,27 +76,19 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     // first caller. Released even if the sheet is dismissed: onCleared rejects.
     private val oneAtATime = Mutex()
 
-    /** [pairedHost] is the paired host that relayed the request, when one did. */
-    suspend fun awaitDecision(
-        confirmation: TrUAPIConfirmation,
-        pairedHost: PairingProposalMetadata? = null,
-    ): Boolean = oneAtATime.withLock {
+    suspend fun awaitDecision(confirmation: TrUAPIConfirmation): Boolean = oneAtATime.withLock {
         when (confirmation) {
-            is TrUAPIConfirmation.Signing -> awaitSigningDecision(confirmation, pairedHost)
+            is TrUAPIConfirmation.Signing -> awaitSigningDecision(confirmation)
             is TrUAPIConfirmation.Prompt -> awaitPromptDecision(confirmation)
         }
     }
 
     // The app's own signing sheet, so a core-initiated signature is reviewed the
     // same way a native one is, decoded call and all.
-    private suspend fun awaitSigningDecision(
-        confirmation: TrUAPIConfirmation.Signing,
-        pairedHost: PairingProposalMetadata?,
-    ): Boolean {
+    private suspend fun awaitSigningDecision(confirmation: TrUAPIConfirmation.Signing): Boolean {
         val context = TrUAPISigningContext(
-            requesterName = confirmation.requesterProductId?.value ?: pairedHost?.hostName ?: "host",
-            requesterIconUrl = confirmation.requesterProductId?.let { productIconUrlLookup.iconUrlOf(it) }
-                ?: pairedHost?.hostIcon.orEmpty(),
+            requesterName = confirmation.requesterProductId?.value ?: "A connected app",
+            requesterIconUrl = confirmation.requesterProductId?.let { productIconUrlLookup.iconUrlOf(it) }.orEmpty(),
             signingRequestBody = confirmation.request,
             signingAccount = confirmation.account,
         )

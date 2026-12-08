@@ -28,7 +28,6 @@ import org.junit.runner.RunWith
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
-import uniffi.truapi.PairingProposalMetadata
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.RemotePermission
@@ -58,7 +57,7 @@ class SsoTransportIdentityTest {
             .publicKey.bytes.value
 
         coreRuntime().use { runtime ->
-            runtime.openSsoService(statementAccountId, encryptionPublicKey, PairingProposalMetadata(null, null, null, null, null))
+            runtime.openSsoService(statementAccountId, encryptionPublicKey)
         }
     }
 

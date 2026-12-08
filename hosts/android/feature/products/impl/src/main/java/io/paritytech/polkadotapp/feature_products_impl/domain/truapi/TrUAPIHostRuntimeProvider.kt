@@ -39,7 +39,6 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import timber.log.Timber
 import uniffi.truapi.AuthState
-import uniffi.truapi.ConfirmationRequester
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.HostDevicePermissionRequest
@@ -277,8 +276,8 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         ): PermissionDecision =
             PermissionDecision.DENY
 
-        override suspend fun confirmUserAction(review: UserConfirmationReview, requester: ConfirmationRequester): Boolean =
-            confirmationLauncher.decide(review, requester)
+        override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
+            confirmationLauncher.decide(review)
 
         override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean =
             when (request) {

@@ -9,7 +9,6 @@ import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_account_api.domain.model.MetaAccount
 import io.paritytech.polkadotapp.feature_products_api.domain.sso.PairedHostCore
-import io.paritytech.polkadotapp.feature_sso_api.domain.model.HandshakeMetadata
 import io.paritytech.polkadotapp.feature_sso_impl.data.encryption.SsoDerivationDomains
 import io.paritytech.polkadotapp.feature_sso_impl.data.repository.SsoSessionRepository
 import io.paritytech.polkadotapp.feature_sso_impl.domain.model.SsoSessionData
@@ -30,7 +29,6 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import timber.log.Timber
-import uniffi.truapi.PairingProposalMetadata
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -139,7 +137,6 @@ class SsoSessionManager @Inject constructor(
                 pairedHostCore.openService(
                     ownStatementAccountId = localSessionAccount.accountId.value,
                     ownEncryptionPublicKey = encryption.localPublicKey.bytes.value,
-                    pairedHost = sessionData.metadata.toPairingProposalMetadata(),
                 )
             }
         )
@@ -165,11 +162,3 @@ class SsoSessionManager @Inject constructor(
         return accountRepository.getWalletAccount()
     }
 }
-
-private fun HandshakeMetadata.toPairingProposalMetadata() = PairingProposalMetadata(
-    hostName = hostName,
-    hostVersion = hostVersion,
-    hostIcon = hostIcon,
-    platformType = platformType,
-    platformVersion = platformVersion,
-)

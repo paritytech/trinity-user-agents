@@ -4,6 +4,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import io.parity.truapi.HostBridge
 import io.parity.truapi.TrUAPIHostRuntime
@@ -41,6 +42,10 @@ class ProductTrUAPIHostBridgeTest {
 
     private val gameReminder = mockk<ProductGameReminder>(relaxUnitFun = true)
     private val game = ProductId.parse("game.dot").getOrThrow()
+    private val askedConfirmation = slot<TrUAPIConfirmation>()
+    private val confirmationLauncher = mockk<TrUAPIConfirmationLauncher> {
+        coEvery { awaitDecision(capture(askedConfirmation)) } returns false
+    }
 
     private fun TestScope.bridge(
         scope: CoroutineScope = CoroutineScope(StandardTestDispatcher(testScheduler)),
@@ -49,7 +54,7 @@ class ProductTrUAPIHostBridgeTest {
         hostApiInteractor = hostApiInteractor,
         chainHttpClient = OkHttpClient(),
         encryptedPreferences = mock(EncryptedPreferences::class.java),
-        confirmationLauncher = mock(TrUAPIConfirmationLauncher::class.java),
+        confirmationLauncher = confirmationLauncher,
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
         dotNsTldProvider = mock(DotNsTldProvider::class.java),
@@ -143,6 +148,20 @@ class ProductTrUAPIHostBridgeTest {
         assertEquals(ExpandedCardCoverOutcome.USER_MOVING, outcome)
     }
 
+    /**
+     * A product's execution and the runtime both reach the same signing sheet, and its title must name the same
+     * product whichever bridge the core asked: the caller, or else the product whose account signs, never the product
+     * whose execution the request arrived on.
+     */
+    @Test
+    fun `a signature with no caller is titled with the signing account's product, not the bridge's`() = runTest {
+        val hostBridge = attachCapturingBridge(card = null)
+
+        hostBridge.confirmUserAction(signRawReview(callingProductId = null, signer = SIGNER))
+
+        assertEquals(SIGNER, askedConfirmation.captured.requesterProductId)
+    }
+
     @Test
     fun `the game bridge schedules and cancels for the calling product`() = runTest {
         withScheduleOutcome(Result.success(EVERY_PERMISSION_GRANTED))
@@ -192,6 +211,7 @@ class ProductTrUAPIHostBridgeTest {
     }
 
     private companion object {
+        val SIGNER = ProductId.parse("signer.dot").getOrThrow()
         val EVERY_PERMISSION_GRANTED = HostRemindNextGameResponse(
             alarm = GameReminderPermission.GRANTED,
             notifications = GameReminderPermission.GRANTED,

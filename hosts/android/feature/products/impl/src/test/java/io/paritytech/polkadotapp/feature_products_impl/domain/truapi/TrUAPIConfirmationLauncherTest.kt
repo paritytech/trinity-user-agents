@@ -17,7 +17,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import uniffi.truapi.PairingProposalMetadata
 import uniffi.truapi.ProductId
 
 class TrUAPIConfirmationLauncherTest {
@@ -74,34 +73,22 @@ class TrUAPIConfirmationLauncherTest {
         assertEquals(false, launcher.awaitDecision(TrUAPIConfirmation.ProductSubtree(product)))
     }
 
-    /** A signing review names no paired host, and the sheet's title is where the user learns who is asking. */
     @Test
-    fun `a paired host's signing request is shown under that host's name and icon`() = runTest {
-        val decision = async(start = CoroutineStart.UNDISPATCHED) {
-            launcher.awaitDecision(signing(requester = null), pairedHost = DESKTOP)
-        }
-
-        val sheet = checkNotNull(signingContexts.get())
-        assertEquals(
-            Pair("Desktop", "https://desktop.example/icon.png"),
-            Pair(sheet.requesterName, sheet.requesterIconUrl),
-        )
-        decision.cancelAndJoin()
-    }
-
-    @Test
-    fun `a product's signing request shows the product's icon`() = runTest {
+    fun `a product's signing request shows the product's name and icon`() = runTest {
         val decision = async(start = CoroutineStart.UNDISPATCHED) { launcher.awaitDecision(signing(requester = product)) }
 
-        assertEquals(PRODUCT_ICON_URL, signingContexts.get()?.requesterIconUrl)
+        val sheet = checkNotNull(signingContexts.get())
+        assertEquals(Pair(product.value, PRODUCT_ICON_URL), Pair(sheet.requesterName, sheet.requesterIconUrl))
         decision.cancelAndJoin()
     }
 
+    /** A signature with the wallet's identity account names no product, and the title still has to say who asks. */
     @Test
-    fun `a host signing request shows no icon`() = runTest {
+    fun `a signing request that names no product is titled as a connected app`() = runTest {
         val decision = async(start = CoroutineStart.UNDISPATCHED) { launcher.awaitDecision(signing(requester = null)) }
 
-        assertEquals("", signingContexts.get()?.requesterIconUrl)
+        val sheet = checkNotNull(signingContexts.get())
+        assertEquals(Pair("A connected app", ""), Pair(sheet.requesterName, sheet.requesterIconUrl))
         decision.cancelAndJoin()
     }
 
@@ -115,12 +102,5 @@ class TrUAPIConfirmationLauncherTest {
 
     private companion object {
         const val PRODUCT_ICON_URL = "gateway-link-of-icon"
-        val DESKTOP = PairingProposalMetadata(
-            hostName = "Desktop",
-            hostVersion = null,
-            hostIcon = "https://desktop.example/icon.png",
-            platformType = null,
-            platformVersion = null,
-        )
     }
 }

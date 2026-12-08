@@ -21,7 +21,6 @@ import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.LegacySigningAccount
 import uniffi.truapi.NftPurseDrainDestination
 import uniffi.truapi.NftPurseOwner
-import uniffi.truapi.ProductId
 import uniffi.truapi.RawPayload
 import uniffi.truapi.RingLocation
 import uniffi.truapi.SignPayloadReview
@@ -29,6 +28,7 @@ import uniffi.truapi.SignRawReview
 import uniffi.truapi.SignVrfReview
 import uniffi.truapi.TxPayloadExtension
 import uniffi.truapi.UserConfirmationReview
+import uniffi.truapi.confirmationAskingProduct
 import uniffi.truapi.ProductAccountId as NativeProductAccountId
 
 /**
@@ -38,16 +38,16 @@ import uniffi.truapi.ProductAccountId as NativeProductAccountId
  * this compile rather than silently become a denial, which is how seven of the
  * eleven variants were being refused.
  */
-fun UserConfirmationReview.toConfirmation(callingProductId: ProductId?): TrUAPIConfirmation = when (this) {
+fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
     is UserConfirmationReview.SignPayload ->
-        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody(), v1.signingAccount())
+        TrUAPIConfirmation.Signing(confirmationAskingProduct(this), v1.toSigningRequestBody(), v1.signingAccount())
     is UserConfirmationReview.SignRaw ->
-        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody(), v1.signingAccount())
+        TrUAPIConfirmation.Signing(confirmationAskingProduct(this), v1.toSigningRequestBody(), v1.signingAccount())
     is UserConfirmationReview.CreateTransaction ->
-        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody(), v1.signingAccount())
+        TrUAPIConfirmation.Signing(confirmationAskingProduct(this), v1.toSigningRequestBody(), v1.signingAccount())
     is UserConfirmationReview.SignVrf ->
         TrUAPIConfirmation.Signing(
-            v1.callingProductId,
+            confirmationAskingProduct(this),
             v1.toSigningRequestBody(),
             SigningAccount.Product(v1.request.account.toDomain()),
         )

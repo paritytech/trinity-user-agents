@@ -158,10 +158,11 @@ one at a time with `handleSsoRequest`. Do not decode SSO requests on the Kotlin
 side.
 
 The confirmations those requests raise arrive at the runtime-level bridge and
-name no paired host. `AnsweredPairedHost` holds the one whose request is being
-answered, and `TrUAPIConfirmationLauncher` shows its name and icon on the
-signing sheet. A confirmation the core withdraws cancels the launcher's
-coroutine, which closes the sheet.
+name the product asking, not the paired host. The signing sheet takes it from
+the core's `confirmationAskingProduct`: the caller, or else the product whose
+account signs. A signature with the wallet's identity account names no product
+and is titled "A connected app". A confirmation the core withdraws cancels the
+launcher's coroutine, which closes the sheet.
 
 ### Typed FFI payloads
 
