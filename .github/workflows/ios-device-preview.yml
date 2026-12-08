@@ -15,7 +15,8 @@
 #
 # on-label.yml also calls it for a pull request labelled ci:ios-xcode27, which
 # builds with Xcode 27 on the one runner that carries it, so the app can be
-# seen on a phone the way Xcode 27 lays it out.
+# seen on a phone the way Xcode 27 lays it out. The core is built in the same
+# job, so that build compiles it on that runner too.
 name: iOS device preview
 
 on:
@@ -44,7 +45,9 @@ env:
   # Never reaches App Store Connect, so this only has to be monotonic within a
   # branch, not unique against an app record.
   BUILD_NUMBER: ${{ github.run_number }}
-  # 26.4.1 is the install action's own pin.
+  # The Xcode 26 pin is written in three places that move together:
+  # hosts/ios/.github/actions/install/action.yml, whose default every job that
+  # passes no version uses, this file, and ios-app.yml.
   XCODE_VERSION: ${{ inputs.xcode27 && '27' || '26.4.1' }}
   # Kept apart from the Xcode 26 build's, so a pull request carrying both
   # labels gets both archives and both comments.

@@ -57,8 +57,11 @@ env:
   EXPORT_METHOD: "development"
   BUILD_NUMBER: ${{ github.run_number }}
   RUN_IN_CI: true
-  # 26.4.1 is the install action's own pin. Building with 27 turns on support
-  # for screens the app's UI is not ready for, so only the label asks for it.
+  # Building with 27 turns on support for screens the app's UI is not ready
+  # for, so only the label asks for it. The Xcode 26 pin is written in three
+  # places that move together: hosts/ios/.github/actions/install/action.yml,
+  # whose default the core and preview jobs use, this file, and
+  # ios-device-preview.yml.
   XCODE_VERSION: ${{ inputs.xcode27 && '27' || '26.4.1' }}
   # DEBUG MODE: Set to 'true' to enable enhanced debugging for build failures
   # What it does:

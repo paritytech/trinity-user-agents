@@ -4,8 +4,9 @@ name: Label builds
 # running on every commit. Each job calls one workflow and starts when its label
 # is added, and again on each later push, so the result follows the branch
 # instead of pinning to whichever commit was the head when someone asked. The
-# simulator preview, the iOS tests and the instrumented tests also start when
-# the pull request is opened or reopened with the label on.
+# simulator preview, the iOS tests, the Xcode 27 tests and the instrumented
+# tests also start when the pull request is opened or reopened with the label
+# on.
 #
 # `labeled` fires for every label, so each job matches only its own label being
 # added. Matching on the label being present would let any other label, added
@@ -101,7 +102,7 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
       && ((github.event.action == 'labeled' && github.event.label.name == 'ci:ios-xcode27')
-          || (github.event.action != 'labeled'
+          || (github.event.action == 'synchronize'
               && contains(github.event.pull_request.labels.*.name, 'ci:ios-xcode27')))
     uses: ./.github/workflows/ios-device-preview.yml
     secrets: inherit
