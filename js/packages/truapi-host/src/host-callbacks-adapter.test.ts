@@ -68,8 +68,8 @@ const uploadReview = {
   value: {
     size: 42n,
     productId: asProductId("playground.dot"),
-    rootPublicKey: new Uint8Array(32).fill(0x11),
-    genesisHash: new Uint8Array(32).fill(0x22),
+    rootPublicKey: `0x${"11".repeat(32)}`,
+    genesisHash: `0x${"22".repeat(32)}`,
     automaticMaxBytes: 1024n,
     automaticMaxUploads: 3,
     automaticWindowSeconds: 60,
@@ -79,6 +79,7 @@ const uploadReview = {
 it.each([
   {
     tag: "IdentityDisclosure",
+    value: { productId: asProductId("playground.dot") },
   },
   uploadReview,
 ] satisfies UserConfirmationReview[])(
@@ -93,6 +94,7 @@ it.each([
               reviews.push(request);
               return decision;
             },
+          },
         }),
       );
       const encoded = await raw.confirmPermission(

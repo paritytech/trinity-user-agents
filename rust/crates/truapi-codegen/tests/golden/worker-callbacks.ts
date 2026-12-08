@@ -68,6 +68,17 @@ export const CALLBACK_NAMES = [
   "scanCode",
   "confirmPermission",
   "confirmUserAction",
+  "validatorOpen",
+  "validatorCommit",
+  "validatorSign",
+  "validatorVrfOutput",
+  "validatorTicketProve",
+  "validatorEntropySource",
+  "validatorSeal",
+  "validatorFullSign",
+  "validatorAuditProve",
+  "validatorClose",
+  "validatorRevoke",
 ] as const;
 export type CallbackName = (typeof CALLBACK_NAMES)[number];
 
@@ -534,6 +545,82 @@ function scannerRawCallbacks(
   };
 }
 
+function validatorRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<
+  Pick<
+    RawCallbacks,
+    | "validatorOpen"
+    | "validatorCommit"
+    | "validatorSign"
+    | "validatorVrfOutput"
+    | "validatorTicketProve"
+    | "validatorEntropySource"
+    | "validatorSeal"
+    | "validatorFullSign"
+    | "validatorAuditProve"
+    | "validatorClose"
+    | "validatorRevoke"
+  >
+> {
+  return {
+    validatorOpen: (authority, request) =>
+      bridge.callbackRequest("validatorOpen", [
+        authority,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["validatorOpen"]>,
+    validatorCommit: (authority, request) =>
+      bridge.callbackRequest("validatorCommit", [
+        authority,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["validatorCommit"]>,
+    validatorSign: (authority, request) =>
+      bridge.callbackRequest("validatorSign", [
+        authority,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["validatorSign"]>,
+    validatorVrfOutput: (authority, request) =>
+      bridge.callbackRequest("validatorVrfOutput", [
+        authority,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["validatorVrfOutput"]>,
+    validatorTicketProve: (authority, request) =>
+      bridge.callbackRequest("validatorTicketProve", [
+        authority,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["validatorTicketProve"]>,
+    validatorEntropySource: (authority, request) =>
+      bridge.callbackRequest("validatorEntropySource", [
+        authority,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["validatorEntropySource"]>,
+    validatorSeal: (authority, request) =>
+      bridge.callbackRequest("validatorSeal", [
+        authority,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["validatorSeal"]>,
+    validatorFullSign: (authority, request) =>
+      bridge.callbackRequest("validatorFullSign", [
+        authority,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["validatorFullSign"]>,
+    validatorAuditProve: (authority, request) =>
+      bridge.callbackRequest("validatorAuditProve", [
+        authority,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["validatorAuditProve"]>,
+    validatorClose: (authority, request) =>
+      bridge.callbackRequest("validatorClose", [
+        authority,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["validatorClose"]>,
+    validatorRevoke: (executionId) =>
+      void bridge
+        .callbackRequest("validatorRevoke", [executionId])
+        .catch(() => {}),
+  };
+}
+
 /**
  * Optional capabilities the main-thread host actually serves. A
  * capability left out here is not proxied into the worker, so the
@@ -560,6 +647,8 @@ export interface OptionalCapabilities {
   profile?: boolean;
   /** Whether the host serves this capability. */
   scanner?: boolean;
+  /** Whether the host serves this capability. */
+  validator?: boolean;
 }
 
 export function createWorkerRawCallbacks(
@@ -588,6 +677,8 @@ export function createWorkerRawCallbacks(
     Object.assign(callbacks, profileRawCallbacks(bridge));
   if (capabilities.scanner)
     Object.assign(callbacks, scannerRawCallbacks(bridge));
+  if (capabilities.validator)
+    Object.assign(callbacks, validatorRawCallbacks(bridge));
   return callbacks;
 }
 

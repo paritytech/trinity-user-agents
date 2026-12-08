@@ -250,8 +250,8 @@ describe("createMockHost callbacks", () => {
       value: {
         size: 42n,
         productId: PRODUCT.productId,
-        rootPublicKey: new Uint8Array(32).fill(0x11),
-        genesisHash: new Uint8Array(32).fill(0x22),
+        rootPublicKey: `0x${"11".repeat(32)}`,
+        genesisHash: `0x${"22".repeat(32)}`,
         automaticMaxBytes: 1024n,
         automaticMaxUploads: 3,
         automaticWindowSeconds: 60,

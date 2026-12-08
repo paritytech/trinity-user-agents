@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "81c97d44dae0ff53";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "74d5a22ac303875d";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -944,6 +944,150 @@ pub const JAM_PEER_TRANSPORT_EVENTS: MethodIds = MethodIds {
     method_id: 6,
 };
 
+/// Wire discriminants for `jam_peer_transport_listen`.
+pub const JAM_PEER_TRANSPORT_LISTEN: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 7,
+};
+
+/// Wire discriminants for `jam_peer_transport_send_chunk`.
+pub const JAM_PEER_TRANSPORT_SEND_CHUNK: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 8,
+};
+
+/// Wire discriminants for `jam_peer_transport_recv_chunk`.
+pub const JAM_PEER_TRANSPORT_RECV_CHUNK: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 9,
+};
+
+/// Wire discriminants for `validator_open`.
+pub const VALIDATOR_OPEN: MethodIds = MethodIds {
+    trait_id: 112,
+    method_id: 0,
+};
+
+/// Wire discriminants for `validator_commit`.
+pub const VALIDATOR_COMMIT: MethodIds = MethodIds {
+    trait_id: 112,
+    method_id: 1,
+};
+
+/// Wire discriminants for `validator_sign`.
+pub const VALIDATOR_SIGN: MethodIds = MethodIds {
+    trait_id: 112,
+    method_id: 2,
+};
+
+/// Wire discriminants for `validator_close`.
+pub const VALIDATOR_CLOSE: MethodIds = MethodIds {
+    trait_id: 112,
+    method_id: 3,
+};
+
+/// Wire discriminants for `validator_vrf_output`.
+pub const VALIDATOR_VRF_OUTPUT: MethodIds = MethodIds {
+    trait_id: 112,
+    method_id: 4,
+};
+
+/// Wire discriminants for `validator_ticket_prove`.
+pub const VALIDATOR_TICKET_PROVE: MethodIds = MethodIds {
+    trait_id: 112,
+    method_id: 5,
+};
+
+/// Wire discriminants for `validator_entropy_source`.
+pub const VALIDATOR_ENTROPY_SOURCE: MethodIds = MethodIds {
+    trait_id: 112,
+    method_id: 6,
+};
+
+/// Wire discriminants for `validator_seal`.
+pub const VALIDATOR_SEAL: MethodIds = MethodIds {
+    trait_id: 112,
+    method_id: 7,
+};
+
+/// Wire discriminants for `validator_full_sign`.
+pub const VALIDATOR_FULL_SIGN: MethodIds = MethodIds {
+    trait_id: 112,
+    method_id: 8,
+};
+
+/// Wire discriminants for `validator_audit_prove`.
+pub const VALIDATOR_AUDIT_PROVE: MethodIds = MethodIds {
+    trait_id: 112,
+    method_id: 9,
+};
+
+/// Wire discriminants for `media_get_capabilities`.
+pub const MEDIA_GET_CAPABILITIES: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 0,
+};
+
+/// Wire discriminants for `media_session_subscribe`.
+pub const MEDIA_SESSION_SUBSCRIBE: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 1,
+};
+
+/// Wire discriminants for `media_create_session`.
+pub const MEDIA_CREATE_SESSION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 2,
+};
+
+/// Wire discriminants for `media_add_participant`.
+pub const MEDIA_ADD_PARTICIPANT: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 3,
+};
+
+/// Wire discriminants for `media_respond_incoming`.
+pub const MEDIA_RESPOND_INCOMING: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 4,
+};
+
+/// Wire discriminants for `media_remove_participant`.
+pub const MEDIA_REMOVE_PARTICIPANT: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 5,
+};
+
+/// Wire discriminants for `media_set_local_tracks`.
+pub const MEDIA_SET_LOCAL_TRACKS: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 6,
+};
+
+/// Wire discriminants for `media_set_surfaces`.
+pub const MEDIA_SET_SURFACES: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 7,
+};
+
+/// Wire discriminants for `media_end_session`.
+pub const MEDIA_END_SESSION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 8,
+};
+
+/// Wire discriminants for `media_get_operation`.
+pub const MEDIA_GET_OPERATION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 9,
+};
+
+/// Wire discriminants for `media_cancel_operation`.
+pub const MEDIA_CANCEL_OPERATION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 10,
+};
+
 /// The full wire table. Trait ids and per-trait method ordering are
 /// part of the wire protocol; only ever append within a trait.
 /// Removed methods leave their slot empty.
@@ -1547,5 +1691,101 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "jam_peer_transport_events",
         kind: WireKind::Request(JAM_PEER_TRANSPORT_EVENTS),
+    },
+    WireEntry {
+        method: "jam_peer_transport_listen",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_LISTEN),
+    },
+    WireEntry {
+        method: "jam_peer_transport_send_chunk",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_SEND_CHUNK),
+    },
+    WireEntry {
+        method: "jam_peer_transport_recv_chunk",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_RECV_CHUNK),
+    },
+    WireEntry {
+        method: "validator_open",
+        kind: WireKind::Request(VALIDATOR_OPEN),
+    },
+    WireEntry {
+        method: "validator_commit",
+        kind: WireKind::Request(VALIDATOR_COMMIT),
+    },
+    WireEntry {
+        method: "validator_sign",
+        kind: WireKind::Request(VALIDATOR_SIGN),
+    },
+    WireEntry {
+        method: "validator_close",
+        kind: WireKind::Request(VALIDATOR_CLOSE),
+    },
+    WireEntry {
+        method: "validator_vrf_output",
+        kind: WireKind::Request(VALIDATOR_VRF_OUTPUT),
+    },
+    WireEntry {
+        method: "validator_ticket_prove",
+        kind: WireKind::Request(VALIDATOR_TICKET_PROVE),
+    },
+    WireEntry {
+        method: "validator_entropy_source",
+        kind: WireKind::Request(VALIDATOR_ENTROPY_SOURCE),
+    },
+    WireEntry {
+        method: "validator_seal",
+        kind: WireKind::Request(VALIDATOR_SEAL),
+    },
+    WireEntry {
+        method: "validator_full_sign",
+        kind: WireKind::Request(VALIDATOR_FULL_SIGN),
+    },
+    WireEntry {
+        method: "validator_audit_prove",
+        kind: WireKind::Request(VALIDATOR_AUDIT_PROVE),
+    },
+    WireEntry {
+        method: "media_get_capabilities",
+        kind: WireKind::Request(MEDIA_GET_CAPABILITIES),
+    },
+    WireEntry {
+        method: "media_session_subscribe",
+        kind: WireKind::Subscription(MEDIA_SESSION_SUBSCRIBE),
+    },
+    WireEntry {
+        method: "media_create_session",
+        kind: WireKind::Request(MEDIA_CREATE_SESSION),
+    },
+    WireEntry {
+        method: "media_add_participant",
+        kind: WireKind::Request(MEDIA_ADD_PARTICIPANT),
+    },
+    WireEntry {
+        method: "media_respond_incoming",
+        kind: WireKind::Request(MEDIA_RESPOND_INCOMING),
+    },
+    WireEntry {
+        method: "media_remove_participant",
+        kind: WireKind::Request(MEDIA_REMOVE_PARTICIPANT),
+    },
+    WireEntry {
+        method: "media_set_local_tracks",
+        kind: WireKind::Request(MEDIA_SET_LOCAL_TRACKS),
+    },
+    WireEntry {
+        method: "media_set_surfaces",
+        kind: WireKind::Request(MEDIA_SET_SURFACES),
+    },
+    WireEntry {
+        method: "media_end_session",
+        kind: WireKind::Request(MEDIA_END_SESSION),
+    },
+    WireEntry {
+        method: "media_get_operation",
+        kind: WireKind::Request(MEDIA_GET_OPERATION),
+    },
+    WireEntry {
+        method: "media_cancel_operation",
+        kind: WireKind::Request(MEDIA_CANCEL_OPERATION),
     },
 ];
