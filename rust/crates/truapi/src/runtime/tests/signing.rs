@@ -268,12 +268,13 @@ fn sign_raw_denies_when_chain_submit_denied() {
 
 #[test]
 fn sign_raw_rejects_when_user_declines_confirmation() {
-	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
+	let platform = stub_platform();
+	cache_manifest(&platform, "other-product.dot", r#"{"myapp":["context"]}"#, 0);
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 	let request = HostSignRawRequest::V1(v01::HostSignRawRequest {
-		account: account_id("myapp.dot", 0),
+		account: account_id("other-product.dot", 0),
 		payload: raw_payload(),
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
@@ -826,8 +827,10 @@ fn legacy_sign_payload_rejects_identity_account() {
 	}
 }
 
+/// The legacy-account API signs with the product's own first account, so it
+/// opens no prompt either and the request goes to the phone.
 #[test]
-fn legacy_sign_payload_review_names_the_product_account() {
+fn legacy_sign_payload_with_the_products_own_account_opens_no_prompt() {
 	let platform = Arc::new(StubPlatform::default());
 	let host =
 		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
@@ -837,19 +840,14 @@ fn legacy_sign_payload_review_names_the_product_account() {
 		payload: sign_payload_data(),
 	};
 
-	futures::executor::block_on(host.sign_payload_with_legacy_account(
-		&CallContext::default(),
-		HostSignPayloadWithLegacyAccountRequest::V1(request.clone()),
-	))
-	.unwrap_err();
-
-	assert_eq!(
-		*platform.sign_payload_reviews.lock().unwrap(),
-		vec![SignPayloadReview::LegacyAccount {
-			account: account_id("myapp.dot", 0),
-			request: Box::new(request),
-		}]
+	let cx = CallContext::default();
+	let call = host.sign_payload_with_legacy_account(
+		&cx,
+		HostSignPayloadWithLegacyAccountRequest::V1(request),
 	);
+
+	assert!(call.now_or_never().is_none(), "the request goes to the phone");
+	assert_eq!(platform.sign_payload_reviews.lock().unwrap().len(), 0);
 }
 
 #[test]
@@ -945,14 +943,8 @@ fn legacy_sign_raw_accepts_derived_ss58_then_returns_sso_response() {
 		truapi::latest::RawPayload::Bytes { bytes }
 			if bytes == b"hello"
 	);
-	assert_eq!(
-		*platform.sign_raw_reviews.lock().unwrap(),
-		vec![SignRawReview::LegacyAccount {
-			account: LegacySigningAccount::Product(account_id("myapp.dot", 0)),
-			request: legacy_request,
-			watermarked: true,
-		}]
-	);
+	let reviews = platform.sign_raw_reviews.lock().unwrap();
+	assert!(reviews.is_empty(), "the product's own account signs without a review");
 }
 
 #[test]

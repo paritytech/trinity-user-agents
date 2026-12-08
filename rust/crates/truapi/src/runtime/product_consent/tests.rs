@@ -1,8 +1,12 @@
 use super::*;
-use truapi::latest::{HostSignPayloadRequest, HostSignRawRequest, ProductAccountTxPayload};
+use truapi::latest::{
+	HostAccountSignVrfRequest, HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest,
+	HostSignRawRequest, HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload,
+	ProductAccountTxPayload,
+};
 
 use crate::{
-	platform::{ProductContext, ResourceAllocationReview},
+	platform::{ProductContext, ResourceAllocationReview, SignVrfReview},
 	test_support::{
 		StubPlatform, account_id, dot_test_stack, paseo_test_stack, raw_payload, sign_payload_data,
 	},
@@ -159,46 +163,100 @@ fn transaction_signed_by(owner: &str) -> ProductAccountTxPayload {
 	}
 }
 
-/// A product uses its own account without any grant, so a transaction or its
-/// payload signed with it leaves the user nothing to approve. Another
-/// product's account still asks.
-#[test]
-fn a_product_signs_a_transaction_with_its_own_account_without_a_review() {
-	let stack = dot_test_stack();
-	let product = ProductContext::new(ProductId::for_test("myapp.dot"));
-	let skips = |owner: &str| {
-		let calling_product_id = Some(product.product_id.clone());
-		let transaction =
-			UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
-				calling_product_id: calling_product_id.clone(),
-				payload: transaction_signed_by(owner),
-			});
-		let payload = UserConfirmationReview::SignPayload(SignPayloadReview::Product {
-			calling_product_id,
+/// Every review that asks `caller` for a signature by `owner`'s first account,
+/// through the product calls and the legacy-account calls.
+fn signing_reviews(caller: &ProductId, owner: &str) -> [UserConfirmationReview; 7] {
+	let calling_product_id = Some(caller.clone());
+	let account = account_id(owner, 0);
+	let legacy = LegacySigningAccount::Product(account.clone());
+	[
+		UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
+			calling_product_id: calling_product_id.clone(),
+			payload: transaction_signed_by(owner),
+		}),
+		UserConfirmationReview::SignPayload(SignPayloadReview::Product {
+			calling_product_id: calling_product_id.clone(),
 			request: Box::new(HostSignPayloadRequest {
-				account: account_id(owner, 0),
+				account: account.clone(),
 				payload: sign_payload_data(),
 			}),
-		});
-		[transaction, payload]
-			.map(|review| skips_review(&stack, AccountCaller::Local { product: &product }, &review))
-	};
-	assert_eq!([skips("myapp.dot"), skips("other.dot")], [[true, true], [false, false]]);
+		}),
+		UserConfirmationReview::SignRaw(SignRawReview::Product {
+			calling_product_id,
+			request: HostSignRawRequest { account: account.clone(), payload: raw_payload() },
+			watermarked: false,
+		}),
+		UserConfirmationReview::SignVrf(SignVrfReview {
+			calling_product_id: caller.clone(),
+			request: HostAccountSignVrfRequest {
+				account: account.clone(),
+				transcript_label: b"ctx".to_vec(),
+				items: vec![],
+			},
+		}),
+		UserConfirmationReview::CreateTransaction(CreateTransactionReview::LegacyAccount {
+			account: legacy.clone(),
+			payload: LegacyAccountTxPayload {
+				signer: [1; 32],
+				genesis_hash: [1; 32],
+				call_data: vec![0],
+				extensions: vec![],
+				tx_ext_version: 0,
+			},
+		}),
+		UserConfirmationReview::SignPayload(SignPayloadReview::LegacyAccount {
+			account,
+			request: Box::new(HostSignPayloadWithLegacyAccountRequest {
+				signer: String::from("legacy"),
+				payload: sign_payload_data(),
+			}),
+		}),
+		UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount {
+			account: legacy,
+			request: legacy_raw_request(),
+			watermarked: false,
+		}),
+	]
 }
 
-/// Only a transaction and its signing payload skip the review for the
-/// product's own account; raw signing still asks.
+fn legacy_raw_request() -> HostSignRawWithLegacyAccountRequest {
+	HostSignRawWithLegacyAccountRequest { signer: String::from("legacy"), payload: raw_payload() }
+}
+
+/// A product uses its own account without any grant, so whatever it signs with
+/// it, by whichever call, leaves the user nothing to approve.
 #[test]
-fn a_product_signing_raw_bytes_with_its_own_account_is_reviewed() {
+fn a_product_signs_with_its_own_account_without_a_review() {
 	let product = ProductContext::new(ProductId::for_test("myapp.dot"));
-	let review = UserConfirmationReview::SignRaw(SignRawReview::Product {
-		calling_product_id: Some(product.product_id.clone()),
-		request: HostSignRawRequest { account: account_id("myapp.dot", 0), payload: raw_payload() },
+	let skips = signing_reviews(&product.product_id, "myapp.dot").map(|review| {
+		skips_review(&dot_test_stack(), AccountCaller::Local { product: &product }, &review)
+	});
+	assert_eq!(skips, [true; 7]);
+}
+
+/// Signing with another product's account needs that product's grant, which
+/// the user confirms.
+#[test]
+fn a_product_signing_with_another_products_account_is_reviewed() {
+	let product = ProductContext::new(ProductId::for_test("myapp.dot"));
+	let skips = signing_reviews(&product.product_id, "other.dot").map(|review| {
+		skips_review(&dot_test_stack(), AccountCaller::Local { product: &product }, &review)
+	});
+	assert_eq!(skips, [false; 7]);
+}
+
+/// The wallet's identity account belongs to no product, so a product signing
+/// with it is asked.
+#[test]
+fn a_product_signing_with_the_identity_account_is_reviewed() {
+	let product = ProductContext::new(ProductId::for_test("myapp.dot"));
+	let review = UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount {
+		account: LegacySigningAccount::Identity,
+		request: legacy_raw_request(),
 		watermarked: false,
 	});
-	let skips =
-		skips_review(&dot_test_stack(), AccountCaller::Local { product: &product }, &review);
-	assert!(!skips, "unwatermarked raw bytes may be a transaction's signing payload");
+	let caller = AccountCaller::Local { product: &product };
+	assert!(!skips_review(&dot_test_stack(), caller, &review), "the identity is the user's");
 }
 
 /// The phone reviews every request a paired host relays, its product's own
