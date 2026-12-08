@@ -19,7 +19,7 @@ interface StatementStoreSubmissionSponsoring {
     /**
      * If the statement [signer] matches [productId]'s cached sponsorship slot key,
      * ensures the slot account still holds at least one slot in the on-chain slot table
-     * (reallocating with LRU eviction if needed). No-op when [signer] is not a known
+     * (claiming a free slot if needed). No-op when [signer] is not a known
      * sponsorship key.
      */
     suspend fun validateSponsorship(productId: ProductId, signer: AccountId): Result<Unit>

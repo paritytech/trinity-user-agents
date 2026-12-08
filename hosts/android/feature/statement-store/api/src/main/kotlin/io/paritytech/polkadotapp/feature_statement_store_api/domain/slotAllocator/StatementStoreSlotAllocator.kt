@@ -13,16 +13,12 @@ interface StatementStoreSlotAllocator {
      * When [strategy] is [OnExistingAllocationStrategy.IGNORE] and [holder] already
      * holds a slot in this period the call is a no-op.
      *
-     * Otherwise, first renews every stale local row, then picks the first free seq. If the
-     * slot table is full, it evicts a slot not owned by [holder] whose effective priority can be
-     * evicted by [priority] (see [canBeEvictedBy]), lowest priority and oldest first. A runtime
-     * with `replace_statement_store_account` takes only a slot whose current holder signs the
-     * replacement, so only slots allocated for a [StatementStoreSlotHolder.Local] qualify; an older
-     * runtime takes any slot whose `StmtStoreReplacementCooldown` has elapsed.
+     * Otherwise, first renews every stale local row, then picks the first free seq. A taken
+     * slot is never replaced: a slot is keyed on chain by the person's alias for (period, seq),
+     * so handing it to another account would show that both accounts belong to one person.
      *
-     * Fails with [StatementStoreSlotAllocationError.NoAllocationAvailable] if neither a free nor an
-     * evictable slot exists, and with [StatementStoreSlotAllocationError.Unknown] when evictable
-     * slots exist but none may be replaced yet.
+     * Fails with [StatementStoreSlotAllocationError.NoAllocationAvailable] when the period has
+     * no free slot. Slots free up at the next period.
      *
      * [priority] is also persisted on the local accounting row so renewal across
      * period rollovers can preserve higher-tier claims under capacity pressure. So is [tag],
@@ -40,16 +36,15 @@ interface StatementStoreSlotAllocator {
     ): Result<Unit>
 
     /**
-     * Drops every local slot-accounting row owned by [target], so renewal stops treating
-     * its slots as ours and they become ordinary eviction candidates once the current
-     * period ends. Purely local — nothing is released on-chain.
+     * Drops every local slot-accounting row owned by [target], so renewal stops carrying
+     * its slots into the next period. Purely local — nothing is released on-chain.
      */
     suspend fun deallocateAllSlots(target: AccountId): Result<Unit>
 
     /**
      * Local-only check: whether [target] has a slot-accounting row allocated or renewed in the
-     * current period. Optimistic — does not consult the chain, so an on-chain eviction by another
-     * device is not reflected.
+     * current period. Optimistic — does not consult the chain, so a slot another device
+     * replaced on-chain is not reflected.
      */
     suspend fun hasCurrentAllocation(target: AccountId): Result<Boolean>
 
