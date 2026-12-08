@@ -14023,3 +14023,124 @@ fn provider_frames_report_their_lifecycle() {
 		]
 	);
 }
+
+fn jam_peers(genesis: [u8; 32]) -> v01::RemotePermissionRequest {
+	v01::RemotePermissionRequest { permission: v01::RemotePermission::JamPeers { genesis } }
+}
+
+fn jam_peers_not_granted() -> CallError<HostJamPeerTransportDialError> {
+	CallError::Domain(HostJamPeerTransportDialError::V1(
+		v01::HostJamPeerTransportDialError::NotGranted,
+	))
+}
+
+#[test]
+fn jam_peer_dials_follow_the_stored_decision_without_prompting() {
+	futures::executor::block_on(async {
+		let platform = stub_platform();
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+		let connection = host.connection();
+		for (genesis, status) in [
+			([0x11; 32], PermissionAuthorizationStatus::Authorized),
+			([0x22; 32], PermissionAuthorizationStatus::Denied),
+		] {
+			connection
+				.set_permission_authorization_status(
+					PermissionAuthorizationRequest::Remote(jam_peers(genesis)),
+					status,
+				)
+				.await
+				.unwrap();
+		}
+
+		assert_eq!(connection.require_jam_peers([0x11; 32]).await, Ok(()));
+		assert_eq!(connection.require_jam_peers([0x22; 32]).await, Err(jam_peers_not_granted()));
+		assert!(platform.remote_permission_requests.lock().unwrap().is_empty());
+	});
+}
+
+#[test]
+fn an_undetermined_jam_peer_genesis_prompts_once_per_execution() {
+	futures::executor::block_on(async {
+		let genesis = [0x35; 32];
+		let platform = Arc::new(StubPlatform {
+			remote_permission_decisions: Mutex::new(
+				[PermissionDecision::AllowOnce, PermissionDecision::AllowAlways].into(),
+			),
+			..Default::default()
+		});
+		// A one-use answer covers all concurrent dials during this execution.
+		let first = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+		let dials =
+			futures::future::join_all((0..6).map(|_| first.connection().require_jam_peers(genesis)))
+				.await;
+		assert_eq!(dials, vec![Ok(()); 6]);
+		assert_eq!(first.connection().require_jam_peers(genesis).await, Ok(()));
+
+		// A new execution asks again. A lasting answer survives the next one.
+		let second = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+		assert_eq!(second.connection().require_jam_peers(genesis).await, Ok(()));
+		let third = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+		assert_eq!(third.connection().require_jam_peers(genesis).await, Ok(()));
+		assert_eq!(
+			*platform.remote_permission_requests.lock().unwrap(),
+			[jam_peers(genesis), jam_peers(genesis)],
+		);
+	});
+}
+
+#[test]
+fn jam_peer_one_time_grant_is_revoked_by_canonical_permission_authority() {
+	futures::executor::block_on(async {
+		let genesis = [0x37; 32];
+		let platform = Arc::new(StubPlatform {
+			remote_permission_decisions: Mutex::new([PermissionDecision::AllowOnce].into()),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+		let connection = host.connection();
+		assert_eq!(connection.require_jam_peers(genesis).await, Ok(()));
+		connection
+			.set_permission_authorization_status(
+				PermissionAuthorizationRequest::Remote(jam_peers(genesis)),
+				PermissionAuthorizationStatus::Denied,
+			)
+			.await
+			.unwrap();
+		assert_eq!(connection.require_jam_peers(genesis).await, Err(jam_peers_not_granted()));
+		assert_eq!(*platform.remote_permission_requests.lock().unwrap(), [jam_peers(genesis)]);
+	});
+}
+
+#[test]
+fn each_genesis_is_a_separate_jam_peers_decision() {
+	futures::executor::block_on(async {
+		let (granted, refused) = ([0x35; 32], [0x36; 32]);
+		let platform = Arc::new(StubPlatform {
+			remote_permission_decisions: Mutex::new(
+				[PermissionDecision::AllowAlways, PermissionDecision::Deny].into(),
+			),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+		let connection = host.connection();
+		assert_eq!(connection.require_jam_peers(granted).await, Ok(()));
+		assert_eq!(connection.require_jam_peers(refused).await, Err(jam_peers_not_granted()));
+		assert_eq!(connection.require_jam_peers(refused).await, Err(jam_peers_not_granted()));
+		assert_eq!(connection.require_jam_peers(granted).await, Ok(()));
+		assert_eq!(
+			*platform.remote_permission_requests.lock().unwrap(),
+			[jam_peers(granted), jam_peers(refused)],
+		);
+		assert_eq!(
+			connection
+				.permission_authorization_statuses(vec![
+					PermissionAuthorizationRequest::Remote(jam_peers(granted)),
+					PermissionAuthorizationRequest::Remote(jam_peers(refused)),
+				])
+				.await
+				.unwrap(),
+			[PermissionAuthorizationStatus::Authorized, PermissionAuthorizationStatus::Denied],
+		);
+	});
+}

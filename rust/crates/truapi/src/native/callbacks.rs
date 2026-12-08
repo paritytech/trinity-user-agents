@@ -180,20 +180,19 @@ pub trait HostCallbacks: Send + Sync {
 	/// only when the state changes.
 	fn auth_state_changed(&self, state: AuthState);
 
-	/// Read a core-owned host-private storage slot. `key` is a SCALE-encoded
-	/// [`CoreStorageKey`].
+	/// Read a core-owned host-private storage slot by its opaque key bytes.
+	/// Ordinary keys encode [`CoreStorageKey`]; migration markers are opaque.
 	async fn core_storage_read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
 
-	/// Persist a core-owned host-private storage slot. `key` is a
-	/// SCALE-encoded [`CoreStorageKey`].
+	/// Persist a core-owned host-private storage slot by its opaque key bytes.
 	async fn core_storage_write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection>;
 
-	/// Clear a core-owned host-private storage slot. `key` is a SCALE-encoded
-	/// [`CoreStorageKey`].
+	/// Clear a core-owned host-private storage slot by its opaque key bytes.
 	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection>;
 
-	/// Enumerate encoded keys in the existing core store. Hosts must report
-	/// unavailable enumeration as an error, never as an empty permission list.
+	/// Enumerate raw keys in the existing core store, including migration
+	/// markers. Report unavailable enumeration as an error, never as an
+	/// empty list. Startup uses enumeration before its first permission access.
 	async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection>;
 
 	/// A canonical decision changed. Refresh permission settings and invalidate

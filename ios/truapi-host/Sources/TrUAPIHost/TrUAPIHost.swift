@@ -37,9 +37,9 @@ public protocol HostStorageBackend: AnyObject, Sendable {
     func clear(key: String) throws
 }
 
-/// Core-owned host-private storage backend. Keys are SCALE-encoded
-/// `truapi::platform::CoreStorageKey` values, so embedders can persist them
-/// opaquely or decode them to choose a secure backing store per slot.
+/// Core-owned host-private storage backend. Persist keys opaquely: ordinary
+/// slots are SCALE-encoded but migration markers need not be. Runtime startup
+/// requires raw key enumeration.
 public protocol HostCoreStorageBackend: AnyObject, Sendable {
     func read(key: Data) throws -> Data?
     func write(key: Data, value: Data) throws

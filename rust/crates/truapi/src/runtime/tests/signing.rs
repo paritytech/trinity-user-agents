@@ -29,7 +29,7 @@ fn signing_cancelled_during_permission_review_cannot_persist_a_late_grant() {
 	));
 	assert!(release.send(()).is_err(), "the permission review must be withdrawn");
 	assert_eq!(
-		futures::executor::block_on(host.permission_authorization_status(
+		futures::executor::block_on(host.connection.permission_authorization_status(
 			PermissionAuthorizationRequest::Remote(latest::RemotePermissionRequest {
 				permission: latest::RemotePermission::ChainSubmit,
 			})

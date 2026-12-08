@@ -85,12 +85,14 @@ it("preserves one-use permission decisions across the WASM callback", async () =
   }
 });
 
+const receivingAuthority: ReceivingAuthority = {
+  productId: "playground.dot", account: "11".repeat(32), environment: "paseo",
+  artifact: "22".repeat(32), genesis: "33".repeat(32), generation: 7n,
+  osPermission: true, transportReady: false,
+};
+
 it("keeps receiving authority host-owned and preserves forever mute across SCALE", async () => {
-  const authority: ReceivingAuthority = {
-    productId: "playground.dot", account: "11".repeat(32), environment: "paseo",
-    artifact: "22".repeat(32), genesis: "33".repeat(32), generation: 7n,
-    osPermission: true, transportReady: false,
-  };
+  const authority = receivingAuthority;
   const watches: ReceivingWatch[] = [{
     id: "group", genesis: authority.genesis, channel: "44".repeat(32),
     topics: ["55".repeat(32)], senders: ["66".repeat(32)],
@@ -128,7 +130,9 @@ it("does not claim receiving support when callbacks are absent", async () => {
   const raw = createWasmRawCallbacks(makeHostCallbacks());
   expect(await raw.receiverAuthority!("playground.dot")).toBeUndefined();
   expect(await raw.receiverCommand!("playground.dot", 2, new Uint8Array())).toBeUndefined();
-  await expect(raw.receiverConsent!(new Uint8Array(), new Uint8Array())).rejects.toThrow("background receiving unsupported");
+  const authority = ReceivingAuthority.enc(receivingAuthority);
+  const watches = Vector(ReceivingWatch).enc([]);
+  await expect(raw.receiverConsent!(authority, watches)).rejects.toThrow("background receiving unsupported");
   await expect(raw.receiverChanged!()).rejects.toThrow("background receiving unsupported");
   await expect(raw.activationEvents!()).rejects.toThrow("notification activation is unsupported");
   const standalone = createNotificationReceiverCallbacks({
@@ -136,7 +140,7 @@ it("does not claim receiving support when callbacks are absent", async () => {
     writeReceivingState: () => { throw new Error("storage unavailable"); },
   });
   expect(await standalone.receiverAuthority("playground.dot")).toBeUndefined();
-  await expect(standalone.receiverConsent(new Uint8Array(), new Uint8Array())).rejects.toThrow("background receiving unsupported");
+  await expect(standalone.receiverConsent(authority, watches)).rejects.toThrow("background receiving unsupported");
   await expect(standalone.receiverChanged()).rejects.toThrow("background receiving unsupported");
   await expect(standalone.writeReceivingState(new Uint8Array())).rejects.toThrow("storage unavailable");
 });

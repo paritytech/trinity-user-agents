@@ -174,15 +174,15 @@ impl NativeTrUApiHostRuntime {
 			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
 				reason: format!("could not migrate Chat authority permissions: {err}"),
 			})?;
-		futures::executor::block_on(retire_legacy_jam_permission_rows(callbacks.as_ref()))
-			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
-				reason: format!("could not migrate JAM peer permissions: {err}"),
-			})?;
 		futures::executor::block_on(seity_storage_migration::migrate(callbacks.as_ref())).map_err(
 			|err| NativeRuntimeConfigError::RuntimeUnavailable {
 				reason: format!("could not migrate Seity profile storage: {err}"),
 			},
 		)?;
+		futures::executor::block_on(retire_legacy_jam_permission_rows(callbacks.as_ref()))
+			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
+				reason: format!("could not migrate JAM peer permissions: {err}"),
+			})?;
 		let directory = &runtime_config.database_directory;
 		let unavailable =
 			|err: crate::store::DbError| NativeRuntimeConfigError::DatabaseUnavailable {

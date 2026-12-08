@@ -64,6 +64,8 @@ fn legacy_tag_five_jam_peers_never_grants_balance_and_prompts_again() {
 			remote_permission_result: Ok(PermissionDecision::AllowAlways),
 			..EventCallbacks::new()
 		});
+		migrate_chat_authority_permissions(callbacks.as_ref()).await.unwrap();
+		seity_storage_migration::migrate(callbacks.as_ref()).await.unwrap();
 		let product = ProductId::for_test("settings.dot");
 		let genesis = [0xa5u8; 32];
 		// #1010: CoreStorageKey::PermissionAuthorization(2), product string,
@@ -89,7 +91,8 @@ fn legacy_tag_five_jam_peers_never_grants_balance_and_prompts_again() {
 				callbacks.clone(),
 				native_host_runtime_config(),
 			),
-			Err(NativeRuntimeConfigError::RuntimeUnavailable { .. })
+			Err(NativeRuntimeConfigError::RuntimeUnavailable { reason })
+				if reason.starts_with("could not migrate JAM peer permissions:")
 		));
 		assert!(callbacks.core_storage.lock().unwrap().contains_key(&old_key));
 		callbacks.core_storage_keys_failure.store(false, Ordering::SeqCst);

@@ -178,10 +178,9 @@ interface HostStorage {
 }
 
 /**
- * Core-owned key-value storage the host backs with its own persistence. The
- * core writes auth session, pairing identity, and persisted permission
- * decisions here; [key] is a SCALE-encoded `CoreStorageKey`. Throws
- * [HostRejection] on failure.
+ * Core-owned key-value storage for auth, pairing and permission decisions.
+ * Persist keys opaquely: ordinary keys are SCALE-encoded but migration markers
+ * need not be. Throws [HostRejection] on failure.
  */
 interface HostCoreStorage {
     @Throws(HostRejection::class)
@@ -193,7 +192,7 @@ interface HostCoreStorage {
     @Throws(HostRejection::class)
     suspend fun clear(key: ByteArray)
 
-    /** Enumerate existing core keys; permission settings must include historical grants. */
+    /** Enumerate raw keys for startup migrations and permission settings. */
     @Throws(HostRejection::class)
     suspend fun keys(): List<ByteArray> =
         throw HostRejection.Rejected("core storage key enumeration is unsupported")

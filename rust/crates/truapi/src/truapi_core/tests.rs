@@ -8,6 +8,40 @@ use crate::{
 	test_support::{StubPlatform, runtime_config},
 };
 
+/// A refusal on trait 111 answers before dialing. The WASM host cannot dial
+/// either: its JavaScript session serves trait 111 before frames reach Rust.
+#[test]
+fn a_jam_peer_dial_the_user_refuses_is_not_granted() {
+	use truapi::versioned::jam_peer_transport as wire;
+
+	let genesis = [0x35; 32];
+	let platform = Arc::new(StubPlatform { remote_permission_denied: true, ..Default::default() });
+	let asked = platform.remote_permission_requests.clone();
+	let (host_config, product) = runtime_config("dotli.dot");
+	let core =
+		TrUApiCore::from_platform_with_config(platform, host_config, product, Spawner::for_test());
+	let request = wire::HostJamPeerTransportDialRequest::V1(v01::HostJamPeerTransportDialRequest {
+		genesis,
+		ip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1],
+		port: 43000,
+		ed25519: [0; 32],
+		p256: None,
+	});
+	let expected: Result<wire::HostJamPeerTransportDialResponse, _> =
+		Err(truapi::CallError::Domain(wire::HostJamPeerTransportDialError::V1(
+			v01::HostJamPeerTransportDialError::NotGranted,
+		)));
+	assert_eq!(run_request(&core, "jam_peer_transport_dial", request.encode()), expected.encode());
+	let prompted = if cfg!(target_arch = "wasm32") {
+		vec![]
+	} else {
+		vec![v01::RemotePermissionRequest {
+			permission: v01::RemotePermission::JamPeers { genesis },
+		}]
+	};
+	assert_eq!(*asked.lock().unwrap(), prompted);
+}
+
 /// A request payload must consume exactly its own bytes. Trailing bytes
 /// mean the sender and this build disagree about the shape, so running the
 /// handler on the prefix would act on a frame neither side agreed to.

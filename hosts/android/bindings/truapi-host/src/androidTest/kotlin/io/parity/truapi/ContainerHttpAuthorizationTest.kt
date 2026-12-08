@@ -182,13 +182,15 @@ class ContainerHttpAuthorizationTest {
     }
 
     private class MemoryStorage : HostStorage, HostCoreStorage {
-        private val values = ConcurrentHashMap<Any, ByteArray>()
+        private val values = ConcurrentHashMap<String, ByteArray>()
+        private val core = ConcurrentHashMap<List<Byte>, ByteArray>()
         override suspend fun read(key: String): ByteArray? = values[key]
         override suspend fun write(key: String, value: ByteArray) { values[key] = value }
         override suspend fun clear(key: String) { values.remove(key) }
-        override suspend fun read(key: ByteArray): ByteArray? = values[key.toList()]
-        override suspend fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }
-        override suspend fun clear(key: ByteArray) { values.remove(key.toList()) }
+        override suspend fun read(key: ByteArray): ByteArray? = core[key.toList()]
+        override suspend fun write(key: ByteArray, value: ByteArray) { core[key.toList()] = value }
+        override suspend fun clear(key: ByteArray) { core.remove(key.toList()) }
+        override suspend fun keys(): List<ByteArray> = core.keys.map { it.toByteArray() }
     }
 
     private class Reports {

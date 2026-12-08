@@ -700,6 +700,26 @@ fn permission_authorization_keys_separate_product_and_request_variants() {
 }
 
 #[test]
+fn jam_peers_authorization_keys_are_product_and_genesis_scoped() {
+	let key = |product, genesis| {
+		CoreStorageKey::remote_permission_authorization(
+			&ProductId::for_test(product),
+			&RemotePermissionRequest { permission: RemotePermission::JamPeers { genesis } },
+		)
+	};
+	let granted = key("product.dot", [0x35; 32]);
+	assert_ne!(granted, key("other.dot", [0x35; 32]));
+	assert_ne!(granted, key("product.dot", [0x36; 32]));
+	assert_ne!(
+		granted,
+		CoreStorageKey::remote_permission_authorization(
+			&ProductId::for_test("product.dot"),
+			&RemotePermissionRequest { permission: RemotePermission::BalanceAccess },
+		)
+	);
+}
+
+#[test]
 fn remote_domain_candidates_match_legacy_wildcard_coverage() {
 	assert_eq!(
 		remote_domain_candidates("api.example.com"),

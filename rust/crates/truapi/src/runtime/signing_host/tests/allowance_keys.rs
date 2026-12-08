@@ -20,10 +20,10 @@ fn chain_with_allocated_slot() -> Arc<StubPlatform> {
 	let allowance = entropy
 		.derive_sr25519_hard_path(&["allowance", "statement-store", PRODUCT_ID])
 		.expect("allowance derivation succeeds");
-	chain_with_allocated_target(allowance.public.to_bytes())
+	chain_with_allocated_target(&entropy, allowance.public.to_bytes())
 }
 
-fn chain_with_allocated_target(target: [u8; 32]) -> Arc<StubPlatform> {
+fn chain_with_allocated_target(entropy: &RootEntropy, target: [u8; 32]) -> Arc<StubPlatform> {
 	let slot_entry = slot::StatementStoreAllowanceEntry {
 		account_id: target,
 		seq: 0,
@@ -262,10 +262,11 @@ fn raw_product_allowance_revalidates_only_its_product_and_account() {
 
 	for change in AuthorityChange::ALL {
 		let product_id = ProductId::for_test(PRODUCT_ID);
-		let target = RootEntropy::new(ENTROPY)
+		let entropy = RootEntropy::new(ENTROPY);
+		let target = entropy
 			.derive_product_keypair(&product_id, [0x44; 32])
 			.unwrap().public.to_bytes();
-		let platform = chain_with_allocated_target(target);
+		let platform = chain_with_allocated_target(&entropy, target);
 		let host = active_signing_host(platform.clone());
 		futures::executor::block_on(async {
 			let (release, gate) = futures::channel::oneshot::channel();
@@ -332,8 +333,9 @@ fn product_revocation_fences_allowance_cache_commits() {
 
 		grants.lifecycle().revoke_product(&other);
 		grants.retain_allowance(&session, revision, &product, &allowance).await.unwrap();
+		let current_revision = grants.lifecycle().revision();
 		let cached = grants.cached_allowance(
-			&session, grants.lifecycle().revision(), &product, AllowanceResource::StatementStore,
+			&session, current_revision, &product, AllowanceResource::StatementStore,
 		).await.unwrap();
 		let Some(Allowance::StatementStore { key, .. }) = cached else {
 			panic!("another product's reset lost the allowance");

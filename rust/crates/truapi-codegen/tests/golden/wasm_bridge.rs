@@ -772,14 +772,14 @@ impl crate::platform::Notifications for WasmPlatform {
             "receiverAuthority must resolve to Uint8Array, null or undefined",
         )
         .await?;
-        bytes
+        Ok(bytes
             .map(|bytes| {
                 decode_bytes::<crate::platform::ReceivingAuthority>(
                     bytes,
                     "receiverAuthority response did not decode",
                 )
             })
-            .transpose()
+            .transpose()?)
     }
 
     async fn receiver_consent(

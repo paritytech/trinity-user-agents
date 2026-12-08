@@ -350,7 +350,7 @@ fn emit_result_method(
 		formatdoc! {
 			r#"
 			let bytes = {call}.await{map_err}?;
-			bytes.map(|bytes| decode_bytes::<{inner_type}>(bytes, "{raw} response did not decode"){map_err}).transpose()
+			Ok(bytes.map(|bytes| decode_bytes::<{inner_type}>(bytes, "{raw} response did not decode")).transpose(){map_err}?)
 			"#
 		}
 	} else if ctx.is_encoded_codec(ok) || is_scale_vector_result(ok) {
@@ -865,7 +865,7 @@ mod tests {
                 .contains("bytes.map(|bytes| decode_bytes::<crate::platform::ReceivingAuthority>"),
             "{output}"
         );
-        assert!(output.contains(".transpose()"), "{output}");
+        assert!(output.contains(".transpose()?)"), "{output}");
     }
 
     #[test]

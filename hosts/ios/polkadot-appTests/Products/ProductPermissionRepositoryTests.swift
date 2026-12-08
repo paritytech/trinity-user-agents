@@ -83,25 +83,25 @@ struct ProductPermissionRepositoryTests {
             genesis: "0x10c123f0" + String(repeating: "cd", count: 28)
         )
 
-        try await sut.grant(productId: "product-a", permission: first)
+        try await sut.grant(productId: productA, permission: first)
         #expect(try await sut.getPermissionState(
-            productId: "product-a", permission: second
+            productId: productA, permission: second
         ) == .notDetermined)
         #expect(try await sut.getPermissionState(
-            productId: "product-b", permission: first
+            productId: productB, permission: first
         ) == .notDetermined)
 
-        try await sut.grant(productId: "product-a", permission: second)
-        let restored = try await sut.getAllByProduct(productId: "product-a")
+        try await sut.grant(productId: productA, permission: second)
+        let restored = try await sut.getAllByProduct(productId: productA)
         #expect(restored.contains { $0.permission == first })
         #expect(restored.contains { $0.permission == second })
 
-        try await sut.revoke(productId: "product-a", permission: first)
+        try await sut.revoke(productId: productA, permission: first)
         #expect(try await sut.getPermissionState(
-            productId: "product-a", permission: first
+            productId: productA, permission: first
         ) == .notDetermined)
         #expect(try await sut.getPermissionState(
-            productId: "product-a", permission: second
+            productId: productA, permission: second
         ) == .allowedAlways)
     }
 
@@ -562,7 +562,7 @@ extension ProductPermissionRepositoryTests {
     @Test("JAM permission mapping preserves the full genesis and rejects short keys")
     func canonicalJamPermissionMapping() throws {
         let permission = ProductPermission.jamPeersAccess(genesis: "0x" + String(repeating: "ab", count: 32))
-        let request = try #require(try permission.authorizationRequest())
+        let request = try permission.authorizationRequest()
         #expect(try ProductPermission.fromAuthorization(request) == [permission])
         #expect(throws: ProductPermissionMappingError.self) {
             try ProductPermission.jamPeersAccess(genesis: "0xab").authorizationRequest()

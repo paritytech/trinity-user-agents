@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::{StubPlatform, test_spawner};
+use crate::test_support::StubPlatform;
 use ed25519_dalek::{Signer, SigningKey};
 use futures::executor::block_on;
 use sha2::{Digest, Sha256};
@@ -36,7 +36,7 @@ fn setup() -> (Arc<StubPlatform>, ReceivingService) {
 	let platform = Arc::new(StubPlatform::default());
 	*platform.receiving_authority.lock() = Some(authority());
 	platform.receiving_consent.store(true, Ordering::SeqCst);
-	let service = ReceivingService::new(platform.clone(), test_spawner());
+	let service = ReceivingService::new(platform.clone(), Spawner::for_test());
 	(platform, service)
 }
 // Independent minimal standard Gordian Envelope writer for the real verifier.
@@ -116,7 +116,7 @@ async fn deliver(
 #[test]
 fn missing_backend_is_unsupported_and_os_grant_is_not_consent() {
 	block_on(async {
-		let service = ReceivingService::new(Arc::new(StubPlatform::default()), test_spawner());
+		let service = ReceivingService::new(Arc::new(StubPlatform::default()), Spawner::for_test());
 		assert!(!service.status(PRODUCT).await.unwrap().supported);
 		assert!(matches!(
 			service.replace(PRODUCT, 0, vec![watch()]).await,
@@ -139,7 +139,7 @@ fn registration_and_receipts_survive_all_product_executions_closing() {
 		let status = service.replace(PRODUCT, 0, vec![watch()]).await.unwrap();
 		let event = deliver(&service, status.revision, 1).await.unwrap().remove(0);
 		drop(service);
-		let restored = ReceivingService::new(platform, test_spawner());
+		let restored = ReceivingService::new(platform, Spawner::for_test());
 		assert_eq!(restored.events(PRODUCT, 0).await.unwrap(), vec![event]);
 		assert!(deliver(&restored, status.revision, 1).await.unwrap().is_empty());
 		assert_eq!(restored.pending().await.unwrap().len(), 1);
@@ -256,7 +256,7 @@ fn unchanged_watch_republication_preserves_cold_activation() {
 			.unwrap();
 		assert!(service.synchronized(PRODUCT, revision).await.unwrap());
 		drop(service);
-		let restored = ReceivingService::new(platform, test_spawner());
+		let restored = ReceivingService::new(platform, Spawner::for_test());
 		let status = restored.replace(PRODUCT, revision, vec![watch.clone()]).await.unwrap();
 		assert_eq!(status.revision, revision);
 		assert!(!status.sync_pending);
@@ -770,7 +770,7 @@ fn foreground_receipt_reports_actual_display_not_a_reserved_claim() {
 		assert!(!outcome.displayed);
 		assert!(outcome.display_pending);
 		drop(service);
-		let restored = ReceivingService::new(platform, test_spawner());
+		let restored = ReceivingService::new(platform, Spawner::for_test());
 		let unknown_after_restart = restored
 			.receipt(
 				PRODUCT,

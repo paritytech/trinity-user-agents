@@ -398,7 +398,8 @@ export function createWasmRawCallbacks(
           HostPushNotificationRequest.dec(notification),
         ),
       ),
-    cancelNotification: async (id) => await notifications.cancelNotification(id),
+    cancelNotification: async (id) =>
+      await notifications.cancelNotification(id),
     receiverAuthority: async (productId) => {
       const value = await notifications.receiverAuthority(productId);
       return value == null ? undefined : ReceivingAuthority.enc(value);
