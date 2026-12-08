@@ -147,7 +147,6 @@ struct Inner {
 	// Serialize snapshots within each caller's cancellation/deadline budget.
 	lookup_gate: futures::lock::Mutex<()>,
 	allowance_gate: futures::lock::Mutex<()>,
-	publication_gate: futures::lock::Mutex<()>,
 }
 
 impl MediaSignaling {
@@ -185,7 +184,7 @@ impl MediaSignaling {
 					statement_store_rpc::subscribe_match_all(&connection.rpc, &[topic])
 						.await
 						.map_err(|_| MediaSignalingError::Unavailable)?;
-				let statement = inner.sign_advertisement(&advertisement, None)?;
+				let statement = inner.sign_advertisement(&advertisement)?;
 				inner.submit(&connection, &statement).await?;
 				inner.install(&connection, advertisement, statement)?;
 				Ok((connection, subscription))
@@ -248,9 +247,9 @@ impl MediaSignaling {
 		self.inner.with_live(|_, now| Ok(now))
 	}
 
-	/// Prepare the ordinary product allowance under a caller's scoped Calling
-	/// grant. The old, already published advertisement remains discoverable
-	/// while the wallet reviews the grant and until the new proof is accepted.
+	/// Reserve the ordinary product allowance for signaling after scoped
+	/// Calling consent. Discovery uses the bootstrap proof for the endpoint's
+	/// lifetime, leaving both LitePeople statement slots available to the call.
 	pub(super) async fn prepare_calling(&self, cx: &CallContext, revision: u64) -> Result<()> {
 		let inner = &self.inner;
 		inner.bounded(cx, ALLOWANCE_BUDGET, |operation| async move {
@@ -273,24 +272,15 @@ impl MediaSignaling {
 			let key = inner.authority.statement_allowance(&operation, &inner.session, &product)
 				.await
 				.map_err(|error| match error {
-					AuthorityError::Rejected | AuthorityError::Cancelled(_) =>
+					AuthorityError::Rejected | AuthorityError::Cancelled(_) |
+					AuthorityError::Unavailable { .. } | AuthorityError::ConfirmationFailed(_) =>
 						MediaSignalingError::PermissionRequired,
 					AuthorityError::Disconnected => MediaSignalingError::NotConnected,
 					_ => MediaSignalingError::Unavailable,
 				})?;
-			let _publication = inner.publication_gate.lock().await;
-			check_permission()?;
-			let (connection, statement) = inner.with_live(|live, _| {
-				let advertisement = live.advertisement.as_ref().ok_or(MediaSignalingError::NotConnected)?;
-				let connection = live.connection.clone().ok_or(MediaSignalingError::NotConnected)?;
-				let statement = inner.sign_advertisement(advertisement, Some(&key))?;
-				Ok((connection, statement))
-			})?;
-			inner.submit(&connection, &statement).await?;
 			let _permission = inner.services.media_permission_gate.lock().await;
 			check_permission()?;
 			inner.with_live(|live, _| {
-				live.advertised_statement = Some(statement);
 				live.allowance = Some(key);
 				Ok(())
 			})
@@ -540,7 +530,6 @@ impl Inner {
 			event_waker: AtomicWaker::new(),
 			lookup_gate: futures::lock::Mutex::new(()),
 			allowance_gate: futures::lock::Mutex::new(()),
-			publication_gate: futures::lock::Mutex::new(()),
 		})
 	}
 
@@ -743,14 +732,11 @@ impl Inner {
 		self.ensure_current()
 	}
 
-	fn sign_advertisement(
-		&self,
-		advertisement: &VerifiedAdvertisement,
-		allowance: Option<&StatementStoreAllowanceKey>,
-	) -> Result<Arc<[u8]>> {
-		let topic = advertisement_topic(&self.identity).map_err(|_| MediaSignalingError::Unavailable)?;
+	fn sign_advertisement(&self, advertisement: &VerifiedAdvertisement) -> Result<Arc<[u8]>> {
+		let topic = advertisement_topic(&self.identity)
+			.map_err(|_| MediaSignalingError::Unavailable)?;
 		self.sign(
-			allowance,
+			None,
 			advertisement.advertisement().encode(),
 			topic,
 			advertisement.advertisement().fields.expires_at,
@@ -854,9 +840,8 @@ impl Inner {
 					if renew {
 						let result = self
 							.bounded(&CallContext::default(), CALL_BUDGET, |cx| async {
-								let _publication = self.publication_gate.lock().await;
 								let advertisement = self.certify(cx).await?;
-								let statement = self.with_live(|live, _| self.sign_advertisement(&advertisement, live.allowance.as_ref()))?;
+								let statement = self.sign_advertisement(&advertisement)?;
 								self.submit(&connection, &statement).await?;
 								self.install(&connection, advertisement, statement)
 							})
@@ -891,7 +876,6 @@ impl Inner {
 			loop {
 				let attempt = self
 					.bounded(&CallContext::default(), CALL_BUDGET, |cx| async {
-						let _publication = self.publication_gate.lock().await;
 						let cached = self.with_live(|live, now| {
 							Ok(live.advertisement.as_ref().zip(live.advertised_statement.as_ref())
 								.filter(|(advertisement, _)| now.saturating_sub(
@@ -905,7 +889,7 @@ impl Inner {
 							Some(published) => published,
 							None => {
 								let advertisement = self.certify(cx).await?;
-								let statement = self.with_live(|live, _| self.sign_advertisement(&advertisement, live.allowance.as_ref()))?;
+								let statement = self.sign_advertisement(&advertisement)?;
 								(advertisement, statement)
 							}
 						};
@@ -1168,14 +1152,11 @@ mod tests {
 						let mut store = store.lock().unwrap();
 						let result = if store.contains(&bytes) {
 							serde_json::json!({"status": "known"})
-						} else if proof.signer == paired_key && store.iter().any(|statement| {
-							decode_verified_statement_data(statement, Some(paired_key)).is_ok_and(
-								|retained| retained.expiry >= proof.expiry,
-							)
-						}) {
-							// The seven-day SSO/catalog statement already occupies one
-							// slot. The bootstrap ad occupies the other; an equally or
-							// less urgent expiry cannot displace either of them.
+						} else if store.iter().filter(|statement| {
+							decode_verified_statement_data(statement, Some(proof.signer)).is_ok()
+						}).count() >= if proof.signer == paired_key { 1 } else { 2 } {
+							// The bootstrap proof already has an SSO record. The
+							// product proof has both slots for same-expiry signaling.
 							serde_json::json!({"status": "rejected", "reason": {"accountFull": {}}})
 						} else {
 							assert!(proof.signer == paired_key || proof.signer == product_key);
@@ -1207,51 +1188,46 @@ mod tests {
 		let authority_session = authority.current_session().unwrap();
 		let inner = Inner::new(services, authority, authority_session, ad.identity(), secrets);
 		let connection = inner.connect().await.unwrap();
-		let statement = inner.sign_advertisement(&ad, None).unwrap();
+		let statement = inner.sign_advertisement(&ad).unwrap();
 		inner.submit(&connection, &statement).await.unwrap();
 		inner.install(&connection, ad, statement).unwrap();
 		(MediaSignaling { inner }, paired_key, product_key)
 	}
 
 	#[test]
-	fn both_call_directions_use_product_allowances_without_changing_the_discovered_endpoint() {
+	fn discoverability_leaves_two_slots_for_setup_packets_in_both_directions() {
 		futures::executor::block_on(async {
 			let store = Statements::default();
-			let (a, _, a_product) = paired_endpoint(1, Review::Allow, &store).await;
-			let (b, _, b_product) = paired_endpoint(2, Review::Allow, &store).await;
+			let (a, a_paired, a_product) = paired_endpoint(1, Review::Allow, &store).await;
+			let (b, b_paired, b_product) = paired_endpoint(2, Review::Allow, &store).await;
 			let cx = CallContext::default();
 			let passive = a.lookup(&b.inner.identity, &cx).await.unwrap().pop().unwrap();
-			let before = store.lock().unwrap().len();
-			a.prepare_calling(&cx, 0).await.unwrap();
-			let (ad, offer) = {
-				a.send(&passive, b"invite", &cx).await.unwrap();
-				let store = store.lock().unwrap();
-				(store[before].clone(), store[before + 1].clone())
-			};
-			let ad = decode_verified_statement_data(&ad, Some(a_product)).unwrap();
-			let advertised = decode_advertisement(&ad.data, &a.inner.identity, a.now().unwrap()).unwrap();
 			let discovered = b.lookup(&a.inner.identity, &cx).await.unwrap().pop().unwrap();
-			assert!(same_endpoint(&advertised, &discovered));
-			decode_verified_statement_data(&offer, Some(a_product)).unwrap();
-			b.inner.receive(page(&[offer])).unwrap();
-			assert_eq!(drain(&b.inner), 1);
-
-			let before = store.lock().unwrap().len();
+			a.prepare_calling(&cx, 0).await.unwrap();
 			b.prepare_calling(&cx, 0).await.unwrap();
+			a.send(&passive, b"commit", &cx).await.unwrap();
+			a.send(&passive, b"offer", &cx).await.unwrap();
+			b.send(&discovered, b"accept", &cx).await.unwrap();
 			b.send(&discovered, b"answer", &cx).await.unwrap();
-			let answer = {
+			{
 				let store = store.lock().unwrap();
-				let ad = decode_verified_statement_data(&store[before], Some(b_product)).unwrap();
-				let updated = decode_advertisement(&ad.data, &b.inner.identity, b.now().unwrap()).unwrap();
-				assert!(same_endpoint(&passive, &updated));
-				store[before + 1].clone()
-			};
-			decode_verified_statement_data(&answer, Some(b_product)).unwrap();
-			a.inner.receive(page(&[answer])).unwrap();
-			assert_eq!(drain(&a.inner), 1);
+				assert_eq!(store.len(), 6);
+				decode_verified_statement_data(&store[0], Some(a_paired)).unwrap();
+				decode_verified_statement_data(&store[1], Some(b_paired)).unwrap();
+				for statement in &store[2..4] {
+					decode_verified_statement_data(statement, Some(a_product)).unwrap();
+				}
+				for statement in &store[4..6] {
+					decode_verified_statement_data(statement, Some(b_product)).unwrap();
+				}
+				b.inner.receive(page(&store[2..4])).unwrap();
+				a.inner.receive(page(&store[4..6])).unwrap();
+			}
+			assert_eq!(drain(&a.inner), 2);
+			assert_eq!(drain(&b.inner), 2);
 
-			// A full node recognizes the accepted product advertisement
-			// bytes across reconnect, without consuming another slot.
+			// A full node recognizes the original paired advertisement bytes
+			// across reconnect, without consuming a signaling slot.
 			let retained = store.lock().unwrap().len();
 			drop(b.inner.reconnect().await.unwrap());
 			assert_eq!(store.lock().unwrap().len(), retained);
