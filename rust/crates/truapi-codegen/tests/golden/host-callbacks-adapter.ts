@@ -8,12 +8,16 @@
 import {
   ChatRoomRegistrationStatus,
   HostChatCreateRoomRequest,
+  HostChatDeleteRoomRequest,
   HostChatListSubscribeItem,
   HostChatPostMessageRequest,
   HostChatPostMessageResponse,
   HostChatRegisterBotRequest,
   HostChatRegisterBotResponse,
   HostChatSetRoomFooterRequest,
+  HostChatSetRoomMetadataRequest,
+  HostChatSetRoomPreviewRequest,
+  HostChatUpdateFeedRequest,
   HostDevicePermissionRequest,
   HostFeatureSupportedRequest,
   HostFeatureSupportedResponse,
@@ -23,6 +27,7 @@ import {
   HostPocketRemoveCardRequest,
   HostPushNotificationRequest,
   HostPushNotificationResponse,
+  HostRemindNextGameResponse,
   HostScannerScanRequest,
   HostThemeSubscribeItem,
   RemotePermissionRequest,
@@ -30,11 +35,11 @@ import {
 import type { GenericError, ProductId } from "@parity/truapi";
 import {
   AuthState,
+  ChatRoomChangeOutcome,
+  ChatRoomState,
   CoreStorageKey,
   DevicePermissionStatus,
   ExtensionVersionMap,
-  HostContactLookup,
-  HostContactMatches,
   HostContactPick,
   HostContactUsernames,
   HostScan,
@@ -74,7 +79,24 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
-  contacts?(lookup: Uint8Array): Promise<Uint8Array>;
+  chatRoom?(product: Uint8Array, roomId: string): Promise<Uint8Array>;
+  setChatRoomMetadata?(
+    product: Uint8Array,
+    request: Uint8Array,
+  ): Promise<Uint8Array>;
+  setChatRoomPreview?(
+    product: Uint8Array,
+    request: Uint8Array,
+  ): Promise<Uint8Array>;
+  deleteChatRoom?(
+    product: Uint8Array,
+    request: Uint8Array,
+  ): Promise<Uint8Array>;
+  updateChatFeed?(
+    product: Uint8Array,
+    request: Uint8Array,
+    persist: boolean,
+  ): Promise<Uint8Array>;
   pickContact?(product: Uint8Array): Promise<Uint8Array>;
   contactUsernames?(product: Uint8Array): Promise<Uint8Array>;
   readCoreStorage(key: Uint8Array): Promise<Uint8Array | null | undefined>;
@@ -82,7 +104,10 @@ export interface RawCallbacks {
   clearCoreStorage(key: Uint8Array): Promise<void>;
   transactionExtensionVersions(): Promise<Uint8Array>;
   featureSupported(request: Uint8Array): Promise<Uint8Array>;
-  scheduleGameReminder?(product: Uint8Array, startsAt: bigint): Promise<void>;
+  scheduleGameReminder?(
+    product: Uint8Array,
+    startsAt: bigint,
+  ): Promise<Uint8Array>;
   cancelGameReminder?(product: Uint8Array): Promise<void>;
   subscribeLocale(
     sendItem: (item?: Uint8Array) => void,
@@ -178,14 +203,43 @@ export function createWasmRawCallbacks(
               (item) => sendItem(HostChatListSubscribeItem.enc(item)),
               sendError,
             ),
+          chatRoom: async (product, roomId) =>
+            ChatRoomState.enc(
+              await chat.chatRoom(ProductContext.dec(product), roomId),
+            ),
+          setChatRoomMetadata: async (product, request) =>
+            ChatRoomChangeOutcome.enc(
+              await chat.setChatRoomMetadata(
+                ProductContext.dec(product),
+                HostChatSetRoomMetadataRequest.dec(request),
+              ),
+            ),
+          setChatRoomPreview: async (product, request) =>
+            ChatRoomChangeOutcome.enc(
+              await chat.setChatRoomPreview(
+                ProductContext.dec(product),
+                HostChatSetRoomPreviewRequest.dec(request),
+              ),
+            ),
+          deleteChatRoom: async (product, request) =>
+            ChatRoomChangeOutcome.enc(
+              await chat.deleteChatRoom(
+                ProductContext.dec(product),
+                HostChatDeleteRoomRequest.dec(request),
+              ),
+            ),
+          updateChatFeed: async (product, request, persist) =>
+            ChatRoomChangeOutcome.enc(
+              await chat.updateChatFeed(
+                ProductContext.dec(product),
+                HostChatUpdateFeedRequest.dec(request),
+                persist,
+              ),
+            ),
         }
       : {}),
     ...(contacts
       ? {
-          contacts: async (lookup) =>
-            HostContactMatches.enc(
-              await contacts.contacts(HostContactLookup.dec(lookup)),
-            ),
           pickContact: async (product) =>
             HostContactPick.enc(
               await contacts.pickContact(ProductContext.dec(product)),
@@ -218,9 +272,11 @@ export function createWasmRawCallbacks(
     ...(game
       ? {
           scheduleGameReminder: async (product, startsAt) =>
-            await game.scheduleGameReminder(
-              ProductContext.dec(product),
-              startsAt,
+            HostRemindNextGameResponse.enc(
+              await game.scheduleGameReminder(
+                ProductContext.dec(product),
+                startsAt,
+              ),
             ),
           cancelGameReminder: async (product) =>
             await game.cancelGameReminder(ProductContext.dec(product)),

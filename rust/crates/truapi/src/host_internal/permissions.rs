@@ -412,14 +412,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 				.await
 			},
 			PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
-				authorization_status(
-					self.storage,
-					CoreStorageKey::account_access_authorization(
-						self.product_id(),
-						target_product_id,
-					),
-				)
-				.await
+				account_access_status(self.storage, self.product_id(), target_product_id).await
 			},
 			PermissionAuthorizationRequest::CrossProductSignature { target_product_id, kind } => {
 				let approved = self.temporary_permissions.authorize(
@@ -484,7 +477,22 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 				CoreStorageKey::identity_disclosure_authorization(self.product_id())
 			},
 			PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
-				CoreStorageKey::account_access_authorization(self.product_id(), target_product_id)
+				let key = CoreStorageKey::product_account_access_authorization(
+					self.product_id(),
+					target_product_id,
+				);
+				self.temporary_permissions.revoke(&key);
+				set_authorization_status(self.storage, key, status).await?;
+				// A refusal filed per executable would otherwise keep blocking the
+				// publisher's manifest grant. Cleared after the write, so a failed
+				// write leaves it in place.
+				return self
+					.storage
+					.clear_core_storage(CoreStorageKey::account_access_authorization(
+						self.product_id(),
+						target_product_id,
+					))
+					.await;
 			},
 			// Held in memory for the execution only, so nothing is stored. A
 			// denial is not kept either, like a refusal at the prompt.
@@ -552,9 +560,8 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		// Only a genuine user authorization is persisted. A prompt-callback
 		// error is transient (dismissed UI, unavailable UI, IPC timeout), not
 		// a denial, so leave the authorization ask/default.
-		let authorization = match self.prompt.device_permission(self.product, permission).await {
-			Ok(decision) => decision,
-			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+		let Ok(authorization) = self.prompt.device_permission(self.product, permission).await else {
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		self.record_decision(key, authorization, consume).await
 	}
@@ -598,9 +605,8 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			}
 			// See `check_or_prompt_device`: persist only a genuine user decision;
 			// transient callback errors leave the authorization ask/default.
-			let authorization = match self.prompt.remote_permission(self.product, request).await {
-				Ok(decision) => decision,
-				Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+			let Ok(authorization) = self.prompt.remote_permission(self.product, request).await else {
+				return Ok(PermissionAuthorizationStatus::NotDetermined);
 			};
 			return self.record_decision(key, authorization, consume).await;
 		};
@@ -627,13 +633,11 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			});
 		}
 
-		let authorization = match self
+		let Ok(authorization) = self
 			.prompt
 			.remote_permission(self.product, remote_bundle_request(&undecided))
-			.await
-		{
-			Ok(decision) => decision,
-			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+			.await else {
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		match authorization {
 			// Each granted domain is independently reachable afterwards, and
@@ -698,6 +702,41 @@ pub async fn authorization_status<S: CoreStorage + ?Sized>(
 		.await?
 		.map(Into::into)
 		.unwrap_or(PermissionAuthorizationStatus::NotDetermined))
+}
+
+/// The stored account-access decision of `requester` for `target`, as the core
+/// enforces it.
+///
+/// The product-scoped entry covers every executable of both products. A
+/// refusal stored for `requester`'s executable alone also reads as `Denied`,
+/// because it still overrides the publisher's manifest grant; an approval
+/// stored that way is ignored, because the prompt asks again. Settings and the
+/// manifest grant override both read decisions through this, so they cannot
+/// disagree.
+///
+/// Fails when either entry cannot be read.
+pub async fn account_access_status<S: CoreStorage + ?Sized>(
+	storage: &S,
+	requester: &ProductId,
+	target: &ProductId,
+) -> Result<PermissionAuthorizationStatus, GenericError> {
+	let product_decision = authorization_status(
+		storage,
+		CoreStorageKey::product_account_access_authorization(requester, target),
+	)
+	.await?;
+	if product_decision == PermissionAuthorizationStatus::Denied {
+		return Ok(product_decision);
+	}
+	let executable_decision =
+		authorization_status(storage, CoreStorageKey::account_access_authorization(requester, target))
+			.await?;
+	Ok(match executable_decision {
+		PermissionAuthorizationStatus::Denied => PermissionAuthorizationStatus::Denied,
+		PermissionAuthorizationStatus::Authorized | PermissionAuthorizationStatus::NotDetermined => {
+			product_decision
+		},
+	})
 }
 
 async fn peek_stored<S: CoreStorage + ?Sized>(

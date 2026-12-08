@@ -431,6 +431,82 @@ fn an_event_reaches_the_host_sink_with_its_fields_named() {
 	*HOST_SINK.write().unwrap() = None;
 }
 
+/// A real entry from the table, carrying a label, a count and text, so these
+/// hold whatever the table says today rather than a schema written here.
+const DECLARED: markers::Marker = markers::CHAIN_CALL_FAILED;
+
+#[test]
+fn an_exported_marker_carries_what_the_table_declares_for_it() {
+	let event = CoreEvent::new(DECLARED)
+		.label("method", "get_head_header")
+		.count("seen", 3)
+		.text("chain", "ab".repeat(32));
+
+	let keys: Vec<_> = event.attributes().iter().map(|attribute| attribute.key.as_str()).collect();
+	assert_eq!(keys, ["method", "seen", "chain"]);
+}
+
+/// A key nothing downstream can group by costs the marker its shape. In a
+/// debug build that is a mistake worth stopping on.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "which the marker table does not declare")]
+fn an_exported_marker_refuses_a_key_the_table_does_not_declare() {
+	let _ = CoreEvent::new(DECLARED).count("invented", 1);
+}
+
+/// In a build with the assert compiled out it is dropped rather than carried,
+/// so a host never indexes a key the table did not name.
+#[cfg(not(debug_assertions))]
+#[test]
+fn an_exported_marker_drops_a_key_the_table_does_not_declare() {
+	assert!(CoreEvent::new(DECLARED).count("invented", 1).attributes().is_empty());
+}
+
+/// The kind is half the declaration: a chosen name and a runtime string are
+/// the same value once built, and only the call site tells them apart.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "which the marker table does not declare")]
+fn an_exported_marker_refuses_a_declared_key_under_another_kind() {
+	let _ = CoreEvent::new(DECLARED).text("method", "a runtime string");
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn an_exported_marker_drops_a_declared_key_under_another_kind() {
+	assert!(CoreEvent::new(DECLARED).text("method", "a runtime string").attributes().is_empty());
+}
+
+/// A marker that claims a listed target is held to that entry, whatever the
+/// value it was built from says, because a host reads the class by target too.
+#[test]
+fn a_marker_claiming_a_listed_target_cannot_exempt_itself() {
+	let claimed = markers::Marker {
+		target: markers::CHAIN_CALL_FAILED.target,
+		class: markers::MarkerClass::Local,
+		carries: &[&[markers::Attribute {
+			key: "reason",
+			kind: markers::AttributeKind::Text,
+		}]],
+	};
+
+	assert!(
+		std::panic::catch_unwind(|| CoreEvent::new(claimed).text("reason", "a sentence"))
+			.map_or(true, |event| event.attributes().is_empty()),
+		"a fabricated class and schema let an exported marker carry what it liked"
+	);
+}
+
+/// A local marker stays on the device, where its detail is read rather than
+/// grouped, so the table does not fix what it carries.
+#[test]
+fn a_local_marker_is_not_held_to_the_table() {
+	let event = CoreEvent::new(markers::CORE_STARTED).text("version", "0.0.0").count("anything", 1);
+
+	assert_eq!(event.attributes().len(), 2);
+}
+
 /// The table gates both ways out of the core, not just the tracing one, so a
 /// marker nobody declared cannot reach a host by taking the newer path.
 #[test]
@@ -443,6 +519,10 @@ fn an_unregistered_marker_is_refused_on_the_event_path() {
 	CoreEvent::new(markers::Marker {
 		target: "truapi.not.registered",
 		class: markers::MarkerClass::Export { severity: markers::Severity::Warn },
+		carries: &[&[markers::Attribute {
+			key: "outcome",
+			kind: markers::AttributeKind::Text,
+		}]],
 	})
 	.text("outcome", "sent")
 	.emit();

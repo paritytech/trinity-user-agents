@@ -523,7 +523,7 @@ fn is_websocket_upgrade(head: &[u8]) -> bool {
 
 /// First value of `name` in a raw request head, if the head is valid UTF-8.
 fn header_value<'a>(head: &'a [u8], name: &str) -> Option<&'a str> {
-	let head = std::str::from_utf8(head).ok()?;
+	let head = str::from_utf8(head).ok()?;
 	head.lines().skip(1).find_map(|line| {
 		let (key, value) = line.split_once(':')?;
 		key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
@@ -580,7 +580,7 @@ fn http_response(status: &str, content_type: &str, body: &str) -> String {
 
 /// Request target from a raw request head, ignoring any query string.
 fn request_path(head: &[u8]) -> Option<String> {
-	let head = std::str::from_utf8(head).ok()?;
+	let head = str::from_utf8(head).ok()?;
 	let target = head.lines().next()?.split_whitespace().nth(1)?;
 	Some(target.split(['?', '#']).next()?.to_string())
 }

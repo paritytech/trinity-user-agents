@@ -14,7 +14,8 @@ rust/crates/
                          (Humanity, Jollity, Collectibles),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
-                         bundles, its `chain` module builds the core's own extrinsics through
+                         bundles or from one it imports by link, its `chain` module
+                         builds the core's own extrinsics through
                          `ExtrinsicService` and reads and writes contracts through
                          `EvmContractCaller` with signer-bound prepared transactions;
                          on native targets, its `durable` module follows presigned
@@ -27,6 +28,7 @@ rust/crates/
                          Asset Hub, and backup recovery after a reinstall) and `nft_purse`
                          (the NFT purses RFC over them) modules keep NFT purses in the
                          same database, transfer items as deferred durable transactions,
+                         paid from a PGAS claim once an NFT has no fee-less move left,
                          and receive cheques over the statement store; recovery reads the
                          seed's installations through `installation_registry` and scans
                          keys with the generic `gap_scan`, which coinage can reuse; its

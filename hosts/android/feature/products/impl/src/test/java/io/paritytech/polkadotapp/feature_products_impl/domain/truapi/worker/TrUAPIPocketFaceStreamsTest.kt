@@ -21,6 +21,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.cardKey
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.gameProduct
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
+import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -126,7 +127,7 @@ class TrUAPIPocketFaceStreamsTest {
         every { runtime.claimWorker(gameProduct) } returnsMany listOf(chat, pocket)
         val workers = mockk<TrUAPIWorkerSupervisor> { every { executionState(gameProduct) } returns emptyFlow() }
         val chatJob = Job(coroutineContext.job)
-        TrUAPIChatWorker(gameProduct, runtime, workers, mockk(), this + chatJob)
+        TrUAPIChatWorker(gameProduct, runtime, workers, mockk(), this + chatJob, testDispatchers())
 
         val execution = mockk<TrUAPIProductExecution>()
         val faces = drawnBy(execution)

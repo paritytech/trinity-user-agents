@@ -50,7 +50,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
     private let lock = NSLock()
     private var cachedRuntime: TrUAPIHostRuntime?
-    private var contactsChangeNotifier: ContactsChangeNotifier?
+    private var contactsSnapshotObserver: ContactsSnapshotObserver?
     private var fundingProvidersObservation: Task<Void, Never>?
 
     /// Set once at startup, before any product opens. The runtime is built on
@@ -157,7 +157,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             secret: secret,
             liteUsername: settingsManager.string(for: .username),
             databaseDirectory: Self.coreDatabaseDirectory(),
-            deviceEncryptionKey: handedOverKey
+            deviceEncryptionKey: handedOverKey,
+            materialsEnabled: appliedConfig()?.materialsEnabled ?? false
         )
 
         let chainConnections = TrUAPIV2SpecConnectionPool(
@@ -204,14 +205,11 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             fundingHandler?.workerCrashing(productId: productId)
         }
         listFundingProviders(on: runtime)
-        contactsChangeNotifier = ContactsChangeNotifier(
+        contactsSnapshotObserver = ContactsSnapshotObserver(
             dataProviderFactory: ChatContactDataProviderFactory(),
             logger: logger,
             onSnapshot: { [weak contactsBridge] contacts in
                 contactsBridge?.update(contacts: contacts)
-            },
-            onRemoval: { [weak runtime] in
-                runtime?.notifyContactsChanged()
             }
         )
         try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))
@@ -224,11 +222,14 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 extension TrUAPIHostRuntimeProvider {
     /// Assemble the immutable host-wide config. Every chain fact the core uses
     /// comes from the stack this build bundles, ``TrUAPIBundledStack/current``.
+    /// `materialsEnabled` holds for the whole launch: with false the core draws
+    /// every Materials node Plain.
     static func makeRuntimeConfig(
         secret: Data,
         liteUsername: String?,
         databaseDirectory: String,
-        deviceEncryptionKey: Data?
+        deviceEncryptionKey: Data?,
+        materialsEnabled: Bool
     ) throws -> HostRuntimeConfig {
         let bundle = Bundle.main
         let version = bundle.appVersion.map { version in
@@ -242,6 +243,7 @@ extension TrUAPIHostRuntimeProvider {
             platformVersion: UIDevice.current.systemVersion,
             stack: TrUAPIBundledStack.current.load(),
             databaseDirectory: databaseDirectory,
+            materialsEnabled: materialsEnabled,
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,
             deviceEncryptionKey: deviceEncryptionKey

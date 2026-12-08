@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import io.parity.truapi.ChatHostBridge
+import io.parity.truapi.HOST_DEFAULT_CHAT_ROOM_CONFIG
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
@@ -14,18 +15,24 @@ import timber.log.Timber
 import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.ChatRoom
+import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomRegistrationStatus
+import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostRejection
+import uniffi.truapi.ImageSource
 import uniffi.truapi.ProductId
 
 class ProductChatHostBridge(
     private val productId: ProductId,
     private val chatMessaging: ProductChatMessaging,
 ) : ChatHostBridge {
-    override suspend fun createRoom(roomId: String, name: String, icon: String): ChatRoomRegistrationStatus {
+    override suspend fun createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig): ChatRoomRegistrationStatus {
+        if (config != HOST_DEFAULT_CHAT_ROOM_CONFIG) {
+            throw HostChatCreateRoomException.Unknown("this host keeps only the default room configuration")
+        }
         if (roomId.isEmpty()) throw HostRejection.Rejected("a chat room needs an id")
-        val roomIcon = ProductChatIcon.fromString(icon).orReject()
+        val roomIcon = ProductChatIcon.fromCoreImage(icon)
         return chatMessaging.createRoom(CreateProductRoomRequest(ProductChatIdParameter(roomId), name, roomIcon))
             .orReject()
             .status

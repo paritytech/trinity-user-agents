@@ -44,10 +44,8 @@ impl ChainMessageListener for FailingListener {
 	fn on_message(&self, message: String) -> Result<(), ChainProviderError> {
 		let mut delivered = self.delivered.lock().expect("not poisoned");
 		delivered.push(message);
-		if delivered.len() == self.fail_at {
-			return Err(ChainProviderError::Listener { reason: self.reason.clone() });
-		}
-		Ok(())
+		(delivered.len() != self.fail_at)
+			.ok_or_else(|| ChainProviderError::Listener { reason: self.reason.clone() })
 	}
 
 	fn on_closed(&self, reason: ChainCloseReason) -> Result<(), ChainProviderError> {
@@ -68,10 +66,8 @@ struct OrderingListener {
 
 impl ChainMessageListener for OrderingListener {
 	fn on_message(&self, _message: String) -> Result<(), ChainProviderError> {
-		if self.fails {
-			return Err(ChainProviderError::Listener { reason: "cannot decode".to_string() });
-		}
-		Ok(())
+		(!self.fails)
+			.ok_or_else(|| ChainProviderError::Listener { reason: "cannot decode".to_string() })
 	}
 
 	fn on_closed(&self, _reason: ChainCloseReason) -> Result<(), ChainProviderError> {
@@ -121,7 +117,7 @@ fn the_pump_does_not_keep_its_connection_alive() {
 	// would prove nothing.
 	let mut pump =
 		Box::pin(pump_responses(Box::pin(futures::stream::pending()), weak.clone(), listener));
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	assert!(pump.as_mut().poll(&mut cx).is_pending());
 
 	drop(connection);
@@ -275,8 +271,8 @@ fn connecting_from_a_listener_callback_is_refused_rather_than_aborting() {
 		.expect("not poisoned")
 		.take()
 		.expect("the listener was told the connection closed");
-	assert!(
-		matches!(reconnected, Err(ChainProviderError::Connect { ref reason }) if reason.contains("listener callback")),
+	std::assert_matches!(
+		reconnected, Err(ChainProviderError::Connect { ref reason }) if reason.contains("listener callback"),
 		"got {reconnected:?}"
 	);
 }
@@ -426,7 +422,7 @@ fn a_genesis_hash_of_the_wrong_length_is_rejected() {
 		.connect(vec![0u8; 31], listener)
 		.err()
 		.expect("a 31-byte genesis must be rejected");
-	assert!(matches!(error, ChainProviderError::BadGenesis));
+	std::assert_matches!(error, ChainProviderError::BadGenesis);
 }
 
 /// A call a [`RecordingStore`] received, with every argument.
@@ -495,7 +491,7 @@ fn a_wrong_length_genesis_is_rejected_before_storage_is_asked() {
 		block_on(provider.load_database(vec![0u8; 31])),
 		block_on(provider.save_database(vec![0u8; 33])),
 	] {
-		assert!(matches!(outcome, Err(ChainProviderError::BadGenesis)), "got {outcome:?}");
+		std::assert_matches!(outcome, Err(ChainProviderError::BadGenesis), "got {outcome:?}");
 	}
 	assert!(store.calls().is_empty());
 }
@@ -631,9 +627,9 @@ fn a_stack_provider_checks_its_specs_and_takes_one_later() {
 		ChainProvider::for_stack(link.clone(), descriptor.clone(), vec![spec(&relay, PEOPLE_SPEC)])
 			.err()
 			.expect("People's spec is not the relay's");
-	assert!(
-		matches!(&refused, ChainProviderError::LightSpec { genesis_hash, reason }
-			if *genesis_hash == relay && reason.contains("Relay")),
+	std::assert_matches!(
+		&refused, ChainProviderError::LightSpec { genesis_hash, reason }
+		if *genesis_hash == relay && reason.contains("Relay"),
 		"got {refused:?}"
 	);
 

@@ -275,7 +275,7 @@ jobs:
           bun-version: latest
 
       - name: Test generated host requests across Rust and TypeScript
-        run: cargo test -p truapi-codegen --bin truapi-codegen host_initiated_request_roundtrip -- --ignored --nocapture
+        run: cargo test -p truapi-codegen --bin truapi-codegen host_initiated_request_roundtrip -- --ignored --no-capture
 
       - name: Type-check headless host scripts
         run: node scripts/check-host-script-types.mjs
