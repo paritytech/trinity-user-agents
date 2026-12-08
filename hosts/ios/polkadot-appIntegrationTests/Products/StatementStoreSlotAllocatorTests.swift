@@ -75,9 +75,6 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
             storageRequestFactory: storageRequestFactory
         )
 
-        let allowanceRepository = AllowanceRepositoryFactory(storageFacade: UserDataStorageFacade.shared)
-            .createStatementStoreRepository()
-        let accounting = StatementStoreSlotAccountant(repository: allowanceRepository)
         let originPersonProvider = ChainOriginPersonProvider(
             chainId: KnownChainId.previewNetPeople,
             chainRegistry: chainRegistry,
@@ -102,41 +99,17 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
             ),
             chainTimeProvider: timeProvider,
             originPersonProvider: originPersonProvider,
-            accounting: accounting,
             logger: MockLogger()
         )
 
         let serialQueue = SerialOperationQueue()
-
-        let replacementValidator = try SlotReplacementValidator(
-            operationFactory: facade.createOperationFactory(chain: chain),
-            validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),
-            blockInfoProvider: BlockInfoProvider(
-                chainRegistry: chainRegistry,
-                operationQueue: operationQueue,
-                chainId: KnownChainId.previewNetPeople
-            ),
-            logger: MockLogger()
-        )
 
         let allocator = StatementStoreSlotAllocator(
             chainId: KnownChainId.previewNetPeople,
             dependencies: .init(
                 originFactory: originFactory,
                 submitter: SlotAssignmentSubmitter(monitorFactory: monitorFactory),
-                slotInfoProvider: slotInfoProvider,
-                replacementValidator: replacementValidator,
-                capabilities: StatementStoreRuntimeCapabilities(
-                    chainId: KnownChainId.previewNetPeople,
-                    chainRegistry: chainRegistry
-                ),
-                resourcesParameters: CachedResourcesParametersProvider(
-                    viewFunctionExecutor: ViewFunctionExecutor(
-                        chainRegistry: chainRegistry,
-                        operationQueue: operationQueue
-                    ),
-                    ttl: 0
-                )
+                slotInfoProvider: slotInfoProvider
             ),
             serialQueue: serialQueue
         )
