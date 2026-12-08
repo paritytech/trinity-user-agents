@@ -112,7 +112,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 	/// the session and other products.
 	pub fn forget_product(&self, product_id: &ProductId) {
 		self.consent.forget_allowed_once_for(product_id);
-		self.grants.lifecycle().revoke_product(product_id);
+		let mut lifecycle = self.grants.lifecycle();
+		self.holder.revoke_product_authority(product_id);
+		lifecycle.revoke_product(product_id);
 	}
 
 	/// Clear one product's grants and Allow once answers, in memory and in
@@ -121,6 +123,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		self.consent.forget_allowed_once_for(product_id);
 		let session = {
 			let mut lifecycle = self.grants.lifecycle();
+			self.holder.revoke_product_authority(product_id);
 			lifecycle.revoke_product(product_id);
 			self.holder.session_state().current()
 		};
@@ -177,9 +180,11 @@ impl<H: AccountHolder> HostAccounts<H> {
 		&self,
 		session: &AuthoritySession,
 		revision: u64,
+		product_id: &ProductId,
 	) -> Result<HostGrantGuard<'_>, AuthorityError> {
 		let (lifecycle, _) = self.hold_session(session)?;
-		lifecycle.require_revision(revision)?;
+		lifecycle.require_product_revision(revision, product_id)?;
+		self.holder.require_product_session(session, product_id)?;
 		Ok(lifecycle)
 	}
 
@@ -305,8 +310,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 		let cx = super::remote_authority_context(cx);
 		super::remote_authority_call(&cx, async {
 			let (current, revision) = self.grant_session(session)?;
+			self.holder.require_product_session(session, product_id)?;
 			if let Some(key) = self.grants.known_product_subtree(&current, product_id).await {
-				self.holder.require_current_session(session)?;
+				self.hold_grant(session, revision, product_id)?;
 				return Ok(key);
 			}
 			let resolution = self
@@ -335,7 +341,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 	) -> Result<[u8; 32], AuthorityError> {
 		super::remote_authority_call(cx, async {
 			let key = resolution.resolve().await?;
-			self.holder.require_current_session(session)?;
+			self.hold_grant(session, revision, product_id)?;
 			if !self
 				.grants
 				.persist_product_subtree_if_current(current, revision, product_id, key)
@@ -385,7 +391,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			super::RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		);
 		super::remote_authority_call(&cx, async {
-			self.hold_grant(session, revision)?;
+			self.hold_grant(session, revision, &product.product_id)?;
 			#[cfg(feature = "test-host")]
 			if self.resource_controls.grants_allowances_unchecked() {
 				// Nothing is allocated and no proof is built: a suite in this mode
@@ -459,6 +465,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		grant: AccountGrant,
 	) -> Result<(), AuthorityError> {
 		let (current, _) = self.grant_session(session)?;
+		self.hold_grant(session, revision, &product.product_id)?;
 		match grant {
 			AccountGrant::Allowance(allowance) => {
 				self.grants
@@ -491,6 +498,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		product: &ProductContext,
 	) -> Result<StatementStoreAllowanceKey, AuthorityError> {
 		let (current, revision) = self.grant_session(session)?;
+		self.holder.require_product_session(session, &product.product_id)?;
 		#[cfg(feature = "test-host")]
 		self.resource_controls
 			.refuse_withheld(&api::AllocatableResource::StatementStoreAllowance)?;
@@ -551,6 +559,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		product: &ProductContext,
 	) -> Result<BulletinAllowanceKey, AuthorityError> {
 		let (current, revision) = self.grant_session(session)?;
+		self.holder.require_product_session(session, &product.product_id)?;
 		#[cfg(feature = "test-host")]
 		self.resource_controls
 			.refuse_withheld(&api::AllocatableResource::BulletinAllowance)?;
@@ -617,6 +626,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		key: impl FnOnce(&Allowance) -> Option<K>,
 	) -> Result<K, AuthorityError> {
 		let (current, revision) = self.grant_session(session)?;
+		self.holder.require_product_session(session, &product.product_id)?;
 		let grant = self
 			.holder
 			.ensure_allowance(local_invocation(cx, session, product), resource, policy)
@@ -672,9 +682,12 @@ impl<H: AccountHolder> HostAccounts<H> {
 		connection: &ProductConnection,
 		review: UserConfirmationReview,
 	) -> Result<(), AuthorityError> {
-		self.holder.require_current_session(session)?;
+		let product = connection.product_id();
+		self.holder.require_product_session(session, product)?;
 		let caller = AccountCaller::Local { product: &connection.product };
-		self.consent.review(cx, caller, connection.platform.as_ref(), review).await
+		self.consent.review(cx, caller, connection.platform.as_ref(), review).await?;
+		self.holder.require_product_session(session, product)?;
+		Ok(())
 	}
 
 	/// Confirm a signature with one of `owner`'s accounts, once per kind for
@@ -688,8 +701,21 @@ impl<H: AccountHolder> HostAccounts<H> {
 		owner: &ProductId,
 		review: UserConfirmationReview,
 	) -> Result<(), AuthorityError> {
-		self.holder.require_current_session(session)?;
-		self.consent.review_signature(cx, connection, kind, owner, review).await
+		let product = connection.product_id();
+		let revision = self.hold_session(session)?.0.revision();
+		let hold_reviewed_products = || {
+			let lifecycle = self.hold_grant(session, revision, product)?;
+			lifecycle.require_product_revision(revision, owner)?;
+			self.holder.require_product_session(session, owner)?;
+			Ok::<_, AuthorityError>(lifecycle)
+		};
+		hold_reviewed_products()?;
+		self.consent.review_signature(cx, connection, kind, owner, review, |approval| {
+			let _lifecycle = hold_reviewed_products()?;
+			connection.temporary_permissions.grant(approval);
+			Ok(())
+		}).await?;
+		hold_reviewed_products().map(drop)
 	}
 
 	/// The kept AutoSigning key that serves `account` for `product`.
@@ -705,13 +731,14 @@ impl<H: AccountHolder> HostAccounts<H> {
 		if product.product_id != account.dot_ns_identifier {
 			return Ok(None);
 		}
-		let (current, _) = self.grant_session(session)?;
+		let (current, revision) = self.grant_session(session)?;
 		let grant = self.grants.auto_signing_key(&current, &product.product_id).await?;
-		self.holder.require_current_session(session)?;
+		self.holder.require_product_session(session, &product.product_id)?;
 		let product_id = &product.product_id;
 		Ok(grant.map(|grant| KeptSigningKey {
 			accounts: self,
 			session,
+			revision,
 			product_id,
 			grant,
 			account,
@@ -1068,7 +1095,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			return Err(RingVrfError::KeyNotInRing);
 		}
 		let vrf = vrf::load().await?;
-		let _lifecycle = self.hold_grant(session, revision)?;
+		let _lifecycle = self.hold_grant(session, revision, &handle.dot_ns_identifier)?;
 		let entropy = Zeroizing::new(derive_ring_vrf_entropy_from_domain(
 			grant.ring_vrf_domain_entropy(),
 			&handle.derivation_index,
@@ -1103,7 +1130,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 					.await?
 			{
 				self.ring_resolver.validate(&request.ring_location).await?;
-				let _lifecycle = self.hold_grant(session, revision)?;
+				let _lifecycle = self.hold_grant(session, revision, &product.product_id)?;
 				let context = context_bytes(&request.context);
 				return Ok(api::ContextualAlias {
 					alias: vrf.alias(&entropy, &context)?.to_vec(),
@@ -1153,7 +1180,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 				// grant use, lock and wallet switch for the whole proof.
 				let (proof, alias) =
 					create_proof(&vrf, &entropy, &resolved, &context, &request.message)?;
-				self.hold_grant(session, revision)?;
+				let lifecycle = self.hold_grant(session, revision, &handle.dot_ns_identifier)?;
+				lifecycle.require_product_revision(revision, &product.product_id)?;
+				self.holder.require_product_session(session, &product.product_id)?;
 				return Ok(api::HostAccountCreateProofResponse {
 					proof,
 					contextual_alias: api::ContextualAlias { context, alias: alias.to_vec() },
@@ -1186,7 +1215,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			self.ring_resolver.validate(&request.ring).await?;
 			let vrf = vrf::load().await?;
 			let public_key = {
-				let _lifecycle = self.hold_grant(session, revision)?;
+				let _lifecycle = self.hold_grant(session, revision, &product.product_id)?;
 				let entropy = Zeroizing::new(derive_ring_vrf_entropy_from_domain(
 					grant.ring_vrf_domain_entropy(),
 					&request.index,
@@ -1210,14 +1239,14 @@ impl<H: AccountHolder> HostAccounts<H> {
 	) -> Result<Vec<api::RegisteredRingVrfKey>, RingVrfError> {
 		let cx = &super::remote_authority_context(cx);
 		super::remote_authority_call(cx, async {
-			self.holder.require_current_session(session)?;
+			self.holder.require_product_session(session, &product.product_id)?;
 			if product.product_id == request.owner &&
 				let Some(mut entries) = self
 					.ring_vrf_registry
 					.complete_owner_entries(session.public_key, &request.owner)
 					.await?
 			{
-				self.holder.require_current_session(session)?;
+				self.holder.require_product_session(session, &product.product_id)?;
 				apply_ring_vrf_disclosure(&mut entries, request.disclosure);
 				return Ok(entries);
 			}
@@ -1247,7 +1276,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 			if let Some((entropy, vrf)) =
 				self.local_ring_vrf_entropy(session, &handle, None).await?
 			{
-				let _lifecycle = self.hold_grant(session, revision)?;
+				let lifecycle = self.hold_grant(session, revision, &handle.dot_ns_identifier)?;
+				lifecycle.require_product_revision(revision, &product.product_id)?;
+				self.holder.require_product_session(session, &product.product_id)?;
 				return vrf.sign(&entropy, &request.message);
 			}
 			self.holder.ring_vrf_sign(local_invocation(cx, session, product), request).await
@@ -1263,6 +1294,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 struct KeptSigningKey<'a, H: AccountHolder> {
 	accounts: &'a HostAccounts<H>,
 	session: &'a AuthoritySession,
+	revision: u64,
 	product_id: &'a ProductId,
 	grant: AutoSigningKey,
 	account: &'a api::ProductAccountId,
@@ -1277,6 +1309,8 @@ impl<H: AccountHolder> KeptSigningKey<'_, H> {
 		sign: impl FnOnce(&schnorrkel::Keypair) -> Result<T, E>,
 	) -> Result<T, E> {
 		let (lifecycle, current) = self.accounts.hold_session(self.session)?;
+		lifecycle.require_product_revision(self.revision, self.product_id)?;
+		self.accounts.holder.require_product_session(self.session, self.product_id)?;
 		if !lifecycle.keeps_auto_signing_key(&current, self.product_id, &self.grant) {
 			return Err(AuthorityError::Disconnected.into());
 		}

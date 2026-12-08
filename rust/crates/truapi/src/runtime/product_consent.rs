@@ -136,13 +136,14 @@ impl ProductConsent {
 	/// Another product's account is confirmed once per kind of signature and owning
 	/// product, for as long as the connection's execution lasts. Signature prompts
 	/// open one at a time, and a signature already approved never waits for one.
-	pub async fn review_signature(
+	pub(super) async fn review_signature(
 		&self,
 		cx: &CallContext,
 		connection: &ProductConnection,
 		kind: CrossProductSignatureKind,
 		owner: &ProductId,
 		review: UserConfirmationReview,
+		keep_approval: impl FnOnce(CoreStorageKey) -> Result<(), AuthorityError>,
 	) -> Result<(), AuthorityError> {
 		let product = &connection.product;
 		let approvals = &connection.temporary_permissions;
@@ -160,8 +161,7 @@ impl ProductConsent {
 			return Ok(());
 		}
 		self.review(cx, caller, prompt, review).await?;
-		approvals.grant(approval);
-		Ok(())
+		keep_approval(approval)
 	}
 
 	/// Forget every Allow once answer, as on lock or a wallet change.

@@ -194,6 +194,7 @@ describe("mock host surface agreement", () => {
     });
   });
 
+
   it("reads a whole Rust surface, so the check cannot pass vacuously", () => {
     // A regex that silently matched nothing, or a block slice that stopped
     // early, would make the checks above green forever. Pin a floor plus the

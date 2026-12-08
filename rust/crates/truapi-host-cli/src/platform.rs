@@ -485,6 +485,7 @@ impl CliPlatform {
 			// The target carries its own checkpoint, not the bootstrap's.
 			current.remove(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY);
 			current.remove(truapi::seity_storage_migration::MARKER);
+			current.remove(truapi::jam_peer_transport::PERMISSION_MIGRATION_KEY);
 			use parity_scale_codec::DecodeAll;
 			use truapi::platform::StoredPermissionRequest;
 			current.retain(|key, _| {
@@ -1632,7 +1633,13 @@ fn read_migrated_core_storage(path: &Path) -> Result<(HashMap<Vec<u8>, Vec<u8>>,
 		.map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
 	let seity_migrated = truapi::seity_storage_migration::migrate_core_storage_map(&mut values)
 		.map_err(|reason| StorageError::MigrateCoreStorage { path: path.to_owned(), reason })?;
-	let changed = chat_migrated || seity_migrated;
+	use truapi::jam_peer_transport::{PERMISSION_MIGRATION_KEY, is_retired_permission_key};
+	let jam_migrated = !values.contains_key(PERMISSION_MIGRATION_KEY);
+	if jam_migrated {
+		values.retain(|key, _| !is_retired_permission_key(key));
+		values.insert(PERMISSION_MIGRATION_KEY.to_vec(), vec![1]);
+	}
+	let changed = chat_migrated || seity_migrated || jam_migrated;
 	Ok((values, changed))
 }
 

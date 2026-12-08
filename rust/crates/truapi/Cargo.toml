@@ -58,6 +58,12 @@ runtime = [
     "dep:thiserror",
     "dep:url",
     "dep:nanoid",
+    "dep:ed25519-dalek",
+    "dep:quinn",
+    "dep:rcgen",
+    "dep:ring",
+    "dep:rustls",
+    "dep:x509-parser",
     "dep:blake2b_simd",
     "dep:alloy-primitives",
     "dep:alloy-sol-types",
@@ -135,6 +141,7 @@ serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 nanoid = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 blake2b_simd = { workspace = true, optional = true }
 alloy-primitives = { workspace = true, optional = true }
@@ -165,6 +172,13 @@ truapi-verifiable = { path = "../truapi-verifiable", optional = true }
 rand = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "macros", "io-util", "time"], optional = true }
+
+# JAMNP-S QUIC is native-only; browsers dial WebTransport in JavaScript.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"], optional = true }
+ring = { version = "0.17", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
+x509-parser = { version = "0.17", optional = true }
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"], optional = true }
 subxt = { workspace = true, features = ["native"], optional = true }
 subxt-rpcs = { workspace = true, features = ["jsonrpsee", "native"], optional = true }
@@ -239,3 +253,11 @@ socket2 = { workspace = true }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "jam_peer_transport_contract"
+required-features = ["runtime"]
+
+[[test]]
+name = "live_jam_test_instance"
+required-features = ["mock"]

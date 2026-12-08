@@ -344,6 +344,8 @@ extension RemotePermission {
         case .chainSubmit: Products.RemotePermissionRequest.chainSubmit.toDomainPermissions()
         case .preimageSubmit: Products.RemotePermissionRequest.preimageSubmit.toDomainPermissions()
         case .statementSubmit: Products.RemotePermissionRequest.statementSubmit.toDomainPermissions()
+        case let .jamPeers(genesis):
+            Products.RemotePermissionRequest.jamPeers(genesis: genesis.toHex(includePrefix: true)).toDomainPermissions()
         case .balanceAccess: [.balanceAccess]
         case let .nftPurseRead(owner): [.nftPurseRead(ownerProductId: owner.productId)]
         }

@@ -26,6 +26,8 @@ struct AudienceContactsPlatform {
 	after_lookup: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 	after_pick: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 	after_labels: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+	pick_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+	labels_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 }
 
 impl AudienceContactsPlatform {
@@ -41,6 +43,8 @@ impl AudienceContactsPlatform {
 			after_lookup: Default::default(),
 			after_pick: Default::default(),
 			after_labels: Default::default(),
+			pick_gate: Default::default(),
+			labels_gate: Default::default(),
 		})
 	}
 }
@@ -78,6 +82,10 @@ impl ContactsPlatform for AudienceContactsPlatform {
 		selection: crate::platform::ContactSelection,
 	) -> Result<crate::platform::HostContactsPick, truapi::latest::GenericError> {
 		self.selected.lock().push(selection.selected);
+		let gate = self.pick_gate.lock().unwrap().take();
+		if let Some(gate) = gate {
+			gate.await.expect("selection gate released");
+		}
 		if let Some(changed) = self.after_pick.lock().take() {
 			changed();
 		}
@@ -90,6 +98,10 @@ impl ContactsPlatform for AudienceContactsPlatform {
 		placed: crate::platform::PlacedContactLabels,
 	) -> Result<bool, truapi::latest::HostContactsPlaceLabelsError> {
 		self.labels.lock().push(placed);
+		let gate = self.labels_gate.lock().unwrap().take();
+		if let Some(gate) = gate {
+			gate.await.expect("label gate released");
+		}
 		if let Some(changed) = self.after_labels.lock().take() {
 			changed();
 		}
@@ -98,7 +110,7 @@ impl ContactsPlatform for AudienceContactsPlatform {
 }
 
 fn pick_many(
-	host: &PairedRuntime,
+	host: &ProductRuntimeHost<impl AccountHolder>,
 	selected: Vec<truapi::latest::ContactHandle>,
 ) -> Result<HostContactsPickManyResponse, CallError<HostContactsPickManyError>> {
 	futures::executor::block_on(Contacts::pick_many(
@@ -106,6 +118,128 @@ fn pick_many(
 		&CallContext::default(),
 		HostContactsPickManyRequest::V1(truapi::latest::HostContactsPickManyRequest { selected }),
 	))
+}
+
+fn local_contacts_host(
+	contacts: Arc<AudienceContactsPlatform>,
+) -> (ProductRuntimeHost<signing_host::WalletAccountHolder>, Arc<SigningHost>) {
+	let (services, authority) =
+		signing_runtime_on_asset_hub(stub_platform(), UNSERVED_GENESIS);
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+		.unwrap();
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	adapters.contacts_platform = Some(contacts);
+	let host = ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		authority.accounts().clone(),
+		authority.clone(),
+		ProductContext::new(ProductId::for_test("seity.dot")),
+	);
+	(host, authority)
+}
+
+fn revoke_contact_authority(authority: &SigningHost, product: Option<&str>) {
+	if let Some(product) = product {
+		authority.clear_product_state(&ProductId::for_test(product));
+	} else {
+		futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+			.unwrap();
+	}
+}
+
+#[test]
+fn local_contact_selection_preserves_directory_and_authority_fences() {
+	for revoked_product in [Some("other.dot"), Some("seity.dot"), None] {
+		let account = [10; 32];
+		let contacts = AudienceContactsPlatform::new(
+			vec![account],
+			crate::platform::HostContactsPick::Picked { accounts: vec![account] },
+		);
+		let (host, authority) = local_contacts_host(contacts.clone());
+		let (_, handles, _) = host.contacts_picker().unwrap();
+		let handle = truapi::latest::ContactHandle { bytes: handles.mint(&account) };
+		let cache = &host.connection.services.contact_handle_cache;
+		let (release, gate) = futures::channel::oneshot::channel();
+		*contacts.pick_gate.lock().unwrap() = Some(gate);
+		let cx = CallContext::default();
+		let mut call = Box::pin(Contacts::pick_many(
+			&host,
+			&cx,
+			HostContactsPickManyRequest::V1(truapi::latest::HostContactsPickManyRequest {
+				selected: vec![],
+			}),
+		));
+		assert!(call.as_mut().now_or_never().is_none());
+		revoke_contact_authority(&authority, revoked_product);
+		release.send(()).unwrap();
+		let result = futures::executor::block_on(call);
+		assert_eq!(cache.get(&handle.bytes, &handles), None);
+		if revoked_product == Some("other.dot") {
+			assert!(matches!(
+				result,
+				Err(CallError::Domain(HostContactsPickManyError::V1(
+					truapi::latest::HostContactsPickManyError::Unknown { .. },
+				)))
+			));
+			let HostContactsPickManyResponse::V1(response) = pick_many(&host, vec![]).unwrap();
+			assert_eq!(
+				response.outcome,
+				truapi::latest::ContactPickManyOutcome::Picked { handles: vec![handle] },
+			);
+			assert_eq!(cache.get(&handle.bytes, &handles), Some(account));
+		} else {
+			assert_eq!(
+				result,
+				Err(CallError::Domain(HostContactsPickManyError::V1(
+					truapi::latest::HostContactsPickManyError::NotConnected,
+				)))
+			);
+		}
+	}
+}
+
+#[test]
+fn local_contact_labels_withdraw_on_product_or_directory_revocation() {
+	for revoked_product in [Some("other.dot"), Some("seity.dot"), None] {
+		let account = [10; 32];
+		let contacts =
+			AudienceContactsPlatform::new(vec![account], crate::platform::HostContactsPick::Dismissed);
+		let (host, authority) = local_contacts_host(contacts.clone());
+		let (_, handles, _) = host.contacts_picker().unwrap();
+		let (release, gate) = futures::channel::oneshot::channel();
+		*contacts.labels_gate.lock().unwrap() = Some(gate);
+		let rect = truapi::latest::AvatarRect { x: 0, y: 0, width: 180, height: 24 };
+		let cx = CallContext::default();
+		let mut call = Box::pin(Contacts::place_labels(
+			&host,
+			&cx,
+			HostContactsPlaceLabelsRequest::V1(truapi::latest::HostContactsPlaceLabelsRequest {
+				surface_width: 300,
+				surface_height: 200,
+				slots: vec![truapi::latest::ContactLabelSlot {
+					slot: 0,
+					handle: truapi::latest::ContactHandle { bytes: handles.mint(&account) },
+					rect,
+					clip: rect,
+				}],
+			}),
+		));
+		assert!(call.as_mut().now_or_never().is_none());
+		assert!(!contacts.labels.lock().last().unwrap().labels.is_empty());
+		revoke_contact_authority(&authority, revoked_product);
+		release.send(()).unwrap();
+		let result = futures::executor::block_on(call);
+		let expected = if revoked_product == Some("other.dot") {
+			truapi::latest::HostContactsPlaceLabelsError::Unknown {
+				reason: "contact labels interrupted".into(),
+			}
+		} else {
+			truapi::latest::HostContactsPlaceLabelsError::NotConnected
+		};
+		assert_eq!(result, Err(CallError::Domain(HostContactsPlaceLabelsError::V1(expected))));
+		assert!(contacts.labels.lock().last().unwrap().labels.is_empty());
+	}
 }
 
 #[test]

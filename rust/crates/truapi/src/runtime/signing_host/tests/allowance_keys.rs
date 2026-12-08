@@ -20,8 +20,12 @@ fn chain_with_allocated_slot() -> Arc<StubPlatform> {
 	let allowance = entropy
 		.derive_sr25519_hard_path(&["allowance", "statement-store", PRODUCT_ID])
 		.expect("allowance derivation succeeds");
+	chain_with_allocated_target(&entropy, allowance.public.to_bytes())
+}
+
+fn chain_with_allocated_target(entropy: &RootEntropy, target: [u8; 32]) -> Arc<StubPlatform> {
 	let slot_entry = slot::StatementStoreAllowanceEntry {
-		account_id: allowance.public.to_bytes(),
+		account_id: target,
 		seq: 0,
 		since: 0,
 	}
@@ -155,6 +159,255 @@ fn a_second_proof_in_the_same_session_sends_nothing_to_the_chain() {
 		(true, first.public_key, sent_after_first),
 		"the first proof must reach the chain, and a proof after it must not"
 	);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AuthorityChange {
+	ClearOther,
+	ClearProduct,
+	Reactivate,
+	ReplaceWallet,
+	Disconnect,
+}
+
+impl AuthorityChange {
+	const ALL: [Self; 5] = [
+		Self::ClearOther, Self::ClearProduct, Self::Reactivate, Self::ReplaceWallet, Self::Disconnect,
+	];
+
+	async fn apply(self, host: &SigningHost) {
+		match self {
+			Self::ClearOther => host.clear_product_state(&ProductId::for_test("other.dot")),
+			Self::ClearProduct => host.clear_product_state(&" MYAPP.DOT ".parse().unwrap()),
+			Self::Reactivate => host.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap(),
+			Self::ReplaceWallet =>
+				host.activate_local_session(RootEntropy::new([0xCD; 16])).await.unwrap(),
+			Self::Disconnect => host.disconnect().await,
+		}
+	}
+}
+
+async fn after_rpc_release<T>(work: impl Future<Output = T>) -> T {
+	futures::select! {
+		result = work.fuse() => result,
+		_ = futures_timer::Delay::new(std::time::Duration::from_secs(5)).fuse() => {
+			panic!("allocation blocked after releasing the chain response")
+		}
+	}
+}
+
+#[test]
+fn clearing_another_product_preserves_in_flight_allowance_authority() {
+	for previously_revoked in [false, true] {
+		let platform = chain_with_allocated_slot();
+		let host = active_signing_host(platform.clone());
+		futures::executor::block_on(async {
+			if previously_revoked {
+				AuthorityChange::ClearOther.apply(&host).await;
+			}
+			let (release, gate) = futures::channel::oneshot::channel();
+			*platform.rpc_method_responses_gate.lock().unwrap() = Some(gate);
+			let session = host.accounts().current_session().unwrap();
+			let cx = CallContext::default();
+			let product = ProductContext::new(ProductId::for_test(PRODUCT_ID));
+			let allocation = host.accounts().statement_store_allowance_key(&cx, &session, &product);
+			futures::pin_mut!(allocation);
+			assert!(allocation.as_mut().now_or_never().is_none());
+			AuthorityChange::ClearOther.apply(&host).await;
+			release.send(()).unwrap();
+			let key = after_rpc_release(allocation).await.unwrap();
+			let expected = RootEntropy::new(ENTROPY)
+				.derive_sr25519_hard_path(&["allowance", "statement-store", PRODUCT_ID])
+				.unwrap();
+			assert_eq!(key.public_key, expected.public.to_bytes());
+			let sent = sent_rpc_count(&platform);
+			let cached = after_rpc_release(
+				host.accounts().statement_store_allowance_key(&cx, &session, &product),
+			).await.unwrap();
+			assert_eq!(cached.public_key, key.public_key);
+			assert_eq!(sent_rpc_count(&platform), sent, "the surviving key must be retained");
+		});
+	}
+}
+
+#[test]
+fn product_and_account_revocation_fence_in_flight_allowance_keys() {
+	for change in [
+		AuthorityChange::ClearProduct, AuthorityChange::Reactivate, AuthorityChange::Disconnect,
+	] {
+		let platform = chain_with_allocated_slot();
+		let host = active_signing_host(platform.clone());
+		futures::executor::block_on(async {
+			let (release, gate) = futures::channel::oneshot::channel();
+			*platform.rpc_method_responses_gate.lock().unwrap() = Some(gate);
+			let session = host.accounts().current_session().unwrap();
+			let cx = CallContext::default();
+			let product = ProductContext::new(ProductId::for_test(PRODUCT_ID));
+			let allocation = host.accounts().statement_store_allowance_key(&cx, &session, &product);
+			futures::pin_mut!(allocation);
+			assert!(allocation.as_mut().now_or_never().is_none());
+			change.apply(&host).await;
+			release.send(()).unwrap();
+			assert!(matches!(
+				after_rpc_release(allocation).await, Err(AuthorityError::Disconnected)
+			), "{change:?}");
+		});
+	}
+}
+
+#[test]
+fn raw_product_allowance_revalidates_only_its_product_and_account() {
+	use crate::runtime::authority::AccountGrantOutcome;
+	use futures::StreamExt;
+
+	for change in AuthorityChange::ALL {
+		let product_id = ProductId::for_test(PRODUCT_ID);
+		let entropy = RootEntropy::new(ENTROPY);
+		let target = entropy
+			.derive_product_keypair(&product_id, [0x44; 32])
+			.unwrap().public.to_bytes();
+		let platform = chain_with_allocated_target(&entropy, target);
+		let host = active_signing_host(platform.clone());
+		futures::executor::block_on(async {
+			let (release, gate) = futures::channel::oneshot::channel();
+			*platform.rpc_method_responses_gate.lock().unwrap() = Some(gate);
+			let session = host.accounts().current_session().unwrap();
+			let cx = CallContext::default();
+			let product = ProductContext::new(product_id);
+			let invocation = AccountInvocation {
+				call: &cx, session: &session, caller: AccountCaller::Local { product: &product },
+			};
+			let mut grants = host.wallet.allocate_grants(
+				invocation,
+				crate::latest::HostRequestResourceAllocationRequest {
+					resources: vec![crate::latest::AllocatableResource::ProductStatementStoreAllowance(
+						crate::latest::DerivationIndex::Raw([0x44; 32]),
+					)],
+				},
+				OnExistingAllowancePolicy::Ignore,
+			).await.unwrap();
+			let mut allocation = grants.next();
+			assert!((&mut allocation).now_or_never().is_none());
+			change.apply(&host).await;
+			release.send(()).unwrap();
+			let result = after_rpc_release(allocation).await;
+			if matches!(change, AuthorityChange::ClearOther) {
+				assert!(matches!(result, Some(Ok(AccountGrantOutcome::Allocated(_)))));
+			} else {
+				assert!(matches!(result, Some(Err(AuthorityError::Disconnected))), "{change:?}");
+			}
+		});
+	}
+}
+
+#[test]
+fn product_revocation_fences_allowance_cache_commits() {
+	use crate::runtime::{
+		allowances::AllowanceResource,
+		authority::Allowance,
+		host_grants::HostGrantStore,
+	};
+
+	let platform = Arc::new(StubPlatform::default());
+	let host = active_signing_host(platform.clone());
+	let state = host.wallet.session_state();
+	let session = state.current().unwrap();
+	let grants = HostGrantStore::new(platform, WalletAccountHolder::GRANT_KEEPING, state);
+	let product = ProductId::for_test(PRODUCT_ID);
+	let other = ProductId::for_test("other.dot");
+	let key = RootEntropy::new(ENTROPY)
+		.derive_sr25519_hard_path(&["allowance", "statement-store", PRODUCT_ID]).unwrap();
+	let key = StatementStoreAllowanceKey::from_secret_bytes(key.secret.to_bytes().to_vec()).unwrap();
+	let expected = key.public_key;
+	let allowance = Allowance::StatementStore { key, period: Some(1) };
+	futures::executor::block_on(async {
+		let revision = grants.lifecycle().revision();
+		grants.lifecycle().revoke_product(&product);
+		assert!(matches!(
+			grants.retain_allowance(&session, revision, &product, &allowance).await,
+			Err(AuthorityError::Disconnected)
+		));
+		let revision = grants.lifecycle().revision();
+		assert!(grants.cached_allowance(&session, revision, &product, AllowanceResource::StatementStore)
+			.await.unwrap().is_none());
+
+		grants.lifecycle().revoke_product(&other);
+		grants.retain_allowance(&session, revision, &product, &allowance).await.unwrap();
+		let current_revision = grants.lifecycle().revision();
+		let cached = grants.cached_allowance(
+			&session, current_revision, &product, AllowanceResource::StatementStore,
+		).await.unwrap();
+		let Some(Allowance::StatementStore { key, .. }) = cached else {
+			panic!("another product's reset lost the allowance");
+		};
+		assert_eq!(key.public_key, expected);
+	});
+}
+
+#[test]
+fn product_review_revalidation_preserves_unrelated_work_and_fences_revocation() {
+	for change in AuthorityChange::ALL {
+		let platform = Arc::new(StubPlatform { resource_allocation_confirmed: true, ..Default::default() });
+		let host = active_signing_host(platform.clone());
+		let (release, gate) = futures::channel::oneshot::channel();
+		*platform.resource_allocation_confirmation_gate.lock().unwrap() = Some(gate);
+		let runtime = product_runtime_for(host.services.clone(), host.clone(), PRODUCT_ID);
+		let cx = CallContext::default();
+		let allocation = ResourceAllocation::request(
+			&runtime,
+			&cx,
+			HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
+				resources: vec![v01::AllocatableResource::AutoSigning],
+			}),
+		);
+		futures::pin_mut!(allocation);
+		assert!(allocation.as_mut().now_or_never().is_none());
+		futures::executor::block_on(async {
+			change.apply(&host).await;
+			release.send(()).unwrap();
+			let result = allocation.await;
+			if matches!(change, AuthorityChange::ClearOther) {
+				assert_eq!(
+					result.unwrap(),
+					HostRequestResourceAllocationResponse::V1(v01::HostRequestResourceAllocationResponse {
+						outcomes: vec![v01::AllocationOutcome::Allocated],
+					}),
+				);
+			} else {
+				assert!(result.is_err(), "{change:?}: {result:?}");
+				if host.accounts().current_session().is_some() {
+					let raw = runtime.sign_raw(
+						&cx,
+						HostSignRawRequest::V1(v01::HostSignRawRequest {
+							account: crate::test_support::account_id(PRODUCT_ID, 0),
+							payload: v01::RawPayload::Bytes { bytes: b"no stale grant".to_vec() },
+						}),
+					).await;
+					assert!(raw.is_err(), "a revoked review left an AutoSigning key");
+					assert_eq!(platform.sign_raw_reviews.lock().unwrap().len(), 1);
+				}
+			}
+		});
+	}
+}
+
+#[test]
+fn product_reset_preserves_the_neutral_wallet_and_other_product_snapshots() {
+	let host = active_signing_host(Arc::new(StubPlatform::default()));
+	let session = host.accounts().current_session().unwrap();
+	let product = ProductId::for_test(PRODUCT_ID);
+	let other = ProductId::for_test("other.dot");
+	let entropy = host.wallet.derive_entropy(&session, &other, b"test").unwrap();
+	host.clear_product_state(&product);
+	assert!(host.wallet.require_current_session(&session).is_ok());
+	assert!(matches!(
+		host.wallet.derive_entropy(&session, &product, b"test"), Err(AuthorityError::Disconnected)
+	));
+	assert_eq!(host.wallet.derive_entropy(&session, &other, b"test"), Ok(entropy));
+	futures::executor::block_on(host.activate_local_session(RootEntropy::new(ENTROPY))).unwrap();
+	assert!(matches!(
+		host.wallet.derive_entropy(&session, &other, b"test"), Err(AuthorityError::Disconnected)
+	));
 }
 
 fn sent_methods(platform: &StubPlatform) -> Vec<String> {

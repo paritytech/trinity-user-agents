@@ -469,6 +469,7 @@ mod tests {
 				lite_username: None,
 				full_username: None,
 				validation_id: vec![seed],
+				wallet_generation: 0,
 			},
 			entropy,
 			session_valid: Arc::new(|| true),

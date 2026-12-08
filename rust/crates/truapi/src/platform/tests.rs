@@ -477,6 +477,16 @@ fn auth_session_storage_key_has_stable_encoding() {
 }
 
 #[test]
+fn deployed_receiving_ledger_remains_host_owned_at_key_twenty() {
+	let deployed_key = [20];
+	assert_eq!(CoreStorageKey::NotificationReceiving.encode(), deployed_key);
+	assert_eq!(
+		describe_core_storage_key(&deployed_key),
+		Ok(CoreStorageKeyDescription { kind: "NotificationReceiving", owner: None })
+	);
+}
+
+#[test]
 fn sso_responder_request_ledger_key_has_stable_encoding() {
 	let key = CoreStorageKey::SsoResponderRequestLedger {
 		root_public_key: [0x11; 32],
@@ -687,6 +697,26 @@ fn permission_authorization_keys_separate_product_and_request_variants() {
 	assert_ne!(identity, other_product_identity);
 	assert_ne!(account_access, other_target);
 	assert_ne!(account_access, camera);
+}
+
+#[test]
+fn jam_peers_authorization_keys_are_product_and_genesis_scoped() {
+	let key = |product, genesis| {
+		CoreStorageKey::remote_permission_authorization(
+			&ProductId::for_test(product),
+			&RemotePermissionRequest { permission: RemotePermission::JamPeers { genesis } },
+		)
+	};
+	let granted = key("product.dot", [0x35; 32]);
+	assert_ne!(granted, key("other.dot", [0x35; 32]));
+	assert_ne!(granted, key("product.dot", [0x36; 32]));
+	assert_ne!(
+		granted,
+		CoreStorageKey::remote_permission_authorization(
+			&ProductId::for_test("product.dot"),
+			&RemotePermissionRequest { permission: RemotePermission::BalanceAccess },
+		)
+	);
 }
 
 #[test]

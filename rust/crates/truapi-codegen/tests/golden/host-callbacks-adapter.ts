@@ -30,6 +30,9 @@ import {
   HostScannerScanRequest,
   HostThemeSubscribeItem,
   HostWorkerBeginOperationResponse,
+  NotificationActivationAcknowledgeRequest,
+  NotificationActivations,
+  ReceivingWatch,
   RemotePermissionRequest,
 } from "@parity/truapi";
 import type { GenericError, ProductId } from "@parity/truapi";
@@ -55,6 +58,7 @@ import {
   PlacedContactLabels,
   PresentedContactProfile,
   ProductContext,
+  ReceivingAuthority,
   UserConfirmationReview,
 } from "./host-callbacks.js";
 import type { RequiredHostCallbacks } from "./host-callbacks.js";
@@ -66,6 +70,7 @@ import {
   contactsHostAdapter,
   driveResultStream,
   hopConnectAdapter,
+  notificationsHostAdapter,
   profileHostAdapter,
   unavailableHopProvider,
   unavailableNativeChatFilesHost,
@@ -150,6 +155,19 @@ export interface RawCallbacks {
   navigateTo(url: string): Promise<void>;
   pushNotification(notification: Uint8Array): Promise<Uint8Array>;
   cancelNotification(id: number): Promise<void>;
+  receiverAuthority?(productId: string): Promise<Uint8Array | null | undefined>;
+  receiverConsent?(
+    authority: Uint8Array,
+    watches: Uint8Array,
+  ): Promise<boolean>;
+  receiverChanged?(): Promise<void>;
+  receiverCommand?(
+    productId: string,
+    action: number,
+    payload: Uint8Array,
+  ): Promise<Uint8Array | null | undefined>;
+  activationEvents?(): Promise<Uint8Array>;
+  acknowledgeActivation?(request: Uint8Array): Promise<void>;
   devicePermissionStatus?(request: Uint8Array): Promise<Uint8Array>;
   devicePermission(
     product: Uint8Array,
@@ -212,6 +230,7 @@ export function createWasmRawCallbacks(
   const hop = callbacks.hop ?? unavailableHopProvider;
   const nativeChatFiles =
     callbacks.nativeChatFiles ?? unavailableNativeChatFilesHost;
+  const notifications = notificationsHostAdapter(callbacks.notifications);
   return {
     authStateChanged: async (state) =>
       await callbacks.auth.authStateChanged(AuthState.dec(state)),
@@ -375,12 +394,30 @@ export function createWasmRawCallbacks(
     navigateTo: async (url) => await callbacks.navigation.navigateTo(url),
     pushNotification: async (notification) =>
       HostPushNotificationResponse.enc(
-        await callbacks.notifications.pushNotification(
+        await notifications.pushNotification(
           HostPushNotificationRequest.dec(notification),
         ),
       ),
     cancelNotification: async (id) =>
-      await callbacks.notifications.cancelNotification(id),
+      await notifications.cancelNotification(id),
+    receiverAuthority: async (productId) => {
+      const value = await notifications.receiverAuthority(productId);
+      return value == null ? undefined : ReceivingAuthority.enc(value);
+    },
+    receiverConsent: async (authority, watches) =>
+      await notifications.receiverConsent(
+        ReceivingAuthority.dec(authority),
+        S.Vector(ReceivingWatch).dec(watches),
+      ),
+    receiverChanged: async () => await notifications.receiverChanged(),
+    receiverCommand: async (productId, action, payload) =>
+      await notifications.receiverCommand(productId, action, payload),
+    activationEvents: async () =>
+      NotificationActivations.enc(await notifications.activationEvents()),
+    acknowledgeActivation: async (request) =>
+      await notifications.acknowledgeActivation(
+        NotificationActivationAcknowledgeRequest.dec(request),
+      ),
     ...(permissionStatus
       ? {
           devicePermissionStatus: async (request) =>

@@ -14,13 +14,12 @@ use super::{
     WasmPlatform, call_js_function, decode_bytes, decode_js_item, get_function,
     get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
     invoke_optional_bytes_return, invoke_optional_string_return, invoke_unit, missing_callback,
-    parse_optional_bytes_item,
+    noop_function, parse_optional_bytes_item,
 };
 
-/// JS-side callbacks invoked by the wasm platform bridge. Methods with
-/// Rust default bodies are still required here because the generated TS
-/// adapter resolves optional host callbacks before constructing this
-/// raw callback object.
+/// JS-side callbacks invoked by the wasm platform bridge. The typed
+/// adapter resolves Rust default bodies before constructing this
+/// object. A raw host may omit the receiving hooks.
 ///
 /// Callbacks of an optional capability trait are replaced by a throwing
 /// stub when the host omits the group. The core never reaches them: it
@@ -62,6 +61,12 @@ pub struct JsBridge {
     pub navigate_to: Function,
     pub push_notification: Function,
     pub cancel_notification: Function,
+    pub receiver_authority: Function,
+    pub receiver_consent: Function,
+    pub receiver_changed: Function,
+    pub receiver_command: Function,
+    pub activation_events: Function,
+    pub acknowledge_activation: Function,
     pub device_permission_status: Function,
     pub device_permission: Function,
     pub remote_permission: Function,
@@ -151,6 +156,18 @@ impl JsBridge {
             navigate_to: get_function(callbacks, "navigateTo")?,
             push_notification: get_function(callbacks, "pushNotification")?,
             cancel_notification: get_function(callbacks, "cancelNotification")?,
+            receiver_authority: get_optional_function(callbacks, "receiverAuthority")?
+                .unwrap_or_else(noop_function),
+            receiver_consent: get_optional_function(callbacks, "receiverConsent")?
+                .unwrap_or_else(|| missing_callback("receiverConsent")),
+            receiver_changed: get_optional_function(callbacks, "receiverChanged")?
+                .unwrap_or_else(|| missing_callback("receiverChanged")),
+            receiver_command: get_optional_function(callbacks, "receiverCommand")?
+                .unwrap_or_else(noop_function),
+            activation_events: get_optional_function(callbacks, "activationEvents")?
+                .unwrap_or_else(|| missing_callback("activationEvents")),
+            acknowledge_activation: get_optional_function(callbacks, "acknowledgeActivation")?
+                .unwrap_or_else(|| missing_callback("acknowledgeActivation")),
             device_permission_status: get_optional_function(callbacks, "devicePermissionStatus")?
                 .unwrap_or_else(|| missing_callback("devicePermissionStatus")),
             device_permission: get_function(callbacks, "devicePermission")?,
@@ -740,6 +757,86 @@ impl crate::platform::Notifications for WasmPlatform {
         invoke_unit(
             &self.bridge.cancel_notification,
             vec![JsValue::from_f64(f64::from(id))],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn receiver_authority(
+        &self,
+        product_id: &str,
+    ) -> Result<Option<crate::platform::ReceivingAuthority>, latest::GenericError> {
+        let bytes = invoke_optional_bytes_return(
+            &self.bridge.receiver_authority,
+            vec![JsValue::from_str(product_id)],
+            "receiverAuthority must resolve to Uint8Array, null or undefined",
+        )
+        .await?;
+        Ok(bytes
+            .map(|bytes| {
+                decode_bytes::<crate::platform::ReceivingAuthority>(
+                    bytes,
+                    "receiverAuthority response did not decode",
+                )
+            })
+            .transpose()?)
+    }
+
+    async fn receiver_consent(
+        &self,
+        authority: crate::platform::ReceivingAuthority,
+        watches: Vec<latest::ReceivingWatch>,
+    ) -> Result<bool, latest::GenericError> {
+        Ok(invoke_bool(
+            &self.bridge.receiver_consent,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(watches.encode().as_slice()).into(),
+            ],
+        )
+        .await?)
+    }
+
+    async fn receiver_changed(&self) -> Result<(), latest::GenericError> {
+        invoke_unit(&self.bridge.receiver_changed, Vec::new()).await?;
+        Ok(())
+    }
+
+    async fn receiver_command(
+        &self,
+        product_id: String,
+        action: u8,
+        payload: Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, latest::GenericError> {
+        Ok(invoke_optional_bytes_return(
+            &self.bridge.receiver_command,
+            vec![
+                JsValue::from_str(&product_id),
+                JsValue::from_f64(f64::from(action)),
+                Uint8Array::from(payload.as_slice()).into(),
+            ],
+            "receiverCommand must resolve to Uint8Array, null or undefined",
+        )
+        .await?)
+    }
+
+    async fn activation_events(
+        &self,
+    ) -> Result<latest::NotificationActivations, latest::GenericError> {
+        let bytes = invoke_bytes_return(&self.bridge.activation_events, Vec::new()).await?;
+        Ok(decode_bytes::<latest::NotificationActivations>(
+            bytes,
+            "activationEvents response did not decode",
+        )?)
+    }
+
+    async fn acknowledge_activation(
+        &self,
+        request: latest::NotificationActivationAcknowledgeRequest,
+    ) -> Result<(), latest::GenericError> {
+        invoke_unit(
+            &self.bridge.acknowledge_activation,
+            vec![Uint8Array::from(request.encode().as_slice()).into()],
         )
         .await?;
         Ok(())

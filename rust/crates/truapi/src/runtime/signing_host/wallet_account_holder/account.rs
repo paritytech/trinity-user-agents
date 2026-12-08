@@ -66,7 +66,9 @@ impl WalletAccountHolder {
 		handle: &ProductAccountId,
 	) -> Result<[u8; 32], RingVrfError> {
 		let vrf = vrf::load().await?;
-		self.with_keys(session, |keys| vrf.member(&*keys.ring_vrf_entropy(handle)?))
+		self.with_scoped_keys(session, [&handle.dot_ns_identifier], |keys| {
+			vrf.member(&*keys.ring_vrf_entropy(handle)?)
+		})
 	}
 
 	async fn record_registration(
@@ -77,10 +79,11 @@ impl WalletAccountHolder {
 		public_key: [u8; 32],
 	) -> Result<(), RingVrfError> {
 		let mut update = self.ring_vrf_registry.prepare_update(session.public_key).await?;
-		self.require_current_session(session)?;
+		let owner = handle.dot_ns_identifier.clone();
+		self.require_product_session(session, &owner)?;
 		update.register(handle, ring, public_key)?;
 		update.persist().await?;
-		self.require_current_session(session)?;
+		self.require_product_session(session, &owner)?;
 		Ok(())
 	}
 
@@ -93,7 +96,7 @@ impl WalletAccountHolder {
 		let Some(session) = self.current_session() else {
 			return Ok(None);
 		};
-		self.with_keys(&session, |keys| {
+		self.with_scoped_keys(&session, [product_id], |keys| {
 			Ok(keys.product_subtree_keypair(product_id)?.public.to_bytes())
 		})
 		.map(Some)
@@ -290,12 +293,27 @@ impl AccountHolder for WalletAccountHolder {
 			.require_session(self.session_state.current(), session)
 	}
 
+	fn require_product_session(
+		&self,
+		session: &AuthoritySession,
+		product: &ProductId,
+	) -> Result<SessionInfo, AuthorityError> {
+		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
+		let current = state.require_session(self.session_state.current(), session)?;
+		state.require_product(session, product)?;
+		Ok(current)
+	}
+
 	fn chat_session_granted(&self, session: &AuthoritySession, product_id: &ProductId) -> bool {
 		self.has_chat_grant(session, product_id)
 	}
 
 	fn revoke_chat_session_grant(&self, product_id: &ProductId) {
 		self.invalidate_chat_product(product_id);
+	}
+
+	fn revoke_product_authority(&self, product_id: &ProductId) {
+		self.invalidate_product_authority(product_id);
 	}
 
 	fn profile_disclosure_changed(&self, session: &AuthoritySession) {
@@ -345,13 +363,13 @@ impl AccountHolder for WalletAccountHolder {
 		policy: OnExistingAllowancePolicy,
 	) -> Result<BoxStream<'a, Result<AccountGrantOutcome, AuthorityError>>, AuthorityError> {
 		let product_id = invocation.caller.product_id().ok_or(AuthorityError::Rejected)?.clone();
-		self.require_current_session(invocation.session)?;
+		self.require_product_session(invocation.session, &product_id)?;
 		Ok(stream::unfold(
 			(request.resources.into_iter(), product_id, invocation),
 			move |(mut resources, product_id, invocation)| async move {
 				let resource = resources.next()?;
 				let outcome = async {
-					self.require_current_session(invocation.session)?;
+					self.require_product_session(invocation.session, &product_id)?;
 					if let Some(reason) = invocation.call.cancel().reason() {
 						return Err(authority_cancellation_error(invocation.call, reason).into());
 					}
@@ -403,7 +421,7 @@ impl AccountHolder for WalletAccountHolder {
 							AccountGrant::ProductStatementStoreAllowance
 						},
 						api::AllocatableResource::AutoSigning => self
-							.with_keys::<_, AuthorityError>(invocation.session, |keys| {
+							.with_scoped_keys::<_, AuthorityError>(invocation.session, [&product_id], |keys| {
 								Ok(AccountGrant::AutoSigning(AutoSigningKey::from_parts(
 									keys.product_subtree_keypair(&product_id)?.secret.to_bytes(),
 									keys.ring_vrf_domain_entropy(&product_id)?,
@@ -414,7 +432,7 @@ impl AccountHolder for WalletAccountHolder {
 				}
 				.await;
 				let outcome = self
-					.require_current_session(invocation.session)
+					.require_product_session(invocation.session, &product_id)
 					.map_err(AllowanceAllocationError::from)
 					.and(outcome);
 				let outcome = match outcome {
@@ -468,7 +486,7 @@ impl AccountHolder for WalletAccountHolder {
 		invocation: AccountInvocation<'a>,
 		product_id: &'a ProductId,
 	) -> Result<SubtreeResolution<'a>, AuthorityError> {
-		self.with_keys(invocation.session, |keys| {
+		self.with_scoped_keys(invocation.session, [product_id], |keys| {
 			Ok(SubtreeResolution::Known(
 				keys.product_subtree_keypair(product_id)?.public.to_bytes(),
 			))
@@ -480,7 +498,9 @@ impl AccountHolder for WalletAccountHolder {
 		invocation: AccountInvocation<'_>,
 		request: api::HostAccountSignVrfRequest,
 	) -> Result<api::VrfSignature, AuthorityError> {
-		self.with_keys(invocation.session, |keys| {
+		let products = [invocation.caller.product_id(), Some(&request.account.dot_ns_identifier)]
+			.into_iter().flatten();
+		self.with_scoped_keys(invocation.session, products, |keys| {
 			let keypair = keys.product_keypair(&request.account)?;
 			let (pre_output, proof) = crate::dynamic_vrf::sign_dynamic_vrf(
 				&keypair,
@@ -499,15 +519,14 @@ impl AccountHolder for WalletAccountHolder {
 		self.require_current_session(invocation.session)?;
 		let cx = remote_authority_context(invocation.call);
 		remote_authority_call(&cx, async {
-			self.with_keys(invocation.session, |keys| {
-				let (account, payload) = match request {
-					SignPayloadAuthorityRequest::Product(request) => {
-						(request.account, request.payload)
-					},
-					SignPayloadAuthorityRequest::LegacyAccount { product_account, request } => {
-						(product_account, request.payload)
-					},
-				};
+			let (account, payload) = match request {
+				SignPayloadAuthorityRequest::Product(request) => (request.account, request.payload),
+				SignPayloadAuthorityRequest::LegacyAccount { product_account, request } =>
+					(product_account, request.payload),
+			};
+			let products = [invocation.caller.product_id(), Some(&account.dot_ns_identifier)]
+				.into_iter().flatten();
+			self.with_scoped_keys(invocation.session, products, |keys| {
 				Ok(sign_extrinsic_payload(&keys.product_keypair(&account)?, payload)?)
 			})
 		})
@@ -523,18 +542,7 @@ impl AccountHolder for WalletAccountHolder {
 		self.require_current_session(invocation.session)?;
 		let cx = remote_authority_context(invocation.call);
 		remote_authority_call(&cx, async {
-			self.with_keys(invocation.session, |keys| {
-				let (keypair, payload) = match request {
-					SignRawAuthorityRequest::Product(request) => {
-						(keys.product_keypair(&request.account)?, request.payload)
-					},
-					SignRawAuthorityRequest::LegacyAccount { product_account, request } => {
-						(keys.product_keypair(&product_account)?, request.payload)
-					},
-					SignRawAuthorityRequest::IdentityAccount { account, request } => {
-						(keys.identity_keypair_for(account)?, request.payload)
-					},
-				};
+			let sign = |keypair: schnorrkel::Keypair, payload| {
 				let message = raw_payload_bytes(payload, watermarked)?;
 				let signature = keypair
 					.secret
@@ -544,7 +552,28 @@ impl AccountHolder for WalletAccountHolder {
 					signature: signature.to_vec(),
 					signed_transaction: None,
 				})
-			})
+			};
+			let caller = invocation.caller.product_id();
+			match request {
+				SignRawAuthorityRequest::Product(request) => {
+					let products = [caller, Some(&request.account.dot_ns_identifier)]
+						.into_iter().flatten();
+					self.with_scoped_keys(invocation.session, products, |keys| {
+						sign(keys.product_keypair(&request.account)?, request.payload)
+					})
+				},
+				SignRawAuthorityRequest::LegacyAccount { product_account, request } => {
+					let products = [caller, Some(&product_account.dot_ns_identifier)]
+						.into_iter().flatten();
+					self.with_scoped_keys(invocation.session, products, |keys| {
+						sign(keys.product_keypair(&product_account)?, request.payload)
+					})
+				},
+				SignRawAuthorityRequest::IdentityAccount { account, request } =>
+					self.with_scoped_keys(invocation.session, caller, |keys| {
+						sign(keys.identity_keypair_for(account)?, request.payload)
+					}),
+			}
 		})
 		.await
 	}
@@ -557,7 +586,14 @@ impl AccountHolder for WalletAccountHolder {
 		self.require_current_session(invocation.session)?;
 		let cx = remote_authority_context(invocation.call);
 		remote_authority_call(&cx, async {
-			self.with_keys(invocation.session, |keys| {
+			let owner = match &request {
+				CreateTransactionAuthorityRequest::Product(payload) => Some(&payload.signer.dot_ns_identifier),
+				CreateTransactionAuthorityRequest::LegacyAccount { product_account, .. } =>
+					Some(&product_account.dot_ns_identifier),
+				CreateTransactionAuthorityRequest::IdentityAccount(_) => None,
+			};
+			let products = [invocation.caller.product_id(), owner];
+			self.with_scoped_keys(invocation.session, products.into_iter().flatten(), |keys| {
 				Self::transaction_keypair(keys, &request).map(|_| ())
 			})?;
 			let (genesis_hash, call_data, extensions, tx_ext_version) = match &request {
@@ -576,7 +612,7 @@ impl AccountHolder for WalletAccountHolder {
 				),
 			};
 			let metadata = local_transaction_metadata(&self.services.chain, genesis_hash).await?;
-			self.with_keys(invocation.session, |keys| {
+			self.with_scoped_keys(invocation.session, products.into_iter().flatten(), |keys| {
 				let keypair = Self::transaction_keypair(keys, &request)?;
 				Ok(api::HostCreateTransactionResponse {
 					transaction: build_signed_transaction(
@@ -599,8 +635,8 @@ impl AccountHolder for WalletAccountHolder {
 		request: HostAccountGetAliasRequest,
 	) -> Result<api::ContextualAlias, RingVrfError> {
 		let session = invocation.session;
-		self.require_current_session(session)?;
 		let requester = invocation.caller.product_id().ok_or(RingVrfError::NotAllowlisted)?;
+		self.require_product_session(session, requester)?;
 		// Aliases expose the same identity as `create_proof`, so both must enforce
 		// the same RFC-0024 grant and context restrictions.
 		let key_access = ring_vrf_key_access_granted_or_consent(
@@ -641,7 +677,7 @@ impl AccountHolder for WalletAccountHolder {
 			.await?;
 		self.ring_resolver.validate(&request.ring_location).await?;
 		let context = context_bytes(&request.context);
-		self.with_keys(session, |keys| {
+		self.with_scoped_keys(session, [requester, &key_handle.dot_ns_identifier], |keys| {
 			let entropy = keys.ring_vrf_entropy(&key_handle)?;
 			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)?;
 			let alias = vrf.alias(&entropy, &context)?;
@@ -655,7 +691,8 @@ impl AccountHolder for WalletAccountHolder {
 		request: HostAccountCreateProofRequest,
 	) -> Result<api::HostAccountCreateProofResponse, RingVrfError> {
 		let session = invocation.session;
-		self.require_current_session(session)?;
+		let caller = invocation.caller.product_id().ok_or(RingVrfError::NotAllowlisted)?;
+		self.require_product_session(session, caller)?;
 		let (key_handle, access) =
 			self.require_ring_vrf_key_access(&invocation, &request.key_handle).await?;
 		// A grant cannot expose the owner's alias in a third product's context unless
@@ -665,7 +702,8 @@ impl AccountHolder for WalletAccountHolder {
 		let entry = self
 			.registered_ring_vrf_entry_for_ring(session, &key_handle, &request.ring_location)
 			.await?;
-		let candidate = self.with_keys(session, |keys| {
+		let products = [caller, &key_handle.dot_ns_identifier];
+		let candidate = self.with_scoped_keys(session, products, |keys| {
 			let entropy = keys.ring_vrf_entropy(&key_handle)?;
 			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)?;
 			Ok::<_, RingVrfError>(MemberCandidate { member: vrf.member(&entropy)? })
@@ -673,10 +711,11 @@ impl AccountHolder for WalletAccountHolder {
 		let resolved = self.ring_resolver.resolve(&request.ring_location, &[candidate]).await?;
 		// Proved outside the wallet lock, which would otherwise stall every
 		// signing call, lock and wallet switch for the whole proof.
-		let entropy = self.with_keys(session, |keys| keys.ring_vrf_entropy(&key_handle))?;
+		let entropy = self.with_scoped_keys(session, products, |keys| keys.ring_vrf_entropy(&key_handle))?;
 		let context = context_bytes(&request.context);
 		let (proof, alias) = create_proof(&vrf, &entropy, &resolved, &context, &request.message)?;
-		self.require_current_session(session)?;
+		self.require_product_session(session, caller)?;
+		self.require_product_session(session, &key_handle.dot_ns_identifier)?;
 		Ok(api::HostAccountCreateProofResponse {
 			proof,
 			contextual_alias: api::ContextualAlias { context, alias: alias.to_vec() },
@@ -690,7 +729,6 @@ impl AccountHolder for WalletAccountHolder {
 		invocation: AccountInvocation<'_>,
 		request: HostAccountRegisterRingVrfKeyRequest,
 	) -> Result<[u8; 32], RingVrfError> {
-		self.require_current_session(invocation.session)?;
 		self.ring_resolver.validate(&request.ring).await?;
 		let handle = Self::caller_key_handle(&invocation, request.index)?;
 		let public_key = self.derive_ring_vrf_member(invocation.session, &handle).await?;
@@ -705,7 +743,6 @@ impl AccountHolder for WalletAccountHolder {
 		request: HostAccountRegisterRingVrfKeyRequest,
 		public_key: [u8; 32],
 	) -> Result<(), RingVrfError> {
-		self.require_current_session(invocation.session)?;
 		let handle = Self::caller_key_handle(&invocation, request.index)?;
 		if self.derive_ring_vrf_member(invocation.session, &handle).await? != public_key {
 			return Err(RingVrfError::Unknown {
@@ -722,16 +759,18 @@ impl AccountHolder for WalletAccountHolder {
 		request: HostAccountListRingVrfKeysRequest,
 	) -> Result<Vec<api::RegisteredRingVrfKey>, RingVrfError> {
 		let session = invocation.session;
-		self.require_current_session(session)?;
 		let owner = &request.owner;
 		let caller = invocation.caller.product_id().ok_or(RingVrfError::NotAllowlisted)?;
+		self.require_product_session(session, caller)?;
+		self.require_product_session(session, owner)?;
 		if caller != owner {
 			self.require_account_access(&invocation, caller, owner).await?;
 		}
 
 		self.register_builtin_personhood_keys_if_needed(session, owner).await?;
 		let mut entries = self.ring_vrf_registry.owner_entries(session.public_key, owner).await?;
-		self.require_current_session(session)?;
+		self.require_product_session(session, caller)?;
+		self.require_product_session(session, owner)?;
 		apply_ring_vrf_disclosure(&mut entries, request.disclosure);
 		Ok(entries)
 	}
@@ -742,7 +781,8 @@ impl AccountHolder for WalletAccountHolder {
 		request: HostAccountRingVrfSignRequest,
 	) -> Result<Vec<u8>, RingVrfError> {
 		let session = invocation.session;
-		self.require_current_session(session)?;
+		let caller = invocation.caller.product_id().ok_or(RingVrfError::NotAllowlisted)?;
+		self.require_product_session(session, caller)?;
 		let (key_handle, _access) =
 			self.require_ring_vrf_key_access(&invocation, &request.key_handle).await?;
 		let vrf = vrf::load().await?;
@@ -750,7 +790,7 @@ impl AccountHolder for WalletAccountHolder {
 			.registered_ring_vrf_entry(session, &key_handle)
 			.await?
 			.ok_or(RingVrfError::KeyNotRegistered)?;
-		self.with_keys(session, |keys| {
+		self.with_scoped_keys(session, [caller, &key_handle.dot_ns_identifier], |keys| {
 			let entropy = keys.ring_vrf_entropy(&key_handle)?;
 			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)?;
 			vrf.sign(&entropy, &request.message)
@@ -765,7 +805,9 @@ impl AccountHolder for WalletAccountHolder {
 	) -> Result<[u8; 64], AuthorityError> {
 		let cx = remote_authority_context(invocation.call);
 		remote_authority_call(&cx, async {
-			self.with_keys(invocation.session, |keys| {
+			let products = [invocation.caller.product_id(), Some(&account.dot_ns_identifier)]
+				.into_iter().flatten();
+			self.with_scoped_keys(invocation.session, products, |keys| {
 				let keypair = keys.product_keypair(&account)?;
 				Ok(keypair
 					.secret
@@ -782,7 +824,7 @@ impl AccountHolder for WalletAccountHolder {
 		product_id: &ProductId,
 		context: &[u8],
 	) -> Result<[u8; 32], AuthorityError> {
-		self.with_keys(session, |keys| keys.derive_entropy(product_id, context))
+		self.with_scoped_keys(session, [product_id], |keys| keys.derive_entropy(product_id, context))
 	}
 
 	fn contact_handle_key(
@@ -790,6 +832,6 @@ impl AccountHolder for WalletAccountHolder {
 		session: &AuthoritySession,
 		product_id: &ProductId,
 	) -> Result<ContactHandleKey, AuthorityError> {
-		self.with_keys(session, |keys| Ok(keys.contact_handle_key(product_id)))
+		self.with_scoped_keys(session, [product_id], |keys| Ok(keys.contact_handle_key(product_id)))
 	}
 }

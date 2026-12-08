@@ -186,7 +186,6 @@ impl SigningHost {
 	/// The wallet session and other products' grants are kept.
 	pub fn clear_product_state(&self, product_id: &ProductId) {
 		self.accounts.forget_product(product_id);
-		self.wallet.invalidate_chat_product(product_id);
 		self.services.invalidate_contacts();
 	}
 

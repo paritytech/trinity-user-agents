@@ -77,6 +77,8 @@ impl DotnsReads {
 pub struct RuntimeServices {
 	/// Host platform backing all syscalls.
 	pub platform: Arc<dyn Platform>,
+	/// Host-owned receiving state survives every product connection closing.
+	pub receiving: Arc<crate::runtime::receiving::ReceivingService>,
 	/// Permission decisions and prompt cancellation shared by every execution.
 	pub(crate) permissions: Arc<crate::host_internal::permissions::PermissionAuthority>,
 	/// Host identity reported to products via `System::host_info`.
@@ -279,6 +281,10 @@ impl RuntimeServices {
 		// The funding registry follows sessions through the services it
 		// belongs to, so it is built holding them.
 		Arc::new_cyclic(|services| Self {
+			receiving: Arc::new(crate::runtime::receiving::ReceivingService::new(
+				platform.clone(),
+				spawner.clone(),
+			)),
 			platform,
 			permissions: Arc::default(),
 			host_info,

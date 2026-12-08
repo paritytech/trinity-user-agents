@@ -25,8 +25,8 @@
 
 // Runtime code, the generated dispatcher and the macros all name this crate
 // `truapi`, the way code outside it does.
-extern crate self as truapi;
 extern crate alloc;
+extern crate self as truapi;
 
 use alloc::string::String;
 use core::convert::Infallible;
@@ -110,6 +110,17 @@ pub mod latest {
 		VerticalAlignment, VrfSignature, X25519PublicKey,
 	};
 
+	pub use crate::v01::{AvatarRect, ContactLabelSlot, ContactPickManyOutcome};
+	pub use crate::v01::{
+		JAM_PEER_TRANSPORT_MAX_BUFFERED_BYTES_PER_CONNECTION, JAM_PEER_TRANSPORT_MAX_CONNECTIONS,
+		JAM_PEER_TRANSPORT_MAX_MESSAGE_BYTES, JAM_PEER_TRANSPORT_MAX_STREAMS_PER_CONNECTION,
+		JamPeerTransportEvent,
+	};
+	pub use crate::v01::{
+		HostNotificationReceiptResult, HostNotificationReceiverStatus, NotificationActivation,
+		NotificationActivations, ReceivingEvent, ReceivingEventKind,
+		ReceivingReceiptKind, ReceivingWatch,
+	};
 	pub use crate::v02::{
 		ChatCallClose, ChatCallRecord, ChatContactEvent, ChatCustomBody, ChatFeedUpdate,
 		ChatMediaItem, ChatMediaMeta, ChatMessage, ChatMessageBody, ChatMessageOrigin,
@@ -117,8 +128,7 @@ pub mod latest {
 		ChatPreviewReaction, ChatReactionDetail, ChatReactionSummary, ChatReply, ChatReplyPreview,
 		ChatResource, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig, ChatRoomFooter,
 		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, ChatUserAction,
-		RenderContext,
-		HostLocaleLocalizedTimestamp,
+		HostLocaleLocalizedTimestamp, RenderContext,
 	};
 	pub use crate::v02::{
 		HostNativeChatAcknowledgment, HostNativeChatAttachment, HostNativeChatAttachmentKind,
@@ -128,21 +138,20 @@ pub mod latest {
 		HostNativeChatPeer, HostNativeChatPeerDevice, HostNativeChatRichMessage,
 		HostNativeChatRichMessageKind,
 	};
+	pub use crate::v02::{OwnAvatarSlot, ProfileAudience, ProfileContact};
+	pub use crate::v03::ContactAvatarSlot;
 	pub use crate::v03::{
 		HostNativeChatBinding, HostNativeChatMigrationInvitation, HostNativeChatOpenPage,
 		HostNativeChatOpened, HostNativeChatPrepared, HostNativeChatRoute, HostNativeChatStatePage,
 	};
-	pub use crate::v01::{AvatarRect, ContactLabelSlot, ContactPickManyOutcome};
-	pub use crate::v02::{OwnAvatarSlot, ProfileAudience, ProfileContact};
-	pub use crate::v03::ContactAvatarSlot;
 
 	pub use crate::versioned::{
 		account::latest::*, chain::latest::*, chat::latest::*, coin_payment::latest::*,
 		contacts::latest::*, entropy::latest::*, expanded_card::latest::*, funding::latest::*,
-		funding_provider::latest::*, game::latest::*, local_storage::latest::*, locale::latest::*,
-		nft_purse::latest::*, notifications::latest::*, payment::latest::*, permissions::latest::*,
-		pocket::latest::*, preimage::latest::*, renderer::latest::*,
-		profile::latest::*,
+		funding_provider::latest::*, game::latest::*, jam_peer_transport::latest::*,
+		local_storage::latest::*, locale::latest::*, nft_purse::latest::*,
+		notifications::latest::*, payment::latest::*, permissions::latest::*, pocket::latest::*,
+		preimage::latest::*, profile::latest::*, renderer::latest::*,
 		resource_allocation::latest::*, scanner::latest::*, signing::latest::*,
 		statement_store::latest::*, system::latest::*, theme::latest::*, worker::latest::*,
 	};
@@ -462,6 +471,7 @@ cfg_select! {
 		pub mod host_logic;
 		mod host_rpc_client;
 		mod interrupt;
+		pub mod jam_peer_transport;
 		pub mod logging;
 		pub mod platform;
 		mod protocol_error;
@@ -594,6 +604,7 @@ cfg_select! {
 		#[cfg(target_arch = "wasm32")]
 		pub use wasm::{
 			WasmPairingHostRuntime, WasmProductRuntime, WasmRendererSubscription,
+			WasmNotificationReceiver,
 			derive_product_account_public_key, describe_core_storage_key_for_wasm,
 			has_trusted_remote_permissions_for_wasm, product_account_address, set_log_level,
 			wire_schema_hash,

@@ -1032,52 +1032,63 @@ fn resource_allocation_requires_confirmation_before_allocation() {
 }
 
 #[test]
-fn native_product_reset_does_not_invalidate_remote_allocation_review() {
-	let (release, gate) = futures::channel::oneshot::channel();
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		resource_allocation_confirmation_gate: std::sync::Mutex::new(Some(gate)),
-		..StubPlatform::default()
-	});
-	let (_, signing_host) = signing_fixture(platform.clone());
+fn native_product_reset_fences_only_the_affected_remote_allocation_review() {
+	let product = ProductId::for_test("myapp.dot");
 	let entropy = RootEntropy::new(ENTROPY);
-	let expected_secret = entropy
-		.derive_product_subtree_keypair(&ProductId::for_test("myapp.dot"))
-		.unwrap()
-		.secret
-		.to_bytes();
-	let expected_domain = entropy
-		.derive_ring_vrf_domain_entropy(&ProductId::for_test("myapp.dot"))
-		.unwrap();
-	let service = sso_service(&signing_host);
-	let answer = service.answer(allocation_request("remote-reset"));
-	futures::pin_mut!(answer);
-	assert!(answer.as_mut().now_or_never().is_none());
-	signing_host.clear_product_state(&ProductId::for_test("myapp.dot"));
-	release.send(()).unwrap();
-	let Ok(Dispatch::Response(answer)) = futures::executor::block_on(answer) else {
-		panic!("expected an allocation response")
+	let expected_secret = entropy.derive_product_subtree_keypair(&product).unwrap().secret.to_bytes();
+	let expected_domain = entropy.derive_ring_vrf_domain_entropy(&product).unwrap();
+	let expected_grant = || {
+		vec![SsoAllocationOutcome::Allocated(SsoAllocatedResource::AutoSigning {
+			product_root_private_key: expected_secret,
+			ring_vrf_domain_entropy: expected_domain,
+		})]
 	};
-	let RemoteMessageData::V1(v1::RemoteMessage::ResourceAllocationResponse(response)) =
-		answer.message.data
-	else {
-		panic!("expected an allocation response")
-	};
-	assert_eq!(
-		(
-			response.payload,
-			service.require_current_session(),
-			platform.resource_allocation_reviews.lock().unwrap().len()
-		),
-		(
-			Ok(vec![SsoAllocationOutcome::Allocated(SsoAllocatedResource::AutoSigning {
-				product_root_private_key: expected_secret,
-				ring_vrf_domain_entropy: expected_domain
-			})]),
-			Ok(()),
-			1
-		),
-	);
+
+	for reset_product in [&product, &ProductId::for_test("other.dot")] {
+		let (release, gate) = futures::channel::oneshot::channel();
+		let platform = Arc::new(StubPlatform {
+			resource_allocation_confirmed: true,
+			resource_allocation_confirmation_gate: std::sync::Mutex::new(Some(gate)),
+			..StubPlatform::default()
+		});
+		let (_, signing_host) = signing_fixture(platform.clone());
+		let service = sso_service(&signing_host);
+		let answer = service.answer(allocation_request("remote-reset"));
+		futures::pin_mut!(answer);
+		assert!(answer.as_mut().now_or_never().is_none());
+		signing_host.clear_product_state(reset_product);
+		release.send(()).unwrap();
+		let Ok(Dispatch::Response(answer)) = futures::executor::block_on(answer) else {
+			panic!("expected an allocation response")
+		};
+		let RemoteMessageData::V1(v1::RemoteMessage::ResourceAllocationResponse(response)) =
+			answer.message.data
+		else {
+			panic!("expected an allocation response")
+		};
+		assert!(service.require_current_session().is_ok());
+		assert_eq!(platform.resource_allocation_reviews.lock().unwrap().len(), 1);
+		if reset_product == &product {
+			assert_eq!(
+				response.payload,
+				Err(crate::runtime::authority::AuthorityError::Disconnected.to_string()),
+			);
+			let Ok(Dispatch::Response(answer)) =
+				futures::executor::block_on(service.answer(allocation_request("remote-retry")))
+			else {
+				panic!("a fresh request must work on the same paired service")
+			};
+			let RemoteMessageData::V1(v1::RemoteMessage::ResourceAllocationResponse(response)) =
+				answer.message.data
+			else {
+				panic!("expected an allocation response")
+			};
+			assert_eq!(response.payload, Ok(expected_grant()));
+			assert_eq!(platform.resource_allocation_reviews.lock().unwrap().len(), 2);
+		} else {
+			assert_eq!(response.payload, Ok(expected_grant()));
+		}
+	}
 }
 
 fn allocation_after_session_change(replacement: Option<Vec<u8>>) {

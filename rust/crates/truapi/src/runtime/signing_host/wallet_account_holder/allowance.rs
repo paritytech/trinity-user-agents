@@ -81,11 +81,11 @@ impl WalletAccountHolder {
 		product_id: &ProductId,
 		policy: OnExistingAllowancePolicy,
 	) -> Result<StatementStoreAllocation, AllowanceAllocationError> {
-		let target = self.with_keys::<_, AllowanceAllocationError>(session, |keys| {
+		let target = self.with_scoped_keys::<_, AllowanceAllocationError>(session, [product_id], |keys| {
 			Ok(keys.statement_allowance_key(product_id)?.public.to_bytes())
 		})?;
 		let period = self.ensure_statement_slot(session, product_id, target, policy).await?;
-		self.with_keys(session, |keys| {
+		self.with_scoped_keys(session, [product_id], |keys| {
 			Ok(StatementStoreAllocation {
 				secret: keys.statement_allowance_key(product_id)?.secret.to_bytes().to_vec(),
 				period,
@@ -100,13 +100,14 @@ impl WalletAccountHolder {
 		index: api::DerivationIndex,
 		policy: OnExistingAllowancePolicy,
 	) -> Result<(), AllowanceAllocationError> {
-		let target = self.with_keys::<_, AllowanceAllocationError>(session, |keys| {
+		let target = self.with_scoped_keys::<_, AllowanceAllocationError>(session, [product_id], |keys| {
 			Ok(keys.product_keypair(&api::ProductAccountId {
 				dot_ns_identifier: product_id.clone(),
 				derivation_index: index,
 			})?.public.to_bytes())
 		})?;
 		self.ensure_statement_slot(session, product_id, target, policy).await?;
+		self.require_product_session(session, product_id)?;
 		Ok(())
 	}
 
@@ -141,7 +142,7 @@ impl WalletAccountHolder {
 		let _registration = self.renewal.registration_lock().lock().await;
 
 		// Existing allocations need no proof or costly ring snapshot.
-		let signer = self.personhood_signer(session).await?;
+		let signer = self.product_personhood_signer(session, product_id).await?;
 		let scans = scan_collections(
 			rpc,
 			&chain.metadata,
@@ -155,6 +156,7 @@ impl WalletAccountHolder {
 			},
 		)
 		.await?;
+		self.require_product_session(session, product_id)?;
 		if let Some((collection, seq)) = allocated_in(&scans) {
 			debug!(
 				%product_id,
@@ -181,7 +183,7 @@ impl WalletAccountHolder {
 				resource: "statement-store",
 			});
 		}
-		self.require_current_session(session)?;
+		self.require_product_session(session, product_id)?;
 		let outcome = register_statement_account_pooled(
 			rpc,
 			&chain.metadata,
@@ -225,7 +227,7 @@ impl WalletAccountHolder {
 				);
 			},
 		}
-		self.require_current_session(session)?;
+		self.require_product_session(session, product_id)?;
 		Ok(period)
 	}
 
@@ -245,7 +247,7 @@ impl WalletAccountHolder {
 		if self.resource_controls.grants_allowances_unchecked() {
 			return self.bulletin_secret(session, product_id);
 		}
-		let target = self.with_keys::<_, AllowanceAllocationError>(session, |keys| {
+		let target = self.with_scoped_keys::<_, AllowanceAllocationError>(session, [product_id], |keys| {
 			Ok(keys.bulletin_allowance_key(product_id)?.public.to_bytes())
 		})?;
 
@@ -269,7 +271,7 @@ impl WalletAccountHolder {
 		let people_rpc = people_client.rpc();
 		let chain = self.services.chain_context.get(&people_client).await?;
 		let network_suffix = statement_allowance::slot::read_network_suffix(people_rpc).await?;
-		let signer = self.personhood_signer(session).await?;
+		let signer = self.product_personhood_signer(session, product_id).await?;
 		// Prefer light membership so switching collections cannot reset the person's budget.
 		let memberships = find_including_rings(
 			people_rpc,
@@ -292,7 +294,7 @@ impl WalletAccountHolder {
 			current_unix_secs()?,
 			period_duration,
 		)?;
-		self.require_current_session(session)?;
+		self.require_product_session(session, product_id)?;
 		let outcome = claim_long_term_storage(statement_allowance::LongTermStorageClaim {
 			rpc: people_rpc,
 			metadata: &chain.metadata,
@@ -304,6 +306,7 @@ impl WalletAccountHolder {
 			ring: membership,
 		})
 		.await?;
+		self.require_product_session(session, product_id)?;
 		let statement_allowance::LongTermStorageOutcome::Claimed {
 			block_hash,
 			counter,
@@ -339,7 +342,7 @@ impl WalletAccountHolder {
 		session: &AuthoritySession,
 		product_id: &ProductId,
 	) -> Result<Vec<u8>, AllowanceAllocationError> {
-		self.with_keys(session, |keys| {
+		self.with_scoped_keys(session, [product_id], |keys| {
 			Ok(keys.bulletin_allowance_key(product_id)?.secret.to_bytes().to_vec())
 		})
 	}
@@ -363,7 +366,7 @@ impl WalletAccountHolder {
 		};
 
 		// PGAS credits the product account the caller named.
-		let target = self.with_keys(session, |keys| {
+		let target = self.with_scoped_keys(session, [product_id], |keys| {
 			keys.product_keypair(&api::ProductAccountId {
 				dot_ns_identifier: product_id.clone(),
 				derivation_index,
@@ -392,6 +395,7 @@ impl WalletAccountHolder {
 			pgas::holds_a_full_claim(asset_hub_client.rpc(), &asset_hub.metadata, &target)
 				.await?
 		{
+			self.require_product_session(session, product_id)?;
 			debug!(%product_id, "PGAS allowance already funded; leaving it alone");
 			return Ok(());
 		}
@@ -403,7 +407,7 @@ impl WalletAccountHolder {
 		let people_rpc = people_client.rpc();
 		let people = self.services.chain_context.get(&people_client).await?;
 
-		let signer = self.personhood_signer(session).await?;
+		let signer = self.product_personhood_signer(session, product_id).await?;
 		// A PGAS claim uses the strongest available membership.
 		let membership = find_including_rings(
 			people_rpc,
@@ -417,7 +421,7 @@ impl WalletAccountHolder {
 		.next()
 		.ok_or(AllowanceAllocationError::MissingPersonhoodMembership { resource: "PGAS" })?;
 
-		self.require_current_session(session)?;
+		self.require_product_session(session, product_id)?;
 		let outcome = pgas::claim_pgas(pgas::PgasClaim {
 			asset_hub_rpc: asset_hub_client.rpc(),
 			asset_hub_metadata: &asset_hub.metadata,
@@ -430,6 +434,7 @@ impl WalletAccountHolder {
 			ring: &membership,
 		})
 		.await?;
+		self.require_product_session(session, product_id)?;
 		debug!(
 			%product_id,
 			day = outcome.day,

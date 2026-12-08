@@ -190,6 +190,11 @@ pub struct HostRuntime<Role> {
 }
 
 impl<Role> HostRuntime<Role> {
+	/// Host-owned receiving engine, independent of product execution lifetime.
+	pub fn receiving(&self) -> &Arc<crate::runtime::receiving::ReceivingService> {
+		&self.services.receiving
+	}
+
 	fn from_role(services: Arc<RuntimeServices>, role: Arc<Role>) -> Self {
 		let image_loader = crate::image_loader::ImageLoader::new(
 			services.clone(),
@@ -564,7 +569,21 @@ impl HostRuntime<PairingHost> {
 	/// presents a new deeplink suitable for another signing host.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.logout"))]
 	pub async fn logout(&self) -> Result<(), v01::GenericError> {
-		self.role.logout_and_reset_pairing().await.map_err(Into::into)
+		let revocation = self.services.receiving.revoke_all().await;
+		let logout = self.role.logout_and_reset_pairing().await;
+		if let Err(error) = revocation {
+			return Err(v01::GenericError {
+				reason: match logout {
+					Ok(()) => format!(
+						"logged out, but the background receiving grant could not be revoked: {error:?}"
+					),
+					Err(logout_error) => format!(
+						"logout failed: {logout_error}; background receiving grant could not be revoked: {error:?}"
+					),
+				},
+			});
+		}
+		logout.map_err(Into::into)
 	}
 
 	/// Clear one product's capability state and the values it wrote to
@@ -2445,7 +2464,7 @@ impl ProductRuntime {
 	/// Dispose this host core. Idempotent.
 	///
 	/// Disposal suppresses future outgoing frames, aborts in-flight dispatch
-	/// futures, and cancels active subscriptions.
+	/// futures, cancels active subscriptions, and closes the connection’s JAM peers.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.dispose"))]
 	pub fn dispose(&self) {
 		// Aborting under the lock can wake code that re-enters disposal.
@@ -2467,6 +2486,8 @@ impl ProductRuntime {
 		connection.detach_renderer();
 		connection.release_open_operations();
 		connection.release_contact_overlays();
+		#[cfg(not(target_arch = "wasm32"))]
+		connection.close_jam_peer_transport();
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);
 		}

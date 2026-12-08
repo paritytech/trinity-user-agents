@@ -480,7 +480,7 @@ impl MockPlatform {
 	///
 	/// The key is the permission's SCALE variant tag -- `"Camera"`, or
 	/// `"Remote"` for a [`latest::RemotePermission::Remote`] whatever domains
-	/// it names.
+	/// it names, or `"JamPeers"` regardless of genesis.
 	pub fn grant_permission(&self, permission: impl Into<String>) {
 		self.permission_decisions
 			.lock()
@@ -887,23 +887,21 @@ fn core_key(key: &CoreStorageKey) -> String {
 			hex_key(root_public_key),
 			hex_key(genesis_hash)
 		),
-		CoreStorageKey::ProfileReferencesReceived {
-			root_public_key,
-			genesis_hash,
-			product_id,
-		} => format!(
-			"core:profile-references-received:{}:{}:{product_id}",
-			hex_key(root_public_key),
-			hex_key(genesis_hash)
-		),
-		CoreStorageKey::ProfilePersonalReferencesReceived {
-			root_public_key,
-			genesis_hash,
-		} => format!(
-			"core:profile-personal-references-received:{}:{}",
-			hex_key(root_public_key),
-			hex_key(genesis_hash)
-		),
+		CoreStorageKey::ProfileReferencesReceived { root_public_key, genesis_hash, product_id } => {
+			format!(
+				"core:profile-references-received:{}:{}:{product_id}",
+				hex_key(root_public_key),
+				hex_key(genesis_hash)
+			)
+		},
+		CoreStorageKey::ProfilePersonalReferencesReceived { root_public_key, genesis_hash } => {
+			format!(
+				"core:profile-personal-references-received:{}:{}",
+				hex_key(root_public_key),
+				hex_key(genesis_hash)
+			)
+		},
+		CoreStorageKey::NotificationReceiving => "core:notification-receiving".to_string(),
 		CoreStorageKey::HostChannelPeers { root_public_key, genesis_hash } => format!(
 			"core:host-channel-peers:{}:{}",
 			hex_key(root_public_key),

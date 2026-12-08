@@ -33,6 +33,8 @@ mod host_grants;
 mod host_session;
 mod identity;
 pub mod login_failure;
+/// Transport-independent authenticated notification frames.
+pub mod notification_envelope;
 mod native_chat;
 mod host_channel;
 mod pairing_host;
@@ -42,6 +44,8 @@ mod product_consent;
 pub mod product_manifest;
 mod product_subtree;
 pub(crate) mod profile;
+/// Durable, host-owned notification registration and activation policy.
+pub mod receiving;
 mod remote_account_holder;
 mod renderer;
 mod ring_vrf_registry;
@@ -124,6 +128,10 @@ pub use signing_host::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use signing_host::TrackedStatementRenewalTarget;
 use tracing::{instrument, warn};
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use tracing::Instrument;
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use truapi::versioned::jam_peer_transport::HostJamPeerTransportDialError;
 use truapi::{
 	CallContext, CallError, CancellationReason, Subscription,
 	api::{Chat, Contacts, Funding, FundingProvider, Pocket, Renderer},
@@ -454,6 +462,9 @@ pub struct ProductConnection {
 	permission_status: Option<Arc<dyn crate::platform::PermissionStatusHost>>,
 	/// Permission requests and consuming operations can arrive on different connections.
 	temporary_permissions: Arc<TemporaryPermissions>,
+	/// This connection’s JAM peer connections, closed on dispose.
+	#[cfg(not(target_arch = "wasm32"))]
+	jam_peers: crate::jam_peer_transport::session::JamPeerSession,
 	session_state: Arc<SessionState>,
 	product: ProductContext,
 	core_instance: u64,
@@ -566,6 +577,57 @@ impl ProductConnection {
 	) -> Result<PermissionAuthorizationStatus, latest::GenericError> {
 		let service = self.permissions_service();
 		service.authorization_status(&request).await
+	}
+
+	/// Gate a JAM dial on the canonical product and genesis-scoped permission.
+	///
+	/// Do not spend a one-use grant on the first dial: it lasts for this
+	/// execution so dialing multiple peers of one genesis needs just one prompt.
+	/// The future owns the permission context so a cancelled dial does not
+	/// lose a decision given while its prompt is still open.
+	#[cfg(any(test, not(target_arch = "wasm32")))]
+	pub(crate) fn require_jam_peers(
+		&self,
+		genesis: [u8; 32],
+	) -> impl Future<Output = Result<(), CallError<HostJamPeerTransportDialError>>> + Send + 'static
+	{
+		let platform = self.platform.clone();
+		let product = self.product.clone();
+		let permission_status = self.permission_status.clone();
+		let temporary_permissions = self.temporary_permissions.clone();
+		let authority = self.services.permissions.clone();
+		async move {
+			let status = PermissionsService::new(platform.as_ref(), platform.as_ref(), &product)
+				.with_status_host(permission_status.as_deref())
+				.with_temporary_permissions(temporary_permissions)
+				.with_authority(authority)
+				.check_or_prompt_remote(latest::RemotePermissionRequest {
+					permission: latest::RemotePermission::JamPeers { genesis },
+				})
+				.await;
+			match status {
+				Ok(PermissionAuthorizationStatus::Authorized) => Ok(()),
+				Ok(
+					PermissionAuthorizationStatus::Denied |
+					PermissionAuthorizationStatus::NotDetermined,
+				) => Err(CallError::Domain(HostJamPeerTransportDialError::V1(
+					latest::HostJamPeerTransportDialError::NotGranted,
+				))),
+				Err(err) => Err(CallError::HostFailure {
+					reason: format!("permission storage failed: {err:?}"),
+				}),
+			}
+		}
+		.instrument(tracing::info_span!(
+			"require_jam_peers",
+			runtime.method = "jam_peer_transport.require_jam_peers"
+		))
+	}
+
+	/// Close this connection's JAM peer connections.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) fn close_jam_peer_transport(&self) {
+		self.jam_peers.revoke();
 	}
 
 	/// Read stored authorizations, including current OS gates for device access.
@@ -874,6 +936,8 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			profile_platform: adapters.profile_platform,
 			permission_status: adapters.permission_status,
 			temporary_permissions: adapters.permission_grants,
+			#[cfg(not(target_arch = "wasm32"))]
+			jam_peers: crate::jam_peer_transport::session::JamPeerSession::new(),
 			session_state: host_session.session_state(),
 			product,
 			core_instance,
@@ -1029,7 +1093,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			other => ContactResolutionError::Host(format!("{other:?}")),
 		})?;
 		let resolved = resolve_contact_accounts(&self.connection.services, platform.as_ref(), &handle_key, &declared_bytes).await?;
-		self.accounts.holder().require_current_session(&session)
+		self.accounts.holder().require_product_session(&session, self.connection.product_id())
 			.map_err(|_| ContactResolutionError::NotConnected)?;
 		crate::host_logic::contact_substitution::substitute(&call_data, &resolved)
 			.map_err(|_| ContactResolutionError::UnknownContact)
@@ -1468,7 +1532,7 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 				let picked = until_cancelled(cx, platform.pick_contact(&self.connection.product))
 					.await
 					.map_err(|_| unknown(latest::GenericError { reason: "contact picker interrupted".into() }))?;
-				if self.accounts.holder().require_current_session(&session).is_err() {
+				if self.accounts.holder().require_product_session(&session, self.connection.product_id()).is_err() {
 					return Err(CallError::Domain(latest::HostContactsPickError::NotConnected));
 				}
 				if self.connection.services.contact_handle_cache.generation() != generation || cx.cancel().is_cancelled() {
@@ -1577,7 +1641,7 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 				}),
 			})?;
 			let generation = self.connection.services.contact_handle_cache.generation();
-			if self.accounts.holder().require_current_session(&session).is_err() {
+			if self.accounts.holder().require_product_session(&session, self.connection.product_id()).is_err() {
 				return Err(error(Error::NotConnected));
 			}
 			let resolved = until_cancelled(
@@ -1590,7 +1654,7 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					reason: "contact lookup interrupted".into(),
 				})
 			})?;
-			if self.accounts.holder().require_current_session(&session).is_err() {
+			if self.accounts.holder().require_product_session(&session, self.connection.product_id()).is_err() {
 				return Err(error(Error::NotConnected));
 			}
 			if self.connection.services.contact_handle_cache.generation() != generation || cx.cancel().is_cancelled() {
@@ -1621,7 +1685,7 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					reason: "contact picker interrupted".into(),
 				})
 			})?;
-			if self.accounts.holder().require_current_session(&session).is_err() {
+			if self.accounts.holder().require_product_session(&session, self.connection.product_id()).is_err() {
 				return Err(error(Error::NotConnected));
 			}
 			if self.connection.services.contact_handle_cache.generation() != generation || cx.cancel().is_cancelled() {
@@ -1694,7 +1758,7 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 				return Err(error(Error::NotConnected));
 			}
 			let generation = self.connection.services.contact_handle_cache.generation();
-			if self.accounts.holder().require_current_session(&session).is_err() {
+			if self.accounts.holder().require_product_session(&session, self.connection.product_id()).is_err() {
 				return Err(error(Error::NotConnected));
 			}
 			let requested: Vec<_> = request.slots.iter().map(|slot| slot.handle.bytes).collect();
@@ -1708,7 +1772,7 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					reason: "contact lookup interrupted".into(),
 				})
 			})?;
-			if self.accounts.holder().require_current_session(&session).is_err() {
+			if self.accounts.holder().require_product_session(&session, self.connection.product_id()).is_err() {
 				return Err(error(Error::NotConnected));
 			}
 			if self.connection.services.contact_handle_cache.generation() != generation || cx.cancel().is_cancelled() {
@@ -1748,10 +1812,11 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					},
 				)
 				.await;
-			if self.accounts.holder().require_current_session(&session).is_err()
+			let request_closed = self.accounts.holder()
+				.require_product_session(&session, self.connection.product_id()).is_err()
 				|| cx.cancel().is_cancelled()
-				|| placement.is_closed()
-			{
+				|| placement.is_closed();
+			if request_closed || self.connection.services.contact_handle_cache.generation() != generation {
 				let _ = platform
 					.place_contact_labels(
 						&self.connection.product,
@@ -1762,7 +1827,11 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 						},
 					)
 					.await;
-				return Err(error(Error::NotConnected));
+				return Err(error(if request_closed {
+					Error::NotConnected
+				} else {
+					Error::Unknown { reason: "contact labels interrupted".into() }
+				}));
 			}
 			if matches!(result, Ok(false) | Err(Error::Unsupported)) {
 				return Err(CallError::Unsupported);

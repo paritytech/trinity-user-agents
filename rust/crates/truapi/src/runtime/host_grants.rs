@@ -86,6 +86,8 @@ fn validate_auto_signing_key(
 #[derive(Default)]
 struct GrantState {
 	revision: u64,
+	session_revision: u64,
+	product_revocations: HashMap<ProductId, u64>,
 	pending_deletions: Vec<CoreStorageKey>,
 }
 
@@ -251,8 +253,9 @@ impl HostGrantStore {
 		&self,
 		session: &SessionInfo,
 		grant_revision: u64,
+		product_id: &ProductId,
 	) -> bool {
-		self.lifecycle().is_current(session, grant_revision)
+		self.lifecycle().is_current(session, grant_revision, product_id)
 	}
 
 	fn cache_auto_signing_key_if_current(
@@ -263,7 +266,7 @@ impl HostGrantStore {
 		key: AutoSigningKey,
 	) -> bool {
 		let lifecycle = self.lifecycle();
-		if !lifecycle.is_current(session, grant_revision) {
+		if !lifecycle.is_current(session, grant_revision, &cache_key.1) {
 			return false;
 		}
 		self.caches().auto_signing_keys.insert(cache_key, key);
@@ -328,7 +331,7 @@ impl HostGrantStore {
 			);
 		}
 		let _storage_guard = self.persistence().await;
-		if !self.session_secret_allocation_is_current(session, grant_revision) {
+		if !self.session_secret_allocation_is_current(session, grant_revision, product_id) {
 			return false;
 		}
 		let persisted = match product_subtree::write_product_subtree(
@@ -364,7 +367,7 @@ impl HostGrantStore {
 		public_key: [u8; 32],
 	) -> bool {
 		let lifecycle = self.lifecycle();
-		if !lifecycle.is_current(session, grant_revision) {
+		if !lifecycle.is_current(session, grant_revision, product_id) {
 			return false;
 		}
 		self.caches()
@@ -387,7 +390,7 @@ impl HostGrantStore {
 	) -> Result<(), AuthorityError> {
 		let resource = allowance.resource();
 		let _storage = self.persistence().await;
-		if !self.session_secret_allocation_is_current(session, grant_revision) {
+		if !self.session_secret_allocation_is_current(session, grant_revision, product_id) {
 			return Err(AuthorityError::Disconnected);
 		}
 		if self.keeping == GrantKeeping::Paired {
@@ -420,7 +423,7 @@ impl HostGrantStore {
 		allowance: &Allowance,
 	) -> Result<(), AuthorityError> {
 		let lifecycle = self.lifecycle();
-		if !lifecycle.is_current(session, grant_revision) {
+		if !lifecycle.is_current(session, grant_revision, product_id) {
 			return Err(AuthorityError::Disconnected);
 		}
 		match allowance {
@@ -454,7 +457,7 @@ impl HostGrantStore {
 	) -> Result<Option<Allowance>, AuthorityError> {
 		let cache_key = AllowanceCacheKey::new(session, product_id, resource);
 		let _storage = self.persistence().await;
-		if !self.session_secret_allocation_is_current(session, grant_revision) {
+		if !self.session_secret_allocation_is_current(session, grant_revision, product_id) {
 			return Err(AuthorityError::Disconnected);
 		}
 		let cached = match resource {
@@ -531,7 +534,7 @@ impl HostGrantStore {
 			return if kept { Ok(()) } else { Err(AuthorityError::Disconnected) };
 		}
 		let persistence = self.persistence().await;
-		if !self.session_secret_allocation_is_current(session, grant_revision) {
+		if !self.session_secret_allocation_is_current(session, grant_revision, product_id) {
 			return Err(AuthorityError::Disconnected);
 		}
 		persistence.clear_legacy_auto_signing_key(product_id).await?;
@@ -556,7 +559,7 @@ impl HostGrantStore {
 			secret: *grant.as_secret_bytes(),
 			ring_vrf_domain_entropy: *grant.ring_vrf_domain_entropy(),
 		});
-		if !self.session_secret_allocation_is_current(session, grant_revision) {
+		if !self.session_secret_allocation_is_current(session, grant_revision, product_id) {
 			return Err(AuthorityError::Disconnected);
 		}
 		self.storage
@@ -700,7 +703,9 @@ impl HostGrantGuard<'_> {
 
 	/// Invalidate one product without touching another product's wallet permission.
 	pub fn revoke_product(&mut self, product_id: &ProductId) {
-		self.advance();
+		self.advance_revision();
+		let revision = self.state.revision;
+		self.state.product_revocations.insert(product_id.clone(), revision);
 		self.store.caches().forget_product(product_id);
 	}
 
@@ -726,18 +731,30 @@ impl HostGrantGuard<'_> {
 			.is_some_and(|kept| kept.as_secret_bytes() == key.as_secret_bytes())
 	}
 
-	fn is_current(&self, session: &SessionInfo, revision: u64) -> bool {
-		self.state.revision == revision &&
+	fn is_current(&self, session: &SessionInfo, revision: u64, product_id: &ProductId) -> bool {
+		self.require_product_revision(revision, product_id).is_ok() &&
 			GrantScope::from_session(session).matches(&self.store.session_state)
 	}
 
 	fn advance(&mut self) {
+		self.advance_revision();
+		self.state.session_revision = self.state.revision;
+		self.state.product_revocations.clear();
+	}
+
+	fn advance_revision(&mut self) {
 		self.state.revision = self.state.revision.checked_add(1).expect("grant revision exhausted");
 	}
 
-	/// Reject grant work that began before revocation.
-	pub fn require_revision(&self, revision: u64) -> Result<(), AuthorityError> {
-		if self.state.revision != revision {
+	/// Reject grant work that began before account or same-product revocation.
+	pub fn require_product_revision(
+		&self,
+		revision: u64,
+		product_id: &ProductId,
+	) -> Result<(), AuthorityError> {
+		if revision < self.state.session_revision || revision > self.state.revision ||
+			self.state.product_revocations.get(product_id).is_some_and(|revoked| *revoked > revision)
+		{
 			return Err(AuthorityError::Disconnected);
 		}
 		Ok(())

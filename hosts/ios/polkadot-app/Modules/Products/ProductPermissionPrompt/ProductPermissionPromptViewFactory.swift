@@ -74,6 +74,12 @@ private extension ProductPermissionPromptViewFactory {
         permission: ProductPermission
     ) -> PromptContent {
         let title: String
+        let body: String
+        if case let .jamPeersAccess(genesis) = permission {
+            body = String(localized: .Products.permissionBodyJamPeers) + "\n\n" + genesis
+        } else {
+            body = permission.permissionDescription
+        }
         switch permission {
         case let .deviceCapability(capability):
             title = String(
@@ -91,22 +97,24 @@ private extension ProductPermissionPromptViewFactory {
              .chainSubmitAccess,
              .preimageSubmitAccess,
              .statementSubmitAccess,
-             .userIdentityAccess:
+             .userIdentityAccess,
+             .nftPurseRead:
             title = String(localized: .Products.permissionTitleRemote(productId: productId.rawValue))
+        case let .jamPeersAccess(genesis):
+            title = String(
+                localized: .Products.permissionTitleJamPeers(
+                    productId: productId.rawValue,
+                    shortGenesis: ProductPermission.shortGenesis(genesis)
+                )
+            )
         case .chatAuthority:
             title = String(localized: .Products.permissionTitleChatAuthority(productId: productId.rawValue))
         case .profileDisclosure:
             title = String(localized: .Products.permissionTitleProfileDisclosure(productId: productId.rawValue))
         case .statementStoreAllowance:
             title = String(localized: .Products.permissionTitleStatementStoreAllowance(productId: productId.rawValue))
-        case .nftPurseRead:
-            title = String(localized: .Products.permissionTitleRemote(productId: productId.rawValue))
         }
-        return PromptContent(
-            title: title,
-            body: permission.permissionDescription,
-            icon: makeIcon(systemName: permission.permissionIconSystemName)
-        )
+        return PromptContent(title: title, body: body, icon: makeIcon(systemName: permission.permissionIconSystemName))
     }
 
     static func makeBatchedContent(

@@ -153,6 +153,7 @@ pub struct StubPlatform {
 	pub remote_permission_denied: bool,
 	pub remote_permission_decisions:
 		Mutex<std::collections::VecDeque<crate::platform::PermissionDecision>>,
+	pub remote_permission_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	/// Every `remote_permission` request, in order, so a test can assert which
 	/// domains reached the prompt and that a stored grant suppresses a re-ask.
 	pub remote_permission_requests: Arc<Mutex<Vec<v01::RemotePermissionRequest>>>,
@@ -254,6 +255,13 @@ pub struct StubPlatform {
 	pub notification_id: u32,
 	pub pushed_notifications: Arc<Mutex<Vec<latest::HostPushNotificationRequest>>>,
 	pub cancelled_notifications: Arc<Mutex<Vec<u32>>>,
+	pub notification_activations: Option<v01::NotificationActivations>,
+	pub acknowledged_notification_activations: Mutex<std::collections::HashSet<u64>>,
+	pub receiving_authority: parking_lot::Mutex<Option<crate::platform::ReceivingAuthority>>,
+	pub receiving_consent: AtomicBool,
+	pub receiving_prompts: AtomicUsize,
+	pub receiving_consent_gate: parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+	pub receiving_write_failure: AtomicBool,
 	pub sent_rpc: Arc<Mutex<Vec<String>>>,
 	pub rpc_responses: Vec<String>,
 	/// Frames keyed by request contents, including subscription events.
@@ -1393,6 +1401,11 @@ impl PlatformCoreStorage for StubPlatform {
 		value: Vec<u8>,
 	) -> Result<(), v01::GenericError> {
 		self.check_coinage_storage(&key)?;
+		if key == CoreStorageKey::NotificationReceiving &&
+			self.receiving_write_failure.load(Ordering::SeqCst)
+		{
+			return Err(v01::GenericError { reason: "receiving storage unavailable".to_owned() });
+		}
 		if let Some(storage) = &self.core_storage_override {
 			return storage.write_core_storage(key, value).await;
 		}
@@ -1470,6 +1483,26 @@ impl PlatformNavigation for StubPlatform {
 
 #[async_trait::async_trait]
 impl PlatformNotifications for StubPlatform {
+	async fn receiver_authority(
+		&self,
+		product_id: &str,
+	) -> Result<Option<crate::platform::ReceivingAuthority>, v01::GenericError> {
+		Ok(self.receiving_authority.lock().clone().filter(|authority| authority.product_id == product_id))
+	}
+
+	async fn receiver_consent(
+		&self,
+		_authority: crate::platform::ReceivingAuthority,
+		_watches: Vec<latest::ReceivingWatch>,
+	) -> Result<bool, v01::GenericError> {
+		self.receiving_prompts.fetch_add(1, Ordering::SeqCst);
+		let gate = self.receiving_consent_gate.lock().take();
+		if let Some(gate) = gate {
+			let _ = gate.await;
+		}
+		Ok(self.receiving_consent.load(Ordering::SeqCst))
+	}
+
 	async fn push_notification(
 		&self,
 		notification: latest::HostPushNotificationRequest,
@@ -1486,6 +1519,28 @@ impl PlatformNotifications for StubPlatform {
 			.lock()
 			.expect("notification cancellation list mutex poisoned")
 			.push(id);
+		Ok(())
+	}
+
+	async fn activation_events(&self) -> Result<v01::NotificationActivations, v01::GenericError> {
+		let mut activations = self.notification_activations.clone().ok_or_else(|| v01::GenericError {
+			reason: "notification activation is unsupported".to_string(),
+		})?;
+		let acknowledged = self.acknowledged_notification_activations.lock().unwrap();
+		activations.events.retain(|event| !acknowledged.contains(&event.sequence));
+		Ok(activations)
+	}
+
+	async fn acknowledge_activation(
+		&self,
+		request: v01::NotificationActivationAcknowledgeRequest,
+	) -> Result<(), v01::GenericError> {
+		let activations = self.notification_activations.as_ref().ok_or_else(|| v01::GenericError {
+			reason: "notification activation is unsupported".to_string(),
+		})?;
+		if activations.events.iter().any(|event| event.sequence == request.sequence) {
+			self.acknowledged_notification_activations.lock().unwrap().insert(request.sequence);
+		}
 		Ok(())
 	}
 }
@@ -1526,6 +1581,10 @@ impl PlatformPermissions for StubPlatform {
 			.lock()
 			.expect("remote permission list mutex poisoned")
 			.push(request);
+		let gate = self.remote_permission_gate.lock().unwrap().take();
+		if let Some(gate) = gate {
+			let _ = gate.await;
+		}
 		if let Some(decision) = self
 			.remote_permission_decisions
 			.lock()

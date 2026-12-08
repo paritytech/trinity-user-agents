@@ -81,9 +81,16 @@ impl SsoAccountHolderService {
 	where
 		F: Future<Output = Result<T, AuthorityError>>,
 	{
+		let product = invocation.caller.product_id();
+		if let Some(product) = product {
+			self.wallet.require_product_session(invocation.session, product)?;
+		}
 		self.consent
 			.review(invocation.call, invocation.caller.clone(), self.platform.as_ref(), review)
 			.await?;
+		if let Some(product) = product {
+			self.wallet.require_product_session(invocation.session, product)?;
+		}
 		operation(invocation).await
 	}
 
@@ -107,14 +114,13 @@ impl SsoAccountHolderService {
 		let Some(request) = self.withdrawals.begin(&message.message_id) else {
 			return Ok(Dispatch::Withdrawn);
 		};
-		if self.require_current_session().is_err() {
+		// Capture product revocations per request, not when the peer paired.
+		let Some(session) = self.wallet.current_session().filter(|session| {
+			session.validation_id == self.session.validation_id
+		}) else {
 			return Ok(self.dispatch(None, message).await);
-		}
-		let cx = SsoRequestContext::new(
-			&message.message_id,
-			self.session.clone(),
-			request.cancel.clone(),
-		);
+		};
+		let cx = SsoRequestContext::new(&message.message_id, session, request.cancel.clone());
 		let dispatch = self.dispatch(Some(cx), message.clone()).await;
 		if matches!(dispatch, Dispatch::Response(_)) {
 			if request.cancel.is_cancelled() {
@@ -371,6 +377,8 @@ impl SsoAccountHolderService {
 					Err(error) => return Err(error.to_string()),
 				});
 			}
+			self.wallet.require_product_session(&cx.session, &request.calling_product_id)
+				.map_err(|error| error.to_string())?;
 			Ok(outcomes)
 		}
 		.await;

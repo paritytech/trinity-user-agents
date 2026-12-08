@@ -28,6 +28,7 @@ const MAX_RETRY: Duration = Duration::from_secs(30);
 
 pub(super) struct Recovery {
     pub(super) session: Vec<u8>,
+    session_valid: Arc<dyn Fn() -> bool + Send + Sync>,
     active: Arc<AtomicBool>,
     abort: AbortHandle,
 }
@@ -57,8 +58,7 @@ impl NativeChatRegistry {
             return;
         }
         if recoveries.get(&key).is_some_and(|recovery| {
-            recovery.session == context.session.validation_id
-                && recovery.active.load(Ordering::Acquire)
+            recovery.active.load(Ordering::Acquire) && (recovery.session_valid)()
         }) {
             return;
         }
@@ -66,6 +66,7 @@ impl NativeChatRegistry {
         let (abort, registration) = AbortHandle::new_pair();
         let active = Arc::new(AtomicBool::new(true));
         let session_valid = context.session_valid.clone();
+        let recovery_valid = session_valid.clone();
         let recovering = active.clone();
         context.session_valid =
             Arc::new(move || recovering.load(Ordering::Acquire) && session_valid());
@@ -73,6 +74,7 @@ impl NativeChatRegistry {
             key,
             Recovery {
                 session: context.session.validation_id.clone(),
+                session_valid: recovery_valid,
                 active: active.clone(),
                 abort,
             },

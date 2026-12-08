@@ -30,6 +30,136 @@ fn test_app() -> App {
 	)
 }
 
+fn test_ui() -> (TerminalUi, UiHandle) {
+	TerminalUi::new(
+		"testnet",
+		ChainBackend::Rpc,
+		ProductId::for_test("playground.dot"),
+		"default",
+		Vec::new(),
+		"info".into(),
+	)
+}
+
+#[tokio::test]
+async fn cancelling_a_visible_approval_restores_the_draft_without_a_decision() {
+	let (mut ui, handle) = test_ui();
+	ui.app.editor.set_text("/script draft.ts");
+	let (abort, registration) = futures::future::AbortHandle::new_pair();
+	let mut call = Box::pin(futures::future::Abortable::new(
+		handle.decide("Review request", "withdrawn request", ApprovalKind::Action),
+		registration,
+	));
+	assert!(futures::poll!(call.as_mut()).is_pending());
+	assert!(ui.has_pending_approval());
+	ui.app.editor.set_text("unfinished answer");
+
+	abort.abort();
+	assert!(call.await.is_err());
+	assert!(!ui.has_pending_approval());
+	assert_eq!(ui.app.editor.text(), "/script draft.ts");
+	assert!(!ui.app.transcript_text().contains("withdrawn request"));
+
+	let mut next = Box::pin(handle.decide("Review request", "next request", ApprovalKind::Action));
+	assert!(futures::poll!(next.as_mut()).is_pending());
+	assert!(ui.has_pending_approval());
+	ui.app.handle_approval_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+	assert_eq!(next.await, PermissionDecision::AllowAlways);
+	assert_eq!(ui.app.editor.text(), "/script draft.ts");
+}
+
+#[tokio::test]
+async fn cancelling_a_queued_approval_never_replaces_the_editor() {
+	let (mut ui, handle) = test_ui();
+	ui.app.editor.set_text("/script draft.ts");
+	let mut call =
+		Box::pin(handle.decide("Review request", "withdrawn request", ApprovalKind::Action));
+	assert!(futures::poll!(call.as_mut()).is_pending());
+	drop(call);
+	assert!(!ui.has_pending_approval());
+	assert_eq!(ui.app.editor.text(), "/script draft.ts");
+	assert!(!ui.app.transcript_text().contains("withdrawn request"));
+}
+
+#[tokio::test]
+async fn a_late_key_cannot_answer_a_withdrawn_approval() {
+	let (mut ui, handle) = test_ui();
+	ui.app.editor.set_text("/script draft.ts");
+	let mut call =
+		Box::pin(handle.decide("Review request", "withdrawn request", ApprovalKind::Action));
+	assert!(futures::poll!(call.as_mut()).is_pending());
+	assert!(ui.has_pending_approval());
+	drop(call);
+
+	// The key can win the event-loop race against the withdrawal wake.
+	ui.app.handle_approval_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+	assert!(ui.app.pending_approval.is_none());
+	assert_eq!(ui.app.editor.text(), "/script draft.ts");
+	assert!(!ui.app.transcript_text().contains("withdrawn request"));
+}
+
+#[tokio::test]
+async fn a_queued_successor_survives_the_previous_approval_withdrawal() {
+	let (mut ui, handle) = test_ui();
+	let mut first = Box::pin(handle.decide("first", "first request", ApprovalKind::Action));
+	assert!(futures::poll!(first.as_mut()).is_pending());
+	assert!(ui.has_pending_approval());
+	let mut next = Box::pin(handle.decide("next", "next request", ApprovalKind::Action));
+	assert!(futures::poll!(next.as_mut()).is_pending());
+	drop(first);
+
+	// The next request was enqueued before the old request's withdrawal.
+	assert!(ui.has_pending_approval());
+	assert!(!ui.app.transcript_text().contains("first request"));
+	assert!(ui.app.transcript_text().contains("next request"));
+	assert!(futures::poll!(next.as_mut()).is_pending());
+	ui.app.handle_approval_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+	assert_eq!(next.await, PermissionDecision::Deny);
+}
+
+#[tokio::test]
+async fn rejecting_an_overlap_does_not_withdraw_the_active_approval() {
+	let (mut ui, handle) = test_ui();
+	let mut first = Box::pin(handle.decide("first", "first request", ApprovalKind::Action));
+	assert!(futures::poll!(first.as_mut()).is_pending());
+	assert!(ui.has_pending_approval());
+	let mut overlap = Box::pin(handle.decide("overlap", "other request", ApprovalKind::Action));
+	assert!(futures::poll!(overlap.as_mut()).is_pending());
+	assert!(ui.has_pending_approval());
+	assert_eq!(overlap.await, PermissionDecision::Deny);
+	assert!(ui.has_pending_approval());
+	assert!(futures::poll!(first.as_mut()).is_pending());
+	ui.app.handle_approval_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+	assert_eq!(first.await, PermissionDecision::AllowAlways);
+}
+
+#[tokio::test]
+async fn cancelling_platform_approvals_releases_the_prompt_lock_in_order() {
+	let (mut ui, handle) = test_ui();
+	let platform = crate::platform::CliPlatform::new(
+		&crate::network::Network::default().bundled_stack(ChainBackend::Rpc),
+		None,
+		crate::platform::ApprovalPolicy::Prompt,
+		Some(handle),
+	);
+	let mut first = Box::pin(platform.decide("first", "first request".into()));
+	assert!(futures::poll!(first.as_mut()).is_pending());
+	assert!(ui.has_pending_approval());
+	let mut withdrawn = Box::pin(platform.decide("withdrawn", "queued request".into()));
+	assert!(futures::poll!(withdrawn.as_mut()).is_pending());
+	let mut next = Box::pin(platform.decide("next", "next request".into()));
+	assert!(futures::poll!(next.as_mut()).is_pending());
+	drop(withdrawn);
+	drop(first);
+	assert!(futures::poll!(next.as_mut()).is_pending());
+	assert!(ui.has_pending_approval());
+	assert!(!ui.app.transcript_text().contains("first request"));
+	assert!(!ui.app.transcript_text().contains("queued request"));
+	assert!(ui.app.transcript_text().contains("next request"));
+	ui.app.handle_approval_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+	assert!(next.await);
+}
+
 #[test]
 fn approval_preserves_the_decision_and_restores_command_draft() {
 	for (kind, key, expected) in [

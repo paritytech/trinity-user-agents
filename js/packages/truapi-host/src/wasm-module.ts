@@ -7,7 +7,11 @@ import type { ProductId } from "@parity/truapi";
 import type { PermissionAuthorizationRuntime } from "./worker-permission-authorization.js";
 import type { LocalIdentity } from "./worker-protocol.js";
 import type { WalletAllowanceSnapshot } from "./wallet-allowances.js";
-import type { NativeChatContactsSnapshot } from "./runtime.js";
+import type {
+  NativeChatContactsSnapshot,
+  RawNotificationReceiver,
+  RawReceivingRuntime,
+} from "./runtime.js";
 
 /** Cancellable handle on one live render stream inside the core. */
 export interface WorkerRendererSubscription {
@@ -50,7 +54,7 @@ export interface WorkerProductRuntime {
 export type WorkerTransition = "Start" | "Stop";
 
 /** Runtime operations shared by paired and browser-local signing hosts. */
-export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
+export interface WorkerHostRuntime extends PermissionAuthorizationRuntime, RawReceivingRuntime {
   productRuntime(
     product: unknown,
     coreCallbacks: unknown,
@@ -165,6 +169,8 @@ export interface WasmModuleShape {
       runtimeConfig: unknown,
     ): Promise<WorkerProductRuntime>;
   };
+  /** Wallet-free receiver for the host's single durable service-worker owner. */
+  WasmNotificationReceiver: new (callbacks: unknown) => RawNotificationReceiver;
   setLogLevel?: (level: string) => void;
   /**
    * Derive a product account public key from that product's hard-subtree

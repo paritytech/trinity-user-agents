@@ -42,6 +42,12 @@ export const CALLBACK_NAMES = [
   "navigateTo",
   "pushNotification",
   "cancelNotification",
+  "receiverAuthority",
+  "receiverConsent",
+  "receiverChanged",
+  "receiverCommand",
+  "activationEvents",
+  "acknowledgeActivation",
   "devicePermissionStatus",
   "devicePermission",
   "remotePermission",
@@ -109,6 +115,12 @@ function rawCallbacks(
     | "navigateTo"
     | "pushNotification"
     | "cancelNotification"
+    | "receiverAuthority"
+    | "receiverConsent"
+    | "receiverChanged"
+    | "receiverCommand"
+    | "activationEvents"
+    | "acknowledgeActivation"
     | "devicePermission"
     | "remotePermission"
     | "beginOperation"
@@ -195,6 +207,33 @@ function rawCallbacks(
     cancelNotification: (id) =>
       bridge.callbackRequest("cancelNotification", [id]) as ReturnType<
         Required<RawCallbacks>["cancelNotification"]
+      >,
+    receiverAuthority: (productId) =>
+      bridge.callbackRequest("receiverAuthority", [productId]) as ReturnType<
+        Required<RawCallbacks>["receiverAuthority"]
+      >,
+    receiverConsent: (authority, watches) =>
+      bridge.callbackRequest("receiverConsent", [
+        authority,
+        watches,
+      ]) as ReturnType<Required<RawCallbacks>["receiverConsent"]>,
+    receiverChanged: () =>
+      bridge.callbackRequest("receiverChanged", []) as ReturnType<
+        Required<RawCallbacks>["receiverChanged"]
+      >,
+    receiverCommand: (productId, action, payload) =>
+      bridge.callbackRequest("receiverCommand", [
+        productId,
+        action,
+        payload,
+      ]) as ReturnType<Required<RawCallbacks>["receiverCommand"]>,
+    activationEvents: () =>
+      bridge.callbackRequest("activationEvents", []) as ReturnType<
+        Required<RawCallbacks>["activationEvents"]
+      >,
+    acknowledgeActivation: (request) =>
+      bridge.callbackRequest("acknowledgeActivation", [request]) as ReturnType<
+        Required<RawCallbacks>["acknowledgeActivation"]
       >,
     devicePermission: (product, request) =>
       bridge.callbackRequest("devicePermission", [

@@ -1,6 +1,7 @@
 import Foundation
 import Operation_iOS
 import Products
+import SubstrateSdk
 import TrUAPIHost
 
 protocol ProductPermissionAuthority: Sendable {
@@ -316,8 +317,9 @@ extension ProductPermission {
         case let .statementStoreAllowance(derivationIndex):
             return .statementStoreAllowance(derivationIndex: try derivationIndex.map(Self.authorizationSelector))
         case .networkAccess, .networkAccessBundle, .webRtcAccess,
-             .chainSubmitAccess, .preimageSubmitAccess, .statementSubmitAccess, .balanceAccess, .nftPurseRead:
-            return permission.remoteAuthorizationRequest()
+             .chainSubmitAccess, .preimageSubmitAccess, .statementSubmitAccess,
+             .jamPeersAccess, .balanceAccess, .nftPurseRead:
+            return try permission.remoteAuthorizationRequest()
         }
     }
 
@@ -333,7 +335,7 @@ extension ProductPermission {
         }
     }
 
-    private func remoteAuthorizationRequest() -> PermissionAuthorizationRequest {
+    private func remoteAuthorizationRequest() throws -> PermissionAuthorizationRequest {
         switch self {
         case let .networkAccess(domain):
             return .remote(.init(permission: .remote(domains: [domain])))
@@ -347,6 +349,12 @@ extension ProductPermission {
             return .remote(.init(permission: .preimageSubmit))
         case .statementSubmitAccess:
             return .remote(.init(permission: .statementSubmit))
+        case let .jamPeersAccess(genesis):
+            let bytes = try Data(hexString: genesis)
+            guard bytes.count == 32 else {
+                throw ProductPermissionMappingError.unsupported(typeName, genesis)
+            }
+            return .remote(.init(permission: .jamPeers(genesis: bytes)))
         case .balanceAccess:
             return .remote(.init(permission: .balanceAccess))
         case let .nftPurseRead(owner):

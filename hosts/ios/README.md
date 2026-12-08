@@ -99,14 +99,11 @@ xcodebuild test -project polkadot-app.xcodeproj -scheme polkadot-appTests \
   -destination 'platform=iOS Simulator,name=iPhone 16'
 ```
 
-The iOS CI test job runs `RUN_IN_CI=true bundle exec fastlane run_unit_tests`
-from `hosts/ios`. It retains the `.xcresult` bundle, raw xcodebuild log,
-simulator logs, and available crash reports in
+The iOS CI test job runs `bundle exec fastlane run_unit_tests` from `hosts/ios`.
+It retains the `.xcresult` bundle, xcodebuild logs, and available diagnostics in
 `test-artifacts-<run-id>-<attempt>` for three days, even when tests fail.
-The job log also contains the `xcresulttool` test summary and test list.
-Download the artifact from the workflow run and open its `.xcresult` in Xcode
-to inspect individual failures and diagnostics. `debug:true` adds raw console
-output without changing whether test failures fail the job.
+Download the workflow artifact and open the `.xcresult` in Xcode to inspect
+individual failures. The job log also contains the `xcresulttool` test summary.
 
 ## How it works
 
@@ -148,6 +145,8 @@ the product container starts. It contains the WebView's `hostSessionId` plus the
 platform, OS version and TrUAPI host version used to correlate product diagnostics with `host.webview.created`.
 
 With the Rust runtime enabled, the SSO coordinator binds its transport keys to one wallet activation and retains a separate account-holder service for each peer. Ordinary requests share one FIFO queue; cancellation reaches its peer's service immediately. Replies validate the same wallet activation before posting.
+
+JAM peer consent displays the full network genesis and stays scoped to that network and product. It grants no account access.
 
 This repository ships a **GitHub Actions + Fastlane CI/CD setup** — PR build and
 tests, plus maintainer-gated TestFlight and Firebase App Distribution. Build-time

@@ -16,6 +16,7 @@ import type {
   HopProvider,
   JsonRpcConnection,
   NativeChatFilesHost,
+  Notifications,
   ProfilePlatform,
 } from "./generated/host-callbacks.js";
 
@@ -177,6 +178,29 @@ export const unavailableHopProvider: Required<HopProvider> = {
     throw new Error("HOP provider is unavailable");
   },
 };
+
+/** A basic delivery host is not a background receiver or activation owner. */
+export function notificationsHostAdapter(host: Notifications): Required<Notifications> {
+  const unsupportedReceiving = async () => {
+    throw new Error("background receiving unsupported");
+  };
+  const unsupportedActivation = async () => {
+    throw new Error("notification activation is unsupported");
+  };
+  return {
+    pushNotification: (notification) => host.pushNotification(notification),
+    cancelNotification: async (id) => host.cancelNotification?.(id),
+    receiverAuthority: async (productId) => host.receiverAuthority?.(productId),
+    receiverConsent: (authority, watches) =>
+      host.receiverConsent?.(authority, watches) ?? unsupportedReceiving(),
+    receiverChanged: () => host.receiverChanged?.() ?? unsupportedReceiving(),
+    receiverCommand: async (productId, action, payload) =>
+      host.receiverCommand?.(productId, action, payload),
+    activationEvents: () => host.activationEvents?.() ?? unsupportedActivation(),
+    acknowledgeActivation: (request) =>
+      host.acknowledgeActivation?.(request) ?? unsupportedActivation(),
+  };
+}
 
 /** Native exceptions may contain bearer material; preserve only typed failure values. */
 export function coinageWalletHostAdapter(

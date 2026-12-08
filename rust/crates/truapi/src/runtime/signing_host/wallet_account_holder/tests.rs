@@ -42,6 +42,29 @@ fn wallet(network_suffix: &str) -> WalletAccountHolder {
 	unlocked_wallet(StubPlatform::default(), network_suffix, 7)
 }
 
+#[test]
+fn product_reset_revokes_only_the_affected_chat_context() {
+	let wallet = wallet("dot");
+	let session = wallet.current_session().unwrap();
+	let product = ProductId::for_test("myapp.dot");
+	let other = ProductId::for_test("other.dot");
+	let scoped = |product: &ProductId| {
+		let revision = wallet.product_revision(&session, product).unwrap();
+		wallet.native_chat_context(&session, Some((product, revision))).unwrap()
+	};
+	let neutral = wallet.native_chat_context(&session, None).unwrap();
+	let affected = scoped(&product);
+	let unrelated = scoped(&other);
+	wallet.invalidate_product_authority(&product);
+	assert!(affected.require_current().is_err());
+	assert!(unrelated.require_current().is_ok());
+	assert!(neutral.require_current().is_ok());
+
+	wallet.install(wallet.prepare_activation(RootEntropy::new([7; 32]), None).unwrap());
+	assert!(unrelated.require_current().is_err(), "same-wallet activation must fence stale work");
+	assert!(neutral.require_current().is_err());
+}
+
 /// Wallet-internal allowance proofs use the reserved `peopl.<suffix>` keys the
 /// mobile hosts derive on the same network, full person first so a full person
 /// spends its wider slot budget first, and the session's identity is the

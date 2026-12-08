@@ -26,10 +26,11 @@ impl WalletAccountHolder {
 	) -> Result<u64, AuthorityError> {
 		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
 		state.require_session(self.session_state.current(), session)?;
+		state.require_product(session, product)?;
 		Ok(state.product_revisions.get(product).copied().unwrap_or_default())
 	}
 
-	fn native_chat_context(
+	pub(super) fn native_chat_context(
 		&self,
 		session: &AuthoritySession,
 		product: Option<(&ProductId, u64)>,
@@ -75,7 +76,17 @@ impl WalletAccountHolder {
 	pub(in crate::runtime) fn invalidate_chat_product(&self, product: &ProductId) {
 		let mut state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
 		let revision = state.product_revisions.entry(product.clone()).or_default();
-		*revision = revision.checked_add(1).expect("product revision exhausted");
+		*revision = revision.checked_add(1).expect("Chat product revision exhausted");
+		state.chat_session_grants.remove(product);
+	}
+
+	pub(super) fn invalidate_product_authority(&self, product: &ProductId) {
+		let mut state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
+		state.generation = state.generation.checked_add(1).expect("wallet generation exhausted");
+		let generation = state.generation;
+		state.product_generations.insert(product.clone(), generation);
+		let revision = state.product_revisions.entry(product.clone()).or_default();
+		*revision = revision.checked_add(1).expect("Chat product revision exhausted");
 		state.chat_session_grants.remove(product);
 	}
 
@@ -116,13 +127,15 @@ impl WalletAccountHolder {
 	pub(super) async fn resolve_chat_contact_username(
 		&self, session: &AuthoritySession, product: &ProductId, peer: [u8; 32],
 	) -> Option<String> {
-		let context = self.native_chat_context(session, None).ok()?;
+		let revision = self.product_revision(session, product).ok()?;
+		let context = self.native_chat_context(session, Some((product, revision))).ok()?;
 		self.native_chat.contact_username(&context, product.as_str(), peer).await
 	}
 
 	pub(super) fn has_chat_grant(&self, session: &AuthoritySession, product: &ProductId) -> bool {
 		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
 		state.require_session(self.session_state.current(), session).is_ok()
+			&& state.require_product(session, product).is_ok()
 			&& state.chat_session_grants.contains(product)
 	}
 

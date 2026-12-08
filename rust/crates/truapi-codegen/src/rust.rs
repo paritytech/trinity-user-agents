@@ -60,6 +60,7 @@ const TRAIT_MODULE_MAP: &[(&str, &str)] = &[
 	("Entropy", "entropy"),
 	("Funding", "funding"),
 	("FundingProvider", "funding_provider"),
+	("JamPeerTransport", "jam_peer_transport"),
 	("JsonRpc", "jsonrpc"),
 	("LocalStorage", "local_storage"),
 	("Payment", "payment"),

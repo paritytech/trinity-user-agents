@@ -34,6 +34,7 @@
 //! | 25 | `Scanner` |
 //! | 26 | `NftPurse` |
 //! | 69 | `Profile` (prototype) |
+//! | 111 | `JamPeerTransport` (prototype) |
 
 pub mod account;
 pub mod chain;
@@ -45,6 +46,7 @@ pub mod expanded_card;
 pub mod funding;
 pub mod funding_provider;
 pub mod game;
+pub mod jam_peer_transport;
 pub mod local_storage;
 pub mod locale;
 pub mod nft_purse;
@@ -73,6 +75,7 @@ pub use expanded_card::ExpandedCard;
 pub use funding::Funding;
 pub use funding_provider::FundingProvider;
 pub use game::Game;
+pub use jam_peer_transport::JamPeerTransport;
 pub use local_storage::LocalStorage;
 pub use locale::Locale;
 pub use nft_purse::NftPurse;
@@ -102,6 +105,7 @@ pub trait TrUApi:
 	+ ExpandedCard
 	+ Funding
 	+ Game
+	+ JamPeerTransport
 	+ FundingProvider
 	+ LocalStorage
 	+ Locale
@@ -135,6 +139,7 @@ impl<T> TrUApi for T where
 		+ ExpandedCard
 		+ Funding
 		+ Game
+		+ JamPeerTransport
 		+ FundingProvider
 		+ LocalStorage
 		+ Locale

@@ -17,6 +17,7 @@ use truapi::api::{
     ExpandedCard,
     Funding,
     Game,
+    JamPeerTransport,
     FundingProvider,
     LocalStorage,
     Locale,
@@ -61,6 +62,7 @@ where
     register_expanded_card(dispatcher, host.clone());
     register_funding(dispatcher, host.clone());
     register_game(dispatcher, host.clone());
+    register_jam_peer_transport(dispatcher, host.clone());
     register_funding_provider(dispatcher, host.clone());
     register_local_storage(dispatcher, host.clone());
     register_locale(dispatcher, host.clone());
@@ -1423,6 +1425,145 @@ where
     }
 }
 
+fn register_jam_peer_transport<P>(dispatcher: &mut Dispatcher, host: Arc<P>)
+where
+    P: JamPeerTransport + Send + Sync + 'static,
+{
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_DIAL, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportDialRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::jam_peer_transport::HostJamPeerTransportDialResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportDialError>> =
+                    match host.dial(&cx, request).await {
+                        Ok(response) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportDialResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_OPEN, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportOpenRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::jam_peer_transport::HostJamPeerTransportOpenResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportOpenError>> =
+                    match host.open(&cx, request).await {
+                        Ok(response) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportOpenResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_SEND, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportSendRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::jam_peer_transport::HostJamPeerTransportSendResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportSendError>> =
+                    match host.send(&cx, request).await {
+                        Ok(_) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportSendResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_RECV, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportRecvRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::jam_peer_transport::HostJamPeerTransportRecvResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportRecvError>> =
+                    match host.recv(&cx, request).await {
+                        Ok(response) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportRecvResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_RESET, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportResetRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::jam_peer_transport::HostJamPeerTransportResetResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportResetError>> =
+                    match host.reset(&cx, request).await {
+                        Ok(_) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportResetResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_CLOSE, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportCloseRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::jam_peer_transport::HostJamPeerTransportCloseResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportCloseError>> =
+                    match host.close(&cx, request).await {
+                        Ok(_) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportCloseResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_EVENTS, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportEventsRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::jam_peer_transport::HostJamPeerTransportEventsResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportEventsError>> =
+                    match host.events(&cx, request).await {
+                        Ok(response) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportEventsResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+}
+
 fn register_funding_provider<P>(dispatcher: &mut Dispatcher, host: Arc<P>)
 where
     P: FundingProvider + Send + Sync + 'static,
@@ -1989,7 +2130,7 @@ where
         });
     }
     {
-        let host = host;
+        let host = host.clone();
         dispatcher.on_request(wire_table::NOTIFICATIONS_CANCEL_PUSH_NOTIFICATION, move |request_id: String, request: versioned::notifications::HostPushNotificationCancelRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
@@ -1998,6 +2139,158 @@ where
                 let result: Result<versioned::notifications::HostPushNotificationCancelResponse, truapi::CallError<versioned::notifications::HostPushNotificationCancelError>> =
                     match host.cancel_push_notification(&cx, request).await {
                         Ok(_) => Ok(<versioned::notifications::HostPushNotificationCancelResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::NOTIFICATIONS_RECEIVER_STATUS, move |request_id: String, request: versioned::notifications::HostNotificationReceiverStatusRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::notifications::HostNotificationReceiverStatusResponse, truapi::CallError<versioned::notifications::HostNotificationReceivingError>> =
+                    match host.receiver_status(&cx, request).await {
+                        Ok(response) => Ok(<versioned::notifications::HostNotificationReceiverStatusResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::NOTIFICATIONS_REPLACE_RECEIVER, move |request_id: String, request: versioned::notifications::HostNotificationReplaceReceiverRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::notifications::HostNotificationReplaceReceiverResponse, truapi::CallError<versioned::notifications::HostNotificationReceivingError>> =
+                    match host.replace_receiver(&cx, request).await {
+                        Ok(response) => Ok(<versioned::notifications::HostNotificationReplaceReceiverResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::NOTIFICATIONS_DISABLE_RECEIVER, move |request_id: String, request: versioned::notifications::HostNotificationDisableReceiverRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::notifications::HostNotificationDisableReceiverResponse, truapi::CallError<versioned::notifications::HostNotificationReceivingError>> =
+                    match host.disable_receiver(&cx, request).await {
+                        Ok(response) => Ok(<versioned::notifications::HostNotificationDisableReceiverResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::NOTIFICATIONS_RECORD_RECEIPT, move |request_id: String, request: versioned::notifications::HostNotificationRecordReceiptRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::notifications::HostNotificationRecordReceiptResponse, truapi::CallError<versioned::notifications::HostNotificationReceivingError>> =
+                    match host.record_receipt(&cx, request).await {
+                        Ok(response) => Ok(<versioned::notifications::HostNotificationRecordReceiptResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::NOTIFICATIONS_RECEIVER_EVENTS, move |request_id: String, request: versioned::notifications::HostNotificationReceiverEventsRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::notifications::HostNotificationReceiverEventsResponse, truapi::CallError<versioned::notifications::HostNotificationReceivingError>> =
+                    match host.receiver_events(&cx, request).await {
+                        Ok(response) => Ok(<versioned::notifications::HostNotificationReceiverEventsResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::NOTIFICATIONS_ACKNOWLEDGE_RECEIVER_EVENT, move |request_id: String, request: versioned::notifications::HostNotificationAcknowledgeReceiverEventRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::notifications::HostNotificationAcknowledgeReceiverEventResponse, truapi::CallError<versioned::notifications::HostNotificationReceivingError>> =
+                    match host.acknowledge_receiver_event(&cx, request).await {
+                        Ok(_) => Ok(<versioned::notifications::HostNotificationAcknowledgeReceiverEventResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::NOTIFICATIONS_ACTIVATION_EVENTS, move |request_id: String, request: versioned::notifications::NotificationActivationEventsRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::notifications::NotificationActivationEventsResponse, truapi::CallError<versioned::notifications::NotificationActivationEventsError>> =
+                    match host.activation_events(&cx, request).await {
+                        Ok(response) => Ok(<versioned::notifications::NotificationActivationEventsResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::NOTIFICATIONS_ACKNOWLEDGE_ACTIVATION, move |request_id: String, request: versioned::notifications::NotificationActivationAcknowledgeRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::notifications::NotificationActivationAcknowledgeResponse, truapi::CallError<versioned::notifications::NotificationActivationAcknowledgeError>> =
+                    match host.acknowledge_activation(&cx, request).await {
+                        Ok(_) => Ok(<versioned::notifications::NotificationActivationAcknowledgeResponse as truapi::versioned::FromLatest>::from_latest(
                             (),
                             target_version,
                         )),

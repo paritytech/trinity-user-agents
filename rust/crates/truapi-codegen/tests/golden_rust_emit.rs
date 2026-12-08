@@ -287,6 +287,8 @@ fn golden_dispatcher_and_wire_table() {
 fn binary_emission_is_idempotent() {
 	let workspace = workspace_root();
 	let rustdoc_json = produce_rustdoc_json(&workspace);
+	let runtime_json = produce_rustdoc_json_for_package(&workspace, "truapi", &[]);
+	let provider_json = produce_rustdoc_json_for_package(&workspace, "truapi-provider", &[]);
 
 	// Every emitted file, not a hand-picked list: the nondeterminism this
 	// guards against has landed in the TypeScript output as readily as in the
@@ -301,6 +303,16 @@ fn binary_emission_is_idempotent() {
 				tmp.path().join("ts").to_str().unwrap(),
 				"--rust-output",
 				tmp.path().join("rust").to_str().unwrap(),
+				"--platform-input",
+				runtime_json.to_str().unwrap(),
+				"--platform-input",
+				provider_json.to_str().unwrap(),
+				"--platform-ts-output",
+				tmp.path().join("host").to_str().unwrap(),
+				"--platform-wasm-adapter-output",
+				tmp.path().join("wasm").to_str().unwrap(),
+				"--platform-rust-output",
+				tmp.path().join("rust-wasm").to_str().unwrap(),
 			])
 			.status()
 			.expect("run truapi-codegen");

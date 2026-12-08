@@ -25,6 +25,7 @@ struct PendingRuntime {
 	second_dispatch_finished: Notify,
 	dispatch_cancelled: Arc<AtomicBool>,
 	dispose_calls: AtomicUsize,
+	ui: Option<crate::terminal_ui::UiHandle>,
 }
 
 struct DispatchCancellation(Arc<AtomicBool>);
@@ -43,8 +44,20 @@ impl ConnectionRuntime for PendingRuntime {
 			return Ok(());
 		}
 		let _cancellation = DispatchCancellation(self.dispatch_cancelled.clone());
-		self.dispatch_started.notify_one();
-		std::future::pending().await
+		if let Some(ui) = &self.ui {
+			let review = ui.confirm("Review request", "Pending product request");
+			let mut review = std::pin::pin!(review);
+			std::future::poll_fn(|cx| {
+				let result = review.as_mut().poll(cx);
+				self.dispatch_started.notify_one();
+				result
+			})
+			.await;
+			Ok(())
+		} else {
+			self.dispatch_started.notify_one();
+			std::future::pending().await
+		}
 	}
 
 	fn dispose(&self) {
@@ -262,7 +275,15 @@ async fn a_loopback_origin_connection_finishes_when_its_client_disconnects() -> 
 async fn disconnect_cancels_pending_dispatch_and_disposes_runtime() -> Result<()> {
 	let listener = TcpListener::bind("127.0.0.1:0").await?;
 	let address = listener.local_addr()?;
-	let runtime = Arc::new(PendingRuntime::default());
+	let (mut ui, handle) = crate::terminal_ui::TerminalUi::new(
+		"testnet",
+		ChainBackend::Rpc,
+		ProductId::for_test("localhost:3000"),
+		"default",
+		Vec::new(),
+		"info".into(),
+	);
+	let runtime = Arc::new(PendingRuntime { ui: Some(handle), ..PendingRuntime::default() });
 	let server_runtime = runtime.clone();
 	let product = ProductSelection::new(ProductId::for_test("localhost:3000"), ExecutableKind::App);
 	let product_updates = product.subscribe();
@@ -287,12 +308,14 @@ async fn disconnect_cancels_pending_dispatch_and_disposes_runtime() -> Result<()
 	let (mut websocket, _) = client_async("ws://localhost/", stream).await?;
 	websocket.send(Message::Binary(vec![0])).await?;
 	tokio::time::timeout(Duration::from_secs(1), runtime.dispatch_started.notified()).await?;
+	assert!(ui.has_pending_approval());
 	websocket.send(Message::Binary(vec![1])).await?;
 	tokio::time::timeout(Duration::from_secs(1), runtime.second_dispatch_finished.notified())
 		.await?;
 	drop(websocket);
 
 	tokio::time::timeout(Duration::from_secs(1), server).await???;
+	assert!(!ui.has_pending_approval());
 	assert_eq!(
 		(
 			runtime.dispose_calls.load(Ordering::SeqCst),

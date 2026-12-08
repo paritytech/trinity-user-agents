@@ -76,6 +76,9 @@ pub struct WalletAccountHolder {
 #[derive(Default)]
 struct WalletState {
 	activation: u64,
+	// The activation token stays stable across these scoped revocations.
+	generation: u64,
+	product_generations: HashMap<ProductId, u64>,
 	keys: Option<WalletKeys>,
 	product_revisions: HashMap<ProductId, u64>,
 	chat_session_grants: HashSet<ProductId>,
@@ -84,6 +87,7 @@ struct WalletState {
 impl WalletState {
 	fn advance(&mut self) {
 		self.activation = self.activation.checked_add(1).expect("wallet activation exhausted");
+		self.product_generations.clear();
 		self.product_revisions.clear();
 		self.chat_session_grants.clear();
 	}
@@ -92,7 +96,9 @@ impl WalletState {
 		let mut validation_id = authority_session_validation_id(session);
 		validation_id.extend_from_slice(b":activation:");
 		validation_id.extend_from_slice(&self.activation.to_le_bytes());
-		AuthoritySession::from_session_info(session, validation_id)
+		let mut snapshot = AuthoritySession::from_session_info(session, validation_id);
+		snapshot.wallet_generation = self.generation;
+		snapshot
 	}
 
 	fn require_session(
@@ -106,6 +112,17 @@ impl WalletState {
 		}
 		Ok(current)
 	}
+
+	fn require_product(
+		&self,
+		session: &AuthoritySession,
+		product: &ProductId,
+	) -> Result<(), AuthorityError> {
+		if self.product_generations.get(product).is_some_and(|generation| *generation > session.wallet_generation) {
+			return Err(AuthorityError::Disconnected);
+		}
+		Ok(())
+	}
 }
 
 /// Proves personhood with the reserved `peopl.<suffix>` keys of the wallet a
@@ -116,12 +133,16 @@ impl WalletState {
 struct WalletPersonhoodSigner<'a> {
 	wallet: &'a WalletAccountHolder,
 	session: &'a AuthoritySession,
+	product: Option<&'a ProductId>,
 	vrf: Vrf,
 }
 
 impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 	fn require_current_session(&self) -> Result<(), StatementAllowanceError> {
-		self.wallet.require_current_session(self.session)?;
+		match self.product {
+			Some(product) => self.wallet.require_product_session(self.session, product)?,
+			None => self.wallet.require_current_session(self.session)?,
+		};
 		Ok(())
 	}
 
@@ -129,7 +150,7 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 		&self,
 		collection: PersonhoodCollection,
 	) -> Result<[u8; 32], StatementAllowanceError> {
-		self.wallet.with_keys(self.session, |keys| {
+		self.wallet.with_scoped_keys(self.session, self.product, |keys| {
 			Ok(self
 				.vrf
 				.member(&keys.personhood_entropy(collection))
@@ -142,7 +163,7 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 		collection: PersonhoodCollection,
 		context: &[u8],
 	) -> Result<[u8; 32], StatementAllowanceError> {
-		self.wallet.with_keys(self.session, |keys| {
+		self.wallet.with_scoped_keys(self.session, self.product, |keys| {
 			Ok(self
 				.vrf
 				.alias(&keys.personhood_entropy(collection), context)
@@ -158,7 +179,8 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 	) -> Result<Vec<u8>, StatementAllowanceError> {
 		// The proof takes long enough that holding the wallet lock through it
 		// would stall every signing call, lock and wallet switch.
-		let entropy = self.wallet.with_keys::<_, AuthorityError>(self.session, |keys| {
+		let entropy = self.wallet.with_scoped_keys::<_, AuthorityError>(
+			self.session, self.product, |keys| {
 			Ok(keys.personhood_entropy(ring.collection))
 		})?;
 		let proof = proof::ring_vrf_proof(
@@ -169,7 +191,7 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 			context,
 			message,
 		)?;
-		self.wallet.require_current_session(self.session)?;
+		self.require_current_session()?;
 		Ok(proof)
 	}
 }
@@ -236,8 +258,20 @@ impl WalletAccountHolder {
 		session: &AuthoritySession,
 		use_keys: impl FnOnce(&WalletKeys) -> Result<T, E>,
 	) -> Result<T, E> {
+		self.with_scoped_keys(session, [], use_keys)
+	}
+
+	fn with_scoped_keys<'a, T, E: From<AuthorityError>>(
+		&self,
+		session: &AuthoritySession,
+		products: impl IntoIterator<Item = &'a ProductId>,
+		use_keys: impl FnOnce(&WalletKeys) -> Result<T, E>,
+	) -> Result<T, E> {
 		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
 		state.require_session(self.session_state.current(), session)?;
+		for product in products {
+			state.require_product(session, product)?;
+		}
 		use_keys(state.keys.as_ref().ok_or(AuthorityError::Disconnected)?)
 	}
 
@@ -247,7 +281,18 @@ impl WalletAccountHolder {
 	) -> Result<WalletPersonhoodSigner<'a>, StatementAllowanceError> {
 		let vrf = vrf::load().await.map_err(proof::vrf_error)?;
 		self.require_current_session(session)?;
-		Ok(WalletPersonhoodSigner { wallet: self, session, vrf })
+		Ok(WalletPersonhoodSigner { wallet: self, session, product: None, vrf })
+	}
+
+	async fn product_personhood_signer<'a>(
+		&'a self,
+		session: &'a AuthoritySession,
+		product: &'a ProductId,
+	) -> Result<WalletPersonhoodSigner<'a>, StatementAllowanceError> {
+		let mut signer = self.personhood_signer(session).await?;
+		self.require_product_session(session, product)?;
+		signer.product = Some(product);
+		Ok(signer)
 	}
 
 	/// Shared synthetic controls for the wallet and its native host.

@@ -205,6 +205,8 @@ pub struct AuthoritySession {
 	pub full_username: Option<String>,
 	/// Opaque session token used to reject stale pre-confirmation snapshots.
 	pub validation_id: Vec<u8>,
+	/// Wallet revocations observed when the operation selected this activation.
+	pub(crate) wallet_generation: u64,
 }
 
 impl AuthoritySession {
@@ -216,6 +218,7 @@ impl AuthoritySession {
 			lite_username: info.lite_username.clone(),
 			full_username: info.full_username.clone(),
 			validation_id,
+			wallet_generation: 0,
 		}
 	}
 
@@ -648,6 +651,15 @@ pub trait AccountHolder: Send + Sync + 'static {
 		session: &AuthoritySession,
 	) -> Result<SessionInfo, AuthorityError>;
 
+	/// Revalidate a selected session for one product, without fencing unrelated work.
+	fn require_product_session(
+		&self,
+		session: &AuthoritySession,
+		_product: &ProductId,
+	) -> Result<SessionInfo, AuthorityError> {
+		self.require_current_session(session)
+	}
+
 	/// This device's X25519 encryption secret, the key behind
 	/// [`crate::platform::SessionUiInfo::device_enc_public_key`] that the
 	/// user's other devices and contacts encrypt to.
@@ -663,6 +675,11 @@ pub trait AccountHolder: Send + Sync + 'static {
 
 	/// Revoke any session-only grant and fence work started before the settings change.
 	fn revoke_chat_session_grant(&self, _product_id: &ProductId) {}
+
+	/// Revoke this product's work without disconnecting the account holder.
+	fn revoke_product_authority(&self, product_id: &ProductId) {
+		self.revoke_chat_session_grant(product_id);
+	}
 
 	/// Relay a changed disclosure for the authenticated session, if Chat is local.
 	fn profile_disclosure_changed(&self, _session: &AuthoritySession) {}

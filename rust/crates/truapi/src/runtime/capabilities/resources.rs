@@ -45,7 +45,8 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		let request = PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index };
 		let status = until_cancelled(cx, service.authorization_status(&request)).await
 			.map_err(|error| error.to_string())?.map_err(|error| error.reason)?;
-		self.accounts.holder().require_current_session(session).map_err(|error| error.to_string())?;
+		self.accounts.holder().require_product_session(session, self.connection.product_id())
+			.map_err(|error| error.to_string())?;
 		scope.require_revision(revision).map_err(|error| error.reason)?;
 		if status != PermissionAuthorizationStatus::Authorized {
 			return Err("Statement allowance authorization denied".into());
@@ -68,7 +69,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 			if let Some(reason) = cx.cancel().reason() {
 				return Err(authority_cancellation_error(cx, reason));
 			}
-			self.holder().require_current_session(session)?;
+			self.holder().require_product_session(session, connection.product_id())?;
 			scope.require_revision(revision).map_err(|_| AuthorityError::Disconnected)
 		};
 		let unavailable = |error: latest::GenericError| AuthorityError::Unavailable { reason: error.reason };

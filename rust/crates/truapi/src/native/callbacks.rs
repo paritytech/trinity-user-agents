@@ -84,6 +84,40 @@ pub trait HostCallbacks: Send + Sync {
 	/// Cancel a notification by id.
 	fn cancel_notification(&self, id: u32) -> Result<(), HostRejection>;
 
+	/// Runtime callbacks return current host scope, including while products are closed.
+	/// Per-execution callbacks return the immutable verified artifact/account scope
+	/// captured at execution creation, never the latest replacement scope.
+	async fn receiver_authority(
+		&self,
+		product_id: String,
+	) -> Result<Option<crate::platform::ReceivingAuthority>, HostRejection>;
+
+	/// Request consent distinct from OS notification permission.
+	async fn receiver_consent(
+		&self,
+		authority: crate::platform::ReceivingAuthority,
+		watches: Vec<crate::latest::ReceivingWatch>,
+	) -> Result<bool, HostRejection>;
+
+	/// Wake asynchronous transport synchronization without awaiting network I/O.
+	async fn receiver_changed(&self) -> Result<(), HostRejection>;
+
+	/// Optionally forward a trusted product receiving command to its sole owner.
+	/// `None` uses the native resident engine; failure must not select another owner.
+	async fn receiver_command(
+		&self,
+		product_id: String,
+		action: u8,
+		payload: Vec<u8>,
+	) -> Result<Option<Vec<u8>>, HostRejection>;
+
+	/// Non-consuming, ordered activation batch for this execution's trusted scope.
+	/// Independent of receiving enrollment and OS permission prompts.
+	async fn activation_events(&self) -> Result<Vec<latest::NotificationActivation>, HostRejection>;
+
+	/// Acknowledge exactly one sequence in the same trusted execution scope.
+	async fn acknowledge_activation(&self, sequence: u64) -> Result<(), HostRejection>;
+
 	/// Prompt the user for a device-level permission (camera, mic, ...)
 	/// `product` requested; the host preserves whether approval applies once
 	/// or always.
@@ -146,20 +180,19 @@ pub trait HostCallbacks: Send + Sync {
 	/// only when the state changes.
 	fn auth_state_changed(&self, state: AuthState);
 
-	/// Read a core-owned host-private storage slot. `key` is a SCALE-encoded
-	/// [`CoreStorageKey`].
+	/// Read a core-owned host-private storage slot by its opaque key bytes.
+	/// Ordinary keys encode [`CoreStorageKey`]; migration markers are opaque.
 	async fn core_storage_read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
 
-	/// Persist a core-owned host-private storage slot. `key` is a
-	/// SCALE-encoded [`CoreStorageKey`].
+	/// Persist a core-owned host-private storage slot by its opaque key bytes.
 	async fn core_storage_write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection>;
 
-	/// Clear a core-owned host-private storage slot. `key` is a SCALE-encoded
-	/// [`CoreStorageKey`].
+	/// Clear a core-owned host-private storage slot by its opaque key bytes.
 	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection>;
 
-	/// Enumerate encoded keys in the existing core store. Hosts must report
-	/// unavailable enumeration as an error, never as an empty permission list.
+	/// Enumerate raw keys in the existing core store, including migration
+	/// markers. Report unavailable enumeration as an error, never as an
+	/// empty list. Startup uses enumeration before its first permission access.
 	async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection>;
 
 	/// A canonical decision changed. Refresh permission settings and invalidate

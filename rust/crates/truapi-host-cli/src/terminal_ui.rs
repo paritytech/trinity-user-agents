@@ -349,6 +349,7 @@ enum UiEvent {
 		kind: ApprovalKind,
 		response: oneshot::Sender<PermissionDecision>,
 	},
+	ApprovalWithdrawn,
 	ChatFiles {
 		detail: String,
 		max_files: u32,
@@ -593,6 +594,21 @@ pub struct UiHandle {
 	sender: mpsc::UnboundedSender<UiEvent>,
 }
 
+struct ApprovalAnswer<'a> {
+	answer: oneshot::Receiver<PermissionDecision>,
+	sender: Option<&'a mpsc::UnboundedSender<UiEvent>>,
+}
+
+impl Drop for ApprovalAnswer<'_> {
+	fn drop(&mut self) {
+		if let Some(sender) = self.sender {
+			// Close before waking the UI when the owning call is dropped.
+			self.answer.close();
+			let _ = sender.send(UiEvent::ApprovalWithdrawn);
+		}
+	}
+}
+
 impl UiHandle {
 	/// Add a successful human-facing outcome to the transcript.
 	pub fn success(&self, title: impl Into<String>, detail: Option<String>) {
@@ -659,7 +675,10 @@ impl UiHandle {
 		{
 			return PermissionDecision::Deny;
 		}
-		answer.await.unwrap_or(PermissionDecision::Deny)
+		let mut answer = ApprovalAnswer { answer, sender: Some(&self.sender) };
+		let decision = (&mut answer.answer).await.unwrap_or(PermissionDecision::Deny);
+		answer.sender = None;
+		decision
 	}
 
 	/// Collect paths only through the existing terminal event owner. Input is
@@ -686,6 +705,15 @@ pub struct TerminalUi {
 }
 
 impl TerminalUi {
+	/// Process queued events and report whether a review still owns the editor.
+	#[cfg(test)]
+	pub fn has_pending_approval(&mut self) -> bool {
+		while let Ok(event) = self.receiver.try_recv() {
+			self.app.handle_event(event);
+		}
+		self.app.pending_approval.is_some()
+	}
+
 	/// Create a terminal transcript and its cloneable host bridge.
 	pub fn new(
 		network: impl Into<String>,
@@ -1587,6 +1615,7 @@ impl App {
 	}
 
 	fn handle_event(&mut self, event: UiEvent) {
+		self.withdraw_closed_approval();
 		match event {
 			UiEvent::Log(text) => self.push(FeedItem::Log(text)),
 			UiEvent::Notice { tone, title, detail } => self.notice(tone, title, detail),
@@ -1602,6 +1631,9 @@ impl App {
 				self.editor.set_session_names(available);
 			},
 			UiEvent::Approval { action, detail, kind, response } => {
+				if response.is_closed() {
+					return;
+				}
 				if self.pending_approval.is_some() || self.pending_chat_files.is_some() {
 					let _ = response.send(PermissionDecision::Deny);
 					self.notice(
@@ -1623,6 +1655,7 @@ impl App {
 				});
 				self.pending_approval = Some(PendingApproval { id, kind, response, saved_input });
 			},
+			UiEvent::ApprovalWithdrawn => {},
 			UiEvent::ChatFiles { detail, max_files, export, response } => {
 				if self.pending_approval.is_some() ||
 					self.pending_chat_files.is_some() ||
@@ -2216,6 +2249,9 @@ impl App {
 	}
 
 	fn handle_approval_key(&mut self, key: KeyEvent) {
+		if self.withdraw_closed_approval() {
+			return;
+		}
 		let Some(pending) = &self.pending_approval else {
 			return;
 		};
@@ -2253,10 +2289,31 @@ impl App {
 		}
 	}
 
+	fn withdraw_closed_approval(&mut self) -> bool {
+		if !self.pending_approval.as_ref().is_some_and(|pending| pending.response.is_closed()) {
+			return false;
+		}
+		let pending = self.pending_approval.take().expect("closed approval");
+		self.entries
+			.retain(|entry| !matches!(entry, FeedItem::Approval { id, .. } if *id == pending.id));
+		self.recalculate_retained();
+		self.editor.set_text(pending.saved_input);
+		true
+	}
+
 	fn answer_approval(&mut self, approved: PermissionDecision) {
 		let Some(pending) = self.pending_approval.take() else {
 			return;
 		};
+		let answered = pending.response.send(approved).is_ok();
+		if !answered {
+			self.entries.retain(
+				|entry| !matches!(entry, FeedItem::Approval { id, .. } if *id == pending.id),
+			);
+			self.recalculate_retained();
+			self.editor.set_text(pending.saved_input);
+			return;
+		}
 		self.editor.clear();
 		if let Some(FeedItem::Approval { outcome, .. }) = self
 			.entries
@@ -2268,7 +2325,6 @@ impl App {
 		}
 		self.recalculate_retained();
 		self.editor.set_text(pending.saved_input);
-		let _ = pending.response.send(approved);
 	}
 
 	fn scroll_up(&mut self) {

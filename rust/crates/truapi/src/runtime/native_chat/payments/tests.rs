@@ -29,6 +29,7 @@ pub(super) fn context(platform: Arc<StubPlatform>) -> NativeChatContext {
             lite_username: None,
             full_username: None,
             validation_id: vec![1],
+            wallet_generation: 0,
         },
         entropy: Arc::new(RootEntropy::new([0x44; 16])),
         session_valid: Arc::new(|| true),

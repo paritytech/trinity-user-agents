@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "541e9e6533a5053a";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "81c97d44dae0ff53";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -402,6 +402,54 @@ pub const NOTIFICATIONS_SEND_PUSH_NOTIFICATION: MethodIds = MethodIds {
 pub const NOTIFICATIONS_CANCEL_PUSH_NOTIFICATION: MethodIds = MethodIds {
     trait_id: 8,
     method_id: 1,
+};
+
+/// Wire discriminants for `notifications_receiver_status`.
+pub const NOTIFICATIONS_RECEIVER_STATUS: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 2,
+};
+
+/// Wire discriminants for `notifications_replace_receiver`.
+pub const NOTIFICATIONS_REPLACE_RECEIVER: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 3,
+};
+
+/// Wire discriminants for `notifications_disable_receiver`.
+pub const NOTIFICATIONS_DISABLE_RECEIVER: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 4,
+};
+
+/// Wire discriminants for `notifications_record_receipt`.
+pub const NOTIFICATIONS_RECORD_RECEIPT: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 5,
+};
+
+/// Wire discriminants for `notifications_receiver_events`.
+pub const NOTIFICATIONS_RECEIVER_EVENTS: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 6,
+};
+
+/// Wire discriminants for `notifications_acknowledge_receiver_event`.
+pub const NOTIFICATIONS_ACKNOWLEDGE_RECEIVER_EVENT: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 7,
+};
+
+/// Wire discriminants for `notifications_activation_events`.
+pub const NOTIFICATIONS_ACTIVATION_EVENTS: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 8,
+};
+
+/// Wire discriminants for `notifications_acknowledge_activation`.
+pub const NOTIFICATIONS_ACKNOWLEDGE_ACTIVATION: MethodIds = MethodIds {
+    trait_id: 8,
+    method_id: 9,
 };
 
 /// Wire discriminants for `payment_balance_subscribe`.
@@ -854,6 +902,48 @@ pub const PROFILE_PRESENT_OWN: MethodIds = MethodIds {
     method_id: 6,
 };
 
+/// Wire discriminants for `jam_peer_transport_dial`.
+pub const JAM_PEER_TRANSPORT_DIAL: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 0,
+};
+
+/// Wire discriminants for `jam_peer_transport_open`.
+pub const JAM_PEER_TRANSPORT_OPEN: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 1,
+};
+
+/// Wire discriminants for `jam_peer_transport_send`.
+pub const JAM_PEER_TRANSPORT_SEND: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 2,
+};
+
+/// Wire discriminants for `jam_peer_transport_recv`.
+pub const JAM_PEER_TRANSPORT_RECV: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 3,
+};
+
+/// Wire discriminants for `jam_peer_transport_reset`.
+pub const JAM_PEER_TRANSPORT_RESET: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 4,
+};
+
+/// Wire discriminants for `jam_peer_transport_close`.
+pub const JAM_PEER_TRANSPORT_CLOSE: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 5,
+};
+
+/// Wire discriminants for `jam_peer_transport_events`.
+pub const JAM_PEER_TRANSPORT_EVENTS: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 6,
+};
+
 /// The full wire table. Trait ids and per-trait method ordering are
 /// part of the wire protocol; only ever append within a trait.
 /// Removed methods leave their slot empty.
@@ -1097,6 +1187,38 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "notifications_cancel_push_notification",
         kind: WireKind::Request(NOTIFICATIONS_CANCEL_PUSH_NOTIFICATION),
+    },
+    WireEntry {
+        method: "notifications_receiver_status",
+        kind: WireKind::Request(NOTIFICATIONS_RECEIVER_STATUS),
+    },
+    WireEntry {
+        method: "notifications_replace_receiver",
+        kind: WireKind::Request(NOTIFICATIONS_REPLACE_RECEIVER),
+    },
+    WireEntry {
+        method: "notifications_disable_receiver",
+        kind: WireKind::Request(NOTIFICATIONS_DISABLE_RECEIVER),
+    },
+    WireEntry {
+        method: "notifications_record_receipt",
+        kind: WireKind::Request(NOTIFICATIONS_RECORD_RECEIPT),
+    },
+    WireEntry {
+        method: "notifications_receiver_events",
+        kind: WireKind::Request(NOTIFICATIONS_RECEIVER_EVENTS),
+    },
+    WireEntry {
+        method: "notifications_acknowledge_receiver_event",
+        kind: WireKind::Request(NOTIFICATIONS_ACKNOWLEDGE_RECEIVER_EVENT),
+    },
+    WireEntry {
+        method: "notifications_activation_events",
+        kind: WireKind::Request(NOTIFICATIONS_ACTIVATION_EVENTS),
+    },
+    WireEntry {
+        method: "notifications_acknowledge_activation",
+        kind: WireKind::Request(NOTIFICATIONS_ACKNOWLEDGE_ACTIVATION),
     },
     WireEntry {
         method: "payment_balance_subscribe",
@@ -1397,5 +1519,33 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "profile_present_own",
         kind: WireKind::Request(PROFILE_PRESENT_OWN),
+    },
+    WireEntry {
+        method: "jam_peer_transport_dial",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_DIAL),
+    },
+    WireEntry {
+        method: "jam_peer_transport_open",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_OPEN),
+    },
+    WireEntry {
+        method: "jam_peer_transport_send",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_SEND),
+    },
+    WireEntry {
+        method: "jam_peer_transport_recv",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_RECV),
+    },
+    WireEntry {
+        method: "jam_peer_transport_reset",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_RESET),
+    },
+    WireEntry {
+        method: "jam_peer_transport_close",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_CLOSE),
+    },
+    WireEntry {
+        method: "jam_peer_transport_events",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_EVENTS),
     },
 ];
