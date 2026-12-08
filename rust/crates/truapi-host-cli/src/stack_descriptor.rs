@@ -8,13 +8,16 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::Url;
-use trinity_stack::{Descriptor, Fetched, Pointer, accept};
+use trinity_stack::{Chain, Descriptor, Fetched, Pointer, accept};
+use truapi::platform::{Pinned, ReservedValuesPolicy, StackFetchResponse};
 
-/// A local file has no URL of its own; the pointer only carries the key to check.
+/// A local file has no URL of its own; the pointer only carries the key to check. Every local
+/// file is read under it, so its `stack_id` does not tell one file's stack from another's.
 const LOCAL_FILE_URL: &str = "https://local-file.invalid/";
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
-/// The largest descriptor `fetch` reads; a descriptor is a few kilobytes.
-const MAX_DESCRIPTOR_BYTES: usize = 1024 * 1024;
+/// The largest body `fetch` reads. A descriptor is a few kilobytes, and the
+/// largest light spec, a relay's with its checkpoint, is under 300 KiB.
+pub const MAX_FETCH_BYTES: usize = 1024 * 1024;
 
 pub fn refused(error: trinity_stack::Error) -> anyhow::Error {
 	anyhow!("refused ({}): {error}", error.code())
@@ -53,20 +56,41 @@ pub async fn read_stack(stack: &str, key: Option<&str>) -> Result<(Pointer, Vec<
 	}
 }
 
-/// The descriptor a `--stack` value points to: a link or a URL, fetched and checked against the
-/// key a link carries, or a local descriptor file, signed or not. Fails when it is unreachable,
-/// breaks a rule or is past `expiresAt`; warns when it is past `validUntil`.
-pub async fn load_descriptor(stack: &str) -> Result<Descriptor> {
-	let (pointer, bytes) = read_stack(stack, None).await?;
+/// The descriptor in the local file at `path`, signed or not, with no key checked. Fails when it
+/// cannot be read, breaks a rule or is past `expiresAt`; warns when it is past `validUntil`.
+pub async fn read_local_descriptor(path: &str) -> Result<Descriptor> {
+	let (pointer, bytes) = read_stack(path, None).await?;
 	let accepted = accept(&pointer, None, Fetched::Document(&bytes), unix_now() as i64)
-		.map_err(|error| anyhow!("stack {stack} is {}", refused(error)))?;
+		.map_err(|error| anyhow!("stack {path} is {}", refused(error)))?;
 	if accepted.expired {
-		bail!("stack {stack} is past expiresAt");
+		bail!("stack {path} is past expiresAt");
 	}
 	if accepted.stale {
-		tracing::warn!("stack {stack} is past validUntil; its operator should republish");
+		tracing::warn!("stack {path} is past validUntil; its operator should republish");
 	}
 	Ok(accepted.stack.descriptor)
+}
+
+/// The id of the stack in the local file at `path`: `file:` and its canonical path, so a file that
+/// moves becomes another stack.
+///
+/// Refuses a path that is not a regular file, such as a pipe, since one path can carry any
+/// descriptor.
+pub fn local_file_id(path: &str) -> Result<String> {
+	let metadata = fs::metadata(path).with_context(|| format!("cannot read {path}"))?;
+	if !metadata.is_file() {
+		bail!(
+			"{path} is not a regular file, so it cannot name a stack; save the descriptor to a \
+			 file and give its path"
+		);
+	}
+	let canonical = fs::canonicalize(path).map_err(|error| {
+		anyhow!(
+			"cannot resolve the canonical path of {path}, which names the stack ({error}); save \
+			 the descriptor to a file and give its path"
+		)
+	})?;
+	Ok(format!("file:{}", canonical.display()))
 }
 
 /// One value for each chain role a host routes.
@@ -101,12 +125,23 @@ impl<T> Roles<T> {
 	}
 }
 
-/// Whether `stack` and `other` agree in every field the CLI or the core reads:
-/// `id`, which is the product namespace, the TLD, `generation`, the `dub`
-/// service, `dotns.popController`, `contracts`, and the genesis hash and full
-/// `rpc` list of People, Asset Hub and Bulletin. The full lists are compared
-/// because the Polkadot fork check contacts every node the reference lists for
-/// a chain.
+/// The chains of `descriptor` the light client runs: the relay, then People,
+/// Asset Hub and Bulletin. One the descriptor does not have is left out.
+pub fn light_client_chains(descriptor: &Descriptor) -> impl Iterator<Item = &Chain> {
+	let roles = ROLE_NAMES.iter().filter_map(|role| descriptor.chain(role));
+	descriptor.relay().into_iter().chain(roles)
+}
+
+/// Whether `stack` and `other` agree in every field the CLI or the core reads
+/// apart from the light specs: `id`, which is the product namespace, the TLD,
+/// `generation`, the `dub` service, `dotns.popController`, `contracts`, and the
+/// genesis hash and full `rpc` list of People, Asset Hub and Bulletin. The full
+/// lists are compared because the Polkadot fork check contacts every node the
+/// reference lists for a chain. A light spec is left out because a relay's
+/// rotates with every fresh checkpoint and the light client fetches the one
+/// the descriptor names itself. So are the other fields the core pins for a
+/// stack its build allows reserved values, such as `assets` and `coinage`,
+/// which [`bundles_same`] compares.
 pub fn reads_same(stack: &Descriptor, other: &Descriptor) -> bool {
 	fn role_chain<'a>(descriptor: &'a Descriptor, role: &str) -> Option<([u8; 32], &'a [String])> {
 		descriptor.chain(role).map(|chain| (chain.genesis(), chain.rpc.as_slice()))
@@ -120,10 +155,26 @@ pub fn reads_same(stack: &Descriptor, other: &Descriptor) -> bool {
 		ROLE_NAMES.iter().all(|role| role_chain(stack, role) == role_chain(other, role))
 }
 
+/// Whether a bundled copy of `stack` can stay in place of `other`: they
+/// [read the same](reads_same), name the same `lightSpec.sha256` for the
+/// relay, People, Asset Hub and Bulletin, whose specs the binary ships, and
+/// agree in every field the core's [`Pinned`] pins for a stack its build
+/// allows reserved values. Which builds allow that is up to each host, so
+/// every stack is compared as if pinned: a build that bundles a copy older in
+/// a pinned field would refuse every published copy that has the change.
+pub fn bundles_same(stack: &Descriptor, other: &Descriptor) -> bool {
+	fn light_specs(descriptor: &Descriptor) -> impl Iterator<Item = Option<&str>> {
+		light_client_chains(descriptor)
+			.map(|chain| chain.light_spec.as_ref().map(|spec| spec.sha256.as_str()))
+	}
+	reads_same(stack, other) &&
+		light_specs(stack).eq(light_specs(other)) &&
+		Pinned::new(stack).refuse_change(other, &ReservedValuesPolicy::ALLOWED).is_ok()
+}
+
 /// Why `fetched` cannot replace `stored`, the copy a stack already runs on:
 /// a change to the TLD, which every account derives under, or to the `id`,
-/// the namespace every session and account is stored under. `None` when both
-/// stay.
+/// which the CLI names the network by. `None` when both stay.
 pub fn describe_pin_change(stored: &Descriptor, fetched: &Descriptor) -> Option<String> {
 	if fetched.tld != stored.tld {
 		Some(format!(
@@ -132,8 +183,7 @@ pub fn describe_pin_change(stored: &Descriptor, fetched: &Descriptor) -> Option<
 		))
 	} else if fetched.id != stored.id {
 		Some(format!(
-			"changes the id from {} to {}, which moves every session and account to another \
-			 namespace",
+			"changes the id from {} to {}, which the CLI names the network by",
 			stored.id, fetched.id
 		))
 	} else {
@@ -144,54 +194,76 @@ pub fn describe_pin_change(stored: &Descriptor, fetched: &Descriptor) -> Option<
 /// Why a descriptor URL served no descriptor.
 #[derive(derive_more::Display)]
 pub enum FetchError {
-	/// The server returned a status other than 2xx.
+	/// No answer, an error status or a redirect.
 	#[display("{_0}")]
-	Http(String),
-	/// No answer, or a body that cannot be a descriptor.
-	#[display("{_0}")]
-	Transport(String),
+	Failed(String),
+	/// The body is larger than the fetch reads.
+	#[display("larger than {_0} bytes")]
+	TooLarge(usize),
 }
 
-/// The bytes a descriptor URL serves, or why it is unreachable. Redirects are refused: the URL
-/// rules hold for the URL the pointer names, and a redirect could lead to plain http.
+/// The bytes a descriptor or light spec URL serves, or why it is unreachable. Redirects are
+/// refused: the URL rules hold for the URL the pointer names, and a redirect could lead to plain
+/// http.
 pub async fn fetch(url: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> {
-	let transport = |error: reqwest::Error| FetchError::Transport(error.to_string());
+	match fetch_if_changed(url, timeout, None, MAX_FETCH_BYTES).await? {
+		StackFetchResponse::Document { bytes, .. } => Ok(bytes),
+		StackFetchResponse::NotModified => {
+			unreachable!("a fetch without If-None-Match is never answered 304")
+		},
+	}
+}
+
+/// [`fetch`], sending `if_none_match` as `If-None-Match` when it is given and reading at most
+/// `max_bytes`.
+pub async fn fetch_if_changed(
+	url: &str,
+	timeout: Duration,
+	if_none_match: Option<&str>,
+	max_bytes: usize,
+) -> Result<StackFetchResponse, FetchError> {
+	let failed = |error: reqwest::Error| FetchError::Failed(error.to_string());
 	let client = reqwest::Client::builder()
 		.timeout(timeout)
 		.redirect(reqwest::redirect::Policy::none())
 		.build()
-		.map_err(transport)?;
-	let response = client.get(url).send().await.map_err(|error| match error.is_timeout() {
-		true => FetchError::Transport(format!("no answer within {}s", timeout.as_secs())),
-		false => transport(error),
+		.map_err(failed)?;
+	let mut request = client.get(url);
+	if let Some(etag) = if_none_match {
+		request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+	}
+	let response = request.send().await.map_err(|error| match error.is_timeout() {
+		true => FetchError::Failed(format!("no answer within {}s", timeout.as_secs())),
+		false => failed(error),
 	})?;
 	let status = response.status();
+	if status == reqwest::StatusCode::NOT_MODIFIED && if_none_match.is_some() {
+		return Ok(StackFetchResponse::NotModified);
+	}
 	if status.is_redirection() {
 		let location = response.headers().get(reqwest::header::LOCATION);
 		let location = location.and_then(|value| value.to_str().ok()).unwrap_or("nowhere");
-		return Err(FetchError::Http(format!(
+		return Err(FetchError::Failed(format!(
 			"HTTP {status} to {location}; redirects are not followed"
 		)));
 	}
 	if !status.is_success() {
-		return Err(FetchError::Http(format!("HTTP {status}")));
+		return Err(FetchError::Failed(format!("HTTP {status}")));
 	}
-	let too_large = || FetchError::Transport(format!("larger than {MAX_DESCRIPTOR_BYTES} bytes"));
-	if response
-		.content_length()
-		.is_some_and(|length| length > MAX_DESCRIPTOR_BYTES as u64)
-	{
-		return Err(too_large());
+	if response.content_length().is_some_and(|length| length > max_bytes as u64) {
+		return Err(FetchError::TooLarge(max_bytes));
 	}
+	let etag = response.headers().get(reqwest::header::ETAG);
+	let etag = etag.and_then(|value| value.to_str().ok()).map(str::to_owned);
 	let mut response = response;
-	let mut body = Vec::new();
-	while let Some(chunk) = response.chunk().await.map_err(transport)? {
-		body.extend_from_slice(&chunk);
-		if body.len() > MAX_DESCRIPTOR_BYTES {
-			return Err(too_large());
+	let mut bytes = Vec::new();
+	while let Some(chunk) = response.chunk().await.map_err(failed)? {
+		bytes.extend_from_slice(&chunk);
+		if bytes.len() > max_bytes {
+			return Err(FetchError::TooLarge(max_bytes));
 		}
 	}
-	Ok(body)
+	Ok(StackFetchResponse::Document { bytes, etag })
 }
 
 /// Seconds since the Unix epoch, or 0 when the clock is before it.

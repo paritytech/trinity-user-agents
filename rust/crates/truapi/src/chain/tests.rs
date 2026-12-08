@@ -30,7 +30,9 @@ mod evm_contract_caller;
 mod live_extrinsic_builder;
 mod live_storage_watch;
 
-pub use live_storage_watch::{live_asset_hub, live_asset_hub_genesis, tokio_spawner};
+pub use live_storage_watch::{
+	bundled_paseo_next_v2, live_asset_hub, live_asset_hub_genesis, live_chains, tokio_spawner,
+};
 mod watched_storage;
 
 const GENESIS: H256 = H256([0xab; 32]);
@@ -75,7 +77,7 @@ impl Node {
 	pub fn new(finalized: u64, best: u64) -> Self {
 		let mut headers: Vec<SubstrateHeader<H256>> = Vec::new();
 		for number in 0..=best {
-			let parent_hash = headers.last().map(header_hash).unwrap_or_default();
+			let parent_hash = headers.last().map_or_default(header_hash);
 			headers.push(header(number, parent_hash));
 		}
 		Self {
@@ -154,7 +156,9 @@ impl Node {
 		json!({"block": at, "changes": changes})
 	}
 
-	fn respond(&mut self, request: &str) -> Vec<String> {
+	/// The frames the node answers one JSON-RPC request frame with: the
+	/// response, followed by the notifications it starts.
+	pub fn respond(&mut self, request: &str) -> Vec<String> {
 		let request: Value = serde_json::from_str(request).unwrap();
 		let id = request["id"].clone();
 		let params = &request["params"];

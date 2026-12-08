@@ -87,25 +87,24 @@ pub trait HostCallbacks: Send + Sync {
 		request: latest::HostDevicePermissionRequest,
 	) -> Result<DevicePermissionStatus, HostRejection>;
 
-	/// Uncover (`true`) or cover (`false`) the face under this execution's
+	/// Cover (`true`) or uncover (`false`) the card under this execution's
 	/// page.
 	///
 	/// Answer `NotPresented` when the execution is not under its card and
 	/// `UserMoving` while the user moves the card.
-	async fn set_expanded_card_face_shown(
+	async fn set_expanded_card_covered(
 		&self,
-		shown: bool,
-	) -> Result<crate::platform::ExpandedCardFaceOutcome, HostRejection>;
+		covered: bool,
+	) -> Result<crate::platform::ExpandedCardCoverOutcome, HostRejection>;
 
-	/// Turn this execution's expanded card so its back (`true`) or its front
-	/// (`false`) is up.
+	/// Turn this execution's expanded card so `side` is up.
 	///
 	/// Answer `NoBack` when asked for a back the card does not have to show,
-	/// and `NotPresented` and `UserMoving` as for the face. Return without
+	/// and `NotPresented` and `UserMoving` as for covering. Return without
 	/// waiting for the animation to finish.
-	async fn set_expanded_card_back_shown(
+	async fn turn_expanded_card(
 		&self,
-		shown: bool,
+		side: latest::PocketCardSide,
 	) -> Result<crate::platform::ExpandedCardTurnOutcome, HostRejection>;
 
 	/// Prompt the user for a remote permission `product` requested.
@@ -185,21 +184,10 @@ pub trait HostCallbacks: Send + Sync {
 		&self,
 	) -> Result<crate::platform::ExtensionVersionMap, HostRejection>;
 
-	/// Request a product worker transition. `Start` means the host runs the
-	/// worker now; `Stop` means it is no longer needed and may stop. Every
-	/// transition arrives here, in ledger order: the ones the host asks for
-	/// through [`NativeTrUApiHostRuntime::acquire_worker`] and
-	/// [`NativeTrUApiHostRuntime::release_worker`], and the ones the core
-	/// causes on a product's behalf, such as an open render stream.
+	/// Report a product's first claim (`Start`) or final release (`Stop`) in ledger order.
 	///
-	/// Demand is runtime-wide, so this is invoked only on the callbacks the
-	/// runtime was built with, never on the per-execution callbacks passed to
-	/// [`NativeTrUApiHostRuntime::open_product_execution`]. Can arrive on any
-	/// thread, including synchronously on the calling thread during
-	/// [`NativeTrUApiHostRuntime::acquire_worker`] and
-	/// [`NativeTrUApiHostRuntime::release_worker`], often the caller's own
-	/// thread and re-entrantly: hand the transition off rather than blocking
-	/// on another thread from inside it.
+	/// The callback belongs to the host runtime and can run synchronously on the thread that
+	/// acquires or releases a claim. Dispatch work to the appropriate thread without blocking.
 	fn request_worker_transition(&self, product_id: ProductId, transition: WorkerTransition);
 
 	/// The product's worker crashed `crashes` times in a row while it was
@@ -293,17 +281,6 @@ pub trait HostCallbacks: Send + Sync {
 		&self,
 		product_id: ProductId,
 	) -> Result<(), truapi::v01::HostLocalStorageReadError>;
-
-	/// Record a pending operation, whose id keeps the product's worker alive
-	/// until it ends.
-	async fn begin_operation(
-		&self,
-		product_id: ProductId,
-		label: String,
-	) -> Result<u32, HostRejection>;
-	/// End a pending operation. Idempotent: an unknown or already-ended id
-	/// succeeds, so a retry after an ambiguous failure is safe.
-	async fn end_operation(&self, product_id: ProductId, id: u32) -> Result<(), HostRejection>;
 }
 
 /// Native Chat storage and UI adapter. Hosts that support the Chat modality
@@ -318,12 +295,29 @@ pub trait NativeChatCallbacks: Send + Sync {
 	/// the core resolved for the room, and every later call names the room with
 	/// it: the id that the core derived, or, for a product built against the
 	/// earlier client, the id that the product gave.
+	///
+	/// A room id is unique only among the rooms of one product, so the host
+	/// keeps each room under the product and the id. A product built against
+	/// the earlier client chooses its room ids freely. The host never changes a
+	/// room that this product does not host: a room of another product with
+	/// the same id, or a room that this product takes part in as a bot.
+	///
+	/// The icon is an image that the core accepted, or `None` for no icon. The
+	/// icon of a product built against the earlier client is an inline PNG,
+	/// JPEG or WebP image or `None`.
+	///
+	/// In the same step the host keeps `config` for the room across restarts,
+	/// for a new room and for a room that exists. A change of `product_source`
+	/// discards the stored messages or the cached pages of the room, and its
+	/// preview. A host that cannot keep `config` refuses it with `Unknown`
+	/// before it creates or changes anything.
 	async fn create_room(
 		&self,
 		room_id: String,
 		name: String,
-		icon: String,
-	) -> Result<latest::ChatRoomRegistrationStatus, HostRejection>;
+		icon: Option<latest::ImageSource>,
+		config: latest::ChatRoomConfig,
+	) -> Result<latest::ChatRoomRegistrationStatus, latest::HostChatCreateRoomError>;
 
 	/// Register or resolve a native product Chat bot.
 	async fn register_bot(
@@ -362,6 +356,56 @@ pub trait NativeChatCallbacks: Send + Sync {
 
 	/// Return the current product-scoped native Chat room list.
 	async fn list_rooms(&self) -> Result<Vec<latest::ChatRoom>, HostRejection>;
+
+	/// Return how the product takes part in one room.
+	///
+	/// That is a room that the product never created, a room that it takes
+	/// part in as a bot, or a room that it hosts with the configuration of its
+	/// last `create_room`. The core reads it once before each change to a
+	/// room. The host looks the room up among the rooms of this product only.
+	/// A host that cannot read its rooms returns a rejection, not
+	/// [`ChatRoomState::Unknown`].
+	///
+	/// [`ChatRoomState::Unknown`]: crate::platform::ChatRoomState::Unknown
+	async fn room(&self, room_id: String) -> Result<crate::platform::ChatRoomState, HostRejection>;
+
+	/// Replace the name, description, icon and empty-room text of a room. The
+	/// icon change keeps, removes or replaces the icon. A host that
+	/// does not serve it answers `Unsupported`.
+	async fn set_room_metadata(
+		&self,
+		room_id: String,
+		metadata: latest::ChatRoomMetadata,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+
+	/// Replace how a room shows in the chat list. A host that does not serve it
+	/// answers `Unsupported`.
+	async fn set_room_preview(
+		&self,
+		room_id: String,
+		preview: latest::ChatRoomPreview,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+
+	/// Delete a room with its messages, cache and declarations, and close its
+	/// screen. A room that does not exist is not an error. The core has not
+	/// checked that this product created the room, so the host deletes only a
+	/// room that this product hosts, and does nothing for any other id. A host
+	/// that does not serve it answers `Unsupported`.
+	async fn delete_room(
+		&self,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+
+	/// Apply one change to the messages of a room. With `persist` the host
+	/// stores the change; without it the host applies it only to an open room
+	/// screen and the chat list preview. A host that does not serve it answers
+	/// `Unsupported`. A rejection reaches the product as `HostFailure`.
+	async fn update_feed(
+		&self,
+		room_id: String,
+		update: latest::ChatFeedUpdate,
+		persist: bool,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
 }
 
 /// Native game-reminder adapter. Hosts that can hold reminders pass an
@@ -377,7 +421,14 @@ pub trait NativeChatCallbacks: Send + Sync {
 pub trait NativeGameCallbacks: Send + Sync {
 	/// Hold `starts_at` (Unix milliseconds, UTC) as this product's reminder,
 	/// replacing any it holds.
-	async fn schedule_reminder(&self, starts_at: u64) -> Result<(), HostRejection>;
+	///
+	/// Answers what the OS said about each permission the host consulted. A
+	/// refusal rejects with a reason that names it and drops the reminder this
+	/// product held.
+	async fn schedule_reminder(
+		&self,
+		starts_at: u64,
+	) -> Result<latest::HostRemindNextGameResponse, HostRejection>;
 
 	/// Drop this product's reminder. Idempotent.
 	async fn cancel_reminder(&self) -> Result<(), HostRejection>;
@@ -387,25 +438,15 @@ pub trait NativeGameCallbacks: Send + Sync {
 /// implementation to [`NativeTrUApiHostRuntime::set_contacts_callbacks`]; one
 /// without leaves `contacts.pick` answering `Unsupported`.
 ///
-/// The lookup and the usernames run inline, because each is a store read the
-/// host already has in hand. Presenting the picker is async, because it is the
-/// user.
+/// The usernames run inline, because they are a store read the host already
+/// has in hand. Presenting the picker is async, because it is the user.
 ///
-/// No account reaches a product, and the accounts on the list never reach the
-/// core: it asks only about the handles a transaction names, and the picker
-/// returns the one person the user chose. Usernames reach the core only
-/// through [`Self::contact_usernames`], for the game product.
+/// No account reaches a product: the picker returns the one person the user
+/// chose. Usernames reach the core only through [`Self::contact_usernames`],
+/// for the game product.
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeContactsCallbacks: Send + Sync {
-	/// Resolve `lookup.handles` to the contacts they name: one entry per
-	/// handle, in order, `None` where no current, unblocked contact hashes to
-	/// it. See [`crate::platform::HostContactLookup`] for the hash.
-	fn contacts(
-		&self,
-		lookup: crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, HostRejection>;
-
 	/// Present the picker on behalf of `product_id` and report what the user
 	/// did. A host with no contacts answers `NoContacts`
 	/// instead of drawing an empty overlay.
@@ -556,7 +597,10 @@ pub trait NativeFundingCallbacks: Send + Sync {
 	/// Show the funding overlay for session `intent`, which `product_id`
 	/// opened, or the host itself when `None`, on the screen `direction`
 	/// names, and report whether the user started or dismissed it. `amount`
-	/// is a decimal string of CASH units.
+	/// is a decimal string of CASH units. A `cancel_funding` while the
+	/// overlay is up drops this call, which cancels the Swift `Task` or the
+	/// Kotlin coroutine running it: take the overlay down on cancellation
+	/// (`withTaskCancellationHandler`, `invokeOnCancellation`).
 	async fn present_funding(
 		&self,
 		product_id: Option<ProductId>,

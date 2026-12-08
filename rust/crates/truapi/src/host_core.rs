@@ -22,7 +22,8 @@ use crate::platform::{
 	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
 	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
-	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, TopUpPlatform,
+	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, Stack,
+	TopUpPlatform,
 };
 use futures::{
 	StreamExt,
@@ -31,7 +32,10 @@ use futures::{
 use parity_scale_codec::{Decode, Encode};
 use thiserror::Error;
 use tracing::{instrument, warn};
-use truapi::{latest, v01, versioned::FromLatest};
+use truapi::{
+	latest, v01,
+	versioned::{FromLatest, IntoLatest},
+};
 
 use crate::{
 	Spawner,
@@ -301,18 +305,33 @@ impl<Role> HostRuntime<Role> {
 		self.services.install_contacts_platform(platform)
 	}
 
-	/// Tell the core the host's contacts changed, so no handle resolves from
-	/// what it cached before. Call it whenever a contact is removed or blocked;
-	/// the next transaction naming a contact reads the list again.
-	#[instrument(skip_all, fields(runtime.method = "host_runtime.notify_contacts_changed"))]
-	pub fn notify_contacts_changed(&self) {
-		self.services.contact_handle_cache.clear();
+	/// The stack this host runs.
+	pub fn stack(&self) -> &Stack {
+		self.services.stack()
+	}
+
+	/// Whether `product_id` gets every `RemotePermission` without a prompt:
+	/// a privileged product under an id the stack serves, or a funding
+	/// provider the host lists, for as long as it lists it.
+	pub fn has_trusted_remote_permissions(&self, product_id: &ProductId) -> bool {
+		self.services.has_trusted_remote_permissions(product_id)
 	}
 
 	/// Reference counts per product worker, shared by every connection of
 	/// this host.
 	pub fn worker_ledger(&self) -> &WorkerLedger {
 		&self.services.worker_ledger
+	}
+
+	/// Hold the product's worker until this reference is dropped.
+	///
+	/// The first reference requests startup and the last release requests a stop.
+	/// A product the stack does not serve is logged and gets no hold, since its
+	/// worker can never open.
+	pub fn hold_worker(&self, product_id: &ProductId) -> Option<crate::WorkerHold> {
+		crate::WorkerHold::acquire(&self.services, product_id)
+			.inspect_err(|error| tracing::warn!(%error, "worker reference for an unserved product"))
+			.ok()
 	}
 
 	/// Report that the product's worker stopped without being asked to:
@@ -426,6 +445,10 @@ impl<Role: HostRole> HostRuntime<Role> {
 	/// A device capability also resolves the host application's OS gate, so an
 	/// OS refusal reads as `Denied` whatever is stored. Remote,
 	/// identity-disclosure and account-access decisions have no OS gate.
+	///
+	/// Fails for a `dot` name on a stack with another TLD, as the product or
+	/// in the request, as the two calls below do: the stack keeps that
+	/// product's statuses under its own id.
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.permission_authorization_status", product_id = %product_id))]
 	pub async fn permission_authorization_status(
 		&self,
@@ -533,8 +556,10 @@ impl HostRuntime<PairingHost> {
 	/// product storage, while preserving the active session and unrelated
 	/// products.
 	///
-	/// Stop the product's executions first: a value a running execution
-	/// writes after the clear is kept.
+	/// Clears what is kept under exactly `product_id`, whether or not the
+	/// stack serves it, so a host can drop what an id it no longer runs left
+	/// behind. Stop the product's executions first: a value a running
+	/// execution writes after the clear is kept.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.clear_product_state", %product_id))]
 	pub async fn clear_product_state(
 		&self,
@@ -575,6 +600,9 @@ impl HostRuntime<PairingHost> {
 
 	/// Resolve `product_id`'s hard-subtree public key from the cache, the
 	/// persisted slot, or the Account Holder. `timeout_ms` bounds that wait.
+	///
+	/// `None` while signed out, answered before any other check. Fails for a
+	/// product the stack does not serve, whatever subtree was kept for it.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.product_subtree_public_key"))]
 	pub async fn product_subtree_public_key(
 		&self,
@@ -618,8 +646,9 @@ impl HostRuntime<PairingHost> {
 	/// Activate a canonical session blob supplied by an external encrypted
 	/// session owner without writing the blob to core storage.
 	///
-	/// Success means decoding, username resolution, replacement fencing, and
-	/// connected-session installation have completed.
+	/// Success means decoding, replacement fencing, and connected-session
+	/// installation have completed. The session's usernames are looked up
+	/// afterwards.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_external_session"))]
 	pub async fn activate_external_session(&self, blob: &[u8]) -> Result<(), v01::GenericError> {
 		self.role.session().activate_external_session(blob).await.map_err(Into::into)
@@ -627,9 +656,10 @@ impl HostRuntime<PairingHost> {
 
 	/// Await restoration of the persisted auth-session blob.
 	///
-	/// Success means decoding, username resolution, stale-read fencing, and
-	/// connected-session installation have completed, so product frames may
-	/// immediately use the restored authority session.
+	/// Success means decoding, stale-read fencing, and connected-session
+	/// installation have completed, so product frames may immediately use the
+	/// restored authority session. The session's usernames are looked up
+	/// afterwards.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_stored_session"))]
 	pub async fn activate_stored_session(&self) -> Result<(), v01::GenericError> {
 		self.role.session().activate_stored_session().await.map_err(Into::into)
@@ -676,7 +706,8 @@ impl HostRuntime<SigningHost> {
 	}
 
 	/// The product's hard-subtree public key, derived from the active session
-	/// root, or `None` while no session is active.
+	/// root, or `None` while no session is active, answered before any other
+	/// check. Fails for a product the stack does not serve.
 	///
 	/// A signing host holds the root, so it answers this locally where a
 	/// pairing host has to ask the Account Holder.
@@ -904,9 +935,11 @@ impl HostRuntime<SigningHost> {
 		Ok(self.services.acknowledge_funding_session(intent).await?)
 	}
 
-	/// Cancel funding session `intent` at the user's request, and say what
-	/// that did: it ended, its provider was asked, a cancel is already with
-	/// the provider, or it is too late because the balance was credited.
+	/// Cancel funding session `intent` at the user's request, whatever it
+	/// went through so far, and say what that did: it ended, including one
+	/// whose overlay was up and closes, its provider was asked, a cancel is
+	/// already with the provider, it is too late because the balance was
+	/// credited, or there is nothing to cancel.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.cancel_funding"))]
 	pub async fn cancel_funding(
 		&self,
@@ -1058,7 +1091,9 @@ impl HostRuntime<SigningHost> {
 		};
 		start_materials(&self.services, db.clone());
 		let signer = Arc::new(Arc::downgrade(&self.role));
-		let Some(engine) = start_durable_engine(&self.services, db.clone(), signer) else {
+		let claim_builder = Arc::new(Arc::downgrade(&self.role));
+		let Some(engine) = start_durable_engine(&self.services, db.clone(), signer, claim_builder)
+		else {
 			return;
 		};
 		self.start_nft_purses(db, engine);
@@ -1144,6 +1179,8 @@ impl HostRuntime<SigningHost> {
 		let keys = Arc::new(signing_host.clone());
 		let secrets = Arc::new(signing_host);
 		let imported = crate::nft::ImportedSecretStore::new(encrypted);
+		let budget = scarcity_move_budget(&self.services);
+		let claims = crate::pgas_claims::PgasClaims::new(durable.clone());
 		let deps = crate::nft::NftLedgerDeps {
 			db,
 			installation,
@@ -1152,6 +1189,8 @@ impl HostRuntime<SigningHost> {
 			secrets,
 			imported,
 			recovery,
+			budget,
+			claims,
 		};
 		Some(crate::nft::NftLedger::new(deps))
 	}
@@ -1266,10 +1305,14 @@ impl HostRuntime<SigningHost> {
 	/// clear the values it wrote to product storage, while preserving
 	/// unrelated products.
 	///
-	/// Stop the product's executions first: a value a running execution
-	/// writes after the clear is kept.
+	/// Clears what is kept under exactly `product_id`, whether or not the
+	/// stack serves it. Stop the product's executions first: a value a
+	/// running execution writes after the clear is kept.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.clear_product_state", %product_id))]
-	pub async fn clear_product_state(&self, product_id: &ProductId) -> Result<(), v01::GenericError> {
+	pub async fn clear_product_state(
+		&self,
+		product_id: &ProductId,
+	) -> Result<(), v01::GenericError> {
 		self.role.clear_product_state(product_id);
 		self.services
 			.platform
@@ -1414,31 +1457,34 @@ fn materials(services: &Arc<RuntimeServices>, db: crate::store::Db) -> crate::ma
 	crate::materials::Materials::new(db, Arc::new(bulletin), timer, services.spawner.clone())
 }
 
-/// Installs the durable transaction engine over `db`, reports its pending
-/// work and starts its submissions. `None` when an engine is already
-/// installed.
+/// Installs the durable transaction engine over `db` and the PGAS claims
+/// registered with it, reports its pending work and starts its submissions.
+/// `None` when an engine is already installed.
 #[cfg(not(target_arch = "wasm32"))]
 fn start_durable_engine(
 	services: &Arc<RuntimeServices>,
 	db: crate::store::Db,
 	signer: Arc<dyn crate::nft::ItemSigner>,
+	claim_builder: Arc<dyn crate::pgas_claims::PgasClaimBuilder>,
 ) -> Option<Arc<crate::durable::DurableTxEngine>> {
-	let engine = durable_engine(services, db, signer);
+	let engine = durable_engine(services, db, signer, claim_builder);
 	if !services.install_durable_engine(engine.clone()) {
 		return None;
 	}
+	services.install_pgas_claims(crate::pgas_claims::PgasClaims::new(engine.clone()));
 	forward_durable_work(services, &engine);
 	Some(engine)
 }
 
 /// The durable transaction engine over `db`, reading and submitting through
-/// the runtime's chain connections. It serves NFT transfers when an Asset Hub
-/// genesis is configured.
+/// the runtime's chain connections. It serves PGAS claims, and NFT transfers
+/// when an Asset Hub genesis is configured.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_engine(
 	services: &RuntimeServices,
 	db: crate::store::Db,
 	signer: Arc<dyn crate::nft::ItemSigner>,
+	claim_builder: Arc<dyn crate::pgas_claims::PgasClaimBuilder>,
 ) -> Arc<crate::durable::DurableTxEngine> {
 	use crate::{
 		durable::{DurableDeps, DurableTxEngine},
@@ -1446,7 +1492,7 @@ fn durable_engine(
 	};
 
 	let chain = Arc::new(services.chain.clone());
-	let registry = durable_registry(services, signer);
+	let registry = durable_registry(services, signer, claim_builder);
 	DurableTxEngine::new(DurableDeps {
 		db,
 		registry,
@@ -1459,17 +1505,23 @@ fn durable_engine(
 	})
 }
 
-/// The domains the durable engine serves: NFT transfers, on the
-/// Asset Hub that runs the Scarcity pallet. They need encrypted storage, which
-/// keeps the secrets of imported item keys.
+/// The domains the durable engine serves, on Asset Hub: PGAS claims that
+/// `claim_builder` builds, and NFT transfers on the Scarcity pallet. NFT
+/// transfers need encrypted storage, which keeps the secrets of imported item
+/// keys.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_registry(
 	services: &RuntimeServices,
 	signer: Arc<dyn crate::nft::ItemSigner>,
+	claim_builder: Arc<dyn crate::pgas_claims::PgasClaimBuilder>,
 ) -> crate::durable::DurableRegistry {
-	use crate::nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers};
+	use crate::{
+		nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers},
+		pgas_claims::with_pgas_claims,
+	};
 
-	let registry = crate::durable::DurableRegistry::new();
+	let genesis = services.asset_hub_chain_genesis_hash().into();
+	let registry = with_pgas_claims(crate::durable::DurableRegistry::new(), genesis, claim_builder);
 	let Some(encrypted) = services.encrypted_storage() else {
 		tracing::warn!("no encrypted storage set, NFT transfers are off");
 		return registry;
@@ -1478,12 +1530,21 @@ fn durable_registry(
 	let deps = ScarcityTransfersDeps {
 		storage: chain.clone(),
 		heads: chain,
-		genesis: services.asset_hub_chain_genesis_hash().into(),
+		genesis,
 		signer,
 		imported: ImportedSecretStore::new(encrypted),
 		extrinsics: services.extrinsics.clone(),
+		budget: scarcity_move_budget(services),
 	};
 	with_scarcity_transfers(registry, deps)
+}
+
+/// Reads the fee-less move budget of the Scarcity pallet on Asset Hub.
+#[cfg(not(target_arch = "wasm32"))]
+fn scarcity_move_budget(services: &RuntimeServices) -> Arc<crate::nft::ScarcityMoveBudget> {
+	let chain = Arc::new(services.chain.clone());
+	let genesis = services.asset_hub_chain_genesis_hash().into();
+	Arc::new(crate::nft::ScarcityMoveBudget::new(chain.clone(), chain, genesis))
 }
 
 /// Starts tracking what NFT item keys hold on Asset Hub, which runs the
@@ -1598,7 +1659,7 @@ impl HostRuntime<SigningHost> {
 		std::time::SystemTime::now()
 			.duration_since(std::time::UNIX_EPOCH)
 			.map(|now| crate::statement_allowance::renewal::next_tick_delay(now.as_secs()))
-			.unwrap_or(std::time::Duration::from_secs(3_600))
+			.unwrap_or(std::time::Duration::from_hours(1))
 	}
 	/// The most recent pass the in-process renewal loop ran.
 	///
@@ -1629,10 +1690,9 @@ pub struct ConnectionAdapters {
 	pub permission_status: Option<Arc<dyn PermissionStatusHost>>,
 	/// SDK and internal network connections must share an execution's one-use grants.
 	pub permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
-	pub chat: Arc<ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
-	pub renderer: Arc<ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>>,
-	pub renderer_failures:
-		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
+	pub chat: Arc<ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
+	pub renderer: Arc<ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
+	pub renderer_failures: Arc<ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -1837,6 +1897,10 @@ pub struct ProductRuntime {
 	disposed: Arc<AtomicBool>,
 	in_flight: Mutex<HashMap<u64, AbortHandle>>,
 	next_dispatch_id: AtomicU64,
+	/// Whether a frame this connection could not decode has been reported
+	/// already. One report says the product's framing is wrong, which is the
+	/// whole of what a second one would say.
+	reported_undecodable_frame: AtomicBool,
 }
 
 /// Host-facing control handle for pushing native events into one concrete
@@ -1854,6 +1918,11 @@ pub struct ProductRuntimeControl {
 const RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES: u8 = 1;
 
 impl ProductRuntimeControl {
+	/// Whether the product connection behind this control has ended.
+	pub fn is_disposed(&self) -> bool {
+		self.disposed.load(Ordering::Acquire)
+	}
+
 	fn connection(&self) -> Result<&ProductConnection, ProductRuntimeError> {
 		if self.disposed.load(Ordering::Acquire) {
 			return Err(ProductRuntimeError::Closed);
@@ -1905,13 +1974,9 @@ impl ProductRuntimeControl {
 		Ok(services.resolve_materials(tree, context, language, float_filterable, failures))
 	}
 
-	/// Ask this connection's product to draw one body, streaming replacement
-	/// trees until the returned subscription is dropped.
+	/// Ask the connected product to draw a body.
 	///
-	/// An open render stream is one reference on the product's worker, held by
-	/// the core for exactly as long as the returned subscription lives. A
-	/// transition it causes reaches the host through the controller installed with
-	/// [`WorkerLedger::install_worker_controller`].
+	/// Each item replaces the current tree. Dropping the subscription stops the render.
 	pub fn render(
 		&self,
 		request: truapi::latest::ProductRendererRenderRequest,
@@ -1920,8 +1985,7 @@ impl ProductRuntimeControl {
 		ProductRuntimeError,
 	> {
 		self.connection()?.renderer_access()?;
-		let reference = self.connection.hold_worker();
-		let back = match &request.context {
+		let mut back = match &request.context {
 			truapi::latest::RenderContext::PocketCardBack { card_id } => {
 				Some((self.connection.clone(), card_id.clone()))
 			},
@@ -1937,31 +2001,15 @@ impl ProductRuntimeControl {
 			transport,
 			request,
 		);
-		// The reference lives in the stream's state, so a subscription dropped
-		// unpolled still releases it. An interrupt ends the stream by contract
-		// and is not polled past, so it releases there rather than waiting for
-		// the caller to drop the handle.
-		let stream = futures::stream::unfold(
-			(stream, Some(reference), back),
-			|(mut stream, reference, mut back)| async move {
-				match stream.next().await? {
-					Ok(
-						truapi::versioned::renderer::ProductRendererRenderItem::V1(mut node) |
-						truapi::versioned::renderer::ProductRendererRenderItem::V2(mut node),
-					) => {
-						node.clear_refused_inline_images();
-						if let Some((connection, card_id)) = back.take() {
-							connection.mark_back_drawn(card_id);
-						}
-						Some((Ok(node), (stream, reference, back)))
-					},
-					Err(interrupt) => Some((
-						Err(crate::interrupt::interrupt_into_latest(interrupt)),
-						(stream, None, None),
-					)),
-				}
-			},
-		);
+		let stream = stream.map(move |item| {
+			let first_back = back.take();
+			let mut node = item.map_err(crate::interrupt::interrupt_into_latest)?.into_latest();
+			node.clear_refused_inline_images();
+			if let Some((connection, card_id)) = first_back {
+				connection.mark_back_drawn(card_id);
+			}
+			Ok(node)
+		});
 		Ok(truapi::Subscription::new(stream))
 	}
 }
@@ -2060,13 +2108,6 @@ impl FundingProviderLink for WorkerFundingLink {
 }
 
 impl ProductRuntime {
-	/// Tell the core the host's contacts changed, so no handle resolves from
-	/// what it cached before. For an embedder that holds only this runtime;
-	/// one holding the host runtime calls it there.
-	pub fn notify_contacts_changed(&self) {
-		self.admin.product_runtime.connection().services().contact_handle_cache.clear();
-	}
-
 	/// Build a product-facing host core around a platform implementation and
 	/// outgoing frame sink.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.from_platform_with_config"))]
@@ -2190,6 +2231,7 @@ impl ProductRuntime {
 			disposed,
 			in_flight: Mutex::new(HashMap::new()),
 			next_dispatch_id: AtomicU64::new(0),
+			reported_undecodable_frame: AtomicBool::new(false),
 		}
 	}
 
@@ -2212,8 +2254,18 @@ impl ProductRuntime {
 			);
 		}
 
-		let message = ProtocolMessage::decode(&mut frame.as_slice())
-			.map_err(|err| ProductRuntimeError::InvalidFrame { reason: err.to_string() })?;
+		let message = ProtocolMessage::decode(&mut frame.as_slice()).map_err(|err| {
+			// The reason goes back to the caller, which is where a device reads
+			// it. What leaves is the length alone, once per connection, so a
+			// product framing every call wrongly costs one event rather than
+			// one per call.
+			if !self.reported_undecodable_frame.swap(true, Ordering::Relaxed) {
+				crate::logging::CoreEvent::new(crate::markers::WIRE_UNDECODABLE_FRAME)
+					.count("frame_len", frame.len() as u64)
+					.emit();
+			}
+			ProductRuntimeError::InvalidFrame { reason: err.to_string() }
+		})?;
 		let Some(message) = self.host_subscriptions.handle_message(message) else {
 			return Ok(());
 		};
@@ -2342,7 +2394,6 @@ impl ProductRuntime {
 		let connection = self.admin.product_runtime.connection();
 		connection.detach_chat();
 		connection.detach_renderer();
-		connection.release_open_operations();
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);
 		}

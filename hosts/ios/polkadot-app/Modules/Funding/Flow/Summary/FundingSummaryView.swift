@@ -6,13 +6,18 @@ import TrUAPIHost
 /// What the chosen provider will charge and pay, before the session is handed
 /// to it.
 struct FundingSummaryView: View {
+    struct Actions {
+        let start: () -> Void
+        let showFees: () -> Void
+        let showCountry: () -> Void
+        let showProviders: () -> Void
+    }
+
     let viewModel: FundingSummaryViewModel
-    let presenter: FundingSummaryPresenterProtocol
+    let actions: Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: viewModel.title, onBack: presenter.back)
-
             VStack(spacing: DSSpacings.small) {
                 headline
                 feesLink
@@ -37,10 +42,11 @@ struct FundingSummaryView: View {
 
             Spacer(minLength: 0)
 
-            DSButton(.Funding.continueAction, expands: true, isLoading: viewModel.isStarting, action: presenter.start)
+            DSButton(.Common.continue, expands: true, isLoading: viewModel.isStarting, action: actions.start)
                 .disabled(!viewModel.hasQuote)
         }
         .fundingScreen()
+        .navigationTitle(viewModel.title)
     }
 }
 
@@ -55,7 +61,7 @@ private extension FundingSummaryView {
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
         } else if viewModel.isQuoting {
-            FundingSkeleton(width: 160, height: 48)
+            SkeletonBar(width: 160, height: 48)
         } else {
             Text(verbatim: "–")
                 .typography(.displayLarge)
@@ -65,7 +71,7 @@ private extension FundingSummaryView {
 
     var feesLink: some View {
         Button {
-            presenter.showFees()
+            actions.showFees()
         } label: {
             HStack(spacing: DSSpacings.extraSmall) {
                 Text(viewModel.feesCaption)
@@ -80,9 +86,9 @@ private extension FundingSummaryView {
     }
 
     var countryRow: some View {
-        FundingValueRow(
+        ValueRow(
             title: String(localized: .Funding.summaryCountry),
-            action: presenter.showCountry,
+            action: actions.showCountry,
             value: {
                 if let country = viewModel.country {
                     HStack(spacing: DSSpacings.extraSmall) {
@@ -101,45 +107,45 @@ private extension FundingSummaryView {
     }
 
     var providerRow: some View {
-        FundingValueRow(
+        ValueRow(
             title: String(localized: .Funding.summaryProvider),
-            action: presenter.showProviders,
+            action: actions.showProviders,
             value: {
                 if let brand = viewModel.provider {
                     HStack(spacing: DSSpacings.extraSmall) {
-                        FundingProviderLogo(brand: brand, size: .s20)
+                        DSAvatar(viewModel: brand.avatar, size: .s20)
                         Text(verbatim: brand.name)
                             .typography(.bodyLargeEmphasized)
                             .foregroundStyle(.fgPrimary)
                     }
                 } else {
-                    FundingSkeleton()
+                    SkeletonBar()
                 }
             }
         )
     }
 
     var payoutRow: some View {
-        FundingValueRow(title: viewModel.payoutTitle) {
+        ValueRow(title: viewModel.payoutTitle) {
             if let payout = viewModel.payout {
                 Text(verbatim: payout)
                     .typography(.bodyLargeEmphasized)
                     .foregroundStyle(.fgPrimary)
             } else {
-                FundingSkeleton()
+                SkeletonBar()
             }
         }
     }
 
     var arrivesRow: some View {
         VStack(alignment: .trailing, spacing: DSSpacings.extraTiny) {
-            FundingValueRow(title: String(localized: .Funding.summaryArrives)) {
+            ValueRow(title: String(localized: .Funding.summaryArrives)) {
                 if let eta = viewModel.eta {
                     Text(verbatim: eta)
                         .typography(.bodyLargeEmphasized)
                         .foregroundStyle(.fgPrimary)
                 } else if viewModel.isQuoting {
-                    FundingSkeleton()
+                    SkeletonBar()
                 } else {
                     Text(verbatim: "–")
                         .foregroundStyle(.fgSecondary)

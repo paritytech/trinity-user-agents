@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import TrUAPIHost
 import UIKit
 
@@ -26,8 +27,6 @@ protocol FundingFlowRouting: AnyObject {
     func showHistory()
     /// Opens a new session in `direction`.
     func startOver(direction: FundingDirection)
-    /// Whether session `entryId`'s flow is on screen.
-    func isShowing(entryId: String) -> Bool
     /// The session's progress: on its open flow, or the session shown again.
     func showProgress(entryId: String)
 }
@@ -36,17 +35,24 @@ protocol FundingFlowRouting: AnyObject {
 final class FundingFlowRouter: FundingFlowRouting {
     private let service: FundingServiceProtocol
     private let environment: FundingOverlayEnvironment
+    private let tracker: FundingFlowTracking
     private let logger: LoggerProtocol
     private var flows: [String: FundingFlowWireframe] = [:]
 
-    init(service: FundingServiceProtocol, environment: FundingOverlayEnvironment, logger: LoggerProtocol) {
+    init(
+        service: FundingServiceProtocol,
+        environment: FundingOverlayEnvironment,
+        tracker: FundingFlowTracking,
+        logger: LoggerProtocol
+    ) {
         self.service = service
         self.environment = environment
+        self.tracker = tracker
         self.logger = logger
     }
 
     func present(_ entry: FundingEntry) {
-        show(entry, on: [.amount])
+        show(entry, on: .amount)
     }
 
     func reopen(entryId: String) {
@@ -57,7 +63,7 @@ final class FundingFlowRouter: FundingFlowRouting {
             if entry.hasEnded {
                 showEnded(entry)
             } else if entry.hasStarted {
-                show(entry, on: resumedScreens(of: entry))
+                show(entry, on: .progress, pushing: screensOverProgress(of: entry))
             }
         }
     }
@@ -80,10 +86,6 @@ final class FundingFlowRouter: FundingFlowRouting {
         }
     }
 
-    func isShowing(entryId: String) -> Bool {
-        flows[entryId]?.navigation?.presentingViewController != nil
-    }
-
     func showProgress(entryId: String) {
         if let flow = flows[entryId] {
             flow.showProgress()
@@ -96,49 +98,56 @@ final class FundingFlowRouter: FundingFlowRouting {
 extension FundingFlowRouter: FundingToastPresentable {}
 
 private extension FundingFlowRouter {
-    func show(_ entry: FundingEntry, on screens: [FundingFlowScreen]) {
-        let context = FundingFlowContext(
+    func show(_ entry: FundingEntry, on root: FundingFlowScreen, pushing pushed: [FundingFlowScreen] = []) {
+        let flowState = FundingFlowState(
             entry: entry,
             cashInfo: environment.cashInfo,
             branding: environment.branding,
             iconLoader: environment.iconLoader
         )
+        flowState.onClose = { [weak self] in
+            self?.flows[entry.id] = nil
+            self?.tracker.flowClosed(entryId: entry.id)
+        }
+        flowState.onHistory = { [weak self] in self?.showHistory() }
+        flowState.onStartOver = { [weak self] direction in self?.startOver(direction: direction) }
         let flow = FundingFlowWireframe(
-            context: context,
+            flowState: flowState,
             service: service,
             environment: environment,
             viewModelFactory: makeViewModelFactory()
         )
-        flow.onClose = { [weak self] in self?.flows[entry.id] = nil }
-        flow.onHistory = { [weak self] in self?.showHistory() }
-        flow.onStartOver = { [weak self] direction in self?.startOver(direction: direction) }
         flows[entry.id] = flow
 
-        if !environment.present(flow.makeSheet(screens)) {
+        guard environment.present(flow.makeSheet(root, pushing: pushed)) else {
             flow.close()
+            return
         }
+        tracker.flowOpened(entryId: entry.id)
     }
 
-    /// A session left running shows its progress, with the crypto deposit
-    /// over it while the funds have not been seen.
-    func resumedScreens(of entry: FundingEntry) -> [FundingFlowScreen] {
+    /// What a session left running shows over its progress: the crypto
+    /// deposit while the funds have not been seen.
+    func screensOverProgress(of entry: FundingEntry) -> [FundingFlowScreen] {
         let paysByDeposit = entry.direction == .in && entry.session?.choice?.rail == .crypto
-        return paysByDeposit && !entry.hasReached(.received) ? [.progress, .deposit] : [.progress]
+        return paysByDeposit && !entry.hasReached(.received) ? [.deposit] : []
     }
 
     /// An ended session, drawn from its summary in the core's history.
     func showEnded(_ entry: FundingEntry) {
         guard let ended = entry.ended else { return }
 
-        let sheet = FundingEndedSheetController(
+        let screen = UIHostingController(rootView: FundingEndedSheetView(
             ended: ended,
             viewModel: makeViewModelFactory().makeEndedViewModel(for: ended),
             branding: environment.branding
-        )
-        sheet.onStartOver = { [weak self, weak sheet] in
+        ))
+        let sheet = AppNavigationController.pageSheet(root: screen, background: .bgSurfaceContainer)
+        screen.rootView.onClose = { [weak sheet] in sheet?.dismissIfPresented {} }
+        screen.rootView.onStartOver = { [weak self, weak sheet] in
             sheet?.dismissIfPresented { self?.startOver(direction: entry.direction) }
         }
-        sheet.onCopy = { [weak self] in self?.showCopied() }
+        screen.rootView.onCopy = { [weak self] in self?.showCopied() }
         if environment.present(sheet) {
             Task { [service] in await service.acknowledge(entry.id) }
         }

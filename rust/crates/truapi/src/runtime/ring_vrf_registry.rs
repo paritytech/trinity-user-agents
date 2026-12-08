@@ -5,7 +5,7 @@ use std::{
 	sync::{Arc, Mutex},
 };
 
-use crate::platform::{CoreStorageKey, Platform, ProductId};
+use crate::platform::{CoreStorageKey, Platform, ProductId, Stack, StackRun};
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{ProductAccountId, RegisteredRingVrfKey, RingLocation, RingVrfKeyDisclosure};
 
@@ -26,9 +26,34 @@ struct RegistrySnapshot {
 	selected_providers: Vec<SelectedProvider>,
 }
 
+impl RegistrySnapshot {
+	/// The snapshot stored in the run `stored_in`, without the rings on the
+	/// chains that are lost in `run`, as [`StackRun::lost_since`] tells.
+	///
+	/// An entry left with no ring is dropped, and an owner that lost a ring is
+	/// no longer listed completely, so its listing is read again.
+	fn without_rings_lost(mut self, stored_in: &StackRun, run: &StackRun) -> Self {
+		let gone = |ring: &RingLocation| run.lost_since(stored_in, ring.chain_id);
+		let incomplete: Vec<_> = self
+			.entries
+			.iter()
+			.filter(|entry| entry.rings.iter().any(&gone))
+			.map(|entry| entry.handle.dot_ns_identifier.clone())
+			.collect();
+		for entry in &mut self.entries {
+			entry.rings.retain(|ring| !gone(ring));
+		}
+		self.entries.retain(|entry| !entry.rings.is_empty());
+		self.complete_owners.retain(|owner| !incomplete.contains(owner));
+		self.selected_providers.retain(|provider| !gone(&provider.ring));
+		self
+	}
+}
+
 /// Shared durable repository used by both account-authority roles.
 pub struct RingVrfRegistryStore {
 	platform: Arc<dyn Platform>,
+	run: StackRun,
 	cache: Mutex<HashMap<[u8; 32], RegistrySnapshot>>,
 	storage_guard: futures::lock::Mutex<()>,
 }
@@ -150,9 +175,13 @@ impl RegistryUpdate<'_> {
 }
 
 impl RingVrfRegistryStore {
-	pub fn new(platform: Arc<dyn Platform>) -> Arc<Self> {
+	/// A registry kept in `platform`'s storage for the host that runs `stack`,
+	/// stored with `stack`'s run. See [`StackRun::lost_since`] for what a wipe
+	/// removes from it.
+	pub fn new(platform: Arc<dyn Platform>, stack: &Stack) -> Arc<Self> {
 		Arc::new(Self {
 			platform,
+			run: stack.run(),
 			cache: Mutex::new(HashMap::new()),
 			storage_guard: futures::lock::Mutex::new(()),
 		})
@@ -313,17 +342,17 @@ impl RingVrfRegistryStore {
 			return Ok(snapshot);
 		}
 		let key = CoreStorageKey::RingVrfRegistry { root_public_key };
-		let snapshot =
-			match self.platform.read_core_storage(key.clone()).await.map_err(storage_error)? {
-				Some(blob) => match decode_snapshot(&blob) {
-					Ok(snapshot) => snapshot,
-					Err(error) => {
-						let _ = self.platform.clear_core_storage(key).await;
-						return Err(error);
-					},
+		let stored = self.platform.read_core_storage(key.clone()).await.map_err(storage_error)?;
+		let snapshot = match stored.as_deref().and_then(StackRun::split_stamped) {
+			Some((stored_in, value)) => match decode_snapshot(value) {
+				Ok(snapshot) => snapshot.without_rings_lost(&stored_in, &self.run),
+				Err(error) => {
+					let _ = self.platform.clear_core_storage(key).await;
+					return Err(error);
 				},
-				None => RegistrySnapshot::default(),
-			};
+			},
+			None => RegistrySnapshot::default(),
+		};
 		self.cache
 			.lock()
 			.expect("ring-VRF registry cache mutex poisoned")
@@ -349,7 +378,7 @@ impl RingVrfRegistryStore {
 		self.platform
 			.write_core_storage(
 				CoreStorageKey::RingVrfRegistry { root_public_key },
-				snapshot.encode(),
+				self.run.stamp(&snapshot.encode()),
 			)
 			.await
 			.map_err(storage_error)?;

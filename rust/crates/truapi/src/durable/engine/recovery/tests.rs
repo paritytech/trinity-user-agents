@@ -16,7 +16,7 @@ use crate::{
 		policy::Preparation,
 		testing::{
 			DeferredTxHarness, FakeChain, GENESIS, ScriptedPolicy, ServesTestDomains,
-			answer_all_with, block, engine_with, extrinsic, insert,
+			answer_all_with, block, cascading_dependency, engine_with, extrinsic, insert,
 		},
 	},
 	test_support::wait_until,
@@ -169,10 +169,10 @@ fn a_head_subscription_that_ends_fails_the_loop() {
 
 	drop(fixture.heads);
 
-	assert!(matches!(
+	std::assert_matches!(
 		running.join().unwrap(),
 		Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-	));
+	);
 }
 
 /// Sorts before [`GENESIS`], so the fake chain hands it the first
@@ -200,10 +200,10 @@ fn a_lost_chain_does_not_stop_recovery_on_another_chain() {
 
 	drop(lost_heads);
 
-	assert!(matches!(
+	std::assert_matches!(
 		running.join().unwrap(),
 		Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-	));
+	);
 	assert_eq!(
 		block_on(engine.status(other)).unwrap(),
 		Some(DurableTxStatus::FinalizedSuccess { at: None })
@@ -241,7 +241,7 @@ fn a_head_subscription_that_cannot_open_fails_the_loop() {
 	);
 	insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
 
-	assert!(matches!(block_on(engine.run_until_settled()), Err(RecoveryError::HeadsLost { .. })));
+	std::assert_matches!(block_on(engine.run_until_settled()), Err(RecoveryError::HeadsLost { .. }));
 }
 
 /// Abandoning live transactions because the ledger could not be read once
@@ -373,8 +373,27 @@ fn a_lost_chain_fails_recovery_while_a_row_waits_to_be_built() {
 	harness.end_heads();
 
 	wait_until(|| running.is_finished(), "recovery returns");
-	assert!(matches!(
+	std::assert_matches!(
 		running.join().unwrap(),
 		Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-	));
+	);
+}
+
+/// A watch that fails a dependency wakes nothing, since the failure is
+/// final. The waiting dependent keeps recovery running, so the pass the
+/// next head drives fails it, and recovery then ends.
+#[test]
+fn recovery_fails_a_cascading_dependent_on_the_next_head() {
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let dependency = harness.insert_unwatched(extrinsic(1, 100, 64), None);
+	let dependent = harness.defer_with_dependencies(vec![cascading_dependency(dependency)]);
+	let running = run_in_background(harness.engine());
+	harness.settle();
+
+	harness.record_status(dependency, DurableTxStatus::Failure(DurableTxFailureKind::Expired));
+	harness.finalize(131);
+
+	harness.wait_for(dependent, DurableTxStatus::Failure(DurableTxFailureKind::Abandoned));
+	wait_until(|| running.is_finished(), "recovery returns");
+	assert_eq!(running.join().unwrap(), Ok(()));
 }

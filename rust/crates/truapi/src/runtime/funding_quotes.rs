@@ -18,7 +18,7 @@
 use std::{
 	collections::HashMap,
 	sync::{
-		Arc, Mutex, Weak,
+		Arc, Mutex,
 		atomic::{AtomicBool, Ordering},
 	},
 };
@@ -37,8 +37,9 @@ use truapi::latest::{
 };
 
 use super::{
+	WorkerHold,
 	funding::lock,
-	funding_telemetry::{self, FundingAttributes as _, QuotesSettled, Region},
+	funding_telemetry::{self, QuotesSettled, Region},
 	services::RuntimeServices,
 };
 use crate::{
@@ -63,7 +64,7 @@ const QUOTE_CONCURRENCY: usize = 8;
 /// Longest quote id the core keeps.
 const QUOTE_ID_LIMIT: usize = 128;
 /// How long a quote list stands before the core asks every provider again.
-const QUOTE_REFRESH: Duration = Duration::from_secs(60);
+const QUOTE_REFRESH: Duration = Duration::from_mins(1);
 /// How long the country the host detected is reused before asking again.
 const DETECTED_COUNTRY_REUSE_MS: u64 = 60 * 60 * 1_000;
 /// How long a detection that found no country stands before asking again,
@@ -289,7 +290,7 @@ impl FundingQuotes {
 		lock(&self.watches)
 			.by_session
 			.get(intent)
-			.map(|watch| watch.list.as_ref().map(|list| list.rows.clone()).unwrap_or_default())
+			.map(|watch| watch.list.as_ref().map_or_default(|list| list.rows.clone()))
 	}
 
 	/// Show `rows` for `ask` in session `intent`, as a round would, without
@@ -631,13 +632,15 @@ impl RuntimeServices {
 	}
 
 	/// Ask `provider_id` to price `ask`, holding its worker while it answers.
+	/// A provider the stack does not serve has no worker to hold, so it stays
+	/// silent until `deadline`.
 	async fn quote_one(
 		self: &Arc<Self>,
 		provider_id: ProductId,
 		ask: &FundingQuoteAsk,
 		deadline: Duration,
 	) -> FundingQuoteRow {
-		let hold = WorkerHold::acquire(self, &provider_id);
+		let hold = WorkerHold::acquire(self, &provider_id).ok();
 		// A worker the host is stopping keeps its link until its connection
 		// closes, and the one started in its place connects soon after: a
 		// quote that fails on a link is asked again on the next, within the
@@ -702,38 +705,6 @@ impl RuntimeServices {
 			max: max.map(limit),
 			learned_at_ms: now_ms,
 		});
-	}
-}
-
-/// A reference on a provider's worker while the core needs it: for a quote,
-/// while a session's overlay is up, or while the provider serves a session.
-/// Released when dropped, so a call dropped while it waits leaves none
-/// behind. Taking and releasing one calls into the host, so neither happens
-/// under a lock.
-pub struct WorkerHold {
-	services: Weak<RuntimeServices>,
-	provider: ProductId,
-}
-
-impl WorkerHold {
-	/// Hold `provider`'s worker, so the host runs it to answer.
-	pub fn acquire(services: &Arc<RuntimeServices>, provider: &ProductId) -> Self {
-		services.worker_ledger.acquire(provider);
-		Self { services: Arc::downgrade(services), provider: provider.clone() }
-	}
-
-	/// The provider whose worker this holds.
-	pub fn provider(&self) -> &ProductId {
-		&self.provider
-	}
-}
-
-impl Drop for WorkerHold {
-	fn drop(&mut self) {
-		// Services that are gone took their ledger with them.
-		if let Some(services) = self.services.upgrade() {
-			services.worker_ledger.release(&self.provider);
-		}
 	}
 }
 
@@ -826,8 +797,8 @@ pub(crate) fn chosen_fact(
 	let fees = quote.provider_fee.saturating_add(quote.network_fee);
 	CoreEvent::new(crate::markers::FUNDING_PROVIDER_CHOSEN)
 		.flag("best", shown.and_then(|list| list.best.as_ref()) == Some(provider_id))
-		.tag("fee_bucket", funding_telemetry::fee_bucket(fees, quote.send_amount))
-		.tag("eta_bucket", funding_telemetry::eta_bucket(quote.eta_secs))
+		.label("fee_bucket", funding_telemetry::fee_bucket(fees, quote.send_amount))
+		.label("eta_bucket", funding_telemetry::eta_bucket(quote.eta_secs))
 		.count("rank", better as u64 + 1)
 		.count("quote_count", quoted.len() as u64)
 }
