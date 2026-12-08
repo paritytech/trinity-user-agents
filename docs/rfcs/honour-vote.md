@@ -135,7 +135,7 @@ Products call them through the SDK. The examples below use these products:
 // browse.dot: the product chess.dot
 await truapi.honour.vote({ subject: { tag: "DotNs", value: asProductId("chess.dot") }, direction: "Up" });
 
-// chess.dot asks the user to rate it. This is the same subject as browse.dot's, so the vote adds to the same score.
+// chess.dot: its own vote button. This is the same subject as browse.dot's, so the vote adds to the same score.
 await truapi.honour.vote({ subject: { tag: "DotNs", value: asProductId("chess.dot") }, direction: "Up" });
 
 // market.dot: item 8f3a, which the user bought
@@ -147,7 +147,7 @@ await truapi.honour.vote({ subject: { tag: "DotNs", value: asProductId("alice.do
 // blog.dot: the article my-first-post
 await truapi.honour.vote({ subject: { tag: "Item", value: { scope: asProductId("blog.dot"), id: "my-first-post" } }, direction: "Down" });
 
-// tube.dot: alice's video my-video. The video belongs to alice, so its score follows it to every product that shows it.
+// tube.dot: alice's video my-video. The scope is alice.dot, so every product that shows the video reads the same score.
 await truapi.honour.vote({ subject: { tag: "Item", value: { scope: asProductId("alice.dot"), id: "my-video" } }, direction: "Up" });
 
 // blog.dot: the tag rust, which every product that uses it shares
@@ -178,11 +178,11 @@ Item:  blake2_256("honour/subject/item:" ++ scope ++ "/" ++ id)
 | blog.dot | the tag rust | `Tag("rust")` | `honour/subject/tag:rust` | Up on #rust |
 
 - `DotNs` and `Item.scope` are dotNS names of a product or a person, parsed and normalized like a `ProductId`. A name that doesn't parse fails with `MalformedFrame`, as for any other request field that contains a product id, and a development `localhost` id fails with `InvalidSubject`. The Host doesn't check that dotNS serves the name.
-- A `DotNs` score belongs to the product or person behind the name, so votes on chess.dot or alice.dot from any product add to one score. Because `Item` always has an `id`, it can't stand for the name itself, so that score can't split between two types.
-- `Tag` is 1 to 128 bytes of `a-z`, `0-9`, `-` and `_`. It can't contain `.` or `/`, so it never reads like a name or an item, and the sheet shows it with a `#`. Products that pick the same tag share its score: that is what a tag is for.
+- A `DotNs` score belongs to the product or person behind the name, so votes on chess.dot or alice.dot from any product add to one score. An `Item` id is never empty, so a vote on a name itself always uses `DotNs`.
+- `Tag` is 1 to 128 bytes of `a-z`, `0-9`, `-` and `_`. It can't contain `.` or `/`, so a tag is never a dotNS name or an item id, and the sheet shows it with a `#`. Products that pick the same tag share its score.
 - `Item.id` is the scope's own id for the item, 1 to 128 bytes of `a-z`, `0-9`, `-`, `.`, `_` and `/`. A dotNS name doesn't contain `/`, so the first `/` in the hashed text always ends the scope.
 - `Item` contains the scope, not the product that calls `vote`. Votes on the same scope and id add to one score whichever product they come from, and two scopes never share a score by accident.
-- The Host rejects any other spelling with `InvalidSubject` instead of normalizing it, so `Rust` can't start a second score next to `rust`.
+- The Host rejects any other spelling with `InvalidSubject` instead of normalizing it, so `Rust` and `rust` can't have separate scores.
 - More subject types can come later. Each one gets its own prefix, so adding one doesn't change the ids of the others.
 
 A Down vote on a person's name puts a public negative score on someone's identity. Whether the Host should treat it differently is open for review: the Host can tell a person's name from a product's only with a dotNS lookup. A person can claim their score only with the pallet change in "Trade-offs".
