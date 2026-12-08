@@ -6,7 +6,7 @@
   },
   "ios": {
     "branch": "develop",
-    "ref": "cb6fc18f57660a7fecd21bdcd4fb9458aa295b05",
+    "ref": "18b587c137c06b205e68276615a668582ee5aea7",
     "source": "https://github.com/paritytech/polkadot-ios-community.git"
   }
 }

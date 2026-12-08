@@ -27,6 +27,11 @@ struct UsernameRegistrationParams {
     let reservation: Reservation
 }
 
+struct LitePersonSigningRuntime {
+    let contexts: AccountSigningContexts
+    let consumerRegistrationFormat: ConsumerRegistrationFormat
+}
+
 /// The messages the three account signatures cover; the runtime prepends its signing context to each.
 struct LitePersonSigningMessages {
     let accountIdProof: Data
@@ -40,7 +45,7 @@ protocol LitePersonParamsFactoryProtocol {
         attester: AccountId,
         signedAt: UInt64,
         reservedUsername: String?,
-        signingContexts: AccountSigningContexts
+        signingRuntime: LitePersonSigningRuntime
     ) throws -> UsernameRegistrationParams
 }
 
@@ -86,14 +91,18 @@ private extension LitePersonParamsFactory {
         for username: String,
         encryptionIdentifier: Chat.OnChainEncryptionIdentifier,
         verifier: AccountId,
-        reservedUsername: String?
+        reservedUsername: String?,
+        format: ConsumerRegistrationFormat
     ) throws -> Data {
         let encoder = ScaleEncoder()
         encoder.appendRaw(data: publicKey.rawData())
         encoder.appendRaw(data: verifier)
         try encoder.appendRaw(data: encryptionIdentifier.scaleEncoded())
-        try username.encode(scaleEncoder: encoder)
-        try ScaleOption(value: reservedUsername).encode(scaleEncoder: encoder)
+
+        if case .withUsername = format {
+            try username.encode(scaleEncoder: encoder)
+            try ScaleOption(value: reservedUsername).encode(scaleEncoder: encoder)
+        }
 
         return encoder.encode()
     }
@@ -110,7 +119,8 @@ extension LitePersonParamsFactory {
         for usernameBase: String,
         attester: AccountId,
         signedAt: UInt64,
-        reservedUsername: String?
+        reservedUsername: String?,
+        consumerRegistrationFormat: ConsumerRegistrationFormat
     ) throws -> LitePersonSigningMessages {
         let encryptionIdentifier = try encryptionIdentifier()
 
@@ -129,7 +139,8 @@ extension LitePersonParamsFactory {
                 for: usernameBase,
                 encryptionIdentifier: encryptionIdentifier,
                 verifier: attester,
-                reservedUsername: reservedUsername
+                reservedUsername: reservedUsername,
+                format: consumerRegistrationFormat
             ),
             reservation: reservation.scaleEncoded()
         )
@@ -142,14 +153,16 @@ extension LitePersonParamsFactory: LitePersonParamsFactoryProtocol {
         attester: AccountId,
         signedAt: UInt64,
         reservedUsername: String?,
-        signingContexts: AccountSigningContexts
+        signingRuntime: LitePersonSigningRuntime
     ) throws -> UsernameRegistrationParams {
         let messages = try signingMessages(
             for: usernameBase,
             attester: attester,
             signedAt: signedAt,
-            reservedUsername: reservedUsername
+            reservedUsername: reservedUsername,
+            consumerRegistrationFormat: signingRuntime.consumerRegistrationFormat
         )
+        let signingContexts = signingRuntime.contexts
 
         let litePerson = try LitePersonRegistrationParams(
             accountId: publicKey.rawData(),
