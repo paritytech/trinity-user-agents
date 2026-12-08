@@ -1,27 +1,24 @@
 package io.paritytech.polkadotapp.app.telemetry
 
 import android.os.Build
-import android.os.SystemClock
 import android.util.Log
 import io.paritytech.polkadotapp.app.BuildConfig
-import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
+import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssue
+import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssueCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostLogSink
-import io.paritytech.polkadotapp.common.data.telemetry.HostMonotonicTimeProvider
 import io.paritytech.polkadotapp.common.data.telemetry.baseExtras
 import io.paritytech.polkadotapp.common.data.telemetry.baseTags
-import io.paritytech.polkadotapp.common.presentation.AppInitializer
 import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.sentry.Sentry
 import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.protocol.Message
-import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -55,14 +52,25 @@ internal class RealHostEventCapture @Inject constructor(
             when (hostEvent.level) {
                 HostEventLevel.INFO ->
                     logSink.get().log(Log.INFO, HOST_TELEMETRY_LOGGER, hostEvent.name, hostEvent.toLogAttributes())
-                HostEventLevel.WARNING, HostEventLevel.ERROR -> sentryCapture.capture(hostEvent.toSentryEvent())
+                // One group per event name. Sentry would otherwise group these by the stack
+                // trace it attaches, which splits one name across several groups.
+                HostEventLevel.WARNING, HostEventLevel.ERROR ->
+                    sentryCapture.capture(hostEvent.toSentryEvent(fingerprint = listOf(hostEvent.name)))
             }
         }
     }
 }
 
-internal class RealHostMonotonicTimeProvider @Inject constructor() : HostMonotonicTimeProvider {
-    override fun nowMillis(): Long = SystemClock.elapsedRealtime()
+internal class RealCriticalIssueCapture @Inject constructor(
+    private val enabledProvider: HostTelemetryEnabledProvider,
+    private val originProvider: HostEventOriginProvider,
+    private val sentryCapture: SentryEventCapture,
+) : CriticalIssueCapture {
+    override fun capture(issue: CriticalIssue) {
+        if (enabledProvider.isEnabled()) {
+            sentryCapture.capture(issue.toSentryEvent(originProvider.current()))
+        }
+    }
 }
 
 internal class RealHostEventOriginProvider @Inject constructor() : HostEventOriginProvider {
@@ -76,37 +84,21 @@ internal class RealHostEventOriginProvider @Inject constructor() : HostEventOrig
     )
 }
 
-internal class HostProcessTelemetryInitializer @Inject constructor(
-    private val originProvider: HostEventOriginProvider,
-    private val timeProvider: HostMonotonicTimeProvider,
-    private val capture: HostEventCapture,
-) : AppInitializer {
-    context(scope: ComputationalScope)
-    override fun initialize(): Result<Unit> = runCatching {
-        capture.capture {
-            originProvider.current().processStarted(
-                launchId = UUID.randomUUID(),
-                monotonicMs = timeProvider.nowMillis(),
-            )
-        }
+private fun CriticalIssue.toSentryEvent(origin: HostEventOrigin): SentryEvent {
+    val tags = buildMap {
+        putAll(origin.baseTags())
+        put("host.os_version", origin.osVersion)
+        put("flow", flow)
+        put("kind", kind)
+        error?.let { put("errorType", it.javaClass.name) }
     }
+    val event = HostEvent(name = "$flow.$kind", level = HostEventLevel.ERROR, tags = tags, extras = origin.baseExtras())
+    return event.toSentryEvent(fingerprint = listOf(flow, kind))
 }
 
-private fun HostEventOrigin.processStarted(launchId: UUID, monotonicMs: Long) = HostEvent(
-    name = "host.process.started",
-    level = HostEventLevel.INFO,
-    tags = baseTags() + ("host.os_version" to osVersion),
-    extras = baseExtras() + mapOf(
-        "app.launch_id" to launchId.toString(),
-        "event.monotonic_ms" to monotonicMs,
-    ),
-)
-
-private fun HostEvent.toSentryEvent() = SentryEvent().apply {
+private fun HostEvent.toSentryEvent(fingerprint: List<String>) = SentryEvent().apply {
     message = Message().apply { formatted = name }
-    // One group per event name. Sentry would otherwise group these by the stack
-    // trace it attaches, which splits one name across several groups.
-    fingerprints = listOf(this@toSentryEvent.name)
+    fingerprints = fingerprint
     level = this@toSentryEvent.level.toSentryLevel()
     logger = HOST_TELEMETRY_LOGGER
     this@toSentryEvent.tags.forEach(::setTag)

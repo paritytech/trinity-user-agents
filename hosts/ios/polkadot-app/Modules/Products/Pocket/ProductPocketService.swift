@@ -59,7 +59,7 @@ final class ProductPocketService: @unchecked Sendable {
     }
 
     /// What runs every product's worker. Nil until the session has started the
-    /// Pocket, which is when a chat bot falls back to the native runtime.
+    /// Pocket, and no chat bot is built until then.
     var workers: (any TrUAPIWorkerManaging)? { running.withLock { $0.workers } }
 
     /// How many times this process has started a Pocket. A sign-out and back in

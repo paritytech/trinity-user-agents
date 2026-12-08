@@ -7,6 +7,12 @@ extension Chat {
         let icon: String?
     }
 
+    /// Whether registering a room created it or found it already there.
+    enum RoomCreationStatus: Equatable {
+        case new
+        case exists
+    }
+
     /// What a room shows below its messages.
     enum RoomFooter: Equatable {
         case textInput

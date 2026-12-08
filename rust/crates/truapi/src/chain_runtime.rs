@@ -1110,8 +1110,8 @@ impl ChainRuntime {
 		&self,
 		genesis_hash: &[u8],
 	) -> Result<SubxtConnection, RuntimeFailure> {
-		debug_assert!(
-			matches!(self.scope, ConnectionScope::Core),
+		std::debug_assert_matches!(
+			self.scope, ConnectionScope::Core,
 			"the Subxt backend's driver task defeats release_scope on a product scope",
 		);
 		let connection = self.connection_for("subxt_connection", genesis_hash).await?;
@@ -1931,9 +1931,7 @@ impl ChainConnection {
 			.iter()
 			.map(|follow_id| {
 				let activity = follows
-					.get(follow_id)
-					.map(|follow| follow.describe_activity(now))
-					.unwrap_or_default();
+					.get(follow_id).map_or_default(|follow| follow.describe_activity(now));
 				format!("{} {activity}", Self::occupant_name(follow_id))
 			})
 			.collect::<Vec<_>>()

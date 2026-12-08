@@ -7,8 +7,5 @@ use crate::host_core::ProductRuntimeError;
 pub fn renderer_access_for(
 	execution_kind: crate::platform::ExecutableKind,
 ) -> Result<(), ProductRuntimeError> {
-	if execution_kind != crate::platform::ExecutableKind::Worker {
-		return Err(ProductRuntimeError::Denied);
-	}
-	Ok(())
+	(execution_kind == crate::platform::ExecutableKind::Worker).ok_or(ProductRuntimeError::Denied)
 }

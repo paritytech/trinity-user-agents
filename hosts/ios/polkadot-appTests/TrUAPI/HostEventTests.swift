@@ -3,7 +3,7 @@ import Testing
 import IssueMonitoring
 
 struct HostEventTests {
-    @Test func processStartedKeepsNumericMeasurementsTyped() throws {
+    @Test func everyEventCarriesTheSharedOriginFieldsTyped() throws {
         let origin = try HostEventOrigin(
             launchID: #require(UUID(uuidString: "18a5320e-3a4d-46df-ad7a-ebba4ef3ee3f")),
             osVersion: "26.5.1",
@@ -12,23 +12,24 @@ struct HostEventTests {
             appVariant: "nightly"
         )
 
-        let event = HostEvent.processStarted(
+        let event = HostEvent.make(
+            name: "host.test",
             origin: origin,
-            truapiHostVersion: "0.9.0",
-            monotonicMilliseconds: 42
+            monotonicMilliseconds: 42,
+            tags: ["its.own": "value"]
         )
 
-        #expect(event.name == "host.process.started")
+        #expect(event.tags["its.own"] == "value")
         #expect(event.tags["host.app_variant"] == "nightly")
-        #expect(event.tags["host.os_version"] == "26.5.1")
+        #expect(event.tags["host.platform"] == "ios")
         #expect(event.tags["host.native_app_version"] == "1.2.3")
-        #expect(event.tags["truapi.host_version"] == "0.9.0")
-        #expect(event.extras["app.launch_id"] == .string("18a5320e-3a4d-46df-ad7a-ebba4ef3ee3f"))
+        // A measurement stays a number rather than becoming a string, so a
+        // query can compare it.
         #expect(event.extras["host.app_build"] == .integer(456))
         #expect(event.extras["event.monotonic_ms"] == .integer(42))
     }
 
-    @Test func webViewCreatedCarriesItsCorrelationIDAsAnExtra() throws {
+    @Test func anOriginWithoutAVersionLeavesTheKeysOutRatherThanEmpty() {
         let origin = HostEventOrigin(
             launchID: UUID(),
             osVersion: "26.5",
@@ -36,20 +37,11 @@ struct HostEventTests {
             appBuild: nil,
             appVariant: "debug"
         )
-        let hostSessionID = try #require(UUID(uuidString: "d93fe846-8f3c-4cfa-a440-402b6f7b43d3"))
 
-        let event = HostEvent.webViewCreated(
-            hostSessionID: hostSessionID,
-            origin: origin,
-            truapiHostVersion: "0.9.0",
-            monotonicMilliseconds: 84
-        )
+        let event = HostEvent.make(name: "host.test", origin: origin, monotonicMilliseconds: 84)
 
-        #expect(event.name == "host.webview.created")
-        #expect(event.extras["host.session_id"] == .string("d93fe846-8f3c-4cfa-a440-402b6f7b43d3"))
-        #expect(event.extras["event.monotonic_ms"] == .integer(84))
-        #expect(event.extras["app.launch_id"] == nil)
-        #expect(event.tags["host.os_version"] == nil)
+        #expect(event.tags["host.native_app_version"] == nil)
+        #expect(event.extras["host.app_build"] == nil)
     }
 
     @Test func aNoopRecorderNeverBuildsTheEvent() {

@@ -456,7 +456,7 @@ impl Telemetry {
 		if self.tracked(&after.intent).is_none() {
 			return facts;
 		}
-		let reached_before = before.map(FundingSession::steps_reached).unwrap_or_default();
+		let reached_before = before.map_or_default(FundingSession::steps_reached);
 		let mut prev_ms = after.opened_at_ms;
 		for step in after.steps_reached() {
 			let Some(at_ms) = step.reached_at_ms.filter(|_| step.step != FundingStep::Started)
@@ -499,7 +499,7 @@ impl Telemetry {
 			}
 		}
 		if !after.serves_provider() && before.is_none_or(FundingSession::serves_provider) {
-			let region = self.tracked(&after.intent).map_or_else(Region::default, |t| t.region);
+			let region = self.tracked(&after.intent).map_or_default(|t| t.region);
 			facts.push(ended(after, region, now_ms));
 		}
 		facts
