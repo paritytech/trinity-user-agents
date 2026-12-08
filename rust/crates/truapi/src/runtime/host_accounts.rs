@@ -1312,6 +1312,15 @@ impl<H: AccountHolder> MediaAuthority for HostAccounts<H> {
 		.await
 	}
 
+	async fn statement_allowance(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product: &ProductContext,
+	) -> Result<StatementStoreAllowanceKey, AuthorityError> {
+		self.statement_store_allowance_key(cx, session, product).await
+	}
+
 	fn sign_media_statement(
 		&self,
 		session: &AuthoritySession,

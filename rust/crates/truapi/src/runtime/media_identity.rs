@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
 	RuntimeServices,
-	authority::{AuthorityError, AuthoritySession},
+	authority::{AuthorityError, AuthoritySession, StatementStoreAllowanceKey},
 	authority_cancellation_error,
 };
 
@@ -40,6 +40,13 @@ pub(super) trait MediaAuthority: Send + Sync {
 		session: &AuthoritySession,
 		unsigned: UnsignedAdvertisement,
 	) -> Result<[u8; 64], AuthorityError>;
+
+	async fn statement_allowance(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product: &ProductContext,
+	) -> Result<StatementStoreAllowanceKey, AuthorityError>;
 
 	fn sign_media_statement(
 		&self,

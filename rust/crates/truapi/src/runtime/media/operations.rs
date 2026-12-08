@@ -343,6 +343,29 @@ impl MediaService {
             (operation.session.ok_or_else(host_failure)?, operation.participant,
                 operation.requested.clone(), operation.new_session, operation.intent_revision, state.signaling.clone())
         };
+        if matches!(&request, Mutation::Create(_) | Mutation::Accept { .. })
+            || matches!(&request, Mutation::Add(_) if !admission.duplicate)
+        {
+            let signaling = signaling.as_ref().ok_or_else(|| domain(HostMediaError::NotConnected))?;
+            let (cancel, remaining) = self.operation_window(id, false)?;
+            let revision = self.bounded(&cancel, remaining, false, async {
+                let _guard = self.services.media_permission_gate.lock().await;
+                self.read_permissions(&requirements).await?;
+                Ok(self.services.media_permission_revision())
+            }).await?;
+            // A paired wallet may have to review the product's existing
+            // Statement Store resource. Treat this like the other consent
+            // steps; never send an offer or answer on the SSO allowance.
+            self.extend_for_consent(id)?;
+            let (cancel, remaining) = self.operation_window(id, false)?;
+            let mut context = CallContext::with_parts(Default::default(), cancel);
+            context.set_timeout(remaining);
+            signaling.prepare_calling(&context, revision).await.map_err(|error| match error {
+                super::MediaSignalingError::PermissionRequired => CallError::Denied,
+                super::MediaSignalingError::TimedOut => domain(HostMediaError::TimedOut),
+                _ => domain(HostMediaError::NotConnected),
+            })?;
+        }
         let endpoints = if let Mutation::Add(request) = &request {
             if admission.duplicate { None } else {
                 let signaling = signaling.as_ref().ok_or_else(|| domain(HostMediaError::NotConnected))?;
