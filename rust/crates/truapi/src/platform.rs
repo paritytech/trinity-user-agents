@@ -1989,6 +1989,7 @@ impl StoredPermissionRequest {
 			Self::StatementStoreAllowance { derivation_index } => {
 				Request::StatementStoreAllowance { derivation_index }
 			},
+			Self::ProfileDisclosure => Request::ProfileDisclosure,
 			Self::Calling { network, account } => Request::Calling { network, account },
 			Self::AutomaticPreimageSubmit { .. } => return None,
 		})

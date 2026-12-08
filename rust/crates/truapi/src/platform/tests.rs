@@ -482,7 +482,11 @@ fn deployed_receiving_ledger_remains_host_owned_at_key_twenty() {
 	assert_eq!(CoreStorageKey::NotificationReceiving.encode(), deployed_key);
 	assert_eq!(
 		describe_core_storage_key(&deployed_key),
-		Ok(CoreStorageKeyDescription { kind: "NotificationReceiving", owner: None })
+		Ok(CoreStorageKeyDescription {
+			kind: "NotificationReceiving",
+			owner: None,
+			permission_request: None,
+		})
 	);
 }
 

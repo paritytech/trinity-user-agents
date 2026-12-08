@@ -354,7 +354,7 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 					let services = connection.services();
 					let (session, identity) = super::super::media_identity::resolve_identity(
 						services,
-						self.accounts.host_accounts(),
+						self.accounts.host_accounts().as_ref(),
 						&connection.product,
 						cx,
 					).await.map_err(|_| CallError::Denied)?;

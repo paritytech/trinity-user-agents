@@ -472,7 +472,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
     ) -> Result<PermissionAuthorizationRequest, v::GenericError> {
         let (_, identity) = media_identity::resolve_identity(
             &self.connection.services,
-            self.accounts.host_accounts(),
+            self.accounts.host_accounts().as_ref(),
             &self.connection.product,
             &CallContext::default(),
         ).await.map_err(|_| v::GenericError { reason: "Calling identity is unavailable".into() })?;

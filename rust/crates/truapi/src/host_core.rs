@@ -361,6 +361,13 @@ impl<Role: HostRole> HostRuntime<Role> {
 	pub fn current_session_public_key(&self) -> Option<[u8; 32]> {
 		self.role.accounts().holder().session_state().current_public_key()
 	}
+
+	/// Bulletin network used by this runtime's upload service.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) fn bulletin_genesis(&self) -> [u8; 32] {
+		self.services.stack().chains().bulletin
+	}
+
 	/// Install the complete Media backend once, before serving products.
 	pub fn set_media_platform(&self, platform: Arc<dyn MediaPlatform>) -> bool {
 		self.services.install_media_platform(platform)

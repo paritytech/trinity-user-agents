@@ -19,8 +19,8 @@ import {
   createNodePairingHostRuntime,
   createHeadlessHostCallbacks,
 } from "@parity/truapi-host/node";
-import { makeHostCallbacks } from "../../dist/test-support.js";
 import { bundledStack } from "./support/stack.mjs";
+import { memoryStorage, productStorage } from "./support/storage.mjs";
 
 const { TRUAPI_HOST_CLI, TRUAPI_HOST_BASE, TRUAPI_HOST_SESSION } = process.env;
 
@@ -78,19 +78,6 @@ function webSocketChain() {
   };
 }
 
-const productStorage = {
-  async read() {
-    return undefined;
-  },
-  async write() {},
-  async clear() {},
-  subscribeStorage() {
-    return {
-      [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }),
-    };
-  },
-};
-
 test(
   "pairs with the CLI signing host, then the wallet answers getAccount and signRaw",
   {
@@ -118,7 +105,7 @@ test(
     const session = new Promise((resolve) => (connected = resolve));
     const runtime = await createNodePairingHostRuntime(
       createHeadlessHostCallbacks({
-        coreStorage: makeHostCallbacks().coreStorage,
+        coreStorage: memoryStorage().coreStorage,
         chain: webSocketChain(),
         auth: {
           authStateChanged(state) {

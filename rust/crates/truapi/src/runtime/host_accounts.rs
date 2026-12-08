@@ -1332,9 +1332,9 @@ impl<H: AccountHolder> MediaAuthority for HostAccounts<H> {
 			let expected = index_zero_identity(network, &product.product_id, subtree)?;
 			validate_unsigned_advertisement(&unsigned, &expected, current_unix_secs()?)
 				.map_err(|_| AuthorityError::Rejected)?;
-			drop(self.hold_grant(session, revision)?);
+			drop(self.hold_grant(session, revision, &product.product_id)?);
 			let signature = self.holder.certify_media_endpoint(&cx, session, unsigned).await?;
-			let _lifecycle = self.hold_grant(session, revision)?;
+			let _lifecycle = self.hold_grant(session, revision, &product.product_id)?;
 			if !self.current_session().is_some_and(|current| same_session(&current, session)) {
 				return Err(AuthorityError::Disconnected);
 			}
