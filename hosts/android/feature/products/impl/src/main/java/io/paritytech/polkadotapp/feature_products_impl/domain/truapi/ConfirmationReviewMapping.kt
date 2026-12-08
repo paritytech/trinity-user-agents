@@ -105,7 +105,9 @@ fun UserConfirmationReview.toConfirmation(callingProductId: ProductId?): TrUAPIC
         TrUAPIConfirmation.Honour(
             requesterProductId = v1.callingProductId,
             subject = when (val subject = v1.subject) {
-                is HonourSubject.Product -> subject.v1.value
+                is HonourSubject.DotNs -> subject.v1.value
+                is HonourSubject.Tag -> "#${subject.v1}"
+                is HonourSubject.Item -> "${subject.scope.value}/${subject.id}"
             },
             action = v1.action,
             sheet = v1.sheet,

@@ -448,13 +448,13 @@ class ConfirmationReviewMappingTest {
     }
 
     @Test
-    fun `honour review with product subject`() {
+    fun `honour review with dotNS subject`() {
         val action = HonourAction.Vote(HonourDirection.UP)
         val sheet = HonourSheet.Confirm(removal = HonourVoteRemoval.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u))
         val review = UserConfirmationReview.Honour(
             HonourReview(
                 callingProductId = ProductId.parse("caller.dot").getOrThrow(),
-                subject = HonourSubject.Product(ProductId.parse("chess.dot").getOrThrow()),
+                subject = HonourSubject.DotNs(ProductId.parse("chess.dot").getOrThrow()),
                 action = action,
                 sheet = sheet,
             ),
@@ -467,6 +467,29 @@ class ConfirmationReviewMappingTest {
             sheet = sheet,
         )
         assertEquals(expected, review.toConfirmation(caller))
+    }
+
+    @Test
+    fun `honour subject text on the sheet`() {
+        val subjects = listOf(
+            HonourSubject.DotNs(ProductId.parse("chess.dot").getOrThrow()),
+            HonourSubject.Tag("rust"),
+            HonourSubject.Item(scope = ProductId.parse("market.dot").getOrThrow(), id = "item-8f3a"),
+        )
+
+        val texts = subjects.map { subject ->
+            val review = UserConfirmationReview.Honour(
+                HonourReview(
+                    callingProductId = ProductId.parse("caller.dot").getOrThrow(),
+                    subject = subject,
+                    action = HonourAction.Clear,
+                    sheet = HonourSheet.Confirm(removal = null),
+                ),
+            )
+            (review.toConfirmation(caller) as TrUAPIConfirmation.Honour).subject
+        }
+
+        assertEquals(listOf("chess.dot", "#rust", "market.dot/item-8f3a"), texts)
     }
 
     private fun UserConfirmationReview.signingRequest(): SigningRequestBody =
