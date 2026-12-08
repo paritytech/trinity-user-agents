@@ -7782,15 +7782,17 @@ fn a_declared_contact_is_signed_as_given() {
 		Some(StubContactsPlatform::picking(ALICE)),
 		true,
 	);
+	cache_manifest(&platform, "other-product.dot", r#"{"myapp":["context"]}"#, 0);
 	let handle = picked_contact(&host);
 	assert_ne!(handle.bytes, ALICE, "the handle is not the account");
 	let call = transfer_naming(&handle.bytes);
 
-	// The fixture serves no metadata for this chain, so assembly fails after the prompt.
+	// Another product's account, so the prompt shows the call. The fixture
+	// serves no metadata for this chain, so assembly fails after the prompt.
 	let _ = futures::executor::block_on(host.create_transaction(
 		&CallContext::default(),
 		ProductAccountTxPayload::V1(v01::ProductAccountTxPayload {
-			signer: account_id("myapp.dot", 0),
+			signer: account_id("other-product.dot", 0),
 			genesis_hash: [1; 32],
 			call_data: call.clone(),
 			extensions: vec![],

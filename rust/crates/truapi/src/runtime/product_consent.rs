@@ -5,7 +5,10 @@ use std::{
 	sync::{Arc, Mutex},
 };
 
-use truapi::{CallContext, latest::GenericError};
+use truapi::{
+	CallContext,
+	latest::{GenericError, ProductAccountId},
+};
 
 use super::{
 	ProductConnection,
@@ -200,18 +203,24 @@ pub enum AccountAccessError {
 	Confirmation(GenericError),
 }
 
-/// Reviews a product bound by this host may skip when `stack` trusts it; a
-/// paired caller never skips one.
+/// Reviews a product bound by this host may skip when `stack` trusts it, or
+/// when it creates a transaction, signs its payload or signs a statement with
+/// its own account; a paired caller never skips one.
 fn skips_review(stack: &Stack, caller: AccountCaller<'_>, review: &UserConfirmationReview) -> bool {
 	let AccountCaller::Local { product } = caller else {
 		return false;
 	};
 	let first_party = stack.trusts(&product.product_id);
+	let owns = |account: &ProductAccountId| account.dot_ns_identifier == product.product_id;
 	match review {
-		UserConfirmationReview::SignPayload(SignPayloadReview::Product { .. }) |
+		UserConfirmationReview::SignPayload(SignPayloadReview::Product { request, .. }) => {
+			first_party || owns(&request.account)
+		},
+		UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
+			payload, ..
+		}) => first_party || owns(&payload.signer),
 		UserConfirmationReview::SignRaw(SignRawReview::Product { .. }) |
 		UserConfirmationReview::SignVrf(_) |
-		UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product { .. }) |
 		UserConfirmationReview::ResourceAllocation(_) |
 		UserConfirmationReview::ProductSubtree(_) |
 		UserConfirmationReview::NftPurseDrain(_) => first_party,
@@ -221,7 +230,7 @@ fn skips_review(stack: &Stack, caller: AccountCaller<'_>, review: &UserConfirmat
 			watermarked: true, ..
 		}) => first_party,
 		UserConfirmationReview::StatementStoreProductSign(review) => {
-			first_party || review.account.dot_ns_identifier == product.product_id
+			first_party || owns(&review.account)
 		},
 		_ => false,
 	}

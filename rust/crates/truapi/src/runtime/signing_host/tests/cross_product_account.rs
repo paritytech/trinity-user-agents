@@ -387,7 +387,7 @@ fn a_product_is_asked_on_its_own_connection() {
 		runtime.get_account(&CallContext::default(), peopl_account_request()),
 	);
 	let _ = futures::executor::block_on(
-		runtime.sign_payload(&CallContext::default(), payload_request(account_id("myapp.dot", 0))),
+		runtime.sign_raw(&CallContext::default(), raw_request(account_id("myapp.dot", 0))),
 	);
 	let _ = futures::executor::block_on(runtime.sign_vrf(
 		&CallContext::default(),
@@ -397,7 +397,7 @@ fn a_product_is_asked_on_its_own_connection() {
 	let reviews = |platform: &StubPlatform| {
 		(
 			platform.account_access_reviews.lock().unwrap().len(),
-			platform.sign_payload_reviews.lock().unwrap().len(),
+			platform.sign_raw_reviews.lock().unwrap().len(),
 			platform.sign_vrf_reviews.lock().unwrap().len(),
 		)
 	};

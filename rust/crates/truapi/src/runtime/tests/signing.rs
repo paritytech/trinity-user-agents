@@ -497,15 +497,14 @@ fn sign_payload_denies_when_chain_submit_denied() {
 
 #[test]
 fn sign_payload_maps_confirmation_failure_to_host_failure() {
-	let host = ProductRuntimeHost::new(
-		Arc::new(StubPlatform { sign_payload_error: Some("modal failed"), ..Default::default() }),
-		runtime_config("myapp.dot"),
-		Spawner::for_test(),
-	);
+	let platform =
+		Arc::new(StubPlatform { sign_payload_error: Some("modal failed"), ..Default::default() });
+	cache_manifest(&platform, "other-product.dot", r#"{"myapp":["context"]}"#, 0);
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 	let request = HostSignPayloadRequest::V1(v01::HostSignPayloadRequest {
-		account: account_id("myapp.dot", 0),
+		account: account_id("other-product.dot", 0),
 		payload: sign_payload_data(),
 	});
 	let err = futures::executor::block_on(host.sign_payload(&cx, request)).unwrap_err();
@@ -702,6 +701,7 @@ fn gated_create_transaction(
 		create_transaction_confirmation_gate: Mutex::new(Some(gate)),
 		..Default::default()
 	});
+	cache_manifest(&platform, "other-product.dot", r#"{"myapp":["context"]}"#, 0);
 	let host =
 		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
@@ -712,7 +712,7 @@ fn gated_create_transaction(
 #[test]
 fn a_create_transaction_withdrawn_at_the_prompt_never_reaches_the_phone() {
 	let (platform, host, cx, _release) = gated_create_transaction("create-tx-withdrawn");
-	let request = ProductAccountTxPayload::V1(product_tx_payload("myapp.dot"));
+	let request = ProductAccountTxPayload::V1(product_tx_payload("other-product.dot"));
 	let mut call = Box::pin(host.create_transaction(&cx, request));
 	assert!(call.as_mut().now_or_never().is_none());
 	assert_eq!(platform.create_transaction_reviews.lock().unwrap().len(), 1);
@@ -738,7 +738,7 @@ fn a_create_transaction_withdrawn_at_the_prompt_never_reaches_the_phone() {
 #[test]
 fn a_create_transaction_approved_after_its_withdrawal_never_reaches_the_phone() {
 	let (platform, host, cx, release) = gated_create_transaction("create-tx-approved-late");
-	let request = ProductAccountTxPayload::V1(product_tx_payload("myapp.dot"));
+	let request = ProductAccountTxPayload::V1(product_tx_payload("other-product.dot"));
 	let mut call = Box::pin(host.create_transaction(&cx, request));
 	assert!(call.as_mut().now_or_never().is_none());
 
@@ -1060,29 +1060,42 @@ fn create_transaction_rejects_invalid_product_account() {
 	);
 }
 
-/// Remembering approvals is for another product's account only. A product
-/// signing with its own account is confirmed as before, every time.
+/// A product signing with its own account is not asked on the paired host.
+/// The request still goes to the phone, which reviews every relayed request.
 #[test]
-fn a_products_own_signature_is_confirmed_every_time() {
-	let platform = Arc::new(StubPlatform { sign_payload_confirmed: true, ..Default::default() });
+fn a_products_own_signature_opens_no_prompt() {
+	let platform = Arc::new(StubPlatform::default());
 	let host =
 		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
 
 	let cx = CallContext::default();
-	for _ in 0..2 {
-		let call = host.sign_payload(
-			&cx,
-			HostSignPayloadRequest::V1(v01::HostSignPayloadRequest {
-				account: account_id("myapp.dot", 0),
-				payload: sign_payload_data(),
-			}),
-		);
-		assert!(
-			call.now_or_never().is_none(),
-			"the user approves and the request goes to the phone",
-		);
-	}
+	let call = host.sign_payload(
+		&cx,
+		HostSignPayloadRequest::V1(v01::HostSignPayloadRequest {
+			account: account_id("myapp.dot", 0),
+			payload: sign_payload_data(),
+		}),
+	);
 
-	assert_eq!(platform.sign_payload_reviews.lock().unwrap().len(), 2);
+	assert!(call.now_or_never().is_none(), "the request goes to the phone");
+
+	assert_eq!(platform.sign_payload_reviews.lock().unwrap().len(), 0);
+}
+
+/// A product creating a transaction with its own account is not asked on the
+/// paired host either.
+#[test]
+fn a_products_own_transaction_opens_no_prompt() {
+	let platform = Arc::new(StubPlatform::default());
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	install_pairing_session(&host, sso_session_info());
+
+	let cx = CallContext::default();
+	let request = ProductAccountTxPayload::V1(product_tx_payload("myapp.dot"));
+	let call = host.create_transaction(&cx, request);
+
+	assert!(call.now_or_never().is_none(), "the request goes to the phone");
+	assert_eq!(platform.create_transaction_reviews.lock().unwrap().len(), 0);
 }
