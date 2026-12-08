@@ -156,6 +156,14 @@ struct BulletinAllowanceAccount<'a> {
 	size: u64,
 }
 
+/// The product request a Bulletin allowance claim serves: its call, observed
+/// up to the claim, and the grant the claim commits.
+struct BulletinGrant<'a> {
+	product_id: &'a ProductId,
+	call: &'a CallContext,
+	commitment: &'a Commitment,
+}
+
 /// A notification claim's period and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationClaim {
@@ -478,18 +486,21 @@ impl WalletAccountHolder {
 				size: 1,
 			},
 			policy,
+			Some(BulletinGrant { product_id, call, commitment }),
 		)
 		.await
 	}
 
 	/// Issue the Bulletin allowance key at `account`'s path, claiming long-term
 	/// storage for it unless `policy` keeps an authorization that can already
-	/// store `account.size` bytes.
+	/// store `account.size` bytes. A product's `grant` is committed once the
+	/// claim is in.
 	async fn allocate_bulletin_allowance_at(
 		&self,
 		session: &AuthoritySession,
 		account: BulletinAllowanceAccount<'_>,
 		policy: OnExistingAllowancePolicy,
+		grant: Option<BulletinGrant<'_>>,
 	) -> Result<Vec<u8>, AllowanceAllocationError> {
 		use crate::runtime::statement_allowance::{
 			self, claim_long_term_storage, collection::PersonhoodCollection,
@@ -549,7 +560,9 @@ impl WalletAccountHolder {
 			period_duration,
 		)?;
 		self.require_current_session(session)?;
-		require_waiting(call)?;
+		if let Some(grant) = &grant {
+			require_waiting(grant.call)?;
+		}
 		let outcome = claim_long_term_storage(statement_allowance::LongTermStorageClaim {
 			rpc: people_rpc,
 			metadata: &chain.metadata,
@@ -573,7 +586,15 @@ impl WalletAccountHolder {
 			ring_index,
 			"claimed Bulletin long-term storage allowance"
 		);
-		self.commit_grant(session, product_id, UndeliveredGrantKind::Bulletin, commitment).await;
+		if let Some(grant) = grant {
+			self.commit_grant(
+				session,
+				grant.product_id,
+				UndeliveredGrantKind::Bulletin,
+				grant.commitment,
+			)
+			.await;
+		}
 
 		let authorization = wait_bulletin_authorization(
 			&bulletin_rpc,

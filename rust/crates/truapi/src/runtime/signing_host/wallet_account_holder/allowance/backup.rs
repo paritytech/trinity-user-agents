@@ -135,6 +135,7 @@ impl WalletAccountHolder {
 					size,
 				},
 				OnExistingAllowancePolicy::Ignore,
+				None,
 			)
 			.await?;
 		Ok(BulletinAllowanceKey::from_secret_bytes(secret)?)
