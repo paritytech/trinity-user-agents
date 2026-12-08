@@ -7,6 +7,7 @@ use futures::{FutureExt, pin_mut};
 use truapi::{CallContext, CancellationReason};
 
 use crate::{
+	host_internal::sso_messages::OnExistingAllowancePolicy,
 	host_logic::{
 		media_protocol::{MAX_PRODUCT_ID_BYTES, MediaIdentity, UnsignedAdvertisement},
 		product_account::{derive_product_public_key, index_bytes},
@@ -49,7 +50,14 @@ pub(super) trait MediaAuthority: Send + Sync {
 		cx: &CallContext,
 		session: &AuthoritySession,
 		product: &ProductContext,
+		policy: OnExistingAllowancePolicy,
 	) -> Result<StatementStoreAllowanceKey, AuthorityError>;
+
+	async fn kept_statement_allowance(
+		&self,
+		session: &AuthoritySession,
+		product: &ProductContext,
+	) -> Result<Option<StatementStoreAllowanceKey>, AuthorityError>;
 
 	fn sign_media_statement(
 		&self,

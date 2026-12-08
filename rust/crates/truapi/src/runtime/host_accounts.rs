@@ -492,6 +492,18 @@ impl<H: AccountHolder> HostAccounts<H> {
 		session: &AuthoritySession,
 		product: &ProductContext,
 	) -> Result<StatementStoreAllowanceKey, AuthorityError> {
+		if let Some(key) = self.kept_statement_store_allowance_key(session, product).await? {
+			return Ok(key);
+		}
+		self.issue_statement_store_allowance_key(cx, session, product, OnExistingAllowancePolicy::Ignore)
+			.await
+	}
+
+	async fn kept_statement_store_allowance_key(
+		&self,
+		session: &AuthoritySession,
+		product: &ProductContext,
+	) -> Result<Option<StatementStoreAllowanceKey>, AuthorityError> {
 		let (current, revision) = self.grant_session(session)?;
 		#[cfg(feature = "test-host")]
 		self.resource_controls
@@ -515,15 +527,25 @@ impl<H: AccountHolder> HostAccounts<H> {
 				None => true,
 			};
 			if current_period {
-				return Ok(key);
+				return Ok(Some(key));
 			}
 		}
+		Ok(None)
+	}
+
+	async fn issue_statement_store_allowance_key(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product: &ProductContext,
+		policy: OnExistingAllowancePolicy,
+	) -> Result<StatementStoreAllowanceKey, AuthorityError> {
 		self.issue_allowance(
 			cx,
 			session,
 			product,
 			AllowanceResource::StatementStore,
-			OnExistingAllowancePolicy::Ignore,
+			policy,
 			|allowance| match allowance {
 				Allowance::StatementStore { key, .. } => Some(key.clone()),
 				Allowance::Bulletin(_) => None,
@@ -1321,8 +1343,26 @@ impl<H: AccountHolder> MediaAuthority for HostAccounts<H> {
 		cx: &CallContext,
 		session: &AuthoritySession,
 		product: &ProductContext,
+		policy: OnExistingAllowancePolicy,
 	) -> Result<StatementStoreAllowanceKey, AuthorityError> {
-		self.statement_store_allowance_key(cx, session, product).await
+		match policy {
+			OnExistingAllowancePolicy::Ignore =>
+				self.statement_store_allowance_key(cx, session, product).await,
+			OnExistingAllowancePolicy::Increase => {
+				#[cfg(feature = "test-host")]
+				self.resource_controls
+					.refuse_withheld(&api::AllocatableResource::StatementStoreAllowance)?;
+				self.issue_statement_store_allowance_key(cx, session, product, policy).await
+			},
+		}
+	}
+
+	async fn kept_statement_allowance(
+		&self,
+		session: &AuthoritySession,
+		product: &ProductContext,
+	) -> Result<Option<StatementStoreAllowanceKey>, AuthorityError> {
+		self.kept_statement_store_allowance_key(session, product).await
 	}
 
 	fn sign_media_statement(

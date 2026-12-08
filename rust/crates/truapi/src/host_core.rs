@@ -1897,7 +1897,7 @@ impl HostAdmin {
 		self.product_runtime.set_permission_authorization_status(request, status).await
 	}
 
-    /// Re-read stored product authorization without prompting or writing.
+    /// Re-read stored product authorization; a Calling grant can prepare Media in the background.
     pub async fn refresh_permission_authorization(
         &self,
         request: PermissionAuthorizationRequest,
@@ -2026,7 +2026,7 @@ impl ProductRuntimeControl {
 	}
 
 
-    /// Re-read this connection's stored authorization without starting Media.
+    /// Re-read this connection's stored authorization and notify active Media.
     pub async fn refresh_permission_authorization(
         &self,
         request: PermissionAuthorizationRequest,

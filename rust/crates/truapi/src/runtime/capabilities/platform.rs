@@ -368,6 +368,14 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 					if !current() {
 						return Err(CallError::Denied);
 					}
+					drop(_guard);
+					if matches!(answer, Ok(PermissionAuthorizationStatus::Authorized)) {
+						self.prepare_calling_permission(cx, &session, &request).await.map_err(|error| match error {
+							CallError::Denied => CallError::Denied,
+							CallError::Unsupported => CallError::Unsupported,
+							_ => CallError::HostFailure { reason: "calling is unavailable".into() },
+						})?;
+					}
 					answer
 				} else {
 					service.check_or_prompt_remote(inner).await

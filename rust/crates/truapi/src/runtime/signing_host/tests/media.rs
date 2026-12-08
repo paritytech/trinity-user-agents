@@ -91,6 +91,24 @@ fn media_identity_and_certificate_use_index_zero_not_public_raw_signing() {
 }
 
 #[test]
+fn local_wallet_grants_calling_without_opening_media_or_requesting_product_allowance() {
+	use crate::platform::PermissionAuthorizationStatus;
+	use truapi::{api::Permissions, versioned::permissions::{RemotePermissionRequest, RemotePermissionResponse}};
+
+	let (services, wallet) = active_wallet(StubPlatform::default());
+	let runtime = product_runtime(services, wallet);
+	block_on(async {
+		let scoped = runtime.calling_permission_authorization_request().await.unwrap();
+		runtime.connection.set_permission_authorization_status(scoped, PermissionAuthorizationStatus::Authorized).await.unwrap();
+		let RemotePermissionResponse::V1(response) = runtime.request_remote_permission(
+			&CallContext::default(),
+			RemotePermissionRequest::V1(v01::RemotePermissionRequest { permission: v01::RemotePermission::Calling }),
+		).await.unwrap();
+		assert!(response.granted);
+	});
+}
+
+#[test]
 fn media_sso_certificate_binds_the_outer_product_and_the_entire_payload() {
 	let (_, wallet) = active_wallet(StubPlatform::default());
 	let service = sso_service(&wallet);

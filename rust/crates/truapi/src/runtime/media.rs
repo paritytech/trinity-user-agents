@@ -10,8 +10,8 @@ use futures::{channel::oneshot, future::BoxFuture, pin_mut, select_biased, strea
 use truapi::{api::Media, v01 as v, versioned::media as wire, CallContext, CallError, CancellationToken, Subscription};
 use truapi::versioned::IntoLatest;
 use crate::host_logic::media_protocol::MediaIdentity;
-use crate::platform::{ExecutableKind, MediaBackendCommand, MediaBackendResponse, MediaPlatform, PermissionAuthorizationRequest, PermissionStatusHost, Platform, ProductContext};
-use super::{AccountHolder, AuthoritySession, ProductConnection, ProductRuntimeHost, media_identity::{self, MediaAuthority}, media_signaling::{MediaSignaling, MediaSignalingError, MediaSignalingEvent}, services::RuntimeServices};
+use crate::platform::{ExecutableKind, MediaBackendCommand, MediaBackendResponse, MediaPlatform, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform, ProductContext};
+use super::{AccountHolder, AuthoritySession, ProductConnection, ProductRuntimeHost, authority::GrantKeeping, media_identity::{self, MediaAuthority}, media_signaling::{MediaSignaling, MediaSignalingError, MediaSignalingEvent}, services::RuntimeServices};
 use crate::host_internal::permissions::{PermissionsService, TemporaryPermissions};
 use backend::{end_all_locked, revoke_permission_locked};
 use group::GroupEngine;
@@ -194,9 +194,11 @@ impl MediaService {
     /// Wait, within the caller's bound, for the connector to bind signaling to
     /// the current authority. A waiter skips the connector's pending backoff.
     async fn ensure_ready(self: &Arc<Self>) -> Result<()> {
+        self.ensure_ready_for(&CancellationToken::default(), OPERATION_TIMEOUT).await
+    }
+    async fn ensure_ready_for(self: &Arc<Self>, cancel: &CancellationToken, timeout: Duration) -> Result<()> {
         self.activate().await?;
-        let cancel = CancellationToken::default();
-        self.bounded(&cancel, OPERATION_TIMEOUT, false, async {
+        self.bounded(cancel, timeout, false, async {
             loop {
                 let ready = {
                     let mut state = self.lock();
@@ -221,6 +223,44 @@ impl MediaService {
                 }
             }
         }).await
+    }
+
+    async fn prepare_granted_calling(
+        self: &Arc<Self>, cx: &CallContext, session: &AuthoritySession,
+        request: &PermissionAuthorizationRequest,
+    ) -> Result<()> {
+        let PermissionAuthorizationRequest::Calling { network, account } = request else { return Ok(()); };
+        self.ensure_ready_for(cx.cancel(), cx.timeout().unwrap_or(CONNECT_TIMEOUT).min(CONNECT_TIMEOUT)).await?;
+        let (revision, signaling) = {
+            let _permission = self.services.media_permission_gate.lock().await;
+            if self.permissions_service().authorization_status(request).await.map_err(|_| host_failure())?
+                != PermissionAuthorizationStatus::Authorized {
+                return Err(CallError::Denied);
+            }
+            let state = self.lock();
+            if !self.current_authority(&state) || !state.binding.as_ref().is_some_and(|binding| {
+                same_authority(&binding.session, session) && binding.identity.network == *network
+                    && binding.identity.account == *account
+            }) {
+                return Err(domain(v::HostMediaError::NotConnected));
+            }
+            (
+                self.services.media_permission_revision(),
+                state.signaling.clone().ok_or_else(|| domain(v::HostMediaError::NotConnected))?,
+            )
+        };
+        signaling.prepare_calling(cx, revision).await.map_err(signaling_error)
+    }
+
+    pub(super) fn refresh_granted_calling(self: &Arc<Self>, request: PermissionAuthorizationRequest) {
+        if self.authority.uses_identity_signer() { return; }
+        let Some(session) = self.authority.current_session() else { return; };
+        let service = self.clone();
+        self.spawn(async move {
+            if let Err(error) = service.prepare_granted_calling(&CallContext::default(), &session, &request).await {
+                tracing::debug!(?error, "calling allowance preparation did not complete");
+            }
+        }.boxed());
     }
     /// The sole signaling owner: start, drive until loss, then restart with
     /// bounded backoff until the runtime closes. Each binding is a new epoch.
@@ -438,6 +478,7 @@ pub(super) fn is_media_permission(request: &PermissionAuthorizationRequest) -> b
 }
 
 fn signaling_error(error: MediaSignalingError) -> Error {
+    if error == MediaSignalingError::PermissionRequired { return CallError::Denied; }
     domain(match error {
         MediaSignalingError::InvalidPeer => v::HostMediaError::InvalidPeer,
         MediaSignalingError::TimedOut => v::HostMediaError::TimedOut,
@@ -465,6 +506,14 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
             return Err(host_failure());
         }
         Ok(service)
+    }
+
+    pub(super) async fn prepare_calling_permission(
+        &self, cx: &CallContext, session: &AuthoritySession, request: &PermissionAuthorizationRequest,
+    ) -> Result<()> {
+        // Wallet-local Media already signs with the identity's allowance.
+        if H::GRANT_KEEPING == GrantKeeping::Wallet { return Ok(()); }
+        self.media_service()?.prepare_granted_calling(cx, session, request).await
     }
 
     pub(crate) async fn calling_permission_authorization_request(
@@ -581,7 +630,7 @@ mod tests {
     use schnorrkel::{ExpansionMode, MiniSecretKey};
     use crate::host_logic::media_protocol::{ACCOUNT_SIGNING_CONTEXT, UnsignedAdvertisement, VerifiedAdvertisement};
     use crate::platform::{MediaBackendCapabilities, MediaBackendEvent};
-    use crate::runtime::media_signaling::AuthenticatedMediaMessage;
+    use crate::runtime::media_signaling::{AuthenticatedMediaMessage, tests::{Review, endpoint_for_grant_test}};
     use crate::test_support::{sso_session_info, stub_platform, wait_until};
     use crate::{host_core::ConnectionAdapters, platform::ProductId, runtime::{HostRole, PairingHost, RemoteAccountHolder}};
     use crate::unix_time::current_unix_secs;
@@ -612,6 +661,11 @@ mod tests {
     fn host(connect: Connect, backoff: Backoff) -> ProductRuntimeHost<RemoteAccountHolder> {
         let config = ProductRuntimeHost::compat_host_config();
         let services = RuntimeServices::new(stub_platform(), config.host.host_info.clone(), config.stack.clone(), crate::Spawner::for_test());
+        host_on_services(services, connect, backoff)
+    }
+
+    fn host_on_services(services: Arc<RuntimeServices>, connect: Connect, backoff: Backoff) -> ProductRuntimeHost<RemoteAccountHolder> {
+        let config = ProductRuntimeHost::compat_host_config();
         let pairing = PairingHost::new(services.clone(), config);
         let backend: Arc<dyn MediaPlatform> = Arc::new(Backend);
         let mut adapters = ConnectionAdapters::from_services(&services);
@@ -620,6 +674,90 @@ mod tests {
         host.test_session_state().set_session(sso_session_info());
         assert!(host.connection.media.set(MediaService::with_signaling(&host.connection, backend, host.accounts.media_authority(), connect, backoff)).is_ok());
         host
+    }
+
+    struct GrantFixture {
+        host: ProductRuntimeHost<RemoteAccountHolder>,
+        signaling: Arc<MediaSignaling>,
+        request: PermissionAuthorizationRequest,
+        grants: Arc<Mutex<u32>>,
+    }
+
+    fn grant_fixture(review: Review) -> GrantFixture {
+        let (signaling, events, services, identity, grants) = futures::executor::block_on(endpoint_for_grant_test(review));
+        let request = PermissionAuthorizationRequest::Calling { network: identity.network, account: identity.account };
+        let connect: Connect = {
+            let signaling = signaling.clone();
+            let events = Mutex::new(Some(events));
+            Arc::new(move |service: &MediaService| {
+                let signaling = signaling.clone();
+                let session = service.authority.current_session().unwrap();
+                let identity = identity.clone();
+                let events = events.lock().unwrap().take().unwrap();
+                async move { Ok(SignalingLink { session, identity, signaling, events }) }.boxed()
+            })
+        };
+        GrantFixture { host: host_on_services(services, connect, Backoff::DEFAULT), signaling, request, grants }
+    }
+
+    #[test]
+    fn refreshing_a_calling_grant_prepares_the_paired_host_before_any_call() {
+        let GrantFixture { host, signaling, request, grants } = grant_fixture(Review::Allow);
+        let cx = CallContext::default();
+        futures::executor::block_on(async {
+            host.connection.permissions_service().set_authorization_status(&request, PermissionAuthorizationStatus::Authorized).await.unwrap();
+            host.connection.refresh_permission_authorization(request.clone()).await.unwrap();
+        });
+        wait_until(|| *grants.lock().unwrap() == 6, "refresh provisions the aggregate quota without dialing");
+        futures::executor::block_on(async {
+            let session = host.accounts.current_session().unwrap();
+            host.prepare_calling_permission(&cx, &session, &request).await.unwrap();
+            signaling.require_calling(&cx, host.connection.services.media_permission_revision()).await.unwrap();
+        });
+        assert_eq!(*grants.lock().unwrap(), 6, "reconfirming reuses the grant");
+        host.connection.close_media();
+    }
+
+    #[test]
+    fn a_cold_incoming_call_expires_while_grant_preparation_is_pending() {
+        let GrantFixture { host, signaling, request, grants } = grant_fixture(Review::Pending);
+        let mut subscription = subscribe(&host);
+        assert!(matches!(event(next_within(&mut subscription, Duration::from_secs(1))), v::MediaEvent::Snapshot { .. }));
+        futures::executor::block_on(async {
+            host.connection.permissions_service().set_authorization_status(&request, PermissionAuthorizationStatus::Authorized).await.unwrap();
+            host.connection.refresh_permission_authorization(request).await.unwrap();
+        });
+        wait_until(|| *grants.lock().unwrap() == 1, "the independent review has started");
+
+        let local = signaling.advertisement().unwrap();
+        let remote = advertisement(2, 21);
+        let now = current_unix_secs();
+        let mut caller = group::GroupEngine::new(remote.clone());
+        caller.create_session([10; 32]).unwrap();
+        let peer = v::MediaPeer { network: v::MediaNetwork { genesis_hash: NETWORK }, product_id: PRODUCT.into(),
+            account: v::MediaAccount::Sr25519(local.advertisement().fields.account) };
+        let invite = caller.invite([10; 32], [11; 32], peer, vec![local], &state::off_tracks(), now).unwrap();
+        for action in invite {
+            if let GroupAction::Send { payload, .. } = action {
+                signaling.deliver_for_test(AuthenticatedMediaMessage { sender: remote.clone(), expires_at: now + 60, plaintext: payload }).unwrap();
+            }
+        }
+        let mut offered = None;
+        while offered.is_none() {
+            if let v::MediaEvent::IncomingOffered { offer, .. } = event(next_within(&mut subscription, Duration::from_secs(1))) {
+                offered = Some(offer.incoming_id);
+            }
+        }
+        let incoming_id = offered.unwrap();
+        host.media_service().unwrap().lock().incoming.get_mut(&incoming_id).unwrap().deadline =
+            Instant::now() + Duration::from_millis(100);
+        let answer = futures::executor::block_on(host.respond_incoming(&CallContext::default(),
+            wire::HostMediaRespondIncomingRequest::V1(v::HostMediaRespondIncomingRequest {
+                incoming_id, decision: v::MediaIncomingDecision::AcceptNew { operation_id: [99; 32], tracks: state::off_tracks() },
+            })));
+        assert!(matches!(answer, Err(CallError::Domain(wire::HostMediaRespondIncomingError::V1(v::HostMediaError::IncomingExpired)))), "{answer:?}");
+        assert_eq!(*grants.lock().unwrap(), 1);
+        host.connection.close_media();
     }
 
     fn subscribe(host: &ProductRuntimeHost<RemoteAccountHolder>) -> Subscription<wire::HostMediaSessionSubscribeItem, CallError<wire::HostMediaSessionSubscribeError>> {

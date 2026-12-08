@@ -17,7 +17,7 @@ use super::{
         CONSENT_TIMEOUT, OPERATION_BUDGET, OPERATION_TIMEOUT},
     Instant, JobGuard, MediaService,
 };
-use crate::{host_logic::media_protocol::MediaIdentity, runtime::authority::AuthoritySession};
+use crate::{host_logic::media_protocol::MediaIdentity, runtime::{authority::AuthoritySession, media_signaling::CALL_ALLOWANCE_BUDGET}};
 
 struct Admission {
     /// An already-committing capture change must finish before another prepare.
@@ -299,7 +299,7 @@ impl MediaService {
         let mut state = self.lock();
         self.check_operation_locked(&state, id, false)?;
         let operation = state.operations.get_mut(&id).ok_or_else(host_failure)?;
-        operation.deadline = operation.started + CONSENT_TIMEOUT;
+        operation.deadline = operation.deadline.max(operation.started + CONSENT_TIMEOUT);
         Ok(())
     }
 
@@ -354,18 +354,27 @@ impl MediaService {
                 self.read_permissions(&requirements).await?;
                 Ok(self.services.media_permission_revision())
             }).await?;
-            // A paired wallet may have to review the product's existing
-            // Statement Store resource. Treat this like the other consent
-            // steps; never send an offer or answer on the SSO allowance.
+            // Wallet reviews and serial chain registrations can take longer
+            // than device consent. This cannot extend an incoming invitation.
             self.extend_for_consent(id)?;
+            {
+                let mut state = self.lock();
+                self.check_operation_locked(&state, id, false)?;
+                let operation = state.operations.get_mut(&id).ok_or_else(host_failure)?;
+                if operation.incoming.is_none() {
+                    operation.deadline = Instant::now() + CALL_ALLOWANCE_BUDGET + OPERATION_TIMEOUT;
+                }
+            }
             let (cancel, remaining) = self.operation_window(id, false)?;
             let mut context = CallContext::with_parts(Default::default(), cancel);
             context.set_timeout(remaining);
-            signaling.prepare_calling(&context, revision).await.map_err(|error| match error {
-                super::MediaSignalingError::PermissionRequired => CallError::Denied,
-                super::MediaSignalingError::TimedOut => domain(HostMediaError::TimedOut),
-                _ => domain(HostMediaError::NotConnected),
-            })?;
+            let prepared = if matches!(&request, Mutation::Accept { .. }) {
+                signaling.require_calling(&context, revision).await
+            } else {
+                signaling.prepare_calling(&context, revision).await
+            };
+            self.operation_window(id, false)?;
+            prepared.map_err(super::signaling_error)?;
         }
         let endpoints = if let Mutation::Add(request) = &request {
             if admission.duplicate { None } else {
