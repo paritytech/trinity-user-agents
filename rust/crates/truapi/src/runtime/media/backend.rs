@@ -191,6 +191,9 @@ pub(super) fn revoke_permission_locked(
 	permission: MediaRevokedPermission,
 ) -> Vec<Effect> {
 	if permission == MediaRevokedPermission::Calling {
+		if let Some(signaling) = &state.signaling {
+			signaling.revoke_calling();
+		}
 		return end_all_locked(state, MediaCallOutcome::PermissionRevoked);
 	}
 	let requires_capture = |tracks: &MediaLocalTracks| match permission {

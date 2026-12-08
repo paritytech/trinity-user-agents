@@ -23,7 +23,12 @@ use subxt_rpcs::{RpcClient, client::RpcSubscription};
 use truapi::{CallContext, CancellationReason, CancellationToken};
 use zeroize::Zeroizing;
 
-use super::{AuthoritySession, RuntimeServices, media_identity::MediaAuthority, statement_store_rpc};
+use super::{
+	AuthoritySession, RuntimeServices,
+	authority::{AuthorityError, StatementStoreAllowanceKey, media_statement_fields, sign_media_fields},
+	media_identity::{MediaAuthority, canonical_product},
+	statement_store_rpc,
+};
 use crate::{
 	host_logic::{
 		media_protocol::{
@@ -39,10 +44,12 @@ use crate::{
 	},
 	unix_time::current_unix_secs,
 };
+use crate::platform::ProductContext;
 
 const CALL_BUDGET: Duration = Duration::from_secs(5);
 const RECONNECT_BUDGET: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
+const ALLOWANCE_BUDGET: Duration = Duration::from_secs(50);
 const RENEW_AFTER: u64 = 300;
 // One full Statement Store page of messages always fits an empty queue; the
 // headroom holds the Ready/Reconnecting events a slow consumer can accumulate.
@@ -83,6 +90,8 @@ pub(super) enum MediaSignalingError {
 	Overflow,
 	#[error("media signaling unavailable")]
 	Unavailable,
+	#[error("calling needs permission")]
+	PermissionRequired,
 }
 
 // Deliberately neither Debug nor Clone: plaintext is private and moved once.
@@ -111,6 +120,8 @@ struct Connection {
 struct Live {
 	secrets: RuntimeSecrets,
 	advertisement: Option<VerifiedAdvertisement>,
+	advertised_statement: Option<Arc<[u8]>>,
+	allowance: Option<StatementStoreAllowanceKey>,
 	connection: Option<Connection>,
 	clock: EffectiveClock,
 	// Only certificate renewals; never redirect an established endpoint/key.
@@ -135,6 +146,8 @@ struct Inner {
 	// A lookup holds a temporary subscription and at most 32 certificates.
 	// Serialize snapshots within each caller's cancellation/deadline budget.
 	lookup_gate: futures::lock::Mutex<()>,
+	allowance_gate: futures::lock::Mutex<()>,
+	publication_gate: futures::lock::Mutex<()>,
 }
 
 impl MediaSignaling {
@@ -172,8 +185,9 @@ impl MediaSignaling {
 					statement_store_rpc::subscribe_match_all(&connection.rpc, &[topic])
 						.await
 						.map_err(|_| MediaSignalingError::Unavailable)?;
-				inner.publish(&connection, &advertisement).await?;
-				inner.install(&connection, advertisement)?;
+				let statement = inner.sign_advertisement(&advertisement, None)?;
+				inner.submit(&connection, &statement).await?;
+				inner.install(&connection, advertisement, statement)?;
 				Ok((connection, subscription))
 			})
 			.await?;
@@ -200,14 +214,16 @@ impl MediaSignaling {
 		let secrets = RuntimeSecrets::generate(identity.clone(), REPLAY_CAPACITY)
 			.expect("test secrets generate");
 		let inner = Inner::new(services, authority, session, identity, secrets);
-		inner
-			.state
-			.lock()
-			.expect("media signaling state poisoned")
-			.live
-			.as_mut()
-			.expect("new endpoint is live")
-			.advertisement = Some(advertisement);
+		{
+			let mut state = inner.state.lock().expect("media signaling state poisoned");
+			let live = state.live.as_mut().expect("new endpoint is live");
+			live.advertisement = Some(advertisement);
+			let key = schnorrkel::MiniSecretKey::from_bytes(&[19; 32]).unwrap()
+				.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519);
+			live.allowance = Some(
+				StatementStoreAllowanceKey::from_secret_bytes(key.secret.to_bytes().to_vec()).unwrap(),
+			);
+		}
 		let owner = Arc::new(Self { inner: inner.clone() });
 		(owner, Box::pin(EventStream { inner, ended: false }))
 	}
@@ -230,6 +246,64 @@ impl MediaSignaling {
 
 	pub(super) fn now(&self) -> Result<u64> {
 		self.inner.with_live(|_, now| Ok(now))
+	}
+
+	/// Prepare the ordinary product allowance under a caller's scoped Calling
+	/// grant. The old, already published advertisement remains discoverable
+	/// while the wallet reviews the grant and until the new proof is accepted.
+	pub(super) async fn prepare_calling(&self, cx: &CallContext, revision: u64) -> Result<()> {
+		let inner = &self.inner;
+		inner.bounded(cx, ALLOWANCE_BUDGET, |operation| async move {
+			let _allowance = inner.allowance_gate.lock().await;
+			let check_permission = || {
+				if inner.services.media_permission_revision() == revision {
+					Ok(())
+				} else {
+					Err(MediaSignalingError::PermissionRequired)
+				}
+			};
+			check_permission()?;
+			if inner.with_live(|live, _| Ok(live.allowance.is_some()))? {
+				return Ok(());
+			}
+			let product = ProductContext::new(
+				canonical_product(&inner.identity.product_id)
+					.map_err(|_| MediaSignalingError::InvalidPeer)?,
+			);
+			let key = inner.authority.statement_allowance(&operation, &inner.session, &product)
+				.await
+				.map_err(|error| match error {
+					AuthorityError::Rejected | AuthorityError::Cancelled(_) =>
+						MediaSignalingError::PermissionRequired,
+					AuthorityError::Disconnected => MediaSignalingError::NotConnected,
+					_ => MediaSignalingError::Unavailable,
+				})?;
+			let _publication = inner.publication_gate.lock().await;
+			check_permission()?;
+			let (connection, statement) = inner.with_live(|live, _| {
+				let advertisement = live.advertisement.as_ref().ok_or(MediaSignalingError::NotConnected)?;
+				let connection = live.connection.clone().ok_or(MediaSignalingError::NotConnected)?;
+				let statement = inner.sign_advertisement(advertisement, Some(&key))?;
+				Ok((connection, statement))
+			})?;
+			inner.submit(&connection, &statement).await?;
+			let _permission = inner.services.media_permission_gate.lock().await;
+			check_permission()?;
+			inner.with_live(|live, _| {
+				live.advertised_statement = Some(statement);
+				live.allowance = Some(key);
+				Ok(())
+			})
+		}).await.map_err(|error| match error {
+			MediaSignalingError::TimedOut => MediaSignalingError::PermissionRequired,
+			error => error,
+		})
+	}
+
+	pub(super) fn revoke_calling(&self) {
+		if let Some(live) = self.inner.state.lock().expect("media signaling state poisoned").live.as_mut() {
+			live.allowance = None;
+		}
 	}
 
 	pub(super) async fn lookup(
@@ -350,7 +424,7 @@ impl MediaSignaling {
 					} else {
 						recipient
 					};
-				let (connection, packet, expiry, topic) = self.inner.with_live(|live, now| {
+				let (connection, statement) = self.inner.with_live(|live, now| {
 					let sender =
 						live.advertisement.as_ref().ok_or(MediaSignalingError::NotConnected)?;
 					let expiry = now
@@ -366,14 +440,10 @@ impl MediaSignaling {
 						&recipient.advertisement().fields.endpoint_id,
 					)
 					.map_err(|_| MediaSignalingError::InvalidPeer)?;
-					Ok((
-						live.connection.clone().ok_or(MediaSignalingError::NotConnected)?,
-						packet,
-						expiry,
-						topic,
-					))
+					let statement = self.inner.sign(live.allowance.as_ref(), packet, topic, expiry)?;
+					Ok((live.connection.clone().ok_or(MediaSignalingError::NotConnected)?, statement))
 				})?;
-				self.inner.submit(&connection, packet, topic, expiry).await
+				self.inner.submit(&connection, &statement).await
 			})
 			.await
 	}
@@ -458,6 +528,8 @@ impl Inner {
 				live: Some(Live {
 					secrets,
 					advertisement: None,
+					advertised_statement: None,
+					allowance: None,
 					connection: None,
 					clock: EffectiveClock::new(current_unix_secs(), Duration::ZERO),
 					recipient_certificates: Vec::new(),
@@ -467,6 +539,8 @@ impl Inner {
 			}),
 			event_waker: AtomicWaker::new(),
 			lookup_gate: futures::lock::Mutex::new(()),
+			allowance_gate: futures::lock::Mutex::new(()),
+			publication_gate: futures::lock::Mutex::new(()),
 		})
 	}
 
@@ -634,28 +708,34 @@ impl Inner {
 		Ok(Connection { rpc, failed: CancellationToken::default() })
 	}
 
-	async fn submit(
+	fn sign(
 		&self,
-		connection: &Connection,
+		allowance: Option<&StatementStoreAllowanceKey>,
 		payload: Vec<u8>,
 		topic: [u8; 32],
 		expiry: u64,
-	) -> Result<()> {
+	) -> Result<Vec<u8>> {
+		let statement = match allowance {
+			Some(key) => media_statement_fields(payload, vec![topic], expiry)
+				.and_then(|fields| sign_media_fields(*key.as_secret_bytes(), key.public_key, fields)),
+			// Before Calling consent the bootstrap advertisement and the
+			// existing best-effort refusal path do not request a product grant.
+			None => self.authority.sign_media_statement(&self.session, payload, vec![topic], expiry),
+		};
+		statement.map_err(|_| MediaSignalingError::Unavailable)
+	}
+
+	async fn submit(&self, connection: &Connection, statement: &[u8]) -> Result<()> {
 		self.ensure_current()?;
 		if connection.failed.is_cancelled() {
 			return Err(MediaSignalingError::NotConnected);
 		}
-		let statement = self
-			.authority
-			.sign_media_statement(&self.session, payload, vec![topic], expiry)
-			.map_err(|_| MediaSignalingError::Unavailable)?;
-		self.ensure_current()?;
 		// Only new/known acknowledgements succeed; no allowance acquisition,
 		// SSO retry helper, fire-and-forget submit, or product permission path.
 		// A cancelled in-flight request must not leave a pending request on a
 		// reused client forever. Retire that transport, retaining the key epoch.
 		let mut pending = FailConnectionOnDrop(Some(connection.failed.clone()));
-		if statement_store_rpc::submit(&connection.rpc, &statement).await.is_err() {
+		if statement_store_rpc::submit(&connection.rpc, statement).await.is_err() {
 			connection.failed.cancel();
 			return Err(MediaSignalingError::Unavailable);
 		}
@@ -663,28 +743,27 @@ impl Inner {
 		self.ensure_current()
 	}
 
-	async fn publish(
+	fn sign_advertisement(
 		&self,
-		connection: &Connection,
 		advertisement: &VerifiedAdvertisement,
-	) -> Result<()> {
-		let topic =
-			advertisement_topic(&self.identity).map_err(|_| MediaSignalingError::Unavailable)?;
-		self.submit(
-			connection,
+		allowance: Option<&StatementStoreAllowanceKey>,
+	) -> Result<Arc<[u8]>> {
+		let topic = advertisement_topic(&self.identity).map_err(|_| MediaSignalingError::Unavailable)?;
+		self.sign(
+			allowance,
 			advertisement.advertisement().encode(),
 			topic,
 			advertisement.advertisement().fields.expires_at,
-		)
-		.await
+		).map(Into::into)
 	}
 
-	fn install(&self, connection: &Connection, advertisement: VerifiedAdvertisement) -> Result<()> {
+	fn install(&self, connection: &Connection, advertisement: VerifiedAdvertisement, statement: Arc<[u8]>) -> Result<()> {
 		self.with_live(|live, now| {
 			if advertisement.advertisement().fields.expires_at <= now {
 				return Err(MediaSignalingError::TimedOut);
 			}
 			live.advertisement = Some(advertisement);
+			live.advertised_statement = Some(statement);
 			live.connection = Some(connection.clone());
 			Ok(())
 		})
@@ -775,9 +854,11 @@ impl Inner {
 					if renew {
 						let result = self
 							.bounded(&CallContext::default(), CALL_BUDGET, |cx| async {
+								let _publication = self.publication_gate.lock().await;
 								let advertisement = self.certify(cx).await?;
-								self.publish(&connection, &advertisement).await?;
-								self.install(&connection, advertisement)
+								let statement = self.with_live(|live, _| self.sign_advertisement(&advertisement, live.allowance.as_ref()))?;
+								self.submit(&connection, &statement).await?;
+								self.install(&connection, advertisement, statement)
 							})
 							.await;
 						if result.is_err() {
@@ -810,23 +891,23 @@ impl Inner {
 			loop {
 				let attempt = self
 					.bounded(&CallContext::default(), CALL_BUDGET, |cx| async {
+						let _publication = self.publication_gate.lock().await;
 						let cached = self.with_live(|live, now| {
-							Ok(live
-								.advertisement
-								.as_ref()
-								.filter(|advertisement| {
-									now.saturating_sub(
-										advertisement.advertisement().fields.issued_at,
-									) < RENEW_AFTER && advertisement
-										.advertisement()
-										.fields
-										.expires_at > now
-								})
-								.cloned())
+							Ok(live.advertisement.as_ref().zip(live.advertised_statement.as_ref())
+								.filter(|(advertisement, _)| now.saturating_sub(
+									advertisement.advertisement().fields.issued_at,
+								) < RENEW_AFTER && advertisement.advertisement().fields.expires_at > now)
+								.map(|(advertisement, statement)| (advertisement.clone(), statement.clone())))
 						})?;
-						let advertisement = match cached {
-							Some(advertisement) => advertisement,
-							None => self.certify(cx).await?,
+						let (advertisement, statement) = match cached {
+							// Sr25519 proof bytes are randomized. Retrying the exact
+							// statement is Known, rather than a lower/equal priority insert.
+							Some(published) => published,
+							None => {
+								let advertisement = self.certify(cx).await?;
+								let statement = self.with_live(|live, _| self.sign_advertisement(&advertisement, live.allowance.as_ref()))?;
+								(advertisement, statement)
+							}
 						};
 						let connection = self.connect().await?;
 						let topic = inbox_topic(
@@ -838,8 +919,8 @@ impl Inner {
 							statement_store_rpc::subscribe_match_all(&connection.rpc, &[topic])
 								.await
 								.map_err(|_| MediaSignalingError::Unavailable)?;
-						self.publish(&connection, &advertisement).await?;
-						self.install(&connection, advertisement)?;
+						self.submit(&connection, &statement).await?;
+						self.install(&connection, advertisement, statement)?;
 						Ok((connection, subscription))
 					})
 					.await;
@@ -996,7 +1077,11 @@ fn same_endpoint(left: &VerifiedAdvertisement, right: &VerifiedAdvertisement) ->
 mod tests {
 	use super::*;
 	use crate::{
-		host_logic::media_protocol::ACCOUNT_SIGNING_CONTEXT,
+		host_logic::{
+			media_protocol::{ACCOUNT_SIGNING_CONTEXT, UnsignedAdvertisement},
+			session::SessionState,
+			statement_store::{decode_signed_statement, decode_verified_statement_data},
+		},
 		runtime::{HostRole, pairing_host::PairingHost},
 		test_support::{
 			StubPlatform, new_statements_frame, runtime_config, sso_session_info,
@@ -1004,6 +1089,193 @@ mod tests {
 		},
 	};
 	use schnorrkel::{ExpansionMode, MiniSecretKey};
+
+	fn allowance(seed: u8) -> StatementStoreAllowanceKey {
+		let key = MiniSecretKey::from_bytes(&[seed; 32]).unwrap()
+			.expand_to_keypair(ExpansionMode::Ed25519);
+		StatementStoreAllowanceKey::from_secret_bytes(key.secret.to_bytes().to_vec()).unwrap()
+	}
+
+	enum Review {
+		Allow,
+		Decline,
+		Pending,
+	}
+
+	struct AllowanceAuthority {
+		session: Arc<SessionState>,
+		paired: StatementStoreAllowanceKey,
+		product: StatementStoreAllowanceKey,
+		review: Review,
+	}
+
+	#[async_trait::async_trait]
+	impl MediaAuthority for AllowanceAuthority {
+		fn current_session(&self) -> Option<AuthoritySession> {
+			self.session.current().as_ref().map(super::super::authority::authority_session)
+		}
+
+		fn session_state(&self) -> Arc<SessionState> {
+			self.session.clone()
+		}
+
+		async fn product_subtree(&self, _: &CallContext, _: &AuthoritySession, _: &ProductContext)
+			-> Result<[u8; 32], AuthorityError> {
+			unreachable!("test starts with a certified endpoint")
+		}
+
+		async fn certify_media_endpoint(&self, _: &CallContext, _: &AuthoritySession, _: UnsignedAdvertisement)
+			-> Result<[u8; 64], AuthorityError> {
+			unreachable!("a reconnect must reuse the live certificate")
+		}
+
+		async fn statement_allowance(&self, _: &CallContext, _: &AuthoritySession, product: &ProductContext)
+			-> Result<StatementStoreAllowanceKey, AuthorityError> {
+			assert_eq!(product.product_id, canonical_product("vox.dot").unwrap());
+			match self.review {
+				Review::Allow => Ok(self.product.clone()),
+				Review::Decline => Err(AuthorityError::Rejected),
+				Review::Pending => futures::future::pending().await,
+			}
+		}
+
+		fn sign_media_statement(&self, _: &AuthoritySession, payload: Vec<u8>, topics: Vec<[u8; 32]>, expires_at: u64)
+			-> Result<Vec<u8>, AuthorityError> {
+			sign_media_fields(
+				*self.paired.as_secret_bytes(), self.paired.public_key,
+				media_statement_fields(payload, topics, expires_at)?,
+			)
+		}
+	}
+
+	type Statements = Arc<Mutex<Vec<Vec<u8>>>>;
+
+	async fn paired_endpoint(seed: u8, review: Review, statements: &Statements) -> (MediaSignaling, [u8; 32], [u8; 32]) {
+		let (config, _) = runtime_config("vox.dot");
+		let paired = allowance(seed + 50);
+		let product = allowance(seed + 100);
+		let paired_key = paired.public_key;
+		let product_key = product.public_key;
+		let store = statements.clone();
+		let platform = StubPlatform {
+			rpc_responder: Some(Arc::new(move |request| {
+				let request: Value = serde_json::from_str(request).unwrap();
+				let id = request["id"].as_str().unwrap();
+				match request["method"].as_str().unwrap() {
+					"statement_submit" => {
+						let bytes = hex::decode(&request["params"][0].as_str().unwrap()[2..]).unwrap();
+						let proof = decode_verified_statement_data(&bytes, None).unwrap();
+						let mut store = store.lock().unwrap();
+						let result = if store.contains(&bytes) {
+							serde_json::json!({"status": "known"})
+						} else if proof.signer == paired_key && store.iter().any(|statement| {
+							decode_verified_statement_data(statement, Some(paired_key)).is_ok_and(
+								|retained| retained.expiry >= proof.expiry,
+							)
+						}) {
+							// The seven-day SSO/catalog statement already occupies one
+							// slot. The bootstrap ad occupies the other; an equally or
+							// less urgent expiry cannot displace either of them.
+							serde_json::json!({"status": "rejected", "reason": {"accountFull": {}}})
+						} else {
+							assert!(proof.signer == paired_key || proof.signer == product_key);
+							store.push(bytes);
+							serde_json::json!({"status": "new"})
+						};
+						vec![serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()]
+					},
+					"statement_subscribeStatement" => {
+						let topic: [u8; 32] = hex::decode(&request["params"][0]["matchAll"][0].as_str().unwrap()[2..]).unwrap().try_into().unwrap();
+						let matching = store.lock().unwrap().iter()
+							.filter(|statement| decode_signed_statement(statement).unwrap().topics.contains(&topic))
+							.cloned().collect::<Vec<_>>();
+						vec![subscribe_ack_frame(id, "snapshot"), new_statements_frame("snapshot", matching)]
+					},
+					_ => Vec::new(),
+				}
+			})),
+			..StubPlatform::default()
+		};
+		let services = RuntimeServices::new(
+			Arc::new(platform), config.host.host_info.clone(), config.stack.clone(),
+			crate::Spawner::for_test(),
+		);
+		let session = SessionState::new();
+		session.set_session(sso_session_info());
+		let authority = Arc::new(AllowanceAuthority { session, paired, product, review });
+		let (secrets, ad) = endpoint(seed, current_unix_secs());
+		let authority_session = authority.current_session().unwrap();
+		let inner = Inner::new(services, authority, authority_session, ad.identity(), secrets);
+		let connection = inner.connect().await.unwrap();
+		let statement = inner.sign_advertisement(&ad, None).unwrap();
+		inner.submit(&connection, &statement).await.unwrap();
+		inner.install(&connection, ad, statement).unwrap();
+		(MediaSignaling { inner }, paired_key, product_key)
+	}
+
+	#[test]
+	fn both_call_directions_use_product_allowances_without_changing_the_discovered_endpoint() {
+		futures::executor::block_on(async {
+			let store = Statements::default();
+			let (a, _, a_product) = paired_endpoint(1, Review::Allow, &store).await;
+			let (b, _, b_product) = paired_endpoint(2, Review::Allow, &store).await;
+			let cx = CallContext::default();
+			let passive = a.lookup(&b.inner.identity, &cx).await.unwrap().pop().unwrap();
+			let before = store.lock().unwrap().len();
+			a.prepare_calling(&cx, 0).await.unwrap();
+			let (ad, offer) = {
+				a.send(&passive, b"invite", &cx).await.unwrap();
+				let store = store.lock().unwrap();
+				(store[before].clone(), store[before + 1].clone())
+			};
+			let ad = decode_verified_statement_data(&ad, Some(a_product)).unwrap();
+			let advertised = decode_advertisement(&ad.data, &a.inner.identity, a.now().unwrap()).unwrap();
+			let discovered = b.lookup(&a.inner.identity, &cx).await.unwrap().pop().unwrap();
+			assert!(same_endpoint(&advertised, &discovered));
+			decode_verified_statement_data(&offer, Some(a_product)).unwrap();
+			b.inner.receive(page(&[offer])).unwrap();
+			assert_eq!(drain(&b.inner), 1);
+
+			let before = store.lock().unwrap().len();
+			b.prepare_calling(&cx, 0).await.unwrap();
+			b.send(&discovered, b"answer", &cx).await.unwrap();
+			let answer = {
+				let store = store.lock().unwrap();
+				let ad = decode_verified_statement_data(&store[before], Some(b_product)).unwrap();
+				let updated = decode_advertisement(&ad.data, &b.inner.identity, b.now().unwrap()).unwrap();
+				assert!(same_endpoint(&passive, &updated));
+				store[before + 1].clone()
+			};
+			decode_verified_statement_data(&answer, Some(b_product)).unwrap();
+			a.inner.receive(page(&[answer])).unwrap();
+			assert_eq!(drain(&a.inner), 1);
+
+			// A full node recognizes the accepted product advertisement
+			// bytes across reconnect, without consuming another slot.
+			let retained = store.lock().unwrap().len();
+			drop(b.inner.reconnect().await.unwrap());
+			assert_eq!(store.lock().unwrap().len(), retained);
+		});
+	}
+
+	#[test]
+	fn unapproved_product_allowance_keeps_the_reachable_bootstrap_advertisement() {
+		futures::executor::block_on(async {
+			for review in [Review::Decline, Review::Pending] {
+				let store = Statements::default();
+				let (endpoint, paired, _) = paired_endpoint(1, review, &store).await;
+				let mut cx = CallContext::default();
+				cx.set_timeout(Duration::from_millis(5));
+				assert_eq!(endpoint.prepare_calling(&cx, 0).await, Err(MediaSignalingError::PermissionRequired));
+				// The full two-slot paired account accepts only the identical
+				// known bootstrap statement. Re-signing would time out here.
+				drop(endpoint.inner.reconnect().await.unwrap());
+				let store = store.lock().unwrap();
+				assert_eq!(store.len(), 1);
+				decode_verified_statement_data(&store[0], Some(paired)).unwrap();
+			}
+		});
+	}
 
 	const NETWORK: [u8; 32] = [7; 32];
 
