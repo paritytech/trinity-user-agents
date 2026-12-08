@@ -970,6 +970,23 @@ is Apple bookkeeping rather than CI. The workflows that register a device and
 regenerate the profile are held until the cutover, tracked on #764; the device
 preview itself is tracked on #681.
 
+### Trying the app on Xcode 27
+
+The app builds with Xcode 26.4.1. Building with Xcode 27 turns on support for
+screens the UI is not ready for yet, so one runner carries Xcode 27 under its
+own `parity-macos-xcode27` label and nothing runs there unless asked.
+
+Label a pull request `ci:ios-xcode27` to run the app's tests and the
+TrUAPIHost package check with Xcode 27, and to attach a signed device build
+made with it. The device build installs like the one above, onto a registered
+phone, and its comment says it was built with Xcode 27. It has the same
+bundle id as the other device build, so installing either replaces the one
+already on the phone, and nothing in the app says which Xcode built it. The
+warnings the build
+produces are attached to the run rather than checked against the baseline,
+which is Xcode 26's. With one runner, each push cancels the pull request's
+previous run.
+
 ### An Android build that installs on a phone
 
 Label a pull request `ci:android-device` and `android-device-preview.yml`
