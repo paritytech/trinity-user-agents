@@ -77,7 +77,10 @@ struct ScarcityOrigin<'a> {
 
 impl ExtrinsicOrigin for ScarcityOrigin<'_> {
 	fn authorize<'a>(&'a self, builder: ExtrinsicBuilder<'a>) -> ExtrinsicBuilder<'a> {
-		builder.with_extension(&self.extension).with_origin(self.item_signer).with_nonce(0)
+		builder
+			.with_extension(&self.extension)
+			.with_account_signer(self.item_signer)
+			.with_nonce(0)
 	}
 }
 

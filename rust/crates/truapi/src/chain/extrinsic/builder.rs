@@ -14,7 +14,7 @@ use subxt::{
 use super::{
 	ExtrinsicBuildError, ExtrinsicOrigin, ExtrinsicVersion, TransactionExtension,
 	extension::SuppliedExtension,
-	signature::SubstrateSigner,
+	signature::{SubstrateSigner, VerifySignatureExtension},
 	well_known::{VERIFY_MULTI_SIGNATURE, restrict_origins},
 };
 use crate::chain::{HashAndNumber, MortalExtrinsic};
@@ -163,6 +163,12 @@ impl<'a> ExtrinsicBuilder<'a> {
 	pub fn with_extension<E: TransactionExtension + 'a>(mut self, extension: E) -> Self {
 		self.extensions.push(Box::new(extension));
 		self
+	}
+
+	/// Adds `VerifyMultiSignature`, signed by `signer`. A V5 extrinsic carries
+	/// it as an extension; a V4 one carries the signature in the preamble.
+	pub fn with_account_signer(self, signer: &'a SubstrateSigner) -> Self {
+		self.with_extension(VerifySignatureExtension::signed(signer))
 	}
 
 	/// Sets what authorizes the extrinsic.
