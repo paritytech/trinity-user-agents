@@ -39,6 +39,7 @@ extension MaterialsFace {
                     children: children,
                     childrenRevision: childrenState.revision,
                     childrenSettled: childrenState.isSettled,
+                    childrenLoading: childrenState.isLoading,
                     face: self
                 )
             )

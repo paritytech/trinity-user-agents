@@ -52,9 +52,12 @@ public struct WidgetMaterialsDrawer: Sendable {
 
 /// What a Materials node's children look like now. `revision` changes whenever their pictures change or a child asks
 /// for a new Base, which takes a new snapshot of them. `isSettled` is true once no image among them is loading.
+/// `isLoading` is true while an image among the live children is loading, including one that comes back with a source
+/// it already showed; the Base waits for it.
 public struct WidgetMaterialsChildren: Equatable, Sendable {
     public let revision: Int
     public let isSettled: Bool
+    public let isLoading: Bool
 }
 
 /// What an image node shows for its source: nothing yet, the picture, or a failure.
@@ -150,6 +153,7 @@ private struct NodeMaterialsView: View {
     @Environment(\.widgetMaterialsDrawer) private var drawer
     @Environment(\.widgetImageResolver) private var resolveImage
     @State private var pictures: WidgetPictures = [:]
+    @State private var isLoading = false
     @State private var revision = 0
 
     var body: some View {
@@ -165,12 +169,13 @@ private struct NodeMaterialsView: View {
                         .environment(\.widgetImageResolver, resolveImage)
                         .environment(\.widgetMaterialsBaseNeedsUpdate) { revision += 1 }
                         .onPreferenceChange(WidgetPicturesKey.self) { livePictures in
+                            isLoading = livePictures.values.contains(.loading)
                             let updated = keepingSettledPictures(livePictures)
                             if updated != pictures { revision += 1 }
                             pictures = updated
                         }
                 ),
-                state: WidgetMaterialsChildren(revision: revision, isSettled: isSettled)
+                state: WidgetMaterialsChildren(revision: revision, isSettled: isSettled, isLoading: isLoading)
             )
             .preference(key: WidgetPicturesKey.self, value: pictures)
         } else {
@@ -233,13 +238,17 @@ private struct NodeImageView: View {
 
     @Environment(\.widgetImageResolver) private var resolveImage
     @State private var picture: Picture = .loading
+    /// The source `picture` was resolved for. Appearing again with it keeps the picture while it resolves again, so
+    /// the card does not flash a spinner.
+    @State private var resolvedSource: CustomMessageWidgetNode.ImageSource?
 
     var body: some View {
         content
             .applyWidgetNodeModifiers(modifiers)
             .task(id: props.source) {
-                picture = .loading
+                if resolvedSource != props.source { picture = .loading }
                 picture = await resolveImage?(props.source).map(Picture.loaded) ?? .unavailable
+                resolvedSource = props.source
             }
             .preference(key: WidgetPicturesKey.self, value: [props.source: picture])
     }

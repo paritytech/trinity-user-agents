@@ -31,12 +31,13 @@ private struct MaterialsScrollVisibility: ViewModifier {
 /// One Materials node. Its children draw live in a hosting view, and while its layers are ready, the layers draw over
 /// a snapshot of that view. A new snapshot is taken whenever the children's pictures change, which `childrenRevision`
 /// counts. Layers wait until no image among the children is loading, `childrenSettled`, so the snapshot shows every
-/// image.
+/// image. While an image among the children is loading again, the layers keep the last Base and the snapshot waits.
 public struct MaterialsNodeView: View {
     let index: Int
     let children: AnyView
     let childrenRevision: Int
     let childrenSettled: Bool
+    let childrenLoading: Bool
     let face: MaterialsFace
 
     @State private var size: CGSize = .zero
@@ -44,11 +45,19 @@ public struct MaterialsNodeView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.materialsVisible) private var isVisible
 
-    public init(index: Int, children: AnyView, childrenRevision: Int, childrenSettled: Bool, face: MaterialsFace) {
+    public init(
+        index: Int,
+        children: AnyView,
+        childrenRevision: Int,
+        childrenSettled: Bool,
+        childrenLoading: Bool,
+        face: MaterialsFace
+    ) {
         self.index = index
         self.children = children
         self.childrenRevision = childrenRevision
         self.childrenSettled = childrenSettled
+        self.childrenLoading = childrenLoading
         self.face = face
     }
 
@@ -66,6 +75,13 @@ public struct MaterialsNodeView: View {
         .onChange(of: currentBaseKey, initial: true) { requestBase() }
         .onChange(of: isVisible) { _, isNowVisible in
             face.baseScheduler.setVisible(node: liveHost, isVisible: isNowVisible)
+        }
+        .onChange(of: childrenLoading) { _, isLoading in
+            if isLoading {
+                face.baseScheduler.cancel(node: liveHost)
+            } else {
+                requestBase()
+            }
         }
         .onDisappear { face.baseScheduler.cancel(node: liveHost) }
     }
@@ -189,6 +205,7 @@ private extension MaterialsNodeView {
     /// Queues this node's Base on the shared scheduler. A newer key replaces the queued closure in place, so a burst of
     /// changes takes one Base.
     func requestBase() {
+        guard !childrenLoading else { return }
         face.baseScheduler.request(node: liveHost, isVisible: isVisible) { snapshotBase() }
     }
 
