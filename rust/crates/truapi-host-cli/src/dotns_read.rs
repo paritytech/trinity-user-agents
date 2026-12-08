@@ -71,7 +71,7 @@ impl AssetHubReader {
 	pub async fn dotns_identity(&mut self, account: &[u8; 32]) -> Result<Option<DotnsIdentity>> {
 		let controller = self.pop_controller;
 		let labels = resolve_labels(self, &controller, account).await?;
-		Ok(classify_labels(self, &controller, labels).await?)
+		Ok(classify_labels(self, &controller, account, labels).await?)
 	}
 
 	/// Whether the registrar would still mint `label` under the network TLD.

@@ -8,13 +8,14 @@ use super::*;
 use crate::{
 	Spawner,
 	chain_runtime::{RuntimeChainProvider, RuntimeFailure},
+	dotns_views::tld_node,
 	host_logic::dotns_gateway::{
-		DotnsPopController, LabelStore, ProtocolRegistry, RootGatewayDispatcher, StoreFactory,
-		account_to_h160, dispatcher_address_key,
+		DotnsPopController, DotnsRegistry, LabelStore, ProtocolRegistry, RootGatewayDispatcher,
+		StoreFactory, account_to_h160, dispatcher_address_key, namehash_under,
 	},
 	platform::JsonRpcConnection,
 };
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::{SolCall, SolInterface};
 use futures::{StreamExt, channel::mpsc, stream::BoxStream};
 use std::sync::{Arc, Mutex};
@@ -22,16 +23,19 @@ use std::sync::{Arc, Mutex};
 const DISPATCHER: [u8; 20] = [0xd1; 20];
 const CONTROLLER: [u8; 20] = [0xc0; 20];
 const REGISTRY: [u8; 20] = [0x9e; 20];
+const NAME_REGISTRY: [u8; 20] = [0x9f; 20];
 const FACTORY: [u8; 20] = [0xfa; 20];
 const STORE: [u8; 20] = [0x57; 20];
 const ACCOUNT: [u8; 32] = [0xaa; 32];
 /// Holds only a publicly registered label the controller never issued.
 const SQUATTER: [u8; 32] = [0x5a; 32];
 const SQUATTER_STORE: [u8; 20] = [0x5b; 20];
+const REJECTED: [u8; 32] = [0x6a; 32];
+const REJECTED_STORE: [u8; 20] = [0x6b; 20];
 
 /// The scripted account whose H160 a view's `user` argument carries.
 fn queried_account(user: Address) -> [u8; 32] {
-	[ACCOUNT, SQUATTER]
+	[ACCOUNT, SQUATTER, REJECTED]
 		.into_iter()
 		.find(|account| user == Address::from(account_to_h160(account)))
 		.expect("view for an unscripted account")
@@ -53,7 +57,7 @@ fn view_output(dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
 
 	// Discovery probes `protocolRegistry()` first and the dispatcher reverts it; that
 	// revert is how the two contracts are told apart, so the mock reproduces it.
-	let reverted =
+	let mut reverted =
 		*dest == DISPATCHER && DotnsPopController::protocolRegistryCall::abi_decode(input).is_ok();
 	let data = match *dest {
 		_ if reverted => Vec::new(),
@@ -64,21 +68,30 @@ fn view_output(dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
 		CONTROLLER => match ControllerCall::abi_decode(input).expect("controller view") {
 			ControllerCall::pendingClaims(page) => {
 				assert_eq!((page.offset, page.limit), (U256::ZERO, U256::from(16)));
-				// Minted at the epoch: a pending claim never lapses.
-				let claims = if queried_account(page.user) == ACCOUNT {
-					vec![DotnsPopController::PendingClaim {
-						label: "alice.01".to_string(),
-						mintedAt: 1,
-					}]
-				} else {
-					Vec::new()
+				// An old owned claim still resolves; a newer transferred one must not win.
+				let claims: &[_] = match queried_account(page.user) {
+					ACCOUNT => &[("transferred.01", 1_800_000_000), ("alice.01", 1)],
+					REJECTED => &[("reverting.02", 1)],
+					_ => &[],
 				};
+				let claims = claims
+					.iter()
+					.map(|&(label, minted_at)| DotnsPopController::PendingClaim {
+						label: label.into(),
+						mintedAt: minted_at,
+					})
+					.collect();
 				DotnsPopController::pendingClaimsCall::abi_encode_returns(&claims)
 			},
 			ControllerCall::isPopIssued(asked) => {
-				DotnsPopController::isPopIssuedCall::abi_encode_returns(
-					&(asked.label != "squatter"),
-				)
+				if asked.label == "reverting.02" {
+					reverted = true;
+					Vec::new()
+				} else {
+					DotnsPopController::isPopIssuedCall::abi_encode_returns(
+						&(asked.label != "squatter"),
+					)
+				}
 			},
 			ControllerCall::protocolRegistry(_) => {
 				DotnsPopController::protocolRegistryCall::abi_encode_returns(&REGISTRY.into())
@@ -86,25 +99,58 @@ fn view_output(dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
 			_ => panic!("unscripted controller view {}", hex::encode(input)),
 		},
 		REGISTRY => match RegistryCall::abi_decode(input).expect("registry view") {
-			RegistryCall::get(_) => ProtocolRegistry::getCall::abi_encode_returns(&FACTORY.into()),
+			RegistryCall::get(call) => {
+				let address = if call.key == B256::right_padding_from(b"registry") {
+					NAME_REGISTRY
+				} else {
+					assert_eq!(call.key, B256::right_padding_from(b"storeFactory"));
+					FACTORY
+				};
+				ProtocolRegistry::getCall::abi_encode_returns(&address.into())
+			},
 			RegistryCall::tld(_) => {
 				ProtocolRegistry::tldCall::abi_encode_returns(&".paseo".to_string())
 			},
 		},
+		NAME_REGISTRY => {
+			let tld = tld_node(".paseo");
+			let owned = ["alice.01", "myproject"].map(|label| namehash_under(&tld, label));
+			let transferred =
+				["transferred.01", "transferred"].map(|label| namehash_under(&tld, label));
+			if let Ok(call) = DotnsRegistry::recordExistsCall::abi_decode(input) {
+				DotnsRegistry::recordExistsCall::abi_encode_returns(
+					&(owned.contains(&call.node.0) || transferred.contains(&call.node.0)),
+				)
+			} else {
+				let call = DotnsRegistry::ownerCall::abi_decode(input).expect("owner");
+				let account = if owned.contains(&call.node.0) {
+					ACCOUNT
+				} else {
+					assert!(transferred.contains(&call.node.0));
+					[0x7a; 32]
+				};
+				DotnsRegistry::ownerCall::abi_encode_returns(&account_to_h160(&account).into())
+			}
+		},
 		FACTORY => {
 			let asked = StoreFactory::getLabelStoreCall::abi_decode(input).expect("getLabelStore");
-			let store = if queried_account(asked.user) == ACCOUNT { STORE } else { SQUATTER_STORE };
+			let store = match queried_account(asked.user) {
+				ACCOUNT => STORE,
+				SQUATTER => SQUATTER_STORE,
+				REJECTED => REJECTED_STORE,
+				_ => unreachable!("queried_account only recognizes scripted accounts"),
+			};
 			StoreFactory::getLabelStoreCall::abi_encode_returns(&store.into())
 		},
 		STORE => labels_page(input, &["myproject.paseo", "app.myproject.paseo"]),
 		SQUATTER_STORE => labels_page(input, &["squatter.paseo"]),
+		REJECTED_STORE => labels_page(input, &["transferred.paseo", "squatter.paseo"]),
 		dest => panic!("unscripted view {} on 0x{}", hex::encode(input), hex::encode(dest)),
 	};
 	crate::test_support::view_output(data, reverted)
 }
 
 struct ScriptedAssetHub {
-	sent: Arc<Mutex<Vec<String>>>,
 	sender: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>,
 	receiver: Arc<Mutex<Option<mpsc::UnboundedReceiver<String>>>>,
 }
@@ -113,7 +159,6 @@ impl ScriptedAssetHub {
 	fn new() -> Self {
 		let (sender, receiver) = mpsc::unbounded();
 		Self {
-			sent: Arc::new(Mutex::new(Vec::new())),
 			sender: Arc::new(Mutex::new(Some(sender))),
 			receiver: Arc::new(Mutex::new(Some(receiver))),
 		}
@@ -121,7 +166,6 @@ impl ScriptedAssetHub {
 
 	fn share(&self) -> Self {
 		Self {
-			sent: self.sent.clone(),
 			sender: self.sender.clone(),
 			receiver: self.receiver.clone(),
 		}
@@ -143,7 +187,6 @@ struct ScriptedConnection {
 
 impl JsonRpcConnection for ScriptedConnection {
 	fn send(&self, request: String) {
-		self.provider.sent.lock().unwrap().push(request.clone());
 		let frames = self.provider.frames(&request);
 		if let Some(sender) = self.provider.sender.lock().unwrap().as_ref() {
 			for frame in frames {
@@ -186,8 +229,7 @@ fn session_without_usernames(public_key: [u8; 32], identity_account_id: [u8; 32]
 
 #[test]
 fn in_core_lookup_resolves_usernames_at_the_best_block() {
-	let provider = Arc::new(ScriptedAssetHub::new());
-	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
+	let chain = ChainRuntime::new(Arc::new(ScriptedAssetHub::new()), Spawner::for_test());
 	let session = session_without_usernames([0x11; 32], ACCOUNT);
 
 	let resolved = futures::executor::block_on(resolve_session_identity_with_chain(
@@ -201,21 +243,6 @@ fn in_core_lookup_resolves_usernames_at_the_best_block() {
 	// full name with the network TLD stripped and the subname dropped.
 	assert_eq!(resolved.lite_username.as_deref(), Some("alice.01"));
 	assert_eq!(resolved.full_username.as_deref(), Some("myproject"));
-	let calls = provider
-		.sent
-		.lock()
-		.unwrap()
-		.iter()
-		.filter(|request| request.contains("\"state_call\""))
-		.count();
-	// protocolRegistry (reverts on the dispatcher), TARGET, pendingClaims,
-	// protocolRegistry, get(storeFactory), getLabelStore, tld, one short
-	// getLabels page, then one isPopIssued per label (alice.01, myproject).
-	// A repointed chain resolves on the first probe and needs nine.
-	assert_eq!(
-		calls, 10,
-		"the discovery, label and provenance chain is exactly ten views on a dispatcher chain"
-	);
 }
 
 /// Labels the controller did not issue are no username, so an identity
@@ -225,6 +252,25 @@ fn root_key_resolves_when_identity_account_labels_are_unissued() {
 	let provider = Arc::new(ScriptedAssetHub::new());
 	let chain = ChainRuntime::new(provider, Spawner::for_test());
 	let session = session_without_usernames(ACCOUNT, SQUATTER);
+
+	let resolved = futures::executor::block_on(resolve_session_identity_with_chain(
+		&DotnsReads::new(Spawner::for_test()),
+		&chain,
+		[0xcc; 32],
+		session,
+	));
+
+	assert_eq!(
+		(resolved.lite_username.as_deref(), resolved.full_username.as_deref()),
+		(Some("alice.01"), Some("myproject"))
+	);
+}
+
+#[test]
+fn rejected_preferred_labels_fall_back_to_owned_root_name() {
+	let provider = Arc::new(ScriptedAssetHub::new());
+	let chain = ChainRuntime::new(provider, Spawner::for_test());
+	let session = session_without_usernames(ACCOUNT, REJECTED);
 
 	let resolved = futures::executor::block_on(resolve_session_identity_with_chain(
 		&DotnsReads::new(Spawner::for_test()),

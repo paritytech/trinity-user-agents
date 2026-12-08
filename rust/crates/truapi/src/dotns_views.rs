@@ -129,5 +129,87 @@ pub fn tld_node(tld: &str) -> [u8; 32] {
 	namehash_under(&[0u8; 32], tld.trim_start_matches('.'))
 }
 
+/// A deterministic registry answer, distinct from a failed contract view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LabelOwner {
+	Missing,
+	Owned([u8; 20]),
+	Unusable(UnusableLabelOwner),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum UnusableLabelOwner {
+	#[error("ambiguous dotNS lite name owner")]
+	ConflictingOwners,
+	#[error("existing dotNS record has a zero owner")]
+	ZeroOwner,
+}
+
+/// Current owner of a bare label. Earlier deployments minted dotted lite names
+/// as atomic tokens; newer ones register them beneath their numeric suffix.
+/// Never choose between different owners of the two representations.
+pub(crate) async fn label_owner<T: DotnsTransport + ?Sized>(
+	transport: &mut T,
+	registry: &[u8; 20],
+	tld: &[u8; 32],
+	label: &str,
+) -> Result<LabelOwner, DotnsError> {
+	let atomic = node_owner(transport, registry, namehash_under(tld, label)).await?;
+	let Some((stem, suffix)) = label.split_once('.') else {
+		return Ok(atomic);
+	};
+	if matches!(atomic, LabelOwner::Unusable(_)) {
+		return Ok(atomic);
+	}
+	let nested = node_owner(
+		transport,
+		registry,
+		namehash_under(&namehash_under(tld, suffix), stem),
+	)
+	.await?;
+	Ok(match (atomic, nested) {
+		(LabelOwner::Owned(a), LabelOwner::Owned(b)) if a != b => {
+			LabelOwner::Unusable(UnusableLabelOwner::ConflictingOwners)
+		},
+		(_, unusable @ LabelOwner::Unusable(_)) => unusable,
+		(LabelOwner::Missing, nested) => nested,
+		(atomic, _) => atomic,
+	})
+}
+
+async fn node_owner<T: DotnsTransport + ?Sized>(
+	transport: &mut T,
+	registry: &[u8; 20],
+	node: [u8; 32],
+) -> Result<LabelOwner, DotnsError> {
+	let node = node.into();
+	let exists = read_view(transport, registry, DotnsRegistry::recordExistsCall { node })
+		.await
+		.map_err(DotnsError::RecordExists)?;
+	if !exists {
+		return Ok(LabelOwner::Missing);
+	}
+	let owner = read_view(transport, registry, DotnsRegistry::ownerCall { node })
+		.await
+		.map_err(DotnsError::RegistryOwner)?
+		.into_array();
+	if owner == [0; 20] {
+		return Ok(LabelOwner::Unusable(UnusableLabelOwner::ZeroOwner));
+	}
+	Ok(LabelOwner::Owned(owner))
+}
+
+/// A candidate's own contract view reverted. Discovery, RPC, and ABI failures
+/// are not evidence that a label is unusable.
+pub(crate) fn is_candidate_revert(error: &DotnsError) -> bool {
+	matches!(
+		error,
+		DotnsError::IsPopIssued { source, .. } |
+			DotnsError::RecordExists(source) |
+			DotnsError::RegistryOwner(source)
+			if matches!(source, DotnsCallError::View(EvmContractError::Reverted { .. }))
+	)
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

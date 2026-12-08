@@ -28,7 +28,10 @@ use crate::{
 		EvmContractError, ExtensionError, InheritedImplication, SubstrateSigner,
 		TransactionExtension,
 	},
-	dotns_views::{network_tld, protocol_component, tld_node},
+	dotns_views::{
+		LabelOwner, is_candidate_revert, label_owner, network_tld, network_tld_from_view,
+		protocol_component, tld_node,
+	},
 	platform::{MAX_DNS_LABEL_LEN, is_dns_label},
 };
 
@@ -213,22 +216,20 @@ impl DotnsIdentity {
 	}
 }
 
-/// Classifies bare contract labels into lite and full usernames.
+/// Classifies currently owned bare contract labels into lite and full usernames.
 ///
-/// Only labels the PoP controller actually issued become usernames:
-/// `DotnsPopController.isPopIssued(label)` is the provenance authority, so a
-/// public registration, an incoming transfer, or a subname under a digit-only
-/// parent never fills a username slot no matter its shape. A label matching
-/// [`is_dotted_lite_username`] (`alice.42`, stored dotted) is the lite
-/// username verbatim; any other issued canonical DNS label is the full
-/// username. Anything that is not one of those shapes — oversized, non-ASCII,
-/// control characters, markup, other dotted strings — is skipped before the
-/// provenance read, so no unscreened contract string is even asked about.
-/// First hit per slot wins. Labels are expected bare: [`resolve_labels`]
-/// strips the network TLD. Returns `None` when no label becomes a username.
+/// The PoP controller must have issued the label and the forward registry must
+/// still name `account` as its owner. Pending claims and append-only LabelStore
+/// entries are discovery hints, not proof of ownership.
+///
+/// The first usable name in each slot wins. Invalid shapes, unissued or unusable
+/// labels, and candidate-specific reverts are skipped; discovery, RPC and ABI
+/// failures propagate. Labels are expected bare: [`resolve_labels`] strips the
+/// network TLD. Returns `None` when no label becomes a username.
 pub async fn classify_labels<T, I>(
 	transport: &mut T,
 	controller: &[u8; 20],
+	account: &[u8; 32],
 	labels: I,
 ) -> Result<Option<DotnsIdentity>, DotnsError>
 where
@@ -237,19 +238,59 @@ where
 	I::Item: AsRef<str>,
 {
 	let (mut lite_username, mut full_username) = (None, None);
+	let expected_owner = account_to_h160(account);
+	let mut owner_context = None;
 	for label in labels {
 		let label = label.as_ref();
-		let shape_ok = is_dotted_lite_username(label) || is_dns_label(label);
-		if !shape_ok {
-			continue;
-		}
-		if !is_pop_issued(transport, controller, label).await? {
-			continue;
-		}
-		if is_dotted_lite_username(label) {
-			lite_username.get_or_insert_with(|| label.to_string());
+		let slot = if is_dotted_lite_username(label) {
+			&mut lite_username
+		} else if is_dns_label(label) {
+			&mut full_username
 		} else {
-			full_username.get_or_insert_with(|| label.to_string());
+			continue;
+		};
+		if slot.is_some() {
+			continue;
+		}
+		match is_pop_issued(transport, controller, label).await {
+			Ok(true) => {},
+			Ok(false) => continue,
+			Err(error) if is_candidate_revert(&error) => continue,
+			Err(error) => return Err(error),
+		}
+		let (registry, tld) = match owner_context {
+			Some(context) => context,
+			None => {
+				let protocol = read_view(
+					transport,
+					controller,
+					DotnsPopController::protocolRegistryCall {},
+				)
+				.await
+				.map_err(DotnsError::ProtocolRegistry)?
+				.into_array();
+				let registry = protocol_component(transport, &protocol, "registry").await?;
+				if registry == [0; 20] {
+					return Err(DotnsError::MissingNameRegistry);
+				}
+				let tld_output =
+					transport.view(&protocol, ProtocolRegistry::tldCall {}.abi_encode()).await;
+				let tld = network_tld_from_view(transport, tld_output, &registry).await?;
+				let context = (registry, tld_node(&tld));
+				owner_context = Some(context);
+				context
+			},
+		};
+		match label_owner(transport, &registry, &tld, label).await {
+			Ok(LabelOwner::Owned(owner)) if owner == expected_owner => {
+				*slot = Some(label.to_string());
+			},
+			Ok(_) => continue,
+			Err(error) if is_candidate_revert(&error) => continue,
+			Err(error) => return Err(error),
+		}
+		if lite_username.is_some() && full_username.is_some() {
+			break;
 		}
 	}
 	let has_username = lite_username.is_some() || full_username.is_some();
@@ -416,6 +457,12 @@ pub enum DotnsError {
 	/// The fallback top-level domain could not be checked.
 	#[error("DotnsRegistry.recordExists")]
 	RecordExists(#[source] DotnsCallError),
+	/// The current owner of a name could not be read.
+	#[error("DotnsRegistry.owner")]
+	RegistryOwner(#[source] DotnsCallError),
+	/// The protocol registry has no configured name registry.
+	#[error("dotNS name registry is unconfigured")]
+	MissingNameRegistry,
 	/// A name's content resolver could not be located.
 	#[error("DotnsRegistry.resolver()")]
 	Resolver(#[source] DotnsCallError),
@@ -539,7 +586,7 @@ pub async fn discover_pop_controller<T: DotnsTransport + ?Sized>(
 	}
 }
 
-/// Resolves the bare contract labels `account` holds.
+/// Discovers bare contract label candidates for `account`.
 ///
 /// Two sources are merged. The controller's pending claims hold gateway-minted
 /// names the user has not settled into a `LabelStore` yet (`claimLabelStore`);
@@ -551,9 +598,9 @@ pub async fn discover_pop_controller<T: DotnsTransport + ?Sized>(
 ///
 /// A store alone is not proof that pending claims are settled: a public
 /// registration or an incoming transfer deploys the store while gateway names
-/// stay pending, so both sources are always read. The store is append-only,
-/// so a name transferred away is still listed; ownership is not re-checked
-/// here.
+/// stay pending, so both sources are always read. The store is append-only:
+/// a transferred name remains listed. [`classify_labels`] checks current
+/// ownership before a candidate is used as a username.
 pub async fn resolve_labels<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
 	controller: &[u8; 20],
