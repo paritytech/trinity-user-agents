@@ -4,10 +4,15 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::runtime::chat_device::{CompactedHistory, OpenedDeviceMessage, classify_message};
+use crate::runtime::chat_device::{
+    CompactedHistory, OpenedDeviceMessage, ProfileReferenceFrame, classify_message,
+};
 use crate::runtime::native_chat::{
     hop::{FileTicket, HopClient, HopError, PendingAck},
     hop_access::SessionHopRpc,
+};
+use crate::runtime::profile::{
+    ProfileScope, record_personal_received_reference, record_received_reference,
 };
 
 const MAX_HISTORY_IMPORTS: usize = 4096;
@@ -198,6 +203,9 @@ impl NativeChatActor {
         let mut bytes_seen = 0usize;
         let mut had_history = false;
         let mut had_rich = false;
+        let mut profile_references = Vec::new();
+        let mut host_channel_bootstraps = Vec::new();
+        let mut stripped = false;
         while let Some((mut bytes, depth)) = work.pop() {
             context.require_current()?;
             bytes_seen = bytes_seen
@@ -297,6 +305,24 @@ impl NativeChatActor {
                         expanded.push(core::mem::take(&mut *bytes));
                     }
                 }
+                OpenedDeviceMessage::ProfileReference(frame) => {
+                    if !super::receive::valid_peer_timestamp(frame.timestamp, current_unix_secs()) {
+                        return Err(Error::InvalidStatement);
+                    }
+                    stripped = true;
+                    if depth == 0 {
+                        profile_references.push(frame);
+                    }
+                }
+                OpenedDeviceMessage::HostChannelBootstrap(frame) => {
+                    if !super::receive::valid_peer_timestamp(frame.timestamp, current_unix_secs()) {
+                        return Err(Error::InvalidStatement);
+                    }
+                    stripped = true;
+                    if depth == 0 {
+                        host_channel_bootstraps.push(frame);
+                    }
+                }
             }
         }
         let rich = self.prepare_rich(context, peer, &request_id, rich).await?;
@@ -310,10 +336,12 @@ impl NativeChatActor {
                     files::merge_received(state, rich)
                 })
                 .await?;
-            // Preserve the original canonical request when it needed neither HOP
-            // expansion nor removal of private rich-content frames, except
-            // references already transferred by legacy migration.
-            let plaintext = if had_history || had_rich {
+            self.record_profile_references(context, peer, profile_references).await?;
+            self.record_host_channel_bootstraps(context, peer, host_channel_bootstraps)
+                .await?;
+            // Preserve the canonical request only when no expansion or private
+            // frame removal was needed.
+            let plaintext = if had_history || had_rich || stripped {
                 wire::encode_transport_request_plaintext(&request_id, &expanded)
                     .map_err(|_| Error::InvalidStatement)?
             } else {
@@ -367,6 +395,11 @@ impl NativeChatActor {
             pages,
             imports,
         };
+        // A retry must apply private frames before an existing delivery can
+        // short-circuit the open, including a withdrawal alongside HOP history.
+        self.record_profile_references(context, peer, profile_references).await?;
+        self.record_host_channel_bootstraps(context, peer, host_channel_bootstraps)
+            .await?;
         let valid = context.session_valid.clone();
         self.store
             .update(move |state| {
@@ -382,6 +415,61 @@ impl NativeChatActor {
             })
             .await?;
         self.continue_open(context, id, 0).await
+    }
+
+    /// Apply live, authenticated grants. Nested history never restores authority.
+    async fn record_profile_references(
+        &self,
+        context: &NativeChatContext,
+        peer: [u8; 32],
+        frames: Vec<ProfileReferenceFrame>,
+    ) -> Result<(), Error> {
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let owner = super::profile::profile_owner(context);
+        let profile_state = context.services.profile_state_gate.lock().await;
+        let mut changed = false;
+        let mut personal_changed = false;
+        for frame in frames {
+            context.require_current()?;
+            let kept = match frame.scope {
+                ProfileScope::App => {
+                    record_received_reference(
+                        &*context.services.platform,
+                        owner,
+                        &self.product,
+                        peer,
+                        frame.discloser_product_id,
+                        frame.timestamp,
+                        frame.reference,
+                    )
+                    .await
+                }
+                ProfileScope::Personal => {
+                    record_personal_received_reference(
+                        &*context.services.platform,
+                        owner,
+                        peer,
+                        frame.discloser_product_id,
+                        frame.timestamp,
+                        frame.revision,
+                        frame.reference,
+                    )
+                    .await
+                }
+            }
+            .map_err(|_| Error::StorageUnavailable)?;
+            changed |= kept;
+            personal_changed |= kept && frame.scope == ProfileScope::Personal;
+        }
+        drop(profile_state);
+        if personal_changed {
+            context.services.contact_avatars.redraw_owner(owner, &context.services.spawner);
+        } else if changed {
+            context.services.contact_avatars.redraw(owner, &self.product, &context.services.spawner);
+        }
+        Ok(())
     }
 
     pub(in crate::runtime::native_chat) async fn continue_open(

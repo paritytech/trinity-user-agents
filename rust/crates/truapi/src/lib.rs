@@ -132,6 +132,9 @@ pub mod latest {
 		HostNativeChatBinding, HostNativeChatMigrationInvitation, HostNativeChatOpenPage,
 		HostNativeChatOpened, HostNativeChatPrepared, HostNativeChatRoute, HostNativeChatStatePage,
 	};
+	pub use crate::v01::{AvatarRect, ContactLabelSlot, ContactPickManyOutcome};
+	pub use crate::v02::{OwnAvatarSlot, ProfileAudience, ProfileContact};
+	pub use crate::v03::ContactAvatarSlot;
 
 	pub use crate::versioned::{
 		account::latest::*, chain::latest::*, chat::latest::*, coin_payment::latest::*,
@@ -139,6 +142,7 @@ pub mod latest {
 		funding_provider::latest::*, game::latest::*, local_storage::latest::*, locale::latest::*,
 		nft_purse::latest::*, notifications::latest::*, payment::latest::*, permissions::latest::*,
 		pocket::latest::*, preimage::latest::*, renderer::latest::*,
+		profile::latest::*,
 		resource_allocation::latest::*, scanner::latest::*, signing::latest::*,
 		statement_store::latest::*, system::latest::*, theme::latest::*, worker::latest::*,
 	};
@@ -464,6 +468,8 @@ cfg_select! {
 		mod public_profile;
 		mod runtime;
 		mod session_usernames;
+		#[cfg(not(target_arch = "wasm32"))]
+		pub mod seity_storage_migration;
 		mod spawner;
 		mod stack;
 		mod stream_extensions;

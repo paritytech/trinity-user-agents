@@ -24,6 +24,7 @@ use crate::{
 struct PairedGrants {
 	grants: Arc<HostGrantStore>,
 	consent: Arc<ProductConsent>,
+	services: Arc<RuntimeServices>,
 }
 
 #[async_trait::async_trait]
@@ -35,6 +36,7 @@ impl PairedSessionOwner for PairedGrants {
 	fn session_ended(&self, previous: Option<&SessionInfo>, revoked: bool) {
 		self.grants.session_ended(previous, revoked);
 		self.consent.forget_allowed_once();
+		self.services.contacts_session_changed();
 	}
 
 	fn begin_cleanup(&self, barrier: &GrantBarrier) -> bool {
@@ -95,7 +97,7 @@ impl PairingHost {
 			services.clone(),
 			host_config,
 			session_state,
-			Arc::new(PairedGrants { grants: grants.clone(), consent: consent.clone() }),
+			Arc::new(PairedGrants { grants: grants.clone(), consent: consent.clone(), services: services.clone() }),
 		);
 		let ring_vrf_registry = RingVrfRegistryStore::new(platform);
 		let accounts = Arc::new(HostAccounts::new(

@@ -125,6 +125,10 @@ App permission settings use the shared Rust runtime's canonical authorization re
 
 Consent prompts and app settings share permission descriptions and icon metadata, including the exact Statement Store allowance selector. Canonical authorization conversion separates remote permissions from device, identity, Chat and allowance permissions; raw allowance selectors still require exactly 32 bytes. The permission-presentation refactor received Linux Swift syntax parsing and structural mapping checks only. The macOS app build, unit tests and unchanged warning ratchet must pass in CI before this revision is considered iOS-qualified.
 
+Profile sharing is a separate permission that can be revoked independently.
+The native prompt offers sharing once, always, or not at all. A prompt that
+cannot be presented does not record a denial.
+
 ### What it doesn't do
 
 - There is no custodian, and nobody (including the developers) can freeze, recover, or move your account. If you lose your device and have no backup, the account is gone.

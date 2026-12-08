@@ -385,6 +385,36 @@ reference itself for an open render. The host runs the executable and the core
 keeps the count; on the web `@parity/truapi-host` pushes the wanted level to
 the page.
 
+### Host channel
+
+Authenticated Chat host messages exchange stable X25519 public keys. The hosts
+derive a pairwise encrypted statement-store channel scoped to the active identity
+and People network. Profile references and withdrawals can then arrive without a
+Chat product being open. Products keep using the existing Profile API.
+
+Peer keys persist in `HostChannelPeers` at codec slot 22 across feature layers.
+Slots 20 and 21 remain available to the deployed receiving and automatic-upload
+policies. The direct receiver persists reference revisions and withdrawals so
+reopening a host does not make an older disclosure current again.
+
+This prototype keeps at most 4096 peers and watches at most 128 topics. Published
+messages expire after two days. Bootstrap receipt is not acknowledged and there
+is no periodic republication. The existing Chat relay remains available.
+
+The deterministic regressions exercise real sealed publication bytes and the
+receiver without a Chat relay after bootstrap:
+
+```sh
+cargo test -p truapi --lib runtime::host_channel::tests
+cargo test -p truapi --lib two_hosts_exchange_host_channel_keys_over_chat_and_meet_on_one_topic
+```
+
+For browser qualification, establish a conversation between two independent host
+profiles, then leave Chat on both. Share, update and withdraw a profile while
+checking the other host. Confirm the direct receiver records the update rather
+than relying only on the visible change, which could also arrive through the
+legacy relay. Reopen the receiving host and check that withdrawal persists.
+
 ### Inter-host SSO
 
 On the signing host, [`SsoResponderService`](src/runtime/sso_responder_service.rs) owns the transport: it answers pairing, runs the serve loop, drops duplicate requests, and gives each peer its own [`SsoAccountHolderService`](src/runtime/sso_account_holder_service.rs). That service is bound to the wallet activation that authenticated the peer's channel and calls `WalletAccountHolder` directly; once that activation ends it answers only not-connected. A native wallet with its own transport opens the same per-peer service from the native runtime.
@@ -817,21 +847,29 @@ for raw bytes signed inside the `<Bytes>` watermark.
   Widget, and turn that card to its back or front. It is carried per product connection on `ConnectionAdapters`, so only
   the Widget under a card reaches that card.
 - `ContactsPlatform`: resolve the handles a transaction names to contacts,
-  render the picker that selects one, and list the dotNS usernames of the
-  contacts the picker would offer. `contacts` is the only required method.
-  `pick_contact` defaults to `Unsupported`, so a host serving no picker says so
-  rather than looking like a user who declined, and `contact_usernames`
-  defaults to `Unsupported` the same way. The host owns the UI, so no account
-  on the list reaches the product. A product gets a handle for the selection,
-  and the game product may also read the usernames. The core caches resolved
-  handles. A host calls `notify_contacts_changed` on its runtime when a contact
-  is removed or blocked.
+  render single- and multi-contact pickers, place host-owned name labels, and
+  list the dotNS usernames of the contacts the picker would offer. `contacts`
+  is the only required method. A host that cannot present a picker or place
+  labels reports `Unsupported`. The host owns the UI: a product gets only
+  handles for the confirmed selection, and the game product may also read
+  usernames. A confirmed empty selection is distinct from dismissal. Invalid
+  initial handles reject the entire selection. The core fences lookup and
+  confirmation against changes to the selected wallet or contact directory.
+  Labels reveal neither names nor which contacts resolved. The core clears
+  their layer on disconnect and wallet changes. Hosts call
+  `notify_contacts_changed` to discard cached handles and refresh the UI for
+  removed or blocked contacts.
   The core serves `contacts.usernames` only to the game product, `dim2` on
   every network, and answers `Unsupported` to any other product without
   calling the host. While nobody is signed in it answers a domain error
   with the reason `No active session`, also without calling the host. Each
   username is the bare dotNS label with no top-level domain, and the core
   drops any entry that is not one.
+- `ProfilePlatform`: present product-referenced profiles in host-owned UI,
+  attribute contact shares to the sender, and place avatars over a product
+  surface. The host resolves and renders the reference without sharing the
+  profile contents with the calling product. Own profiles and contact
+  disclosures are independent of the core-resolved public profile service.
 - `GamePlatform`: hold the game product's next-game reminder and drop it.
   The core serves Game only to `dim2`, on every network, and answers
   `Unsupported` to any other product without calling the host. A host
@@ -849,7 +887,7 @@ for raw bytes signed inside the `<Bytes>` watermark.
 
 `Platform` is a blanket-implemented supertrait that combines the capability
 traits above except `ChatPlatform`, `ContactsPlatform`, `PermissionStatusHost`,
-`PocketPlatform`, `GamePlatform` and `ScannerPlatform`, which `OptionalPlatform`
+`PocketPlatform`, `ProfilePlatform`, `GamePlatform` and `ScannerPlatform`, which `OptionalPlatform`
 lists instead: a host supplies each only when it can serve it. Four traits are in
 neither. `ExpandedCardHost` travels per connection rather than with the
 platform. `BalancePlatform`, `PaymentPlatform` and `TopUpPlatform` are installed
@@ -861,9 +899,9 @@ CLI today, answer them `Unsupported`. Codegen reads `OptionalPlatform` to emit e
 as an optional group on the host-callback surface.
 
 Omitting `ChatPlatform` makes the core answer Chat calls `Unsupported`, and
-omitting `ContactsPlatform`, `PocketPlatform`, `GamePlatform` or
-`ScannerPlatform` does the same for Contacts, Pocket, Game or Scanner calls. A
-connection without an `ExpandedCardHost` answers a Widget's `ExpandedCard` calls
+omitting `ContactsPlatform`, `PocketPlatform`, `ProfilePlatform`, `GamePlatform` or
+`ScannerPlatform` makes the corresponding host UI unavailable. A connection
+without an `ExpandedCardHost` answers a Widget's `ExpandedCard` calls
 `Unsupported`, and `set_back_shown` answers `Unsupported` to every Widget, since
 no host seam turns a card.
 Omitting `PermissionStatusHost` leaves device grants resolving from stored

@@ -24,6 +24,7 @@ import {
   HostLocaleSubscribeItem,
   HostPocketListSubscribeItem,
   HostPocketRemoveCardRequest,
+  HostProfilePresentRequest,
   HostPushNotificationRequest,
   HostPushNotificationResponse,
   HostScannerScanRequest,
@@ -34,6 +35,7 @@ import {
 import type { GenericError, ProductId } from "@parity/truapi";
 import {
   AuthState,
+  ContactSelection,
   CoreStorageKey,
   DevicePermissionStatus,
   ExtensionVersionMap,
@@ -41,6 +43,7 @@ import {
   HostContactMatches,
   HostContactPick,
   HostContactUsernames,
+  HostContactsPick,
   HostScan,
   NativeChatFileExportRequest,
   NativeChatFilePickRequest,
@@ -48,6 +51,9 @@ import {
   NativeCoinageRequest,
   NativeCoinageResponse,
   PermissionDecision,
+  PlacedAvatars,
+  PlacedContactLabels,
+  PresentedContactProfile,
   ProductContext,
   UserConfirmationReview,
 } from "./host-callbacks.js";
@@ -57,8 +63,10 @@ import type { ChainConnect, HopConnect } from "../runtime.js";
 import {
   chainConnectAdapter,
   coinageWalletHostAdapter,
+  contactsHostAdapter,
   driveResultStream,
   hopConnectAdapter,
+  profileHostAdapter,
   unavailableHopProvider,
   unavailableNativeChatFilesHost,
 } from "../adapter-support.js";
@@ -98,6 +106,14 @@ export interface RawCallbacks {
   contacts?(lookup: Uint8Array): Promise<Uint8Array>;
   pickContact?(product: Uint8Array): Promise<Uint8Array>;
   contactUsernames?(product: Uint8Array): Promise<Uint8Array>;
+  pickContacts?(
+    product: Uint8Array,
+    selection: Uint8Array,
+  ): Promise<Uint8Array>;
+  placeContactLabels?(
+    product: Uint8Array,
+    placed: Uint8Array,
+  ): Promise<boolean>;
   readCoreStorage(key: Uint8Array): Promise<Uint8Array | null | undefined>;
   writeCoreStorage(key: Uint8Array, value: Uint8Array): Promise<void>;
   clearCoreStorage(key: Uint8Array): Promise<void>;
@@ -165,6 +181,12 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
+  presentProfile?(product: Uint8Array, request: Uint8Array): Promise<void>;
+  presentContactProfile?(
+    product: Uint8Array,
+    presented: Uint8Array,
+  ): Promise<void>;
+  placeContactAvatars?(product: Uint8Array, placed: Uint8Array): Promise<void>;
   scanCode?(product: Uint8Array, request: Uint8Array): Promise<Uint8Array>;
   subscribeTheme(
     sendItem: (item?: Uint8Array) => void,
@@ -180,11 +202,12 @@ export function createWasmRawCallbacks(
 ): RawCallbacks {
   const chat = callbacks.chat;
   const coinageWallet = coinageWalletHostAdapter(callbacks.coinageWallet);
-  const contacts = callbacks.contacts;
+  const contacts = contactsHostAdapter(callbacks.contacts);
   const game = callbacks.game;
   const identityBackend = callbacks.identityBackend;
   const permissionStatus = callbacks.permissionStatus;
   const pocket = callbacks.pocket;
+  const profile = profileHostAdapter(callbacks.profile);
   const scanner = callbacks.scanner;
   const hop = callbacks.hop ?? unavailableHopProvider;
   const nativeChatFiles =
@@ -253,6 +276,18 @@ export function createWasmRawCallbacks(
           contactUsernames: async (product) =>
             HostContactUsernames.enc(
               await contacts.contactUsernames(ProductContext.dec(product)),
+            ),
+          pickContacts: async (product, selection) =>
+            HostContactsPick.enc(
+              await contacts.pickContacts(
+                ProductContext.dec(product),
+                ContactSelection.dec(selection),
+              ),
+            ),
+          placeContactLabels: async (product, placed) =>
+            await contacts.placeContactLabels(
+              ProductContext.dec(product),
+              PlacedContactLabels.dec(placed),
             ),
         }
       : {}),
@@ -415,6 +450,25 @@ export function createWasmRawCallbacks(
         (item) => sendItem(HostLocalStorageChangeItem.enc(item)),
         sendError,
       ),
+    ...(profile
+      ? {
+          presentProfile: async (product, request) =>
+            await profile.presentProfile(
+              ProductContext.dec(product),
+              HostProfilePresentRequest.dec(request),
+            ),
+          presentContactProfile: async (product, presented) =>
+            await profile.presentContactProfile(
+              ProductContext.dec(product),
+              PresentedContactProfile.dec(presented),
+            ),
+          placeContactAvatars: async (product, placed) =>
+            await profile.placeContactAvatars(
+              ProductContext.dec(product),
+              PlacedAvatars.dec(placed),
+            ),
+        }
+      : {}),
     ...(scanner
       ? {
           scanCode: async (product, request) =>

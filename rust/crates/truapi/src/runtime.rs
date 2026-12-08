@@ -34,12 +34,14 @@ mod host_session;
 mod identity;
 pub mod login_failure;
 mod native_chat;
+mod host_channel;
 mod pairing_host;
 mod payment_id;
 mod product_accounts;
 mod product_consent;
 pub mod product_manifest;
 mod product_subtree;
+pub(crate) mod profile;
 mod remote_account_holder;
 mod renderer;
 mod ring_vrf_registry;
@@ -87,8 +89,11 @@ pub use remote_account_holder::RemoteAccountHolder;
 
 /// The host's contact picker plus the key its handles are minted under:
 /// everything one `contacts.pick` call needs from the connection.
-type ContactsPicker =
-	(Arc<dyn crate::platform::ContactsPlatform>, crate::runtime::contacts::ContactHandleKey);
+type ContactsPicker = (
+	Arc<dyn crate::platform::ContactsPlatform>,
+	contacts::ContactHandleKey,
+	AuthoritySession,
+);
 use futures::{FutureExt, StreamExt, pin_mut};
 pub use host_accounts::HostAccounts;
 pub use pairing_host::PairingHost;
@@ -136,6 +141,8 @@ use truapi::{
 		},
 		contacts::{
 			HostContactsPickError, HostContactsPickRequest, HostContactsPickResponse,
+			HostContactsPickManyError, HostContactsPickManyRequest, HostContactsPickManyResponse,
+			HostContactsPlaceLabelsError, HostContactsPlaceLabelsRequest, HostContactsPlaceLabelsResponse,
 			HostContactsUsernamesError, HostContactsUsernamesRequest,
 			HostContactsUsernamesResponse,
 		},
@@ -442,6 +449,7 @@ pub struct ProductConnection {
 	platform: Arc<dyn Platform>,
 	chat_platform: Option<Arc<dyn crate::platform::ChatPlatform>>,
 	contacts_platform: Option<Arc<dyn crate::platform::ContactsPlatform>>,
+	profile_platform: Option<Arc<dyn crate::platform::ProfilePlatform>>,
 	/// Live OS permission state for this connection, when the host serves it.
 	permission_status: Option<Arc<dyn crate::platform::PermissionStatusHost>>,
 	/// Permission requests and consuming operations can arrive on different connections.
@@ -480,6 +488,7 @@ impl Drop for ProductConnection {
 		// This runtime owns its chain connections outright, so they go with it.
 		self.chain.release_scope();
 		self.release_open_operations();
+		self.release_contact_overlays();
 	}
 }
 
@@ -494,6 +503,12 @@ impl ProductConnection {
 	/// Role-neutral services shared with the owning host runtime.
 	pub(crate) fn services(&self) -> &Arc<RuntimeServices> {
 		&self.services
+	}
+
+	/// Clear the host-owned layers for this connection, fencing late updates.
+	pub fn release_contact_overlays(&self) {
+		self.services.contact_avatars.release(self.core_instance, &self.services.spawner);
+		self.services.contact_labels.release(self.core_instance, &self.services.spawner);
 	}
 
 	/// Permission service for this product.
@@ -856,6 +871,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			platform: adapters.platform,
 			chat_platform: adapters.chat_platform,
 			contacts_platform: adapters.contacts_platform,
+			profile_platform: adapters.profile_platform,
 			permission_status: adapters.permission_status,
 			temporary_permissions: adapters.permission_grants,
 			session_state: host_session.session_state(),
@@ -1002,7 +1018,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		if declared.is_empty() {
 			return Ok(call_data);
 		}
-		let (platform, handle_key) = self.contacts_picker().map_err(|error| match error {
+		let (platform, handle_key, session) = self.contacts_picker().map_err(|error| match error {
 			CallError::Unsupported => ContactResolutionError::Unsupported,
 			CallError::Domain(v01::HostContactsPickError::NotConnected) => {
 				ContactResolutionError::NotConnected
@@ -1012,43 +1028,9 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			},
 			other => ContactResolutionError::Host(format!("{other:?}")),
 		})?;
-		let mut resolved: Vec<([u8; 32], Option<[u8; 32]>)> = declared_bytes
-			.iter()
-			.map(|handle| (*handle, cache.get(handle, &handle_key)))
-			.collect();
-		// The host is asked only about handles the cache cannot answer, all
-		// of them in one lookup.
-		let misses: Vec<[u8; 32]> = resolved
-			.iter()
-			.filter(|(_, account)| account.is_none())
-			.map(|(handle, _)| *handle)
-			.collect();
-		if !misses.is_empty() {
-			let generation = cache.generation();
-			let lookup = handle_key.lookup(misses);
-			let matches = platform
-				.contacts(&lookup)
-				.await
-				.map_err(|error| ContactResolutionError::Host(error.reason))?;
-			// One answer per handle, or the answers cannot be paired up.
-			if matches.accounts.len() != lookup.handles.len() {
-				return Err(ContactResolutionError::Host(format!(
-					"contacts lookup answered {} of {} handles",
-					matches.accounts.len(),
-					lookup.handles.len()
-				)));
-			}
-			let mut answers = matches.accounts.into_iter();
-			for (handle, account) in resolved.iter_mut().filter(|(_, account)| account.is_none()) {
-				let answer = answers.next().expect("one answer per miss; qed");
-				// A host answer is checked, not trusted: an account that does
-				// not hash to its handle is treated as no contact at all.
-				*account = answer.filter(|account| handle_key.matches(handle, account));
-				if let Some(account) = account {
-					cache.insert(&handle_key, *handle, *account, generation);
-				}
-			}
-		}
+		let resolved = resolve_contact_accounts(&self.connection.services, platform.as_ref(), &handle_key, &declared_bytes).await?;
+		self.accounts.holder().require_current_session(&session)
+			.map_err(|_| ContactResolutionError::NotConnected)?;
 		crate::host_logic::contact_substitution::substitute(&call_data, &resolved)
 			.map_err(|_| ContactResolutionError::UnknownContact)
 	}
@@ -1081,8 +1063,55 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 					reason: other.to_string(),
 				}),
 			})?;
-		Ok((platform, handle_key))
+		Ok((platform, handle_key, session))
 	}
+}
+
+async fn resolve_contact_accounts(
+	services: &RuntimeServices,
+	platform: &dyn crate::platform::ContactsPlatform,
+	handles: &contacts::ContactHandleKey,
+	requested: &[[u8; 32]],
+) -> Result<Vec<([u8; 32], Option<[u8; 32]>)>, ContactResolutionError> {
+	let cache = &services.contact_handle_cache;
+	let generation = cache.generation();
+	let mut resolved: Vec<([u8; 32], Option<[u8; 32]>)> = requested
+		.iter()
+		.map(|handle| (*handle, cache.get(handle, handles)))
+		.collect();
+	let misses: Vec<[u8; 32]> = resolved
+		.iter()
+		.filter(|(_, account)| account.is_none())
+		.map(|(handle, _)| *handle)
+		.collect();
+	if !misses.is_empty() {
+		let lookup = handles.lookup(misses);
+		let matches = platform
+			.contacts(&lookup)
+			.await
+			.map_err(|error| ContactResolutionError::Host(error.reason))?;
+		if matches.accounts.len() != lookup.handles.len() {
+			return Err(ContactResolutionError::Host(format!(
+				"contacts lookup answered {} of {} handles",
+				matches.accounts.len(),
+				lookup.handles.len()
+			)));
+		}
+		let mut answers = matches.accounts.into_iter();
+		for (handle, account) in resolved.iter_mut().filter(|(_, account)| account.is_none()) {
+			let answer = answers.next().expect("one answer per miss; qed");
+			*account = answer.filter(|account| handles.matches(handle, account));
+			if let Some(account) = account {
+				cache.insert(handles, *handle, *account, generation);
+			}
+		}
+	}
+	if cache.generation() != generation {
+		for (_, account) in &mut resolved {
+			*account = None;
+		}
+	}
+	Ok(resolved)
 }
 
 fn parse_legacy_signer_hex(signer: &str) -> Option<[u8; 32]> {
@@ -1425,7 +1454,7 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 	) -> Result<HostContactsPickResponse, CallError<HostContactsPickError>> {
 		version(request)
 			.exec(|_request| async move {
-				let (platform, handle_key) = self.contacts_picker()?;
+				let (platform, handle_key, session) = self.contacts_picker()?;
 
 				let unknown = |error: latest::GenericError| {
 					CallError::Domain(latest::HostContactsPickError::Unknown {
@@ -1436,16 +1465,16 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 				// Read before the picker opens: a removal signalled while the user is
 				// choosing must not be undone by caching their choice.
 				let generation = self.connection.services.contact_handle_cache.generation();
-				let outcome =
-					match until_cancelled(cx, platform.pick_contact(&self.connection.product))
-						.await
-						.map_err(|cancelled| {
-							CallError::Domain(latest::HostContactsPickError::Unknown {
-								reason: cancelled.to_string(),
-							})
-						})?
-						.map_err(unknown)?
-					{
+				let picked = until_cancelled(cx, platform.pick_contact(&self.connection.product))
+					.await
+					.map_err(|_| unknown(latest::GenericError { reason: "contact picker interrupted".into() }))?;
+				if self.accounts.holder().require_current_session(&session).is_err() {
+					return Err(CallError::Domain(latest::HostContactsPickError::NotConnected));
+				}
+				if self.connection.services.contact_handle_cache.generation() != generation || cx.cancel().is_cancelled() {
+					return Err(unknown(latest::GenericError { reason: "contact picker interrupted".into() }));
+				}
+				let outcome = match picked.map_err(unknown)? {
 						crate::platform::HostContactPick::Picked { account } => {
 							let handle = handle_key.mint(&account);
 							self.connection.services.contact_handle_cache.insert(
@@ -1523,6 +1552,223 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 				}
 			})
 			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "contacts.pick_many"))]
+	async fn pick_many(
+		&self,
+		cx: &CallContext,
+		request: HostContactsPickManyRequest,
+	) -> Result<HostContactsPickManyResponse, CallError<HostContactsPickManyError>> {
+		version(request).exec(|request| async move {
+			use crate::latest::{
+				ContactHandle, ContactPickManyOutcome, HostContactsPickManyError as Error,
+			};
+			let error = CallError::Domain;
+			let selected = contacts::selected_handles(request.selected)
+				.ok_or_else(|| error(Error::InvalidSelection))?;
+			let (platform, handles, session) = self.contacts_picker().map_err(|failure| match failure {
+				CallError::Unsupported => CallError::Unsupported,
+				CallError::Domain(v01::HostContactsPickError::NotConnected) => {
+					error(Error::NotConnected)
+				}
+				_ => error(Error::Unknown {
+					reason: "contact picker unavailable".into(),
+				}),
+			})?;
+			let generation = self.connection.services.contact_handle_cache.generation();
+			if self.accounts.holder().require_current_session(&session).is_err() {
+				return Err(error(Error::NotConnected));
+			}
+			let resolved = until_cancelled(
+				cx,
+				resolve_contact_accounts(&self.connection.services, platform.as_ref(), &handles, &selected),
+			)
+			.await
+			.map_err(|_| {
+				error(Error::Unknown {
+					reason: "contact lookup interrupted".into(),
+				})
+			})?;
+			if self.accounts.holder().require_current_session(&session).is_err() {
+				return Err(error(Error::NotConnected));
+			}
+			if self.connection.services.contact_handle_cache.generation() != generation || cx.cancel().is_cancelled() {
+				return Err(error(Error::Unknown {
+					reason: "contact selection interrupted".into(),
+				}));
+			}
+			let accounts = resolved
+				.map_err(|_| {
+					error(Error::Unknown {
+						reason: "contact lookup failed".into(),
+					})
+				})?
+				.into_iter()
+				.map(|(_, account)| account)
+				.collect::<Option<Vec<_>>>()
+				.ok_or_else(|| error(Error::InvalidSelection))?;
+			let picked = until_cancelled(
+				cx,
+				platform.pick_contacts(
+					&self.connection.product,
+					crate::platform::ContactSelection { selected: accounts },
+				),
+			)
+			.await
+			.map_err(|_| {
+				error(Error::Unknown {
+					reason: "contact picker interrupted".into(),
+				})
+			})?;
+			if self.accounts.holder().require_current_session(&session).is_err() {
+				return Err(error(Error::NotConnected));
+			}
+			if self.connection.services.contact_handle_cache.generation() != generation || cx.cancel().is_cancelled() {
+				return Err(error(Error::Unknown {
+					reason: "contact selection interrupted".into(),
+				}));
+			}
+			let outcome = match picked.map_err(|_| {
+				error(Error::Unknown {
+					reason: "contact picker failed".into(),
+				})
+			})? {
+				crate::platform::HostContactsPick::Picked { accounts } => {
+					let accounts = contacts::selected_accounts(accounts).ok_or_else(|| {
+						error(Error::Unknown {
+							reason: "contact selection exceeds the limit".into(),
+						})
+					})?;
+					let selected = accounts
+						.into_iter()
+						.map(|account| {
+							let bytes = handles.mint(&account);
+							self.connection.services
+								.contact_handle_cache
+								.insert(&handles, bytes, account, generation);
+							ContactHandle { bytes }
+						})
+						.collect();
+					ContactPickManyOutcome::Picked { handles: selected }
+				}
+				crate::platform::HostContactsPick::Dismissed => ContactPickManyOutcome::Dismissed,
+				crate::platform::HostContactsPick::NoContacts => ContactPickManyOutcome::NoContacts,
+				crate::platform::HostContactsPick::Unsupported => return Err(CallError::Unsupported),
+			};
+			Ok(crate::latest::HostContactsPickManyResponse { outcome })
+		}).await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "contacts.place_labels"))]
+	async fn place_labels(
+		&self,
+		cx: &CallContext,
+		request: HostContactsPlaceLabelsRequest,
+	) -> Result<HostContactsPlaceLabelsResponse, CallError<HostContactsPlaceLabelsError>> {
+		version(request).exec(|request| async move {
+			use crate::latest::HostContactsPlaceLabelsError as Error;
+			if self.connection.product.execution_kind != crate::platform::ExecutableKind::App {
+				return Err(CallError::Denied);
+			}
+			let error = CallError::Domain;
+			if !contacts::valid_label_placement(&request) {
+				return Err(error(Error::InvalidPlacement));
+			}
+			let (platform, handles, session) = self.contacts_picker().map_err(|failure| match failure {
+				CallError::Unsupported => CallError::Unsupported,
+				CallError::Domain(v01::HostContactsPickError::NotConnected) => {
+					error(Error::NotConnected)
+				}
+				_ => error(Error::Unknown {
+					reason: "contact labels unavailable".into(),
+				}),
+			})?;
+			let placement = self.connection.services.contact_labels.for_runtime(
+				self.connection.core_instance,
+				platform.clone(),
+				&self.connection.product,
+			);
+			let mut surface = placement.surface.lock().await;
+			if placement.is_closed() || cx.cancel().is_cancelled() {
+				return Err(error(Error::NotConnected));
+			}
+			let generation = self.connection.services.contact_handle_cache.generation();
+			if self.accounts.holder().require_current_session(&session).is_err() {
+				return Err(error(Error::NotConnected));
+			}
+			let requested: Vec<_> = request.slots.iter().map(|slot| slot.handle.bytes).collect();
+			let resolved = until_cancelled(
+				cx,
+				resolve_contact_accounts(&self.connection.services, platform.as_ref(), &handles, &requested),
+			)
+			.await
+			.map_err(|_| {
+				error(Error::Unknown {
+					reason: "contact lookup interrupted".into(),
+				})
+			})?;
+			if self.accounts.holder().require_current_session(&session).is_err() {
+				return Err(error(Error::NotConnected));
+			}
+			if self.connection.services.contact_handle_cache.generation() != generation || cx.cancel().is_cancelled() {
+				return Err(error(Error::Unknown {
+					reason: "contact labels interrupted".into(),
+				}));
+			}
+			let resolved = resolved.map_err(|_| {
+				error(Error::Unknown {
+					reason: "contact lookup failed".into(),
+				})
+			})?;
+			let labels = request
+				.slots
+				.into_iter()
+				.zip(resolved)
+				.filter_map(|(slot, (_, account))| {
+					account.map(|account| crate::platform::PlacedContactLabel {
+						slot: slot.slot,
+						account,
+						rect: slot.rect,
+						clip: slot.clip,
+					})
+				})
+				.collect();
+			if placement.is_closed() {
+				return Err(error(Error::NotConnected));
+			}
+			*surface = Some((request.surface_width, request.surface_height, generation));
+			let result = platform
+				.place_contact_labels(
+					&self.connection.product,
+					crate::platform::PlacedContactLabels {
+						surface_width: request.surface_width,
+						surface_height: request.surface_height,
+						labels,
+					},
+				)
+				.await;
+			if self.accounts.holder().require_current_session(&session).is_err()
+				|| cx.cancel().is_cancelled()
+				|| placement.is_closed()
+			{
+				let _ = platform
+					.place_contact_labels(
+						&self.connection.product,
+						crate::platform::PlacedContactLabels {
+							surface_width: request.surface_width,
+							surface_height: request.surface_height,
+							labels: Vec::new(),
+						},
+					)
+					.await;
+				return Err(error(Error::NotConnected));
+			}
+			if matches!(result, Ok(false) | Err(Error::Unsupported)) {
+				return Err(CallError::Unsupported);
+			}
+			Ok(crate::latest::HostContactsPlaceLabelsResponse {})
+		}).await
 	}
 }
 

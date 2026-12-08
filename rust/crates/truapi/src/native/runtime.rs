@@ -66,6 +66,8 @@ use super::{
 #[cfg(doc)]
 use crate::WorkerTransition;
 
+mod seity_storage_migration;
+
 /// One persisted canonical permission decision shown by native host settings.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PermissionAuthorizationEntry {
@@ -171,6 +173,10 @@ impl NativeTrUApiHostRuntime {
 		futures::executor::block_on(migrate_chat_authority_permissions(callbacks.as_ref()))
 			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
 				reason: format!("could not migrate Chat authority permissions: {err}"),
+			})?;
+		futures::executor::block_on(seity_storage_migration::migrate(callbacks.as_ref()))
+			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
+				reason: format!("could not migrate Seity profile storage: {err}"),
 			})?;
 		let directory = &runtime_config.database_directory;
 		let unavailable =
@@ -401,7 +407,11 @@ impl NativeTrUApiHostRuntime {
 			.core_storage_keys()
 			.await?
 			.into_iter()
-			.filter(|encoded| encoded.as_slice() != CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY)
+			.filter(|encoded| {
+				!matches!(encoded.as_slice(),
+					CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY | crate::seity_storage_migration::MARKER
+				)
+			})
 			.map(|encoded| {
 				let mut input = encoded.as_slice();
 				let key = crate::platform::CoreStorageKey::decode(&mut input).map_err(|_| {
@@ -916,6 +926,9 @@ impl NativeTrUApiHostRuntime {
 				},
 				StoredPermissionRequest::IdentityDisclosure if scope == product_id.as_str() => {
 					PermissionAuthorizationRequest::IdentityDisclosure
+				},
+				StoredPermissionRequest::ProfileDisclosure if scope == product_id.as_str() => {
+					PermissionAuthorizationRequest::ProfileDisclosure
 				},
 				StoredPermissionRequest::ChatAuthority if scope == product_id.as_str() => {
 					PermissionAuthorizationRequest::ChatAuthority
@@ -1594,6 +1607,7 @@ impl NativeProductExecution {
 			platform: self.platform.clone(),
 			chat_platform: self.chat.clone(),
 			contacts_platform: None,
+			profile_platform: None,
 			permission_status: Some(self.permission_status.clone()),
 			permission_grants: self.permission_grants.clone(),
 			chat: self.chat_connection.clone(),

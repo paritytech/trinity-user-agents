@@ -53,7 +53,11 @@ class RealProductPermissionGuardTest {
 
     @Test
     fun `canonical feature authority never uses local one-time grants or legacy prompts`() = runBlocking<Unit> {
-        val permissions = listOf(ProductPermission.ChatAuthority, ProductPermission.StatementStoreAllowance(null))
+        val permissions = listOf(
+            ProductPermission.ChatAuthority,
+            ProductPermission.ProfileDisclosure,
+            ProductPermission.StatementStoreAllowance(null),
+        )
         coEvery { repository.hasOneTimeGrant(any(), any()) } returns true
         coEvery { repository.consumeOneTimeGrant(any(), any()) } returns true
         for (feature in permissions) {
@@ -69,6 +73,9 @@ class RealProductPermissionGuardTest {
         coVerify(exactly = 0) { repository.grant(any(), any()) }
         coVerify(exactly = 0) { repository.grantOneTime(any(), any()) }
         coVerify(exactly = 0) { repository.consumeOneTimeGrant(any(), any()) }
+        coVerify(exactly = 0) { repository.hasOneTimeGrant(any(), any()) }
+        verify(remoteHandler, never()).isGranted(any(), any())
+        verify(remoteHandler, never()).request(any(), any())
     }
 
     @Test

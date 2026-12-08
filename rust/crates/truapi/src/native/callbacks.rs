@@ -510,6 +510,20 @@ pub trait NativeContactsCallbacks: Send + Sync {
 		product_id: ProductId,
 	) -> Result<crate::platform::HostContactPick, HostRejection>;
 
+	/// Edit the complete selected audience in host-owned UI.
+	async fn pick_contacts(
+		&self,
+		product_id: ProductId,
+		selection: crate::platform::ContactSelection,
+	) -> Result<crate::platform::HostContactsPick, HostRejection>;
+
+	/// Replace the names drawn over a product surface without returning names.
+	async fn place_contact_labels(
+		&self,
+		product_id: ProductId,
+		placed: crate::platform::PlacedContactLabels,
+	) -> Result<(), crate::latest::HostContactsPlaceLabelsError>;
+
 	/// List the dotNS usernames of the unblocked contacts the picker would
 	/// offer, asked on behalf of `product_id`.
 	///

@@ -24,6 +24,7 @@ use crate::platform::{
 	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
 	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, TopUpPlatform,
+	ProfilePlatform,
 };
 use futures::{
 	StreamExt,
@@ -311,12 +312,18 @@ impl<Role> HostRuntime<Role> {
 		self.services.install_contacts_platform(platform)
 	}
 
+	/// Install the host-owned presenter for product-referenced profiles.
+	/// Returns whether this call installed it.
+	pub fn set_profile_platform(&self, platform: Arc<dyn ProfilePlatform>) -> bool {
+		self.services.install_profile_platform(platform)
+	}
+
 	/// Tell the core the host's contacts changed, so no handle resolves from
 	/// what it cached before. Call it whenever a contact is removed or blocked;
 	/// the next transaction naming a contact reads the list again.
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.notify_contacts_changed"))]
 	pub fn notify_contacts_changed(&self) {
-		self.services.contact_handle_cache.clear();
+		self.services.invalidate_contacts();
 	}
 
 	/// Network suffix of the stack this host is serving.
@@ -1732,6 +1739,8 @@ pub struct ConnectionAdapters {
 	pub chat_platform: Option<Arc<dyn ChatPlatform>>,
     /// Connection-owned picker UI; absence inherits the host's contacts adapter.
 	pub contacts_platform: Option<Arc<dyn ContactsPlatform>>,
+	/// Connection-owned profile UI; absence inherits the host presenter.
+	pub profile_platform: Option<Arc<dyn ProfilePlatform>>,
 	/// Live OS permission state for this connection. It travels here rather
 	/// than on the host runtime because a native host builds one platform per
 	/// product execution, so the object that reports OS state has to be the
@@ -1757,6 +1766,7 @@ impl ConnectionAdapters {
 			platform: services.platform.clone(),
 			chat_platform: services.chat_platform.clone(),
             contacts_platform: None,
+			profile_platform: None,
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
 			chat: Arc::new(ActionChannel::chat()),
@@ -2177,7 +2187,7 @@ impl ProductRuntime {
 	/// what it cached before. For an embedder that holds only this runtime;
 	/// one holding the host runtime calls it there.
 	pub fn notify_contacts_changed(&self) {
-		self.admin.product_runtime.connection().services().contact_handle_cache.clear();
+		self.admin.product_runtime.connection().services().invalidate_contacts();
 	}
 
 	/// Build a product-facing host core around a platform implementation and
@@ -2456,6 +2466,7 @@ impl ProductRuntime {
 		connection.detach_chat();
 		connection.detach_renderer();
 		connection.release_open_operations();
+		connection.release_contact_overlays();
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);
 		}

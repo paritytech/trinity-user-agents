@@ -94,13 +94,16 @@ pub enum StorageError {
 	#[cfg(unix)]
 	#[display("sync storage dir {}", path.display())]
 	SyncDirectory { path: PathBuf, source: std::io::Error },
-	/// The core storage snapshot could not be read or decoded.
+	/// The core storage file could not be read or decoded.
 	#[display("read core storage {}", path.display())]
-	ReadCoreStorage { path: PathBuf, source: io::Error },
-	/// The advisory lock for the core storage snapshot could not be acquired.
+	ReadCoreStorage { path: PathBuf, source: std::io::Error },
+	/// The advisory lock for the core storage file could not be acquired.
 	#[display("lock core storage {}", path.display())]
-	LockCoreStorage { path: PathBuf, source: io::Error },
-	/// A connected pairing user's storage failed to mount.
+	LockCoreStorage { path: PathBuf, source: std::io::Error },
+	/// Legacy core storage could not be migrated without losing data.
+	#[display("migrate core storage {}: {reason}", path.display())]
+	MigrateCoreStorage { path: PathBuf, reason: String },
+	/// The connected pairing user's own storage could not be mounted.
 	#[display("pairing session storage could not be opened")]
 	PairingStorageUnavailable,
 }
@@ -108,7 +111,9 @@ pub enum StorageError {
 impl std::error::Error for StorageError {
 	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
 		match self {
-			Self::MissingParent { .. } | Self::PairingStorageUnavailable => None,
+			Self::MissingParent { .. } |
+			Self::MigrateCoreStorage { .. } |
+			Self::PairingStorageUnavailable => None,
 			Self::Serialize(source) => std::error::Error::source(source),
 			Self::CreateStorageDirectory { source } |
 			Self::CreateProductDirectory { source, .. } |
@@ -209,6 +214,7 @@ pub struct CliPlatform {
 	/// by the key held here, so a user switch must not regenerate it.
 	device_storage: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
 	product_storage_dir: Mutex<Option<PathBuf>>,
+	/// Gates the user's storage namespace, including the swap during pairing.
 	user_core_storage: Mutex<UserCoreStorage>,
 	core_storage_lock_path: Option<PathBuf>,
 	device_storage_path: Option<PathBuf>,
@@ -297,10 +303,13 @@ impl CliPlatform {
 			served_chains: network.genesis(),
 			extension_versions: network.extension_versions(),
 			product_storage: Mutex::new(product_storage),
-			core_storage: Mutex::default(),
+			core_storage: Mutex::new(HashMap::new()),
 			device_storage: Mutex::new(device_storage),
 			product_storage_dir: Mutex::new(product_storage_dir),
-			user_core_storage: Mutex::new(UserCoreStorage { path: core_storage_path, available: true }),
+			user_core_storage: Mutex::new(UserCoreStorage {
+				path: core_storage_path,
+				available: true,
+			}),
 			core_storage_lock_path,
 			device_storage_path,
 			state_dir: Mutex::new(storage.as_ref().map(|paths| paths.state_dir.clone())),
@@ -439,7 +448,8 @@ impl CliPlatform {
 		let mut location = self.user_core_storage.lock().expect("user core storage mutex poisoned");
 		let current_state = self.state_dir.lock().expect("state path mutex poisoned").clone();
 		let already_mounted = current_state.as_ref() == Some(&target_state);
-		// Never serve the previous user's decisions if the new file cannot be migrated.
+		// If the destination cannot be opened, never serve the previous
+		// identity's storage to the newly connected user.
 		if !already_mounted {
 			location.available = false;
 		}
@@ -474,6 +484,7 @@ impl CliPlatform {
 			}
 			// The target carries its own checkpoint, not the bootstrap's.
 			current.remove(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY);
+			current.remove(truapi::seity_storage_migration::MARKER);
 			use parity_scale_codec::DecodeAll;
 			use truapi::platform::StoredPermissionRequest;
 			current.retain(|key, _| {
@@ -810,11 +821,17 @@ impl CoreStorage for CliPlatform {
 		&self,
 		key: CoreStorageKey,
 	) -> Result<Option<Vec<u8>>, api::GenericError> {
+		let key_bytes = Self::core_key(&key);
 		if Self::is_device_scoped(&key) {
-			return Ok(self.device_storage.lock().expect("device storage mutex poisoned")
-				.get(&Self::core_key(&key)).cloned());
+			Ok(self
+				.device_storage
+				.lock()
+				.expect("device storage mutex poisoned")
+				.get(&key_bytes)
+				.cloned())
+		} else {
+			Ok(self.with_user_core_storage(|values| (values.get(&key_bytes).cloned(), false))?)
 		}
-		Ok(self.with_user_core_storage(|values| (values.get(&Self::core_key(&key)).cloned(), false))?)
 	}
 
 	async fn write_core_storage(
@@ -822,13 +839,16 @@ impl CoreStorage for CliPlatform {
 		key: CoreStorageKey,
 		value: Vec<u8>,
 	) -> Result<(), api::GenericError> {
+		let key_bytes = Self::core_key(&key);
 		if Self::is_device_scoped(&key) {
-			self.device_storage.lock().expect("device storage mutex poisoned")
-				.insert(Self::core_key(&key), value);
+			self.device_storage
+				.lock()
+				.expect("device storage mutex poisoned")
+				.insert(key_bytes, value);
 			self.persist_device_storage()?;
 		} else {
 			self.with_user_core_storage(|values| {
-				values.insert(Self::core_key(&key), value);
+				values.insert(key_bytes, value);
 				((), true)
 			})?;
 		}
@@ -836,11 +856,15 @@ impl CoreStorage for CliPlatform {
 	}
 
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), api::GenericError> {
+		let key_bytes = Self::core_key(&key);
 		if Self::is_device_scoped(&key) {
-			self.device_storage.lock().expect("device storage mutex poisoned").remove(&Self::core_key(&key));
+			self.device_storage
+				.lock()
+				.expect("device storage mutex poisoned")
+				.remove(&key_bytes);
 			self.persist_device_storage()?;
 		} else {
-			self.with_user_core_storage(|values| ((), values.remove(&Self::core_key(&key)).is_some()))?;
+			self.with_user_core_storage(|values| ((), values.remove(&key_bytes).is_some()))?;
 		}
 		Ok(())
 	}
@@ -1303,6 +1327,13 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 review.max_debit_cents % 100,
             ),
         ),
+        UserConfirmationReview::ProfileDisclosure(review) => (
+            "allow profile sharing",
+            format!(
+                "Allow {} to share your profile? The people you share with can view it.",
+                review.product_id,
+            ),
+        ),
     }
 }
 
@@ -1531,14 +1562,6 @@ fn read_string_map(path: &Path) -> std::io::Result<HashMap<String, Vec<u8>>> {
 		.collect()
 }
 
-fn save_string_map(path: &Path, values: &HashMap<String, Vec<u8>>) -> Result<(), StorageError> {
-	let json = JsonMap {
-		values: values.iter().map(|(key, value)| (key.clone(), hex::encode(value))).collect(),
-	};
-	let text = serde_json::to_string_pretty(&json)?;
-	atomic_write(path, text.as_bytes())
-}
-
 /// Replace a persisted value after its contents have reached the filesystem.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
 	let parent = match path.parent() {
@@ -1600,13 +1623,16 @@ fn read_migrated_core_storage(path: &Path) -> Result<(HashMap<Vec<u8>, Vec<u8>>,
 	};
 	let mut values = HashMap::with_capacity(encoded.len());
 	for (key, value) in encoded {
-		let key = hex::decode(key).map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+		let key = hex::decode(key) .map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
 		if values.insert(key, value).is_some() {
 			return Err(read_error(io::Error::new(io::ErrorKind::InvalidData, "duplicate core storage key")));
 		}
 	}
-	let changed = migrate_chat_authority_storage_map(&mut values)
+	let chat_migrated = migrate_chat_authority_storage_map(&mut values)
 		.map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+	let seity_migrated = truapi::seity_storage_migration::migrate_core_storage_map(&mut values)
+		.map_err(|reason| StorageError::MigrateCoreStorage { path: path.to_owned(), reason })?;
+	let changed = chat_migrated || seity_migrated;
 	Ok((values, changed))
 }
 
@@ -1653,9 +1679,10 @@ fn persist_current_pairing_user(bootstrap_dir: &Path, user_id: &str) -> Result<(
 }
 
 fn save_hex_key_map(path: &Path, values: &HashMap<Vec<u8>, Vec<u8>>) -> Result<(), StorageError> {
-	let keyed: HashMap<String, Vec<u8>> =
-		values.iter().map(|(key, value)| (hex::encode(key), value.clone())).collect();
-	save_string_map(path, &keyed)
+	let json = JsonMap {
+		values: values.iter().map(|(key, value)| (hex::encode(key), hex::encode(value))).collect(),
+	};
+	atomic_write(path, &serde_json::to_vec_pretty(&json)?)
 }
 
 #[cfg(test)]

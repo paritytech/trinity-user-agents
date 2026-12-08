@@ -16,9 +16,11 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInt
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.PermissionAuthorizationChanges
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardFace
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -32,16 +34,22 @@ import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.stubbing.Answer
+import uniffi.truapi.AccountAccessReview
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardFaceOutcome
 import uniffi.truapi.HostLocaleSubscribeItem
 import uniffi.truapi.HostRejection
+import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductId
+import uniffi.truapi.ProfileDisclosureReview
+import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.WsBridgeEndpoint
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -60,11 +68,12 @@ class ProductTrUAPIHostBridgeTest {
     private fun TestScope.bridge(
         scope: CoroutineScope = CoroutineScope(StandardTestDispatcher(testScheduler)),
         hostApiInteractor: HostApiInteractor = mock(HostApiInteractor::class.java),
+        launcher: TrUAPIConfirmationLauncher = mock(TrUAPIConfirmationLauncher::class.java),
     ) = ProductTrUAPIHostBridge(
         hostApiInteractor = hostApiInteractor,
         chainHttpClient = OkHttpClient(),
         encryptedPreferences = mock(EncryptedPreferences::class.java),
-        confirmationLauncher = mock(TrUAPIConfirmationLauncher::class.java),
+        confirmationLauncher = launcher,
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
         dotNsTldProvider = mock(DotNsTldProvider::class.java),
@@ -126,23 +135,90 @@ class ProductTrUAPIHostBridgeTest {
         verify { execution.close() }
     }
 
-    private suspend fun TestScope.attachCapturingBridge(card: ExpandedCardFace?): HostBridge {
+    private suspend fun TestScope.attachCapturingBridge(
+        card: ExpandedCardFace? = null,
+        launcher: TrUAPIConfirmationLauncher = mock(TrUAPIConfirmationLauncher::class.java),
+        kind: ExecutableKind = ExecutableKind.WIDGET,
+    ): HostBridge {
         var opened: HostBridge? = null
         val runtime = mock(TrUAPIHostRuntime::class.java, Answer<Any> { invocation ->
             opened = invocation.getArgument(0)
             throw IllegalStateException("captured")
         })
-        bridge().attach(
+        bridge(launcher = launcher).attach(
             runtime = runtime,
             productId = game,
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
-            kind = ExecutableKind.WIDGET,
+            kind = kind,
             card = card,
             onPermissionRevoked = {},
             onReadyToInject = {},
         )
         return checkNotNull(opened)
+    }
+
+    @Test
+    fun `profile permission and action await an explicit decision`() = runTest {
+        val requester = ProductId.parse("seity.paseo").getOrThrow()
+        val review = UserConfirmationReview.ProfileDisclosure(ProfileDisclosureReview(requester))
+        for (permissionCallback in listOf(true, false)) {
+            for (approved in listOf(true, false)) {
+                val launcher = mockk<TrUAPIConfirmationLauncher>()
+                val prompt = CompletableDeferred<TrUAPIConfirmation>()
+                val answer = CompletableDeferred<Boolean>()
+                coEvery { launcher.awaitDecision(any()) } coAnswers {
+                    prompt.complete(firstArg())
+                    answer.await()
+                }
+                val callbacks = attachCapturingBridge(launcher = launcher, kind = ExecutableKind.APP)
+                val pending = async {
+                    if (permissionCallback) callbacks.confirmPermission(review) else callbacks.confirmUserAction(review)
+                }
+                advanceUntilIdle()
+                assertTrue(prompt.isCompleted)
+                assertFalse(pending.isCompleted)
+                assertEquals(requester, (prompt.await() as TrUAPIConfirmation.ProfileDisclosure).requesterProductId)
+                answer.complete(approved)
+                val expected: Any = when {
+                    !permissionCallback -> approved
+                    approved -> PermissionDecision.ALLOW_ALWAYS
+                    else -> PermissionDecision.DENY
+                }
+                assertEquals(expected, pending.await())
+            }
+        }
+    }
+
+    @Test
+    fun `a failed profile prompt does not return a permission decision`() = runTest {
+        val launcher = mockk<TrUAPIConfirmationLauncher>()
+        coEvery { launcher.awaitDecision(any()) } throws HostRejection.Rejected("review unavailable")
+        val callbacks = attachCapturingBridge(launcher = launcher, kind = ExecutableKind.APP)
+        val review = UserConfirmationReview.ProfileDisclosure(ProfileDisclosureReview(game))
+
+        try {
+            callbacks.confirmPermission(review)
+            fail("A failed prompt must not return a permission decision")
+        } catch (failure: HostRejection.Rejected) {
+            assertEquals("review unavailable", failure.reason)
+        }
+    }
+
+    @Test
+    fun `account access permission still preserves the user decision`() = runTest {
+        val target = ProductId.parse("target.dot").getOrThrow()
+        val review = UserConfirmationReview.AccountAccess(AccountAccessReview(game, target))
+        for (approved in listOf(true, false)) {
+            val launcher = mockk<TrUAPIConfirmationLauncher>()
+            coEvery { launcher.awaitDecision(any()) } returns approved
+            val callbacks = attachCapturingBridge(launcher = launcher, kind = ExecutableKind.APP)
+
+            assertEquals(
+                if (approved) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY,
+                callbacks.confirmPermission(review),
+            )
+        }
     }
 
     // Only a session drawn under a card has a face to move; any other session must say so rather

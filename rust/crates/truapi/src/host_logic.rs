@@ -19,6 +19,7 @@ pub mod features;
 pub mod funding;
 pub mod funding_providers;
 pub mod funding_view;
+pub mod host_channel;
 pub mod keyed_hash;
 pub mod product_account;
 pub mod raw_signing;

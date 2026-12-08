@@ -198,8 +198,8 @@ fn emit_wasm_adapter(
 		if let Some(fallback) = unavailable_embedding(&trait_def.name) {
 			support_imports.insert(fallback.to_string());
 		}
-		if trait_def.name == "CoinageWalletHost" {
-			support_imports.insert("coinageWalletHostAdapter".to_string());
+		if let Some(adapter) = optional_host_adapter(&trait_def.name) {
+			support_imports.insert(adapter.to_string());
 		}
 		for method in &trait_def.methods {
 			for param in &method.params {
@@ -313,12 +313,8 @@ fn emit_wasm_adapter(
 	// narrowed reference rather than re-reading a possibly-absent member.
 	for name in &optional_traits {
 		let namespace = callback_namespace(name);
-		if name == "CoinageWalletHost" {
-			writeln!(
-				out,
-				"  const {namespace} = coinageWalletHostAdapter(callbacks.{namespace});"
-			)
-			.unwrap();
+		if let Some(adapter) = optional_host_adapter(name) {
+			writeln!(out, "  const {namespace} = {adapter}(callbacks.{namespace});").unwrap();
 		} else {
 			writeln!(out, "  const {namespace} = callbacks.{namespace};").unwrap();
 		}
@@ -355,6 +351,16 @@ fn emit_wasm_adapter(
 	}
 	out.push_str("  };\n}\n");
 	Ok(out)
+}
+
+/// Handwritten defaults applied to optional host callback groups.
+fn optional_host_adapter(name: &str) -> Option<&'static str> {
+	match name {
+		"CoinageWalletHost" => Some("coinageWalletHostAdapter"),
+		"ContactsPlatform" => Some("contactsHostAdapter"),
+		"ProfilePlatform" => Some("profileHostAdapter"),
+		_ => None,
+	}
 }
 
 /// Emit the generated callback metadata/proxy used by the Web Worker bridge.
@@ -1610,6 +1616,9 @@ fn emit_host_callback_composites(
 	let required_members = composes
 		.iter()
 		.map(|trait_name| {
+			if matches!(trait_name.as_str(), "ContactsPlatform" | "ProfilePlatform") {
+				return format!("  {}?: {trait_name};", callback_namespace(trait_name));
+			}
 			format!(
 				"  {}{}: Required<{}>;",
 				callback_namespace(trait_name),

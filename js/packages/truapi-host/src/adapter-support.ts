@@ -12,10 +12,39 @@ import type { ChainConnect, ChainConnection, HopConnect } from "./runtime.js";
 import type {
   ChainProvider,
   CoinageWalletHost,
+  ContactsPlatform,
   HopProvider,
   JsonRpcConnection,
   NativeChatFilesHost,
+  ProfilePlatform,
 } from "./generated/host-callbacks.js";
+
+/** Missing Contacts UI is unsupported, not a confirmed empty result. */
+export function contactsHostAdapter(
+  host: ContactsPlatform | undefined,
+): Required<ContactsPlatform> | undefined {
+  if (host === undefined) return undefined;
+  if (
+    typeof host.pickContact === "function" &&
+    typeof host.contactUsernames === "function" &&
+    typeof host.pickContacts === "function" &&
+    typeof host.placeContactLabels === "function"
+  )
+    return host as Required<ContactsPlatform>;
+  return {
+    contacts: (lookup) => host.contacts(lookup),
+    pickContact: (product) =>
+      host.pickContact?.(product) ?? Promise.resolve({ tag: "Unsupported" }),
+    contactUsernames: (product) =>
+      host.contactUsernames?.(product) ??
+      Promise.resolve({ tag: "Unsupported" }),
+    pickContacts: (product, selection) =>
+      host.pickContacts?.(product, selection) ??
+      Promise.resolve({ tag: "Unsupported" }),
+    placeContactLabels: (product, placed) =>
+      host.placeContactLabels?.(product, placed) ?? Promise.resolve(false),
+  };
+}
 
 type WireResult<T, E> =
   | { success: true; value: T }
@@ -168,6 +197,40 @@ export function coinageWalletHostAdapter(
         throw new Error("Native Coinage wallet operation failed");
       }
     },
+  };
+}
+
+/**
+ * Older hosts can present a shared reference through `presentProfile`. Empty
+ * feedback needs the contact callback. Missing avatar placement draws nothing,
+ * like the Rust default; resolving does not promise that an avatar was drawn.
+ */
+export function profileHostAdapter(
+  host: ProfilePlatform | undefined,
+): Required<ProfilePlatform> | undefined {
+  if (host === undefined) return undefined;
+  if (
+    typeof host.presentContactProfile === "function" &&
+    typeof host.placeContactAvatars === "function"
+  )
+    return host as Required<ProfilePlatform>;
+  return {
+    presentProfile: (product, request) => host.presentProfile(product, request),
+    presentContactProfile: (product, presented) => {
+      if (typeof host.presentContactProfile === "function")
+        return host.presentContactProfile(product, presented);
+      if (presented.shared === undefined)
+        return Promise.reject(
+          new Error("Contact profile feedback is unavailable"),
+        );
+      return host.presentProfile(product, {
+        reference: presented.shared.reference,
+      });
+    },
+    placeContactAvatars: (product, placed) =>
+      typeof host.placeContactAvatars === "function"
+        ? host.placeContactAvatars(product, placed)
+        : Promise.resolve(),
   };
 }
 

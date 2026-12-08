@@ -233,8 +233,8 @@ has no fallback.
 ## Optional capabilities
 
 `HostCallbacks` groups are required except those listed on the Rust `OptionalPlatform` super-trait, which are emitted as
-optional members. Omit one and the core answers its product calls with `Unsupported`; supply it and the whole group must
-be implemented:
+optional members. Omit one and its platform callbacks are unavailable. Most groups must be implemented in full;
+Contacts and Profile use the defaults below for missing UI callbacks:
 
 ```ts
 const callbacks: HostCallbacks = {
@@ -244,6 +244,7 @@ const callbacks: HostCallbacks = {
   chat, // optional: leave it out and chat products get `Unsupported`
   permissionStatus, // optional: reports live OS permission state
   pocket, // optional: serves the host's Pocket card collection
+  profile, // optional: presents shared profiles and draws contact avatars
   game, // optional: holds the host's game reminders
   contacts, // optional: leave it out and contacts calls get `Unsupported`
   scanner, // optional: draws the host's QR and barcode viewfinder
@@ -257,6 +258,32 @@ reading as usable. Omit it and a stored grant answers on its own.
 `pocket` serves the host's card collection. `subscribePocketCards` emits the calling product's cards and every later
 replacement, and `removePocketCard` takes one out. The host owns the collection: removing an absent card succeeds, and a
 card the host pins is refused with `Privileged`.
+
+The prototype Profile platform (trait 69) is independent of the public profile-data API.
+`profile.presentProfile` shows a product-referenced profile in host-owned UI and resolves once it is shown, not when
+the user dismisses it. The reference is a bearer capability. The host fetches, decrypts and renders it; the profile's
+bytes never return to the product. The core accepts only non-empty printable ASCII references with no whitespace and
+at most 2048 bytes; the host parses their format.
+
+`profile.presentContactProfile(product, presented)` shows a Chat contact's profile or, when `presented.shared` is
+absent, empty-profile feedback without fetching anything. A shared record contains `reference` and `sharedAt`
+(`bigint`). Use the verified `username` if available, or refer to the contact generically. The name identifies the
+contact who shared the reference, not necessarily the profile's owner. Without this callback, the adapter sends a
+shared reference to `presentProfile` and rejects empty-profile feedback. V2 does not report sharing availability or
+rendering failure to the product; the host does not show a failed reference lookup as an empty profile.
+
+`profile.placeContactAvatars(product, placed)` replaces the avatars drawn over the product: an empty array clears
+them. Each avatar carries a slot, square rect, clip, reference and `sharedAt` cache token. Geometry is in surface
+units (framebuffer pixels or CSS viewport pixels). Draw on a host-owned layer that lets pointer input through.
+The core resends the geometry when sharing changes and clears it on disconnect. The optional callback draws
+nothing by default; successful resolution does not report whether any avatar was rendered.
+
+`profile.disclose` works without a presenter. The first call requests product-level consent through the
+`ProfileDisclosure` review. V1 shares app-scoped references with Chat contacts; V2 can select apps or opaque
+Contacts handles. A host that cannot show the review should reject the call, not record a denial on the user's behalf.
+V2 contact presentation and V3 avatar placement both accept peer identities or Contacts handles. Call
+`notifyContactsChanged()` after directory changes so stale handles and overlays are invalidated. See the
+[Profile RFC](../../../docs/rfcs/profile-disclosure.md) for audience, transport and withdrawal semantics.
 
 `game` holds the host's game reminder. `scheduleGameReminder` replaces the
 product's held reminder, and `cancelGameReminder` drops it. The core asks for
@@ -381,18 +408,25 @@ A running fixture answers the same address through
 `testHost.getProductAccountAddress(productId?, index?)`, which reads the session
 the host actually holds and so returns `undefined` while it is signed out.
 
-`contacts` needs all three callbacks, `contacts`, `pickContact` and
-`contactUsernames`, or the group counts as absent. `pickContact` draws the
-picker and returns the chosen account, or `NoContacts` when there is nobody to
-show. `contactUsernames` returns the dotNS usernames of the unblocked contacts,
-which the core serves only to the game product, or `{ tag: "Unsupported" }`
-when the host cannot list them. `contacts({ handleKey, handles })` resolves the handles a
-transaction names: one entry per handle, in order, the account or `undefined`.
+The optional `contacts` group requires `contacts({ handleKey, handles })`: return one account or `undefined` per
+handle, in the same order. `pickContact` draws the single picker and returns the chosen account or `NoContacts`.
+`contactUsernames` returns the dotNS names of unblocked contacts; the core only serves them to the game product.
+`pickContacts(product, { selected })` edits a complete selection of up to 256 resolved accounts and returns
+`Picked { accounts }`, `Dismissed`, or `NoContacts`. A confirmed empty array is `Picked`, not dismissal. Missing
+pickers and username callbacks answer `Unsupported`. The product methods are `pick` (0), `usernames` (1),
+`pickMany` (2), and `placeLabels` (3) on trait 20.
 A contact's handle is BLAKE2b-256 keyed with `handleKey` over its 32-byte
 account (`blake2b(account, { key: handleKey, dkLen: 32 })` in `@noble/hashes`).
 The core re-checks every account returned. It caches what it resolves, so call
 `notifyContactsChanged()` whenever a contact is removed or blocked. Omit blocked
 contacts from both. See the contacts RFC (`docs/rfcs/contacts-api.md`).
+
+`placeContactLabels(product, placed)` receives surface dimensions and `labels: [{ slot, account, rect, clip }]`.
+Draw names from the contact directory with a host-owned fallback when the name is unavailable. Names must not
+depend on a profile photo. Return `true` if label placement is supported, even when nothing resolves, or `false`
+if unsupported (the adapter default). Only the capability is reported, never per-slot availability. Workers
+cannot place labels. An empty placement clears the previous names and pending refreshes. Cancel pending drawing
+on navigation or disconnect and refresh the latest live placement after a same-wallet directory change.
 
 Browser signing hosts can back this UI with `runtime.getNativeChatContacts()`. It returns
 `{ walletPublicKey, genesisHash, contacts: [{ peerIdentity, username? }] }` to trusted host code only.

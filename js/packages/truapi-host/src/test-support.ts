@@ -161,6 +161,17 @@ export function makeHostCallbacks(
           },
         }
       : {}),
+    // Profile stays absent unless the test asks for a presenter.
+    ...(overrides.profile
+      ? {
+          profile: {
+            presentProfile: async () => {},
+            presentContactProfile: async () => {},
+            placeContactAvatars: async () => {},
+            ...overrides.profile,
+          },
+        }
+      : {}),
     // An unavailable authenticated search must not look like an empty result.
     ...(overrides.identityBackend
       ? {

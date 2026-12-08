@@ -284,6 +284,9 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
             confirmationLauncher.decide(review)
 
+        override suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision =
+            confirmationLauncher.decidePermission(review)
+
         override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean =
             when (request) {
                 is HostFeatureSupportedRequest.Chain -> cachedChains.get().canDial(request.genesisHash)

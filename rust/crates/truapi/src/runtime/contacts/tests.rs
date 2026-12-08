@@ -207,17 +207,30 @@ fn a_known_handle_the_call_does_not_declare_is_caught() {
 }
 
 #[test]
-fn the_product_wire_surface_is_the_picker_and_the_game_username_read() {
+fn wire_exposes_only_the_contact_interactions_and_game_username_read() {
 	// No product reaches contact accounts or the list, and only the game
 	// product reaches usernames, which the refusal tests in `runtime/tests.rs`
 	// hold for every other product. This asserts the dispatch table itself, so
 	// any other `Contacts` method fails here rather than shipping.
-	let contacts: Vec<&str> = crate::generated::wire_table::WIRE_TABLE
-		.iter()
-		.map(|entry| entry.method)
-		.filter(|method| method.starts_with("contacts_"))
+	use crate::generated::wire_table::{WIRE_TABLE, WireKind};
+
+	let contacts: Vec<_> = WIRE_TABLE.iter()
+		.filter_map(|entry| {
+			let ids = match &entry.kind {
+				WireKind::Request(ids) | WireKind::Subscription(ids) => ids,
+			};
+			(ids.trait_id == 20).then_some((ids.method_id, entry.method))
+		})
 		.collect();
-	assert_eq!(contacts, vec!["contacts_pick", "contacts_usernames"]);
+	assert_eq!(
+		contacts,
+		[
+			(0, "contacts_pick"),
+			(1, "contacts_usernames"),
+			(2, "contacts_pick_many"),
+			(3, "contacts_place_labels"),
+		],
+	);
 }
 
 #[test]

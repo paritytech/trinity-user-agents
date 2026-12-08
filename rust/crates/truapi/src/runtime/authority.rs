@@ -664,6 +664,19 @@ pub trait AccountHolder: Send + Sync + 'static {
 	/// Revoke any session-only grant and fence work started before the settings change.
 	fn revoke_chat_session_grant(&self, _product_id: &ProductId) {}
 
+	/// Relay a changed disclosure for the authenticated session, if Chat is local.
+	fn profile_disclosure_changed(&self, _session: &AuthoritySession) {}
+
+	/// Return a username the local Chat roster verified for this peer.
+	async fn contact_username(
+		&self,
+		_session: &AuthoritySession,
+		_product_id: &ProductId,
+		_peer_identity: [u8; 32],
+	) -> Option<String> {
+		None
+	}
+
 	/// Capture the product's activation fence before opening a review.
 	fn chat_product_revision(&self, session: &AuthoritySession, _product_id: &ProductId) -> Result<u64, AuthorityError> {
 		self.require_current_session(session)?;

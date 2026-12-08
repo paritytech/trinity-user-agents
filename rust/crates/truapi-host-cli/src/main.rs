@@ -1309,6 +1309,7 @@ async fn run_pairing_host(
 	if let Some(pocket) = pocket_host {
 		pairing_runtime.set_pocket_platform(pocket);
 	}
+	pairing_runtime.set_profile_platform(profile::CliProfileHost::from_env());
 	pairing_runtime.set_game_platform(Arc::new(game::CliGameHost));
 	pairing_runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
 	pairing_runtime
@@ -1867,6 +1868,7 @@ fn build_signing_runtime(
 	if let Some(pocket) = pocket {
 		runtime.set_pocket_platform(pocket);
 	}
+	runtime.set_profile_platform(profile::CliProfileHost::from_env());
 	#[cfg(feature = "test-host")]
 	funding_host::CliFundingHost::install_from_env(&runtime);
 	runtime.set_game_platform(Arc::new(game::CliGameHost));

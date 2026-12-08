@@ -12,15 +12,14 @@ protocol TrUAPIConfirmationPresenting: Sendable {
     func confirmPermission(
         review: UserConfirmationReview,
         from requesterName: String
-    ) async -> TrUAPIPermissionDecision
+    ) async throws -> TrUAPIPermissionDecision
 }
 
 /// Routes core-reviewed actions to the native confirmation surfaces exposed
 /// through `ProductRoutersFacadeProtocol`, keyed off the typed
 /// `UserConfirmationReview` so the full payload reaches each prompt.
-/// Cancellation-aware: the rust core dropping its future (e.g. the product
-/// closed mid-prompt) denies immediately; an already presented prompt
-/// stays up and its late decision is discarded.
+/// Cancellation resolves the core's wait immediately and discards any late
+/// answer. Permission callbacks throw instead of recording a user denial.
 final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecked Sendable {
     private let routerFacade: ProductRoutersFacadeProtocol
     private let promptMapper: TrUAPIReviewPromptMapping
@@ -55,23 +54,27 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
     func confirmPermission(
         review: UserConfirmationReview,
         from _: String
-    ) async -> TrUAPIPermissionDecision {
+    ) async throws -> TrUAPIPermissionDecision {
         switch review {
         case let .identityDisclosure(identityReview):
-            await presentPermission(
+            try await presentPermission(
                 promptMapper.makePermissionRequest(from: identityReview)
             )
         case let .accountAccess(accessReview):
-            await presentPermission(
+            try await presentPermission(
                 promptMapper.makePermissionRequest(from: accessReview)
             )
         case let .accountAlias(aliasReview):
-            await presentPermission(
+            try await presentPermission(
                 promptMapper.makePermissionRequest(from: aliasReview)
             )
         case let .chatAuthority(chatReview):
-            await presentPermission(
+            try await presentPermission(
                 promptMapper.makePermissionRequest(from: chatReview)
+            )
+        case let .profileDisclosure(profileReview):
+            try await presentPermission(
+                promptMapper.makePermissionRequest(from: profileReview)
             )
         default:
             .deny
@@ -103,8 +106,9 @@ private extension TrUAPIConfirmationPresenter {
         case .identityDisclosure,
              .chatAuthority,
              .accountAccess,
-             .accountAlias:
-            await confirmPermission(review: review, from: requesterName) != .deny
+             .accountAlias,
+             .profileDisclosure:
+            try await confirmPermission(review: review, from: requesterName) != .deny
         case let .createProof(proofReview):
             try await confirmCreateProof(
                 promptMapper.makeCreateProofRequest(from: proofReview)
@@ -174,19 +178,30 @@ private extension TrUAPIConfirmationPresenter {
         }
     }
 
-    func presentPermission(_ request: TrUAPIPermissionRequest) async -> TrUAPIPermissionDecision {
-        await awaitDecision(cancelled: .deny) { [routerFacade] _ in
+    func presentPermission(_ request: TrUAPIPermissionRequest) async throws -> TrUAPIPermissionDecision {
+        let result: Result<TrUAPIPermissionDecision, HostRejection> = await awaitDecision(
+            cancelled: .failure(.Rejected(reason: "permission prompt cancelled"))
+        ) { [routerFacade] _ in
+            var presented = false
             let decision: Products.PermissionDecision = await withCheckedContinuation { continuation in
                 let context = ProductPermissionContext(
                     productId: request.productId,
                     permissions: request.permissions
                 )
                 context.setContinuation(continuation)
-                routerFacade.productsRouter.showPrompt(context: context)
+                let prompt = ProductPermissionPromptViewFactory.createView(context: context)
+                presented = routerFacade.productsRouter.present(view: prompt)
+                if !presented {
+                    context.deliver(.deny)
+                }
             }
 
-            return decision.hostDecision
+            guard presented else {
+                return .failure(.Rejected(reason: "permission prompt presentation unavailable"))
+            }
+            return .success(decision.hostDecision)
         }
+        return try result.get()
     }
 
     func confirmAction(_ request: TrUAPIActionConfirmationRequest) async -> Bool {

@@ -60,6 +60,11 @@ sealed interface TrUAPIConfirmation {
         override val requesterProductId: ProductId,
     ) : TrUAPIConfirmation.Prompt
 
+    /** Share a profile reference with the user's Chat contacts. */
+    class ProfileDisclosure(
+        override val requesterProductId: ProductId,
+    ) : TrUAPIConfirmation.Prompt
+
     /** Allocate host resources to the product. */
     class ResourceAllocation(
         override val requesterProductId: ProductId,

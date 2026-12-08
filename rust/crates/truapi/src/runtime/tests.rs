@@ -113,6 +113,37 @@ use crate::{
 	unix_time::current_unix_secs,
 };
 
+mod seity;
+
+type PairedRuntime = ProductRuntimeHost<RemoteAccountHolder>;
+
+/// Construct a product runtime with per-connection overlay adapters.
+fn product_host_with_overlays(
+	platform: Arc<StubPlatform>,
+	product: ProductContext,
+	contacts: Option<Arc<dyn crate::platform::ContactsPlatform>>,
+	profile: Option<Arc<dyn crate::platform::ProfilePlatform>>,
+) -> PairedRuntime {
+	let (config, _) = runtime_config(product.product_id.as_str());
+	let services = RuntimeServices::new(
+		platform,
+		config.host.host_info.clone(),
+		config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let pairing = PairingHost::new(services.clone(), config);
+	let mut adapters = crate::host_core::ConnectionAdapters::from_services(&services);
+	adapters.contacts_platform = contacts;
+	adapters.profile_platform = profile;
+	ProductRuntimeHost::from_services(
+		services,
+		adapters,
+		pairing.accounts().clone(),
+		pairing.session().clone(),
+		product,
+	)
+}
+
 fn test_product_subtree(product_id: &str) -> [u8; 32] {
 	RootEntropy::new([0xAB; 16])
 		.derive_product_subtree_keypair(&ProductId::for_test(product_id))
@@ -896,28 +927,11 @@ impl crate::platform::ContactsPlatform for StubContactsPlatform {
 fn contacts_host(
 	product_id: &str,
 	platform: Arc<StubPlatform>,
-	contacts: Option<Arc<StubContactsPlatform>>,
+	contacts: Option<Arc<dyn crate::platform::ContactsPlatform>>,
 	connected: bool,
-) -> ProductRuntimeHost<RemoteAccountHolder> {
-	let (host_config, product) = runtime_config(product_id);
-	let services = RuntimeServices::new(
-		platform as Arc<dyn Platform>,
-		host_config.host.host_info.clone(),
-		host_config.stack.clone(),
-		Spawner::for_test(),
-	);
-	if let Some(contacts) = contacts {
-		services.install_contacts_platform(contacts);
-	}
-	let pairing_host = PairingHost::new(services.clone(), host_config);
-	let adapters = crate::host_core::ConnectionAdapters::from_services(&services);
-	let host = ProductRuntimeHost::from_services(
-		services,
-		adapters,
-		pairing_host.accounts().clone(),
-		pairing_host.session().clone(),
-		product,
-	);
+) -> PairedRuntime {
+	let product = ProductContext::new(ProductId::for_test(product_id));
+	let host = product_host_with_overlays(platform, product, contacts, None);
 	if connected {
 		install_pairing_session(&host, session_info());
 	}
@@ -981,6 +995,7 @@ fn a_host_that_only_resolves_contacts_reports_unsupported() {
 	let host = host_with_contacts("voting.dot", Arc::new(LookupOnlyContactsPlatform));
 
 	assert_eq!(pick(&host).unwrap_err(), CallError::Unsupported);
+	assert_eq!(seity::place_empty_labels(&host), Err(CallError::Unsupported));
 }
 
 #[test]

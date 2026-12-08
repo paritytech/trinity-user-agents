@@ -20,6 +20,8 @@ export const CALLBACK_NAMES = [
   "contacts",
   "pickContact",
   "contactUsernames",
+  "pickContacts",
+  "placeContactLabels",
   "readCoreStorage",
   "writeCoreStorage",
   "clearCoreStorage",
@@ -50,6 +52,9 @@ export const CALLBACK_NAMES = [
   "write",
   "clear",
   "clearProduct",
+  "presentProfile",
+  "presentContactProfile",
+  "placeContactAvatars",
   "scanCode",
   "confirmPermission",
   "confirmUserAction",
@@ -314,7 +319,14 @@ function coinageWalletRawCallbacks(
 function contactsRawCallbacks(
   bridge: WorkerCallbackBridge,
 ): Required<
-  Pick<RawCallbacks, "contacts" | "pickContact" | "contactUsernames">
+  Pick<
+    RawCallbacks,
+    | "contacts"
+    | "pickContact"
+    | "contactUsernames"
+    | "pickContacts"
+    | "placeContactLabels"
+  >
 > {
   return {
     contacts: (lookup) =>
@@ -329,6 +341,16 @@ function contactsRawCallbacks(
       bridge.callbackRequest("contactUsernames", [product]) as ReturnType<
         Required<RawCallbacks>["contactUsernames"]
       >,
+    pickContacts: (product, selection) =>
+      bridge.callbackRequest("pickContacts", [
+        product,
+        selection,
+      ]) as ReturnType<Required<RawCallbacks>["pickContacts"]>,
+    placeContactLabels: (product, placed) =>
+      bridge.callbackRequest("placeContactLabels", [
+        product,
+        placed,
+      ]) as ReturnType<Required<RawCallbacks>["placeContactLabels"]>,
   };
 }
 
@@ -390,6 +412,33 @@ function pocketRawCallbacks(
   };
 }
 
+function profileRawCallbacks(
+  bridge: WorkerCallbackBridge,
+): Required<
+  Pick<
+    RawCallbacks,
+    "presentProfile" | "presentContactProfile" | "placeContactAvatars"
+  >
+> {
+  return {
+    presentProfile: (product, request) =>
+      bridge.callbackRequest("presentProfile", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["presentProfile"]>,
+    presentContactProfile: (product, presented) =>
+      bridge.callbackRequest("presentContactProfile", [
+        product,
+        presented,
+      ]) as ReturnType<Required<RawCallbacks>["presentContactProfile"]>,
+    placeContactAvatars: (product, placed) =>
+      bridge.callbackRequest("placeContactAvatars", [
+        product,
+        placed,
+      ]) as ReturnType<Required<RawCallbacks>["placeContactAvatars"]>,
+  };
+}
+
 function scannerRawCallbacks(
   bridge: WorkerCallbackBridge,
 ): Required<Pick<RawCallbacks, "scanCode">> {
@@ -422,6 +471,8 @@ export interface OptionalCapabilities {
   /** Whether the host serves this capability. */
   pocket?: boolean;
   /** Whether the host serves this capability. */
+  profile?: boolean;
+  /** Whether the host serves this capability. */
   scanner?: boolean;
 }
 
@@ -446,6 +497,8 @@ export function createWorkerRawCallbacks(
   if (capabilities.permissionStatus)
     Object.assign(callbacks, permissionStatusRawCallbacks(bridge));
   if (capabilities.pocket) Object.assign(callbacks, pocketRawCallbacks(bridge));
+  if (capabilities.profile)
+    Object.assign(callbacks, profileRawCallbacks(bridge));
   if (capabilities.scanner)
     Object.assign(callbacks, scannerRawCallbacks(bridge));
   return callbacks;

@@ -298,6 +298,16 @@ impl AccountHolder for WalletAccountHolder {
 		self.invalidate_chat_product(product_id);
 	}
 
+	fn profile_disclosure_changed(&self, session: &AuthoritySession) {
+		self.relay_profile_disclosure(session);
+	}
+
+	async fn contact_username(
+		&self, session: &AuthoritySession, product_id: &ProductId, peer_identity: [u8; 32],
+	) -> Option<String> {
+		self.resolve_chat_contact_username(session, product_id, peer_identity).await
+	}
+
 	fn chat_product_revision(&self, session: &AuthoritySession, product_id: &ProductId) -> Result<u64, AuthorityError> {
 		self.product_revision(session, product_id)
 	}

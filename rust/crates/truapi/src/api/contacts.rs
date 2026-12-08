@@ -4,6 +4,8 @@ use crate::{
 	CallContext, CallError,
 	versioned::contacts::{
 		HostContactsPickError, HostContactsPickRequest, HostContactsPickResponse,
+		HostContactsPickManyError, HostContactsPickManyRequest, HostContactsPickManyResponse,
+		HostContactsPlaceLabelsError, HostContactsPlaceLabelsRequest, HostContactsPlaceLabelsResponse,
 		HostContactsUsernamesError, HostContactsUsernamesRequest, HostContactsUsernamesResponse,
 	},
 	wire, wire_trait,
@@ -33,6 +35,9 @@ pub trait Contacts: Send + Sync {
 	/// list it in `contacts` on the transaction payload: the host replaces it
 	/// with their account before anything is signed or shown. A handle sent
 	/// anywhere else is 32 bytes that resolve to nobody.
+	///
+	/// Profile also accepts handles as recipients and selectors without
+	/// returning accounts or profile data.
 	///
 	/// ```ts
 	/// const result = await truapi.contacts.pick({});
@@ -89,6 +94,49 @@ pub trait Contacts: Send + Sync {
 		_cx: &CallContext,
 		_request: HostContactsUsernamesRequest,
 	) -> Result<HostContactsUsernamesResponse, CallError<HostContactsUsernamesError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Edit a complete selection in the host's multi-select contact picker.
+	///
+	/// `selected` preselects existing handles. Confirming none returns `Picked`
+	/// with an empty list; closing without confirming returns `Dismissed`.
+	/// An unresolved handle rejects the whole request.
+	///
+	/// ```ts
+	/// const result = await truapi.contacts.pickMany({ selected: [] });
+	/// assert(result.isOk(), "contacts.pickMany failed:", result);
+	/// console.log("selection outcome:", result.value.outcome.tag);
+	/// ```
+	#[wire(id = 2)]
+	async fn pick_many(
+		&self,
+		_cx: &CallContext,
+		_request: HostContactsPickManyRequest,
+	) -> Result<HostContactsPickManyResponse, CallError<HostContactsPickManyError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Draw contact names in host-owned rectangles over the product surface.
+	///
+	/// Labels do not require a shared Profile photo or disclosure. The response
+	/// reveals no name, identity or per-slot availability. Each call replaces
+	/// the previous placement; empty `slots` clears it.
+	///
+	/// ```ts
+	/// const result = await truapi.contacts.placeLabels({
+	///   surfaceWidth: 640,
+	///   surfaceHeight: 480,
+	///   slots: [],
+	/// });
+	/// assert(result.isOk(), "contacts.placeLabels failed:", result);
+	/// ```
+	#[wire(id = 3)]
+	async fn place_labels(
+		&self,
+		_cx: &CallContext,
+		_request: HostContactsPlaceLabelsRequest,
+	) -> Result<HostContactsPlaceLabelsResponse, CallError<HostContactsPlaceLabelsError>> {
 		Err(CallError::unavailable())
 	}
 }

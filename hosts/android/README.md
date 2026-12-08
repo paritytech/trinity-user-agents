@@ -234,6 +234,11 @@ revocations write to the shared Rust authorization store, not an Android-only
 grant. These operations obtain consent through the canonical runtime confirmation
 flow; the legacy permission guard only observes their stored authorization.
 
+Profile sharing is a separate permission, displayed and revocable per product.
+Chat identity access and trusted network access do not grant it. The native
+prompt identifies the requesting product and asks before sharing a profile
+reference with all Chat contacts.
+
 GitHub Actions validate pull requests. The remaining workflows are the maintainers'
 own build and distribution flows; a fork does not need them. Build-time
 configuration and the steps to sign and publish the app are documented in

@@ -33,6 +33,7 @@ use crate::platform::{
 	PairingHostConfig, Permissions as PlatformPermissions, PlatformInfo, PreimageHost,
 	ProductContext, ProductId, ProductOperations as PlatformProductOperations,
 	ProductStorage as PlatformProductStorage, ProductStorageKey, ProductSubtreeReview, ProviderError,
+	ProfileDisclosureReview,
 	ResourceAllocationReview, SignPayloadReview, SignRawReview, SignVrfReview,
 	StatementStoreProductSignReview, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
@@ -84,6 +85,50 @@ pub fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
 	match futures::executor::block_on(futures::future::select(stream.next(), timeout)) {
 		futures::future::Either::Left((item, _)) => item,
 		futures::future::Either::Right(_) => panic!("nothing came"),
+	}
+}
+
+/// A profile host that records the avatar placements it is handed, by product.
+#[derive(Default)]
+pub(crate) struct RecordingAvatarHost {
+	pub(crate) placed: Mutex<Vec<(String, crate::platform::PlacedAvatars)>>,
+	pub(crate) answer: Option<latest::HostProfilePlaceContactAvatarsError>,
+}
+
+impl RecordingAvatarHost {
+	pub(crate) fn placements(&self) -> Vec<(String, crate::platform::PlacedAvatars)> {
+		self.placed.lock().expect("avatar placements mutex poisoned").clone()
+	}
+
+	pub(crate) fn wait_for(&self, count: usize) -> Vec<(String, crate::platform::PlacedAvatars)> {
+		wait_until(
+			|| self.placed.lock().expect("avatar placements mutex poisoned").len() >= count,
+			"the host was not handed the expected avatar placements",
+		);
+		self.placements()
+	}
+}
+
+#[async_trait::async_trait]
+impl crate::platform::ProfilePlatform for RecordingAvatarHost {
+	async fn present_profile(
+		&self,
+		_product: &ProductContext,
+		_request: latest::HostProfilePresentRequest,
+	) -> Result<(), latest::HostProfilePresentError> {
+		Ok(())
+	}
+
+	async fn place_contact_avatars(
+		&self,
+		product: &ProductContext,
+		placed: crate::platform::PlacedAvatars,
+	) -> Result<(), latest::HostProfilePlaceContactAvatarsError> {
+		self.placed
+			.lock()
+			.expect("avatar placements mutex poisoned")
+			.push((product.product_id.to_string(), placed));
+		self.answer.clone().map_or(Ok(()), Err)
 	}
 }
 
@@ -143,6 +188,9 @@ pub struct StubPlatform {
     pub main_purse_chat_payment_confirmed: bool,
     pub main_purse_chat_payment_error: Option<&'static str>,
     pub main_purse_chat_payment_reviews: Arc<Mutex<Vec<MainPurseChatPaymentReview>>>,
+	pub profile_disclosure_confirmed: bool,
+	pub profile_disclosure_error: Option<&'static str>,
+	pub profile_disclosure_reviews: Mutex<Vec<ProfileDisclosureReview>>,
 	/// Pause disclosure consent to exercise session changes while the UI awaits.
 	pub identity_disclosure_confirmation_gate:
 		parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
@@ -250,6 +298,9 @@ pub struct StubPlatform {
 	/// Hold every core-storage read pending forever, standing in for a host
 	/// callback that is never answered.
 	pub core_storage_pending: bool,
+	/// Pause the next read of a particular core-storage slot.
+	pub core_storage_read_gate:
+		parking_lot::Mutex<Option<(String, futures::channel::oneshot::Receiver<()>)>>,
 	/// Substitute storage for wallet lifecycle tests.
 	pub core_storage_override: Option<Arc<dyn PlatformCoreStorage>>,
 	pub chain_connect_pending: bool,
@@ -259,9 +310,9 @@ pub struct StubPlatform {
 	/// forged value to exercise the in-core integrity check.
 	pub preimage_lookup_value: Option<Vec<u8>>,
 	pub local_storage: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
-    /// Mutable per-slot faults let lifecycle tests recover without replacing
-    /// the backing platform (and thereby bypassing process-local ownership).
-    pub core_read_failures: parking_lot::Mutex<std::collections::HashSet<String>>,
+	/// Mutable per-slot faults let lifecycle tests recover without replacing the backing platform.
+	pub core_read_failures: parking_lot::Mutex<std::collections::HashSet<String>>,
+	pub core_write_failures: parking_lot::Mutex<std::collections::HashSet<String>>,
 	/// Every product storage write that reached the platform, in order, so a
 	/// test can see which writes the core skipped.
 	pub local_storage_writes: Arc<Mutex<Vec<StorageWrite>>>,
@@ -1319,6 +1370,17 @@ impl PlatformCoreStorage for StubPlatform {
 			return Err(v01::GenericError { reason: reason.to_string() });
 		}
 		let key = core_storage_test_key(key);
+		let gate = {
+			let mut pending = self.core_storage_read_gate.lock();
+			if pending.as_ref().is_some_and(|(slot, _)| slot == &key) {
+				pending.take().map(|(_, gate)| gate)
+			} else {
+				None
+			}
+		};
+		if let Some(gate) = gate {
+			gate.await.expect("core storage read gate was released");
+		}
 		if self.core_read_failures.lock().contains(&key) {
 			return Err(v01::GenericError { reason: "injected core read failure".into() });
 		}
@@ -1352,10 +1414,14 @@ impl PlatformCoreStorage for StubPlatform {
 		if let Some(reason) = self.local_storage_error {
 			return Err(v01::GenericError { reason: reason.to_string() });
 		}
+		let key = core_storage_test_key(key);
+		if self.core_write_failures.lock().contains(&key) {
+			return Err(v01::GenericError { reason: "injected core write failure".into() });
+		}
 		self.local_storage
 			.lock()
 			.expect("local storage mutex poisoned")
-			.insert(core_storage_test_key(key), value);
+			.insert(key, value);
 		Ok(())
 	}
 
@@ -2261,6 +2327,13 @@ impl UserConfirmation for StubPlatform {
 			UserConfirmationReview::ChatAuthority(review) => {
 				self.chat_authority_reviews.lock().push(review);
 				(self.chat_authority_error, self.chat_authority_confirmed)
+			},
+			UserConfirmationReview::ProfileDisclosure(review) => {
+				self.profile_disclosure_reviews
+					.lock()
+					.expect("profile disclosure review list mutex poisoned")
+					.push(review);
+				(self.profile_disclosure_error, self.profile_disclosure_confirmed)
 			},
 			UserConfirmationReview::MainPurseChatPayment(review) => {
 				self.main_purse_chat_payment_reviews

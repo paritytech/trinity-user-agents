@@ -4,12 +4,44 @@ import KeyDerivation
 import Products
 import SubstrateSdk
 import TrUAPIHost
+import UIKit
+import UIKitExt
+@testable import PolkadotUI
 @testable import polkadot_app
 
 struct TrUAPIReviewPromptMapperTests {
     private let callerId = try! ProductId("caller.dot")
     private let otherId = try! ProductId("other.dot")
     let mapper = TrUAPIReviewPromptMapper()
+
+    @MainActor
+    @Test(arguments: [TrUAPIPermissionDecision.allowOnce, .allowAlways, .deny])
+    func profileDisclosureRoutesToExplicitNativeConsent(decision: TrUAPIPermissionDecision) async throws {
+        let facade = ProductRoutersFacade.worker()
+        let anchor = ProfilePermissionPresentationAnchor()
+        facade.setPresentationView(anchor)
+        let presenter = TrUAPIConfirmationPresenter(routerFacade: facade)
+        let review = UserConfirmationReview.profileDisclosure(ProfileDisclosureReview(productId: callerId))
+        let (screens, continuation) = AsyncStream.makeStream(of: UIViewController.self)
+        anchor.onPresent = { continuation.yield($0) }
+        let pending = Task {
+            defer { continuation.finish() }
+            return try await presenter.confirmPermission(review: review, from: otherId.rawValue)
+        }
+        defer { pending.cancel() }
+
+        var iterator = screens.makeAsyncIterator()
+        let controller = await iterator.next()
+        let sheet = try #require(controller as? TitleDetailsSheetViewController)
+        let action: MessageSheetAction?
+        switch decision {
+        case .allowAlways: action = sheet.viewModel.mainAction
+        case .allowOnce: action = sheet.viewModel.secondaryAction
+        case .deny: action = sheet.viewModel.tertiaryAction
+        }
+        try #require(action).handler()
+        #expect(try await pending.value == decision)
+    }
 
     @Test
     func mapsIdentityDisclosureToUserIdentityPermission() {
@@ -34,6 +66,12 @@ struct TrUAPIReviewPromptMapperTests {
             productId: product,
             permissions: [.chatAuthority]
         ))
+    }
+
+    @Test
+    func mapsProfileDisclosureToDedicatedPermission() {
+        let request = mapper.makePermissionRequest(from: ProfileDisclosureReview(productId: callerId))
+        #expect(request == TrUAPIPermissionRequest(productId: callerId, permissions: [.profileDisclosure]))
     }
 
     @Test
@@ -244,5 +282,20 @@ struct TrUAPIReviewPromptMapperTests {
 private extension TrUAPIReviewPromptMapperTests {
     static func makeRingLocation() -> TrUAPIHostRingLocation {
         TrUAPIHostRingLocation(chainId: Data(repeating: 0, count: 32), junctions: [])
+    }
+}
+
+@MainActor
+private final class ProfilePermissionPresentationAnchor: UIViewController, ControllerBackedProtocol {
+    var controller: UIViewController { self }
+    var onPresent: ((UIViewController) -> Void)?
+
+    override func present(
+        _ viewControllerToPresent: UIViewController,
+        animated _: Bool,
+        completion: (() -> Void)? = nil
+    ) {
+        onPresent?(viewControllerToPresent)
+        completion?()
     }
 }

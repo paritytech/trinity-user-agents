@@ -85,3 +85,24 @@ async fn a_record_changed_during_the_upload_is_not_overwritten() {
 		)
 	);
 }
+
+#[tokio::test]
+async fn profile_transcript_does_not_expose_an_unrecognized_reference_prefix() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("profile.jsonl");
+	let host = CliProfileHost(Transcript::new(Some(path.clone()), "profile"));
+	let reference = "secret-token:unrecognized-format";
+	host
+		.present_profile(
+			&ProductContext::new(truapi::ProductId::for_test("seity.dot")),
+			HostProfilePresentRequest { reference: reference.to_owned() },
+		)
+		.await
+		.unwrap();
+
+	let line = fs::read_to_string(path).unwrap();
+	assert!(!line.contains("secret-token"));
+	let entry: serde_json::Value = serde_json::from_str(&line).unwrap();
+	assert_eq!(entry["kind"], "opaque");
+	assert_eq!(entry["sha256"], hex::encode(Sha256::digest(reference.as_bytes())));
+}

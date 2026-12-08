@@ -4,6 +4,8 @@
 
 mod files;
 mod history;
+mod host_channel;
+mod profile;
 mod receive;
 #[cfg(test)]
 mod tests;
@@ -37,6 +39,8 @@ use crate::unix_time::current_unix_secs;
 type Error = HostProductDeviceChatError;
 const MAX_PEERS: usize = 256;
 const MAX_OUTBOX: usize = 256;
+/// Profile grants and withdrawals cannot crowd out other Chat traffic.
+const MAX_PROFILE_OUTBOX: usize = MAX_PEERS;
 const MAX_RECEIPTS: usize = 4096;
 const MAX_HISTORY_BATCHES: usize = 256;
 const LIFETIME: u64 = 2 * 86_400;
@@ -109,6 +113,15 @@ impl Peer {
     fn ready(&self) -> bool {
         self.established && self.revocation_acked && self.devices.iter().any(|device| device.active)
     }
+    /// Recheck the pending swap against the current active roster.
+    fn refresh_revocation_acked(&mut self) {
+        let devices = &self.devices;
+        self.revocation_acks
+            .retain(|account| devices.iter().any(|device| device.account == *account));
+        self.revocation_acked = self.revocation_request.is_some()
+            && self.devices.iter().filter(|device| device.active)
+                .all(|device| self.revocation_acks.contains(&device.account));
+    }
     fn payment_devices(&self) -> impl Iterator<Item = PeerDevice> + '_ {
         self.devices.iter().filter_map(|device| {
             if !device.active || !self.revocation_acks.contains(&device.account) {
@@ -147,6 +160,21 @@ enum OutgoingKind {
     Payment([u8; 32]),
     Acknowledgment,
     Rich([u8; 32]),
+    // Append-only: these indices are persisted in Chat snapshots.
+    ProfileReference([u8; 32]),
+    PersonalProfileReference([u8; 32]),
+    HostChannelBootstrap,
+}
+
+impl OutgoingKind {
+    fn profile_scope(&self) -> Option<crate::runtime::profile::ProfileScope> {
+        use crate::runtime::profile::ProfileScope;
+        match self {
+            Self::ProfileReference(_) => Some(ProfileScope::App),
+            Self::PersonalProfileReference(_) => Some(ProfileScope::Personal),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Encode, Decode)]
@@ -211,6 +239,8 @@ struct State {
     rich_messages: Vec<files::RichRecord>,
     marker: [u8; 4],
     boundary: BoundaryState,
+    profile_marker: [u8; 4],
+    profile_shared: Vec<profile::ProfileWatermark>,
 }
 
 impl State {
@@ -233,6 +263,8 @@ impl State {
             rich_messages: Vec::new(),
             marker: *b"HCN3",
             boundary: BoundaryState::default(),
+            profile_marker: profile::WATERMARK_MARKER,
+            profile_shared: Vec::new(),
         })
     }
     fn peer(&self, identity: &[u8; 32]) -> Result<&Peer, Error> {
@@ -264,11 +296,20 @@ impl State {
             }
             return Ok(());
         }
-        if self.outbox.len() >= MAX_OUTBOX {
+        let profile = outgoing.kind.profile_scope().is_some();
+        let limit = if profile { MAX_PROFILE_OUTBOX } else { MAX_OUTBOX };
+        if self.outbox_used(profile) >= limit {
             return Err(Error::StorageUnavailable);
         }
         self.outbox.push(outgoing);
         Ok(())
+    }
+
+    fn outbox_used(&self, profile: bool) -> usize {
+        self.outbox
+            .iter()
+            .filter(|entry| entry.kind.profile_scope().is_some() == profile)
+            .count()
     }
 }
 
@@ -304,6 +345,17 @@ impl Decode for State {
             }
             BoundaryState::decode(input)?
         };
+        // Older snapshots stop after the boundary; legacy Seity snapshots
+        // also used earlier layouts for this trailing watermark list.
+        let profile_shared = match input.remaining_len()? {
+            Some(0) => Vec::new(),
+            Some(len) => {
+                let mut rest = vec![0; len];
+                input.read(&mut rest)?;
+                profile::decode_watermarks(&rest, &peers, &outbox)?
+            }
+            None => return Err("unbounded Chat state".into()),
+        };
         Ok(Self {
             secret,
             index,
@@ -322,6 +374,8 @@ impl Decode for State {
             rich_messages,
             marker: *b"HCN3",
             boundary,
+            profile_marker: profile::WATERMARK_MARKER,
+            profile_shared,
         })
     }
 }
@@ -368,6 +422,8 @@ pub(super) struct NativeChatActor {
     file_transfer_gate: futures::lock::Mutex<()>,
     file_export_gate: futures::lock::Mutex<()>,
     file_cursor: AtomicUsize,
+    /// Peers this actor has bootstrapped in the current session.
+    host_channel_bootstrapped: futures::lock::Mutex<std::collections::HashSet<[u8; 32]>>,
 }
 
 impl NativeChatActor {
@@ -429,6 +485,7 @@ impl NativeChatActor {
             file_transfer_gate: futures::lock::Mutex::new(()),
             file_export_gate: futures::lock::Mutex::new(()),
             file_cursor: AtomicUsize::new(0),
+            host_channel_bootstrapped: futures::lock::Mutex::default(),
         });
         actor
             .store
@@ -464,7 +521,9 @@ impl NativeChatActor {
     fn validate_state(&self, state: &State) -> Result<(), Error> {
         if state.peers.len() > MAX_PEERS
             || state.invitations.len() > 16
-            || state.outbox.len() > MAX_OUTBOX
+            || state.outbox_used(false) > MAX_OUTBOX
+            || state.outbox_used(true) > MAX_PROFILE_OUTBOX
+            || state.profile_shared.len() > MAX_PEERS * 2
             || state.received.len() > MAX_RECEIPTS
             || state.sent.len() > MAX_RECEIPTS
             || state.accepted_payments.len() > MAX_RECEIPTS
@@ -652,6 +711,17 @@ impl NativeChatActor {
                 })
                 .await?;
         }
+        let _profile_state = context.services.profile_state_gate.lock().await;
+        let (profile_revision, disclosure) = crate::runtime::profile::read_disclosure_state(
+            &*context.services.platform,
+            profile::profile_owner(context),
+        )
+        .await
+        .map_err(|_| Error::StorageUnavailable)?;
+        let disclosure = disclosure.map(|disclosure| {
+            let digest = profile::disclosure_digest(&disclosure);
+            (disclosure, digest)
+        });
         self.store
             .read(|state| {
                 let prepared = state
@@ -661,8 +731,22 @@ impl NativeChatActor {
                         state.boundary.legacy_pending
                             || matches!(
                                 entry.kind,
-                                OutgoingKind::Payment(_) | OutgoingKind::Rich(_)
+                                OutgoingKind::Payment(_)
+                                    | OutgoingKind::Rich(_)
+                                    | OutgoingKind::ProfileReference(_)
+                                    | OutgoingKind::PersonalProfileReference(_)
+                                    | OutgoingKind::HostChannelBootstrap
                             )
+                    })
+                    .filter(|entry| {
+                        !profile::superseded(
+                            entry,
+                            &state.profile_shared,
+                            &state.peers,
+                            disclosure.as_ref(),
+                            &self.product,
+                            profile_revision,
+                        )
                     })
                     .map(|entry| entry.prepared(state))
                     .collect();
@@ -732,6 +816,11 @@ impl NativeChatActor {
                 state
                     .outbox
                     .retain(|entry| matches!(entry.kind, OutgoingKind::Payment(_)));
+                // Keep grants so a removed audience still gets a withdrawal;
+                // the retired frames can be offered again within their budget.
+                for watermark in &mut state.profile_shared {
+                    watermark.lapsed = true;
+                }
                 state.messages.clear();
                 state.acknowledgments.clear();
                 state.sent.clear();
@@ -1176,6 +1265,8 @@ impl NativeChatActor {
     ) -> Result<(), Error> {
         context.require_current()?;
         self.store.reauthenticate().await?;
+        // Heal missed readiness and disclosure triggers without gating custody.
+        self.relay_profile_reference(context).await;
         let (accepted, required) = self
             .store
             .read(|state| {

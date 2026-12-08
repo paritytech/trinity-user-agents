@@ -27,6 +27,7 @@ use crate::platform::{
 	HopProvider, IdentityBackendHost,
 	JsonRpcConnection, PairingHostConfig, PermissionStatusHost, PlatformInfo, PocketPlatform,
 	ProductContext, ProductId, ProductIdError, ProviderError, RuntimeConfigValidationError,
+	ProfilePlatform,
 	ScannerPlatform, Stack, StackRefresh,
 };
 use futures::{
@@ -154,6 +155,9 @@ impl WasmPlatform {
 		if self.bridge.has_pocket() {
 			runtime.set_pocket_platform(self.clone());
 		}
+		if self.bridge.has_profile() {
+			runtime.set_profile_platform(self.clone());
+		}
 		if self.bridge.has_game() {
 			runtime.set_game_platform(self.clone());
 		}
@@ -185,6 +189,7 @@ fn connection_adapters_from_js(
 			.then(|| platform.clone() as Arc<dyn PermissionStatusHost>),
 		permission_grants: Arc::default(),
 		pocket_platform: bridge.has_pocket().then(|| platform.clone() as Arc<dyn PocketPlatform>),
+		profile_platform: bridge.has_profile().then(|| platform.clone() as Arc<dyn ProfilePlatform>),
 		game_platform: bridge.has_game().then(|| platform.clone() as Arc<dyn GamePlatform>),
 		scanner_platform: bridge
 			.has_scanner()

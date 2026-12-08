@@ -19,6 +19,7 @@ TrUAPI (Triangle User-Agent Programming Interface) is the API surface that hosts
 - [Building the apps for development](docs/local-app-builds.md)
 - [Moving an e2e suite to the TrUAPI test host](docs/migration/test-host.md)
 - [Draft: Host-owned native Chat and main-purse payments](docs/rfcs/native-chat-main-purse.md)
+- [Draft: Profile disclosure audiences and host-rendered contacts](docs/rfcs/profile-disclosure.md)
 
 <!-- TODO: Add hero screenshot of the playground showing methods + a live call/response. Capture with a screenshot tool, save to `assets/screenshots/playground.png`, then place it here. -->
 
@@ -154,6 +155,20 @@ payments always need their own review. Acknowledgment is not settlement. After
 unlock, the host resumes accepted payments, not incoming message subscriptions.
 The signing host's `getNativeChatContacts()` is available only to host UI and
 returns authenticated peers from products that still have Chat permission.
+
+Contacts (trait 20) keeps `pick` at method 0 and `usernames` at method 1.
+`pickMany({ selected })` is method 2; `placeLabels({ surfaceWidth, surfaceHeight, slots })`
+is method 3. Rebuild products that used the older prototype ordinals. The
+multi-picker returns opaque handles, including a confirmed empty selection;
+dismissal leaves the selection unchanged. Hosts render the labels without
+returning their text or per-slot availability to the product. Both requests
+are bounded to 256 entries, and unresolved initial selections fail closed.
+
+Profile presentation and sharing use the separate prototype trait 69. A V2
+contact presentation asks the host to show feedback when no live reference
+has arrived. The host gets the verified contact name if available, but the
+product does not learn whether the contact shared anything. Storage failures
+and invalid handles are not presented as empty profiles.
 
 The [draft protocol](docs/rfcs/native-chat-main-purse.md) describes custody,
 recovery, attachments, and the compatibility boundary.

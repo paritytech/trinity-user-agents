@@ -79,6 +79,9 @@ fun UserConfirmationReview.toConfirmation(callingProductId: ProductId?): TrUAPIC
     is UserConfirmationReview.ChatAuthority ->
         TrUAPIConfirmation.ChatAuthority(requesterProductId = v1.productId)
 
+    is UserConfirmationReview.ProfileDisclosure ->
+        TrUAPIConfirmation.ProfileDisclosure(requesterProductId = v1.productId)
+
     is UserConfirmationReview.ResourceAllocation ->
         TrUAPIConfirmation.ResourceAllocation(
             requesterProductId = v1.callingProductId,

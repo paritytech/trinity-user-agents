@@ -44,6 +44,7 @@ use crate::platform::{
 	CrossProductSignatureKind, DevicePermissionStatus, PermissionAuthorizationRequest,
 	PermissionAuthorizationStatus, PermissionDecision, PermissionStatusHost, Permissions,
 	ProductContext, ProductId, UserConfirmation, UserConfirmationReview,
+	ProfileDisclosureReview,
 	is_valid_remote_domain_pattern, normalize_remote_domain, remote_domain_candidates,
 };
 use truapi::latest::{
@@ -543,6 +544,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 				})
 			},
 			PermissionAuthorizationRequest::ChatAuthority |
+			PermissionAuthorizationRequest::ProfileDisclosure |
 			PermissionAuthorizationRequest::StatementStoreAllowance { .. } => {
 				authorization_status(self.storage, authorization_key(self.product_id(), request)).await
 			},
@@ -668,6 +670,9 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			PermissionAuthorizationRequest::IdentityDisclosure => {
 				CoreStorageKey::identity_disclosure_authorization(self.product_id())
 			},
+			PermissionAuthorizationRequest::ProfileDisclosure => {
+				authorization_key(self.product_id(), request)
+			},
 			PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
 				authorization_key(
 					self.product_id(),
@@ -700,6 +705,47 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		};
 		self.temporary_permissions.revoke(&key);
 		set_authorization_status(self.storage, key, status).await
+	}
+
+	/// Resolve the product's grant to disclose a profile reference to the
+	/// user's Chat contacts, prompting once when no durable user decision
+	/// exists.
+	pub async fn check_or_prompt_profile_disclosure(
+		&self,
+	) -> Result<PermissionAuthorizationStatus, GenericError>
+	where
+		P: UserConfirmation,
+	{
+		let request = PermissionAuthorizationRequest::ProfileDisclosure;
+		let scope = self.scope();
+		let revision = scope.revision();
+		let cached = self.authorization_status(&request).await?;
+		if cached != PermissionAuthorizationStatus::NotDetermined {
+			return Ok(cached);
+		}
+		let decision = match scope
+			.prompt(
+				revision,
+				self.prompt.confirm_permission(UserConfirmationReview::ProfileDisclosure(
+					ProfileDisclosureReview {
+						product_id: self.product_id().clone(),
+					},
+				)),
+			)
+			.await
+		{
+			Ok(decision) => decision,
+			Err(_) => return Ok(PermissionAuthorizationStatus::NotDetermined),
+		};
+		let _mutation = scope.mutation.lock().await;
+		scope.require_revision(revision)?;
+		let status = match decision {
+			PermissionDecision::AllowOnce => return Ok(PermissionAuthorizationStatus::Authorized),
+			PermissionDecision::AllowAlways => PermissionAuthorizationStatus::Authorized,
+			PermissionDecision::Deny => PermissionAuthorizationStatus::Denied,
+		};
+		self.write_authorization_status(&request, status).await?;
+		Ok(status)
 	}
 
     /// Resolve the product's Chat authority grant, prompting once when no
@@ -968,6 +1014,9 @@ pub(crate) fn authorization_key(
 		},
 		PermissionAuthorizationRequest::IdentityDisclosure => {
 			CoreStorageKey::identity_disclosure_authorization(product)
+		},
+		PermissionAuthorizationRequest::ProfileDisclosure => {
+			CoreStorageKey::permission_authorization(product, request.clone())
 		},
 		PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
 			CoreStorageKey::product_account_access_authorization(product, target_product_id)

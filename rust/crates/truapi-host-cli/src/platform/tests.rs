@@ -320,6 +320,70 @@ async fn cli_platform_preserves_unreadable_core_storage() {
 }
 
 #[tokio::test]
+async fn pairing_switch_checkpoints_legacy_profile_keys_before_first_read() {
+	let dir = tempdir().expect("temporary pairing storage");
+	let network_dir = dir.path().join("testnet");
+	let target = network_dir.join("alice.dot_pairing_host/core-storage.json");
+	let key = CoreStorageKey::ProfilePersonalReferencesReceived {
+		root_public_key: [1; 32],
+		genesis_hash: [2; 32],
+	};
+	let new_key = CliPlatform::core_key(&key);
+	let mut legacy_key = new_key.clone();
+	legacy_key[0] = 19;
+	let value = vec![1, 0]; // V1 personal references, empty list
+	save_hex_key_map(&target, &HashMap::from([(legacy_key.clone(), value.clone())]))
+		.expect("seed old personal references");
+
+	let platform = CliPlatform::new(
+		&test_network(),
+		Some(CliStoragePaths::pairing(network_dir)),
+		ApprovalPolicy::AutoAccept,
+		None,
+	);
+	platform.switch_pairing_user_storage("alice.dot").expect("select alice");
+
+	let persisted = load_hex_key_map(&target);
+	assert!(!persisted.contains_key(&legacy_key));
+	assert_eq!(persisted.get(&new_key), Some(&value));
+	assert_eq!(platform.read_core_storage(key).await.expect("read migrated slot"), Some(value));
+}
+
+#[tokio::test]
+async fn conflicting_profile_migration_cannot_expose_the_previous_pairing_users_data() {
+	let dir = tempdir().expect("temporary pairing storage");
+	let network_dir = dir.path().join("testnet");
+	let target = network_dir.join("bob.dot_pairing_host/core-storage.json");
+	let key = CoreStorageKey::ProfilePersonalReferencesReceived {
+		root_public_key: [1; 32],
+		genesis_hash: [2; 32],
+	};
+	let new_key = CliPlatform::core_key(&key);
+	let mut legacy_key = new_key.clone();
+	legacy_key[0] = 19;
+	save_hex_key_map(&target, &HashMap::from([(legacy_key, vec![1, 0]), (new_key, vec![7])]))
+		.expect("seed a migration conflict");
+	let original = fs::read(&target).expect("read target bytes");
+	let product_key = ProductStorageKey::new(ProductId::for_test("product.dot"), "private");
+	let platform = CliPlatform::new(
+		&test_network(),
+		Some(CliStoragePaths::pairing(network_dir)),
+		ApprovalPolicy::AutoAccept,
+		None,
+	);
+	platform.switch_pairing_user_storage("alice.dot").expect("select alice");
+	platform.write(product_key.encode(), vec![42]).await.expect("write private product value");
+
+	assert!(matches!(
+		platform.switch_pairing_user_storage("bob.dot"),
+		Err(StorageError::MigrateCoreStorage { .. })
+	));
+	assert!(platform.read(product_key.encode()).await.is_err());
+	assert!(platform.read_core_storage(key).await.is_err());
+	assert_eq!(fs::read(&target).expect("read target after failure"), original);
+}
+
+#[tokio::test]
 async fn cli_reads_and_checkpoints_deployed_chat_consent_once_without_touching_signatures() {
 	let root = tempdir().unwrap();
 	let core_path = root.path().join("core-storage.json");

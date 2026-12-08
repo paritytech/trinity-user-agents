@@ -445,11 +445,25 @@ public protocol ContactsHostBridge: AnyObject, Sendable {
     /// for the game product, so `productId` is not a filter. Called inline,
     /// so answer from what is already in hand. Defaults to `.unsupported`.
     func contactUsernames(productId: ProductId) throws -> HostContactUsernames
+
+    /// Edit the complete selected audience; cancelling does not confirm empty.
+    func pickContacts(productId: ProductId, selection: ContactSelection) async throws -> HostContactsPick
+
+    /// Replace host-owned contact labels without returning names to the product.
+    func placeContactLabels(productId: ProductId, placed: PlacedContactLabels) async throws
 }
 
 public extension ContactsHostBridge {
     func contactUsernames(productId _: ProductId) throws -> HostContactUsernames {
         .unsupported
+    }
+
+    func pickContacts(productId _: ProductId, selection _: ContactSelection) async throws -> HostContactsPick {
+        .unsupported
+    }
+
+    func placeContactLabels(productId _: ProductId, placed _: PlacedContactLabels) async throws {
+        throw HostContactsPlaceLabelsError.Unsupported
     }
 }
 
@@ -830,6 +844,20 @@ private final class ContactsCallbackAdapter: NativeContactsCallbacks, @unchecked
 
     func contactUsernames(productId: ProductId) throws -> HostContactUsernames {
         try withHostRejection { try bridge.contactUsernames(productId: productId) }
+    }
+
+    func pickContacts(productId: ProductId, selection: ContactSelection) async throws -> HostContactsPick {
+        try await withHostRejection { try await bridge.pickContacts(productId: productId, selection: selection) }
+    }
+
+    func placeContactLabels(productId: ProductId, placed: PlacedContactLabels) async throws {
+        do {
+            try await bridge.placeContactLabels(productId: productId, placed: placed)
+        } catch let error as HostContactsPlaceLabelsError {
+            throw error
+        } catch {
+            throw HostContactsPlaceLabelsError.Unknown(reason: "contact label callback failed")
+        }
     }
 }
 

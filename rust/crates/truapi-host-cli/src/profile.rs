@@ -3,18 +3,22 @@
 
 mod chain;
 
-use std::{fs, io::Cursor, path::Path};
+use std::{fs, io::Cursor, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use async_trait::async_trait;
 use futures::TryStreamExt;
 use image::ImageReader;
+use sha2::{Digest, Sha256};
 use truapi::{
 	HostRuntime, ImageFormat, ProfileAvatar, ProfileRecord, PublicProfile,
 	PublicProfileResolutionOptions, SigningHost, check_image, preimage_key,
+	latest::{HostProfilePresentError, HostProfilePresentRequest},
+	platform::{ProductContext, ProfilePlatform},
 };
 
 use crate::network::Stack;
+use crate::transcript::Transcript;
 
 /// Reads understood profile metadata from dotNS without provisioning an identity.
 ///
@@ -106,6 +110,41 @@ async fn publish_avatar(
 		"published profile does not match the submitted record"
 	);
 	Ok(record)
+}
+
+/// Records the CLI's host-owned presentations without writing bearer references.
+pub(crate) struct CliProfileHost(Transcript);
+
+impl CliProfileHost {
+	pub(crate) fn from_env() -> Arc<Self> {
+		Arc::new(Self(Transcript::from_env("TRUAPI_PROFILE_LOG", "profile")))
+	}
+}
+
+#[async_trait]
+impl ProfilePlatform for CliProfileHost {
+	async fn present_profile(
+		&self,
+		product: &ProductContext,
+		request: HostProfilePresentRequest,
+	) -> Result<(), HostProfilePresentError> {
+		let digest = hex::encode(Sha256::digest(request.reference.as_bytes()));
+		// A reference format registered by the host may be logged; an arbitrary
+		// prefix belongs to the bearer reference and must not be exposed.
+		let kind = if request.reference.starts_with("seity-contacts:") {
+			"seity-contacts"
+		} else {
+			"opaque"
+		};
+		tracing::info!(product = %product.product_id, %digest, "profile presented");
+		self.0.record(serde_json::json!({
+			"event": "present",
+			"product": product.product_id,
+			"kind": kind,
+			"sha256": digest,
+		}));
+		Ok(())
+	}
 }
 
 #[cfg(test)]

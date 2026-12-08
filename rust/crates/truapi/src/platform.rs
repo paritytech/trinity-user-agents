@@ -42,6 +42,7 @@ pub use crate::{
 
 use truapi::{
 	latest::{
+		AvatarRect, HostProfilePlaceContactAvatarsError, HostProfilePresentError, HostProfilePresentRequest,
 		AllocatableResource, ChatAction, ChatActions, ChatCustomMessage, ChatFile, ChatMedia,
 		ChatMessageContent, ChatReaction, ChatRichText, ChatRoomRegistrationStatus, CodeFormat,
 		DerivationIndex, HostNativeChatAttachmentMetadata,
@@ -953,6 +954,9 @@ pub enum PermissionAuthorizationRequest {
 		/// `None` selects the legacy slot, `Some` a product account.
 		derivation_index: Option<DerivationIndex>,
 	},
+	/// Product-scoped approval to share a product-referenced profile.
+	#[codec(index = 6)]
+	ProfileDisclosure,
 }
 
 /// A kind of signature a product makes with another product's account.
@@ -1675,6 +1679,52 @@ pub enum CoreStorageKey {
 		/// Host-selected Chat network.
 		genesis_hash: [u8; 32],
 	},
+	/// The profile reference the user disclosed to their chat contacts on one
+	/// Chat network, with the product that disclosed it. Wallet-owned: one per
+	/// wallet and network, whichever product wrote it. The reference is a
+	/// bearer capability.
+	///
+	/// Known gap (docs/rfcs/profile-disclosure.md): one slot, so the last product to disclose replaces
+	/// the others.
+	#[codec(index = 26)]
+	ProfileDisclosure {
+		/// Wallet whose user disclosed the reference.
+		root_public_key: [u8; 32],
+		/// Host-selected Chat network the reference is relayed on.
+		genesis_hash: [u8; 32],
+	},
+	/// Profile references the contacts on one Chat product's roster disclosed,
+	/// the newest per contact, withdrawals included. Scoped like the
+	/// `NativeChatDevice` roster it shadows, and product-indexed so clearing
+	/// the product clears them. The references are bearer capabilities.
+	#[codec(index = 27)]
+	ProfileReferencesReceived {
+		/// Wallet owning the Chat identity the references were sent to.
+		root_public_key: [u8; 32],
+		/// Host-selected Chat network.
+		genesis_hash: [u8; 32],
+		/// Chat product whose contacts sent the references.
+		product_id: ProductId,
+	},
+	/// Wallet-wide personal profile grants, including replay tombstones.
+	/// These bearer capabilities are independent of the receiving product.
+	#[codec(index = 28)]
+	ProfilePersonalReferencesReceived {
+		/// Wallet whose authenticated peers sent the references.
+		root_public_key: [u8; 32],
+		/// Host-selected Chat network.
+		genesis_hash: [u8; 32],
+	},
+	/// The host-channel keys this wallet's contacts handed over in a Chat
+	/// bootstrap frame, one per peer (seity `doc/HOST_CHANNEL_PLAN.md`).
+	/// Public keys only; the pair secret is derived on use.
+	#[codec(index = 22)]
+	HostChannelPeers {
+		/// Wallet whose contacts sent the keys.
+		root_public_key: [u8; 32],
+		/// Host-selected Chat network.
+		genesis_hash: [u8; 32],
+	},
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1707,6 +1757,9 @@ pub enum StoredPermissionRequest {
 		/// `None` selects the legacy slot, `Some` a product account.
 		derivation_index: Option<DerivationIndex>,
 	},
+	/// Product-scoped approval to share a product-referenced profile.
+	#[codec(index = 6)]
+	ProfileDisclosure,
 }
 
 impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
@@ -1725,6 +1778,7 @@ impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
 			PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index } => {
 				Self::StatementStoreAllowance { derivation_index }
 			},
+			PermissionAuthorizationRequest::ProfileDisclosure => Self::ProfileDisclosure,
 		}
 	}
 }
@@ -1810,6 +1864,14 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::MainPurseCoinage { .. } => ("MainPurseCoinage", None),
 		CoreStorageKey::NativeChatDevice { .. } => ("NativeChatDevice", None),
 		CoreStorageKey::NativeChatProducts { .. } => ("NativeChatProducts", None),
+		CoreStorageKey::ProfileDisclosure { .. } => ("ProfileDisclosure", None),
+		CoreStorageKey::ProfileReferencesReceived { product_id, .. } => {
+			("ProfileReferencesReceived", Some(CoreStorageKeyOwner::Product(product_id)))
+		},
+		CoreStorageKey::ProfilePersonalReferencesReceived { .. } => {
+			("ProfilePersonalReferencesReceived", None)
+		},
+		CoreStorageKey::HostChannelPeers { .. } => ("HostChannelPeers", None),
 		CoreStorageKey::NativeChatFileChunk { product_id, .. } => {
 			("NativeChatFileChunk", Some(CoreStorageKeyOwner::Product(product_id)))
 		},
@@ -2417,6 +2479,16 @@ pub struct PreimageSubmitReview {
 	pub size: u64,
 }
 
+/// Review shown before a product discloses a profile reference to an app
+/// audience or selected contacts. Personal grants permit host rendering across
+/// recipient apps. The prompt names the product, never contacts or the reference.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ProfileDisclosureReview {
+	/// Product asking to disclose the profile.
+	pub product_id: ProductId,
+}
+
 /// Review shown before a user-confirmed core action continues.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2458,6 +2530,9 @@ pub enum UserConfirmationReview {
 	/// Confirm this exact main-purse payment; never eligible for auto-approval.
 	#[codec(index = 14)]
 	MainPurseChatPayment(MainPurseChatPaymentReview),
+	/// Allow a product to disclose a profile reference.
+	#[codec(index = 15)]
+	ProfileDisclosure(ProfileDisclosureReview),
 }
 
 /// Local user confirmation UI for sensitive core-owned operations.
@@ -3086,6 +3161,224 @@ pub enum HostContactPick {
 	Unsupported,
 }
 
+/// Host-implemented adapter that shows a product-referenced profile in
+/// host-owned UI. Optional: a host that omits it leaves Profile requests
+/// answered `Unsupported`. See [`OptionalPlatform`].
+///
+/// The reference is a bearer capability. The host resolves, decrypts and
+/// renders it; profile bytes and the reference's key never return to the
+/// product. The core screens only the reference's shape, so parsing it and
+/// deciding what it may fetch are the host's.
+#[async_trait]
+pub trait ProfilePlatform: Send + Sync {
+	/// Take one presentation and return once it is shown, never waiting for
+	/// the user to dismiss it. Report an unparseable reference as
+	/// `InvalidReference`; show load and fetch failures in the UI instead.
+	async fn present_profile(
+		&self,
+		product: &ProductContext,
+		request: HostProfilePresentRequest,
+	) -> Result<(), HostProfilePresentError>;
+
+	/// Show a Chat contact's shared profile, or host-owned feedback when no
+	/// profile is shared. Return once it is shown, without waiting for dismissal.
+	/// Report an unparseable shared reference as `InvalidReference`.
+	///
+	/// The core holds this reference because it arrived over the
+	/// authenticated Chat channel from `peer_identity`'s own device, so the
+	/// host can name that contact as who shared it, rather than the product
+	/// that asked. It cannot vouch for more: the record behind the reference
+	/// is not signed by its owner, so a contact can forward someone else's
+	/// reference. The default presents a shared profile as
+	/// [`ProfilePlatform::present_profile`] would, without the contact, and
+	/// reports an error when empty-profile feedback is unsupported.
+	async fn present_contact_profile(
+		&self,
+		product: &ProductContext,
+		presented: PresentedContactProfile,
+	) -> Result<(), HostProfilePresentError> {
+		let shared = presented.shared.ok_or_else(|| HostProfilePresentError::Unknown {
+			reason: "Contact profile feedback is unavailable".to_string(),
+		})?;
+		self.present_profile(
+			product,
+			HostProfilePresentRequest {
+				reference: shared.reference,
+			},
+		)
+		.await
+	}
+
+	/// Draw the contact avatars a product placed, on the host's own layer over
+	/// the product's surface, replacing what was drawn for it before; an empty
+	/// `avatars` clears it. The layer must let pointer input through to the
+	/// product and must never tell the product what it drew.
+	///
+	/// The core calls this again, with the product's last geometry, whenever
+	/// a contact on it shares, re-shares or withdraws a profile, and with no
+	/// avatars once
+	/// the product's connection goes away. Answer `Unsupported` if this host
+	/// cannot draw over the product; the product is told so. The default draws
+	/// nothing.
+	async fn place_contact_avatars(
+		&self,
+		product: &ProductContext,
+		placed: PlacedAvatars,
+	) -> Result<(), HostProfilePlaceContactAvatarsError> {
+		let _ = (product, placed);
+		Ok(())
+	}
+}
+
+/// Host-only presentation of a contact's shared profile or its absence.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(
+	all(feature = "runtime", not(target_arch = "wasm32")),
+	derive(uniffi::Record)
+)]
+pub struct PresentedContactProfile {
+	/// The profile currently shared with the user. `None` means no received,
+	/// unretracted profile, never a storage or loading failure.
+	pub shared: Option<SharedContactProfile>,
+	/// The contact being presented. When shared, their authenticated Chat
+	/// device delivered the reference, not necessarily their own profile.
+	pub peer_identity: [u8; 32],
+	/// The contact's username, when the core knows one: the name its Chat
+	/// roster holds for `peer_identity`, verified when the contact was bound
+	/// or first authenticated, else the peer's verified dotNS name. Never a
+	/// name from the product. `None` when neither is known in time; show the
+	/// contact without a name then, never by address.
+	pub username: Option<String>,
+}
+
+/// A profile reference received from an authenticated Chat contact.
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(
+	all(feature = "runtime", not(target_arch = "wasm32")),
+	derive(uniffi::Record)
+)]
+pub struct SharedContactProfile {
+	/// The profile reference the contact disclosed. A bearer capability, as
+	/// in [`ProfilePlatform::present_profile`].
+	pub reference: String,
+	/// The share's freshness timestamp, as in [`PlacedAvatar::shared_at`].
+	/// Personal grants advance it monotonically across relay actors.
+	pub shared_at: u64,
+}
+
+impl core::fmt::Debug for SharedContactProfile {
+	fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+		f.debug_struct("SharedContactProfile")
+			.field("reference", &"[REDACTED]")
+			.field("shared_at", &self.shared_at)
+			.finish()
+	}
+}
+
+/// The avatars the core found drawable in one product's placement: the slots
+/// whose contact shared a profile with the user, each with the reference that
+/// contact disclosed.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(
+	all(feature = "runtime", not(target_arch = "wasm32")),
+	derive(uniffi::Record)
+)]
+pub struct PlacedAvatars {
+	/// Width of the product's surface, in the units of every rect.
+	pub surface_width: u32,
+	/// Height of the product's surface, in the same units.
+	pub surface_height: u32,
+	/// Avatars to draw, in the product's slot order.
+	pub avatars: Vec<PlacedAvatar>,
+}
+
+/// One avatar to draw over a product.
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(
+	all(feature = "runtime", not(target_arch = "wasm32")),
+	derive(uniffi::Record)
+)]
+pub struct PlacedAvatar {
+	/// The product's id for this on-screen avatar, stable across updates.
+	pub slot: u32,
+	/// Bounding box of the avatar circle, in surface units.
+	pub rect: AvatarRect,
+	/// Visible region the avatar is cut to, in surface units.
+	pub clip: AvatarRect,
+	/// The profile reference the contact disclosed. A bearer capability, as
+	/// in [`ProfilePlatform::present_profile`].
+	pub reference: String,
+	/// Freshness token for this reference. Contact shares use Unix
+	/// milliseconds, advanced monotonically for personal revisions even
+	/// across relay actors with different clocks. The own avatar uses the
+	/// disclosure revision. A changed token invalidates cached contents;
+	/// do not interpret an own-profile token as a wall-clock date.
+	pub shared_at: u64,
+}
+
+impl core::fmt::Debug for PlacedAvatar {
+	fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+		f.debug_struct("PlacedAvatar")
+			.field("slot", &self.slot)
+			.field("rect", &self.rect)
+			.field("clip", &self.clip)
+			.field("reference", &"[REDACTED]")
+			.field("shared_at", &self.shared_at)
+			.finish()
+	}
+}
+
+/// Host-private initial selection for a multi-contact picker.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ContactSelection {
+	/// Resolved accounts to preselect, deduplicated and bounded to 256.
+	pub selected: Vec<Bytes32>,
+}
+
+/// The user's complete selection in a host-owned multi-contact picker.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HostContactsPick {
+	/// Confirmed accounts, including an empty selection. Never sent to products.
+	Picked {
+		/// Chosen contact accounts, at most 256.
+		accounts: Vec<Bytes32>,
+	},
+	/// The user cancelled without changing the selection.
+	Dismissed,
+	/// There are no contacts to show.
+	NoContacts,
+	/// This host cannot present a multi-contact picker.
+	Unsupported,
+}
+
+/// One contact name to render in host-owned UI, without any Profile grant.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PlacedContactLabel {
+	/// Stable, product-chosen placement id.
+	pub slot: u32,
+	/// Resolved contact account, never sent to the product.
+	pub account: Bytes32,
+	/// Name bounds in surface units.
+	pub rect: AvatarRect,
+	/// Visible region in surface units.
+	pub clip: AvatarRect,
+}
+
+/// Complete replacement of names drawn over one product connection.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PlacedContactLabels {
+	/// Width of the product surface.
+	pub surface_width: u32,
+	/// Height of the product surface.
+	pub surface_height: u32,
+	/// Host-resolved names to draw. Empty clears the placement.
+	pub labels: Vec<PlacedContactLabel>,
+}
+
 /// The usernames a host lists for the game product.
 #[derive(Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -3165,6 +3458,32 @@ pub trait ContactsPlatform: Send + Sync {
 		_product: &ProductContext,
 	) -> Result<HostContactUsernames, GenericError> {
 		Ok(HostContactUsernames::Unsupported)
+	}
+
+	/// Edit the complete selection in host-owned UI. Cancellation is not an
+	/// empty confirmed selection. Accounts and names stay host-side.
+	async fn pick_contacts(
+		&self,
+		_product: &ProductContext,
+		_selection: ContactSelection,
+	) -> Result<HostContactsPick, GenericError> {
+		Ok(HostContactsPick::Unsupported)
+	}
+
+	/// Draw names from the host's contact directory, with an account fallback
+	/// when no username exists. Profile sharing must not affect labels.
+	///
+	/// Replace the connection's previous placement, and clear it on navigation
+	/// or disconnect. On directory invalidation, clear stale names and refresh
+	/// the live placement from current contacts. No per-contact result is returned.
+	/// Returns whether this host supports label placement, never whether any
+	/// individual contact resolved. JS adapters return false for omitted UI.
+	async fn place_contact_labels(
+		&self,
+		_product: &ProductContext,
+		_placed: PlacedContactLabels,
+	) -> Result<bool, truapi::latest::HostContactsPlaceLabelsError> {
+		Ok(false)
 	}
 }
 
@@ -3263,6 +3582,7 @@ pub trait OptionalPlatform:
 	+ ContactsPlatform
 	+ PermissionStatusHost
 	+ PocketPlatform
+	+ ProfilePlatform
         + IdentityBackendHost
         + CoinageWalletHost
 	+ GamePlatform
@@ -3275,6 +3595,7 @@ impl<T> OptionalPlatform for T where
 		+ ContactsPlatform
 		+ PermissionStatusHost
 		+ PocketPlatform
+		+ ProfilePlatform
     + IdentityBackendHost
     + CoinageWalletHost
 		+ GamePlatform

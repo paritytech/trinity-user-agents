@@ -6,6 +6,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
 import io.paritytech.polkadotapp.feature_products_api.model.signing.RawPayloadContent
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.presentation.truapiConfirm.toUiState
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -29,6 +30,7 @@ import uniffi.truapi.NftPurseOwner
 import uniffi.truapi.ProductAccountTxPayload
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductSubtreeReview
+import uniffi.truapi.ProfileDisclosureReview
 import uniffi.truapi.RawPayload
 import uniffi.truapi.ResourceAllocationReview
 import uniffi.truapi.SignPayloadReview
@@ -38,6 +40,7 @@ import uniffi.truapi.StatementStoreProductSignReview
 import uniffi.truapi.TxPayloadExtension
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.VrfTranscriptItem
+import io.paritytech.polkadotapp.common.R as RCommon
 import uniffi.truapi.ProductAccountId as NativeProductAccountId
 
 private const val ALICE_SS58 = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
@@ -423,6 +426,17 @@ class ConfirmationReviewMappingTest {
         val confirmation = review.toConfirmation(caller) as TrUAPIConfirmation.IdentityDisclosure
 
         assertEquals(ProductId.parse("discloser.dot").getOrThrow(), confirmation.requesterProductId)
+    }
+
+    @Test
+    fun `profile review shows its own requester and sharing prompt`() {
+        val requester = ProductId.parse("seity.paseo").getOrThrow()
+        val review = UserConfirmationReview.ProfileDisclosure(ProfileDisclosureReview(productId = requester))
+        val confirmation = review.toConfirmation(caller) as TrUAPIConfirmation.ProfileDisclosure
+        val ui = confirmation.toUiState()
+
+        assertEquals(requester, ui.productId)
+        assertEquals(RCommon.string.truapi_confirm_title_profile_disclosure, ui.titleRes)
     }
 
     @Test

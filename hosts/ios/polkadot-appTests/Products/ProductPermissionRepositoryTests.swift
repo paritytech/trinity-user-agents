@@ -668,6 +668,7 @@ extension ProductPermissionRepositoryTests {
     private static var featureRequests: [PermissionAuthorizationRequest] {
         [
             .chatAuthority,
+            .profileDisclosure,
             .statementStoreAllowance(derivationIndex: nil),
             .statementStoreAllowance(derivationIndex: .index(0)),
             .statementStoreAllowance(derivationIndex: .index(UInt32.max)),
@@ -676,10 +677,12 @@ extension ProductPermissionRepositoryTests {
         ]
     }
 
-    @Test("Chat and every allowance selector round-trip without changing canonical authority")
+    @Test("Chat, profile sharing and every allowance selector round-trip without changing canonical authority")
     func featurePermissionRoundTrips() throws {
         #expect(ProductPermission.chatAuthority.typeName == "chat_authority")
         #expect(ProductPermission.chatAuthority.key == "")
+        #expect(ProductPermission.profileDisclosure.typeName == "profile_disclosure")
+        #expect(ProductPermission.profileDisclosure.key == "")
         #expect(ProductPermission.statementStoreAllowance(derivationIndex: nil).typeName == "statement_store_allowance")
         #expect(ProductPermission.statementStoreAllowance(derivationIndex: nil).key == "legacy")
         #expect(ProductPermission.statementStoreAllowance(derivationIndex: .index(0)).key == "index:0")
@@ -825,5 +828,46 @@ extension ProductPermissionRepositoryTests {
             #expect(try await repository.getPermissionState(productId: Self.chatProduct, permission: permission) == .allowedAlways)
         }
         #expect(try await repository.getAllByProduct(productId: Self.chatProduct).count == permissions.count)
+    }
+
+    @Test("Profile prompt decisions remain separate from Chat and other products",
+          arguments: [Products.PermissionDecision.allowAlways, .allowOnce, .deny])
+    func profilePromptDecisions(decision: Products.PermissionDecision) async throws {
+        let authority = PermissionAuthorityFixture()
+        let repository = ProductPermissionRepository(storageFacade: UserDataStorageTestFacade(), authority: { authority })
+        try await repository.grant(productId: Self.chatProduct, permission: .chatAuthority)
+        #expect(try await repository.getPermissionState(productId: Self.chatProduct, permission: .profileDisclosure) == .notDetermined)
+        let requester = PermissionPromptFixture(decision: decision, whilePrompting: {})
+        #expect(try await repository.promptPermission(
+            productId: Self.chatProduct, permission: .profileDisclosure, requester: requester
+        ) == (decision != .deny))
+        switch decision {
+        case .allowAlways:
+            #expect(try await repository.getPermissionState(productId: Self.chatProduct, permission: .profileDisclosure) == .allowedAlways)
+        case .allowOnce:
+            #expect(repository.consumeOneTimeGrant(productId: Self.chatProduct, permission: .profileDisclosure))
+            #expect(!repository.consumeOneTimeGrant(productId: Self.chatProduct, permission: .profileDisclosure))
+        case .deny:
+            #expect(try await repository.getPermissionState(productId: Self.chatProduct, permission: .profileDisclosure) == .denied)
+        }
+        #expect(try await repository.getPermissionState(productId: Self.chatProduct, permission: .chatAuthority) == .allowedAlways)
+        #expect(try await repository.getPermissionState(productId: Self.otherProduct, permission: .profileDisclosure) == .notDetermined)
+    }
+
+    @Test("Profile revocation fences pending consent",
+          arguments: [Products.PermissionDecision.allowAlways, .allowOnce])
+    func pendingProfilePromptCannotResurrect(decision: Products.PermissionDecision) async throws {
+        let authority = PermissionAuthorityFixture()
+        let storage = UserDataStorageTestFacade()
+        let reader = ProductPermissionRepository(storageFacade: storage, authority: { authority })
+        let settings = ProductPermissionRepository(storageFacade: storage, authority: { authority })
+        let requester = PermissionPromptFixture(decision: decision) {
+            try await settings.revoke(productId: Self.chatProduct, permission: .profileDisclosure)
+        }
+        #expect(try await reader.promptPermission(
+            productId: Self.chatProduct, permission: .profileDisclosure, requester: requester
+        ) == false)
+        #expect(try await reader.getPermissionState(productId: Self.chatProduct, permission: .profileDisclosure) == .notDetermined)
+        #expect(!reader.consumeOneTimeGrant(productId: Self.chatProduct, permission: .profileDisclosure))
     }
 }

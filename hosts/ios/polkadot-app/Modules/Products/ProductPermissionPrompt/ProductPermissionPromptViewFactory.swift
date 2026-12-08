@@ -95,6 +95,8 @@ private extension ProductPermissionPromptViewFactory {
             title = String(localized: .Products.permissionTitleRemote(productId: productId.rawValue))
         case .chatAuthority:
             title = String(localized: .Products.permissionTitleChatAuthority(productId: productId.rawValue))
+        case .profileDisclosure:
+            title = String(localized: .Products.permissionTitleProfileDisclosure(productId: productId.rawValue))
         case .statementStoreAllowance:
             title = String(localized: .Products.permissionTitleStatementStoreAllowance(productId: productId.rawValue))
         case .nftPurseRead:

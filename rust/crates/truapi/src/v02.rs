@@ -11,6 +11,7 @@ mod local_storage;
 mod locale;
 mod notifications;
 mod payment;
+mod profile;
 mod renderer;
 mod transaction;
 
@@ -20,5 +21,6 @@ pub use local_storage::*;
 pub use locale::*;
 pub use notifications::*;
 pub use payment::*;
+pub use profile::*;
 pub use renderer::*;
 pub use transaction::*;

@@ -486,6 +486,49 @@ impl Permissions for ScriptedPrompt {
 	}
 }
 
+#[async_trait::async_trait]
+impl UserConfirmation for ScriptedPrompt {
+	async fn confirm_permission(
+		&self,
+		review: UserConfirmationReview,
+	) -> Result<PermissionDecision, GenericError> {
+		assert!(matches!(review, UserConfirmationReview::ProfileDisclosure(_)));
+		Ok(self.remote_answers.lock().await.pop().expect("missing consent answer"))
+	}
+
+	async fn confirm_user_action(
+		&self,
+		_review: UserConfirmationReview,
+	) -> Result<bool, GenericError> {
+		panic!("expected a reusable permission review, not an action review");
+	}
+}
+
+#[test]
+fn administration_cancels_pending_profile_disclosure() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		let prompt = ScriptedPrompt::decisions(vec![], vec![PermissionDecision::AllowAlways]);
+		let service = PermissionsService::new(&storage, &prompt, &PRODUCT);
+		let request = PermissionAuthorizationRequest::ProfileDisclosure;
+		let pending_answer = prompt.remote_answers.lock().await;
+		let mut consent = Box::pin(service.check_or_prompt_profile_disclosure());
+		assert!(futures::poll!(&mut consent).is_pending());
+		service
+			.set_authorization_status(&request, PermissionAuthorizationStatus::Denied)
+			.await
+			.unwrap();
+		assert_eq!(consent.await.unwrap(), PermissionAuthorizationStatus::NotDetermined);
+		// Invalidation abandoned the callback without applying its queued approval.
+		assert_eq!(pending_answer.as_slice(), [PermissionDecision::AllowAlways]);
+		drop(pending_answer);
+		assert_eq!(
+			service.authorization_status(&request).await.unwrap(),
+			PermissionAuthorizationStatus::Denied
+		);
+	});
+}
+
 /// OS status source, scripted per capability so a test can deny one
 /// capability while another stays granted.
 struct ScriptedStatus {
@@ -925,6 +968,20 @@ fn trusted_service<'a>(
 	prompt: &'a ScriptedPrompt,
 ) -> PermissionsService<'a, MemStorage, ScriptedPrompt> {
 	PermissionsService::new(storage, prompt, &PEOPL)
+}
+
+#[test]
+fn trusted_products_still_require_profile_disclosure() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = trusted_service(&storage, &prompt);
+	assert_eq!(
+		futures::executor::block_on(
+			service.authorization_status(&PermissionAuthorizationRequest::ProfileDisclosure)
+		)
+		.unwrap(),
+		PermissionAuthorizationStatus::NotDetermined
+	);
 }
 
 fn remote(permission: RemotePermission) -> RemotePermissionRequest {

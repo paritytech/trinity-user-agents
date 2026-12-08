@@ -139,6 +139,7 @@ struct SessionCache {
 struct RegistryState {
     cache: parking_lot::Mutex<Arc<SessionCache>>,
     recoveries: parking_lot::Mutex<HashMap<WalletKey, background::Recovery>>,
+    host_channels: parking_lot::Mutex<HashMap<WalletKey, super::host_channel::Receiver>>,
     // Nonsecret uncertainty must survive session cache eviction.
     products: Mutex<HashSet<WalletKey>>,
 }
@@ -155,9 +156,10 @@ impl NativeChatRegistry {
         *self.state.cache.lock() = Arc::default();
     }
 
-    /// Stop only the old activation's background recovery.
+    /// Stop the old activation's background recovery and channel receiver.
     pub(crate) fn stop_session(&self, session: &AuthoritySession) {
         self.state.recoveries.lock().retain(|_, task| task.session != session.validation_id);
+        self.state.host_channels.lock().retain(|_, receiver| !receiver.serves(session));
     }
 
     /// Read authenticated persisted actors, including products not opened this session.
@@ -292,7 +294,7 @@ impl NativeChatRegistry {
         product: &str,
     ) -> Result<(), ChatError> {
         let mut uncertain = self.state.products.lock().await;
-        context.services.contact_handle_cache.clear();
+        context.services.invalidate_contacts();
         let cache = self.state.cache.lock().clone();
         let key = (
             (context.session.public_key, context.genesis_hash),
@@ -312,6 +314,69 @@ impl NativeChatRegistry {
         }
         self.persist_products(context, &products, &mut uncertain)
             .await
+    }
+
+    /// Relay a stored disclosure change without waiting for Chat or Statement Store.
+    pub(crate) fn relay_profile_disclosure(&self, context: NativeChatContext) {
+        self.ensure_host_channel(context.clone());
+        self.publish_host_channel(context.clone(), None);
+        let cache = self.state.cache.lock().clone();
+        let spawner = context.services.spawner.clone();
+        spawner.spawn(async move {
+            let wallet = (context.session.public_key, context.genesis_hash);
+            let chats: Vec<_> = cache
+                .chats
+                .lock()
+                .await
+                .iter()
+                .filter(|((key, _), _)| *key == wallet)
+                .map(|(_, chat)| chat.clone())
+                .collect();
+            for chat in chats {
+                chat.relay_profile_reference(&context).await;
+            }
+        });
+    }
+
+    /// Keep one direct HostChannel receiver per wallet, network and activation.
+    pub(crate) fn ensure_host_channel(&self, context: NativeChatContext) {
+        let key = (context.session.public_key, context.genesis_hash);
+        let mut receivers = self.state.host_channels.lock();
+        if context.require_current().is_err()
+            || receivers.get(&key).is_some_and(|receiver| receiver.serves(&context.session))
+        {
+            return;
+        }
+        receivers.insert(key, super::host_channel::Receiver::start(context));
+    }
+
+    /// Publish the current disclosure to all bootstrapped contacts, or only one.
+    pub(crate) fn publish_host_channel(&self, context: NativeChatContext, only: Option<[u8; 32]>) {
+        let spawner = context.services.spawner.clone();
+        spawner.spawn(async move {
+            match super::host_channel::publish(&context, only).await {
+                Ok(sent) => tracing::debug!(sent, "host channel published"),
+                Err(error) => tracing::debug!(%error, "host channel publish deferred"),
+            }
+        });
+    }
+
+    /// Prefer a verified name from this product's open roster, then dotNS.
+    pub(crate) async fn contact_username(
+        &self,
+        context: &NativeChatContext,
+        product: &str,
+        peer: [u8; 32],
+    ) -> Option<String> {
+        let key = ((context.session.public_key, context.genesis_hash), product.to_owned());
+        let cache = self.state.cache.lock().clone();
+        let chat = cache.chats.lock().await.get(&key).cloned();
+        if let Some(chat) = chat
+            && let Some(username) = chat.contact_username(&peer).await
+        {
+            return Some(username);
+        }
+        identity::verified_username(context, peer).await
     }
 
     /// Generic incoming coin import shares the wallet's allocator and recovery
@@ -511,6 +576,8 @@ impl NativeChatRegistry {
             return Ok(response);
         }
         let chat = self.chat(&context, &product).await?;
+        // A request can complete the swap handshake for a previously unready peer.
+        let unready = chat.unready_peers().await.unwrap_or_default();
         let mut binding = None;
         let mut opened = Vec::new();
         let mut prepared = Vec::new();
@@ -520,6 +587,11 @@ impl NativeChatRegistry {
             match &mut request {
                 Request::Initialize => {
                     chat.drive_files(&context).await?;
+                    self.ensure_host_channel(context.clone());
+                    if let Err(error) = chat.publish_host_channel_bootstraps(&context).await {
+                        tracing::debug!(?error, "host channel bootstrap deferred");
+                    }
+                    chat.publish_profile_reference(&context).await?;
                 }
                 Request::Bind { username } => {
                     binding = Some(chat.bind(&context, std::mem::take(username)).await?);
@@ -599,12 +671,14 @@ impl NativeChatRegistry {
                 }
                 Request::CommitMigration { migration_id } => {
                     chat.commit_migration(&context, *migration_id).await?;
+                    chat.relay_profile_reference(&context).await;
                 }
                 Request::ContinueState { .. } => unreachable!("handled before actor dispatch"),
             }
             Ok::<(), ChatError>(())
         }
         .await;
+        chat.relay_to_newly_ready(&context, &unready).await;
         let wallet = cache
             .wallets
             .lock()

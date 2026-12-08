@@ -377,6 +377,22 @@ pub enum V2ChatMessageContent {
         request_id: String,
         device: V2PeerDevice,
     },
+    /// Host-only app-scoped profile grant or withdrawal. V2 wire index 21.
+    ProfileReference {
+        discloser_product_id: String,
+        reference: Option<String>,
+    },
+    /// Host-only personal profile grant or withdrawal. V2 wire index 22.
+    PersonalProfileReference {
+        discloser_product_id: String,
+        reference: Option<String>,
+        revision: u64,
+    },
+    /// Host-only exchange of a contact's pairwise X25519 public key. V2 wire index 23.
+    HostChannelBootstrap {
+        version: u8,
+        channel_public_key: [u8; 32],
+    },
     /// The envelope was valid enough to recover id/timestamp, but the versioned
     /// content wrapper is not yet represented by this SDK surface.
     UnsupportedVersion { version_index: u8 },
@@ -977,6 +993,71 @@ pub fn encode_device_removed_message(
     })
 }
 
+/// Encode an app-scoped profile grant or withdrawal (content index 21).
+pub fn encode_profile_reference_message(
+    message_id: &str,
+    timestamp: u64,
+    discloser_product_id: &str,
+    reference: Option<&str>,
+) -> Result<Vec<u8>, ChatError> {
+    encode_message(message_id, timestamp, |out| {
+        out.push(21);
+        encode_profile_reference(out, discloser_product_id, reference)
+    })
+}
+
+/// Encode a personal profile grant or withdrawal (content index 22, scope 1).
+pub fn encode_personal_profile_reference_message(
+    message_id: &str,
+    timestamp: u64,
+    revision: u64,
+    discloser_product_id: &str,
+    reference: Option<&str>,
+) -> Result<Vec<u8>, ChatError> {
+    if revision == 0 {
+        return Err(ChatError::InvalidEncoding("invalid personal profile revision".into()));
+    }
+    encode_message(message_id, timestamp, |out| {
+        out.extend_from_slice(&[22, 1]);
+        out.extend_from_slice(&revision.to_le_bytes());
+        encode_profile_reference(out, discloser_product_id, reference)
+    })
+}
+
+fn encode_profile_reference(
+    out: &mut Vec<u8>,
+    discloser_product_id: &str,
+    reference: Option<&str>,
+) -> Result<(), ChatError> {
+    encode_string(out, discloser_product_id)?;
+    match reference {
+        Some(reference) => {
+            out.push(1);
+            encode_string(out, reference)
+        }
+        None => {
+            out.push(0);
+            Ok(())
+        }
+    }
+}
+
+/// The one host-channel bootstrap frame version this crate writes and reads.
+pub const HOST_CHANNEL_BOOTSTRAP_VERSION: u8 = 1;
+
+/// Encode a host-channel bootstrap (content index 23, version 1).
+pub fn encode_host_channel_bootstrap_message(
+    message_id: &str,
+    timestamp: u64,
+    channel_public_key: &[u8; 32],
+) -> Result<Vec<u8>, ChatError> {
+    encode_message(message_id, timestamp, |out| {
+        out.extend_from_slice(&[23, HOST_CHANNEL_BOOTSTRAP_VERSION]);
+        out.extend_from_slice(channel_public_key);
+        Ok(())
+    })
+}
+
 /// Encode a v2 compacted-messages reference (content index 19).
 pub fn encode_compacted_messages_message(
     message_id: &str,
@@ -1270,6 +1351,57 @@ pub fn decode_message(data: &[u8]) -> Result<V2ChatMessage, ChatError> {
                     statement_account_id,
                     encryption_public_key,
                 },
+            }
+        }
+        21 | 22 => {
+            let revision = if content_index == 22 {
+                if cursor.read_u8("profile_scope")? != 1 {
+                    return Err(ChatError::InvalidEncoding("invalid personal profile scope".into()));
+                }
+                let revision = cursor.read_u64("profile_revision")?;
+                if revision == 0 {
+                    return Err(ChatError::InvalidEncoding("invalid personal profile revision".into()));
+                }
+                revision
+            } else {
+                0
+            };
+            let discloser_product_id = cursor.read_string("discloser_product_id")?;
+            let reference = match cursor.read_u8("reference_option")? {
+                0 => None,
+                1 => Some(cursor.read_string("reference")?),
+                value => {
+                    return Err(ChatError::InvalidEncoding(format!(
+                        "invalid profile reference option {value}"
+                    )));
+                }
+            };
+            cursor.finish()?;
+            if content_index == 22 {
+                V2ChatMessageContent::PersonalProfileReference {
+                    discloser_product_id,
+                    reference,
+                    revision,
+                }
+            } else {
+                V2ChatMessageContent::ProfileReference {
+                    discloser_product_id,
+                    reference,
+                }
+            }
+        }
+        23 => {
+            let version = cursor.read_u8("host_channel_version")?;
+            if version != HOST_CHANNEL_BOOTSTRAP_VERSION {
+                return Err(ChatError::InvalidEncoding(format!(
+                    "unsupported host channel bootstrap version {version}"
+                )));
+            }
+            let channel_public_key = cursor.read_array_32("host_channel_public_key")?;
+            cursor.finish()?;
+            V2ChatMessageContent::HostChannelBootstrap {
+                version,
+                channel_public_key,
             }
         }
         index => V2ChatMessageContent::UnsupportedContent {
@@ -3598,6 +3730,90 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn profile_relay_wire_pins_app_and_personal_grants_and_withdrawals() {
+        // Compact "p", little-endian timestamp 5, versioned message V1.
+        let header = b"\x04p\x05\0\0\0\0\0\0\0\0";
+        for (reference, option_bytes) in [(None, &b"\0"[..]), (Some("r"), &b"\x01\x04r"[..])] {
+            let app_fixture = [header.as_slice(), b"\x15\x04s", option_bytes].concat();
+            assert_eq!(
+                encode_profile_reference_message("p", 5, "s", reference).unwrap(),
+                app_fixture,
+            );
+            assert_eq!(
+                decode_message(&app_fixture).unwrap(),
+                V2ChatMessage {
+                    message_id: "p".into(),
+                    timestamp: 5,
+                    content: V2ChatMessageContent::ProfileReference {
+                        discloser_product_id: "s".into(),
+                        reference: reference.map(String::from),
+                    },
+                },
+            );
+
+            let personal_fixture = [
+                header.as_slice(),
+                b"\x16\x01\x08\x07\x06\x05\x04\x03\x02\x01\x04s",
+                option_bytes,
+            ].concat();
+            assert_eq!(
+                encode_personal_profile_reference_message(
+                    "p", 5, 0x0102_0304_0506_0708, "s", reference,
+                ).unwrap(),
+                personal_fixture,
+            );
+            assert_eq!(
+                decode_message(&personal_fixture).unwrap(),
+                V2ChatMessage {
+                    message_id: "p".into(),
+                    timestamp: 5,
+                    content: V2ChatMessageContent::PersonalProfileReference {
+                        discloser_product_id: "s".into(),
+                        reference: reference.map(String::from),
+                        revision: 0x0102_0304_0506_0708,
+                    },
+                },
+            );
+            let mut bad_scope = personal_fixture.clone();
+            bad_scope[12] = 0;
+            assert!(decode_message(&bad_scope).is_err());
+            let mut bad_revision = personal_fixture;
+            bad_revision[13..21].fill(0);
+            assert!(decode_message(&bad_revision).is_err());
+            let mut bad_option = app_fixture;
+            bad_option[14] = 2;
+            assert!(decode_message(&bad_option).is_err());
+        }
+        assert!(encode_personal_profile_reference_message("p", 5, 0, "s", None).is_err());
+    }
+
+    #[test]
+    fn host_channel_bootstrap_wire_pins_version_and_key() {
+        let key = [0x42; 32];
+        let fixture = [b"\x08hc\x09\0\0\0\0\0\0\0\0\x17\x01".as_slice(), &key].concat();
+        assert_eq!(encode_host_channel_bootstrap_message("hc", 9, &key).unwrap(), fixture);
+        assert_eq!(
+            decode_message(&fixture).unwrap(),
+            V2ChatMessage {
+                message_id: "hc".into(),
+                timestamp: 9,
+                content: V2ChatMessageContent::HostChannelBootstrap {
+                    version: 1,
+                    channel_public_key: key,
+                },
+            },
+        );
+        assert!(decode_message(&fixture[..fixture.len() - 1]).is_err());
+        let mut bad_version = fixture.clone();
+        bad_version[13] = 2;
+        assert!(decode_message(&bad_version).is_err());
+        let mut trailing = fixture;
+        trailing.push(0);
+        assert!(decode_message(&trailing).is_err());
+    }
+
     #[test]
     fn current_multi_device_wire_roundtrips() {
         let added = encode_device_added_message("add", 1, &[1; 32], &[2; 32]).unwrap();

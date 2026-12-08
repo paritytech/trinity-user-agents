@@ -105,6 +105,49 @@ pub(crate) enum OpenedDeviceMessage {
     /// Native notification metadata, never ordinary guest content. This Host has
     /// no mobile push provider; retain only ordering and replay evidence.
     PushToken { timestamp: u64, digest: [u8; 32] },
+    /// Host-consumed grant or withdrawal; never disclose the bearer reference to Chat.
+    ProfileReference(ProfileReferenceFrame),
+    /// Host-consumed pairwise public key; never deliver it as a Chat message.
+    HostChannelBootstrap(HostChannelBootstrapFrame),
+}
+
+/// Screened Chat v2 content 23.
+pub(crate) struct HostChannelBootstrapFrame {
+    pub(crate) message_id: String,
+    pub(crate) timestamp: u64,
+    pub(crate) channel_public_key: [u8; 32],
+}
+
+/// Screened Chat v2 content 21 or 22.
+pub(crate) struct ProfileReferenceFrame {
+    pub(crate) message_id: String,
+    pub(crate) timestamp: u64,
+    pub(crate) discloser_product_id: String,
+    pub(crate) reference: Option<String>,
+    pub(crate) scope: super::profile::ProfileScope,
+    /// Zero for app-scoped legacy frames, which are ordered by timestamp.
+    pub(crate) revision: u64,
+}
+
+const MAX_PROFILE_REFERENCE_BYTES: usize = 2048;
+const MAX_PROFILE_PRODUCT_ID_BYTES: usize = 256;
+
+fn screened_ascii(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn classify_profile_reference(
+    frame: ProfileReferenceFrame,
+) -> Result<OpenedDeviceMessage, ChatDeviceError> {
+    validate_id(&frame.message_id)?;
+    if !screened_ascii(&frame.discloser_product_id, MAX_PROFILE_PRODUCT_ID_BYTES)
+        || frame.reference.as_deref().is_some_and(|reference| {
+            !screened_ascii(reference, MAX_PROFILE_REFERENCE_BYTES)
+        })
+    {
+        return Err(ChatDeviceError::InvalidEncoding);
+    }
+    Ok(OpenedDeviceMessage::ProfileReference(frame))
 }
 
 /// Lifecycle metadata to validate against durable Host roster and replay state.
@@ -544,6 +587,39 @@ pub(crate) fn classify_message(
         }
         V2ChatMessageContent::ContactAdded => DeviceLifecycle::ContactAdded,
         V2ChatMessageContent::LeftChat => DeviceLifecycle::LeftChat,
+        V2ChatMessageContent::HostChannelBootstrap { channel_public_key, .. } => {
+            validate_id(&message.message_id)?;
+            validate_public_key(&channel_public_key)?;
+            return Ok(OpenedDeviceMessage::HostChannelBootstrap(HostChannelBootstrapFrame {
+                message_id: message.message_id,
+                timestamp: message.timestamp,
+                channel_public_key,
+            }));
+        }
+        V2ChatMessageContent::ProfileReference { discloser_product_id, reference } => {
+            return classify_profile_reference(ProfileReferenceFrame {
+                message_id: message.message_id,
+                timestamp: message.timestamp,
+                discloser_product_id,
+                reference,
+                scope: super::profile::ProfileScope::App,
+                revision: 0,
+            });
+        }
+        V2ChatMessageContent::PersonalProfileReference {
+            discloser_product_id,
+            reference,
+            revision,
+        } => {
+            return classify_profile_reference(ProfileReferenceFrame {
+                message_id: message.message_id,
+                timestamp: message.timestamp,
+                discloser_product_id,
+                reference,
+                scope: super::profile::ProfileScope::Personal,
+                revision,
+            });
+        }
         ordinary => {
             validate_ordinary(&ordinary)?;
             return Ok(OpenedDeviceMessage::Ordinary(core::mem::take(bytes)));

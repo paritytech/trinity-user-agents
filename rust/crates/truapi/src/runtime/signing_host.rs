@@ -187,7 +187,7 @@ impl SigningHost {
 	pub fn clear_product_state(&self, product_id: &ProductId) {
 		self.accounts.forget_product(product_id);
 		self.wallet.invalidate_chat_product(product_id);
-		self.services.contact_handle_cache.clear();
+		self.services.invalidate_contacts();
 	}
 
 	pub(crate) async fn forget_chat_product(&self, product: &ProductId) -> Result<(), String> {
@@ -212,7 +212,7 @@ impl SigningHost {
 
 	fn clear_local_session(&self) {
 		self.accounts.change_activation(|| self.wallet.clear());
-		self.services.contact_handle_cache.clear();
+		self.services.contacts_session_changed();
 	}
 }
 

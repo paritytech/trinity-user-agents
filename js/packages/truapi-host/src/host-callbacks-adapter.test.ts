@@ -25,13 +25,17 @@ import type {
 import { createWasmRawCallbacks } from "./generated/host-callbacks-adapter.js";
 import {
   AuthState,
+  ContactSelection,
   CoreStorageKey,
+  HostContactsPick,
   NativeChatFilePickRequest,
   NativeChatFileExportRequest,
   NativeChatPickedFile,
   NativeCoinageRequest,
   NativeCoinageResponse,
   PermissionDecision,
+  PlacedAvatars,
+  PresentedContactProfile,
   ProductContext,
   UserConfirmationReview,
 } from "./generated/host-callbacks.js";
@@ -911,6 +915,131 @@ describe("createWasmRawCallbacks", () => {
     expect(received).toEqual([]);
     expect(closes).toBe(1);
     expect(returns).toBe(1);
+  });
+
+  it("distinguishes a confirmed empty contact audience from a missing picker", async () => {
+    const product = ProductContext.enc({
+      productId: asProductId("seity.dot"),
+      executionKind: "App",
+    });
+    const selected = [`0x${"a1".repeat(32)}` as const];
+    const selection = ContactSelection.enc({ selected });
+    const lookup = {
+      async contacts() {
+        return { accounts: [] };
+      },
+    };
+    const legacy = createWasmRawCallbacks({
+      ...makeHostCallbacks(),
+      contacts: lookup,
+    });
+    const host = createWasmRawCallbacks({
+      ...makeHostCallbacks(),
+      contacts: {
+        ...lookup,
+        async pickContacts(_product, initial) {
+          expect(initial.selected).toEqual(selected);
+          return { tag: "Picked", value: { accounts: [] } };
+        },
+      },
+    });
+
+    expect(
+      HostContactsPick.dec(await legacy.pickContacts!(product, selection)),
+    ).toEqual({ tag: "Unsupported" });
+    expect(
+      HostContactsPick.dec(await host.pickContacts!(product, selection)),
+    ).toEqual({ tag: "Picked", value: { accounts: [] } });
+  });
+
+  describe("contact profile presentation", () => {
+    const product = {
+      productId: asProductId("egui-chat.dot"),
+      executionKind: "App" as const,
+    };
+    const productBytes = ProductContext.enc(product);
+    const shared = {
+      reference: "seity-contacts:v1:ab",
+      sharedAt: 1_700_000_000_500n,
+    };
+    const presented = {
+      shared,
+      peerIdentity: new Uint8Array(32).fill(0xa1),
+      username: "alice.01",
+    };
+    const empty = { ...presented, shared: undefined };
+
+    it("presents an empty profile even when the host cannot place avatars", async () => {
+      const profile = {
+        presentations: [] as PresentedContactProfile[],
+        async presentProfile() {
+          throw new Error("Contact presentation must not use the fallback");
+        },
+        async presentContactProfile(
+          context: ProductContext,
+          contact: PresentedContactProfile,
+        ) {
+          expect(context).toEqual(product);
+          this.presentations.push(contact);
+        },
+      };
+      const raw = createWasmRawCallbacks({
+        ...makeHostCallbacks(),
+        profile,
+      });
+      await raw.presentContactProfile!(
+        productBytes,
+        PresentedContactProfile.enc(presented),
+      );
+      await raw.presentContactProfile!(
+        productBytes,
+        PresentedContactProfile.enc(empty),
+      );
+      expect(profile.presentations).toEqual([presented, empty]);
+    });
+
+    it("falls back to a shared reference on legacy hosts, without inventing one", async () => {
+      const overlayFailure = new Error("Contact overlay is unavailable");
+      const profile = {
+        references: [] as string[],
+        async presentProfile(
+          context: ProductContext,
+          request: { reference: string },
+        ) {
+          expect(context).toEqual(product);
+          this.references.push(request.reference);
+        },
+        overlayFailure,
+        async placeContactAvatars() {
+          throw this.overlayFailure;
+        },
+      };
+      const raw = createWasmRawCallbacks({
+        ...makeHostCallbacks(),
+        profile,
+      });
+      await raw.presentContactProfile!(
+        productBytes,
+        PresentedContactProfile.enc(presented),
+      );
+      await expect(
+        raw.presentContactProfile!(
+          productBytes,
+          PresentedContactProfile.enc(empty),
+        ),
+      ).rejects.toThrow("Contact profile feedback is unavailable");
+      expect(profile.references).toEqual([shared.reference]);
+      await expect(
+        raw.placeContactAvatars!(
+          productBytes,
+          PlacedAvatars.enc({
+            surfaceWidth: 640,
+            surfaceHeight: 480,
+            avatars: [],
+          }),
+        ),
+      ).rejects.toBe(overlayFailure);
+    });
   });
 });
 

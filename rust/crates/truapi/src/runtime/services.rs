@@ -23,6 +23,7 @@ use crate::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
 		CoinageWalletHost, IdentityBackendHost,
 		PermissionStatusHost, Platform, PocketPlatform, ScannerPlatform, Stack, TopUpPlatform,
+		ProfilePlatform,
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc, identity::SessionAccounts, product_manifest::ManifestSource,
@@ -114,6 +115,14 @@ pub struct RuntimeServices {
 	/// Contact handles already resolved, shared by every product runtime of
 	/// this host and emptied when the host says its contacts changed.
 	pub contact_handle_cache: Arc<crate::runtime::contacts::ContactHandleCache>,
+	/// Host presenter for product-referenced profiles.
+	profile_platform: OnceLock<Arc<dyn ProfilePlatform>>,
+	/// Contact avatar layers scoped to each connection.
+	pub(crate) contact_avatars: crate::runtime::profile::avatars::ContactAvatarPlacements,
+	/// Contact label layers scoped to each connection.
+	pub(crate) contact_labels: crate::runtime::contacts::ContactLabelPlacements,
+	/// Serializes profile audience edits, publications and received grants.
+	pub(crate) profile_state_gate: futures::lock::Mutex<()>,
 	/// dotNS reads running now, shared by the callers that overlap them.
 	pub dotns_reads: DotnsReads,
 	/// Public profile resolution and native cache retention shared by host callers.
@@ -288,6 +297,10 @@ impl RuntimeServices {
 			balance_platform: OnceLock::new(),
 			contacts_platform: contacts_platform.map(OnceLock::from).unwrap_or_default(),
 			contact_handle_cache: Default::default(),
+			profile_platform: OnceLock::new(),
+			contact_avatars: Default::default(),
+			contact_labels: Default::default(),
+			profile_state_gate: Default::default(),
 			dotns_reads: DotnsReads::new(spawner.clone()),
 			public_profiles,
 			game_platform: OnceLock::new(),
@@ -468,6 +481,30 @@ impl RuntimeServices {
 	/// The host's contacts adapter, when one is installed.
 	pub fn contacts_platform(&self) -> Option<Arc<dyn ContactsPlatform>> {
 		self.contacts_platform.get().cloned()
+	}
+
+	/// Install the host presenter, which cannot change during a runtime's life.
+	pub fn install_profile_platform(&self, platform: Arc<dyn ProfilePlatform>) -> bool {
+		self.profile_platform.set(platform).is_ok()
+	}
+
+	/// The host presenter, when served.
+	pub fn profile_platform(&self) -> Option<Arc<dyn ProfilePlatform>> {
+		self.profile_platform.get().cloned()
+	}
+
+	/// Forget handles, labels and avatars belonging to the preceding wallet session.
+	pub fn contacts_session_changed(&self) {
+		self.contact_handle_cache.clear();
+		self.contact_labels.session_changed(self.contact_handle_cache.generation(), &self.spawner);
+		self.contact_avatars.session_changed(self.contact_handle_cache.generation(), &self.spawner);
+
+	}
+
+	/// Forget cached handles and redraw handle-based avatars from current contacts.
+	pub fn invalidate_contacts(&self) {
+		self.contact_handle_cache.clear();
+		self.contact_avatars.contacts_changed(&self.spawner);
 	}
 
 	/// Install the host's scanner. Answers whether this call was the one that

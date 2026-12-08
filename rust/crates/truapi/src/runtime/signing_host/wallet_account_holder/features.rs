@@ -102,8 +102,22 @@ impl WalletAccountHolder {
 		if let Some(session) = self.current_session()
 			&& let Ok(context) = self.native_chat_context(&session, None)
 		{
+			self.native_chat.ensure_host_channel(context.clone());
 			self.native_chat.resume_wallet_recovery(context);
 		}
+	}
+
+	pub(super) fn relay_profile_disclosure(&self, session: &AuthoritySession) {
+		if let Ok(context) = self.native_chat_context(session, None) {
+			self.native_chat.relay_profile_disclosure(context);
+		}
+	}
+
+	pub(super) async fn resolve_chat_contact_username(
+		&self, session: &AuthoritySession, product: &ProductId, peer: [u8; 32],
+	) -> Option<String> {
+		let context = self.native_chat_context(session, None).ok()?;
+		self.native_chat.contact_username(&context, product.as_str(), peer).await
 	}
 
 	pub(super) fn has_chat_grant(&self, session: &AuthoritySession, product: &ProductId) -> bool {
