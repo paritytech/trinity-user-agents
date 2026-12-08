@@ -1,11 +1,12 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.bot.model
 
+import uniffi.truapi.ImageSource
 import uniffi.truapi.NativeChatFieldException
+import uniffi.truapi.chatRoomIconText
 import uniffi.truapi.screenChatIcon
-import uniffi.truapi.screenChatRoomIcon
 
 /**
- * A room icon a product registered, screened by the core's chat icon rules. [fromString] and [fromCallback] are the
+ * A room icon a product registered, checked by the core's chat icon rules. [fromString] and [fromCoreImage] are the
  * only ways to make one, so nothing that holds one needs to check it again.
  */
 @JvmInline
@@ -23,17 +24,13 @@ value class ProductChatIcon private constructor(val value: String) {
         }
 
         /**
-         * As [fromString], for the icon that a chat callback of the core carries. That icon can also be the CID of a
-         * Bulletin preimage. The room avatar does not resolve a preimage yet, so such a room shows its placeholder.
+         * The icon of an image the core already accepted, as a `data:` URL. Its Base64 text can exceed the text
+         * limit of [fromString], so it is not screened again. Null for no icon, and for a Bulletin or archive image,
+         * which this host does not resolve.
          */
-        fun fromCallback(icon: String): Result<ProductChatIcon?> {
-            val screened = try {
-                screenChatRoomIcon(icon)
-            } catch (refused: NativeChatFieldException.Refused) {
-                return Result.failure(IllegalArgumentException(refused.reason))
-            }
-
-            return Result.success(screened.takeIf(String::isNotEmpty)?.let(::ProductChatIcon))
+        fun fromCoreImage(icon: ImageSource?): ProductChatIcon? = when (icon) {
+            is ImageSource.Inline -> chatRoomIconText(icon).takeIf(String::isNotEmpty)?.let(::ProductChatIcon)
+            is ImageSource.Bulletin, is ImageSource.Archive, null -> null
         }
     }
 }

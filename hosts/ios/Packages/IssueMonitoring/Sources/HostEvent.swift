@@ -68,38 +68,4 @@ public struct HostEvent: Sendable, Equatable {
             counters: counters
         )
     }
-
-    /// The event for the app process finishing launch.
-    public static func processStarted(
-        origin: HostEventOrigin,
-        truapiHostVersion: String,
-        monotonicMilliseconds: Int
-    ) -> HostEvent {
-        make(
-            name: "host.process.started",
-            origin: origin,
-            monotonicMilliseconds: monotonicMilliseconds,
-            tags: [
-                "truapi.host_version": truapiHostVersion,
-                "host.os_version": origin.osVersion
-            ],
-            extras: ["app.launch_id": .string(origin.launchID.uuidString.lowercased())]
-        )
-    }
-
-    /// The event for a product WebView; `hostSessionID` is the id its page reads from `__trinityHostTelemetry`.
-    public static func webViewCreated(
-        hostSessionID: UUID,
-        origin: HostEventOrigin,
-        truapiHostVersion: String,
-        monotonicMilliseconds: Int
-    ) -> HostEvent {
-        make(
-            name: "host.webview.created",
-            origin: origin,
-            monotonicMilliseconds: monotonicMilliseconds,
-            tags: ["truapi.host_version": truapiHostVersion],
-            extras: ["host.session_id": .string(hostSessionID.uuidString.lowercased())]
-        )
-    }
 }

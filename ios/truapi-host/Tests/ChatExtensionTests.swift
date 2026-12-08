@@ -13,7 +13,7 @@ struct ChatHostBridgeDefaultsTests {
         let status = try await bridge.createRoom(
             roomId: "room",
             name: "Room",
-            icon: "",
+            icon: nil,
             config: .hostDefault
         )
 
@@ -21,6 +21,20 @@ struct ChatHostBridgeDefaultsTests {
         #expect(bridge.createdRooms == ["room"])
         #expect(try await bridge.room(roomId: "room") == .hosted(config: .hostDefault))
         #expect(try await bridge.room(roomId: "other") == .unknown)
+    }
+
+    /// A host of the first chat version takes the icon as text, so the default
+    /// hands it the inline image as the `data:` URL that a first-SDK product
+    /// sent, and no icon as empty text.
+    @Test
+    func defaultsHandAFirstVersionHostTheIconAsText() async throws {
+        let bridge = FirstVersionChatHostBridge()
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+        _ = try await bridge.createRoom(roomId: "lobby", name: "Lobby", icon: .inline(png), config: .hostDefault)
+        _ = try await bridge.createRoom(roomId: "plain", name: "Plain", icon: nil, config: .hostDefault)
+
+        #expect(bridge.createdIcons == ["data:image/png;base64,iVBORw0KGgo=", ""])
     }
 
     /// The core refuses a change to a room that the product reaches as a bot,
@@ -46,10 +60,10 @@ struct ChatHostBridgeDefaultsTests {
         config.productSource = true
 
         await #expect(throws: HostChatCreateRoomError.UnsupportedConfig) {
-            _ = try await bridge.createRoom(roomId: "room", name: "Room", icon: "", config: config)
+            _ = try await bridge.createRoom(roomId: "room", name: "Room", icon: nil, config: config)
         }
         #expect(bridge.createdRooms.isEmpty)
-        let metadata = ChatRoomMetadata(name: "Room", description: nil, icon: nil, placeholder: nil)
+        let metadata = ChatRoomMetadata(name: "Room", description: nil, icon: .keep, placeholder: nil)
         #expect(try await bridge.setRoomMetadata(roomId: "room", metadata: metadata) == .unsupported)
         let preview = ChatRoomPreview(
             timestamp: nil,
@@ -81,7 +95,7 @@ struct ChatHostBridgeDefaultsTests {
         var config = ChatRoomConfig.hostDefault
         config.productSource = true
 
-        let status = try await bridge.createRoom(roomId: "room", name: "Room", icon: "", config: config)
+        let status = try await bridge.createRoom(roomId: "room", name: "Room", icon: nil, config: config)
 
         #expect(status == .new)
         #expect(declaring.configs == ["room": config])
@@ -97,13 +111,13 @@ struct ChatHostBridgeDefaultsTests {
         let declaring = DeclaringChatHostBridge()
         let bridge: any ChatHostBridge = declaring
 
-        let status = try await bridge.createRoom(roomId: "room", name: "Room", icon: "", config: .hostDefault)
+        let status = try await bridge.createRoom(roomId: "room", name: "Room", icon: nil, config: .hostDefault)
 
         #expect(status == .new)
         #expect(declaring.configs == ["room": .hostDefault])
         let roomless: any ChatHostBridge = RoomlessChatHostBridge()
         await #expect(throws: HostRejection.self) {
-            _ = try await roomless.createRoom(roomId: "room", name: "Room", icon: "", config: .hostDefault)
+            _ = try await roomless.createRoom(roomId: "room", name: "Room", icon: nil, config: .hostDefault)
         }
     }
 }
@@ -116,7 +130,7 @@ private final class DeclaringChatHostBridge: ChatHostBridge, @unchecked Sendable
     func createRoom(
         roomId: String,
         name _: String,
-        icon _: String,
+        icon _: ImageSource?,
         config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
         configs[roomId] = config
@@ -145,14 +159,16 @@ private final class DeclaringChatHostBridge: ChatHostBridge, @unchecked Sendable
 /// A host that implements only the requests of the first chat version.
 private final class FirstVersionChatHostBridge: ChatHostBridge, @unchecked Sendable {
     private(set) var createdRooms: [String] = []
+    private(set) var createdIcons: [String] = []
     var botRooms: [String] = []
 
     func createRoom(
         roomId: String,
         name _: String,
-        icon _: String
+        icon: String
     ) async throws -> ChatRoomRegistrationStatus {
         createdRooms.append(roomId)
+        createdIcons.append(icon)
         return .new
     }
 

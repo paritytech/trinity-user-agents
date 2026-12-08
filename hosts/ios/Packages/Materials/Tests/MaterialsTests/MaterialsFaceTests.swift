@@ -1,0 +1,218 @@
+import Foundation
+import GPURendering
+import Observation
+import os
+import StructuredConcurrency
+import StructuredConcurrencyTestSupport
+import Testing
+import TrUAPIHost
+@testable import Materials
+
+/// A face starts one core resolution per tree, reports a node it draws Plain for an app reason once per resolution,
+/// and keeps a node's renderer while its layers stay the same.
+@Suite("Materials face lifecycle", .timeLimit(.minutes(2)))
+@MainActor
+struct MaterialsFaceTests {
+    @Test func aNewTreeStartsItsResolutionBeforeTheOldOneIsCancelled() throws {
+        let harness = try makeHarness()
+
+        harness.face.show(.string(text: "first"))
+        harness.face.show(.string(text: "second"))
+
+        #expect(harness.resolver.events == [.started(0), .started(1), .cancelled(0)])
+    }
+
+    @Test func aNodePlainForAnAppReasonIsReportedOncePerResolution() async throws {
+        let harness = try makeHarness()
+        let failing = drawing([layerWithMissingImage()], noiseSeed: 0)
+        let expected = StubMaterialsResolution.Report(node: 0, material: material(1), reason: .notFound)
+        harness.face.show(.string(text: "face"))
+        let first = try harness.resolution(at: 0)
+
+        first.push(failing)
+        #expect(try await withTimeout(.hangGuard) { await first.nextReport() } == expected)
+
+        try await awaitChange(of: { harness.face.materials }) {
+            first.push(failing)
+            first.push(withPlainNodeAppended(failing))
+        }
+        #expect(first.reports == [expected])
+
+        harness.face.show(.string(text: "face"))
+        let second = try harness.resolution(at: 1)
+        second.push(failing)
+        #expect(try await withTimeout(.hangGuard) { await second.nextReport() } == expected)
+        #expect(first.reports == [expected])
+    }
+
+    @Test func aRendererIsKeptWhileItsLayersAreUnchangedAndReplacedWhenTheyChange() async throws {
+        let harness = try makeHarness()
+        harness.face.show(.string(text: "face"))
+        let resolution = try harness.resolution(at: 0)
+        let original = try drawnLayer(material: 1)
+
+        try await awaitChange(of: { harness.face.materials }) { resolution.push(drawing([original])) }
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) != nil }
+        let drawn = try #require(harness.face.renderer(at: 0, childrenSettled: true))
+        #expect(harness.noiseSeeds.withLock { $0 } == [7])
+
+        try await awaitChange(of: { harness.face.materials }) {
+            resolution.push(drawing([original]))
+            resolution.push(withPlainNodeAppended(drawing([original])))
+        }
+        #expect(harness.face.renderer(at: 0, childrenSettled: true) === drawn)
+
+        let changed = try drawnLayer(material: 2)
+        try await awaitChange(of: { harness.face.materials }) { resolution.push(drawing([changed])) }
+        #expect(harness.face.renderer(at: 0, childrenSettled: true) !== drawn)
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) != nil }
+        let redrawn = try #require(harness.face.renderer(at: 0, childrenSettled: true))
+        #expect(redrawn !== drawn)
+    }
+
+    @Test func aNodeOverBudgetIsReportedLimitExceededOnceAndStaysPlain() async throws {
+        let harness = try makeHarness()
+        harness.face.show(.string(text: "face"))
+        let resolution = try harness.resolution(at: 0)
+        let drawn = try drawnLayer(material: 1)
+        try await awaitChange(of: { harness.face.materials }) { resolution.push(drawing([drawn])) }
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) != nil }
+
+        harness.face.fallBackOverBudget(at: 0)
+        harness.face.fallBackOverBudget(at: 0)
+
+        #expect(resolution.reports == [StubMaterialsResolution.Report(node: 0, material: nil, reason: .limitExceeded)])
+        #expect(harness.face.renderer(at: 0, childrenSettled: true) == nil)
+    }
+
+    @Test func aFaceOfLoadingAndPlainNodesMakesNoRendererAndAsksForNoNoise() async throws {
+        let harness = try makeHarness()
+        harness.face.show(.string(text: "face"))
+        let resolution = try harness.resolution(at: 0)
+        let nodes = ResolvedMaterials(nodes: [.loading, .plain(reason: .unsupported)], noiseSeed: 7)
+
+        try await awaitChange(of: { harness.face.materials }) { resolution.push(nodes) }
+
+        #expect(harness.face.renderer(at: 0, childrenSettled: true) == nil)
+        #expect(harness.face.renderer(at: 1, childrenSettled: true) == nil)
+        #expect(harness.noiseSeeds.withLock { $0 }.isEmpty)
+        #expect(resolution.reports.isEmpty)
+    }
+}
+
+private struct Harness {
+    let face: MaterialsFace
+    let resolver: StubMaterialsResolver
+    let noiseSeeds: OSAllocatedUnfairLock<[UInt32]>
+}
+
+private extension Harness {
+    /// Fails the test, rather than trapping, when the face has not started that many resolutions.
+    func resolution(at index: Int) throws -> StubMaterialsResolution {
+        let resolutions = resolver.resolutions
+        return try #require(resolutions.indices.contains(index) ? resolutions[index] : nil)
+    }
+}
+
+private struct MissingImageLoader: MaterialImageLoaderProtocol {
+    struct Missing: Error {}
+
+    func bytes(for _: ImageSource) async throws -> Data {
+        throw Missing()
+    }
+}
+
+@MainActor
+private func makeHarness() throws -> Harness {
+    let gpu = try #require(GPUContext.shared)
+    let noiseSeeds = OSAllocatedUnfairLock(initialState: [UInt32]())
+    let noiseCache = MaterialNoiseCache(
+        generate: { seed in
+            noiseSeeds.withLock { $0.append(seed) }
+            return Data([0])
+        },
+        upload: { bytes in try gpu.texture(r8: bytes, width: 1, height: 1) }
+    )
+    let resolver = StubMaterialsResolver()
+    let face = MaterialsFace(
+        context: .pocketCard(cardId: "card"),
+        resolver: resolver,
+        gpuContext: gpu,
+        imageLoader: MissingImageLoader(),
+        noiseCache: noiseCache,
+        logger: SilentLogger()
+    )
+    return Harness(face: face, resolver: resolver, noiseSeeds: noiseSeeds)
+}
+
+/// Runs `action`, then returns once `read` observes a change. Observation starts before `action` runs, so the change
+/// the action causes cannot be missed. Observation skips a set equal to the current value, so `action` must make a
+/// change.
+@MainActor
+private func awaitChange(
+    of read: @escaping @Sendable @MainActor () -> some Any,
+    after action: @escaping @Sendable @MainActor () -> Void
+) async throws {
+    let (changes, signal) = AsyncStream.makeStream(of: Void.self)
+    withObservationTracking { _ = read() } onChange: { signal.yield() }
+    action()
+    try await withTimeout(.hangGuard) {
+        for await _ in changes {
+            return
+        }
+        throw CancellationError()
+    }
+}
+
+/// Returns once `holds` is true. Observation is armed before each check, so a change between two checks wakes the
+/// wait rather than being missed.
+@MainActor
+private func awaitUntil(_ holds: @escaping @Sendable @MainActor () -> Bool) async throws {
+    try await withTimeout(.hangGuard) { @MainActor in
+        let (changes, signal) = AsyncStream.makeStream(of: Void.self)
+        while true {
+            try Task.checkCancellation()
+            if withObservationTracking(holds, onChange: { signal.yield() }) { return }
+            for await _ in changes {
+                break
+            }
+        }
+    }
+}
+
+/// `materials` with one more Plain node. Observation skips a set equal to the current value, so a repeat of the
+/// current materials is followed by this copy, which is the change a wait observes. The face applies pushes in order.
+private func withPlainNodeAppended(_ materials: ResolvedMaterials) -> ResolvedMaterials {
+    ResolvedMaterials(nodes: materials.nodes + [.plain(reason: .unsupported)], noiseSeed: materials.noiseSeed)
+}
+
+private func drawing(_ layers: [ReadyLayer], noiseSeed: UInt32 = 7) -> ResolvedMaterials {
+    ResolvedMaterials(nodes: [.ready(layers: layers)], noiseSeed: noiseSeed)
+}
+
+private func material(_ byte: UInt8) -> Bytes32 {
+    Data(repeating: byte, count: 32)
+}
+
+/// An image argument that never loads, so the node is reported `notFound` before any shader compiles.
+private func layerWithMissingImage() -> ReadyLayer {
+    ReadyLayer(
+        material: material(1),
+        shader: MaterialShader(
+            vertex: "",
+            fragment: "",
+            uniforms: [],
+            vertexBlockSize: 0,
+            fragmentBlockSize: 0,
+            textures: [],
+            readsTime: false,
+            readsMotion: false
+        ),
+        args: [.samplerFloat(.source(.archive("mask.png")))]
+    )
+}
+
+/// A layer the GPU compiles, from the orientation Material's shaders.
+private func drawnLayer(material byte: UInt8) throws -> ReadyLayer {
+    try OrientationLayerFixture.layer(material: byte, fragment: OrientationLayerFixture.source("orientation.fragment"))
+}

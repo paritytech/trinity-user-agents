@@ -103,7 +103,7 @@ const SWEEP_RETRY_MS: u64 = 30_000;
 /// last read ended without an outcome.
 const FOLLOW_RETRY_FIRST: Duration = Duration::from_secs(1);
 /// Longest wait between those reads.
-const FOLLOW_RETRY_LONGEST: Duration = Duration::from_secs(5 * 60);
+const FOLLOW_RETRY_LONGEST: Duration = Duration::from_mins(5);
 /// How long a top-up or payment the host does not know is waited for after a
 /// report named it, or after the core recorded it with no host call in
 /// flight, before it counts as having moved nothing. A payment the provider
@@ -116,7 +116,7 @@ const ENGINE_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const RESOLVE_RETRY_MS: u64 = 30_000;
 /// How long a provider's worker may take to answer one call before it counts
 /// as unanswered.
-const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const CALL_TIMEOUT: Duration = Duration::from_mins(1);
 /// Wait before handing a worker its sessions again after a call went
 /// unanswered.
 const CATCH_UP_RETRY_MS: u64 = 5_000;
@@ -852,7 +852,7 @@ impl FundingRegistry {
 			sender,
 		));
 		let requested = CoreEvent::new(markers::FUNDING_FRAME_REQUESTED)
-			.tag("target", target)
+			.label("target", target)
 			.flag("replaced", replaced.is_some());
 		if let Some((_, _, replaced)) = replaced {
 			let _ = replaced.send(FrameGate::Answer(FundingFrameOutcome::Dismissed));
@@ -1156,8 +1156,8 @@ impl FundingRegistry {
 				self.telemetry().cancel_asked(intent, now_ms);
 			}
 			let asked = CoreEvent::new(markers::FUNDING_CANCEL_REQUESTED)
-				.tag("result", outcome)
-				.tag("status_at", before.status(now_ms))
+				.label("result", outcome)
+				.label("status_at", before.status(now_ms))
 				.flag("money_moved", before.money_moved());
 			self.report_facts(intent, None, None, vec![asked]);
 		}
@@ -1241,7 +1241,7 @@ impl FundingRegistry {
 			.await?;
 		if self.get(intent).is_some() {
 			let confirmed =
-				CoreEvent::new(markers::FUNDING_CANCEL_CONFIRMED).tag("result", &confirmation);
+				CoreEvent::new(markers::FUNDING_CANCEL_CONFIRMED).label("result", &confirmation);
 			self.report_facts(intent, None, None, vec![confirmed]);
 		}
 		if let Some((provider, call)) = call {
@@ -1479,7 +1479,7 @@ impl FundingRegistry {
 					(before != Some(session)).then(|| (before.cloned(), session.clone()))
 				})
 				.collect();
-			let mut ending = update.map(|update| held.apply(update)).unwrap_or_default();
+			let mut ending = update.map_or_default(|update| held.apply(update));
 			// Each session once, even when an edit and its expiry both name it.
 			let mut announced = HashSet::new();
 			changed.retain(|intent| announced.insert(intent.clone()));
@@ -2176,7 +2176,7 @@ impl FrameTicket<'_> {
 				let now_ms = current_unix_millis();
 				self.opened_ms = Some(now_ms);
 				let opened = CoreEvent::new(markers::FUNDING_FRAME_OPENED)
-					.tag("target", self.target)
+					.label("target", self.target)
 					.count("wait_ms", now_ms.saturating_sub(self.requested_ms));
 				self.registry.report_facts(&self.intent, None, None, vec![opened]);
 				None
@@ -2198,8 +2198,8 @@ impl Drop for FrameTicket<'_> {
 		};
 		let open_ms = self.opened_ms.map(|opened| current_unix_millis().saturating_sub(opened));
 		let closed = CoreEvent::new(markers::FUNDING_FRAME_CLOSED)
-			.tag("target", self.target)
-			.tag("outcome", outcome)
+			.label("target", self.target)
+			.label("outcome", outcome)
 			.count_if_known("open_ms", open_ms);
 		self.registry.report_facts(&self.intent, None, None, vec![closed]);
 		let dropped_waiting = {
@@ -2421,7 +2421,7 @@ pub fn new_funding_intent() -> String {
 
 // Pauses between retries when loading the sessions fails on resume.
 #[cfg(not(test))]
-const RESUME_RETRY_PAUSES: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
+const RESUME_RETRY_PAUSES: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_mins(1));
 #[cfg(test)]
 const RESUME_RETRY_PAUSES: Backoff =
 	Backoff::new(Duration::from_millis(1), Duration::from_millis(4));
@@ -2899,8 +2899,8 @@ impl RuntimeServices {
 			Err(_) => OverlayOutcome::Failed,
 		};
 		let closed = CoreEvent::new(markers::FUNDING_OVERLAY_CLOSED)
-			.tag("outcome", outcome)
-			.tag("furthest", furthest);
+			.label("outcome", outcome)
+			.label("furthest", furthest);
 		registry.report_facts(intent, None, None, vec![closed]);
 	}
 

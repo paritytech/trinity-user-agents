@@ -1,6 +1,6 @@
-use truapi::v01;
+use truapi::{latest::MaterialFailure, v01};
 
-use crate::platform::ChatFieldError;
+use crate::{KeepMaterialError, platform::ChatFieldError};
 
 /// Native-friendly rejection error returned by callback methods that map onto
 /// [`truapi::v01::GenericError`].
@@ -134,5 +134,35 @@ pub enum NativeCoreDatabaseError {
 impl From<crate::store::DbError> for NativeCoreDatabaseError {
 	fn from(error: crate::store::DbError) -> Self {
 		Self::Unavailable { reason: error.to_string() }
+	}
+}
+
+/// Why a material was not kept, value-shaped for UniFFI.
+///
+/// [`KeepMaterialError`] carries the [`crate::store::DbError`] that stopped the
+/// save, which wraps a SQLite error with no UniFFI representation, so the
+/// database failure travels as its message.
+#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
+pub enum NativeKeepMaterialError {
+	/// The core cannot read the material, or the host draws no materials.
+	#[error("refused: {reason:?}")]
+	Refused {
+		/// Why the material was refused.
+		reason: MaterialFailure,
+	},
+	/// The core database did not save it.
+	#[error("not saved: {reason}")]
+	NotSaved {
+		/// What failed.
+		reason: String,
+	},
+}
+
+impl From<KeepMaterialError> for NativeKeepMaterialError {
+	fn from(error: KeepMaterialError) -> Self {
+		match error {
+			KeepMaterialError::Refused(reason) => Self::Refused { reason },
+			KeepMaterialError::NotSaved(error) => Self::NotSaved { reason: error.to_string() },
+		}
 	}
 }

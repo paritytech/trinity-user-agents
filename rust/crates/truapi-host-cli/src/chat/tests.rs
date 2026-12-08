@@ -14,7 +14,7 @@ fn room(room_id_source: &str) -> HostChatCreateRoomRequest {
 	HostChatCreateRoomRequest {
 		room_id_source: room_id_source.to_string(),
 		name: "Support".to_string(),
-		icon: String::new(),
+		icon: None,
 		config: Default::default(),
 	}
 }
@@ -33,7 +33,7 @@ fn a_message_needs_a_room_this_host_created() {
 		},
 	));
 
-	assert!(matches!(posted, Err(HostChatPostMessageError::Unknown { .. })));
+	std::assert_matches!(posted, Err(HostChatPostMessageError::Unknown { .. }));
 	// A refused message is not one this host was willing to store, so it
 	// must not appear in the record a battery reads.
 	assert_eq!(read_to_string(transcript.path()).expect("the transcript is readable"), "");

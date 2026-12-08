@@ -7,6 +7,7 @@ import type {
   HostChatActionSubscribeItem,
   HostChatListSubscribeItem,
   HostRendererActionSubscribeItem,
+  ImageSource,
   ObservableLike,
   ProductRendererRenderRequest,
   RendererNode,
@@ -32,9 +33,12 @@ const HOST_STORED_ROOM: ChatRoomConfig = {
   productSource: false,
   reactionDetails: false,
 };
-// A one-pixel PNG: the icon rules of `createRoom` accept an inline image.
-const DIAGNOSIS_ROOM_ICON =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+// A one-pixel PNG: a room icon can be the bytes of an inline image.
+const DIAGNOSIS_ROOM_ICON: ImageSource = {
+  tag: "Inline",
+  value:
+    "0x89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364600000000600023081d02f0000000049454e44ae426082",
+};
 const runId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const diagnosticRoomSource = `${ROOM_ID_SOURCE}-diagnosis-${runId}`;
 const renderPayload = bytesToHex(
@@ -133,7 +137,6 @@ async function runStartupDiagnosis(): Promise<void> {
   const first = await chat.createRoom({
     roomIdSource: diagnosticRoomSource,
     name: `TrUAPI Diagnosis ${runId}`,
-    icon: "",
     config: HOST_STORED_ROOM,
   });
   if (first.isErr()) {
@@ -150,7 +153,6 @@ async function runStartupDiagnosis(): Promise<void> {
   const second = await chat.createRoom({
     roomIdSource: diagnosticRoomSource,
     name: `TrUAPI Diagnosis ${runId}`,
-    icon: "",
     config: HOST_STORED_ROOM,
   });
   if (second.isErr()) {
@@ -251,7 +253,7 @@ async function runRoomDeclarationProbe(): Promise<void> {
       metadata: {
         name: `TrUAPI Diagnosis v2 ${runId}`,
         description: "Chat Extension v2",
-        icon: DIAGNOSIS_ROOM_ICON,
+        icon: { tag: "Set", value: DIAGNOSIS_ROOM_ICON },
         placeholder: "The diagnosis writes here",
       },
     });
@@ -396,7 +398,6 @@ async function ensureRoom(roomIdSource: string, name: string): Promise<string> {
   const result = await chat.createRoom({
     roomIdSource,
     name,
-    icon: "",
     config: HOST_STORED_ROOM,
   });
   if (result.isErr()) {

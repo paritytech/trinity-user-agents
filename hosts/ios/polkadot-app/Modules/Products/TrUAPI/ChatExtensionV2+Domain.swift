@@ -37,7 +37,7 @@ extension Chat.RoomBadge {
     init(_ badge: ChatRoomBadge) {
         switch badge {
         case let .unreadCount(count): self = .unreadCount(Int32(clamping: count))
-        case let .image(icon): self = .image(icon)
+        case let .image(icon): self = .image(chatRoomIconText(icon: icon))
         }
     }
 }

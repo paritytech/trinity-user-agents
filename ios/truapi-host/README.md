@@ -103,14 +103,16 @@ as a `BundledStack`:
   served. The core verifies it under the pointer's key.
 - `reservedValues` is the build's `ReservedValuesPolicy`. Its
   [doc](../../rust/crates/truapi/src/stack.rs) says what the core reserves and
-  which policies it refuses.
+  which policies it refuses. Each `extraGenesisHashes` entry must be 32 bytes:
+  the bindings reject any other length before the core sees the config, so the
+  initializer throws the bindings' internal error, which is `fileprivate` and
+  can only be caught as a plain `Error`, without naming the field.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes
 `TrUAPIHostRuntime(bridge:runtimeConfig:)` throw
-`NativeRuntimeConfigError.Invalid(reason:)`. Include this configuration update
-in the embedding app's package upgrade.
+`NativeRuntimeConfigError.Invalid(reason:)`.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
@@ -142,9 +144,9 @@ with the name and icon of `createRoom` and the text input.
 
 | Request | What the host does |
 | --- | --- |
-| `createRoom(roomId:name:icon:config:)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is empty, the CID of a Bulletin preimage, an `https` URL, or a `data:` URL with an image type. Only a product built against the earlier client sends an `https` URL, and the core has not checked the payload of its `data:` URL; the `data:` URL of any other product has a Base64 payload that the core decoded. Throw `HostChatCreateRoomError.UnsupportedConfig` for a configuration the host cannot keep, before it creates anything |
+| `createRoom(roomId:name:icon:config:)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is an `ImageSource` the core accepted (inline PNG, JPEG or WebP bytes of at most 64 KiB, a Bulletin CID, or a path in the product archive), or nil for no icon. For a request of the earlier client, an icon that the earlier rules refuse still fails the request. Of the icons they accept, an inline PNG, JPEG or WebP image sent as a `data:` URL with a Base64 payload arrives as its bytes, and any other, such as an `https` URL, an inline GIF or AVIF image, or an image `data:` URL without a Base64 payload, creates the room without a custom icon. The default passes the icon to the three-argument `createRoom` as text, made by `chatRoomIconText`. Throw `HostChatCreateRoomError.UnsupportedConfig` for a configuration the host cannot keep, before it creates anything |
 | `room(roomId:)` | Answers how the product takes part in the room: `.unknown` for a room the product never created, `.bot` for a room it takes part in as a bot, or `.hosted(config:)` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room |
-| `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and the icon when the metadata names one; and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
+| `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and keep, remove or replace the icon (`ChatIconChange`); and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
 | `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
 | `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores |
 | `setRoomFooter` | Shows the text input, nothing, or a card that the product draws |
@@ -163,7 +165,7 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     init(store: ChatStore) { self.store = store }
 
     // The room and its configuration land in one write.
-    func createRoom(roomId: String, name: String, icon: String, config: ChatRoomConfig) throws
+    func createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) throws
         -> ChatRoomRegistrationStatus
     {
         store.putRoom(roomId, name: name, icon: icon, config: config) ? .new : .exists
@@ -373,8 +375,9 @@ final class MyGameBridge: GameHostBridge, @unchecked Sendable {
 
     init(reminders: ReminderStore) { self.reminders = reminders }
 
-    func scheduleReminder(startsAt: UInt64) async throws {
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
         try await reminders.hold(startsAt: startsAt)
+        return HostRemindNextGameResponse(alarm: .granted, notifications: .notAsked, calendar: .granted)
     }
 
     func cancelReminder() async throws {
@@ -391,11 +394,14 @@ let execution = try runtime.openProductExecution(
 
 The host holds one reminder per product: a `scheduleReminder` replaces the
 reminder the same product already holds. The core asks for no per-product
-consent: the host asks the OS for what it needs, rings an alarm where the OS
-allows one and delivers an ordinary notification otherwise, may add the game to
-the user's calendar, keeps the reminder across app kill and device reboot, and
-drops it once the game has started. A `scheduleReminder` that throws reaches
-the product as a host failure carrying its reason.
+consent. On every schedule the host asks the OS for the permission that
+delivers the reminder on that device and then for the calendar, adds the game
+to the calendar whatever the lead time, keeps the reminder across app kill and
+device reboot, and drops it once the game has started. When the OS refuses the
+calendar or the permission that delivers the reminder, the host drops the
+reminder the product held and throws. A `scheduleReminder` that throws reaches
+the product as a host failure carrying its reason, and one that returns tells
+the product what the OS said about the alarm, notifications and the calendar.
 
 ## Funding
 

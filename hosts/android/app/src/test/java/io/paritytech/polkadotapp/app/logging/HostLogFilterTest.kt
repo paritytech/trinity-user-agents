@@ -26,12 +26,12 @@ class HostLogFilterTest {
     fun `two lines share a window only when they share a key`() {
         val long = "x".repeat(HostLogFilter.MARKER_LIMIT)
         val cases = listOf(
-            Triple(core("truapi.tracing.warn: chain call failed"), core("truapi.tracing.warn: failed again"), true),
+            Triple(core("truapi.chain.call_failed: chain call failed"), core("truapi.chain.call_failed: failed again"), true),
             Triple(core("truapi.funding.step_reached"), core("truapi.funding.step_reached: step 3 of 15"), true),
             Triple(core(long), core("$long and then some"), true),
             Triple(core(": fields with no marker before them"), core(long), true),
             Triple(tagged("truapi.chain"), tagged("truapi.chain"), true),
-            Triple(core("truapi.tracing.warn: failed"), core("truapi.chain.follow_budget_reached: c1"), false),
+            Triple(core("truapi.chain.call_failed: failed"), core("truapi.chain.follow_budget_reached: c1"), false),
             Triple(core("truapi.funding.step_reached"), core("truapi.funding.ended"), false),
             Triple(core(long), core("truapi.funding.ended"), false),
             Triple(tagged("truapi.chain"), tagged("truapi.auth"), false),

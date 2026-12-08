@@ -11,6 +11,7 @@ import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomMetadata
 import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.ProductId
+import uniffi.truapi.chatRoomIconText
 
 // Maps the Chat Extension v2 values of the bindings to the chat models of the app, and back. The core
 // has bounded and screened every value before the bridge sees it.
@@ -32,7 +33,7 @@ fun ChatRoomPreview.toModel(productId: ProductId) = ChatRoomPreviewModel(
     badge = badge?.let {
         when (it) {
             is ChatRoomBadge.UnreadCount -> ChatRoomBadgeModel.Count(it.count.toInt())
-            is ChatRoomBadge.Image -> ChatRoomBadgeModel.Image(it.icon)
+            is ChatRoomBadge.Image -> ChatRoomBadgeModel.Image(chatRoomIconText(it.icon))
         }
     },
     lastMessage = lastMessage?.toModel(productId),

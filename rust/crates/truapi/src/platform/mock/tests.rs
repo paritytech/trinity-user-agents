@@ -597,7 +597,7 @@ fn mock_room_request(room_id: &str) -> latest::HostChatCreateRoomRequest {
 	latest::HostChatCreateRoomRequest {
 		room_id_source: room_id.to_string(),
 		name: format!("{room_id} room"),
-		icon: "https://example.invalid/i.png".to_string(),
+		icon: None,
 		config: Default::default(),
 	}
 }
@@ -672,8 +672,8 @@ fn posting_to_an_unregistered_room_is_an_error() {
 	// surface it.
 	let p = MockPlatform::new();
 	let err = post_text(&p, "never-created", "hi").expect_err("unknown room is rejected");
-	assert!(
-		matches!(err, latest::HostChatPostMessageError::Unknown { reason } if reason.contains("never-created")),
+	std::assert_matches!(
+		err, latest::HostChatPostMessageError::Unknown { reason } if reason.contains("never-created")
 	);
 	assert!(p.posted_chat_messages().is_empty());
 }
@@ -689,8 +689,8 @@ fn an_injected_chat_error_refuses_every_chat_entry_point() {
 	let room =
 		block_on(p.create_chat_room(&product, "lobby".to_string(), mock_room_request("lobby")))
 			.expect_err("room creation carries the injected reason");
-	assert!(
-		matches!(room, latest::HostChatCreateRoomError::Unknown { reason } if reason == "chat down"),
+	std::assert_matches!(
+		room, latest::HostChatCreateRoomError::Unknown { reason } if reason == "chat down"
 	);
 
 	let bot = block_on(p.register_chat_bot(
@@ -702,15 +702,15 @@ fn an_injected_chat_error_refuses_every_chat_entry_point() {
 		},
 	))
 	.expect_err("bot registration carries the injected reason");
-	assert!(
-		matches!(bot, latest::HostChatRegisterBotError::Unknown { reason } if reason == "chat down"),
+	std::assert_matches!(
+		bot, latest::HostChatRegisterBotError::Unknown { reason } if reason == "chat down"
 	);
 
 	// Posting reports the injected reason rather than the unknown-room
 	// rejection it would otherwise hit, so the guard is what refused it.
 	let message = post_text(&p, "lobby", "hi").expect_err("posting carries the injected reason");
-	assert!(
-		matches!(message, latest::HostChatPostMessageError::Unknown { reason } if reason == "chat down"),
+	std::assert_matches!(
+		message, latest::HostChatPostMessageError::Unknown { reason } if reason == "chat down"
 	);
 
 	// The subscription is an entry point too. Handing back a stream that
@@ -747,7 +747,7 @@ fn an_injected_chat_error_refuses_every_chat_entry_point() {
 				metadata: latest::ChatRoomMetadata {
 					name: "Lobby".to_string(),
 					description: None,
-					icon: None,
+					icon: latest::ChatIconChange::Keep,
 					placeholder: None,
 				},
 			},
@@ -871,8 +871,8 @@ fn a_simulated_disconnect_ends_the_response_stream_and_blocks_reconnect() {
 	p.simulate_disconnect();
 
 	assert_eq!(p.chain_status(), ChainStatus::Disconnected);
-	assert!(
-		matches!(responses.next().now_or_never(), Some(None)),
+	std::assert_matches!(
+		responses.next().now_or_never(), Some(None),
 		"the disconnect must end the stream, not leave it pending",
 	);
 	assert!(
@@ -1037,7 +1037,9 @@ fn chat_room_declarations_are_recorded_until_the_room_is_deleted() {
 	let metadata = latest::ChatRoomMetadata {
 		name: "Lobby".to_string(),
 		description: Some("Say hello".to_string()),
-		icon: Some("https://icons.example/lobby.png".to_string()),
+		icon: latest::ChatIconChange::Set(latest::ImageSource::Bulletin(
+			crate::BulletinCid::from([7; 32]).to_string(),
+		)),
 		placeholder: None,
 	};
 	let preview = latest::ChatRoomPreview {

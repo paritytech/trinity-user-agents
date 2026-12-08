@@ -8,7 +8,7 @@
 use futures::StreamExt;
 use tracing::{instrument, warn};
 use truapi::{
-	CallContext, CallError, Subscription,
+	CallContext, CallError, ProductId, Subscription,
 	api::Chat,
 	latest,
 	versioned::{
@@ -31,16 +31,17 @@ use truapi::{
 
 use crate::{
 	platform::{
-		ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, normalize_chat_identifier,
-		validate_chat_custom_type, validate_chat_feed_update, validate_chat_icon,
-		validate_chat_message_content, validate_chat_name, validate_chat_resource,
+		ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, check_chat_identifier,
+		legacy_chat_room_icon, normalize_chat_identifier, validate_chat_custom_type,
+		validate_chat_feed_update, validate_chat_icon, validate_chat_image,
+		validate_chat_message_content, validate_chat_name, validate_chat_name_as_written,
 		validate_chat_room_metadata, validate_chat_room_preview,
 	},
-	runtime::{AccountHolder, ProductRuntimeHost, versioning::version},
+	runtime::{
+		AccountHolder, ProductRuntimeHost,
+		versioning::{self, version},
+	},
 };
-
-/// The participant id of the host's user, which a product cannot write as.
-const USER_PARTICIPANT_ID: &str = "user";
 
 /// The fields that a product makes valid when it sends less content.
 /// `MessageTooLarge` names no field, so it can describe only these. `payload`
@@ -55,26 +56,10 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		_cx: &CallContext,
 		request: HostChatCreateRoomRequest,
 	) -> Result<HostChatCreateRoomResponse, CallError<HostChatCreateRoomError>> {
-		// A v0.1 product names the room with its own `roomId` in every later
-		// call, and its answer carries no other id. So its room keeps that id.
-		// Only a v0.2 request gets the id that the host derives.
-		let product_names_room = matches!(request, HostChatCreateRoomRequest::V1(_));
-		version(request)
-			.exec(|mut request| async move {
+		versioning::version_into(request)
+			.exec(|request: RoomCreation| async move {
 				let platform = self.connection.chat_platform()?;
-				let field = if product_names_room { "roomId" } else { "roomIdSource" };
-				request.room_id_source = normalize_chat_identifier(field, &request.room_id_source)?;
-				request.name = validate_chat_name("name", &request.name)?;
-				// RFC 0002 makes the icon of a v0.2 room a resource. A v0.1
-				// product keeps the icon rules it was built against.
-				let validate_icon =
-					if product_names_room { validate_chat_icon } else { validate_chat_resource };
-				request.icon = validate_icon("icon", &request.icon)?;
-				let room_id = if product_names_room {
-					request.room_id_source.clone()
-				} else {
-					self.connection.product.product_id.chat_room_id(&request.room_id_source)
-				};
+				let (room_id, request) = request.screen(&self.connection.product.product_id)?;
 				let status = platform
 					.create_chat_room(&self.connection.product, room_id.clone(), request)
 					.await
@@ -251,8 +236,11 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				request.preview = validate_chat_room_preview(request.preview)?;
-				if preview_has_host_drawn_body(&request.preview) {
+				let hop_nodes = self.connection.services.stack().hop_nodes();
+				request.preview = validate_chat_room_preview(request.preview, hop_nodes)?;
+				// The core does not serve these bodies yet: a product could
+				// show a payment or a call that did not happen.
+				if request.preview.has_host_drawn_body() {
 					return Err(CallError::Unsupported);
 				}
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
@@ -272,7 +260,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				};
 				// In a room that the host stores, the host shows the messages and
 				// reactions of the user from its own store.
-				if !config.product_source && preview_shows_the_user(&request.preview) {
+				if !config.product_source && request.preview.shows_the_user() {
 					return Err(CallError::Domain(latest::HostChatSetRoomPreviewError::NotOwner));
 				}
 				room_change(platform.set_chat_room_preview(&self.connection.product, request).await)
@@ -317,8 +305,11 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 		version(request)
 			.exec(|mut request| async move {
 				let platform = self.connection.chat_platform()?;
-				request.update = validate_chat_feed_update(request.update)?;
-				if feed_has_host_drawn_body(&request.update) {
+				let hop_nodes = self.connection.services.stack().hop_nodes();
+				request.update = validate_chat_feed_update(request.update, hop_nodes)?;
+				// The core does not serve these bodies yet: a product could
+				// show a payment or a call that did not happen.
+				if request.update.has_host_drawn_body() {
 					return Err(CallError::Unsupported);
 				}
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
@@ -336,7 +327,7 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				// In a room that the host stores, the user writes and reacts
 				// only through the host. A product cannot write or react as the
 				// user.
-				if persist && names_the_user(&request.update) {
+				if persist && request.update.names_the_user() {
 					return Err(CallError::Domain(latest::HostChatUpdateFeedError::NotOwner));
 				}
 				room_change(
@@ -347,82 +338,61 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 	}
 }
 
-/// Whether `body` is a contact event, a call or a payment. The host draws these
-/// with its own strings, and the core does not serve them yet: a product could
-/// show a payment or a call that did not happen.
-fn is_host_drawn(body: &latest::ChatMessageBody) -> bool {
-	matches!(
-		body,
-		latest::ChatMessageBody::Event(_) |
-			latest::ChatMessageBody::Call(_) |
-			latest::ChatMessageBody::Payment(_)
-	)
+/// A `create_room` request, with the rules of the version that sent it.
+///
+/// A v0.1 product names its room with its own `roomId` in every later call,
+/// and its answer carries no other id, so its room keeps that id. Its screen
+/// rewrites the id and the name, and takes the icon as text. A v0.2 room gets
+/// the id that the host derives from its source. Its source is refused instead
+/// of rewritten, and its name keeps its characters as written.
+enum RoomCreation {
+	/// A v0.1 request, whose product names the room.
+	ProductNamed { room_id: String, name: String, icon: String },
+	/// A v0.2 request, whose room the host names.
+	HostNamed(latest::HostChatCreateRoomRequest),
 }
 
-/// Whether `update` carries a body that the host draws itself: in the message,
-/// in the message that a reply quotes, or in an edit.
-fn feed_has_host_drawn_body(update: &latest::ChatFeedUpdate) -> bool {
-	match update {
-		latest::ChatFeedUpdate::New(message) | latest::ChatFeedUpdate::Replaced(message) => {
-			let quoted = message.reply.as_ref().and_then(|reply| reply.preview.as_ref());
-			is_host_drawn(&message.body) ||
-				quoted.is_some_and(|preview| is_host_drawn(&preview.body))
-		},
-		latest::ChatFeedUpdate::Edited { body, .. } => is_host_drawn(body),
-		latest::ChatFeedUpdate::ReactionPlaced { .. } |
-		latest::ChatFeedUpdate::ReactionRemoved { .. } |
-		latest::ChatFeedUpdate::StatusChanged { .. } |
-		latest::ChatFeedUpdate::Deleted { .. } => false,
+impl From<HostChatCreateRoomRequest> for RoomCreation {
+	fn from(request: HostChatCreateRoomRequest) -> Self {
+		match request {
+			HostChatCreateRoomRequest::V1(request) => Self::ProductNamed {
+				room_id: request.room_id,
+				name: request.name,
+				icon: request.icon,
+			},
+			HostChatCreateRoomRequest::V2(request) => Self::HostNamed(request),
+		}
 	}
 }
 
-/// Whether `preview` shows a body that the host draws itself.
-fn preview_has_host_drawn_body(preview: &latest::ChatRoomPreview) -> bool {
-	let host_drawn = |message: &latest::ChatPreviewMessage| is_host_drawn(&message.body);
-	let reacted_to = preview.last_reaction.as_ref().and_then(|reaction| reaction.message.as_ref());
-	preview.last_message.as_ref().is_some_and(host_drawn) || reacted_to.is_some_and(host_drawn)
-}
-
-/// Whether `update` names the host's user as the author of a message, of the
-/// message that a reply quotes, of a reaction, or of a reaction that a
-/// message's summaries count.
-fn names_the_user(update: &latest::ChatFeedUpdate) -> bool {
-	match update {
-		latest::ChatFeedUpdate::New(message) | latest::ChatFeedUpdate::Replaced(message) => {
-			shows_the_user(message)
-		},
-		latest::ChatFeedUpdate::ReactionPlaced { participant_id, .. } |
-		latest::ChatFeedUpdate::ReactionRemoved { participant_id, .. } => {
-			participant_id == USER_PARTICIPANT_ID
-		},
-		latest::ChatFeedUpdate::Edited { .. } |
-		latest::ChatFeedUpdate::StatusChanged { .. } |
-		latest::ChatFeedUpdate::Deleted { .. } => false,
+impl RoomCreation {
+	/// Screen the request, and answer the id of its room with the request
+	/// that the host receives.
+	fn screen(
+		self,
+		product_id: &ProductId,
+	) -> Result<(String, latest::HostChatCreateRoomRequest), ChatFieldError> {
+		match self {
+			Self::ProductNamed { room_id, name, icon } => {
+				let room_id = normalize_chat_identifier("roomId", &room_id)?;
+				let request = latest::HostChatCreateRoomRequest {
+					room_id_source: room_id.clone(),
+					name: validate_chat_name("name", &name)?,
+					icon: legacy_chat_room_icon(&icon)?,
+					config: latest::ChatRoomConfig::default(),
+				};
+				Ok((room_id, request))
+			},
+			Self::HostNamed(mut request) => {
+				request.room_id_source =
+					check_chat_identifier("roomIdSource", &request.room_id_source)?;
+				request.name = validate_chat_name_as_written("name", &request.name)?;
+				request.icon =
+					request.icon.map(|icon| validate_chat_image("icon", icon)).transpose()?;
+				Ok((product_id.chat_room_id(&request.room_id_source), request))
+			},
+		}
 	}
-}
-
-/// Whether the host's user wrote `message` or the message that it quotes, or
-/// reacted to it as its reaction summaries say.
-fn shows_the_user(message: &latest::ChatMessage) -> bool {
-	let quotes_the_user = message
-		.reply
-		.as_ref()
-		.and_then(|reply| reply.preview.as_ref())
-		.is_some_and(|preview| preview.origin.participant_id == USER_PARTICIPANT_ID);
-	let user_reacted = message.reactions.iter().any(|reaction| reaction.reacted_by_user);
-	message.origin.participant_id == USER_PARTICIPANT_ID || quotes_the_user || user_reacted
-}
-
-/// Whether `preview` shows a message or a reaction of the host's user.
-fn preview_shows_the_user(preview: &latest::ChatRoomPreview) -> bool {
-	let by_user =
-		|message: &latest::ChatPreviewMessage| message.origin.participant_id == USER_PARTICIPANT_ID;
-	let last_message = preview.last_message.as_ref().is_some_and(by_user);
-	let last_reaction = preview
-		.last_reaction
-		.as_ref()
-		.is_some_and(|reaction| reaction.by_user || reaction.message.as_ref().is_some_and(by_user));
-	last_message || last_reaction
 }
 
 /// Report a host failure of a room-changing call.
@@ -516,13 +486,14 @@ impl From<ChatFieldError> for CallError<latest::HostChatUpdateFeedError> {
 }
 
 impl<H: AccountHolder> ProductRuntimeHost<H> {
-	/// The normalized id of a room that a call changes, and how the product
-	/// takes part in it.
+	/// The id of a room that a Chat Extension v2 call changes, and how the
+	/// product takes part in it.
 	///
-	/// The id gets the normalization of `create_room`, so each spelling of a
-	/// room id finds the stored room. The core reads the room from the host
-	/// once for each call, so every host answers a room the product never
-	/// created, or joined only as a bot, the same way.
+	/// The id is checked, not rewritten: a v0.2 product names a room exactly
+	/// as `create_room` answered it, so an id with surrounding whitespace or
+	/// not in NFC is refused. The core reads the room from the host once for
+	/// each call, so every host answers a room the product never created, or
+	/// joined only as a bot, the same way.
 	async fn room<E>(
 		&self,
 		platform: &dyn ChatPlatform,
@@ -531,7 +502,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 	where
 		CallError<E>: From<ChatFieldError>,
 	{
-		let room_id = normalize_chat_identifier("roomId", room_id)?;
+		let room_id = check_chat_identifier("roomId", room_id)?;
 		let room = platform
 			.chat_room(&self.connection.product, room_id.clone())
 			.await

@@ -7,7 +7,7 @@ use truapi::latest::{NftPurseReceiveKey, X25519PublicKey};
 use super::*;
 use crate::{
 	host_logic::x25519_seal::X25519Keypair,
-	nft::{HeldItem, ItemRefusal, PageRequest},
+	nft::{ItemRefusal, PageRequest, unmoved_holding},
 	nft_purse::test_purses,
 	store::open_temporary_core_db,
 };
@@ -24,9 +24,8 @@ fn purses_holding(count: u32) -> (TempDir, NftPurses, Vec<ItemKey>) {
 	block_on(purses.create_purse(&creator("tickets.dot"), "Tickets".to_owned())).unwrap();
 	let count = NonZeroU32::new(count).unwrap();
 	let keys = block_on(purses.ledger.allocate_items(FROM, count)).unwrap();
-	let holding = |(index, key): (usize, &ItemKey)| {
-		(*key, Some(HeldItem { collection: 1, item: 1, instance: 100 + index as u64 }))
-	};
+	let holding =
+		|(index, key): (usize, &ItemKey)| (*key, Some(unmoved_holding(100 + index as u64)));
 	block_on(purses.ledger.record_holdings(keys.iter().enumerate().map(holding).collect()))
 		.unwrap();
 	(dir, purses, keys)
@@ -70,7 +69,7 @@ fn resealed(cheque: NftPurseCheque, recipient: &X25519Keypair, plaintext: &[u8])
 }
 
 fn available_keys(purses: &NftPurses) -> Vec<ItemKey> {
-	let page = PageRequest { index: 0, size: NonZeroU32::new(100).unwrap() };
+	let page = PageRequest { index: 0, size: const { NonZeroU32::new(100).unwrap() } };
 	block_on(purses.ledger.available_items(FROM, page)).unwrap().items
 }
 
@@ -161,7 +160,7 @@ fn a_cheque_id_is_unique_per_creating_product() {
 	let again = create_test_cheque(&purses, "tickets.dot", &to, &keys[1..2]);
 	let other_product = create_test_cheque(&purses, "other.dot", &to, &keys[2..]);
 
-	assert!(matches!(again, Err(HandoffError::TagInUse(_))));
+	std::assert_matches!(again, Err(HandoffError::TagInUse(_)));
 	assert!(other_product.is_ok());
 }
 
@@ -177,7 +176,7 @@ fn a_cheque_to_a_low_order_key_is_refused_and_spends_nothing() {
 
 	let refused = create_test_cheque(&purses, "tickets.dot", &to, &keys);
 
-	assert!(matches!(refused, Err(HandoffError::Seal(SealError::LowOrderKey(_)))));
+	std::assert_matches!(refused, Err(HandoffError::Seal(SealError::LowOrderKey(_))));
 	assert_eq!(available_keys(&purses), keys);
 }
 
@@ -193,8 +192,8 @@ fn an_item_in_a_cheque_cannot_go_into_another() {
 
 	let refused = create_test_cheque(&purses, "tickets.dot", &second, &keys);
 
-	assert!(
-		matches!(refused, Err(HandoffError::Item(ItemRefusal::Unavailable(key))) if key == keys[0])
+	std::assert_matches!(
+		refused, Err(HandoffError::Item(ItemRefusal::Unavailable(key))) if key == keys[0]
 	);
 }
 
@@ -376,6 +375,6 @@ fn a_refused_cheque_is_not_listed() {
 		&keys[1..],
 	);
 
-	assert!(matches!(reused_id, Err(HandoffError::TagInUse(_))));
+	std::assert_matches!(reused_id, Err(HandoffError::TagInUse(_)));
 	assert_eq!(listed_cheque_ids(&purses, "tickets.dot"), vec![cheque.id]);
 }

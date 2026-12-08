@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.ChatFeedUpdate
+import uniffi.truapi.ChatIconChange
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.ChatRoom
@@ -19,6 +20,7 @@ import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.ChatRoomState
 import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostRejection
+import uniffi.truapi.ImageSource
 
 // The iOS package tests the same defaults, so both hosts serve a host that has
 // not implemented the Chat Extension v2 requests alike.
@@ -30,12 +32,26 @@ class ChatHostBridgeDefaultsTest {
     fun `the defaults accept the configuration of a new room`() = runBlocking<Unit> {
         val bridge = FirstVersionChatHostBridge()
 
-        val status = bridge.createRoom("room", "Room", "", HOST_DEFAULT_CHAT_ROOM_CONFIG)
+        val status = bridge.createRoom("room", "Room", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
         assertEquals(ChatRoomRegistrationStatus.NEW, status)
         assertEquals(listOf("room"), bridge.createdRooms)
         assertEquals(ChatRoomState.Hosted(HOST_DEFAULT_CHAT_ROOM_CONFIG), bridge.room("room"))
         assertEquals(ChatRoomState.Unknown, bridge.room("other"))
+    }
+
+    // A host of the first chat version takes the icon as text, so the default
+    // hands it the inline image as the `data:` URL that a first-SDK product
+    // sent, and no icon as empty text.
+    @Test
+    fun `the defaults hand a first-version host the icon as text`() = runBlocking<Unit> {
+        val bridge = FirstVersionChatHostBridge()
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+
+        bridge.createRoom("lobby", "Lobby", ImageSource.Inline(png), HOST_DEFAULT_CHAT_ROOM_CONFIG)
+        bridge.createRoom("plain", "Plain", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
+
+        assertEquals(listOf("data:image/png;base64,iVBORw0KGgo=", ""), bridge.createdIcons)
     }
 
     // The core refuses a change to a room that the product reaches as a bot,
@@ -59,11 +75,12 @@ class ChatHostBridgeDefaultsTest {
         val bridge = FirstVersionChatHostBridge()
         val sourced = ChatRoomConfig(productSource = true, reactionDetails = false)
 
-        val refusal = runCatching { bridge.createRoom("room", "Room", "", sourced) }.exceptionOrNull()
+        val refusal = runCatching { bridge.createRoom("room", "Room", null, sourced) }.exceptionOrNull()
 
         assertTrue("$refusal", refusal is HostChatCreateRoomException.UnsupportedConfig)
         assertEquals(emptyList<String>(), bridge.createdRooms)
-        val metadata = ChatRoomMetadata(name = "Room", description = null, icon = null, placeholder = null)
+        val metadata =
+            ChatRoomMetadata(name = "Room", description = null, icon = ChatIconChange.Keep, placeholder = null)
         val preview = ChatRoomPreview(
             timestamp = null,
             badge = null,
@@ -94,7 +111,7 @@ class ChatHostBridgeDefaultsTest {
         val bridge: ChatHostBridge = declaring
         val sourced = ChatRoomConfig(productSource = true, reactionDetails = false)
 
-        val status = bridge.createRoom("room", "Room", "", sourced)
+        val status = bridge.createRoom("room", "Room", null, sourced)
 
         assertEquals(ChatRoomRegistrationStatus.NEW, status)
         assertEquals(mapOf("room" to sourced), declaring.configs)
@@ -110,13 +127,13 @@ class ChatHostBridgeDefaultsTest {
         val declaring = DeclaringChatHostBridge()
         val bridge: ChatHostBridge = declaring
 
-        val status = bridge.createRoom("room", "Room", "", HOST_DEFAULT_CHAT_ROOM_CONFIG)
+        val status = bridge.createRoom("room", "Room", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
         assertEquals(ChatRoomRegistrationStatus.NEW, status)
         assertEquals(mapOf("room" to HOST_DEFAULT_CHAT_ROOM_CONFIG), declaring.configs)
         val roomless: ChatHostBridge = RoomlessChatHostBridge()
         val refusal = runCatching {
-            roomless.createRoom("room", "Room", "", HOST_DEFAULT_CHAT_ROOM_CONFIG)
+            roomless.createRoom("room", "Room", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
         }.exceptionOrNull()
         assertTrue("$refusal", refusal is HostRejection)
     }
@@ -130,7 +147,7 @@ private class DeclaringChatHostBridge : ChatHostBridge {
     override suspend fun createRoom(
         roomId: String,
         name: String,
-        icon: String,
+        icon: ImageSource?,
         config: ChatRoomConfig,
     ): ChatRoomRegistrationStatus {
         configs[roomId] = config
@@ -152,10 +169,12 @@ private class DeclaringChatHostBridge : ChatHostBridge {
 // A host that implements only the requests of the first chat version.
 private class FirstVersionChatHostBridge : ChatHostBridge {
     val createdRooms = mutableListOf<String>()
+    val createdIcons = mutableListOf<String>()
     val botRooms = mutableListOf<String>()
 
     override suspend fun createRoom(roomId: String, name: String, icon: String): ChatRoomRegistrationStatus {
         createdRooms += roomId
+        createdIcons += icon
         return ChatRoomRegistrationStatus.NEW
     }
 

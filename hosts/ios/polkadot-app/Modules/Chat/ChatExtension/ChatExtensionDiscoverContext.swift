@@ -33,7 +33,7 @@ protocol ChatExtensionDiscoverContextProtocol: ChatProductRoomDeclaring {
         roomId: String,
         name: String?,
         icon: String?
-    ) async throws -> CreateRoomStatus
+    ) async throws -> Chat.RoomCreationStatus
 
     func setRoomFooter(
         for chatBot: ChatExtensionBotProtocol,
@@ -59,7 +59,7 @@ protocol ChatExtensionDiscoverContextProtocol: ChatProductRoomDeclaring {
 
     func subscribeRooms(
         for chatBot: ChatExtensionBotProtocol
-    ) async -> AnyAsyncSequence<[RoomInfo]>
+    ) async -> AnyAsyncSequence<[Chat.RoomMetadata]>
 
     func setWelcomeMessages(
         from chatBot: ChatExtensionBotProtocol,
@@ -350,7 +350,7 @@ extension ChatExtensionDiscoverContext: ChatExtensionDiscoverContextProtocol {
         roomId: String,
         name: String?,
         icon: String?
-    ) async throws -> CreateRoomStatus {
+    ) async throws -> Chat.RoomCreationStatus {
         let chatId = Chat.Id.chatExtension(chatBot.identifier, roomId: roomId)
 
         let existingChat = try await chatRepository
@@ -432,21 +432,11 @@ extension ChatExtensionDiscoverContext: ChatExtensionDiscoverContextProtocol {
 
     func subscribeRooms(
         for chatBot: ChatExtensionBotProtocol
-    ) async -> AnyAsyncSequence<[RoomInfo]> {
+    ) async -> AnyAsyncSequence<[Chat.RoomMetadata]> {
         let predicate = NSPredicate.roomChatsForExtension(chatBot.identifier)
         return chatsProviderFactory
             .subscribeChatsWithPredicate(predicate)
-            .map { chats -> [RoomInfo] in
-                chats.compactMap { chat in
-                    guard let metadata = chat.roomMetadata else { return nil }
-                    return RoomInfo(
-                        roomId: metadata.chatRelativeId,
-                        name: metadata.name,
-                        icon: metadata.icon,
-                        participation: .roomHost
-                    )
-                }
-            }
+            .map { chats in chats.compactMap(\.roomMetadata) }
             .eraseToAnyAsyncSequence()
     }
 

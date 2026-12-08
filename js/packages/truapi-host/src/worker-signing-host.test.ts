@@ -131,7 +131,6 @@ suite("worker serving a signing host", () => {
       const created = await client.chat.createRoom({
         roomIdSource: "lobby",
         name: "Lobby",
-        icon: "",
         config: {
           productSource: false,
           reactionDetails: false,
@@ -165,7 +164,6 @@ suite("worker serving a signing host", () => {
         const created = await client.chat.createRoom({
           roomIdSource: `feed-${productSource}`,
           name: "Feed",
-          icon: "",
           config: { productSource, reactionDetails: false },
         });
         const { roomId } = created._unsafeUnwrap();
@@ -206,7 +204,6 @@ suite("worker serving a signing host", () => {
         client.chat.createRoom({
           roomIdSource: "preview",
           name: "Preview",
-          icon: "",
           config: { productSource, reactionDetails: false },
         });
       const preview = {

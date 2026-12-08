@@ -28,24 +28,14 @@ struct RustChatExecutionBridgeRoomTests {
         #expect(try await bridge.room(roomId: "gone") == .unknown)
     }
 
-    /// The core refuses a change to a room that the product reaches as a bot with `NotRoomHost`. A bot room has no
-    /// configuration, so the bridge answers `.bot` without reading one, also when the store keeps none for it.
-    @Test func aBotRoomIsABotRoom() async throws {
-        let bridge = await makeBridge()
-        api.roomsToReturn = [RoomInfo(roomId: "lobby", name: nil, icon: nil, participation: .bot)]
-        api.unknownRooms = ["lobby"]
-
-        #expect(try await bridge.room(roomId: "lobby") == .bot)
-    }
-
     /// The configuration arrives with the room, in one call, so the room never has a configuration that the
     /// product did not declare.
     @Test func aConfigurationReachesTheStoreWithItsRoom() async throws {
         let bridge = await makeBridge()
 
-        _ = try await bridge.createRoom(roomId: "r", name: "Lobby", icon: "", config: wireConfig)
+        _ = try await bridge.createRoom(roomId: "r", name: "Lobby", icon: nil, config: wireConfig)
 
-        #expect(api.createdRooms.map(\.roomId) == ["r"])
+        #expect(api.createdRooms.map(\.chatRelativeId) == ["r"])
         #expect(api.roomConfigs.map(\.roomId) == ["r"])
         #expect(api.roomConfigs.map(\.config) == [config])
     }
@@ -54,32 +44,32 @@ struct RustChatExecutionBridgeRoomTests {
     @Test func aRoomCreatedWithoutAConfigurationKeepsTheDefault() async throws {
         let bridge = await makeBridge()
 
-        _ = try await bridge.createRoom(roomId: "r", name: "Lobby", icon: "")
+        _ = try await bridge.createRoom(roomId: "r", name: "Lobby", icon: nil, config: .hostDefault)
 
         #expect(api.roomConfigs.map(\.config) == [Chat.RoomConfig.hostDefault])
     }
 
     /// The native chat draws no description, so the host keeps the name, the icon and the placeholder and drops
-    /// the description. No icon keeps the current icon, and an empty icon removes it, as in `createRoom`.
+    /// the description. The room keeps a new icon in the text form of the icon of `createRoom`.
     @Test func metadataKeepsTheNameTheIconAndThePlaceholder() async throws {
         let bridge = await makeBridge()
 
         #expect(try await bridge.setRoomMetadata(
             roomId: "r",
-            metadata: ChatRoomMetadata(name: "Lobby", description: "Weekly game", icon: nil, placeholder: nil)
+            metadata: ChatRoomMetadata(name: "Lobby", description: "Weekly game", icon: .keep, placeholder: nil)
         ) == .applied)
         #expect(try await bridge.setRoomMetadata(
             roomId: "r",
             metadata: ChatRoomMetadata(
                 name: "Plain",
                 description: nil,
-                icon: "data:image/png;base64,iVBO",
+                icon: .set(.inline(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))),
                 placeholder: "No games yet"
             )
         ) == .applied)
         #expect(try await bridge.setRoomMetadata(
             roomId: "r",
-            metadata: ChatRoomMetadata(name: "Bare", description: nil, icon: "", placeholder: nil)
+            metadata: ChatRoomMetadata(name: "Bare", description: nil, icon: .remove, placeholder: nil)
         ) == .applied)
 
         #expect(api.roomMetadata == [
@@ -87,7 +77,7 @@ struct RustChatExecutionBridgeRoomTests {
             .init(
                 roomId: "r",
                 name: "Plain",
-                icon: .replace("data:image/png;base64,iVBO"),
+                icon: .replace("data:image/png;base64,iVBORw0KGgo="),
                 placeholder: "No games yet"
             ),
             .init(roomId: "r", name: "Bare", icon: .replace(nil), placeholder: nil)
@@ -109,7 +99,7 @@ struct RustChatExecutionBridgeRoomTests {
         await #expect(throws: ChatRoomError.self) {
             _ = try await bridge.setRoomMetadata(
                 roomId: "gone",
-                metadata: ChatRoomMetadata(name: "x", description: nil, icon: nil, placeholder: nil)
+                metadata: ChatRoomMetadata(name: "x", description: nil, icon: .keep, placeholder: nil)
             )
         }
         await #expect(throws: ChatRoomError.self) {
@@ -121,7 +111,7 @@ struct RustChatExecutionBridgeRoomTests {
         let bridge = await makeBridge()
 
         await #expect(throws: HostRejection.self) {
-            _ = try await bridge.createRoom(roomId: "", name: "x", icon: "", config: .hostDefault)
+            _ = try await bridge.createRoom(roomId: "", name: "x", icon: nil, config: .hostDefault)
         }
         await #expect(throws: HostRejection.self) {
             _ = try await bridge.setRoomPreview(roomId: "", preview: PreviewCase.all[0].wire)
@@ -234,7 +224,7 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
             testDescription: "image badge",
             wire: ChatRoomPreview(
                 timestamp: nil,
-                badge: .image(icon: "https://example.com/badge.png"),
+                badge: .image(icon: .bulletin("bafkreiexamplecid")),
                 lastMessage: nil,
                 lastReaction: nil,
                 unseenReactions: 0,
@@ -243,7 +233,7 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
             ),
             stored: .init(
                 timestamp: nil,
-                badge: .image("https://example.com/badge.png"),
+                badge: .image("bafkreiexamplecid"),
                 lastMessage: nil,
                 unseenReaction: false,
                 pinned: false,
@@ -289,8 +279,8 @@ private extension RustChatExecutionBridgeRoomTests {
         )
     }
 
-    func roomInfo(_ roomId: String) -> RoomInfo {
-        RoomInfo(roomId: roomId, name: nil, icon: nil, participation: .roomHost)
+    func roomInfo(_ roomId: String) -> Chat.RoomMetadata {
+        Chat.RoomMetadata(chatRelativeId: roomId, name: nil, icon: nil)
     }
 
     func declarations(config: Chat.RoomConfig?) -> Chat.RoomDeclarations {

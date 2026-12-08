@@ -1,6 +1,5 @@
 import Foundation
 import FoundationExt
-import Products
 import TrUAPIHost
 
 /// Per-execution bridge for the native Chat modality: a
@@ -18,17 +17,6 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
     }
 
     func createRoom(roomId: String, name: String, icon: String) async throws -> ChatRoomRegistrationStatus {
-        try await createRoom(roomId: roomId, name: name, icon: icon, config: .hostDefault)
-    }
-
-    /// The room and the configuration that the product declares for it arrive in one call. The room keeps the
-    /// configuration across restarts, also when it exists.
-    func createRoom(
-        roomId: String,
-        name: String,
-        icon: String,
-        config: ChatRoomConfig
-    ) async throws -> ChatRoomRegistrationStatus {
         logger.debug("[truapi:chat-bridge] createRoom \(roomId)")
         // Same validation `postMessage` applies: an empty id names no room, and
         // the chat identifier built from it would be malformed.
@@ -36,16 +24,28 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
             throw HostRejection.Rejected(reason: "a chat room needs an id")
         }
 
-        let result = try await chatMessaging.createRoom(CreateRoomRequest(
+        let status = try await chatMessaging.createRoom(
             roomId: roomId,
             name: name.nilIfEmpty,
             icon: icon.nilIfEmpty
-        ))
-        try await chatMessaging.setRoomConfig(roomId: roomId, config: Chat.RoomConfig(config))
-        return switch result.status {
+        )
+        return switch status {
         case .new: .new
         case .exists: .exists
         }
+    }
+
+    /// The room and the configuration that the product declares for it arrive in one call. The room keeps the
+    /// configuration across restarts, also when it exists.
+    func createRoom(
+        roomId: String,
+        name: String,
+        icon: ImageSource?,
+        config: ChatRoomConfig
+    ) async throws -> ChatRoomRegistrationStatus {
+        let status = try await createRoom(roomId: roomId, name: name, icon: chatRoomIconText(icon: icon))
+        try await chatMessaging.setRoomConfig(roomId: roomId, config: Chat.RoomConfig(config))
+        return status
     }
 
     func registerBot(botId: String, name _: String, icon _: String) async throws -> ChatBotRegistrationStatus {
@@ -65,12 +65,17 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
             throw HostRejection.Rejected(reason: "a chat message needs a room")
         }
 
-        let message: ProductBotMessage =
+        let message: Chat.LocalMessage.Content =
             switch content {
             case let .text(text):
                 .text(text)
             case let .custom(custom):
-                .custom(messageType: custom.messageType, data: custom.payload, alt: alt)
+                .customRendered(Chat.LocalMessage.Content.CustomRenderedData(
+                    decoderId: MessageDecoderIdentifier.product.rawValue,
+                    data: custom.payload,
+                    identifier: custom.messageType,
+                    alt: alt
+                ))
             case .richText,
                  .actions,
                  .file,
@@ -127,8 +132,13 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
 
     func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
         logger.debug("[truapi:chat-bridge] setRoomMetadata \(roomId)")
-        // An empty icon removes the icon, as in `createRoom`.
-        let icon: Chat.RoomIconChange = metadata.icon.map { .replace($0.nilIfEmpty) } ?? .keep
+        // The room keeps a new icon in the text form of the icon of `createRoom`.
+        let icon: Chat.RoomIconChange =
+            switch metadata.icon {
+            case .keep: .keep
+            case .remove: .replace(nil)
+            case let .set(source): .replace(chatRoomIconText(icon: source).nilIfEmpty)
+            }
         try await chatMessaging.setRoomMetadata(
             roomId: requireRoomId(roomId),
             name: metadata.name,
@@ -154,14 +164,10 @@ private extension RustChatExecutionBridge {
     }
 }
 
-extension RoomInfo {
+extension Chat.RoomMetadata {
+    /// The host only lists rooms it hosts for the product, never ones the product joined as a bot.
     func toChatRoom() -> ChatRoom {
-        let participatingAs: ChatRoomParticipation =
-            switch participation {
-            case .roomHost: .roomHost
-            case .bot: .bot
-            }
-        return ChatRoom(roomId: roomId, participatingAs: participatingAs)
+        ChatRoom(roomId: chatRelativeId, participatingAs: .roomHost)
     }
 }
 

@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-	logging::{HOST_SINK_DETAIL_MAX_CHARS, truncate_to_chars},
+	logging::CoreEvent,
 	markers,
 	platform::{
 		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
@@ -53,7 +53,7 @@ use super::{
 		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig,
 	},
-	errors::{HostRejection, NativeCoreDatabaseError},
+	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
 	platform::{
@@ -240,8 +240,8 @@ impl NativeTrUApiHostRuntime {
 			runtime,
 			events,
 			spawner,
-			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |marker, detail| {
-				forward_bridge_line(callbacks.as_ref(), marker, detail);
+			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |event| {
+				forward_bridge_event(callbacks.as_ref(), event);
 			}))),
 			worker_executions: Mutex::new(HashMap::new()),
 			top_up: OnceLock::new(),
@@ -716,12 +716,6 @@ impl NativeTrUApiHostRuntime {
 		self.stack_refresh.refresh_now();
 	}
 
-	/// Tell the core the host's contacts changed. Call it whenever a contact
-	/// is removed or blocked, so a handle the core cached stops resolving.
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
-	}
-
 	/// Open a connection-scoped execution with immutable trusted context.
 	/// `chat_callbacks` installs the host's Chat adapter; hosts without the
 	/// Chat modality pass `None`. `game_callbacks` does the same for game
@@ -1041,6 +1035,17 @@ impl NativeTrUApiHostRuntime {
 	/// checked against its CID and the image policy. Dropping the future stops the load.
 	pub async fn load_image(&self, reference: ImageReference) -> Result<LoadedImage, ImageError> {
 		self.runtime.load_image(reference).await
+	}
+
+	/// Keeps `text` on the device as a material and returns its ID, for
+	/// resolutions started afterwards to draw without Bulletin. Keep before
+	/// anything resolves the material: a resolution that is already waiting on
+	/// Bulletin for it keeps waiting, and does not get the kept text. Refused
+	/// with its reason when the core cannot read it, and as unsupported when the
+	/// host draws no materials or before the core services start over a core
+	/// database.
+	pub async fn keep_material(&self, text: Vec<u8>) -> Result<Bytes32, NativeKeepMaterialError> {
+		Ok(self.runtime.keep_material(text).await?)
 	}
 
 	/// Follow the resolved materials of `tree` in `context`, a saved face or a preview:
@@ -1510,18 +1515,17 @@ impl NativeProductExecution {
 /// Hands one bridge line to `callbacks`, if the table lists its marker.
 ///
 /// The bridge raises its markers straight at the host rather than through the
-/// tracing layer, so the table check and the detail cap the layer applies are
-/// applied here instead. Both bridge loggers route through this, the listener's
-/// and each execution's. An unlisted marker is dropped, because nothing
-/// downstream knows what its detail carries.
-pub(crate) fn forward_bridge_line(callbacks: &dyn HostCallbacks, marker: &str, detail: &str) {
-	if markers::class_of(marker).is_none() {
+/// global sink, so the table check the sink applies is applied here instead.
+/// Both bridge loggers route through this, the listener's and each
+/// execution's, which is what keeps a connection's events going to the
+/// execution that opened it. An unlisted marker is dropped, because nothing
+/// downstream knows what it carries.
+pub(crate) fn forward_bridge_event(callbacks: &dyn HostCallbacks, event: CoreEvent) {
+	let marker = event.marker();
+	if markers::class_of(marker.target).is_none() {
 		return;
 	}
-	callbacks.on_core_log(
-		marker.to_string(),
-		truncate_to_chars(detail, HOST_SINK_DETAIL_MAX_CHARS).to_string(),
-	);
+	callbacks.on_core_event(marker.target.to_string(), event.attributes().to_vec());
 }
 
 #[uniffi::export]
@@ -1538,8 +1542,8 @@ impl NativeProductExecution {
 		}
 		let logger: BridgeLogger = {
 			let callbacks = self.callbacks.clone();
-			Arc::new(move |marker: &str, detail: &str| {
-				forward_bridge_line(callbacks.as_ref(), marker, detail);
+			Arc::new(move |event: CoreEvent| {
+				forward_bridge_event(callbacks.as_ref(), event);
 			})
 		};
 		let runtime = self.runtime.clone();

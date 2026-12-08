@@ -281,11 +281,11 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// room that the product does not host: a room of another product with the
     /// same id, or a room that the product takes part in as a bot.
     ///
-    /// The icon is empty, the CID of a Bulletin preimage, an `https` URL, or a
-    /// `data:` URL with an image type. Only a product built against the earlier
-    /// client sends an `https` URL, and the core has not checked the payload of
-    /// its `data:` URL. The `data:` URL of any other product has a Base64
-    /// payload that the core decoded.
+    /// The icon is the text form of the room icon: empty for no icon, a
+    /// `data:` URL with a Base64 PNG, JPEG or WebP payload, or the CID of a
+    /// Bulletin preimage. ``chatRoomIconText(icon:)`` makes it from the
+    /// ``ImageSource`` of ``createRoom(roomId:name:icon:config:)``; an archive
+    /// icon has no text form, so it is empty here.
     ///
     /// The default ``createRoom(roomId:name:icon:config:)`` calls it for a
     /// room with ``ChatRoomConfig/hostDefault``, so a host that keeps only the
@@ -300,11 +300,15 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// and for a room that exists. A change of `productSource` discards the
     /// stored messages or the cached pages of the room, and its preview.
     ///
+    /// `icon` is an image that the core accepted, or `nil` for no icon. The
+    /// icon of a product built against the earlier client is an inline PNG,
+    /// JPEG or WebP image or `nil`.
+    ///
     /// Throw ``HostChatCreateRoomError/UnsupportedConfig`` for a configuration
     /// the host cannot keep, before it creates or changes anything. The
     /// default keeps only ``ChatRoomConfig/hostDefault``. A host that keeps
     /// other configurations also overrides ``room(roomId:)`` to answer them.
-    func createRoom(roomId: String, name: String, icon: String, config: ChatRoomConfig) async throws
+    func createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) async throws
         -> ChatRoomRegistrationStatus
 
     /// Register or resolve a native product Chat bot. The core has bounded and
@@ -354,8 +358,8 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     func room(roomId: String) async throws -> ChatRoomState
 
     /// Replace the name, description, icon and empty-room text of a room, and
-    /// answer ``ChatRoomChangeOutcome/applied``. An icon of `nil` keeps the
-    /// icon, and an empty icon removes it. The default answers
+    /// answer ``ChatRoomChangeOutcome/applied``. The icon change keeps,
+    /// removes or replaces the icon. The default answers
     /// ``ChatRoomChangeOutcome/unsupported``.
     func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome
 
@@ -395,11 +399,11 @@ public extension ChatHostBridge {
     func createRoom(
         roomId: String,
         name: String,
-        icon: String,
+        icon: ImageSource?,
         config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
         guard config == .hostDefault else { throw HostChatCreateRoomError.UnsupportedConfig }
-        return try await createRoom(roomId: roomId, name: name, icon: icon)
+        return try await createRoom(roomId: roomId, name: name, icon: chatRoomIconText(icon: icon))
     }
 
     func room(roomId: String) async throws -> ChatRoomState {
@@ -450,20 +454,22 @@ public extension ChatRoomConfig {
 /// implementations must be safe to enter concurrently.
 ///
 /// The host holds one reminder per product: a schedule replaces the reminder
-/// the same product already holds. The core asks for no per-product consent;
-/// the host asks the OS for what it needs, rings an alarm where the OS allows
-/// one and delivers a notification otherwise, may add the game to the
-/// calendar, keeps the reminder across app kill and reboot, and drops it once
-/// the game starts.
+/// the same product already holds. The core asks for no per-product consent.
+/// On every schedule the host asks the OS for the permission that delivers
+/// the reminder on that device and then for the calendar, adds the game to
+/// the calendar whatever the lead time, keeps the reminder across app kill
+/// and reboot, and drops it once the game starts.
 ///
 /// Both calls throw ``HostRejection`` (or an error conforming to
 /// `LocalizedError`) to decline. A failed schedule reaches the product as a
 /// host failure carrying its reason, a failed cancel as its generic error.
 public protocol GameHostBridge: AnyObject, Sendable {
     /// Hold `startsAt` (Unix milliseconds, UTC) as this product's reminder,
-    /// replacing any it holds. Throw when the OS allows neither alarms nor
-    /// notifications.
-    func scheduleReminder(startsAt: UInt64) async throws
+    /// replacing any it holds, and return what the OS said about each
+    /// permission the host consulted. When the OS refuses the calendar or the
+    /// permission that delivers the reminder, drop the reminder this product
+    /// held and throw.
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse
 
     /// Drop this product's reminder. Dropping none succeeds.
     func cancelReminder() async throws
@@ -477,18 +483,11 @@ public protocol GameHostBridge: AnyObject, Sendable {
 /// and not to any one product. A runtime without one answers `contacts.pick`
 /// with `Unsupported`.
 ///
-/// No account reaches a product, and the accounts on the list never reach the
-/// core: it asks only about the handles a transaction names, and the picker
-/// returns the one person the user chose. Usernames reach the core only through
-/// ``contactUsernames(productId:)``, for the game product. Omit the
-/// contacts the user has blocked, from all three.
+/// No account reaches a product: the picker returns the one person the user
+/// chose. Usernames reach the core only through
+/// ``contactUsernames(productId:)``, for the game product. Omit the contacts
+/// the user has blocked, from both.
 public protocol ContactsHostBridge: AnyObject, Sendable {
-    /// Resolve `lookup.handles` to contacts: one entry per handle, in order,
-    /// `nil` where none matches. A contact's handle is BLAKE2b-256 keyed with
-    /// `lookup.handleKey` over its 32-byte account. Called inline, so answer
-    /// from what is already in hand.
-    func contacts(lookup: HostContactLookup) throws -> HostContactMatches
-
     /// Present the picker on behalf of `productId` and report what the user
     /// did. With no contacts, answer `.noContacts` instead of drawing an empty
     /// overlay.
@@ -717,7 +716,7 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
     func createRoom(
         roomId: String,
         name: String,
-        icon: String,
+        icon: ImageSource?,
         config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
         try await withRoomRejection {
@@ -802,7 +801,7 @@ private final class GameCallbackAdapter: NativeGameCallbacks, @unchecked Sendabl
         self.bridge = bridge
     }
 
-    func scheduleReminder(startsAt: UInt64) async throws {
+    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
         try await withHostRejection { try await bridge.scheduleReminder(startsAt: startsAt) }
     }
 
@@ -818,10 +817,6 @@ private final class ContactsCallbackAdapter: NativeContactsCallbacks, @unchecked
 
     init(bridge: ContactsHostBridge) {
         self.bridge = bridge
-    }
-
-    func contacts(lookup: HostContactLookup) throws -> HostContactMatches {
-        try withHostRejection { try bridge.contacts(lookup: lookup) }
     }
 
     func pickContact(productId: ProductId) async throws -> HostContactPick {
@@ -1316,13 +1311,6 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         return inner.setScannerCallbacks(callbacks: adapter)
     }
 
-    /// Tell the core the host's contacts changed. Call it whenever a contact
-    /// is removed or blocked, so a contact handle the core cached stops
-    /// resolving.
-    public func notifyContactsChanged() {
-        inner.notifyContactsChanged()
-    }
-
     /// Install the host's funding overlay, which every funding session is
     /// started from, whoever opened it.
     ///
@@ -1697,6 +1685,14 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         observedStream(PocketCardsStreamObserver.init(continuation:)) { observer in
             inner.observePocketCards(observer: observer)
         }
+    }
+
+    /// Keeps `text` on the device as a material and returns its 32-byte ID, for
+    /// resolutions started afterwards to draw without Bulletin. Keep it before
+    /// anything resolves the material: a resolution already waiting on Bulletin
+    /// for it does not get the kept text. Throws `NativeKeepMaterialError`.
+    public func keepMaterial(text: Data) async throws -> Bytes32 {
+        try await inner.keepMaterial(text: text)
     }
 
     /// The materials of `tree`, a saved face or a preview, in `context`: for each

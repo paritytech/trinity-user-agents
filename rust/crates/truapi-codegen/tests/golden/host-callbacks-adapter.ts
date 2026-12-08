@@ -27,6 +27,7 @@ import {
   HostPocketRemoveCardRequest,
   HostPushNotificationRequest,
   HostPushNotificationResponse,
+  HostRemindNextGameResponse,
   HostScannerScanRequest,
   HostThemeSubscribeItem,
   RemotePermissionRequest,
@@ -39,8 +40,6 @@ import {
   CoreStorageKey,
   DevicePermissionStatus,
   ExtensionVersionMap,
-  HostContactLookup,
-  HostContactMatches,
   HostContactPick,
   HostContactUsernames,
   HostScan,
@@ -98,7 +97,6 @@ export interface RawCallbacks {
     request: Uint8Array,
     persist: boolean,
   ): Promise<Uint8Array>;
-  contacts?(lookup: Uint8Array): Promise<Uint8Array>;
   pickContact?(product: Uint8Array): Promise<Uint8Array>;
   contactUsernames?(product: Uint8Array): Promise<Uint8Array>;
   readCoreStorage(key: Uint8Array): Promise<Uint8Array | null | undefined>;
@@ -106,7 +104,10 @@ export interface RawCallbacks {
   clearCoreStorage(key: Uint8Array): Promise<void>;
   transactionExtensionVersions(): Promise<Uint8Array>;
   featureSupported(request: Uint8Array): Promise<Uint8Array>;
-  scheduleGameReminder?(product: Uint8Array, startsAt: bigint): Promise<void>;
+  scheduleGameReminder?(
+    product: Uint8Array,
+    startsAt: bigint,
+  ): Promise<Uint8Array>;
   cancelGameReminder?(product: Uint8Array): Promise<void>;
   subscribeLocale(
     sendItem: (item?: Uint8Array) => void,
@@ -239,10 +240,6 @@ export function createWasmRawCallbacks(
       : {}),
     ...(contacts
       ? {
-          contacts: async (lookup) =>
-            HostContactMatches.enc(
-              await contacts.contacts(HostContactLookup.dec(lookup)),
-            ),
           pickContact: async (product) =>
             HostContactPick.enc(
               await contacts.pickContact(ProductContext.dec(product)),
@@ -275,9 +272,11 @@ export function createWasmRawCallbacks(
     ...(game
       ? {
           scheduleGameReminder: async (product, startsAt) =>
-            await game.scheduleGameReminder(
-              ProductContext.dec(product),
-              startsAt,
+            HostRemindNextGameResponse.enc(
+              await game.scheduleGameReminder(
+                ProductContext.dec(product),
+                startsAt,
+              ),
             ),
           cancelGameReminder: async (product) =>
             await game.cancelGameReminder(ProductContext.dec(product)),

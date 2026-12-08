@@ -7,7 +7,7 @@ use std::{
 
 use truapi::ProductId;
 
-fn wallet_for(storage: Arc<dyn CoreStorage>, entropy: u8) -> WalletAccountHolder {
+fn wallet_for(storage: Arc<dyn CoreStorage>, entropy: u8) -> Arc<WalletAccountHolder> {
 	let platform = StubPlatform { core_storage_override: Some(storage), ..Default::default() };
 	super::super::tests::unlocked_wallet(platform, "paseo", entropy)
 }
@@ -52,7 +52,7 @@ impl CoreStorage for MemStorage {
 /// Yield once, so a concurrently polled task can run.
 async fn yield_once() {
 	let mut yielded = false;
-	futures::future::poll_fn(move |cx| {
+	core::future::poll_fn(move |cx| {
 		if yielded {
 			core::task::Poll::Ready(())
 		} else {

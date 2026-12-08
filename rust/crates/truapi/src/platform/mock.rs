@@ -913,6 +913,9 @@ fn core_key(key: &CoreStorageKey) -> String {
 			"core:last-processed-pairing-statement".to_string()
 		},
 		CoreStorageKey::StackRecord { stack_id } => format!("core:stack-record:{stack_id}"),
+		CoreStorageKey::SessionTimes => "core:session-times".to_string(),
+		CoreStorageKey::PendingSessionRotation => "core:pending-session-rotation".to_string(),
+		CoreStorageKey::UndeliveredGrants => "core:undelivered-grants".to_string(),
 	}
 }
 
@@ -1096,6 +1099,7 @@ pub fn mock_stack(
 		"mock".to_string(),
 		"paseo".to_string(),
 		chains,
+		Vec::new(),
 		&reserved_values,
 	)
 	.expect("a mock stack names no reserved value")

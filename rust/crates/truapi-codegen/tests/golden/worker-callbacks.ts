@@ -21,7 +21,6 @@ export const CALLBACK_NAMES = [
   "setChatRoomPreview",
   "deleteChatRoom",
   "updateChatFeed",
-  "contacts",
   "pickContact",
   "contactUsernames",
   "readCoreStorage",
@@ -264,14 +263,8 @@ function chatRawCallbacks(
 
 function contactsRawCallbacks(
   bridge: WorkerCallbackBridge,
-): Required<
-  Pick<RawCallbacks, "contacts" | "pickContact" | "contactUsernames">
-> {
+): Required<Pick<RawCallbacks, "pickContact" | "contactUsernames">> {
   return {
-    contacts: (lookup) =>
-      bridge.callbackRequest("contacts", [lookup]) as ReturnType<
-        Required<RawCallbacks>["contacts"]
-      >,
     pickContact: (product) =>
       bridge.callbackRequest("pickContact", [product]) as ReturnType<
         Required<RawCallbacks>["pickContact"]

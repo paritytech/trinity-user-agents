@@ -27,6 +27,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductRoomFoo
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomResult
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductsMessageContent
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatIcon
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsEngine.HostCallException
 import kotlinx.coroutines.flow.flowOf
@@ -44,6 +45,7 @@ import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.ChatPreviewMessage
 import uniffi.truapi.ChatPreviewReaction
 import uniffi.truapi.ChatReaction
+import uniffi.truapi.ChatIconChange
 import uniffi.truapi.ChatRoomActivity
 import uniffi.truapi.ChatRoomBadge
 import uniffi.truapi.ChatRoomChangeOutcome
@@ -55,12 +57,15 @@ import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.ChatRoomState
 import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostRejection
+import uniffi.truapi.ImageSource
 import uniffi.truapi.ProductId
+import java.util.Base64
 
 private const val MESSAGING_NOT_SUPPORTED_CODE = "messaging_not_supported"
 private const val ROOM = "jollity"
-private const val BADGE_ICON = "https://example.invalid/badge.png"
-private const val PREIMAGE_ICON = "bafk2bzaceaf5do2x4p46vaazk2txb7qqnd4vaobvi6wkixq5hu2u2v6qctfqy"
+private const val INLINE_ICON_MAX_BYTES = 64 * 1024
+private const val BULLETIN_CID = "bafkreiexamplecid"
+private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
 
 class ProductChatHostBridgeTest {
     private val productId = ProductId.parse("dim2.dot").getOrThrow()
@@ -91,7 +96,7 @@ class ProductChatHostBridgeTest {
         val bridge = bridge(api)
 
         val posted = runCatching { bridge.postMessage("", ChatMessageContent.Text("hi"), alt = null) }.exceptionOrNull()
-        val created = runCatching { bridge.createRoom("", "Jollity", "") }.exceptionOrNull()
+        val created = runCatching { bridge.createRoom("", "Jollity", null, HOST_DEFAULT_CHAT_ROOM_CONFIG) }.exceptionOrNull()
         val footed = runCatching { bridge.setRoomFooter("", ChatRoomFooter.Empty) }.exceptionOrNull()
 
         assertTrue(posted is HostRejection)
@@ -147,51 +152,69 @@ class ProductChatHostBridgeTest {
     fun `a failing createRoom surfaces as a rejection carrying its reason`() = runTest {
         val api = FakeChatMessaging(onCreateRoom = { messagingNotSupported() })
 
-        val thrown = runCatching { bridge(api).createRoom(ROOM, "Jollity", "") }.exceptionOrNull()
+        val thrown = runCatching { bridge(api).createRoom(ROOM, "Jollity", null, HOST_DEFAULT_CHAT_ROOM_CONFIG) }.exceptionOrNull()
 
         assertTrue(thrown is HostRejection)
         assertTrue(thrown!!.message!!.contains("Product messaging is not supported"))
         assertFalse(thrown.message!!.contains("may still"))
     }
 
-    // The core sends an absent icon as an empty string, which must not hide the room's manifest icon.
+    // An absent icon must not hide the room's manifest icon.
     @Test
     fun `a room registered without an icon keeps its default icon`() = runTest {
         var registered: CreateProductRoomRequest? = null
         val api = FakeChatMessaging(onCreateRoom = { registered = it; Result.success(CreateProductRoomResult(CreateRoomStatus.New)) })
 
-        bridge(api).createRoom(ROOM, "Jollity", icon = "")
+        bridge(api).createRoom(ROOM, "Jollity", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
         assertEquals(null, registered?.icon)
     }
 
-    // The room keeps the icon in the form the core screens it to, so the bridge must build it through the core.
+    // A first-SDK product's inline icon reaches the room as the `data:` URL the product sent.
     @Test
-    fun `a room registers the icon in the form the core screens it to`() = runTest {
+    fun `a room registers an inline icon as its data URL`() = runTest {
         var registered: CreateProductRoomRequest? = null
         val api = FakeChatMessaging(onCreateRoom = { registered = it; Result.success(CreateProductRoomResult(CreateRoomStatus.New)) })
 
-        bridge(api).createRoom(ROOM, "Jollity", icon = "https://example.invalid")
+        bridge(api).createRoom(ROOM, "Jollity", ImageSource.Inline(PNG_SIGNATURE), HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
-        assertEquals("https://example.invalid/", registered?.icon?.value)
+        assertEquals("data:image/png;base64,iVBORw0KGgo=", registered?.icon?.value)
     }
 
-    // The core passes the icon of a version 2 room on as the CID of a Bulletin preimage, so the room must exist.
+    // The core accepts inline bytes up to 64 KiB, whose Base64 text exceeds the 64 KiB text limit of a product's icon
+    // string, so the bridge must not screen the core's image again as text.
     @Test
-    fun `a room registers an icon that is the CID of a preimage`() = runTest {
+    fun `an inline icon at the core's size limit creates the room`() = runTest {
         var registered: CreateProductRoomRequest? = null
         val api = FakeChatMessaging(onCreateRoom = { registered = it; Result.success(CreateProductRoomResult(CreateRoomStatus.New)) })
+        val png = PNG_SIGNATURE + ByteArray(INLINE_ICON_MAX_BYTES - PNG_SIGNATURE.size)
+        val dataUrl = "data:image/png;base64," + Base64.getEncoder().encodeToString(png)
 
-        bridge(api).createRoom(ROOM, "Jollity", icon = PREIMAGE_ICON)
+        val status = bridge(api).createRoom(ROOM, "Jollity", ImageSource.Inline(png), HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
-        assertEquals(PREIMAGE_ICON, registered?.icon?.value)
+        assertTrue("the text screen refuses it", ProductChatIcon.fromString(dataUrl).isFailure)
+        assertEquals(ChatRoomRegistrationStatus.NEW, status)
+        assertEquals(dataUrl, registered?.icon?.value)
+    }
+
+    // This host does not resolve Bulletin or archive images yet, so their room keeps its default icon.
+    @Test
+    fun `a Bulletin or archive icon creates the room without a custom icon`() = runTest {
+        val registered = mutableListOf<CreateProductRoomRequest>()
+        val api = FakeChatMessaging(onCreateRoom = { registered += it; Result.success(CreateProductRoomResult(CreateRoomStatus.New)) })
+        val bridge = bridge(api)
+
+        bridge.createRoom(ROOM, "Jollity", ImageSource.Bulletin(BULLETIN_CID), HOST_DEFAULT_CHAT_ROOM_CONFIG)
+        bridge.createRoom(ROOM, "Jollity", ImageSource.Archive("icons/room.png"), HOST_DEFAULT_CHAT_ROOM_CONFIG)
+
+        assertEquals(listOf(null, null), registered.map { it.icon })
     }
 
     @Test
     fun `createRoom maps New and Exists to the core registration status`() = runTest {
         suspend fun statusFor(status: CreateRoomStatus) = bridge(
             FakeChatMessaging(onCreateRoom = { Result.success(CreateProductRoomResult(status)) }),
-        ).createRoom(ROOM, "Jollity", "")
+        ).createRoom(ROOM, "Jollity", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
         assertEquals(ChatRoomRegistrationStatus.NEW, statusFor(CreateRoomStatus.New))
         assertEquals(ChatRoomRegistrationStatus.EXISTS, statusFor(CreateRoomStatus.Exists))
@@ -278,8 +301,8 @@ class ProductChatHostBridgeTest {
         val bridge = ProductChatHostBridge(productId, messaging)
 
         // The configuration arrives with the room, in one call.
-        bridge.createRoom(ROOM, "Lobby", "", HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(reactionDetails = true))
-        val described = bridge.setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", "Play here", icon = null, placeholder = null))
+        bridge.createRoom(ROOM, "Lobby", null, HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(reactionDetails = true))
+        val described = bridge.setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", "Play here", icon = ChatIconChange.Keep, placeholder = null))
         val previewed = bridge.setRoomPreview(
             ROOM,
             ChatRoomPreview(
@@ -327,10 +350,10 @@ class ProductChatHostBridgeTest {
         coEvery { messaging.setRoomPreview(any(), any()) } returns Result.success(Unit)
         val bridge = ProductChatHostBridge(productId, messaging)
 
-        bridge.setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", null, icon = null, placeholder = "No games yet"))
+        bridge.setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", null, icon = ChatIconChange.Keep, placeholder = "No games yet"))
         bridge.setRoomPreview(
             ROOM,
-            ChatRoomPreview(null, ChatRoomBadge.Image(BADGE_ICON), null, null, 0u, pinned = true, activity = ChatRoomActivity("Ben is typing", ongoing = true)),
+            ChatRoomPreview(null, ChatRoomBadge.Image(ImageSource.Bulletin(BULLETIN_CID)), null, null, 0u, pinned = true, activity = ChatRoomActivity("Ben is typing", ongoing = true)),
         )
 
         coVerify { messaging.setRoomMetadata(room, "Lobby", null, ChatRoomMetadataModel(null, placeholder = "No games yet")) }
@@ -339,7 +362,7 @@ class ProductChatHostBridgeTest {
                 room,
                 ChatRoomPreviewModel(
                     null,
-                    ChatRoomBadgeModel.Image(BADGE_ICON),
+                    ChatRoomBadgeModel.Image(BULLETIN_CID),
                     null,
                     null,
                     0,
@@ -350,36 +373,45 @@ class ProductChatHostBridgeTest {
         }
     }
 
-    // The room keeps a new icon as the core screens it, the same as the icon of createRoom.
+    // The room keeps a new icon in the form of the icon of createRoom.
     @Test
-    fun `a metadata icon replaces the room icon in the screened form`() = runTest {
+    fun `a metadata icon replaces the room icon as its data URL`() = runTest {
         val messaging = mockk<ProductChatMessaging>()
         coEvery { messaging.setRoomMetadata(any(), any(), any(), any()) } returns Result.success(Unit)
 
-        ProductChatHostBridge(productId, messaging).setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", null, icon = "https://example.invalid", placeholder = null))
+        ProductChatHostBridge(productId, messaging)
+            .setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", null, icon = ChatIconChange.Set(ImageSource.Inline(PNG_SIGNATURE)), placeholder = null))
 
         coVerify {
-            messaging.setRoomMetadata(ProductChatIdParameter(ROOM), "Lobby", RoomIconChange("https://example.invalid/"), ChatRoomMetadataModel(null, placeholder = null))
+            messaging.setRoomMetadata(
+                ProductChatIdParameter(ROOM),
+                "Lobby",
+                RoomIconChange("data:image/png;base64,iVBORw0KGgo="),
+                ChatRoomMetadataModel(null, placeholder = null),
+            )
         }
     }
 
+    // This host does not resolve Bulletin or archive images yet, so the room shows its default icon, as a room that
+    // createRoom gives such an icon does.
     @Test
-    fun `a metadata icon that is the CID of a preimage replaces the room icon`() = runTest {
+    fun `a Bulletin metadata icon leaves the room without a custom icon`() = runTest {
         val messaging = mockk<ProductChatMessaging>()
         coEvery { messaging.setRoomMetadata(any(), any(), any(), any()) } returns Result.success(Unit)
 
-        ProductChatHostBridge(productId, messaging).setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", null, icon = PREIMAGE_ICON, placeholder = null))
+        ProductChatHostBridge(productId, messaging)
+            .setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", null, icon = ChatIconChange.Set(ImageSource.Bulletin(BULLETIN_CID)), placeholder = null))
 
-        coVerify { messaging.setRoomMetadata(ProductChatIdParameter(ROOM), "Lobby", RoomIconChange(PREIMAGE_ICON), ChatRoomMetadataModel(null, placeholder = null)) }
+        coVerify { messaging.setRoomMetadata(ProductChatIdParameter(ROOM), "Lobby", RoomIconChange(null), ChatRoomMetadataModel(null, placeholder = null)) }
     }
 
-    // An empty icon removes the room icon. It must not reach the binding as "keep the icon".
+    // Remove must not reach the binding as "keep the icon".
     @Test
-    fun `an empty metadata icon removes the room icon`() = runTest {
+    fun `a removed metadata icon removes the room icon`() = runTest {
         val messaging = mockk<ProductChatMessaging>()
         coEvery { messaging.setRoomMetadata(any(), any(), any(), any()) } returns Result.success(Unit)
 
-        ProductChatHostBridge(productId, messaging).setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", null, icon = "", placeholder = null))
+        ProductChatHostBridge(productId, messaging).setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", null, icon = ChatIconChange.Remove, placeholder = null))
 
         coVerify { messaging.setRoomMetadata(ProductChatIdParameter(ROOM), "Lobby", RoomIconChange(null), ChatRoomMetadataModel(null, placeholder = null)) }
     }
@@ -417,7 +449,7 @@ class ProductChatHostBridgeTest {
 
         val thrown = runCatching {
             ProductChatHostBridge(productId, messaging)
-                .createRoom(ROOM, "Lobby", "", HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(productSource = true))
+                .createRoom(ROOM, "Lobby", null, HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(productSource = true))
         }.exceptionOrNull()
 
         assertTrue(thrown is HostChatCreateRoomException.UnsupportedConfig)
@@ -430,7 +462,7 @@ class ProductChatHostBridgeTest {
     fun `a room created without a configuration keeps the default one`() = runTest {
         val api = FakeChatMessaging(onCreateRoom = { Result.success(CreateProductRoomResult(CreateRoomStatus.New)) })
 
-        bridge(api).createRoom(ROOM, "Jollity", "")
+        bridge(api).createRoom(ROOM, "Jollity", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
         assertEquals(listOf(ProductChatIdParameter(ROOM) to ChatRoomConfigModel.HOST_DEFAULT), api.configs)
     }

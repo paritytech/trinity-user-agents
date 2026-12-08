@@ -21,7 +21,8 @@ use crate::{
 	host_internal::bulletin::preimage_key,
 	host_logic::worker::WorkerTransition,
 	markers::{
-		MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION, Severity, TRACING_ERROR, TRACING_WARN,
+		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
+		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
 };
 
@@ -107,7 +108,7 @@ pub struct EventCallbacks {
 	pub chat_room_status: Mutex<truapi::latest::ChatRoomRegistrationStatus>,
 	/// The refusal of `create_room`, if any.
 	pub chat_room_refusal: Mutex<Option<truapi::latest::HostChatCreateRoomError>>,
-	pub chat_created_rooms: Mutex<Vec<(String, String, String)>>,
+	pub chat_created_rooms: Mutex<Vec<(String, String, Option<truapi::latest::ImageSource>)>>,
 	pub chat_bot_status: Mutex<v01::ChatBotRegistrationStatus>,
 	pub chat_registered_bots: Mutex<Vec<(String, String, String)>>,
 	pub chat_bot_rejection: Mutex<Option<String>>,
@@ -469,7 +470,7 @@ impl NativeChatCallbacks for EventCallbacks {
 		&self,
 		room_id: String,
 		name: String,
-		icon: String,
+		icon: Option<truapi::latest::ImageSource>,
 		config: truapi::latest::ChatRoomConfig,
 	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
 	{
@@ -869,8 +870,8 @@ fn the_deeplink_entry_points_reject_what_they_cannot_decode() {
 		.expect("an undecodable deeplink cannot be announced");
 
 		for failure in [answered, announced] {
-			assert!(
-				matches!(failure, NativePairingError::UndecodableDeeplink { .. }),
+			std::assert_matches!(
+				failure, NativePairingError::UndecodableDeeplink { .. },
 				"{deeplink} was not reported as undecodable: {failure:?}"
 			);
 			let reason = pairing_rejection(failure);
@@ -901,8 +902,8 @@ fn a_decodable_deeplink_that_fails_is_not_reported_as_undecodable() {
 		.expect("no session means no notice to sign");
 
 	for failure in [answered, announced] {
-		assert!(
-			matches!(failure, NativePairingError::Rejected { .. }),
+		std::assert_matches!(
+			failure, NativePairingError::Rejected { .. },
 			"a decodable deeplink was reported as undecodable: {failure:?}"
 		);
 		let reason = pairing_rejection(failure);
@@ -986,11 +987,21 @@ struct RecordingGameCallbacks {
 	calls: Mutex<Vec<Option<u64>>>,
 }
 
+const NOTIFIED_AND_ON_CALENDAR: truapi::latest::HostRemindNextGameResponse =
+	truapi::latest::HostRemindNextGameResponse {
+		alarm: truapi::latest::GameReminderPermission::NotAsked,
+		notifications: truapi::latest::GameReminderPermission::Granted,
+		calendar: truapi::latest::GameReminderPermission::Granted,
+	};
+
 #[async_trait::async_trait]
 impl NativeGameCallbacks for RecordingGameCallbacks {
-	async fn schedule_reminder(&self, starts_at: u64) -> Result<(), HostRejection> {
+	async fn schedule_reminder(
+		&self,
+		starts_at: u64,
+	) -> Result<truapi::latest::HostRemindNextGameResponse, HostRejection> {
 		self.calls.lock().expect("game calls mutex poisoned").push(Some(starts_at));
-		Ok(())
+		Ok(NOTIFIED_AND_ON_CALENDAR)
 	}
 
 	async fn cancel_reminder(&self) -> Result<(), HostRejection> {
@@ -999,22 +1010,28 @@ impl NativeGameCallbacks for RecordingGameCallbacks {
 	}
 }
 
+/// The answer of the host is what the product reads about its prompts, so the
+/// platform passes it on untouched.
 #[test]
 fn game_callbacks_receive_the_start_time_and_the_cancel() {
 	let callbacks = Arc::new(RecordingGameCallbacks::default());
 	let platform = GameCallbackPlatform { game: callbacks.clone() };
 	let product = ProductContext::new(ProductId::for_test("dim2.dot"));
 
-	futures::executor::block_on(async {
-		crate::platform::GamePlatform::schedule_game_reminder(&platform, &product, 42)
+	let reply = futures::executor::block_on(async {
+		let reply = crate::platform::GamePlatform::schedule_game_reminder(&platform, &product, 42)
 			.await
 			.expect("schedule succeeds");
 		crate::platform::GamePlatform::cancel_game_reminder(&platform, &product)
 			.await
 			.expect("cancel succeeds");
+		reply
 	});
 
-	assert_eq!(*callbacks.calls.lock().expect("game calls mutex poisoned"), vec![Some(42), None]);
+	assert_eq!(
+		(reply, callbacks.calls.lock().expect("game calls mutex poisoned").clone()),
+		(NOTIFIED_AND_ON_CALENDAR, vec![Some(42), None])
+	);
 }
 
 /// A host hands over the device key it announced to contacts before the core
@@ -1099,7 +1116,7 @@ fn native_chat_entrypoint_is_unsupported_without_an_adapter() {
 
 	let result = execution.publish_chat_action(text_chat_action("hello"));
 
-	assert!(matches!(result, Err(crate::ProductRuntimeError::Unsupported)));
+	std::assert_matches!(result, Err(crate::ProductRuntimeError::Unsupported));
 }
 
 #[test]
@@ -1572,7 +1589,7 @@ pub fn ready_rooms(
 	mut rooms: core::pin::Pin<&mut (dyn futures::Stream<Item = RoomListItem> + Send)>,
 	what: &str,
 ) -> v01::HostChatListSubscribeItem {
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	match rooms.as_mut().poll_next(&mut cx) {
 		core::task::Poll::Ready(Some(Ok(item))) => item,
 		other => panic!("{what} must be ready, got {other:?}"),
@@ -1723,7 +1740,7 @@ fn a_posted_action_set_round_trips_to_the_product_that_posted_it() {
 		})
 		.expect("a trigger on a live subscription must be delivered");
 
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	let delivered = match actions.poll_next_unpin(&mut cx) {
 		core::task::Poll::Ready(Some(Ok(item))) => item,
 		other => panic!("a published trigger must be ready, got {other:?}"),
@@ -1862,8 +1879,8 @@ fn native_chat_adapter_preserves_bot_status_and_leaves_rooms_alone() {
 
 	// Registering a bot is not a room change. Polled without blocking so an
 	// unexpected replacement fails instead of parking on a live sender.
-	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
-	assert!(matches!(rooms.as_mut().poll_next(&mut cx), core::task::Poll::Pending));
+	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+	std::assert_matches!(rooms.as_mut().poll_next(&mut cx), core::task::Poll::Pending);
 
 	// Still live for genuine room changes.
 	events.notify_chat_rooms_changed(vec![v01::ChatRoom {
@@ -1885,7 +1902,7 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 	let request = truapi::latest::HostChatCreateRoomRequest {
 		room_id_source: "support".to_string(),
 		name: "Support".to_string(),
-		icon: String::new(),
+		icon: None,
 		config: Default::default(),
 	};
 	let mut rooms = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
@@ -1931,8 +1948,8 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 			.expect("created rooms mutex poisoned")
 			.as_slice(),
 		&[
-			("support".to_string(), "Support".to_string(), String::new()),
-			("support".to_string(), "Support".to_string(), String::new()),
+			("support".to_string(), "Support".to_string(), None),
+			("support".to_string(), "Support".to_string(), None),
 		]
 	);
 	assert_eq!(
@@ -1962,7 +1979,7 @@ fn room_request(room_id_source: &str) -> truapi::latest::HostChatCreateRoomReque
 	truapi::latest::HostChatCreateRoomRequest {
 		room_id_source: room_id_source.to_string(),
 		name: "Support".to_string(),
-		icon: String::new(),
+		icon: None,
 		config: Default::default(),
 	}
 }
@@ -1971,7 +1988,7 @@ fn room_metadata() -> truapi::latest::ChatRoomMetadata {
 	truapi::latest::ChatRoomMetadata {
 		name: "Support".to_string(),
 		description: None,
-		icon: None,
+		icon: truapi::latest::ChatIconChange::Keep,
 		placeholder: None,
 	}
 }
@@ -2857,7 +2874,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 	let execution = native_product_execution(Arc::new(Noop), "dotli.dot");
 	let _first = execution.start_ws_bridge(0).expect("first start must succeed");
 	let err = execution.start_ws_bridge(0).expect_err("second start must error");
-	assert!(matches!(err, WsBridgeStartError::AlreadyRunning));
+	std::assert_matches!(err, WsBridgeStartError::AlreadyRunning);
 	execution.stop_ws_bridge();
 }
 
@@ -3311,27 +3328,27 @@ fn bridge_logs_follow_the_host_and_authenticated_execution() {
 		|| {
 			callbacks.iter().any(|callbacks| {
 				callbacks
-					.logs
+					.events
 					.lock()
-					.expect("logs mutex poisoned")
+					.expect("events mutex poisoned")
 					.iter()
 					.any(|(marker, _)| marker == "truapi.ws_bridge.text_frame_ignored")
 			})
 		},
 		"connection did not process the text frame",
 	);
-	let logs = callbacks.map(|callbacks| {
+	let raised = callbacks.map(|callbacks| {
 		callbacks
-			.logs
+			.events
 			.lock()
-			.expect("logs mutex poisoned")
+			.expect("events mutex poisoned")
 			.iter()
 			.map(|(marker, _)| marker.clone())
 			.filter(|marker| marker.starts_with("truapi.ws_bridge."))
 			.collect::<Vec<_>>()
 	});
 	assert_eq!(
-		logs,
+		raised,
 		[
 			vec!["truapi.ws_bridge.started"],
 			vec![],
@@ -3584,7 +3601,7 @@ fn prepare_disconnect_request_round_trips_with_fresh_ids() {
 	let bytes = runtime.prepare_disconnect_request();
 	let message = RemoteMessage::decode(&mut bytes.as_slice()).expect("valid encoding");
 	assert_eq!(message.message_id.len(), 8, "opaque nanoid message id");
-	assert!(matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::Disconnected)));
+	std::assert_matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::Disconnected));
 	let second = RemoteMessage::decode(&mut runtime.prepare_disconnect_request().as_slice())
 		.expect("valid encoding");
 	assert_ne!(message.message_id, second.message_id, "each disconnect message carries its own id");
@@ -3842,7 +3859,7 @@ fn reads_the_card_faces_the_hosts_conform_to() {
 
 	let node = parse_renderer_node_json(json).expect("devicehood must read as a renderer tree");
 
-	assert!(matches!(node, latest::RendererNode::Column { .. }));
+	std::assert_matches!(node, latest::RendererNode::Column { .. });
 }
 
 /// Face files spell an inline image's bytes as the generated client does, a
@@ -3910,9 +3927,9 @@ fn expanded_card_calls_log_registered_markers() {
 		.lock()
 		.expect("logs mutex poisoned")
 		.iter()
-		.map(|(target, _)| crate::markers::class_of(target))
+		.map(|(target, _)| markers::class_of(target))
 		.collect();
-	assert_eq!(classes, vec![Some(crate::markers::MarkerClass::Local); 2]);
+	assert_eq!(classes, vec![Some(markers::MarkerClass::Local); 2]);
 }
 
 /// `depth` boxes around an empty node, three brackets per box.
@@ -3933,10 +3950,10 @@ fn nested_boxes(depth: usize) -> String {
 #[test]
 fn refuses_a_face_deeper_than_the_core_carries() {
 	assert!(parse_renderer_node_json(nested_boxes(MAX_FACE_DEPTH as usize)).is_ok());
-	assert!(matches!(
+	std::assert_matches!(
 		parse_renderer_node_json(nested_boxes(MAX_FACE_DEPTH as usize + 1)),
 		Err(NativeRendererError::TooDeep { .. })
-	));
+	);
 }
 
 /// `children` wrapped in a `Materials` node with one layer, in the shape the
@@ -3976,7 +3993,7 @@ fn reads_a_materials_node_as_the_client_writes_it() {
 fn refuses_a_material_id_that_is_not_32_bytes() {
 	let json = materials_around(&"07".repeat(31), r#"{"tag":"Nil"}"#);
 
-	assert!(matches!(parse_renderer_node_json(json), Err(NativeRendererError::Malformed { .. })));
+	std::assert_matches!(parse_renderer_node_json(json), Err(NativeRendererError::Malformed { .. }));
 }
 
 /// A `Materials` node holds children like any container, so it cannot hide a
@@ -3985,10 +4002,10 @@ fn refuses_a_material_id_that_is_not_32_bytes() {
 fn counts_depth_through_a_materials_node() {
 	let one_too_deep = nested_boxes(MAX_FACE_DEPTH as usize);
 
-	assert!(matches!(
+	std::assert_matches!(
 		parse_renderer_node_json(materials_around(&"07".repeat(32), &one_too_deep)),
 		Err(NativeRendererError::TooDeep { .. })
-	));
+	);
 }
 
 /// `boxes` boxes around a `Materials` node with one layer.
@@ -4026,10 +4043,10 @@ fn the_deepest_face_with_materials_reads_back_once_kept() {
 		.unwrap(),
 		Some(deepest)
 	);
-	assert!(matches!(
+	std::assert_matches!(
 		parse_renderer_node_json(materials_under_boxes(MAX_FACE_DEPTH as usize - layer_levels + 1)),
 		Err(NativeRendererError::TooDeep { .. })
-	));
+	);
 }
 
 /// A product chooses how deep its preview nests, and a host reads it before
@@ -4048,7 +4065,7 @@ fn a_face_at_the_nesting_bound_is_refused_on_a_small_host_stack() {
 		.join()
 		.expect("host thread survives the read");
 
-	assert!(matches!(read, Err(NativeRendererError::TooDeep { .. })));
+	std::assert_matches!(read, Err(NativeRendererError::TooDeep { .. }));
 }
 
 /// A host that cannot start the reader's thread, short of memory or of
@@ -4059,10 +4076,10 @@ fn a_face_at_the_nesting_bound_is_refused_on_a_small_host_stack() {
 fn a_face_reader_that_cannot_start_is_an_error_not_a_crash() {
 	let no_thread_has_this_much_stack = 1 << 47;
 
-	assert!(matches!(
+	std::assert_matches!(
 		read_face_on_stack(nested_boxes(1), no_thread_has_this_much_stack),
 		Err(NativeRendererError::ReaderUnavailable { .. })
-	));
+	);
 }
 
 /// A title is drawn and an id is addressed, so they cannot share one rule:
@@ -4092,31 +4109,6 @@ fn a_chat_icon_is_screened_as_create_room_screens_it() {
 	);
 	assert!(screen_chat_icon("data:image/svg+xml,<svg onload=alert(1)>".to_string()).is_err());
 	assert!(screen_chat_icon(format!("data:image/png;base64,{}", "A".repeat(64 * 1024))).is_err());
-}
-
-/// A host builds its room icon from what `createRoom` and `setRoomMetadata`
-/// carry. If it refused a form that the core passes on, the product would
-/// lose a room that the core accepted.
-#[test]
-fn a_room_icon_of_a_chat_callback_is_a_resource_or_an_icon_of_the_earlier_client() {
-	let cid = crate::BulletinCid::from([7; 32]).to_string();
-	let accepted = [
-		(cid.as_str(), cid.as_str()),
-		("  ", ""),
-		("data:image/png;base64,iVBORw0KGgo=", "data:image/png;base64,iVBORw0KGgo="),
-		("https://example.invalid", "https://example.invalid/"),
-	];
-	for (icon, screened) in accepted {
-		assert_eq!(screen_chat_room_icon(icon.to_string()).unwrap(), screened, "{icon:?}");
-	}
-	assert!(
-		screen_chat_room_icon("javascript:alert(1)".to_string()).is_err(),
-		"neither rule takes a script URL, so a host must not take one from a callback"
-	);
-	assert!(
-		screen_chat_icon(cid).is_err(),
-		"the icon rule of the earlier client must keep refusing a CID"
-	);
 }
 
 /// Both sides NFC-normalize, so a host that compares raw bytes against what
@@ -4270,38 +4262,53 @@ fn providers_change_is_announced_only_when_the_list_changes() {
 	);
 }
 
-/// The bridge hands its markers to a host without passing through the tracing
-/// layer, so the table check and the detail cap are applied on that path too.
+/// The bridge hands its markers to a host without passing through the global
+/// sink, so the table check is applied on that path too.
 mod bridge_lines {
 	use super::*;
-	use crate::{logging::HOST_SINK_DETAIL_MAX_CHARS, native::runtime::forward_bridge_line};
+	use crate::{
+		logging::{CORE_EVENT_TEXT_MAX_CHARS, CoreAttributeValue, CoreEvent},
+		markers,
+		native::runtime::forward_bridge_event,
+	};
 
-	fn recorded(marker: &str, detail: &str) -> Vec<(String, String)> {
+	fn recorded(event: CoreEvent) -> Vec<(String, Vec<crate::logging::CoreAttribute>)> {
 		let callbacks = EventCallbacks::new();
-		forward_bridge_line(&callbacks, marker, detail);
-		callbacks.logs.lock().expect("logs mutex poisoned").clone()
+		forward_bridge_event(&callbacks, event);
+		callbacks.events.lock().expect("events mutex poisoned").clone()
 	}
 
 	#[test]
 	fn a_listed_marker_reaches_the_host() {
-		let logs = recorded("truapi.ws_bridge.started", "port=1 runtime_id=2");
-		assert_eq!(
-			logs,
-			vec![("truapi.ws_bridge.started".to_string(), "port=1 runtime_id=2".to_string())]
+		let events = recorded(
+			CoreEvent::new(markers::WS_BRIDGE_RELISTENED).count("port", 1),
 		);
+		assert_eq!(events.len(), 1);
+		assert_eq!(events[0].0, "truapi.ws_bridge.relistened");
+		assert_eq!(events[0].1[0].key, "port");
 	}
 
 	#[test]
 	fn an_unlisted_marker_is_dropped() {
-		assert!(recorded("truapi.ws_bridge.invented", "anything").is_empty());
+		let invented = markers::Marker {
+			target: "truapi.ws_bridge.invented",
+			class: markers::MarkerClass::Local,
+			carries: &[],
+		};
+		assert!(recorded(CoreEvent::new(invented)).is_empty());
 	}
 
 	#[test]
-	fn a_long_detail_is_capped_on_this_path_too() {
-		let detail = "x".repeat(HOST_SINK_DETAIL_MAX_CHARS * 3);
-		let logs = recorded("truapi.ws_bridge.read_error", &detail);
-		assert_eq!(logs.len(), 1);
-		assert_eq!(logs[0].1.chars().count(), HOST_SINK_DETAIL_MAX_CHARS);
+	fn a_long_attribute_is_capped_on_this_path_too() {
+		let chain = "x".repeat(CORE_EVENT_TEXT_MAX_CHARS * 3);
+		let events = recorded(
+			CoreEvent::new(markers::CHAIN_CALL_FAILED).text("chain", chain),
+		);
+		assert_eq!(events.len(), 1);
+		let CoreAttributeValue::Text { value } = &events[0].1[0].value else {
+			panic!("the chain did not arrive as text");
+		};
+		assert_eq!(value.chars().count(), CORE_EVENT_TEXT_MAX_CHARS);
 	}
 }
 
@@ -4323,11 +4330,11 @@ fn the_exported_map_holds_every_entry_and_nothing_else() {
 fn the_exported_map_keeps_severity_the_hosts_cannot_see_today() {
 	let exported = core_markers();
 	assert_eq!(
-		exported.get(TRACING_ERROR.target),
+		exported.get(WIRE_UNKNOWN_DISCRIMINANT.target),
 		Some(&MarkerClass::Export { severity: Severity::Error })
 	);
 	assert_eq!(
-		exported.get(TRACING_WARN.target),
+		exported.get(CHAIN_FOLLOW_BUDGET_REACHED.target),
 		Some(&MarkerClass::Export { severity: Severity::Warn })
 	);
 	assert_eq!(exported.get(NATIVE_PUSH_NOTIFICATION.target), Some(&MarkerClass::Local));
@@ -4372,10 +4379,13 @@ fn render_outcome(execution: &NativeProductExecution) -> Result<(), crate::Produ
 	execution.render(request, Arc::new(IgnoredRender)).map(drop)
 }
 
-fn bridge_closed_leaving(callbacks: &EventCallbacks, open: usize) -> bool {
-	let left = format!("this execution now holds {open} of");
-	callbacks.logs.lock().expect("logs mutex poisoned").iter().any(|(marker, detail)| {
-		marker == crate::markers::WS_BRIDGE_CONNECTION_CLOSED.target && detail.contains(&left)
+fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
+	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
+		marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
+			attributes.iter().any(|attribute| {
+				attribute.key == "open" &&
+					attribute.value == crate::logging::CoreAttributeValue::Count { value: open }
+			})
 	})
 }
 
@@ -4445,15 +4455,15 @@ fn a_stopped_bridge_and_a_closed_execution_keep_their_answers() {
 
 	execution.stop_ws_bridge();
 	let stopped = render_outcome(&execution);
-	assert!(
-		matches!(stopped, Err(crate::ProductRuntimeError::NotConnected)),
+	std::assert_matches!(
+		stopped, Err(crate::ProductRuntimeError::NotConnected),
 		"a stopped bridge answered {stopped:?}"
 	);
 
 	execution.shutdown();
 	let closed = render_outcome(&execution);
-	assert!(
-		matches!(closed, Err(crate::ProductRuntimeError::Closed)),
+	std::assert_matches!(
+		closed, Err(crate::ProductRuntimeError::Closed),
 		"a closed execution answered {closed:?}"
 	);
 }
@@ -4661,5 +4671,329 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 		),
 		(vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
 	);
-	assert!(matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. })));
+	std::assert_matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. }));
+}
+
+/// A host hands the core a key and a value and is told what to send, so the
+/// helpers below build that pair the way a host does.
+fn host_text(key: &str, value: &str) -> crate::logging::CoreAttribute {
+	crate::logging::CoreAttribute {
+		key: key.to_string(),
+		value: crate::logging::CoreAttributeValue::Text { value: value.to_string() },
+	}
+}
+
+fn host_count(key: &str, value: u64) -> crate::logging::CoreAttribute {
+	crate::logging::CoreAttribute {
+		key: key.to_string(),
+		value: crate::logging::CoreAttributeValue::Count { value },
+	}
+}
+
+fn host_flag(key: &str, value: bool) -> crate::logging::CoreAttribute {
+	crate::logging::CoreAttribute {
+		key: key.to_string(),
+		value: crate::logging::CoreAttributeValue::Flag { value },
+	}
+}
+
+fn exported_keys(record: &HostEventRecord) -> Vec<&str> {
+	record.attributes.iter().map(|attribute| attribute.key.as_str()).collect()
+}
+
+/// The names and the table come from one list, so a name cannot stand for an
+/// entry the table does not hold. A host spells no target, which is what makes
+/// an unlisted one unwritable rather than silently unreported.
+#[test]
+fn every_name_the_table_offers_stands_for_the_entry_it_lists() {
+	for name in markers::CoreMarker::ALL {
+		let listed = name.marker();
+		assert_eq!(
+			markers::marker_of(listed.target),
+			Some(listed),
+			"{name:?} names {} and the table answers otherwise",
+			listed.target
+		);
+	}
+
+	assert_eq!(
+		markers::CoreMarker::ALL.len(),
+		markers::MARKERS.len(),
+		"a name and an entry stopped being one list"
+	);
+}
+
+#[test]
+fn a_marker_the_table_keeps_on_the_device_is_not_exported() {
+	assert!(
+		export_host_event(markers::CoreMarker::CoreStarted, vec![]).is_none(),
+		"a local marker was handed back for a host to send"
+	);
+}
+
+/// The severity a host reports at is the table's, which is what stops one
+/// signal landing at one level on one platform and another elsewhere.
+#[test]
+fn the_severity_is_the_tables_rather_than_the_callers() {
+	let record = export_host_event(
+		markers::CoreMarker::ChainCallFailed,
+		vec![host_count("seen", 3)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(record.marker, "truapi.chain.call_failed");
+	assert_eq!(record.severity, markers::Severity::Warn);
+	assert_eq!(exported_keys(&record), ["seen"]);
+
+	// A second marker at the other severity. One alone cannot tell a table
+	// lookup from a constant, and the constant passes every other test here.
+	let louder = export_host_event(
+		markers::CoreMarker::WireUndecodableFrame,
+		vec![host_count("frame_len", 12)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(louder.severity, markers::Severity::Error);
+}
+
+/// A field a host added before the table names it costs that field and not the
+/// signal, which is how the core's own builder treats one too.
+#[test]
+fn an_attribute_the_table_does_not_declare_is_dropped_and_the_rest_kept() {
+	let record = export_host_event(
+		markers::CoreMarker::ChainCallFailed,
+		vec![host_count("seen", 1), host_text("invented", "whatever"), host_text("chain", "ab")],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(exported_keys(&record), ["seen", "chain"]);
+}
+
+/// A label is written in the core's own source, and everything arriving here
+/// was handed to the core, so a host cannot fill one however it spells it.
+#[test]
+fn a_key_declared_as_a_label_cannot_be_filled_by_a_host() {
+	let record = export_host_event(
+		markers::CoreMarker::ChainCallFailed,
+		vec![host_text("kind", "unavailable"), host_text("method", "get_head_header")],
+	)
+	.expect("an exported marker is handed back");
+
+	assert!(
+		record.attributes.is_empty(),
+		"a host filled a label by handing the core a string: {:?}",
+		exported_keys(&record)
+	);
+}
+
+/// The kind is read from the value's own shape, so a host cannot satisfy a
+/// count by spelling a number into text.
+#[test]
+fn a_value_whose_shape_is_not_the_declared_kind_is_dropped() {
+	let record = export_host_event(
+		markers::CoreMarker::ChainCallFailed,
+		vec![host_text("seen", "3"), host_count("chain", 7)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert!(
+		record.attributes.is_empty(),
+		"a value of the wrong shape was taken: {:?}",
+		exported_keys(&record)
+	);
+}
+
+/// A host's text is escaped as well as bounded, because it travels on to a
+/// reporter where a newline or an override reshapes what sits beside it.
+///
+/// The value is multibyte on purpose: a bound that counted bytes would split a
+/// character here and abort, and a host calls this across a boundary an abort
+/// takes the process down from.
+#[test]
+fn host_text_is_escaped_and_bounded() {
+	let unruly = format!("one\ntwo\u{202e}{}", "é".repeat(400));
+	let record = export_host_event(
+		markers::CoreMarker::ChainCallFailed,
+		vec![host_text("chain", &unruly)],
+	)
+	.expect("an exported marker is handed back");
+
+	let crate::logging::CoreAttributeValue::Text { value } = &record.attributes[0].value else {
+		panic!("text came back as another kind");
+	};
+	assert!(!value.contains('\n'), "a newline reached a value the host sends: {value:?}");
+	assert!(
+		!value.contains('\u{202e}'),
+		"a bidirectional override reached a value the host sends: {value:?}"
+	);
+	assert!(
+		value.chars().count() < unruly.chars().count(),
+		"a value past the bound came back whole"
+	);
+}
+
+/// Every marker a host raises, so a new one is held to the same checks
+/// without anyone remembering to add it here.
+const HOST_RAISED: &[(markers::CoreMarker, markers::Marker)] = &[
+	(
+		markers::CoreMarker::ProductNotificationNotScheduled,
+		markers::PRODUCT_NOTIFICATION_NOT_SCHEDULED,
+	),
+	(
+		markers::CoreMarker::ProductNotificationLimitReached,
+		markers::PRODUCT_NOTIFICATION_LIMIT_REACHED,
+	),
+];
+
+/// A value of the shape `kind` admits, or `None` for a kind a host cannot
+/// fill at all.
+fn host_value_of(key: &str, kind: markers::AttributeKind) -> Option<crate::logging::CoreAttribute> {
+	match kind {
+		markers::AttributeKind::Text => Some(host_text(key, "a")),
+		markers::AttributeKind::Count => Some(host_count(key, 1)),
+		markers::AttributeKind::Flag => Some(host_flag(key, true)),
+		markers::AttributeKind::Label => None,
+	}
+}
+
+/// Every key a host marker declares is one a host can fill, entry and group
+/// alike. A label is written in the core's own source, so a key declared as
+/// one is dropped from everything crossing this boundary and the field is
+/// absent rather than wrong.
+#[test]
+fn every_key_a_host_marker_declares_is_one_a_host_can_fill() {
+	for (name, listed) in HOST_RAISED {
+		let declared: Vec<&str> =
+			listed.carries.iter().flat_map(|group| group.iter()).map(|a| a.key).collect();
+		let offered: Vec<_> = listed
+			.carries
+			.iter()
+			.flat_map(|group| group.iter())
+			.map(|a| {
+				host_value_of(a.key, a.kind)
+					.unwrap_or_else(|| panic!("{} declares {} as a kind no host can fill", listed.target, a.key))
+			})
+			.collect();
+
+		let record = export_host_event(*name, offered).expect("an exported marker is handed back");
+		assert_eq!(
+			exported_keys(&record),
+			declared,
+			"{} dropped a key it declares",
+			listed.target
+		);
+	}
+}
+
+/// Every marker a host raises names the shared group, so one host signal
+/// carries the same fields a query groups by as the next. Read against the
+/// group rather than against the entry, because an entry that stopped naming
+/// it would otherwise agree with itself.
+#[test]
+fn every_host_marker_names_the_shared_group() {
+	for (_, listed) in HOST_RAISED {
+		for attribute in markers::HOST_ORIGIN {
+			assert!(
+				listed.declares(attribute.key, attribute.kind),
+				"{} does not carry {}, which a query groups by",
+				listed.target,
+				attribute.key
+			);
+		}
+	}
+}
+
+/// A marker keeps the group's fields only where it names the group, which is
+/// what stops one becoming a field only some signals carry.
+#[test]
+fn a_marker_that_names_no_group_keeps_none_of_its_fields() {
+	let offered = markers::HOST_ORIGIN
+		.iter()
+		.map(|a| host_value_of(a.key, a.kind).expect("the group is fillable"))
+		.collect();
+
+	let elsewhere = export_host_event(markers::CoreMarker::ChainCallFailed, offered)
+		.expect("an exported marker is handed back");
+	assert!(
+		exported_keys(&elsewhere).is_empty(),
+		"a marker naming no group kept {:?}",
+		exported_keys(&elsewhere)
+	);
+}
+
+/// A refusal and a failure are separate entries, so each carries its own
+/// severity and neither can be raised at the other's.
+#[test]
+fn a_refusal_and_a_failure_carry_their_own_severity() {
+	let refused = export_host_event(
+		markers::CoreMarker::ProductNotificationLimitReached,
+		vec![host_text("product", "notes-worker-demo.paseo")],
+	)
+	.expect("an exported marker is handed back");
+	assert_eq!(refused.severity, markers::Severity::Warn);
+
+	let failed = export_host_event(
+		markers::CoreMarker::ProductNotificationNotScheduled,
+		vec![host_text("product", "notes-worker-demo.paseo")],
+	)
+	.expect("an exported marker is handed back");
+	assert_eq!(failed.severity, markers::Severity::Error);
+}
+
+/// The cap counts what the table admitted rather than what the host offered,
+/// so a host sending a cap's worth of keys nobody declared still reports the
+/// one key its marker is grouped by.
+#[test]
+fn attributes_the_table_refuses_do_not_crowd_out_one_it_declares() {
+	let mut offered: Vec<_> = (0..crate::logging::CORE_EVENT_MAX_ATTRIBUTES)
+		.map(|index| host_text(&format!("invented_{index}"), "whatever"))
+		.collect();
+	offered.push(host_count("seen", 9));
+
+	let record = export_host_event(markers::CoreMarker::ChainCallFailed, offered)
+		.expect("an exported marker is handed back");
+
+	assert_eq!(exported_keys(&record), ["seen"]);
+}
+
+/// A flag is a kind a host can fill, so it crosses like a count does.
+#[test]
+fn a_flag_the_table_declares_is_carried() {
+	let record = export_host_event(
+		markers::CoreMarker::FundingEndedUnexpectedly,
+		vec![host_flag("money_moved", true), host_flag("invented", false)],
+	)
+	.expect("an exported marker is handed back");
+
+	assert_eq!(exported_keys(&record), ["money_moved"]);
+}
+
+/// The table says what a marker carries, not which side raises it, so a host
+/// naming one the core raises is answered like any other caller.
+///
+/// Nothing names one today. This pins the answer so that giving the table an
+/// owner is a change a test reports rather than a silent one.
+#[test]
+fn the_table_does_not_say_which_side_raises_a_marker() {
+	let record = export_host_event(
+		markers::CoreMarker::WireUndecodableFrame,
+		vec![host_count("frame_len", 4)],
+	)
+	.expect("a marker only the core raises was handed back to a host");
+
+	assert_eq!(record.severity, markers::Severity::Error);
+}
+
+/// The record is capped as a core event is, so a host repeating a declared key
+/// cannot cost its marker whatever a reporter can group by.
+#[test]
+fn a_record_carries_no_more_than_the_attribute_cap() {
+	let repeated: Vec<_> = (0..crate::logging::CORE_EVENT_MAX_ATTRIBUTES * 2)
+		.map(|seen| host_count("seen", seen as u64))
+		.collect();
+	let record =
+		export_host_event(markers::CoreMarker::ChainCallFailed, repeated)
+			.expect("an exported marker is handed back");
+
+	assert_eq!(record.attributes.len(), crate::logging::CORE_EVENT_MAX_ATTRIBUTES);
 }

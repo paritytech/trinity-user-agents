@@ -30,6 +30,8 @@ enum UserStorageVersion: String, CaseIterable {
     case version58 = "UserDataModel58"
     case version59 = "UserDataModel59"
     case version60 = "UserDataModel60"
+    case version61 = "UserDataModel61"
+    case version62 = "UserDataModel62"
 
     // swiftlint:disable:next cyclomatic_complexity
     func nextVersion() -> UserStorageVersion? {
@@ -73,6 +75,10 @@ enum UserStorageVersion: String, CaseIterable {
         case .version59:
             .version60
         case .version60:
+            .version61
+        case .version61:
+            .version62
+        case .version62:
             nil
         }
     }

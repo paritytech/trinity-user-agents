@@ -363,6 +363,22 @@ describe("createMockHost callbacks", () => {
     ).toBe("AllowAlways");
   });
 
+  it("answers a game reminder having asked the OS for nothing", async () => {
+    const { callbacks } = createMockHost();
+    const game = {
+      productId: asProductId("dim2.dot"),
+      executionKind: "Worker",
+    } satisfies ProductContext;
+
+    expect(
+      await callbacks.game?.scheduleGameReminder(game, 2_000_000_000_000n),
+    ).toEqual({
+      alarm: "NotAsked",
+      notifications: "NotAsked",
+      calendar: "NotAsked",
+    });
+  });
+
   it("records auth-state transitions in order", () => {
     const host = createMockHost();
     host.callbacks.auth.authStateChanged({ tag: "Disconnected" });
@@ -760,7 +776,6 @@ describe("createMockHost TestHostAPI parity", () => {
       await host.callbacks.chat!.createChatRoom(product, roomId, {
         roomIdSource: roomId,
         name: roomId,
-        icon: "https://example.invalid/i.png",
         config: { productSource: false, reactionDetails: false },
       });
     }
@@ -804,7 +819,6 @@ describe("createMockHost TestHostAPI parity", () => {
     await host.callbacks.chat!.createChatRoom(product, "main", {
       roomIdSource: "main",
       name: "Main",
-      icon: "",
       config,
     });
     const update = {
@@ -843,7 +857,6 @@ describe("createMockHost TestHostAPI parity", () => {
       await host.callbacks.chat!.createChatRoom(product, roomId, {
         roomIdSource: roomId,
         name: roomId,
-        icon: "https://example.invalid/i.png",
         config: { productSource: false, reactionDetails: false },
       });
       await host.callbacks.chat!.postChatMessage(product, {
@@ -874,7 +887,6 @@ describe("createMockHost TestHostAPI parity", () => {
       chat.createChatRoom(product, roomId, {
         roomIdSource: roomId,
         name: roomId,
-        icon: "",
         config,
       });
     const update = { tag: "Deleted", value: { messageId: "m1" } } as const;
@@ -934,7 +946,6 @@ describe("createMockHost TestHostAPI parity", () => {
     await chat.createChatRoom(product, "main", {
       roomIdSource: "main",
       name: "Main",
-      icon: "",
       config,
     });
     const update = { tag: "Deleted", value: { messageId: "m1" } } as const;
@@ -956,7 +967,7 @@ describe("createMockHost TestHostAPI parity", () => {
     const metadata = {
       name: "Main",
       description: undefined,
-      icon: undefined,
+      icon: { tag: "Keep" } as const,
       placeholder: undefined,
     };
     const preview = {
@@ -1099,7 +1110,6 @@ describe("createMockHost TestHostAPI parity", () => {
       {
         roomIdSource: "lobby",
         name: "Lobby",
-        icon: "https://example.invalid/i.png",
         config: { productSource: false, reactionDetails: false },
       },
     );
@@ -1239,7 +1249,6 @@ describe("createMockHost TestHostAPI parity", () => {
       chat.callbacks.chat!.createChatRoom(product, "r", {
         roomIdSource: "r",
         name: "R",
-        icon: "https://example.invalid/i.png",
         config: { productSource: false, reactionDetails: false },
       }),
     ).rejects.toThrow("chat down");

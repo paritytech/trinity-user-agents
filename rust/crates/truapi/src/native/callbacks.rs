@@ -302,11 +302,9 @@ pub trait NativeChatCallbacks: Send + Sync {
 	/// room that this product does not host: a room of another product with
 	/// the same id, or a room that this product takes part in as a bot.
 	///
-	/// The icon is empty, the CID of a Bulletin preimage, an `https` URL, or a
-	/// `data:` URL with an image type. Only a product built against the earlier
-	/// client sends an `https` URL, and the core has not checked the payload of
-	/// its `data:` URL. The `data:` URL of any other product has a Base64
-	/// payload that the core decoded.
+	/// The icon is an image that the core accepted, or `None` for no icon. The
+	/// icon of a product built against the earlier client is an inline PNG,
+	/// JPEG or WebP image or `None`.
 	///
 	/// In the same step the host keeps `config` for the room across restarts,
 	/// for a new room and for a room that exists. A change of `product_source`
@@ -317,7 +315,7 @@ pub trait NativeChatCallbacks: Send + Sync {
 		&self,
 		room_id: String,
 		name: String,
-		icon: String,
+		icon: Option<latest::ImageSource>,
 		config: latest::ChatRoomConfig,
 	) -> Result<latest::ChatRoomRegistrationStatus, latest::HostChatCreateRoomError>;
 
@@ -371,8 +369,8 @@ pub trait NativeChatCallbacks: Send + Sync {
 	/// [`ChatRoomState::Unknown`]: crate::platform::ChatRoomState::Unknown
 	async fn room(&self, room_id: String) -> Result<crate::platform::ChatRoomState, HostRejection>;
 
-	/// Replace the name, description, icon and empty-room text of a room. An
-	/// icon of `None` keeps the icon, and an empty icon removes it. A host that
+	/// Replace the name, description, icon and empty-room text of a room. The
+	/// icon change keeps, removes or replaces the icon. A host that
 	/// does not serve it answers `Unsupported`.
 	async fn set_room_metadata(
 		&self,
@@ -423,7 +421,14 @@ pub trait NativeChatCallbacks: Send + Sync {
 pub trait NativeGameCallbacks: Send + Sync {
 	/// Hold `starts_at` (Unix milliseconds, UTC) as this product's reminder,
 	/// replacing any it holds.
-	async fn schedule_reminder(&self, starts_at: u64) -> Result<(), HostRejection>;
+	///
+	/// Answers what the OS said about each permission the host consulted. A
+	/// refusal rejects with a reason that names it and drops the reminder this
+	/// product held.
+	async fn schedule_reminder(
+		&self,
+		starts_at: u64,
+	) -> Result<latest::HostRemindNextGameResponse, HostRejection>;
 
 	/// Drop this product's reminder. Idempotent.
 	async fn cancel_reminder(&self) -> Result<(), HostRejection>;
@@ -433,25 +438,15 @@ pub trait NativeGameCallbacks: Send + Sync {
 /// implementation to [`NativeTrUApiHostRuntime::set_contacts_callbacks`]; one
 /// without leaves `contacts.pick` answering `Unsupported`.
 ///
-/// The lookup and the usernames run inline, because each is a store read the
-/// host already has in hand. Presenting the picker is async, because it is the
-/// user.
+/// The usernames run inline, because they are a store read the host already
+/// has in hand. Presenting the picker is async, because it is the user.
 ///
-/// No account reaches a product, and the accounts on the list never reach the
-/// core: it asks only about the handles a transaction names, and the picker
-/// returns the one person the user chose. Usernames reach the core only
-/// through [`Self::contact_usernames`], for the game product.
+/// No account reaches a product: the picker returns the one person the user
+/// chose. Usernames reach the core only through [`Self::contact_usernames`],
+/// for the game product.
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeContactsCallbacks: Send + Sync {
-	/// Resolve `lookup.handles` to the contacts they name: one entry per
-	/// handle, in order, `None` where no current, unblocked contact hashes to
-	/// it. See [`crate::platform::HostContactLookup`] for the hash.
-	fn contacts(
-		&self,
-		lookup: crate::platform::HostContactLookup,
-	) -> Result<crate::platform::HostContactMatches, HostRejection>;
-
 	/// Present the picker on behalf of `product_id` and report what the user
 	/// did. A host with no contacts answers `NoContacts`
 	/// instead of drawing an empty overlay.
