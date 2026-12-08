@@ -552,6 +552,9 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
         break;
       }
       try {
+        const trustedRemotePermissions = wasm!.hasTrustedRemotePermissions(
+          msg.product.productId,
+        );
         const core = host.runtime.productRuntime(
           msg.product,
           buildCoreCallbacks(msg.coreId),
@@ -560,7 +563,11 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
             : buildRawCallbacks(msg.capabilities, msg.coreId),
         );
         cores.set(msg.coreId, core);
-        postToMain({ kind: "coreReady", coreId: msg.coreId });
+        postToMain({
+          kind: "coreReady",
+          coreId: msg.coreId,
+          trustedRemotePermissions,
+        });
       } catch (err) {
         postToMain({
           kind: "coreError",

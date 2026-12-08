@@ -279,7 +279,7 @@ Commands always start with `/`:
 | `/devices --remove <statement-account-id> --force` | Attempt to disconnect one paired device, then remove its local pairing even if notification fails. |
 | `/approval` | Show whether signing-host confirmations are manual or automatic. |
 | `/approval manual` | Prompt for every future signing-host confirmation. |
-| `/approval automatic` | Approve confirmations automatically except main-purse Chat payments. |
+| `/approval automatic` | Approve routine confirmations automatically; payments and upload consent still require review. |
 | `/script` | Edit and run the remembered script, creating a project when needed. |
 | `/script <path>` | Remember and run an existing JS/TS product script through the public frame endpoint. |
 | `/script --run` | Rerun the remembered script without opening the editor. |
@@ -918,7 +918,9 @@ happens.
 
 ## Confirmations
 
-Both hosts take `--auto-accept` for non-payment confirmations. Main-purse Chat payments always need terminal review and are denied in unattended mode. Without `--auto-accept`, confirmations a web/iOS host would
+Both hosts take `--auto-accept` for routine confirmations. Main-purse Chat payments
+and new upload consent always need terminal review and are denied in unattended mode.
+Without `--auto-accept`, confirmations a web/iOS host would
 show as a modal (sign requests, permission prompts, and cross-product Ring-VRF
 requests) are rendered prominently in the signing-host transcript. Actions use
 `y` to approve and `n` to reject. Permissions use `o` for Allow once, `a` for
@@ -929,6 +931,22 @@ approvals are serialized. Plain mode offers the same choices when stdin is a
 TTY; non-TTY stdin rejects instead of hanging. Same-product Ring-VRF requests do not
 prompt, matching the iOS signing host. Pass `--auto-accept` for unattended
 runs; every auto-approved decision is still printed.
+
+An upload review can approve just one attempt or enable automatic uploads for
+the displayed product, account and Bulletin network: at most 256 KiB per
+upload and four attempts per rolling hour. Larger uploads and uploads beyond
+the rolling limit still need review. An existing grant can be used without a
+terminal while its quota lasts.
+
+Revoke automatic uploads for a saved account without resetting rolling usage:
+
+```sh
+truapi-host signing-host --session alice.01 --revoke-automatic-uploads myapp.paseo
+truapi-host pairing-host --revoke-automatic-uploads myapp.paseo
+```
+
+Revocation invalidates pending consent and allowance work, but cannot withdraw
+an upload already handed to the chain backend.
 
 The interactive signing host can inspect or change its running policy with
 `/approval`, `/approval manual`, and `/approval automatic`. A change applies to
@@ -1249,7 +1267,7 @@ line per event:
   Load it from a development-only <script> tag to run a product in a plain browser tab
 • Serving product frames until stopped
   ws://127.0.0.1:9955
-  Confirmations are approved automatically. Main-purse Chat payments need terminal review and are not approved here.
+  Routine confirmations are approved automatically. Main-purse Chat payments and new upload consent are not approved here.
 ```
 
 Wait for `Serving product frames until stopped` before pointing a product at the

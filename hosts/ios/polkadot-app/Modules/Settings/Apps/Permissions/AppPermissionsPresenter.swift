@@ -1,6 +1,7 @@
 import Foundation
 import PolkadotUI
 import Products
+import SubstrateSdk
 
 import TrUAPIHost
 final class AppPermissionsPresenter {
@@ -15,6 +16,8 @@ final class AppPermissionsPresenter {
     private var grantsByItemId: [String: ProductPermissionGrant] = [:]
     private var grants: [ProductPermissionGrant] = []
     private var mediaPermissions: [TrUAPIMediaPermissionSetting] = []
+    private var automaticUploadScope: TrUAPIAutomaticUploadScope?
+    private var automaticUploadsAllowed = false
     private var revoking = false
 
     init(
@@ -39,11 +42,20 @@ extension AppPermissionsPresenter: AppPermissionsPresenterProtocol {
     }
 
     func toggle(_ item: AppPermissionsViewLayout.Item, isOn: Bool) {
+        guard !revoking else { return }
+        if let scope = automaticUploadScope, item.id == automaticUploadItemId(scope) {
+            revoking = true
+            view?.setRevoking(true)
+            interactor.setAutomaticUploads(allowed: isOn, scope: scope)
+            return
+        }
         if let setting = mediaPermissions.first(where: { $0.id == item.id }) {
+            revoking = true
+            view?.setRevoking(true)
             interactor.setMediaPermission(setting, allowed: isOn)
             return
         }
-        guard !isOn, !revoking, let grant = grantsByItemId[item.id] else { return }
+        guard !isOn, let grant = grantsByItemId[item.id] else { return }
         revoking = true
         view?.setRevoking(true)
         // Keep the switch on until the runtime acknowledges the revoke.
@@ -52,6 +64,12 @@ extension AppPermissionsPresenter: AppPermissionsPresenterProtocol {
 }
 
 extension AppPermissionsPresenter: AppPermissionsInteractorOutputProtocol {
+    func didReceiveAutomaticUploads(scope: TrUAPIAutomaticUploadScope?, allowed: Bool) {
+        automaticUploadScope = scope
+        automaticUploadsAllowed = allowed
+        refreshItems()
+    }
+
     func didReceive(grants: [ProductPermissionGrant]) {
         self.grants = grants
         grantsByItemId = Dictionary(
@@ -82,6 +100,10 @@ extension AppPermissionsPresenter: AppPermissionsInteractorOutputProtocol {
 }
 
 private extension AppPermissionsPresenter {
+    func automaticUploadItemId(_ scope: TrUAPIAutomaticUploadScope) -> String {
+        "automatic-preimage:\(scope.generation):\(scope.rootPublicKey.toHex(includePrefix: true)):\(scope.bulletinGenesis.toHex(includePrefix: true))"
+    }
+
     func refreshItems() {
         var items = viewModelFactory.createItems(from: grants)
         items.append(contentsOf: mediaPermissions.map { setting in
@@ -94,6 +116,17 @@ private extension AppPermissionsPresenter {
             return AppPermissionsViewLayout.Item(id: setting.id, title: setting.title,
                 description: "\(status)\n\(setting.detail)", isOn: setting.status == .authorized)
         })
+        if let scope = automaticUploadScope {
+            items.append(AppPermissionsViewLayout.Item(
+                id: automaticUploadItemId(scope),
+                title: String(localized: .Products.appPermissionAutomaticPreimageTitle),
+                description: String(localized: .Products.appPermissionAutomaticPreimageBody(
+                    rootAccount: scope.rootPublicKey.toHex(includePrefix: true),
+                    bulletinNetwork: scope.bulletinGenesis.toHex(includePrefix: true)
+                )),
+                isOn: automaticUploadsAllowed
+            ))
+        }
         view?.didReceive(items: items)
     }
 }

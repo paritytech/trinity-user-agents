@@ -1238,7 +1238,12 @@ impl UserConfirmation for CliPlatform {
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
-		Ok(self.decide_with(action, detail, ApprovalKind::Permission).await)
+		let policy = if matches!(review, UserConfirmationReview::PreimageSubmit(_)) {
+			ApprovalPolicy::Prompt
+		} else {
+			self.approval_policy()
+		};
+		Ok(self.decide_with_policy(action, detail, ApprovalKind::Permission, policy).await)
 	}
 
 	async fn confirm_user_action(
@@ -1246,7 +1251,10 @@ impl UserConfirmation for CliPlatform {
 		review: UserConfirmationReview,
 	) -> Result<bool, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
-		let policy = if matches!(review, UserConfirmationReview::MainPurseChatPayment(_)) {
+		let policy = if matches!(
+			review,
+			UserConfirmationReview::MainPurseChatPayment(_) | UserConfirmationReview::PreimageSubmit(_)
+		) {
 			ApprovalPolicy::Prompt
 		} else {
 			self.approval_policy()
@@ -1338,10 +1346,22 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
             "create transaction",
             "A product requested a transaction from one of your accounts.".to_string(),
         ),
-        UserConfirmationReview::PreimageSubmit(review) => (
-            "allow this upload",
-            format!("This product wants to upload {} bytes.", review.size),
-        ),
+		UserConfirmationReview::PreimageSubmit(review) => (
+			"allow this upload",
+			format!(
+				"Product {} wants to upload {} bytes for account {} on Bulletin network {}. \
+				 Allow once, or allow automatic uploads of up to {} bytes, {} times per rolling {} seconds. \
+				 Revoke with --revoke-automatic-uploads {}.",
+				review.product_id,
+				review.size,
+				hex::encode(review.root_public_key),
+				hex::encode(review.genesis_hash),
+				review.automatic_max_bytes,
+				review.automatic_max_uploads,
+				review.automatic_window_seconds,
+				review.product_id,
+			),
+		),
         UserConfirmationReview::AccountAlias(review) => (
             "derive account alias",
             format!(

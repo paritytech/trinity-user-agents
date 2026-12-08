@@ -4,6 +4,7 @@ import Keystore_iOS
 import KeyDerivation
 import Products
 import ChainRegistry
+import BulletinChain
 import DesignSystem
 
 enum DefaultProductWorkerFactoryError: Error {
@@ -76,7 +77,7 @@ final class DefaultProductWorkerFactory: ProductWorkerFactory, @unchecked Sendab
             logger: logger
         )
 
-        if resolved.executables.worker?.includesChat == false {
+        if resolved.executables.worker?.serves(.chat) == false {
             guard let runtimeProvider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency() else {
                 throw DefaultProductWorkerFactoryError.dependenciesUnavailable
             }
@@ -90,7 +91,7 @@ final class DefaultProductWorkerFactory: ProductWorkerFactory, @unchecked Sendab
                 themeManager: ThemeManager.shared,
                 logger: Logger.shared
             )
-            let execution = try environment.makeWorkerExecution(
+            let execution = try await environment.makeWorkerExecution(
                 productId: productId, routers: ProductRoutersFacade.worker()
             )
             let worker = TrUAPIWorkerRuntime(

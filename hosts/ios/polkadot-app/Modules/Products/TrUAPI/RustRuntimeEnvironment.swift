@@ -24,10 +24,20 @@ struct RustRuntimeEnvironment {
 
     /// The rust pieces a runtime needs: the opened execution and its chain
     /// connection pool for lifecycle control.
-    struct ExecutionModel {
+    struct ExecutionModel: Sendable {
         let execution: TrUAPIProductExecutionProtocol
         let chainConnections: TrUAPIChainConnecting
         let media: NativeMediaBackend
+
+        var bridge: RustProductExecutionBridge? = nil
+
+        @MainActor
+        func close() {
+            bridge?.detach()
+            execution.stopWsBridge()
+            execution.close()
+            chainConnections.closeAll()
+        }
 
         /// Start the localhost ws-bridge and return the bootstrap script to
         /// inject. Called from the runtime's `start`; opening the execution
@@ -46,6 +56,7 @@ struct RustRuntimeEnvironment {
     /// in the runtime's `start` via ``ExecutionModel/startBridge()``. The
     /// execution retains the bridge (callback retainer) and the bridge retains
     /// the pool, so holding `ExecutionModel` pins the whole chain.
+    @MainActor
     func makeSPAExecution(
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol
@@ -54,6 +65,7 @@ struct RustRuntimeEnvironment {
     }
 
     /// A Widget execution even for an app archive, so the page can call `ExpandedCard`.
+    @MainActor
     func makeExpandedCardExecution(
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol,
@@ -67,6 +79,7 @@ struct RustRuntimeEnvironment {
     /// every modality is served from this one: the chat bridge is handed over
     /// here rather than attached afterwards, because the worker may post a chat
     /// message as soon as it connects.
+    @MainActor
     func makeWorkerExecution(
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol,
@@ -89,6 +102,7 @@ enum ExecutionPurpose {
 }
 
 private extension RustRuntimeEnvironment {
+    @MainActor
     func makeExecution(
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol,
@@ -122,7 +136,7 @@ private extension RustRuntimeEnvironment {
         bridges.host.attach(execution)
 
         return ExecutionModel(
-            execution: execution, chainConnections: chainConnections, media: bridges.host.media
+            execution: execution, chainConnections: chainConnections, media: bridges.host.media, bridge: bridges.host
         )
     }
 
@@ -177,6 +191,7 @@ extension ExecutionPurpose {
 
 private extension ExecutionPurpose {
     /// A worker's bridge also answers its chat callbacks, so it is handed back twice.
+    @MainActor
     func makeBridges(
         dependencies: RustProductExecutionBridge.Dependencies
     ) -> (host: RustProductExecutionBridge, chat: RustChatExecutionBridge?) {

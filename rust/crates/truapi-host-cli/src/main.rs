@@ -404,9 +404,12 @@ struct PairingHostArgs {
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
 	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
 	base_path: Option<PathBuf>,
-	/// Automatically approve confirmations except main-purse Chat payments.
+	/// Approve routine confirmations. Payments and upload consent still require review.
 	#[arg(long)]
 	auto_accept: bool,
+	/// Revoke automatic uploads for this product in the saved paired account, then exit.
+	#[arg(long, value_name = "PRODUCT", conflicts_with = "script")]
+	revoke_automatic_uploads: Option<ProductId>,
 }
 
 /// Default loopback port for the frame socket and the bridge script.
@@ -495,9 +498,12 @@ struct SigningHostArgs {
 	/// private per-process Unix-domain socket.
 	#[arg(long)]
 	frame_listen: Option<SocketAddr>,
-	/// Automatically approve confirmations except main-purse Chat payments.
+	/// Approve routine confirmations. Payments and upload consent still require review.
 	#[arg(long)]
 	auto_accept: bool,
+	/// Revoke automatic uploads for this product in the selected saved account, then exit.
+	#[arg(long, value_name = "PRODUCT", conflicts_with_all = ["script", "serve", "deeplink", "mnemonic"])]
+	revoke_automatic_uploads: Option<ProductId>,
 	/// Serve product frames without a terminal UI and stay up until stopped.
 	/// Needs no TTY, so a dev server can supervise this process: the frame
 	/// endpoint and every lifecycle event are logged one line at a time, and
@@ -530,6 +536,7 @@ impl Default for SigningHostArgs {
 			coinage_instance_id: None,
 			frame_listen: None,
 			auto_accept: false,
+			revoke_automatic_uploads: None,
 			serve: false,
 			product_config: Vec::new(),
 			action: None,
@@ -1258,7 +1265,7 @@ async fn run_pairing_host(
 	source: &NetworkSource,
 ) -> Result<()> {
 	let script_projects = script_project_directory(args.base_path.clone());
-	let interactive = args.script.is_none();
+	let interactive = args.script.is_none() && args.revoke_automatic_uploads.is_none();
 	if interactive && !terminal_ui::is_interactive_terminal() {
 		invalid_invocation(
 			"interactive pairing-host requires a TTY; use pairing-host --script <path>",
@@ -1315,6 +1322,21 @@ async fn run_pairing_host(
 	pairing_runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
 	pairing_runtime
 		.set_contacts_platform(contacts::CliContactsHost::from_env(storage_platform.clone()));
+	if let Some(product_id) = args.revoke_automatic_uploads {
+		pairing_runtime
+			.activate_stored_session()
+			.await
+			.map_err(|error| anyhow::anyhow!("{}", error.reason))?;
+		let root_public_key = pairing_runtime
+			.current_session_public_key()
+			.context("No saved paired account; no upload permission changed")?;
+		revoke_automatic_uploads(
+			pairing_runtime.product_admin(truapi::platform::ProductContext::new(product_id)),
+			root_public_key,
+		)
+		.await?;
+		return Ok(());
+	}
 	observe_permission_changes(
 		&storage_platform,
 		&pairing_runtime,
@@ -1368,6 +1390,18 @@ async fn run_pairing_host(
 	.await
 }
 
+async fn revoke_automatic_uploads(admin: truapi::HostAdmin, root_public_key: [u8; 32]) -> Result<()> {
+	admin
+		.set_permission_authorization_status(
+			truapi::platform::PermissionAuthorizationRequest::AutomaticPreimageSubmit { root_public_key },
+			truapi::platform::PermissionAuthorizationStatus::NotDetermined,
+		)
+		.await
+		.map_err(|error| anyhow::anyhow!("{}", error.reason))?;
+	println!("Automatic upload consent revoked for the selected product and account; rolling usage retained.");
+	Ok(())
+}
+
 async fn run_signing_host(
 	args: SigningHostArgs,
 	initial_log_filter: String,
@@ -1381,7 +1415,10 @@ async fn run_signing_host(
 	}
 	let exec_input =
 		args.action.as_ref().map(|SigningHostAction::Exec { command }| command.clone());
-	let interactive = args.script.is_none() && exec_input.is_none() && !args.serve;
+	let interactive = args.script.is_none() &&
+		exec_input.is_none() &&
+		!args.serve &&
+		args.revoke_automatic_uploads.is_none();
 	if interactive && !terminal_ui::is_interactive_terminal() {
 		invalid_invocation(
 			"interactive signing-host requires a TTY; use --serve to run headless, or `signing-host exec '/script path.ts'`, or --script",
@@ -1419,6 +1456,18 @@ async fn run_signing_host(
 		ui_handle.clone(),
 	)
 	.await?;
+	if let Some(product_id) = args.revoke_automatic_uploads {
+		let root_public_key = session
+			.runtime
+			.current_session_public_key()
+			.context("No active saved account; no upload permission changed")?;
+		revoke_automatic_uploads(
+			session.runtime.product_admin(truapi::platform::ProductContext::new(product_id)),
+			root_public_key,
+		)
+		.await?;
+		return Ok(());
+	}
 	// Resolved before the port is bound, so a bad URL still fails on the argument
 	// rather than half-way through startup - but reported below, once the UI
 	// exists. A `tracing` line here goes to a stderr that the alternate screen
@@ -1965,6 +2014,9 @@ fn validate_signing_args(args: &SigningHostArgs) -> Result<()> {
 	}
 	if args.serve && args.action.is_some() {
 		bail!("--serve cannot be combined with the exec subcommand");
+	}
+	if args.revoke_automatic_uploads.is_some() && args.action.is_some() {
+		bail!("--revoke-automatic-uploads cannot be combined with the exec subcommand");
 	}
 	if mnemonic.is_some() && account.is_some() {
 		bail!("--account cannot be used when --mnemonic or HOST_CLI_SIGNER_MNEMONIC is set");

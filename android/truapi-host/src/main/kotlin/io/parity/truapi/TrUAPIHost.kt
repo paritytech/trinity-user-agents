@@ -455,7 +455,10 @@ interface HostBridge : NativeChatFilesHost {
     /** Preserve the selected lifetime for identity and account access consent. */
     @Throws(HostRejection::class)
     suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision =
-        if (confirmUserAction(review)) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY
+        if (confirmUserAction(review)) {
+            if (review is UserConfirmationReview.PreimageSubmit) PermissionDecision.ALLOW_ONCE
+            else PermissionDecision.ALLOW_ALWAYS
+        } else PermissionDecision.DENY
 
     /** Return the current preimage value for [key], or null for a miss. */
     @Throws(HostRejection::class)
@@ -1353,6 +1356,17 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     @Throws(HostRejection::class)
     suspend fun permissionAuthorizations(productId: ProductId): List<PermissionAuthorizationEntry> =
         inner.permissionAuthorizations(productId)
+
+    /** Current root account; retain this snapshot in account-scoped permission requests. */
+    fun currentSessionPublicKey(): ByteArray? = inner.currentSessionPublicKey()
+
+    fun currentBulletinGenesis(): ByteArray? = inner.currentBulletinGenesis()
+
+    @Throws(HostRejection::class)
+    suspend fun permissionAuthorizationStatus(
+        productId: ProductId,
+        request: PermissionAuthorizationRequest,
+    ): PermissionAuthorizationStatus = inner.permissionAuthorizationStatus(productId, request)
 
     /** Settings edits go through the process authority, not a live product execution. */
     @Throws(HostRejection::class)

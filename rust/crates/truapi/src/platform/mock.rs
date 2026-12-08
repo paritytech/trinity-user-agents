@@ -916,6 +916,13 @@ fn core_key(key: &CoreStorageKey) -> String {
 			)
 		},
 		CoreStorageKey::NotificationReceiving => "core:notification-receiving".to_string(),
+		CoreStorageKey::AutomaticPreimageUploads { product_id, root_public_key, genesis_hash } => {
+			format!(
+				"core:automatic-preimage-uploads:{}:{}:{product_id}",
+				hex_key(root_public_key),
+				hex_key(genesis_hash),
+			)
+		},
 		CoreStorageKey::HostChannelPeers { root_public_key, genesis_hash } => format!(
 			"core:host-channel-peers:{}:{}",
 			hex_key(root_public_key),

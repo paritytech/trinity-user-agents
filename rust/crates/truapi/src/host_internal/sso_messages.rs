@@ -603,6 +603,16 @@ pub fn decode_sso_session_statement(
     statement: &[u8],
     expected_statement_request_id: &str,
 ) -> Result<Option<SsoSessionStatement>, String> {
+    decode_sso_session_statement_filtered(session, statement, expected_statement_request_id, None)
+}
+
+/// Decode a statement for a reply waiter, keeping only its own replies and disconnects.
+pub(crate) fn decode_sso_session_statement_filtered(
+    session: &SsoSessionInfo,
+    statement: &[u8],
+    expected_statement_request_id: &str,
+    expected_remote_message_id: Option<&str>,
+) -> Result<Option<SsoSessionStatement>, String> {
     let verified =
         decode_verified_statement_data(statement, None).map_err(|err| err.to_string())?;
     // Freshness gate against replay: a statement whose expiry is in the past
@@ -639,15 +649,52 @@ pub fn decode_sso_session_statement(
         SsoStatementData::Response { .. } => Ok(None),
         SsoStatementData::Request { data, .. } => Ok(Some(SsoSessionStatement::RemoteMessages(
             data.iter()
-                .map(|message| {
-                    decode_remote_message(message).map(|message| {
-                        let RemoteMessageData::V1(message) = message.data;
-                        message
-                    })
+                .filter_map(|message| {
+                    if let Some(expected) = expected_remote_message_id {
+                        decode_session_remote_reply(message, expected)
+                    } else {
+                        Some(decode_remote_message(message).map(|message| {
+                            let RemoteMessageData::V1(message) = message.data;
+                            message
+                        }))
+                    }
                 })
                 .collect(),
         ))),
     }
+}
+
+fn decode_session_remote_reply(
+    mut input: &[u8],
+    expected_remote_message_id: &str,
+) -> Option<Result<v1::RemoteMessage, String>> {
+    // The outer id identifies the reply, not the request it answers.
+    take_message_id(&mut input)?;
+    // The first discriminant selects RemoteMessageData::V1, the second a v1 message.
+    let [0, index, rest @ ..] = input else {
+        return None;
+    };
+    if *index == v1::RemoteMessage::DISCONNECTED_INDEX && rest.is_empty() {
+        return Some(Ok(v1::RemoteMessage::Disconnected));
+    }
+    if !v1::RemoteMessage::is_response_index(*index) {
+        return None;
+    }
+    let mut header = rest;
+    if take_message_id(&mut header)? != expected_remote_message_id {
+        return None;
+    }
+
+    // Only an error whose owner is known can fail this waiter.
+    Some(decode_remote_value(input).map(|RemoteMessageData::V1(reply)| reply))
+}
+
+/// Read a SCALE string in place; neither id needs to be allocated for matching.
+fn take_message_id<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
+    let Compact(length) = Compact::<u32>::decode(input).ok()?;
+    let (value, rest) = input.split_at_checked(length as usize)?;
+    *input = rest;
+    core::str::from_utf8(value).ok()
 }
 
 fn classify_response_ack(
@@ -740,8 +787,12 @@ pub fn decode_incoming_sso_request(
 }
 
 pub fn decode_remote_message(message: &[u8]) -> Result<RemoteMessage, String> {
+    decode_remote_value(message)
+}
+
+fn decode_remote_value<T: Decode>(message: &[u8]) -> Result<T, String> {
     let mut input = message;
-    let decoded = RemoteMessage::decode(&mut input)
+    let decoded = T::decode(&mut input)
         .map_err(|error| format!("invalid SSO remote message: {error}"))?;
     if !input.is_empty() {
         return Err("invalid SSO remote message: trailing bytes".to_string());

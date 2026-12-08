@@ -233,6 +233,10 @@ impl NativeTrUApiHostRuntime {
 			"a freshly built runtime installs its identity backend once"
 		);
 		assert!(
+			runtime.set_permission_status_host(platform.clone()),
+			"a freshly built runtime installs its permission status host once"
+		);
+		assert!(
 			runtime.worker_ledger().install_worker_controller(platform.clone()),
 			"a freshly built runtime installs its worker controller once"
 		);
@@ -1091,6 +1095,27 @@ impl NativeTrUApiHostRuntime {
 		)
 	}
 
+	/// Root account currently selected by the native authority.
+	pub fn current_session_public_key(&self) -> Option<Bytes32> {
+		self.runtime.current_session_public_key()
+	}
+
+	/// Bulletin network selected by the runtime serving product uploads.
+	pub fn current_bulletin_genesis(&self) -> Option<Bytes32> {
+		Some(self.runtime.bulletin_genesis())
+	}
+
+	/// Inspect consent without opening a product execution.
+	pub async fn permission_authorization_status(
+		&self,
+		product_id: ProductId,
+		request: PermissionAuthorizationRequest,
+	) -> Result<PermissionAuthorizationStatus, HostRejection> {
+		self.require_permission_network(&product_id)?;
+		self.require_permission_request_network(&request)?;
+		Ok(self.runtime.permission_authorization_status(&product_id, request).await?)
+	}
+
 	/// Enumerate existing core decisions, including resets. Does not prompt
 	/// and does not substitute the host application's OS permission state.
 	pub async fn permission_authorizations(
@@ -1202,6 +1227,9 @@ impl NativeTrUApiHostRuntime {
 		self.require_permission_request_network(&request)?;
 		let product = ProductContext::new(product_id);
 		let admin = self.runtime.product_admin(product.clone());
+		if matches!(request, PermissionAuthorizationRequest::AutomaticPreimageSubmit { .. }) {
+			return Ok(admin.set_permission_authorization_status(request, status).await?);
+		}
 		let calling = matches!(request, PermissionAuthorizationRequest::Calling { .. });
 		let result = if calling || matches!(request, PermissionAuthorizationRequest::ChatAuthority) {
 			admin.set_permission_authorization_status(request.clone(), status).await

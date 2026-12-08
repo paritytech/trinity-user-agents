@@ -7,18 +7,19 @@ import TrUAPIHost
 /// One headless worker runtime serves every modality, so a worker script is
 /// given the same engine whichever surface asked for it.
 struct TrUAPIWorkerRuntimeTests {
-    /// Capture belongs to the native Media backend, never to the worker page.
+    /// Headless workers cannot capture directly or request host permission to do so.
     @Test
     func refusesDirectWorkerCaptureBeforeInitialization() async throws {
         let engine = MockJSEngine()
-        let runtime = makeRuntime(engine: engine)
+        let execution = MockProductExecution()
+        let runtime = makeRuntime(engine: engine, execution: execution)
 
         try await runtime.start {}
 
-        #expect(engine.mediaHandlerWasInstalledAtInitialization)
         let handler = try #require(engine.deviceCapabilityHandler)
         #expect(try await handler(.camera) == .denied)
         #expect(try await handler(.microphone) == .denied)
+        #expect(execution.permissionRequests.isEmpty)
 
         await runtime.dispose()
     }

@@ -45,24 +45,34 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     private weak var execution: TrUAPIProductExecutionProtocol?
     /// Weak because the face owns the runtime that retains this bridge.
     private weak var cardFace: (any ExpandedCardFaceShowing)?
-    private let cachedTheme = OSAllocatedUnfairLock(
-        uncheckedState: HostThemeSubscribeItem(name: .default, variant: .dark)
-    )
+    private let cachedTheme: OSAllocatedUnfairLock<HostThemeSubscribeItem>
     private var themeObservation: Task<Void, Never>?
 
+    @MainActor
     init(dependencies: Dependencies, cardFace: (any ExpandedCardFaceShowing)? = nil) {
         self.dependencies = dependencies
         media = NativeMediaBackend(productId: dependencies.productId.rawValue)
         self.cardFace = cardFace
         storage = ProductStorageBackend(storage: dependencies.productStorage)
         coreStorage = CoreStorageBackend(storage: dependencies.coreStorage)
+        cachedTheme = OSAllocatedUnfairLock(uncheckedState: dependencies.themeManager.theme.hostThemeSubscribeItem)
+        observeTheme()
     }
 
     /// Attach the opened execution so callbacks can notify it in place.
+    @MainActor
     func attach(_ execution: TrUAPIProductExecutionProtocol) {
         self.execution = execution
         dependencies.chainConnections.eventHandler = self
-        observeTheme()
+    }
+
+    /// Stop the subscription on its actor before the execution is closed.
+    @MainActor
+    func detach() {
+        themeObservation?.cancel()
+        themeObservation = nil
+        execution = nil
+        dependencies.chainConnections.eventHandler = nil
     }
 
     deinit {
@@ -262,15 +272,19 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
 // MARK: - Theme
 
 private extension RustProductExecutionBridge {
+    @MainActor
     func observeTheme() {
-        themeObservation?.cancel()
-        let themeManager = dependencies.themeManager
+        let updates = dependencies.themeManager.observeTheme()
         themeObservation = Task { @MainActor [weak self] in
-            for await theme in themeManager.observeTheme() {
-                guard let self else { return }
+            for await theme in updates {
+                guard !Task.isCancelled, let self else { return }
                 let item = theme.hostThemeSubscribeItem
-                cachedTheme.withLock { $0 = item }
-                execution?.notifyThemeChanged(theme: item)
+                let changed = cachedTheme.withLock { cached in
+                    guard cached != item else { return false }
+                    cached = item
+                    return true
+                }
+                if changed { execution?.notifyThemeChanged(theme: item) }
             }
         }
     }

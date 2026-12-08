@@ -158,12 +158,6 @@ final class ServiceCoordinator {
 
 extension ServiceCoordinator: ServiceCoordinatorProtocol {}
 
-private extension ServiceCoordinator {
-    func isCurrentSetup(_ generation: UUID) -> Bool {
-        lifecycleLock.withLock { lifecycleGeneration == generation }
-    }
-}
-
 extension ServiceCoordinator {
     @MainActor
     // swiftlint:disable:next function_body_length

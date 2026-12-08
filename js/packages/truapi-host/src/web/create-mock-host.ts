@@ -1394,10 +1394,13 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
       },
       // The Rust trait answers this from `confirm_user_action` by default, so
       // a review is recorded here too and one knob still answers both.
+      // A boolean upload approval is not consent for recurring uploads.
       async confirmPermission(review) {
         reviews.push(review);
         if (faults.confirmationError) throw new Error(faults.confirmationError);
-        return decision(confirming);
+        return review.tag === "PreimageSubmit" && confirming
+          ? "AllowOnce"
+          : decision(confirming);
       },
     },
 

@@ -16,6 +16,8 @@ final class MockProductPermissionRepository: ProductPermissionRepositoryProtocol
 
     // MARK: - Stubbing
 
+    var readError: (any Error)?
+
     func stubState(
         productId: ProductId,
         permission: ProductPermission,
@@ -74,6 +76,8 @@ final class MockProductPermissionRepository: ProductPermissionRepositoryProtocol
         productId: ProductId,
         permission: ProductPermission
     ) async throws -> ProductPermissionState {
+        if let readError { throw readError }
+
         let id = key(productId, permission)
 
         if oneTimeGrants.contains(id) {

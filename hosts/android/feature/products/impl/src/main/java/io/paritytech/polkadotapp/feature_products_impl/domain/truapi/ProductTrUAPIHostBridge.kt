@@ -466,11 +466,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
 }
 
 /**
- * Confirm-only: the core owns the key and signs after approval, so this
- * answers yes/no and never produces a signature. A review the app cannot
- * describe fails closed, but that is a mapping bug rather than the normal
- * path. [requesterFallback] names the requester for the one review that does
- * not carry a product id itself; null denotes the host.
+ * Boolean confirmation is used by actions that do not store consent.
+ * A review the app cannot describe fails closed.
  */
 internal suspend fun TrUAPIConfirmationLauncher.decide(
     review: UserConfirmationReview,
@@ -482,7 +479,7 @@ internal suspend fun TrUAPIConfirmationLauncher.decide(
             return false
         }
 
-    return awaitDecision(confirmation)
+    return awaitDecision(confirmation) != TrUAPIPermissionDecision.DENY
 }
 
 /** Only an explicit answer becomes authority; review and prompt failures propagate. */
@@ -490,10 +487,12 @@ internal suspend fun TrUAPIConfirmationLauncher.decidePermission(
     review: UserConfirmationReview,
     requesterFallback: ProductId? = null,
 ): TrUAPIPermissionDecision =
-    if (awaitDecision(review.toConfirmation(requesterFallback))) {
-        TrUAPIPermissionDecision.ALLOW_ALWAYS
-    } else {
-        TrUAPIPermissionDecision.DENY
+    awaitDecision(review.toConfirmation(requesterFallback)).let { decision ->
+        if (review !is UserConfirmationReview.PreimageSubmit && decision == TrUAPIPermissionDecision.ALLOW_ONCE) {
+            TrUAPIPermissionDecision.ALLOW_ALWAYS
+        } else {
+            decision
+        }
     }
 
 // Reports the theme name the native host's `themeSubscribe` already sends, so a

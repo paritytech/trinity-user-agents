@@ -243,6 +243,26 @@ describe("createMockHost callbacks", () => {
     ).toBe(false);
   });
 
+  it("treats boolean upload approval as one use, not a recurring grant", async () => {
+    const host = createMockHost();
+    const review = {
+      tag: "PreimageSubmit",
+      value: {
+        size: 42n,
+        productId: PRODUCT.productId,
+        rootPublicKey: new Uint8Array(32).fill(0x11),
+        genesisHash: new Uint8Array(32).fill(0x22),
+        automaticMaxBytes: 1024n,
+        automaticMaxUploads: 3,
+        automaticWindowSeconds: 60,
+      },
+    } as const;
+    const { userConfirmation } = host.callbacks;
+    expect(await userConfirmation.confirmPermission(review)).toBe("AllowOnce");
+    host.setConfirmUserActions(false);
+    expect(await userConfirmation.confirmPermission(review)).toBe("Deny");
+  });
+
   it("replays scripted chain frames", async () => {
     const host = createMockHost({ chainResponses: ["f1", "f2"] });
     const conn = await host.callbacks.chain.connect(new Uint8Array(32));
@@ -476,7 +496,11 @@ describe("createMockHost with createWebWorkerPairingHostRuntime", () => {
       .reverse()
       .find((m) => m.kind === "createCore");
     expect(createCore).toBeDefined();
-    worker.emit({ kind: "coreReady", coreId: createCore!.coreId });
+    worker.emit({
+      kind: "coreReady",
+      coreId: createCore!.coreId,
+      trustedRemotePermissions: false,
+    });
 
     const provider = await providerPromise;
     expect(provider).toBeDefined();

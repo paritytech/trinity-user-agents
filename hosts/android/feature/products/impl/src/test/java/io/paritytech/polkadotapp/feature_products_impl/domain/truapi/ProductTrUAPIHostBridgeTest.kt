@@ -171,7 +171,7 @@ class ProductTrUAPIHostBridgeTest {
             for (approved in listOf(true, false)) {
                 val launcher = mockk<TrUAPIConfirmationLauncher>()
                 val prompt = CompletableDeferred<TrUAPIConfirmation>()
-                val answer = CompletableDeferred<Boolean>()
+                val answer = CompletableDeferred<PermissionDecision>()
                 coEvery { launcher.awaitDecision(any()) } coAnswers {
                     prompt.complete(firstArg())
                     answer.await()
@@ -184,7 +184,7 @@ class ProductTrUAPIHostBridgeTest {
                 assertTrue(prompt.isCompleted)
                 assertFalse(pending.isCompleted)
                 assertEquals(requester, (prompt.await() as TrUAPIConfirmation.ProfileDisclosure).requesterProductId)
-                answer.complete(approved)
+                answer.complete(if (approved) PermissionDecision.ALLOW_ONCE else PermissionDecision.DENY)
                 val expected: Any = when {
                     !permissionCallback -> approved
                     approved -> PermissionDecision.ALLOW_ALWAYS
@@ -216,7 +216,7 @@ class ProductTrUAPIHostBridgeTest {
         val review = UserConfirmationReview.AccountAccess(AccountAccessReview(game, target))
         for (approved in listOf(true, false)) {
             val launcher = mockk<TrUAPIConfirmationLauncher>()
-            coEvery { launcher.awaitDecision(any()) } returns approved
+            coEvery { launcher.awaitDecision(any()) } returns if (approved) PermissionDecision.ALLOW_ONCE else PermissionDecision.DENY
             val callbacks = attachCapturingBridge(launcher = launcher, kind = ExecutableKind.APP)
 
             assertEquals(

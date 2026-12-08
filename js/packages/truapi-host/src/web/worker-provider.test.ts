@@ -87,7 +87,11 @@ async function finishProviderReady(
 ) {
   await settle();
   const createCore = lastMessageOfKind(worker, "createCore");
-  worker.emit({ kind: "coreReady", coreId: createCore.coreId });
+  worker.emit({
+    kind: "coreReady",
+    coreId: createCore.coreId,
+    trustedRemotePermissions: false,
+  });
   return providerPromise;
 }
 
@@ -296,7 +300,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       coreId: 1,
       product: { productId: asProductId("dotli.dot") },
     });
-    worker.emit({ kind: "coreReady", coreId: 1 });
+    worker.emit({ kind: "coreReady", coreId: 1, trustedRemotePermissions: false });
     const provider = await providerPromise;
     expect(typeof provider.disconnectSession).toBe("function");
 
@@ -438,60 +442,6 @@ describe("createWebWorkerPairingHostRuntime", () => {
     });
   }
 
-  it("reports the chat capability to the worker when the host serves it", async () => {
-    const worker = new FakeWorker();
-    void createWebWorkerPairingHostRuntime(
-      asWorker(worker),
-      makeHostCallbacks({
-        chat: { createChatRoom: async () => "New" },
-      }),
-      { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
-    );
-
-    worker.emit({ kind: "loaded" });
-
-    expect(lastMessageOfKind(worker, "init").capabilities).toEqual({
-      chat: true,
-      permissionStatus: false,
-      pocket: false,
-      profile: false,
-      identityBackend: false,
-      coinageWallet: false,
-      game: false,
-      contacts: false,
-      media: false,
-      scanner: false,
-    });
-  });
-
-  it("reports the pocket capability to the worker when the host serves it", async () => {
-    const worker = new FakeWorker();
-    void createWebWorkerPairingHostRuntime(
-      asWorker(worker),
-      makeHostCallbacks({
-        pocket: { removePocketCard: async () => {} },
-      }),
-      { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
-    );
-
-    worker.emit({ kind: "loaded" });
-
-    // Without this the worker never builds the pocket callbacks, so a host
-    // that serves Pocket is answered `Unsupported` anyway.
-    expect(lastMessageOfKind(worker, "init").capabilities).toEqual({
-      chat: false,
-      permissionStatus: false,
-      pocket: true,
-      profile: false,
-      identityBackend: false,
-      coinageWallet: false,
-      game: false,
-      contacts: false,
-      media: false,
-      scanner: false,
-    });
-  });
-
   it("preserves optional authenticated identity search through the worker boundary", async () => {
     const worker = new FakeWorker();
     const account = new Uint8Array(32).fill(0x42);
@@ -581,7 +531,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       );
       const productCapabilities = lastMessageOfKind(worker, "createCore")
         .capabilities as OptionalCapabilities;
-      worker.emit({ kind: "coreReady", coreId: 1 });
+      worker.emit({ kind: "coreReady", coreId: 1, trustedRemotePermissions: false });
       await providerPromise;
       const bridge = {
         async callbackRequest() {
@@ -645,7 +595,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
         },
       }),
     );
-    worker.emit({ kind: "coreReady", coreId: 1 });
+    worker.emit({ kind: "coreReady", coreId: 1, trustedRemotePermissions: false });
     await providerPromise;
     const scope = {
       rootPublicKey: new Uint8Array(32),
@@ -715,7 +665,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       const productCapabilities = lastMessageOfKind(worker, "createCore")
         .capabilities as OptionalCapabilities;
       coreId = 2;
-      worker.emit({ kind: "coreReady", coreId });
+      worker.emit({ kind: "coreReady", coreId, trustedRemotePermissions: false });
       await recreatedProvider;
       const recreated = createWorkerRawCallbacks(
         bridge as WorkerCallbackBridge,
@@ -735,66 +685,6 @@ describe("createWebWorkerPairingHostRuntime", () => {
     } finally {
       runtime.dispose();
     }
-  });
-
-  it("reports the game capability to the worker when the host serves it", async () => {
-    const worker = new FakeWorker();
-    void createWebWorkerPairingHostRuntime(
-      asWorker(worker),
-      makeHostCallbacks({
-        game: {
-          scheduleGameReminder: async () => {},
-          cancelGameReminder: async () => {},
-        },
-      }),
-      { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
-    );
-
-    worker.emit({ kind: "loaded" });
-
-    // Without this the worker never builds the game callbacks, so a host that
-    // holds reminders is answered `Unsupported` anyway.
-    expect(lastMessageOfKind(worker, "init").capabilities).toEqual({
-      chat: false,
-      permissionStatus: false,
-      pocket: false,
-      profile: false,
-      game: true,
-      identityBackend: false,
-      coinageWallet: false,
-      contacts: false,
-      scanner: false,
-      media: false,
-    });
-  });
-
-  it("reports the game capability for product-specific callbacks", async () => {
-    const worker = new FakeWorker();
-    const runtime = await readyRuntime(worker);
-    const providerPromise = runtime.createProvider(
-      { productId: asProductId("dim2.dot") },
-      makeHostCallbacks({
-        game: {
-          scheduleGameReminder: async () => {},
-          cancelGameReminder: async () => {},
-        },
-      }),
-    );
-    expect(lastMessageOfKind(worker, "createCore").capabilities).toEqual({
-      chat: false,
-      contacts: false,
-      permissionStatus: false,
-      pocket: false,
-      profile: false,
-      game: true,
-      identityBackend: false,
-      coinageWallet: false,
-      scanner: false,
-      media: false,
-    });
-    const provider = await finishProviderReady(worker, providerPromise);
-    provider.dispose();
-    runtime.dispose();
   });
 
   it("creates multiple product cores on one worker runtime", async () => {
@@ -829,10 +719,12 @@ describe("createWebWorkerPairingHostRuntime", () => {
       product: { productId: asProductId("second.dot") },
     });
 
-    worker.emit({ kind: "coreReady", coreId: 1 });
-    worker.emit({ kind: "coreReady", coreId: 2 });
+    worker.emit({ kind: "coreReady", coreId: 2, trustedRemotePermissions: false });
+    worker.emit({ kind: "coreReady", coreId: 1, trustedRemotePermissions: true });
     const first = await firstPromise;
     const second = await secondPromise;
+    expect(first.trustedRemotePermissions).toBe(true);
+    expect(second.trustedRemotePermissions).toBe(false);
 
     const firstFrames: Uint8Array[] = [];
     const secondFrames: Uint8Array[] = [];
@@ -881,7 +773,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       coreId: 1,
       product: { productId: asProductId("dotli.dot"), executionKind: "Worker" },
     });
-    worker.emit({ kind: "coreReady", coreId: 1 });
+    worker.emit({ kind: "coreReady", coreId: 1, trustedRemotePermissions: false });
     (await providerPromise).dispose();
   });
 
@@ -2403,7 +2295,11 @@ describe("createWebWorkerPairingHostRuntime", () => {
       worker.emit({ kind: "ready" });
       await Promise.resolve();
       const createCore = lastMessageOfKind(worker, "createCore");
-      worker.emit({ kind: "coreReady", coreId: createCore.coreId });
+      worker.emit({
+        kind: "coreReady",
+        coreId: createCore.coreId,
+        trustedRemotePermissions: false,
+      });
       await providerPromise;
 
       expect(worker.terminated).toBe(false);

@@ -1,5 +1,7 @@
 //! Shared runtime fixtures and cross-capability integration tests.
 
+mod automatic_preimage;
+
 use std::sync::{
 	Mutex,
 	atomic::{AtomicBool, Ordering},
@@ -12065,6 +12067,8 @@ fn a_top_up_needs_a_session() {
 		Err(CallError::Denied)
 	);
 }
+
+mod wallet_top_up_contract;
 
 #[derive(Default)]
 struct RecordingPaymentPlatform {

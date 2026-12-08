@@ -77,9 +77,7 @@ actor TrUAPIWorkerRuntime: ProductWorkerRunning {
         self.engine = nil
         await engine?.destroy()
 
-        executionModel.execution.stopWsBridge()
-        executionModel.execution.close()
-        executionModel.chainConnections.closeAll()
+        await executionModel.close()
 
         logger.debug("[truapi] worker stopped: \(productUrl)")
     }

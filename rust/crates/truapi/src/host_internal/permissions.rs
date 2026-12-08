@@ -666,6 +666,9 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			PermissionAuthorizationRequest::Calling { .. } => {
 				self.stored_authorization_status(request).await
 			},
+			PermissionAuthorizationRequest::AutomaticPreimageSubmit { .. } => {
+				Err(upload_scope_required())
+			},
 		}
 	}
 
@@ -930,6 +933,9 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
             PermissionAuthorizationRequest::Calling { network, account } => {
                 CoreStorageKey::calling_authorization(self.product_id(), *network, *account)
             }
+			PermissionAuthorizationRequest::AutomaticPreimageSubmit { .. } => {
+				return Err(upload_scope_required());
+			},
 		};
 		self.temporary_permissions.revoke(&key);
 		set_authorization_status(self.storage, key, status).await
@@ -1383,6 +1389,9 @@ pub(crate) fn authorization_key(
 		PermissionAuthorizationRequest::Calling { network, account } => {
 			CoreStorageKey::calling_authorization(product, *network, *account)
 		},
+		PermissionAuthorizationRequest::AutomaticPreimageSubmit { .. } => {
+			CoreStorageKey::permission_authorization(product, request.clone())
+		},
 	}
 }
 
@@ -1419,6 +1428,10 @@ fn decode_cached_authorization(raw: &[u8]) -> Option<PermissionAuthorizationStat
 	decode_authorization(raw).or_else(|| StoredAuthorizationStatus::decode(&mut &*raw).ok().map(Into::into))
 }
 
+fn upload_scope_required() -> GenericError {
+	GenericError { reason: "Upload consent requires an active account scope".into() }
+}
+
 fn invalid_authorization() -> GenericError {
 	GenericError { reason: "invalid stored permission decision".into() }
 }
@@ -1430,6 +1443,10 @@ pub async fn set_authorization_status<S: CoreStorage + ?Sized>(
 	status: PermissionAuthorizationStatus,
 ) -> Result<(), GenericError> {
 	let value = match &key {
+		CoreStorageKey::PermissionAuthorization {
+			request: StoredPermissionRequest::AutomaticPreimageSubmit { .. },
+			..
+		} => return Err(upload_scope_required()),
 		CoreStorageKey::PermissionAuthorization {
 			request: StoredPermissionRequest::Remote(RemotePermissionRequest { permission: RemotePermission::Calling }),
 			..

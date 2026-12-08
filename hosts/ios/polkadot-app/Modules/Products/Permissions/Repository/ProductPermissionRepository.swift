@@ -392,7 +392,7 @@ extension ProductPermission {
             return [try .statementStoreAllowance(derivationIndex: derivationIndex?.toSelector())]
         case let .accountAccess(targetProductId):
             return [.accountAccess(targetProductId: targetProductId)]
-        case .crossProductSignature, .calling:
+        case .crossProductSignature, .calling, .automaticPreimageSubmit:
             return []
         }
     }

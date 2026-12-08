@@ -51,6 +51,16 @@ and reads the next message only after the current one is answered.
 - **Peers without it.** The Rust responder, iOS and Android were each checked: an undecodable `Cancel` is logged, the
   session continues, and the target is served as before. Sent alone, it costs no other message.
 
+## Response correlation
+
+The pairing host authenticates and decrypts each statement before reading its message headers. It checks each reply's
+`responding_to` before decoding the payload, ignoring foreign replies and messages it cannot correlate. Response
+discriminants come from the existing SCALE enum, including explicitly indexed extensions.
+
+A malformed payload with a readable, matching `responding_to` fails only that reply's waiter. Other replies in the same
+batch remain available to their own waiters. Statement acknowledgements still use their own request id, and matching
+replies and disconnects retain wire order.
+
 ## Trade-offs
 
 - A cancel is fire-and-forget, and pairing negotiates no capabilities. `Cancelled` tells a product it stopped waiting,

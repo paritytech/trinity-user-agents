@@ -53,6 +53,7 @@ internal fun PermissionAuthorizationRequest.legacyPermission(): ProductPermissio
     is PermissionAuthorizationRequest.AccountAccess -> ProductPermission.AccountAccess(targetProductId)
     PermissionAuthorizationRequest.IdentityDisclosure -> ProductPermission.UserIdentityAccess
     is PermissionAuthorizationRequest.Calling -> null
+    is PermissionAuthorizationRequest.AutomaticPreimageSubmit -> null
     PermissionAuthorizationRequest.ChatAuthority -> ProductPermission.ChatAuthority
     PermissionAuthorizationRequest.ProfileDisclosure -> ProductPermission.ProfileDisclosure
     is PermissionAuthorizationRequest.StatementStoreAllowance -> ProductPermission.StatementStoreAllowance(

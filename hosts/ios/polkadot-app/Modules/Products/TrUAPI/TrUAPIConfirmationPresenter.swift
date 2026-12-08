@@ -56,6 +56,8 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
         from _: String
     ) async throws -> TrUAPIPermissionDecision {
         switch review {
+        case let .preimageSubmit(preimageReview):
+            await presentPreimagePermission(preimageReview)
         case let .identityDisclosure(identityReview):
             try await presentPermission(
                 promptMapper.makePermissionRequest(from: identityReview)
@@ -97,10 +99,9 @@ private extension TrUAPIConfirmationPresenter {
             await confirmStatementSign(
                 promptMapper.makeStatementSignRequest(from: statementReview)
             )
-        case let .preimageSubmit(preimageReview):
-            try await confirmAction(
-                promptMapper.makeActionRequest(from: preimageReview, requester: ProductId(requesterName))
-            )
+        case .preimageSubmit:
+            // Only the typed permission callback can represent upload consent.
+            false
         case let .productSubtree(subtreeReview):
             await confirmAction(promptMapper.makeActionRequest(from: subtreeReview))
         case let .nftPurseDrain(drainReview):
@@ -174,6 +175,20 @@ private extension TrUAPIConfirmationPresenter {
                 routerFacade.productsRouter.showStatementSignPrompt(context: context)
             }
             return decision == .approved
+        }
+    }
+
+    func presentPreimagePermission(_ review: PreimageSubmitReview) async -> TrUAPIPermissionDecision {
+        await awaitDecision(cancelled: .deny) { [routerFacade] pending in
+            await withCheckedContinuation { continuation in
+                let context = TrUAPIPreimageConfirmationContext(review: review)
+                context.setContinuation(continuation)
+                let prompt = TrUAPIActionPromptViewFactory.createPreimageView(context: context)
+                pending.screen = prompt.controller
+                if !routerFacade.productsRouter.present(view: prompt) {
+                    context.deliver(.deny)
+                }
+            }
         }
     }
 

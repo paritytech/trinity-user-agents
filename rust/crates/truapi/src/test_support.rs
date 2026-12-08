@@ -172,6 +172,8 @@ pub struct StubPlatform {
 	/// Permission answers retain their lifetime separately from action confirmations.
 	pub permission_confirmation_decisions:
 		Mutex<std::collections::VecDeque<crate::platform::PermissionDecision>>,
+	pub preimage_confirmation_gate:
+		parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	/// Inverted so the derived default (`false`) approves, matching the
 	/// pre-consent behavior where a cold own-account resolve was not gated.
 	pub product_subtree_denied: bool,
@@ -1402,6 +1404,9 @@ impl PlatformCoreStorage for StubPlatform {
 		{
 			return Err(v01::GenericError { reason: reason.into() });
 		}
+		if self.core_write_failures.lock().contains(&encoded) {
+			return Err(v01::GenericError { reason: "injected core write failure".into() });
+		}
 		{
 			let mut storage = self.local_storage.lock().expect("local storage mutex poisoned");
 			if storage.get(&encoded) != expected.as_ref() {
@@ -2368,16 +2373,17 @@ impl UserConfirmation for StubPlatform {
 		&self,
 		review: UserConfirmationReview,
 	) -> Result<crate::platform::PermissionDecision, v01::GenericError> {
+		let upload = matches!(review, UserConfirmationReview::PreimageSubmit(_));
 		let confirmed = self.confirm_user_action(review).await?;
 		Ok(self
 			.permission_confirmation_decisions
 			.lock()
 			.expect("permission confirmation mutex poisoned")
 			.pop_front()
-			.unwrap_or(if confirmed {
-				crate::platform::PermissionDecision::AllowAlways
-			} else {
-				crate::platform::PermissionDecision::Deny
+			.unwrap_or(match (confirmed, upload) {
+				(true, true) => crate::platform::PermissionDecision::AllowOnce,
+				(true, false) => crate::platform::PermissionDecision::AllowAlways,
+				(false, _) => crate::platform::PermissionDecision::Deny,
 			}))
 	}
 
@@ -2497,6 +2503,10 @@ impl UserConfirmation for StubPlatform {
 			},
 			UserConfirmationReview::PreimageSubmit(review) => {
 				self.preimage_submit_reviews.lock().push(review);
+				let gate = self.preimage_confirmation_gate.lock().take();
+				if let Some(gate) = gate {
+					let _ = gate.await;
+				}
 				(None, !self.preimage_submit_denied)
 			},
 			UserConfirmationReview::ProductSubtree(review) => {

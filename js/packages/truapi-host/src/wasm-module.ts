@@ -145,6 +145,8 @@ export interface WasmModuleShape {
   default: (input?: unknown) => Promise<unknown>;
   /** Validate and normalize an identifier using the core's canonical parser. */
   parseProductId: (value: string) => ProductId;
+  /** Canonical Rust classifier; hosts must not maintain another trusted-label list. */
+  hasTrustedRemotePermissions: (productId: string) => boolean;
   /**
    * Each runtime is built with `create`, which resolves once the core has read
    * its stack record from the host's core storage, or after a few seconds

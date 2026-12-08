@@ -1095,6 +1095,12 @@ pub enum PermissionAuthorizationRequest {
 		/// Product's authority-derived `Index(0)` sr25519 public key.
 		account: [u8; 32],
 	},
+	/// Bounded automatic Bulletin uploads for the rendered account.
+	#[codec(index = 8)]
+	AutomaticPreimageSubmit {
+		/// Root account whose automatic-upload decision is being edited.
+		root_public_key: Bytes32,
+	},
 }
 
 /// A kind of signature a product makes with another product's account.
@@ -1792,6 +1798,17 @@ pub enum CoreStorageKey {
 		/// The stack's `stack_id`, the key in its link.
 		stack_id: String,
 	},
+	/// Bounded upload consent and rolling quota. Revocation retains quota and
+	/// advances a generation so outstanding confirmations cannot restore it.
+	#[codec(index = 21)]
+	AutomaticPreimageUploads {
+		/// Authenticated requesting product (stored as its deployed SCALE string).
+		product_id: String,
+		/// Root account that explicitly granted consent.
+		root_public_key: Bytes32,
+		/// Host-selected Bulletin network.
+		genesis_hash: Bytes32,
+	},
 	/// Encrypted Chat state scoped to a wallet, network and authenticated product.
 	#[codec(index = 23)]
 	NativeChatDevice {
@@ -1917,6 +1934,12 @@ pub enum StoredPermissionRequest {
 		/// Authority-derived product account public key.
 		account: [u8; 32],
 	},
+	/// Bounded automatic Bulletin uploads for the rendered account.
+	#[codec(index = 8)]
+	AutomaticPreimageSubmit {
+		/// Root account whose automatic-upload decision is being edited.
+		root_public_key: Bytes32,
+	},
 }
 
 impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
@@ -1938,6 +1961,9 @@ impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
 			PermissionAuthorizationRequest::ProfileDisclosure => Self::ProfileDisclosure,
 			PermissionAuthorizationRequest::Calling { network, account } => {
 				Self::Calling { network, account }
+			},
+			PermissionAuthorizationRequest::AutomaticPreimageSubmit { root_public_key } => {
+				Self::AutomaticPreimageSubmit { root_public_key }
 			},
 		}
 	}
@@ -1964,6 +1990,7 @@ impl StoredPermissionRequest {
 				Request::StatementStoreAllowance { derivation_index }
 			},
 			Self::Calling { network, account } => Request::Calling { network, account },
+			Self::AutomaticPreimageSubmit { .. } => return None,
 		})
 	}
 }
@@ -2064,6 +2091,10 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::NotificationReceiving => ("NotificationReceiving", None),
 		CoreStorageKey::NativeChatFileChunk { product_id, .. } => {
 			("NativeChatFileChunk", Some(CoreStorageKeyOwner::Product(product_id)))
+		},
+		CoreStorageKey::AutomaticPreimageUploads { product_id, .. } => {
+			let owner = product_id.parse().map_err(|_| CoreStorageKeyDescriptionError::InvalidEncoding)?;
+			("AutomaticPreimageUploads", Some(CoreStorageKeyOwner::Product(owner)))
 		},
 	};
 	Ok(CoreStorageKeyDescription { kind, owner, permission_request })
@@ -2690,6 +2721,18 @@ pub enum NftPurseDrainDestination {
 pub struct PreimageSubmitReview {
 	/// Size of the preimage in bytes.
 	pub size: u64,
+	/// Authenticated product requesting this upload.
+	pub product_id: ProductId,
+	/// Root account to which any durable approval is restricted.
+	pub root_public_key: Bytes32,
+	/// Host-selected Bulletin network covered by the approval.
+	pub genesis_hash: Bytes32,
+	/// Maximum bytes per automatically approved upload.
+	pub automatic_max_bytes: u64,
+	/// Maximum automatic upload attempts in the rolling window.
+	pub automatic_max_uploads: u32,
+	/// Length of the rolling automatic-upload window in seconds.
+	pub automatic_window_seconds: u32,
 }
 
 /// Review shown before a product discloses a profile reference to an app
@@ -2771,10 +2814,11 @@ pub trait UserConfirmation: Send + Sync {
 		&self,
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, GenericError> {
-		Ok(if self.confirm_user_action(review).await? {
-			PermissionDecision::AllowAlways
-		} else {
-			PermissionDecision::Deny
+		let upload = matches!(review, UserConfirmationReview::PreimageSubmit(_));
+		Ok(match (self.confirm_user_action(review).await?, upload) {
+			(true, true) => PermissionDecision::AllowOnce,
+			(true, false) => PermissionDecision::AllowAlways,
+			(false, _) => PermissionDecision::Deny,
 		})
 	}
 

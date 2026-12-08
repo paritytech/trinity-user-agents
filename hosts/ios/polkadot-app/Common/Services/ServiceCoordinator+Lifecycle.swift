@@ -29,6 +29,7 @@ extension ServiceCoordinator {
     @MainActor
     func startInteractive() {
         guard interactiveStart == nil else { return }
+        truapiRuntimeProvider.setAuthorizationAvailable(true)
 
         // Keep the cached TLD warm on each launch without blocking.
         tldProvider.refresh()
@@ -66,6 +67,7 @@ extension ServiceCoordinator {
     @MainActor
     func stopInteractive() {
         guard let interactiveStart else { return }
+        truapiRuntimeProvider.setAuthorizationAvailable(false)
 
         interactiveStart.cancel()
         self.interactiveStart = nil

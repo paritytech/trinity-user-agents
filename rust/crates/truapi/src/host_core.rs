@@ -357,6 +357,10 @@ impl<Role> HostRuntime<Role> {
 }
 
 impl<Role: HostRole> HostRuntime<Role> {
+	/// Root account used to fence account-scoped host administration.
+	pub fn current_session_public_key(&self) -> Option<[u8; 32]> {
+		self.role.accounts().holder().session_state().current_public_key()
+	}
 	/// Install the complete Media backend once, before serving products.
 	pub fn set_media_platform(&self, platform: Arc<dyn MediaPlatform>) -> bool {
 		self.services.install_media_platform(platform)
@@ -1905,7 +1909,7 @@ impl HostAdmin {
 		&self,
 		request: PermissionAuthorizationRequest,
 	) -> Result<PermissionAuthorizationStatus, v01::GenericError> {
-		self.product_runtime.connection().permission_authorization_status(request).await
+		self.product_runtime.permission_authorization_status(request).await
 	}
 
 	/// Read stored permission authorization statuses without prompting.
@@ -1918,10 +1922,11 @@ impl HostAdmin {
 		&self,
 		requests: Vec<PermissionAuthorizationRequest>,
 	) -> Result<Vec<PermissionAuthorizationStatus>, v01::GenericError> {
-		self.product_runtime
-			.connection()
-			.permission_authorization_statuses(requests)
-			.await
+		let mut statuses = Vec::with_capacity(requests.len());
+		for request in requests {
+			statuses.push(self.permission_authorization_status(request).await?);
+		}
+		Ok(statuses)
 	}
 
 	/// Update a stored permission authorization status.

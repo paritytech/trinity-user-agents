@@ -105,7 +105,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
     private val authState = MutableStateFlow<AuthState>(AuthState.Disconnected)
 
-    /** Core-owned session state. Nothing consumes it yet; see [HostBridge.authStateChanged]. */
+    /** Core-owned session state, also invalidated while the wallet account changes. */
     val sessionState: StateFlow<AuthState> = authState.asStateFlow()
 
     // Resolved once when the runtime boots: the core asks for chains on its
@@ -213,6 +213,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
                         if (sessionOwner == owner) return@withLock
                         revision.value += 1
                         sessionOwner = null
+                        authState.value = AuthState.Disconnected
                         runtime.disconnect()
                         localSessionSource.resolve()
                             .mapCatching { session ->
@@ -322,14 +323,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
         override fun chainClose(connectionId: UInt) = chainProvider.close(connectionId)
 
-        /**
-         * Observed, not acted on. Rendering [AuthState.Pairing] as a pairing
-         * sheet needs a core-driven session, and `HostRuntime<PairingHost>` is not
-         * reachable from a native host yet (truapi#334, "Move SSO to the shared
-         * Rust core"), so the core never reaches a state worth showing. iOS
-         * stubs this the same way. Surfaced as state rather than a log line so
-         * wiring the UI later is a subscription, not a rewrite.
-         */
+        /** Settings observe these account transitions; no app-supplied scope is used. */
         override fun authStateChanged(state: AuthState) {
             authState.value = state
             Timber.tag("truapi.auth").i("%s", state.marker())

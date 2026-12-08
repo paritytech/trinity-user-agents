@@ -63,32 +63,48 @@ it("keeps receiving state at its native SCALE slot rather than another host capa
   expect(CoreStorageKey.dec(new Uint8Array([20])).tag).toBe("NotificationReceiving");
 });
 
-it("preserves one-use permission decisions across the WASM callback", async () => {
-  const review = {
-    tag: "IdentityDisclosure" as const,
-    value: { productId: asProductId("playground.dot") },
-  };
-  for (const decision of ["AllowOnce", "AllowAlways", "Deny"] as const) {
-    const reviews: UserConfirmationReview[] = [];
-    const raw = createWasmRawCallbacks(
-      makeHostCallbacks({
-        userConfirmation: {
-          confirmPermission: async (request) => {
-            reviews.push(request);
-            return decision;
-          },
-        },
-      }),
-    );
-    const encoded = await raw.confirmPermission(
-      UserConfirmationReview.enc(review),
-    );
-    expect({ decision: PermissionDecision.dec(encoded), reviews }).toEqual({
-      decision,
-      reviews: [review],
-    });
-  }
-});
+const uploadReview = {
+  tag: "PreimageSubmit",
+  value: {
+    size: 42n,
+    productId: asProductId("playground.dot"),
+    rootPublicKey: new Uint8Array(32).fill(0x11),
+    genesisHash: new Uint8Array(32).fill(0x22),
+    automaticMaxBytes: 1024n,
+    automaticMaxUploads: 3,
+    automaticWindowSeconds: 60,
+  },
+} as const satisfies UserConfirmationReview;
+
+it.each([
+  {
+    tag: "IdentityDisclosure",
+  },
+  uploadReview,
+] satisfies UserConfirmationReview[])(
+  "preserves the review scope and explicit consent for $tag",
+  async (review) => {
+    for (const decision of ["AllowOnce", "AllowAlways", "Deny"] as const) {
+      const reviews: UserConfirmationReview[] = [];
+      const raw = createWasmRawCallbacks(
+        makeHostCallbacks({
+          userConfirmation: {
+            confirmPermission: async (request) => {
+              reviews.push(request);
+              return decision;
+            },
+        }),
+      );
+      const encoded = await raw.confirmPermission(
+        UserConfirmationReview.enc(review),
+      );
+      expect({ decision: PermissionDecision.dec(encoded), reviews }).toEqual({
+        decision,
+        reviews: [review],
+      });
+    }
+  },
+);
 
 const receivingAuthority: ReceivingAuthority = {
   productId: "playground.dot", account: "11".repeat(32), environment: "paseo",
@@ -749,10 +765,7 @@ describe("createWasmRawCallbacks", () => {
     ).toBe(true);
     expect(
       await raw.confirmUserAction?.(
-        UserConfirmationReview.enc({
-          tag: "PreimageSubmit",
-          value: { size: 42n },
-        }),
+        UserConfirmationReview.enc(uploadReview),
       ),
     ).toBe(true);
 

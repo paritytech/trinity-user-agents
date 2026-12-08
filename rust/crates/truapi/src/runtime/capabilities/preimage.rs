@@ -20,7 +20,6 @@ use web_time::Instant;
 
 use crate::{
 	host_internal::bulletin::{allowance_signer, preimage_key},
-	platform::{PreimageSubmitReview, UserConfirmationReview},
 	runtime::{
 		AccountHolder, AuthoritySession, BulletinAllowanceKey, PERMISSION_DENIED_REASON,
 		PREIMAGE_BULLETIN_AUTHORIZATION_WAIT, PREIMAGE_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
@@ -198,23 +197,13 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 						},
 					)
 					.await?;
-				let confirmed = until_cancelled(
+				let approval = until_cancelled(
 					cx,
-					scope.prompt(
-						revision,
-						self.connection.platform.confirm_user_action(
-							UserConfirmationReview::PreimageSubmit(PreimageSubmitReview {
-								size: value.len() as u64,
-							}),
-						),
-					),
+					scope.prompt(revision, self.approve_preimage_upload(&session, value.len() as u64)),
 				)
 				.await
 				.map_err(|err| preimage_submit_error(err.to_string()))?
 				.map_err(|err| preimage_submit_error(err.reason))?;
-				if !confirmed {
-					return Err(preimage_submit_error("User rejected preimage submission".into()));
-				}
 				require_current()?;
 				let submission_deadline = Instant::now() + PREIMAGE_SUBMIT_TIMEOUT;
 				let authority_cx = remote_authority_context_until(
@@ -228,6 +217,9 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 				)
 				.await
 				.map_err(|err| preimage_submit_error(bulletin_allowance_error_reason(err)))?;
+				self.validate_upload_approval(&session, &approval)
+					.await
+					.map_err(|err| preimage_submit_error(err.reason))?;
 				require_current()?;
 
 				#[cfg(feature = "test-host")]
@@ -247,6 +239,9 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 					)
 					.await
 					.map_err(preimage_submit_error)?;
+				self.validate_upload_approval(&session, &approval)
+					.await
+					.map_err(|err| preimage_submit_error(err.reason))?;
 				require_current()?;
 				let key = match bulletin
 					.submit_preimage(cx, submission_deadline, &allowance, &value)
@@ -273,6 +268,9 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 						.map_err(|err| {
 							preimage_submit_error(bulletin_allowance_error_reason(err))
 						})?;
+						self.validate_upload_approval(&session, &approval)
+							.await
+							.map_err(|err| preimage_submit_error(err.reason))?;
 						require_current()?;
 						bulletin
 							.submit_preimage(cx, submission_deadline, &allowance, &value)

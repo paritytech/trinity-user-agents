@@ -13,6 +13,7 @@ mod allowances;
 /// Core-owned auth/session UI state machine.
 pub mod auth_state;
 mod authority;
+mod automatic_preimage;
 /// In-core Bulletin preimage submission over the shared Subxt client.
 pub mod bulletin_rpc;
 mod capabilities;
@@ -390,6 +391,12 @@ pub trait ProductRuntimeAdmin: truapi::api::TrUApi {
 	/// Shared connection state used by product control handles.
 	fn connection(&self) -> &Arc<ProductConnection>;
 
+	/// Read stored consent under this execution’s account holder.
+	async fn permission_authorization_status(
+		&self,
+		request: PermissionAuthorizationRequest,
+	) -> Result<PermissionAuthorizationStatus, latest::GenericError>;
+
 	/// Resolve the trusted Calling scope without prompting or starting Media.
 	async fn calling_permission_authorization_request(
 		&self,
@@ -423,6 +430,18 @@ impl<H: AccountHolder> ProductRuntimeAdmin for ProductRuntimeHost<H> {
 		ProductRuntimeHost::connection(self)
 	}
 
+	async fn permission_authorization_status(
+		&self,
+		request: PermissionAuthorizationRequest,
+	) -> Result<PermissionAuthorizationStatus, latest::GenericError> {
+		match request {
+			PermissionAuthorizationRequest::AutomaticPreimageSubmit { root_public_key } => {
+				self.automatic_upload_status(root_public_key).await
+			},
+			_ => self.connection.permission_authorization_status(request).await,
+		}
+	}
+
 	async fn calling_permission_authorization_request(
 		&self,
 	) -> Result<PermissionAuthorizationRequest, latest::GenericError> {
@@ -434,6 +453,9 @@ impl<H: AccountHolder> ProductRuntimeAdmin for ProductRuntimeHost<H> {
 		request: PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
 	) -> Result<(), latest::GenericError> {
+		if let PermissionAuthorizationRequest::AutomaticPreimageSubmit { root_public_key } = request {
+			return self.set_automatic_upload_status(root_public_key, status).await;
+		}
 		let account_access =
 			matches!(request, PermissionAuthorizationRequest::AccountAccess { .. });
 		let chat_authority = matches!(request, PermissionAuthorizationRequest::ChatAuthority);

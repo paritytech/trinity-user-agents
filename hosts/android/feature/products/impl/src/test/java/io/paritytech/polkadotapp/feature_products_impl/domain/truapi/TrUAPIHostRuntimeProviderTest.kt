@@ -117,7 +117,10 @@ class TrUAPIHostRuntimeProviderTest {
         environment = environment,
         chainDirectory = mockk(relaxed = true),
         localSessionSource = mockk { coEvery { resolve() } returns Result.failure(IllegalStateException()) },
-        accountRepository = mockk { every { walletAccountFlow() } returns emptyFlow() },
+        accountRepository = mockk {
+            coEvery { getWalletAccount() } returns mockk { every { id } returns 1L }
+            every { walletAccountFlow() } returns emptyFlow()
+        },
         dotNsTldProvider = mockk {
             every { currentTldOrNull() } returns saved
             coEvery { getTld() } returns read
