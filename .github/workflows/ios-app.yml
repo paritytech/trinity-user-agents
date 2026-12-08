@@ -762,9 +762,18 @@ jobs:
         with:
           sentry_dsn: ${{ secrets.SENTRY_DSN_IOS }}
 
+      # The Scanfile's default simulator does not exist under Xcode 27, and scan
+      # would quietly fall back to another, so the 27 run names its own. Only
+      # exported when set, because an empty SCAN_DEVICE would replace the
+      # Scanfile's default for the Xcode 26 run.
       - name: Run tests
         working-directory: hosts/ios
+        env:
+          XCODE27_SIMULATOR: ${{ inputs.xcode27 && 'iPhone 18 Pro' || '' }}
         run: |
+          if [ -n "${XCODE27_SIMULATOR}" ]; then
+            export SCAN_DEVICE="${XCODE27_SIMULATOR}"
+          fi
           # Pass debug flag to fastlane if DEBUG_CI is enabled
           if [ "${{ env.DEBUG_CI }}" = "true" ]; then
             echo "🔍 Running tests in debug mode..."
