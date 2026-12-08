@@ -207,9 +207,18 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.squareup.okhttp3.mockwebserver)
+    // The Android JNA artifact lacks the desktop dispatch library used by JVM tests.
+    testRuntimeOnly("net.java.dev.jna:jna:5.14.0")
 
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.webkit)
     androidTestImplementation(libs.squareup.okhttp3.mockwebserver)
+}
+
+// The shell's defaults call the core, so JVM tests load the host cdylib, as
+// gradle/truapi-unit-tests.gradle.kts sets up for the modules that consume this one.
+tasks.withType<Test>().configureEach {
+    dependsOn(buildHostCdylib)
+    systemProperty("jna.library.path", file("$truapiDir/target/codegen").path)
 }

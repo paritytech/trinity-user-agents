@@ -86,6 +86,7 @@ runtime = [
     "dep:hash-db",
     "dep:imagesize",
     "dep:mime_guess",
+    "dep:emojis",
 ]
 wasm-signing-host = ["runtime"]
 # Test-host-only shortcuts a shipping host must not carry, such as answering
@@ -141,6 +142,9 @@ tracing = { workspace = true, optional = true }
 # not `env-filter` (which drags in `regex`, heavy on wasm).
 tracing-subscriber = { workspace = true, features = ["registry", "std"], optional = true }
 imagesize = { workspace = true, features = ["gif", "jpeg", "png", "webp"], optional = true }
+# Unicode emoji sequence data: a v2 reaction is one emoji, and both spellings of
+# an emoji, such as a bare U+2764 and U+2764 U+FE0F, are the same reaction.
+emojis = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 uniffi = { workspace = true }

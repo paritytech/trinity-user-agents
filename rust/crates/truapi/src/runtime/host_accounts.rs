@@ -73,6 +73,12 @@ pub struct HostAccounts<H: AccountHolder> {
 }
 
 impl<H: AccountHolder> HostAccounts<H> {
+	/// The grant store, for a test to read what the host kept for a product.
+	#[cfg(test)]
+	pub(crate) fn grants(&self) -> &Arc<HostGrantStore> {
+		&self.grants
+	}
+
 	/// Compose one host's policy with its account holder and grant store.
 	///
 	/// `grants` keeps grants as [`AccountHolder::GRANT_KEEPING`] says, for the

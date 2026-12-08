@@ -25,8 +25,8 @@ use tracing::warn;
 use crate::{
 	chain_runtime::RuntimeFailure,
 	chain::{
-		EvmContractError, ExtensionError, InheritedImplication, MulticallError, SubstrateSigner,
-		TransactionExtension,
+		EvmContractError, ExtensionError, ExtrinsicBuilder, ExtrinsicOrigin, InheritedImplication,
+		MulticallError, SubstrateSigner, TransactionExtension,
 	},
 	dotns_views::{network_tld, protocol_component, tld_node},
 	platform::{MAX_DNS_LABEL_LEN, is_dns_label},
@@ -134,6 +134,13 @@ pub struct AsDotnsGatewayExtension<'a> {
 	pub revision: u32,
 	/// The account registering the username.
 	pub who: &'a SubstrateSigner,
+}
+
+/// Adds the extension and sets `RestrictOrigins`, which the gateway requires.
+impl ExtrinsicOrigin for AsDotnsGatewayExtension<'_> {
+	fn authorize<'a>(&'a self, builder: ExtrinsicBuilder<'a>) -> ExtrinsicBuilder<'a> {
+		builder.with_extension(self).with_restrict_origins(true)
+	}
 }
 
 impl TransactionExtension for AsDotnsGatewayExtension<'_> {
