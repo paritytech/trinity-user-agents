@@ -16,8 +16,8 @@ code picks one. iOS picks by compiler flags, Android by the `TestnetEnvironment`
 network the person selects. If the Polkadot Community Foundation (PCF) or anyone else wants to ship a different stack,
 they have to change that code.
 
-The mobile apps take their descriptors from `stacks/` in this repository, where a daily job, the refresh, updates them
-through a pull request. dotli keeps its own copies in `packages/config/.trinity/`, and its deployment sets
+The mobile apps take their descriptors from `stacks/` in this repository, where a daily refresh job updates them through
+a pull request. dotli keeps its own copies in `packages/config/.trinity/`, and its deployment sets
 `VITE_NETWORKS` to say which of them the page offers.
 
 ```mermaid
@@ -41,9 +41,9 @@ needs one.
 
 ## Proposal
 
-A build config is a small JSON file that names one stack by its link, the descriptor's URL together with the publisher's
-key. A build has one config for each stack it offers. Every mobile build offers one stack, and some dotli deployments
-offer several.
+A build config is a small JSON file that names one stack by its link, which holds the descriptor's URL and the
+publisher's key. A build has one config for each stack it offers. Every mobile build offers one stack, and some dotli
+deployments offer several.
 
 ```mermaid
 flowchart LR
@@ -92,7 +92,7 @@ The design has five parts:
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
-  format is refused for its version.
+  format gets a version error instead of an unknown-field error.
 
 A stack allowed reserved values is pinned to its bundled copy: a newer copy may not change the fields that the doc
 comment on `ReservedValuesPolicy` lists, such as the genesis hashes. Every stack's TLD is pinned too. The core takes
@@ -102,8 +102,8 @@ these fields from the bundled descriptor, so the config does not list them.
 
 The descriptor is a separate file, `<name>.json`, in the same directory as the config and committed like it.
 
-We take RFC 2's build step, which fetches, verifies and bundles a descriptor, to be the refresh. The refresh runs
-`scripts/update-stacks.sh`, which runs `truapi-host stack bundle` for every signed stack in
+We read RFC 2's build step, which fetches, verifies and bundles a descriptor, as the refresh. The refresh runs
+`scripts/update-stacks.sh`, which calls `truapi-host stack bundle` for every signed stack in
 `rust/crates/trinity-stack/known-stacks.json`, the list of known stacks' names and links. An app build takes the copy
 in the tree and downloads nothing.
 
@@ -209,8 +209,8 @@ The refresh refuses an expired descriptor, but a copy can expire after the last 
 build to users runs `stack verify --config` on its config first, and fails on an expired copy or on a config the core
 would refuse. In this repository that is the iOS Release pipeline, on `stacks/release.build.json`. The Android Release
 app, PCF's production build and dotli's deployments need the same step in their own pipelines. A copy past
-`validUntil` only gets a warning on the pipeline run. It still runs, and its publisher has nothing newer for us to
-bundle.
+`validUntil` only gets a warning on the pipeline run. Such a copy still works in the app, and its publisher has nothing
+newer for us to bundle.
 
 A test in `truapi-host-cli` runs the same checks, except the one on `expiresAt`, on every `stacks/*.build.json` in each
 pull request. It also checks each config's stack and link against `known-stacks.json`.
