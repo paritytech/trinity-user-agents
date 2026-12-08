@@ -96,13 +96,19 @@ private extension TrUAPIConfirmationPresenter {
             throw TrUAPIReviewMappingError.notASigningReview
         }
 
-        return await presentSigning(input: input)
+        let askingProductName = confirmationAskingProduct(review: review)?.rawValue
+            ?? String(localized: .Products.signingUnknownCaller)
+
+        return await presentSigning(input: input, requester: askingProductName)
     }
 
-    func presentSigning(input: ProductsSignConfirmInput) async -> Bool {
+    func presentSigning(input: ProductsSignConfirmInput, requester: String) async -> Bool {
         await awaitDecision(cancelled: false) { [routerFacade] _ in
             await withCheckedContinuation { continuation in
-                let context = ProductsSignConfirmContext(input: input)
+                let context = ProductsSignConfirmContext(
+                    requester: PolkadotSigningRequester(name: requester, iconUrl: nil),
+                    input: input
+                )
                 context.setContinuation(continuation)
                 routerFacade.productsRouter.showSignConfirmation(with: context)
             }

@@ -79,8 +79,10 @@ private extension ProductsSignConfirmPresenter {
             view?.didReceive(viewModel: .inProgress)
         } else if let model {
             view?.didReceive(viewModel: .result(.init(
-                hostName: model.askingProductName,
-                iconViewModel: nil,
+                hostName: model.requester.name,
+                iconViewModel: model.requester.iconUrl.map {
+                    RemoteImageViewModel(url: $0)
+                },
                 transactionDescription: model.descriptionText,
                 signingAccount: model.signingAccountText
             )))

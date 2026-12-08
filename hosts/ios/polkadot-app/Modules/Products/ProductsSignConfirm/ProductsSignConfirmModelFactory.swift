@@ -10,7 +10,10 @@ protocol ProductsSignConfirmModelMaking {
     /// resolution — the rust core signs after approval. Best-effort: a call
     /// that cannot be decoded is shown as raw hex (the user reviews it), so
     /// throwing is reserved for genuinely corrupt raw payloads.
-    func makeModel(from input: ProductsSignConfirmInput) async throws -> ProductsSignConfirmModel
+    func makeModel(
+        from input: ProductsSignConfirmInput,
+        requester: PolkadotSigningRequester
+    ) async throws -> ProductsSignConfirmModel
 }
 
 struct ProductsSignConfirmModelFactory: ProductsSignConfirmModelMaking {
@@ -25,12 +28,14 @@ struct ProductsSignConfirmModelFactory: ProductsSignConfirmModelMaking {
         self.renderer = renderer
     }
 
-    func makeModel(from input: ProductsSignConfirmInput) async throws -> ProductsSignConfirmModel {
+    func makeModel(
+        from input: ProductsSignConfirmInput,
+        requester: PolkadotSigningRequester
+    ) async throws -> ProductsSignConfirmModel {
         let content = try await makeContent(from: input)
 
         return ProductsSignConfirmModel(
-            askingProductName: confirmationAskingProduct(review: input.review)?.rawValue
-                ?? String(localized: .Products.signingUnknownCaller),
+            requester: requester,
             signingAccountText: signingAccountText(for: input),
             descriptionText: content.descriptionText,
             detailsText: content.detailsText,

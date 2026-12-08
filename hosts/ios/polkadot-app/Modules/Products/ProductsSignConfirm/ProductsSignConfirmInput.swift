@@ -25,13 +25,4 @@ enum ProductsSignConfirmInput {
             return nil
         }
     }
-
-    var review: UserConfirmationReview {
-        switch self {
-        case let .signPayload(review): .signPayload(review)
-        case let .signRaw(review): .signRaw(review)
-        case let .createTransaction(review): .createTransaction(review)
-        case let .signVrf(review): .signVrf(review)
-        }
-    }
 }
