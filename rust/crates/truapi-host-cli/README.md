@@ -917,7 +917,9 @@ the overlay and provider screens.
    (`fundtest-provider` is `fundtest-provider.paseo` on Paseo Next v2). The
    apps take the same list from remote config.
 2. **Manifest.** The core reads each provider's Worker manifest from dotNS.
-   Until it has, the overlay waits, up to 30 seconds.
+   Until a provider serves the request, the overlay waits, up to 30
+   seconds; once every provider has been read and none serves it, the
+   request is dismissed at once.
 3. **Quotes.** A product's `funding.request` opens the overlay. The host takes
    the core's default route (first rail; for crypto, first token and network),
    or the crypto route `TRUAPI_FUNDING_SELECT=<network>:<token>` names, and

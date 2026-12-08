@@ -53,6 +53,10 @@ use crate::{
 /// manifests from dotNS.
 const PROVIDER_READ_WAIT: Duration = Duration::from_secs(30);
 
+/// How often an overlay waiting on the providers checks whether dotNS has
+/// answered for each, as an answer that changes nothing is not announced.
+const PROVIDER_READ_POLL: Duration = Duration::from_millis(250);
+
 /// Where a provider's App screen is opened.
 const APP_GATEWAY: &str = "https://dot.li";
 
@@ -213,28 +217,22 @@ impl CliFundingHost {
 	}
 
 	/// [`select_route`] in session `intent`'s overlay, once a provider serves
-	/// it. Waits up to [`PROVIDER_READ_WAIT`] for a provider to serve the session,
-	/// as the core offers one only once it has read its manifest.
+	/// it or none will, as the core offers a provider only once it has read
+	/// its manifest; see [`wait_for_route`].
 	async fn served_route(
 		&self,
 		runtime: &HostRuntime<SigningHost>,
 		intent: &str,
 	) -> Option<(FundingRail, FundingOptions)> {
-		let mut changed = self.options_changed.subscribe();
-		let deadline = tokio::time::Instant::now() + PROVIDER_READ_WAIT;
-		loop {
-			let selected = select_route(runtime, intent);
-			// Selecting sends the options again; only a later change is news.
-			changed.borrow_and_update();
-			let served =
-				selected.as_ref().is_some_and(|(_, options)| !options.candidates.is_empty());
-			if served ||
-				!self.offers_providers ||
-				tokio::time::timeout_at(deadline, changed.changed()).await.is_err()
-			{
-				return selected;
-			}
+		if !self.offers_providers {
+			return select_route(runtime, intent);
 		}
+		wait_for_route(
+			|| select_route(runtime, intent),
+			|| runtime.funding_providers_read(),
+			self.options_changed.subscribe(),
+		)
+		.await
 	}
 
 	/// Ask for session `intent`'s quotes of `amount`, and wait until every
@@ -305,6 +303,35 @@ fn select_route(
 	match network {
 		Some(network) => select(Some(network)).map(|options| (rail, options)),
 		None => Some((rail, options)),
+	}
+}
+
+/// The route `select` answers, once a provider serves it, once `read` says
+/// dotNS has answered for every provider and none does, or after
+/// [`PROVIDER_READ_WAIT`]. Selected again whenever `changed` says the
+/// options changed, and every [`PROVIDER_READ_POLL`].
+async fn wait_for_route(
+	mut select: impl FnMut() -> Option<(FundingRail, FundingOptions)>,
+	read: impl Fn() -> bool,
+	mut changed: watch::Receiver<u64>,
+) -> Option<(FundingRail, FundingOptions)> {
+	let deadline = tokio::time::Instant::now() + PROVIDER_READ_WAIT;
+	loop {
+		// Asked before selecting, so a provider read in between still shows
+		// in the selection.
+		let all_read = read();
+		let selected = select();
+		// Selecting sends the options again; only a later change is news.
+		changed.borrow_and_update();
+		let served = selected.as_ref().is_some_and(|(_, options)| !options.candidates.is_empty());
+		if served || all_read || tokio::time::Instant::now() >= deadline {
+			return selected;
+		}
+		let poll = (tokio::time::Instant::now() + PROVIDER_READ_POLL).min(deadline);
+		tokio::select! {
+			Ok(()) = changed.changed() => {},
+			() = tokio::time::sleep_until(poll) => {},
+		}
 	}
 }
 

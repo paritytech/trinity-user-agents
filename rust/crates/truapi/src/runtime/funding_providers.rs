@@ -251,6 +251,12 @@ impl FundingProviders {
 		country_support(&self.providers(), &learned, direction, rail, asset, current_unix_millis())
 	}
 
+	/// Whether dotNS has answered for every provider the host offers, so the
+	/// candidates shown are all there are until a provider changes.
+	pub fn all_read(&self) -> bool {
+		lock(&self.entries).iter().all(|entry| entry.live.is_some())
+	}
+
 	/// Whether the host offers no funding provider.
 	pub fn is_empty(&self) -> bool {
 		lock(&self.entries).is_empty()

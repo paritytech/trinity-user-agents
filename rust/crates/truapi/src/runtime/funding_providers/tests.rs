@@ -159,6 +159,19 @@ fn dotns_answer_wins_over_the_snapshot() {
 	);
 }
 
+// The providers are read once dotNS has answered for each, whatever it
+// answered, so a host can stop waiting for a provider to serve a session.
+#[test]
+fn providers_are_read_once_dotns_answered_for_each() {
+	let providers = providers(&[("card.dot", Some(manifest(CARD_IN))), ("unshipped.dot", None)]);
+	let before = providers.all_read();
+	providers.answered(&ProductId::for_test("card.dot"), None);
+	let one = providers.all_read();
+	providers.answered(&ProductId::for_test("unshipped.dot"), None);
+
+	assert_eq!((before, one, providers.all_read()), (false, false, true));
+}
+
 // What dotNS answers for a provider the host stopped listing is dropped,
 // so listing it again starts from the host's snapshot, while a provider
 // listed throughout keeps its answer.
