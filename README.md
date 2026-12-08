@@ -957,6 +957,23 @@ is Apple bookkeeping rather than CI. The workflows that register a device and
 regenerate the profile are held until the cutover, tracked on #764; the device
 preview itself is tracked on #681.
 
+### Trying the app on Xcode 27
+
+The app builds with Xcode 26.4.1. Building with Xcode 27 turns on support for
+screens the UI is not ready for yet, so one runner carries Xcode 27 under its
+own `parity-macos-xcode27` label and nothing runs there unless asked.
+
+Label a pull request `ci:ios-xcode27` to run the app's tests and the
+TrUAPIHost package check with Xcode 27, and to attach a signed device build
+made with it. The device build installs like the one above, onto a registered
+phone, and its comment says it was built with Xcode 27. It has the same
+bundle id as the other device build, so installing either replaces the one
+already on the phone, and nothing in the app says which Xcode built it. The
+warnings the build
+produces are attached to the run rather than checked against the baseline,
+which is Xcode 26's. With one runner, each push cancels the pull request's
+previous run.
+
 ### An Android build that installs on a phone
 
 Label a pull request `ci:android-device` and `android-device-preview.yml`
@@ -1011,7 +1028,7 @@ and the same path ending in `app-vanilla-nightly.apk`.
 The gp APK is also listed on the download page.
 Each announcement links both APKs and the download page, and lists the pull
 requests the build carries, with breaking changes, the titles carrying `!`,
-listed first and marked `Breaking:`. Both nightlies skip a scheduled night
+listed first and marked `Breaking:`. A re-run never announces the night a second time. Both nightlies skip a scheduled night
 when `main` has not moved past what their last successful run built. `android-debug-distribution.yml` runs
 on every push to `main`, and answers what `main` does right now. It builds the
 pushed commit, the one that landed. A push rather than the pull request's merge
@@ -1104,7 +1121,7 @@ Prerequisites:
 The `TRUAPI_ANDROID_E2E_*` environment variables override every default
 (device, APK, product, room, message, username, URL, report path).
 
-The public `host-playground` test list runs inside the native host apps; see [e2e/host-playground/README.md](e2e/host-playground/README.md). On iOS the same workflow then drives the app's own screens with the Maestro flows in [e2e/native-ui/README.md](e2e/native-ui/README.md).
+The public `host-playground` test list runs inside the native host apps; see [e2e/host-playground/README.md](e2e/host-playground/README.md). The same workflow then drives each app's own screens with the Maestro flows in [e2e/native-ui/README.md](e2e/native-ui/README.md).
 
 ## Regenerate the TypeScript client
 

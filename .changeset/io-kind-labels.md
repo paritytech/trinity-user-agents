@@ -6,4 +6,4 @@ An io error's kind goes out as a label rather than as text. The kind is a closed
 
 The names are snake case, as every other label in the table is, so a socket reset reads as `connection_reset` rather than `ConnectionReset`.
 
-The table now declares text for one key only, a chain identifier the core derived. Everything else an exported marker carries is a count, a flag, or a label from a fixed set.
+Of the keys a marker the core raises declares, one is text, a chain identifier the core derived. Everything else such a marker carries is a count, a flag, or a label from a fixed set.

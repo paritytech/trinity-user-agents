@@ -1,4 +1,6 @@
 mod activation;
+#[cfg(not(target_arch = "wasm32"))]
+mod allocation_withdrawal;
 mod allowance_keys;
 mod auto_signing;
 mod cross_product_account;
@@ -2400,8 +2402,8 @@ fn product_account(index: u32) -> v01::ProductAccountId {
 	}
 }
 
-fn tx_payload(tx_ext_version: u8) -> v01::ProductAccountTxPayload {
-	v01::ProductAccountTxPayload {
+fn tx_payload(tx_ext_version: u8) -> truapi::latest::ProductAccountTxPayload {
+	truapi::latest::ProductAccountTxPayload {
 		signer: product_account(0),
 		genesis_hash: [0xaa; 32],
 		call_data: vec![0x00, 0x00],
@@ -2411,7 +2413,6 @@ fn tx_payload(tx_ext_version: u8) -> v01::ProductAccountTxPayload {
 			additional_signed: vec![2, 3],
 		}],
 		tx_ext_version,
-		contacts: Vec::new(),
 	}
 }
 

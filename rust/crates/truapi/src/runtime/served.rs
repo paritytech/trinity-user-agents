@@ -45,15 +45,6 @@ impl<T> core::ops::Deref for Served<T> {
 	}
 }
 
-impl Served<ProductAccountTxPayload> {
-	/// Replaces the call data. Call data names no product, so the payload
-	/// stays served.
-	pub fn with_call_data(mut self, call_data: Vec<u8>) -> Self {
-		self.0.call_data = call_data;
-		self
-	}
-}
-
 /// A value that names products. The core acts on it only if the stack serves
 /// all of them.
 pub trait NamesProducts {

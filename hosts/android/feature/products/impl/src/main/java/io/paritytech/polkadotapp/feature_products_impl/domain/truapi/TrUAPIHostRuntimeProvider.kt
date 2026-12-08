@@ -29,6 +29,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -138,7 +139,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         runtime.setFunding(fundingBridge)
         fundingProviders.install(runtime, scope)
         runtime.setScanner(scannerBridge)
-        observeContactRemovals(runtime)
+        observeContacts()
         chainProvider.attach(
             onResponse = runtime::notifyChainResponse,
             onClosed = runtime::notifyChainClosed,
@@ -173,11 +174,11 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         return "${packageInfo.versionName.orEmpty()} (${packageInfo.longVersionCode})"
     }
 
-    // The core caches the contact handles it resolves; a removed or blocked
-    // contact has to reach it, or their handle keeps resolving.
-    private fun observeContactRemovals(runtime: TrUAPIHostRuntime) {
+    // Keeps the contacts bridge's snapshot current, so the picker and the
+    // usernames answer from the host's latest list rather than a stale one.
+    private fun observeContacts() {
         scope.launch {
-            contactsBridge.contactRemovals().collect { runtime.notifyContactsChanged() }
+            contactsBridge.observeContacts().collect()
         }
     }
 

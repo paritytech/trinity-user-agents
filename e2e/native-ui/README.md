@@ -5,9 +5,9 @@
 - `smoke.yaml`: starts the signed-in app, finds the account's username on the Pocket tab, opens the cash card's Send screen, confirming a restored balance first when the app asks, and backs out, opens Settings, and returns to Chats.
 - `onboarding.yaml`: clears the app and restores the same account from its recovery phrase through the onboarding screens, then finds its username on the Pocket tab. The app finds the username on chain, so the account must already hold one.
 - `flows/`: steps the flows share, such as opening a tab. iOS tucks its docklet away after a few idle seconds, so opening a tab there swipes it back in first. The e2e Android build keeps its docklet on screen.
-- `run.mjs`: runs `smoke.yaml` and then `onboarding.yaml`, and writes a JUnit report and Maestro's debug output per flow and one `report.md` to `--out`. Maestro runs in a temporary folder, and only its text output, with every line that could hold the recovery phrase removed, and the smoke flow's screenshots reach `--out`.
+- `run.mjs`: runs `smoke.yaml` and then `onboarding.yaml`, and writes a JUnit report and Maestro's debug output per flow and one `report.md` to `--out`. On Android it also streams the device log to `logcat.txt` and saves the device's memory and frame stats after a failing flow. Maestro and logcat write to a temporary folder, and only their text output, with every line that could hold the recovery phrase removed, and the smoke flow's screenshots reach `--out`.
 
-`.github/workflows/host-playground-e2e.yml` runs them on both platforms after host-playground, against the same app and account, so they run whenever that workflow does. The username they look for is the one each e2e account holds, set next to the step. The Android emulator there draws in software inside Android (`-gpu guest`), since its host-side renderer crashes the emulator during the flows.
+`.github/workflows/host-playground-e2e.yml` runs them on both platforms after host-playground, against the same app and account, so they run whenever that workflow does. The username they look for is the one each e2e account holds, set next to the step. The Android emulator there renders with Lavapipe (`-gpu lavapipe`), since its SwiftShader renderer crashes the emulator during the flows.
 
 ## Running locally
 

@@ -3,7 +3,7 @@
 //! The variant order of each enum here is part of the wire. Add a new variant
 //! after the last one, and never reorder or remove a variant.
 
-use crate::v01::{ChatCustomMessage, ChatMessageContent};
+use crate::v01::{ChatCustomMessage, ChatMessageContent, ImageSource};
 use parity_scale_codec::{Decode, Encode};
 
 /// Request to create a chat room.
@@ -18,11 +18,18 @@ pub struct HostChatCreateRoomRequest {
 	pub room_id_source: String,
 	/// Room display name.
 	pub name: String,
-	/// URL or base64 image.
-	pub icon: String,
+	/// Room icon. An inline image is PNG, JPEG or WebP, at most 64 KiB. A
+	/// Bulletin icon names a preimage by its CID, and an archive icon names a
+	/// file of the product's archive by its path from the archive root. A
+	/// URL that names where to fetch the image is not a source. `None` means
+	/// no icon.
+	pub icon: Option<ImageSource>,
 	/// The parts of the room that the product serves. It replaces the
 	/// configuration that the host keeps for the room, also when the room
-	/// exists. The host keeps it across restarts.
+	/// exists. The host keeps it across restarts. A change of
+	/// `product_source` discards the stored messages or the cached pages of
+	/// the room, and its preview. A host that cannot keep this configuration
+	/// refuses the request and creates and changes nothing.
 	pub config: ChatRoomConfig,
 }
 
@@ -48,12 +55,15 @@ pub struct HostChatCreateRoomResponse {
 }
 
 /// Chat room registration error.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::From)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::From, derive_more::Display)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 pub enum HostChatCreateRoomError {
 	/// Not allowed.
+	#[display("not allowed")]
 	PermissionDenied,
 	/// Catch-all.
 	#[from]
+	#[display("{reason}")]
 	Unknown {
 		/// Human-readable reason.
 		reason: String,
@@ -153,12 +163,24 @@ pub struct ChatRoomMetadata {
 	pub name: String,
 	/// One or more lines the host shows in the room header.
 	pub description: Option<String>,
-	/// An icon that replaces the icon of `create_room`, with the same rules.
-	/// An empty string removes the icon. `None` keeps the current icon.
-	pub icon: Option<String>,
+	/// Whether the icon of `create_room` stays, goes, or is replaced.
+	pub icon: ChatIconChange,
 	/// The text that the room shows while it has no messages. `None` shows
 	/// nothing.
 	pub placeholder: Option<String>,
+}
+
+/// What a metadata change does to the icon of a room.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatIconChange {
+	/// The room keeps its icon.
+	Keep,
+	/// The room shows no icon.
+	Remove,
+	/// The room shows this icon, with the sources and limits of the icon of
+	/// `create_room`.
+	Set(ImageSource),
 }
 
 /// The badge the chat list shows on a room.
@@ -170,10 +192,10 @@ pub enum ChatRoomBadge {
 		/// The number the host shows.
 		count: u32,
 	},
-	/// An image, with the rules of the icon of `create_room`.
+	/// An image, with the sources and limits of the icon of `create_room`.
 	Image {
 		/// The image the host shows.
-		icon: String,
+		icon: ImageSource,
 	},
 }
 
@@ -181,7 +203,9 @@ pub enum ChatRoomBadge {
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChatPreviewReaction {
-	/// The emoji.
+	/// The emoji: one emoji or emoji sequence of the Unicode emoji data, not
+	/// text. The host receives its fully qualified spelling, so a bare U+2764
+	/// and U+2764 U+FE0F are the same reaction.
 	pub emoji: String,
 	/// `true`: the user reacted. `false`: the contact of the room did.
 	pub by_user: bool,
@@ -259,18 +283,20 @@ pub struct ChatRoomActivity {
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChatRoomConfig {
 	/// `true`: the product keeps the messages and answers `messages_query` and
-	/// `user_action`, and the host keeps only a page cache.
+	/// `user_action`, and the host keeps only a page cache. The host sends a
+	/// `Seen` user action when the user sees the newest message.
 	/// `false`: the host stores the messages.
+	/// A `create_room` that changes it discards the stored messages or the
+	/// cached pages of the room, and its preview.
 	pub product_source: bool,
 	/// `true`: the host shows who reacted, and asks `reactions_query`.
 	pub reaction_details: bool,
-	/// `true`: the host sends a `Seen` user action when the user sees the
-	/// newest message.
-	pub report_seen: bool,
 }
 
 /// Request to replace the name, description, icon and empty-room text of a
 /// room.
+///
+/// A host that does not serve it answers `Unsupported`.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HostChatSetRoomMetadataRequest {
 	/// A room that this product created.
@@ -314,8 +340,6 @@ pub enum HostChatSetRoomPreviewError {
 	/// In a room the host stores: the preview shows a message or a reaction of
 	/// the user.
 	NotOwner,
-	/// The product replaced the preview of this room too often.
-	RateLimited,
 }
 
 /// Failure to delete a room. A delete of a room that does not exist succeeds.
@@ -455,7 +479,9 @@ pub enum ChatMessageBody {
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChatReactionSummary {
-	/// The emoji.
+	/// The emoji: one emoji or emoji sequence of the Unicode emoji data, not
+	/// text. The host receives its fully qualified spelling, and two summaries
+	/// of one message that name the same emoji in any spelling are refused.
 	pub emoji: String,
 	/// Number of participants that reacted with this emoji.
 	pub count: u32,
@@ -533,7 +559,7 @@ pub enum ChatFeedUpdate {
 		message_id: String,
 		/// The participant.
 		participant_id: String,
-		/// The emoji.
+		/// The emoji, as [`ChatReactionSummary::emoji`] names it.
 		emoji: String,
 	},
 	/// A participant removed a reaction.
@@ -542,7 +568,7 @@ pub enum ChatFeedUpdate {
 		message_id: String,
 		/// The participant.
 		participant_id: String,
-		/// The emoji.
+		/// The emoji, as [`ChatReactionSummary::emoji`] names it.
 		emoji: String,
 	},
 	/// A message has a new status.
@@ -583,13 +609,13 @@ pub enum HostChatUpdateFeedError {
 	UnknownMessage,
 	/// `New` names a message the room holds already.
 	DuplicateMessage,
-	/// The text is over its limit.
+	/// The text or the custom payload is over its limit.
 	MessageTooLarge,
-	/// In a room the host stores: `New` from `"user"`, or `Edited` or `Deleted`
-	/// of a message the product did not write.
+	/// In a room the host stores: a new or replaced message that names `"user"`
+	/// as its author, as the author of the message it quotes, or as one who
+	/// reacted to it; a reaction placed or removed as `"user"`; or `Edited` or
+	/// `Deleted` of a message the product did not write.
 	NotOwner,
-	/// The product pushed updates to this room too often.
-	RateLimited,
 }
 
 /// Where a page of messages starts.
@@ -800,4 +826,81 @@ pub struct HostChatSetRoomFooterRequest {
 	pub room_id: String,
 	/// What the room shows below its messages.
 	pub footer: ChatRoomFooter,
+}
+
+/// The participant id of the host's user. In a room the host stores, a
+/// product cannot write or react as this participant.
+const USER_PARTICIPANT_ID: &str = "user";
+
+impl ChatMessageBody {
+	/// Whether the body is a contact event, a call or a payment, which the
+	/// host draws with its own strings.
+	pub fn is_host_drawn(&self) -> bool {
+		matches!(self, Self::Event(_) | Self::Call(_) | Self::Payment(_))
+	}
+}
+
+impl ChatFeedUpdate {
+	/// Whether the update carries a body that the host draws itself: in the
+	/// message, in the message that a reply quotes, or in an edit.
+	pub fn has_host_drawn_body(&self) -> bool {
+		match self {
+			Self::New(message) | Self::Replaced(message) => {
+				let quoted = message.reply.as_ref().and_then(|reply| reply.preview.as_ref());
+				message.body.is_host_drawn() ||
+					quoted.is_some_and(|preview| preview.body.is_host_drawn())
+			},
+			Self::Edited { body, .. } => body.is_host_drawn(),
+			Self::ReactionPlaced { .. } |
+			Self::ReactionRemoved { .. } |
+			Self::StatusChanged { .. } |
+			Self::Deleted { .. } => false,
+		}
+	}
+
+	/// Whether the update names the host's user as the author of a message, of
+	/// the message that a reply quotes, of a reaction, or of a reaction that a
+	/// message's summaries count.
+	pub fn names_the_user(&self) -> bool {
+		match self {
+			Self::New(message) | Self::Replaced(message) => message.shows_the_user(),
+			Self::ReactionPlaced { participant_id, .. } |
+			Self::ReactionRemoved { participant_id, .. } => participant_id == USER_PARTICIPANT_ID,
+			Self::Edited { .. } | Self::StatusChanged { .. } | Self::Deleted { .. } => false,
+		}
+	}
+}
+
+impl ChatMessage {
+	/// Whether the host's user wrote the message or the message that it quotes,
+	/// or reacted to it as its reaction summaries say.
+	pub fn shows_the_user(&self) -> bool {
+		let quotes_the_user = self
+			.reply
+			.as_ref()
+			.and_then(|reply| reply.preview.as_ref())
+			.is_some_and(|preview| preview.origin.participant_id == USER_PARTICIPANT_ID);
+		let user_reacted = self.reactions.iter().any(|reaction| reaction.reacted_by_user);
+		self.origin.participant_id == USER_PARTICIPANT_ID || quotes_the_user || user_reacted
+	}
+}
+
+impl ChatRoomPreview {
+	/// Whether the preview shows a body that the host draws itself.
+	pub fn has_host_drawn_body(&self) -> bool {
+		let host_drawn = |message: &ChatPreviewMessage| message.body.is_host_drawn();
+		let reacted_to = self.last_reaction.as_ref().and_then(|reaction| reaction.message.as_ref());
+		self.last_message.as_ref().is_some_and(host_drawn) || reacted_to.is_some_and(host_drawn)
+	}
+
+	/// Whether the preview shows a message or a reaction of the host's user.
+	pub fn shows_the_user(&self) -> bool {
+		let by_user =
+			|message: &ChatPreviewMessage| message.origin.participant_id == USER_PARTICIPANT_ID;
+		let last_message = self.last_message.as_ref().is_some_and(by_user);
+		let last_reaction = self.last_reaction.as_ref().is_some_and(|reaction| {
+			reaction.by_user || reaction.message.as_ref().is_some_and(by_user)
+		});
+		last_message || last_reaction
+	}
 }
