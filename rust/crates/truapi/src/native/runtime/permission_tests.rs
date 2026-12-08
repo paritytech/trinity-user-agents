@@ -52,6 +52,93 @@ fn entry(status: PermissionAuthorizationStatus) -> PermissionAuthorizationEntry 
 }
 
 #[test]
+fn legacy_tag_five_jam_peers_never_grants_balance_and_prompts_again() {
+	block_on(async {
+		let callbacks = Arc::new(EventCallbacks {
+			remote_permission_result: Ok(PermissionDecision::AllowAlways),
+			..EventCallbacks::new()
+		});
+		let product = ProductId::for_test("settings.dot");
+		let genesis = [0xa5u8; 32];
+		// #1010: CoreStorageKey::PermissionAuthorization(2), product string,
+		// PermissionAuthorizationRequest::Remote(1), JamPeers(5), raw genesis.
+		let old_key = (2u8, product.as_str(), 1u8, 5u8, genesis).encode();
+		assert_eq!(
+			crate::platform::describe_core_storage_key(&old_key),
+			Err(crate::platform::CoreStorageKeyDescriptionError::TrailingBytes),
+		);
+		let balance = RemotePermissionRequest { permission: RemotePermission::BalanceAccess };
+		let balance_key = CoreStorageKey::remote_permission_authorization(&product, &balance);
+		{
+			let mut storage = callbacks.core_storage.lock().unwrap();
+			// StoredAuthorizationStatus::Authorized was SCALE discriminant zero.
+			storage.insert(old_key.clone(), vec![0]);
+			// A device that previously ran plain 0.33 also asks for balance again.
+			storage.insert(balance_key.encode(), vec![0]);
+		}
+
+		callbacks.core_storage_keys_failure.store(true, Ordering::SeqCst);
+		assert!(matches!(
+			NativeTrUApiHostRuntime::with_runtime_config(
+				callbacks.clone(),
+				native_host_runtime_config(),
+			),
+			Err(NativeRuntimeConfigError::RuntimeUnavailable { .. })
+		));
+		assert!(callbacks.core_storage.lock().unwrap().contains_key(&old_key));
+		callbacks.core_storage_keys_failure.store(false, Ordering::SeqCst);
+
+		let runtime = host(&callbacks);
+		assert!(!callbacks.core_storage.lock().unwrap().contains_key(&old_key));
+		assert!(runtime.permission_authorizations(product.clone()).await.unwrap().is_empty());
+		assert!(runtime.permission_authorization_products().await.unwrap().is_empty());
+		let execution = open(&runtime, &callbacks, product.as_str());
+		let admin = execution.admin();
+		let connection = admin.product_runtime().connection();
+		let balance = PermissionAuthorizationRequest::Remote(balance);
+		assert_eq!(
+			connection.permission_authorization_statuses(vec![balance.clone()]).await.unwrap(),
+			[PermissionAuthorizationStatus::NotDetermined],
+		);
+		assert_eq!(callbacks.remote_permission_calls.load(Ordering::SeqCst), 0);
+
+		connection.require_jam_peers(genesis).await.unwrap();
+		assert_eq!(callbacks.remote_permission_calls.load(Ordering::SeqCst), 1);
+		connection.require_jam_peers(genesis).await.unwrap();
+		assert_eq!(callbacks.remote_permission_calls.load(Ordering::SeqCst), 1);
+		let entries = runtime.permission_authorizations(product.clone()).await.unwrap();
+		assert_eq!(entries.len(), 1);
+		assert_eq!(entries[0].status, PermissionAuthorizationStatus::Authorized);
+		assert_eq!(
+			entries[0].request,
+			PermissionAuthorizationRequest::Remote(RemotePermissionRequest {
+				permission: RemotePermission::JamPeers { genesis },
+			}),
+		);
+
+		runtime
+			.set_permission_authorization_status(
+				product.clone(),
+				balance.clone(),
+				PermissionAuthorizationStatus::Authorized,
+			)
+			.await
+			.unwrap();
+		drop(execution);
+		drop(runtime);
+
+		let restarted = host(&callbacks);
+		let current = restarted.permission_authorizations(product.clone()).await.unwrap();
+		assert_eq!(current.len(), 2);
+		assert!(current.iter().any(|entry| entry.request == balance &&
+			entry.status == PermissionAuthorizationStatus::Authorized));
+		let execution = open(&restarted, &callbacks, product.as_str());
+		execution.admin().product_runtime().connection().require_jam_peers(genesis).await.unwrap();
+		assert_eq!(callbacks.remote_permission_calls.load(Ordering::SeqCst), 1);
+	});
+}
+
+#[test]
 fn native_permission_settings_enumerate_existing_grants_and_preserve_canonical_resets() {
 	block_on(async {
 		let callbacks = Arc::new(EventCallbacks::new());

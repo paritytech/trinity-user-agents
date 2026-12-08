@@ -158,6 +158,10 @@ impl NativeTrUApiHostRuntime {
 		let executor = shared_native_executor().map_err(|err| {
 			NativeRuntimeConfigError::RuntimeUnavailable { reason: err.to_string() }
 		})?;
+		futures::executor::block_on(retire_legacy_jam_permission_rows(callbacks.as_ref()))
+			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
+				reason: format!("could not migrate JAM peer permissions: {err}"),
+			})?;
 		let directory = &runtime_config.database_directory;
 		let unavailable =
 			|err: crate::store::DbError| NativeRuntimeConfigError::DatabaseUnavailable {
@@ -360,23 +364,29 @@ impl NativeTrUApiHostRuntime {
 	async fn permission_storage_keys(
 		&self,
 	) -> Result<Vec<crate::platform::CoreStorageKey>, HostRejection> {
-		self.callbacks
-			.core_storage_keys()
-			.await?
-			.into_iter()
-			.map(|encoded| {
-				let mut input = encoded.as_slice();
-				let key = crate::platform::CoreStorageKey::decode(&mut input).map_err(|_| {
-					HostRejection::Rejected { reason: "invalid encoded core storage key".into() }
-				})?;
-				if !input.is_empty() {
-					return Err(HostRejection::Rejected {
-						reason: "trailing core storage key bytes".into(),
-					});
-				}
-				Ok(key)
-			})
-			.collect()
+		use crate::{
+			jam_peer_transport::PERMISSION_MIGRATION_KEY,
+			platform::CoreStorageKey,
+		};
+
+		let encoded_keys = self.callbacks.core_storage_keys().await?;
+		let mut keys = Vec::with_capacity(encoded_keys.len());
+		for encoded in encoded_keys {
+			if encoded == PERMISSION_MIGRATION_KEY {
+				continue;
+			}
+			let mut input = encoded.as_slice();
+			let key = CoreStorageKey::decode(&mut input).map_err(|_| HostRejection::Rejected {
+				reason: "invalid encoded core storage key".into(),
+			})?;
+			if !input.is_empty() {
+				return Err(HostRejection::Rejected {
+					reason: "trailing core storage key bytes".into(),
+				});
+			}
+			keys.push(key);
+		}
+		Ok(keys)
 	}
 
 	fn require_permission_network(&self, product_id: &ProductId) -> Result<(), HostRejection> {
@@ -401,6 +411,26 @@ impl NativeTrUApiHostRuntime {
 			_ => Ok(()),
 		}
 	}
+}
+
+async fn retire_legacy_jam_permission_rows(
+	callbacks: &dyn HostCallbacks,
+) -> Result<(), HostRejection> {
+	use crate::jam_peer_transport::{PERMISSION_MIGRATION_KEY, is_retired_permission_key};
+
+	// Two starts in the same process must not race a fresh tag-5 decision
+	// against a second sweep of what was originally the same store.
+	static MIGRATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+	let _migration = MIGRATION.lock().await;
+	if callbacks.core_storage_read(PERMISSION_MIGRATION_KEY.to_vec()).await?.is_some() {
+		return Ok(());
+	}
+	for key in callbacks.core_storage_keys().await? {
+		if is_retired_permission_key(&key) {
+			callbacks.core_storage_clear(key).await?;
+		}
+	}
+	callbacks.core_storage_write(PERMISSION_MIGRATION_KEY.to_vec(), vec![1]).await
 }
 
 /// A refused pairing call on the signing host's responder side.

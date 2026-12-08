@@ -143,6 +143,15 @@ private extension ProductPermissionPromptViewFactory {
                 body: String(localized: .Products.permissionBodyStatementSubmit),
                 icon: makeIcon(systemName: "text.bubble")
             )
+        case let .jamPeersAccess(genesis):
+            PromptContent(
+                title: String(localized: .Products.permissionTitleJamPeers(
+                    productId: productId.rawValue,
+                    shortGenesis: JamPeersCopy.shortGenesis(genesis)
+                )),
+                body: String(localized: .Products.permissionBodyJamPeers) + "\n\n" + genesis,
+                icon: makeIcon(systemName: "network")
+            )
         case .userIdentityAccess:
             PromptContent(
                 title: String(localized: .Products.permissionTitleRemote(productId: productId.rawValue)),
@@ -189,6 +198,8 @@ private extension ProductPermissionPromptViewFactory {
             "- " + String(localized: .Products.permissionBodyPreimageSubmit)
         case .statementSubmitAccess:
             "- " + String(localized: .Products.permissionBodyStatementSubmit)
+        case let .jamPeersAccess(genesis):
+            "- " + JamPeersCopy.description(genesis: genesis)
         case let .deviceCapability(capability):
             "- " + capabilityDescription(capability)
         case let .accountAccess(targetProductId):

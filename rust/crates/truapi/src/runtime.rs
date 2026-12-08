@@ -110,7 +110,11 @@ use crate::platform::{
 pub use signing_host::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use signing_host::TrackedStatementRenewalTarget;
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use tracing::Instrument;
 use tracing::{instrument, warn};
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use truapi::versioned::jam_peer_transport::HostJamPeerTransportDialError;
 use truapi::{
 	CallContext, CallError, CancellationReason, Subscription,
 	api::{Chat, Contacts, Funding, FundingProvider, Pocket, Renderer},
@@ -444,6 +448,9 @@ pub struct ProductConnection {
 	/// Control of the card face under this connection's Widget, when the host draws one.
 	expanded_card: Option<Arc<dyn crate::platform::ExpandedCardHost>>,
 	open_operations: Mutex<HashSet<u32>>,
+	/// This connection's JAM peer connections, closed on dispose.
+	#[cfg(not(target_arch = "wasm32"))]
+	jam_peers: crate::jam_peer_transport::session::JamPeerSession,
 	/// Cards whose back this connection has drawn. A press on a back reaches
 	/// the product only for these: a product whose SDK predates
 	/// `PocketCardBack` cannot decode one and would lose its whole action
@@ -583,6 +590,57 @@ impl ProductConnection {
 			) => Err(CallError::Domain(denied_error)),
 			Err(reason) => Err(CallError::HostFailure { reason }),
 		}
+	}
+
+	/// Gate a JAM dial on the canonical product and genesis-scoped permission.
+	///
+	/// Do not spend a one-use grant on the first dial: it lasts for this
+	/// execution so dialing multiple peers of one genesis needs just one prompt.
+	/// The future owns the permission context so a cancelled dial does not
+	/// lose a decision given while its prompt is still open.
+	#[cfg(any(test, not(target_arch = "wasm32")))]
+	pub(crate) fn require_jam_peers(
+		&self,
+		genesis: [u8; 32],
+	) -> impl Future<Output = Result<(), CallError<HostJamPeerTransportDialError>>> + Send + 'static
+	{
+		let platform = self.platform.clone();
+		let product = self.product.clone();
+		let permission_status = self.permission_status.clone();
+		let temporary_permissions = self.temporary_permissions.clone();
+		let authority = self.services.permissions.clone();
+		async move {
+			let status = PermissionsService::new(platform.as_ref(), platform.as_ref(), &product)
+				.with_status_host(permission_status.as_deref())
+				.with_temporary_permissions(temporary_permissions)
+				.with_authority(authority)
+				.check_or_prompt_remote(latest::RemotePermissionRequest {
+					permission: latest::RemotePermission::JamPeers { genesis },
+				})
+				.await;
+			match status {
+				Ok(PermissionAuthorizationStatus::Authorized) => Ok(()),
+				Ok(
+					PermissionAuthorizationStatus::Denied |
+					PermissionAuthorizationStatus::NotDetermined,
+				) => Err(CallError::Domain(HostJamPeerTransportDialError::V1(
+					latest::HostJamPeerTransportDialError::NotGranted,
+				))),
+				Err(err) => Err(CallError::HostFailure {
+					reason: format!("permission storage failed: {err:?}"),
+				}),
+			}
+		}
+		.instrument(tracing::info_span!(
+			"require_jam_peers",
+			runtime.method = "jam_peer_transport.require_jam_peers"
+		))
+	}
+
+	/// Close this connection's JAM peer connections.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub(crate) fn close_jam_peer_transport(&self) {
+		self.jam_peers.revoke();
 	}
 
 	/// Require the user's consent to disclose their identity to this product,
@@ -852,6 +910,8 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			scanner_platform: adapters.scanner_platform,
 			expanded_card: adapters.expanded_card,
 			open_operations: Mutex::new(HashSet::new()),
+			#[cfg(not(target_arch = "wasm32"))]
+			jam_peers: crate::jam_peer_transport::session::JamPeerSession::new(),
 			drawn_backs: Mutex::new(HashSet::new()),
 		});
 		let accounts = ProductAccounts::new(accounts, connection.clone());

@@ -72,6 +72,11 @@ private extension AppPermissionsViewModelFactory {
                 String(localized: .Products.appPermissionStatementSubmitTitle),
                 String(localized: .Products.permissionBodyStatementSubmit)
             )
+        case let .jamPeersAccess(genesis):
+            (
+                String(localized: .Products.appPermissionJamPeersTitle),
+                JamPeersCopy.description(genesis: genesis)
+            )
         case .userIdentityAccess:
             (
                 String(localized: .Products.appPermissionUserIdentityTitle),
@@ -113,5 +118,15 @@ private extension AppPermissionsViewModelFactory {
         case .biometrics: String(localized: .Products.permissionCapabilityDescriptionBiometrics)
         case .motion: String(localized: .Products.permissionCapabilityDescriptionMotion)
         }
+    }
+}
+
+enum JamPeersCopy {
+    static func description(genesis: String) -> String {
+        String(localized: .Products.permissionLabelJamPeers(genesis: genesis))
+    }
+
+    static func shortGenesis(_ genesis: String) -> String {
+        "0x\(genesis.dropFirst(2).prefix(8))…"
     }
 }

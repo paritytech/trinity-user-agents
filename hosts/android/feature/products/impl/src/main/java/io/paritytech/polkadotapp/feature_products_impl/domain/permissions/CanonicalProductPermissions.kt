@@ -1,5 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.permissions
 
+import io.novasama.substrate_sdk_android.extensions.fromHex
+import io.novasama.substrate_sdk_android.extensions.toHexString
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import uniffi.truapi.HostDevicePermissionRequest
@@ -28,6 +30,11 @@ internal fun ProductPermission.canonicalRequest(): PermissionAuthorizationReques
         ProductPermission.RemotePermission.ChainSubmitAccess -> RemotePermission.ChainSubmit
         ProductPermission.RemotePermission.StatementSubmitAccess -> RemotePermission.StatementSubmit
         ProductPermission.RemotePermission.PreimageSubmitAccess -> RemotePermission.PreimageSubmit
+        is ProductPermission.RemotePermission.JamPeersAccess -> {
+            val bytes = genesis.fromHex()
+            require(bytes.size == 32) { "Invalid JAM genesis length" }
+            RemotePermission.JamPeers(bytes)
+        }
     }))
 }
 
@@ -49,6 +56,7 @@ internal fun PermissionAuthorizationRequest.legacyPermission(): ProductPermissio
         RemotePermission.PreimageSubmit -> ProductPermission.RemotePermission.PreimageSubmitAccess
         RemotePermission.BalanceAccess -> ProductPermission.BalanceAccess
         is RemotePermission.NftPurseRead -> ProductPermission.NftPurseRead((remote.owner as? NftPurseOwner.Product)?.v1)
+        is RemotePermission.JamPeers -> ProductPermission.RemotePermission.JamPeersAccess(remote.genesis.toHexString(withPrefix = true))
     }
 }
 

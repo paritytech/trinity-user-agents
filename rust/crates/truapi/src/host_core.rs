@@ -2397,7 +2397,8 @@ impl ProductRuntime {
 	/// Dispose this host core. Idempotent.
 	///
 	/// Disposal suppresses future outgoing frames, aborts in-flight dispatch
-	/// futures, and cancels active subscriptions.
+	/// futures, cancels active subscriptions and closes the connection's JAM
+	/// peer connections.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.dispose"))]
 	pub fn dispose(&self) {
 		// Aborting under the lock can wake code that re-enters disposal.
@@ -2418,6 +2419,8 @@ impl ProductRuntime {
 		connection.detach_chat();
 		connection.detach_renderer();
 		connection.release_open_operations();
+		#[cfg(not(target_arch = "wasm32"))]
+		connection.close_jam_peer_transport();
 		if let Some((product_id, link)) = &self.funding_link {
 			connection.services().funding().unlink(product_id, link);
 		}

@@ -170,7 +170,9 @@ class RealProductPermissionRepository @Inject constructor(
 
     private suspend fun canonicalEntries(productId: ProductId): List<PermissionAuthorizationEntry> {
         val runtime = runtime()
-        val imports = dao.getAllByProduct(productId).map { row ->
+        val imports = dao.getAllByProduct(productId).mapNotNull { row ->
+            // The prototype grant was retired; let the current host ask again.
+            if (row.permissionType == ProductPermission.RemotePermission.JamPeersAccess.TYPE_NAME) return@mapNotNull null
             PermissionAuthorizationEntry(
                 ProductPermission.fromLocal(row.permissionType, row.permissionKey).canonicalRequest(),
                 if (row.granted) PermissionAuthorizationStatus.AUTHORIZED else PermissionAuthorizationStatus.DENIED,

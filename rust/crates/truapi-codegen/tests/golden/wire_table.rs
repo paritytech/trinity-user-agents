@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "6a637bda0646c075";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "d2c84ee89580411b";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -794,6 +794,48 @@ pub const NFT_PURSE_LIST_CHEQUES: MethodIds = MethodIds {
     method_id: 15,
 };
 
+/// Wire discriminants for `jam_peer_transport_dial`.
+pub const JAM_PEER_TRANSPORT_DIAL: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 0,
+};
+
+/// Wire discriminants for `jam_peer_transport_open`.
+pub const JAM_PEER_TRANSPORT_OPEN: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 1,
+};
+
+/// Wire discriminants for `jam_peer_transport_send`.
+pub const JAM_PEER_TRANSPORT_SEND: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 2,
+};
+
+/// Wire discriminants for `jam_peer_transport_recv`.
+pub const JAM_PEER_TRANSPORT_RECV: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 3,
+};
+
+/// Wire discriminants for `jam_peer_transport_reset`.
+pub const JAM_PEER_TRANSPORT_RESET: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 4,
+};
+
+/// Wire discriminants for `jam_peer_transport_close`.
+pub const JAM_PEER_TRANSPORT_CLOSE: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 5,
+};
+
+/// Wire discriminants for `jam_peer_transport_events`.
+pub const JAM_PEER_TRANSPORT_EVENTS: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 6,
+};
+
 /// The full wire table. Trait ids and per-trait method ordering are
 /// part of the wire protocol; only ever append within a trait.
 /// Removed methods leave their slot empty.
@@ -1297,5 +1339,33 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "nft_purse_list_cheques",
         kind: WireKind::Request(NFT_PURSE_LIST_CHEQUES),
+    },
+    WireEntry {
+        method: "jam_peer_transport_dial",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_DIAL),
+    },
+    WireEntry {
+        method: "jam_peer_transport_open",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_OPEN),
+    },
+    WireEntry {
+        method: "jam_peer_transport_send",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_SEND),
+    },
+    WireEntry {
+        method: "jam_peer_transport_recv",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_RECV),
+    },
+    WireEntry {
+        method: "jam_peer_transport_reset",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_RESET),
+    },
+    WireEntry {
+        method: "jam_peer_transport_close",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_CLOSE),
+    },
+    WireEntry {
+        method: "jam_peer_transport_events",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_EVENTS),
     },
 ];

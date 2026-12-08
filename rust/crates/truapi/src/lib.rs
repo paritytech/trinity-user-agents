@@ -109,6 +109,12 @@ pub mod latest {
 		VerticalAlignment, VrfSignature, X25519PublicKey,
 	};
 
+	pub use crate::v01::{
+		JAM_PEER_TRANSPORT_MAX_BUFFERED_BYTES_PER_CONNECTION, JAM_PEER_TRANSPORT_MAX_CONNECTIONS,
+		JAM_PEER_TRANSPORT_MAX_MESSAGE_BYTES, JAM_PEER_TRANSPORT_MAX_STREAMS_PER_CONNECTION,
+		JamPeerTransportEvent,
+	};
+
 	pub use crate::v02::{
 		ChatCallClose, ChatCallRecord, ChatContactEvent, ChatCustomBody, ChatFeedUpdate,
 		ChatMediaItem, ChatMediaMeta, ChatMessage, ChatMessageBody, ChatMessageOrigin,
@@ -123,7 +129,8 @@ pub mod latest {
 	pub use crate::versioned::{
 		account::latest::*, chain::latest::*, chat::latest::*, coin_payment::latest::*,
 		contacts::latest::*, entropy::latest::*, expanded_card::latest::*, funding::latest::*,
-		funding_provider::latest::*, game::latest::*, local_storage::latest::*, locale::latest::*,
+		funding_provider::latest::*, game::latest::*, jam_peer_transport::latest::*,
+		local_storage::latest::*, locale::latest::*,
 		nft_purse::latest::*, notifications::latest::*, payment::latest::*, permissions::latest::*,
 		pocket::latest::*, preimage::latest::*, renderer::latest::*,
 		resource_allocation::latest::*, scanner::latest::*, signing::latest::*,
@@ -445,6 +452,7 @@ cfg_select! {
 		pub mod host_logic;
 		mod host_rpc_client;
 		mod interrupt;
+		pub mod jam_peer_transport;
 		pub mod logging;
 		pub mod platform;
 		mod protocol_error;

@@ -87,6 +87,11 @@ runtime = [
     "dep:base64",
     "dep:rand",
     "dep:libc",
+    "dep:quinn",
+    "dep:rcgen",
+    "dep:ring",
+    "dep:rustls",
+    "dep:x509-parser",
     "dep:naga",
     "dep:rusqlite",
     "dep:async-sqlite",
@@ -164,6 +169,12 @@ tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "macro
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"], optional = true }
 subxt = { workspace = true, features = ["native"], optional = true }
 subxt-rpcs = { workspace = true, features = ["jsonrpsee", "native"], optional = true }
+# JAMNP-S QUIC is native-only; browsers dial WebTransport in JavaScript.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"], optional = true }
+ring = { version = "0.17", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
+x509-parser = { version = "0.17", optional = true }
 rusqlite = { workspace = true, features = ["array", "bundled", "fallible_uint", "hooks"], optional = true }
 naga = { workspace = true, optional = true }
 # The material format reads numbers to the last digit, as JavaScript does.
@@ -218,6 +229,14 @@ required-features = ["mock"]
 
 [[test]]
 name = "signing_host_mock_platform"
+required-features = ["mock"]
+
+[[test]]
+name = "jam_peer_transport_contract"
+required-features = ["runtime"]
+
+[[test]]
+name = "live_jam_test_instance"
 required-features = ["mock"]
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

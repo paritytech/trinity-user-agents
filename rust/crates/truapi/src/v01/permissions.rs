@@ -58,6 +58,7 @@ pub enum HostDevicePermissionRequest {
 /// `ChainSubmit`, `PreimageSubmit`, `StatementSubmit` and `BalanceAccess`
 /// are also triggered implicitly by the corresponding business calls when not
 /// yet granted.
+/// `JamPeers` is triggered by `JamPeerTransport::dial` when not yet granted.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Display)]
 #[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 #[cfg_attr(feature = "mock", derive(strum::IntoStaticStr))]
@@ -103,6 +104,26 @@ pub enum RemotePermission {
 	NftPurseRead {
 		/// Whose purses.
 		owner: NftPurseOwner,
+	},
+	/// Peer access over JAMNP-S QUIC/WebTransport, authorized for the full
+	/// genesis hash through the `JamPeerTransport` service.
+	///
+	/// The app names endpoints and pinned keys. Native QUIC negotiates the
+	/// genesis-derived ALPN; WebTransport negotiates HTTP/3. Neither proves
+	/// chain membership. The guest must verify chain data itself. The grant
+	/// carries no host account, signing or submission authority and does not
+	/// restrict which framed protocol messages the guest sends.
+	#[display(
+		"connections to JAM network 0x{:02x}{:02x}{:02x}{:02x}…",
+		genesis[0],
+		genesis[1],
+		genesis[2],
+		genesis[3]
+	)]
+	#[codec(index = 7)]
+	JamPeers {
+		/// Genesis header hash under which peer access is authorized.
+		genesis: [u8; 32],
 	},
 }
 

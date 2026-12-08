@@ -244,8 +244,10 @@ private extension ProductPermissionRepository {
         legacy: [ProductPermissionGrant]
     ) async throws -> [PermissionAuthorizationEntry] {
         let runtime = try authority()
-        let entries = try legacy.map { grant in
-            try PermissionAuthorizationEntry(
+        let entries = try legacy.compactMap { grant -> PermissionAuthorizationEntry? in
+            // The prototype grant was retired; let the current host ask again.
+            if case .jamPeersAccess = grant.permission { return nil }
+            return try PermissionAuthorizationEntry(
                 request: grant.permission.authorizationRequest(), status: grant.granted ? .authorized : .denied
             )
         }
@@ -320,6 +322,12 @@ extension ProductPermission {
             return .remote(.init(permission: .preimageSubmit))
         case .statementSubmitAccess:
             return .remote(.init(permission: .statementSubmit))
+        case let .jamPeersAccess(genesis):
+            let bytes = try Data(hexString: genesis)
+            guard bytes.count == 32 else {
+                throw ProductPermissionMappingError.unsupported(Self.jamPeersAccessTypeName, genesis)
+            }
+            return .remote(.init(permission: .jamPeers(genesis: bytes)))
         case .balanceAccess:
             return .remote(.init(permission: .balanceAccess))
         case let .nftPurseRead(owner):

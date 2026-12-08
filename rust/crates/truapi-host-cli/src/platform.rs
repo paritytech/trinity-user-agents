@@ -237,7 +237,7 @@ impl CliPlatform {
 			.unwrap_or((None, None));
 		let product_storage =
 			product_storage_dir.as_deref().map(load_product_storage).unwrap_or_default();
-		let core_storage = core_storage_path.as_deref().map(load_hex_key_map).unwrap_or_default();
+		let core_storage = core_storage_path.as_deref().map(load_core_storage).unwrap_or_default();
 		// Anchored to the role-level bootstrap directory rather than the active
 		// user's, so switching users keeps this install's device identity.
 		let device_storage_path = storage.as_ref().map(|paths| {
@@ -409,7 +409,7 @@ impl CliPlatform {
 			}
 		};
 
-		let mut target_core = load_hex_key_map(&target_core_path);
+		let mut target_core = load_core_storage(&target_core_path);
 		target_core.extend(carried);
 		let mut target_products = load_product_storage(&target_product_dir);
 		if migrating_bootstrap {
@@ -1378,6 +1378,22 @@ fn persist_current_pairing_user(bootstrap_dir: &Path, user_id: &str) -> Result<(
 	fs::write(&temporary, format!("{user_id}\n"))
 		.map_err(|source| StorageError::Write { path: temporary.clone(), source })?;
 	fs::rename(&temporary, &path).map_err(|source| StorageError::Persist { path, source })
+}
+
+fn load_core_storage(path: &Path) -> HashMap<Vec<u8>, Vec<u8>> {
+	use truapi::jam_peer_transport::{PERMISSION_MIGRATION_KEY, is_retired_permission_key};
+
+	let mut storage = load_hex_key_map(path);
+	if !storage.contains_key(PERMISSION_MIGRATION_KEY) {
+		storage.retain(|key, _| !is_retired_permission_key(key));
+		storage.insert(PERMISSION_MIGRATION_KEY.to_vec(), vec![1]);
+		// The in-memory map is safe immediately. A later successful save
+		// commits the marker and the purged map together, never separately.
+		if let Err(error) = save_hex_key_map(path, &storage) {
+			tracing::warn!(%error, "could not persist the migrated CLI permission store");
+		}
+	}
+	storage
 }
 
 fn save_hex_key_map(path: &Path, values: &HashMap<Vec<u8>, Vec<u8>>) -> Result<(), StorageError> {

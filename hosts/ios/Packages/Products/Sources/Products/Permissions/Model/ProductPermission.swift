@@ -14,6 +14,7 @@ public enum ProductPermission: Equatable, Sendable {
     public static let preimageSubmitAccessTypeName = "preimage_submit"
     public static let balanceAccessTypeName = "balance_access"
     public static let statementSubmitAccessTypeName = "statement_submit"
+    public static let jamPeersAccessTypeName = "jam_peers"
     public static let userIdentityAccessTypeName = "user_identity_access"
     public static let nftPurseReadTypeName = "nft_purse_read"
 
@@ -27,6 +28,8 @@ public enum ProductPermission: Equatable, Sendable {
     case chainSubmitAccess
     case preimageSubmitAccess
     case statementSubmitAccess
+    /// Peer messaging access scoped to the network's lowercase `0x`-prefixed genesis.
+    case jamPeersAccess(genesis: String)
     case userIdentityAccess
     /// Reading the NFT purses of another owner: a product, or the user's own account when `nil`.
     case nftPurseRead(ownerProductId: ProductId?)
@@ -45,7 +48,8 @@ public enum ProductPermission: Equatable, Sendable {
              .webRtcAccess,
              .chainSubmitAccess,
              .preimageSubmitAccess,
-             .statementSubmitAccess:
+             .statementSubmitAccess,
+             .jamPeersAccess:
             true
         case .deviceCapability,
              .accountAccess,
@@ -76,6 +80,8 @@ public enum ProductPermission: Equatable, Sendable {
             Self.preimageSubmitAccessTypeName
         case .statementSubmitAccess:
             Self.statementSubmitAccessTypeName
+        case .jamPeersAccess:
+            Self.jamPeersAccessTypeName
         case .userIdentityAccess:
             Self.userIdentityAccessTypeName
         case .nftPurseRead:
@@ -95,6 +101,8 @@ public enum ProductPermission: Equatable, Sendable {
             targetProductId.rawValue
         case let .nftPurseRead(ownerProductId):
             ownerProductId?.rawValue ?? ""
+        case let .jamPeersAccess(genesis):
+            genesis
         case .balanceAccess,
              .webRtcAccess,
              .chainSubmitAccess,
@@ -129,6 +137,8 @@ public enum ProductPermission: Equatable, Sendable {
             return .preimageSubmitAccess
         case statementSubmitAccessTypeName:
             return .statementSubmitAccess
+        case jamPeersAccessTypeName:
+            return .jamPeersAccess(genesis: key)
         case userIdentityAccessTypeName:
             return .userIdentityAccess
         case nftPurseReadTypeName:
