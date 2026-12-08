@@ -797,13 +797,13 @@ fn a_broken_people_collection_does_not_discard_a_lite_people_membership() {
 	let page = format!(r#""0x04{}""#, hex::encode(proof::member_key_now(lite_entropy)));
 
 	let responses = [
-		// People: a finalized head, then an undecodable Members value.
+		// People: a finalized head, then an undecodable Collections value.
 		r#""0xfinal""#.to_string(),
-		r#""0xff""#.to_string(),
-		// LitePeople: a finalized Members entry points straight to ring 112.
+		r#""0x00""#.to_string(),
+		// LitePeople: resolves normally.
 		r#""0xfinal""#.to_string(),
-		r#""0x017000000000000000d7000000""#.to_string(),
 		LIVE_LITE_COLLECTION.to_string(),
+		r#""0x00000000""#.to_string(),
 		page,
 		"null".to_string(),
 		"null".to_string(),
@@ -822,22 +822,7 @@ fn a_broken_people_collection_does_not_discard_a_lite_people_membership() {
 
 	assert_eq!(memberships.len(), 1, "LitePeople should still resolve");
 	assert_eq!(memberships[0].collection, PersonhoodCollection::LitePeople);
-	assert_eq!(memberships[0].ring_index, 112);
 	assert_eq!(memberships[0].members, vec![proof::member_key_now(lite_entropy)]);
-}
-
-#[test]
-fn unregistered_members_need_no_ring_snapshots() {
-	let metadata = test_fixtures::people();
-	let candidates = pooled_candidates();
-	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
-	let rpc = RpcClient::new(HostRpcClient::new(ScriptedRpc::new(vec![
-		r#""0xfinal""#, "null", r#""0xfinal""#, "null",
-	])));
-	let memberships = futures::executor::block_on(find_including_rings(
-		&rpc, metadata, &signer, &PersonhoodCollection::ALL, u32::MAX,
-	)).unwrap();
-	assert!(memberships.is_empty());
 }
 
 /// Every candidate failing is an outage, not an answer. Reporting it as "no
@@ -850,9 +835,9 @@ fn every_collection_failing_is_reported_as_an_error() {
 
 	let responses = [
 		r#""0xfinal""#.to_string(),
-		r#""0xff""#.to_string(),
+		r#""0x00""#.to_string(),
 		r#""0xfinal""#.to_string(),
-		r#""0xff""#.to_string(),
+		r#""0x00""#.to_string(),
 	];
 	let scripted = ScriptedRpc::new(responses.iter().map(String::as_str).collect::<Vec<_>>());
 	let rpc = RpcClient::new(HostRpcClient::new(scripted));

@@ -1312,6 +1312,10 @@ impl<H: AccountHolder> MediaAuthority for HostAccounts<H> {
 		.await
 	}
 
+	fn uses_identity_signer(&self) -> bool {
+		H::GRANT_KEEPING == super::authority::GrantKeeping::Wallet
+	}
+
 	async fn statement_allowance(
 		&self,
 		cx: &CallContext,

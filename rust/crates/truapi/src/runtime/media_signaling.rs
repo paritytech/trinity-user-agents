@@ -247,9 +247,9 @@ impl MediaSignaling {
 		self.inner.with_live(|_, now| Ok(now))
 	}
 
-	/// Reserve the ordinary product allowance for signaling after scoped
-	/// Calling consent. Discovery uses the bootstrap proof for the endpoint's
-	/// lifetime, leaving both LitePeople statement slots available to the call.
+	/// Paired hosts reserve the product quota for packets after scoped Calling
+	/// consent. Both roles discover endpoints through the bootstrap proof, and a
+	/// wallet-local host continues to sign packets with its identity allowance.
 	pub(super) async fn prepare_calling(&self, cx: &CallContext, revision: u64) -> Result<()> {
 		let inner = &self.inner;
 		inner.bounded(cx, ALLOWANCE_BUDGET, |operation| async move {
@@ -262,7 +262,9 @@ impl MediaSignaling {
 				}
 			};
 			check_permission()?;
-			if inner.with_live(|live, _| Ok(live.allowance.is_some()))? {
+			if inner.authority.uses_identity_signer() ||
+				inner.with_live(|live, _| Ok(live.allowance.is_some()))?
+			{
 				return Ok(());
 			}
 			let product = ProductContext::new(
@@ -1081,6 +1083,7 @@ mod tests {
 	}
 
 	enum Review {
+		LocalWallet,
 		Allow,
 		Decline,
 		Pending,
@@ -1113,10 +1116,15 @@ mod tests {
 			unreachable!("a reconnect must reuse the live certificate")
 		}
 
+		fn uses_identity_signer(&self) -> bool {
+			matches!(self.review, Review::LocalWallet)
+		}
+
 		async fn statement_allowance(&self, _: &CallContext, _: &AuthoritySession, product: &ProductContext)
 			-> Result<StatementStoreAllowanceKey, AuthorityError> {
 			assert_eq!(product.product_id, canonical_product("vox.dot").unwrap());
 			match self.review {
+				Review::LocalWallet => panic!("a local wallet needs no product allowance for calling"),
 				Review::Allow => Ok(self.product.clone()),
 				Review::Decline => Err(AuthorityError::Rejected),
 				Review::Pending => futures::future::pending().await,
@@ -1140,6 +1148,7 @@ mod tests {
 		let product = allowance(seed + 100);
 		let paired_key = paired.public_key;
 		let product_key = product.public_key;
+		let bootstrap_slots = if matches!(review, Review::LocalWallet) { 50 } else { 1 };
 		let store = statements.clone();
 		let platform = StubPlatform {
 			rpc_responder: Some(Arc::new(move |request| {
@@ -1154,7 +1163,7 @@ mod tests {
 							serde_json::json!({"status": "known"})
 						} else if store.iter().filter(|statement| {
 							decode_verified_statement_data(statement, Some(proof.signer)).is_ok()
-						}).count() >= if proof.signer == paired_key { 1 } else { 2 } {
+						}).count() >= if proof.signer == paired_key { bootstrap_slots } else { 2 } {
 							// The bootstrap proof already has an SSO record. The
 							// product proof has both slots for same-expiry signaling.
 							serde_json::json!({"status": "rejected", "reason": {"accountFull": {}}})
@@ -1231,6 +1240,37 @@ mod tests {
 			let retained = store.lock().unwrap().len();
 			drop(b.inner.reconnect().await.unwrap());
 			assert_eq!(store.lock().unwrap().len(), retained);
+		});
+	}
+
+	#[test]
+	fn local_wallet_replays_identity_signed_discovery_and_sends_on_the_same_allowance() {
+		futures::executor::block_on(async {
+			let store = Statements::default();
+			let (a, a_identity, _) = paired_endpoint(1, Review::LocalWallet, &store).await;
+			let (b, b_identity, _) = paired_endpoint(2, Review::LocalWallet, &store).await;
+			let cx = CallContext::default();
+			let a_ad = b.lookup(&a.inner.identity, &cx).await.unwrap().pop().unwrap();
+			let b_ad = a.lookup(&b.inner.identity, &cx).await.unwrap().pop().unwrap();
+			a.prepare_calling(&cx, 0).await.unwrap();
+			b.prepare_calling(&cx, 0).await.unwrap();
+			for control in [b"invite".as_slice(), b"commit", b"offer", b"candidate"] {
+				a.send(&b_ad, control, &cx).await.unwrap();
+			}
+			b.send(&a_ad, b"answer", &cx).await.unwrap();
+			drop(a.inner.reconnect().await.unwrap());
+			let store = store.lock().unwrap();
+			assert_eq!(store.len(), 7);
+			decode_verified_statement_data(&store[0], Some(a_identity)).unwrap();
+			decode_verified_statement_data(&store[1], Some(b_identity)).unwrap();
+			for packet in &store[2..6] {
+				decode_verified_statement_data(packet, Some(a_identity)).unwrap();
+			}
+			decode_verified_statement_data(&store[6], Some(b_identity)).unwrap();
+			b.inner.receive(page(&store[2..6])).unwrap();
+			a.inner.receive(page(&store[6..7])).unwrap();
+			assert_eq!(drain(&b.inner), 4);
+			assert_eq!(drain(&a.inner), 1);
 		});
 	}
 

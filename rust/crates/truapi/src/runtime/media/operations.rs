@@ -343,8 +343,9 @@ impl MediaService {
             (operation.session.ok_or_else(host_failure)?, operation.participant,
                 operation.requested.clone(), operation.new_session, operation.intent_revision, state.signaling.clone())
         };
-        if matches!(&request, Mutation::Create(_) | Mutation::Accept { .. })
-            || matches!(&request, Mutation::Add(_) if !admission.duplicate)
+        if !self.authority.uses_identity_signer()
+            && (matches!(&request, Mutation::Create(_) | Mutation::Accept { .. })
+                || matches!(&request, Mutation::Add(_) if !admission.duplicate))
         {
             let signaling = signaling.as_ref().ok_or_else(|| domain(HostMediaError::NotConnected))?;
             let (cancel, remaining) = self.operation_window(id, false)?;

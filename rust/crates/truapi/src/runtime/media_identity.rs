@@ -41,6 +41,9 @@ pub(super) trait MediaAuthority: Send + Sync {
 		unsigned: UnsignedAdvertisement,
 	) -> Result<[u8; 64], AuthorityError>;
 
+	/// Wallet-local transports can sign with their own identity allowance.
+	fn uses_identity_signer(&self) -> bool;
+
 	async fn statement_allowance(
 		&self,
 		cx: &CallContext,

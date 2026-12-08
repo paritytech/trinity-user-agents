@@ -527,22 +527,9 @@ async fn find_including_ring(
 ) -> Result<Option<RingParams>, StatementAllowanceError> {
 	let member = signer.member(collection)?;
 	let at = rpc.finalized_head().await?;
-	let (oldest, current) = if lookback == u32::MAX {
-		// A wallet seeking any current membership need not download every
-		// ring's member pages. The finalized reverse index includes older rings
-		// too, and explicitly distinguishes unregistered or onboarding members.
-		match ring::read_member_ring_index_at(rpc, metadata, collection, &member, &at).await {
-			Ok(index) => (index, index),
-			Err(StatementAllowanceError::Ring(
-				ring::RingError::MemberRecordMissing | ring::RingError::MemberNotIncluded { .. },
-			)) => return Ok(None),
-			Err(error) => return Err(error),
-		}
-	} else {
-		let current = ring::read_current_ring_index_at(rpc, collection, &at).await?;
-		(current.saturating_sub(lookback), current)
-	};
 	let exponent = ring::read_ring_exponent(rpc, metadata, collection, &at).await?;
+	let current = ring::read_current_ring_index_at(rpc, collection, &at).await?;
+	let oldest = current.saturating_sub(lookback);
 	for ring_index in (oldest..=current).rev() {
 		let members = ring::read_ring_members_at(rpc, collection, ring_index, &at).await?;
 		if members.contains(&member) {
