@@ -51,7 +51,7 @@ private final class ScriptedRenderRuntime: ChatRuntimeProtocol, @unchecked Senda
         }
     }
 
-    func start(messagingSupport _: ProductsNativeApi.MessagingSupport) async throws {}
+    func start(messagingSupport _: ProductChatBinding) async throws {}
     func onUserMessage(text _: String, roomId _: String?) async throws {}
     func dispatchEvent(
         roomId _: String?,
@@ -73,7 +73,6 @@ struct ProductWidgetViewModelTests {
             messageType: "t",
             messageData: Data(),
             runtime: runtime,
-            tokenResolver: StubWidgetDesignTokenResolver(),
             logger: Logger.shared,
             retryDelay: .milliseconds(10)
         )

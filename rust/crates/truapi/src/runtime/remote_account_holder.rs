@@ -330,7 +330,7 @@ impl AccountHolder for RemoteAccountHolder {
 				self.call(
 					&invocation,
 					CreateTransactionRequest {
-						payload: CreateTransactionPayload::V1(SsoProductTxPayload::from_resolved(
+						payload: CreateTransactionPayload::V1(SsoProductTxPayload::from_product_payload(
 							payload.into_inner(),
 						)),
 					},

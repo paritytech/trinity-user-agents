@@ -84,12 +84,12 @@ impl SigningHost {
 		let platform = services.platform.clone();
 		let ring_vrf_registry = RingVrfRegistryStore::new(platform.clone(), services.stack());
 		let consent = Arc::new(ProductConsent::new(platform.clone(), services.stack().clone()));
-		let wallet = Arc::new(WalletAccountHolder::new(
+		let wallet = WalletAccountHolder::new(
 			services.clone(),
 			consent.clone(),
 			ring_resolver.clone(),
 			ring_vrf_registry.clone(),
-		));
+		);
 		let accounts = Arc::new(HostAccounts::new(
 			services.clone(),
 			wallet.clone(),

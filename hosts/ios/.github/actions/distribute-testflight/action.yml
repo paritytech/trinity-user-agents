@@ -104,6 +104,30 @@ runs:
       if: ${{ inputs.perform_checkout == 'true' && inputs.ref == '' }}
       uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
+    # The refresh checks a copy when it commits it, but a copy can expire after that.
+    # The version this ref names is not published until its release lands, while
+    # the stable pointer moves only once every archive is live.
+    - name: Install truapi-host
+      if: ${{ inputs.build_configuration == 'Release' }}
+      uses: ./.github/actions/install-truapi-host
+      with:
+        version: latest
+
+    - name: Check the Trinity stack the Release build ships
+      if: ${{ inputs.build_configuration == 'Release' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! grep -q -- --config <<<"$(truapi-host stack verify --help)"; then
+          echo "::warning::$(truapi-host --version) cannot check a build config, so stacks/release.build.json was not checked"
+          exit 0
+        fi
+        report="$RUNNER_TEMP/release-stack.json"
+        truapi-host stack verify --config "$GITHUB_WORKSPACE/stacks/release.build.json" >"$report"
+        if [ "$(plutil -extract stale raw -o - "$report")" = true ]; then
+          echo "::warning::the copy stacks/release.build.json names is past validUntil, so its publisher was due to publish a newer one. The build still ships it."
+        fi
+
     - name: Configure secrets
       uses: ./hosts/ios/.github/actions/configure-secrets
       with:
