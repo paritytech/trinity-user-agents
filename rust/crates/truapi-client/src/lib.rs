@@ -124,6 +124,18 @@ pub trait SubscriptionMethod {
 	const DESCRIPTOR: MethodDescriptor;
 }
 
+/// Generated marker for a host-initiated request served by a product.
+pub trait HostRequestMethod {
+	/// Host request envelope.
+	type Request: Decode;
+	/// Product success envelope.
+	type Response: Encode;
+	/// Domain-error envelope.
+	type Error: Encode;
+	/// Canonical method metadata.
+	const DESCRIPTOR: MethodDescriptor;
+}
+
 /// Generated marker for a host-initiated subscription served by a product.
 pub trait HostSubscriptionMethod {
 	/// Host request.
@@ -256,6 +268,32 @@ pub fn is_subscription_interrupt(
 	Ok(frame.ids == ids && frame.message_type == MessageType::Interrupt as u8)
 }
 
+/// Decodes a host-initiated request.
+pub fn decode_host_request<M: HostRequestMethod>(
+	frame: &[u8],
+) -> Result<Decoded<M::Request>, DecodeError> {
+	decode_value_frame(frame, generated_subscription_ids(M::DESCRIPTOR), MessageType::Request)
+}
+
+/// Encodes the sole reply: success uses a subscription item, failure an interrupt.
+pub fn encode_host_response<M: HostRequestMethod>(
+	request_id: &str,
+	outcome: &Result<M::Response, CallError<M::Error>>,
+) -> Vec<u8> {
+	let ids = generated_subscription_ids(M::DESCRIPTOR);
+	match outcome {
+		Ok(response) => encode_value_frame(request_id, ids, MessageType::Response, response),
+		Err(error) => {
+			encode_value_frame(request_id, ids, MessageType::Interrupt, &Err::<(), _>(error))
+		},
+	}
+}
+
+/// Whether the host stopped this request, including after a successful reply.
+pub fn is_host_request_stop<M: HostRequestMethod>(frame: &[u8]) -> Result<bool, DecodeError> {
+	is_host_stop(frame, generated_subscription_ids(M::DESCRIPTOR))
+}
+
 /// Decodes a host-initiated start for a product worker.
 pub fn decode_host_subscription_start<M: HostSubscriptionMethod>(
 	frame: &[u8],
@@ -293,9 +331,12 @@ pub fn encode_host_subscription_interrupt<M: HostSubscriptionMethod>(
 pub fn is_host_subscription_stop<M: HostSubscriptionMethod>(
 	frame: &[u8],
 ) -> Result<bool, DecodeError> {
+	is_host_stop(frame, generated_subscription_ids(M::DESCRIPTOR))
+}
+
+fn is_host_stop(frame: &[u8], ids: MethodIds) -> Result<bool, DecodeError> {
 	let frame = decode_frame(frame)?;
-	let matches = frame.ids == generated_subscription_ids(M::DESCRIPTOR) &&
-		frame.message_type == MessageType::Stop as u8;
+	let matches = frame.ids == ids && frame.message_type == MessageType::Stop as u8;
 	if matches {
 		decode_exact::<()>(frame.payload)?;
 	}
@@ -406,10 +447,10 @@ mod tests {
 
 	#[test]
 	fn request_and_response_use_canonical_envelopes() {
-		let request = HostHandshakeRequest::V1(v01::HostHandshakeRequest { codec_version: 2 });
+		let request = HostHandshakeRequest::V1(v01::HostHandshakeRequest { codec_version: 3 });
 		assert_eq!(
 			encode_request::<SystemHandshake>("p:1", &request),
-			[12, b'p', b':', b'1', 1, 0, 0, 0, 2]
+			[12, b'p', b':', b'1', 1, 0, 0, 0, 3]
 		);
 		let decoded = decode_response::<SystemHandshake>(&[12, b'p', b':', b'1', 1, 0, 1, 0, 0])
 			.expect("response frame");
@@ -431,65 +472,59 @@ mod tests {
 	}
 
 	#[test]
-	fn native_chat_uses_method_twelve_with_v2_envelopes() {
-		use truapi::{latest as dto, versioned::account};
-
+	fn native_chat_uses_method_twelve_with_independent_error_version() {
+		use truapi::{latest, versioned::account};
+		type Chat = AccountProductDeviceChat;
 		let request = account::HostProductDeviceChatRequest::V2(
-			dto::HostProductDeviceChatRequest::Initialize,
+			latest::HostProductDeviceChatRequest::Initialize,
 		);
-		assert_eq!(
-			encode_request::<AccountProductDeviceChat>("p:1", &request),
-			[12, b'p', b':', b'1', 2, 12, 0, 1, 0],
+		assert_eq!(encode_request::<Chat>("p:1", &request), [12, b'p', b':', b'1', 2, 12, 0, 1, 0]);
+		let request = account::HostProductDeviceChatRequest::V2(
+			latest::HostProductDeviceChatRequest::PaymentDenomination,
 		);
-		let denomination_request = account::HostProductDeviceChatRequest::V2(
-			dto::HostProductDeviceChatRequest::PaymentDenomination,
-		);
-		assert_eq!(
-			encode_request::<AccountProductDeviceChat>("p:1", &denomination_request),
-			[12, b'p', b':', b'1', 2, 12, 0, 1, 12],
-		);
-
-		let response =
-			account::HostProductDeviceChatResponse::V2(dto::HostProductDeviceChatResponse {
-				device: dto::HostNativeChatDevice {
-					identity_account_id: [1; 32],
-					identity_chat_public_key: [2; 32],
-					product_account: v01::ProductAccountId {
-						dot_ns_identifier: "chat.dot".into(),
-						derivation_index: v01::DerivationIndex::Index(0),
-					},
-					account_id: [3; 32],
-					chat_public_key: [4; 32],
-				},
-				peers: vec![],
-				binding: None,
-				opened: vec![],
-				prepared: vec![],
-				payments: vec![],
-				rich_messages: vec![],
-				migration: None,
-				migration_id: None,
-				open_page: None,
-				migration_invitations: vec![],
-				state_page: None,
-				coinage_cents_unit: None,
-			});
-		let mut frame = vec![12, b'p', b':', b'1', 2, 12, 1, 0];
-		response.encode_to(&mut frame);
-		assert_eq!(frame[8], 1, "response envelope is V2");
-		assert_eq!(
-			decode_response::<AccountProductDeviceChat>(&frame),
-			Ok(Decoded { request_id: "p:1".into(), value: Ok(response) }),
-		);
-
+		assert_eq!(encode_request::<Chat>("p:1", &request), [12, b'p', b':', b'1', 2, 12, 0, 1, 12]);
+		let error = CallError::Domain(account::HostProductDeviceChatError::V1(
+			latest::HostProductDeviceChatError::AccessNotGranted,
+		));
+		let mut frame = vec![12, b'p', b':', b'1', 2, 12, 1, 1];
+		error.encode_to(&mut frame);
+		assert_eq!(decode_response::<Chat>(&frame).unwrap().value, Err(error));
 		frame[5] = 11;
+		assert!(matches!(decode_response::<Chat>(&frame), Err(DecodeError::UnexpectedMethod { .. })));
+	}
+
+	#[test]
+	fn worker_answers_a_host_chat_query_on_the_subscription_wire() {
+		use truapi::{
+			v02,
+			versioned::chat::{ProductChatMessagesQueryRequest, ProductChatMessagesQueryResponse},
+		};
+
+		type Method = ChatMessagesQuery;
+		let start = [12, b'h', b':', b'1', 4, 12, 0, 1, 4, b'r', 1, 0, 5, 0, 0, 0];
+		let request = decode_host_request::<Method>(&start).unwrap();
+		assert_eq!(request.request_id, "h:1");
 		assert_eq!(
-			decode_response::<AccountProductDeviceChat>(&frame),
-			Err(DecodeError::UnexpectedMethod {
-				expected: MethodIds { trait_id: 2, method_id: 12 },
-				actual: MethodIds { trait_id: 2, method_id: 11 },
+			request.value,
+			ProductChatMessagesQueryRequest::V2(v02::ProductChatMessagesQueryRequest {
+				room_id: "r".into(),
+				anchor: v02::ChatPageAnchor::Before { cursor: None },
+				page_size: 5,
 			}),
 		);
+		let page = ProductChatMessagesQueryResponse::V2(v02::ProductChatMessagesQueryResponse {
+			messages: Vec::new(),
+			next: None,
+		});
+		assert_eq!(
+			encode_host_response::<Method>(&request.request_id, &Ok(page)),
+			[12, b'h', b':', b'1', 4, 12, 1, 1, 0, 0],
+		);
+		assert_eq!(
+			encode_host_response::<Method>(&request.request_id, &Err(CallError::Denied)),
+			[12, b'h', b':', b'1', 4, 12, 2, 1, 1],
+		);
+		assert_eq!(is_host_request_stop::<Method>(&[12, b'h', b':', b'1', 4, 12, 3]), Ok(true));
 	}
 
 	#[test]

@@ -10,13 +10,13 @@ final class TrUAPIWalletStorage: @unchecked Sendable {
     static let shared = TrUAPIWalletStorage()
     private let lock = NSLock()
 
-    /// Stable SCALE discriminants from truapi_platform::CoreStorageKey.
-    /// The remaining encoded bytes include wallet root, genesis, and (for the
-    /// device) product. They are all included in the backing filename digest.
-    static func owns(_ key: Data) -> Bool {
+    /// The #709 encrypted snapshot filenames hash the whole physical key.
+    /// Keep deployed Chat filenames without routing released manifests or funding into the wallet.
+    static func physicalKey(for key: Data) -> Data? {
         switch key.first {
-        case 13, 14, 15, 16: true
-        default: false
+        case 13: key // MainPurseCoinage retains its original tag.
+        case 23, 24, 25: nativeLegacyChatStorageKey(key: key)
+        default: nil
         }
     }
 

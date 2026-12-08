@@ -200,6 +200,28 @@ pub fn snake_case(name: &str) -> String {
     out
 }
 
+/// Omitted receiving callbacks have a known, non-enrolling default. Other
+/// Rust defaults are supplied by the typed adapter, not inferred from types.
+pub(crate) enum RawCallbackDefault {
+    Absent,
+    Unsupported,
+}
+
+pub(crate) fn raw_callback_default(
+    trait_def: &PlatformTrait,
+    method: &PlatformMethod,
+) -> Option<RawCallbackDefault> {
+    if trait_def.name != "Notifications" || !method.has_default {
+        return None;
+    }
+    match method.name.as_str() {
+        "receiver_authority" | "receiver_command" => Some(RawCallbackDefault::Absent),
+        "receiver_consent" | "receiver_changed" | "activation_events" |
+        "acknowledge_activation" => Some(RawCallbackDefault::Unsupported),
+        _ => None,
+    }
+}
+
 /// Collect local types reachable from callback payloads, including transitive
 /// field references, for the Rust WASM and TypeScript host bridges.
 pub fn collect_local_bridge_payload_types(definition: &PlatformDefinition) -> BTreeSet<&str> {

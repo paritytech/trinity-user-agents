@@ -28,7 +28,7 @@ use thiserror::Error;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-use crate::host_logic::sso::pairing::derive_x25519_keypair_from_entropy;
+use crate::host_logic::root_entropy::RootEntropy;
 
 /// Domain of the per-peer channel key, completed by the network genesis and
 /// the peer's root identity.
@@ -74,12 +74,13 @@ pub struct ChannelKey {
 impl ChannelKey {
 	/// Derive the key for `peer_identity` on the network with `genesis`.
 	/// Every device holding the same entropy derives the same key.
-	pub fn derive(entropy: &[u8], genesis: &[u8; 32], peer_identity: &[u8; 32]) -> Self {
-		let mut domain = Vec::with_capacity(CHANNEL_KEY_DOMAIN.len() + 64);
-		domain.extend_from_slice(CHANNEL_KEY_DOMAIN);
-		domain.extend_from_slice(genesis);
-		domain.extend_from_slice(peer_identity);
-		let (secret, public) = derive_x25519_keypair_from_entropy(entropy, &domain);
+	pub fn derive(entropy: &RootEntropy, genesis: &[u8; 32], peer_identity: &[u8; 32]) -> Self {
+		let mut domain = [0; CHANNEL_KEY_DOMAIN.len() + 64];
+		let (prefix, keys) = domain.split_at_mut(CHANNEL_KEY_DOMAIN.len());
+		prefix.copy_from_slice(CHANNEL_KEY_DOMAIN);
+		keys[..32].copy_from_slice(genesis);
+		keys[32..].copy_from_slice(peer_identity);
+		let (secret, public) = entropy.derive_x25519_keypair(&domain);
 		Self { secret: Zeroizing::new(secret), public }
 	}
 
@@ -254,19 +255,23 @@ mod tests {
 	const IDENTITY_A: [u8; 32] = [0xaa; 32];
 	const IDENTITY_B: [u8; 32] = [0xbb; 32];
 
+	fn derive(entropy: [u8; 32], genesis: &[u8; 32], peer_identity: &[u8; 32]) -> ChannelKey {
+		ChannelKey::derive(&RootEntropy::new(entropy), genesis, peer_identity)
+	}
+
 	fn pair_ab() -> (Pair, Pair) {
-		let a = ChannelKey::derive(&ENTROPY_A, &GENESIS, &IDENTITY_B);
-		let b = ChannelKey::derive(&ENTROPY_B, &GENESIS, &IDENTITY_A);
+		let a = derive(ENTROPY_A, &GENESIS, &IDENTITY_B);
+		let b = derive(ENTROPY_B, &GENESIS, &IDENTITY_A);
 		(a.pair(&b.public()).unwrap(), b.pair(&a.public()).unwrap())
 	}
 
 	#[test]
 	fn derivation_is_deterministic_and_scoped() {
-		let key = ChannelKey::derive(&ENTROPY_A, &GENESIS, &IDENTITY_B);
-		assert_eq!(key.public(), ChannelKey::derive(&ENTROPY_A, &GENESIS, &IDENTITY_B).public());
-		assert_ne!(key.public(), ChannelKey::derive(&ENTROPY_A, &GENESIS, &IDENTITY_A).public());
-		assert_ne!(key.public(), ChannelKey::derive(&ENTROPY_A, &[0x34; 32], &IDENTITY_B).public());
-		assert_ne!(key.public(), ChannelKey::derive(&ENTROPY_B, &GENESIS, &IDENTITY_B).public());
+		let key = derive(ENTROPY_A, &GENESIS, &IDENTITY_B);
+		assert_eq!(key.public(), derive(ENTROPY_A, &GENESIS, &IDENTITY_B).public());
+		assert_ne!(key.public(), derive(ENTROPY_A, &GENESIS, &IDENTITY_A).public());
+		assert_ne!(key.public(), derive(ENTROPY_A, &[0x34; 32], &IDENTITY_B).public());
+		assert_ne!(key.public(), derive(ENTROPY_B, &GENESIS, &IDENTITY_B).public());
 		// Pinned so a change to the derivation is a deliberate one.
 		assert_eq!(
 			hex::encode(key.public()),
@@ -282,14 +287,14 @@ mod tests {
 		assert_ne!(a.channel("x").unwrap(), a.channel("y").unwrap());
 		assert_ne!(a.topic(), a.channel("x").unwrap());
 		// A third party pairs with A to a different place.
-		let c = ChannelKey::derive(&[0x55; 32], &GENESIS, &IDENTITY_A);
-		let a_for_c = ChannelKey::derive(&ENTROPY_A, &GENESIS, &[0xcc; 32]);
+		let c = derive([0x55; 32], &GENESIS, &IDENTITY_A);
+		let a_for_c = derive(ENTROPY_A, &GENESIS, &[0xcc; 32]);
 		assert_ne!(a_for_c.pair(&c.public()).unwrap().topic(), a.topic());
 	}
 
 	#[test]
 	fn a_degenerate_peer_key_is_refused() {
-		let a = ChannelKey::derive(&ENTROPY_A, &GENESIS, &IDENTITY_B);
+		let a = derive(ENTROPY_A, &GENESIS, &IDENTITY_B);
 		assert_eq!(a.pair(&[0; 32]).unwrap_err(), HostChannelError::InvalidPeerKey);
 	}
 
@@ -317,8 +322,8 @@ mod tests {
 		tampered[20] ^= 1;
 		assert_eq!(b.open(&tampered).unwrap_err(), HostChannelError::DoesNotOpen);
 		assert_eq!(b.open(&sealed[..20]).unwrap_err(), HostChannelError::DoesNotOpen);
-		let stranger = ChannelKey::derive(&[0x55; 32], &GENESIS, &IDENTITY_A)
-			.pair(&ChannelKey::derive(&ENTROPY_A, &GENESIS, &[0xcc; 32]).public())
+		let stranger = derive([0x55; 32], &GENESIS, &IDENTITY_A)
+			.pair(&derive(ENTROPY_A, &GENESIS, &[0xcc; 32]).public())
 			.unwrap();
 		assert_eq!(stranger.open(&sealed).unwrap_err(), HostChannelError::DoesNotOpen);
 	}

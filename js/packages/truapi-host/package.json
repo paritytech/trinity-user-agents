@@ -1,6 +1,6 @@
 {
   "name": "@parity/truapi-host",
-  "version": "0.25.0",
+  "version": "0.33.0",
   "description": "WASM-backed TrUAPI host runtime: embeds the Rust core, with web iframe and Web Worker entry points",
   "license": "MIT AND AGPL-3.0-only",
   "author": "Parity Technologies <admin@parity.io>",
@@ -25,6 +25,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./markers": {
+      "types": "./dist/markers.d.ts",
+      "import": "./dist/markers.js"
+    },
     "./web": {
       "types": "./dist/web/index.d.ts",
       "import": "./dist/web/index.js"
@@ -36,6 +40,10 @@
     "./browser-receiving-worker": {
       "types": "./dist/browser-receiving-worker.d.ts",
       "import": "./dist/browser-receiving-worker.js"
+    },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "import": "./dist/node/index.js"
     },
     "./testing": {
       "types": "./dist/testing.d.ts",
@@ -94,11 +102,12 @@
     "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\"",
     "typecheck:harness": "tsc -p tsconfig.harness.json",
     "build:wasm": "node scripts/build-wasm.mjs",
-    "test": "bun test"
+    "test": "bun test && npm run test:node",
+    "test:node": "node --test --test-timeout=60000 --test-force-exit test/node/*.mjs"
   },
   "dependencies": {
     "@noble/hashes": "^2.2.0",
-    "@parity/truapi": "^0.25.0",
+    "@parity/truapi": "^0.33.0",
     "neverthrow": "^8.2.0"
   },
   "devDependencies": {

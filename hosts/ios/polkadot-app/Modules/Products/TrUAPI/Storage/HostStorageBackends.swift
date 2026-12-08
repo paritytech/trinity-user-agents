@@ -36,15 +36,15 @@ final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
     }
 
     func read(key: Data) throws -> Data? {
-        if TrUAPIWalletStorage.owns(key) {
-            return try withHostRejection { try TrUAPIWalletStorage.shared.read(key: key) }
+        if let physicalKey = TrUAPIWalletStorage.physicalKey(for: key) {
+            return try withHostRejection { try TrUAPIWalletStorage.shared.read(key: physicalKey) }
         }
         return try withHostRejection { try storage.read(key: key.toHex()) }
     }
 
     func write(key: Data, value: Data) throws {
-        if TrUAPIWalletStorage.owns(key) {
-            return try withHostRejection { try TrUAPIWalletStorage.shared.write(key: key, value: value) }
+        if let physicalKey = TrUAPIWalletStorage.physicalKey(for: key) {
+            return try withHostRejection { try TrUAPIWalletStorage.shared.write(key: physicalKey, value: value) }
         }
         try withHostRejection { try storage.write(key: key.toHex(), value: value) }
     }
@@ -56,8 +56,8 @@ final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
     }
 
     func clear(key: Data) throws {
-        if TrUAPIWalletStorage.owns(key) {
-            return try withHostRejection { try TrUAPIWalletStorage.shared.clear(key: key) }
+        if let physicalKey = TrUAPIWalletStorage.physicalKey(for: key) {
+            return try withHostRejection { try TrUAPIWalletStorage.shared.clear(key: physicalKey) }
         }
         try withHostRejection { try storage.clear(key: key.toHex()) }
     }

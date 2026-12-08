@@ -15,10 +15,13 @@ mod tests;
 mod transaction;
 
 use crate::{
+	chain::ExtrinsicService,
 	host_rpc_client::HostRpcClient,
-	platform::{JsonRpcConnection, Platform, async_trait},
-	subscription::Spawner,
+	host_logic::root_entropy::RootEntropy,
+	platform::{JsonRpcConnection, Platform},
+	Spawner,
 };
+use async_trait::async_trait;
 use core::time::Duration;
 pub(crate) use crypto::HostVoucherCryptography;
 use futures::{StreamExt, stream::BoxStream};
@@ -32,7 +35,6 @@ use truapi_coinage::{
 	ExternalCoinTransferBackend, ExternalCoinTransferRequest, OnChainCoin, RecoveryChainProbe,
 	VoucherCryptography, VoucherKeypairFactory, WalStore,
 };
-use zeroize::Zeroizing;
 
 /// One wallet/network/session's chain edge. All clones share the submission
 /// gate and recovery snapshot. Serialize complete recovery sweeps, not each
@@ -44,9 +46,10 @@ pub(crate) struct HostCoinageChain {
 
 struct Inner {
 	platform: Arc<dyn Platform>,
+	extrinsics: Arc<ExtrinsicService>,
 	genesis_hash: [u8; 32],
 	coinage_instance_id: Option<u32>,
-	entropy: Zeroizing<Vec<u8>>,
+	entropy: Arc<RootEntropy>,
 	coins: CoinKeypairFactory,
 	vouchers: VoucherKeypairFactory,
 	session_valid: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -67,20 +70,22 @@ impl HostCoinageChain {
 	#[allow(clippy::too_many_arguments)]
 	pub(crate) fn new(
 		platform: Arc<dyn Platform>,
+		extrinsics: Arc<ExtrinsicService>,
 		genesis_hash: [u8; 32],
 		coinage_instance_id: Option<u32>,
-		entropy: Zeroizing<Vec<u8>>,
+		entropy: Arc<RootEntropy>,
 		session_valid: Arc<dyn Fn() -> bool + Send + Sync>,
 		spawner: Spawner,
 		wal: Arc<dyn WalStore>,
 		vrf: crate::runtime::vrf::Vrf,
 	) -> Self {
 		let crypto = Arc::new(HostVoucherCryptography::new(session_valid.clone(), vrf));
-		let coins = CoinKeypairFactory::new(&entropy);
-		let vouchers = VoucherKeypairFactory::new(&entropy);
+		let coins = CoinKeypairFactory::new(entropy.secret_bytes());
+		let vouchers = VoucherKeypairFactory::new(entropy.secret_bytes());
 		Self {
 			inner: Arc::new(Inner {
 				platform,
+				extrinsics,
 				genesis_hash,
 				coinage_instance_id,
 				entropy,
@@ -177,7 +182,7 @@ impl HostCoinageChain {
 			.map_err(|_| "invalid runtime transaction version")?;
 		let mut snapshot = if let Some(snapshot) =
 			cached.as_deref().and_then(Option::as_ref).filter(|snapshot| {
-				snapshot.state.spec_version == spec && snapshot.state.transaction_version == tx
+				snapshot.spec_version == spec && snapshot.transaction_version == tx
 			}) {
 			let mut snapshot = snapshot.clone();
 			snapshot.at = at;
@@ -354,7 +359,6 @@ impl HostCoinageChain {
 		&self,
 		rpc: &RpcClient,
 		account: &[u8; 32],
-		_snapshot: &transaction::Snapshot,
 	) -> Result<u32, String> {
 		// AccountId32 serializes a checked SS58 address. The RPC decodes the
 		// account bytes independently of the address's display prefix.
@@ -461,17 +465,14 @@ impl ExternalCoinTransferBackend for HostCoinageChain {
 			return Err("Coinage source does not match supplied secret".into());
 		}
 		let keypair = schnorrkel::Keypair { secret, public };
-		let [pallet, call_index] = snapshot
-			.metadata
-			.call_indices("Coinage", "transfer")
-			.map_err(|_| "Coinage transfer call unavailable")?;
-		let call = truapi_coinage::pallet::transfer_call(pallet, call_index, &request.recipient);
-		let nonce = self.nonce(&rpc, &request.source_public, &snapshot).await?;
+		let nonce = self.nonce(&rpc, &request.source_public).await?;
 		self.ensure_session()?;
-		let extrinsic = snapshot.signed(&keypair, &call, nonce)?;
+		let extrinsic = snapshot
+			.signed(&self.inner.extrinsics, &keypair, "transfer", (request.recipient,), nonce)
+			.await?;
 		// The external-claim service persisted the source/destination plan before
 		// entering this method. An ambiguous result leaves that plan recoverable.
-		let finalized = self.broadcast(&rpc, &extrinsic, &snapshot).await?;
+		let finalized = self.broadcast(&rpc, &extrinsic).await?;
 		let finalized_snapshot = self.snapshot(&rpc, finalized).await?;
 		let after =
 			Self::coins_at(&rpc, &[request.source_public, request.recipient], &finalized_snapshot)

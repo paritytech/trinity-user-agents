@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation_iOS
 import Products
 import UIKit
@@ -69,63 +70,61 @@ private extension ProductPermissionPromptViewFactory {
     }
 
     static func makeSingleContent(
-        productId: String,
+        productId: ProductId,
         permission: ProductPermission
     ) -> PromptContent {
         let title: String
         let body: String
+        if case let .jamPeersAccess(genesis) = permission {
+            body = String(localized: .Products.permissionBodyJamPeers) + "\n\n" + genesis
+        } else {
+            body = permission.permissionDescription
+        }
         switch permission {
         case let .deviceCapability(capability):
             title = String(
                 localized: .Products.permissionTitleDeviceCapability(
-                    productId: productId,
+                    productId: productId.rawValue,
                     capability: capabilityDisplayName(capability)
                 )
             )
-            body = permission.permissionDescription
         case .networkAccess, .networkAccessBundle:
-            title = String(localized: .Products.permissionTitleNetworkAccess(productId: productId))
-            body = permission.permissionDescription
+            title = String(localized: .Products.permissionTitleNetworkAccess(productId: productId.rawValue))
         case .accountAccess:
-            title = String(localized: .Products.permissionTitleAccountAccess(productId: productId))
-            body = permission.permissionDescription
+            title = String(localized: .Products.permissionTitleAccountAccess(productId: productId.rawValue))
         case .balanceAccess,
              .webRtcAccess,
              .chainSubmitAccess,
              .preimageSubmitAccess,
              .statementSubmitAccess,
-             .userIdentityAccess:
-            title = String(localized: .Products.permissionTitleRemote(productId: productId))
-            body = permission.permissionDescription
+             .userIdentityAccess,
+             .nftPurseRead:
+            title = String(localized: .Products.permissionTitleRemote(productId: productId.rawValue))
         case let .jamPeersAccess(genesis):
             title = String(
                 localized: .Products.permissionTitleJamPeers(
-                    productId: productId,
+                    productId: productId.rawValue,
                     shortGenesis: ProductPermission.shortGenesis(genesis)
                 )
             )
-            body = String(localized: .Products.permissionBodyJamPeers) + "\n\n" + genesis
         case .chatAuthority:
-            title = String(localized: .Products.permissionTitleChatAuthority(productId: productId))
-            body = permission.permissionDescription
+            title = String(localized: .Products.permissionTitleChatAuthority(productId: productId.rawValue))
         case .profileDisclosure:
-            title = String(localized: .Products.permissionTitleProfileDisclosure(productId: productId))
-            body = permission.permissionDescription
+            title = String(localized: .Products.permissionTitleProfileDisclosure(productId: productId.rawValue))
         case .statementStoreAllowance:
-            title = String(localized: .Products.permissionTitleStatementStoreAllowance(productId: productId))
-            body = permission.permissionDescription
+            title = String(localized: .Products.permissionTitleStatementStoreAllowance(productId: productId.rawValue))
         }
         return PromptContent(title: title, body: body, icon: makeIcon(systemName: permission.permissionIconSystemName))
     }
 
     static func makeBatchedContent(
-        productId: String,
+        productId: ProductId,
         permissions: [ProductPermission]
     ) -> PromptContent {
         let descriptions = permissions.map { permissionDescription(for: $0) }
         let body = descriptions.joined(separator: "\n")
         return PromptContent(
-            title: String(localized: .Products.permissionTitleRemote(productId: productId)),
+            title: String(localized: .Products.permissionTitleRemote(productId: productId.rawValue)),
             body: body,
             icon: makeIcon(systemName: "shield.lefthalf.filled")
         )
@@ -156,6 +155,7 @@ private extension ProductPermissionPromptViewFactory {
         case .clipboard: String(localized: .Products.permissionCapabilityClipboard)
         case .openUrl: String(localized: .Products.permissionCapabilityOpenUrl)
         case .biometrics: String(localized: .Products.permissionCapabilityBiometrics)
+        case .motion: String(localized: .Products.permissionCapabilityMotion)
         }
     }
 
@@ -163,5 +163,15 @@ private extension ProductPermissionPromptViewFactory {
         let config = UIImage.SymbolConfiguration(pointSize: 60, weight: .regular)
         return UIImage(systemName: systemName, withConfiguration: config)?
             .withTintColor(.fgPrimary, renderingMode: .alwaysOriginal)
+    }
+}
+
+/// What reading another owner's NFT purses reveals, shared by the prompt and the settings list.
+enum NftPurseReadCopy {
+    static func description(ownerProductId: ProductId?) -> String {
+        guard let ownerProductId else {
+            return String(localized: .Products.permissionBodyNftPurseReadRoot)
+        }
+        return String(localized: .Products.permissionBodyNftPurseReadProduct(ownerProductId: ownerProductId.rawValue))
     }
 }

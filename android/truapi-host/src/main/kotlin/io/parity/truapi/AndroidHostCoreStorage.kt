@@ -14,6 +14,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import uniffi.truapi.HostRejection
+import uniffi.truapi.nativeCanonicalChatStorageKey
+import uniffi.truapi.nativeLegacyChatStorageKey
 
 /**
  * Durable, device-only core storage, separate from every product's local storage.
@@ -54,46 +56,71 @@ class AndroidHostCoreStorage(context: Context, namespace: String) : HostCoreStor
     private var encryptionKey: SecretKey? = null
 
     override suspend fun read(key: ByteArray): ByteArray? = storageCall {
-        database.readableDatabase.query(
-            "core_slots", arrayOf("ciphertext"), "slot = ?", arrayOf(slot(key)),
-            null, null, null,
-        ).use { cursor ->
-            if (!cursor.moveToFirst()) return@storageCall null
-            val record = cursor.getBlob(0)
-            check(record.size >= 1 + IV_BYTES + TAG_BYTES && record[0] == VERSION) {
-                "Invalid private core storage record"
+        withPhysicalSlot(key) { slot, aad ->
+            database.readableDatabase.query(
+                "core_slots", arrayOf("ciphertext"), "slot = ?", arrayOf(slot),
+                null, null, null,
+            ).use { cursor ->
+                if (!cursor.moveToFirst()) return@storageCall null
+                val record = cursor.getBlob(0)
+                check(record.size >= 1 + IV_BYTES + TAG_BYTES && record[0] == VERSION) {
+                    "Invalid private core storage record"
+                }
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, loadKey(create = false), GCMParameterSpec(128, record, 1, IV_BYTES))
+                cipher.updateAAD(aad)
+                cipher.doFinal(record, 1 + IV_BYTES, record.size - 1 - IV_BYTES)
             }
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, loadKey(create = false), GCMParameterSpec(128, record, 1, IV_BYTES))
-            cipher.updateAAD(key)
-            cipher.doFinal(record, 1 + IV_BYTES, record.size - 1 - IV_BYTES)
         }
     }
 
     override suspend fun write(key: ByteArray, value: ByteArray) = storageCall {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, loadKey(create = true))
-        cipher.updateAAD(key)
-        val record = byteArrayOf(VERSION) + cipher.iv + cipher.doFinal(value)
-        durableMutation { db ->
-            db.insertWithOnConflict(
-                "core_slots", null,
-                ContentValues(2).apply {
-                    put("slot", slot(key))
-                    put("ciphertext", record)
-                },
-                SQLiteDatabase.CONFLICT_REPLACE,
-            ).also { check(it != -1L) { "Private core storage write failed" } }
+        withPhysicalSlot(key) { slot, aad ->
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, loadKey(create = true))
+            cipher.updateAAD(aad)
+            val record = byteArrayOf(VERSION) + cipher.iv + cipher.doFinal(value)
+            durableMutation { db ->
+                db.insertWithOnConflict(
+                    "core_slots", null,
+                    ContentValues(2).apply {
+                        put("slot", slot)
+                        put("ciphertext", record)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                ).also { check(it != -1L) { "Private core storage write failed" } }
+            }
         }
     }
 
     override suspend fun clear(key: ByteArray) = storageCall {
-        durableMutation { db ->
-            db.delete("core_slots", "slot = ?", arrayOf(slot(key)))
+        withPhysicalSlot(key) { slot, _ ->
+            durableMutation { db ->
+                db.delete("core_slots", "slot = ?", arrayOf(slot))
+            }
         }
-        Unit
     }
 
+    override suspend fun keys(): List<ByteArray> = storageCall {
+        database.readableDatabase.query(
+            "core_slots", arrayOf("slot"), null, null, null, null, null,
+        ).use { cursor ->
+            buildList(cursor.count) {
+                while (cursor.moveToNext()) {
+                    add(AndroidCoreStorageKeys.decode(cursor.getString(0)) {
+                        android.util.Base64.decode(it, android.util.Base64.NO_WRAP)
+                    })
+                }
+            }
+        }
+    }
+
+    private inline fun <T> withPhysicalSlot(key: ByteArray, operation: (String, ByteArray) -> T): T =
+        AndroidCoreStorageKeys.withPhysicalKey(key) { physical, prefix ->
+            val name = prefix + slot(physical)
+            // Keep #709's AAD verbatim; colliding 0.33 keys authenticate their separate namespace as well.
+            operation(name, if (prefix.isEmpty()) physical else name.encodeToByteArray())
+        }
     private inline fun durableMutation(operation: (SQLiteDatabase) -> Unit) {
         val db = database.writableDatabase
         db.beginTransaction()
@@ -163,5 +190,27 @@ class AndroidHostCoreStorage(context: Context, namespace: String) : HostCoreStor
         const val IV_BYTES = 12
         const val TAG_BYTES = 16
         const val VERSION: Byte = 1
+    }
+}
+
+/** Physical keys for Android stores that share a namespace with pre-0.33 Chat. */
+object AndroidCoreStorageKeys {
+    // Neither hex nor base64 slot names can contain a colon.
+    const val RELEASED_PREFIX = "r33:"
+
+    inline fun <T> withPhysicalKey(key: ByteArray, use: (ByteArray, String) -> T): T =
+        when (key.firstOrNull()?.toInt() ?: -1) {
+            in 23..25 -> use(checkNotNull(nativeLegacyChatStorageKey(key)), "")
+            in 14..16 -> use(key, if (nativeCanonicalChatStorageKey(key) == null) "" else RELEASED_PREFIX)
+            else -> use(key, "")
+        }
+
+    inline fun decode(slot: String, decodeBytes: (String) -> ByteArray): ByteArray {
+        if (slot.startsWith(RELEASED_PREFIX)) return decodeBytes(slot.removePrefix(RELEASED_PREFIX))
+        val physical = decodeBytes(slot)
+        return when (physical.firstOrNull()?.toInt() ?: -1) {
+            in 14..16 -> nativeCanonicalChatStorageKey(physical) ?: physical
+            else -> physical
+        }
     }
 }

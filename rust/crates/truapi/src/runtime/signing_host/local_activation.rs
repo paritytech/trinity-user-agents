@@ -1,64 +1,68 @@
-use super::{SigningHost, product_authority_error};
+use super::SigningHost;
 use crate::{
-	host_logic::{
-		product_account::{derive_identity_keypair, derive_root_keypair_from_entropy},
-		session::SessionInfo,
-		sso::pairing::derive_identity_chat_private_key,
+	host_logic::{root_entropy::RootEntropy, session::SessionInfo},
+	runtime::{
+		AccountHolder, authority::AuthorityError, connected_session_ui_info, device_enc_public_key,
+		identity::lookup_session_identity,
 	},
-	runtime::{authority::AuthorityError, connected_session_ui_info},
 };
-
-use zeroize::Zeroizing;
 
 /// Activate the wallet from entropy supplied by the embedding host.
 #[async_trait::async_trait]
 pub trait LocalActivation: Send + Sync {
-	/// Activate a local session from raw BIP-39 entropy, deriving the root
+	/// Activate a local session from the root entropy, deriving the root
 	/// public key and marking the session connected.
-	async fn activate_local_session(&self, secret: Vec<u8>) -> Result<(), AuthorityError>;
+	async fn activate_local_session(&self, entropy: RootEntropy) -> Result<(), AuthorityError>;
 
-	/// Activate a local session and attach known identity metadata from the
-	/// host's signer/account store.
+	/// Activate a local session under the host's known `lite_username` until
+	/// the dotNS record on Asset Hub answers. A record with a name replaces it.
 	async fn activate_local_session_with_identity(
 		&self,
-		secret: Vec<u8>,
+		entropy: RootEntropy,
 		lite_username: Option<String>,
 	) -> Result<(), AuthorityError>;
 }
 
 #[async_trait::async_trait]
 impl LocalActivation for SigningHost {
-	async fn activate_local_session(&self, secret: Vec<u8>) -> Result<(), AuthorityError> {
-		self.activate_local_session_with_identity(secret, None).await
+	async fn activate_local_session(&self, entropy: RootEntropy) -> Result<(), AuthorityError> {
+		self.activate_local_session_with_identity(entropy, None).await
 	}
 
 	async fn activate_local_session_with_identity(
 		&self,
-		secret: Vec<u8>,
+		entropy: RootEntropy,
 		lite_username: Option<String>,
 	) -> Result<(), AuthorityError> {
-		let secret = Zeroizing::new(secret);
-		let root = derive_root_keypair_from_entropy(&secret).map_err(product_authority_error)?;
-		let public_key = root.public.to_bytes();
-		let identity_account_id = derive_identity_keypair(&secret, self.network_suffix())
-			.map_err(product_authority_error)?
-			.public
-			.to_bytes();
-		let identity_chat_private_key = derive_identity_chat_private_key(&secret);
-		let session = SessionInfo {
-			public_key,
-			sso: None,
-			root_entropy_source: None,
-			identity_account_id: Some(identity_account_id),
-			identity_chat_private_key: Some(identity_chat_private_key),
-			// A local session has no answering remote device to address.
-			device_enc_public_key: None,
-			lite_username,
-			full_username: None,
-		};
-		let ui_info = connected_session_ui_info(&session);
-		self.install_local_session(secret, session);
-		self.auth_state.connected(&ui_info);
+		let device_enc_public_key =
+			self.wallet.device_encryption_secret().await?.map(device_enc_public_key);
+		let activation = self.wallet.prepare_activation(entropy, lite_username)?;
+		let session = self.accounts.change_activation(|| self.wallet.install(activation));
+		self.auth_state
+			.connected(&connected_session_ui_info(&session, device_enc_public_key));
+		self.services.contacts_session_changed();
+		self.wallet.start_chat_recovery();
+
+		let services = self.services.clone();
+		let session_state = self.wallet.session_state();
+		let auth_state = self.auth_state.clone();
+		self.services.spawner.spawn(async move {
+			let Some(identity) = lookup_session_identity(
+				&services.dotns_reads,
+				&services.chain,
+				services.asset_hub_chain_genesis_hash(),
+				&session,
+			)
+			.await
+			else {
+				return;
+			};
+			let (lite_username, full_username) = identity.into_usernames();
+			let named = SessionInfo { lite_username, full_username, ..session.clone() };
+			if session_state.replace_session_if_current(&session, named.clone()) {
+				auth_state.connected(&connected_session_ui_info(&named, device_enc_public_key));
+			}
+		});
 		Ok(())
 	}
 }

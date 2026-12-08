@@ -1,10 +1,12 @@
+import { asProductId } from "@parity/truapi";
 import { describe, expect, it } from "bun:test";
 import { err, ok } from "neverthrow";
 import { hexToBytes, str, Vector } from "@parity/truapi/scale";
 
 import {
+  ChatRoomRegistrationStatus,
+  ExecutableKind,
   HostChatCreateRoomRequest,
-  HostChatCreateRoomResponse,
   HostDevicePermissionRequest,
   HostFeatureSupportedRequest,
   HostFeatureSupportedResponse,
@@ -24,10 +26,11 @@ import type {
 } from "@parity/truapi";
 
 import { createWasmRawCallbacks } from "./generated/host-callbacks-adapter.js";
-import { profileHostAdapter } from "./adapter-support.js";
 import {
   AuthState,
+  ContactSelection,
   CoreStorageKey,
+  HostContactsPick,
   NativeChatFilePickRequest,
   NativeChatFileExportRequest,
   NativeChatPickedFile,
@@ -38,7 +41,6 @@ import {
   PlacedAvatars,
   PresentedContactProfile,
   ProductContext,
-  ProductExecutionKind,
   UserConfirmationReview,
 } from "./generated/host-callbacks.js";
 import { makeHostCallbacks, settle } from "./test-support.js";
@@ -59,18 +61,18 @@ it("keeps receiving state at its native SCALE slot rather than another host capa
 it("preserves one-use permission decisions across the WASM callback", async () => {
   const review = {
     tag: "IdentityDisclosure" as const,
-    value: { productId: "playground.dot" },
+    value: { productId: asProductId("playground.dot") },
   };
   for (const decision of ["AllowOnce", "AllowAlways", "Deny"] as const) {
     const reviews: UserConfirmationReview[] = [];
     const raw = createWasmRawCallbacks(
       makeHostCallbacks({
-      userConfirmation: {
-        confirmPermission: async (request) => {
-          reviews.push(request);
-          return decision;
+        userConfirmation: {
+          confirmPermission: async (request) => {
+            reviews.push(request);
+            return decision;
+          },
         },
-      },
       }),
     );
     const encoded = await raw.confirmPermission(
@@ -111,11 +113,11 @@ it("keeps receiving authority host-owned and preserves forever mute across SCALE
       },
     },
   }));
-  const encoded = await raw.receiverAuthority("playground.dot");
+  const encoded = await raw.receiverAuthority!("playground.dot");
   expect(ReceivingAuthority.dec(encoded!)).toEqual(authority);
-  expect(await raw.receiverConsent(ReceivingAuthority.enc(authority), Vector(ReceivingWatch).enc(watches))).toBe(false);
+  expect(await raw.receiverConsent!(ReceivingAuthority.enc(authority), Vector(ReceivingWatch).enc(watches))).toBe(false);
   const payload = new Uint8Array([1, 2]);
-  await expect(raw.receiverCommand("playground.dot", 4, payload)).rejects.toThrow("owner unavailable");
+  await expect(raw.receiverCommand!("playground.dot", 4, payload)).rejects.toThrow("owner unavailable");
   expect(calls).toEqual([
     "playground.dot", { scope: authority, policies: watches },
     { productId: "playground.dot", action: 4, payload },
@@ -124,9 +126,11 @@ it("keeps receiving authority host-owned and preserves forever mute across SCALE
 
 it("does not claim receiving support when callbacks are absent", async () => {
   const raw = createWasmRawCallbacks(makeHostCallbacks());
-  expect(await raw.receiverAuthority("playground.dot")).toBeUndefined();
-  expect(await raw.receiverCommand("playground.dot", 2, new Uint8Array())).toBeUndefined();
-  await expect(raw.receiverChanged()).rejects.toThrow("background receiving unsupported");
+  expect(await raw.receiverAuthority!("playground.dot")).toBeUndefined();
+  expect(await raw.receiverCommand!("playground.dot", 2, new Uint8Array())).toBeUndefined();
+  await expect(raw.receiverConsent!(new Uint8Array(), new Uint8Array())).rejects.toThrow("background receiving unsupported");
+  await expect(raw.receiverChanged!()).rejects.toThrow("background receiving unsupported");
+  await expect(raw.activationEvents!()).rejects.toThrow("notification activation is unsupported");
   const standalone = createNotificationReceiverCallbacks({
     readReceivingState: () => undefined,
     writeReceivingState: () => { throw new Error("storage unavailable"); },
@@ -160,11 +164,11 @@ const namedTheme = (
   variant,
 });
 const PRODUCT_ACCOUNT = {
-  dotNsIdentifier: "playground.dot",
+  dotNsIdentifier: asProductId("playground.dot"),
   derivationIndex: { tag: "Index" as const, value: 0 },
 };
 const PROOF_CONTEXT = {
-  productId: "playground.dot",
+  productId: asProductId("playground.dot"),
   suffix: { tag: "Index" as const, value: 0 },
 };
 const RING_LOCATION = {
@@ -364,7 +368,7 @@ describe("createWasmRawCallbacks", () => {
     const cancelled: number[] = [];
     const askedBy: ProductContext[] = [];
     const worker: ProductContext = {
-      productId: "camera.dot",
+      productId: asProductId("camera.dot"),
       executionKind: "Worker",
     };
     const raw = createWasmRawCallbacks(
@@ -577,7 +581,7 @@ describe("createWasmRawCallbacks", () => {
           value: {
             tag: "Product",
             value: {
-              callingProductId: "playground.dot",
+              callingProductId: asProductId("playground.dot"),
               request: {
                 account: PRODUCT_ACCOUNT,
                 payload: SIGN_PAYLOAD,
@@ -594,7 +598,7 @@ describe("createWasmRawCallbacks", () => {
           value: {
             tag: "Product",
             value: {
-              callingProductId: "playground.dot",
+              callingProductId: asProductId("playground.dot"),
               request: {
                 account: PRODUCT_ACCOUNT,
                 payload: {
@@ -615,7 +619,7 @@ describe("createWasmRawCallbacks", () => {
           value: {
             tag: "Product",
             value: {
-              callingProductId: "playground.dot",
+              callingProductId: asProductId("playground.dot"),
               payload: {
                 signer: PRODUCT_ACCOUNT,
                 genesisHash: GENESIS,
@@ -634,7 +638,7 @@ describe("createWasmRawCallbacks", () => {
         UserConfirmationReview.enc({
           tag: "AccountAlias",
           value: {
-            callingProductId: "playground.dot",
+            callingProductId: asProductId("playground.dot"),
             context: PROOF_CONTEXT,
             ringLocation: RING_LOCATION,
           },
@@ -646,7 +650,7 @@ describe("createWasmRawCallbacks", () => {
         UserConfirmationReview.enc({
           tag: "CreateProof",
           value: {
-            callingProductId: "playground.dot",
+            callingProductId: asProductId("playground.dot"),
             context: PROOF_CONTEXT,
             ringLocation: RING_LOCATION,
             message: new Uint8Array([7, 8]),
@@ -659,8 +663,8 @@ describe("createWasmRawCallbacks", () => {
         UserConfirmationReview.enc({
           tag: "AccountAccess",
           value: {
-            requestingProductId: "playground.dot",
-            targetProductId: "wallet.dot",
+            requestingProductId: asProductId("playground.dot"),
+            targetProductId: asProductId("wallet.dot"),
           },
         }),
       ),
@@ -670,7 +674,7 @@ describe("createWasmRawCallbacks", () => {
         UserConfirmationReview.enc({
           tag: "ResourceAllocation",
           value: {
-            callingProductId: "playground.dot",
+            callingProductId: asProductId("playground.dot"),
             resources: [{ tag: "StatementStoreAllowance" }],
           },
         }),
@@ -716,29 +720,32 @@ describe("createWasmRawCallbacks", () => {
     const raw = createWasmRawCallbacks(
       makeHostCallbacks({
         chat: {
-          createChatRoom: async (product, request) => {
-            seen.push(`${product.productId}:${request.roomId}`);
-            return { status: "Exists" };
+          createChatRoom: async (product, roomId, request) => {
+            seen.push(`${product.productId}:${roomId}:${request.roomIdSource}`);
+            return "Exists";
           },
         },
       }),
     );
 
     const product = ProductContext.enc({
-      productId: "chat.dot",
+      productId: asProductId("chat.dot"),
       executionKind: "Worker",
     });
     const request = HostChatCreateRoomRequest.enc({
-      roomId: "room",
+      roomIdSource: "support",
       name: "Support",
       icon: "",
+      config: {
+        productSource: false,
+        reactionDetails: false,
+        reportSeen: false,
+      },
     });
-    const response = await raw.createChatRoom!(product, request);
+    const response = await raw.createChatRoom!(product, "0x01", request);
 
-    expect(seen).toEqual(["chat.dot:room"]);
-    expect(HostChatCreateRoomResponse.dec(response)).toEqual({
-      status: "Exists",
-    });
+    expect(seen).toEqual(["chat.dot:0x01:support"]);
+    expect(ChatRoomRegistrationStatus.dec(response)).toEqual("Exists");
   });
 
   it("adapts typed result subscriptions", async () => {
@@ -986,138 +993,128 @@ describe("createWasmRawCallbacks", () => {
     expect(returns).toBe(1);
   });
 
-  describe("contact profile presentation", () => {
+  it("distinguishes a confirmed empty contact audience from a missing picker", async () => {
     const product = ProductContext.enc({
-      productId: "egui-chat.dot",
+      productId: asProductId("seity.dot"),
       executionKind: "App",
     });
-    const presented = {
-      shared: {
-        reference: "seity-contacts:v1:ab",
-        sharedAt: 1_700_000_000_500n,
+    const selected = [`0x${"a1".repeat(32)}` as const];
+    const selection = ContactSelection.enc({ selected });
+    const lookup = {
+      async contacts() {
+        return { accounts: [] };
       },
+    };
+    const legacy = createWasmRawCallbacks({
+      ...makeHostCallbacks(),
+      contacts: lookup,
+    });
+    const host = createWasmRawCallbacks({
+      ...makeHostCallbacks(),
+      contacts: {
+        ...lookup,
+        async pickContacts(_product, initial) {
+          expect(initial.selected).toEqual(selected);
+          return { tag: "Picked", value: { accounts: [] } };
+        },
+      },
+    });
+
+    expect(
+      HostContactsPick.dec(await legacy.pickContacts!(product, selection)),
+    ).toEqual({ tag: "Unsupported" });
+    expect(
+      HostContactsPick.dec(await host.pickContacts!(product, selection)),
+    ).toEqual({ tag: "Picked", value: { accounts: [] } });
+  });
+
+  describe("contact profile presentation", () => {
+    const product = {
+      productId: asProductId("egui-chat.dot"),
+      executionKind: "App" as const,
+    };
+    const productBytes = ProductContext.enc(product);
+    const shared = {
+      reference: "seity-contacts:v1:ab",
+      sharedAt: 1_700_000_000_500n,
+    };
+    const presented = {
+      shared,
       peerIdentity: new Uint8Array(32).fill(0xa1),
       username: "alice.01",
     };
+    const empty = { ...presented, shared: undefined };
 
-    const placed = { surfaceWidth: 640, surfaceHeight: 480, avatars: [] };
-
-    it("keeps an absent profile group absent", () => {
-      expect(profileHostAdapter(undefined)).toBeUndefined();
-      const raw = createWasmRawCallbacks({
-        ...makeHostCallbacks(),
-        profile: undefined,
-      });
-      expect(raw.presentProfile).toBeUndefined();
-      expect(raw.presentContactProfile).toBeUndefined();
-      expect(raw.placeContactAvatars).toBeUndefined();
-    });
-
-    it("normalizes missing placement without replacing contact presentation or its receiver", async () => {
-      const host = {
+    it("presents an empty profile even when the host cannot place avatars", async () => {
+      const profile = {
         presentations: [] as PresentedContactProfile[],
         async presentProfile() {
           throw new Error("Contact presentation must not use the fallback");
         },
         async presentContactProfile(
-          presentationProduct: ProductContext,
+          context: ProductContext,
           contact: PresentedContactProfile,
         ) {
-          expect(presentationProduct).toEqual(ProductContext.dec(product));
+          expect(context).toEqual(product);
           this.presentations.push(contact);
         },
       };
       const raw = createWasmRawCallbacks({
         ...makeHostCallbacks(),
-        profile: host as never,
+        profile,
       });
       await raw.presentContactProfile!(
-        product,
+        productBytes,
         PresentedContactProfile.enc(presented),
       );
       await raw.presentContactProfile!(
-        product,
-        PresentedContactProfile.enc({ ...presented, shared: undefined }),
+        productBytes,
+        PresentedContactProfile.enc(empty),
       );
-      await expect(
-        raw.placeContactAvatars!(product, PlacedAvatars.enc(placed)),
-      ).resolves.toBeUndefined();
-      expect(host.presentations).toEqual([
-        presented,
-        { ...presented, shared: undefined },
-      ]);
+      expect(profile.presentations).toEqual([presented, empty]);
     });
 
-    it("preserves placement and its receiver when only contact presentation is missing", async () => {
-      const host = {
-        placements: [] as PlacedAvatars[],
-        async presentProfile() {},
-        async placeContactAvatars(
-          placementProduct: ProductContext,
-          placement: PlacedAvatars,
-        ) {
-          expect(placementProduct).toEqual(ProductContext.dec(product));
-          this.placements.push(placement);
-        },
-      };
-      const raw = createWasmRawCallbacks({
-        ...makeHostCallbacks(),
-        profile: host as never,
-      });
-      await raw.placeContactAvatars!(product, PlacedAvatars.enc(placed));
-      expect(host.placements).toEqual([placed]);
-    });
-
-    it("returns complete adapters unchanged and preserves callback failures", async () => {
-      const failure = new Error("Overlay unavailable");
-      const host = {
-        failure,
-        async presentProfile() {},
-        async presentContactProfile() {},
-        async placeContactAvatars() {
-          throw this.failure;
-        },
-      };
-      expect(profileHostAdapter(host)).toBe(host);
-      const raw = createWasmRawCallbacks({
-        ...makeHostCallbacks(),
-        profile: host,
-      });
-      await expect(
-        raw.placeContactAvatars!(product, PlacedAvatars.enc(placed)),
-      ).rejects.toBe(failure);
-    });
-
-    it("preserves shared profiles without fabricating a reference for empty feedback on older hosts", async () => {
-      const references: string[] = [];
-      const legacy = {
-        references,
+    it("falls back to a shared reference on legacy hosts, without inventing one", async () => {
+      const overlayFailure = new Error("Contact overlay is unavailable");
+      const profile = {
+        references: [] as string[],
         async presentProfile(
-          _product: unknown,
+          context: ProductContext,
           request: { reference: string },
         ) {
+          expect(context).toEqual(product);
           this.references.push(request.reference);
+        },
+        overlayFailure,
+        async placeContactAvatars() {
+          throw this.overlayFailure;
         },
       };
       const raw = createWasmRawCallbacks({
         ...makeHostCallbacks(),
-        profile: legacy as never,
+        profile,
       });
-
       await raw.presentContactProfile!(
-        product,
+        productBytes,
         PresentedContactProfile.enc(presented),
       );
       await expect(
         raw.presentContactProfile!(
-          product,
-          PresentedContactProfile.enc({ ...presented, shared: undefined }),
+          productBytes,
+          PresentedContactProfile.enc(empty),
         ),
       ).rejects.toThrow("Contact profile feedback is unavailable");
-      expect(references).toEqual([presented.shared.reference]);
+      expect(profile.references).toEqual([shared.reference]);
       await expect(
-        raw.placeContactAvatars!(product, PlacedAvatars.enc(placed)),
-      ).resolves.toBeUndefined();
+        raw.placeContactAvatars!(
+          productBytes,
+          PlacedAvatars.enc({
+            surfaceWidth: 640,
+            surfaceHeight: 480,
+            avatars: [],
+          }),
+        ),
+      ).rejects.toBe(overlayFailure);
     });
   });
 });
@@ -1130,11 +1127,14 @@ describe("ProductContext codec", () => {
   // ProductContext travels the wasm callback boundary encoded in Rust and
   // decoded here.
   it("product context encoding matches the Rust platform codec", () => {
-    expect([...ProductExecutionKind.enc("App")]).toEqual([0]);
-    expect([...ProductExecutionKind.enc("Widget")]).toEqual([1]);
-    expect([...ProductExecutionKind.enc("Worker")]).toEqual([2]);
+    expect([...ExecutableKind.enc("App")]).toEqual([0]);
+    expect([...ExecutableKind.enc("Widget")]).toEqual([1]);
+    expect([...ExecutableKind.enc("Worker")]).toEqual([2]);
 
-    const context = { productId: "app.dot", executionKind: "Worker" } as const;
+    const context = {
+      productId: asProductId("app.dot"),
+      executionKind: "Worker",
+    } as const;
     expect([...ProductContext.enc(context)]).toEqual([
       28,
       ...new TextEncoder().encode("app.dot"),

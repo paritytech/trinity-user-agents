@@ -16,18 +16,29 @@ import type {
   HopProvider,
   JsonRpcConnection,
   NativeChatFilesHost,
+  Notifications,
   ProfilePlatform,
 } from "./generated/host-callbacks.js";
 
-/** Optional Contacts UI stays unsupported rather than confirming an empty selection. */
+/** Missing Contacts UI is unsupported, not a confirmed empty result. */
 export function contactsHostAdapter(
   host: ContactsPlatform | undefined,
 ): Required<ContactsPlatform> | undefined {
   if (host === undefined) return undefined;
+  if (
+    typeof host.pickContact === "function" &&
+    typeof host.contactUsernames === "function" &&
+    typeof host.pickContacts === "function" &&
+    typeof host.placeContactLabels === "function"
+  )
+    return host as Required<ContactsPlatform>;
   return {
     contacts: (lookup) => host.contacts(lookup),
     pickContact: (product) =>
       host.pickContact?.(product) ?? Promise.resolve({ tag: "Unsupported" }),
+    contactUsernames: (product) =>
+      host.contactUsernames?.(product) ??
+      Promise.resolve({ tag: "Unsupported" }),
     pickContacts: (product, selection) =>
       host.pickContacts?.(product, selection) ??
       Promise.resolve({ tag: "Unsupported" }),
@@ -168,6 +179,29 @@ export const unavailableHopProvider: Required<HopProvider> = {
   },
 };
 
+/** A basic delivery host is not a background receiver or activation owner. */
+export function notificationsHostAdapter(host: Notifications): Required<Notifications> {
+  const unsupportedReceiving = async () => {
+    throw new Error("background receiving unsupported");
+  };
+  const unsupportedActivation = async () => {
+    throw new Error("notification activation is unsupported");
+  };
+  return {
+    pushNotification: (notification) => host.pushNotification(notification),
+    cancelNotification: async (id) => host.cancelNotification?.(id),
+    receiverAuthority: async (productId) => host.receiverAuthority?.(productId),
+    receiverConsent: (authority, watches) =>
+      host.receiverConsent?.(authority, watches) ?? unsupportedReceiving(),
+    receiverChanged: () => host.receiverChanged?.() ?? unsupportedReceiving(),
+    receiverCommand: async (productId, action, payload) =>
+      host.receiverCommand?.(productId, action, payload),
+    activationEvents: () => host.activationEvents?.() ?? unsupportedActivation(),
+    acknowledgeActivation: (request) =>
+      host.acknowledgeActivation?.(request) ?? unsupportedActivation(),
+  };
+}
+
 /** Native exceptions may contain bearer material; preserve only typed failure values. */
 export function coinageWalletHostAdapter(
   host: Required<CoinageWalletHost> | undefined,
@@ -191,11 +225,9 @@ export function coinageWalletHostAdapter(
 }
 
 /**
- * A profile host built before `presentContactProfile` still shows a contact's
- * profile: without it, the contact's reference is presented as
- * `presentProfile` would. Empty-profile feedback requires the contact callback.
- * Missing avatar placement draws nothing, matching the Rust platform default;
- * resolving does not promise that any avatar was rendered.
+ * Older hosts can present a shared reference through `presentProfile`. Empty
+ * feedback needs the contact callback. Missing avatar placement draws nothing,
+ * like the Rust default; resolving does not promise that an avatar was drawn.
  */
 export function profileHostAdapter(
   host: ProfilePlatform | undefined,

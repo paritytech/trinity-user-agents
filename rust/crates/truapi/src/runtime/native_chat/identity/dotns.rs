@@ -6,13 +6,12 @@
 //! one finalized pin. The registry, not the append-only LabelStore, owns names.
 
 use super::{NativeChatContext, normalize_username, rpc::Snapshot, schema};
-#[cfg(test)]
-use crate::host_logic::dotns_gateway as gateway;
 use crate::{
-	dotns_views::{network_tld, protocol_component, tld_node},
+	dotns_name::is_dns_label,
+	dotns_views::{network_tld, protocol_component, read_view, tld_node},
 	host_logic::dotns_gateway::{
-		DotnsTransport, account_to_h160, call_bytes32, call_no_args, decode_address, decode_bool,
-		discover_pop_controller, is_dns_label, is_pop_issued, namehash_under, resolve_labels,
+		DotnsError, DotnsPopController, DotnsRegistry, DotnsTransport, account_to_h160,
+		discover_pop_controller, is_pop_issued, namehash_under, resolve_labels,
 	},
 };
 
@@ -37,29 +36,36 @@ impl Owner {
 
 impl Directory {
 	pub(super) async fn open(context: &NativeChatContext) -> Result<Self, String> {
-		let genesis = context
-			.services
-			.asset_hub_chain_genesis_hash()
-			.ok_or("current Host network has no Asset Hub directory")?;
+		let genesis = context.services.asset_hub_chain_genesis_hash();
 		let mut snapshot = Snapshot::open(context, genesis).await?;
 		let schema = schema::validate_gateway(&snapshot.metadata().await?)?;
 		let controller = discover_pop_controller(&mut snapshot)
-			.await?
+			.await
+			.map_err(|error| error.reason())?
 			.filter(|address| *address != [0; 20])
 			.ok_or("current Host network has no dotNS PoP controller")?;
-		let output = snapshot.view(&controller, call_no_args("protocolRegistry()")).await?;
-		let protocol = address(&output)?;
+		let protocol = read_view(
+			&mut snapshot,
+			&controller,
+			DotnsPopController::protocolRegistryCall {},
+		)
+		.await
+		.map_err(DotnsError::ProtocolRegistry)
+		.map_err(|error| error.reason())?
+		.into_array();
 		if protocol == [0; 20] {
 			return Err("dotNS protocol registry is unconfigured".into());
 		}
-		let tld = network_tld(&mut snapshot, &protocol).await?;
+		let tld = network_tld(&mut snapshot, &protocol).await.map_err(|error| error.reason())?;
 		// The Host's configured suffix is a consistency check, never permission
 		// to try another chain, contract or identity backend when lookup fails.
 		let suffix = tld.strip_prefix('.').ok_or("dotNS TLD has no leading dot")?;
 		if suffix != context.network_suffix || !is_dns_label(suffix) {
 			return Err("dotNS TLD differs from current Host network".into());
 		}
-		let registry = protocol_component(&mut snapshot, &protocol, "registry").await?;
+		let registry = protocol_component(&mut snapshot, &protocol, "registry")
+			.await
+			.map_err(|error| error.reason())?;
 		if registry == [0; 20] {
 			return Err("dotNS name registry is unconfigured".into());
 		}
@@ -106,7 +112,9 @@ impl Directory {
 	}
 
 	pub(super) async fn labels(&mut self, account: &[u8; 32]) -> Result<Vec<String>, String> {
-		let labels = resolve_labels(&mut self.snapshot, &self.controller, account).await?;
+		let labels = resolve_labels(&mut self.snapshot, &self.controller, account)
+			.await
+			.map_err(|error| error.reason())?;
 		Ok(labels
 			.into_iter()
 			.filter(|label| {
@@ -200,55 +208,57 @@ async fn forward_owner<T: DotnsTransport + ?Sized>(
 	username: &str,
 ) -> Result<Option<[u8; 20]>, String> {
 	if !(is_dns_label(username) || is_lite_username(username)) ||
-		!is_pop_issued(transport, controller, username).await?
+		!is_pop_issued(transport, controller, username).await.map_err(|error| error.reason())?
 	{
 		return Ok(None);
 	}
-	let atomic_node = namehash_under(tld, username);
-	let atomic = node_owner(transport, registry, &atomic_node).await?;
-	if !is_lite_username(username) {
+	let atomic = registry_owner(transport, registry, namehash_under(tld, username)).await?;
+	let Some((stem, suffix)) = username.split_once('.') else {
 		return Ok(atomic);
+	};
+	let nested = registry_owner(
+		transport,
+		registry,
+		namehash_under(&namehash_under(tld, suffix), stem),
+	)
+	.await?;
+	if let (Some(a), Some(b)) = (atomic, nested) &&
+		a != b
+	{
+		return Err("ambiguous dotNS lite name owner".into());
 	}
-	let (stem, suffix) = username.split_once('.').ok_or("invalid dotted lite label")?;
-	let subnode = namehash_under(&namehash_under(tld, suffix), stem);
-	let nested = node_owner(transport, registry, &subnode).await?;
-	match (atomic, nested) {
-		(Some(a), Some(b)) if a != b => Err("ambiguous dotNS lite name owner".into()),
-		(Some(owner), _) | (_, Some(owner)) => Ok(Some(owner)),
-		(None, None) => Ok(None),
-	}
+	Ok(atomic.or(nested))
 }
 
-async fn node_owner<T: DotnsTransport + ?Sized>(
+async fn registry_owner<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
 	registry: &[u8; 20],
-	node: &[u8; 32],
+	node: [u8; 32],
 ) -> Result<Option<[u8; 20]>, String> {
-	let exists = transport.view(registry, call_bytes32("recordExists(bytes32)", node)).await?;
-	if exists.len() != 32 {
-		return Err("dotNS recordExists returned a non-word".into());
-	}
-	if !decode_bool(&exists).map_err(|error| error.to_string())? {
+	let node = node.into();
+	let exists = read_view(transport, registry, DotnsRegistry::recordExistsCall { node })
+		.await
+		.map_err(DotnsError::RecordExists)
+		.map_err(|error| error.reason())?;
+	if !exists {
 		return Ok(None);
 	}
-	let owner = address(&transport.view(registry, call_bytes32("owner(bytes32)", node)).await?)?;
+	let owner = read_view(transport, registry, DotnsRegistry::ownerCall { node })
+		.await
+		.map_err(|error| format!("DotnsRegistry.owner: {error}"))?
+		.into_array();
 	if owner == [0; 20] {
 		return Err("existing dotNS record has a zero owner".into());
 	}
 	Ok(Some(owner))
 }
 
-fn address(bytes: &[u8]) -> Result<[u8; 20], String> {
-	if bytes.len() != 32 {
-		return Err("dotNS address is not one ABI word".into());
-	}
-	decode_address(bytes).map_err(|error| error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use gateway::DotnsViewError;
+	use crate::chain::EvmContractError;
+	use alloy_sol_types::SolCall;
+	use async_trait::async_trait;
 	use std::collections::HashMap;
 
 	struct Registry {
@@ -256,25 +266,39 @@ mod tests {
 		owners: HashMap<[u8; 32], [u8; 20]>,
 	}
 
-	#[crate::platform::async_trait]
+	#[async_trait]
 	impl DotnsTransport for Registry {
-		async fn storage(&mut self, _: Vec<u8>) -> Result<Option<Vec<u8>>, String> {
+		async fn storage(&mut self, _: Vec<u8>) -> Result<Option<Vec<u8>>, DotnsError> {
 			unreachable!()
 		}
-		async fn view(&mut self, _: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, DotnsViewError> {
-			let mut word = vec![0; 32];
-			if input[..4] == gateway::selector("isPopIssued(string)") {
-				word[31] = self.issued as u8;
+		async fn view(&mut self, dest: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
+			if DotnsPopController::isPopIssuedCall::abi_decode(&input).is_ok() {
+				assert_eq!(*dest, [2; 20]);
+				Ok(DotnsPopController::isPopIssuedCall::abi_encode_returns(&self.issued))
+			} else if let Ok(call) = DotnsRegistry::recordExistsCall::abi_decode(&input) {
+				assert_eq!(*dest, [3; 20]);
+				Ok(DotnsRegistry::recordExistsCall::abi_encode_returns(
+					&self.owners.contains_key(&call.node.0),
+				))
 			} else {
-				let node: [u8; 32] = input[4..].try_into().unwrap();
-				if input[..4] == gateway::selector("recordExists(bytes32)") {
-					word[31] = self.owners.contains_key(&node) as u8;
-				} else {
-					assert_eq!(input[..4], gateway::selector("owner(bytes32)"));
-					word[12..].copy_from_slice(self.owners.get(&node).unwrap());
-				}
+				assert_eq!(*dest, [3; 20]);
+				let call = DotnsRegistry::ownerCall::abi_decode(&input).unwrap();
+				Ok(DotnsRegistry::ownerCall::abi_encode_returns(
+					&(*self.owners.get(&call.node.0).unwrap()).into(),
+				))
 			}
-			Ok(word)
+		}
+
+		async fn views(
+			&mut self,
+			dest: &[u8; 20],
+			inputs: Vec<Vec<u8>>,
+		) -> Vec<Result<Vec<u8>, EvmContractError>> {
+			let mut results = Vec::with_capacity(inputs.len());
+			for input in inputs {
+				results.push(self.view(dest, input).await);
+			}
+			results
 		}
 	}
 
@@ -301,6 +325,12 @@ mod tests {
 				Some([4; 20])
 			);
 			registry.owners.insert(atomic, [1; 20]);
+			assert!(
+				forward_owner(&mut registry, &[2; 20], &[3; 20], &tld, "alice.42")
+					.await
+					.is_err()
+			);
+			registry.owners.insert(nested, [0; 20]);
 			assert!(
 				forward_owner(&mut registry, &[2; 20], &[3; 20], &tld, "alice.42")
 					.await

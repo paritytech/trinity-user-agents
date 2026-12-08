@@ -61,6 +61,7 @@ private extension PaymentRequestViewFactory {
         context: PaymentRequestContext,
         chainAsset: ChainAsset
     ) -> TitleDetailsSheetViewModel {
+        let authorizer = DeviceOwnerAuthorizer()
         let formattedAmount = formatAmount(
             context.amountInPlanks,
             chainAsset: chainAsset
@@ -71,14 +72,21 @@ private extension PaymentRequestViewFactory {
             title: LocalizableResource { _ in
                 String(
                     localized: .Products.paymentRequestTitle(
-                        productId: context.productId
+                        productId: context.productId.rawValue
                     )
                 )
             },
             message: LocalizableResource { _ in .normal(formattedAmount) },
             mainAction: makeAction(
                 title: String(localized: .Common.approve)
-            ) { context.deliverApproved() },
+            ) {
+                authorizer.authorize(animated: true, retriable: false) { isAuthorized in
+                    guard isAuthorized else {
+                        return
+                    }
+                    context.deliverApproved()
+                }
+            },
             secondaryAction: makeAction(
                 title: String(localized: .Common.reject)
             ) { context.deliverRejected() }

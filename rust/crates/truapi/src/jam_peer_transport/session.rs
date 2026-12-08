@@ -29,7 +29,7 @@ use truapi::versioned::jam_peer_transport as wire;
 use truapi::{CallContext, CallError, latest};
 
 use super::quic::{self, Dial, Transport};
-use crate::subscription::Spawner;
+use crate::Spawner;
 
 /// Bound on one `dial`, from its arrival to its reply, the permission prompt
 /// included. A guest that waits at least this long for a dial reply never
@@ -178,14 +178,14 @@ impl JamPeerSession {
         if let Some(answer) = first {
             let check = authorize().fuse();
             let revoked = self.revoked_signal.cancelled().fuse();
-            spawner(Box::pin(async move {
+            spawner.spawn(async move {
                 pin_mut!(check, revoked);
                 let result = futures::select_biased! {
                     _ = revoked => Err(CallError::Denied),
                     result = check => result,
                 };
                 let _ = answer.send(Some(result));
-            }));
+            });
         }
         match decision.wait_for(Option::is_some).await {
             Ok(answer) => answer.clone().expect("waited for an answer"),

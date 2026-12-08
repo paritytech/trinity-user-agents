@@ -6,19 +6,19 @@ import TrUAPIHost
 
 protocol ProductPermissionAuthority: Sendable {
     func permissionAuthorizationProducts() async throws -> [String]
-    func permissionAuthorizations(productId: String) async throws -> [PermissionAuthorizationEntry]
+    func permissionAuthorizations(productId: ProductId) async throws -> [PermissionAuthorizationEntry]
     func importPermissionAuthorizations(
-        productId: String,
+        productId: ProductId,
         entries: [PermissionAuthorizationEntry]
     ) async throws -> [PermissionAuthorizationEntry]
     func setPermissionAuthorizationStatus(
-        productId: String,
+        productId: ProductId,
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus
     ) async throws
-    func permissionAuthorizationRevision(productId: String) throws -> UInt64
+    func permissionAuthorizationRevision(productId: ProductId) throws -> UInt64
     func setPermissionAuthorizationStatusIfCurrent(
-        productId: String,
+        productId: ProductId,
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus,
         revision: UInt64
@@ -31,10 +31,18 @@ extension Notification.Name {
     static let productPermissionAuthorizationsChanged = Notification.Name("ProductPermissionAuthorizationsChanged")
 }
 
+extension ProductId {
+    /// Account access is shared by the product subtree on a single network.
+    var permissionSubtreeKey: String {
+        let labels = rawValue.split(separator: ".")
+        guard labels.count > 1 else { return rawValue }
+        return "\(labels[labels.count - 2]).\(labels[labels.count - 1])"
+    }
+}
+
 final class ProductPermissionRepository: @unchecked Sendable {
     private let storageFacade: StorageFacadeProtocol
     private let mapper: AnyCoreDataMapper<ProductPermissionGrant, CDProductPermissionGrant>
-    private let repository: AnyDataProviderRepository<ProductPermissionGrant>
 
     private let oneTimeLock = NSLock()
     private var oneTimeGrants: [String: UInt64] = [:]
@@ -52,12 +60,7 @@ final class ProductPermissionRepository: @unchecked Sendable {
         self.authority = authority
         self.storageFacade = storageFacade
 
-        let mapper = AnyCoreDataMapper(ProductPermissionGrantMapper())
-        self.mapper = mapper
-
-        repository = AnyDataProviderRepository(
-            storageFacade.createRepository(mapper: mapper)
-        )
+        mapper = AnyCoreDataMapper(ProductPermissionGrantMapper())
     }
 }
 
@@ -65,44 +68,23 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
     // MARK: - Persistent grants
 
     func getPermissionState(
-        productId: String,
+        productId: ProductId,
         permission: ProductPermission
     ) async throws -> ProductPermissionState {
-        if let request = try permission.authorizationRequest() {
-            let legacy = try await legacyGrants(productId: productId)
-            let entries = try await canonicalEntries(productId: productId, legacy: legacy)
-            let status = entries.first { $0.request == request }?.status ?? .notDetermined
-            if status == .denied { return .denied }
-            if hasOneTimeGrant(
-                for: ProductPermissionGrant.makeIdentifier(productId: productId, permission: permission),
-                productId: productId
-            ) { return .allowedOnce }
-            return status == .authorized ? .allowedAlways : .notDetermined
-        }
-        let identifier = ProductPermissionGrant.makeIdentifier(
-            productId: productId,
-            permission: permission
-        )
-
-        guard !hasOneTimeGrant(for: identifier, productId: productId) else {
-            return .allowedOnce
-        }
-
-        let grant = try await repository.fetchOperation(
-            by: { identifier },
-            options: .init()
-        )
-        .asyncExecute()
-
-        guard let grant else {
-            return .notDetermined
-        }
-
-        return grant.granted ? .allowedAlways : .denied
+        let request = try permission.authorizationRequest()
+        let legacy = try await legacyGrants(productId: productId)
+        let entries = try await canonicalEntries(productId: productId, legacy: legacy)
+        let status = entries.first { $0.request == request }?.status ?? .notDetermined
+        if status == .denied { return .denied }
+        if hasOneTimeGrant(
+            for: ProductPermissionGrant.makeIdentifier(productId: productId, permission: permission),
+            productId: productId
+        ) { return .allowedOnce }
+        return status == .authorized ? .allowedAlways : .notDetermined
     }
 
     func isAnyAlwaysGranted(
-        productId: String,
+        productId: ProductId,
         typeName: String,
         keys: [String]
     ) async throws -> Bool {
@@ -116,67 +98,32 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
         return grants.contains { $0.granted && permissions.contains($0.permission) }
     }
 
-    func grant(productId: String, permission: ProductPermission) async throws {
-        if let request = try permission.authorizationRequest() {
-            try await authority().setPermissionAuthorizationStatus(
-                productId: productId, request: request, status: .authorized
-            )
-            return
-        }
-        let grant = ProductPermissionGrant(
-            productId: productId,
-            permission: permission,
-            granted: true,
-            grantedAt: Date()
+    func grant(productId: ProductId, permission: ProductPermission) async throws {
+        try await authority().setPermissionAuthorizationStatus(
+            productId: productId, request: permission.authorizationRequest(), status: .authorized
         )
-
-        try await repository.saveOperation({ [grant] }, { [] }).asyncExecute()
     }
 
-    func deny(productId: String, permission: ProductPermission) async throws {
-        if let request = try permission.authorizationRequest() {
-            try await authority().setPermissionAuthorizationStatus(
-                productId: productId, request: request, status: .denied
-            )
-            return
-        }
-        let grant = ProductPermissionGrant(
-            productId: productId,
-            permission: permission,
-            granted: false,
-            grantedAt: Date()
+    func deny(productId: ProductId, permission: ProductPermission) async throws {
+        try await authority().setPermissionAuthorizationStatus(
+            productId: productId, request: permission.authorizationRequest(), status: .denied
         )
-
-        clearOneTimeGrant(for: grant.identifier)
-
-        try await repository.saveOperation({ [grant] }, { [] }).asyncExecute()
     }
 
-    func revoke(productId: String, permission: ProductPermission) async throws {
-        if let request = try permission.authorizationRequest() {
-            // The core persists an explicit reset, so import cannot restore an old grant.
-            try await authority().setPermissionAuthorizationStatus(
-                productId: productId, request: request, status: .notDetermined
-            )
-            return
-        }
-        let identifier = ProductPermissionGrant.makeIdentifier(
-            productId: productId,
-            permission: permission
+    func revoke(productId: ProductId, permission: ProductPermission) async throws {
+        // The core persists an explicit reset, so import cannot restore an old grant.
+        try await authority().setPermissionAuthorizationStatus(
+            productId: productId, request: permission.authorizationRequest(), status: .notDetermined
         )
-
-        clearOneTimeGrant(for: identifier)
-
-        try await repository.saveOperation({ [] }, { [identifier] }).asyncExecute()
     }
 
-    func revoke(productId: String, permissions: [ProductPermission]) async throws {
+    func revoke(productId: ProductId, permissions: [ProductPermission]) async throws {
         for permission in permissions {
             try await revoke(productId: productId, permission: permission)
         }
     }
 
-    func revokeAllByProduct(productId: String) async throws {
+    func revokeAllByProduct(productId: ProductId) async throws {
         let grants = try await getAllByProduct(productId: productId)
         try await revoke(productId: productId, permissions: grants.map(\.permission))
     }
@@ -184,23 +131,20 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
     func settingsGrants(legacy: [ProductPermissionGrant]) async throws -> [ProductPermissionGrant] {
         let nativeIds = try await authority().permissionAuthorizationProducts()
         var productIds = Set(legacy.map(\.productId))
-        productIds.formUnion(nativeIds.filter { $0.contains(".") })
-        for productId in nativeIds where !productId.contains(".") {
-            if !productIds.contains(where: { ProductPermission.bareProductLabel($0) == productId }) {
-                productIds.insert(productId)
-            }
-        }
+        // A historical bare label cannot select a product on a particular network.
+        let concreteIds = nativeIds.filter { $0.contains(".") || $0 == "localhost" || $0.hasPrefix("localhost:") }
+        productIds.formUnion(try concreteIds.map { try ProductId($0) })
         var grants: [ProductPermissionGrant] = []
-        for productId in productIds.sorted() {
+        for productId in productIds.sorted(by: { $0.rawValue < $1.rawValue }) {
             grants.append(contentsOf: try await getAllByProduct(productId: productId))
         }
         return grants
     }
 
-    func getAllByProduct(productId: String) async throws -> [ProductPermissionGrant] {
+    func getAllByProduct(productId: ProductId) async throws -> [ProductPermissionGrant] {
         let legacy = try await legacyGrants(productId: productId)
         let entries = try await canonicalEntries(productId: productId, legacy: legacy)
-        var grants = legacy.filter { $0.permission == .balanceAccess }
+        var grants: [ProductPermissionGrant] = []
         for entry in entries where entry.status != .notDetermined {
             for permission in try ProductPermission.fromAuthorization(entry.request) {
                 grants.append(ProductPermissionGrant(
@@ -216,7 +160,7 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
 
     // MARK: - One-time grants
 
-    func grantOneTime(productId: String, permission: ProductPermission) {
+    func grantOneTime(productId: ProductId, permission: ProductPermission) {
         let key = ProductPermissionGrant.makeIdentifier(
             productId: productId,
             permission: permission
@@ -228,7 +172,7 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
         oneTimeGrants[key] = revision
     }
 
-    func consumeOneTimeGrant(productId: String, permission: ProductPermission) -> Bool {
+    func consumeOneTimeGrant(productId: ProductId, permission: ProductPermission) -> Bool {
         let key = ProductPermissionGrant.makeIdentifier(
             productId: productId,
             permission: permission
@@ -243,7 +187,7 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
     }
 
     func promptPermissions(
-        productId: String,
+        productId: ProductId,
         permissions: [ProductPermission],
         requester: ProductPermissionRequesting
     ) async throws -> Bool {
@@ -256,10 +200,10 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
             decision = await requester.promptBatched(productId: productId, permissions: permissions)
         }
         for permission in permissions {
-            if let request = try permission.authorizationRequest(), decision != .allowOnce {
+            if decision != .allowOnce {
                 guard try await runtime.setPermissionAuthorizationStatusIfCurrent(
                     productId: productId,
-                    request: request,
+                    request: permission.authorizationRequest(),
                     status: decision == .allowAlways ? .authorized : .denied,
                     revision: revision
                 ) else { return false }
@@ -267,14 +211,7 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
                 guard try runtime.permissionAuthorizationRevision(productId: productId) == revision else {
                     return false
                 }
-                switch decision {
-                case .allowAlways:
-                    try await grant(productId: productId, permission: permission)
-                case .deny:
-                    try await deny(productId: productId, permission: permission)
-                case .allowOnce:
-                    storeOneTime(productId: productId, permission: permission, revision: revision)
-                }
+                storeOneTime(productId: productId, permission: permission, revision: revision)
             }
         }
         return decision != .deny
@@ -282,7 +219,7 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
 }
 
 private extension ProductPermissionRepository {
-    func hasOneTimeGrant(for key: String, productId: String) -> Bool {
+    func hasOneTimeGrant(for key: String, productId: ProductId) -> Bool {
         guard let revision = try? authority().permissionAuthorizationRevision(productId: productId) else {
             return false
         }
@@ -292,32 +229,26 @@ private extension ProductPermissionRepository {
         return oneTimeGrants[key] == revision
     }
 
-    func clearOneTimeGrant(for key: String) {
-        oneTimeLock.lock()
-        defer { oneTimeLock.unlock() }
-
-        oneTimeGrants.removeValue(forKey: key)
-    }
-
-    func storeOneTime(productId: String, permission: ProductPermission, revision: UInt64) {
+    func storeOneTime(productId: ProductId, permission: ProductPermission, revision: UInt64) {
         let key = ProductPermissionGrant.makeIdentifier(productId: productId, permission: permission)
         oneTimeLock.lock()
         defer { oneTimeLock.unlock() }
         oneTimeGrants[key] = revision
     }
 
-    func legacyGrants(productId: String) async throws -> [ProductPermissionGrant] {
+    func legacyGrants(productId: ProductId) async throws -> [ProductPermissionGrant] {
         try await productRepository(for: productId).fetchAllOperation(with: .init()).asyncExecute()
     }
 
     func canonicalEntries(
-        productId: String,
+        productId: ProductId,
         legacy: [ProductPermissionGrant]
     ) async throws -> [PermissionAuthorizationEntry] {
         let runtime = try authority()
-        let entries = try legacy.compactMap { grant -> PermissionAuthorizationEntry? in
-            guard let request = try grant.permission.authorizationRequest() else { return nil }
-            return PermissionAuthorizationEntry(request: request, status: grant.granted ? .authorized : .denied)
+        let entries = try legacy.map { grant in
+            try PermissionAuthorizationEntry(
+                request: grant.permission.authorizationRequest(), status: grant.granted ? .authorized : .denied
+            )
         }
         if !entries.isEmpty {
             _ = try await runtime.importPermissionAuthorizations(productId: productId, entries: entries)
@@ -326,7 +257,7 @@ private extension ProductPermissionRepository {
     }
 
     func productRepository(
-        for productId: String
+        for productId: ProductId
     ) -> AnyDataProviderRepository<ProductPermissionGrant> {
         AnyDataProviderRepository(
             storageFacade.createRepository(
@@ -363,13 +294,14 @@ extension ProductPermission {
         case let .networkAccessBundle(domains):
             return .networkAccessBundle(domains: try Array(Set(domains.map { try Self.canonicalDomain($0) })).sorted())
         case let .accountAccess(target):
-            return .accountAccess(targetProductId: Self.bareProductLabel(target))
+            let scope = target.permissionSubtreeKey
+            return .accountAccess(targetProductId: scope == target.rawValue ? target : try ProductId(scope))
         default:
             return self
         }
     }
 
-    func authorizationRequest() throws -> PermissionAuthorizationRequest? {
+    func authorizationRequest() throws -> PermissionAuthorizationRequest {
         let permission = try canonicalPermission()
         switch permission {
         case let .deviceCapability(capability):
@@ -384,10 +316,9 @@ extension ProductPermission {
             return .profileDisclosure
         case let .statementStoreAllowance(derivationIndex):
             return .statementStoreAllowance(derivationIndex: try derivationIndex.map(Self.authorizationSelector))
-        case .balanceAccess:
-            return nil
         case .networkAccess, .networkAccessBundle, .webRtcAccess,
-             .chainSubmitAccess, .preimageSubmitAccess, .statementSubmitAccess, .jamPeersAccess:
+             .chainSubmitAccess, .preimageSubmitAccess, .statementSubmitAccess,
+             .jamPeersAccess, .balanceAccess, .nftPurseRead:
             return try permission.remoteAuthorizationRequest()
         }
     }
@@ -424,6 +355,10 @@ extension ProductPermission {
                 throw ProductPermissionMappingError.unsupported(typeName, genesis)
             }
             return .remote(.init(permission: .jamPeers(genesis: bytes)))
+        case .balanceAccess:
+            return .remote(.init(permission: .balanceAccess))
+        case let .nftPurseRead(owner):
+            return .remote(.init(permission: .nftPurseRead(owner: owner.map { .product($0) } ?? .root)))
         default:
             preconditionFailure("Expected a remote permission")
         }
@@ -437,7 +372,7 @@ extension ProductPermission {
             if case let .remote(domains) = remote.permission, domains.count != 1 {
                 return [try ProductPermission.networkAccessBundle(domains: domains).canonicalPermission()]
             }
-            return try remote.permission.toDomainRequest().toDomainPermissions().map { try $0.canonicalPermission() }
+            return try remote.permission.toDomainPermissions().map { try $0.canonicalPermission() }
         case .identityDisclosure:
             return [.userIdentityAccess]
         case .chatAuthority:
@@ -447,16 +382,10 @@ extension ProductPermission {
         case let .statementStoreAllowance(derivationIndex):
             return [try .statementStoreAllowance(derivationIndex: derivationIndex?.toSelector())]
         case let .accountAccess(targetProductId):
-            return [.accountAccess(targetProductId: bareProductLabel(targetProductId))]
+            return [.accountAccess(targetProductId: targetProductId)]
         case .crossProductSignature:
-            // The core keeps these per execution and never lists them.
             return []
         }
-    }
-
-    static func bareProductLabel(_ value: String) -> String {
-        let parts = ProductStorageKey.normalize(value).split(separator: ".", omittingEmptySubsequences: false)
-        return String(parts.count > 1 ? parts[parts.count - 2] : parts[0])
     }
 
     private static func canonicalDomain(_ value: String) throws -> String {
@@ -486,6 +415,7 @@ private extension DeviceCapabilityType {
         case .clipboard: .clipboard
         case .openUrl: .openUrl
         case .biometrics: .biometrics
+        case .motion: .motion
         }
     }
 }

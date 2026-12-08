@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use sp_crypto_hashing::twox_128;
 
 use super::{
-	CollectionCandidate, collection::PersonhoodCollection, extension::Metadata, pgas, proof, ring,
-	rpc::RpcClient, slot, view,
+	CollectionCandidate, FixedPersonhoodSigner, collection::PersonhoodCollection,
+	extension::Metadata, pgas, proof, ring, rpc::RpcClient, slot, view,
 };
 
 const STORAGE_BATCH: usize = 32;
@@ -615,6 +615,7 @@ impl<'a> ReadOnlyChain<'a> {
 		let grace_seconds = self.policy("get_stmt_store_grace_window").await?;
 		let replacement_cooldown_seconds =
 			self.policy("get_stmt_store_replacement_cooldown").await?;
+		let signer = FixedPersonhoodSigner::new(candidates).await.map_err(reason)?;
 		let mut pools = Vec::with_capacity(candidates.len());
 		for (candidate, &member) in candidates.iter().zip(memberships) {
 			let limit =
@@ -625,9 +626,9 @@ impl<'a> ReadOnlyChain<'a> {
 				let end = (start + STORAGE_BATCH as u32).min(limit);
 				let mut keys = Vec::with_capacity((end - start) as usize);
 				for index in start..end {
-					let alias = slot::slot_alias(candidate.entropy, suffix, period, index)
-						.await
-						.map_err(reason)?;
+					let alias =
+						slot::slot_alias(&signer, candidate.collection, suffix, period, index)
+							.map_err(reason)?;
 					keys.push(slot::statement_store_allowance_key(period, &alias));
 				}
 				for (index, bytes) in (start..end).zip(self.storage_many(&keys).await?) {
@@ -674,6 +675,9 @@ impl<'a> ReadOnlyChain<'a> {
 			("Pgas", "ClaimedGasAliases")
 		};
 		self.storage_type(pallet, entry)?;
+		let signer = FixedPersonhoodSigner::new(core::slice::from_ref(candidate))
+			.await
+			.map_err(reason)?;
 		let mut slots = Vec::new();
 		for start in (0..limit).step_by(STORAGE_BATCH) {
 			(self.guard)()?;
@@ -682,15 +686,19 @@ impl<'a> ReadOnlyChain<'a> {
 			for index in start..end {
 				keys.push(if bulletin {
 					let counter = u8::try_from(index).map_err(reason)?;
-					let alias =
-						slot::long_term_storage_alias(candidate.entropy, suffix, period, counter)
-							.await
-							.map_err(reason)?;
+					let alias = slot::long_term_storage_alias(
+						&signer,
+						candidate.collection,
+						suffix,
+						period,
+						counter,
+					)
+					.map_err(reason)?;
 					slot::spent_long_term_storage_alias_key(period, &alias)
 				} else {
-					let alias = slot::pgas_alias(candidate.entropy, suffix, period, index)
-						.await
-						.map_err(reason)?;
+					let alias =
+						slot::pgas_alias(&signer, candidate.collection, suffix, period, index)
+							.map_err(reason)?;
 					slot::claimed_gas_alias_key(period, &alias)
 				});
 			}
@@ -948,7 +956,7 @@ fn pool(
 		.checked_sub(used)
 		.ok_or_else(|| "occupied slots exceed the runtime limit".to_string())?;
 	Ok(AllowancePool {
-		collection: collection.metadata_variant().to_string(),
+		collection: collection.to_string(),
 		membership: if member { "verified" } else { "not-found" },
 		selected: member && selected,
 		limit,
