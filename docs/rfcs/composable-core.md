@@ -45,23 +45,26 @@ its runtime from them, natively or on the web.
 Each layer depends only on what it needs. An arrow points at what a crate depends on:
 
 ```mermaid
-flowchart TB
-    product["<b>product</b>"]
-    sdk["<b>product-sdk</b><br/>over @parity/truapi"]
-    protocol["<b>truapi</b><br/>the protocol"]
-
-    subgraph runtime["the runtime"]
-        core["<b>truapi-host-runtime</b><br/>the core"]
-        extension["<b>truapi-host-extension</b><br/>the extension points<br/>the core defines"]
-    end
-
+flowchart LR
     providers["<b>truapi-host-provider-*</b><br/>providers"]
 
-    product --> sdk
-    sdk --> protocol
-    core --> protocol
-    core --> extension
-    providers --> extension
+    subgraph runtime["the runtime"]
+        direction LR
+        extension["<b>truapi-host-extension</b><br/>the extension points"]
+        core["<b>truapi-host-runtime</b><br/>the core"]
+    end
+
+    protocol["<b>truapi</b><br/>the protocol"]
+    sdk["<b>product-sdk</b><br/>over @parity/truapi"]
+    product["<b>product</b>"]
+
+    providers -- implement --> extension
+    core -- defines --> extension
+    core -- serves --> protocol
+    protocol ~~~ sdk
+    sdk -- speaks --> protocol
+    sdk ~~~ product
+    product -- calls --> sdk
 ```
 
 The protocol is `truapi`'s, and one adapter on each side speaks it:
