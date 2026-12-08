@@ -4,8 +4,9 @@
 //! The worker lives under the product's `worker.<name>.<tld>` subname: its
 //! `executable` text record is the Worker manifest, whose `entrypoint` names
 //! the script, and its contenthash is the archive the script is in. The
-//! archive is fetched from the stack's IPFS gateway as a CAR, checked block
-//! by block against the contenthash, and unpacked under the state directory
+//! archive is fetched from the stack's IPFS gateway as a CAR, at most
+//! [`MAX_UNPACKED_BYTES`] of it, checked to be rooted at the contenthash and
+//! block by block against it, and unpacked under the state directory
 //! once per contenthash, so a worker is fetched again only once its publisher
 //! changes it.
 
@@ -25,7 +26,7 @@ use crate::{chain::CliChainProvider, dotns_read::AssetHubReader, network::Stack}
 
 pub mod archive;
 
-use archive::Cid;
+use archive::{Cid, MAX_UNPACKED_BYTES};
 
 alloy_sol_types::sol! {
 	/// The ENSIP-7 view of a dotNS content resolver.
@@ -96,7 +97,7 @@ impl PublishedWorkers {
 		let directory = cache.join(worker.archive.to_base32());
 		if !directory.is_dir() {
 			let car = self.fetch(&worker.archive).await?;
-			store(&directory, &car)?;
+			store(&directory, &car, &worker.archive)?;
 		}
 		let script = entry_script(&directory, &worker.entrypoint)?;
 		Ok(UnpackedWorker { archive: directory, script })
@@ -147,19 +148,34 @@ impl PublishedWorkers {
 	/// The archive `cid` names, as a CAR the gateway exports.
 	async fn fetch(&self, cid: &Cid) -> Result<Vec<u8>> {
 		let url = format!("{}/{}?format=car", self.gateway.trim_end_matches('/'), cid.to_base32());
-		let response = self
-			.http
-			.get(&url)
-			.header(reqwest::header::ACCEPT, "application/vnd.ipld.car")
-			.timeout(FETCH_TIMEOUT)
-			.send()
-			.await
-			.and_then(reqwest::Response::error_for_status)
-			.with_context(|| format!("fetching {url}"))?;
-		let car = response.bytes().await.with_context(|| format!("reading {url}"))?;
+		let car = download(&self.http, &url, MAX_UNPACKED_BYTES).await?;
 		tracing::info!(%url, size = car.len(), "fetched a published worker");
-		Ok(car.to_vec())
+		Ok(car)
 	}
+}
+
+/// The CAR at `url`, refused once it is longer than `limit`: by its
+/// `Content-Length` when it gives one, else as its chunks arrive, so a longer
+/// one is never held whole.
+async fn download(http: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>> {
+	let mut response = http
+		.get(url)
+		.header(reqwest::header::ACCEPT, "application/vnd.ipld.car")
+		.timeout(FETCH_TIMEOUT)
+		.send()
+		.await
+		.and_then(reqwest::Response::error_for_status)
+		.with_context(|| format!("fetching {url}"))?;
+	let too_long = || format!("{url} is longer than {limit} bytes");
+	if let Some(length) = response.content_length() {
+		ensure!(usize::try_from(length).is_ok_and(|length| length <= limit), too_long());
+	}
+	let mut car = Vec::new();
+	while let Some(chunk) = response.chunk().await.with_context(|| format!("reading {url}"))? {
+		ensure!(car.len() + chunk.len() <= limit, too_long());
+		car.extend_from_slice(&chunk);
+	}
+	Ok(car)
 }
 
 /// The node of `worker.<label>.<tld>`.
@@ -194,10 +210,11 @@ pub fn manifest_entrypoint(manifest: &str) -> Result<String> {
 	Ok(entrypoint.to_string())
 }
 
-/// Unpack `car` into `directory` whole: into a staging directory first, moved
-/// into place once complete, so a directory that exists holds every file.
-fn store(directory: &Path, car: &[u8]) -> Result<()> {
-	let files = archive::unpack(car)?;
+/// Unpack `car`, the archive `root` names, into `directory` whole: into a
+/// staging directory first, moved into place once complete, so a directory
+/// that exists holds every file.
+fn store(directory: &Path, car: &[u8], root: &Cid) -> Result<()> {
+	let files = archive::unpack(car, root)?;
 	let parent = directory.parent().context("the cache directory has no parent")?;
 	std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
 	let staging =

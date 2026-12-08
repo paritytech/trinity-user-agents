@@ -2,8 +2,13 @@
 //!
 //! An archive comes in one of the two shapes the iOS host loads: a directory,
 //! or a single file whose bytes are themselves a CAR of the directory, as an
-//! uploaded CAR file is stored. Every block is checked against its CID before
-//! it is read, so what is unpacked is what the archive's root names.
+//! uploaded CAR file is stored. The CAR's root must be the CID the archive is
+//! published under, and every block is checked against its CID before it is
+//! read, so what is unpacked is what that CID names.
+//!
+//! An archive's blocks can link one another many times over, so what it
+//! unpacks to is capped in bytes, entries, nodes and depth rather than
+//! trusted to be as small as the CAR.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -21,8 +26,16 @@ const SHA2_256: u64 = 0x12;
 /// The blake2b-256 multihash.
 const BLAKE2B_256: u64 = 0xb220;
 /// The most an archive unpacks to, so blocks linked many times over cannot
-/// make it grow without bound.
-const MAX_UNPACKED_BYTES: usize = 64 << 20;
+/// make it grow without bound. Also the most of a CAR that is downloaded.
+pub const MAX_UNPACKED_BYTES: usize = 64 << 20;
+/// The most files and directories an archive holds.
+const MAX_ENTRIES: usize = 10_000;
+/// The most nodes an archive's tree is read through, file chunks included,
+/// so chunks linked many times over cannot make the walk run without bound
+/// even when they hold no bytes.
+const MAX_NODES: usize = 1 << 20;
+/// The deepest directories, or a file's chunks, nest.
+const MAX_DEPTH: usize = 64;
 
 /// A content identifier, by what it addresses rather than how it is spelled,
 /// so a CIDv0 link finds the CIDv1 block of the same DAG-PB node.
@@ -105,7 +118,17 @@ impl Cid {
 }
 
 /// The files `car` holds, by path relative to its root, of either shape.
-pub fn unpack(car: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
+/// `root` is the CID the archive is published under: a CAR rooted elsewhere
+/// is refused, however consistent its blocks are. The CAR an uploaded file
+/// holds needs no such check, as its bytes are the published root's.
+pub fn unpack(car: &[u8], root: &Cid) -> Result<BTreeMap<String, Vec<u8>>> {
+	let (found, _) = header(car)?;
+	ensure!(
+		found == *root,
+		"the archive's root is {}, not {}",
+		found.to_base32(),
+		root.to_base32()
+	);
 	let files = unpack_car(car)?;
 	match files.get("") {
 		Some(inner) if files.len() == 1 && looks_like_car(inner) => {
@@ -135,8 +158,8 @@ fn unpack_car(car: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
 		blocks.insert(cid, data);
 		rest = after;
 	}
-	let mut tree = Tree { blocks, files: BTreeMap::new(), unpacked: 0 };
-	tree.visit(&root, String::new())?;
+	let mut tree = Tree { blocks, files: BTreeMap::new(), unpacked: 0, entries: 0, nodes: 0 };
+	tree.visit(&root, String::new(), 0)?;
 	Ok(tree.files)
 }
 
@@ -144,16 +167,27 @@ fn unpack_car(car: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
 struct Tree<'a> {
 	blocks: HashMap<Cid, &'a [u8]>,
 	files: BTreeMap<String, Vec<u8>>,
+	/// Bytes read into files so far.
 	unpacked: usize,
+	/// Files and directories met so far.
+	entries: usize,
+	/// Nodes read so far.
+	nodes: usize,
 }
 
 impl Tree<'_> {
-	/// Read the node `cid` names as the file or directory at `path`.
-	fn visit(&mut self, cid: &Cid, path: String) -> Result<()> {
+	/// Read the node `cid` names as the file or directory at `path`, `depth`
+	/// directories below the root.
+	fn visit(&mut self, cid: &Cid, path: String, depth: usize) -> Result<()> {
+		ensure!(depth <= MAX_DEPTH, "the archive nests deeper than {MAX_DEPTH} directories");
+		self.entries += 1;
+		ensure!(self.entries <= MAX_ENTRIES, "the archive holds more than {MAX_ENTRIES} entries");
 		let cid = cid.clone();
-		let block = self.block_owned(&cid)?;
+		let block = self.read_node(&cid)?;
 		if cid.codec == RAW {
-			return self.add_file(path, block);
+			let mut content = Vec::new();
+			self.append(&mut content, &block)?;
+			return self.add_file(path, content);
 		}
 		ensure!(cid.codec == DAG_PB, "codec {:#x} is not a UnixFS node", cid.codec);
 		let node = PbNode::decode(&block)?;
@@ -168,13 +202,13 @@ impl Tree<'_> {
 						"directory entry {name:?} is not a plain name"
 					);
 					let child = if path.is_empty() { name } else { format!("{path}/{name}") };
-					self.visit(&link.cid, child)?;
+					self.visit(&link.cid, child, depth + 1)?;
 				}
 				Ok(())
 			},
 			Some(UnixFs { kind: RAW_KIND | FILE, .. }) => {
 				let mut content = Vec::new();
-				self.file_content(&cid, &mut content)?;
+				self.chunks(&node, &mut content, 0)?;
 				self.add_file(path, content)
 			},
 			Some(UnixFs { kind, .. }) => bail!("UnixFS node type {kind} is not supported"),
@@ -182,7 +216,10 @@ impl Tree<'_> {
 	}
 
 	/// The bytes of block `cid`, copied so the tree can be changed meanwhile.
-	fn block_owned(&self, cid: &Cid) -> Result<Vec<u8>> {
+	/// Every read counts towards [`MAX_NODES`].
+	fn read_node(&mut self, cid: &Cid) -> Result<Vec<u8>> {
+		self.nodes += 1;
+		ensure!(self.nodes <= MAX_NODES, "the archive links more than {MAX_NODES} nodes");
 		if cid.hash == IDENTITY {
 			return Ok(cid.digest.clone());
 		}
@@ -192,21 +229,27 @@ impl Tree<'_> {
 			.with_context(|| format!("the archive lacks block {}", cid.to_base32()))
 	}
 
-	/// Append the bytes of the file node `cid` to `content`: its own data,
-	/// then each chunk it links, in order.
-	fn file_content(&mut self, cid: &Cid, content: &mut Vec<u8>) -> Result<()> {
-		let block = self.block_owned(cid)?;
+	/// Append the bytes of the chunk `cid` names to `content`, `depth` chunks
+	/// below its file.
+	fn chunk(&mut self, cid: &Cid, content: &mut Vec<u8>, depth: usize) -> Result<()> {
+		ensure!(depth <= MAX_DEPTH, "a file's chunks nest deeper than {MAX_DEPTH}");
+		let block = self.read_node(cid)?;
 		if cid.codec == RAW {
 			return self.append(content, &block);
 		}
 		ensure!(cid.codec == DAG_PB, "codec {:#x} is not a file chunk", cid.codec);
-		let node = PbNode::decode(&block)?;
+		self.chunks(&PbNode::decode(&block)?, content, depth)
+	}
+
+	/// Append the bytes of the file node `node` to `content`: its own data,
+	/// then each chunk it links, in order.
+	fn chunks(&mut self, node: &PbNode, content: &mut Vec<u8>, depth: usize) -> Result<()> {
 		match node.unixfs()? {
 			Some(UnixFs { kind: RAW_KIND | FILE, data }) => self.append(content, &data)?,
 			_ => bail!("a file links a chunk that is not file data"),
 		}
-		for link in node.links {
-			self.file_content(&link.cid, content)?;
+		for link in &node.links {
+			self.chunk(&link.cid, content, depth + 1)?;
 		}
 		Ok(())
 	}
@@ -425,16 +468,28 @@ impl<'a> Cbor<'a> {
 		}
 	}
 
-	/// Skip one item of any type a header can carry.
+	/// Skip one item of any type a header can carry. Iterative, counting the
+	/// items still to skip, so nesting cannot run the stack out; each item
+	/// takes at least a byte, so the header's length bounds the loop.
 	fn skip(&mut self) -> Result<()> {
-		let (major, argument) = self.head()?;
-		match major {
-			0 | 1 | 7 => Ok(()),
-			2 | 3 => self.take(argument).map(drop),
-			4 => (0..argument).try_for_each(|_| self.skip()),
-			5 => (0..argument * 2).try_for_each(|_| self.skip()),
-			_ => self.skip(),
+		let mut pending: u64 = 1;
+		while pending > 0 {
+			pending -= 1;
+			let (major, argument) = self.head()?;
+			let inner = match major {
+				0 | 1 | 7 => 0,
+				2 | 3 => {
+					self.take(argument)?;
+					0
+				},
+				4 => argument,
+				5 => argument.checked_mul(2).context("a CBOR map is too long")?,
+				// A tag wraps one item.
+				_ => 1,
+			};
+			pending = pending.checked_add(inner).context("a CBOR item is too long")?;
 		}
+		Ok(())
 	}
 }
 

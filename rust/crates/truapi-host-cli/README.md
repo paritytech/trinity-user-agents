@@ -930,8 +930,11 @@ the overlay and provider screens.
    - by default the bundle the provider publishes: the host reads the
      `worker.<name>.<tld>` contenthash and the `entrypoint` of its
      `executable` manifest, fetches the archive as a CAR from the stack's
-     `ipfs-gateway`, checks every block against its CID, and unpacks it under
-     `<state dir>/published-workers/<cid>/`, once per CID;
+     `ipfs-gateway`, checks that the CAR is rooted at that CID and every
+     block against its CID, and unpacks it under
+     `<state dir>/published-workers/<cid>/`, once per CID. The download and
+     what it unpacks to are capped at 64 MiB, with caps on entries and
+     depth;
    - or, for a provider `TRUAPI_FUNDING_WORKERS` names
      (`<product id>=<script>`, comma-separated), that local script.
 5. **Screens.** A provider's `presentFrame` prints a link: its App at
