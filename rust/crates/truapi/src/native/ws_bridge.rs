@@ -654,7 +654,7 @@ async fn connection_setup(
 	// Frames are small and answer one another; with Nagle on, one written before the last is ACKed
 	// waits for the peer's delayed ACK (40 ms or more on Android).
 	if let Err(err) = stream.set_nodelay(true) {
-		logger(markers::WS_BRIDGE_ACCEPT_ERROR.target, &format!("{peer}: no TCP_NODELAY: {err}"));
+		logger(with_socket_cause(CoreEvent::new(markers::WS_BRIDGE_ACCEPT_ERROR), &err));
 	}
 	let auth_result = tokio::time::timeout(
 		HANDSHAKE_TIMEOUT,
