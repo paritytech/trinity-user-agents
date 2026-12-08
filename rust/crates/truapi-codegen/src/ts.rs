@@ -2652,18 +2652,28 @@ fn type_codec_expr_mode_qualified(
 					.join(", ");
 				Ok(format!("S.indexedTaggedUnion({{{variants}}})"))
 			} else {
+				let has_explicit_discriminants = variants.iter().enumerate().any(
+					|(position, variant)| variant.codec_index.map_or(position, usize::from) != position,
+				);
 				let variants = variants
 					.iter()
-					.map(|variant| {
-						Ok(format!(
-							"{}: {}",
-							variant.name,
-							variant_codec_expr_mode(&variant.fields, qualified, ctx, mode)?
-						))
+					.enumerate()
+					.map(|(position, variant)| {
+						let codec = variant_codec_expr_mode(&variant.fields, qualified, ctx, mode)?;
+						Ok(if has_explicit_discriminants {
+							let index = variant.codec_index.map_or(position, usize::from);
+							format!("{}: [{index}, {codec}] as const", variant.name)
+						} else {
+							format!("{}: {codec}", variant.name)
+						})
 					})
 					.collect::<Result<Vec<_>>>()?
 					.join(", ");
-				Ok(format!("S.TaggedUnion({{{variants}}})"))
+				if has_explicit_discriminants {
+					Ok(format!("S.indexedTaggedUnion({{{variants}}})"))
+				} else {
+					Ok(format!("S.TaggedUnion({{{variants}}})"))
+				}
 			}
 		},
 	}

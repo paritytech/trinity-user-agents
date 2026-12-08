@@ -165,6 +165,9 @@ impl WasmPlatform {
 		if self.bridge.has_media() {
 			runtime.set_media_platform(self.clone());
 		}
+		if self.bridge.has_validator() {
+			runtime.set_validator_platform(self.clone());
+		}
 		if self.bridge.has_game() {
 			runtime.set_game_platform(self.clone());
 		}
@@ -198,6 +201,9 @@ fn connection_adapters_from_js(
 		pocket_platform: bridge.has_pocket().then(|| platform.clone() as Arc<dyn PocketPlatform>),
 		profile_platform: bridge.has_profile().then(|| platform.clone() as Arc<dyn ProfilePlatform>),
 		media_platform: bridge.has_media().then(|| platform.clone() as Arc<dyn MediaPlatform>),
+		validator_platform: bridge
+			.has_validator()
+			.then(|| platform.clone() as Arc<dyn crate::platform::ValidatorPlatform>),
 		game_platform: bridge.has_game().then(|| platform.clone() as Arc<dyn GamePlatform>),
 		scanner_platform: bridge
 			.has_scanner()
@@ -1697,12 +1703,11 @@ impl WasmPairingHostRuntime {
 	}
 }
 
-/// Whether `productId` is a first-party product the host grants every
-/// `RemotePermission` without prompting.
+/// Whether `productId` is a first-party product with host-provided default
+/// remote grants. Device permissions still need the OS grant, and protected
+/// validator custody still requires explicit consent.
 ///
-/// Trusted products bypass recorded permissions and permission prompts. Device
-/// permissions still need the OS grant. Hosts mediating product network access
-/// can use this check before storage.
+/// Hosts mediating product network access can use this check before storage.
 ///
 /// Normalizes before matching, and answers `false` for an id that does not
 /// normalize, so an unknown spelling is never read as trusted.

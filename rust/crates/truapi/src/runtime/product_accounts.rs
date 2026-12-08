@@ -56,7 +56,7 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts.holder()
 	}
 
-	pub(crate) fn host_accounts(&self) -> &HostAccounts<H> {
+	pub(crate) fn host_accounts(&self) -> &Arc<HostAccounts<H>> {
 		&self.accounts
 	}
 

@@ -83,6 +83,20 @@ pub mod latest {
 	use crate::versioned::Versioned;
 
 	pub use crate::v01::{
+		HostValidatorAuditProveRequest, HostValidatorAuditProveResponse, HostValidatorCloseRequest,
+		HostValidatorCommitRequest, HostValidatorCommitResponse, HostValidatorEntropySourceRequest,
+		HostValidatorEntropySourceResponse, HostValidatorError, HostValidatorFullSignRequest,
+		HostValidatorFullSignResponse, HostValidatorOpenRequest, HostValidatorOpenResponse,
+		HostValidatorSealRequest, HostValidatorSealResponse, HostValidatorSignRequest,
+		HostValidatorSignResponse, HostValidatorTicketProveRequest, HostValidatorTicketProveResponse,
+		HostValidatorVrfOutputRequest, HostValidatorVrfOutputResponse, VALIDATOR_MAX_CHUNK_BYTES,
+		VALIDATOR_MAX_PARAMETERS_BYTES, VALIDATOR_MAX_RECOVERY_BYTES, VALIDATOR_MAX_RING,
+		ValidatorAuditInput, ValidatorAuditReport, ValidatorAuthority, ValidatorFullDuty,
+		ValidatorFullIntent, ValidatorGrandpaDuty, ValidatorIntent, ValidatorProtection,
+		ValidatorRecoveryRef, ValidatorSealDuty, ValidatorSealInput, ValidatorSealIntent,
+	};
+
+	pub use crate::v01::{
 		AllocatableResource, AllocationOutcome, Arrangement, Background, BlendingMode, BorderStyle,
 		BoxProps, ButtonProps, ButtonVariant, ChainIdentifier, ChatAction, ChatActionLayout,
 		ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile, ChatMedia,

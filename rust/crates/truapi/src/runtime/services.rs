@@ -99,6 +99,7 @@ pub struct RuntimeServices {
 	/// Host Pocket adapter, installed once at startup by a host with a Pocket
 	/// surface. Unset leaves every product Pocket call `Unsupported`.
 	pocket_platform: OnceLock<Arc<dyn PocketPlatform>>,
+	validator_platform: OnceLock<Arc<dyn crate::platform::ValidatorPlatform>>,
 	/// Funding sessions shared by every product runtime of this host.
 	funding: Arc<crate::runtime::funding::FundingRegistry>,
 	/// Funding providers the host offers, kept current against dotNS.
@@ -306,6 +307,7 @@ impl RuntimeServices {
 			coinage_instance_override,
 			permission_status: OnceLock::new(),
 			pocket_platform: OnceLock::new(),
+			validator_platform: OnceLock::new(),
 			funding: Arc::new(crate::runtime::funding::FundingRegistry::new(services.clone())),
 			funding_providers: Default::default(),
 			funding_quotes: Default::default(),
@@ -416,6 +418,16 @@ impl RuntimeServices {
 	/// installed it.
 	pub fn install_pocket_platform(&self, platform: Arc<dyn PocketPlatform>) -> bool {
 		self.pocket_platform.set(platform).is_ok()
+	}
+
+	/// Install protected validator custody once, before creating connections.
+	pub fn install_validator_platform(&self, platform: Arc<dyn crate::platform::ValidatorPlatform>) -> bool {
+		self.validator_platform.set(platform).is_ok()
+	}
+
+	/// The host's protected validator custody adapter, when installed.
+	pub fn validator_platform(&self) -> Option<Arc<dyn crate::platform::ValidatorPlatform>> {
+		self.validator_platform.get().cloned()
 	}
 
 	/// Funding sessions shared by every product runtime of this host.

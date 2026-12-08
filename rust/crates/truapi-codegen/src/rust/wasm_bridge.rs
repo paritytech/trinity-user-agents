@@ -12,7 +12,7 @@ use crate::{
 		RawCallbackDefault, callback_namespace, collect_local_bridge_payload_types, composed_traits,
 		is_scale_vector_result, optional_trait_names, platform_trait_names, raw_callback_default,
 		raw_callback_field_name, raw_callback_name, raw_callback_wire_name, snake_case, stream_item,
-		trait_object_return_name,
+		trait_object_return_name, uses_scale_result,
 	},
 	rustdoc::{
 		ApiDefinition, STRING_NEWTYPES, TypeDef, TypeDefKind, TypeRef, VariantFields,
@@ -318,7 +318,16 @@ fn emit_result_method(
 	} else {
 		format!(".map_err(|reason| {}::Unknown {{ reason }})", rust_type(err, ctx)?)
 	};
-	let body = if is_unit(ok) {
+	let body = if uses_scale_result(&method.return_shape.inner) {
+		let err_ty = rust_type(err, ctx)?;
+		let sanitized = format!(
+			".map_err(|_| {err_ty}::Unknown {{ reason: \"validator callback failed\".into() }})"
+		);
+		let call = bridge_call("invoke_bytes_return", &method.name, &args, &[]);
+		format!(
+			"let bytes = {call}.await{sanitized}?;\n<{ret} as parity_scale_codec::DecodeAll>::decode_all(&mut bytes.as_slice())\n{sanitized}?",
+		)
+	} else if is_unit(ok) {
 		formatdoc! {
 			"{call}.await{map_err}?;
 			Ok(())",

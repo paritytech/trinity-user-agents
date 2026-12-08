@@ -271,8 +271,9 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             request: RemotePermission,
         ): TrUAPIPermissionDecision {
             return when (request) {
-                // Calling consent requires the core's typed network/account review.
-                RemotePermission.Calling, RemotePermission.WebRtc -> return TrUAPIPermissionDecision.DENY
+                // Calling needs scoped consent; this host has no protected validator custody.
+                RemotePermission.Calling, RemotePermission.WebRtc,
+                is RemotePermission.Validator -> return TrUAPIPermissionDecision.DENY
                 RemotePermission.BalanceAccess -> hostApiInteractor.requestBalanceAccessDecision(callingProductId)
                 is RemotePermission.NftPurseRead ->
                     hostApiInteractor.requestNftPurseReadDecision(callingProductId, request.owner.productId)
@@ -533,6 +534,7 @@ private fun RemotePermission.toRemoteAccessRequest(): RemotePermissionRequest = 
     RemotePermission.Calling -> error("Calling requires a scoped core review")
     RemotePermission.BalanceAccess -> error("balance access has its own prompt")
     is RemotePermission.NftPurseRead -> error("NFT purse reads have their own prompt")
+    is RemotePermission.Validator -> error("validator custody is not served")
 }
 
 /** The owning product, or `null` for purses of the user's own account. */

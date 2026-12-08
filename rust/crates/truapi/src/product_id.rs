@@ -221,14 +221,12 @@ impl ProductId {
 		is_localhost_form(&self.0)
 	}
 
-	/// Whether this product gets every [`RemotePermission`] without a prompt.
-	/// Stored decisions don't change this.
+	/// Whether this product has host-provided default remote grants.
+	/// Protected validator custody still requires explicit consent.
 	///
 	/// Matches the whole label: `peopl.dot` and `peopl.paseo` are trusted,
 	/// `app.peopl.dot` and localhost ids are not. The id also needs a dotNS TLD,
 	/// so a bare `peopl` never qualifies.
-	///
-	/// [`RemotePermission`]: truapi::latest::RemotePermission
 	pub fn has_trusted_remote_permissions(&self) -> bool {
 		self.dotns_name()
 			.is_some_and(|label| REMOTE_PERMISSION_TRUSTED_LABELS.contains(&label))

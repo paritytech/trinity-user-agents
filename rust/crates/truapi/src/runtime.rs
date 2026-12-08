@@ -72,6 +72,7 @@ mod wallet_top_up;
 pub use statement_store_rpc::{LIVE_WAIT, LivePeopleStatements};
 #[cfg(feature = "test-host")]
 mod test_resource_controls;
+pub(crate) mod validator;
 mod versioning;
 mod vrf;
 
@@ -493,6 +494,9 @@ pub struct ProductConnection {
 	media_platform: Option<Arc<dyn crate::platform::MediaPlatform>>,
 	media: std::sync::OnceLock<Arc<media::MediaService>>,
 	media_closed: std::sync::atomic::AtomicBool,
+	validator_platform: Option<Arc<dyn crate::platform::ValidatorPlatform>>,
+	validator_state: futures::lock::Mutex<validator::ValidatorState>,
+	validator_execution: std::sync::OnceLock<validator::ValidatorExecution>,
 	game_platform: Option<Arc<dyn crate::platform::GamePlatform>>,
 	scanner_platform: Option<Arc<dyn crate::platform::ScannerPlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -518,6 +522,7 @@ impl Drop for ProductConnection {
 		self.chain.release_scope();
 		self.release_open_operations();
 		self.release_contact_overlays();
+		self.revoke_validator_on_drop();
 	}
 }
 
@@ -1003,6 +1008,9 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			media_platform: adapters.media_platform,
 			media: std::sync::OnceLock::new(),
 			media_closed: std::sync::atomic::AtomicBool::new(false),
+			validator_platform: adapters.validator_platform,
+			validator_state: Default::default(),
+			validator_execution: Default::default(),
 			game_platform: adapters.game_platform,
 			scanner_platform: adapters.scanner_platform,
 			expanded_card: adapters.expanded_card,

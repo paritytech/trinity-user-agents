@@ -1132,6 +1132,71 @@ fn a_trusted_product_holds_ordinary_remote_permissions_without_prompting() {
 }
 
 #[test]
+fn first_party_remote_trust_never_grants_validator_custody() {
+	futures::executor::block_on(async {
+		for (allowed, expected) in [
+			(false, PermissionAuthorizationStatus::Denied),
+			(true, PermissionAuthorizationStatus::Authorized),
+		] {
+			let storage = MemStorage::default();
+			let prompt = ScriptedPrompt::new(vec![], vec![allowed]);
+			let service = trusted_service(&storage, &prompt);
+			let scoped = |genesis, account, execution: &str| remote(RemotePermission::Validator {
+				genesis, account, execution: execution.to_owned(),
+			});
+			let request = scoped([1; 32], [2; 32], "7");
+			assert_eq!(service.peek_remote(&request).await.unwrap(), PermissionAuthorizationStatus::NotDetermined);
+			assert_eq!(service.check_or_prompt_remote(request.clone()).await.unwrap(), expected);
+			assert_eq!(service.peek_remote(&request).await.unwrap(), expected);
+			assert_eq!(prompt.remote_calls.load(Ordering::SeqCst), 1);
+			for distinct in [
+				scoped([3; 32], [2; 32], "7"),
+				scoped([1; 32], [3; 32], "7"),
+				scoped([1; 32], [2; 32], "8"),
+			] {
+				assert_eq!(service.peek_remote(&distinct).await.unwrap(), PermissionAuthorizationStatus::NotDetermined);
+			}
+		}
+		let storage = FailingStorage;
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let service = PermissionsService::new(&storage, &prompt, &PEOPL);
+		let validator = remote(RemotePermission::Validator {
+			genesis: [1; 32],
+			account: [2; 32],
+			execution: "7".into(),
+		});
+		assert!(service.peek_remote(&validator).await.is_err());
+		assert!(service.check_or_prompt_remote(validator).await.is_err());
+	});
+}
+
+#[test]
+fn deployed_validator_grant_keeps_its_scope_on_upgrade() {
+	futures::executor::block_on(async {
+		let storage = MemStorage::default();
+		// The deployed key was PermissionAuthorization (2), its full product
+		// ID, the Remote request (1), then Validator (112) and its scope.
+		let encoded = (2u8, PRODUCT.product_id.as_str(), 1u8, 112u8, [1u8; 32], [2u8; 32], "7").encode();
+		storage.inner.lock().await.insert(
+			hex::encode(encoded), StoredAuthorizationStatus::Authorized.encode(),
+		);
+		let prompt = ScriptedPrompt::new(vec![], vec![]);
+		let service = PermissionsService::new(&storage, &prompt, &PRODUCT);
+		let validator = |execution: &str| remote(RemotePermission::Validator {
+			genesis: [1; 32], account: [2; 32], execution: execution.to_owned(),
+		});
+		assert_eq!(service.peek_remote(&validator("7")).await.unwrap(), PermissionAuthorizationStatus::Authorized);
+		for foreign in [
+			validator("8"),
+			remote(RemotePermission::BalanceAccess),
+			remote(RemotePermission::NftPurseRead { owner: v01::NftPurseOwner::Root }),
+		] {
+			assert_eq!(service.peek_remote(&foreign).await.unwrap(), PermissionAuthorizationStatus::NotDetermined);
+		}
+	});
+}
+
+#[test]
 fn a_trusted_product_is_authorized_for_any_domain() {
 	let storage = MemStorage::default();
 	let prompt = ScriptedPrompt::new(vec![], vec![]);
