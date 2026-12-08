@@ -1566,7 +1566,7 @@ where
         });
     }
     {
-        let host = host;
+        let host = host.clone();
         dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_EVENTS, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportEventsRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
@@ -1575,6 +1575,63 @@ where
                 let result: Result<versioned::jam_peer_transport::HostJamPeerTransportEventsResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportEventsError>> =
                     match host.events(&cx, request).await {
                         Ok(response) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportEventsResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_LISTEN, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportListenRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::jam_peer_transport::HostJamPeerTransportListenResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportListenError>> =
+                    match host.listen(&cx, request).await {
+                        Ok(response) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportListenResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_SEND_CHUNK, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportSendChunkRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::jam_peer_transport::HostJamPeerTransportSendChunkResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportSendChunkError>> =
+                    match host.send_chunk(&cx, request).await {
+                        Ok(_) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportSendChunkResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::JAM_PEER_TRANSPORT_RECV_CHUNK, move |request_id: String, request: versioned::jam_peer_transport::HostJamPeerTransportRecvChunkRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::jam_peer_transport::HostJamPeerTransportRecvChunkResponse, truapi::CallError<versioned::jam_peer_transport::HostJamPeerTransportRecvChunkError>> =
+                    match host.recv_chunk(&cx, request).await {
+                        Ok(response) => Ok(<versioned::jam_peer_transport::HostJamPeerTransportRecvChunkResponse as truapi::versioned::FromLatest>::from_latest(
                             truapi::versioned::IntoLatest::into_latest(response),
                             target_version,
                         )),

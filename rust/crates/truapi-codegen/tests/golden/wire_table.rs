@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "d2c84ee89580411b";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "dbc10ff049b212da";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -836,6 +836,24 @@ pub const JAM_PEER_TRANSPORT_EVENTS: MethodIds = MethodIds {
     method_id: 6,
 };
 
+/// Wire discriminants for `jam_peer_transport_listen`.
+pub const JAM_PEER_TRANSPORT_LISTEN: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 7,
+};
+
+/// Wire discriminants for `jam_peer_transport_send_chunk`.
+pub const JAM_PEER_TRANSPORT_SEND_CHUNK: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 8,
+};
+
+/// Wire discriminants for `jam_peer_transport_recv_chunk`.
+pub const JAM_PEER_TRANSPORT_RECV_CHUNK: MethodIds = MethodIds {
+    trait_id: 111,
+    method_id: 9,
+};
+
 /// The full wire table. Trait ids and per-trait method ordering are
 /// part of the wire protocol; only ever append within a trait.
 /// Removed methods leave their slot empty.
@@ -1367,5 +1385,17 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "jam_peer_transport_events",
         kind: WireKind::Request(JAM_PEER_TRANSPORT_EVENTS),
+    },
+    WireEntry {
+        method: "jam_peer_transport_listen",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_LISTEN),
+    },
+    WireEntry {
+        method: "jam_peer_transport_send_chunk",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_SEND_CHUNK),
+    },
+    WireEntry {
+        method: "jam_peer_transport_recv_chunk",
+        kind: WireKind::Request(JAM_PEER_TRANSPORT_RECV_CHUNK),
     },
 ];
