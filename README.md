@@ -613,7 +613,7 @@ so `make dev` leaves the board empty with no error.
 
 ## How it works
 
-A product calls `@parity/truapi`, which sends each call as a frame to its host. Every host passes those frames to the same Rust core. When the core needs a chain, it asks its host to open the connection.
+A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the host. The browser host in dotli, the iOS and Android apps, and the `truapi-host` CLI all pass those frames to the same Rust core. When the core needs a chain, the host opens the connection for it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-architecture-dark.svg">
