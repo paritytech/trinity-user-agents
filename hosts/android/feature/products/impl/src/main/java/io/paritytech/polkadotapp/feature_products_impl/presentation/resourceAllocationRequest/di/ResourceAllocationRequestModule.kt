@@ -5,16 +5,16 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.components.ViewModelComponent
 import io.paritytech.polkadotapp.feature_products_impl.domain.resourceAllocationRequest.ResourceAllocationRequestContext
-import io.paritytech.polkadotapp.feature_products_impl.domain.resourceAllocationRequest.ResourceAllocationRequestContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.domain.resourceAllocationRequest.ResourceAllocationRequestPrompts
 
 @Module
 @InstallIn(ViewModelComponent::class)
 class ResourceAllocationRequestModule {
     @Provides
     fun provideResourceAllocationRequestContext(
-        holder: ResourceAllocationRequestContextHolder,
+        prompts: ResourceAllocationRequestPrompts,
     ): ResourceAllocationRequestContext {
-        return requireNotNull(holder.get()) {
+        return requireNotNull(prompts.current) {
             "ResourceAllocationRequestContext is not set."
         }
     }

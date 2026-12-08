@@ -4,7 +4,7 @@ import io.mockk.coEvery
 import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_api.model.ProductIcon
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningPrompts
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductIconUrlLookup
 import io.paritytech.polkadotapp.tools_ipfs_api.Cid
@@ -26,10 +26,9 @@ class ProductSigningScreenLauncherTest {
     private val ipfs = mockk<IpfsContentLookup> {
         coEvery { getIpfsLinkFor(CID) } returns Result.success(GATEWAY_URL)
     }
-    private val signingContextHolder = SigningContextHolder()
+    private val signingPrompts = SigningPrompts(mockk { coEvery { openSignTransaction() } returns true })
     private val launcher = ProductSigningScreenLauncher(
-        signingContextHolder = signingContextHolder,
-        productsRouter = mockk(relaxed = true),
+        signingPrompts = signingPrompts,
         productIconUrlLookup = ProductIconUrlLookup(productRepository, ipfs),
     )
 
@@ -40,7 +39,7 @@ class ProductSigningScreenLauncherTest {
 
         openSheet()
 
-        assertEquals(GATEWAY_URL, signingContextHolder.get()?.requesterIconUrl)
+        assertEquals(GATEWAY_URL, signingPrompts.current?.requesterIconUrl)
     }
 
     @Test
@@ -49,7 +48,7 @@ class ProductSigningScreenLauncherTest {
 
         openSheet()
 
-        assertEquals("", signingContextHolder.get()?.requesterIconUrl)
+        assertEquals("", signingPrompts.current?.requesterIconUrl)
     }
 
     private fun TestScope.openSheet() {

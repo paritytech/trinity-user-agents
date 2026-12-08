@@ -1,9 +1,11 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.resourceAllocationRequest
 
+import io.paritytech.polkadotapp.common.domain.prompt.HostPrompt
+import io.paritytech.polkadotapp.common.domain.prompt.HostPrompts
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.ApAllocatableResource
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.ApAllocationOutcome
 import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.OnExistingAllowancePolicy
-import kotlinx.coroutines.CompletableDeferred
+import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import uniffi.truapi.ProductId
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -16,35 +18,14 @@ class ResourceAllocationRequestContext(
     val productId: ProductId,
     val resources: List<ApAllocatableResource>,
     val onExisting: OnExistingAllowancePolicy,
-) {
-    private val outcomes = CompletableDeferred<List<ApAllocationOutcome>>()
-
-    fun deliver(outcomes: List<ApAllocationOutcome>) {
-        this.outcomes.complete(outcomes)
-    }
-
-    /**
-     * Answers every resource with [outcome]. Like [deliver] it is ignored once an answer is already in, so it doubles
-     * as the guard against the caller hanging forever when the prompt goes away without finishing.
-     */
-    fun deliverAll(outcome: ApAllocationOutcome) {
-        deliver(List(resources.size) { outcome })
-    }
-
-    suspend fun awaitOutcomes(): List<ApAllocationOutcome> = outcomes.await()
+) : HostPrompt<List<ApAllocationOutcome>>(dismissed = resources.map { ApAllocationOutcome.NotAvailable }) {
+    fun answerAll(outcome: ApAllocationOutcome) = answer(resources.map { outcome })
 }
 
 @Singleton
-class ResourceAllocationRequestContextHolder @Inject constructor() {
-    private var context: ResourceAllocationRequestContext? = null
-
-    fun set(context: ResourceAllocationRequestContext) {
-        this.context = context
-    }
-
-    fun get(): ResourceAllocationRequestContext? = context
-
-    fun clear() {
-        context = null
-    }
+class ResourceAllocationRequestPrompts @Inject constructor(
+    private val productsRouter: ProductsRouter,
+) : HostPrompts<ResourceAllocationRequestContext>() {
+    override suspend fun open(prompt: ResourceAllocationRequestContext) =
+        productsRouter.openResourceAllocationRequestPrompt()
 }
