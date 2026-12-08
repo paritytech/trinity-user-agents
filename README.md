@@ -613,11 +613,18 @@ so `make dev` leaves the board empty with no error.
 
 ## How it works
 
-A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the host. The browser host in dotli, the iOS and Android apps, and the `truapi-host` CLI all pass those frames to the same Rust core. When the core needs a chain, the host opens the connection for it.
+A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the Rust core. In a browser, `@parity/truapi-host` passes the frames over a `MessagePort` to the core, compiled to WASM and running in a Worker. In the iOS and Android apps, the product's WebView connects to a localhost WebSocket bridge in the core, and the app implements the core's platform callbacks through UniFFI. The `truapi-host` CLI links the core and takes frames over a WebSocket. Each host supplies the core's chain connections: dotli and the CLI through `truapi-provider`, the phone apps through their own WebSocket clients.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-architecture-dark.svg">
-  <img alt="A product calls @parity/truapi, which reaches a host shell (the browser host in dotli, iOS, Android or the truapi-host CLI) that runs the truapi core. The core takes its chain configuration from a Trinity stack descriptor, which trinity-stack parses and verifies, and runs ring-VRF operations through truapi-verifiable. It asks its host to open chain connections. dotli and the CLI open them with truapi-provider. truapi-codegen generates the TypeScript client from the core's rustdoc JSON." src="docs/assets/truapi-architecture-light.svg">
+  <img alt="A product calls @parity/truapi, which sends frames to the truapi core: over a MessagePort to @parity/truapi-host in the browser, over a localhost WebSocket from a WebView in the iOS and Android apps, and over a WebSocket to the truapi-host CLI. The core takes its chain configuration from a Trinity stack descriptor and runs ring-VRF operations through truapi-verifiable. dotli and the CLI reach chains through truapi-provider, and the iOS and Android apps use their own WebSocket clients. truapi-codegen generates the TypeScript client." src="docs/assets/truapi-architecture-light.svg">
+</picture>
+
+Inside the core, `ProductRuntime` passes each frame to the dispatcher, which routes it to a typed handler in `ProductRuntimeHost`. The handlers call into the host roles, NFT purses and `ChainRuntime`. The red boxes are the platform callbacks a host implements: UI prompts, storage, the `ChainProvider` JSON-RPC connection, host services, `OptionalPlatform` and payments.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-core-dark.svg">
+  <img alt="Product frames reach ProductRuntime through the WASM or localhost WebSocket bridge, or directly from the CLI's frame server. The dispatcher routes each call to ProductRuntimeHost, which hands it to host roles, NFT purses or ChainRuntime. Red boxes are the platform callbacks the host implements: UI prompts, storage, the ChainProvider JSON-RPC connection, host services, OptionalPlatform and payments." src="docs/assets/truapi-core-light.svg">
 </picture>
 
 1. The protocol is defined as Rust traits in [`rust/crates/truapi/`](rust/crates/truapi/), with each trait tagged `#[wire_trait(id = N)]` and each method tagged `#[wire(id = N)]` for a stable byte-level `(trait, method)` dispatch table. Every method's doc comment must carry a ` ```ts ` example, which codegen extracts into the playground's EXAMPLE tab; the build fails if any method is missing one.
