@@ -12,9 +12,9 @@ use subxt::{
 };
 
 use super::{
-	ExtrinsicBuildError, ExtrinsicVersion, TransactionExtension,
+	ExtrinsicBuildError, ExtrinsicOrigin, ExtrinsicVersion, TransactionExtension,
 	extension::SuppliedExtension,
-	signature::{SubstrateSigner, VerifySignatureExtension},
+	signature::SubstrateSigner,
 	well_known::{VERIFY_MULTI_SIGNATURE, restrict_origins},
 };
 use crate::chain::{HashAndNumber, MortalExtrinsic};
@@ -165,10 +165,12 @@ impl<'a> ExtrinsicBuilder<'a> {
 		self
 	}
 
-	/// Adds `VerifyMultiSignature`, signed by `signer`. A V5 extrinsic carries
-	/// it as an extension; a V4 one carries its signature in the preamble.
-	pub fn with_signer(self, signer: &'a SubstrateSigner) -> Self {
-		self.with_extension(VerifySignatureExtension::signed(signer))
+	/// Sets what authorizes the extrinsic.
+	///
+	/// The origin adds the signer, the extensions that name the dispatch
+	/// origin, and any nonce those extensions require.
+	pub fn with_origin(self, origin: &'a (impl ExtrinsicOrigin + ?Sized)) -> Self {
+		origin.authorize(self)
 	}
 
 	/// Overrides the nonce. Without it, a signed build reads the signer's

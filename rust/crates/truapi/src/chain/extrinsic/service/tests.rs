@@ -75,7 +75,7 @@ fn build_remark(
 	let mut builder = service
 		.build_mortal_extrinsic(GENESIS)
 		.with_call(tx("System", "remark", vec![Value::from_bytes([1, 2, 3])]))
-		.with_signer(signer);
+		.with_origin(signer);
 	if let Some(nonce) = nonce {
 		builder = builder.with_nonce(nonce);
 	}
@@ -186,7 +186,7 @@ fn a_pinned_build_does_not_read_the_host_map() {
 	let builder = service
 		.build_mortal_extrinsic(GENESIS)
 		.with_call(tx("System", "remark", vec![Value::from_bytes([1, 2, 3])]))
-		.with_signer(&signer)
+		.with_origin(&signer)
 		.with_nonce(0)
 		.with_extrinsic_version(v4);
 	let built = block_on(builder.build());
