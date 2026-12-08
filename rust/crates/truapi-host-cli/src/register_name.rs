@@ -236,8 +236,7 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	let extrinsic = extrinsics
 		.build_mortal_extrinsic(H256(config.network.genesis().asset_hub))
 		.with_call_args("DotnsGateway", "register_name", call)
-		.with_extension(authorizer)
-		.with_restrict_origins(true)
+		.with_origin(&authorizer)
 		.build()
 		.await?;
 
