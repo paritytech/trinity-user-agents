@@ -405,6 +405,12 @@ pub fn extrinsic_service_serving(
 ) -> super::ExtrinsicService {
 	let mut node = Node::new(4, 6);
 	node.metadata = metadata;
+	extrinsic_service_over_node(node, extension_version)
+}
+
+/// An extrinsic service over the scripted `node`, on a host that builds that
+/// node's chain as V5 on `extension_version`.
+pub fn extrinsic_service_over_node(node: Node, extension_version: u8) -> super::ExtrinsicService {
 	let (_node, _provider, chain) = serve(node);
 	let versions = FixedExtensionVersions::one_chain(GENESIS, extension_version);
 	super::ExtrinsicService::over_chain(chain, Arc::new(versions))
