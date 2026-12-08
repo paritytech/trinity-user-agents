@@ -613,6 +613,13 @@ so `make dev` leaves the board empty with no error.
 
 ## How it works
 
+A product calls `@parity/truapi`, which sends each call as a frame to its host. Every host passes those frames to the same Rust core. When the core needs a chain, it asks its host to open the connection.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-architecture-dark.svg">
+  <img alt="A product calls @parity/truapi, which reaches a host shell (the browser host in dotli, iOS, Android or the truapi-host CLI) that runs the truapi core. The core takes its chain configuration from a Trinity stack descriptor, which trinity-stack parses and verifies, and runs ring-VRF operations through truapi-verifiable. It asks its host to open chain connections. dotli and the CLI open them with truapi-provider. truapi-codegen generates the TypeScript client from the core's rustdoc JSON." src="docs/assets/truapi-architecture-light.svg">
+</picture>
+
 1. The protocol is defined as Rust traits in [`rust/crates/truapi/`](rust/crates/truapi/), with each trait tagged `#[wire_trait(id = N)]` and each method tagged `#[wire(id = N)]` for a stable byte-level `(trait, method)` dispatch table. Every method's doc comment must carry a ` ```ts ` example, which codegen extracts into the playground's EXAMPLE tab; the build fails if any method is missing one.
 2. `truapi-codegen` reads rustdoc JSON for that crate and generates the TypeScript client under git-ignored paths in `js/packages/truapi/`. The client keeps historical payload codecs only for wire versions its methods send or receive. Host callbacks use the latest protocol payloads.
 3. Higher-level SDKs wrap the typed client; the transport encodes SCALE frames and ships them over WebSocket, `MessagePort`, or `postMessage` in iframe mode to the host.
