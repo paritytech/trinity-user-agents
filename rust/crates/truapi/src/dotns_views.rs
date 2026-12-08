@@ -12,8 +12,7 @@ use crate::{
 	},
 };
 
-/// The TLD of networks whose `DotnsProtocolRegistry` has no `tld()` view;
-/// previewnet is one.
+/// The TLD of networks whose `DotnsProtocolRegistry` has no `tld()` view.
 pub const TLD_WITHOUT_VIEW: &str = ".dot";
 
 /// Runs a contract view and decodes its return data, retaining which stage failed.
@@ -109,8 +108,9 @@ pub async fn network_tld<T: DotnsTransport + ?Sized>(
 
 /// Resolves a completed TLD view against a known registry.
 ///
-/// A reverted view uses `.dot` only when the registry contains that TLD's record.
-/// Other view failures and a missing fallback record return errors.
+/// A view that reverted or failed without return data uses `.dot` only when the
+/// registry contains that TLD's record. Other view failures and a missing fallback
+/// record return errors.
 pub async fn network_tld_from_view<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
 	output: Result<Vec<u8>, EvmContractError>,
@@ -125,7 +125,9 @@ pub async fn network_tld_from_view<T: DotnsTransport + ?Sized>(
 fn decode_tld(output: Result<Vec<u8>, EvmContractError>) -> Result<Option<String>, DotnsError> {
 	match decode_view::<ProtocolRegistry::tldCall>(output) {
 		Ok(tld) => Ok(Some(tld)),
-		Err(DotnsCallError::View(EvmContractError::Reverted { .. })) => Ok(None),
+		Err(DotnsCallError::View(
+			EvmContractError::Reverted { .. } | EvmContractError::FailedWithoutReturnData,
+		)) => Ok(None),
 		Err(error) => Err(DotnsError::Tld(error)),
 	}
 }

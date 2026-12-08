@@ -51,7 +51,7 @@ fn each_call_gets_its_result_in_call_order() {
 	]);
 
 	// `EvmContractError` has no `PartialEq`, so each failure is compared as its message.
-	let outcomes: Vec<Result<Vec<u8>, String>> =
+	let results: Vec<Result<Vec<u8>, String>> =
 		block_on(MulticallClient::new(MULTICALL_ADDRESS).aggregate3(
 			async |_: &[u8; 20], _: Vec<u8>| Ok(answer),
 			test_calls().into_iter().map(AggregatedCall::from).collect(),
@@ -62,7 +62,7 @@ fn each_call_gets_its_result_in_call_order() {
 		.collect();
 
 	assert_eq!(
-		outcomes,
+		results,
 		vec![
 			Ok(vec![1]),
 			Err("contract reverted: revert: no such name".to_string()),

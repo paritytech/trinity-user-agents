@@ -198,9 +198,8 @@ fn test_stack_missing_dub_or_pop_controller_error() {
 	assert!(error.to_string().contains("no dotns.popController"));
 }
 
-/// A stack without `dotns.multicall3` is valid and has no multicall client.
 #[test]
-fn test_stack_has_a_multicall_client_when_it_names_the_contract() {
+fn test_stack_has_a_multicall_client_only_when_it_names_the_contract() {
 	let has_client = |descriptor: Descriptor| {
 		read_stack(descriptor).expect("the stack is valid").multicall_client().is_some()
 	};

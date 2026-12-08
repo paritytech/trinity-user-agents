@@ -24,11 +24,11 @@ alloy_sol_types::sol! {
 /// One call of a multicall request.
 pub struct AggregatedCall(Call3);
 
-/// What a multicall request does when one of its calls fails.
+/// How a multicall request handles a call that fails.
 pub enum OnFailure {
-	/// The request goes on, and the call's result is an error.
+	/// The multicall request continues when the call fails.
 	Continue,
-	/// The whole request fails.
+	/// The whole multicall request fails when the call fails.
 	FailRequest,
 }
 
@@ -80,7 +80,8 @@ impl MulticallClient {
 	/// encoded request, and expects the contract's return data. It reports a
 	/// failed call with return data as [`EvmContractError::Reverted`], and a
 	/// failed call without return data as
-	/// [`EvmContractError::FailedWithoutReturnData`].
+	/// [`EvmContractError::FailedWithoutReturnData`], which can be a revert
+	/// without data, a trap or an exhausted limit.
 	///
 	/// The whole request fails with [`MulticallError::CallError`] when `run_call`
 	/// fails, and with [`MulticallError::DecodeError`] when the contract's return

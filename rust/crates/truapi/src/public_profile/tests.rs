@@ -187,7 +187,7 @@ async fn a_profile_location_uses_the_deployments_contracts_and_tld() {
 	let client = MulticallClient::new(MULTICALL_ADDRESS);
 
 	for (multicall_client, batches, calls_per_request) in
-		[(None, 1, vec![]), (Some(&client), 0, vec![2])]
+		[(None, 1, vec![]), (Some(&client), 0, vec![3])]
 	{
 		let mut transport = ProfileContracts::new(Ok(String::new()));
 

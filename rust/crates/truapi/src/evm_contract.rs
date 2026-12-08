@@ -24,7 +24,7 @@ const REVIVE_PALLET: &str = "Revive";
 // contracts that reject address(0).
 const VIEW_CALL_ORIGIN: [u8; 32] = [0xEE; 32];
 
-/// Why a call through [`EvmContractCaller`] failed.
+/// Why a contract call failed.
 #[derive(Debug, Error)]
 pub enum EvmContractError {
 	/// The chain could not be reached or failed a request before anything
@@ -51,7 +51,7 @@ pub enum EvmContractError {
 		/// Rendered revert reason.
 		detail: String,
 	},
-	/// The call failed without return data, so the cause of the failure is unknown.
+	/// The call failed without return data.
 	#[error("the call failed and returned no data")]
 	FailedWithoutReturnData,
 	/// The signed extrinsic could not be built, so nothing was submitted.

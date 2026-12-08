@@ -442,7 +442,7 @@ pub enum DotnsError {
 	},
 	/// Neither the TLD view nor the fallback registry record identifies the network.
 	#[error(
-		"ProtocolRegistry has no tld() view and the registry holds no record for {:?}; the network TLD cannot be determined",
+		"ProtocolRegistry.tld() failed and the registry has no {:?} record",
 		crate::dotns_views::TLD_WITHOUT_VIEW
 	)]
 	MissingTld,

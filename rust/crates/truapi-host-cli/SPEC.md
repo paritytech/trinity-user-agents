@@ -1809,7 +1809,7 @@ Every network comes from a Trinity stack descriptor
 | Identity backend | the `dub` service's first URL with `/api/v1` appended |
 | Reserved-identity suffix | `tld` |
 | `DotnsPopController` | `dotns.popController` |
-| Multicall3 contract, when the stack names one | `dotns.multicall3` |
+| Multicall3 contract | `dotns.multicall3` |
 | Light specs (§14.3) | `lightSpec.sha256` of the relay, People, Asset Hub and Bulletin |
 
 The fields the CLI reads are these, `id` (the product namespace), `generation`,

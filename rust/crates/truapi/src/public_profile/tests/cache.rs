@@ -107,7 +107,7 @@ async fn refreshing_an_unchanged_avatar_renews_only_the_profile_cache() {
 #[tokio::test]
 async fn a_profile_lookup_sends_a_multicall_request_when_the_stack_names_the_contract() {
 	for (multicall_address, calls_per_request) in
-		[(Some(MULTICALL_ADDRESS), vec![2]), (None, vec![])]
+		[(Some(MULTICALL_ADDRESS), vec![3]), (None, vec![])]
 	{
 		let mut descriptor = published_test_descriptor_at(1);
 		if let Some(address) = multicall_address {

@@ -132,9 +132,9 @@ The core derives `namehash(<username>.<tld>)` and reads `text(node, "profile")`
 on the `contentResolver` contract registered by the dotNS protocol registry.
 The username's node resolver does not select its profile storage. The protocol
 registry's views run at one best block through the shared EVM contract caller.
-On a stack that names a Multicall3 contract, its two `get` views, for `registry`
-and `contentResolver`, go out in one multicall request, and its `tld()` view
-goes out after it. On any other stack, the three views run concurrently.
+On a stack that names a Multicall3 contract, its three views, `tld()`,
+`get("registry")` and `get("contentResolver")`, go out in one multicall request.
+On any other stack, they run concurrently.
 
 ### The core cache
 
