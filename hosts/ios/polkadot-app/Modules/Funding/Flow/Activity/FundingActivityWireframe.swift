@@ -1,11 +1,10 @@
 import Foundation
-import SwiftUI
 import TrUAPIHost
 import UIKit
 
 @MainActor
 final class FundingActivityWireframe: FundingActivityWireframeProtocol {
-    weak var sheet: FundingSheetHostingController<AnyView>?
+    weak var sheet: AppNavigationController?
     private weak var router: FundingFlowRouting?
 
     init(router: FundingFlowRouting) {
@@ -24,10 +23,6 @@ final class FundingActivityWireframe: FundingActivityWireframeProtocol {
     func startNew(direction: FundingDirection) {
         let router = router
         dismiss { router?.startOver(direction: direction) }
-    }
-
-    func back() {
-        dismiss {}
     }
 }
 

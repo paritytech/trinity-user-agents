@@ -2,10 +2,14 @@ import UIKit
 
 final class FundingCancelConfirmViewController: FundingScreenController<FundingCancelConfirmView> {
     private let presenter: FundingCancelConfirmPresenterProtocol
+    private lazy var actions = FundingCancelConfirmView.Actions(
+        back: presenter.back,
+        requestCancel: presenter.requestCancel
+    )
 
     init(presenter: FundingCancelConfirmPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .cancelConfirm, onLoad: presenter.setup)
+        super.init(screen: .cancelConfirm, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -16,6 +20,6 @@ final class FundingCancelConfirmViewController: FundingScreenController<FundingC
 
 extension FundingCancelConfirmViewController: FundingCancelConfirmViewProtocol {
     func didReceive(viewModel: FundingCancelConfirmViewModel) {
-        rootView = FundingCancelConfirmView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingCancelConfirmView(viewModel: viewModel, actions: actions)
     }
 }
