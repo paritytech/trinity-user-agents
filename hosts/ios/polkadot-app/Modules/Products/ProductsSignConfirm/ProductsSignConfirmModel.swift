@@ -4,7 +4,7 @@ import Foundation
 /// directly from the review — no account/wallet resolution — because the rust
 /// core performs the signing itself after the user approves.
 struct ProductsSignConfirmModel {
-    let askingProductName: String
+    let requester: PolkadotSigningRequester
     let signingAccountText: String
     let descriptionText: String
     let detailsText: String

@@ -922,7 +922,8 @@ fn review_discriminants_do_not_move() {
 
 /// A paired request is refused before the prompt if its review names a product
 /// the stack does not serve. For that, each review must list the caller and
-/// every product whose account or context it asks about.
+/// every product whose account or context it asks about. The caller comes
+/// first because the prompt is titled with the first product listed.
 #[test]
 fn a_review_names_the_caller_and_every_product_it_asks_about() {
 	use crate::test_support::{
@@ -1133,7 +1134,7 @@ fn a_review_names_its_caller_or_else_the_signing_accounts_product() {
 
 	let asking: Vec<Option<String>> = [sign_raw(None), sign_raw(Some("caller.dot")), identity_raw, access]
 		.iter()
-		.map(|review| review.asking_product().map(ToString::to_string))
+		.map(|review| review.asking_product().map(|product_id| product_id.to_string()))
 		.collect();
 
 	assert_eq!(

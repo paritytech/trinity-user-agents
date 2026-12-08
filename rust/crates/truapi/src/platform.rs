@@ -1997,8 +1997,9 @@ pub enum UserConfirmationReview {
 	NftPurseDrain(NftPurseDrainReview),
 }
 
-/// The products a review names to the user: the caller, and the owner of each
-/// account, context or purse it asks about.
+/// The products a review names to the user: the caller first when it has one,
+/// then the owner of each account, context or purse it asks about. The order
+/// matters: [`UserConfirmationReview::asking_product`] returns the first.
 impl NamesProducts for UserConfirmationReview {
 	fn products(&mut self) -> Vec<&mut ProductId> {
 		fn account<'a>(
@@ -2060,52 +2061,12 @@ impl NamesProducts for UserConfirmationReview {
 impl UserConfirmationReview {
 	/// The product a host names as asking for this confirmation.
 	///
-	/// The caller when the review has one, otherwise the product whose account
-	/// signs. `None` only for a signature with the wallet's identity account
-	/// relayed without a caller, which names no product.
-	pub fn asking_product(&self) -> Option<&ProductId> {
-		fn caller_or_owner<'a>(
-			calling: Option<&'a ProductId>,
-			account: &'a ProductAccountId,
-		) -> &'a ProductId {
-			calling.unwrap_or(&account.dot_ns_identifier)
-		}
-		fn legacy(account: &LegacySigningAccount) -> Option<&ProductId> {
-			match account {
-				LegacySigningAccount::Identity => None,
-				LegacySigningAccount::Product(account) => Some(&account.dot_ns_identifier),
-			}
-		}
-		match self {
-			Self::SignPayload(SignPayloadReview::Product { calling_product_id, request }) => {
-				Some(caller_or_owner(calling_product_id.as_ref(), &request.account))
-			},
-			Self::SignPayload(SignPayloadReview::LegacyAccount { account, .. }) => {
-				Some(&account.dot_ns_identifier)
-			},
-			Self::SignRaw(SignRawReview::Product { calling_product_id, request, .. }) => {
-				Some(caller_or_owner(calling_product_id.as_ref(), &request.account))
-			},
-			Self::SignRaw(SignRawReview::LegacyAccount { account, .. }) => legacy(account),
-			Self::StatementStoreProductSign(review) => {
-				Some(caller_or_owner(review.calling_product_id.as_ref(), &review.account))
-			},
-			Self::CreateTransaction(CreateTransactionReview::Product {
-				calling_product_id,
-				payload,
-			}) => Some(caller_or_owner(calling_product_id.as_ref(), &payload.signer)),
-			Self::CreateTransaction(CreateTransactionReview::LegacyAccount { account, .. }) => {
-				legacy(account)
-			},
-			Self::AccountAlias(review) => Some(&review.calling_product_id),
-			Self::CreateProof(review) => Some(&review.calling_product_id),
-			Self::IdentityDisclosure(review) => Some(&review.product_id),
-			Self::ResourceAllocation(review) => Some(&review.calling_product_id),
-			Self::AccountAccess(review) => Some(&review.requesting_product_id),
-			Self::SignVrf(review) => Some(&review.calling_product_id),
-			Self::ProductSubtree(review) => Some(&review.product_id),
-			Self::NftPurseDrain(review) => Some(&review.calling_product_id),
-		}
+	/// The first product the review names: the caller when it has one,
+	/// otherwise the product whose account signs. `None` only for a signature
+	/// with the wallet's identity account relayed without a caller, which
+	/// names no product.
+	pub fn asking_product(&self) -> Option<ProductId> {
+		self.clone().products().into_iter().next().cloned()
 	}
 }
 

@@ -8,11 +8,16 @@ import Foundation
 /// channel and no wallet resolution.
 @MainActor
 final class ProductsSignConfirmContext: ProductsSignConfirmContextProtocol {
+    nonisolated let requester: PolkadotSigningRequester
     nonisolated let input: ProductsSignConfirmInput
 
     private var continuation: CheckedContinuation<Bool, Never>?
 
-    nonisolated init(input: ProductsSignConfirmInput) {
+    nonisolated init(
+        requester: PolkadotSigningRequester,
+        input: ProductsSignConfirmInput
+    ) {
+        self.requester = requester
         self.input = input
     }
 

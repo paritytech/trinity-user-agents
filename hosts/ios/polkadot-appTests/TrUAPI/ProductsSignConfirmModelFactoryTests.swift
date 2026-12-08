@@ -5,6 +5,8 @@ import TrUAPIHost
 @testable import polkadot_app
 
 struct ProductsSignConfirmModelFactoryTests {
+    private let requester = PolkadotSigningRequester(name: "test.product.dot", iconUrl: nil)
+
     private func makeFactory() -> ProductsSignConfirmModelFactory {
         ProductsSignConfirmModelFactory(chainRegistry: MockChainRegistry())
     }
@@ -21,11 +23,12 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         )
 
-        let model = try await makeFactory().makeModel(from: input)
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
 
         #expect(model.isTransaction)
         #expect(model.descriptionText == "Raw call")
         #expect(!model.detailsText.isEmpty)
+        #expect(model.requester.name == "test.product.dot")
     }
 
     @Test func signPayloadLegacyFallsBackToRawCall() async throws {
@@ -43,7 +46,7 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         )
 
-        let model = try await makeFactory().makeModel(from: input)
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
 
         #expect(model.isTransaction)
         #expect(model.descriptionText == "Raw call")
@@ -63,7 +66,7 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         ))
 
-        let model = try await makeFactory().makeModel(from: input)
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
 
         #expect(model.isTransaction)
         #expect(model.descriptionText == "Raw call")
@@ -81,7 +84,7 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         ))
 
-        let model = try await makeFactory().makeModel(from: input)
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
 
         #expect(model.isTransaction)
         #expect(model.descriptionText == "Raw call")
@@ -100,7 +103,7 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         )
 
-        let model = try await makeFactory().makeModel(from: input)
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
 
         #expect(!model.isTransaction)
         #expect(model.descriptionText == "Raw bytes")
@@ -116,7 +119,7 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         )
 
-        let model = try await makeFactory().makeModel(from: input)
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
 
         #expect(!model.isTransaction)
         #expect(model.detailsText == Self.wrapped(Data("hello".utf8)).toHex(includePrefix: true))
@@ -132,7 +135,7 @@ struct ProductsSignConfirmModelFactoryTests {
         )
 
         await #expect(throws: (any Error).self) {
-            _ = try await makeFactory().makeModel(from: input)
+            _ = try await makeFactory().makeModel(from: input, requester: requester)
         }
     }
 
@@ -159,18 +162,17 @@ struct ProductsSignConfirmModelFactoryTests {
                 watermarked: false
             )
 
-        let model = try await makeFactory().makeModel(from: .signRaw(review))
+        let model = try await makeFactory().makeModel(from: .signRaw(review), requester: requester)
 
         #expect(model.isTransaction)
         #expect(model.descriptionText == "Unprotected signature: may authorize transactions")
         #expect(model.detailsText == bytes.toHex(includePrefix: true))
     }
 
-    // MARK: - The sheet names the product asking and the account that signs
+    // MARK: - The sheet names the account that signs
 
-    /// A paired host relays a product's request without naming a caller; the person still
-    /// needs to know which product is asking, which is the one whose account signs.
-    @Test func relayedSignatureNamesTheSigningAccountsProduct() async throws {
+    /// The person approves a signature with one account, so the sheet says which.
+    @Test func productSignatureNamesTheProductAccount() async throws {
         let input = ProductsSignConfirmInput.signRaw(
             .product(
                 callingProductId: nil,
@@ -185,13 +187,13 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         )
 
-        let model = try await makeFactory().makeModel(from: input)
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
 
-        #expect((model.askingProductName, model.signingAccountText) == ("p.dot", "Product account p.dot #3"))
+        #expect(model.signingAccountText == "Product account p.dot #3")
     }
 
     /// The identity account belongs to no product, so the sheet must not name one.
-    @Test func identitySignatureNamesNoProduct() async throws {
+    @Test func identitySignatureNamesThePolkadotAccount() async throws {
         let input = ProductsSignConfirmInput.signRaw(
             .legacyAccount(
                 account: .identity,
@@ -200,9 +202,9 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         )
 
-        let model = try await makeFactory().makeModel(from: input)
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
 
-        #expect((model.askingProductName, model.signingAccountText) == ("A connected app", "Polkadot account"))
+        #expect(model.signingAccountText == "Polkadot account")
     }
 
     @Test func signVrfShowsTheTranscriptLabelOnTheSigningSheet() async throws {
@@ -218,11 +220,11 @@ struct ProductsSignConfirmModelFactoryTests {
             )
         ))
 
-        let model = try await makeFactory().makeModel(from: input)
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
 
         #expect(
-            (model.askingProductName, model.signingAccountText, model.descriptionText, model.detailsText)
-                == ("caller.dot", "Product account p.dot #0", "lottery", "label: lottery\nround: 0x0102")
+            (model.signingAccountText, model.descriptionText, model.detailsText)
+                == ("Product account p.dot #0", "lottery", "label: lottery\nround: 0x0102")
         )
         #expect(!model.isTransaction)
     }

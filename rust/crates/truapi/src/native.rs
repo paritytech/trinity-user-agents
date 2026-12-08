@@ -164,7 +164,7 @@ pub fn product_content_scheme() -> String {
 /// [`UserConfirmationReview::asking_product`].
 #[uniffi::export]
 pub fn confirmation_asking_product(review: UserConfirmationReview) -> Option<ProductId> {
-	review.asking_product().cloned()
+	review.asking_product()
 }
 
 /// The `@parity/truapi-host` release this core was built from, which the
