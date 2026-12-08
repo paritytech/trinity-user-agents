@@ -12,6 +12,10 @@
 //! Internal services use that client instead of hand-rolling chainHead
 //! orchestration where Subxt fits the boundary.
 //!
+//! The core's own reads of a chain share one more follow on its core
+//! connection, the chain's [`follow_hub::FollowHub`], which leases them pinned
+//! blocks.
+//!
 //! The chain-side traits return [`RuntimeFailure`], a local classification
 //! that the [`crate::runtime`] layer maps to [`truapi::CallError`] variants
 //! (`Unsupported`, `HostFailure`, ...). This avoids leaking json-rpc plumbing
@@ -74,6 +78,7 @@ use truapi::v01::{
 
 use crate::{
 	Spawner,
+	chain::NonceTracker,
 	host_rpc_client::HostRpcClient,
 	time::{RealTimer, Timer},
 };
@@ -82,6 +87,7 @@ use crate::{
 mod chain_access;
 mod chain_halt;
 mod current_block;
+mod follow_hub;
 mod follow_retry;
 mod genesis_check;
 
@@ -89,6 +95,10 @@ mod genesis_check;
 pub use chain_access::ChainAccess;
 pub use chain_halt::{retry_while_halted, says_chain_halted};
 pub use current_block::CurrentBlockError;
+use follow_hub::FollowHubs;
+#[cfg(test)]
+pub(crate) use follow_hub::Hold;
+pub use follow_hub::{At, AtHeight, FollowHub, HubError, HubHold, RunError, system_events_key};
 use follow_retry::{FollowReport, FollowRetryingRpcClient};
 pub use genesis_check::{GenesisCheck, GenesisHashes};
 
@@ -148,7 +158,9 @@ type FollowSetup = Shared<BoxFuture<'static, Result<String, RuntimeFailure>>>;
 /// Shared start task published synchronously when a local follow stream is
 /// created. Follow-bound operations await it so they cannot overtake setup.
 type LocalFollowStart = Shared<BoxFuture<'static, Result<(), RuntimeFailure>>>;
-type FollowStartRegistry = Arc<ParkingMutex<HashMap<(Vec<u8>, String), LocalFollowStart>>>;
+
+/// Each follow's shared start, keyed by genesis hash and local follow id.
+type FollowStarts = ParkingMutex<HashMap<(Vec<u8>, String), LocalFollowStart>>;
 
 /// One scope's registered follow ids, keyed by genesis hash.
 type ScopeFollowIntents = HashMap<String, HashSet<String>>;
@@ -307,6 +319,14 @@ impl RuntimeFailure {
 		}
 	}
 
+	/// This failure under `method`, with its kind, reason and chain as they
+	/// are.
+	#[must_use]
+	pub fn tagged(mut self, method: &'static str) -> Self {
+		self.method = method;
+		self
+	}
+
 	/// Re-tag this failure under `method`, preserving its kind and nesting
 	/// the original method and reason so the caller still sees where it
 	/// failed.
@@ -427,7 +447,7 @@ pub struct ChainRuntime {
 	connections: Arc<ConnectionRegistry>,
 	/// Follow setup in flight, keyed by genesis hash and local follow id, so a
 	/// follow-bound request can await the setup rather than miss the follow.
-	follow_starts: FollowStartRegistry,
+	follow_starts: Arc<FollowStarts>,
 	/// Synchronously registered follow intents, grouped by scope and then keyed
 	/// by genesis hash, so a scope resolves only its own follows and releasing
 	/// it takes them with it. Alias cardinality includes setup tasks that have
@@ -454,12 +474,19 @@ pub struct ChainRuntime {
 	/// the call it makes next is answered as an id this runtime never issued.
 	/// Bounded: the oldest is forgotten rather than grown without limit, and
 	/// forgetting one only costs the better message.
-	ended_follows: EndedFollows,
+	ended_follows: Arc<EndedFollowRecord>,
+	/// The follow hub of each chain the core reads, by genesis hash. A hub
+	/// lives until the runtime is dropped.
+	hubs: Arc<FollowHubs>,
+	/// The nonces of the extrinsics signed and submitted through this runtime
+	/// that the chain's own next nonce does not count yet.
+	nonces: Arc<Mutex<NonceTracker>>,
 }
 
-/// Record of ended follows, shared by every scope and connection a runtime
-/// owns, written where a follow ends and read where an id no longer resolves.
-type EndedFollows = Arc<Mutex<HashMap<ConnectionScope, VecDeque<(String, FollowLoss)>>>>;
+/// Each scope's ended follows, newest last, each with why it ended. Shared
+/// by every scope and connection a runtime owns, written where a follow ends
+/// and read where an id no longer resolves.
+type EndedFollowRecord = Mutex<HashMap<ConnectionScope, VecDeque<(String, FollowLoss)>>>;
 
 /// Why a follow this runtime issued stopped answering. Every reason means the
 /// same thing to a caller, that the id is spent and a new follow is needed,
@@ -549,7 +576,15 @@ impl ChainRuntime {
 				ConnectionScope::Core,
 				VecDeque::new(),
 			)]))),
+			hubs: Arc::default(),
+			nonces: Arc::default(),
 		}
+	}
+
+	/// The nonces of the extrinsics signed and submitted through this runtime,
+	/// shared by every clone and scope of it.
+	pub(crate) fn nonce_tracker(&self) -> &Mutex<NonceTracker> {
+		&self.nonces
 	}
 
 	/// This runtime on `timer` instead of wall-clock time. Set it before the
@@ -1111,7 +1146,8 @@ impl ChainRuntime {
 		genesis_hash: &[u8],
 	) -> Result<SubxtConnection, RuntimeFailure> {
 		std::debug_assert_matches!(
-			self.scope, ConnectionScope::Core,
+			self.scope,
+			ConnectionScope::Core,
 			"the Subxt backend's driver task defeats release_scope on a product scope",
 		);
 		let connection = self.connection_for("subxt_connection", genesis_hash).await?;
@@ -1455,7 +1491,7 @@ struct ChainConnection {
 	scope: ConnectionScope,
 	/// The runtime's record of ended follows. Written here, where a follow
 	/// actually ends, so a loss is known before anyone asks about it.
-	ended_follows: EndedFollows,
+	ended_follows: Arc<EndedFollowRecord>,
 }
 
 impl ChainConnection {
@@ -1466,7 +1502,7 @@ impl ChainConnection {
 		genesis_hash: Vec<u8>,
 		runtime_calls: RuntimeCallCache,
 		scope: ConnectionScope,
-		ended_follows: EndedFollows,
+		ended_follows: Arc<EndedFollowRecord>,
 	) -> Arc<Self> {
 		let rpc_client = HostRpcClient::new(rpc, spawner.clone());
 		let runtime_call_client =
@@ -1930,8 +1966,8 @@ impl ChainConnection {
 		let occupants = holding
 			.iter()
 			.map(|follow_id| {
-				let activity = follows
-					.get(follow_id).map_or_default(|follow| follow.describe_activity(now));
+				let activity =
+					follows.get(follow_id).map_or_default(|follow| follow.describe_activity(now));
 				format!("{} {activity}", Self::occupant_name(follow_id))
 			})
 			.collect::<Vec<_>>()
@@ -2122,7 +2158,8 @@ impl BudgetFacts {
 			let FollowActivity { opened_at, calls, last_call_at, .. } = &follow.activity;
 			let open = elapsed(opened_at);
 			facts.oldest_open_s = facts.oldest_open_s.max(open);
-			facts.idlest_call_s = facts.idlest_call_s.max(last_call_at.as_ref().map_or(open, elapsed));
+			facts.idlest_call_s =
+				facts.idlest_call_s.max(last_call_at.as_ref().map_or(open, elapsed));
 			facts.never_called += u64::from(last_call_at.is_none());
 			facts.dropped += u64::from(follow.sender.is_closed());
 			facts.calls += calls;
@@ -2547,7 +2584,7 @@ fn follow_lost(method: &'static str, local_follow_id: &str, loss: FollowLoss) ->
 /// An id recorded again replaces its earlier entry, so the cap counts distinct
 /// ids and the newest reason is the one reported.
 fn remember_lost_follow(
-	ended: &Mutex<HashMap<ConnectionScope, VecDeque<(String, FollowLoss)>>>,
+	ended: &EndedFollowRecord,
 	scope: ConnectionScope,
 	local_follow_id: &str,
 	loss: FollowLoss,
@@ -2567,7 +2604,7 @@ fn remember_lost_follow(
 
 /// Why a scope's follow ended, if this runtime still remembers it.
 fn lookup_lost_follow(
-	ended: &Mutex<HashMap<ConnectionScope, VecDeque<(String, FollowLoss)>>>,
+	ended: &EndedFollowRecord,
 	scope: ConnectionScope,
 	requested_id: &str,
 ) -> Option<FollowLoss> {

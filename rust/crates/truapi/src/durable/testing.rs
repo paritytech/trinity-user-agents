@@ -13,7 +13,7 @@ pub use policy::{
 };
 
 use std::{
-	collections::{HashMap, HashSet, VecDeque},
+	collections::{BTreeSet, HashMap, HashSet, VecDeque},
 	sync::Arc,
 };
 
@@ -39,10 +39,11 @@ use super::{
 };
 use crate::{
 	chain::{
-		BlockBackend, ChainHeads, DispatchOutcome, EncodedExtrinsic, HashAndNumber, HeadEvent,
-		Heads, MortalExtrinsic, Mortality, TxSubmitter, TxValidator, WatchEvent,
+		BlockBackend, ChainHeads, DispatchOutcome, EncodedExtrinsic, FinalizedHold, HashAndNumber,
+		HeadEvent, Heads, HeldFinalized, MortalExtrinsic, Mortality, TxSubmitter, TxValidator,
+		WatchEvent,
 	},
-	chain_runtime::RuntimeFailure,
+	chain_runtime::{Hold, RuntimeFailure},
 	store::{Db, open_temporary_core_db},
 	time::ManualTimer,
 };
@@ -166,6 +167,78 @@ impl PinnedView for FakeView {
 /// A linear chain answering all four chain capabilities from scripted state.
 pub struct FakeChain {
 	state: Mutex<ChainState>,
+	holds: Arc<Mutex<FakeHolds>>,
+}
+
+/// The holds a [`FakeChain`] was asked for and the finalized blocks they
+/// kept, as a backend that reads blocks only under a hold keeps them. Each
+/// is the follow hub's own [`Hold`], so the fake keeps what the hub would.
+#[derive(Default)]
+pub struct FakeHolds {
+	/// The holds not dropped yet, by the order they were registered in.
+	live: HashMap<usize, Hold>,
+	/// How many holds were ever registered.
+	pub registered: usize,
+	/// The finalized blocks read under a hold and still kept.
+	kept: BTreeSet<u64>,
+	/// The chain's finalized block when a hold was last registered or the
+	/// chain last finalized through [`FakeChain::finalize_to`].
+	finalized: u64,
+}
+
+impl FakeHolds {
+	/// The holds not dropped yet, oldest first.
+	pub(crate) fn live(&self) -> Vec<Hold> {
+		let mut live: Vec<_> = self.live.iter().collect();
+		live.sort_unstable_by_key(|(id, _)| **id);
+		live.into_iter().map(|(_, hold)| *hold).collect()
+	}
+
+	/// Whether the finalized block at `number` was read under a hold that
+	/// still keeps it.
+	pub fn keeps(&self, number: u64) -> bool {
+		self.kept.contains(&number)
+	}
+
+	/// Reads the finalized block at `number` if a hold wants it.
+	fn read(&mut self, number: u64) {
+		if self.live.values().any(|hold| hold.wants(number)) {
+			self.kept.insert(number);
+		}
+	}
+
+	/// Drops every kept block below the lowest floor of any hold.
+	fn drop_unheld(&mut self) {
+		match self.live.values().filter_map(Hold::floor).min() {
+			Some(floor) => self.kept = self.kept.split_off(&floor),
+			None => self.kept.clear(),
+		}
+	}
+}
+
+/// A hold registered on a [`FakeChain`].
+struct HeldOnFakeChain {
+	id: usize,
+	holds: Arc<Mutex<FakeHolds>>,
+}
+
+impl HeldFinalized for HeldOnFakeChain {
+	fn update(&self, from: Option<u64>, until: Option<u64>) {
+		let mut holds = self.holds.lock();
+		let finalized = holds.finalized;
+		let Some(hold) = holds.live.get_mut(&self.id) else { return };
+		hold.update(from, until, Some(finalized));
+		holds.read(finalized);
+		holds.drop_unheld();
+	}
+}
+
+impl Drop for HeldOnFakeChain {
+	fn drop(&mut self) {
+		let mut holds = self.holds.lock();
+		holds.live.remove(&self.id);
+		holds.drop_unheld();
+	}
 }
 
 /// What a [`FakeChain`] answers, and what it was asked.
@@ -187,6 +260,11 @@ pub struct ChainState {
 	pub head_streams: VecDeque<mpsc::UnboundedReceiver<Result<HeadEvent, RuntimeFailure>>>,
 	pub body_reads: usize,
 	pub heads_reads: usize,
+	/// Whether a finalized block answers only while a hold keeps it, as on a
+	/// node that lets go of every block it is not asked to keep.
+	pub serves_only_held: bool,
+	/// Whether a hold cannot be registered.
+	pub holds_unavailable: bool,
 }
 
 impl FakeChain {
@@ -216,8 +294,36 @@ impl FakeChain {
 				head_streams: VecDeque::new(),
 				body_reads: 0,
 				heads_reads: 0,
+				serves_only_held: false,
+				holds_unavailable: false,
 			}),
+			holds: Arc::default(),
 		})
+	}
+
+	/// The holds asked of the chain, and the blocks they keep.
+	pub fn holds(&self) -> MutexGuard<'_, FakeHolds> {
+		self.holds.lock()
+	}
+
+	/// Finalizes every block up to `number`, which is the best block too
+	/// unless the chain is already past it. Each block a hold wants is read
+	/// as it is finalized.
+	pub fn finalize_to(&self, number: u64) {
+		let mut state = self.state.lock();
+		let mut holds = self.holds.lock();
+		for finalized in state.finalized + 1..=number {
+			holds.read(finalized);
+		}
+		state.finalized = state.finalized.max(number);
+		state.best = state.best.max(number);
+		holds.finalized = state.finalized;
+	}
+
+	/// Whether the block at `number` cannot be read: it is finalized, the
+	/// chain serves only held blocks, and no hold keeps it.
+	fn let_go(&self, state: &ChainState, number: u64) -> bool {
+		state.serves_only_held && number <= state.finalized && !self.holds.lock().keeps(number)
 	}
 
 	/// The scripted state, to change or inspect.
@@ -315,7 +421,7 @@ impl BlockBackend for FakeChain {
 		number: u64,
 	) -> Result<Option<H256>, RuntimeFailure> {
 		let state = self.state.lock();
-		if state.unreadable_heights.contains(&number) {
+		if state.unreadable_heights.contains(&number) || self.let_go(&state, number) {
 			return Err(unavailable("block_hash"));
 		}
 		Ok((number <= state.best).then(|| state.hash_at(number)))
@@ -336,7 +442,8 @@ impl BlockBackend for FakeChain {
 	) -> Result<Option<Vec<H256>>, RuntimeFailure> {
 		let mut state = self.state.lock();
 		state.body_reads += 1;
-		if state.unreadable_bodies.contains(&at) {
+		let let_go = state.number_of(at).is_some_and(|number| self.let_go(&state, number));
+		if state.unreadable_bodies.contains(&at) || let_go {
 			return Err(unavailable("extrinsic_hashes"));
 		}
 		Ok(state.number_of(at).map(|_| state.bodies.get(&at).cloned().unwrap_or_default()))
@@ -349,10 +456,27 @@ impl BlockBackend for FakeChain {
 		extrinsic_hash: H256,
 	) -> Result<Option<DispatchOutcome>, RuntimeFailure> {
 		let state = self.state.lock();
-		if state.unreadable_outcomes.contains(&at.hash) {
+		if state.unreadable_outcomes.contains(&at.hash) || self.let_go(&state, at.number) {
 			return Err(unavailable("dispatch_outcome"));
 		}
 		Ok(state.outcomes.get(&(at.hash, extrinsic_hash)).cloned())
+	}
+
+	async fn hold_finalized(&self, _genesis: H256) -> Result<FinalizedHold, RuntimeFailure> {
+		let finalized = {
+			let state = self.state.lock();
+			if state.holds_unavailable {
+				return Err(unavailable("hold_finalized"));
+			}
+			state.finalized
+		};
+		let mut holds = self.holds.lock();
+		let id = holds.registered;
+		holds.registered += 1;
+		holds.finalized = finalized;
+		holds.live.insert(id, Hold::open(Some(finalized)));
+		holds.read(finalized);
+		Ok(FinalizedHold::new(HeldOnFakeChain { id, holds: self.holds.clone() }))
 	}
 }
 

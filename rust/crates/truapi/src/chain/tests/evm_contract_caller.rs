@@ -140,25 +140,26 @@ impl EvmNode {
 					Outcome::SubmitError => unreachable!(),
 				};
 				self.node.events.insert(block, dispatch_events(dispatch));
-				frames.extend([
-					follow_event(json!({"event": "newBlock", "blockHash": block, "parentBlockHash": parent, "newRuntime": null})),
-					follow_event(json!({"event": "bestBlockChanged", "bestBlockHash": block})),
-					notification(json!({"event": "bestChainBlockIncluded", "block": {"hash": block, "index": "0"}})),
-				]);
+				frames.extend(self.node.announce(json!({"event": "newBlock", "blockHash": block, "parentBlockHash": parent, "newRuntime": null})));
+				frames.extend(
+					self.node
+						.announce(json!({"event": "bestBlockChanged", "bestBlockHash": block})),
+				);
+				frames.push(notification(
+					json!({"event": "bestChainBlockIncluded", "block": {"hash": block, "index": "0"}}),
+				));
 				if matches!(outcome, Outcome::Dropped) {
 					frames
 						.push(notification(json!({"event": "dropped", "error": "scripted stop"})));
 					return frames;
 				}
 				self.node.finalized += 1;
-				frames.extend([
-					follow_event(
-						json!({"event": "finalized", "finalizedBlockHashes": [block], "prunedBlockHashes": []}),
-					),
-					notification(
-						json!({"event": "finalized", "block": {"hash": block, "index": "0"}}),
-					),
-				]);
+				frames.extend(self.node.announce(
+					json!({"event": "finalized", "finalizedBlockHashes": [block], "prunedBlockHashes": []}),
+				));
+				frames.push(notification(
+					json!({"event": "finalized", "block": {"hash": block, "index": "0"}}),
+				));
 				frames
 			},
 			_ => self.node.respond(request),
@@ -313,7 +314,7 @@ fn activity(
 	let node = node.lock().unwrap();
 	Activity {
 		simulations: node.simulations.clone(),
-		nonce_reads: method_count(provider, "system_accountNextIndex"),
+		nonce_reads: method_count(provider, "AccountNonceApi_account_nonce"),
 		submissions: node.submissions.iter().map(|bytes| decoded_submission(bytes)).collect(),
 		signatures: signer.signatures.load(Ordering::SeqCst),
 	}

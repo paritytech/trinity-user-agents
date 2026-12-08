@@ -378,7 +378,8 @@ impl BulletinRpc {
 		self.enter_phase(SubmissionPhase::Watch);
 		let mut broadcasts: usize = 1;
 		loop {
-			let (error, phase) = match watch_until_included(&signed).await {
+			let watched = watch_until_included(&self.chain, H256(self.genesis_hash), &signed).await;
+			let (error, phase) = match watched {
 				Ok(in_block) => {
 					self.enter_phase(SubmissionPhase::Events);
 					match require_dispatch_success(&in_block).await {
@@ -601,28 +602,48 @@ async fn next_best_block(
 }
 
 /// Submit the signed transaction and watch its progress until it lands in a
-/// best or finalized block.
+/// best or finalized block. Its nonce is held on `chain` from the submit until
+/// the node rejects the transaction or the watch fails with no verdict.
 async fn watch_until_included(
+	chain: &ChainRuntime,
+	genesis: H256,
 	signed: &SignedStore,
 ) -> Result<TransactionInBlock<SubstrateConfig, BulletinAtBlock>, BulletinSubmitError> {
-	let mut progress = signed.submit_and_watch().await?;
+	let hash = signed.hash();
+	chain.note_submitted(genesis, hash);
+	let mut progress = match signed.submit_and_watch().await {
+		Ok(progress) => progress,
+		Err(error) => {
+			chain.note_submit_failed(genesis, hash, &error);
+			return Err(error.into());
+		},
+	};
 	while let Some(status) = progress.next().await {
-		let status = status?;
+		let status = match status {
+			Ok(status) => status,
+			Err(error) => {
+				chain.note_uncertain(genesis, hash);
+				return Err(error.into());
+			},
+		};
 		match status {
 			TransactionStatus::InBestBlock(block) | TransactionStatus::InFinalizedBlock(block) => {
 				return Ok(block);
 			},
 			TransactionStatus::Invalid { message } => {
+				chain.note_rejected(genesis, hash);
 				return Err(BulletinSubmitError::Subxt(Box::new(
 					TransactionStatusError::Invalid(message).into(),
 				)));
 			},
 			TransactionStatus::Dropped { message } => {
+				chain.note_rejected(genesis, hash);
 				return Err(BulletinSubmitError::Subxt(Box::new(
 					TransactionStatusError::Dropped(message).into(),
 				)));
 			},
 			TransactionStatus::Error { message } => {
+				chain.note_uncertain(genesis, hash);
 				return Err(BulletinSubmitError::Subxt(Box::new(
 					TransactionStatusError::Error(message).into(),
 				)));
@@ -632,6 +653,7 @@ async fn watch_until_included(
 			TransactionStatus::NoLongerInBestBlock => {},
 		}
 	}
+	chain.note_uncertain(genesis, hash);
 	Err(BulletinSubmitError::Subxt(Box::new(
 		TransactionProgressError::UnexpectedEndOfTransactionStatusStream.into(),
 	)))
