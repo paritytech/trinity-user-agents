@@ -286,6 +286,35 @@ fn people_chain_without_honour_unsupported() {
 	assert!(platform.honour_reviews.lock().unwrap().is_empty());
 }
 
+/// A malformed subject depends only on the call, so the host rejects it
+/// without a sheet.
+#[test]
+fn malformed_subject_rejection() {
+	let platform = Arc::new(StubPlatform {
+		rpc_method_responses: people_chain(PEOPLE_METADATA),
+		..Default::default()
+	});
+	let (_dir, runtime) = active_runtime(platform.clone());
+	let subjects = [
+		v01::HonourSubject::Tag("Rust".to_owned()),
+		v01::HonourSubject::Item {
+			scope: ProductId::for_test("localhost:3000"),
+			id: "item-8f3a".to_owned(),
+		},
+	];
+
+	for subject in subjects {
+		let request = HostHonourVoteRequest::V1(v01::HostHonourVoteRequest {
+			subject,
+			direction: v01::HonourDirection::Up,
+		});
+		let vote_result =
+			run_with_timeout(Honour::vote(&runtime, &CallContext::default(), request)).map(drop);
+		assert_eq!(vote_result, vote_failure(v01::HostHonourVoteError::InvalidSubject));
+	}
+	assert!(platform.honour_reviews.lock().unwrap().is_empty());
+}
+
 /// A runtime without `clear` cannot withdraw a vote, so the user sees no
 /// sheet for a clear.
 #[test]
