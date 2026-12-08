@@ -8,11 +8,13 @@ status: draft
 
 ## Summary
 
-Everything a host supplies to the truapi core becomes an extension point: a trait the core defines in a crate of its
-own, with types of its own. A provider crate implements an extension point, and a host may implement one itself or use
-an existing one. The host passes its choices to the `HostRuntime` constructor, which UniFFI exports to every platform.
-This replaces `HostCallbacks` and the Cargo features that select a host role, such as `wasm-signing-host`. Products are
-unchanged: they reach the core only through protocol frames.
+Hosts choose which parts of the truapi core they run, and put their own code around those parts. Each part is an
+extension point. The core defines it as a trait with types of its own, in a separate crate. A host uses an existing
+provider for each extension point or implements its own. It passes them all to one `HostRuntime` constructor, the same
+on every platform.
+
+Extension points replace `HostCallbacks` and the Cargo features that fix a host's role at build time. Products are
+unchanged and still reach the core only through protocol frames.
 
 A [sketch](https://github.com/johnthecat/composable-core-sketch) implements the design on truapi's architecture, with
 web, Swift and Kotlin hosts driving the core from a demo product.
@@ -43,7 +45,7 @@ its runtime from them, natively or on the web.
 Each layer depends only on what it needs. An arrow points at what a crate depends on:
 
 ```mermaid
-flowchart LR
+flowchart TB
     product["<b>product</b>"]
     sdk["<b>product-sdk</b><br/>over @parity/truapi"]
     protocol["<b>truapi</b><br/>the protocol"]
@@ -120,10 +122,10 @@ Every extension point keeps the same contract:
 ### Composition
 
 Every host builds the core the same way: one `HostRuntime`, with each extension point it supplies as an argument.
-`HostRuntime::new` is a UniFFI constructor that Swift, Kotlin and TypeScript call alike. It replaces
-`NativeTrUApiHostRuntime` over `HostCallbacks` on native hosts, and role-specific factories such as
-`createWebWorkerPairingHostRuntime` on the web. A host with several roles links the provider of each and picks one when
-it builds its `HostRuntime`, so one build serves every role.
+`HostRuntime::new` is a UniFFI constructor that every platform calls alike. It replaces `NativeTrUApiHostRuntime` over
+`HostCallbacks` on native hosts, and role-specific factories such as `createWebWorkerPairingHostRuntime` on the web. A
+host with several roles links the provider of each and picks one when it builds its `HostRuntime`, so one build serves
+every role.
 
 Each crate is its own UniFFI namespace, and a host brings them together one of two ways:
 
@@ -349,7 +351,7 @@ val runtime = HostRuntime(productStorage, userConfirmation, StatusNotifier(logNo
 
 ## Out of scope
 
-The product side: products, `@parity/truapi` and product-sdk stay as they are.
+The product side stays as it is, `@parity/truapi` and product-sdk included.
 
 ## Examples
 
