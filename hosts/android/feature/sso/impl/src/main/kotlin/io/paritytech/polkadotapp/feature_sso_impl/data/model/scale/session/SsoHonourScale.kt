@@ -20,7 +20,15 @@ class HonourStatusQueryScale(val subject: HonourSubjectScale)
 sealed class HonourSubjectScale {
     @Serializable
     @EnumIndex(0)
-    class Product(val name: String) : HonourSubjectScale()
+    class DotNs(val name: String) : HonourSubjectScale()
+
+    @Serializable
+    @EnumIndex(1)
+    class Tag(val tag: String) : HonourSubjectScale()
+
+    @Serializable
+    @EnumIndex(2)
+    class Item(val scope: String, val id: String) : HonourSubjectScale()
 }
 
 @Serializable

@@ -1,32 +1,59 @@
 use parity_scale_codec::{Decode, Encode};
-use sp_crypto_hashing::blake2_256;
 use truapi::latest::HonourSubject;
 
 use super::subject_id;
 
-/// The subject as the core decodes it from a product's request.
-fn decode_product(name: &str) -> Result<HonourSubject, parity_scale_codec::Error> {
+/// The `DotNs` subject as the core decodes it from a product's request.
+fn decode_dotns(name: &str) -> Result<HonourSubject, parity_scale_codec::Error> {
 	HonourSubject::decode(&mut &(0u8, name).encode()[..])
 }
 
-fn product(name: &str) -> HonourSubject {
-	decode_product(name).unwrap()
+fn dotns(name: &str) -> HonourSubject {
+	decode_dotns(name).unwrap()
+}
+
+fn tag(tag: &str) -> HonourSubject {
+	HonourSubject::Tag(tag.into())
+}
+
+fn item(scope: &str, id: &str) -> HonourSubject {
+	HonourSubject::decode(&mut &(2u8, scope, id).encode()[..]).unwrap()
+}
+
+fn hex_id(subject: &HonourSubject) -> String {
+	hex::encode(subject_id(subject).unwrap())
 }
 
 /// Products and the product SDK compute the id on their own to read a score,
-/// so its preimage is fixed.
+/// so each preimage is fixed.
 #[test]
-fn subject_id_hash_of_prefixed_product_name() {
+fn dotns_subject_id() {
 	assert_eq!(
-		hex::encode(subject_id(&product("chess.dot")).unwrap()),
-		"f6c74224b43a0bd2953d3c5772fadf65608e46eb458c64be4cce6c0feba7b36e",
+		hex_id(&dotns("chess.dot")),
+		"4e30d167e62d6b44fb601c5cb285de76b2226a3baa138f19633dc65fb01c24f9",
 	);
 }
 
-/// Products that spell one product differently vote on one subject.
 #[test]
-fn product_name_normalization() {
-	assert_eq!(subject_id(&product("Chess.DOT")), subject_id(&product("chess.dot")));
+fn tag_subject_id() {
+	assert_eq!(
+		hex_id(&tag("rust")),
+		"e642e918294489510eff9446ef8ba5283cea51d09b462ee14571d4da15126af0",
+	);
+}
+
+#[test]
+fn item_subject_id() {
+	assert_eq!(
+		hex_id(&item("market.dot", "item-8f3a")),
+		"705e4a76f2b648e4e7ba7ea5529fad16f8b26646954f9e3150eafab8a442632b",
+	);
+}
+
+/// Products that spell one name differently vote on one subject.
+#[test]
+fn dotns_name_normalization() {
+	assert_eq!(subject_id(&dotns("Chess.DOT")), subject_id(&dotns("chess.dot")));
 }
 
 /// A product gets `MalformedFrame` for a name [`crate::ProductId`] rejects,
@@ -34,7 +61,7 @@ fn product_name_normalization() {
 #[test]
 fn malformed_name_decode_failure() {
 	for name in ["", "chess", "not a name.dot"] {
-		assert!(decode_product(name).is_err());
+		assert!(decode_dotns(name).is_err());
 	}
 }
 
@@ -42,14 +69,47 @@ fn malformed_name_decode_failure() {
 #[test]
 fn non_dotns_subject_id() {
 	assert_eq!(
-		subject_id(&product("example.com")),
-		Some(blake2_256(b"honour/subject/product:example.com")),
+		hex_id(&dotns("example.com")),
+		"3b420485a1aad75a75abf71e9f9273a687a5075a795a0c486433d26d8bb53dfe",
 	);
 }
 
 #[test]
 fn development_id_rejection() {
 	for name in ["localhost", "localhost:3000"] {
-		assert_eq!(subject_id(&product(name)), None);
+		assert_eq!(subject_id(&dotns(name)), None);
+		assert_eq!(subject_id(&item(name, "item-8f3a")), None);
 	}
+}
+
+#[test]
+fn invalid_tag_rejection() {
+	for invalid in
+		[String::new(), "a".repeat(129), "Rust".into(), "a.b".into(), "a/b".into(), "a b".into()]
+	{
+		assert_eq!(subject_id(&tag(&invalid)), None);
+	}
+}
+
+#[test]
+fn invalid_item_id_rejection() {
+	for invalid in [String::new(), "a".repeat(129), "Item".into(), "a b".into()] {
+		assert_eq!(subject_id(&item("market.dot", &invalid)), None);
+	}
+}
+
+#[test]
+fn longest_tag_subject_id() {
+	assert_eq!(
+		hex_id(&tag(&"a".repeat(128))),
+		"47729c9be916dff3813a6d69e8a4ce067d81cdf71f884c78dbe2d3ba235f8d69",
+	);
+}
+
+#[test]
+fn item_id_symbols_subject_id() {
+	assert_eq!(
+		hex_id(&item("market.dot", "a.b_c/d")),
+		"b60de46ac9331dc7073fd82717ffbefc3c3c7bf999a46a02f8d96cac756737fa",
+	);
 }

@@ -4,15 +4,28 @@ use crate::product_id::ProductId;
 
 /// What an Honour vote is about. The host shows it on the sheet.
 ///
-/// The subject id on chain is `blake2_256("honour/subject/product:" ++ id)`
-/// for a product, with its normalized [`ProductId`].
+/// The subject id on chain is the `blake2_256` of
+/// `"honour/subject/dotns:" ++ name`, `"honour/subject/tag:" ++ tag` or
+/// `"honour/subject/item:" ++ scope ++ "/" ++ id`.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HonourSubject {
-	/// A product, by any name a [`ProductId`] accepts, such as `chess.dot`. The
-	/// host does not check that dotNS serves the name, and a subname such as
-	/// `app.chess.dot` is a subject of its own.
-	Product(ProductId),
+	/// A product or a person, by their dotNS name, such as `chess.dot` or
+	/// `alice.dot`. A development `localhost` id is not a subject.
+	DotNs(ProductId),
+	/// A word anyone can vote on, shared by every product, such as `rust`: 1
+	/// to 128 bytes of `a-z`, `0-9`, `-` and `_`.
+	Tag(String),
+	/// Something that belongs to `scope`, by the scope's own `id`, such as item
+	/// `item-8f3a` of `market.dot`.
+	Item {
+		/// The dotNS name the item belongs to, a product's or a person's. A
+		/// development `localhost` id is not a scope.
+		scope: ProductId,
+		/// The item's id within `scope`: 1 to 128 bytes of `a-z`, `0-9`, `-`,
+		/// `.`, `_` and `/`.
+		id: String,
+	},
 }
 
 /// Which way a vote moves a subject's score.
@@ -43,7 +56,7 @@ pub struct HostHonourVoteRequest {
 /// `Declined` without one when the host cannot show a sheet.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourVoteError {
-	/// The subject is a development `localhost` id.
+	/// The subject breaks a rule of [`HonourSubject`].
 	InvalidSubject,
 	/// A vote or clear on the subject, or on the point it needs, has no final
 	/// status yet. Without a sheet when it is this product's; after one when
@@ -87,7 +100,7 @@ pub struct HostHonourClearRequest {
 /// sheet.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourClearError {
-	/// The subject is a development `localhost` id.
+	/// The subject breaks a rule of [`HonourSubject`].
 	InvalidSubject,
 	/// A vote or clear on the subject, or on the point of its vote,
 	/// has no final status yet. Without a sheet when it is this product's;
@@ -171,6 +184,6 @@ pub enum HostHonourStatusSubscribeItem {
 /// Error from [`crate::api::Honour::status_subscribe`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostHonourStatusSubscribeError {
-	/// The subject is a development `localhost` id.
+	/// The subject breaks a rule of [`HonourSubject`].
 	InvalidSubject,
 }

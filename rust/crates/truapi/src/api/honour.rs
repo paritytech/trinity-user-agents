@@ -32,11 +32,17 @@ pub trait Honour: Send + Sync {
 	/// import { asProductId } from "@parity/truapi";
 	///
 	/// const result = await truapi.honour.vote({
-	///   subject: { tag: "Product", value: asProductId("chess.dot") },
+	///   subject: { tag: "DotNs", value: asProductId("chess.dot") },
 	///   direction: "Up",
 	/// });
 	/// assert(result.isOk(), "honour.vote failed:", result);
 	/// console.log("vote submitted");
+	///
+	/// const itemVote = await truapi.honour.vote({
+	///   subject: { tag: "Item", value: { scope: asProductId("market.dot"), id: "item-8f3a" } },
+	///   direction: "Down",
+	/// });
+	/// console.log("item vote result:", itemVote);
 	/// ```
 	#[wire(id = 0)]
 	async fn vote(
@@ -57,7 +63,7 @@ pub trait Honour: Send + Sync {
 	/// import { asProductId } from "@parity/truapi";
 	///
 	/// const result = await truapi.honour.clear({
-	///   subject: { tag: "Product", value: asProductId("chess.dot") },
+	///   subject: { tag: "DotNs", value: asProductId("chess.dot") },
 	/// });
 	/// console.log("clear result:", result);
 	/// ```
@@ -84,7 +90,7 @@ pub trait Honour: Send + Sync {
 	/// const status = await firstValueFrom(
 	///   from(
 	///     truapi.honour.statusSubscribe({
-	///       request: { subject: { tag: "Product", value: asProductId("chess.dot") } },
+	///       request: { subject: { tag: "DotNs", value: asProductId("chess.dot") } },
 	///     }),
 	///   ),
 	/// );
