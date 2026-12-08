@@ -4,7 +4,7 @@ type: design
 status: draft
 author: marian-radu
 created: 2026-12-07
-pr: TODO
+pr: 2560
 ---
 
 # Several contract reads in one request, through the Multicall3 contract
@@ -48,9 +48,9 @@ One multicall request also helps in the following ways:
 
 Areas that would benefit from one request for several contract calls:
 
-- **Profile records.** The type `ProfileRecordLocation` finds and reads the profile record of one username. Two of its
-  contract reads are `get` calls to the protocol registry. They do not depend on each other, so one multicall request
-  could hold both.
+- **Profile records.** The type `ProfileRecordLocation` finds and reads the profile record of one username. Three of its
+  contract reads are calls to the protocol registry: `tld()`, `get("registry")` and `get("contentResolver")`. They do
+  not depend on each other, so one multicall request could hold all three.
 - **The identity lookup.** The function `classify_labels` classifies the labels of an account into a lite username and a
   full username. Its contract reads are `isPopIssued` calls to the PoP controller, at most one for each label, one after
   the other. These reads do not depend on each other, so one multicall request could hold several of them.
@@ -77,15 +77,23 @@ Areas that would benefit from one request for several contract calls:
 
 `MulticallClient` is the core's interface to the Multicall3 contract. Each function of the contract that the core uses
 becomes one method with the name of that function. This design proposes one method, `MulticallClient::aggregate3`. The
-method sends its request with `read`, a function that its caller passes and that makes one contract read, so the client
-depends on no transport. `EvmContractCaller::read` makes such a read.
+method sends its request with `run_call`, a function that its caller passes and that runs one contract call and returns
+its return data, so the client depends on no transport. `EvmContractCaller::read` can run such a call.
 
 ```rust
 /// One call of a multicall request.
-pub struct ContractCall {
-    pub contract: [u8; 20],
-    pub input: Vec<u8>,
-    pub allow_failure: bool,
+pub struct AggregatedCall(Call3);
+
+impl AggregatedCall {
+    pub fn new(contract: [u8; 20], input: Vec<u8>, on_failure: OnFailure) -> Self
+}
+
+/// What a multicall request does when one of its calls fails.
+pub enum OnFailure {
+    /// The multicall request continues when the call fails.
+    Continue,
+    /// The whole multicall request fails when the call fails.
+    FailRequest,
 }
 
 pub struct MulticallClient {
@@ -96,31 +104,29 @@ impl MulticallClient {
     /// Runs `calls` in one multicall request and returns one result per call, in call order.
     pub async fn aggregate3(
         &self,
-        read: impl AsyncFnOnce(&[u8; 20], Vec<u8>) -> Result<Vec<u8>, EvmContractError>,
-        calls: Vec<ContractCall>,
+        run_call: impl AsyncFnOnce(&[u8; 20], Vec<u8>) -> Result<Vec<u8>, EvmContractError>,
+        calls: Vec<AggregatedCall>,
     ) -> Result<Vec<Result<Vec<u8>, EvmContractError>>, MulticallError>
 }
 
 /// Why a multicall request failed as a whole.
 pub enum MulticallError {
-    /// No contract is at the Multicall3 address.
-    ContractNotPresent,
-    /// The call to the Multicall3 contract failed.
+    /// The request to the Multicall3 contract failed.
     CallError(EvmContractError),
-    /// The return data of the Multicall3 contract did not decode.
-    DecodeError(alloy_sol_types::Error),
+    /// The Multicall3 contract returned data that the client could not decode.
+    DecodeError { detail: String },
 }
 
 pub enum EvmContractError {
     // The existing variants stay.
 
-    /// The call failed and returned no data.
+    /// The call failed without return data.
     FailedWithoutReturnData,
 }
 ```
 
-`ContractCall` has the fields of the contract's `Call3` struct. Its `allow_failure` field lets the multicall request
-continue when that call fails.
+`AggregatedCall` wraps the contract's `Call3` struct. With `OnFailure::Continue`, the multicall request continues when
+that call fails.
 
 ### The address of the Multicall3 contract
 
@@ -141,8 +147,8 @@ from this address and passes it to the code that makes the reads.
 A refresh of the descriptor that changes the Multicall3 address needs no live update, because the core applies a changed
 `Stack` only at its next start.
 
-The Multicall3 contract exists only on Asset Hub, so the `read` that a caller passes to `MulticallClient::aggregate3`
-must read from Asset Hub.
+The Multicall3 contract exists only on Asset Hub, so the `run_call` that a caller passes to
+`MulticallClient::aggregate3` must run its call on Asset Hub.
 
 ### The dotNS helper `multicall`
 
@@ -162,8 +168,8 @@ pub async fn multicall<T: DotnsTransport + ?Sized>(
 ```
 
 `multicall` takes `dest` and `inputs` as `views` does, because every group of independent reads in the core goes to one
-contract today. The first implementation sets `allowFailure` on every call, so the function returns one result for each
-input. A parameter for `allowFailure` can follow when a caller needs one.
+contract today. The first implementation passes `OnFailure::Continue` for every call, so the function returns one result
+for each input. A parameter for `OnFailure` can follow when a caller needs one.
 
 `multicall` and the view functions of `DotnsTransport` behave differently. With `view` and `views`, every call is its
 own request, so a failed request fails only its own call. In a multicall request, a failed call can lose its cause, and
@@ -177,10 +183,9 @@ the request can fail as a whole.
 - **Calls that depend on each other.** A call in a multicall request cannot use the result of another call in the same
   request. Steps that depend on each other, such as reading the address of the protocol registry and then reading from
   the registry, still need one request each.
-- **A call whose revert is an answer.** A call fits a multicall request only when the caller treats each of its failures
-  as an error. For example, a revert of `tld()` means that the protocol registry has no such function. A Solidity
-  contract without a fallback function reverts without data for a function that it does not have, and a multicall
-  request reports that as `FailedWithoutReturnData`. Such a call stays a single read.
+- **A call whose revert without data is an answer.** A Solidity contract without a fallback function reverts without
+  data for a function that it does not have. In a multicall request, such a revert and a trap both give
+  `FailedWithoutReturnData`, so a caller that must tell them apart needs a single read.
 - **A call whose result depends on `msg.sender`.** A contract function can read `msg.sender`, the address that called
   it. In a direct call, `msg.sender` is the address of the account that the core's reads use. In a multicall request, it
   is the address of the Multicall3 contract, so a function whose result depends on `msg.sender` can return a different
@@ -193,9 +198,9 @@ the request can fail as a whole.
   So `MulticallClient::aggregate3` reports a failed call with return data as `EvmContractError::Reverted` with the
   revert reason. It reports a failed call without return data as `EvmContractError::FailedWithoutReturnData`, which can
   be a revert without data, a trap or an exhausted limit.
-- **A failed multicall request.** The request fails as a whole when no contract is at the Multicall3 address, when the
-  call to the Multicall3 contract fails, or when its output does not decode. A failed call without `allowFailure` is one
-  cause, because the Multicall3 contract then reverts.
+- **A failed multicall request.** The whole request fails when the call to the Multicall3 contract fails, for example
+  because a call with `OnFailure::FailRequest` failed and the Multicall3 contract reverted, or when its output does not
+  decode.
 - **Weight.** All calls in one multicall request share the weight limit that a direct call gets alone. So a multicall
   request can run out of weight where each of its calls fits as a direct call, whatever the limit is, and no fixed
   number of calls is guaranteed to fit. On weight exhaustion, the request fails as a whole, or each of its calls that
