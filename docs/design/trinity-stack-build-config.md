@@ -182,8 +182,8 @@ release that takes a config until every network it offers has one. That includes
 offers several, such as its Docker image. How such a deployment bundles its configs and lets the person pick a network
 is up to dotli.
 
-polkadot-desktop is out of scope, because [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) names
-only iOS, Android and web.
+polkadot-desktop uses the same web runtime as dotli. Once it moves to a release that takes a config, it passes one in
+`ProductRuntimeConfig.stack` the same way.
 
 An app update can ship a different config while the device still stores a descriptor from the old one. The core handles
 three cases:
