@@ -605,10 +605,9 @@ impl crate::platform::CoreStorage for WasmPlatform {
             &self.bridge.compare_exchange_core_storage,
             vec![
                 Uint8Array::from(key.encode().as_slice()).into(),
-                match expected {
-                    Some(value) => Uint8Array::from(value.as_slice()).into(),
-                    None => JsValue::UNDEFINED,
-                },
+                expected.as_ref().map_or(JsValue::UNDEFINED, |value| {
+                    Uint8Array::from(value.as_slice()).into()
+                }),
                 Uint8Array::from(replacement.as_slice()).into(),
                 JsValue::from_bool(notify_on_success),
             ],

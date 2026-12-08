@@ -608,9 +608,11 @@ fn js_arg_vec(method: &PlatformMethod, ctx: &BridgeCtx<'_>) -> Result<String> {
 fn js_arg_expr(name: &str, ty: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<String> {
 	if let TypeRef::Option(inner) = ty {
 		let value = js_arg_expr("value", inner, ctx)?;
-		return Ok(format!(
-			"match {name} {{ Some(value) => {value}, None => JsValue::UNDEFINED }}"
-		));
+		return Ok(if ctx.is_encoded_codec(inner) || is_bytes(inner) {
+			format!("{name}.as_ref().map_or(JsValue::UNDEFINED, |value| {value})")
+		} else {
+			format!("match {name} {{ Some(value) => {value}, None => JsValue::UNDEFINED }}")
+		});
 	}
 	if is_string(ty) {
 		return Ok(format!("JsValue::from_str(&{name})"));
@@ -620,18 +622,6 @@ fn js_arg_expr(name: &str, ty: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<String> 
 	}
 	if ctx.is_encoded_codec(ty) {
 		return Ok(format!("Uint8Array::from({name}.encode().as_slice()).into()"));
-	}
-	if let TypeRef::Option(inner) = ty {
-		if ctx.is_encoded_codec(inner) {
-			return Ok(format!(
-				"{name}.as_ref().map_or(JsValue::UNDEFINED, |value| Uint8Array::from(value.encode().as_slice()).into())"
-			));
-		}
-		if is_bytes(inner) {
-			return Ok(format!(
-				"{name}.as_ref().map_or(JsValue::UNDEFINED, |value| Uint8Array::from(value.as_slice()).into())"
-			));
-		}
 	}
 	if let Some(primitive) = ctx.alias_primitive(ty) {
 		if primitive == "str" {
